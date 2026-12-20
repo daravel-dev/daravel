@@ -758,7 +758,8 @@ final class CacheRepository {
     final (fresh, stale) = window;
     final raw = await store.get(_key(key));
     if (_counted(raw)) {
-      await _dispatchRead(key, raw);
+      // The value, not the map that keeps it with the time it was made.
+      await _dispatchRead(key, raw is Map<String, Object?> ? raw['v'] : raw);
     }
     final now = Clock.now().toUtc().millisecondsSinceEpoch;
     if (raw is Map<String, Object?> && raw['v'] is T && raw['c'] is int) {
@@ -1037,13 +1038,13 @@ final class CacheManager {
     );
   }
 
-  /// Flushes every instantiated store.
   /// The operation counts of every store resolved so far, by name
   /// (`cache_operations_total` on /metrics).
   Map<String, CacheStats> get statistics => <String, CacheStats>{
     for (final entry in _stores.entries) entry.key: entry.value.stats,
   };
 
+  /// Flushes every instantiated store.
   Future<void> flushAll() async {
     for (final repository in _stores.values) {
       await repository.flush();

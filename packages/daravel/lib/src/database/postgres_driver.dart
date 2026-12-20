@@ -73,7 +73,13 @@ final class PostgresDriver
   /// and makes [poolUsage] count the connections (#689);
   /// [PostgresDriver.fromConfig] takes the application's ([PoolWaitMetrics],
   /// bound while /metrics is enabled). With it, every query asks the pool
-  /// for its connection itself, to see the wait; null counts nothing.
+  /// for its connection itself, to see the wait, as queries already did
+  /// while a [PoolWaitProbe] listener or the handler limit
+  /// ([ConnectionWaits]) wanted it; null counts nothing.
+  ///
+  /// Either way a statement behaves the same: one that leaves a transaction
+  /// open (`DB.unprepared('BEGIN')`) throws the pool's `PgException`, and
+  /// its connection is closed, rolling the transaction back.
   final void Function(Duration waited)? poolWaits;
 
   /// Queries and transactions that asked the pool for a connection and
@@ -664,9 +670,16 @@ final class PostgresDriver
     return _acquiring(
       () => pool.withConnection((connection) async {
         ended?.call(connected: true);
-        _connected(watch.elapsed, probe, poolWait);
         try {
-          return await run(_PgExecutor(connection));
+          _connected(watch.elapsed, probe, poolWait);
+          final result = await run(_PgExecutor(connection));
+          // As the pool's own `execute` does: a statement that leaves a
+          // transaction open is an error, not something to drop quietly
+          // (`withConnection` then closes the connection, rolling it back).
+          if (connection.transactionStatus != pg.TransactionStatus.idle) {
+            throw pg.PgException(_leftOpen);
+          }
+          return result;
         } finally {
           _lent--;
         }
@@ -678,6 +691,13 @@ final class PostgresDriver
       ended?.call(connected: false);
     });
   }
+
+  /// The error of a statement that leaves a transaction open, word for word
+  /// the pool's own (`Pool.execute`).
+  static const String _leftOpen =
+      'The statement left a transaction open on a pooled connection, '
+      'which was closed and rolled back. Use `runTx` or `withConnection` '
+      'for multi-statement transactions.';
 
   /// A query or a transaction got its connection after [waited].
   void _connected(
@@ -713,8 +733,8 @@ final class PostgresDriver
         await _acquiring(
           () => pool.withConnection((connection) async {
             ended?.call(connected: true);
-            _connected(watch?.elapsed ?? Duration.zero, probe, poolWait);
             try {
+              _connected(watch?.elapsed ?? Duration.zero, probe, poolWait);
               return _TxOutcome<T>.value(
                 await connection.runTx<T>(
                   (session) => body(_PgExecutor(session)),

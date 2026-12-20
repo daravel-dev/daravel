@@ -174,6 +174,15 @@ void main() {
       );
       expect((heard.first as CacheHit).value, 1);
 
+      // flexible keeps its value with the time it was made; the event
+      // carries the value only.
+      heard.clear();
+      await cache.flexible('d', (
+        const Duration(minutes: 1),
+        const Duration(minutes: 2),
+      ), () => 5);
+      expect((heard.single as CacheHit).value, 4);
+
       heard.clear();
       final tagged = cache.tags(['posts', 'users']);
       await tagged.put('x', 1);

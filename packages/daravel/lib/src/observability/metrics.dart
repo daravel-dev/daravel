@@ -1065,7 +1065,6 @@ final class AppMetrics {
     }
   }
 
-  /// Exposition text: merged across workers under a supervisor.
   /// The buckets of `db_pool_wait_seconds`, in seconds: most waits are
   /// none at all, so they start well under the query latencies'.
   static const List<double> poolWaitBuckets = <double>[
@@ -1094,8 +1093,8 @@ final class AppMetrics {
   ) => registry
       .histogram(
         'db_pool_wait_seconds',
-        'Time a query or a transaction waited for a pooled connection, by '
-            'connection.',
+        'Time a query or a transaction waited for a pooled connection, '
+            'opening a new one included, by connection.',
         buckets: poolWaitBuckets,
       )
       .labelled({'connection': connection});
@@ -1160,6 +1159,7 @@ final class AppMetrics {
       );
   }
 
+  /// Exposition text: merged across workers under a supervisor.
   Future<String> render() async {
     final remote = channel;
     if (remote is LocalCoordinatorChannel) {

@@ -412,7 +412,10 @@ process, and what it holds of the server's `max_connections`), while
 `db_pool_wait_seconds` and `cache_operations_total` are summed over the
 workers. On PostgreSQL they count while `/metrics` is enabled, when every
 query asks the pool for its connection itself to see the wait (a request
-handler already does under `HTTP_MAX_CONCURRENCY=auto`); MySQL and
+handler already does under `HTTP_MAX_CONCURRENCY=auto`). A statement
+behaves the same either way: one that leaves a transaction open, such as
+`DB.unprepared('BEGIN')`, fails with the pool's error and its connection
+is closed, rolling the transaction back; use `DB.transaction`. MySQL and
 MariaDB count them always. A pool not opened yet, and SQLite, which has
 none, show no series. The connections every instance and every
 other client opens are still best watched on the database side

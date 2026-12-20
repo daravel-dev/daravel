@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:f15e780f5dac -->
+    r'''<!-- source: operations.md sha256:c8c780631211 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -439,7 +439,11 @@ sedangkan `db_pool_wait_seconds` dan `cache_operations_total` dijumlahkan
 atas semua worker. Di PostgreSQL seri itu dihitung selama `/metrics`
 aktif, saat setiap query meminta koneksinya sendiri dari pool untuk
 melihat waktu tunggunya (handler request sudah melakukannya di bawah
-`HTTP_MAX_CONCURRENCY=auto`); MySQL dan MariaDB selalu menghitungnya. Pool
+`HTTP_MAX_CONCURRENCY=auto`). Sebuah statement berperilaku sama di kedua
+cara: statement yang membiarkan transaksi terbuka, seperti
+`DB.unprepared('BEGIN')`, gagal dengan error dari pool dan koneksinya
+ditutup sehingga transaksinya di-rollback; pakai `DB.transaction`. MySQL
+dan MariaDB selalu menghitungnya. Pool
 yang belum dibuka, dan SQLite yang tidak punya pool, tidak menampilkan
 seri. Koneksi yang dibuka setiap instance dan setiap klien lain tetap
 paling baik dipantau dari sisi database (`pg_stat_activity` di
