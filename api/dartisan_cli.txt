@@ -1573,7 +1573,7 @@ top addRedisService(0) required String
 top addRedisService(server:) optional String = 'valkey'
 top adoptedEnvKeys const List<String>
 top agentGuidelines function -> String
-top agentGuidelines(server:) optional String = 'dart run bin/dartisan.dart mcp:serve'
+top agentGuidelines(server:) optional String = 'dart $mcpLauncherPath'
 top analyzeErrors function -> Future<Map<String, int>?>
 top analyzeErrors(0) required String
 top analyzeErrors(1) required List<String>

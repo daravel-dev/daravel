@@ -5,10 +5,12 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
 import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
 import 'address_in_use.dart';
+import 'runner_environment.dart' show mcpBuildLockVariable;
 import 'names_sync.dart';
 import 'region_format.dart';
 
@@ -1836,6 +1838,7 @@ void removeBundledSqlite(String bundle) {
 /// reads them; empty without `SERVER_EMBED_QUEUE`, and when `serve`
 /// refuses its settings (it does not start, so nothing is embedded; doctor
 /// reports the refusal itself).
+@visibleForTesting
 List<String> embeddedQueueNames(Env env, QueueConfig queue) =>
     (_serveOptionsOf(env).$1?.embedQueue ?? false)
     ? _embedQueueList(env, queue)
@@ -1876,6 +1879,7 @@ String _spanOf(Duration duration) {
 /// Empty for other drivers. With [reachable] false (doctor could not reach
 /// the database) or a jobs table that cannot be read, one notice says the
 /// check was skipped.
+@visibleForTesting
 Future<List<DoctorCheck>> waitingJobsChecks(
   Application app, {
   Duration waiting = const Duration(minutes: 5),

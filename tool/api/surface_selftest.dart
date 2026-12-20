@@ -169,6 +169,15 @@ class Hidden {}
 @experimental
 class Fresh {}
 
+@internal
+const String secretValue = 'x';
+
+@visibleForTesting
+const int probeLimit = 1;
+
+@visibleForTesting
+int probeCount() => 0;
+
 class Shared {
   static late String label;
 
