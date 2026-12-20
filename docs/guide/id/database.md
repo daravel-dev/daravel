@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:5519a30be950 -->
+<!-- source: database.md sha256:93857e116b9e -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -385,9 +385,14 @@ dan MySQL/MariaDB, dengan nama-nama libpq:
 | `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, sertifikat dan nama host diperiksa (`verify-ca` juga, dengan peringatan saat boot) | TLS, sertifikat dan nama host diperiksa |
 | tidak diisi | tanpa TLS | tanpa TLS; dengan CA, seperti `verify-full` |
 | `prefer`, `allow` | tanpa TLS, dengan peringatan saat boot | seperti `require` |
-| nilai lain | ditolak, dengan menyebut keenam mode (`required` dulu berarti tanpa TLS): saat boot untuk koneksi default, saat pertama dipakai untuk koneksi lain | berawalan `verify`: seperti `verify-full`; selain itu seperti `require`; keduanya dengan peringatan saat boot |
+| nilai lain | ditolak, dengan menyebut keenam mode (`required` dulu berarti tanpa TLS): saat boot untuk koneksi default, saat pertama dipakai untuk koneksi lain | di `DB_SSLMODE`, berawalan `verify`: seperti `verify-full`; selain itu seperti `require`; keduanya dengan peringatan saat boot. Di `DB_URL`: ditolak |
 
 Mode dibaca tanpa membedakan huruf besar/kecil, dengan `-` atau `_` (`REQUIRE`, `verify_full`).
+Hanya `DB_SSLMODE` yang jatuh ke nilai lain dengan peringatan di MySQL:
+`sslmode` di `DB_URL` yang bukan salah satu dari `disable`, `disabled`,
+`allow`, `prefer`, `preferred`, `require`, `required`, `verify-ca`,
+`verify-full`, `verifyfull`, atau `verify-identity` ditolak saat boot,
+untuk setiap driver.
 
 `require` mengenkripsi lalu lintas tetapi tidak menghentikan penyerang
 aktif: siapa pun di antara aplikasi dan server bisa menyodorkan
@@ -475,10 +480,13 @@ CA-nya hanya `DB_SSLROOTCERT`). Di `DB_URL`, `sslmode`, `sslrootcert`,
 `sslcert`, `sslkey`, `server_public_key`, dan `public_key_retrieval`
 diambil apa adanya (`00123` dan `null` adalah nama file atau nilai, bukan
 angka atau kosong), dan yang kosong ditolak alih-alih dibaca sebagai
-tidak diisi; `sslmode` harus berupa mode (`disable`, `require`,
-`verify-ca`, `verify-full`, atau `disabled`, `preferred`, `required`,
-`verify-identity` milik MySQL), sehingga `?sslmode=null` atau salah ketik
-ditolak alih-alih melemahkan `DB_SSLMODE=verify-full`;
+tidak diisi; `sslmode` harus berupa mode (`disable`, `allow`, `prefer`,
+`require`, `verify-ca`, `verify-full`, `verifyfull`, atau `disabled`,
+`preferred`, `required`, `verify-identity` milik MySQL), sehingga
+`?sslmode=null` atau salah ketik ditolak alih-alih melemahkan
+`DB_SSLMODE=verify-full`, padahal nilai env hanya memberi peringatan;
+`sslcert` dan `sslkey`, sertifikat klien, milik PostgreSQL: MySQL dan
+MariaDB tidak membacanya, jadi di sana keduanya diabaikan;
 `public_key_retrieval` dibaca seperti `DB_MYSQL_PUBLIC_KEY_RETRIEVAL`
 (`null` atau `0x1` ditolak). `ConnectionConfig.withUrl` yang dipanggil
 langsung menolak URL yang mengubah koneksi PostgreSQL menjadi MySQL atau

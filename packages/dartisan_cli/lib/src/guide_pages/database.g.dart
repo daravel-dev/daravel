@@ -372,9 +372,13 @@ MySQL/MariaDB, with libpq's names:
 | `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, certificate and host name checked (`verify-ca` too, with a warning at boot) | TLS, certificate and host name checked |
 | unset | no TLS | no TLS; with a CA, as `verify-full` |
 | `prefer`, `allow` | no TLS, with a warning at boot | as `require` |
-| another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning at boot |
+| another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | in `DB_SSLMODE`, starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning at boot. In `DB_URL`: refused |
 
 The mode is read in any case, with `-` or `_` (`REQUIRE`, `verify_full`).
+Only `DB_SSLMODE` falls back with a warning on MySQL: an `sslmode` in
+`DB_URL` that is not one of `disable`, `disabled`, `allow`, `prefer`,
+`preferred`, `require`, `required`, `verify-ca`, `verify-full`,
+`verifyfull` or `verify-identity` is refused at boot, for every driver.
 
 `require` encrypts the traffic but does not stop an active attacker: anyone
 between the application and the server can present a certificate of their
@@ -455,10 +459,12 @@ whose CA is `DB_SSLROOTCERT` only). In `DB_URL`, `sslmode`, `sslrootcert`,
 `sslcert`, `sslkey`, `server_public_key` and `public_key_retrieval` are
 taken as written (`00123` and `null` are file names or values, not
 numbers or none), and an empty one is refused rather than read as unset;
-`sslmode` must be a mode (`disable`, `require`, `verify-ca`,
-`verify-full`, or MySQL's `disabled`, `preferred`, `required`,
-`verify-identity`), so `?sslmode=null` or a typo is refused instead of
-weakening `DB_SSLMODE=verify-full`; `public_key_retrieval` is read as
+`sslmode` must be a mode (`disable`, `allow`, `prefer`, `require`,
+`verify-ca`, `verify-full`, `verifyfull`, or MySQL's `disabled`,
+`preferred`, `required`, `verify-identity`), so `?sslmode=null` or a typo
+is refused instead of weakening `DB_SSLMODE=verify-full`, where the env
+value would only warn; `sslcert` and `sslkey`, a client certificate, are
+PostgreSQL's: MySQL and MariaDB read none, so there they are ignored; `public_key_retrieval` is read as
 `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` is (`null` or `0x1` is refused).
 `ConnectionConfig.withUrl` called directly refuses a URL that turns a
 PostgreSQL connection into MySQL or back, since its TLS and key settings

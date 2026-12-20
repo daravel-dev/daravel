@@ -434,6 +434,23 @@ void main() {
     }
   });
 
+  test('MySQL and MariaDB read no client certificate: a blank sslcert or '
+      'sslkey in DB_URL is ignored there, by both paths', () {
+    for (final scheme in ['mysql', 'mariadb']) {
+      for (final query in ['sslcert=', 'sslkey=', 'sslcert=%20&sslkey=']) {
+        final url = '$scheme://u@h/db?$query';
+        expect(
+          config({'DB_CONNECTION': scheme, 'DB_URL': url})
+              .connections[scheme]!
+              .driver,
+          scheme,
+          reason: 'fromEnv $url',
+        );
+        expect(ConnectionConfig.fromUrl(url).driver, scheme, reason: url);
+      }
+    }
+  });
+
   test('withUrl refuses to turn a PostgreSQL connection into MySQL or back: '
       'the settings of the env are those of the driver it was read for', () {
     final set = config({

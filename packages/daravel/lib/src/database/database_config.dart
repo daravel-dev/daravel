@@ -95,7 +95,12 @@ final class ConnectionConfig {
               // empty value must not turn the env's setting back to its
               // default (a key path `00123` is a file name; retrieval is
               // read by publicKeyRetrievalOption, which refuses `0x1`).
-              : _securityOptions.contains(key)
+              : _securityOptions.contains(key) &&
+                    // A client certificate is PostgreSQL's only: MySQL
+                    // and MariaDB do not read one, so there it is
+                    // ignored as fromUrl ignores it.
+                    ((key != 'sslcert' && key != 'sslkey') ||
+                        _serverFamily(driver) == 'pgsql')
               ? _urlSecurityOption(key, value)
               : _native(value),
       },
