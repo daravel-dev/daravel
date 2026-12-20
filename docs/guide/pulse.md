@@ -184,9 +184,11 @@ not cut off after five seconds: they wait as the application's own
 queries do, so the savepoint is over before the dashboard answers. On
 MySQL and MariaDB the driver's client deadline is off inside a
 transaction too, so such a read has no deadline but the server's lock
-wait timeout. A read that uses no such connection (a Redis queue, failed
-jobs kept elsewhere, a database storage on another connection) keeps the
-five seconds. A read whose error ended the transaction all the same
+wait timeout. A read that uses no such connection (a Redis, memory or
+sync queue, failed jobs kept in memory, a database storage on another
+connection) keeps the five seconds. A queue driver of the application
+(`QueueManager.extend`) is read as one that may use the transaction's
+connection, unless it implements `NonDatabaseQueueDriver`. A read whose error ended the transaction all the same
 (MySQL rolls a whole transaction back on a deadlock, and on a lock wait
 timeout with `innodb_rollback_on_timeout`) is thrown to the application
 as a `PulseTransactionEndedException` (its `connections`, and the read's

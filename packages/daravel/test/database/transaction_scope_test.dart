@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart' show SqliteException;
 import 'package:test/test.dart';
 
 /// Transactions belong to one connection of one manager: queries on
@@ -148,7 +149,8 @@ void main() {
           after = db.transactionUsableOn();
           queried = List.of(seen);
         }),
-        throwsA(anything),
+        // The commit finds no transaction: the database ended it.
+        throwsA(isA<SqliteException>()),
       );
       expect(before, isTrue);
       expect(after, isFalse);

@@ -1285,7 +1285,41 @@ void storageTests({String? databaseUrl}) {
           reason: 'in a transaction: $inTransaction',
         );
         expect(watch.elapsed, lessThan(const Duration(seconds: 12)));
+        // The deadline ended it, not something else.
+        expect(
+          watch.elapsed,
+          greaterThanOrEqualTo(const Duration(milliseconds: 4500)),
+        );
       }
+    });
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('a queue driver of the application, here around the database '
+      "queue, is read in a savepoint of the application's transaction, "
+      'without the deadline', () async {
+    final app = await server(env: {'QUEUE_CONNECTION': 'wrapped'});
+    app.container.make<QueueManager>().extend(
+      'wrapped',
+      () => _SlowWrapper(app.container.make<QueueManager>(), 'database'),
+    );
+    expect(await get(app, '/api/users/1'), 200);
+    await app.run(() async {
+      final schema = await Schema.builder();
+      for (final table in ['jobs', 'job_batches', 'failed_jobs']) {
+        await schema.dropIfExists(table);
+      }
+      await const CreateJobsTable().up(schema);
+      addTearDown(
+        () => app.run(() async {
+          for (final table in ['jobs', 'job_batches', 'failed_jobs']) {
+            await schema.dropIfExists(table);
+          }
+        }),
+      );
+      _SlowWrapper.depths.clear();
+      final data = await DB.transaction(() => stats(app));
+      expect((data['queues']! as List).single, containsPair('size', 0));
+      expect(_SlowWrapper.depths, [2], reason: 'a savepoint of it');
     });
   }, timeout: const Timeout(Duration(seconds: 60)));
 
@@ -1842,8 +1876,9 @@ final class _EndsTransaction implements PulseStorage {
   }
 }
 
-/// A queue whose size never answers (an unreachable Redis).
-final class _HungQueue implements QueueDriver {
+/// A queue whose size never answers (an unreachable Redis): one that
+/// keeps its jobs outside the database.
+final class _HungQueue implements NonDatabaseQueueDriver {
   @override
   String get name => 'hung';
 
@@ -1852,6 +1887,35 @@ final class _HungQueue implements QueueDriver {
 
   @override
   Future<int> size(String queue) => Completer<int>().future;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('$invocation');
+}
+
+/// A queue of the application around the database queue, slower than
+/// the dashboard's deadline.
+final class _SlowWrapper implements QueueDriver {
+  _SlowWrapper(this.queues, this.inner);
+
+  final QueueManager queues;
+  final String inner;
+
+  /// The transaction depth each size read ran at.
+  static final List<int> depths = [];
+
+  @override
+  String get name => 'wrapped';
+
+  @override
+  StateScope get scope => StateScope.process;
+
+  @override
+  Future<int> size(String queue) async {
+    depths.add(DB.manager.transactionDepth);
+    await Future<void>.delayed(const Duration(seconds: 6));
+    return queues.connection(inner).size(queue);
+  }
 
   @override
   Object? noSuchMethod(Invocation invocation) =>

@@ -322,11 +322,16 @@ final class DatabaseManager {
   bool inTransactionOn([String? connection]) =>
       _activeScope(connection) != null;
 
-  /// Whether the transaction of the current zone on [connection] (the
-  /// default connection when `null`) can still run queries: false outside
-  /// one, and once it ended under the zone (a savepoint that could not be
-  /// rolled back took it with it, its timeout passed, or its body
-  /// returned). It runs no query, so no query listener sees it.
+  /// Whether this manager still counts the transaction of the current zone
+  /// on [connection] (the default connection when `null`) as open: false
+  /// outside one, and once it ended under the zone (a savepoint that could
+  /// not be released or rolled back took it with it, its timeout passed,
+  /// or its body returned). It runs no query, so no query listener sees
+  /// it, and it is the client's bookkeeping only: a transaction the
+  /// server rolled back (MySQL on a deadlock) still counts as open until a
+  /// savepoint's release or rollback fails. Ask it after running the work
+  /// that may have ended the transaction in a savepoint
+  /// (`transaction()` inside the transaction).
   bool transactionUsableOn([String? connection]) {
     final scope = _activeScope(connection);
     return scope != null && !scope.isClosed;

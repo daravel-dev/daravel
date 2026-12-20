@@ -1498,6 +1498,7 @@ ctor NewAccessToken.new(0) required PersonalAccessToken
 ctor NewAccessToken.new(1) required String
 ctor NoStatementException.new const generative
 ctor NoStatementException.new(0) required String
+ctor NonDatabaseQueueDriver.new generative
 ctor NotFoundHttpException.new const generative
 ctor NotFoundHttpException.new(0) optional String = ''
 ctor Notification.new const generative
@@ -3118,6 +3119,7 @@ lib daravel.dart NestedWhere
 lib daravel.dart NewAccessToken
 lib daravel.dart Next
 lib daravel.dart NoStatementException
+lib daravel.dart NonDatabaseQueueDriver
 lib daravel.dart NotFoundHttpException
 lib daravel.dart NotifiableModel
 lib daravel.dart Notification
@@ -16183,7 +16185,7 @@ type MemoryDisk final class implements TemporaryUploadDisk, TemporaryUrlDisk
 type MemoryFailedJobProvider final class implements FailedJobPages, FailedJobProvider
 type MemoryHandler final class implements LogHandler
 type MemoryJwtDenylist final class implements JwtDenylist
-type MemoryQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, WakeableQueueDriver
+type MemoryQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, NonDatabaseQueueDriver, WakeableQueueDriver
 type MemoryRateLimitStore final class implements RateLimitStore
 type MemoryStore final class implements LockFlushingCacheStore, PrunableCacheStore, TaggableCacheStore, TouchableCacheStore
 type MergeValue final class
@@ -16238,6 +16240,7 @@ type NestedWhere final class extends WhereClause
 type NewAccessToken final class
 type Next typedef Future<Response> Function(Request)
 type NoStatementException final class extends SqlTextException
+type NonDatabaseQueueDriver abstract interface class implements QueueDriver
 type NotFoundHttpException final class extends HttpException
 type NotifiableModel extension on Model
 type Notification abstract class
@@ -16476,7 +16479,7 @@ type StringSchema final class extends SchemaType
 type SubSelect final class
 type Supervisor final class
 type SupervisorHook typedef FutureOr<void Function()?> Function(Application, Supervisor)
-type SyncQueue final class implements QueueDriver
+type SyncQueue final class implements NonDatabaseQueueDriver
 type SystemDnsResolver final class implements DnsResolver
 type TagSetCacheStore final class implements TaggedCacheStore
 type TaggableCacheStore abstract interface class implements CacheStore

@@ -1,4 +1,4 @@
-<!-- source: pulse.md sha256:1f7619683f29 -->
+<!-- source: pulse.md sha256:f2bee1ca27bc -->
 # Pulse
 
 `daravel_pulse` menyajikan sebuah dashboard, dari aplikasi Anda, tentang apa
@@ -191,9 +191,11 @@ ia menunggu seperti query aplikasi sendiri, sehingga savepoint-nya sudah
 selesai sebelum dashboard menjawab. Di MySQL dan MariaDB, batas waktu
 klien driver juga mati di dalam transaksi, sehingga bacaan seperti itu
 tidak punya batas waktu selain lock wait timeout server. Bacaan yang
-tidak memakai koneksi seperti itu (antrean Redis, job gagal yang disimpan
-di tempat lain, storage database di koneksi lain) tetap mendapat lima
-detik. Bacaan yang error-nya tetap mengakhiri transaksi itu (MySQL
+tidak memakai koneksi seperti itu (antrean Redis, memory, atau sync, job
+gagal yang disimpan di memory, storage database di koneksi lain) tetap
+mendapat lima detik. Driver antrean milik aplikasi (`QueueManager.extend`)
+dibaca sebagai driver yang mungkin memakai koneksi transaksi itu, kecuali
+ia mengimplementasikan `NonDatabaseQueueDriver`. Bacaan yang error-nya tetap mengakhiri transaksi itu (MySQL
 me-rollback seluruh transaksi saat deadlock, dan saat lock wait timeout
 dengan `innodb_rollback_on_timeout`) dilempar ke aplikasi sebagai
 `PulseTransactionEndedException` (dengan `connections`-nya, dan error

@@ -532,14 +532,18 @@ abstract final class Pulse {
     (_) => null,
   );
 
-  /// The database connection [driver] reads: the database queue's and
-  /// failed-job store's, none for the others (Redis, memory, a file).
-  static List<String?> _connectionOf(Object? Function() driver) {
+  /// The database connections [driver] reads: the database queue's and
+  /// failed-job store's; none for a queue that keeps its jobs elsewhere
+  /// ([NonDatabaseQueueDriver]: Redis, memory, sync) or failed jobs kept
+  /// in memory; null, any of them, for another (a driver of the
+  /// application, which may wrap the database queue).
+  static List<String?>? _connectionOf(Object? Function() driver) {
     try {
       return switch (driver()) {
         final DatabaseQueue queue => [queue.connection],
         final DatabaseFailedJobProvider failed => [failed.connection],
-        _ => const [],
+        NonDatabaseQueueDriver() || MemoryFailedJobProvider() => const [],
+        _ => null,
       };
     } on Object {
       // Not configured: the read fails the same, and is answered by its
