@@ -1086,6 +1086,10 @@ final class RedisSubscription {
   /// Ends the pause before the next connect at once (cancel()).
   void Function()? _wake;
 
+  /// The confirmation of the SUBSCRIBE being waited for, which cancel()
+  /// fails so its timeout does not hold the process.
+  Completer<void>? _confirming;
+
   /// The messages, as they arrive.
   Stream<RedisMessage> get messages => _messages.stream;
 
@@ -1117,6 +1121,7 @@ final class RedisSubscription {
               : 'SUBSCRIBE',
           ...channels,
         ]);
+        _confirming = confirmed;
         await confirmed.future.timeout(_connectTimeout);
         if (!_ready.isCompleted) {
           _ready.complete();
@@ -1182,6 +1187,11 @@ final class RedisSubscription {
     _cancelled = true;
     _onCancel(this);
     _wake?.call();
+    if (_confirming case final confirming? when !confirming.isCompleted) {
+      confirming.completeError(
+        const RedisConnectionException('Subscription cancelled.'),
+      );
+    }
     await _connection?.close();
     await _messages.close();
   }

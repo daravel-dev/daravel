@@ -507,6 +507,56 @@ void main() {
       await failure.timeout(_bound);
       await server.allClosed('the late connection stayed open');
     });
+
+    test('fails connect()', () async {
+      final (server, client) = await connecting();
+      final failure = expectLater(
+        (client as RedisNodeClient).connect(),
+        throwsA(_clientClosed),
+      );
+      await server.accepted;
+      await client.close();
+      server.release();
+
+      await failure.timeout(_bound);
+      await server.allClosed('the late connection stayed open');
+    });
+  });
+
+  group('RedisConnection.open()', () {
+    test('closes the connection when connected throws', () async {
+      final server = await _Server.start();
+      addTearDown(server.close);
+      await expectLater(
+        RedisConnection.open(
+          RedisConnectionConfig(port: server.port),
+          connected: (_) => throw StateError('refused'),
+        ),
+        throwsStateError,
+      );
+      expect(server.sockets, hasLength(1));
+      await server.allClosed('the socket outlived the failed open()');
+    });
+
+    test('fails instead of returning a connection closed before it '
+        'returns', () async {
+      final server = await _Server.start();
+      addTearDown(server.close);
+      await expectLater(
+        RedisConnection.open(
+          RedisConnectionConfig(port: server.port),
+          connected: (connection) => unawaited(connection.close()),
+        ),
+        throwsA(
+          isA<RedisConnectionException>().having(
+            (error) => error.message,
+            'message',
+            'Connection closed.',
+          ),
+        ),
+      );
+      await server.allClosed('the closed connection kept its socket');
+    });
   });
 
   test('a cluster closed while it reads the slot map connects no node '
@@ -581,6 +631,29 @@ void main() {
     await subscription.cancel();
     await client.close();
     await server.allClosed('a subscription connection stayed open');
+  });
+
+  test('cancel() ends the wait for the SUBSCRIBE confirmation', () async {
+    final server = await _Server.start(confirmSubscribe: false);
+    addTearDown(server.close);
+    final client = RedisClient(RedisConnectionConfig(port: server.port));
+    addTearDown(client.close);
+
+    final timers = _Timers();
+    final subscription = timers.run(
+      () => client.subscribe(['news']),
+      stretch: true,
+    );
+    await server.receivedCommand('SUBSCRIBE').timeout(_bound);
+    expect(timers.made.where((timer) => timer.isActive), isNotEmpty);
+
+    await subscription.cancel();
+    expect(
+      timers.made.where((timer) => timer.isActive),
+      isEmpty,
+      reason: 'the confirmation timeout would hold the process',
+    );
+    await server.allClosed('the subscription kept its connection');
   });
 
   test("cancel() stops the subscription's pause before it connects "

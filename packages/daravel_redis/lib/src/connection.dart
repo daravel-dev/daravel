@@ -52,7 +52,9 @@ final class RedisConnection {
   ///
   /// [connected] gets the connection as soon as its socket is open, before
   /// `AUTH` and `SELECT`: closing it then ends the handshake at once, even
-  /// one without a command timeout.
+  /// one without a command timeout. If [connected] throws, the connection
+  /// is closed and open() fails with that error; a connection closed before
+  /// open() returns fails it with [RedisConnectionException].
   static Future<RedisConnection> open(
     RedisConnectionConfig config, {
     void Function(List<Object?> message)? onMessage,
@@ -63,8 +65,8 @@ final class RedisConnection {
       config,
       onMessage: onMessage,
     );
-    connected?.call(connection);
     try {
+      connected?.call(connection);
       final password = config.password;
       if (password != null && password.isNotEmpty) {
         await connection.send([
@@ -79,6 +81,11 @@ final class RedisConnection {
     } on Object {
       await connection.close();
       rethrow;
+    }
+    if (connection.isClosed) {
+      // Closed by [connected] or by its owner, with no AUTH or SELECT to
+      // notice: not a connection to hand out.
+      throw const RedisConnectionException('Connection closed.');
     }
     return connection;
   }
