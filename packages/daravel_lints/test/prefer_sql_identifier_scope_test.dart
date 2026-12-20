@@ -1,4 +1,5 @@
 import 'package:daravel_lints/daravel_lints.dart';
+import 'package:daravel_lints/src/column_judge_work.dart';
 import 'package:test/test.dart';
 
 /// `prefer_sql_identifier` accepts a name only when the declaration in
@@ -530,33 +531,149 @@ void f(String sort) {
     });
   });
 
+  group('round 3 (#737 review)', () {
+    test('primary constructor parameters, where Dart sees them', () {
+      expect(
+        lines('''
+const sort = 'id';
+class Search(String sort) {
+  final query = DB.table('users').orderBy(sort);
+  static final other = DB.table('users').orderBy(sort);
+  late final lazy = DB.table('users').orderBy(sort);
+  void run() => DB.table('users').orderBy(sort);
+  this {
+    DB.table('users').orderBy(sort);
+  }
+}
+'''),
+        [3, 8],
+      );
+      expect(
+        lines('''
+class Checked(SqlIdentifier sort) {
+  final query = DB.table('users').orderBy(sort);
+  this {
+    DB.table('users').orderBy(sort);
+  }
+}
+'''),
+        isEmpty,
+      );
+    });
+
+    test('SqlIdentifier through an import prefix', () {
+      expect(
+        lines('''
+import 'package:daravel/daravel.dart' as d;
+void f(String input, dynamic other) {
+  d.DB.table('users').orderBy(d.SqlIdentifier(input));
+  d.DB.table('users').orderBy(d.SqlIdentifier.tryParse(input)!);
+  d.DB.table('users').orderBy(other.SqlIdentifier(input));
+  d.DB.table('users').orderBy(other.SqlIdentifier.tryParse(input)!);
+}
+'''),
+        [5, 6],
+      );
+    });
+
+    test('a setter does not hide its getter', () {
+      expect(
+        lines('''
+String _v = 'id';
+set top(String value) => _v = value;
+SqlIdentifier get top => SqlIdentifier(_v);
+class Sorting {
+  set sort(String value) {}
+  SqlIdentifier get sort => SqlIdentifier('id');
+  void run() => DB.table('users').orderBy(sort).orderBy(top);
+}
+'''),
+        isEmpty,
+      );
+    });
+
+    test('a model static through an import prefix is judged', () {
+      final issues = lintSource(
+        '''
+import 'models/post.dart' as models;
+void f(String sort, dynamic other) {
+  models.Post.where(sort, 'x');
+  models.Post.where('title', 'x');
+  other.Post.where(sort, 'x');
+  models.Region.where(sort, 'x');
+}
+''',
+        'lib/app/a.dart',
+        rules: const [
+          PreferSqlIdentifier(modelClasses: {'Post'}),
+        ],
+      );
+      expect([for (final i in issues) i.line], [3]);
+    });
+
+    test('raw on a typed column is no raw SQL', () {
+      expect(
+        lines('''
+void f(String input) {
+  DB.table('posts').orderBy(Post.cols.title.raw(input));
+  DB.table('posts').orderBy(request.cols.title.raw(input));
+  DB.table('posts').orderBy(DB.raw('LENGTH(name)'));
+}
+'''),
+        [2, 3],
+      );
+    });
+
+    test('a member of a receiver typed with a class of the file', () {
+      expect(
+        lines('''
+class Options {
+  Options(this.sort, this.plain);
+  final SqlIdentifier sort;
+  final String plain;
+}
+void f(Options options, dynamic other) {
+  DB.table('users').orderBy(options.sort);
+  DB.table('users').orderBy(options.plain);
+  DB.table('users').orderBy(other.sort);
+}
+'''),
+        [8, 9],
+      );
+    });
+  });
+
+  // The work is counted, not timed: a count does not depend on the
+  // machine. The timeout only ends a run that went exponential.
   group('cost (#737 review)', () {
     test('a chain of initializers is judged once each', () {
-      final source = StringBuffer('final flag = true;\nfinal a0 = \'id\';\n');
+      final source = StringBuffer("final flag = true;\nfinal a0 = 'id';\n");
       for (var i = 1; i <= 30; i++) {
         source.writeln('final a$i = flag ? a${i - 1} : a${i - 1};');
       }
       source.writeln("void f() => DB.table('users').orderBy(a30);");
-      final watch = Stopwatch()..start();
+      ColumnJudgeWork.reset();
       expect(lines('$source'), isEmpty);
-      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
-    });
+      // a30 down to a0, once each (2^30 visits of a0 without the cache).
+      expect(ColumnJudgeWork.judgments, 31);
+    }, timeout: const Timeout(Duration(seconds: 60)));
 
-    test('many uses of one name in a long block', () {
+    test('many uses of one name in a long block and file', () {
       final source = StringBuffer('void f(String sort, SqlIdentifier ok) {\n');
-      for (var i = 0; i < 24000; i++) {
+      for (var i = 0; i < 4000; i++) {
         source.writeln("  DB.table('users').orderBy(ok);");
       }
       source.writeln("  DB.table('users').orderBy(sort);\n}");
-      for (var i = 0; i < 12000; i++) {
+      for (var i = 0; i < 2000; i++) {
         source.writeln("void g$i() => DB.table('users').orderBy(top);");
       }
       source.writeln("const top = 'name';");
-      final watch = Stopwatch()..start();
-      // Linear in the uses: before scopes were indexed, each lookup scanned
-      // the block and the file again (12 s here, against 1 s).
-      expect(lines('$source'), [24002]);
-      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
-    });
+      ColumnJudgeWork.reset();
+      expect(lines('$source'), [4002]);
+      // Each scope is indexed once: about one name per declaration
+      // (2002 in the file, 2 parameters), where indexing per use gave
+      // millions.
+      expect(ColumnJudgeWork.names, lessThan(3 * 2004));
+    }, timeout: const Timeout(Duration(seconds: 60)));
   });
 }

@@ -51,25 +51,40 @@ final class Post extends Model {
     title: ModelColumn<Post, String>('title'),
     userId: ModelColumn<Post, int>('user_id'),
   );
+  // <dartisan:statics>
   static Query query() => Query();
+  static Query where(Object column, [Object? value]) =>
+      query().where(column, value);
+  // </dartisan:statics>
   static Query sorted() => query().orderBy(cols.title).where(cols.userId);
+}
+''');
+    newFile('$testPackageRootPath/lib/app/finder.dart', '''
+import 'package:daravel/daravel.dart';
+final class Finder {
+  static Query where(Object column, [Object? value]) => Query();
 }
 ''');
   }
 
   String get _file => '$testPackageRootPath/lib/app/a.dart';
 
+  /// Expects a lint on each of [columns], in order: the argument of an
+  /// `orderBy`, or of the method before a `|` (`'where|p'`).
   Future<void> _expectLints(String source, List<String> columns) async {
     newFile(_file, source);
     final text = normalizeSource(source);
-    // Each column is the argument of an orderBy after the one before.
+    final found = <(int, int)>[];
     var from = 0;
+    for (final entry in columns) {
+      final bar = entry.indexOf('|');
+      final method = bar < 0 ? 'orderBy' : entry.substring(0, bar);
+      final column = entry.substring(bar + 1);
+      from = text.indexOf('$method($column', from) + method.length + 1;
+      found.add((from, column.length));
+    }
     await assertDiagnosticsInFile(_file, [
-      for (final column in columns)
-        lint(
-          from = text.indexOf('orderBy($column)', from) + 'orderBy('.length,
-          column.length,
-        ),
+      for (final (offset, length) in found) lint(offset, length),
     ]);
   }
 
@@ -306,6 +321,9 @@ void f() => DB.table('boxes').orderBy(Box.cols.title);
     );
   }
 
+  // Only ends a run that went exponential; `daravel_lints` counts the
+  // judgments.
+  @TestTimeout(Timeout(Duration(seconds: 60)))
   Future<void> test_a_chain_of_initializers_is_judged_once_each() async {
     final source = StringBuffer(
       "import 'package:daravel/daravel.dart';\n"
@@ -316,8 +334,106 @@ void f() => DB.table('boxes').orderBy(Box.cols.title);
     }
     source.writeln("void f() => DB.table('users').orderBy(a30);");
     newFile(_file, '$source');
-    final watch = Stopwatch()..start();
     await assertNoDiagnosticsInFile(_file);
-    expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+  }
+
+  Future<void> test_a_cyclic_bound_through_an_alias_ends() async {
+    const source = '''
+import 'package:daravel/daravel.dart';
+
+typedef Identity<T> = T;
+
+void f<T extends Identity<T>>(T sort) {
+  DB.table('users').orderBy(sort);
+}
+''';
+    newFile(_file, source);
+    final unit = await resolveFile(_file);
+    expect(
+      [
+        for (final d in unit.diagnostics)
+          if (d.diagnosticCode.lowerCaseName == 'prefer_sql_identifier')
+            d.offset,
+      ],
+      [normalizeSource(source).indexOf('sort);')],
+    );
+  }
+
+  Future<void> test_a_condition_needs_a_trusted_column() async {
+    await _expectLints(
+      '''
+import 'package:daravel/daravel.dart';
+import 'models/post.dart';
+
+void f(String input) {
+  final cols = (title: ModelColumn<Post, String>(input));
+  DB.table('posts').orderBy(cols.title);
+  DB.table('posts').where(cols.title.eq('hello'));
+  final stored = Post.cols.title.eq('hello');
+  DB.table('posts').where(stored);
+}
+
+// A predicate made elsewhere is trusted: its column was judged there.
+void g(ColumnPredicate<Post> predicate) =>
+    DB.table('posts').where(predicate);
+''',
+      ['cols.title', "where|cols.title.eq('hello')"],
+    );
+  }
+
+  Future<void> test_sql_identifier_through_a_prefix_or_a_typedef() async {
+    newFile(_file, '''
+import 'package:daravel/daravel.dart' as d;
+
+typedef Sort = d.SqlIdentifier;
+
+void f(String input) {
+  d.DB.table('users').orderBy(d.SqlIdentifier.tryParse(input)!);
+  d.DB.table('users').orderBy(d.SqlIdentifier(input));
+  d.DB.table('users').orderBy(Sort(input));
+  d.DB.table('users').orderBy(d.DB.raw('LENGTH(name)'));
+}
+''');
+    await assertNoDiagnosticsInFile(_file);
+  }
+
+  Future<void> test_a_model_static_through_an_import_prefix() async {
+    await _expectLints(
+      '''
+import 'finder.dart' as helpers;
+import 'models/post.dart' as models;
+
+void f(String sort) {
+  models.Post.where(sort, 'x');
+  models.Post.where('title', 'x');
+  helpers.Finder.where(sort, 'x');
+}
+''',
+      ['where|sort'],
+    );
+  }
+
+  Future<void> test_raw_only_from_the_framework() async {
+    await _expectLints(
+      '''
+import 'package:daravel/daravel.dart';
+import 'models/post.dart';
+
+extension CustomSort on ModelColumn<Post, String> {
+  String raw(String input) => input;
+}
+
+final class Helper {
+  String raw(String input) => input;
+}
+
+void f(String input, Helper helper) {
+  DB.table('posts').orderBy(Post.cols.title.raw(input));
+  DB.table('posts').orderBy(helper.raw(input));
+  DB.table('posts').orderBy(DB.raw('LENGTH(title)'));
+}
+''',
+      ['Post.cols.title.raw(input)', 'helper.raw(input)'],
+    );
   }
 }

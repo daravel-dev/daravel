@@ -31,6 +31,7 @@ import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'src/column_conditions.dart';
+import 'src/column_judge_work.dart';
 import 'src/ignore_comments.dart';
 import 'src/lint_fix.dart';
 import 'src/model_columns.dart';
@@ -894,8 +895,15 @@ final class PreferSqlIdentifier extends LintRule {
           final method = node.methodName.name;
           final positions = columnArguments[method];
           final target = node.realTarget;
-          final modelStatic =
-              target is SimpleIdentifier && modelClasses.contains(target.name);
+          // `Region.where(sort)`, or `models.Region.where(sort)` through an
+          // import prefix.
+          final modelStatic = switch (target) {
+            SimpleIdentifier(:final name) => modelClasses.contains(name),
+            PrefixedIdentifier(:final prefix, :final identifier) =>
+              modelClasses.contains(identifier.name) &&
+                  columns.isImportPrefix(prefix),
+            _ => false,
+          };
           if (positions == null ||
               !(modelStatic ||
                   NoSqlStringInterpolation._isDbReceiver(target)) ||
@@ -938,13 +946,6 @@ final class PreferSqlIdentifier extends LintRule {
     }
     return regions;
   }
-
-  /// `SqlIdentifier(x)` or `SqlIdentifier.tryParse(x)`.
-  static bool _isSqlIdentifier(String method, Expression? target) =>
-      (target == null && method == 'SqlIdentifier') ||
-      (target is SimpleIdentifier &&
-          target.name == 'SqlIdentifier' &&
-          method == 'tryParse');
 }
 
 /// Judges the column arguments of one unit for [PreferSqlIdentifier]. A
@@ -990,24 +991,35 @@ final class _ColumnJudge {
   /// `const`, a `SqlIdentifier`, a typed column, or a choice between them.
   bool accepted(Expression column) => switch (column) {
     ParenthesizedExpression(:final expression) => accepted(expression),
-    // A typed column, its name, or a condition on it.
+    // A typed column, or its name.
     _ when typedColumn(column) => true,
     _ when typedColumnName(column) => true,
-    MethodInvocation() when _isCondition(column) => true,
+    // A method on a typed column counts only as one of its conditions,
+    // never as raw SQL or anything else.
+    MethodInvocation(:final target) when _onColumn(target) => _isCondition(
+      column,
+    ),
+    // In a resolved unit, a predicate made elsewhere (a variable, a
+    // parameter, a helper's result) is trusted: only the framework makes
+    // one, and its column was judged where it was made.
+    _ when resolved && _isFrameworkType(column.staticType, 'ColumnPredicate') =>
+      true,
     // Closures (`where((q) {...})`), maps (`where({...})`) and raw SQL,
     // which `no_sql_string_interpolation` checks.
     FunctionExpression() || SetOrMapLiteral() || NullLiteral() => true,
+    // In a resolved unit, what the call makes: the framework's
+    // `SqlIdentifier` (through a prefix or a typedef too) or raw SQL.
+    MethodInvocation() || InstanceCreationExpression() when resolved =>
+      _isFrameworkType(column.staticType, 'SqlIdentifier') ||
+          _isFrameworkType(column.staticType, 'RawExpression'),
     MethodInvocation(:final methodName, :final target) =>
-      (PreferSqlIdentifier._isSqlIdentifier(methodName.name, target) &&
-              _madeSqlIdentifier(column)) ||
+      _parsedSqlIdentifier(methodName.name, target) ||
           methodName.name == 'raw' ||
           methodName.name == 'RawExpression',
-    InstanceCreationExpression(:final constructorName) =>
-      switch (constructorName.type.name.lexeme) {
-        'SqlIdentifier' => _madeSqlIdentifier(column),
-        'RawExpression' => true,
-        _ => false,
-      },
+    InstanceCreationExpression(:final constructorName) => const {
+      'SqlIdentifier',
+      'RawExpression',
+    }.contains(constructorName.type.name.lexeme),
     PostfixExpression(:final operand) => accepted(operand),
     // A choice between accepted names is a whitelist:
     // `sort == 'name' ? 'name' : 'id'`, `switch (sort) {...}`.
@@ -1031,31 +1043,11 @@ final class _ColumnJudge {
   /// UpperCamelCase name that nothing in scope declares (after an import
   /// prefix, if any).
   bool typedColumn(Expression? expression) {
-    final SimpleIdentifier cols;
-    final Expression? owner;
-    switch (expression) {
-      case PropertyAccess(
-            target: PrefixedIdentifier(:final prefix, :final identifier),
-          )
-          when identifier.name == 'cols':
-        cols = identifier;
-        owner = prefix;
-      case PropertyAccess(
-            target: PropertyAccess(target: final target?, :final propertyName),
-          )
-          when propertyName.name == 'cols':
-        cols = propertyName;
-        owner = target;
-      case PropertyAccess(:final SimpleIdentifier target)
-          when target.name == 'cols':
-        cols = target;
-        owner = null;
-      case PrefixedIdentifier(:final prefix) when prefix.name == 'cols':
-        cols = prefix;
-        owner = null;
-      default:
-        return false;
+    final access = _colsAccess(expression);
+    if (access == null) {
+      return false;
     }
+    final (cols, owner) = access;
     if (resolved) {
       // A const field is a static one.
       final field = _variableOf(cols);
@@ -1072,13 +1064,65 @@ final class _ColumnJudge {
             ? _isUpperCamelCase(name)
             : _isStaticConst(_memberOf(declared, 'cols'));
       case PrefixedIdentifier(:final prefix, :final identifier):
-        return _importPrefixes.contains(prefix.name) &&
-            _declarationOf(prefix.name, prefix) == null &&
-            _isUpperCamelCase(identifier.name);
+        return isImportPrefix(prefix) && _isUpperCamelCase(identifier.name);
       default:
         return false;
     }
   }
+
+  /// The `cols` of a column access shaped like a typed column (`X.cols.c`,
+  /// `p.X.cols.c`, `cols.c`) and what holds it (`null` for a bare `cols`),
+  /// whether or not that holder is trusted.
+  static (SimpleIdentifier, Expression?)? _colsAccess(Expression? expression) =>
+      switch (expression) {
+        PropertyAccess(
+          target: PrefixedIdentifier(:final prefix, :final identifier),
+        )
+            when identifier.name == 'cols' =>
+          (identifier, prefix),
+        PropertyAccess(
+          target: PropertyAccess(target: final target?, :final propertyName),
+        )
+            when propertyName.name == 'cols' =>
+          (propertyName, target),
+        PropertyAccess(:final SimpleIdentifier target)
+            when target.name == 'cols' =>
+          (target, null),
+        PrefixedIdentifier(:final prefix) when prefix.name == 'cols' => (
+          prefix,
+          null,
+        ),
+        _ => null,
+      };
+
+  /// Whether [target] is a column, trusted or not: in a resolved unit one
+  /// typed the framework's `ModelColumn`, in a parsed one shaped so.
+  bool _onColumn(Expression? target) => resolved
+      ? _isFrameworkType(target?.staticType, 'ModelColumn')
+      : _colsAccess(target) != null;
+
+  /// Whether [name] is the prefix of one of the unit's imports, not hidden
+  /// by a declaration in scope.
+  bool isImportPrefix(SimpleIdentifier name) => resolved
+      ? name.element is PrefixElement
+      : _importPrefixes.contains(name.name) &&
+            _declarationOf(name.name, name) == null;
+
+  /// `SqlIdentifier(x)` or `SqlIdentifier.tryParse(x)` in a parsed unit,
+  /// also through an import prefix (`d.SqlIdentifier(x)`).
+  bool _parsedSqlIdentifier(String method, Expression? target) =>
+      switch (target) {
+        null => method == 'SqlIdentifier',
+        SimpleIdentifier(name: 'SqlIdentifier') => method == 'tryParse',
+        SimpleIdentifier() =>
+          method == 'SqlIdentifier' && isImportPrefix(target),
+        PrefixedIdentifier(
+          :final prefix,
+          identifier: SimpleIdentifier(name: 'SqlIdentifier'),
+        ) =>
+          method == 'tryParse' && isImportPrefix(prefix),
+        _ => false,
+      };
 
   /// `User.cols.email.name`, or `cols.email.name` inside the model: the
   /// typed column's name, which `whereIn`, `whereNull` and the like take
@@ -1088,19 +1132,14 @@ final class _ColumnJudge {
       expression.propertyName.name == 'name' &&
       typedColumn(expression.target);
 
-  /// A condition on a typed column (`User.cols.age.gte(18)`): in a resolved
-  /// unit a call that gives the framework's `ColumnPredicate`, which only
-  /// the framework makes; in a parsed one a known condition of a typed
-  /// column, not any method on it.
-  bool _isCondition(MethodInvocation call) => resolved
-      ? _isFrameworkType(call.staticType, 'ColumnPredicate')
-      : typedColumnConditions.contains(call.methodName.name) &&
-            typedColumn(call.target);
-
-  /// `SqlIdentifier(x)` or `SqlIdentifier.tryParse(x)`: in a resolved unit
-  /// it must make the framework's `SqlIdentifier`.
-  bool _madeSqlIdentifier(Expression call) =>
-      !resolved || _isFrameworkType(call.staticType, 'SqlIdentifier');
+  /// A condition on a trusted typed column (`User.cols.age.gte(18)`): in a
+  /// resolved unit a call that gives the framework's `ColumnPredicate`, in
+  /// a parsed one a known condition, not any method on it.
+  bool _isCondition(MethodInvocation call) =>
+      typedColumn(call.target) &&
+      (resolved
+          ? _isFrameworkType(call.staticType, 'ColumnPredicate')
+          : typedColumnConditions.contains(call.methodName.name));
 
   /// A `const` (for interpolation into a column name).
   bool _constant(Identifier name) => resolved
@@ -1147,10 +1186,17 @@ final class _ColumnJudge {
   /// [name]: a class of that name elsewhere does not count, nor does an
   /// unresolved type.
   static bool _isFrameworkType(DartType? type, String name) {
-    if (type is TypeParameterType) {
-      return _isFrameworkType(type.bound, name);
+    // Invalid code can make a bound loop (through an alias the analyzer
+    // does not untangle): a bound seen twice is no type.
+    final seen = <TypeParameterElement>{};
+    var walked = type;
+    while (walked is TypeParameterType) {
+      if (!seen.add(walked.element)) {
+        return false;
+      }
+      walked = walked.bound;
     }
-    final element = type?.element;
+    final element = walked?.element;
     if (element is! InterfaceElement) {
       return false;
     }
@@ -1202,10 +1248,25 @@ final class _ColumnJudge {
       case SimpleIdentifier():
         return _declarationOf(name.name, name);
       case PrefixedIdentifier(:final prefix, :final identifier):
-        // Only a static member compiles when read through the class; a
-        // prefix that is no class has no members.
+        // A class's member (only a static one compiles read through the
+        // class), or a member of the class a variable is declared with
+        // (`Options options` → `options.sort`) when the file declares it.
         final owner = _declarationOf(prefix.name, prefix);
-        return owner == null ? null : _memberOf(owner, identifier.name);
+        final type = switch (owner) {
+          VariableDeclaration(:final VariableDeclarationList parent) =>
+            parent.type,
+          FormalParameter(:final type) ||
+          DeclaredIdentifier(:final type) => type,
+          _ => null,
+        };
+        return switch (type) {
+          NamedType(importPrefix: null, :final name) => _memberOf(
+            _declarationOf(name.lexeme, type),
+            identifier.name,
+          ),
+          _ when owner != null => _memberOf(owner, identifier.name),
+          _ => null,
+        };
       case PropertyAccess(target: ThisExpression(), :final propertyName):
         return _memberOf(_enclosingClass(name), propertyName.name);
       default:
@@ -1254,10 +1315,15 @@ final class _ColumnJudge {
           when child == caseClause || child == node.thenElement =>
         _ScopePart.all,
       // `this.x` and `super.x` are in scope in the initializers only.
-      ConstructorDeclaration(:final initializers) =>
-        child is ConstructorInitializer && initializers.contains(child)
+      ConstructorDeclaration() || PrimaryConstructorBody() =>
+        child is ConstructorInitializer
             ? _ScopePart.initializers
             : _ScopePart.all,
+      // A non-static, non-late field initializer sees the primary
+      // constructor's parameters, as its initializers do.
+      FieldDeclaration(isStatic: false, :final fields)
+          when !fields.isLate && _primaryConstructorOf(node) != null =>
+        _ScopePart.initializers,
       // A for-in's iterable is outside its variables; a for's condition
       // and updaters are inside.
       ForStatement(:final forLoopParts, :final body)
@@ -1271,8 +1337,28 @@ final class _ColumnJudge {
     if (part == null) {
       return null;
     }
-    return _scopes[(node, part)] ??= _declaredIn(node, part);
+    // A primary constructor's body and the fields see its parameters.
+    final scope = switch (node) {
+      PrimaryConstructorBody(:final declaration) => declaration,
+      FieldDeclaration() => _primaryConstructorOf(node),
+      _ => node,
+    };
+    if (scope == null) {
+      return null;
+    }
+    return _scopes[(scope, part)] ??= _declaredIn(scope, part);
   }
+
+  /// The primary constructor of the class [member] is in, if any.
+  static PrimaryConstructorDeclaration? _primaryConstructorOf(AstNode member) =>
+      switch (member.parent?.parent) {
+        ClassDeclaration(:final PrimaryConstructorDeclaration namePart) ||
+        EnumDeclaration(:final PrimaryConstructorDeclaration namePart) ||
+        ExtensionTypeDeclaration(
+          :final PrimaryConstructorDeclaration namePart,
+        ) => namePart,
+        _ => null,
+      };
 
   /// Whether [child] is a for's [parts] whose condition and updaters see
   /// its variables (a for-in's iterable does not).
@@ -1286,6 +1372,7 @@ final class _ColumnJudge {
     final names = <String, AstNode>{};
     void add(Token? name, AstNode declaration) {
       if (name != null) {
+        ColumnJudgeWork.names++;
         names.putIfAbsent(name.lexeme, () => declaration);
       }
     }
@@ -1340,7 +1427,8 @@ final class _ColumnJudge {
       case FunctionExpression(parameters: final list) ||
           MethodDeclaration(parameters: final list):
         parameters(list);
-      case ConstructorDeclaration(parameters: final list):
+      case ConstructorDeclaration(parameters: final list) ||
+          PrimaryConstructorDeclaration(formalParameters: final list):
         parameters(list, initializing: part == _ScopePart.initializers);
       case ForStatement(:final forLoopParts) || ForElement(:final forLoopParts):
         switch (forLoopParts) {
@@ -1371,6 +1459,9 @@ final class _ColumnJudge {
           switch (declaration) {
             case TopLevelVariableDeclaration(variables: final list):
               variables(list);
+            // A setter is no name to read: a getter of that name is.
+            case FunctionDeclaration(isSetter: true):
+              break;
             case FunctionDeclaration(:final name) ||
                 MixinDeclaration(:final name) ||
                 TypeAlias(:final name):
@@ -1394,8 +1485,11 @@ final class _ColumnJudge {
   /// declares.
   Map<String, AstNode> _membersOf(AstNode declaration) {
     final names = <String, AstNode>{};
-    void add(Token name, AstNode member) =>
-        names.putIfAbsent(name.lexeme, () => member);
+    void add(Token name, AstNode member) {
+      ColumnJudgeWork.names++;
+      names.putIfAbsent(name.lexeme, () => member);
+    }
+
     final (members, constants, namePart) = switch (declaration) {
       ClassDeclaration(:final body, :final namePart) => (
         body.members,
@@ -1422,6 +1516,9 @@ final class _ColumnJudge {
           for (final variable in fields.variables) {
             add(variable.name, variable);
           }
+        // A setter is no name to read: a getter of that name is.
+        case MethodDeclaration(isSetter: true):
+          break;
         case MethodDeclaration(:final name):
           add(name, member);
         default:
@@ -1490,6 +1587,7 @@ final class _ColumnJudge {
       return false;
     }
     try {
+      ColumnJudgeWork.judgments++;
       return _judged[declaration] = judge();
     } finally {
       _judging.remove(declaration);

@@ -7,6 +7,7 @@ const Map<String, String> daravelPackage = {
   'lib/daravel.dart': '''
 export 'src/database/orm/model.dart';
 export 'src/database/orm/typed_columns.dart';
+export 'src/database/query/query_ast.dart';
 export 'src/database/query/query_builder.dart';
 export 'src/database/query/sql_types.dart';
 ''',
@@ -31,7 +32,15 @@ extension ComparableColumnConditions<M extends Model, V extends Comparable<Objec
   ColumnPredicate<M> gte(V value) => ColumnPredicate<M>._(name);
 }
 ''',
+  'lib/src/database/query/query_ast.dart': '''
+final class RawExpression {
+  RawExpression(this.sql);
+  final String sql;
+}
+''',
   'lib/src/database/query/query_builder.dart': '''
+import 'query_ast.dart';
+
 class Query {
   Query orderBy(Object column) => this;
   Query where(Object column, [Object? value]) => this;
@@ -41,6 +50,7 @@ class Query {
 
 abstract final class DB {
   static Query table(String name) => Query();
+  static RawExpression raw(String sql) => RawExpression(sql);
 }
 ''',
   'lib/src/database/query/sql_types.dart': '''
