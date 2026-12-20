@@ -145,10 +145,19 @@ final class Role extends Model {
         _missing(guardName, RoleDoesNotExist.withId(id, guardName));
   }
 
-  /// The role [name], created when missing.
+  /// The role [name], created when missing: with `PERMISSION_TEAMS` on,
+  /// looked up from, and made in, the team current when it is called.
   static Future<Role> findOrCreate(String name, {String? guard}) async {
-    final guardName = guard ?? PermissionRegistrar.current.config.guard;
-    return await _find(name, guardName) ?? create(name, guard: guardName);
+    final registrar = PermissionRegistrar.current;
+    final guardName = guard ?? registrar.config.guard;
+    final team = registrar.teams ? registrar.getPermissionsTeamId() : null;
+    return await _find(name, guardName, owner: _Owner(team)) ??
+        await create(
+          name,
+          guard: guardName,
+          team: team,
+          global: registrar.teams && team == null,
+        );
   }
 
   /// The permission names this role grants.

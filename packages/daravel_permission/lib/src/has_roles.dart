@@ -30,8 +30,20 @@ base mixin HasRoles on Model {
       key ??
       (throw StateError('Save the $runtimeType before giving it roles.'));
 
-  Future<Access> _access([String? guard]) =>
-      PermissionRegistrar.current.accessOf(_type, _id, guard ?? guardName);
+  Future<Access> _access(String? guard, Object? team) => PermissionRegistrar
+      .current
+      .accessOf(_type, _id, guard ?? guardName, team: team);
+
+  /// The team a check looks in: [team] when given, else the current one,
+  /// read once when the check is called, so that a team set while it runs
+  /// changes none of it ([PermissionRegistrar.currentTeam]).
+  static Object? _checkTeam(Object? team) {
+    if (!identical(team, PermissionRegistrar.currentTeam)) {
+      return team;
+    }
+    final registrar = PermissionRegistrar.current;
+    return registrar.teams ? registrar.getPermissionsTeamId() : null;
+  }
 
   /// The team of a change made now: with `PERMISSION_TEAMS` on, the
   /// current team, which must be set ([PermissionRegistrar.assignmentTeam]),
@@ -161,37 +173,60 @@ base mixin HasRoles on Model {
         for (final name in '$item'.split('|')) _Wanted.name(name.trim()),
   ];
 
-  Future<List<HeldRole>> _held(String? guard) =>
-      PermissionRegistrar.current.heldRoles(_type, _id, guard ?? guardName);
+  Future<List<HeldRole>> _held(String? guard, Object? team) =>
+      PermissionRegistrar.current.heldRoles(
+        _type,
+        _id,
+        guard ?? guardName,
+        team: _checkTeam(team),
+      );
 
   /// Whether this model has any of [roles] (a name, `'a|b'`, a [Role], an
-  /// id, or a list).
-  Future<bool> hasRole(Object roles, {String? guard}) async {
-    final held = await _held(guard);
+  /// id, or a list). With `PERMISSION_TEAMS` on, in [team], the current
+  /// team unless given (null for none); so for every check below.
+  Future<bool> hasRole(
+    Object roles, {
+    String? guard,
+    Object? team = PermissionRegistrar.currentTeam,
+  }) async {
+    final held = await _held(guard, team);
     return _wanted(roles).any((w) => held.any(w.matches));
   }
 
   /// Whether the user has any of [roles].
-  Future<bool> hasAnyRole(Object roles, {String? guard}) =>
-      hasRole(roles, guard: guard);
+  Future<bool> hasAnyRole(
+    Object roles, {
+    String? guard,
+    Object? team = PermissionRegistrar.currentTeam,
+  }) => hasRole(roles, guard: guard, team: team);
 
   /// Whether the user has every one of [roles].
-  Future<bool> hasAllRoles(Object roles, {String? guard}) async {
-    final held = await _held(guard);
+  Future<bool> hasAllRoles(
+    Object roles, {
+    String? guard,
+    Object? team = PermissionRegistrar.currentTeam,
+  }) async {
+    final held = await _held(guard, team);
     return _wanted(roles).every((w) => held.any(w.matches));
   }
 
   /// Whether this model's roles are exactly [roles].
-  Future<bool> hasExactRoles(Object roles, {String? guard}) async {
-    final held = await _held(guard);
+  Future<bool> hasExactRoles(
+    Object roles, {
+    String? guard,
+    Object? team = PermissionRegistrar.currentTeam,
+  }) async {
+    final held = await _held(guard, team);
     final wanted = _wanted(roles);
     return wanted.every((w) => held.any(w.matches)) &&
         held.every((role) => wanted.any((w) => w.matches(role)));
   }
 
   /// The names of the user's roles.
-  Future<List<String>> getRoleNames({String? guard}) async =>
-      (await _access(guard)).roles.toList()..sort();
+  Future<List<String>> getRoleNames({String? guard}) async => (await _access(
+    guard,
+    _checkTeam(PermissionRegistrar.currentTeam),
+  )).roles.toList()..sort();
 
   // ---------------------------------------------------------------------
   // Direct permissions.
@@ -241,14 +276,37 @@ base mixin HasRoles on Model {
   Future<void> syncPermissions(Object permissions) async {
     final team = _changeTeam();
     final resolved = await Permission.resolve(permissions, guardName);
-    await _inTeam(
-      DB
-          .table('model_has_permissions')
-          .where('model_type', _type)
-          .where('model_id', _id),
-      'model_has_permissions',
-      team,
-    ).delete();
+    // Of this guard only: a direct permission of another guard stays.
+    final current = [
+      for (final row in await _inTeam(
+        DB
+            .table('model_has_permissions')
+            .join(
+              'permissions',
+              'permissions.id',
+              '=',
+              'model_has_permissions.permission_id',
+            )
+            .where('model_has_permissions.model_type', _type)
+            .where('model_has_permissions.model_id', _id)
+            .where('permissions.guard_name', guardName)
+            .select(['permissions.id']),
+        'model_has_permissions',
+        team,
+      ).get())
+        row['id'],
+    ];
+    if (current.isNotEmpty) {
+      await _inTeam(
+        DB
+            .table('model_has_permissions')
+            .where('model_type', _type)
+            .where('model_id', _id)
+            .whereIn('permission_id', current),
+        'model_has_permissions',
+        team,
+      ).delete();
+    }
     await _give(resolved, team);
   }
 
@@ -256,10 +314,14 @@ base mixin HasRoles on Model {
   /// `PERMISSION_WILDCARD`, also through `posts.*`). Throws
   /// [PermissionDoesNotExist] for a permission no one could have, as Spatie
   /// does; [checkPermissionTo] answers `false` instead.
-  Future<bool> hasPermissionTo(String permission, {String? guard}) async {
+  Future<bool> hasPermissionTo(
+    String permission, {
+    String? guard,
+    Object? team = PermissionRegistrar.currentTeam,
+  }) async {
     final registrar = PermissionRegistrar.current;
     final guardName = guard ?? this.guardName;
-    final granted = (await _access(guardName)).permissions;
+    final granted = (await _access(guardName, _checkTeam(team))).permissions;
     if (registrar.config.wildcard) {
       return PermissionRegistrar.implies(granted, permission);
     }
@@ -273,28 +335,41 @@ base mixin HasRoles on Model {
   }
 
   /// Whether the user has [permission]; throws when it does not exist.
-  Future<bool> checkPermissionTo(String permission, {String? guard}) async {
+  Future<bool> checkPermissionTo(
+    String permission, {
+    String? guard,
+    Object? team = PermissionRegistrar.currentTeam,
+  }) async {
     try {
-      return await hasPermissionTo(permission, guard: guard);
+      return await hasPermissionTo(permission, guard: guard, team: team);
     } on PermissionDoesNotExist {
       return false;
     }
   }
 
-  /// Whether the user has any of [permissions].
-  Future<bool> hasAnyPermission(List<String> permissions) async {
+  /// Whether the user has any of [permissions], all looked up in one team.
+  Future<bool> hasAnyPermission(
+    List<String> permissions, {
+    Object? team = PermissionRegistrar.currentTeam,
+  }) async {
+    final checked = _checkTeam(team);
     for (final permission in permissions) {
-      if (await checkPermissionTo(permission)) {
+      if (await checkPermissionTo(permission, team: checked)) {
         return true;
       }
     }
     return false;
   }
 
-  /// Whether the user has every one of [permissions].
-  Future<bool> hasAllPermissions(List<String> permissions) async {
+  /// Whether the user has every one of [permissions], all looked up in one
+  /// team.
+  Future<bool> hasAllPermissions(
+    List<String> permissions, {
+    Object? team = PermissionRegistrar.currentTeam,
+  }) async {
+    final checked = _checkTeam(team);
     for (final permission in permissions) {
-      if (!await checkPermissionTo(permission)) {
+      if (!await checkPermissionTo(permission, team: checked)) {
         return false;
       }
     }
@@ -323,7 +398,10 @@ base mixin HasRoles on Model {
 
   /// Every permission name this model has, directly or through roles.
   Future<List<String>> getAllPermissions({String? guard}) async =>
-      (await _access(guard)).permissions.toList()..sort();
+      (await _access(
+        guard,
+        _checkTeam(PermissionRegistrar.currentTeam),
+      )).permissions.toList()..sort();
 
   /// The names of the user's permissions, through roles too.
   Future<List<String>> getPermissionNames({String? guard}) =>

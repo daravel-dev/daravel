@@ -384,29 +384,88 @@ final class AddPermissionTeamFields extends Migration {
         'run it again.',
       );
     }
-    // A run stopped after the rename, or after the new table was made:
-    // what is left in the old table is copied, and the rows the new one
-    // has (copied, or assignments made since) are kept. The copy and the
-    // emptying are one transaction, so a stop between them leaves both
-    // as they were.
+    await _ensureIndexes(schema, pivot, team);
     final g = schema.grammar;
     final key = pivot == 'model_has_roles' ? 'role_id' : 'permission_id';
+    final parent = pivot == 'model_has_roles' ? 'roles' : 'permissions';
+    final left = await DB.table(before).count();
+    if (left > 0 && await DB.table(pivot).count() > 0) {
+      // The old rows were not copied (the copy empties the old table in
+      // the same transaction), yet the new table holds assignments: the
+      // application wrote to it since. Copying now could give back what
+      // it took away since; dropping either table loses assignments.
+      throw StateError(
+        '$before still holds $left assignment(s) to copy, and $pivot has '
+        'been written to since it was made: AddPermissionTeamFields does '
+        'not merge them, since an assignment taken away from $pivot since '
+        'would come back. Compare the two, move the rows of $before that '
+        'should stay into $pivot (with their team), empty $before, and run '
+        'it again. Nothing was changed.',
+      );
+    }
+    // The rows are copied and the old table emptied in one transaction: a
+    // stop between them leaves both as they were. A row whose role or
+    // permission was deleted since (the foreign key was dropped with the
+    // rename on MySQL) is not copied.
     final keys = [key, 'model_type', 'model_id'];
     final columns = keys.map(g.wrap).join(', ');
-    final same = [
-      for (final column in keys) 'p.${g.wrap(column)} = b.${g.wrap(column)}',
-      'p.${g.wrap(team)} = 1',
-    ].join(' AND ');
+    final exists =
+        'EXISTS (SELECT 1 FROM ${g.wrap(parent)} x WHERE '
+        'x.${g.wrap('id')} = b.${g.wrap(key)})';
     await DB.transaction(() async {
+      final orphans = (await DB.select(
+        'SELECT COUNT(*) AS n FROM ${g.wrap(before)} b WHERE NOT $exists',
+      )).first['n'];
+      if ('$orphans' != '0') {
+        Log.warning(
+          'AddPermissionTeamFields: $orphans row(s) of $before name a '
+          '$key that $parent no longer has; they are not copied.',
+        );
+      }
       await DB.statement(
         'INSERT INTO ${g.wrap(pivot)} ($columns) '
         'SELECT ${keys.map((c) => 'b.${g.wrap(c)}').join(', ')} '
-        'FROM ${g.wrap(before)} b WHERE NOT EXISTS '
-        '(SELECT 1 FROM ${g.wrap(pivot)} p WHERE $same)',
+        'FROM ${g.wrap(before)} b WHERE $exists',
       );
       await DB.table(before).delete();
     });
     await schema.drop(before);
+  }
+
+  /// Gives [pivot] the indexes and the foreign key of its teams shape
+  /// that it lacks: a run that stopped after the `CREATE TABLE` (MySQL adds
+  /// them in statements of their own) left it without them.
+  static Future<void> _ensureIndexes(
+    SchemaBuilder schema,
+    String pivot,
+    String team,
+  ) async {
+    final key = pivot == 'model_has_roles' ? 'role_id' : 'permission_id';
+    final parent = pivot == 'model_has_roles' ? 'roles' : 'permissions';
+    final names = {
+      for (final index in await _indexes(schema, pivot)) index.name,
+    };
+    final modelIndex = '${pivot}_model_id_model_type_index';
+    final teamIndex = '${pivot}_team_foreign_key_index';
+    // SQLite keeps the foreign keys in the CREATE TABLE itself.
+    final foreign =
+        schema.grammar.dialect != .sqlite &&
+        !(await schema.getForeignKeys(pivot))
+            .any((f) => f.columns.length == 1 && f.columns.single == key);
+    if (names.contains(modelIndex) && names.contains(teamIndex) && !foreign) {
+      return;
+    }
+    await schema.table(pivot, (table) {
+      if (!names.contains(modelIndex)) {
+        table.index(['model_id', 'model_type'], name: modelIndex);
+      }
+      if (!names.contains(teamIndex)) {
+        table.index([team], name: teamIndex);
+      }
+      if (foreign) {
+        table.foreign([key]).references('id').on(parent).cascadeOnDelete();
+      }
+    });
   }
 
   /// Renames [pivot] to [before], first freeing the names its copy takes

@@ -70,11 +70,14 @@ Future<Object?> permissionGateHook(
   List<Object?> args,
 ) async {
   if (user case final HasRoles model) {
-    final superAdmin = PermissionRegistrar.current.config.superAdminRole;
-    if (superAdmin != null && await model.hasRole(superAdmin)) {
+    final registrar = PermissionRegistrar.current;
+    // Both checks in the team of the call, read once.
+    final team = registrar.teams ? registrar.getPermissionsTeamId() : null;
+    final superAdmin = registrar.config.superAdminRole;
+    if (superAdmin != null && await model.hasRole(superAdmin, team: team)) {
       return true;
     }
-    return await model.checkPermissionTo(ability) ? true : null;
+    return await model.checkPermissionTo(ability, team: team) ? true : null;
   }
   return null;
 }

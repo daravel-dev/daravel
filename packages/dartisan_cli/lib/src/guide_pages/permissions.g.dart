@@ -237,7 +237,10 @@ concurrent requests never see each other's; a queued job sets its own, as
 in Laravel. A request, job or command that set none has none (no team's
 roles), even when the isolate has one: the isolate's team, set outside any
 of them (in a test, say), is never seen inside one. `Permission.setTeamId`
-and `Permission.teamId` are the same.
+and `Permission.teamId` are the same. A team key is an integer, as the
+team columns are: a text of digits (`'12'`, from a route) is read as one,
+and any other text throws an `ArgumentError` rather than reach the
+database, which could cut `'7-west'` to `7`.
 
 - `Role.create('agent')` makes a role of the current team;
   `Role.create('admin', global: true)` a global one (a null team), which
@@ -253,17 +256,27 @@ and `Permission.teamId` are the same.
   two the database returns first.
 - `assignRole`, `givePermissionTo` and their removals and syncs change the
   current team's assignments only, the team they found when called;
-  without a team set they throw, and checks hold nothing.
+  without a team set they throw, and checks hold nothing. So does
+  `Role.findOrCreate`.
+- A check (`hasRole`, `hasAllPermissions`, the gate) looks in the team
+  current when it is called, for all it reads: a team set while it runs
+  changes none of it. `team:` checks in another team.
 - A `Role` (or an id) given to `hasRole` and its siblings is matched by
   its id: another team's `editor`, or a global `editor` that the team's
   own role of that name shadows, is not the one held. A name is matched
   among the current team's roles and the global ones.
 - What a role grants (`role_has_permissions`) is the same in every team.
-- The cache keeps each model's roles per team.
+- The cache keeps each model's roles per team. Inside a transaction,
+  checks read the database and skip the cache, and a change tells the
+  other isolates once the transaction commits: a grant rolled back is
+  never cached.
 - `permission:create-role`, `permission:assign` and `permission:revoke`
   take `--team=<key>`. `create-role --team` finds or creates that team's
   own role only, and fails without changing anything when the name is a
-  global role's; `assign` and `revoke` fail without a team.
+  global role's; `assign` and `revoke` fail without a team. `revoke`
+  fails, saying so, when the role was not assigned: a role named by a
+  team role's name is that team role, and `--id` names a role by its id
+  (a global role the team role shadows).
   `permission:show` names the team of each team role (`editor (team 2)`).
 
 The tables need the team column, `team_id` unless
@@ -293,9 +306,15 @@ on every database; their team column keeps the default of `1` that
 Spatie's migration gives it. Each step is skipped when done already, so a
 run that stopped part way (MySQL cannot roll a schema change back) is
 finished by the next; the old unique index of `roles` is found by its
-columns, whatever its name. A pivot's rows are copied, and the old table
-emptied, in one transaction, so the new table, which may already hold
-assignments made since, is never dropped. On SQLite a unique constraint
+columns, whatever its name, and a new pivot left without its indexes or
+foreign key gets them. A pivot's rows are copied, and the old table
+emptied, in one transaction, so the new table is never dropped. When the
+old table still holds rows and the new one was written to (the
+application ran between the two steps), the migration stops without
+changing anything: merging could give back an assignment taken away
+since. Move the rows that should stay by hand, empty the old table, and
+run it again. A row whose role or permission was deleted since is not
+copied, with a warning that counts them. On SQLite a unique constraint
 written inline in `CREATE TABLE roles` cannot be dropped as an index, so
 the table is rebuilt without it. The migration runs in a transaction on
 PostgreSQL only: MySQL and MariaDB commit at each schema change, and that

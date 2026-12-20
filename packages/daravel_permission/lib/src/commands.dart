@@ -154,10 +154,21 @@ abstract base class _AssignmentCommand extends DaravelCommand {
         defaultsTo: r'App\Models\User',
         help: 'The model type stored in model_has_roles.',
       )
-      ..addOption('team', help: _teamHelp);
+      ..addOption('team', help: _teamHelp)
+      ..addFlag(
+        'id',
+        negatable: false,
+        help:
+            'Read <role> as the role\'s id: a global role that a team role '
+            'of its name shadows is then named too.',
+      );
   }
 
-  Future<void> apply(String type, Object id, Role role);
+  /// Applies the change; how many assignments it added or removed.
+  Future<int> apply(String type, Object id, Role role);
+
+  /// What to say when [apply] changed nothing; null when that is fine.
+  String? unchanged(String type, Object id, Role role) => null;
 
   @override
   Future<int> run() => withApp((app) async {
@@ -173,9 +184,25 @@ abstract base class _AssignmentCommand extends DaravelCommand {
       );
       return 1;
     }
-    final role = await Role.findByName(roleName, guard: _guard(this));
-    await apply(argResults!['model'] as String, int.tryParse(id) ?? id, role);
+    final Role role;
+    if (argResults!['id'] == true) {
+      final roleId =
+          int.tryParse(roleName) ??
+          (throw UsageException('--id needs a role id, not $roleName.', usage));
+      role = await Role.findById(roleId, guard: _guard(this));
+    } else {
+      role = await Role.findByName(roleName, guard: _guard(this));
+    }
+    final type = argResults!['model'] as String;
+    final model = int.tryParse(id) ?? id;
+    final changed = await apply(type, model, role);
     await PermissionRegistrar.current.forgetCachedPermissions();
+    if (changed == 0) {
+      if (unchanged(type, model, role) case final message?) {
+        stderr.writeln(message);
+        return 1;
+      }
+    }
     stdout.writeln('Done.');
     return 0;
   });
@@ -194,7 +221,7 @@ final class PermissionAssignCommand extends _AssignmentCommand {
   String get description => 'Gives a role to a model (a user by default).';
 
   @override
-  Future<void> apply(String type, Object id, Role role) {
+  Future<int> apply(String type, Object id, Role role) {
     final registrar = PermissionRegistrar.current;
     return DB.table('model_has_roles').insertOrIgnore({
       'role_id': role.id,
@@ -218,7 +245,18 @@ final class PermissionRevokeCommand extends _AssignmentCommand {
   String get description => 'Takes a role away from a model.';
 
   @override
-  Future<void> apply(String type, Object id, Role role) {
+  String? unchanged(String type, Object id, Role role) {
+    final registrar = PermissionRegistrar.current;
+    final scope = role.teamId == null
+        ? 'global role'
+        : 'role of team ${role.teamId}';
+    return 'Role `${role.name}` (id ${role.id}, $scope) is not assigned to '
+        '$type $id${registrar.teams ? ' in team ${registrar.getPermissionsTeamId()}' : ''}. '
+        'Nothing was removed; name a role by its id with --id.';
+  }
+
+  @override
+  Future<int> apply(String type, Object id, Role role) {
     final registrar = PermissionRegistrar.current;
     final query = DB
         .table('model_has_roles')

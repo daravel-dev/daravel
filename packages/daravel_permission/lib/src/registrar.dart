@@ -21,6 +21,11 @@ typedef _Held = ({Access access, List<HeldRole> roles});
 /// keeps in an integer column) is not the absence of a team.
 typedef _CacheKey = (String type, Object id, String guard, Object? team);
 
+/// [PermissionRegistrar.currentTeam]: no team given.
+final class _CurrentTeam {
+  const _CurrentTeam();
+}
+
 /// The team set in a request's or a job's scope ([Scope]), null included.
 final class _ScopedTeam {
   const _ScopedTeam(this.id);
@@ -83,8 +88,13 @@ final class PermissionRegistrar {
   /// isolate, which no scope sees. Set it in a middleware once the tenant is known, before the
   /// `role:` and `permission:` middleware. Without
   /// [PermissionConfig.teams] it changes nothing.
+  ///
+  /// A key is an integer, as the team columns are (unsigned big integers,
+  /// as Spatie's): a text of decimal digits is read as one, and any other
+  /// value throws [ArgumentError] rather than reach the database, which
+  /// may cut `7-west` to `7`.
   void setPermissionsTeamId(Object? id) {
-    final team = id is Model ? id.key : id;
+    final team = teamKey(id is Model ? id.key : id);
     final scope = Container.currentOrNull?.currentScope;
     if (scope != null) {
       scope.put<_ScopedTeam>(_ScopedTeam(team));
@@ -102,6 +112,21 @@ final class PermissionRegistrar {
     final scope = Container.currentOrNull?.currentScope;
     return scope == null ? _isolateTeam : scope.get<_ScopedTeam>()?.id;
   }
+
+  /// [key] as a team key: null, an integer, or a text of decimal digits
+  /// read as one; anything else throws [ArgumentError].
+  static int? teamKey(Object? key) => switch (key) {
+    null => null,
+    final int id => id,
+    final String text when RegExp(r'^[0-9]{1,18}$').hasMatch(text) => int.parse(
+      text,
+    ),
+    _ => throw ArgumentError.value(
+      key,
+      'team',
+      'A team key is an integer, as the team columns are',
+    ),
+  };
 
   /// The current team for a change of the pivots, which hold a team on
   /// every row: a [StateError] when none is set.
@@ -141,10 +166,35 @@ final class PermissionRegistrar {
     return _knownVersion = await _shared().get<int>(_versionKey) ?? 0;
   }
 
+  /// Whether a transaction is open on the default connection: a change
+  /// is not committed yet.
+  static bool _inTransaction() {
+    try {
+      return DB.inTransaction;
+    } on Object {
+      return false;
+    }
+  }
+
   /// Forgets every cached role and permission, on every isolate: this one
   /// at once, the others as soon as the coordinator relays the
   /// invalidation ([listen]), and in any case within [versionCheck].
+  ///
+  /// Inside a transaction, this isolate's cache is dropped at once, and the
+  /// others are told once it commits: told before, they would read what is
+  /// committed then, without the change, and keep it. A rollback tells
+  /// nobody.
   Future<void> forgetCachedPermissions() async {
+    if (_inTransaction()) {
+      _local.clear();
+      _allPermissions.clear();
+      await DB.manager.afterCommit(_forget);
+      return;
+    }
+    await _forget();
+  }
+
+  Future<void> _forget() async {
     _local.clear();
     _allPermissions.clear();
     _knownVersion = await _shared().increment(_versionKey);
@@ -385,24 +435,50 @@ final class PermissionRegistrar {
   }
 
   /// The roles and permissions (direct and through roles) of the model
-  /// [type] / [id] for [guard].
-  Future<Access> accessOf(String type, Object id, String guard) async =>
-      (await _heldOf(type, id, guard)).access;
+  /// [type] / [id] for [guard], in [team] (the current one unless given;
+  /// null for none). Its sets cannot be changed: they are what the cache
+  /// holds.
+  Future<Access> accessOf(
+    String type,
+    Object id,
+    String guard, {
+    Object? team = currentTeam,
+  }) async => (await _heldOf(type, id, guard, team)).access;
+
+  /// The default team of a lookup ([accessOf], [heldRoles]): the current
+  /// one, read when it is called.
+  static const Object currentTeam = _CurrentTeam();
 
   /// The roles the model [type] / [id] holds for [guard], with their ids:
   /// with `PERMISSION_TEAMS` on, those given in the current team, of that
   /// team or global. A [Role] given to a check is matched by its id among
   /// them, so that another team's role of the same name, or a global one
   /// that a team's role of its name shadows, is not taken for it.
+  /// The list cannot be changed: it is what the cache holds.
   Future<List<HeldRole>> heldRoles(
     String type,
     Object id,
-    String guard,
-  ) async => (await _heldOf(type, id, guard)).roles;
+    String guard, {
+    Object? team = currentTeam,
+  }) async => (await _heldOf(type, id, guard, team)).roles;
 
-  Future<_Held> _heldOf(String type, Object id, String guard) async {
+  Future<_Held> _heldOf(
+    String type,
+    Object id,
+    String guard,
+    Object? given,
+  ) async {
     startGuardCheck(guard);
-    final team = teams ? getPermissionsTeamId() : null;
+    final team = !teams
+        ? null
+        : identical(given, currentTeam)
+        ? getPermissionsTeamId()
+        : given;
+    if (_inTransaction()) {
+      // What the transaction wrote, and may still roll back, is neither
+      // cached nor read from the cache.
+      return _load(type, id, guard, team);
+    }
     final _CacheKey key = (type, id, guard, team);
     final version = await _version();
     final now = Clock.now();
@@ -442,6 +518,16 @@ final class PermissionRegistrar {
   /// one the model lacks).
   Future<Set<String>> permissionNames(String guard) async {
     startGuardCheck(guard);
+    Future<Set<String>> load() async => Set.unmodifiable({
+      for (final row
+          in await DB.table('permissions').where('guard_name', guard).select([
+            'name',
+          ]).get())
+        '${row['name']}',
+    });
+    if (_inTransaction()) {
+      return load();
+    }
     final version = await _version();
     final now = Clock.now();
     final cached = _allPermissions[guard];
@@ -450,13 +536,7 @@ final class PermissionRegistrar {
         cached.expires.isAfter(now)) {
       return cached.names;
     }
-    final names = {
-      for (final row
-          in await DB.table('permissions').where('guard_name', guard).select([
-            'name',
-          ]).get())
-        '${row['name']}',
-    };
+    final names = await load();
     _allPermissions[guard] = (
       version: version,
       expires: now.add(config.cacheTtl),
@@ -520,15 +600,15 @@ final class PermissionRegistrar {
               .get();
     return (
       access: (
-        roles: {for (final row in roles) '${row['name']}'},
-        permissions: {
+        roles: Set.unmodifiable({for (final row in roles) '${row['name']}'}),
+        permissions: Set.unmodifiable({
           for (final row in [...direct, ...viaRoles]) '${row['name']}',
-        },
+        }),
       ),
-      roles: [
+      roles: List<HeldRole>.unmodifiable([
         for (final row in roles)
           (id: int.parse('${row['id']}'), name: '${row['name']}'),
-      ],
+      ]),
     );
   }
 

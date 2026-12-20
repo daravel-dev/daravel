@@ -1,4 +1,4 @@
-<!-- source: permissions.md sha256:ef18e36b6964 -->
+<!-- source: permissions.md sha256:5662ea805424 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -245,7 +245,10 @@ job di queue menetapkan team-nya sendiri, seperti di Laravel. Request, job,
 atau perintah yang tidak menetapkan team tidak punya team (tidak ada role
 team), meski isolate-nya punya: team milik isolate, yang ditetapkan di luar
 semua itu (misalnya di test), tidak pernah terlihat di dalamnya.
-`Permission.setTeamId` dan `Permission.teamId` sama saja.
+`Permission.setTeamId` dan `Permission.teamId` sama saja. Key team adalah
+bilangan bulat, sesuai kolom team-nya: teks berisi angka (`'12'`, dari
+route) dibaca sebagai bilangan, dan teks lain melempar `ArgumentError`
+alih-alih sampai ke database, yang bisa memotong `'7-west'` menjadi `7`.
 
 - `Role.create('agent')` membuat role milik team saat ini;
   `Role.create('admin', global: true)` membuat role global (team null),
@@ -262,17 +265,27 @@ semua itu (misalnya di test), tidak pernah terlihat di dalamnya.
 - `assignRole`, `givePermissionTo`, beserta pencabutan dan sync-nya hanya
   mengubah pemberian di team saat ini, yaitu team yang berlaku saat
   dipanggil; tanpa team yang ditetapkan, semuanya melempar error, dan
-  pengecekan tidak menemukan apa pun.
+  pengecekan tidak menemukan apa pun. Begitu pula `Role.findOrCreate`.
+- Sebuah pengecekan (`hasRole`, `hasAllPermissions`, gate) melihat di team
+  yang berlaku saat dipanggil, untuk semua yang dibacanya: team yang
+  ditetapkan selagi berjalan tidak mengubahnya. `team:` mengecek di team
+  lain.
 - `Role` (atau id) yang diberikan ke `hasRole` dan kerabatnya dicocokkan
   dari id-nya: `editor` milik team lain, atau `editor` global yang
   tertutup oleh role team bernama sama, bukan role yang dimiliki. Nama
   dicocokkan di antara role team saat ini dan role global.
 - Isi sebuah role (`role_has_permissions`) sama di setiap team.
-- Cache menyimpan role setiap model per team.
+- Cache menyimpan role setiap model per team. Di dalam transaksi,
+  pengecekan membaca database tanpa cache, dan perubahan diberitahukan ke
+  isolate lain setelah transaksi di-commit: pemberian yang di-rollback
+  tidak pernah tersimpan di cache.
 - `permission:create-role`, `permission:assign`, dan `permission:revoke`
   menerima `--team=<key>`. `create-role --team` hanya mencari atau membuat
   role milik team itu sendiri, dan gagal tanpa mengubah apa pun bila
   namanya milik role global; `assign` dan `revoke` gagal tanpa team.
+  `revoke` gagal, dengan pesan, bila role itu tidak diberikan: nama role
+  team berarti role team itu, dan `--id` menyebut role dari id-nya (role
+  global yang tertutup oleh role team).
   `permission:show` menyebut team setiap role team (`editor (team 2)`).
 
 Tabelnya memerlukan kolom team, `team_id` kecuali
@@ -303,10 +316,16 @@ di tempat pada semua database; kolom team-nya tetap ber-default `1`, seperti
 yang diberikan migration Spatie. Setiap langkah dilewati bila sudah
 selesai, sehingga run yang berhenti di tengah (MySQL tidak bisa
 membatalkan perubahan schema) diselesaikan oleh run berikutnya; unique
-index lama di `roles` dicari dari kolomnya, apa pun namanya. Baris sebuah
-pivot disalin, dan tabel lamanya dikosongkan, dalam satu transaksi,
-sehingga tabel baru, yang mungkin sudah berisi pemberian baru, tidak
-pernah di-drop. Di SQLite, unique constraint yang ditulis inline di
+index lama di `roles` dicari dari kolomnya, apa pun namanya, dan pivot
+baru yang tertinggal tanpa index atau foreign key-nya mendapatkannya.
+Baris sebuah pivot disalin, dan tabel lamanya dikosongkan, dalam satu
+transaksi, sehingga tabel baru tidak pernah di-drop. Bila tabel lama masih
+berisi baris dan tabel baru sudah ditulisi (aplikasi berjalan di antara
+dua langkah itu), migration berhenti tanpa mengubah apa pun: menggabungkan
+keduanya bisa mengembalikan pemberian yang sudah dicabut. Pindahkan baris
+yang harus tetap secara manual, kosongkan tabel lama, lalu jalankan lagi.
+Baris yang role atau permission-nya sudah dihapus tidak disalin, dengan
+peringatan yang menyebut jumlahnya. Di SQLite, unique constraint yang ditulis inline di
 `CREATE TABLE roles` tidak bisa di-drop sebagai index, jadi tabelnya
 dibangun ulang tanpa constraint itu. Migration ini berjalan dalam
 transaksi hanya di PostgreSQL: MySQL dan MariaDB melakukan commit di
