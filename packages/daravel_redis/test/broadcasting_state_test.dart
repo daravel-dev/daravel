@@ -9,17 +9,27 @@ import 'package:test/test.dart';
 
 /// `RedisChannelState` per worker isolate (#153): a re-subscribe is not a
 /// new member, and a respawned worker forgets what its previous life left.
+/// On one server (`DARAVEL_TEST_REDIS`) and a cluster
+/// (`DARAVEL_TEST_REDIS_CLUSTER`).
 void main() {
-  final url = Platform.environment['DARAVEL_TEST_REDIS'];
-  if (url == null || url.isEmpty) {
-    test(
-      'Redis channel state (skipped: DARAVEL_TEST_REDIS not set)',
-      () {},
-      skip: true,
-    );
-    return;
+  for (final (name, variable) in [
+    ('server', 'DARAVEL_TEST_REDIS'),
+    ('cluster', 'DARAVEL_TEST_REDIS_CLUSTER'),
+  ]) {
+    final url = Platform.environment[variable];
+    if (url == null || url.isEmpty) {
+      test(
+        'Redis channel state on a $name (skipped: $variable not set)',
+        () {},
+        skip: true,
+      );
+      continue;
+    }
+    group('on a $name', () => _suite(url));
   }
+}
 
+void _suite(String url) {
   late String prefix;
   late RedisClient client;
 
@@ -165,6 +175,9 @@ void main() {
           }),
       ]);
       expect(results.where((r) => (r! as Map)['full'] == true), hasLength(11));
+      expect((await first.call('channels', {'prefix': 'presence-'}))! as Map, {
+        'presence-room': 5,
+      }, reason: 'a capped join lists its channel');
       expect((await info(first))['user_count'], 5);
       expect((await info(first))['subscription_count'], 5);
     },

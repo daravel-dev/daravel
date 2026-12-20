@@ -127,8 +127,8 @@ final class RedisChannelState implements ChannelState {
   /// the user is not a member and the channel holds the limit's number of
   /// users, else the entry written (`{1, previous entry}`).
   ///
-  /// KEYS: the channel's members, the channels. ARGV: the socket, the
-  /// user, the limit, the channel, the entry.
+  /// KEYS: the channel's members only, so it runs on a cluster. ARGV:
+  /// the socket, the user, the limit, the entry.
   static final RedisScript _joinCapped = RedisScript('''
 local users, count, member_already = {}, 0, false
 for _, raw in ipairs(redis.call('HVALS', KEYS[1])) do
@@ -147,8 +147,7 @@ if not member_already and count >= tonumber(ARGV[3]) then
   return {0}
 end
 local previous = redis.call('HGET', KEYS[1], ARGV[1])
-redis.call('HSET', KEYS[1], ARGV[1], ARGV[5])
-redis.call('SADD', KEYS[2], ARGV[4])
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[4])
 return {1, previous}
 ''');
 
@@ -178,12 +177,11 @@ return {1, previous}
           final reply =
               (await client.eval(
                     _joinCapped,
-                    keys: [_members(channel), _channels],
+                    keys: [_members(channel)],
                     args: [
                       socket,
                       userId,
                       maxMembers,
-                      channel,
                       jsonEncode({
                         's': instance,
                         'u': userId,
@@ -197,6 +195,9 @@ return {1, previous}
             return {'full': true, 'added': false, 'members': null};
           }
           previous = reply.length > 1 ? reply[1] : null;
+          // Its own command: one key per script keeps it to one slot of a
+          // cluster. Listing the channel again is harmless.
+          await client.command(['SADD', _channels, channel]);
         } else {
           previous = await client.command(['HGET', _members(channel), socket]);
           final order = (await client.command(['INCR', _sequence]))! as int;

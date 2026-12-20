@@ -226,8 +226,9 @@ final class DatabaseChannelState implements ChannelState {
           return _write(channel, socket, userId, userInfo);
         },
         connection: connection,
-        // MySQL's gap locks deadlock joins on an empty channel; each
-        // deadlock lets one through.
+        // Joins at once on MySQL and MariaDB are expected to deadlock on
+        // the gap locks of an empty channel: the server rolls one back,
+        // and the attempts run it again (each deadlock lets one through).
         attempts: 12,
       );
     }
