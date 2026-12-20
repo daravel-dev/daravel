@@ -97,8 +97,31 @@ final class McpConfig implements ConfigSection {
     'stream_poll_ms': streamPollInterval.inMilliseconds,
   };
 
-  /// The checks of `withMcp()`: impossible limits are errors, a session
-  /// store that is not shared between isolates a warning.
+  /// `MCP_SESSION_STORE` when it names a cache store of each isolate
+  /// (`memory`): a session started in one isolate is unknown to the others.
+  /// `withMcp()` registers it with `withIsolateState`, so an unset
+  /// `APP_ISOLATES` is held to one isolate for it, and a server of several
+  /// warns of it when it starts (`dartisan doctor` notes it).
+  static Iterable<IsolateScopedSetting> isolateState(
+    IsolateStateQuery query,
+  ) sync* {
+    final store =
+        query.app?.config.section<McpConfig>().sessionStore ??
+        McpConfig.fromEnv(query.env).sessionStore;
+    if (query.cacheStoreIsIsolateLocal(store)) {
+      yield (
+        setting: 'MCP_SESSION_STORE=$store',
+        advice:
+            'MCP_SESSION_STORE=$store keeps MCP sessions in each isolate: a '
+            'session started in one is unknown to the others (404). Use '
+            'process (the default), database or redis.',
+      );
+    }
+  }
+
+  /// The checks of `withMcp()`: impossible limits are errors, origins
+  /// open to any page in production a warning. A session store kept in
+  /// each isolate is [isolateState]'s.
   static Iterable<ConfigIssue> check(Env env, ConfigRepository config) sync* {
     final mcp = config.section<McpConfig>();
     if (mcp.maxBodyBytes < 1024) {
@@ -130,14 +153,6 @@ final class McpConfig implements ConfigSection {
       yield const ConfigIssue(
         ConfigIssueLevel.error,
         'MCP_SESSION_TTL and MCP_STREAM_POLL must be positive durations.',
-      );
-    }
-    if (mcp.sessionStore == 'memory' && env.integer('APP_ISOLATES', 1) > 1) {
-      yield const ConfigIssue(
-        ConfigIssueLevel.warning,
-        'MCP_SESSION_STORE=memory is per isolate: with APP_ISOLATES > 1 a '
-        'session started in one isolate is unknown to the others (404). '
-        'Use process (the default), database or redis.',
       );
     }
     if (mcp.allowedOrigins.contains('*') &&

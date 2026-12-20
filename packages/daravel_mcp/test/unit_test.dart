@@ -242,10 +242,65 @@ void main() {
         issues.where((i) => i.level == ConfigIssueLevel.error),
         hasLength(2),
       );
+      // MCP_SESSION_STORE=memory is told by the server's isolate advice
+      // (withIsolateState), not in every isolate's boot.
       expect(
-        issues.where((i) => i.level == ConfigIssueLevel.warning),
-        hasLength(2),
+        issues.where((i) => i.level == ConfigIssueLevel.warning).single.message,
+        contains('MCP_ALLOWED_ORIGINS'),
       );
+    });
+
+    group('a session store kept in each isolate', () {
+      /// The HTTP isolates of an unset APP_ISOLATES here.
+      final auto = planServerSizing(
+        isolates: null,
+        pool: null,
+        server: true,
+        hashing: 1,
+        processors: usableProcessors,
+        memory: usableMemory,
+        budget: isolateRunBudget(),
+      ).isolates;
+
+      Future<Application> served(Map<String, String> env) async {
+        final app =
+            Application.configure(basePath: Directory.systemTemp.path)
+                .withEnv({
+                  'APP_ENV': 'production',
+                  'APP_KEY': 'base64:${'A' * 43}=',
+                  'DB_CONNECTION': 'pgsql',
+                  'LOG_CHANNEL': 'null',
+                  ...env,
+                })
+                .withMcp()
+                .create()
+              ..sizeForServing();
+        await app.boot();
+        addTearDown(app.shutdown);
+        return app;
+      }
+
+      test('holds an unset APP_ISOLATES to one isolate', () async {
+        final app = await served(const {'MCP_SESSION_STORE': 'memory'});
+        expect(app.env.integer('APP_ISOLATES'), 1);
+        expect(app.serverSizing!.isolateState, ['MCP_SESSION_STORE=memory']);
+      });
+
+      test('not the default process store', () async {
+        final app = await served(const {});
+        expect(app.env.integer('APP_ISOLATES'), auto);
+        expect(app.isolateScopedSettings(), isEmpty);
+      });
+
+      test('with a number of isolates: the advice', () async {
+        final app = await served(const {
+          'MCP_SESSION_STORE': 'memory',
+          'APP_ISOLATES': '4',
+        });
+        final advice = app.isolateLocalState(4).single;
+        expect(advice.setting, 'MCP_SESSION_STORE=memory');
+        expect(advice.advice, contains('404'));
+      });
     });
   });
 

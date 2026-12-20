@@ -721,6 +721,57 @@ void main() {
         : null,
   );
 
+  group(
+    'APP_ISOLATES unset with a default connection of SQLite in memory that '
+    'only the booted application shows:',
+    () {
+      ServerProcess? process;
+      late ServerProcess server;
+
+      setUpAll(() async {
+        server = process = await ServerProcess.start(
+          script: script,
+          givenPort: true,
+          arguments: ['env'],
+          environment: {
+            'SERVED_DB_CONNECTION': 'tenant',
+            'SERVED_HASH_CONCURRENCY': '0',
+            'CACHE_STORE': 'process',
+          },
+        );
+      });
+
+      tearDownAll(() async => process?.dispose());
+
+      test('the server starts, held to one isolate after its one boot, and '
+          'says why', () async {
+        final answer = await exchange(server.port, 'GET /ok');
+        expect(answer.status, 200, reason: '$answer');
+        expect(utf8.decode(answer.body), 'ok main');
+        await logged(
+          server,
+          (record) => '${record['message']}'.startsWith(
+            'APP_ISOLATES=auto (the default): 1 HTTP isolate (SQLite: one '
+            'isolate writes; seen once booted, so the database pool and '
+            'hashing were sized for ',
+          ),
+        );
+      });
+    },
+    skip:
+        planServerSizing(
+              isolates: null,
+              pool: null,
+              server: true,
+              processors: usableProcessors,
+              memory: usableMemory,
+              budget: 16,
+            ).isolates ==
+            1
+        ? 'auto is one isolate here anyway'
+        : null,
+  );
+
   group('APP_ISOLATES=auto with two processes given by serveWith:', () {
     ServerProcess? process;
     late ServerProcess server;

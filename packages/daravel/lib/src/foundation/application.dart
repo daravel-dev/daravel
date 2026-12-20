@@ -102,6 +102,7 @@ import 'url_redaction.dart';
 part 'cache_jwt_denylist.dart';
 part 'cache_rate_limit_store.dart';
 part 'embedded_workers.dart';
+part 'isolate_state.dart';
 
 final class _RoutingConfig {
   const _RoutingConfig({
@@ -268,11 +269,15 @@ final class Application {
   List<String>? _sizingVmArguments;
 
   /// Holds the number `APP_ISOLATES=auto` (or an unset one) chose to 1,
-  /// once booted, for the settings of [isolateScopedSettings] that the
-  /// environment did not show before boot (a store of
-  /// [ApplicationBuilder.withCacheStore] or of a provider whose scope is
-  /// the isolate), and returns them; empty when it chose one isolate, when
-  /// `APP_ISOLATES` is a number, when there are none, and when called
+  /// once booted, for what the environment did not show before boot, and
+  /// returns the settings that hold it: those of [isolateScopedSettings]
+  /// (a store of [ApplicationBuilder.withCacheStore] or of a provider
+  /// whose scope is the isolate, a setting of a package's
+  /// [ApplicationBuilder.withIsolateState]), and `DB_CONNECTION` when the
+  /// default connection is SQLite only in the configuration
+  /// ([ApplicationBuilder.withDatabaseConnection] or
+  /// [ApplicationBuilder.withConfig]); empty when it chose one isolate,
+  /// when `APP_ISOLATES` is a number, when there are none, and when called
   /// again. [serverSizing] is then the held plan
   /// ([ServerSizing.heldAfterBoot]): the server runs one isolate, while
   /// what was sized at boot (the pool, hashing, the `APP_ISOLATES` of
@@ -292,22 +297,32 @@ final class Application {
         sizing.sizedFor != null) {
       return const [];
     }
-    final missed = isolateScopedSettings();
+    final db = config.section<DatabaseConfig>();
+    final sqlite =
+        !sizing.sqlite &&
+        db.connections[db.defaultConnection]?.driver == 'sqlite';
+    final missed = [
+      if (sqlite) 'DB_CONNECTION=${db.defaultConnection}',
+      ...isolateScopedSettings(),
+    ];
     if (missed.isNotEmpty) {
-      _serverSizing = sizing.heldAfterBoot(missed);
+      _serverSizing = sizing.heldAfterBoot(missed, sqlite: sqlite);
     }
     return missed;
   }
 
-  /// The settings among `CACHE_STORE`, `CACHE_LIMITER`, `QUEUE_CONNECTION`
-  /// and `QUEUE_UNIQUE_LOCK_STORE` whose store or queue keeps its state in
-  /// each isolate, as the [StateScope] of what they name says once booted
-  /// (`CACHE_STORE=memory`, or a store of
+  /// The settings whose store, queue or state is kept in each isolate, as
+  /// the booted application shows them: those of [isolateLocalState]
+  /// (`CACHE_STORE`, `CACHE_LIMITER`, `PENNANT_STORE=array` and the
+  /// settings of [ApplicationBuilder.withIsolateState]), and
+  /// `QUEUE_CONNECTION` and `QUEUE_UNIQUE_LOCK_STORE` (the values or the
+  /// locks of the store it names: unique jobs, the scheduler's overlap
+  /// locks and the queue's signals), as the [StateScope] of what they
+  /// name says (`CACHE_STORE=memory`, or a store of
   /// [ApplicationBuilder.withCacheStore] whose scope is the isolate). Each
   /// is held to one isolate by `APP_ISOLATES=auto`: the environment shows
   /// the built-in stores before boot, and [holdForIsolateState] the
-  /// others.
-  /// A store or connection that cannot be built is not named.
+  /// others. A store or connection that cannot be built is not named.
   List<String> isolateScopedSettings() {
     final queue = config.section<QueueConfig>();
     bool isolate(StateScope? Function() scope) {
@@ -327,15 +342,79 @@ final class Application {
         return driver is SyncQueue ? null : driver.scope;
       }))
         'QUEUE_CONNECTION=${queue.defaultConnection}',
-      if (isolate(
-        () => container.make<CacheManager>().store(queue.uniqueLockStore).scope,
-      ))
+      if (_bootedStoreIsIsolateLocal(queue.uniqueLockStore, locks: true))
         'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
     ];
   }
 
-  /// The settings of [read] whose built-in store or queue keeps its state
-  /// in each isolate (`memory`, `array`), before boot: a name that
+  /// Whether the cache store [name] (the default store when null) keeps
+  /// its values in each isolate, or with [locks] its values or its locks
+  /// (the lock store of [CacheManager.extend]), as the booted application
+  /// builds it. One that cannot be built is not.
+  bool _bootedStoreIsIsolateLocal(String? name, {bool locks = false}) {
+    try {
+      final repository = container.make<CacheManager>().store(name);
+      return repository.store.scope == StateScope.isolate ||
+          (locks &&
+              (repository.lockStore ?? repository.store).scope ==
+                  StateScope.isolate);
+    } on Object {
+      return false;
+    }
+  }
+
+  /// The settings of [ApplicationBuilder.withIsolateState], asked with
+  /// [env] before boot ([booted] false) or of the booted application. A
+  /// check that throws names nothing.
+  List<IsolateScopedSetting> _packageIsolateState(
+    Env env, {
+    required bool booted,
+  }) {
+    final query = IsolateStateQuery._(
+      env,
+      booted ? this : null,
+      booted
+          ? (store, locks) => _bootedStoreIsIsolateLocal(store, locks: locks)
+          : (store, _) => _builtInIsolateStore(
+              store ?? CacheConfig.fromEnv(env).defaultStore,
+            ),
+    );
+    return [
+      for (final check in _builder._isolateStateChecks)
+        ...() {
+          try {
+            return check(query).toList();
+          } on Object {
+            return const <IsolateScopedSetting>[];
+          }
+        }(),
+    ];
+  }
+
+  /// Whether [name] is the built-in `memory` store (`array` too, unless a
+  /// store has that name), which keeps its state in each isolate, rather
+  /// than a store of [ApplicationBuilder.withCacheStore] of that name.
+  bool _builtInIsolateStore(String name) {
+    final stores = _builder._cacheStores.keys;
+    final resolved =
+        name == CacheManager.arrayStore &&
+            !stores.contains(CacheManager.arrayStore)
+        ? 'memory'
+        : name;
+    return resolved == 'memory' && !stores.contains('memory');
+  }
+
+  /// The store of features `PENNANT_STORE` names in [env]: `array` (kept
+  /// in each isolate, the default with `APP_ENV=testing`) or `database`.
+  static String _pennantStore(Env env) => env.string(
+    'PENNANT_STORE',
+    env.string('APP_ENV', 'production') == 'testing' ? 'array' : 'database',
+  );
+
+  /// The settings of [read] whose built-in store, queue or state is kept
+  /// in each isolate (`memory`, `array`, `PENNANT_STORE=array`), and those
+  /// the checks of [ApplicationBuilder.withIsolateState] name from the
+  /// environment, before boot: a name that
   /// [ApplicationBuilder.withCacheStore] or
   /// [ApplicationBuilder.withQueueDriver] registers is not the built-in
   /// one, and [isolateScopedSettings] sees it once booted. A value that
@@ -344,33 +423,29 @@ final class Application {
   List<String> _isolateScopedInEnv(Env read) {
     final CacheConfig cache;
     final QueueConfig queue;
+    final String pennant;
     try {
       cache = CacheConfig.fromEnv(read);
       queue = QueueConfig.fromEnv(read);
+      pennant = _pennantStore(read);
     } on Object {
       return const [];
     }
-    final stores = _builder._cacheStores.keys.toSet();
-    // `array` is the memory store unless a store has that name.
-    bool memory(String name) {
-      final resolved =
-          name == CacheManager.arrayStore &&
-              !stores.contains(CacheManager.arrayStore)
-          ? 'memory'
-          : name;
-      return resolved == 'memory' && !stores.contains('memory');
-    }
-
     final limiter = cache.limiter;
     return [
-      if (memory(cache.defaultStore)) 'CACHE_STORE=${cache.defaultStore}',
+      if (_builtInIsolateStore(cache.defaultStore))
+        'CACHE_STORE=${cache.defaultStore}',
       // `process` is the coordinator's, whatever store has that name.
-      if (limiter != null && memory(limiter)) 'CACHE_LIMITER=$limiter',
+      if (limiter != null && _builtInIsolateStore(limiter))
+        'CACHE_LIMITER=$limiter',
       if (queue.defaultConnection == 'memory' &&
           !_builder._queueDrivers.containsKey('memory'))
         'QUEUE_CONNECTION=memory',
-      if (memory(queue.uniqueLockStore))
+      if (_builtInIsolateStore(queue.uniqueLockStore))
         'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
+      if (pennant == 'array') 'PENNANT_STORE=array',
+      for (final kept in _packageIsolateState(read, booted: false))
+        kept.setting,
     ];
   }
 
@@ -2836,12 +2911,15 @@ final class Application {
   /// [ApplicationBuilder.withCacheStore] that is): `CACHE_STORE`, whose
   /// entries, or locks, then differ from isolate to isolate, and a
   /// `CACHE_LIMITER` that is set (unset, the coordinator counts for every
-  /// isolate). Advice, not a refusal: the server logs it as a warning when
+  /// isolate), `PENNANT_STORE=array` (the default with `APP_ENV=testing`),
+  /// whose features differ from isolate to isolate, and the settings of
+  /// the checks of [ApplicationBuilder.withIsolateState] (sessions kept in
+  /// memory). Advice, not a refusal: the server logs it as a warning when
   /// it starts and `dartisan doctor` notes it, for a number of isolates as
   /// for `APP_ISOLATES=auto`. Empty for one isolate. A
   /// `QUEUE_UNIQUE_LOCK_STORE` of one isolate is refused when the server
   /// starts, so it is not here.
-  List<({String setting, String advice})> isolateLocalState(int isolates) {
+  List<IsolateScopedSetting> isolateLocalState(int isolates) {
     if (isolates <= 1) {
       return const [];
     }
@@ -2895,7 +2973,31 @@ final class Application {
               'times its limit. Leave CACHE_LIMITER unset (the coordinator '
               'counts for every isolate) or set it to process.',
         ),
+      if (_bootedFeaturesAreIsolateLocal())
+        (
+          setting: 'PENNANT_STORE=array',
+          advice:
+              'With $isolates HTTP isolates, PENNANT_STORE=array keeps '
+              'features in each: one activated for a user in one isolate '
+              'can be inactive in another, and a random one changes '
+              'between requests. Use PENNANT_STORE=database.',
+        ),
+      for (final kept in _packageIsolateState(env, booted: true))
+        (
+          setting: kept.setting,
+          advice: 'With $isolates HTTP isolates, ${kept.advice}',
+        ),
     ];
+  }
+
+  /// Whether the features of the booted application are kept in each
+  /// isolate (`PENNANT_STORE=array`).
+  bool _bootedFeaturesAreIsolateLocal() {
+    try {
+      return container.make<FeatureManager>().store is ArrayFeatureStore;
+    } on Object {
+      return false;
+    }
   }
 
   /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
@@ -3049,8 +3151,12 @@ final class Application {
         'of their own). Use the database or redis queue.',
       );
     }
+    // Its values (the queue's signals) and its locks (unique jobs, the
+    // scheduler's overlap locks), which a lock store of
+    // CacheManager.extend can keep apart.
     final locks = container.make<CacheManager>().store(queue.uniqueLockStore);
-    if (locks.scope == StateScope.isolate) {
+    if (locks.scope == StateScope.isolate ||
+        (locks.lockStore ?? locks.store).scope == StateScope.isolate) {
       throw ConfigException(
         'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore} keeps unique-job '
         'and debounce locks in one isolate, so with $where a unique job can '
@@ -3343,6 +3449,7 @@ final class ApplicationBuilder {
   final List<void Function(Env env, ConfigRepository config)> _configFactories =
       [];
   final List<ConfigCheck> _configChecks = <ConfigCheck>[];
+  final List<IsolateStateCheck> _isolateStateChecks = <IsolateStateCheck>[];
   final List<SupervisorHook> _supervisorHooks = <SupervisorHook>[];
   LogLevel? _logLevel;
 
@@ -3362,6 +3469,17 @@ final class ApplicationBuilder {
   /// logged: the server keeps serving.
   ApplicationBuilder withSupervisorHook(SupervisorHook hook) {
     _supervisorHooks.add(hook);
+    return this;
+  }
+
+  /// Registers [check], which names the settings of a package whose state
+  /// is kept in each isolate (sessions in memory, a store of its own): a
+  /// server whose `APP_ISOLATES` is `auto` or unset is held to one
+  /// isolate for them, as for `CACHE_STORE=memory`, and one of a number
+  /// of isolates warns of them when it starts (`dartisan doctor` notes
+  /// them). See [IsolateStateQuery] for when it is asked.
+  ApplicationBuilder withIsolateState(IsolateStateCheck check) {
+    _isolateStateChecks.add(check);
     return this;
   }
 
