@@ -1641,6 +1641,233 @@ void teamTests({String? databaseUrl}) {
     });
   });
 
+  /// Boots the application of the add-teams migration over tables
+  /// [prepare] left (made by [migrated] with [env]).
+  Future<Application> upgradeAfter(
+    Future<void> Function() prepare, {
+    Map<String, String> env = const {'PERMISSION_TEAMS': 'true'},
+  }) async {
+    final before = await migrated(env: env);
+    await before.run(prepare);
+    await before.shutdown();
+    apps.remove(before);
+    return boot(
+      env: env,
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+  }
+
+  Future<String> serverVersion() async =>
+      '${(await DB.select('SELECT VERSION() AS v')).first['v']}'.toLowerCase();
+
+  test('the add-teams migration finds a global role held twice as the '
+      'database compares names: Admin and admin are one name under '
+      "MySQL's default collation", () async {
+    final after = await upgradeAfter(() async {
+      await dropGlobalUnique();
+      await insertRole('Admin');
+      await insertRole('admin');
+    });
+    final dialect = await after.run(
+      () async => (await Schema.builder()).grammar.dialect,
+    );
+    final caseBlind =
+        dialect != SqlDialect.sqlite && dialect != SqlDialect.postgres;
+    if (caseBlind) {
+      await expectLater(
+        after.run(() => App.make<Migrator>().run()),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('dmin (web): ids 1, 2'),
+          ),
+        ),
+      );
+      await after.run(() async {
+        expect(await DB.table('roles').count(), 2, reason: 'none deleted');
+      });
+    } else {
+      // Two names here, as the index takes them.
+      await after.run(() => App.make<Migrator>().run());
+      await after.run(() async {
+        await expectLater(
+          insertRole('admin'),
+          throwsA(isA<UniqueConstraintViolationException>()),
+        );
+      });
+    }
+  });
+
+  test('a name and a guard are compared as columns, not as one text: '
+      '"admin (x)" of web is not "admin" of "x) (web"', () async {
+    final after = await upgradeAfter(() async {
+      await dropGlobalUnique();
+      await insertRole('admin (x)');
+      await insertRole('admin', guard: 'x) (web');
+    });
+    await after.run(() => App.make<Migrator>().run());
+    await after.run(() async {
+      expect(
+        await indexNames('roles'),
+        contains('roles_global_name_guard_name_unique'),
+      );
+    });
+  });
+
+  test('the global role names index of roles is looked for on this roles '
+      "table: another schema's index of that name does not count "
+      '(PostgreSQL)', () async {
+    final pg = databaseUrl?.startsWith('postgres') ?? false;
+    if (!pg) {
+      markTestSkipped('PostgreSQL schemas');
+      return;
+    }
+    final after = await upgradeAfter(() async {
+      await dropGlobalUnique();
+      await DB.statement('DROP SCHEMA IF EXISTS tenant_a CASCADE');
+      await DB.statement('CREATE SCHEMA tenant_a');
+      await DB.statement(
+        'CREATE TABLE tenant_a.roles (id int, name text, guard_name text)',
+      );
+      await DB.statement(
+        'CREATE UNIQUE INDEX roles_global_name_guard_name_unique '
+        'ON tenant_a.roles (name, guard_name)',
+      );
+    });
+    try {
+      await after.run(() => App.make<Migrator>().run());
+      await after.run(() async {
+        await insertRole('admin');
+        await expectLater(
+          insertRole('admin'),
+          throwsA(isA<UniqueConstraintViolationException>()),
+        );
+      });
+    } finally {
+      await after.run(
+        () => DB.statement('DROP SCHEMA IF EXISTS tenant_a CASCADE'),
+      );
+    }
+  });
+
+  group('a global_role column that is not the generated one is refused, '
+      'never indexed (MariaDB)', () {
+    Future<bool> mariadb() async {
+      if (databaseUrl == null || !databaseUrl.startsWith('mysql')) {
+        return false;
+      }
+      final app = await boot();
+      final version = await app.run(serverVersion);
+      return version.contains('mariadb');
+    }
+
+    test('a column of the application named so', () async {
+      if (!await mariadb()) {
+        markTestSkipped('the generated column is made on MariaDB');
+        return;
+      }
+      final after = await upgradeAfter(() async {
+        await dropGlobalUnique();
+        await DB.statement(
+          'ALTER TABLE `roles` ADD COLUMN `global_role` TINYINT NULL',
+        );
+      });
+      await expectLater(
+        after.run(() => App.make<Migrator>().run()),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('global_role'),
+          ),
+        ),
+      );
+      await after.run(() async {
+        expect(
+          await indexNames('roles'),
+          isNot(contains('roles_global_name_guard_name_unique')),
+        );
+      });
+    });
+
+    test('a generated column of another value', () async {
+      if (!await mariadb()) {
+        markTestSkipped('the generated column is made on MariaDB');
+        return;
+      }
+      final after = await upgradeAfter(() async {
+        await dropGlobalUnique();
+        await DB.statement(
+          'ALTER TABLE `roles` ADD COLUMN `global_role` TINYINT AS '
+          '(CASE WHEN `team_id` IS NOT NULL THEN 1 END) VIRTUAL',
+        );
+      });
+      await expectLater(
+        after.run(() => App.make<Migrator>().run()),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('global_role'),
+          ),
+        ),
+      );
+    });
+
+    test('the team column named so', () async {
+      if (!await mariadb()) {
+        markTestSkipped('the generated column is made on MariaDB');
+        return;
+      }
+      await expectLater(
+        migrated(
+          env: const {
+            'PERMISSION_TEAMS': 'true',
+            'PERMISSION_TEAM_FOREIGN_KEY': 'global_role',
+          },
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('global_role'),
+          ),
+        ),
+      );
+    });
+  });
+
+  test('a second run of the add-teams migration keeps the global role '
+      'names index it made: it is not taken for the old one and made '
+      'again', () async {
+    final after = await upgradeAfter(() async {});
+    await after.run(() => App.make<Migrator>().run());
+    Future<Object?> identity() async {
+      final dialect = (await Schema.builder()).grammar.dialect;
+      final rows = switch (dialect) {
+        SqlDialect.postgres => await DB.select(
+          "SELECT CAST('roles_global_name_guard_name_unique' AS regclass)"
+          '::oid::text AS id',
+        ),
+        SqlDialect.sqlite => await DB.select(
+          'SELECT rowid AS id FROM sqlite_master WHERE name = ?',
+          ['roles_global_name_guard_name_unique'],
+        ),
+        _ => [
+          {'id': 'kept by its columns'},
+        ],
+      };
+      return rows.single['id'];
+    }
+
+    await after.run(() async {
+      final first = await identity();
+      await AddPermissionTeamFields().up(await Schema.builder());
+      expect(await identity(), first, reason: 'the same index, never dropped');
+    });
+  });
+
   test('tables upgraded to teams keep global role names unique', () async {
     final before = await boot(env: const {});
     await migrate(before);

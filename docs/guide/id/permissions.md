@@ -1,4 +1,4 @@
-<!-- source: permissions.md sha256:a408cdd92a5f -->
+<!-- source: permissions.md sha256:9187593fe552 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -357,10 +357,14 @@ aplikasi Laravel yang menulis ke tabel itu: partial index di PostgreSQL
 dan SQLite, ekspresi di dalam index di MySQL mulai 8.0.13, dan di MariaDB,
 serta MySQL sebelum 8.0.13, kolom generated `global_role` (1 untuk role
 global) yang dicakup index itu. MariaDB menyembunyikannya dari
-`SELECT *`; di MySQL lama itu, role memuatnya di antara atributnya. Untuk
+`SELECT *`; di MySQL lama itu, role memuatnya di antara atributnya. Kolom
+`global_role` yang bukan kolom itu (milik aplikasi, atau kolom team yang
+dinamai demikian) ditolak, tidak pernah diberi index. Untuk
 tabel team yang dibuat aplikasi Laravel, cantumkan juga
 `AddPermissionTeamFields` agar index itu ditambahkan. Bila `roles` sudah
-berisi role global yang sama dua kali, migration berhenti sebelum
+berisi role global yang sama dua kali, menurut cara database membandingkan
+nama (dengan collation default MySQL, `Admin` dan `admin` sama), migration
+berhenti sebelum
 mengubah apa pun dan menyebut masing-masing beserta id-nya: tidak ada yang
 dihapus, karena masing-masing bisa sudah diberikan dan memberi
 permission. Pindahkan pemberian (`model_has_roles`) dan grant

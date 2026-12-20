@@ -32,30 +32,11 @@ const String _globalRoleColumn = 'global_role';
 /// value, invisible to `SELECT *` on MariaDB.
 Future<void> _globalRoleNamesUnique(SchemaBuilder schema, String team) async {
   final g = schema.grammar;
-  final indexes = switch (g.dialect) {
-    .sqlite => [
-      for (final row in await DB.select(
-        'PRAGMA index_list(${g.wrap('roles')})',
-      ))
-        '${row['name']}',
-    ],
-    .postgres => [
-      for (final row in await DB.select(
-        'SELECT indexname AS name FROM pg_indexes WHERE tablename = ?',
-        ['roles'],
-      ))
-        '${row['name']}',
-    ],
-    .mysql || .mariadb => [
-      for (final row in await DB.select(
-        'SELECT INDEX_NAME AS name FROM information_schema.STATISTICS '
-        'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
-        ['roles'],
-      ))
-        '${row['name']}',
-    ],
-  };
-  if (indexes.contains(_globalRoleUnique)) {
+  // The indexes of this roles table (on PostgreSQL the one the search
+  // path finds, by its oid): another schema's index of that name is not
+  // this table's.
+  final indexes = await AddPermissionTeamFields._indexes(schema, 'roles');
+  if (indexes.any((index) => index.name == _globalRoleUnique)) {
     return;
   }
   final roles = g.wrap('roles');
@@ -91,7 +72,9 @@ Future<void> _globalRoleNamesUnique(SchemaBuilder schema, String team) async {
     return;
   }
   final column = g.wrap(_globalRoleColumn);
-  if (!await schema.hasColumn('roles', _globalRoleColumn)) {
+  if (await schema.hasColumn('roles', _globalRoleColumn)) {
+    await _refuseOtherGlobalRoleColumn(team);
+  } else {
     await DB.statement(
       'ALTER TABLE $roles ADD COLUMN $column TINYINT AS ($global) VIRTUAL'
       '${mariadb && atLeast(10, 3, 3) ? ' INVISIBLE' : ''}',
@@ -100,6 +83,38 @@ Future<void> _globalRoleNamesUnique(SchemaBuilder schema, String team) async {
   await DB.statement(
     'CREATE UNIQUE INDEX $index ON $roles ($column, $columns)',
   );
+}
+
+/// Throws when the `roles` column [_globalRoleColumn] is not the generated
+/// one [_globalRoleNamesUnique] makes (1 for a global role, null for a
+/// team's): the team column named so, or a column of the application's.
+/// The unique index over it would let any number of global roles share a
+/// name.
+Future<void> _refuseOtherGlobalRoleColumn(String team) async {
+  final rows = await DB.select(
+    'SELECT GENERATION_EXPRESSION AS expression '
+    'FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() '
+    'AND TABLE_NAME = ? AND COLUMN_NAME = ?',
+    ['roles', _globalRoleColumn],
+  );
+  // Only a generated column has an expression. MySQL keeps
+  // `(case when (`team_id` is null) then 1 end)`, MariaDB
+  // `case when `team_id` is null then 1 end`.
+  String bare(Object? text) =>
+      '${text ?? ''}'.toLowerCase().replaceAll(RegExp(r'[`"()\s]'), '');
+  final generated =
+      rows.length == 1 &&
+      bare(rows.single['expression']) ==
+          bare('case when $team is null then 1 end');
+  if (!generated) {
+    throw StateError(
+      'roles has a column $_globalRoleColumn that is not the one this '
+      'migration makes for the unique index of the global role names '
+      '(generated: 1 when $team is null): an index over it would let global '
+      'roles share a name. Rename that column (or, when it is the team '
+      'column, choose another PERMISSION_TEAM_FOREIGN_KEY) and run it again.',
+    );
+  }
 }
 
 /// spatie/laravel-permission's five tables (v6), with its column, key and
@@ -353,13 +368,16 @@ final class AddPermissionTeamFields extends Migration {
       });
     }
     for (final old in indexes) {
-      if (old.unique && _sameColumns(old.columns, ['name', 'guard_name'])) {
+      // The partial index of the global roles, on the same columns, is not
+      // the old one: dropped and made again it would leave a moment in
+      // which nothing keeps their names unique.
+      if (old.unique &&
+          old.name != _globalRoleUnique &&
+          _sameColumns(old.columns, ['name', 'guard_name'])) {
         await _dropUnique(schema, 'roles', old);
       }
     }
-    // After the drop, which on SQLite may rebuild the table, and which on
-    // a second run takes the partial index of the global roles (on the
-    // same columns) for the old key: it is made again here.
+    // After the drop, which on SQLite may rebuild the table and lose it.
     await _globalRoleNamesUnique(schema, team);
   }
 
@@ -377,21 +395,26 @@ final class AddPermissionTeamFields extends Migration {
         !await schema.hasColumn('roles', team)) {
       return;
     }
-    final ids = <String, List<Object?>>{};
-    for (final row
-        in await DB
-            .table('roles')
-            .whereNull(team)
-            .orderBy('name')
-            .orderBy('guard_name')
-            .orderBy('id')
-            .select(['id', 'name', 'guard_name'])
-            .get()) {
-      (ids['${row['name']} (${row['guard_name']})'] ??= []).add(row['id']);
-    }
+    // Grouped by the database, as the unique index compares them: under
+    // MySQL's default collation `Admin` and `admin` are one name.
+    final g = schema.grammar;
+    final id = g.wrap('id');
+    final ids = switch (g.dialect) {
+      .postgres => 'string_agg(CAST($id AS TEXT), \',\')',
+      .sqlite => 'group_concat($id, \',\')',
+      .mysql || .mariadb => 'GROUP_CONCAT($id SEPARATOR \',\')',
+    };
+    final name = g.wrap('name');
+    final guard = g.wrap('guard_name');
+    final rows = await DB.select(
+      'SELECT $name AS name, $guard AS guard, $ids AS ids '
+      'FROM ${g.wrap('roles')} WHERE ${g.wrap(team)} IS NULL '
+      'GROUP BY $name, $guard HAVING COUNT(*) > 1 ORDER BY $name, $guard',
+    );
     final twice = [
-      for (final MapEntry(:key, :value) in ids.entries)
-        if (value.length > 1) '$key: ids ${value.join(', ')}',
+      for (final row in rows)
+        '${row['name']} (${row['guard']}): ids '
+            '${('${row['ids']}'.split(',').map(int.parse).toList()..sort()).join(', ')}',
     ];
     if (twice.isNotEmpty) {
       throw StateError(
