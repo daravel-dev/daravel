@@ -162,16 +162,21 @@ final class ModelDefinition<T extends Model> {
   /// column names. These paths know them:
   ///
   /// - `save()` (and what saves through it: `create()`, `update()`,
-  ///   `touch()`, `firstOrCreate()`, ...) leaves them out of the insert
-  ///   and the update, and drops a value the model holds for one
-  ///   that was not read from the database; `refresh()` reads them.
+  ///   `touch()`, `firstOrCreate()`, `saveQuietly()`, ...) leaves them out
+  ///   of the insert and the update, and drops a value set on the model
+  ///   for one (with `setAttr()`, `forceFill()` or by an observer): the
+  ///   model keeps the value it read from the row, or none after an
+  ///   insert; `refresh()` reads them.
   /// - Mass assignment (`fill()` and what fills through it) ignores them,
   ///   whatever [fillable] and [guarded] say.
   /// - `isDirty()`, `getDirty()`, `getChanges()` and `wasChanged()` never
   ///   name them; `replicate()` leaves them out.
   /// - The model's `increment()` and `decrement()`, as the column or in
   ///   `extra`, and the bulk `update()`, `increment()` and `decrement()` of
-  ///   a model query throw an [ArgumentError] before anything is written.
+  ///   a model query throw an [ArgumentError] before anything is written,
+  ///   however the column is written: trimmed, with a JSON path
+  ///   (`meta->x`), with the model's table or schema
+  ///   (`people.full_name`), in any letter case.
   ///
   /// `setAttr()` and `forceFill()` still set them on the model, and the
   /// query builder (`DB.table()`, `query().builder`) does not know them.

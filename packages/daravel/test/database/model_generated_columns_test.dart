@@ -12,7 +12,7 @@ final class Person extends Model {
     factory: Person.new,
     guarded: const [],
     timestamps: false,
-    generated: const ['full_name', 'name_length'],
+    generated: const ['full_name', 'name_length', 'meta'],
   );
   @override
   ModelDefinition<Person> get modelDefinition => definition;
@@ -26,7 +26,7 @@ final class ListedPerson extends Model {
         factory: ListedPerson.new,
         fillable: const ['first', 'last', 'full_name'],
         timestamps: false,
-        generated: const ['full_name', 'name_length'],
+        generated: const ['full_name', 'name_length', 'meta'],
       );
   @override
   ModelDefinition<ListedPerson> get modelDefinition => definition;
@@ -39,10 +39,58 @@ final class GuardedPerson extends Model {
         table: 'people',
         factory: GuardedPerson.new,
         timestamps: false,
-        generated: const ['full_name', 'name_length'],
+        generated: const ['full_name', 'name_length', 'meta'],
       );
   @override
   ModelDefinition<GuardedPerson> get modelDefinition => definition;
+}
+
+/// Sets a generated column in every `*ing` hook of a save.
+final class _SetsGenerated extends ModelObserver<ObservedPerson> {
+  const _SetsGenerated();
+
+  @override
+  bool? saving(ObservedPerson model) {
+    model.setAttr('full_name', 'from saving');
+    return null;
+  }
+
+  @override
+  bool? creating(ObservedPerson model) {
+    model.setAttr('name_length', 99);
+    return null;
+  }
+
+  @override
+  bool? updating(ObservedPerson model) {
+    model.setAttr('name_length', 98);
+    return null;
+  }
+
+  @override
+  bool? updated(ObservedPerson model) {
+    if (ObservedPerson.throwOnUpdated) {
+      ObservedPerson.throwOnUpdated = false;
+      throw StateError('updated observer');
+    }
+    return null;
+  }
+}
+
+/// The same table, with [_SetsGenerated].
+final class ObservedPerson extends Model {
+  static bool throwOnUpdated = false;
+  static final ModelDefinition<ObservedPerson> definition =
+      ModelDefinition<ObservedPerson>(
+        table: 'people',
+        factory: ObservedPerson.new,
+        guarded: const [],
+        timestamps: false,
+        generated: const ['full_name', 'name_length', 'meta'],
+        observers: const [_SetsGenerated()],
+      );
+  @override
+  ModelDefinition<ObservedPerson> get modelDefinition => definition;
 }
 
 void main() {
@@ -61,13 +109,15 @@ void main() {
         'CREATE TABLE people (id INTEGER PRIMARY KEY, first TEXT NOT NULL, '
         'last TEXT NOT NULL, visits INTEGER NOT NULL DEFAULT 0, '
         "full_name TEXT GENERATED ALWAYS AS (first || ' ' || last) VIRTUAL, "
-        'name_length INTEGER GENERATED ALWAYS AS (length(first)) STORED)',
+        'name_length INTEGER GENERATED ALWAYS AS (length(first)) STORED, '
+        "meta TEXT GENERATED ALWAYS AS (json_object('first', first)) VIRTUAL)",
       ),
     );
   });
 
   tearDown(() async {
     Model.preventSilentlyDiscardingAttributes = false;
+    ObservedPerson.throwOnUpdated = false;
     await app.shutdown();
     base.deleteSync(recursive: true);
   });
@@ -332,6 +382,175 @@ void main() {
         expect(await query.update({'first': 'Grace'}), 1);
         expect(await Person.definition.query().increment('visits'), 1);
       });
+    });
+  });
+
+  group('a generated column named another way is refused too:', () {
+    late List<String> queries;
+    late Person read;
+
+    Future<void> prepare() async {
+      final created = await Person.definition.query().create({
+        'first': 'Ada',
+        'last': 'Lovelace',
+      });
+      read = (await Person.definition.query().find(created.key!))!;
+      queries = <String>[];
+      DB.listen((event) => queries.add(event.sql));
+    }
+
+    const forms = [
+      'people.full_name',
+      ' full_name ',
+      'full_name->x',
+      'app.people.full_name',
+      'PEOPLE.Full_Name',
+      'meta->x',
+      'people.meta->a.b',
+    ];
+
+    Matcher refused(String name) => throwsA(
+      isA<ArgumentError>().having(
+        (e) => '${e.message} ${e.invalidValue}',
+        'message',
+        allOf(contains(name), contains('generated')),
+      ),
+    );
+
+    for (final name in forms) {
+      test("'$name'", () {
+        return app.run(() async {
+          await prepare();
+          final query = Person.definition.query().where('id', read.key);
+          await expectLater(query.update({name: 'x'}), refused(name));
+          await expectLater(
+            Person.definition.query().increment(name),
+            refused(name),
+          );
+          await expectLater(
+            Person.definition.query().decrement(name),
+            refused(name),
+          );
+          await expectLater(read.increment(name), refused(name));
+          await expectLater(
+            read.increment('visits', 1, {name: 1}),
+            refused(name),
+          );
+          expect(queries, isEmpty);
+          expect(read.isDirty(), isFalse);
+        });
+      });
+    }
+
+    test('a column of another table, or a prefix that is not this '
+        "model's table, is not", () {
+      return app.run(() async {
+        await prepare();
+        for (final name in ['others.full_name', 'app.others.meta->x']) {
+          await expectLater(
+            Person.definition.query().where('id', read.key).update({name: 'x'}),
+            throwsA(isNot(isA<ArgumentError>())),
+            reason: name,
+          );
+        }
+      });
+    });
+  });
+
+  test('a save with no changes at all writes nothing and keeps what was '
+      'read', () {
+    return app.run(() async {
+      final created = await Person.definition.query().create({
+        'first': 'Ada',
+        'last': 'Lovelace',
+      });
+      final read = (await Person.definition.query().find(created.key!))!;
+      final queries = <String>[];
+      DB.listen((event) => queries.add(event.sql));
+      expect(await read.save(), isTrue);
+      expect(queries, isEmpty);
+      expect(read.getChanges(), isEmpty);
+      expect(read['full_name'], 'Ada Lovelace');
+      expect(read['name_length'], 3);
+      expect(read.isDirty(), isFalse);
+    });
+  });
+
+  test('a generated column set by a saving, creating or updating observer '
+      'is neither written nor kept', () {
+    return app.run(() async {
+      final queries = <String>[];
+      DB.listen((event) => queries.add(event.sql));
+      final person = ObservedPerson()
+        ..setAttr('first', 'Ada')
+        ..setAttr('last', 'Lovelace');
+      expect(await person.save(), isTrue);
+      expect(person.hasAttribute('full_name'), isFalse);
+      expect(person.hasAttribute('name_length'), isFalse);
+      expect(
+        person.getChanges().keys,
+        unorderedEquals(['id', 'first', 'last']),
+      );
+
+      final read = (await ObservedPerson.definition.query().find(person.key!))!
+        ..setAttr('first', 'Grace');
+      expect(await read.save(), isTrue);
+      expect(read['full_name'], 'Ada Lovelace', reason: 'as read');
+      expect(read['name_length'], 3, reason: 'as read');
+      expect(read.getChanges(), {'first': 'Grace'});
+      final writes = queries.where(
+        (sql) => RegExp('^(insert|update)', caseSensitive: false).hasMatch(sql),
+      );
+      expect(writes, hasLength(2));
+      for (final sql in writes) {
+        expect(sql.toLowerCase(), isNot(contains('full_name')));
+        expect(sql.toLowerCase(), isNot(contains('name_length')));
+      }
+    });
+  });
+
+  test('saveQuietly() leaves them out and drops them too', () {
+    return app.run(() async {
+      final person = Person()
+        ..setAttr('first', 'Ada')
+        ..setAttr('last', 'Lovelace')
+        ..setAttr('full_name', 'written');
+      expect(await person.saveQuietly(), isTrue);
+      expect(person.hasAttribute('full_name'), isFalse);
+      final read = (await Person.definition.query().find(person.key!))!
+        ..setAttr('first', 'Grace')
+        ..setAttr('name_length', 99);
+      expect(await read.saveQuietly(), isTrue);
+      expect(read['name_length'], 3);
+      expect(read.getChanges(), {'first': 'Grace'});
+      final row = await DB.table('people').where('id', person.key).first();
+      expect(row!['name_length'], 5);
+    });
+  });
+
+  test('a save that throws after its SQL wrote no generated value, and the '
+      'next save drops one set again', () {
+    return app.run(() async {
+      final created = await Person.definition.query().create({
+        'first': 'Ada',
+        'last': 'Lovelace',
+      });
+      final read = (await ObservedPerson.definition.query().find(created.key!))!
+        ..setAttr('first', 'Grace');
+      ObservedPerson.throwOnUpdated = true;
+      await expectLater(read.save(), throwsStateError);
+      var row = await DB.table('people').where('id', created.key).first();
+      expect(row!['first'], 'Grace', reason: 'the update ran');
+      expect(row['name_length'], 5, reason: 'computed, not written');
+      expect(read['name_length'], 3, reason: 'not kept');
+
+      read
+        ..setAttr('last', 'Hopper')
+        ..setAttr('full_name', 'written');
+      expect(await read.save(), isTrue);
+      expect(read['full_name'], 'Ada Lovelace', reason: 'as read, dropped');
+      row = await DB.table('people').where('id', created.key).first();
+      expect(row!['full_name'], 'Grace Hopper');
     });
   });
 }

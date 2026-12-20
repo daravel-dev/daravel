@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:abfc947452d3 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:88dd581adef5 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -85,7 +85,8 @@ tidak ada nilai setelah insert. `refresh()` membaca nilai yang dihitung
 database. `increment` dan `decrement` milik model (sebagai kolom atau di
 `extra`) serta `update`, `increment` dan `decrement` massal dari query model
 melempar `ArgumentError` yang menyebut kolom generated itu sebelum apa pun
-ditulis. Query builder (`DB.table`) tidak mengenal daftar ini.
+ditulis, juga bila ditulis dengan tabelnya (`people.full_name`) atau path
+JSON (`meta->x`). Query builder (`DB.table`) tidak mengenal daftar ini.
 
 ## Atribut
 

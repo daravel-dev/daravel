@@ -78,7 +78,9 @@ drops it: the model keeps the value it read from the row, or none after an
 insert. `refresh()` reads what the database computed. The model's
 `increment` and `decrement` (as the column or in `extra`) and a model
 query's bulk `update`, `increment` and `decrement` throw an
-`ArgumentError` naming a generated column before anything is written. The
+`ArgumentError` naming a generated column before anything is written,
+also when it is written with the table (`people.full_name`) or a JSON path
+(`meta->x`). The
 query builder (`DB.table`) does not know the list.
 
 ## Attributes
