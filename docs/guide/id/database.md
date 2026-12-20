@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:204fb116d2ee -->
+<!-- source: database.md sha256:45c083639a28 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -512,7 +512,9 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   Bandingkan dengan database yang sedang diam: bila sebuah file berubah
   saat disalin (ukuran atau waktunya), command menyalinnya lagi, sekali,
   dan keluar dengan kode 2 dan pesan "the database changed while it was
-  copied" bila file itu berubah lagi. Penyalinan yang gagal (disk penuh)
+  copied" bila file itu berubah lagi. Database yang terus ditulis aplikasi
+  (session, queue `database`) akan sering keluar dengan kode 2:
+  bandingkan salinannya yang diambil saat tidak ada yang menulis. Penyalinan yang gagal (disk penuh)
   juga keluar dengan kode 2. File yang tidak ada ditolak (kode 2), bukan
   dibuat. Aplikasi di-boot
   lebih dulu, seperti pada setiap command `dartisan`, jadi apa yang
@@ -522,10 +524,8 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 - **`--scratch`** adalah tempat migrasi dijalankan, berupa nama koneksi
   atau URL. Database itu harus tidak punya tabel: command menolak yang
   punya tabel, yang sama dengan database yang dibandingkan (menurut host
-  dan nama, lalu menurut apa kata server-nya: `system_identifier`
-  PostgreSQL, `@@server_uuid` MySQL, atau `@@hostname` dan `@@port`
-  MariaDB, beserta nama database-nya, sehingga dua nama host dari satu
-  server tidak lolos), atau SQLite di memori (`:memory:`, setiap koneksinya punya database sendiri).
+  dan nama, lalu menurut apa kata server-nya, sehingga dua nama host dari
+  satu server tidak lolos), atau SQLite di memori (`:memory:`, setiap koneksinya punya database sendiri).
   Database scratch SQLite adalah file baru yang dibuat command: path yang
   sudah berisi sesuatu (file, link, file `-wal` atau `-journal`) ditolak,
   sehingga ia tidak bisa menjadi database yang dibandingkan dengan nama
@@ -534,7 +534,16 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   MySQL, dan MariaDB, koneksinya diperiksa berada di database-nya sendiri
   (`current_database()`, `DATABASE()`) sebelum pemeriksaan kosong,
   sebelum migrasi, dan sebelum dikosongkan; koneksi yang berada di
-  database lain (`USE` di `init_commands`) ditolak.
+  database lain (`USE` di `init_commands`) ditolak. Apa kata server
+  tentang dirinya dibaca di kedua sisi, tingkat demi tingkat, masing-masing
+  beserta nama database-nya: di PostgreSQL `system_identifier` (dari
+  `pg_control_system()`) dan waktu mulai server; di MySQL `@@server_uuid`
+  serta `@@hostname` dengan `@@port` (port server, bukan port koneksi;
+  MariaDB tidak punya `@@server_uuid`). Sama di tingkat mana pun yang
+  terbaca di kedua sisi berarti database yang sama. Tingkat yang ditolak
+  server karena tidak ada hak atau nama dilewati; bila kedua sisi tidak
+  punya tingkat yang sama, command juga menolak (kode 2) dan menyebut apa
+  yang tidak bisa dibacanya.
 - **Migrasi dijalankan dalam aplikasinya sendiri**, yang di-boot dengan
   database scratch sebagai satu-satunya koneksi. Migrasi yang menulis
   lewat `DB`, mendorong job ke queue `database`, atau memicu event yang

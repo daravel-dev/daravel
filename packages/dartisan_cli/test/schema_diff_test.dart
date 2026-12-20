@@ -1681,6 +1681,125 @@ void main() {
     }, skip: url == null || url.isEmpty ? '$variable not set' : false);
   }
 
+  // What a query reads, what reads nothing on that server, and another
+  // first identity.
+  for (final (variable, label, primary, secondary, missing, other) in [
+    (
+      'DARAVEL_TEST_PG',
+      'PostgreSQL',
+      'pg_control_system()',
+      'pg_postmaster_start_time()',
+      'daravel_no_such_function()',
+      '(SELECT 1::bigint AS system_identifier) AS other',
+    ),
+    (
+      'DARAVEL_TEST_MYSQL',
+      'MySQL/MariaDB',
+      '@@server_uuid',
+      '@@hostname',
+      '@@daravel_no_such_variable',
+      "'another server'",
+    ),
+  ]) {
+    final url = Platform.environment[variable];
+    group('$label, the identity read on one side only', () {
+      late ConnectionConfig empty;
+      late Future<void> Function() drop;
+      late DatabaseManager admin;
+      setUp(() async {
+        final config = ConnectionConfig.fromUrl(url!);
+        admin = manager(config);
+        (empty, drop) = await temporaryDatabase(admin, config);
+      });
+      tearDown(() async {
+        await drop();
+        await admin.closeAll();
+      });
+
+      /// [empty] reached as the scratch database, whose server refuses
+      /// identity queries (as one without the right would): their SQL is
+      /// rewritten by [rewrites] before the server sees it.
+      DatabaseManager scratchWhere(Map<String, String> rewrites) =>
+          DatabaseManager(
+            DatabaseConfig(
+              defaultConnection: 'main',
+              connections: {'main': empty},
+            ),
+            drivers: {
+              for (final driver in ['pgsql', 'mysql', 'mariadb'])
+                driver: (name, connection) => _Rewriting(
+                  driver == 'pgsql'
+                      ? PostgresDriver.fromConfig(name, connection)
+                      : MySqlDriver.fromConfig(name, connection),
+                  rewrites,
+                ),
+            },
+          );
+
+      Future<Object?> outcome(DatabaseManager scratch) async {
+        final target = manager(empty);
+        try {
+          await SchemaDiff(
+            scratch: scratch,
+            target: target,
+            migrations: migrations,
+          ).run();
+          return null;
+        } on Object catch (error) {
+          return error;
+        } finally {
+          await scratch.closeAll();
+          await target.closeAll();
+        }
+      }
+
+      test('a server that refuses the first is still the same', () async {
+        expect(
+          await outcome(scratchWhere({primary: missing})),
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('same database'),
+          ),
+        );
+      });
+
+      test('a server whose first identity differs and whose next agrees '
+          'is the same', () async {
+        expect(
+          await outcome(scratchWhere({primary: other})),
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('same database'),
+          ),
+        );
+      });
+
+      test('an error that is not a missing right or name is not '
+          'swallowed', () async {
+        expect(
+          await outcome(scratchWhere({primary: '((('})),
+          isA<QueryException>(),
+        );
+      });
+
+      test('a server that refuses every one is refused, naming them', () async {
+        final refused = await outcome(
+          scratchWhere({primary: missing, secondary: missing}),
+        );
+        expect(
+          refused,
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('could not tell'), contains('scratch')),
+          ),
+        );
+      });
+    }, skip: url == null || url.isEmpty ? '$variable not set' : false);
+  }
+
   test("PostgreSQL: the temporary database's connection has its own "
       'search_path', () async {
     final config = ConnectionConfig.fromUrl(pgUrl!);
@@ -1808,4 +1927,47 @@ final class _Capture implements Stdout {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+/// A driver whose SQL is rewritten by [rewrites] before the server sees
+/// it: a server error, for real, where the test wants one.
+final class _Rewriting implements DatabaseDriver {
+  _Rewriting(this._inner, this.rewrites);
+
+  final DatabaseDriver _inner;
+  final Map<String, String> rewrites;
+
+  String _sql(String sql) => rewrites.entries.fold(
+    sql,
+    (sql, rewrite) => sql.replaceAll(rewrite.key, rewrite.value),
+  );
+
+  @override
+  SqlDialect get dialect => _inner.dialect;
+  @override
+  String get name => _inner.name;
+  @override
+  bool get isConnected => _inner.isConnected;
+  @override
+  Future<void> connect() => _inner.connect();
+  @override
+  Future<void> close() => _inner.close();
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.select(_sql(sql), bindings);
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.execute(_sql(sql), bindings);
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.insertGetId(_sql(sql), bindings);
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      _inner.transaction(body);
 }

@@ -490,7 +490,9 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   on Ctrl-C or `SIGTERM`. Compare against a quiescent database: when a
   file changes while it is copied (its size or time), the command copies
   it again, once, and exits 2 with "the database changed while it was
-  copied" if it changes again. A copy that fails (a full disk) exits 2
+  copied" if it changes again. A database the application writes all the
+  time (sessions, a `database` queue) will often exit 2: compare a copy
+  of it taken while nothing writes. A copy that fails (a full disk) exits 2
   too. A file that does not exist is refused (exit 2), not made. The application boots first, as for every `dartisan`
   command, so what its providers do at boot (a query on the default
   connection) has happened before the command starts; the promise covers
@@ -498,9 +500,7 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 - **`--scratch`** is where the migrations run, by connection name or URL.
   It must have no table: the command refuses one that has any, or that is
   the database compared (by host and name, and then by what the servers
-  say they are: PostgreSQL's `system_identifier`, MySQL's
-  `@@server_uuid` or MariaDB's `@@hostname` and `@@port`, with the
-  database's name, so that two host names of one server do not pass), or
+  say they are, so that two host names of one server do not pass), or
   that is SQLite in memory (`:memory:`, where
   each connection has a database of its own). A SQLite scratch database
   is a new file the command makes: a path where something exists (a
@@ -511,7 +511,15 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   checked to be in its own database (`current_database()`, `DATABASE()`)
   before the check that it is empty, before the migrations and before it
   is emptied; one that is in another database (an `init_commands`
-  `USE`) is refused.
+  `USE`) is refused. What the servers say they are is read on both
+  sides, level by level, each with the database's name: on PostgreSQL
+  `system_identifier` (from `pg_control_system()`) and the server's start
+  time; on MySQL `@@server_uuid` and `@@hostname` with `@@port` (the
+  server's port, not the connection's; MariaDB has no `@@server_uuid`).
+  Agreeing at any level both sides read means the same database. A level
+  a server refuses for want of a right or a name is skipped; when the two
+  sides share no level, the command refuses too (exit 2) and names what
+  it could not read.
 - **The migrations run in an application of their own**, booted with the
   scratch database as its only connection. A migration that writes
   through `DB`, pushes a job on the `database` queue or fires an event

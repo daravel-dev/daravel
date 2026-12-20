@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel_mysql/daravel_mysql.dart' show MySQLServerException;
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
@@ -402,9 +403,11 @@ final class SchemaDiff {
     final targetExecutor = await target.executor();
     // Whatever host names reached them: what the servers say they are.
     final dialect = SchemaBuilder(targetExecutor).grammar.dialect;
-    if (await _identity(scratchSchema.grammar.dialect, scratchExecutor)
-        case final scratchIs?
-        when scratchIs == await _identity(dialect, targetExecutor)) {
+    if (await _sameServer(
+          (scratchSchema.grammar.dialect, scratchExecutor),
+          (dialect, targetExecutor),
+        )
+        case final scratchIs?) {
       throw StateError(
         'The scratch database is the same database as the one compared '
         '($scratchIs): pass an empty one with --scratch, or leave it out '
@@ -495,45 +498,113 @@ Future<void> _inOwnDatabase(
   }
 }
 
-/// Which database [executor] is in, as its server names itself and the
-/// database: null for SQLite (a file, compared by its path). PostgreSQL:
-/// `pg_control_system()`'s `system_identifier`, else the server's start
-/// time and port. MySQL: `@@server_uuid`, else (MariaDB has none)
-/// `@@hostname` and `@@port`.
-Future<String?> _identity(SqlDialect dialect, QueryExecutor executor) async {
-  Future<String> first(List<String> queries) async {
-    for (final (i, sql) in queries.indexed) {
-      try {
-        return '${(await executor.select(sql)).single['id']}';
-      } on Object {
-        if (i == queries.length - 1) {
-          rethrow;
-        }
-      }
-    }
-    throw StateError('unreachable');
-  }
-
-  if (dialect == SqlDialect.sqlite) {
+/// What the servers behind [scratch] and [target] say they are, level by
+/// level: the scratch database is the database compared when they agree at
+/// any level both could read, whatever host names reached them. Null for
+/// SQLite (a file, compared by its path) and for two kinds of server.
+///
+/// PostgreSQL: `pg_control_system()`'s `system_identifier` (which a server
+/// may keep from a role), and the server's start time. MySQL:
+/// `@@server_uuid` (MariaDB has none), and `@@hostname` with `@@port`, the
+/// server's own port, not the connection's. Each with the database's name.
+/// A level a server refuses for want of a right or a name is left out;
+/// another error is thrown. Two sides that share no level throw: they
+/// cannot be told apart.
+Future<String?> _sameServer(
+  (SqlDialect, QueryExecutor) scratch,
+  (SqlDialect, QueryExecutor) target,
+) async {
+  final (dialect, _) = scratch;
+  if (dialect == SqlDialect.sqlite ||
+      target.$1 == SqlDialect.sqlite ||
+      dialect.isMySqlFamily != target.$1.isMySqlFamily) {
     return null;
   }
-  if (dialect.isMySqlFamily) {
-    final server = await first([
-      'SELECT @@server_uuid AS id',
-      "SELECT CONCAT(@@hostname, ':', @@port) AS id",
-    ]);
-    final database = (await executor.select('SELECT DATABASE() AS name'))
-        .single['name'];
-    return '$server/${'$database'.toLowerCase()}';
+  final levels = dialect.isMySqlFamily
+      ? const {
+          '@@server_uuid': 'SELECT @@server_uuid AS id',
+          '@@hostname and @@port':
+              "SELECT CONCAT(@@hostname, ':', @@port) AS id",
+        }
+      : const {
+          'system_identifier':
+              'SELECT system_identifier::text AS id FROM pg_control_system()',
+          'the start time':
+              'SELECT extract(epoch FROM pg_postmaster_start_time())::text '
+              'AS id',
+        };
+  Future<Map<String, String>> read(QueryExecutor executor) async {
+    final database = (await executor.select(
+      dialect.isMySqlFamily
+          ? 'SELECT DATABASE() AS name'
+          : 'SELECT current_database() AS name',
+    )).single['name'];
+    final name = dialect.isMySqlFamily
+        ? '$database'.toLowerCase()
+        : '$database';
+    return {
+      for (final MapEntry(key: level, value: sql) in levels.entries)
+        if (await _readIfAllowed(executor, sql) case final id?)
+          level: '$level $id/$name',
+    };
   }
-  final server = await first([
-    'SELECT system_identifier::text AS id FROM pg_control_system()',
-    "SELECT pg_postmaster_start_time()::text || ':' || "
-        "COALESCE(inet_server_port(), 0)::text AS id",
-  ]);
-  final database = (await executor.select('SELECT current_database() AS name'))
-      .single['name'];
-  return '$server/$database';
+
+  final scratchIs = await read(scratch.$2);
+  final targetIs = await read(target.$2);
+  final common = [
+    for (final level in levels.keys)
+      if (scratchIs.containsKey(level) && targetIs.containsKey(level)) level,
+  ];
+  if (common.isEmpty) {
+    String missing(Map<String, String> read) => [
+      for (final level in levels.keys)
+        if (!read.containsKey(level)) level,
+    ].join(', ');
+    throw StateError(
+      'The command could not tell whether the scratch database is the '
+      'database compared: the scratch server did not give '
+      '${missing(scratchIs).ifEmpty('-')}, and the server compared did not '
+      'give ${missing(targetIs).ifEmpty('-')}. Grant the right to read them, '
+      'or leave --scratch out for a temporary database.',
+    );
+  }
+  for (final level in common) {
+    if (scratchIs[level] == targetIs[level]) {
+      return scratchIs[level];
+    }
+  }
+  return null;
+}
+
+/// The `id` of [sql], or null when the server refused it for want of a
+/// right or a name: PostgreSQL's `insufficient_privilege` (42501) and
+/// `undefined_function` (42883), MySQL's unknown system variable (1193)
+/// and its access denied errors (1142, 1227, 1370).
+Future<Object?> _readIfAllowed(QueryExecutor executor, String sql) async {
+  try {
+    return (await executor.select(sql)).single['id'];
+  } on QueryException catch (error) {
+    final previous = error.previous;
+    final refused = switch (previous) {
+      MySQLServerException(:final errorCode) => const {
+        1142,
+        1193,
+        1227,
+        1370,
+      }.contains(errorCode),
+      // The postgres package's ServerException, not imported here: its
+      // text starts with the severity and the SQLSTATE.
+      _ => RegExp(r'^Severity\.\w+ (42501|42883):').hasMatch('$previous'),
+    };
+    if (!refused) {
+      rethrow;
+    }
+    return null;
+  }
+}
+
+extension on String {
+  String ifEmpty(String other) => isEmpty ? other : this;
 }
 
 /// The kind of server behind [executor]: the server says whether it is
