@@ -1,0 +1,300 @@
+@Tags(['security'])
+library;
+
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_test/daravel_test.dart';
+import 'package:test/test.dart';
+
+/// #328: `Request.fullUrl` and friends, and trusted proxies from the
+/// environment (`TRUSTED_PROXIES`, `TRUSTED_HEADERS`) or
+/// `middleware.trustProxies(at:, headers:)`, as Laravel's
+/// `$middleware->trustProxies()`.
+void main() {
+  group('fullUrl', () {
+    test('the URL with the query as the client sent it', () {
+      expect(
+        Request.fake(path: '/api/users?b=2&a=1').fullUrl,
+        'http://localhost/api/users?b=2&a=1',
+      );
+      // At the root, as Laravel: `/?`, not `?` after the host.
+      expect(Request.fake(path: '/?a=1').fullUrl, 'http://localhost/?a=1');
+      expect(Request.fake(path: '/x').fullUrl, 'http://localhost/x');
+      expect(Request.fake(path: '/x?').fullUrl, 'http://localhost/x');
+      expect(Request.fake(path: '/').fullUrl, 'http://localhost');
+      expect(
+        Request.fake(path: '/x/', headers: {'host': 'shop.test:8080'}).fullUrl,
+        'http://shop.test:8080/x',
+      );
+    });
+
+    test('with forwarded scheme, host and port from a trusted proxy', () {
+      final request = Request.fake(
+        path: '/orders?page=2',
+        headers: {
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'shop.example.com',
+          'x-forwarded-port': '8443',
+        },
+      );
+      expect(request.fullUrl, 'http://localhost/orders?page=2');
+      TrustProxiesMiddleware(proxies: ['127.0.0.1'])
+          .handle(request, (r) async => Response.text('ok'));
+      expect(request.fullUrl, 'https://shop.example.com:8443/orders?page=2');
+    });
+
+    test('fullUrlWithQuery merges, fullUrlWithoutQuery removes', () {
+      final request = Request.fake(path: '/posts?sort=new&page=1&tags[]=a');
+      expect(
+        request.fullUrlWithQuery({'page': 2, 'q': 'a b'}),
+        'http://localhost/posts?sort=new&page=2&tags%5B0%5D=a&q=a%20b',
+      );
+      // A null value leaves the key out, as http_build_query.
+      expect(
+        request.fullUrlWithQuery({'page': null}),
+        'http://localhost/posts?sort=new&tags%5B0%5D=a',
+      );
+      expect(
+        request.fullUrlWithoutQuery(['page', 'tags']),
+        'http://localhost/posts?sort=new',
+      );
+      expect(
+        request.fullUrlWithoutQuery(['sort', 'page', 'tags']),
+        'http://localhost/posts',
+      );
+      expect(
+        Request.fake(path: '/?a=1').fullUrlWithQuery({'b': true}),
+        'http://localhost/?a=1&b=1',
+      );
+      expect(
+        Request.fake(path: '/list').fullUrlWithQuery({'page': 3}),
+        'http://localhost/list?page=3',
+      );
+      expect(
+        Request.fake(path: '/list').fullUrlWithQuery({}),
+        'http://localhost/list',
+      );
+      // Dots reach into the query, as Arr::except.
+      expect(
+        Request.fake(path: '/s?filter[status]=open&filter[user]=7')
+            .fullUrlWithoutQuery(['filter.status']),
+        'http://localhost/s?filter%5Buser%5D=7',
+      );
+    });
+  });
+
+  group('trusted proxies from the environment', () {
+    late Application app;
+
+    Future<TestClient> boot(
+      Map<String, String> env, {
+      void Function(MiddlewareRegistry middleware)? configure,
+    }) async {
+      app = Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv(<String, String>{
+            'APP_ENV': 'testing',
+            'DB_DATABASE': ':memory:',
+            ...env,
+          })
+          .withLogLevel(LogLevel.error)
+          .withRouting(
+            web: (router) => router.get(
+              '/where',
+              (q) => <String, Object?>{
+                'ip': q.ip,
+                'scheme': q.scheme,
+                'host': q.host,
+                'port': q.port,
+                'full': q.fullUrl,
+                'trusted': q.isFromTrustedProxy,
+              },
+            ),
+          )
+          .withMiddleware(configure ?? (_) {})
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      return TestClient(app);
+    }
+
+    const forwarded = {
+      'x-forwarded-for': '203.0.113.9',
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'shop.example.com',
+      'x-forwarded-port': '8443',
+    };
+
+    Future<Map<String, Object?>> where(TestClient client) async {
+      final response = await client.get('/where?a=1', headers: forwarded);
+      expect(response.status, 200);
+      return response.json as Map<String, Object?>;
+    }
+
+    int trustCount(Application app) =>
+        app.middleware.global.whereType<TrustProxiesMiddleware>().length;
+
+    test('unset or empty: no proxy is trusted', () async {
+      for (final env in [
+        <String, String>{},
+        {'TRUSTED_PROXIES': ' '},
+      ]) {
+        final body = await where(await boot(env));
+        expect(body['trusted'], isFalse);
+        expect(body['scheme'], 'http');
+        expect(body['ip'], '127.0.0.1');
+        expect(trustCount(app), 0);
+        await app.shutdown();
+      }
+    });
+
+    test('a list of addresses and CIDR ranges', () async {
+      final body = await where(
+        await boot({'TRUSTED_PROXIES': '10.0.0.0/8, 127.0.0.1 ,::1'}),
+      );
+      expect(body, {
+        'ip': '203.0.113.9',
+        'scheme': 'https',
+        'host': 'shop.example.com',
+        'port': 8443,
+        'full': 'https://shop.example.com:8443/where?a=1',
+        'trusted': true,
+      });
+      expect(trustCount(app), 1);
+    });
+
+    test('a peer outside the list is not trusted', () async {
+      final body = await where(await boot({'TRUSTED_PROXIES': '10.0.0.0/8'}));
+      expect(body['trusted'], isFalse);
+      expect(body['host'], 'localhost');
+    });
+
+    test('* trusts every peer', () async {
+      final body = await where(await boot({'TRUSTED_PROXIES': '*'}));
+      expect(body['trusted'], isTrue);
+      expect(body['ip'], '203.0.113.9');
+    });
+
+    test('TRUSTED_HEADERS chooses the headers, aws-elb as Symfony', () async {
+      var body = await where(
+        await boot({'TRUSTED_PROXIES': '*', 'TRUSTED_HEADERS': 'for, proto'}),
+      );
+      expect(body['ip'], '203.0.113.9');
+      expect(body['scheme'], 'https');
+      expect(body['host'], 'localhost');
+      expect(body['port'], 443);
+      await app.shutdown();
+      body = await where(
+        await boot({'TRUSTED_PROXIES': '*', 'TRUSTED_HEADERS': 'AWS-ELB'}),
+      );
+      expect(body['ip'], '203.0.113.9');
+      expect(body['scheme'], 'https');
+      expect(body['host'], 'localhost');
+      expect(body['port'], 8443);
+    });
+
+    test(
+      'a value that is not an address, range or header fails at boot',
+      () async {
+        for (final env in [
+          {'TRUSTED_PROXIES': '10.0.0.0/33'},
+          {'TRUSTED_PROXIES': 'proxy.internal'},
+          {'TRUSTED_PROXIES': '*,10.0.0.1'},
+          {'TRUSTED_PROXIES': '*', 'TRUSTED_HEADERS': 'for,prefix'},
+          {'TRUSTED_PROXIES': '*', 'TRUSTED_HEADERS': ','},
+        ]) {
+          await expectLater(
+            boot(env),
+            throwsA(
+              isA<ConfigException>().having(
+                (e) => e.message,
+                'message',
+                contains(
+                  env.containsKey('TRUSTED_HEADERS')
+                      ? 'TRUSTED_HEADERS'
+                      : 'TRUSTED_PROXIES',
+                ),
+              ),
+            ),
+            reason: '$env',
+          );
+        }
+      },
+    );
+
+    test('the proxy is trusted before maintenance mode and the app\'s own '
+        'middleware', () async {
+      await boot({
+        'TRUSTED_PROXIES': '127.0.0.1',
+      }, configure: (m) => m.use([const RequestIdMiddleware()]));
+      final global = app.middleware.global;
+      final trust = global.indexWhere((m) => m is TrustProxiesMiddleware);
+      expect(
+        trust,
+        lessThan(
+          global.indexWhere((m) => m is PreventRequestsDuringMaintenance),
+        ),
+      );
+      expect(
+        trust,
+        lessThan(global.indexWhere((m) => m is RequestIdMiddleware)),
+      );
+    });
+
+    test(
+      'trustProxies(at:, headers:) in code wins over the environment',
+      () async {
+        final body = await where(
+          await boot(
+            {'TRUSTED_PROXIES': '10.0.0.0/8', 'TRUSTED_HEADERS': 'for'},
+            configure: (m) => m.trustProxies(
+              at: ['127.0.0.1'],
+              headers: {ForwardedHeader.forwardedHost},
+            ),
+          ),
+        );
+        expect(body['trusted'], isTrue);
+        expect(body['ip'], '127.0.0.1');
+        expect(body['host'], 'shop.example.com');
+        expect(body['scheme'], 'http');
+        expect(trustCount(app), 1);
+      },
+    );
+
+    test('trustProxies(at: \'*\') and a bad address there', () async {
+      final body = await where(
+        await boot(const {}, configure: (m) => m.trustProxies(at: '*')),
+      );
+      expect(body['trusted'], isTrue);
+      expect(
+        () => MiddlewareRegistry().trustProxies(at: ['10.0.0.300']),
+        throwsFormatException,
+      );
+      expect(
+        () => MiddlewareRegistry().trustProxies(at: 42),
+        throwsArgumentError,
+      );
+    });
+
+    test(
+      'a TrustProxiesMiddleware the app mounts itself is not doubled',
+      () async {
+        final body = await where(
+          await boot(
+            {'TRUSTED_PROXIES': '*'},
+            configure: (m) => m.use([
+              TrustProxiesMiddleware(
+                proxies: ['127.0.0.1'],
+                headers: {ForwardedHeader.forwardedProto},
+              ),
+            ]),
+          ),
+        );
+        expect(trustCount(app), 1);
+        // The app's own, with its headers.
+        expect(body['scheme'], 'https');
+        expect(body['ip'], '127.0.0.1');
+      },
+    );
+  });
+}

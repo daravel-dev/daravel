@@ -819,11 +819,59 @@ health check). The server speaks plain HTTP; TLS is ended in front of it.
 Run Daravel behind a reverse proxy (Caddy, nginx) that terminates TLS and
 compresses responses, and trust that proxy explicitly:
 
-```dart
-TrustProxiesMiddleware(proxies: ['10.0.0.0/8'])
+```bash
+TRUSTED_PROXIES=10.0.0.0/8
 ```
 
 Without it, `X-Forwarded-*` headers are ignored.
+
+### Behind a load balancer
+
+A load balancer or proxy connects to the application itself, so the
+request's address, scheme and host are its own unless the application
+trusts the headers it adds. `TRUSTED_PROXIES` names the peers to trust: a
+comma-separated list of addresses and CIDR ranges (`10.0.0.0/16,192.168.1.10`),
+or `*` for every peer. Then Daravel mounts `TrustProxiesMiddleware` first,
+after metrics and before maintenance mode and your own middleware, as
+Laravel's `trustProxies` middleware. Unset or empty, no peer is trusted. A
+value that is not an address or a range stops the boot with a
+`ConfigException`.
+
+`TRUSTED_HEADERS` limits the headers taken from a trusted peer: `for`,
+`proto`, `host` and `port` (`X-Forwarded-For`, `-Proto`, `-Host`, `-Port`),
+or `aws-elb` for `for,proto,port`. Unset, all four are taken. In code,
+`withMiddleware` does the same, as Laravel's
+`$middleware->trustProxies(at:, headers:)`; what it sets wins over the
+environment, and a `TrustProxiesMiddleware` you mount yourself is used
+instead:
+
+```dart
+.withMiddleware((middleware) {
+  middleware.trustProxies(
+    at: ['10.0.0.0/16'],
+    headers: TrustProxiesMiddleware.awsElbHeaders,
+  );
+})
+```
+
+- **AWS ALB** sends `X-Forwarded-For`, `-Proto` and `-Port`, and keeps the
+  client's `Host`. Trust the VPC subnets the load balancer runs in
+  (`TRUSTED_PROXIES=10.0.0.0/16`) with `TRUSTED_HEADERS=aws-elb`.
+- **CloudFront in front of an ALB** reaches the application through the
+  ALB, which appends CloudFront's address to `X-Forwarded-For`. Trust the
+  ALB subnets as above. Trust CloudFront's published ranges as well only
+  if `request.ip` must be the viewer's address rather than CloudFront's.
+  Forward the `Host` header to the origin, or `request.host` is the ALB's
+  name.
+- **One nginx or Caddy on the same machine**: `TRUSTED_PROXIES=127.0.0.1`.
+- `*` is only safe when nothing but the proxy can reach the application:
+  any other peer could then set its own `X-Forwarded-For`.
+
+With the proxy trusted, `request.url` and `request.fullUrl` are the URL the
+client asked for: scheme, host and port from the proxy, and `fullUrl` with
+the query string as sent (Laravel sorts it by key; Daravel keeps it).
+`request.fullUrlWithQuery({'page': 2})` and `fullUrlWithoutQuery('page')`
+change the query, encoded as PHP's `http_build_query` does.
 
 Let that proxy buffer responses (nginx `proxy_buffering on`, its default):
 it reads a large response at once, so a client that stops reading holds the

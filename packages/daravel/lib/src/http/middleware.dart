@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:meta/meta.dart';
 
+import 'middleware/trust_proxies.dart';
 import 'request.dart';
 import 'response.dart';
 
@@ -103,6 +104,33 @@ final class MiddlewareRegistry {
 
   /// Global middleware in execution order.
   List<Middleware> get global => List.unmodifiable(_global);
+
+  /// The proxies [trustProxies] set (`['*']` for every peer), or null to
+  /// read `TRUSTED_PROXIES`.
+  List<String>? get trustedProxies => _trustedProxies;
+  List<String>? _trustedProxies;
+
+  /// The headers [trustProxies] set, or null to read `TRUSTED_HEADERS`.
+  Set<ForwardedHeader>? get trustedHeaders => _trustedHeaders;
+  Set<ForwardedHeader>? _trustedHeaders;
+
+  /// Trusts the proxies [at] for the forwarded [headers], as Laravel's
+  /// `$middleware->trustProxies(at:, headers:)`: `'*'` for every peer, or
+  /// addresses and CIDR ranges (a list, or a comma-separated string). The
+  /// application mounts a [TrustProxiesMiddleware] first in the global
+  /// stack (after metrics), unless it mounts one itself. What is not given
+  /// here comes from `TRUSTED_PROXIES` and `TRUSTED_HEADERS`. A bad
+  /// address throws a [FormatException] here.
+  void trustProxies({Object? at, Set<ForwardedHeader>? headers}) {
+    if (at != null) {
+      _trustedProxies = List.unmodifiable(
+        TrustProxiesMiddleware.parseProxies(at),
+      );
+    }
+    if (headers != null) {
+      _trustedHeaders = Set.unmodifiable(headers);
+    }
+  }
 
   List<Middleware>? _ordered;
 

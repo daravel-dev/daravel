@@ -59,6 +59,8 @@ middleware.use([
 ]);
 ```
 <!-- /include -->
+Or set `TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12` and Daravel mounts it for you ([Deployment](deployment.md#behind-a-load-balancer)).
+
 A request from an address outside `proxies` keeps its `X-Forwarded-*` headers, but they are ignored: `request.ip`, the scheme and the host stay those of the connection, keeping rate limits and audit logs reliable.
 
 The same check decides whether a proxy's request id is taken: with `REQUEST_ID_TRUST_HEADER` set, only a trusted peer's id in that header replaces the server's, and only 8 to 128 of `A-Za-z0-9._-` ([Operations](operations.md#request-ids-and-trace-context)).

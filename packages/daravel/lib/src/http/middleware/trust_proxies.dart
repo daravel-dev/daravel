@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import '../../foundation/env.dart';
+import '../../foundation/exceptions.dart';
 import '../host_header.dart';
 import '../middleware.dart';
 import '../request.dart';
@@ -102,6 +104,110 @@ final class TrustProxiesMiddleware implements Middleware {
       ForwardedHeader.forwardedPort,
     },
   }) : _networks = proxies.map(Cidr.parse).toList(growable: false);
+
+  /// Every forwarded header Daravel reads: the default.
+  static const Set<ForwardedHeader> allHeaders = {
+    ForwardedHeader.forwardedFor,
+    ForwardedHeader.forwardedProto,
+    ForwardedHeader.forwardedHost,
+    ForwardedHeader.forwardedPort,
+  };
+
+  /// What an AWS load balancer sends (Symfony's
+  /// `HEADER_X_FORWARDED_AWS_ELB`): for, proto and port, no host.
+  static const Set<ForwardedHeader> awsElbHeaders = {
+    ForwardedHeader.forwardedFor,
+    ForwardedHeader.forwardedProto,
+    ForwardedHeader.forwardedPort,
+  };
+
+  /// The middleware the application mounts first (after metrics) when it
+  /// trusts a proxy, as Laravel's `trustProxies(at:, headers:)`: the
+  /// proxies of [at] (from `MiddlewareRegistry.trustProxies`), else of
+  /// `TRUSTED_PROXIES` (a comma-separated list of addresses and CIDR
+  /// ranges, or `*` for every peer), and the headers of [headers], else of
+  /// `TRUSTED_HEADERS` (`for`, `proto`, `host`, `port`, or `aws-elb`),
+  /// else all. Null when no proxy is trusted. A value that is not an
+  /// address, a range or a header name is a [ConfigException].
+  static TrustProxiesMiddleware? fromConfig(
+    Env env, {
+    List<String>? at,
+    Set<ForwardedHeader>? headers,
+  }) {
+    final proxies = at ?? _proxiesFromEnv(env);
+    if (proxies.isEmpty) {
+      return null;
+    }
+    final all = proxies.length == 1 && proxies.single == '*';
+    return TrustProxiesMiddleware(
+      proxies: all ? const [] : proxies,
+      trustAll: all,
+      headers: headers ?? _headersFromEnv(env) ?? allHeaders,
+    );
+  }
+
+  /// [at] as a list of proxies: `*`, a comma-separated string, or a list.
+  /// A bad address or range is a [FormatException]; `*` with others, or
+  /// another type, an [ArgumentError].
+  static List<String> parseProxies(Object at) {
+    final list = switch (at) {
+      final String text => text.split(','),
+      final Iterable<String> items => items.toList(),
+      _ => throw ArgumentError.value(at, 'at', 'A String or List<String>'),
+    };
+    final proxies = [
+      for (final item in list)
+        if (item.trim().isNotEmpty) item.trim(),
+    ];
+    if (proxies.contains('*')) {
+      if (proxies.length > 1) {
+        throw ArgumentError.value(at, 'at', '* trusts every peer on its own');
+      }
+      return proxies;
+    }
+    proxies.forEach(Cidr.parse);
+    return proxies;
+  }
+
+  static List<String> _proxiesFromEnv(Env env) {
+    final value = env.maybeString('TRUSTED_PROXIES') ?? '';
+    try {
+      return parseProxies(value);
+    } on FormatException catch (error) {
+      throw ConfigException('TRUSTED_PROXIES: ${error.message}');
+    } on ArgumentError catch (error) {
+      throw ConfigException('TRUSTED_PROXIES: ${error.message} ("$value")');
+    }
+  }
+
+  static Set<ForwardedHeader>? _headersFromEnv(Env env) {
+    final value = env.maybeString('TRUSTED_HEADERS');
+    if (value == null || value.trim().isEmpty) {
+      return null;
+    }
+    final headers = <ForwardedHeader>{};
+    for (final raw in value.split(',')) {
+      final name = raw.trim().toLowerCase();
+      if (name.isEmpty) {
+        continue;
+      }
+      headers.addAll(switch (name) {
+        'for' || 'x-forwarded-for' => [ForwardedHeader.forwardedFor],
+        'proto' || 'x-forwarded-proto' => [ForwardedHeader.forwardedProto],
+        'host' || 'x-forwarded-host' => [ForwardedHeader.forwardedHost],
+        'port' || 'x-forwarded-port' => [ForwardedHeader.forwardedPort],
+        'aws-elb' || 'aws_elb' => awsElbHeaders,
+        _ => throw ConfigException(
+          'TRUSTED_HEADERS: "$name" is not one of for, proto, host, port '
+          'or aws-elb.',
+        ),
+      });
+    }
+    if (headers.isEmpty) {
+      throw ConfigException('TRUSTED_HEADERS: no header in "$value".');
+    }
+    return headers;
+  }
 
   /// Trust every peer (only behind a proxy that strips client headers).
   final bool trustAll;

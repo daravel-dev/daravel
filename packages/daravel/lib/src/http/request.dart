@@ -14,6 +14,7 @@ import '../foundation/locale.dart';
 import '../logging/logger.dart';
 import '../routing/domain_pattern.dart';
 import '../routing/route_entry.dart';
+import '../support/php_query.dart';
 import '../support/request_id.dart';
 import '../support/trace_context.dart';
 import '../validation/validated_data.dart';
@@ -561,6 +562,62 @@ final class Request {
     final authority = port == defaultPort ? name : '$name:$port';
     final base = '$scheme://$authority${uri.path}';
     return trimTrailingSlashes(base);
+  }
+
+  /// [url] with the query string as the client sent it (Laravel's
+  /// `$request->fullUrl()`), e.g. `https://shop.test/posts?page=2`; at
+  /// the root, `https://shop.test/?page=2`. Without a query, [url].
+  /// Laravel sorts the query by key and encodes it again; here it is kept
+  /// as sent.
+  String get fullUrl {
+    final query = uri.query;
+    return query.isEmpty ? url : '$url$_question$query';
+  }
+
+  /// [url] with the query merged with [query] (Laravel's
+  /// `fullUrlWithQuery()`): a key given replaces the one sent, a `null`
+  /// value leaves the key out, and the query is encoded as PHP's
+  /// `http_build_query` does (`tags%5B0%5D=a`).
+  String fullUrlWithQuery(Map<String, Object?> query) =>
+      _withQuery({...queryInput, ...query});
+
+  /// [url] with the query without [keys] (Laravel's
+  /// `fullUrlWithoutQuery()`): a key, or a list of them; dots reach into
+  /// the query (`filter.status`), as `Arr::except`.
+  String fullUrlWithoutQuery(Object keys) {
+    final names = switch (keys) {
+      final String key => [key],
+      final List<String> list => list,
+      _ => throw ArgumentError.value(keys, 'keys', 'A String or List<String>'),
+    };
+    final query = _copyQuery(queryInput);
+    for (final name in names) {
+      _removePath(query, name.split('.'));
+    }
+    return _withQuery(query);
+  }
+
+  /// `/?` at the root (where [url] has no path), as Laravel.
+  String get _question => uri.path == '/' || uri.path.isEmpty ? '/?' : '?';
+
+  String _withQuery(Map<String, Object?> query) {
+    final encoded = encodePhpQuery(query);
+    return encoded.isEmpty ? url : '$url$_question$encoded';
+  }
+
+  static Map<String, Object?> _copyQuery(Map<String, Object?> source) => {
+    for (final MapEntry(:key, :value) in source.entries)
+      key: value is Map<String, Object?> ? _copyQuery(value) : value,
+  };
+
+  static void _removePath(Map<String, Object?> query, List<String> path) {
+    if (path.length == 1) {
+      query.remove(path.first);
+      return;
+    }
+    if (query[path.first] case final Map<String, Object?> child) {
+      _removePath(child, path.sublist(1));
+    }
   }
 
   /// Whether a trusted proxy's forwarding headers were applied to this
