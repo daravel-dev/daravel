@@ -117,8 +117,9 @@ Unlike those above, these change what the client does.
   value" expects bytes where upstream's "binary and varbinary are decoded
   as UTF-8 text" expected text (#522).
 - `binary_string_columns_test.dart` is Daravel's, not upstream's: it
-  decodes BINARY, VARBINARY and BLOB values in both protocols as bytes and
-  CHAR, VARCHAR, ENUM, SET and TEXT as text (#522).
+  decodes BINARY, VARBINARY, BLOB, and ENUM and SET of the binary character
+  set, in both protocols as bytes and CHAR, VARCHAR, ENUM, SET and TEXT as
+  text (#522).
 - `test_config.dart`: the server comes from Daravel's integration
   variables instead of upstream's `MYSQL_HOST`, `MYSQL_PORT`,
   `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` and `MYSQL_CA_CERT`:

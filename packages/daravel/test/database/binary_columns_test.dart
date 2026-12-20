@@ -101,38 +101,17 @@ void binaryColumnTests(DatabaseOpener open) {
     },
   );
 
-  test('a List<int> binding is bytes too', () async {
-    if (db.dialectOf() == SqlDialect.postgres) {
-      // package:postgres sends a List<int> as an array: bytea stores its
-      // text. Bind a Uint8List there.
-      markTestSkipped('PostgreSQL: bind a Uint8List');
-      return;
-    }
-    final plain = <int>[...uuidBytes];
-    await db.table('binary_rows').insert({
-      'blob': plain,
-      'fixed_bytes': plain,
-      'var_bytes': <int>[0xC0, 0xFF, 0xEE],
-    });
-    expect(
-      await db.table('binary_rows').where('fixed_bytes', plain).count(),
-      2,
-    );
-    final rows = await db.table('binary_rows').orderBy('id').get();
-    expect(rows.last['blob'], uuidBytes);
-    expect(rows.last['fixed_bytes'], uuidBytes);
-    expect(rows.last['var_bytes'], short);
-  });
-
-  test('MySQL: other lists stay JSON text, and a List<int> that is not '
-      'bytes is refused', () async {
+  test('MySQL: a list of any type is JSON text, a List<int> too', () async {
     if (!mysql) {
       markTestSkipped('MySQL and MariaDB only');
       return;
     }
     await db.statement('ALTER TABLE binary_rows ADD doc JSON NULL');
     final decoded = jsonDecode('[1, 2]') as List<Object?>;
-    for (final list in [
+    for (final list in <List<Object?>>[
+      const [1, 2],
+      <int>[],
+      List<int>.filled(2, 1000),
       <Object?>[1, 'a'],
       decoded,
       <String>['x'],
@@ -151,12 +130,18 @@ void binaryColumnTests(DatabaseOpener open) {
     expect(jsonDecode('${doc['doc']}'), {
       'flags': [1, 2],
     });
-    await expectLater(
-      db.table('binary_rows').where('id', 1).update({
-        'doc': <int>[1, 1000],
-      }),
-      throwsA(predicate((Object e) => '$e'.contains('1000 is not a byte'))),
-    );
+  });
+
+  test('whereIn with a List<int> is a list of values, not bytes', () async {
+    await db.table('binary_rows').insert({
+      'blob': short,
+      'fixed_bytes': uuidBytes,
+      'var_bytes': short,
+    });
+    expect(await db.table('binary_rows').whereIn('id', [1, 2, 3]).count(), 2);
+    expect(await db.table('binary_rows').whereIn('id', <int>[2]).pluck('id'), [
+      2,
+    ]);
   });
 
   test('a where on bytes finds the row', () async {

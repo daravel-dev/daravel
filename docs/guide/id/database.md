@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:92ad35faa7b8 -->
+<!-- source: database.md sha256:214a89b965ca -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -1188,6 +1188,10 @@ final bytes = row!['uuid']! as Uint8List;
 Ekspresi dalam character set biner MySQL juga dibaca sebagai byte
 (`UUID_TO_BIN()`, `UNHEX()`, `CAST(... AS BINARY)`); pilih teks sebagai gantinya
 dengan `BIN_TO_UUID(uuid)`, `HEX(uuid)` atau `CAST(col AS CHAR)`.
+
+Hanya `Uint8List` yang berupa byte. `List<int>` biasa adalah list: di MySQL dan
+MariaDB ia dikirim sebagai teks JSON, sama seperti list lain. Salin dulu byte
+dari list dengan `Uint8List.fromList`.
 
 ## Tabel tanpa sequence
 

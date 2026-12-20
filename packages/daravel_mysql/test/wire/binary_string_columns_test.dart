@@ -32,14 +32,25 @@ const int _enumFlag = 0x100;
 const int _setFlag = 0x800;
 
 /// `BINARY(n)` and `VARBINARY(n)` (STRING and VAR_STRING in the binary
-/// character set) come back as bytes in both protocols, as BLOB does;
-/// CHAR, VARCHAR, ENUM and SET in a text character set stay text (#522).
+/// character set) come back as bytes in both protocols, as BLOB does, and
+/// so do ENUM and SET of `CHARACTER SET binary`; CHAR, VARCHAR, ENUM and
+/// SET in a text character set stay text (#522).
 void main() {
   final binary = [
     ('BINARY', _col(mysqlColumnTypeString, mysqlBinaryCollationId)),
     ('VARBINARY', _col(mysqlColumnTypeVarString, mysqlBinaryCollationId)),
     ('VARCHAR in binary', _col(mysqlColumnTypeVarChar, mysqlBinaryCollationId)),
     ('BLOB', _col(mysqlColumnTypeBlob, mysqlBinaryCollationId)),
+    // ENUM and SET of `CHARACTER SET binary`: the server sends them as
+    // STRING with the ENUM or SET flag, in the binary character set.
+    (
+      'ENUM in binary',
+      _col(mysqlColumnTypeString, mysqlBinaryCollationId, flags: _enumFlag),
+    ),
+    (
+      'SET in binary',
+      _col(mysqlColumnTypeString, mysqlBinaryCollationId, flags: _setFlag),
+    ),
   ];
   final text = [
     ('CHAR', _col(mysqlColumnTypeString, _utf8mb4)),
@@ -117,6 +128,33 @@ void main() {
       ]).values.single,
       '12.50',
     );
+    // The text protocol sends every number and date as text in the binary
+    // character set: it stays text, decided per column or from the lists
+    // the connection computes once.
+    for (final type in [
+      mysqlColumnTypeNewDecimal,
+      mysqlColumnTypeDecimal,
+      mysqlColumnTypeLongLong,
+      mysqlColumnTypeDouble,
+      mysqlColumnTypeDate,
+      mysqlColumnTypeDateTime,
+      mysqlColumnTypeTime,
+      mysqlColumnTypeYear,
+    ]) {
+      final col = _col(type, mysqlBinaryCollationId);
+      for (final lists in [
+        null,
+        [columnShouldBeBinary(col)],
+      ]) {
+        final value = MySQLResultSetRowPacket.decode(
+          lengthEncoded('12.50'.codeUnits),
+          [col],
+          binaryColumns: lists,
+        ).values.single;
+        expect(value, isA<String>(), reason: 'type $type');
+        expect(value, '12.50', reason: 'type $type');
+      }
+    }
     final json = _col(mysqlColumnTypeJson, mysqlBinaryCollationId);
     expect(
       MySQLBinaryResultSetRowPacket.decode(binaryRow('{"a":1}'.codeUnits), [

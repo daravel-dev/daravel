@@ -1146,6 +1146,10 @@ Expressions in MySQL's binary character set read as bytes too
 (`UUID_TO_BIN()`, `UNHEX()`, `CAST(... AS BINARY)`); select text instead with
 `BIN_TO_UUID(uuid)`, `HEX(uuid)` or `CAST(col AS CHAR)`.
 
+Only a `Uint8List` is bytes. A plain `List<int>` is a list: on MySQL and MariaDB
+it is sent as JSON text, as other lists are. Copy bytes from a list with
+`Uint8List.fromList` first.
+
 ## Tables without a sequence
 
 Older schemas often have no auto-increment, and Laravel code writes `MAX(id) + 1`.

@@ -1,11 +1,10 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
 import 'dart:io' show SecurityContext, stderr;
-import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 
+import 'bindings.dart';
 import 'wire/exception.dart';
 import 'wire/mysql_dart.dart' as my;
 
@@ -1204,43 +1203,6 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   @override
   final SqlDialect dialect;
 
-  /// Prepared-statement parameters in the form MySQL stores what Laravel
-  /// writes.
-  ///
-  /// A `List<int>` is bytes, as a `Uint8List` is and as SQLite binds it: a
-  /// BINARY, VARBINARY or BLOB column holds them, and a `where` on one
-  /// matches (#522). Other lists and maps are JSON text, for JSON columns.
-  static List<Object?>? _normalize(List<Object?> bindings) => bindings.isEmpty
-      ? null
-      : [
-          for (final value in bindings)
-            switch (value) {
-              bool() => value ? 1 : 0,
-              DateTime() => formatDateTime(value),
-              Enum() => value.name,
-              Uint8List() => value,
-              List<int>() => _bytes(value),
-              Map<Object?, Object?>() || List<Object?>() => jsonEncode(value),
-              _ => value,
-            },
-        ];
-
-  /// [list] as bytes; a value outside 0 to 255 is no byte, and
-  /// `Uint8List.fromList` would keep only its low eight bits.
-  static Uint8List _bytes(List<int> list) {
-    for (final value in list) {
-      if (value < 0 || value > 255) {
-        throw ArgumentError.value(
-          list,
-          'binding',
-          'A List<int> is bound as bytes, and $value is not a byte (0 to '
-              '255). Bind JSON as jsonEncode(list).',
-        );
-      }
-    }
-    return Uint8List.fromList(list);
-  }
-
   /// SQL texts of this connection a `prepare` accepted as one statement,
   /// most recently used last. Kept per connection, since `sql_mode`
   /// (`ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`) and the connection's character
@@ -1597,9 +1559,14 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     }
     final timeout = _queryTimeout;
     if (!serverSide || timeout == null) {
-      return _connection.execute(sql, _normalize(bindings), false, timeout);
+      return _connection.execute(sql, mysqlBindings(bindings), false, timeout);
     }
-    var running = _connection.execute(sql, _normalize(bindings), false, null);
+    var running = _connection.execute(
+      sql,
+      mysqlBindings(bindings),
+      false,
+      null,
+    );
     if (!inTransaction) {
       final limit = timeout + MySqlDriver.backstopGrace;
       running = running.timeout(
