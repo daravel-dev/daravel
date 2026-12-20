@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/pdf.md`.
-const String pageIdPdf = r'''<!-- source: pdf.md sha256:62339fece2b2 -->
+const String pageIdPdf = r'''<!-- source: pdf.md sha256:cc1e5e3dea4c -->
 # PDF
 
 Daravel tidak membuat PDF sendiri. Daravel menyajikan dan menyimpan byte
@@ -159,7 +159,8 @@ Future<Uint8List> printWithChrome(HtmlDocument view) async {
     final result = await Process.run([
       // Environment kosong: rahasia aplikasi tidak ikut.
       'env', '-i', 'PATH=/usr/bin:/bin', 'HOME=${dir.path}',
-      env('CHROME_BIN', 'chromium')!,
+      'XDG_CACHE_HOME=${env('CHROME_CACHE_DIR', '/var/cache/app-chrome')}',
+      env('CHROME_BIN', '/usr/bin/chromium')!,
       '--headless',
       '--disable-gpu',
       '--disable-extensions',
@@ -190,6 +191,16 @@ Future<Uint8List> minutesPdf(ExamSession session) =>
   binary tersendiri sejak Chrome 132), beserta font yang dipakai dokumen
   Anda: ratusan megabyte, ukur milik Anda. Di image container, tambahkan
   browser dan font-nya ke image.
+- **`CHROME_BIN` adalah path absolut.** `env -i` hanya menyisakan `PATH`
+  `/usr/bin:/bin`, padahal browser juga ada di tempat lain: paket Google
+  Chrome memasang `/opt/google/chrome/chrome`, yang lain di
+  `/usr/local/bin`. Chromium dari snap (`/snap/bin`) tidak didukung
+  dengan cara ini: ia tidak bisa memakai `HOME` di bawah `/tmp`. `env -i`
+  hanya untuk Linux dan macOS.
+- **Cache font.** Fontconfig menyimpan cache-nya di `XDG_CACHE_HOME`,
+  default-nya di `HOME`, yang baru di setiap panggilan: cache akan
+  dibangun ulang setiap kali. `CHROME_CACHE_DIR` menunjuk direktori yang
+  bertahan, yang bisa ditulisi user yang menjalankan browser.
 - **CPU dan memori.** Setiap panggilan menjalankan browser, yang memakai
   waktu dan memorinya sendiri selama berjalan; ukur dokumen yang umum di
   server Anda sebelum menentukan ukuran pool. Ia
@@ -198,7 +209,8 @@ Future<Uint8List> minutesPdf(ExamSession session) =>
   antrean, tempat jumlah worker membatasinya, atau pakai satu pool
   bersama, seperti `chromePool` di atas
   ([`package:pool`](https://pub.dev/packages/pool), BSD-3-Clause, dari
-  tim Dart): `Pool` yang dibuat per panggilan tidak membatasi apa pun.
+  tim Dart; `dart pub add pool`): `Pool` yang dibuat per panggilan tidak
+  membatasi apa pun.
   Dengan `serve --isolates=N`, setiap isolate punya pool sendiri.
 - **Timeout.** `timeout` dari `Process.run` mematikan proses utama
   browser; renderer dan proses lain yang dijalankannya bisa tetap hidup.
@@ -232,7 +244,9 @@ tepercaya:
 - **Isolasi browser.** Escape adalah satu lapisan; lapisan kedua adalah
   browser yang tidak bisa menjangkau apa pun. Jalankan tanpa akses
   jaringan (container dengan `--network none`, atau network namespace),
-  di tempat yang filenya hanya direktori sementaranya dan font-nya.
+  di tempat yang filenya hanya direktori sementaranya dan font-nya. Web
+  font dan gambar lalu harus berupa file lokal (font yang terpasang, atau
+  file di samping halamannya), karena tidak ada yang bisa diambil.
   Jalankan sebagai user yang bukan root, dengan sandbox Chrome menyala
   (jangan pernah `--no-sandbox`), dengan `--disable-extensions` dan
   `--user-data-dir` di direktori sementara, seperti di atas. Jalankan

@@ -156,7 +156,8 @@ Future<Uint8List> printWithChrome(HtmlDocument view) async {
     final result = await Process.run([
       // An empty environment: the application's secrets stay out of it.
       'env', '-i', 'PATH=/usr/bin:/bin', 'HOME=${dir.path}',
-      env('CHROME_BIN', 'chromium')!,
+      'XDG_CACHE_HOME=${env('CHROME_CACHE_DIR', '/var/cache/app-chrome')}',
+      env('CHROME_BIN', '/usr/bin/chromium')!,
       '--headless',
       '--disable-gpu',
       '--disable-extensions',
@@ -187,6 +188,16 @@ Future<Uint8List> minutesPdf(ExamSession session) =>
   headless mode as a binary of its own since Chrome 132), with the fonts
   your documents use: hundreds of megabytes, measure yours. In a
   container image, add it and the fonts to the image.
+- **`CHROME_BIN` is an absolute path.** `env -i` leaves a `PATH` of
+  `/usr/bin:/bin` only, and browsers live elsewhere too: Google Chrome's
+  package installs `/opt/google/chrome/chrome`, others are in
+  `/usr/local/bin`. Snap's Chromium (`/snap/bin`) is not supported this
+  way: it cannot use a `HOME` under `/tmp`. `env -i` is Linux and macOS
+  only.
+- **Font cache.** Fontconfig keeps its cache under `XDG_CACHE_HOME`, by
+  default in `HOME`, which is new for each call: it would rebuild the
+  cache every time. `CHROME_CACHE_DIR` names a directory that lasts,
+  writable by the user that runs the browser.
 - **CPU and memory.** Each call starts a browser, which takes time and
   memory of its own while it runs; measure a typical document on your
   server before sizing the pool. It runs in another
@@ -194,7 +205,8 @@ Future<Uint8List> minutesPdf(ExamSession session) =>
   server. Make them in a queued job, where the number of workers caps
   them, or share one pool, as `chromePool` above
   ([`package:pool`](https://pub.dev/packages/pool), BSD-3-Clause, from
-  the Dart team): a `Pool` made per call caps nothing. With
+  the Dart team; `dart pub add pool`): a `Pool` made per call caps
+  nothing. With
   `serve --isolates=N`, each isolate has its own pool.
 - **Timeouts.** `Process.run`'s `timeout` kills the browser's main
   process; the renderer and other processes it started may outlive it.
@@ -226,7 +238,9 @@ page as untrusted:
 - **Isolate the browser.** Escaping is one layer; the second is a
   browser that has nothing to reach. Run it without network access (a
   container with `--network none`, or a network namespace), where the
-  only files are its temporary directory and its fonts. Run it as a user
+  only files are its temporary directory and its fonts. Web fonts and
+  images must then be local files (installed fonts, or files beside the
+  page), since nothing can be fetched. Run it as a user
   that is not root, with Chrome's sandbox on (never `--no-sandbox`), with
   `--disable-extensions` and a `--user-data-dir` in the temporary
   directory, as above. Start it with an empty environment, as `env -i`
