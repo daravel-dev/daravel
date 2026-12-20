@@ -107,8 +107,11 @@ const _jsonZeroFraction =
     'as 1) and compares the decoded values strictly, so it never matches '
     'the 1.0 it read; Daravel writes 1.0 and compares the text';
 const _jsonString =
-    'Laravel JSON-encodes a string set on a json cast ("[1,2]" is stored '
-    'as "\\"[1,2]\\""); Daravel stores a string as the JSON text it is';
+    'Laravel JSON-encodes every string set on a json cast ("[1,2]" is '
+    'stored as "\\"[1,2]\\""); Daravel keeps a string that is JSON text '
+    'as it is (another string is encoded), so it reads back as JSON: '
+    '"123", "true", "null" and "\\"x\\"" read as 123, true, null and x. '
+    'A string that must stay a string is encoded by the caller (jsonEncode)';
 const _dateOffset =
     'Daravel stores a date given with an offset as its instant in UTC; '
     'Laravel stores its wall clock in that offset';
