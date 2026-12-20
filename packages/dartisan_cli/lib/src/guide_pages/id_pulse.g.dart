@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/pulse.md`.
-const String pageIdPulse = r'''<!-- source: pulse.md sha256:df8e40b5a700 -->
+const String pageIdPulse = r'''<!-- source: pulse.md sha256:6ae6e5e0af9d -->
 # Pulse
 
 `daravel_pulse` menyajikan sebuah dashboard, dari aplikasi Anda, tentang apa
@@ -160,19 +160,28 @@ PULSE_STORAGE_DRIVER=database
 
 Setiap isolate di setiap server menulis apa yang dicatatnya beberapa detik
 setelah mencatat sesuatu (`PULSE_PUBLISH_SECONDS`, satu transaksi, tidak ada
-saat menganggur), sekali lagi saat aplikasi berhenti, dan sebelum
-dashboard-nya membaca. Isolate hanya menulis baris miliknya sendiri (menit
-dan bucket sepuluh menitnya, masing-masing utuh), sehingga server tidak
-pernah saling menunggu, dan tulisan lama yang datang terlambat tidak
-mengubah apa pun. Baris yang lebih tua dari sehari dihapus sambil menulis.
-Server yang mati membawa apa yang dicatatnya sejak tulisan terakhirnya,
-paling lama beberapa detik. Setiap isolate dinamai menurut server-nya: nama
-host, lalu isolate (`web-1/daravel-worker-2`); kartu Workers menampilkan yang
+saat menganggur), sebelum dashboard-nya membaca, dan sekali lagi saat
+aplikasi berhenti (menunggu paling lama lima detik, lalu mencatat di log
+apa yang hilang). Satu isolate menjalankan satu tulisan dalam satu waktu.
+Isolate hanya menulis baris miliknya sendiri (menit dan bucket sepuluh
+menitnya, masing-masing utuh), sehingga server tidak pernah saling
+menunggu; setiap tulisan bernomor, jadi tulisan yang diambil lebih awal
+tetapi datang terlambat tidak mengubah apa pun, apa pun yang dilakukan jam,
+dan datanya ikut di tulisan berikutnya. Server yang mati membawa apa yang
+dicatatnya sejak tulisan terakhirnya, paling lama beberapa detik. Baris yang
+lebih tua dari sehari dihapus di luar tulisan, beberapa ratus sekaligus,
+oleh satu isolate di cluster dalam satu waktu. Setiap isolate dinamai
+menurut server-nya: nama host, lalu isolate (`web-1/daravel-worker-2`, nama
+yang sangat panjang dipendekkan dengan hash); kartu Workers menampilkan yang
 menulis dalam dua menit terakhir, dan catatan yang lain tetap dihitung.
-Query Pulse sendiri tidak dicatat sebagai query aplikasi.
+Dashboard menoleransi selisih jam satu menit antar server. Query dan
+transaksi Pulse sendiri tidak dicatat sebagai milik aplikasi. Tanpa
+tabelnya, log meminta Anda menjalankan `CreatePulseTables`, dan dashboard
+menampilkan server tempat ia berjalan. `PulseStorage` buatan sendiri yang
+di-bind dengan `withBindings` menggantikan storage database.
 
-Tabelnya adalah `daravel_pulse_workers`, `daravel_pulse_minutes`, dan
-`daravel_pulse_entries`. Laravel Pulse menyimpan datanya di tabel `pulse_*`
+Tabelnya adalah `daravel_pulse_workers`, `daravel_pulse_minutes`,
+`daravel_pulse_entries`, dan `daravel_pulse_leases` (siapa yang memangkas). Laravel Pulse menyimpan datanya di tabel `pulse_*`
 dengan bentuk lain; namanya terpisah, jadi aplikasi Laravel yang berbagi
 database tetap memakai dashboard-nya sendiri. `PULSE_INGEST_DRIVER=redis`
 dan `pulse:work` dari Laravel tidak diperlukan di sini: setiap isolate

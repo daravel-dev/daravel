@@ -26,7 +26,9 @@ extension PulseApplicationBuilder on ApplicationBuilder {
   /// With `PULSE_STORAGE_DRIVER=database` the data goes to the tables of
   /// [CreatePulseTables] (list it in the migrations): every isolate of
   /// every server writes what it recorded every `PULSE_PUBLISH_SECONDS`,
-  /// and once more when the application stops.
+  /// and once more when the application stops, for at most five seconds.
+  /// A [PulseStorage] the application binds (`withBindings`) is used in
+  /// place of the database one.
   ApplicationBuilder withPulse({String? path, List<Object>? middleware}) =>
       withConfig<PulseConfig>(PulseConfig.fromEnv)
           .withProviders([_PulseProvider(path, middleware)])
@@ -34,7 +36,14 @@ extension PulseApplicationBuilder on ApplicationBuilder {
             final storage = container.resolved<PulseStorage>();
             final recorder = container.resolved<PulseRecorder>();
             if (storage != null && recorder != null) {
-              await Pulse._write(container, recorder, storage);
+              await Pulse._write(container, recorder, storage).timeout(
+                Pulse._shutdownWrite,
+                onTimeout: () => container.tryMake<Logger>()?.warning(
+                  'Pulse stopped waiting for its storage after '
+                  '${Pulse._shutdownWrite.inSeconds} seconds: what this '
+                  'isolate recorded since its last write is lost.',
+                ),
+              );
             }
           });
 }
@@ -48,7 +57,8 @@ final class _PulseProvider extends ServiceProvider {
   void boot(Container container) {
     final config = container.make<ConfigRepository>().section<PulseConfig>();
     final base = _trim(path ?? config.path);
-    final database = config.enabled && config.storage == 'database';
+    final own = container.bound<PulseStorage>();
+    final database = config.enabled && (config.storage == 'database' || own);
     // In a shared store, each isolate is named after its server too.
     final recorder = PulseRecorder(
       worker: database
@@ -57,7 +67,7 @@ final class _PulseProvider extends ServiceProvider {
           : null,
     );
     container.instance<PulseRecorder>(recorder);
-    if (database) {
+    if (database && !own) {
       container.instance<PulseStorage>(
         DatabasePulseStorage(
           container.make<DatabaseManager>(),
@@ -128,6 +138,10 @@ abstract final class Pulse {
       QueryTally.current?.add(query.sql, query.time);
     });
     container.make<DatabaseManager>().listenTransactions((event) {
+      if (DatabasePulseStorage.writing) {
+        // Pulse's own write: its wait is not the application's.
+        return;
+      }
       if (event is DbTransactionBeginning &&
           event.depth == 1 &&
           event.poolWait >= config.poolWaitThreshold) {
@@ -177,22 +191,53 @@ abstract final class Pulse {
     }
   }
 
-  /// Writes what [recorder] recorded since its last write to [storage];
-  /// after a failure it is written with the next.
+  /// How long the application's stop waits for the last write.
+  static const Duration _shutdownWrite = Duration(seconds: 5);
+
+  /// How far the clocks of two servers may be apart for the dashboard.
+  static const Duration _skew = Duration(minutes: 1);
+
+  static final Expando<_Writer> _writers = Expando<_Writer>('pulse writes');
+
+  /// Writes what [recorder] recorded since its last write to [storage],
+  /// one write of a recorder at a time: a write asked for while one runs
+  /// waits for it, and those asked for meanwhile are one. What a write
+  /// could not store is written with the next.
   static Future<void> _write(
     Container container,
     PulseRecorder recorder,
     PulseStorage storage,
-  ) async {
-    final changes = recorder.takeChanges();
-    try {
-      await storage.store(changes);
-    } on Object catch (error) {
-      recorder.giveBack(changes);
-      container.tryMake<Logger>()?.warning(
-        'Pulse could not write to its storage: $error',
-      );
-    }
+  ) {
+    final writer = _writers[recorder] ??= _Writer();
+    return writer.run(() async {
+      final changes = recorder.takeChanges();
+      try {
+        if (!await storage.store(changes)) {
+          recorder.giveBack(changes);
+        }
+        writer.failing = false;
+      } on Object catch (error) {
+        recorder.giveBack(changes);
+        // Once until a write succeeds again, not every few seconds.
+        if (!writer.failing) {
+          writer.failing = true;
+          container.tryMake<Logger>()?.warning(_failure(error));
+        }
+      }
+    });
+  }
+
+  static final RegExp _missingTable = RegExp(
+    "no such table|doesn't exist|does not exist|undefined table",
+    caseSensitive: false,
+  );
+
+  static String _failure(Object error) {
+    final text = '$error';
+    return text.contains('daravel_pulse_') && _missingTable.hasMatch(text)
+        ? "Pulse's tables are missing: list CreatePulseTables in the "
+              'migrations and run them (dartisan migrate). $text'
+        : 'Pulse could not write to its storage: $text';
   }
 
   /// Registers the page and its API under [path], each request authorized
@@ -275,11 +320,21 @@ abstract final class Pulse {
         PulseSnapshot.windows[request.query['period']] ??
         PulseSnapshot.windows['1h']!;
     final now = Clock.now();
-    final snapshot = PulseSnapshot.build(
-      await reports(container, window: window),
-      window: window,
-      now: now,
-    );
+    final all = await reports(container, window: window);
+    var end = now;
+    if (container.tryMake<PulseStorage>() != null) {
+      // A server whose clock is a little ahead wrote minutes that are
+      // still ahead of this one's: they count.
+      for (final report in all) {
+        final at = report['reported_at'] as int?;
+        if (at != null &&
+            at > end.millisecondsSinceEpoch &&
+            at <= now.add(_skew).millisecondsSinceEpoch) {
+          end = DateTime.fromMillisecondsSinceEpoch(at, isUtc: true);
+        }
+      }
+    }
+    final snapshot = PulseSnapshot.build(all, window: window, now: end);
     if (container.tryMake<PulseStorage>() != null) {
       // From a shared store: the servers that are running, not every one
       // that wrote in the window.
@@ -289,6 +344,7 @@ abstract final class Pulse {
                 ? _config.publishEvery * 3
                 : const Duration(minutes: 2),
           )
+          .subtract(_skew)
           .millisecondsSinceEpoch;
       snapshot['workers'] = [
         for (final worker in snapshot['workers']! as List<Object?>)
@@ -327,9 +383,19 @@ abstract final class Pulse {
     final recorder = container.make<PulseRecorder>();
     if (container.tryMake<PulseStorage>() case final storage?) {
       await _write(container, recorder, storage);
-      return storage.reports(
-        from: Clock.now().subtract(window ?? PulseRecorder.retention),
-      );
+      try {
+        return await storage.reports(
+          from: Clock.now()
+              .subtract(window ?? PulseRecorder.retention)
+              .subtract(_skew),
+        );
+      } on Object catch (error) {
+        // The dashboard still answers, with this isolate alone.
+        container.tryMake<Logger>()?.warning(
+          _failure(error).replaceFirst('write to', 'read'),
+        );
+        return [recorder.report()];
+      }
     }
     final own = recorder.report();
     final channel = container.make<CoordinatorChannel>();
@@ -585,4 +651,31 @@ final class PulseMiddleware implements Middleware {
       );
     }
   }
+}
+
+/// The writes of one recorder, one at a time.
+final class _Writer {
+  Future<void>? _running;
+  Future<void>? _queued;
+
+  /// Whether the last write failed (its warning is logged).
+  bool failing = false;
+
+  /// Runs [write] now, or after the running one; while one waits, a
+  /// further call joins it.
+  Future<void> run(Future<void> Function() write) {
+    if (_queued case final queued?) {
+      return queued;
+    }
+    if (_running case final running?) {
+      return _queued = running.then((_) {
+        _queued = null;
+        return _start(write);
+      });
+    }
+    return _start(write);
+  }
+
+  Future<void> _start(Future<void> Function() write) =>
+      _running = write().whenComplete(() => _running = null);
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -49,6 +50,17 @@ void main() {
       recorder.giveBack(later);
       expect(recorder.takeChanges()['minutes'], hasLength(1));
     });
+  });
+
+  test('a long server name is shortened to fit the instance column, and '
+      'two names stay apart', () {
+    final long = 'h' * 300;
+    final a = PulseRecorder(worker: '$long/daravel-worker-1');
+    final b = PulseRecorder(worker: '$long/daravel-worker-2');
+    expect(a.worker.length, lessThanOrEqualTo(150));
+    expect(a.instance.length, lessThanOrEqualTo(191));
+    expect(a.worker, isNot(b.worker));
+    expect(PulseRecorder(worker: 'web-1/w').worker, 'web-1/w');
   });
 
   group('sqlite', storageTests);
@@ -104,7 +116,11 @@ void storageTests({String? databaseUrl}) {
   });
 
   /// A server of the cluster: its own application, the shared database.
-  Future<Application> server({bool fresh = false}) async {
+  Future<Application> server({
+    bool fresh = false,
+    PulseStorage Function(Container container)? storage,
+    Map<String, String> env = const {},
+  }) async {
     final app = Application.configure(basePath: dir.path)
         .withEnv({
           'APP_ENV': 'testing',
@@ -116,8 +132,14 @@ void storageTests({String? databaseUrl}) {
           'PULSE_STORAGE_DRIVER': 'database',
           'PULSE_SLOW_REQUESTS_THRESHOLD': '0',
           'PULSE_SLOW_QUERIES_THRESHOLD': '0',
+          ...env,
         })
         .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
+        .withBindings((container) {
+          if (storage != null) {
+            container.singleton<PulseStorage>(storage);
+          }
+        })
         .withPulse()
         .withMigrations(const [CreatePulseTables()])
         .withRouting(
@@ -238,9 +260,9 @@ void storageTests({String? databaseUrl}) {
       request();
       final newer = recorder.takeChanges();
       // The minute and bucket both again, with the totals so far: the
-      // older write, arriving last, changes nothing.
-      await storage.store(newer);
-      await storage.store(older);
+      // older write, arriving last, changes nothing and says so.
+      expect(await storage.store(newer), isTrue);
+      expect(await storage.store(older), isFalse);
 
       Future<Map<String, Object?>> snapshot() async => PulseSnapshot.build(
         await storage.reports(
@@ -266,4 +288,275 @@ void storageTests({String? databaseUrl}) {
       expect(await DB.table('daravel_pulse_entries').count(), 0);
     });
   });
+
+  test('a clock stepping back loses no write', () async {
+    final app = await server(fresh: true);
+    await app.run(() async {
+      Clock.fake(DateTime.utc(2026, 12, 21, 8));
+      final storage = App.make<PulseStorage>();
+      final recorder = PulseRecorder(worker: 'web-8/isolate');
+      void request() => recorder.recordRequest(
+        method: 'GET',
+        route: '/x',
+        status: 200,
+        duration: const Duration(milliseconds: 5),
+        slow: false,
+      );
+      request();
+      expect(await storage.store(recorder.takeChanges()), isTrue);
+      Clock.travel(const Duration(minutes: -10));
+      request();
+      expect(await storage.store(recorder.takeChanges()), isTrue);
+      Clock.fake(DateTime.utc(2026, 12, 21, 8, 1));
+      final snapshot = PulseSnapshot.build(
+        await storage.reports(
+          from: Clock.now().subtract(const Duration(hours: 1)),
+        ),
+        window: const Duration(hours: 1),
+        now: Clock.now(),
+      );
+      expect(total(snapshot), 2);
+    });
+  });
+
+  test('one write at a time: a write taken while another runs waits for '
+      'it, and nothing is lost', () async {
+    late _Gated gated;
+    final app = await server(
+      fresh: true,
+      storage: (container) => gated = _Gated(
+        DatabasePulseStorage(container.make<DatabaseManager>()),
+      ),
+    );
+    expect(await get(app, '/api/users/1'), 200);
+    final gate = gated.hold = Completer<void>();
+    final first = app.handle(Request.fake(path: '/pulse/api/stats?period=1h'));
+    await gated.entered.future;
+    // Another minute, which the first write does not hold.
+    Clock.fake(DateTime.now().add(const Duration(minutes: 2)));
+    expect(await get(app, '/api/users/2'), 200);
+    final second = app.handle(Request.fake(path: '/pulse/api/stats?period=1h'));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(gated.active, 1);
+    gate.complete();
+    expect((await first).status, 200);
+    expect((await second).status, 200);
+    expect(gated.most, 1, reason: 'never two writes at once');
+    expect(total(await stats(app)), 2);
+  });
+
+  test('what a storage leaves out goes with the next write', () async {
+    late _SkipOnce skipping;
+    final app = await server(
+      fresh: true,
+      storage: (container) => skipping = _SkipOnce(
+        DatabasePulseStorage(container.make<DatabaseManager>()),
+      ),
+    );
+    expect(await get(app, '/api/users/1'), 200);
+    await stats(app);
+    expect(skipping.skipped, 1);
+    expect(total(await stats(app)), 1);
+  });
+
+  test('a write that never ends does not hold the shutdown', () async {
+    final app = await server(fresh: true, storage: (container) => _Hung());
+    expect(await get(app, '/api/users/1'), 200);
+    final watch = Stopwatch()..start();
+    await app.shutdown();
+    apps.remove(app);
+    expect(watch.elapsed, lessThan(const Duration(seconds: 15)));
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test("Pulse's own transactions are not recorded as pool waits", () async {
+    final app = await server(
+      fresh: true,
+      env: {'PULSE_POOL_WAIT_THRESHOLD': '0'},
+    );
+    await stats(app);
+    final recorder = app.container.make<PulseRecorder>();
+    await stats(app);
+    expect(recorder.takeChanges()['buckets'], isEmpty);
+  });
+
+  test(
+    'without the tables the dashboard shows this server, not a 500',
+    () async {
+      final app = await server();
+      await app.run(() async {
+        final schema = await Schema.builder();
+        for (final table in CreatePulseTables.tables) {
+          await schema.dropIfExists(table);
+        }
+      });
+      expect(await get(app, '/api/users/1'), 200);
+      expect(total(await stats(app)), 1);
+    },
+  );
+
+  test('a server whose clock is ahead is counted', () async {
+    final app = await server(fresh: true);
+    final now = DateTime.now().toUtc();
+    await app.run(() async {
+      Clock.fake(now.add(const Duration(seconds: 40)));
+      final recorder = PulseRecorder(worker: 'web-ahead/isolate');
+      recorder.recordRequest(
+        method: 'GET',
+        route: '/x',
+        status: 200,
+        duration: const Duration(milliseconds: 5),
+        slow: false,
+      );
+      await App.make<PulseStorage>().store(recorder.takeChanges());
+    });
+    Clock.fake(now);
+    final data = await stats(app);
+    expect(total(data), 1);
+    expect(data['workers'], hasLength(2));
+  });
+
+  test('a long catch-up is written in pieces, and old rows are pruned in '
+      'pieces by one isolate at a time', () async {
+    final app = await server(fresh: true);
+    await app.run(() async {
+      final start = DateTime.utc(2026, 12, 21);
+      Clock.fake(start);
+      final recorder = PulseRecorder(worker: 'web-7/isolate');
+      // A day of ten-minute buckets, each with 50 slow requests, queries
+      // and jobs: more rows than one INSERT may bind.
+      for (var b = 0; b < 144; b++) {
+        Clock.fake(start.add(PulseRecorder.bucket * b));
+        for (var i = 0; i < 50; i++) {
+          recorder
+            ..recordRequest(
+              method: 'GET',
+              route: '/r$i',
+              status: 200,
+              duration: const Duration(seconds: 2),
+              slow: true,
+            )
+            ..recordQuery('SELECT $i', 'db', const Duration(seconds: 2))
+            ..recordJob('Job$i', 'default', const Duration(seconds: 2));
+        }
+      }
+      final storage = App.make<PulseStorage>();
+      expect(await storage.store(recorder.takeChanges()), isTrue);
+      expect(await DB.table('daravel_pulse_entries').count(), 144 * 150);
+
+      // Old rows, more than one piece of them, and a second isolate.
+      final old = Clock.now().subtract(const Duration(days: 3));
+      await DB.table('daravel_pulse_minutes').insert([
+        for (var i = 0; i < 2500; i++)
+          {
+            'instance': 'gone#1',
+            'minute': old.millisecondsSinceEpoch ~/ 60000 - i,
+            'requests': 1,
+            'errors': 0,
+            'slow': 0,
+            'micros': 1,
+          },
+      ]);
+      final other = DatabasePulseStorage(App.make<DatabaseManager>());
+      final second = PulseRecorder(worker: 'web-6/isolate')
+        ..recordRequest(
+          method: 'GET',
+          route: '/x',
+          status: 200,
+          duration: Duration.zero,
+          slow: false,
+        );
+      expect(await other.store(second.takeChanges()), isTrue);
+      expect(
+        await DB
+            .table('daravel_pulse_minutes')
+            .where('instance', 'gone#1')
+            .count(),
+        2500,
+        reason: 'the first isolate pruned this minute: the second waits',
+      );
+      Clock.travel(const Duration(minutes: 2));
+      second.recordRequest(
+        method: 'GET',
+        route: '/x',
+        status: 200,
+        duration: Duration.zero,
+        slow: false,
+      );
+      expect(await other.store(second.takeChanges()), isTrue);
+      expect(
+        await DB
+            .table('daravel_pulse_minutes')
+            .where('instance', 'gone#1')
+            .count(),
+        0,
+      );
+    });
+  }, timeout: const Timeout(Duration(minutes: 3)));
+}
+
+/// A storage whose first write waits for [hold], counting the writes that
+/// run at once.
+final class _Gated implements PulseStorage {
+  _Gated(this.inner);
+
+  final PulseStorage inner;
+  Completer<void>? hold;
+  final Completer<void> entered = Completer<void>();
+  int active = 0;
+  int most = 0;
+
+  @override
+  Future<bool> store(Map<String, Object?> changes) async {
+    active++;
+    if (active > most) {
+      most = active;
+    }
+    try {
+      if (hold case final gate?) {
+        hold = null;
+        if (!entered.isCompleted) {
+          entered.complete();
+        }
+        await gate.future;
+      }
+      return await inner.store(changes);
+    } finally {
+      active--;
+    }
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> reports({required DateTime from}) =>
+      inner.reports(from: from);
+}
+
+/// A storage that never answers.
+final class _Hung implements PulseStorage {
+  @override
+  Future<bool> store(Map<String, Object?> changes) => Completer<bool>().future;
+
+  @override
+  Future<List<Map<String, Object?>>> reports({required DateTime from}) =>
+      Completer<List<Map<String, Object?>>>().future;
+}
+
+/// A storage that leaves out the first changes it is given.
+final class _SkipOnce implements PulseStorage {
+  _SkipOnce(this.inner);
+
+  final PulseStorage inner;
+  int skipped = 0;
+
+  @override
+  Future<bool> store(Map<String, Object?> changes) async {
+    if (skipped == 0 && (changes['minutes']! as List).isNotEmpty) {
+      skipped++;
+      return false;
+    }
+    return inner.store(changes);
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> reports({required DateTime from}) =>
+      inner.reports(from: from);
 }

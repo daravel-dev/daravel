@@ -13,9 +13,27 @@ import 'package:daravel/daravel.dart';
 final class PulseRecorder {
   /// A recorder keeping [maxGroups] groups per card.
   PulseRecorder({this.maxGroups = 50, String? worker})
-    : worker =
-          worker ?? Isolate.current.debugName ?? '${Isolate.current.hashCode}' {
+    : worker = _fit(
+        worker ?? Isolate.current.debugName ?? '${Isolate.current.hashCode}',
+      ) {
     instance = '${this.worker}#${_token()}';
+  }
+
+  /// The longest [worker]: longer names keep their start and a hash of
+  /// the whole, so that [instance] fits a 191-character column.
+  static const int maxWorkerLength = 150;
+
+  static String _fit(String name) {
+    if (name.length <= maxWorkerLength) {
+      return name;
+    }
+    // FNV-1a over the UTF-16 code units: two long names stay apart.
+    var hash = 0x811c9dc5;
+    for (final unit in name.codeUnits) {
+      hash = ((hash ^ unit) * 0x01000193) & 0xffffffff;
+    }
+    final tail = hash.toRadixString(16).padLeft(8, '0');
+    return '${name.substring(0, maxWorkerLength - tail.length - 1)}~$tail';
   }
 
   static final math.Random _random = math.Random.secure();
@@ -52,6 +70,8 @@ final class PulseRecorder {
   /// [worker] and a random token, so that two servers, or a server before
   /// and after a restart, never write over each other.
   late final String instance;
+
+  int _sequence = 0;
 
   final Set<int> _changedMinutes = <int>{};
   final Set<int> _changedBuckets = <int>{};
@@ -214,7 +234,8 @@ final class PulseRecorder {
   }
 
   /// What changed since the last call, for a [PulseStorage]: the report's
-  /// fields ([report]) and [instance], with only the minutes and the
+  /// fields ([report]), [instance] and a `sequence` that grows with each
+  /// call (whatever the clock does), with only the minutes and the
   /// buckets recorded into since then, each whole (the totals so far, so
   /// that writing one again changes nothing).
   Map<String, Object?> takeChanges() {
@@ -226,6 +247,7 @@ final class PulseRecorder {
     return {
       ...all,
       'instance': instance,
+      'sequence': ++_sequence,
       'minutes': [
         for (final row in all['minutes']! as List<Object?>)
           if (minutes.contains((row! as List<Object?>).first)) row,

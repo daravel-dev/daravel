@@ -155,18 +155,27 @@ PULSE_STORAGE_DRIVER=database
 
 Each isolate of each server writes what it recorded a few seconds after
 recording something (`PULSE_PUBLISH_SECONDS`, one transaction, none while
-idle), once more when the application stops, and before its dashboard
-reads. It writes its own rows only (its minutes and ten-minute buckets,
-each whole), so servers never wait on each other, and an older write that
-arrives late changes nothing. Rows older than a day are removed as they
+idle), before its dashboard reads, and once more when the application
+stops (waiting five seconds at most, then logging what was lost). An
+isolate runs one write at a time. It writes its own rows only (its minutes
+and ten-minute buckets, each whole), so servers never wait on each other;
+each write is numbered, so one taken earlier that arrives late changes
+nothing, whatever the clock does, and its data goes out with the next
 write. A server dies with what it recorded since its last write, a few
-seconds at most. Each isolate is named after its server: the host name,
-then the isolate (`web-1/daravel-worker-2`); the Workers card lists the
-ones that wrote in the last two minutes, and what the others recorded
-still counts. Pulse's own queries are not listed as the application's.
+seconds at most. Rows older than a day are removed outside the writes, a
+few hundred at a time, by one isolate of the cluster at a time. Each
+isolate is named after its server: the host name, then the isolate
+(`web-1/daravel-worker-2`, a very long name shortened with a hash); the
+Workers card lists the ones that wrote in the last two minutes, and what
+the others recorded still counts. The dashboard allows a minute of clock
+difference between servers. Pulse's own queries and transactions are not
+listed as the application's. Without the tables, the log says to run
+`CreatePulseTables`, and the dashboard shows the server it runs on. A
+`PulseStorage` of your own, bound with `withBindings`, replaces the
+database one.
 
-The tables are `daravel_pulse_workers`, `daravel_pulse_minutes` and
-`daravel_pulse_entries`. Laravel Pulse stores its data in `pulse_*` tables
+The tables are `daravel_pulse_workers`, `daravel_pulse_minutes`,
+`daravel_pulse_entries` and `daravel_pulse_leases` (who prunes). Laravel Pulse stores its data in `pulse_*` tables
 of another shape; the names keep apart, so a Laravel application sharing
 the database keeps its own dashboard. Laravel's `PULSE_INGEST_DRIVER=redis`
 and `pulse:work` are not needed here: each isolate already gathers its
