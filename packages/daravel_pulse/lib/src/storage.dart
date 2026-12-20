@@ -68,9 +68,12 @@ final class DatabasePulseStorage implements PulseStorage {
       return false;
     }
     return runZoned(() async {
+      // The first writes of several servers at once can deadlock on
+      // MySQL (gap locks of the delete before the insert): tried again.
       final stored = await db.transaction(
         () => _store(changes),
         connection: connection,
+        attempts: 5,
       );
       if (stored) {
         // Outside the write's transaction: its locks stay short.
@@ -97,16 +100,23 @@ final class DatabasePulseStorage implements PulseStorage {
     // left out (its recorder takes it again). The UPDATE locks the row
     // until the commit, so two writes of one recorder at once take turns,
     // and the second sees the first's sequence.
-    final updated = await _table('daravel_pulse_workers')
+    //
+    // A first write (no row yet: an instance is one process's) inserts,
+    // and has nothing of its own to delete: on MySQL an UPDATE or DELETE
+    // of rows not there takes gap locks, on which the first writes of
+    // several servers at once deadlock.
+    final first = !await _table('daravel_pulse_workers')
         .where('instance', instance)
-        .where('sequence', '<', sequence)
-        .update(worker);
-    if (updated == 0) {
-      if (await _table('daravel_pulse_workers')
+        .exists();
+    if (!first) {
+      final updated = await _table('daravel_pulse_workers')
           .where('instance', instance)
-          .exists()) {
+          .where('sequence', '<', sequence)
+          .update(worker);
+      if (updated == 0) {
         return false;
       }
+    } else {
       try {
         // In a savepoint: on PostgreSQL a failed statement would end the
         // whole transaction.
@@ -127,10 +137,12 @@ final class DatabasePulseStorage implements PulseStorage {
         (row! as List<Object?>).cast<int>(),
     ];
     for (final part in _parts(minutes)) {
-      await _table('daravel_pulse_minutes')
-          .where('instance', instance)
-          .whereIn('minute', [for (final row in part) row[0]])
-          .delete();
+      if (!first) {
+        await _table('daravel_pulse_minutes')
+            .where('instance', instance)
+            .whereIn('minute', [for (final row in part) row[0]])
+            .delete();
+      }
       await _table('daravel_pulse_minutes').insert([
         for (final row in part)
           {
@@ -147,7 +159,8 @@ final class DatabasePulseStorage implements PulseStorage {
       for (final bucket in changes['buckets']! as List<Object?>)
         bucket! as Map<String, Object?>,
     ];
-    for (final part in _parts(buckets)) {
+    for (final part
+        in first ? const <List<Map<String, Object?>>>[] : _parts(buckets)) {
       await _table('daravel_pulse_entries')
           .where('instance', instance)
           .whereIn('bucket_at', [for (final bucket in part) bucket['at']])
@@ -187,7 +200,9 @@ final class DatabasePulseStorage implements PulseStorage {
   static Object? _clip(Object? value, int max) => switch (value) {
     final String text when text.length > max => '${text.substring(0, max)}…',
     final Map<Object?, Object?> map => {
-      for (final MapEntry(:key, :value) in map.entries) key: _clip(value, max),
+      // The group's key stays whole: the dashboard merges by it.
+      for (final MapEntry(:key, :value) in map.entries)
+        key: key == 'key' ? value : _clip(value, max),
     },
     final List<Object?> list => [for (final item in list) _clip(item, max)],
     _ => value,
@@ -206,7 +221,10 @@ final class DatabasePulseStorage implements PulseStorage {
   /// once a minute per storage, done by one isolate of the cluster at a
   /// time (the one holding the `prune` lease, renewed for a minute before
   /// each piece), a few hundred rows per statement. A failure, or the
-  /// lease taken over, waits for the next minute.
+  /// lease taken over or run out, waits for the next minute. Each delete
+  /// checks again that its rows are old and that the lease is still held,
+  /// in the statement: a row written since it was chosen stays, and an
+  /// isolate that stalled past its lease deletes nothing.
   Future<void> _prune(String holder) async {
     final at = Clock.now().toUtc();
     final now = at.millisecondsSinceEpoch;
@@ -220,7 +238,7 @@ final class DatabasePulseStorage implements PulseStorage {
         return;
       }
       final oldest = now - PulseRecorder.retention.inMilliseconds;
-      final pieces = [
+      final List<(String, QueryBuilder Function(QueryBuilder rows))> pieces = [
         (
           'daravel_pulse_minutes',
           (QueryBuilder rows) => rows.where('minute', '<', oldest ~/ 60000),
@@ -248,19 +266,21 @@ final class DatabasePulseStorage implements PulseStorage {
     }
   }
 
+  /// The `prune` lease while [holder] holds it, unexpired at [now].
+  QueryBuilder _held(String holder, int now) =>
+      _table('daravel_pulse_leases')
+          .where('name', 'prune')
+          .where('holder', holder)
+          .where('expires_at', '>', now);
+
   /// Keeps the `prune` lease of [holder] a minute more from now; false when
-  /// another isolate took it over.
+  /// another isolate took it over, or it ran out.
   Future<bool> _renew(String holder) async {
-    QueryBuilder mine() =>
-        _table('daravel_pulse_leases')
-            .where('name', 'prune')
-            .where('holder', holder);
+    final now = Clock.now().millisecondsSinceEpoch;
     // MySQL counts the rows changed, not those matched: an expiry that
     // stays the same counts none, so the lease is read back.
-    await mine().update({
-      'expires_at': Clock.now().millisecondsSinceEpoch + 60000,
-    });
-    return mine().exists();
+    await _held(holder, now).update({'expires_at': now + 60000});
+    return _held(holder, now).exists();
   }
 
   /// Takes the `prune` lease until a minute from [now], when nobody holds
@@ -306,16 +326,29 @@ final class DatabasePulseStorage implements PulseStorage {
       if (ids.isEmpty) {
         return true;
       }
-      await _table(table).whereIn('id', ids).delete();
+      await old(_table(table))
+          .whereIn('id', ids)
+          .whereExists(
+            _held(holder, Clock.now().millisecondsSinceEpoch).select(['name']),
+          )
+          .delete();
       if (ids.length < _chunk) {
         return true;
       }
     }
   }
 
+  /// Inside a transaction of the application on [connection], the reads
+  /// are a savepoint of it: one that fails (the tables not made yet) does
+  /// not end that transaction on PostgreSQL.
   @override
   Future<List<Map<String, Object?>>> reports({required DateTime from}) =>
-      runZoned(() => _reports(from), zoneValues: {_writing: true});
+      runZoned(
+        () => db.inTransactionOn(connection)
+            ? db.transaction(() => _reports(from), connection: connection)
+            : _reports(from),
+        zoneValues: {_writing: true},
+      );
 
   Future<List<Map<String, Object?>>> _reports(DateTime from) async {
     final start = from.millisecondsSinceEpoch;
@@ -359,8 +392,9 @@ final class DatabasePulseStorage implements PulseStorage {
       ]);
     }
     final buckets = <String, Map<int, Map<String, List<Object?>>>>{};
-    // The newest [maxEntriesPerKind] of each card: every server's groups
-    // of a day could be millions.
+    // The newest [maxEntriesPerKind] of each card, by bucket (a catch-up
+    // writes old buckets after new ones): every server's groups of a day
+    // could be millions.
     final entries = [
       for (final kind in PulseRecorder.kinds)
         ...(await _table('daravel_pulse_entries')
@@ -370,6 +404,7 @@ final class DatabasePulseStorage implements PulseStorage {
                   '>',
                   start - PulseRecorder.bucket.inMilliseconds,
                 )
+                .orderBy('bucket_at', 'desc')
                 .orderBy('id', 'desc')
                 .limit(maxEntriesPerKind)
                 .get())
@@ -445,6 +480,11 @@ final class CreatePulseTables extends Migration {
     );
   }
 
+  /// The length of the `instance` columns: [PulseRecorder.instance] fits
+  /// (159 at most), and an index of it with a number stays under InnoDB's
+  /// 768 bytes of a key with 4 KB pages (4 bytes a character).
+  static const int instanceLength = 160;
+
   /// The tables it creates.
   static const List<String> tables = [
     'daravel_pulse_workers',
@@ -456,12 +496,15 @@ final class CreatePulseTables extends Migration {
   @override
   String get name => '2026_12_21_000000_create_daravel_pulse_tables';
 
+  /// Only the tables not there yet: on a connection of their own,
+  /// `migrate:fresh` (which empties the migrations' connection) leaves
+  /// them, and runs this again.
   @override
   Future<void> up(SchemaBuilder given) async {
     final schema = await _schema(given);
-    await schema.create('daravel_pulse_workers', (table) {
+    await schema.createIfNotExists('daravel_pulse_workers', (table) {
       table.id();
-      table.string('instance', length: 191).unique();
+      table.string('instance', length: instanceLength).unique();
       table.string('worker', length: 191);
       table.bigInteger('sequence');
       table.bigInteger('started_at');
@@ -470,9 +513,9 @@ final class CreatePulseTables extends Migration {
       table.integer('in_flight');
       table.bigInteger('memory_bytes').nullable();
     });
-    await schema.create('daravel_pulse_minutes', (table) {
+    await schema.createIfNotExists('daravel_pulse_minutes', (table) {
       table.id();
-      table.string('instance', length: 191);
+      table.string('instance', length: instanceLength);
       table.bigInteger('minute');
       table.integer('requests');
       table.integer('errors');
@@ -481,17 +524,17 @@ final class CreatePulseTables extends Migration {
       table.index(['instance', 'minute']);
       table.index(['minute']);
     });
-    await schema.create('daravel_pulse_entries', (table) {
+    await schema.createIfNotExists('daravel_pulse_entries', (table) {
       table.id();
-      table.string('instance', length: 191);
+      table.string('instance', length: instanceLength);
       table.bigInteger('bucket_at');
       table.string('kind', length: 32);
       table.text('data');
       table.index(['instance', 'bucket_at']);
       table.index(['bucket_at']);
-      table.index(['kind', 'bucket_at']);
+      table.index(['kind', 'bucket_at', 'id']);
     });
-    await schema.create('daravel_pulse_leases', (table) {
+    await schema.createIfNotExists('daravel_pulse_leases', (table) {
       table.string('name', length: 64).primary();
       table.string('holder', length: 191);
       table.bigInteger('expires_at');

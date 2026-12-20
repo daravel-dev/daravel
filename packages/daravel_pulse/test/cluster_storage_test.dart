@@ -111,6 +111,49 @@ void main() {
     expect(PulseRecorder(worker: 'web-1/w').worker, 'web-1/w');
   });
 
+  test('two long queries alike in their first 1000 characters are two '
+      'groups: the key is a digest of the whole, the shown SQL is cut', () {
+    final recorder = PulseRecorder(worker: 'web-1/isolate');
+    final head = 'SELECT ${'x' * 1100}';
+    recorder
+      ..recordQuery('$head FROM a', 'db', const Duration(seconds: 2))
+      ..recordQuery('$head FROM b', 'db', const Duration(seconds: 2))
+      ..recordQuery('$head FROM b', 'db', const Duration(seconds: 2))
+      ..recordStorm(
+        method: 'GET',
+        route: '/x',
+        statement: '$head FROM a',
+        count: 30,
+        total: 30,
+        duration: Duration.zero,
+      )
+      ..recordStorm(
+        method: 'GET',
+        route: '/x',
+        statement: '$head FROM b',
+        count: 30,
+        total: 30,
+        duration: Duration.zero,
+      );
+    final snapshot = PulseSnapshot.build(
+      [recorder.report()],
+      window: const Duration(hours: 1),
+      now: Clock.now(),
+    );
+    final queries = (snapshot['slow_queries']! as List)
+        .cast<Map<String, Object?>>();
+    expect([for (final q in queries) q['count']]..sort(), [1, 2]);
+    for (final q in queries) {
+      expect((q['sql']! as String).length, 1001, reason: 'cut, with …');
+    }
+    expect(snapshot['query_storms'], hasLength(2));
+    final bucket =
+        (recorder.report()['buckets']! as List).single as Map<String, Object?>;
+    for (final group in bucket['queries']! as List) {
+      expect((group as Map)['key'], matches(RegExp(r'^[0-9a-f]{64}$')));
+    }
+  });
+
   group('sqlite', storageTests);
   final pg = Platform.environment['DARAVEL_TEST_PG'];
   if (pg != null && pg.isNotEmpty) {
@@ -639,6 +682,21 @@ void storageTests({String? databaseUrl}) {
     expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
   }, timeout: const Timeout(Duration(seconds: 60)));
 
+  test(
+    'a dashboard whose storage read hangs answers with this isolate',
+    () async {
+      final app = await server(
+        fresh: true,
+        storage: (container) => _HungRead(),
+      );
+      expect(await get(app, '/api/users/1'), 200);
+      final watch = Stopwatch()..start();
+      expect(total(await stats(app)), 1);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
+
   test('a first write that finds its row made meanwhile by another write '
       'of its recorder answers false, and does not fail', () async {
     final app = await server(fresh: true);
@@ -653,16 +711,13 @@ void storageTests({String? databaseUrl}) {
           slow: false,
         );
       final changes = recorder.takeChanges();
-      var updated = false;
       var raced = false;
       final db = App.make<DatabaseManager>();
       db.listen((QueryExecuted query) {
         if (!query.sql.contains('daravel_pulse_workers')) {
           return;
         }
-        if (query.sql.startsWith('UPDATE')) {
-          updated = true;
-        } else if (updated && !raced && query.sql.startsWith('SELECT')) {
+        if (!raced && query.sql.startsWith('SELECT')) {
           // Between "no row" and the insert: the other write's insert.
           raced = true;
           // In a savepoint of its own: whichever insert comes second
@@ -866,6 +921,360 @@ void storageTests({String? databaseUrl}) {
     timeout: const Timeout(Duration(minutes: 3)),
   );
 
+  test('a dashboard read inside a transaction of the application, without '
+      'the Pulse tables, leaves that transaction usable', () async {
+    final app = await server();
+    await app.run(() async {
+      final schema = await Schema.builder();
+      for (final table in CreatePulseTables.tables) {
+        await schema.dropIfExists(table);
+      }
+      await schema.dropIfExists('pulse_probe');
+      await schema.create('pulse_probe', (table) => table.id());
+      expect(await get(app, '/api/users/1'), 200);
+      await DB.transaction(() async {
+        final reports = await Pulse.reports(app.container);
+        expect(reports, hasLength(1), reason: "this isolate's own");
+        // On PostgreSQL a failed statement would have ended it.
+        await DB.table('pulse_probe').insert({'id': 1});
+        expect(await DB.table('pulse_probe').count(), 1);
+      });
+      await schema.drop('pulse_probe');
+    });
+  });
+
+  test('a write queued behind a running one does not start after the '
+      "stop's deadline, and starts within it", () async {
+    for (final afterStop in [false, true]) {
+      late _HoldFirst holding;
+      final app = await server(
+        fresh: true,
+        storage: (container) => holding = _HoldFirst(),
+      );
+      expect(await get(app, '/api/users/1'), 200);
+      // The dashboard's write, held.
+      await Pulse.reports(app.container);
+      expect(holding.stores, 1);
+      expect(await get(app, '/api/users/2'), 200);
+      final stop = app.shutdown();
+      apps.remove(app);
+      if (afterStop) {
+        await stop;
+        holding.hold.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(holding.stores, 1, reason: 'not after the deadline');
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        holding.hold.complete();
+        await stop;
+        expect(holding.stores, 2, reason: 'the last write, in time');
+      }
+    }
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('a write asked for inside a transaction of the application is not '
+      "that transaction's: it is stored", () async {
+    late _Counting counting;
+    final app = await server(
+      fresh: true,
+      // The publish timer does not write it meanwhile.
+      env: {'PULSE_PUBLISH_SECONDS': '60'},
+      storage: (container) => counting = _Counting(
+        DatabasePulseStorage(container.make<DatabaseManager>()),
+      ),
+    );
+    expect(await get(app, '/api/users/1'), 200);
+    await app.run(() => DB.transaction(() => Pulse.reports(app.container)));
+    // No query here: with a threshold of 0 each one is recorded.
+    for (var i = 0; i < 50 && counting.written == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(counting.written, 1);
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('changes given back are written by the publish timer, with nothing '
+      'recorded since', () async {
+    late _SkipOnce skipping;
+    final app = await server(
+      fresh: true,
+      env: {'PULSE_PUBLISH_SECONDS': '1'},
+      storage: (container) => skipping = _SkipOnce(
+        DatabasePulseStorage(container.make<DatabaseManager>()),
+      ),
+    );
+    expect(await get(app, '/api/users/1'), 200);
+    // No query here: with a threshold of 0 each one is recorded.
+    for (var i = 0; i < 40 && skipping.written == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(skipping.skipped, 1);
+    expect(skipping.written, 1);
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('the first writes of many recorders at once are all stored', () async {
+    final app = await server(fresh: true);
+    await app.run(() async {
+      final storage = App.make<PulseStorage>();
+      final recorders = [
+        for (var i = 0; i < 16; i++)
+          PulseRecorder(worker: 'web-$i/isolate')..recordRequest(
+            method: 'GET',
+            route: '/x',
+            status: 200,
+            duration: Duration.zero,
+            slow: true,
+          ),
+      ];
+      final results = await Future.wait([
+        for (final recorder in recorders) storage.store(recorder.takeChanges()),
+      ]);
+      expect(results, everyElement(isTrue));
+      expect(await DB.table('daravel_pulse_workers').count(), 16);
+      // And the next writes, of minutes and buckets not written yet: what
+      // still deadlocks is tried again.
+      for (var round = 1; round <= 3; round++) {
+        Clock.fake(DateTime.now().add(PulseRecorder.bucket * round));
+        for (final recorder in recorders) {
+          recorder.recordRequest(
+            method: 'GET',
+            route: '/x',
+            status: 200,
+            duration: Duration.zero,
+            slow: true,
+          );
+        }
+        final next = await Future.wait([
+          for (final recorder in recorders)
+            storage.store(recorder.takeChanges()),
+        ]);
+        expect(next, everyElement(isTrue), reason: 'round $round');
+      }
+      expect(await DB.table('daravel_pulse_minutes').count(), 64);
+    });
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test(
+    'a prune leaves a server that wrote between its select and its delete',
+    () async {
+      final app = await server(fresh: true);
+      await app.run(() async {
+        final db = App.make<DatabaseManager>();
+        Clock.fake(DateTime.now().toUtc());
+        final storage = App.make<PulseStorage>();
+        PulseRecorder recorder() => PulseRecorder(worker: 'web-3/isolate')
+          ..recordRequest(
+            method: 'GET',
+            route: '/x',
+            status: 200,
+            duration: Duration.zero,
+            slow: false,
+          );
+        // The first write prunes; the next one a minute later again.
+        expect(await storage.store(recorder().takeChanges()), isTrue);
+        final old = Clock.now()
+            .subtract(const Duration(days: 4))
+            .millisecondsSinceEpoch;
+        await DB.table('daravel_pulse_workers').insert({
+          'instance': 'back#3',
+          'worker': 'back',
+          'sequence': 1,
+          'started_at': old,
+          'reported_at': old,
+          'requests_total': 1,
+          'in_flight': 0,
+        });
+        Clock.travel(const Duration(minutes: 2));
+        // The server writes again: its row is locked until the commit,
+        // which comes once the prune has chosen the rows it deletes.
+        final selected = Completer<void>();
+        final writing = db.transaction(() async {
+          await DB
+              .table('daravel_pulse_workers')
+              .where('instance', 'back#3')
+              .update({'reported_at': Clock.now().millisecondsSinceEpoch});
+          await selected.future;
+        }, connection: null);
+        db.listen((QueryExecuted query) {
+          if (!selected.isCompleted &&
+              query.sql.startsWith('SELECT') &&
+              query.sql.contains('daravel_pulse_workers') &&
+              query.sql.contains('LIMIT')) {
+            selected.complete();
+          }
+        });
+        // Its own connection: not the transaction's.
+        await Zone.root.run(() => storage.store(recorder().takeChanges()));
+        await writing;
+        expect(selected.isCompleted, isTrue);
+        expect(
+          await DB
+              .table('daravel_pulse_workers')
+              .where('instance', 'back#3')
+              .count(),
+          1,
+        );
+      });
+    },
+    skip: databaseUrl == null ? 'needs row locks (PostgreSQL, MySQL)' : false,
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
+
+  test('a chunk is deleted only while the lease is still held', () async {
+    final app = await server(fresh: true);
+    await app.run(() async {
+      final db = App.make<DatabaseManager>();
+      Clock.fake(DateTime.now().toUtc());
+      final recorder = PulseRecorder(worker: 'web-4/isolate')
+        ..recordRequest(
+          method: 'GET',
+          route: '/x',
+          status: 200,
+          duration: Duration.zero,
+          slow: false,
+        );
+      final old = Clock.now().subtract(const Duration(days: 3));
+      await DB.table('daravel_pulse_minutes').insert([
+        for (var i = 0; i < 600; i++)
+          {
+            'instance': 'gone#4',
+            'minute': old.millisecondsSinceEpoch ~/ 60000 - i,
+            'requests': 1,
+            'errors': 0,
+            'slow': 0,
+            'micros': 1,
+          },
+      ]);
+      var expired = false;
+      db.listen((QueryExecuted query) {
+        if (!expired &&
+            query.sql.startsWith('SELECT') &&
+            query.sql.contains('daravel_pulse_minutes') &&
+            query.sql.contains('LIMIT')) {
+          // The isolate stalls past its lease between the select and the
+          // delete: another may have taken the lease and be pruning.
+          expired = true;
+          Clock.travel(const Duration(minutes: 2));
+        }
+      });
+      expect(
+        await App.make<PulseStorage>().store(recorder.takeChanges()),
+        isTrue,
+      );
+      expect(expired, isTrue);
+      expect(
+        await DB
+            .table('daravel_pulse_minutes')
+            .where('instance', 'gone#4')
+            .count(),
+        600,
+      );
+    });
+  });
+
+  test('a group cut to fit keeps its key: the servers that saw it are one '
+      'group on the dashboard', () async {
+    final app = await server(fresh: true);
+    await app.run(() async {
+      final storage = App.make<PulseStorage>();
+      final path = '/${'p' * 5000}';
+      for (final drifts in [500, 2]) {
+        final recorder = PulseRecorder(worker: 'web-$drifts/isolate')
+          ..recordParityDrift(
+            ShadowParityDrift(
+              method: 'GET',
+              path: path,
+              drifts: [
+                for (var i = 0; i < drifts; i++)
+                  ShadowDrift('a.${'b' * 200}$i', 'missing_key'),
+              ],
+            ),
+          );
+        expect(await storage.store(recorder.takeChanges()), isTrue);
+      }
+      final snapshot = PulseSnapshot.build(
+        await storage.reports(
+          from: Clock.now().subtract(const Duration(hours: 1)),
+        ),
+        window: const Duration(hours: 1),
+        now: Clock.now(),
+      );
+      final drifts = snapshot['parity_drifts']! as List;
+      expect(drifts, hasLength(1));
+      expect((drifts.single as Map)['count'], 2);
+    });
+  });
+
+  test("the dashboard's cap keeps the newest buckets, whatever order they "
+      'were written in', () async {
+    final app = await server(fresh: true);
+    await app.run(() async {
+      final now = Clock.now().millisecondsSinceEpoch;
+      final bucket = PulseRecorder.bucket.inMilliseconds;
+      final newest = now - now % bucket;
+      Map<String, Object?> row(int at, int i) => {
+        'instance': 'late#8',
+        'bucket_at': at,
+        'kind': 'queries',
+        'data': jsonEncode({'key': 'k$i', 'count': 1, 'last_at': at}),
+      };
+      // The newest bucket first, then a catch-up of older ones.
+      await DB.table('daravel_pulse_entries').insert([
+        for (var i = 0; i < 10; i++) row(newest, i),
+      ]);
+      final older = [
+        for (var i = 0; i < DatabasePulseStorage.maxEntriesPerKind; i++)
+          row(newest - bucket * (1 + i % 20), i),
+      ];
+      for (var i = 0; i < older.length; i += 500) {
+        await DB
+            .table('daravel_pulse_entries')
+            .insert(older.sublist(i, i + 500));
+      }
+      final reports = await App.make<PulseStorage>().reports(
+        from: Clock.now().subtract(const Duration(hours: 24)),
+      );
+      final buckets = [
+        for (final report in reports)
+          for (final b in report['buckets']! as List) b as Map,
+      ];
+      final last = buckets.where((b) => b['at'] == newest).single;
+      expect(last['queries'], hasLength(10));
+    });
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('the instance columns fit a 768-byte index key, and the migration '
+      'runs again over its tables', () async {
+    final app = await server(fresh: true);
+    await app.run(() async {
+      final schema = await Schema.builder();
+      for (final table in [
+        'daravel_pulse_workers',
+        'daravel_pulse_minutes',
+        'daravel_pulse_entries',
+      ]) {
+        final instance = (await schema.getColumns(table))
+            .firstWhere((column) => column.name == 'instance');
+        if (instance.type.contains('(')) {
+          expect(instance.type, contains('160'), reason: table);
+        } else {
+          // PostgreSQL names the type without its length.
+          final rows = await DB.select(
+            'SELECT character_maximum_length AS n FROM '
+            'information_schema.columns WHERE table_name = ? AND '
+            "column_name = 'instance'",
+            [table],
+          );
+          expect('${rows.single['n']}', '160', reason: table);
+        }
+      }
+      expect(
+        PulseRecorder(worker: 'h' * 400).instance.length,
+        lessThanOrEqualTo(160),
+      );
+      await const CreatePulseTables().up(schema);
+    });
+  });
+
   test('the migration makes the tables on PULSE_DB_CONNECTION', () async {
     final app = Application.configure(basePath: dir.path)
         .withEnv({
@@ -896,6 +1305,12 @@ void storageTests({String? databaseUrl}) {
       for (final table in CreatePulseTables.tables) {
         expect(await pulse.hasTable(table), isTrue, reason: table);
         expect(await main.hasTable(table), isFalse, reason: table);
+      }
+      // migrate:fresh empties the default connection only: the tables of
+      // the other one are still there.
+      await App.make<Migrator>().fresh();
+      for (final table in CreatePulseTables.tables) {
+        expect(await pulse.hasTable(table), isTrue, reason: table);
       }
     });
   });
@@ -937,6 +1352,34 @@ final class _Gated implements PulseStorage {
       inner.reports(from: from);
 }
 
+/// A storage whose first write waits for [hold], counting the writes.
+final class _HoldFirst implements PulseStorage {
+  final Completer<void> hold = Completer<void>();
+  int stores = 0;
+
+  @override
+  Future<bool> store(Map<String, Object?> changes) async {
+    if (++stores == 1) {
+      await hold.future;
+    }
+    return true;
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> reports({required DateTime from}) async =>
+      const [];
+}
+
+/// A storage whose reads never end.
+final class _HungRead implements PulseStorage {
+  @override
+  Future<bool> store(Map<String, Object?> changes) async => true;
+
+  @override
+  Future<List<Map<String, Object?>>> reports({required DateTime from}) =>
+      Completer<List<Map<String, Object?>>>().future;
+}
+
 /// A storage that never answers.
 final class _Hung implements PulseStorage {
   @override
@@ -954,13 +1397,20 @@ final class _SkipOnce implements PulseStorage {
   final PulseStorage inner;
   int skipped = 0;
 
+  /// The writes stored.
+  int written = 0;
+
   @override
   Future<bool> store(Map<String, Object?> changes) async {
     if (skipped == 0 && (changes['minutes']! as List).isNotEmpty) {
       skipped++;
       return false;
     }
-    return inner.store(changes);
+    final stored = await inner.store(changes);
+    if (stored) {
+      written++;
+    }
+    return stored;
   }
 
   @override
@@ -975,10 +1425,17 @@ final class _Counting implements PulseStorage {
   final PulseStorage inner;
   int stores = 0;
 
+  /// The writes stored.
+  int written = 0;
+
   @override
-  Future<bool> store(Map<String, Object?> changes) {
+  Future<bool> store(Map<String, Object?> changes) async {
     stores++;
-    return inner.store(changes);
+    final stored = await inner.store(changes);
+    if (stored) {
+      written++;
+    }
+    return stored;
   }
 
   @override

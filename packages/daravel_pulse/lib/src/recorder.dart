@@ -1,8 +1,10 @@
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 
 /// What one isolate saw: request counts by minute, and slow requests, slow
@@ -20,7 +22,7 @@ final class PulseRecorder {
   }
 
   /// The longest [worker]: longer names keep their start and a hash of
-  /// the whole, so that [instance] fits a 191-character column.
+  /// the whole, so that [instance] fits its 160-character column.
   static const int maxWorkerLength = 150;
 
   static String _fit(String name) {
@@ -149,7 +151,7 @@ final class PulseRecorder {
   }) {
     final now = Clock.now();
     final text = _clip(statement, 1000);
-    _group('storms', '$method $route|$text', now, duration, {
+    _group('storms', '$method $route|$statement', now, duration, {
       'method': method,
       'route': route,
       'sql': text,
@@ -197,7 +199,7 @@ final class PulseRecorder {
   void recordQuery(String sql, String connection, Duration duration) {
     final now = Clock.now();
     final text = sql.replaceAll(_whitespace, ' ').trim();
-    _group('queries', '$connection\u0000${_clip(text, 1000)}', now, duration, {
+    _group('queries', '$connection\u0000$text', now, duration, {
       'sql': _clip(text, 1000),
       'connection': connection,
     });
@@ -312,12 +314,16 @@ final class PulseRecorder {
     final groups = _buckets
         .putIfAbsent(start, () => {})
         .putIfAbsent(kind, () => {});
-    var group = groups[key];
+    // A digest of the whole key: the shown texts are cut, the key never
+    // is, so two groups alike in their first characters stay apart, and
+    // one cut to fit a storage stays one.
+    final digest = sha256.convert(utf8.encode(key)).toString();
+    var group = groups[digest];
     if (group == null) {
       if (groups.length >= maxGroups) {
         return null;
       }
-      group = groups[key] = _Group(key);
+      group = groups[digest] = _Group(digest);
     }
     return group..add(ms, duration, details);
   }

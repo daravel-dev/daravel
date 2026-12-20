@@ -38,9 +38,7 @@ extension PulseApplicationBuilder on ApplicationBuilder {
             if (storage != null && recorder != null) {
               // This write is the last: no timer write, no dashboard write
               // from now on, since the connections are closing.
-              Pulse._writer(recorder)
-                ..closed = true
-                ..cancelTimer();
+              Pulse._writer(recorder).close(within: Pulse._shutdownWrite);
               await Pulse._write(
                 container,
                 recorder,
@@ -191,18 +189,12 @@ abstract final class Pulse {
       // Each isolate writes what it recorded a few seconds after recording
       // something; one timer at a time, none when idle. The timer is not
       // the request's: it outlives it.
-      final writer = _writer(recorder);
-      recorder.onRecord = () {
-        if (writer.closed) {
-          return;
-        }
-        writer.timer ??= Zone.root.run(
-          () => Timer(config.publishEvery, () {
-            writer.timer = null;
-            _write(container, recorder, storage).ignore();
-          }),
-        );
-      };
+      final writer = _writer(recorder)
+        ..publishEvery = config.publishEvery
+        ..arm = () {
+          _write(container, recorder, storage).ignore();
+        };
+      recorder.onRecord = writer.schedule;
     } else if (channel.isRemote) {
       // Under a supervisor each worker sends its report a few seconds
       // after recording something; one timer at a time, none when idle.
@@ -232,10 +224,18 @@ abstract final class Pulse {
   /// reads without it.
   static const Duration _dashboardWrite = Duration(seconds: 2);
 
+  /// How long the dashboard waits for the storage's read before it shows
+  /// this isolate alone (a pool of one connection, held by a write).
+  static const Duration _dashboardRead = Duration(seconds: 5);
+
   /// Writes what [recorder] recorded since its last write to [storage],
   /// one write of a recorder at a time: a write asked for while one runs
   /// waits for it, and those asked for meanwhile are one. What a write
-  /// could not store is written with the next.
+  /// could not store is given back, and the publish timer set for it.
+  ///
+  /// The write runs in the root zone, whoever asks for it: not inside a
+  /// transaction of the request that asked (the dashboard's, say), where
+  /// the storage would leave it out.
   static Future<void> _write(
     Container container,
     PulseRecorder recorder,
@@ -247,22 +247,26 @@ abstract final class Pulse {
       // The application stopped: its connections are closed.
       return Future<void>.value();
     }
-    return writer.run(() async {
-      final changes = recorder.takeChanges();
-      try {
-        if (!await storage.store(changes)) {
+    return writer.run(
+      () => Zone.root.run(() async {
+        final changes = recorder.takeChanges();
+        try {
+          if (!await storage.store(changes)) {
+            recorder.giveBack(changes);
+            writer.schedule();
+          }
+          writer.failing = false;
+        } on Object catch (error) {
           recorder.giveBack(changes);
+          writer.schedule();
+          // Once until a write succeeds again, not every few seconds.
+          if (!writer.failing) {
+            writer.failing = true;
+            container.tryMake<Logger>()?.warning(_failure(error));
+          }
         }
-        writer.failing = false;
-      } on Object catch (error) {
-        recorder.giveBack(changes);
-        // Once until a write succeeds again, not every few seconds.
-        if (!writer.failing) {
-          writer.failing = true;
-          container.tryMake<Logger>()?.warning(_failure(error));
-        }
-      }
-    });
+      }),
+    );
   }
 
   static final RegExp _missingTable = RegExp(
@@ -425,11 +429,13 @@ abstract final class Pulse {
         storage,
       ).timeout(_dashboardWrite, onTimeout: () {});
       try {
-        return await storage.reports(
-          from: Clock.now()
-              .subtract(window ?? PulseRecorder.retention)
-              .subtract(_skew),
-        );
+        return await storage
+            .reports(
+              from: Clock.now()
+                  .subtract(window ?? PulseRecorder.retention)
+                  .subtract(_skew),
+            )
+            .timeout(_dashboardRead);
       } on Object catch (error) {
         // The dashboard still answers, with this isolate alone.
         container.tryMake<Logger>()?.warning(
@@ -700,21 +706,60 @@ final class _Writer {
   Future<void>? _queued;
 
   /// The publish timer, while one is set.
-  Timer? timer;
+  Timer? _timer;
 
-  /// Whether the application stopped: nothing more is written.
+  /// What the publish timer runs: a write; none without a storage.
+  void Function()? arm;
+
+  /// How long after a recording the publish timer writes.
+  Duration publishEvery = const Duration(seconds: 5);
+
+  /// Whether the application stopped: nothing more is written but the
+  /// last write, which may start until [_lastBy] runs out.
   bool closed = false;
 
-  void cancelTimer() {
-    timer?.cancel();
-    timer = null;
+  Stopwatch? _sinceClose;
+  Duration _lastBy = Duration.zero;
+
+  /// The stop: no more timer, and the last write may start [within] from
+  /// now; a write still queued then never starts (the connections are
+  /// closed).
+  void close({required Duration within}) {
+    closed = true;
+    _sinceClose = Stopwatch()..start();
+    _lastBy = within;
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  /// Sets the publish timer, unless one is set or the application
+  /// stopped. Not the caller's zone: the timer outlives a request.
+  void schedule() {
+    final write = arm;
+    if (closed || write == null) {
+      return;
+    }
+    _timer ??= Zone.root.run(
+      () => Timer(publishEvery, () {
+        _timer = null;
+        write();
+      }),
+    );
   }
 
   /// Whether the last write failed (its warning is logged).
   bool failing = false;
 
+  /// Whether a write may start now: before the stop, or the last one
+  /// within its time.
+  bool get _mayStart {
+    final since = _sinceClose;
+    return since == null || since.elapsed < _lastBy;
+  }
+
   /// Runs [write] now, or after the running one; while one waits, a
-  /// further call joins it.
+  /// further call joins it. After the stop, a write (only the last is
+  /// asked for then) starts only within the time [close] gave.
   Future<void> run(Future<void> Function() write) {
     if (_queued case final queued?) {
       return queued;
@@ -728,6 +773,10 @@ final class _Writer {
     return _start(write);
   }
 
-  Future<void> _start(Future<void> Function() write) =>
-      _running = write().whenComplete(() => _running = null);
+  Future<void> _start(Future<void> Function() write) {
+    if (!_mayStart) {
+      return Future<void>.value();
+    }
+    return _running = write().whenComplete(() => _running = null);
+  }
 }

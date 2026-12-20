@@ -154,7 +154,11 @@ The store is a database server: PostgreSQL, MySQL or MariaDB. SQLite is
 refused at boot, since a write waiting for its lock blocks the isolate
 and its requests; `PULSE_STORAGE_ALLOW_SQLITE=true` allows it for one
 server or tests. `CreatePulseTables` makes the tables on
-`PULSE_DB_CONNECTION` (or on `CreatePulseTables(connection: ...)`).
+`PULSE_DB_CONNECTION` (or on `CreatePulseTables(connection: ...)`), only
+those not there yet: with Pulse on a connection of its own,
+`migrate:fresh` empties the default connection and runs it again without
+error. The `instance` columns hold 160 characters, so their indexes fit
+InnoDB's 768-byte keys with 4 KB pages.
 
 Each isolate of each server writes what it recorded a few seconds after
 recording something (`PULSE_PUBLISH_SECONDS`, one transaction, none while
@@ -165,15 +169,30 @@ and ten-minute buckets, each whole), so servers never wait on each other;
 each write is numbered, so one taken earlier that arrives late changes
 nothing, whatever the clock does, and its data goes out with the next
 write. A server dies with what it recorded since its last write, a few
-seconds at most. Inside a transaction of the application (a dashboard
-request in one) the isolate does not write: its timer writes a few
-seconds later. Nothing is written once the application has stopped. A
-group too long for a `TEXT` column (65,535 bytes) has its texts shortened.
-The dashboard waits two seconds at most for its isolate's write, then
-reads what is stored, and reads at most the newest 5,000 entries of a
-card: past them, the card leaves the oldest out. Rows older than a day are
-removed outside the writes, a few hundred at a time, by one isolate of
-the cluster at a time, which stops when another took its lease over. Each
+seconds at most. A write is never part of a transaction of the
+application: one asked for by a dashboard request inside a transaction
+runs on a connection of its own, and the dashboard's reads are a
+savepoint of that transaction, so one that fails (the tables not made
+yet) does not end it on PostgreSQL. What a write left out or failed to
+store is tried again by its timer a few seconds later, with nothing new
+recorded. On MySQL the first writes of many servers at once insert
+without locking gaps, and a write that still meets a deadlock is tried
+again (five attempts). Nothing is written once the application has
+stopped: a write still waiting behind a slow one when the five seconds of
+the stop run out never starts. A group too long for a `TEXT` column
+(65,535 bytes) has its texts shortened. Groups are keyed by a SHA-256
+digest of what they have in common (the whole SQL, say), so the texts
+shown can be cut (SQL at 1,000 characters) without merging two groups
+or splitting one. The dashboard waits two seconds at most for its
+isolate's write, then reads what is stored (five seconds at most, else it
+shows its own server), at most 5,000 entries of a card, those of the
+newest buckets: past them, the card leaves the oldest out. Rows older than
+a day are removed outside the writes, a few hundred at a time, by one
+isolate of the cluster at a time, which stops when another took its lease
+over or the lease ran out. Each delete checks again, in the statement,
+that its rows are still old and the lease still held: a server that wrote
+meanwhile keeps its row, and an isolate that stalled past its lease
+deletes nothing. Each
 isolate is named after its server: the host name, then the isolate
 (`web-1/daravel-worker-2`, a very long name shortened with a hash); the
 Workers card and the memory are those of the ones that wrote in the last

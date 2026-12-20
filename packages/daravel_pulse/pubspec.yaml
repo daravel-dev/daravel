@@ -19,6 +19,7 @@ environment:
 resolution: workspace
 
 dependencies:
+  crypto: ^3.0.7
   daravel: ^1.29.1
 
 dev_dependencies:
