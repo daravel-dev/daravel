@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:bbeea298aae7 -->
+    r"""<!-- source: database.md sha256:5519a30be950 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -477,11 +477,18 @@ MySQL, termasuk `sqlite` default bila `DB_CONNECTION` tidak diisi: masing-
 masing lalu berangkat dari setelan koneksi MySQL, termasuk key, retrieval,
 dan `MYSQL_ATTR_SSL_CA` (dan URL PostgreSQL dari setelan PostgreSQL, yang
 CA-nya hanya `DB_SSLROOTCERT`). Di `DB_URL`, `sslmode`, `sslrootcert`,
-`server_public_key`, dan `public_key_retrieval` diambil apa adanya
-(`00123` dan `null` adalah nama file atau nilai, bukan angka atau
-kosong), dan yang kosong ditolak alih-alih dibaca sebagai tidak diisi;
+`sslcert`, `sslkey`, `server_public_key`, dan `public_key_retrieval`
+diambil apa adanya (`00123` dan `null` adalah nama file atau nilai, bukan
+angka atau kosong), dan yang kosong ditolak alih-alih dibaca sebagai
+tidak diisi; `sslmode` harus berupa mode (`disable`, `require`,
+`verify-ca`, `verify-full`, atau `disabled`, `preferred`, `required`,
+`verify-identity` milik MySQL), sehingga `?sslmode=null` atau salah ketik
+ditolak alih-alih melemahkan `DB_SSLMODE=verify-full`;
 `public_key_retrieval` dibaca seperti `DB_MYSQL_PUBLIC_KEY_RETRIEVAL`
-(`null` atau `0x1` ditolak). Key yang
+(`null` atau `0x1` ditolak). `ConnectionConfig.withUrl` yang dipanggil
+langsung menolak URL yang mengubah koneksi PostgreSQL menjadi MySQL atau
+sebaliknya, karena setelan TLS dan key-nya milik driver-nya sendiri:
+terapkan URL ke koneksi driver yang disebutnya, seperti `DB_URL`. Key yang
 diberikan langsung ke `MySqlDriver(serverPublicKey: ...)` mengikuti aturan
 yang sama, hanya blok key-nya yang disimpan, dan client sendiri menolak
 modulus di bawah 1024 bit.

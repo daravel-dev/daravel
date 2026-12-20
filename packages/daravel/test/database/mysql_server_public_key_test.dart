@@ -342,10 +342,147 @@ void main() {
         }
       }
       // `null` is not read as none: kept as written, so the setting is
-      // refused or used as text, never removed.
-      final kept = config({'DB_URL': 'mysql://u@h/db?$key=null', ...env});
-      expect(kept.connections['mysql']!.options[key], 'null', reason: key);
+      // refused or used as text, never removed (an sslmode must be a mode,
+      // so `null` is refused there; see below).
+      if (key != 'sslmode') {
+        final kept = config({'DB_URL': 'mysql://u@h/db?$key=null', ...env});
+        expect(kept.connections['mysql']!.options[key], 'null', reason: key);
+      }
     }
+  });
+
+  test('an sslmode in DB_URL that is not a mode is refused: it never '
+      'weakens the verify-full of the env', () {
+    for (final mode in ['null', 'NULL', 'garbage', 'verify-ful', 'tls']) {
+      for (final scheme in ['mysql', 'mariadb', 'postgres']) {
+        Matcher refused() => throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('sslmode'),
+              contains('"$mode"'),
+              isNot(contains('secret')),
+            ),
+          ),
+        );
+        expect(
+          () => config({
+            'DB_CONNECTION': scheme == 'postgres' ? 'pgsql' : scheme,
+            'DB_SSLMODE': 'verify-full',
+            'DB_URL': '$scheme://u:secret@h/db?sslmode=$mode',
+          }),
+          refused(),
+          reason: '$scheme $mode',
+        );
+        expect(
+          () =>
+              ConnectionConfig.fromUrl('$scheme://u:secret@h/db?sslmode=$mode'),
+          refused(),
+          reason: 'fromUrl $scheme $mode',
+        );
+      }
+    }
+    // A mode given explicitly is the URL's to choose, written as the
+    // drivers read it (any case, `_` for `-`).
+    for (final mode in [
+      'disable',
+      'Required',
+      'VERIFY_FULL',
+      'verify-identity',
+    ]) {
+      final set = config({
+        'DB_SSLMODE': 'verify-full',
+        'DB_URL': 'mysql://u@h/db?sslmode=$mode',
+      });
+      expect(set.connections['mysql']!.options['sslmode'], mode);
+    }
+  });
+
+  test('a client certificate in DB_URL is kept as written: `null` or a '
+      'blank value never removes the one of the env', () {
+    const env = {
+      'DB_CONNECTION': 'pgsql',
+      'DB_SSLCERT': '/etc/ssl/client.pem',
+      'DB_SSLKEY': '/etc/ssl/client.key',
+    };
+    final kept = config({
+      ...env,
+      'DB_URL': 'postgres://u@h/db?sslcert=null&sslkey=null',
+    }).connections['pgsql']!;
+    expect(kept.options['sslcert'], 'null');
+    expect(kept.options['sslkey'], 'null');
+    for (final key in ['sslcert', 'sslkey']) {
+      for (final value in ['', '%20']) {
+        expect(
+          () => config({...env, 'DB_URL': 'postgres://u@h/db?$key=$value'}),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              contains(key),
+            ),
+          ),
+          reason: '$key=$value',
+        );
+        expect(
+          () => ConnectionConfig.fromUrl('postgres://u@h/db?$key=$value'),
+          throwsA(isA<ConfigException>()),
+          reason: 'fromUrl $key=$value',
+        );
+      }
+    }
+  });
+
+  test('withUrl refuses to turn a PostgreSQL connection into MySQL or back: '
+      'the settings of the env are those of the driver it was read for', () {
+    final set = config({
+      'DB_SSLMODE': 'verify-full',
+      'DB_MYSQL_SERVER_PUBLIC_KEY': '/etc/mysql/key.pem',
+    });
+    final pgsql = set.connections['pgsql']!;
+    final mysql = set.connections['mysql']!;
+    for (final (base, url) in [
+      (pgsql, 'mysql://u:secret@h/db'),
+      (pgsql, 'mariadb://u@h/db'),
+      (mysql, 'postgres://u:secret@h/db'),
+      (set.connections['mariadb']!, 'pgsql://u@h/db'),
+    ]) {
+      expect(
+        () => base.withUrl(url),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains(base.driver), isNot(contains('secret'))),
+          ),
+        ),
+        reason: '${base.driver} $url',
+      );
+    }
+    // The same family, or from SQLite (which holds no server settings),
+    // merges as Laravel does.
+    expect(mysql.withUrl('mariadb://u@h/db').driver, 'mariadb');
+    expect(
+      mysql.withUrl('mariadb://u@h/db').options['server_public_key'],
+      '/etc/mysql/key.pem',
+    );
+    expect(pgsql.withUrl('postgresql://u@h/db').driver, 'pgsql');
+    expect(
+      set.connections['sqlite']!.withUrl('mysql://u@h/db').driver,
+      'mysql',
+    );
+    // DatabaseConfig.fromEnv starts from the driver's own connection.
+    final viaEnv = config({
+      'DB_CONNECTION': 'pgsql',
+      'DB_MYSQL_SERVER_PUBLIC_KEY': '/etc/mysql/key.pem',
+      'DB_URL': 'mysql://u@h/db',
+    });
+    expect(viaEnv.connections['pgsql']!.driver, 'mysql');
+    expect(
+      viaEnv.connections['pgsql']!.options['server_public_key'],
+      '/etc/mysql/key.pem',
+    );
   });
 
   test('publicKeyRetrievalOption reads a boolean, unset or blank is null', () {

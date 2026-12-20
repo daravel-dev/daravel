@@ -452,11 +452,18 @@ the default `sqlite` too when `DB_CONNECTION` is not set: each then starts
 from the MySQL connection's settings, the key, the retrieval and
 `MYSQL_ATTR_SSL_CA` included (and a PostgreSQL URL from PostgreSQL's,
 whose CA is `DB_SSLROOTCERT` only). In `DB_URL`, `sslmode`, `sslrootcert`,
-`server_public_key` and `public_key_retrieval` are taken as written
-(`00123` and `null` are file names or values, not numbers or none), and
-an empty one is refused rather than read as unset;
-`public_key_retrieval` is read as `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` is
-(`null` or `0x1` is refused). A key given to `MySqlDriver(serverPublicKey: ...)` directly
+`sslcert`, `sslkey`, `server_public_key` and `public_key_retrieval` are
+taken as written (`00123` and `null` are file names or values, not
+numbers or none), and an empty one is refused rather than read as unset;
+`sslmode` must be a mode (`disable`, `require`, `verify-ca`,
+`verify-full`, or MySQL's `disabled`, `preferred`, `required`,
+`verify-identity`), so `?sslmode=null` or a typo is refused instead of
+weakening `DB_SSLMODE=verify-full`; `public_key_retrieval` is read as
+`DB_MYSQL_PUBLIC_KEY_RETRIEVAL` is (`null` or `0x1` is refused).
+`ConnectionConfig.withUrl` called directly refuses a URL that turns a
+PostgreSQL connection into MySQL or back, since its TLS and key settings
+are its own driver's: apply the URL to the connection of the driver it
+names, as `DB_URL` is. A key given to `MySqlDriver(serverPublicKey: ...)` directly
 meets the same rules, its key block alone is kept, and the client itself
 refuses a modulus under 1024 bits.
 

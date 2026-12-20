@@ -34,6 +34,15 @@ final class ConnectionConfig {
   /// password (`DB_PASSWORD`), and `app:@` sets an empty one. A malformed
   /// URL throws a [FormatException] that quotes it only through
   /// [redactUrl].
+  ///
+  /// A URL that turns a PostgreSQL connection into MySQL or MariaDB, or
+  /// back, throws a [ConfigException]: this connection's TLS and key
+  /// settings were read for its own driver (PostgreSQL's `sslmode` default
+  /// is `disable`, and the MySQL server key pin is MySQL's), so the URL is
+  /// applied to the connection of the driver it names, as
+  /// [DatabaseConfig.fromEnv] does with `DB_URL`. MySQL and MariaDB share
+  /// their settings, and a SQLite connection holds none of a server's, so
+  /// those merge as Laravel does.
   ConnectionConfig withUrl(String url, {String basePath = '.', int? pool}) {
     if (url.startsWith('sqlite:') || url.startsWith('sqlite3:')) {
       final file = ConnectionConfig.fromUrl(
@@ -48,6 +57,16 @@ final class ConnectionConfig {
     }
     final uri = _parse(url);
     final driver = driverOfUrl(url) ?? this.driver;
+    final from = _serverFamily(this.driver);
+    final to = _serverFamily(driver);
+    if (from != null && to != null && from != to) {
+      throw ConfigException(
+        'DB_URL names the $driver driver for a ${this.driver} connection, '
+        'whose TLS and key settings are ${this.driver}\'s: apply it to the '
+        '$driver connection (as DatabaseConfig.fromEnv does), so the '
+        'settings of $driver come with it.',
+      );
+    }
     final user = uri.userInfo.isEmpty ? null : uri.userInfo.split(':');
     final database = uri.path.length > 1 ? uri.path.substring(1) : null;
     return ConnectionConfig(
@@ -83,13 +102,42 @@ final class ConnectionConfig {
     );
   }
 
+  /// The settings family of a server [driver]: `pgsql`, or `mysql` for
+  /// MySQL and MariaDB; null for SQLite and other drivers.
+  static String? _serverFamily(String driver) => switch (driver) {
+    _ when DatabaseConfig.postgresDrivers.contains(driver) => 'pgsql',
+    'mysql' || 'mariadb' => 'mysql',
+    _ => null,
+  };
+
   /// The options of `DB_URL` that decide what is trusted: TLS, its CA,
-  /// and the MySQL server key and its retrieval.
+  /// the client certificate and its key, and the MySQL server key and its
+  /// retrieval.
   static const Set<String> _securityOptions = {
     'sslmode',
     'sslrootcert',
+    'sslcert',
+    'sslkey',
     'server_public_key',
     'public_key_retrieval',
+  };
+
+  /// The `sslmode` names a driver reads (any case, `_` for `-`): libpq's
+  /// and MySQL's `--ssl-mode`. A URL's mode must be one of them: the MySQL
+  /// driver reads another `DB_SSLMODE` as `require` with a warning, which
+  /// from a URL would turn the env's `verify-full` into unchecked TLS.
+  static const Set<String> _sslModes = {
+    'disable',
+    'disabled',
+    'allow',
+    'prefer',
+    'preferred',
+    'require',
+    'required',
+    'verify-ca',
+    'verify-full',
+    'verifyfull',
+    'verify-identity',
   };
 
   /// A security option [key] of `DB_URL` ([_securityOptions]), as
@@ -101,6 +149,16 @@ final class ConnectionConfig {
     if (value.trim().isEmpty) {
       throw ConfigException(
         '$key in DB_URL is empty: give a value, or leave it out to keep '
+        'the setting of the environment.',
+      );
+    }
+    if (key == 'sslmode' &&
+        !_sslModes.contains(value.trim().toLowerCase().replaceAll('_', '-'))) {
+      // The mode is quoted: it is not secret, and it names the mistake.
+      throw ConfigException(
+        'sslmode "$value" in DB_URL is not an SSL mode: use disable, '
+        'require, verify-ca or verify-full (MySQL also reads disabled, '
+        'preferred, required and verify-identity), or leave it out to keep '
         'the setting of the environment.',
       );
     }
@@ -222,8 +280,14 @@ final class ConnectionConfig {
           final path => _urlSecurityOption('sslrootcert', path),
         },
         if (driver == 'pgsql') ...{
-          'sslcert': ?query['sslcert'],
-          'sslkey': ?query['sslkey'],
+          'sslcert': ?switch (query['sslcert']) {
+            null => null,
+            final path => _urlSecurityOption('sslcert', path),
+          },
+          'sslkey': ?switch (query['sslkey']) {
+            null => null,
+            final path => _urlSecurityOption('sslkey', path),
+          },
         },
         if (driver != 'pgsql') ...{
           'charset': query['charset'] ?? 'utf8mb4',
