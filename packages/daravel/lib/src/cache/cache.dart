@@ -201,7 +201,12 @@ final class Lock {
       token?.throwIfCancelled();
       if (await _tryAcquire()) {
         if (token != null && token.isCancelled) {
-          await release();
+          try {
+            await release();
+          } on Object {
+            // The cancel is what the caller must see; the lock expires
+            // with its TTL.
+          }
           token.throwIfCancelled();
         }
         break;

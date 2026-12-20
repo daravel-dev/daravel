@@ -12,6 +12,7 @@ final class _GatedStore implements CacheStore {
   final MemoryStore inner = MemoryStore();
   Completer<void>? gate;
   int acquires = 0;
+  bool releaseFails = false;
 
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
@@ -22,8 +23,12 @@ final class _GatedStore implements CacheStore {
   }
 
   @override
-  Future<bool> releaseLock(String name, String owner) =>
-      inner.releaseLock(name, owner);
+  Future<bool> releaseLock(String name, String owner) async {
+    if (releaseFails) {
+      throw StateError('the store is down');
+    }
+    return inner.releaseLock(name, owner);
+  }
 
   @override
   Object? noSuchMethod(Invocation invocation) =>
@@ -110,6 +115,30 @@ void main() {
     expect(ran, isFalse);
     store.gate = null;
     expect(await Lock(store, 'slot').acquire(), isTrue);
+  });
+
+  test('a release that fails after a late acquire does not replace the '
+      'cancel: the lock expires with its TTL', () async {
+    final store = _GatedStore()
+      ..gate = Completer<void>()
+      ..releaseFails = true;
+    final token = CancellationToken();
+    final blocked = token.run(
+      () => Lock(store, 'slot').block(forever, () => 'ran'),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    token.cancel('stop');
+    store.gate!.complete();
+    await expectLater(
+      blocked,
+      throwsA(
+        isA<OperationCancelledException>().having(
+          (e) => e.reason,
+          'reason',
+          'stop',
+        ),
+      ),
+    );
   });
 
   test('a callback already running is left alone by a cancel', () async {
