@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:a3a9028302dc -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:54ae0a83b309 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -635,6 +635,37 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   melempar `ArgumentError` sebelum apa pun ditulis: heksadesimal, `NaN`,
   `1_000`, spasi no-break di sekitar digit, dan teks yang hanya diawali
   angka (`"5abc"`, yang di PHP ditambah dengan peringatan).
+
+## Perbedaan dari Laravel
+
+Status model mengikuti Eloquent, dicek terhadap Laravel 12 oleh test
+konformansi. Perbedaan berikut disengaja:
+
+- **Cast berlaku saat nilai di-set.** Atribut menyimpan apa yang diberikan
+  cast (`'5'` yang di-set pada `Cast.integer` disimpan sebagai `5`, `1.5`
+  pada `Cast.decimalString(2)` sebagai `"1.50"`), dan itulah yang
+  dicantumkan `getDirty()` dan ditulis `save()`; Laravel menyimpan nilai
+  apa adanya dan meng-cast-nya saat membaca dan membandingkan.
+- **Tanggal dengan offset disimpan sebagai instannya dalam UTC**; Laravel
+  menyimpan jam dindingnya dalam offset itu. `Cast.date` menyimpan
+  `Y-m-d`, sedangkan Laravel `Y-m-d H:i:s`.
+- **Timestamp disimpan sebagai `DateTime`.** `created_at`, `updated_at`,
+  `deleted_at`, dan `DateTime` yang di-set pada kolom tanpa cast tanggal
+  tetap `DateTime` sampai baris dibaca lagi; Laravel menyimpan teksnya.
+- **JSON mempertahankan `1.0`.** Laravel menulis float tanpa pecahan
+  sebagai integer (`1.0` menjadi `1`); Daravel menulis `1.0`.
+- **String yang berupa teks JSON tetap apa adanya** pada `Cast.json`
+  (lihat [Atribut](#atribut)); Laravel meng-encode setiap string.
+- **`increment()` dan `decrement()`** hanya mencantumkan di `getChanges()`
+  kolom yang ditulisnya, men-set `updated_at` pada model, dan menandainya
+  tersimpan; Laravel menyinkronkan setiap atribut yang dirty dan menulis
+  `updated_at` ke baris saja. Pada model yang belum ada dan tanpa key,
+  keduanya melempar `StateError`, sedangkan Laravel akan menaikkan setiap
+  baris tabel. Jumlah `Cast.decimalString` disimpan seperti yang ditulis
+  cast (`"2.50"`).
+- **`replicate()` pada model dengan soft delete** tidak menyalin
+  `deleted_at`, sehingga salinannya tidak lahir dalam keadaan terhapus;
+  Laravel menyalinnya.
 
 ## Padanan Laravel
 

@@ -603,6 +603,35 @@ listed types, where Laravel reads the distinct types from the table.
   and text that only starts as a number (`"5abc"`, which PHP adds to with
   a warning).
 
+## Differences from Laravel
+
+The model's state follows Eloquent's, checked against Laravel 12 by a
+conformance test. These differences are deliberate:
+
+- **A cast applies when a value is set.** The attribute holds what the cast
+  gives (`'5'` set on `Cast.integer` is held as `5`, `1.5` on
+  `Cast.decimalString(2)` as `"1.50"`), and that is what `getDirty()`
+  lists and `save()` writes; Laravel holds the value as given and casts it
+  to read and compare.
+- **A date given with an offset is stored as its instant in UTC**; Laravel
+  stores its wall clock in that offset. `Cast.date` stores `Y-m-d`, where
+  Laravel stores `Y-m-d H:i:s`.
+- **Timestamps are held as `DateTime`.** `created_at`, `updated_at`,
+  `deleted_at` and a `DateTime` set on a column without a date cast stay a
+  `DateTime` until the row is read again; Laravel holds the text.
+- **JSON keeps `1.0`.** Laravel writes a float without a fraction as an
+  integer (`1.0` as `1`); Daravel writes `1.0`.
+- **A string that is JSON text stays as it is** on `Cast.json` (see
+  [Attributes](#attributes)); Laravel encodes every string.
+- **`increment()` and `decrement()`** name in `getChanges()` only the
+  columns they wrote, set `updated_at` on the model and mark it saved;
+  Laravel syncs every dirty attribute and writes `updated_at` to the row
+  only. On a model that does not exist and has no key they throw a
+  `StateError`, where Laravel would raise every row of the table. A
+  `Cast.decimalString` sum is held as the cast writes it (`"2.50"`).
+- **`replicate()` of a model with soft deletes** leaves `deleted_at` out,
+  so the copy is not born trashed; Laravel copies it.
+
 ## Laravel equivalents
 
 More of Laravel that this works with, and the API to look up on pub.dev.
