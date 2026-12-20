@@ -292,14 +292,38 @@ final class TrustProxiesMiddleware implements Middleware {
           .toList();
       if (forwarded.isNotEmpty) {
         final peer = request.remoteAddress;
-        chain = <String>[...forwarded, peer];
-        clientIp = forwarded.first;
-        for (var i = forwarded.length - 1; i >= 0; i--) {
-          if (!_isTrustedHop(forwarded[i], peer)) {
-            clientIp = forwarded[i];
-            break;
+        // As Symfony's normalizeAndFilterClientIps (7.4): the peer ends the
+        // chain, each hop loses its port, a hop that is not an address is
+        // dropped, and the client is the rightmost hop left that is not a
+        // trusted proxy. A hop like `unknown` hides the client: the hops
+        // on its left are not believed, and without an untrusted hop on
+        // its right the client is the first trusted hop after it.
+        chain = <String>[];
+        final untrusted = <String>[];
+        String? firstTrusted;
+        var hidden = false;
+        for (final hop in [...forwarded, peer]) {
+          final ip = _withoutPort(hop);
+          if (InternetAddress.tryParse(ip) == null) {
+            if (ip.isNotEmpty) {
+              hidden = true;
+              firstTrusted = null;
+            }
+            continue;
+          }
+          chain.add(ip);
+          if (_isTrustedHop(ip, peer)) {
+            firstTrusted ??= ip;
+          } else {
+            untrusted.add(ip);
+            hidden = false;
           }
         }
+        // Symfony leaves no client IP when nothing is left (a peer that is
+        // not an address hiding the chain): the request keeps its own.
+        clientIp = untrusted.isNotEmpty && !hidden
+            ? untrusted.last
+            : firstTrusted;
       }
     }
     String? scheme;
@@ -360,6 +384,27 @@ final class TrustProxiesMiddleware implements Middleware {
 }
 
 /// [value] as a port: one to five digits, at most 65535; null otherwise.
+/// [hop] without its port, as Symfony takes it off: `[address]:port` and
+/// `[address]` are the address (up to the first `]`, or without the last
+/// character when there is none), and `a.b.c.d:port` is `a.b.c.d` when the
+/// hop has one colon only and a dot after its first character. Anything
+/// else is left as it is.
+String _withoutPort(String hop) {
+  if (hop.startsWith('[')) {
+    final close = hop.indexOf(']', 1);
+    return close == -1
+        ? (hop.length > 1 ? hop.substring(1, hop.length - 1) : '')
+        : hop.substring(1, close);
+  }
+  final colon = hop.indexOf(':');
+  if (hop.indexOf('.') > 0 &&
+      colon != -1 &&
+      hop.indexOf(':', colon + 1) == -1) {
+    return hop.substring(0, colon);
+  }
+  return hop;
+}
+
 int? _port(String value) {
   if (value.isEmpty || value.length > 5) {
     return null;

@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:2ccf044c6d0e -->
+<!-- source: deployment.md sha256:0ab1a510fb3a -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -922,8 +922,22 @@ sebagai gantinya. Request id dari peer tepercaya
   adalah alamat paling kanan di sana, alamat yang dilihat peer itu.
   Pakai hanya bila tidak ada yang bisa menjangkau aplikasi selain proxy,
   karena peer mana pun bisa mengisi skema dan host.
+- Setiap hop `X-Forwarded-For` dibaca seperti Symfony membacanya:
+  `203.0.113.7:50001` adalah `203.0.113.7` (gateway seperti Azure
+  Application Gateway menambahkan port klien, yang tanpa ini memberi
+  setiap koneksi `request.ip` dan batas laju sendiri),
+  `[2001:db8::7]:443` adalah `2001:db8::7`, dan hop yang bukan alamat
+  dibuang. Hop seperti itu (`unknown`, `_hidden`) menyembunyikan hop di
+  kirinya: klien lalu adalah hop tepercaya pertama sesudahnya, atau peer.
+  `request.ips` berisi hop yang terbaca, tanpa portnya.
 - Peer IPv4 di socket dual-stack (`::ffff:10.0.0.1`) cocok dengan rentang
-  IPv4.
+  IPv4, dan rentang yang ditulis `::ffff:10.0.0.0/104` (IPv4-mapped, /96
+  atau lebih panjang) adalah rentang IPv4. Rentang IPv6 lain (`::/0`,
+  `::ffff:0:0/95`) tidak memuat alamat IPv4, mapped atau tidak. IpUtils
+  Symfony juga mencocokkan alamat mapped dengan rentang IPv6 dan tidak
+  pernah mencocokkan peer IPv4 dengan rentang mapped; Daravel membaca
+  alamat mapped sebagai host IPv4-nya, agar `::/0` tidak memercayai setiap
+  klien IPv4 di socket dual-stack.
 
 Dengan proxy dipercaya, `request.url` dan `request.fullUrl` adalah URL yang
 diminta klien: skema, host, dan port dari proxy, dan `fullUrl` dengan

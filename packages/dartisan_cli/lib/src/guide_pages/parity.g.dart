@@ -60,7 +60,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$request->ip()` | `request.ip` |  |
 | `$request->url()` | `request.url` |  |
 | `$request->fullUrl() / fullUrlWithQuery([...]) / fullUrlWithoutQuery([...])` | `request.fullUrl / fullUrlWithQuery({...}) / fullUrlWithoutQuery([...])` | fullUrl keeps the query string as the client sent it, where Laravel sorts it by key and encodes it again; the other two encode it as http_build_query. |
-| `$middleware->trustProxies(at: '*', headers: Request::HEADER_X_FORWARDED_AWS_ELB)` | `middleware.trustProxies(at: '*', headers: TrustProxiesMiddleware.awsElbHeaders)` | Or TRUSTED_PROXIES / TRUSTED_HEADERS; X-Forwarded-Prefix and the Forwarded header are not read. |
+| `$middleware->trustProxies(at: '*', headers: Request::HEADER_X_FORWARDED_AWS_ELB)` | `middleware.trustProxies(at: '*', headers: TrustProxiesMiddleware.awsElbHeaders)` | Or TRUSTED_PROXIES / TRUSTED_HEADERS; X-Forwarded-Prefix and the Forwarded header are not read. X-Forwarded-For hops are read as Symfony 7.4 reads them. An IPv4-mapped address meets ranges as its IPv4 host, where Symfony's IpUtils also matches it against IPv6 ranges and never matches an IPv4 peer against a mapped range. |
 | `$request->route('id')` | `request.param<int>('id')` |  |
 | `(none)` | `request.param<PostId>('post', parse: PostId.parse); .withIds((ids) => ids.register<PostId>('post', PostId.parse))` | Daravel-only, opt-in: typed id parsers by route parameter name (bootstrap/ids.dart); a parser that throws answers 404. |
 | `$request->expectsJson()` | `request.expectsJson` |  |

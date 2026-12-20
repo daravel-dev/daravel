@@ -1,0 +1,7 @@
+### Fixed
+
+- `TrustProxiesMiddleware` reads each hop of `X-Forwarded-For` as Symfony 7.4's `Request::getClientIps()` does: `:port` comes off an IPv4 hop (`203.0.113.7:50001`) and `[...]` with its `:port` off an IPv6 one (`[2001:db8::7]:443`), and a hop that is not an address is dropped. Before, such a hop was never a trusted proxy and became `request.ip`, so a gateway that appends the client's port (Azure Application Gateway) gave each connection its own `request.ip`, and with it its own per-IP rate limit.
+
+### Upgrade notes
+
+- `request.ip` behind a trusted proxy can change: a hop with a port is the address without it, a hop that is not an address (`unknown`, `_hidden`, `unix:`) is no longer the client and hides the hops on its left (the client is then the first trusted hop after it, or the peer), and `request.ips` lists only the hops that are addresses, without their ports.
