@@ -1751,6 +1751,33 @@ void teamTests({String? databaseUrl}) {
     }
   });
 
+  test('the generated column itself, left without its index by a run '
+      'that stopped, is taken and indexed', () async {
+    if (databaseUrl == null || !databaseUrl.startsWith('mysql')) {
+      markTestSkipped('MySQL and MariaDB');
+      return;
+    }
+    final after = await upgradeAfter(() async {
+      await dropGlobalUnique();
+      await DB.statement(
+        'ALTER TABLE `roles` ADD COLUMN `global_role` TINYINT AS '
+        '(CASE WHEN `team_id` IS NULL THEN 1 END) VIRTUAL',
+      );
+    });
+    await after.run(() => App.make<Migrator>().run());
+    await after.run(() async {
+      expect(
+        await indexNames('roles'),
+        contains('roles_global_name_guard_name_unique'),
+      );
+      await insertRole('admin');
+      await expectLater(
+        insertRole('admin'),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+    });
+  });
+
   group('a global_role column that is not the generated one is refused, '
       'never indexed (MariaDB)', () {
     Future<bool> mariadb() async {

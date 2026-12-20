@@ -414,7 +414,7 @@ final class AddPermissionTeamFields extends Migration {
     final twice = [
       for (final row in rows)
         '${row['name']} (${row['guard']}): ids '
-            '${('${row['ids']}'.split(',').map(int.parse).toList()..sort()).join(', ')}',
+            '${_ids('${row['ids']}').join(', ')}',
     ];
     if (twice.isNotEmpty) {
       throw StateError(
@@ -428,6 +428,12 @@ final class AddPermissionTeamFields extends Migration {
       );
     }
   }
+
+  /// The ids of a group's list, sorted: a list MySQL cut at
+  /// `group_concat_max_len` may end in a comma or a part of a number, and
+  /// what can be read is kept, so the refusal still names the group.
+  static List<int> _ids(String list) =>
+      [for (final part in list.split(',')) ?int.tryParse(part.trim())]..sort();
 
   static bool _sameColumns(List<String> a, List<String> b) =>
       a.length == b.length &&
