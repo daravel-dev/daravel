@@ -958,13 +958,11 @@ void main() {
       final err = _Capture();
       final runner = CommandRunner<int>('dartisan', 'test')
         ..addCommand(
-          BuildCommand(
-            build: (arguments, project) async {
-              expect(arguments.take(2), ['build', 'cli']);
-              compile();
-              return 0;
-            },
-          ),
+          BuildCommand.withCompiler((arguments, project) async {
+            expect(arguments.take(2), ['build', 'cli']);
+            compile();
+            return 0;
+          }),
         );
       final code = await IOOverrides.runZoned(
         () => runner.run(['build', ...args]),

@@ -5,6 +5,7 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
 import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
+import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
@@ -1433,10 +1434,18 @@ final class TestCommand extends Command<int> {
 /// the prebuilt for the target (`dart compile exe` is no alternative: it
 /// refuses packages with build hooks).
 final class BuildCommand extends Command<int> {
-  /// The `dartisan build` command. [build] runs `dart` with the given
-  /// arguments in the project root and returns its exit code (tests pass
-  /// their own); by default the real `dart build cli`.
-  BuildCommand({this._build}) {
+  /// The `dartisan build` command; the native build runs `dart build cli`.
+  BuildCommand() : this._(null);
+
+  /// A test seam: [build] stands in for the native build. It receives the
+  /// arguments `dart` would get (`build cli ...`) and the project root, and
+  /// returns the exit code; the rest of the command runs as usual.
+  @visibleForTesting
+  BuildCommand.withCompiler(
+    Future<int> Function(List<String> args, String root) build,
+  ) : this._(build);
+
+  BuildCommand._(this._build) {
     argParser
       ..addOption(
         'output',
