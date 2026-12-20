@@ -826,6 +826,8 @@ final class Score extends Model {
         expect(parseEnvKeys(env), isNot(contains('APP_ISOLATES')));
         expect(env, contains('\n# APP_ISOLATES=auto\n'));
         expect(env, contains('APP_ISOLATES=1'));
+        // Shared by the isolates: auto runs several.
+        expect(parseEnvKeys(env)['CACHE_STORE'], 'process');
       }
     });
   });

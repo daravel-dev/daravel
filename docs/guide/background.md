@@ -15,9 +15,9 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 
 ## Cache
 
-Stores: `memory` (per isolate, LRU), `process` (shared by every isolate of
-the server through the coordinator), `file` and `database` (Laravel's
-`cache` table). `Cache.remember`, `flexible` (stale-while-revalidate),
+Stores: `process` (the default: shared by every isolate of the server
+through the coordinator), `memory` (per isolate, LRU), `file` and
+`database` (Laravel's `cache` table). `Cache.remember`, `flexible` (stale-while-revalidate),
 `increment`, `pull`, `lock` (atomic locks, fail closed) mirror Laravel.
 A lock on the `file` store holds across the processes sharing its
 directory (a lock file) and across the isolates of each process (the
@@ -39,6 +39,33 @@ timed out is released at once rather than held until its TTL, and
 `Cache.tags(['people']).flush()` forgets them, on the `memory` and
 `process` stores and with [Redis](redis.md#cache-tags), where the keys are
 Laravel's; `file` and `database` cannot tag, as in Laravel.
+
+Every application has a coordinator, so `process` works everywhere: in a
+server of several isolates it is the supervisor's, which they share; in a
+server of one isolate, a console command, a test, a `queue:work` process
+it is the application's own, and lives as long as that process; Horizon's
+workers share the one of their process. Against `memory`, what changes:
+
+- A JSON-shaped value (strings, and maps and lists as `jsonDecode` builds
+  them: `Map<String, dynamic>`, `List<dynamic>`) crosses to the
+  coordinator as JSON, so every read gets a fresh object, never the one
+  stored: changing a list you read does not change the cached one.
+- Any other value keeps its type: a typed collection (`Map<String, int>`,
+  `List<String>`, what a map literal of ints gives), a `DateTime`, an
+  object of your own crosses as the object, copied between isolates, so
+  `Cache.get<Map<String, int>>` and `Cache.remember` find it again. In
+  the isolate that stored it (and in the near copy of `CACHE_PROCESS_L1_TTL`)
+  it is the same object, as with `memory`: do not change it after caching
+  it. A value that cannot be sent between isolates (a closure, a socket)
+  fails with several isolates.
+- The store keeps `CACHE_PROCESS_MAX_ENTRIES` (10 000) values for the
+  whole server, the least recently used going first.
+
+Locks, tags, `increment`, `remember`, `flexible`, the JWT denylist and
+sessions of the `cache` driver work on it as on `memory`.
+`CACHE_STORE=memory` keeps each isolate's values in that isolate, as the
+default did before 1.30; `APP_ISOLATES=auto` then holds the server to one
+isolate ([Operations](operations.md#app_isolatesauto)).
 
 `Cache.flexible` serves the stale value while one background refresh per
 key runs. When that refresh fails, the error is logged (the caller already

@@ -589,7 +589,9 @@ LOG_CHANNEL=stack
 LOG_STACK=console
 LOG_LEVEL=debug
 
-CACHE_STORE=memory
+# process: values shared by the isolates of this server;
+# memory keeps them in each isolate; database or redis for several servers
+CACHE_STORE=process
 QUEUE_CONNECTION=sync
 FILESYSTEM_DISK=local
 HASH_DRIVER=bcrypt

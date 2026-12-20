@@ -228,7 +228,7 @@ final class Lock {
 final class CacheConfig implements ConfigSection {
   /// Cache settings; usually from `.env` ([CacheConfig.fromEnv]).
   const CacheConfig({
-    this.defaultStore = 'memory',
+    this.defaultStore = 'process',
     this.prefix = 'daravel_cache_',
     this.path = 'storage/framework/cache',
     this.table = 'cache',
@@ -244,7 +244,7 @@ final class CacheConfig implements ConfigSection {
   factory CacheConfig.fromEnv(Env env) {
     final appName = env.string('APP_NAME', 'daravel');
     return CacheConfig(
-      defaultStore: switch (env.string('CACHE_STORE', 'memory')) {
+      defaultStore: switch (env.string('CACHE_STORE', 'process')) {
         CacheManager.arrayStore => 'memory',
         final store => store,
       },
@@ -266,9 +266,19 @@ final class CacheConfig implements ConfigSection {
     );
   }
 
-  /// `memory` | `process` | `file` | `database`. `CACHE_STORE=array`
-  /// (Laravel's in-memory store, common in `phpunit.xml`) reads as
-  /// `memory`.
+  /// `process` (the default) | `memory` | `file` | `database`.
+  /// `CACHE_STORE=array` (Laravel's in-memory store, common in
+  /// `phpunit.xml`) reads as `memory`.
+  ///
+  /// `process` is on the coordinator every application has: the
+  /// supervisor's in a server of several isolates, shared by them, and the
+  /// application's own otherwise (a server of one isolate, a console
+  /// command, a test, a `queue:work` process), where it lives as long as
+  /// that process. A JSON-shaped value crosses to it as JSON, so every
+  /// read gets a fresh object; any other value (a typed collection, a
+  /// `DateTime`) crosses as the object, copied between isolates, its type
+  /// kept ([ProcessStore.isJsonShaped]). `CACHE_STORE=memory` keeps values
+  /// in each isolate, as the default did before 1.30.
   final String defaultStore;
 
   /// The prefix of every key (`CACHE_PREFIX`).

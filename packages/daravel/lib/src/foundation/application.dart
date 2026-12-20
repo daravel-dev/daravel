@@ -267,24 +267,37 @@ final class Application {
   bool _sizesServer = false;
   List<String>? _sizingVmArguments;
 
-  /// Holds `APP_ISOLATES=auto` (and an unset one, for a server) to 1
-  /// for [settings] (`CACHE_STORE=local`), as for those the environment
-  /// names: settings whose store or queue keeps its state in each isolate,
-  /// which only a booted application shows ([isolateScopedSettings]).
-  /// [serveWith] and `dartisan doctor` boot a fresh application with them
-  /// when the first one chose more than one HTTP isolate. Throws a
-  /// [StateError] once [boot] was called.
-  void holdIsolatesFor(Iterable<String> settings) {
-    if (_booting != null) {
+  /// Holds the number `APP_ISOLATES=auto` (or an unset one) chose to 1,
+  /// once booted, for the settings of [isolateScopedSettings] that the
+  /// environment did not show before boot (a store of
+  /// [ApplicationBuilder.withCacheStore] or of a provider whose scope is
+  /// the isolate), and returns them; empty when it chose one isolate, when
+  /// `APP_ISOLATES` is a number, when there are none, and when called
+  /// again. [serverSizing] is then the held plan
+  /// ([ServerSizing.heldAfterBoot]): the server runs one isolate, while
+  /// what was sized at boot (the pool, hashing, the `APP_ISOLATES` of
+  /// [env]) stays sized for the number chosen, which its line says.
+  /// [serveWith] and `dartisan doctor` call it, so the application boots
+  /// once. Throws a [StateError] before [boot].
+  List<String> holdForIsolateState() {
+    if (_booting == null) {
       throw StateError(
-        'holdIsolatesFor() must be called before boot(): the environment '
-        'is read once, when the application boots.',
+        'holdForIsolateState() must be called after boot(): the stores '
+        'are known once the application is booted.',
       );
     }
-    _heldFor = {..._heldFor, ...settings}.toList();
+    final sizing = _serverSizing;
+    if (sizing == null ||
+        (sizing.isolates ?? 0) <= 1 ||
+        sizing.sizedFor != null) {
+      return const [];
+    }
+    final missed = isolateScopedSettings();
+    if (missed.isNotEmpty) {
+      _serverSizing = sizing.heldAfterBoot(missed);
+    }
+    return missed;
   }
-
-  List<String> _heldFor = const [];
 
   /// The settings among `CACHE_STORE`, `CACHE_LIMITER`, `QUEUE_CONNECTION`
   /// and `QUEUE_UNIQUE_LOCK_STORE` whose store or queue keeps its state in
@@ -292,7 +305,8 @@ final class Application {
   /// (`CACHE_STORE=memory`, or a store of
   /// [ApplicationBuilder.withCacheStore] whose scope is the isolate). Each
   /// is held to one isolate by `APP_ISOLATES=auto`: the environment shows
-  /// the built-in stores before boot, and [holdIsolatesFor] the others.
+  /// the built-in stores before boot, and [holdForIsolateState] the
+  /// others.
   /// A store or connection that cannot be built is not named.
   List<String> isolateScopedSettings() {
     final queue = config.section<QueueConfig>();
@@ -543,7 +557,7 @@ final class Application {
       urlPool:
           url.isNotEmpty &&
           (Uri.tryParse(url)?.queryParameters.containsKey('pool') ?? false),
-      isolateState: {..._isolateScopedInEnv(read), ..._heldFor}.toList(),
+      isolateState: _isolateScopedInEnv(read),
     );
   }
 
@@ -2215,7 +2229,7 @@ final class Application {
     }
     concurrency?.checkBounds('concurrency');
     final guard = ServeGuard();
-    var probe = guard.create(factory);
+    final probe = guard.create(factory);
     // Command-line flags: the config checks at boot see the embedded
     // workers too, not only the environment's, and the default of
     // HASH_CONCURRENCY counts the isolates the server runs (the Supervisor
@@ -2238,21 +2252,11 @@ final class Application {
     await probe._bootGuarded(guard);
     // APP_ISOLATES=auto chose several isolates, and the booted application
     // shows a store or queue of one isolate the environment did not (one
-    // of withCacheStore or a provider): boot a fresh one, held to 1 for
-    // it, with what it sizes (the pool, hashing) for that one isolate.
-    if ((probe.serverSizing?.isolates ?? 0) > 1) {
-      final missed = probe.isolateScopedSettings();
-      if (missed.isNotEmpty) {
-        await probe.shutdown();
-        probe = guard.create(factory);
-        if (flags.isNotEmpty) {
-          probe.overrideEnv(flags);
-        }
-        probe
-          ..sizeForServing()
-          ..holdIsolatesFor(missed);
-        await probe._bootGuarded(guard);
-      }
+    // of withCacheStore or a provider): one isolate, without a second boot
+    // (its providers would run twice). What was sized at boot stays, and
+    // the line says so.
+    if (probe.holdForIsolateState().isNotEmpty) {
+      isolates = 1;
     }
     probe.ensureAppKey();
     // The numbers APP_ISOLATES=auto and DB_POOL_SIZE=auto stand for: every
@@ -2288,6 +2292,9 @@ final class Application {
         probe.env,
         host: host,
         port: port,
+        // Held to 1 after boot: the environment keeps the number it booted
+        // with.
+        isolates: isolates,
         // As the children get them: an option wins over the environment
         // here too, also over a value there that cannot be read.
         maxConcurrency: maxConcurrency,

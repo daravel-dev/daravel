@@ -662,35 +662,50 @@ void main() {
 
       tearDownAll(() async => process?.dispose());
 
-      test(
-        'the server boots again held to one isolate, and says why',
-        () async {
-          await logged(
+      test('the server holds itself to one isolate after its one boot, and '
+          'says why', () async {
+        final plan = planServerSizing(
+          isolates: null,
+          pool: null,
+          server: true,
+          processors: usableProcessors,
+          memory: usableMemory,
+          budget: 16,
+        );
+        await logged(
+          server,
+          (record) =>
+              record['message'] ==
+              'APP_ISOLATES=auto (the default): 1 HTTP isolate '
+                  '(CACHE_STORE=local keeps its state in each isolate; '
+                  'seen once booted, so the database pool and hashing '
+                  'were sized for ${plan.isolates}). Database pool: '
+                  '${plan.pool} each, ${plan.pool} connections at most.',
+        );
+        // Its providers booted once.
+        expect(
+          records(
             server,
+          ).where((record) => record['message'] == 'provider booted in main'),
+          hasLength(1),
+        );
+        expect(
+          utf8.decode((await exchange(server.port, 'GET /sizing')).body),
+          // The environment of the main isolate keeps the number it
+          // booted with, as the line says.
+          '${plan.isolates} ${plan.pool} main',
+        );
+        // Neither the advice for several isolates nor that for one: the
+        // line says why.
+        expect(
+          records(server).where(
             (record) =>
-                record['message'] ==
-                'APP_ISOLATES=auto (the default): 1 HTTP isolate '
-                    '(CACHE_STORE=local keeps its state in each isolate). '
-                    'Database pool: 10 each, 10 connections at most.',
-          );
-          expect(
-            utf8.decode((await exchange(server.port, 'GET /sizing')).body),
-            '1 10 main',
-          );
-          // Neither the advice for several isolates nor that for one: the
-          // line says why.
-          expect(
-            records(server).where(
-              (record) =>
-                  '${record['message']}'.contains(
-                    'CACHE_STORE=local is kept',
-                  ) ||
-                  '${record['message']}'.startsWith('APP_ISOLATES=1 on'),
-            ),
-            isEmpty,
-          );
-        },
-      );
+                '${record['message']}'.contains('CACHE_STORE=local is kept') ||
+                '${record['message']}'.startsWith('APP_ISOLATES=1 on'),
+          ),
+          isEmpty,
+        );
+      });
     },
     skip:
         planServerSizing(
@@ -868,6 +883,8 @@ void main() {
           'SERVED_WORKER_CONFLICT': 'true',
           'SERVED_EMBED_PROBE': 'true',
           'APP_ISOLATES': '2',
+          // Kept in each isolate: the server warns.
+          'CACHE_STORE': 'memory',
           // As .env may write it: handed as 6.
           'DB_POOL_SIZE': '06',
         },
@@ -882,7 +899,7 @@ void main() {
         server,
         (record) => record['message'] == 'embedded sizing 2 6',
       );
-      // The cache of the harness is the memory store.
+      // CACHE_STORE=memory, set above.
       await logged(
         server,
         (record) =>

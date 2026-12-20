@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/configuration.md`.
 const String pageIdConfiguration =
-    r'''<!-- source: configuration.md sha256:d11cc3c0bf09 -->
+    r'''<!-- source: configuration.md sha256:33664dbd83c9 -->
 # Konfigurasi
 
 ## File environment
@@ -127,7 +127,7 @@ setelah boot.
 | `SIGNED_URL_DECODED_KEY` | `false` | `true` menandatangani URL baru dengan kunci hasil decode, seperti 1.28 dan sebelumnya ([Routing](routing.md#signed-url)) |
 | `JWT_SECRET`, `JWT_PREVIOUS_SECRETS` | `APP_KEY`, tidak ada | Secret HS256 guard JWT (minimal 32 byte, minimal 16 di antaranya tersisa setelah byte nol di ujungnya dibuang), dan secret dari sebelum rotasinya atau rotasi `APP_KEY` (dipisah koma), yang memverifikasi tetapi tidak pernah menandatangani ([Autentikasi](auth.md#merotasi-secret-hs256)) |
 | `APP_HOST`, `APP_PORT`, `PORT` | `127.0.0.1`, `8000` | Alamat server; `PORT` untuk platform container |
-| `APP_ISOLATES` | `auto` | Worker isolate HTTP; `auto` (atau `auto:MAX`), juga bila tidak diisi, untuk satu per prosesor yang boleh dipakai, ditahan oleh memori, VM, SQLite, dan state yang disimpan di setiap isolate (`CACHE_STORE=memory`, default-nya); angka menetapkannya, `1` untuk satu ([Operasional](operations.md#isolate)) |
+| `APP_ISOLATES` | `auto` | Worker isolate HTTP; `auto` (atau `auto:MAX`), juga bila tidak diisi, untuk satu per prosesor yang boleh dipakai, ditahan oleh memori, VM, SQLite, dan state yang disimpan di setiap isolate (`CACHE_STORE=memory`, `QUEUE_CONNECTION=memory`); angka menetapkannya, `1` untuk satu ([Operasional](operations.md#isolate)) |
 | `APP_PROCESSES` | `1` | Proses server di port berurutan di belakang proxy ([Deployment](deployment.md#beberapa-proses)); butuh penyimpanan bersama atau `APP_PROCESSES_ALLOW_UNSHARED_STATE` |
 | `APP_MAINTENANCE_DRIVER`, `APP_MAINTENANCE_STORE` | `file`, `CACHE_STORE` | Tempat `dartisan down` menyimpan mode maintenance: `file` (`storage/framework/down`) atau `cache`, cache store `APP_MAINTENANCE_STORE` yang dipakai bersama oleh beberapa server ([Deployment](deployment.md#beberapa-server)); bila tidak diisi atau kosong, store-nya `CACHE_STORE` (skeleton Laravel memakai `database`). Driver lain, atau store yang tidak dikenal dengan `cache`, menggagalkan boot |
 | `APP_CLUSTERED` | tidak diset | Beberapa instance aplikasi melayani bersama (replika di belakang load balancer). `true`: server tidak mau start selama `CACHE_STORE`, `CACHE_LIMITER`, atau `QUEUE_UNIQUE_LOCK_STORE` bernilai `memory`, `array`, `process`, atau `file`; tidak diset: server production dengan penyimpanan seperti itu mencatat satu peringatan; `false`: tanpa pemeriksaan (tambahan Daravel; [Deployment](deployment.md#beberapa-replika)) |
@@ -154,7 +154,7 @@ setelah boot.
 | `DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT` | `10`, `30` | Detik yang boleh dipakai koneksi PostgreSQL atau MySQL untuk terbuka, dan sebuah statement untuk berjalan (`0` untuk tanpa batas; statement yang macet akan menahan koneksi pool-nya selamanya) |
 | `DB_STATEMENT_CACHE_SIZE` | `32` | Prepared statement yang disimpan setiap koneksi pool MySQL atau MariaDB; setiap koneksi dari setiap proses berbagi `max_prepared_stmt_count` milik server (default 16.382) ([Database](database.md#prepared-statement-di-mysql-dan-mariadb)) |
 | `DB_IDLE_TRANSACTION_TIMEOUT` | tidak ada | Detik sebuah session PostgreSQL atau MariaDB boleh menganggur di dalam transaksi sebelum server mengakhirinya dan melakukan rollback (`0` untuk tidak ada; MySQL tidak punya pengaturan ini) ([Database](database.md#transaksi-yang-tertinggal-terbuka)) |
-| `CACHE_STORE`, `CACHE_PREFIX` | `memory` | Penyimpanan cache (`memory`, `process`, `file`, `database`, `redis`; `array` milik Laravel sama dengan `memory`) dan prefix key |
+| `CACHE_STORE`, `CACHE_PREFIX` | `process` | Penyimpanan cache (`process`, dibagi isolate-isolate server melalui coordinator-nya, nilai berbentuk JSON berpindah sebagai JSON, yang bertipe sebagai objek; `memory`, di setiap isolate; `file`, `database`, `redis`; `array` milik Laravel sama dengan `memory`) dan prefix key ([Cache](background.md#cache)) |
 | `CACHE_PROCESS_MAX_ENTRIES` | `10000` | Jumlah entri yang disimpan store `process` untuk seluruh server; yang paling lama tidak dipakai dibuang lebih dulu, jadi naikkan bila store ini menampung banyak key yang harus bertahan sampai kedaluwarsa (counter per client), atau simpan key itu di `database` atau Redis |
 | `JWT_DENYLIST_MAX_ENTRIES` | `100000` | Id JWT yang dicabut yang disimpan untuk seluruh server bila cache store-nya ada di memori, di store tersendiri yang tidak dapat digusur key aplikasi; id yang kedaluwarsa dibuang lebih dulu, dan membuang id yang masih berlaku mencatat peringatan satu kali ([Autentikasi](auth.md)) |
 | `CACHE_PROCESS_L1_TTL` | `0` (mati) | Dengan store `process`, berapa lama setiap worker isolate memakai ulang nilai yang dibacanya (`250ms`) sebelum bertanya lagi ke coordinator, tidak pernah lebih lama dari TTL nilai itu sendiri |

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/background.md`.
 const String pageIdBackground =
-    r'''<!-- source: background.md sha256:f25517db8c40 -->
+    r'''<!-- source: background.md sha256:5e20f0fff82f -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -21,8 +21,9 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 
 ## Cache
 
-Store: `memory` (per isolate, LRU), `process` (dibagi semua isolate server
-melalui coordinator), `file`, dan `database` (tabel `cache` dari Laravel).
+Store: `process` (bawaan: dibagi semua isolate server melalui
+coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
+`cache` dari Laravel).
 `Cache.remember`, `flexible` (stale-while-revalidate), `increment`, `pull`,
 dan `lock` (atomic lock, gagal tertutup) mengikuti Laravel.
 Lock pada store `file` berlaku antar-proses yang berbagi direktorinya
@@ -47,6 +48,35 @@ timeout langsung dilepas alih-alih tertahan sampai TTL-nya habis, dan
 `process` serta dengan [Redis](redis.md#cache-tags), dengan key yang sama
 seperti Laravel; `file` dan `database` tidak bisa memberi tag, seperti di
 Laravel.
+
+Setiap aplikasi punya coordinator, jadi `process` berjalan di mana saja:
+di server dengan beberapa isolate, coordinator itu milik supervisor dan
+dibagi isolate-isolatenya; di server dengan satu isolate, command konsol,
+test, atau proses `queue:work`, coordinator itu milik aplikasi sendiri dan
+hidup selama proses itu; worker Horizon berbagi coordinator prosesnya.
+Dibanding `memory`, yang berubah:
+
+- Nilai berbentuk JSON (string, serta map dan list persis seperti yang
+  dibangun `jsonDecode`: `Map<String, dynamic>`, `List<dynamic>`)
+  berpindah ke coordinator sebagai JSON, sehingga setiap pembacaan
+  mendapat objek baru, tidak pernah objek yang disimpan: mengubah list
+  yang Anda baca tidak mengubah yang ada di cache.
+- Nilai lain mempertahankan tipenya: koleksi bertipe (`Map<String, int>`,
+  `List<String>`, hasil literal map berisi int), `DateTime`, atau objek
+  milik Anda berpindah sebagai objek itu sendiri, disalin antar-isolate,
+  sehingga `Cache.get<Map<String, int>>` dan `Cache.remember` menemukannya
+  lagi. Di isolate yang menyimpannya (dan di salinan dekat
+  `CACHE_PROCESS_L1_TTL`) objek itu sama, seperti pada `memory`: jangan
+  mengubahnya setelah di-cache. Nilai yang tidak bisa dikirim
+  antar-isolate (closure, socket) gagal bila ada beberapa isolate.
+- Penyimpanan ini menyimpan `CACHE_PROCESS_MAX_ENTRIES` (10 000) nilai
+  untuk seluruh server; yang paling lama tidak dipakai dibuang lebih dulu.
+
+Lock, tag, `increment`, `remember`, `flexible`, denylist JWT, dan sesi
+driver `cache` berjalan di atasnya sama seperti di `memory`.
+`CACHE_STORE=memory` menyimpan nilai setiap isolate di isolate itu, seperti
+bawaan sebelum 1.30; `APP_ISOLATES=auto` lalu menahan server pada satu
+isolate ([Operasional](operations.md#app_isolatesauto)).
 
 `Cache.flexible` menyajikan nilai stale sementara satu refresh di latar
 belakang per key berjalan. Jika refresh itu gagal, error-nya dicatat di log

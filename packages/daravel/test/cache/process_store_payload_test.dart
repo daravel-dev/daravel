@@ -2,11 +2,19 @@
 //
 // The VM shares a string between the isolates of a process but copies a
 // map or list, serialized by the sender, which for a cache read is the
-// coordinator's single event loop. The store therefore sends maps, lists
-// and strings as one JSON string, and numbers, booleans and null as they
-// are (so `increment` works on a stored number). These tests pin the wire
-// form, the round trip of every value kind, and that callers never share
-// an object with the near cache.
+// coordinator's single event loop. The store therefore sends a JSON-shaped
+// value (strings, and maps and lists exactly as `jsonDecode` builds them:
+// `Map<String, dynamic>` and `List<dynamic>`) as one JSON string, and
+// numbers, booleans and null as they are (so `increment` works on a stored
+// number). Anything else, typed collections included (`Map<String, int>`,
+// `List<String>`), crosses as the object, copied with its type: JSON would
+// read it back as `Map<String, dynamic>`, and `get<T>` and `remember<T>`
+// would miss it. Correctness over the gain. These tests pin the wire form,
+// the round trip of every value kind, and that callers never share a
+// decoded object with the near cache.
+import 'dart:collection';
+import 'dart:convert';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -20,18 +28,63 @@ void main() {
   });
   tearDown(() => coordinator.close());
 
-  test('maps, lists and strings cross as one JSON string', () async {
+  test(
+    'JSON-shaped maps, lists and strings cross as one JSON string',
+    () async {
+      final store = ProcessStore(channel);
+      await store.put('map', <String, dynamic>{
+        'theme': 'dark',
+        'n': <dynamic>[1, 2],
+      });
+      await store.put('list', <dynamic>[1, 'two', null]);
+      await store.put('text', 'hello');
+      expect(channel.sent['map'], '{"theme":"dark","n":[1,2]}');
+      expect(channel.sent['list'], '[1,"two",null]');
+      expect(channel.sent['text'], '"hello"');
+      expect(channel.sent.values, everyElement(isA<String>()));
+    },
+  );
+
+  test('what jsonDecode gives back crosses as JSON again', () async {
     final store = ProcessStore(channel);
-    await store.put('map', {
-      'theme': 'dark',
-      'n': [1, 2],
-    });
-    await store.put('list', [1, 'two', null]);
-    await store.put('text', 'hello');
-    expect(channel.sent['map'], '{"theme":"dark","n":[1,2]}');
-    expect(channel.sent['list'], '[1,"two",null]');
-    expect(channel.sent['text'], '"hello"');
-    expect(channel.sent.values, everyElement(isA<String>()));
+    const text = '{"a":[1,2.5,"x",true,null,{"b":{}}],"c":[]}';
+    await store.put('decoded', jsonDecode(text));
+    expect(channel.sent['decoded'], text);
+    final back = await store.get('decoded');
+    expect(back, isA<Map<String, dynamic>>());
+    expect(jsonEncode(back), text);
+  });
+
+  test('typed collections cross as the object, types kept', () async {
+    final store = ProcessStore(channel);
+    final values = <String, Object>{
+      'counts': <String, int>{'a': 1},
+      'names': <String>['ada'],
+      'nested': <String, Map<String, List<int>>>{
+        'x': {
+          'y': [1],
+        },
+      },
+      'deep': <String, dynamic>{
+        'ok': <dynamic>[1],
+        'typed': <dynamic>[
+          <int>[2],
+        ],
+      },
+      'objects': <String, Object>{'a': 1},
+      'keys': <Object?, Object?>{'a': 1},
+      'fixed': List<dynamic>.filled(1, 1),
+      'unmodifiable': List<dynamic>.unmodifiable(<dynamic>[1]),
+      'constant': const <String, dynamic>{'a': 1},
+      'hash': HashMap<String, dynamic>.of({'a': 1}),
+    };
+    await store.putMany(values);
+    for (final MapEntry(:key, :value) in values.entries) {
+      expect(channel.sent[key], same(value), reason: key);
+      final back = await store.get(key);
+      expect(back.runtimeType, value.runtimeType, reason: key);
+      expect(back, value, reason: key);
+    }
   });
 
   test('numbers, booleans and null cross as they are', () async {
@@ -97,11 +150,11 @@ void main() {
     expect(await store.get('when'), when);
   });
 
-  test('callers never share an object with the near cache', () async {
+  test('callers never share a decoded object with the near cache', () async {
     final store = ProcessStore(channel, l1Ttl: const Duration(seconds: 5));
-    await store.put('settings', {
+    await store.put('settings', <String, dynamic>{
       'theme': 'dark',
-      'tags': ['a'],
+      'tags': <dynamic>['a'],
     });
     final first = (await store.get('settings'))! as Map<Object?, Object?>;
     first['theme'] = 'changed';
@@ -119,10 +172,52 @@ void main() {
     expect(ProcessStore.encodeWire(null), isNull);
     expect(ProcessStore.encodeWire(3), 3);
     expect(ProcessStore.encodeWire('s'), '"s"');
-    expect(ProcessStore.encodeWire({'a': 1}), '{"a":1}');
+    expect(ProcessStore.encodeWire(<String, dynamic>{'a': 1}), '{"a":1}');
+    expect(ProcessStore.encodeWire(<dynamic>['a']), '["a"]');
+    final typed = <String, int>{'a': 1};
+    expect(ProcessStore.encodeWire(typed), same(typed));
+    // A cycle (or a tree deeper than 512) is not JSON-shaped: it crosses
+    // as the object, which the VM copies, cycle and all.
+    final cycle = <String, dynamic>{};
+    cycle['self'] = cycle;
+    expect(ProcessStore.isJsonShaped(cycle), isFalse);
+    expect(ProcessStore.encodeWire(cycle), same(cycle));
     expect(ProcessStore.decodeWire('{"a":1}'), {'a': 1});
     expect(ProcessStore.decodeWire(3), 3);
     expect(ProcessStore.decodeWire(null), isNull);
+  });
+
+  group('touch is one coordinator call', () {
+    test('a new expiry, the value kept', () async {
+      final store = ProcessStore(channel);
+      await store.put('k', 'v', ttl: const Duration(seconds: 1));
+      expect(await store.touch('k', const Duration(minutes: 5)), isTrue);
+      expect(channel.ops, ['put', 'touch']);
+      Clock.fake(DateTime.now().add(const Duration(minutes: 1)));
+      addTearDown(Clock.restore);
+      expect(await store.get('k'), 'v');
+    });
+
+    test('false when the key is missing', () async {
+      final store = ProcessStore(channel);
+      expect(await store.touch('none', const Duration(minutes: 5)), isFalse);
+    });
+
+    test('drops the near copy: a shorter expiry is never outlived', () async {
+      final store = ProcessStore(channel, l1Ttl: const Duration(minutes: 5));
+      await store.put('k', 'v');
+      expect(await store.touch('k', const Duration(seconds: 1)), isTrue);
+      Clock.fake(DateTime.now().add(const Duration(seconds: 2)));
+      addTearDown(Clock.restore);
+      expect(await store.get('k'), isNull);
+    });
+
+    test('the repository uses it', () async {
+      final cache = CacheRepository(ProcessStore(channel));
+      await cache.put('k', <String, int>{'a': 1});
+      expect(await cache.touch('k', const Duration(minutes: 5)), isTrue);
+      expect(channel.ops, ['put', 'touch']);
+    });
   });
 }
 

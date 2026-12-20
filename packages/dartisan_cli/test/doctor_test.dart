@@ -243,6 +243,26 @@ void main() {
     expect(sizing(await diagnose({'APP_ISOLATES': '2'})), isNull);
   });
 
+  test('CACHE_STORE unset is the process store: auto is not held for '
+      'it', () async {
+    final checks = await diagnose(const {
+      'DB_CONNECTION': 'pgsql',
+      'DB_HOST': '127.0.0.1',
+      'DB_PORT': '1',
+    });
+    final line = [
+      for (final c in checks)
+        if (c.title == 'What a server starts with') c.detail,
+    ].single;
+    expect(line, isNot(contains('CACHE_STORE')));
+    expect(
+      line,
+      startsWith(
+        'APP_ISOLATES=auto (the default): ${planServerSizing(isolates: null, pool: null, server: true, processors: usableProcessors, memory: usableMemory, budget: isolateRunBudget()).isolates} HTTP',
+      ),
+    );
+  });
+
   group('APP_ISOLATES unset is auto:', () {
     DoctorCheck? sizing(List<DoctorCheck> checks) => [
       for (final c in checks)
@@ -262,11 +282,21 @@ void main() {
 
     test(
       'a store of one isolate that only the booted application shows: '
-      'held as a server holds it',
+      'held as a server holds it, booted once',
       () async {
+        final plan = planServerSizing(
+          isolates: null,
+          pool: null,
+          server: true,
+          processors: usableProcessors,
+          memory: usableMemory,
+          budget: isolateRunBudget(),
+        );
+        var created = 0;
         final checks = await inProject(
-          () => DoctorCommand(
-            () => Application.configure(basePath: root.path)
+          () => DoctorCommand(() {
+            created++;
+            return Application.configure(basePath: root.path)
                 .withEnv({
                   'APP_ENV': 'local',
                   'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
@@ -277,20 +307,22 @@ void main() {
                   'CACHE_STORE': 'local',
                 })
                 .withCacheStore('local', (c) => MemoryStore())
-                .create(),
-          ).diagnose(),
+                .create();
+          }).diagnose(),
         );
+        expect(created, 1);
         expect(
           sizing(checks)?.detail,
           'APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=local '
-          'keeps its state in each isolate). Database pool: 10 each, 10 '
-          'connections at most.',
+          'keeps its state in each isolate; seen once booted, so the database '
+          'pool and hashing were sized for ${plan.isolates}). Database pool: '
+          '${plan.pool} each, ${plan.pool} connections at most.',
         );
         expect(
           notices(checks),
           contains(
-            'Connection pool: 10 × 1 isolates = 10 per instance '
-            '(max_connections check skipped)',
+            'Connection pool: ${plan.pool} × 1 isolates = ${plan.pool} per '
+            'instance (max_connections check skipped)',
           ),
         );
         expect(
@@ -677,7 +709,7 @@ void main() {
     expect(
       titled(unshared, CheckStatus.error),
       contains(
-        'APP_PROCESSES=2 with per-process state: CACHE_STORE=memory, '
+        'APP_PROCESSES=2 with per-process state: CACHE_STORE=process, '
         'CACHE_LIMITER=process, QUEUE_UNIQUE_LOCK_STORE=process',
       ),
     );
@@ -691,7 +723,7 @@ void main() {
       titled(refusedToo, CheckStatus.error),
       containsAll([
         'The server settings are refused',
-        'APP_PROCESSES=2 with per-process state: CACHE_STORE=memory, '
+        'APP_PROCESSES=2 with per-process state: CACHE_STORE=process, '
             'CACHE_LIMITER=process, QUEUE_UNIQUE_LOCK_STORE=process',
       ]),
     );
@@ -744,7 +776,7 @@ void main() {
         final checks = await run({'APP_CLUSTERED': 'true'});
         expect(clusterChecks(checks), [
           'error: APP_CLUSTERED=true with state other instances would not '
-              'see: CACHE_STORE=memory, CACHE_LIMITER=process, '
+              'see: CACHE_STORE=process, CACHE_LIMITER=process, '
               'QUEUE_UNIQUE_LOCK_STORE=process',
         ]);
         final check = checks.singleWhere(
@@ -1096,13 +1128,14 @@ void main() {
       await inProject(() => DoctorCommand(jwtApp(env)).diagnose()),
       CheckStatus.warning,
     );
+    // Unset is the process store.
     expect(
       await warnings(const {}),
-      contains('JWT denylist in the memory cache store in production'),
+      contains('JWT denylist in the process cache store in production'),
     );
     expect(
-      await warnings(const {'CACHE_STORE': 'process'}),
-      contains('JWT denylist in the process cache store in production'),
+      await warnings(const {'CACHE_STORE': 'memory'}),
+      contains('JWT denylist in the memory cache store in production'),
     );
     expect(
       await warnings(const {'CACHE_STORE': 'database'}),

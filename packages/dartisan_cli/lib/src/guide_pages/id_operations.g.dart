@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:6f8452b908fc -->
+    r'''<!-- source: operations.md sha256:1efccf5fa4ac -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -76,9 +76,20 @@ hanya berjalan di satu isolate.
   kembali (Dart 3.13 AOT, `bench/bin/isolate_payload.dart`): dokumen
   888 KB sebagai `Map` memakan 9 ms, sebagai `String` JSON 6 µs, sebagai
   `Uint8List` 0,9 ms, dan sebagai `TransferableTypedData` 0,25 ms. Karena
-  itu penyimpanan `process` mengirim nilai sebagai string JSON dan
-  menyimpannya begitu saja di coordinator; angka dikirim sebagai angka,
-  sehingga `increment` tetap bekerja. Kode aplikasi yang mengirim pesan
+  itu penyimpanan `process` mengirim nilai berbentuk JSON (map dan list
+  persis seperti yang dibangun `jsonDecode`, `Map<String, dynamic>` dan
+  `List<dynamic>`) sebagai string JSON dan menyimpannya begitu saja di
+  coordinator; angka dikirim sebagai angka, sehingga `increment` tetap
+  bekerja. Koleksi bertipe (`Map<String, int>`, `List<String>`) berpindah
+  sebagai objek, disalin, dan disalin lagi pada setiap pembacaan dari
+  isolate lain: JSON akan mengembalikannya sebagai `Map<String, dynamic>`,
+  dan `Cache.get<Map<String, int>>` serta `remember` akan melewatkannya.
+  Membedakan keduanya cukup satu penelusuran yang berhenti di koleksi
+  bertipe pertama: untuk dokumen 1 MB 1,6 ms dibanding 12 ms untuk
+  meng-encode-nya (Dart 3.14 AOT), yang dibayar nilai berbentuk JSON pada
+  setiap penulisan. Untuk nilai besar yang sering dibaca, bangun sebagai
+  `Map<String, dynamic>` (atau `toJson()` dulu) agar tetap memakai string
+  bersama. Kode aplikasi yang mengirim pesan
   sendiri antar isolate (coordinator service kustom, tugas compute)
   sebaiknya mengikuti pola yang sama: string untuk apa pun yang bisa
   diwakili JSON, `TransferableTypedData` untuk data biner besar, dan map
@@ -117,25 +128,28 @@ APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB 
 APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=memory keeps its state in each isolate). Database pool: 10 each, 10 connections at most.
 ```
 
-`memory` adalah `CACHE_STORE` bawaan, dan itu pula yang ditulis
-`dartisan new`, sehingga aplikasi tetap memakai satu isolate sampai
-cache-nya dipindahkan: di satu mesin `CACHE_STORE=process` (nilai
-berpindah antar-isolate sebagai JSON, dan penyimpanan ini menyimpan
-`CACHE_PROCESS_MAX_ENTRIES` entri), di beberapa mesin penyimpanan
-`database` atau Redis. Angka adalah cara keluarnya: `APP_ISOLATES=1`
-mempertahankan satu isolate, dan angka apa pun menjalankan sebanyak itu,
-dengan warning atau penolakan yang diberikan penyimpanan-penyimpanan di
-atas. `serve --isolates=N` menang atas keduanya, dan `serve --watch`
-menjalankan satu isolate. Command konsol membaca `APP_ISOLATES` yang tidak
-diisi sebagai 1.
+`CACHE_STORE` bawaan adalah `process`, dan itu pula yang ditulis
+`dartisan new`: isolate-isolate sebuah server berbagi penyimpanan ini,
+sehingga `auto` tidak ditahan karenanya (lihat [Cache](background.md#cache)
+untuk apa yang berbeda dibanding `memory`). Angka adalah cara keluarnya:
+`APP_ISOLATES=1` mempertahankan satu isolate, dan angka apa pun
+menjalankan sebanyak itu, dengan warning atau penolakan yang diberikan
+penyimpanan-penyimpanan di atas. `CACHE_STORE=memory` bersama
+`APP_ISOLATES=1` adalah perilaku 1.29. `serve --isolates=N` menang atas
+keduanya, dan `serve --watch` menjalankan satu isolate. Command konsol
+membaca `APP_ISOLATES` yang tidak diisi sebagai 1.
 
 Penyimpanan yang baru terlihat setelah aplikasi di-boot (yang didaftarkan
 provider, atau penyimpanan `withCacheStore` yang namanya sama dengan
-penyimpanan bawaan) diperiksa sesudah boot: server, juga
-`dartisan doctor`, lalu mem-boot aplikasi sekali lagi dengan jumlah yang
-ditahan pada 1 untuknya. Penyimpanan sesi `memory` dari daravel_mcp
-(`MCP_SESSION_STORE`) tidak ditahan: ia memberi warning, sama seperti
-dengan angka.
+penyimpanan bawaan) diperiksa sesudah boot. Server, juga
+`dartisan doctor`, lalu menahan jumlahnya pada 1 tanpa mem-boot aplikasi
+sekali lagi, sehingga provider-nya hanya berjalan sekali; apa yang sudah
+disesuaikan saat boot untuk jumlah yang dipilih tetap seperti itu (pool
+database, isolate hashing, `APP_ISOLATES` yang dibaca `env()`), dan
+barisnya menyebutkannya: `(CACHE_STORE=local keeps its state in each
+isolate; seen once booted, so the database pool and hashing were sized for
+7)`. Penyimpanan sesi `memory` dari daravel_mcp (`MCP_SESSION_STORE`)
+tidak ditahan: ia memberi warning, sama seperti dengan angka.
 
 `auto` hanya membaca environment, sesudah `.env` diekspansi: `DB_*`,
 `HASH_CONCURRENCY`, `SERVER_EMBED_*` dan opsi `serve`, `APP_PROCESSES`,
@@ -177,8 +191,8 @@ isolate HTTP alih-alih 7, tetapi endpoint yang banyak
 - Memori bertambah bersama jumlah isolate, karena itulah batas memori
   container ikut menahan jumlahnya.
 - State yang disimpan di setiap isolate terbagi di antara isolate. Karena
-  itulah `auto` ditahan pada 1 dengan penyimpanan cache `memory` (default)
-  atau `CACHE_LIMITER` di memori. Dengan angka di atas 1, server memberi
+  itulah `auto` ditahan pada 1 dengan penyimpanan cache `memory` atau
+  `CACHE_LIMITER` di memori. Dengan angka di atas 1, server memberi
   warning saat start dan `dartisan doctor` mencatatnya: nilai yang di-cache di satu isolate tidak
   terlihat oleh isolate lain, dua isolate bisa memegang `Cache.lock()` yang
   sama, dan rate limit yang dihitung di setiap isolate meloloskan klien

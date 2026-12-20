@@ -76,33 +76,41 @@ void main() {
       expect(await mine.get('plan'), 'pro');
     });
 
-    test('misses and counters are never cached; values are copies', () async {
-      final store = ProcessStore(
-        channel,
-        l1Ttl: const Duration(seconds: 5),
-        l1MaxEntries: 2,
-      );
-      await store.get('missing');
-      await store.get('missing');
-      expect(channel.ops, ['getWithTtl', 'getWithTtl']);
+    test(
+      'misses and counters are never cached; JSON values are copies',
+      () async {
+        final store = ProcessStore(
+          channel,
+          l1Ttl: const Duration(seconds: 5),
+          l1MaxEntries: 2,
+        );
+        await store.get('missing');
+        await store.get('missing');
+        expect(channel.ops, ['getWithTtl', 'getWithTtl']);
 
-      await store.put('hits', 1);
-      await store.increment('hits');
-      expect(await store.get('hits'), 2, reason: 'increment drops the entry');
+        await store.put('hits', 1);
+        await store.increment('hits');
+        expect(await store.get('hits'), 2, reason: 'increment drops the entry');
 
-      await store.put('settings', {'theme': 'dark'});
-      final read = (await store.get('settings'))! as Map<Object?, Object?>;
-      read['theme'] = 'changed';
-      expect(await store.get('settings'), {'theme': 'dark'});
+        await store.put('settings', <String, dynamic>{'theme': 'dark'});
+        final read = (await store.get('settings'))! as Map<Object?, Object?>;
+        read['theme'] = 'changed';
+        expect(await store.get('settings'), {'theme': 'dark'});
 
-      // Bounded: the oldest entry goes first.
-      channel.ops.clear();
-      await store.put('a', 1);
-      await store.put('b', 2);
-      await store.put('c', 3);
-      await store.get('a');
-      expect(channel.ops.last, 'getWithTtl', reason: 'a was evicted');
-    });
+        // A typed value is kept as the object, as the memory store keeps it.
+        final typed = <String, int>{'a': 1};
+        await store.put('typed', typed);
+        expect(await store.get('typed'), same(typed));
+
+        // Bounded: the oldest entry goes first.
+        channel.ops.clear();
+        await store.put('a', 1);
+        await store.put('b', 2);
+        await store.put('c', 3);
+        await store.get('a');
+        expect(channel.ops.last, 'getWithTtl', reason: 'a was evicted');
+      },
+    );
   });
 
   group('CacheRateLimitStore', () {

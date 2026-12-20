@@ -280,8 +280,9 @@ final class MemoryStore
 
 /// Coordinator service exposing a [MemoryStore] to every worker
 /// (`process`-scope cache and locks). Values arrive in the wire form of
-/// [ProcessStore.encodeWire] (mostly JSON strings) and are kept as they
-/// are: this isolate never decodes or copies them.
+/// [ProcessStore.encodeWire] (JSON strings for JSON-shaped values, the
+/// objects themselves for typed ones) and are kept as they are: this
+/// isolate never decodes them.
 final class ProcessCacheService
     with PrioritizedService
     implements TypedCoordinatorService<LockMessage> {
@@ -344,6 +345,8 @@ final class ProcessCacheService
         return store.add(key, args['value'], ttl: ttl);
       case 'increment':
         return store.increment(key, args['by'] as int? ?? 1);
+      case 'touch':
+        return store.touch(key, ttl ?? Duration.zero);
       case 'forget':
         return store.forget(key);
       case 'flush':
@@ -450,16 +453,28 @@ final class LockMessage implements ExpiringCoordinatorMessage {
 /// other isolates show up within [l1Ttl]. Misses, counters and locks always
 /// go to the coordinator.
 ///
-/// Values cross to the coordinator as one JSON string (ADR-031): the VM
-/// shares a string between the isolates of a process instead of copying
-/// it, while a map or list is serialized by the sender, which for a read
-/// is the coordinator's single event loop (9 ms per MB, measured). Numbers,
-/// booleans and null cross as they are, so `increment` keeps working on a
-/// stored number; a value JSON cannot encode (a `DateTime`) crosses as the
-/// object it is, copied, as before. The near cache keeps the wire string
-/// and decodes it per read, so every caller gets a fresh object.
+/// A JSON-shaped value ([isJsonShaped]: strings, and maps and lists exactly
+/// as `jsonDecode` builds them) crosses to the coordinator as one JSON
+/// string (ADR-031): the VM shares a string between the isolates of a
+/// process instead of copying it, while a map or list is serialized by the
+/// sender, which for a read is the coordinator's single event loop (9 ms
+/// per MB, measured). Numbers, booleans and null cross as they are, so
+/// `increment` keeps working on a stored number. Any other value crosses
+/// as the object it is, copied between isolates with its type: a typed
+/// collection (`Map<String, int>`, `List<String>`) used to take the JSON
+/// path too and came back as `Map<String, dynamic>`, which `get<T>` and
+/// `remember<T>` silently missed. Correctness over the gain: such a value
+/// pays the copy on every read from another isolate, and a JSON-shaped
+/// one pays, on every write, the walk that tells them apart (1.6 ms per
+/// MB against 12 ms to encode it, Dart 3.14 AOT, measured). The near cache keeps the wire string and
+/// decodes it per read, so every caller gets a fresh JSON-shaped object;
+/// an object is kept as it is, as the memory store keeps it.
 final class ProcessStore
-    implements TaggableCacheStore, LockFlushingCacheStore, PrunableCacheStore {
+    implements
+        TaggableCacheStore,
+        TouchableCacheStore,
+        LockFlushingCacheStore,
+        PrunableCacheStore {
   /// Values held by the coordinator through [channel], with an optional
   /// per-isolate copy kept for [l1Ttl].
   ProcessStore(
@@ -536,19 +551,80 @@ final class ProcessStore
   }
 
   /// The form in which [value] crosses to the coordinator: numbers,
-  /// booleans and null as they are, anything else as a JSON string (shared
-  /// between isolates, not copied), or the object itself when JSON cannot
-  /// encode it. Exposed for tests and benchmarks.
+  /// booleans and null as they are; a JSON-shaped value ([isJsonShaped]) as
+  /// a JSON string (shared between isolates, not copied); anything else as
+  /// the object itself (copied between isolates, its type kept). Exposed
+  /// for tests and benchmarks.
   static Object? encodeWire(Object? value) {
     switch (value) {
       case null || num() || bool():
         return value;
       default:
+        if (!isJsonShaped(value)) {
+          return value;
+        }
         try {
           return jsonEncode(value);
         } on JsonUnsupportedObjectError {
-          return value;
+          return value; // NaN or infinity inside.
         }
+    }
+  }
+
+  /// Whether `jsonDecode(jsonEncode(value))` builds back the same runtime
+  /// types: a string, number, boolean or null, or a tree of exactly
+  /// `Map<String, dynamic>` and growable `List<dynamic>` (what `jsonDecode`
+  /// builds) holding those. A typed collection (`Map<String, int>`,
+  /// `List<String>`), an unmodifiable or fixed-length one, or any other
+  /// object is not: JSON would turn it into another type, and `get<T>`
+  /// would miss it. So is a map of another class (a `HashMap`, a
+  /// `SplayTreeMap`, a view). A list of a class of your own that is a
+  /// growable `List<dynamic>` is taken for one and comes back a plain list.
+  ///
+  /// One walk, stopping at the first value that is not; a tree nested more
+  /// than [_jsonDepth] deep (or a cycle) is not either.
+  static bool isJsonShaped(Object? value) => _jsonShaped(value, 0);
+
+  static const int _jsonDepth = 512;
+
+  static bool _jsonShaped(Object? value, int depth) {
+    switch (value) {
+      case null || String() || num() || bool():
+        return true;
+      case LinkedHashMap<String, Object?>() when depth < _jsonDepth:
+        // A map typed `Map<String, V>` for a narrower V, or a constant one,
+        // refuses an empty list of `MapEntry<String, Object?>`.
+        try {
+          value.addEntries(const <MapEntry<String, Object?>>[]);
+        } on TypeError {
+          return false;
+        } on UnsupportedError {
+          return false;
+        }
+        for (final entry in value.values) {
+          if (!_jsonShaped(entry, depth + 1)) {
+            return false;
+          }
+        }
+        return true;
+      case List<Object?>() when depth < _jsonDepth:
+        // A typed, fixed-length or unmodifiable list refuses an empty
+        // `List<Object?>`.
+        try {
+          value.addAll(const <Object?>[]);
+        } on TypeError {
+          return false;
+        } on UnsupportedError {
+          return false;
+        }
+        for (final element in value) {
+          if (!_jsonShaped(element, depth + 1)) {
+            return false;
+          }
+        }
+        return true;
+      default:
+        return false;
     }
   }
 
@@ -640,6 +716,16 @@ final class ProcessStore
 
   @override
   Future<int> decrement(String key, [int by = 1]) => increment(key, -by);
+
+  /// One coordinator call: no other writer slips in between a read and a
+  /// write. The near copy is dropped, so it never outlives a shorter
+  /// expiry.
+  @override
+  Future<bool> touch(String key, Duration ttl) async {
+    _l1.remove(key);
+    return await _call('touch', {'key': key, 'ttl': ttl.inMilliseconds})
+        as bool;
+  }
 
   @override
   Future<void> forever(String key, Object? value) => put(key, value);

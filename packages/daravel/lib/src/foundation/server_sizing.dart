@@ -56,6 +56,7 @@ final class ServerSizing {
     this.embedded = 0,
     this.poolSized = false,
     this.isolateState = const [],
+    this.sizedFor,
   });
 
   /// The HTTP isolates of each process `APP_ISOLATES=auto` chose (an
@@ -110,6 +111,33 @@ final class ServerSizing {
 
   /// Whether [isolates] stands for an unset (or empty) `APP_ISOLATES`,
   /// which a server reads as `auto`.
+  /// The HTTP isolates `auto` chose at boot, for which the pool and
+  /// hashing were sized, when the number was held to 1 after boot
+  /// ([heldAfterBoot]); null otherwise.
+  final int? sizedFor;
+
+  /// This plan held to one HTTP isolate after boot, for [settings] whose
+  /// store or queue keeps its state in each isolate and which only the
+  /// booted application showed: [isolates] is 1 and [sizedFor] the number
+  /// chosen, for which [pool] stays sized.
+  ServerSizing heldAfterBoot(List<String> settings) => ServerSizing(
+    isolates: 1,
+    pool: pool,
+    server: server,
+    value: value,
+    processes: processes,
+    processors: processors,
+    memory: memory,
+    heldBy: SizingLimit.isolateState,
+    sqlite: sqlite,
+    owners: processes * (1 + embedded),
+    serving: 1,
+    embedded: embedded,
+    poolSized: poolSized,
+    isolateState: List.unmodifiable(settings),
+    sizedFor: isolates,
+  );
+
   bool get isolatesByDefault => isolates != null && value.trim().isEmpty;
 
   /// The connections the pools of `DB_POOL_SIZE` can open together, when
@@ -168,7 +196,9 @@ final class ServerSizing {
       SizingLimit.isolateState =>
         '${_listed(isolateState)} '
             '${isolateState.length == 1 ? 'keeps its' : 'keep their'} state '
-            'in each isolate',
+            'in each isolate'
+            '${sizedFor == null ? '' : '; seen once booted, so the database '
+                      'pool and hashing were sized for $sizedFor'}',
       null || SizingLimit.processors => usable,
       SizingLimit.memory =>
         '$usable; held to $isolates by the ${_size(memory!)} memory limit',

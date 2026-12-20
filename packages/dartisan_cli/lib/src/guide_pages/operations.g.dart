@@ -68,9 +68,19 @@ where the configuration only works in one isolate.
   sender. Measured round trip to another isolate and back (Dart 3.13 AOT,
   `bench/bin/isolate_payload.dart`): a 888 KB document as a `Map` takes
   9 ms, as a JSON `String` 6 µs, as a `Uint8List` 0.9 ms and as a
-  `TransferableTypedData` 0.25 ms. The `process` store therefore sends
-  values as JSON strings and keeps them so in the coordinator; numbers
-  cross as numbers, so `increment` works. Application code that sends
+  `TransferableTypedData` 0.25 ms. The `process` store therefore sends a
+  JSON-shaped value (maps and lists exactly as `jsonDecode` builds them,
+  `Map<String, dynamic>` and `List<dynamic>`) as a JSON string and keeps
+  it so in the coordinator; numbers cross as numbers, so `increment`
+  works. A typed collection (`Map<String, int>`, `List<String>`) crosses
+  as the object, copied, and is copied again on every read from another
+  isolate: JSON would give it back as `Map<String, dynamic>`, and
+  `Cache.get<Map<String, int>>` and `remember` would miss it. Telling the
+  two apart is one walk that stops at the first typed collection: for a
+  1 MB document 1.6 ms against 12 ms to encode it (Dart 3.14 AOT), which
+  a JSON-shaped value pays on every write. For a large
+  value read often, build it as `Map<String, dynamic>` (or `toJson()` it)
+  to keep the shared string. Application code that sends
   its own messages between isolates (a custom coordinator service, a
   compute task) should do the same: a string for anything JSON can
   express, `TransferableTypedData` for large binary data, a map only for
@@ -107,20 +117,25 @@ APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB 
 APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=memory keeps its state in each isolate). Database pool: 10 each, 10 connections at most.
 ```
 
-`memory` is the default `CACHE_STORE`, and the one `dartisan new` writes,
-so an application keeps one isolate until it moves its cache: on one
-machine `CACHE_STORE=process` (values cross between isolates as JSON, and
-the store keeps `CACHE_PROCESS_MAX_ENTRIES`), on several the `database` or
-Redis store. A number is the opt-out: `APP_ISOLATES=1` keeps one isolate,
-and any number runs that many, with the warning or refusal the stores above
-give it. `serve --isolates=N` wins over both, and `serve --watch` runs one
-isolate. A console command reads an unset `APP_ISOLATES` as 1.
+The default `CACHE_STORE` is `process`, which `dartisan new` writes too:
+the isolates of a server share it, so `auto` is not held for it (see
+[Cache](background.md#cache) for what changes against `memory`). A number
+is the opt-out: `APP_ISOLATES=1` keeps one isolate, and any number runs
+that many, with the warning or refusal the stores above give it.
+`CACHE_STORE=memory` with `APP_ISOLATES=1` is the behaviour of 1.29.
+`serve --isolates=N` wins over both, and `serve --watch` runs one isolate.
+A console command reads an unset `APP_ISOLATES` as 1.
 
 A store that only the booted application shows (one a provider registers,
-or one of `withCacheStore` named like a built-in) is seen after boot: the
-server, and `dartisan doctor`, then boot the application again, held to 1
-for it. The `memory` session store of daravel_mcp (`MCP_SESSION_STORE`) is
-not held: it warns, as with a number.
+or one of `withCacheStore` named like a built-in) is seen after boot. The
+server, and `dartisan doctor`, then hold the number to 1 without booting
+the application again, so its providers run once; what the boot sized for
+the number chosen stays (the database pool, the hashing isolates, the
+`APP_ISOLATES` that `env()` reads), and the line says so:
+`(CACHE_STORE=local keeps its state in each isolate; seen once booted, so
+the database pool and hashing were sized for 7)`. The `memory` session store
+of daravel_mcp (`MCP_SESSION_STORE`) is not held: it warns, as with a
+number.
 
 `auto` reads the environment only, after `.env` is expanded: `DB_*`,
 `HASH_CONCURRENCY`, `SERVER_EMBED_*` and the options of `serve`,
@@ -161,8 +176,8 @@ isolates instead of 7, but
 - Memory grows with the isolates, which is why the memory limit of the
   container holds the number.
 - State kept in each isolate is split between them. That is why `auto`
-  holds to 1 with the `memory` cache store (the default) or a
-  `CACHE_LIMITER` in memory. With a number above 1, a server warns when it
+  holds to 1 with the `memory` cache store or a `CACHE_LIMITER` in
+  memory. With a number above 1, a server warns when it
   starts and `dartisan doctor` notes it: a value cached in one isolate is
   not seen by another, two of them can hold the same `Cache.lock()`, and a
   rate limit counted in each lets a client make up to N times its limit. In one process, use `CACHE_STORE=process` and leave
