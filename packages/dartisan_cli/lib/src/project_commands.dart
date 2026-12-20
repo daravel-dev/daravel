@@ -1432,8 +1432,10 @@ final class TestCommand extends Command<int> {
 /// the prebuilt for the target (`dart compile exe` is no alternative: it
 /// refuses packages with build hooks).
 final class BuildCommand extends Command<int> {
-  /// The `dartisan build` command.
-  BuildCommand() {
+  /// The `dartisan build` command. [build] runs `dart` with the given
+  /// arguments in the project root and returns its exit code (tests pass
+  /// their own); by default the real `dart build cli`.
+  BuildCommand({this._build}) {
     argParser
       ..addOption(
         'output',
@@ -1493,10 +1495,12 @@ final class BuildCommand extends Command<int> {
             'database, ...) into the bundle at the same relative path. '
             'Repeatable. Refused: absolute and drive paths, paths outside '
             'the project (also through a symbolic link), bin/ and lib/, '
-            '.env files, the build output. Inside a directory .env files '
-            'and symbolic links are not copied.',
+            '.env files, the build output. Inside a directory .env files, '
+            'symbolic links and named pipes are not copied.',
       );
   }
+
+  final Future<int> Function(List<String> args, String root)? _build;
 
   @override
   String get name => 'build';
@@ -1591,7 +1595,7 @@ final class BuildCommand extends Command<int> {
           targetArch: targetArch,
         );
         stdout.writeln('dart ${args.join(' ')}');
-        final code = await _runBuild(args, paths.root);
+        final code = await (_build ?? _runBuild)(args, paths.root);
         if (code != 0) {
           return code;
         }
@@ -1622,11 +1626,22 @@ final class BuildCommand extends Command<int> {
         includes,
         outputs: includeOutputs,
       );
-      if (copy.skipped.isNotEmpty) {
-        stdout.writeln(
-          'Not copied (symbolic links): ${copy.skipped.join(', ')}. Include '
-          'their target, or create them on the server (storage:link).',
-        );
+      for (final (why, label) in const [
+        (
+          IncludeSkip.link,
+          'symbolic links; include their target, or create them on the '
+              'server (storage:link)',
+        ),
+        (IncludeSkip.moved, 'changed or gone while copying'),
+        (IncludeSkip.special, 'not regular files: pipes, sockets, devices'),
+      ]) {
+        final paths = [
+          for (final skip in copy.skipped)
+            if (skip.why == why) skip.path,
+        ];
+        if (paths.isNotEmpty) {
+          stdout.writeln('Not copied ($label): ${paths.join(', ')}.');
+        }
       }
       if (copy.errors.isNotEmpty) {
         copy.errors.forEach(stderr.writeln);
@@ -1638,10 +1653,7 @@ final class BuildCommand extends Command<int> {
     if (hint != null) {
       stdout.writeln(hint);
     }
-    final size = bundle
-        .listSync(recursive: true)
-        .whereType<File>()
-        .fold<int>(0, (sum, f) => sum + f.lengthSync());
+    final size = _directorySize(bundle.path);
     stdout.writeln(
       'Built ${p.join(output, 'bundle')} '
       '(${(size / 1024 / 1024).toStringAsFixed(1)} MB; '
@@ -1682,6 +1694,25 @@ final class BuildCommand extends Command<int> {
     }
     return code;
   }
+}
+
+/// The bytes of the files under [path], walked one directory listing at a
+/// time: an included tree may be large. Links are not followed.
+int _directorySize(String path) {
+  var size = 0;
+  final pending = [path];
+  while (pending.isNotEmpty) {
+    for (final entry in Directory(
+      pending.removeLast(),
+    ).listSync(followLinks: false)) {
+      if (entry is Directory) {
+        pending.add(entry.path);
+      } else if (entry is File) {
+        size += entry.lengthSync();
+      }
+    }
+  }
+  return size;
 }
 
 /// Operating systems `dartisan build --target-os` accepts.

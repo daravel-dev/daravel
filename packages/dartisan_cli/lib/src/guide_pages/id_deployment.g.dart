@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:cf23c1180226 -->
+    r'''<!-- source: deployment.md sha256:7d7d01e9da93 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -133,12 +133,15 @@ menggagalkan build:
 Di dalam direktori yang disertakan, file `.env` dilewati (letakkan `.env` di
 server) dan symbolic link tidak disalin: build menyebutkannya. Sertakan
 target link itu sendiri, atau buat link-nya di server, seperti yang
-dilakukan `storage:link` untuk `public/storage`. Setiap path lebih dulu
-disalin ke tempat sementara di dalam bundle, lalu menggantikan apa yang
-ditaruh build sebelumnya, jadi aset yang sudah dihapus tidak tertinggal,
-dan salinan yang gagal (disk penuh) mempertahankan salinan sebelumnya dan
-menggagalkan build. Direktori kosong tetap ada. Proyek yang punya direktori
-`public/` tetapi tidak menyertakannya mendapat pengingat.
+dilakukan `storage:link` untuk `public/storage`. Named pipe, socket, dan
+device juga tidak disalin. Setiap path diperiksa lagi tepat sebelum
+disalin, lebih dulu disalin ke tempat sementara di dalam bundle, dan baru
+dipindahkan ke tempatnya kalau penyalinan berhasil: salinan yang gagal
+(disk penuh) tidak meninggalkan salinan setengah jadi dan menggagalkan
+build. Direktori kosong tetap ada. `dart build` mengosongkan direktori
+output lebih dulu, jadi aset yang sudah dihapus tidak tertinggal. Proyek
+yang punya direktori `public/` tetapi tidak menyertakannya mendapat
+pengingat.
 
 Aplikasi di PostgreSQL atau MySQL tidak membutuhkan library SQLite di
 bundle-nya:

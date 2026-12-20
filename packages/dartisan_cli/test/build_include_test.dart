@@ -34,32 +34,38 @@ void main() {
     List<String> includes, {
     SameEntity same = sameEntity,
     void Function(String directory)? beforeListing,
+    void Function(String entry)? beforeEntry,
+    void Function(String fresh)? beforeSwap,
   }) => copyBundleIncludes(
     root.path,
     bundle,
     includes,
     same: same,
     beforeListing: beforeListing,
+    beforeEntry: beforeEntry,
+    beforeSwap: beforeSwap,
   );
 
-  /// A file system that folds names as NTFS does with its uppercase table
-  /// (`ı` and `i` are both `I`), for the paths [where] says: a name exists
-  /// when its directory holds one that folds the same.
-  SameEntity foldingFileSystem([bool Function(String path)? where]) {
-    bool exists(String path) {
-      final directory = Directory(p.dirname(path));
-      final name = p.basename(path).toUpperCase();
-      return directory.existsSync() &&
-          directory.listSync().any(
-            (entry) => p.basename(entry.path).toUpperCase() == name,
-          );
-    }
+  /// The paths of [copy]'s skipped entries left out for [why], sorted.
+  List<String> skippedFor(BundleIncludeCopy copy, IncludeSkip why) => [
+    for (final skip in copy.skipped)
+      if (skip.why == why) skip.path,
+  ]..sort();
 
+  /// A file system that opens each name of [aliases] as the name it maps
+  /// to (as Windows opens `LIB` as `lib`), for the paths [where] says. The
+  /// operating system decides identity; this stands in for one whose rule
+  /// the host does not have.
+  SameEntity aliasFileSystem(
+    Map<String, String> aliases, [
+    bool Function(String path)? where,
+  ]) {
+    String opened(String path) =>
+        p.join(p.dirname(path), aliases[p.basename(path)] ?? p.basename(path));
     return (a, b) =>
         (where == null || where(a)) &&
-        exists(a) &&
-        exists(b) &&
-        a.toUpperCase() == b.toUpperCase();
+        p.equals(opened(a), opened(b)) &&
+        FileSystemEntity.typeSync(opened(a)) != FileSystemEntityType.notFound;
   }
 
   test('directories and files are copied at the same relative path', () {
@@ -114,7 +120,7 @@ void main() {
     },
   );
 
-  test('a failed copy keeps the earlier copy and leaves no staging', () {
+  test('a failed copy leaves no partial copy and no staging', () {
     write('public/old.js', 'old');
     copy(['public']);
     write('public/new.js', 'new');
@@ -125,7 +131,10 @@ void main() {
           throw const FileSystemException('No space left on device'),
     );
     expect(result.errors.single, contains('--include public: copy failed'));
-    expect(result.errors.single, contains('keeps its earlier copy'));
+    expect(
+      result.errors.single,
+      contains('no partial copy is left at public in the bundle'),
+    );
     expect(inBundle('public/old.js'), isTrue);
     expect(inBundle('public/new.js'), isFalse);
     expect(bundleTopLevel(), ['public']);
@@ -147,6 +156,60 @@ void main() {
     expect(result.files, 0);
     expect(inBundle('public/old.js'), isTrue);
     expect(inBundle('public/new.js'), isFalse);
+    expect(bundleTopLevel(), ['public']);
+  });
+
+  test('a failed swap whose restore fails too keeps the earlier copy', () {
+    write('public/old.js', 'old');
+    copy(['public']);
+    write('public/new.js', 'new');
+
+    final result = copy(
+      ['public'],
+      beforeSwap: (fresh) {
+        // The new copy vanishes, and a file takes the target's place.
+        Directory(fresh).deleteSync(recursive: true);
+        File(p.join(bundle, 'public')).writeAsStringSync('in the way');
+      },
+    );
+    final error = result.errors.single;
+    expect(error, contains('could not be put back: it is in '));
+    final old = error
+        .substring(error.indexOf('it is in ') + 9)
+        .replaceFirst(RegExp(r'\.$'), '');
+    expect(File(p.join(old, 'old.js')).readAsStringSync(), 'old');
+  });
+
+  test('a failure to create the staging directory is an error', () {
+    write('public/index.html', '<p>');
+    File(bundle)
+      ..createSync(recursive: true)
+      ..writeAsStringSync('a file where the bundle should be');
+
+    final result = copy(['public']);
+    expect(result.errors.single, contains('--include public: copy failed'));
+  });
+
+  test('each include is checked again right before its own copy', () {
+    write('public/index.html', '<p>');
+    write('data/rows.csv', 'a,b');
+    write('notes.txt', 'notes');
+
+    final result = copy(
+      ['public', 'data', 'notes.txt'],
+      // While public/ is copied, data/ and notes.txt go away.
+      beforeListing: (directory) {
+        if (p.basename(directory) == 'public') {
+          Directory(p.join(root.path, 'data')).deleteSync(recursive: true);
+          File(p.join(root.path, 'notes.txt')).deleteSync();
+        }
+      },
+    );
+    expect(result.errors, [
+      '--include data: not found in the project.',
+      '--include notes.txt: not found in the project.',
+    ]);
+    expect(inBundle('public/index.html'), isTrue);
     expect(bundleTopLevel(), ['public']);
   });
 
@@ -246,18 +309,18 @@ void main() {
     expect(errors[9], contains('secrets'));
   });
 
-  test('a name the file system opens as bin/ or lib/ is refused (lıb)', () {
-    // Simulated: on NTFS lıb (dotless ı) is lib, on Linux it is another
-    // directory. The identity check asks the file system, not a case fold.
+  test('the OS decides which names are bin/ and lib/', () {
+    // A file system that opens sources as lib and tools as bin; on Linux
+    // they are other directories.
     write('lib/main.dart', 'void main() {}');
     write('bin/server.dart', 'void main() {}');
-    write('lıb/x.dart', '');
-    write('bın/x', '');
-    expect(bundleIncludeErrors(root.path, ['lıb', 'bın']), isEmpty);
+    write('sources/x.dart', '');
+    write('tools/x', '');
+    expect(bundleIncludeErrors(root.path, ['sources', 'tools']), isEmpty);
     final errors = bundleIncludeErrors(root.path, [
-      'lıb',
-      'bın',
-    ], same: foldingFileSystem());
+      'sources',
+      'tools',
+    ], same: aliasFileSystem({'sources': 'lib', 'tools': 'bin'}));
     expect(errors, hasLength(2));
     for (final error in errors) {
       expect(error, contains('belong to the built bundle'));
@@ -265,23 +328,27 @@ void main() {
   });
 
   test('a top-level name the OS opens as the bundle own is refused', () {
-    // Here the project's lıb is not its lib (the source check passes); in
-    // the built bundle the file system opens lıb as lib.
-    write('lıb/x.dart', 'source');
+    // The project's code/ is not its lib/ (the source check passes); in the
+    // built bundle the file system opens code as lib.
+    write('code/x.dart', 'source');
+    write('public/index.html', '<p>');
     File(p.join(bundle, 'lib', 'libsqlite3.so'))
       ..createSync(recursive: true)
       ..writeAsStringSync('library');
     File(p.join(bundle, 'bin', 'server'))
       ..createSync(recursive: true)
       ..writeAsStringSync('launcher');
-    final inBundleOnly = foldingFileSystem((path) => p.isWithin(bundle, path));
+    final inBundleOnly = aliasFileSystem({
+      'code': 'lib',
+    }, (path) => p.isWithin(bundle, path));
     expect(
-      bundleIncludeErrors(root.path, ['lıb'], same: inBundleOnly),
+      bundleIncludeErrors(root.path, ['code'], same: inBundleOnly),
       isEmpty,
       reason: 'before the build there is no bundle to compare with',
     );
-    final result = copy(['lıb'], same: inBundleOnly);
-    expect(result.errors.single, contains("would replace the bundle's own"));
+    // One refusal: nothing is copied, public/ neither.
+    final result = copy(['public', 'code'], same: inBundleOnly);
+    expect(result.errors.single, contains("the bundle's own bin/ or lib/"));
     expect(result.files, 0);
     expect(
       File(p.join(bundle, 'lib', 'libsqlite3.so')).readAsStringSync(),
@@ -330,11 +397,22 @@ void main() {
     expect(bundleIncludeHint(root.path, const ['database']), isNotNull);
     expect(bundleIncludeHint(root.path, const ['public']), isNull);
     expect(bundleIncludeHint(root.path, const ['public/css']), isNull);
-    // Public is public/ where the file system says so (Windows, macOS).
-    write('Public/x', '');
-    expect(bundleIncludeHint(root.path, const ['Public']), isNotNull);
+    // Public is public/ where the file system says so: on Windows and
+    // macOS by default, not on Linux.
+    final folds = sameEntity(
+      p.join(root.path, 'PUBLIC'),
+      p.join(root.path, 'public'),
+    );
+    if (folds) {
+      expect(bundleIncludeHint(root.path, const ['Public']), isNull);
+    } else {
+      write('Public/x', '');
+      expect(bundleIncludeHint(root.path, const ['Public']), isNotNull);
+    }
     expect(
-      bundleIncludeHint(root.path, const ['Public'], same: foldingFileSystem()),
+      bundleIncludeHint(root.path, const [
+        'Assets',
+      ], same: aliasFileSystem({'Assets': 'public'})),
       isNull,
     );
   });
@@ -408,7 +486,7 @@ void main() {
       Link(p.join(bundle, 'code')).createSync(p.join(bundle, 'lib'));
 
       final result = copy(['code']);
-      expect(result.errors.single, contains("would replace the bundle's own"));
+      expect(result.errors.single, contains("the bundle's own bin/ or lib/"));
       expect(
         File(p.join(bundle, 'lib', 'libsqlite3.so')).readAsStringSync(),
         'library',
@@ -454,9 +532,95 @@ void main() {
         },
       );
       expect(result.errors, isEmpty);
-      expect(result.skipped, [p.join('public', 'a', 'id_rsa')]);
+      expect(result.skipped, [
+        (path: p.join('public', 'a', 'id_rsa'), why: IncludeSkip.moved),
+      ]);
       expect(inBundle('public/a/id_rsa'), isFalse);
       expect(inBundle('public/b.css'), isTrue);
+    });
+
+    test('a later include swapped for a link is checked before its copy', () {
+      File(p.join(outside.path, 'id_rsa')).writeAsStringSync('key');
+      write('.env', 'APP_KEY=secret');
+      write('public/index.html', '<p>');
+      write('data/rows.csv', 'a,b');
+      write('notes.txt', 'notes');
+
+      final result = copy(
+        ['public', 'data', 'notes.txt'],
+        // While public/ is copied, data/ becomes a link out of the project
+        // and notes.txt a link to .env.
+        beforeListing: (directory) {
+          if (p.basename(directory) == 'public') {
+            Directory(p.join(root.path, 'data')).deleteSync(recursive: true);
+            link('data', outside.path);
+            File(p.join(root.path, 'notes.txt')).deleteSync();
+            link('notes.txt', p.join(root.path, '.env'));
+          }
+        },
+      );
+      expect(result.errors, hasLength(2));
+      expect(result.errors[0], contains('data: a symbolic link leads outside'));
+      expect(result.errors[1], contains('notes.txt: .env files hold secrets'));
+      expect(inBundle('data/id_rsa'), isFalse);
+      expect(inBundle('notes.txt'), isFalse);
+      expect(bundleTopLevel(), ['public']);
+    });
+
+    test('an entry swapped for a link after the listing is skipped', () {
+      write('config/.env', 'APP_KEY=secret');
+      write('config/app.json', '{}');
+      final entry = p.join(root.path, 'config', 'app.json');
+
+      final result = copy(
+        ['config'],
+        beforeEntry: (path) {
+          if (p.basename(path) == 'app.json') {
+            File(entry).deleteSync();
+            Link(entry).createSync(p.join(root.path, 'config', '.env'));
+          }
+        },
+      );
+      expect(result.errors, isEmpty);
+      expect(result.files, 0);
+      expect(skippedFor(result, IncludeSkip.moved), [
+        p.join('config', 'app.json'),
+      ]);
+      expect(inBundle('config/app.json'), isFalse);
+    });
+
+    test('a link below the top level into the bundle own is refused', () {
+      write('a/code/libsqlite3.so', 'not the library');
+      write('b/code/libsqlite3.so', 'not the library');
+      write('c/code/plugin.so', 'not the plugin');
+      File(p.join(bundle, 'lib', 'libsqlite3.so'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('library');
+      Directory(p.join(bundle, 'a')).createSync();
+      Link(p.join(bundle, 'a', 'code')).createSync(p.join(bundle, 'lib'));
+      Directory(p.join(bundle, 'b')).createSync();
+      Link(p.join(bundle, 'b', 'code')).createSync(p.join(bundle, 'lib'));
+      Directory(p.join(bundle, 'c')).createSync();
+      Link(p.join(bundle, 'c', 'code')).createSync(p.join(bundle, 'lib'));
+      // A link in lib/ whose target lies elsewhere: renaming it would
+      // still write into lib/.
+      Link(p.join(bundle, 'lib', 'plugin.so')).createSync(outside.path);
+
+      // A file in the linked directory, the linked directory itself, and
+      // a link in it.
+      final result = copy([
+        'a/code/libsqlite3.so',
+        'b/code',
+        'c/code/plugin.so',
+      ]);
+      expect(result.errors, hasLength(3));
+      for (final error in result.errors) {
+        expect(error, contains("the bundle's own bin/ or lib/"));
+      }
+      expect(
+        File(p.join(bundle, 'lib', 'libsqlite3.so')).readAsStringSync(),
+        'library',
+      );
     });
 
     test('a link to the build output is refused before the first build', () {
@@ -487,7 +651,7 @@ void main() {
       expect(bundleIncludeErrors(root.path, ['public']), isEmpty);
       final result = copy(['public']);
       expect(result.files, 1);
-      expect(result.skipped..sort(), [
+      expect(skippedFor(result, IncludeSkip.link), [
         p.join('public', 'home.html'),
         p.join('public', 'id_rsa'),
         p.join('public', 'keys'),
@@ -506,6 +670,34 @@ void main() {
       expect(Directory(p.join(bundle, 'public', 'keys')).existsSync(), isFalse);
     });
   }, skip: Platform.isWindows ? 'symbolic links need Developer Mode' : false);
+
+  group('named pipes', () {
+    void mkfifo(String path) {
+      Directory(p.dirname(p.join(root.path, path))).createSync(recursive: true);
+      final made = Process.runSync('mkfifo', [p.join(root.path, path)]);
+      expect(made.exitCode, 0, reason: '${made.stderr}');
+    }
+
+    test('a pipe inside an included directory is skipped, not read', () {
+      write('public/index.html', '<p>');
+      mkfifo('public/feed');
+
+      final result = copy(['public']);
+      expect(result.errors, isEmpty);
+      expect(result.files, 1);
+      expect(skippedFor(result, IncludeSkip.special), [
+        p.join('public', 'feed'),
+      ]);
+    });
+
+    test('a pipe as the include itself is refused', () {
+      mkfifo('feed');
+      expect(
+        bundleIncludeErrors(root.path, ['feed']).single,
+        contains('feed: not a regular file or directory'),
+      );
+    });
+  }, skip: Platform.isWindows ? 'no mkfifo on Windows' : false);
 
   test('a .env the file system opens under another name is refused', () {
     // The name check sees "settings"; the identity check sees .env.
@@ -551,6 +743,80 @@ void main() {
           .readAsStringSync(),
       'launcher of an earlier build',
     );
+  });
+
+  group('dartisan build after an injected compile', () {
+    /// Runs `dartisan build` with [args] in the project, with [compile] in
+    /// place of `dart build cli`; its exit code, stdout and stderr.
+    Future<(int?, String, String)> build(
+      List<String> args,
+      void Function() compile,
+    ) async {
+      write('pubspec.yaml', 'name: app\n');
+      Directory(p.join(root.path, 'bootstrap')).createSync();
+      // ignore: close_sinks (stdout of the zone, never opened)
+      final out = _Capture();
+      // ignore: close_sinks (stderr of the zone, never opened)
+      final err = _Capture();
+      final runner = CommandRunner<int>('dartisan', 'test')
+        ..addCommand(
+          BuildCommand(
+            build: (arguments, project) async {
+              expect(arguments.take(2), ['build', 'cli']);
+              compile();
+              return 0;
+            },
+          ),
+        );
+      final code = await IOOverrides.runZoned(
+        () => runner.run(['build', ...args]),
+        getCurrentDirectory: () => root,
+        stdout: () => out,
+        stderr: () => err,
+      );
+      return (code, '${out.buffer}', '${err.buffer}');
+    }
+
+    /// What `dart build cli` leaves: a launcher of 1.5 MiB.
+    void launcher() => File(p.join(bundle, 'bin', 'server'))
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(List.filled(1536 * 1024, 0));
+
+    test('copies the includes into the built bundle and sums its size', () async {
+      write('public/app.css', 'body{}');
+      if (!Platform.isWindows) {
+        Link(p.join(root.path, 'public', 'storage'))
+            .createSync(p.join(root.path, 'storage'));
+      }
+      final (code, out, err) = await build(['--include', 'public'], launcher);
+      expect(err, isEmpty);
+      expect(code, 0);
+      expect(out, contains('Included public (1 files).'));
+      expect(out, contains('(1.5 MB; run bin/'));
+      expect(inBundle('public/app.css'), isTrue);
+      if (!Platform.isWindows) {
+        expect('Not copied'.allMatches(out), hasLength(1));
+        expect(
+          out,
+          contains(
+            'Not copied (symbolic links; include their target, or create '
+            'them on the server (storage:link)): ${p.join('public', 'storage')}.',
+          ),
+        );
+      }
+    });
+
+    test('a refusal after the compile fails the build', () async {
+      write('public/app.css', 'body{}');
+      final (code, out, err) = await build(['--include', 'public'], () {
+        launcher();
+        // The project changed during the compile.
+        Directory(p.join(root.path, 'public')).deleteSync(recursive: true);
+      });
+      expect(code, 1);
+      expect(err, contains('--include public: not found in the project.'));
+      expect(out, isNot(contains('Built ')));
+    });
   });
 }
 

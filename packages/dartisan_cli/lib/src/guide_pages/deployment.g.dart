@@ -126,11 +126,13 @@ before the copy. These are refused, and a missing path fails the build:
 Inside an included directory `.env` files are skipped (put `.env` on the
 server) and symbolic links are not copied: the build lists them. Include
 a link's target itself, or create the link on the server, as
-`storage:link` does for `public/storage`. Each path is copied aside in the
-bundle first and then replaces what an earlier build put there, so a
-deleted asset does not linger, and a copy that fails (a full disk) keeps
-the earlier copy and fails the build. Empty directories are kept. A
-project with a `public/` directory that is not included gets a reminder.
+`storage:link` does for `public/storage`. Named pipes, sockets and
+devices are not copied either. Each path is checked again right before its
+copy, copied aside in the bundle first and moved into place only when the
+copy succeeded: a copy that fails (a full disk) leaves no partial copy and
+fails the build. Empty directories are kept. `dart build` empties the
+output directory first, so a deleted asset does not linger. A project with
+a `public/` directory that is not included gets a reminder.
 
 An application on PostgreSQL or MySQL does not need the SQLite library in
 its bundle:
