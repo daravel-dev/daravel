@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:f666e8d15da2 -->
+<!-- source: deployment.md sha256:b14331468822 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -1301,8 +1301,12 @@ untuk masing-masing pada tabel bersama.
   worker menjalankan pengecekan readiness paling banyak satu kali pada saat
   yang sama dan menjawab probe
   dalam satu detik berikutnya dari hasil itu, sehingga probe yang sering
-  hanya memakan satu kali pengecekan per detik, bukan satu per probe. Tanpa
-  `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
+  hanya memakan satu kali pengecekan per detik, bukan satu per probe.
+  Pengecekan yang melewati timeout 2 detiknya gagal, tetapi tetap berjalan
+  (`SELECT 1` memegang koneksi pool-nya sampai timeout database itu
+  sendiri), dan tidak dimulai lagi sampai selesai: database yang berhenti
+  menjawab memegang satu koneksi di setiap worker, bukan satu lagi per
+  probe. Tanpa `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
   yang gagal (host, connection string): itu masuk ke log.
 - Jalankan `queue:work` dan `schedule:work` sebagai proses terpisah.
 - Beberapa replika: `APP_CLUSTERED=true`, dengan `CACHE_STORE`,

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/responses.md`.
 const String pageIdResponses =
-    r'''<!-- source: responses.md sha256:f4926ef4da53 -->
+    r'''<!-- source: responses.md sha256:b3795b7dfbbe -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -348,7 +348,11 @@ hanya dipakai tanpa header itu.
 `CompressResponseMiddleware` meng-gzip body minimal 1 KB bertipe teks, JSON,
 XML, SVG, atau JavaScript untuk client yang mengirim `Accept-Encoding: gzip`
 (JSON biasanya menyusut 70–90%), memasang `Vary: Accept-Encoding`, dan
-mengubah `ETag` kuat menjadi lemah. Stream dibiarkan. Di belakang proxy yang
+mengubah `ETag` kuat menjadi lemah. Stream dibiarkan. Body 1 MiB atau
+lebih (`offloadAbove`) dikompresi di isolate worker `Concurrency`, sehingga
+request lain di isolate itu tidak menunggunya (sekitar 6 ms per MB pada
+level default); `offloadAbove: null` membuat setiap body tetap di event
+loop. Di belakang proxy yang
 sudah mengompresi (`encode` di Caddy, `gzip` di nginx), jangan pakai
 middleware ini.
 
