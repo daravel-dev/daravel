@@ -334,7 +334,7 @@ Future<Uint8List> convertImage(
     throw RangeError.range(maxConcurrent, 1, null, 'maxConcurrent');
   }
   return conversionGate.run(
-    (_) async {
+    () async {
       final [converted] = await Concurrency.runBytes([
         _task(bytes, manipulations, maxPixels, maxFrames),
       ]);
@@ -373,11 +373,13 @@ typedef ConvertedImages = ({
 /// They take one turn among the [maxConcurrent] of this isolate, in the
 /// urgent lane when [urgent] and the background lane otherwise. When
 /// [maxQueue] media already wait for a turn, the call fails at once with a
-/// [ConversionQueueFullException]; [timeout] runs from the call, the wait
-/// for a turn and for a worker included, and past it the call fails with
-/// a `TimeoutException` (a worker still converting is stopped). A
-/// conversion that fails ends the others: what was made before it comes
-/// back with the failure.
+/// [ConversionQueueFullException]. [timeout] runs once the turn is given,
+/// and bounds the conversions alone (the wait for a worker of the
+/// framework's pool included, not the wait for a turn, which
+/// [maxQueue] bounds): past it the call fails with a `TimeoutException`,
+/// and the worker converting is stopped and replaced. A conversion that
+/// fails ends the others: what was made before it comes back with the
+/// failure.
 Future<ConvertedImages> convertImages(
   Uint8List bytes,
   List<Map<String, List<Object?>>> manipulations, {
@@ -392,10 +394,10 @@ Future<ConvertedImages> convertImages(
     throw RangeError.range(maxConcurrent, 1, null, 'maxConcurrent');
   }
   return conversionGate.run(
-    (remaining) async {
+    () async {
       final [(made, error, stack)] = await Concurrency.run([
         _batchTask(bytes, manipulations, maxPixels, maxFrames),
-      ], timeout: remaining);
+      ], timeout: timeout);
       return (
         converted: [
           for (final image in made) image.materialize().asUint8List(),
@@ -408,7 +410,6 @@ Future<ConvertedImages> convertImages(
     urgent: urgent,
     maxConcurrent: maxConcurrent,
     maxQueue: maxQueue,
-    timeout: timeout,
   );
 }
 

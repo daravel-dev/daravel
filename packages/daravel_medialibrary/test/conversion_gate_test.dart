@@ -14,14 +14,13 @@ void main() {
     required bool urgent,
     int limit = 1,
     int? maxQueue,
-    Duration? timeout,
   }) async {
     final done = Completer<void>();
     final started = Completer<void>();
     unawaited(
       gate
           .run<void>(
-            (_) async {
+            () async {
               order.add(name);
               started.complete();
               await done.future;
@@ -29,7 +28,6 @@ void main() {
             urgent: urgent,
             maxConcurrent: limit,
             maxQueue: maxQueue,
-            timeout: timeout,
           )
           .catchError((Object _) {}),
     );
@@ -149,46 +147,6 @@ void main() {
       ]);
     });
 
-    test('a background turn that gave up leaves no urgent turns counted '
-        'for the next one', () async {
-      final gate = ConversionGate();
-      final order = <String>[];
-      final turns = <String, Completer<void>>{
-        'running': await enter(gate, order, 'running', urgent: true),
-      };
-      await settle();
-      await enter(
-        gate,
-        order,
-        'gone',
-        urgent: false,
-        timeout: const Duration(milliseconds: 50),
-      );
-      const ahead = ConversionGate.urgentTurnsAhead;
-      for (var i = 1; i <= ahead + 1; i++) {
-        turns['u$i'] = await enter(gate, order, 'u$i', urgent: true);
-      }
-      // Two urgent turns go ahead of it, then it gives up.
-      turns['running']!.complete();
-      await settle();
-      turns['u1']!.complete();
-      await settle();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      turns['b'] = await enter(gate, order, 'b', urgent: false);
-      for (var i = ahead + 2; i <= ahead + 3; i++) {
-        turns['u$i'] = await enter(gate, order, 'u$i', urgent: true);
-      }
-      await drain(turns, order);
-      expect(order, [
-        'running',
-        'u1',
-        'u2',
-        for (var i = 3; i <= ahead + 2; i++) 'u$i',
-        'b',
-        'u${ahead + 3}',
-      ]);
-    });
-
     test('urgent turns keep every slot when no background turn '
         'waits', () async {
       final gate = ConversionGate();
@@ -247,7 +205,7 @@ void main() {
       await settle();
       await expectLater(
         gate.run<void>(
-          (_) async {},
+          () async {},
           urgent: true,
           maxConcurrent: 1,
           maxQueue: 1,
@@ -276,7 +234,7 @@ void main() {
       await settle();
       await expectLater(
         gate.run<void>(
-          (_) async {},
+          () async {},
           urgent: true,
           maxConcurrent: 1,
           maxQueue: 0,
@@ -286,7 +244,7 @@ void main() {
       first.complete();
       await settle();
       await gate.run<void>(
-        (_) async => order.add('next'),
+        () async => order.add('next'),
         urgent: true,
         maxConcurrent: 1,
         maxQueue: 0,
@@ -317,75 +275,13 @@ void main() {
       final gate = ConversionGate();
       await expectLater(
         gate.run<void>(
-          (_) => throw StateError('boom'),
+          () => throw StateError('boom'),
           urgent: true,
           maxConcurrent: 1,
         ),
         throwsStateError,
       );
       expect(gate.active, 0);
-    });
-  });
-
-  group('timeout', () {
-    test('the wait for a turn counts against the timeout', () async {
-      final gate = ConversionGate();
-      final order = <String>[];
-      final first = await enter(gate, order, 'running', urgent: true);
-      await settle();
-      final clock = Stopwatch()..start();
-      await expectLater(
-        gate.run<void>(
-          (_) async => order.add('late'),
-          urgent: true,
-          maxConcurrent: 1,
-          timeout: const Duration(milliseconds: 100),
-        ),
-        throwsA(
-          isA<TimeoutException>().having(
-            (e) => e.message,
-            'message',
-            contains('MEDIA_CONVERSION_TIMEOUT'),
-          ),
-        ),
-      );
-      expect(clock.elapsed, lessThan(const Duration(seconds: 2)));
-      expect(gate.waiting, 0);
-      first.complete();
-      await settle();
-      expect(order, ['running']);
-      expect(gate.active, 0);
-    });
-
-    test('the work gets what the wait left of the timeout', () async {
-      final gate = ConversionGate();
-      final order = <String>[];
-      final first = await enter(gate, order, 'running', urgent: true);
-      await settle();
-      Duration? given;
-      final result = gate.run<void>(
-        (remaining) async => given = remaining,
-        urgent: true,
-        maxConcurrent: 1,
-        timeout: const Duration(seconds: 10),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      first.complete();
-      await result;
-      expect(given, isNotNull);
-      expect(given, lessThanOrEqualTo(const Duration(milliseconds: 9700)));
-      expect(given, greaterThan(Duration.zero));
-    });
-
-    test('without a timeout the work gets none', () async {
-      final gate = ConversionGate();
-      Duration? given = const Duration(days: 1);
-      await gate.run<void>(
-        (remaining) async => given = remaining,
-        urgent: false,
-        maxConcurrent: 1,
-      );
-      expect(given, isNull);
     });
   });
 }

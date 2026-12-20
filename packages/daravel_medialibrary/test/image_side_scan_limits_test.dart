@@ -81,6 +81,181 @@ void main() {
     );
   });
 
+  group('JPEG EXIF, read as package:image reads it', () {
+    final share = isA<ImageTooLargeException>().having(
+      (e) => e.message,
+      'message',
+      contains('share'),
+    );
+    final entries = isA<ImageTooLargeException>().having(
+      (e) => e.message,
+      'message',
+      contains('directory entries'),
+    );
+    Duration timed(void Function() body) {
+      final watch = Stopwatch()..start();
+      body();
+      return watch.elapsed;
+    }
+
+    /// [app1s] after the start of a grey progressive 64 x 64 JPEG, and
+    /// [after] after its end.
+    Uint8List jpeg(List<List<int>> app1s, {List<int> after = const []}) {
+      final body = _progressiveJpeg(64, 64, 2);
+      return Uint8List.fromList([
+        ...body.sublist(0, 2),
+        for (final app1 in app1s) ...app1,
+        ...body.sublist(2),
+        ...after,
+      ]);
+    }
+
+    /// The same JPEG as the one tile of a 64 x 64 TIFF.
+    Uint8List tiled(List<List<int>> app1s, {List<int> after = const []}) =>
+        _jpegTiff(
+          64,
+          64,
+          [jpeg(app1s, after: after)],
+          tileWidth: 64,
+          tileHeight: 64,
+        );
+
+    test('a phone\'s EXIF, with its GPS and interoperability directories, a '
+        'maker note and a thumbnail, converts', () {
+      final exif = _app1(_phoneExif());
+      expect(convert(jpeg([exif]), {}), converted);
+      expect(convert(tiled([exif]), {}), converted);
+      final decoded = img.decodeJpg(jpeg([exif]))!;
+      expect(decoded.exif.gpsIfd.data, isNotEmpty);
+      expect(decoded.exif.exifIfd.data, isNotEmpty);
+    });
+
+    test('the EXIF, GPS and interoperability directories are read to the '
+        'end of the bytes, and again from every later APP1 of EXIF, which '
+        'reads the directories of the earlier ones from its own start', () {
+      // A directory pointing its EXIF directory 8 KB on, into `FF` bytes
+      // after the end of image: the reader reads 65 535 entries of an
+      // unknown type there, 8 bytes each, within the limit. An APP1 of a
+      // TIFF header alone reads them again, from its own start.
+      final ifd = _ifd([(0x8769, 4, 1, _le32(8192))]);
+      final first = _app1([..._tiffHeader(8), ...ifd]);
+      final header = _app1(_tiffHeader(0));
+      final after = List.filled(1 << 20, 0xFF);
+      expect(convert(jpeg([first], after: after), {}), converted);
+      expect(convert(jpeg([first, header], after: after), {}), entries);
+      expect(convert(tiled([first, header], after: after), {}), entries);
+      // An APP1 whose header is not one reads none again.
+      final none = _app1(const [0x49, 0x49, 43, 0, 0, 0, 0, 0]);
+      expect(convert(jpeg([first, none], after: after), {}), converted);
+    });
+
+    test('an APP1 shorter than its EXIF header reads the header after it, '
+        'and the directories of the earlier ones again', () {
+      final ifd = _ifd([(0x8769, 4, 1, _le32(8192))]);
+      final first = _app1([..._tiffHeader(8), ...ifd]);
+      // An APP1 of no content, then `Exif\0\0` and a header as bytes
+      // before the next marker, which decoding reads as its EXIF.
+      final short = [
+        0xFF, 0xE1, 0x00, 0x02, ...'Exif'.codeUnits, 0, 0, //
+        ..._tiffHeader(0),
+      ];
+      final after = List.filled(1 << 20, 0xFF);
+      expect(convert(jpeg([first, short], after: after), {}), entries);
+    });
+
+    test('the entries of every stream of a file count together', () {
+      // Two tiles, each reading 65 536 entries: within the limit each,
+      // past it together.
+      final ifd = _ifd([(0x8769, 4, 1, _le32(8192))]);
+      final tile = jpeg([
+        _app1([..._tiffHeader(8), ...ifd]),
+      ], after: List.filled(1 << 20, 0xFF));
+      expect(
+        convert(_jpegTiff(64, 64, [tile], tileWidth: 64, tileHeight: 64), {}),
+        converted,
+      );
+      expect(
+        convert(_jpegTiff(128, 64, [tile], tileWidth: 64, tileHeight: 64), {}),
+        entries,
+      );
+    });
+
+    test('a JPEG decoded again reads its EXIF again', () {
+      // A baseline frame whose first scan names its component, then a
+      // second scan: decoded twice, its 65 536 entries count twice.
+      final ifd = _ifd([(0x8769, 4, 1, _le32(8192))]);
+      final app1 = _app1([..._tiffHeader(8), ...ifd]);
+      Uint8List baseline(int scans) => Uint8List.fromList([
+        ..._scansOnly(64, 48, scans, frameMarker: 0xC0, afterStart: app1),
+        ...List.filled(1 << 20, 0xFF),
+      ]);
+      expect(jpegScanBound(baseline(2), 64, 48, 40000000).decodes, 2);
+      expect(convert(baseline(1), {}), isNot(entries));
+      expect(convert(baseline(2), {}), entries);
+      // A tile too.
+      expect(convert(_jpegTiff(64, 48, [baseline(1)]), {}), isNot(entries));
+      expect(convert(_jpegTiff(64, 48, [baseline(2)]), {}), entries);
+    });
+
+    test('the review\'s shape: an APP1 of 64 directories that point past '
+        'it, then APP1s of a header alone, is refused at once', () {
+      final directories = [
+        for (var i = 0; i < 64; i++)
+          _ifd([
+            for (final tag in const [0x8769, 0xa005, 0x8825])
+              (tag, 4, 1, _le32(8192)),
+          ], next: i == 63 ? 0 : 8 + (i + 1) * (2 + 3 * 12 + 4)),
+      ];
+      final first = _app1([
+        ..._tiffHeader(8),
+        for (final directory in directories) ...directory,
+      ]);
+      final header = _app1(_tiffHeader(0));
+      final after = List.filled(1 << 20, 0xFF);
+      for (final bytes in [
+        jpeg([first], after: after),
+        jpeg([first, for (var i = 0; i < 16; i++) header], after: after),
+        tiled([first, for (var i = 0; i < 16; i++) header], after: after),
+      ]) {
+        expect(
+          timed(() => expect(convert(bytes, {}), entries)),
+          lessThan(const Duration(seconds: 1)),
+        );
+      }
+    });
+
+    test('each entry is read where the reader is left: 8 bytes on after an '
+        'unknown type, at its value after one that does not fit', () {
+      // A first entry of an unknown type, then 1 398 RATIONAL entries that
+      // all read the same 12 KB, 4 bytes off where entries of 12 bytes
+      // each would be.
+      Uint8List shifted(int copies) =>
+          jpeg([for (var i = 0; i < copies; i++) _app1(_shiftedExif())]);
+      expect(convert(shifted(1), {}), share);
+      final big = shifted(36);
+      expect(big.length, greaterThan(1000000));
+      expect(
+        timed(() => expect(convert(big, {}), share)),
+        lessThan(const Duration(seconds: 1)),
+      );
+      expect(
+        timed(
+          () => expect(
+            convert(
+              tiled([for (var i = 0; i < 36; i++) _app1(_shiftedExif())]),
+              {},
+            ),
+            share,
+          ),
+        ),
+        lessThan(const Duration(seconds: 1)),
+      );
+      // A value that does not fit leaves the reader at it: the next entry
+      // is read there, a RATIONAL of 12 KB read 1 398 times again.
+      expect(convert(jpeg([_app1(_shiftedExif(unfit: true))]), {}), share);
+    });
+  });
+
   group('JPEG scans', () {
     test('an ordinary progressive JPEG of 10 scans converts', () {
       final jpeg = _progressiveJpeg(64, 48, 10);
@@ -1069,6 +1244,35 @@ void main() {
       expect(tile(10), scansRefused);
     });
 
+    test(
+      'the size is the frame header\'s the walk reads: a JPEG with '
+      'restart markers followed by other bytes (a motion photo) converts',
+      () {
+        // Baseline grey 16 x 8: two blocks, a restart interval of one, so a
+        // restart marker between them. One bit each for DC (a difference of
+        // 0) and AC (end of block), padded with ones.
+        final restarted = Uint8List.fromList([
+          0xFF, 0xD8, //
+          0xFF, 0xDB, ..._be16(67), 0, ...List.filled(64, 1),
+          0xFF, 0xC0, ..._be16(11), 8, ..._be16(8), ..._be16(16), 1, 1, 0x11, 0,
+          0xFF, 0xC4, ..._be16(20), 0x00, 1, ...List.filled(15, 0), 0x00,
+          0xFF, 0xC4, ..._be16(20), 0x10, 1, ...List.filled(15, 0), 0x00,
+          0xFF, 0xDD, 0x00, 0x04, 0x00, 0x01,
+          0xFF, 0xDA, ..._be16(8), 1, 1, 0x00, 0, 63, 0x00,
+          0x3F, 0xFF, 0xD0, 0x3F,
+          0xFF, 0xD9,
+        ]);
+        expect(convert(restarted, {}), converted);
+        final random = Random(7);
+        final motion = Uint8List.fromList([
+          ...restarted,
+          for (var i = 0; i < 2000000; i++) random.nextInt(256),
+        ]);
+        expect(img.JpegDecoder().decode(motion)!.width, 16);
+        expect(convert(motion, {}), converted);
+      },
+    );
+
     test('the walk ends at the end of image: what follows it (the video of '
         'a motion photo, a second image) is not counted', () {
       final photo = img.encodeJpg(img.Image(width: 4000, height: 3000));
@@ -1449,4 +1653,207 @@ List<int> _exifBehindStepBack(List<int> tiff) {
     0,
     ...tiff,
   ];
+}
+
+/// [tiff] as the content of an APP1 segment of EXIF.
+List<int> _app1(List<int> tiff) => [
+  0xFF, 0xE1, ..._be16(2 + 6 + tiff.length), //
+  ...'Exif'.codeUnits, 0, 0, ...tiff,
+];
+
+/// A little-endian TIFF header whose first directory is at [first].
+List<int> _tiffHeader(int first) => [0x49, 0x49, 42, 0, ..._le32(first)];
+
+List<int> _le16(int value) => [value & 0xFF, (value >> 8) & 0xFF];
+
+List<int> _le32(int value) => [
+  value & 0xFF,
+  (value >> 8) & 0xFF,
+  (value >> 16) & 0xFF,
+  (value >> 24) & 0xFF,
+];
+
+/// A little-endian directory of [entries] (tag, type, count, the 4 bytes
+/// of the value or its offset), and the offset of the next.
+List<int> _ifd(List<(int, int, int, List<int>)> entries, {int next = 0}) => [
+  ..._le16(entries.length),
+  for (final (tag, type, count, value) in entries) ...[
+    ..._le16(tag),
+    ..._le16(type),
+    ..._le32(count),
+    ...value,
+  ],
+  ..._le32(next),
+];
+
+/// A directory whose first entry has a type past 13: the reader reads the
+/// next 8 bytes on, not 12. From there, 1 398 RATIONAL entries of 12 KB
+/// each, all of the same 12 KB after the directory. With [unfit], the
+/// first entry is a RATIONAL too large for the block instead, whose offset
+/// leaves the reader where the second entry starts.
+List<int> _shiftedExif({bool unfit = false}) {
+  const count = 1398;
+  const values = 12 * 1024;
+  // The directory at 8: its count, the first entry's 8 bytes (and, with
+  // [unfit], its 4-byte offset), then the entries.
+  final entriesAt = 8 + 2 + (unfit ? 12 : 8);
+  final valuesAt = entriesAt + count * 12 + 4;
+  return [
+    ..._tiffHeader(8),
+    ..._le16(count + 1),
+    if (unfit) ...[
+      ..._le16(0x9999), ..._le16(5), ..._le32(1 << 20), //
+      ..._le32(entriesAt - 8),
+    ] else ...[
+      ..._le16(0x9999), ..._le16(0xFFFF), ..._le32(0), //
+    ],
+    for (var i = 0; i < count; i++) ...[
+      ..._le16(0x1000 + i), ..._le16(5), ..._le32(values ~/ 8), //
+      ..._le32(valuesAt - 8 + 8),
+    ],
+    ..._le32(0),
+    ...List.filled(values + 8, 1),
+  ];
+}
+
+/// EXIF as a phone writes it: an image directory (make, model, size,
+/// resolution, software, date, and the offsets of its EXIF and GPS
+/// directories, the EXIF one typed IFD), an EXIF directory of 30 entries
+/// with a maker note of 4 KB and its interoperability directory, a GPS
+/// directory, and a thumbnail directory with a JPEG of 6 KB.
+List<int> _phoneExif() {
+  List<int> ascii(String text) => [...text.codeUnits, 0];
+  List<int> rational(int n, int d) => [..._le32(n), ..._le32(d)];
+  // (tag, type, count, value bytes), or an offset to fill in.
+  final out = BytesBuilder();
+  final directories = <List<(int, int, int, Object)>>[
+    [
+      (0x010F, 2, 0, ascii('Phone Maker')),
+      (0x0110, 2, 0, ascii('Phone 12 Pro')),
+      (0x0112, 3, 1, _le16(1)),
+      (0x011A, 5, 1, rational(72, 1)),
+      (0x011B, 5, 1, rational(72, 1)),
+      (0x0128, 3, 1, _le16(2)),
+      (0x0131, 2, 0, ascii('17.1')),
+      (0x0132, 2, 0, ascii('2026:12:20 10:00:00')),
+      (0x8769, 13, 1, 'exif'),
+      (0x8825, 4, 1, 'gps'),
+    ],
+    [
+      (0x0103, 3, 1, _le16(6)),
+      (0x011A, 5, 1, rational(72, 1)),
+      (0x011B, 5, 1, rational(72, 1)),
+      (0x0128, 3, 1, _le16(2)),
+      (0x0201, 4, 1, 'thumbnail'),
+      (0x0202, 4, 1, _le32(6144)),
+    ],
+    [
+      (0x829A, 5, 1, rational(1, 120)),
+      (0x829D, 5, 1, rational(18, 10)),
+      (0x8822, 3, 1, _le16(2)),
+      (0x8827, 3, 1, _le16(50)),
+      (0x9000, 7, 4, '0232'.codeUnits),
+      (0x9003, 2, 0, ascii('2026:12:20 10:00:00')),
+      (0x9004, 2, 0, ascii('2026:12:20 10:00:00')),
+      (0x9010, 2, 0, ascii('+07:00')),
+      (0x9101, 7, 4, const [1, 2, 3, 0]),
+      (0x9201, 10, 1, rational(6906891, 1000000)),
+      (0x9202, 5, 1, rational(16959, 10000)),
+      (0x9203, 10, 1, rational(-1234, 1000)),
+      (0x9204, 10, 1, rational(0, 1)),
+      (0x9207, 3, 1, _le16(5)),
+      (0x9209, 3, 1, _le16(16)),
+      (0x920A, 5, 1, rational(6, 1)),
+      (
+        0x9214,
+        3,
+        4,
+        [..._le16(2015), ..._le16(1511), ..._le16(2217), ..._le16(1330)],
+      ),
+      (0x927C, 7, 4096, List.filled(4096, 7)),
+      (0x9291, 2, 0, ascii('123')),
+      (0x9292, 2, 0, ascii('123')),
+      (0xA000, 7, 4, '0100'.codeUnits),
+      (0xA001, 3, 1, _le16(65535)),
+      (0xA002, 4, 1, _le32(4032)),
+      (0xA003, 4, 1, _le32(3024)),
+      (0xA005, 4, 1, 'interop'),
+      (0xA217, 3, 1, _le16(2)),
+      (0xA402, 3, 1, _le16(0)),
+      (0xA403, 3, 1, _le16(0)),
+      (0xA405, 3, 1, _le16(26)),
+      (0xA406, 3, 1, _le16(0)),
+    ],
+    [(0x0001, 2, 0, ascii('R98')), (0x0002, 7, 4, '0100'.codeUnits)],
+    [
+      (0x0000, 1, 4, const [2, 2, 0, 0]),
+      (0x0001, 2, 0, ascii('S')),
+      (
+        0x0002,
+        5,
+        3,
+        [...rational(6, 1), ...rational(12, 1), ...rational(3456, 100)],
+      ),
+      (0x0003, 2, 0, ascii('E')),
+      (
+        0x0004,
+        5,
+        3,
+        [...rational(106, 1), ...rational(49, 1), ...rational(1234, 100)],
+      ),
+      (0x0005, 1, 1, const [0]),
+      (0x0006, 5, 1, rational(12345, 1000)),
+      (0x0007, 5, 3, [...rational(3, 1), ...rational(0, 1), ...rational(0, 1)]),
+      (0x001D, 2, 0, ascii('2026:12:20')),
+    ],
+  ];
+  const names = ['ifd0', 'ifd1', 'exif', 'interop', 'gps'];
+  // Each directory, then its values of more than 4 bytes, in order.
+  List<int> bytesOf(Object value) => value as List<int>;
+  int sizeOf(List<(int, int, int, Object)> directory) {
+    var size = 2 + 12 * directory.length + 4;
+    for (final (_, _, _, value) in directory) {
+      if (value is List<int> && value.length > 4) {
+        size += value.length + (value.length & 1);
+      }
+    }
+    return size;
+  }
+
+  final offsets = <String, int>{};
+  var at = 8;
+  for (var i = 0; i < directories.length; i++) {
+    offsets[names[i]] = at;
+    at += sizeOf(directories[i]);
+  }
+  offsets['thumbnail'] = at;
+  out.add(_tiffHeader(8));
+  for (var i = 0; i < directories.length; i++) {
+    final directory = directories[i];
+    var values = offsets[names[i]]! + 2 + 12 * directory.length + 4;
+    final tail = <int>[];
+    out.add(_le16(directory.length));
+    for (final (tag, type, count, value) in directory) {
+      final data = value is String ? _le32(offsets[value]!) : bytesOf(value);
+      out
+        ..add(_le16(tag))
+        ..add(_le16(type))
+        ..add(_le32(type == 2 ? data.length : (value is String ? 1 : count)));
+      if (data.length > 4) {
+        out.add(_le32(values));
+        tail.addAll(data);
+        if (data.length.isOdd) {
+          tail.add(0);
+        }
+        values += data.length + (data.length & 1);
+      } else {
+        out.add([...data, ...List.filled(4 - data.length, 0)]);
+      }
+    }
+    out
+      ..add(_le32(i == 0 ? offsets['ifd1']! : 0))
+      ..add(tail);
+  }
+  out.add([0xFF, 0xD8, ...List.filled(6140, 0x55), 0xFF, 0xD9]);
+  return out.takeBytes();
 }

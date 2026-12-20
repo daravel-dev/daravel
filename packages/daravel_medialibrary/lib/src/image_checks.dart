@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:image/image.dart' as img;
 
 import 'conversion.dart';
+import 'exif_reads.dart';
 import 'image_guard.dart';
 import 'jpeg_walk.dart';
 
@@ -74,9 +75,16 @@ img.Decoder checkedImageDecoder(
       _checkWebP(bytes, metadataBudget, metadataEntries);
     default:
     // GIF keeps no metadata for its frames, and BMP has none. A JPEG's
-    // EXIF is checked in the walk of its scans (_checkJpegScans), which
-    // follows the decoder's reading; the probe below reads no EXIF.
+    // EXIF is checked in the walk of its segments (_walkJpeg), which
+    // follows the decoder's reading.
   }
+  // A JPEG's size is the first frame header's that the decoder reads, as
+  // the walk finds it: package:image's own probe (JpegData.readInfo) reads
+  // a restart marker as a segment with a length, and can run past the end
+  // of image into what follows it (the video of a motion photo).
+  final jpeg = format == img.ImageFormat.jpg
+      ? _walkJpeg(bytes, maxPixels, metadataEntries)
+      : null;
   // The formats canConvert names, each with a probe for its header and the
   // decoder that decodes it. In package:image 4.13.1 these probes'
   // startDecode reads the header and the offsets of the data, and allocates
@@ -113,7 +121,13 @@ img.Decoder checkedImageDecoder(
     ),
     _ => throw const ImageConversionException(_notKnown),
   };
-  final info = guardImageCall(() => probe.startDecode(bytes));
+  final header = jpeg?.header;
+  if (jpeg != null && header == null) {
+    throw const ImageConversionException(_notKnown);
+  }
+  final info = header != null
+      ? _JpegHeader(header.width, header.height)
+      : guardImageCall(() => probe.startDecode(bytes));
   if (info == null) {
     throw const ImageConversionException(_notKnown);
   }
@@ -176,12 +190,29 @@ img.Decoder checkedImageDecoder(
       );
     }
   }
-  if (format == img.ImageFormat.jpg) {
-    _checkJpegScans(bytes, info.width, info.height, maxPixels);
+  if (jpeg != null) {
+    _checkJpegScans(jpeg, maxPixels);
   } else if (format == img.ImageFormat.tiff) {
-    _checkTiffJpegScans(bytes, pages, maxPixels);
+    _checkTiffJpegScans(bytes, pages, maxPixels, metadataEntries);
   }
   return decoder;
+}
+
+/// A JPEG's size, from the frame header the walk read.
+final class _JpegHeader implements img.DecodeInfo {
+  _JpegHeader(this.width, this.height);
+
+  @override
+  final int width;
+
+  @override
+  final int height;
+
+  @override
+  img.Color? get backgroundColor => null;
+
+  @override
+  int get numFrames => 1;
 }
 
 /// The format of [bytes] from their signature, for the formats
@@ -601,10 +632,12 @@ void _checkWebP(Uint8List bytes, int budget, int maxEntries) {
   _checkEntries(entries, math.max(1, frames), maxEntries);
 }
 
-/// For a JPEG, refuses one with more scans than its size allows, before
-/// it is decoded. Each scan is a pass over the frame, so a small file of
-/// many scans takes a long time to decode; the pixel limit does not bound
-/// it.
+/// Walks a JPEG's segments before it is decoded: returns its scans and
+/// the size of its frame header, and refuses EXIF and Huffman tables that
+/// would make decoding slow. [_checkJpegScans] then refuses one with more
+/// scans than its size allows: each scan is a pass over the frame, so a
+/// small file of many scans takes a long time to decode, and the pixel
+/// limit does not bound it.
 ///
 /// - The segments are walked as the decoder reads them ([jpegScanBound]):
 ///   by their markers and lengths, stepping back three bytes after an
@@ -613,9 +646,11 @@ void _checkWebP(Uint8List bytes, int budget, int maxEntries) {
 ///   (an EXIF thumbnail included) is passed over, and what follows the end
 ///   of image (the video of a motion photo, a second image) is not read.
 ///   The walk is linear in the file.
-/// - Each APP1 the decoder parses as EXIF is checked as the EXIF of other
-///   formats is: directories that share their values are refused
-///   ([_checkExif]).
+/// - Each APP1 the decoder parses as EXIF is read as `package:image`'s
+///   EXIF reader reads it ([ExifReads]), and refused past [maxEntries]
+///   entries read in all of them (twice for a stream decoded again), or
+///   when the directories and values they read come to more than the
+///   blocks hold ([_exifCheck]).
 /// - A Huffman table (`FF C4`) whose 17 bytes and values run past its
 ///   segment fails the conversion as a damaged file: `package:image` would
 ///   read its values from the bytes after it, up to the end of the file,
@@ -627,7 +662,7 @@ void _checkWebP(Uint8List bytes, int budget, int maxEntries) {
 ///   padded to whole MCUs as `package:image` lays them out, rounded up to
 ///   whole restart intervals (the decoder goes over every MCU of an
 ///   interval, whatever the size of the frame), and at least the blocks of
-///   [width] x [height] (read from the file's header). An AC scan of a
+///   frame's size. An AC scan of a
 ///   progressive frame going more than 63 steps a block (its spectral end
 ///   up to 79, the end of the decoder's zigzag table) counts its steps in
 ///   63rds.
@@ -641,13 +676,14 @@ void _checkWebP(Uint8List bytes, int budget, int maxEntries) {
 ///   restart interval of 65 535, a baseline 40 MP frame decoded again, or
 ///   scans naming a component four times took less. Real progressive JPEGs
 ///   (5 to 12 `FF DA`) stayed under a third of it.
-void _checkJpegScans(Uint8List bytes, int width, int height, int maxPixels) {
+JpegScans _walkJpeg(Uint8List bytes, int maxPixels, int maxEntries) {
+  final reads = ExifReads(bytes, ExifTally(maxEntries: maxEntries));
   final counted = jpegScanBound(
     bytes,
-    width,
-    height,
+    null,
+    null,
     maxPixels,
-    onExif: (start, end) => _checkExif(bytes, start, end),
+    onExif: _exifCheck(reads),
   );
   if (counted.table >= 0) {
     throw ImageConversionException(
@@ -655,6 +691,12 @@ void _checkJpegScans(Uint8List bytes, int width, int height, int maxPixels) {
       '${counted.table}); it was not converted.',
     );
   }
+  _checkDecodedAgain(reads, counted);
+  return counted;
+}
+
+/// The budget of [_walkJpeg]'s scans, once the image's size is checked.
+void _checkJpegScans(JpegScans counted, int maxPixels) {
   final again = (counted.decodes - 1) * framePassScans * counted.frame;
   if (counted.cost + again > maxPixels * 16.0) {
     throw ImageTooLargeException(
@@ -662,6 +704,35 @@ void _checkJpegScans(Uint8List bytes, int width, int height, int maxPixels) {
       '${counted.height} pixels, more than its size allows; it was not '
       'converted.',
     );
+  }
+}
+
+/// The check of each EXIF block [reads] reads in a JPEG stream: refuses
+/// one past the tally's entries (each entry becomes an object of its own)
+/// or whose directories and values come to more than the blocks that hold
+/// them (they share their data, read again for each).
+void Function(int start, int end) _exifCheck(ExifReads reads) => (start, end) {
+  reads.read(start, end);
+  _checkExifTally(reads.tally);
+};
+
+void _checkExifTally(ExifTally tally) {
+  if (tally.over) {
+    throw ImageTooLargeException(
+      'The image\'s EXIF has more than ${tally.maxEntries} directory '
+      'entries to read, past the limit of ${tally.maxEntries}; it was not '
+      'converted.',
+    );
+  }
+  _checkShared('The EXIF', tally.structure, tally.held);
+}
+
+/// A stream the decoder decodes again reads its EXIF again, with a reader
+/// of its own: its entries count twice.
+void _checkDecodedAgain(ExifReads reads, JpegScans counted) {
+  if (counted.decodes > 1) {
+    reads.tally.entries += reads.entries;
+    _checkExifTally(reads.tally);
   }
 }
 
@@ -698,8 +769,10 @@ void _checkTiffJpegScans(
   Uint8List bytes,
   List<img.TiffImage> pages,
   int maxPixels,
+  int maxEntries,
 ) {
   final budget = maxPixels * 16.0;
+  final tally = ExifTally(maxEntries: maxEntries);
   var scanned = 0.0;
   var walked = 0;
   for (final page in pages) {
@@ -736,13 +809,15 @@ void _checkTiffJpegScans(
         );
       }
       final stream = Uint8List.sublistView(bytes, start, start + count);
+      final reads = ExifReads(stream, tally);
       final counted = jpegScanBound(
         stream,
         page.tileWidth,
         page.tileHeight,
         page.tileWidth * page.tileHeight,
-        onExif: (start, end) => _checkExif(stream, start, end),
+        onExif: _exifCheck(reads),
       );
+      _checkDecodedAgain(reads, counted);
       if (counted.table >= 0) {
         throw ImageConversionException(
           'A Huffman table of a JPEG tile of the TIFF runs past its segment '

@@ -537,12 +537,20 @@ values took 1.5 GiB, an animated WebP of 1 MB with an ICC profile of 1 MiB
 - the directories of a TIFF and the values of their tags come to more than
   16 MiB, a rational value counted as 64 bytes (the objects it is read
   to), and so does a WebP's EXIF;
-- the directories of a TIFF, or of the EXIF of a JPEG (in each APP1
-  segment the decoder reads, in a file or in the JPEG tiles of a TIFF) or
-  WebP, and their values come to more than the bytes that hold them,
-  64 KiB aside: they share their values;
+- the directories of a TIFF, or of the EXIF of a JPEG or WebP, and their
+  values come to more than the bytes that hold them, 64 KiB aside: they
+  share their values. A JPEG's EXIF is read as `package:image` reads it:
+  every APP1 segment of EXIF the decoder reads, in a file or in the JPEG
+  tiles of a TIFF, each entry where the reader is left after the one
+  before (8 bytes on after an unknown type), the EXIF, GPS and
+  interoperability directories followed to the end of the bytes, and the
+  directories of earlier segments read again from each later one, as the
+  reader keeps them; the values the segments of a stream read count
+  against the bytes of those segments;
 - its directories hold more than 65 536 entries, those of a WebP's EXIF
-  counted once for each frame;
+  counted once for each frame, and those a JPEG's EXIF reader reads
+  counted as it reads them, in all of its segments and all the tiles of a
+  TIFF, twice for a JPEG the decoder decodes again;
 - a TIFF has more pages than `MEDIA_MAX_IMAGE_FRAMES`, counted before any
   is read.
 
@@ -682,15 +690,18 @@ call counts against the limit, since it holds its image in memory as a
 waiting media holds its original, but it is never refused itself: it has
 no setting of its own, and was not refused in 1.28.
 `MEDIA_CONVERSION_TIMEOUT` (in seconds; 120 by default, 0 for no limit)
-bounds the conversions of one media from the moment they ask for a turn,
-the wait for it and for a worker included: past it they fail with a
-`TimeoutException`, and a worker still converting is stopped (its isolate
+bounds the conversions of one media once they have their turn (the wait
+for a worker of the framework's pool included, not the wait for the
+turn, which `MEDIA_CONVERSION_MAX_QUEUE` bounds): past it they fail with
+a `TimeoutException`, and the worker converting is stopped (its isolate
 is killed, and a new one takes its place). It is a backstop for a file
 whose decoding takes long in a way the checks above do not foresee. Two
-minutes is twice the minute the last of 64 waiting media waits with the
-default two turns; raise it with the queue, or set 0 for no limit, as in
-1.29. In code the limit is `MediaLibraryConfig(conversionTimeout:)`, where
-null sets no limit. A `convertImage` call has no limit.
+minutes is some 30 times what the conversions of a media at the default
+`MEDIA_MAX_IMAGE_PIXELS` took in our measurements (2.5 to 3.7 seconds for
+three to five conversions of a 40 MP photo); raise it with the pixel
+limit, or set 0 for no limit, as in 1.29. In code the limit is
+`MediaLibraryConfig(conversionTimeout:)`, where null sets no limit. A
+`convertImage` call has no limit.
 
 A late conversion fails as any failing conversion does: the original stays
 stored, a `nonQueued()` conversion makes `toMediaCollection` throw, and a
@@ -735,7 +746,7 @@ waits about a minute; each waiting media holds its original in memory.
 | `MEDIA_MAX_IMAGE_FRAMES` | `1000` | The most frames an image may hold for its conversions |
 | `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Media an isolate converts at once ([Limits](#limits)) |
 | `MEDIA_CONVERSION_MAX_QUEUE` | `64` | Conversion turns that may wait in an isolate; `none` for no limit |
-| `MEDIA_CONVERSION_TIMEOUT` | `120` | Seconds the conversions of one media may take, waiting included; 0 for no limit |
+| `MEDIA_CONVERSION_TIMEOUT` | `120` | Seconds the conversions of one media may take once they have their turn; 0 for no limit |
 | `MEDIA_QUEUE` | the default queue | The queue of conversion jobs |
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Queue conversions that do not say `nonQueued()` |
 | `MEDIA_PREFIX` | none | A directory in front of every media directory |

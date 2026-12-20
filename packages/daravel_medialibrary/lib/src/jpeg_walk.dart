@@ -39,8 +39,10 @@ import 'dart:typed_data';
 /// counted them on ([width] x [height], for messages, and [frame], the
 /// pixels of the blocks of all its components; at least those of the size
 /// given), how many times the decoder decodes the stream ([decodes]: 2
-/// when it starts over), and where the first Huffman table that runs past
-/// its segment starts ([table], -1 for none).
+/// when it starts over), where the first Huffman table that runs past its
+/// segment starts ([table], -1 for none), and the size the first frame
+/// header the decoder reads declares ([header], null when it reads none),
+/// whether the decoder refuses it or not.
 typedef JpegScans = ({
   int scans,
   double cost,
@@ -49,6 +51,7 @@ typedef JpegScans = ({
   double frame,
   int decodes,
   int table,
+  ({int width, int height})? header,
 });
 
 /// The scans the conversion counts in [bytes] before decoding them, and
@@ -77,11 +80,12 @@ typedef JpegScans = ({
 ///
 /// Each scan goes over the blocks of the components its header names,
 /// each as many times as it is named, and at least the blocks of [width] x
-/// [height] (read from the header, or a TIFF tile's size: the least the
-/// decoder may go over). With a restart interval in force (`FF DD`, the
-/// last before the scan), the decoder goes over whole intervals of MCUs
-/// (of blocks, in a scan of one component) whatever the size of the frame,
-/// so a scan counts its MCUs rounded up to the interval. A frame header's
+/// [height] (a TIFF tile's size: the least the decoder may go over; null
+/// for those of the frame, as for a JPEG file). With a restart interval in
+/// force (`FF DD`, the last before the scan), the decoder goes over whole
+/// intervals of MCUs (of blocks, in a scan of one component) whatever the
+/// size of the frame, so a scan counts its MCUs rounded up to the
+/// interval. A frame header's
 /// components are read as the decoder's map keeps them: the last entry of
 /// an id counts; one of more than four ids, or a sampling factor outside 1
 /// to 4, more than [maxPixels] pixels (the limit its decoder holds a frame
@@ -95,9 +99,10 @@ typedef JpegScans = ({
 /// it build a table of 4 080 codes from the bytes that follow: [table] is
 /// where the first table whose 17 bytes and values run past its segment
 /// (its block, cut at the end of the bytes) starts, and the walk ends
-/// there. No real file has one. [onExif] is called with the TIFF structure
-/// (from its start to the end of its block) of each APP1 segment the
-/// decoder parses as EXIF (`Exif\0\0`).
+/// there. No real file has one. [onExif] is called with where the TIFF
+/// header starts and where the block ends (which may be before it: the
+/// decoder reads `Exif\0\0` and the header past a short block) for each
+/// APP1 segment the decoder parses as EXIF.
 ///
 /// A baseline JPEG whose first scan names every component is decoded a
 /// band at a time; a second scan, or EXIF or Adobe data (APP1, APP14)
@@ -109,13 +114,14 @@ typedef JpegScans = ({
 /// bytes into the block of an unknown marker only.
 JpegScans jpegScanBound(
   Uint8List bytes,
-  int width,
-  int height,
+  int? width,
+  int? height,
   int maxPixels, {
   void Function(int start, int end)? onExif,
 }) {
   final n = bytes.length;
-  final least = _Frame.grey(width, height);
+  var least = _Frame.grey(width ?? 1, height ?? 1);
+  ({int width, int height})? header;
   _Frame? frame;
   var baseline = false;
   var progressive = false;
@@ -158,10 +164,7 @@ JpegScans jpegScanBound(
       case 0xE1 || 0xEE: // APP1, APP14
         again = again || banded;
         if (marker == 0xE1 && onExif != null && _exif(bytes, after + 2)) {
-          final tiff = after + 8;
-          if (tiff < end) {
-            onExif(tiff, end);
-          }
+          onExif(after + 8, end);
         }
       case >= 0xE0 && <= 0xEF || 0xFE || 0xDB: // APPn, COM, DQT
         break;
@@ -179,9 +182,18 @@ JpegScans jpegScanBound(
         if (frame != null) {
           break walk;
         }
+        if (ff + 8 < n) {
+          header ??= (
+            width: (bytes[ff + 7] << 8) | bytes[ff + 8],
+            height: (bytes[ff + 5] << 8) | bytes[ff + 6],
+          );
+        }
         frame = _Frame.read(bytes, ff, maxPixels);
         if (frame == null) {
           break walk;
+        }
+        if (width == null || height == null) {
+          least = _Frame.grey(frame.width, frame.height);
         }
         baseline = marker != 0xC2;
         progressive = marker == 0xC2;
@@ -224,6 +236,7 @@ JpegScans jpegScanBound(
     frame: shown.all,
     decodes: again ? 2 : 1,
     table: table,
+    header: header,
   );
 }
 

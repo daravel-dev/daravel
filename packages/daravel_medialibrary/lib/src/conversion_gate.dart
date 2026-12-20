@@ -70,35 +70,22 @@ final class ConversionGate {
   ///
   /// When [maxQueue] turns already wait, in either lane, the call fails at
   /// once with a [ConversionQueueFullException] (see [checkRoom]); every
-  /// waiting turn counts, those of calls without a [maxQueue] too.
-  /// [timeout] runs from this call: a turn that does not come within it
-  /// fails with a [TimeoutException], and [body] gets what is left of it
-  /// (null without one), so the wait counts against the work.
+  /// waiting turn counts, those of calls without a [maxQueue] too. A turn
+  /// waits as long as the turns ahead of it take: [maxQueue] is what bounds
+  /// the wait, and a time limit is the work's own (`convertImages`).
   Future<T> run<T>(
-    Future<T> Function(Duration? remaining) body, {
+    Future<T> Function() body, {
     required bool urgent,
     required int maxConcurrent,
     int? maxQueue,
-    Duration? timeout,
   }) async {
-    final started = Stopwatch()..start();
-    await _acquire(urgent, maxConcurrent, maxQueue, timeout);
+    await _acquire(urgent, maxConcurrent, maxQueue);
     try {
-      return await body(_remaining(timeout, started));
+      return await body();
     } finally {
       _active--;
       _serve();
     }
-  }
-
-  /// What is left of [timeout]; at least a microsecond, so work that got
-  /// its turn just in time still fails by its own timer.
-  static Duration? _remaining(Duration? timeout, Stopwatch started) {
-    if (timeout == null) {
-      return null;
-    }
-    final left = timeout - started.elapsed;
-    return left > Duration.zero ? left : const Duration(microseconds: 1);
   }
 
   /// Throws the [ConversionQueueFullException] [run] would throw now for
@@ -117,12 +104,7 @@ final class ConversionGate {
     }
   }
 
-  Future<void> _acquire(
-    bool urgent,
-    int limit,
-    int? maxQueue,
-    Duration? timeout,
-  ) {
+  Future<void> _acquire(bool urgent, int limit, int? maxQueue) {
     if (waiting == 0 && _active < limit) {
       _grant(urgent);
       return Future<void>.value();
@@ -131,27 +113,6 @@ final class ConversionGate {
     final lane = urgent ? _urgent : _background;
     final turn = _Turn(limit);
     lane.add(turn);
-    if (timeout != null) {
-      turn.timer = Timer(timeout, () {
-        if (turn.completer.isCompleted) {
-          return;
-        }
-        lane.remove(turn);
-        if (_background.isEmpty) {
-          // No background turn waits any more: the next one counts afresh.
-          _ahead = 0;
-        }
-        turn.completer.completeError(
-          TimeoutException(
-            'No conversion turn came within $timeout '
-            '(MEDIA_CONVERSION_TIMEOUT).',
-            timeout,
-          ),
-        );
-        // A turn with a lower limit may have held the ones behind it.
-        _serve();
-      });
-    }
     _serve();
     return turn.completer.future;
   }
@@ -182,7 +143,6 @@ final class ConversionGate {
       }
       final turn = lane.removeFirst();
       _grant(!background);
-      turn.timer?.cancel();
       turn.completer.complete();
     }
   }
@@ -194,7 +154,6 @@ final class _Turn {
 
   final int limit;
   final Completer<void> completer = Completer<void>();
-  Timer? timer;
 }
 
 /// The conversions of this isolate.

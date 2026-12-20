@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/medialibrary.md`.
 const String pageIdMedialibrary =
-    r'''<!-- source: medialibrary.md sha256:cab0a4c53388 -->
+    r'''<!-- source: medialibrary.md sha256:5be17cf2639a -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -565,12 +565,21 @@ profil ICC 1 MiB memakan 2,0 GiB. Karena itu gambar tidak dikonversi bila:
 - direktori TIFF dan nilai tag-nya berjumlah lebih dari 16 MiB, dengan
   setiap nilai rasional dihitung 64 byte (objek hasil bacaannya), begitu
   pula EXIF WebP;
-- direktori TIFF, atau EXIF di JPEG (di setiap segmen APP1 yang dibaca
-  decoder, di file maupun di tile JPEG sebuah TIFF) atau WebP, beserta
-  nilainya berjumlah lebih dari byte yang memuatnya, dengan kelonggaran
-  64 KiB: direktori itu berbagi nilai;
+- direktori TIFF, atau EXIF di JPEG atau WebP, beserta nilainya berjumlah
+  lebih dari byte yang memuatnya, dengan kelonggaran 64 KiB: direktori
+  itu berbagi nilai. EXIF JPEG dibaca seperti `package:image` membacanya:
+  setiap segmen APP1 berisi EXIF yang dibaca decoder, di file maupun di
+  tile JPEG sebuah TIFF, setiap entri di posisi tempat pembaca berhenti
+  setelah entri sebelumnya (8 byte setelahnya untuk tipe yang tidak
+  dikenal), direktori EXIF, GPS, dan interoperabilitas diikuti sampai
+  akhir byte, dan direktori dari segmen sebelumnya dibaca lagi dari
+  setiap segmen sesudahnya, karena pembaca menyimpannya; nilai yang
+  dibaca segmen-segmen sebuah stream dihitung terhadap byte segmen-segmen
+  itu;
 - direktorinya memuat lebih dari 65 536 entri, entri EXIF WebP dihitung
-  sekali untuk setiap frame;
+  sekali untuk setiap frame, dan entri yang dibaca pembaca EXIF JPEG
+  dihitung seperti ia membacanya, di semua segmennya dan semua tile
+  sebuah TIFF, dua kali untuk JPEG yang di-decode dua kali oleh decoder;
 - TIFF punya halaman lebih banyak dari `MEDIA_MAX_IMAGE_FRAMES`, dihitung
   sebelum halaman mana pun dibaca.
 
@@ -724,16 +733,19 @@ tersimpan di memori seperti file asli media yang menunggu, tetapi
 panggilan itu sendiri tidak pernah ditolak: ia tidak punya pengaturan
 sendiri, dan di 1.28 juga tidak ditolak. `MEDIA_CONVERSION_TIMEOUT` (dalam
 detik; default-nya 120, 0 untuk tanpa batas) membatasi konversi satu
-media sejak konversi itu meminta giliran, termasuk menunggu giliran dan
-worker: lewat dari itu konversi gagal dengan `TimeoutException`, dan
-worker yang masih mengonversi dihentikan (isolate-nya di-kill, dan
-isolate baru menggantikannya). Batas ini adalah pengaman untuk file yang
-decode-nya lama dengan cara yang tidak terduga oleh pemeriksaan di atas.
-Dua menit adalah dua kali satu menit yang ditunggu media terakhir dari 64
-media yang menunggu dengan dua giliran default; naikkan bersama antrean,
-atau pakai 0 untuk tanpa batas, seperti di 1.29. Di kode, batasnya adalah
-`MediaLibraryConfig(conversionTimeout:)`, dengan null untuk tanpa batas.
-Panggilan `convertImage` tidak punya batas waktu.
+media setelah konversi itu mendapat gilirannya (termasuk menunggu worker
+dari pool framework, tetapi tidak termasuk menunggu giliran, yang
+dibatasi `MEDIA_CONVERSION_MAX_QUEUE`): lewat dari itu konversi gagal
+dengan `TimeoutException`, dan worker yang sedang mengonversi dihentikan
+(isolate-nya di-kill, dan isolate baru menggantikannya). Batas ini adalah
+pengaman untuk file yang decode-nya lama dengan cara yang tidak terduga
+oleh pemeriksaan di atas. Dua menit adalah sekitar 30 kali waktu konversi
+satu media pada `MEDIA_MAX_IMAGE_PIXELS` default dalam pengukuran kami
+(2,5 sampai 3,7 detik untuk tiga sampai lima konversi foto 40 MP);
+naikkan bersama batas piksel, atau pakai 0 untuk tanpa batas, seperti di
+1.29. Di kode, batasnya adalah `MediaLibraryConfig(conversionTimeout:)`,
+dengan null untuk tanpa batas. Panggilan `convertImage` tidak punya batas
+waktu.
 
 Konversi yang terlambat gagal seperti konversi lain yang gagal: file asli
 tetap tersimpan, konversi `nonQueued()` membuat `toMediaCollection`
@@ -781,7 +793,7 @@ setiap media yang menunggu menyimpan file aslinya di memori.
 | `MEDIA_MAX_IMAGE_FRAMES` | `1000` | Jumlah frame terbanyak yang boleh dimiliki gambar untuk konversinya |
 | `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Media yang dikonversi satu isolate sekaligus ([Batas](#batas)) |
 | `MEDIA_CONVERSION_MAX_QUEUE` | `64` | Giliran konversi yang boleh menunggu di satu isolate; `none` untuk tanpa batas |
-| `MEDIA_CONVERSION_TIMEOUT` | `120` | Detik yang boleh dipakai konversi satu media, termasuk menunggu; 0 untuk tanpa batas |
+| `MEDIA_CONVERSION_TIMEOUT` | `120` | Detik yang boleh dipakai konversi satu media setelah mendapat gilirannya; 0 untuk tanpa batas |
 | `MEDIA_QUEUE` | queue default | Queue untuk job konversi |
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Konversi tanpa `nonQueued()` dijalankan di queue |
 | `MEDIA_PREFIX` | tidak ada | Direktori di depan setiap direktori media |
