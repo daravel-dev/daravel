@@ -1048,7 +1048,10 @@ final class Application {
     if (trustProxies != null &&
         !middleware.global.any((m) => m is TrustProxiesMiddleware)) {
       middleware.prepend(
-        TrustProxiesMiddleware.automatic(trustProxies, () => middleware.global),
+        TrustProxiesMiddleware.automatic(
+          trustProxies,
+          () => middleware.orderedGlobal,
+        ),
       );
     }
     final metricsConfig = config.section<MetricsConfig>();

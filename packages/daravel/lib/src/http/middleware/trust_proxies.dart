@@ -151,29 +151,42 @@ final class TrustProxiesMiddleware implements Middleware {
        _global = null;
 
   /// The one the application mounts from `TRUSTED_PROXIES` or
-  /// `middleware.trustProxies()`, as [config]: it steps aside when [global]
-  /// holds another [TrustProxiesMiddleware] by the first request, such as
-  /// one a service provider mounted when it booted. That one alone then
-  /// decides which headers a peer is trusted for.
+  /// `middleware.trustProxies()`, as [config]: it steps aside while
+  /// [global] holds another [TrustProxiesMiddleware], such as one a service
+  /// provider mounted when it booted or one mounted after a first request.
+  /// That one alone then decides which headers a peer is trusted for.
   @internal
   TrustProxiesMiddleware.automatic(
     TrustProxiesMiddleware config,
-    Iterable<Middleware> Function() global,
+    List<Middleware> Function() global,
   ) : trustAll = config.trustAll,
       headers = config.headers,
       _networks = config._networks,
       _global = global;
 
-  /// The global middleware, for [TrustProxiesMiddleware.automatic].
-  final Iterable<Middleware> Function()? _global;
+  /// The ordered global middleware, for [TrustProxiesMiddleware.automatic]:
+  /// the registry keeps one list until it changes, and builds a new one
+  /// then.
+  final List<Middleware> Function()? _global;
 
-  /// Whether another one is in the global stack, read once: the stack is
-  /// settled before the first request.
-  late final bool _yields =
-      _global?.call().any(
+  List<Middleware>? _seen;
+  bool _seenOther = false;
+
+  /// Whether another one is in the global stack, read again whenever the
+  /// stack changed (a new list).
+  bool get _yields {
+    final global = _global?.call();
+    if (global == null) {
+      return false;
+    }
+    if (!identical(global, _seen)) {
+      _seen = global;
+      _seenOther = global.any(
         (m) => m is TrustProxiesMiddleware && !identical(m, this),
-      ) ??
-      false;
+      );
+    }
+    return _seenOther;
+  }
 
   /// Every forwarded header Daravel reads: the default.
   static const Set<ForwardedHeader> allHeaders = {
@@ -184,7 +197,10 @@ final class TrustProxiesMiddleware implements Middleware {
   };
 
   /// What an AWS load balancer sends (Symfony's
-  /// `HEADER_X_FORWARDED_AWS_ELB`): for, proto and port, no host.
+  /// `HEADER_X_FORWARDED_AWS_ELB`): for, proto and port, no host. For
+  /// `X-Forwarded-For`, an Application Load Balancer must keep its
+  /// processing mode `append`, the default: in `preserve` it passes the
+  /// client's header on unchanged.
   static const Set<ForwardedHeader> awsElbHeaders = {
     ForwardedHeader.forwardedFor,
     ForwardedHeader.forwardedProto,
