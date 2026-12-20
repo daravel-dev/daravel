@@ -59,7 +59,7 @@ void main() {
     await app.run(
       () => DB.statement(
         'CREATE TABLE people (id INTEGER PRIMARY KEY, first TEXT NOT NULL, '
-        'last TEXT NOT NULL, '
+        'last TEXT NOT NULL, visits INTEGER NOT NULL DEFAULT 0, '
         "full_name TEXT GENERATED ALWAYS AS (first || ' ' || last) VIRTUAL, "
         'name_length INTEGER GENERATED ALWAYS AS (length(first)) STORED)',
       ),
@@ -147,7 +147,189 @@ void main() {
       final queries = <String>[];
       DB.listen((event) => queries.add(event.sql));
       expect(await read.save(), isTrue);
-      expect(queries.where((sql) => sql.startsWith('update')), isEmpty);
+      expect(
+        queries.where(
+          (sql) => sql.trimLeft().toLowerCase().startsWith('update'),
+        ),
+        isEmpty,
+      );
+    });
+  });
+
+  test('a generated column set on a new model is never dirty, and the '
+      'insert neither names it as changed nor keeps it', () {
+    return app.run(() async {
+      final person = Person()
+        ..setAttr('first', 'Ada')
+        ..setAttr('last', 'Lovelace')
+        ..setAttr('full_name', 'written')
+        ..setAttr('Name_Length', 99);
+      expect(person.isDirty('full_name'), isFalse);
+      expect(person.isDirty('Name_Length'), isFalse);
+      expect(person.getDirty(), {'first': 'Ada', 'last': 'Lovelace'});
+
+      await person.save();
+      expect(person.getChanges(), {
+        'id': person.key,
+        'first': 'Ada',
+        'last': 'Lovelace',
+      });
+      expect(person.wasChanged('full_name'), isFalse);
+      expect(person.wasChanged('Name_Length'), isFalse);
+      expect(person.isDirty(), isFalse);
+      // Not written, so not held as if the database had it.
+      expect(person.hasAttribute('full_name'), isFalse);
+      expect(person.hasAttribute('Name_Length'), isFalse);
+      expect(person.original.containsKey('full_name'), isFalse);
+      expect(person.original.containsKey('Name_Length'), isFalse);
+
+      await person.refresh();
+      expect(person['full_name'], 'Ada Lovelace');
+      expect(person['name_length'], 3);
+      expect(person.isDirty(), isFalse);
+    });
+  });
+
+  test('an update neither names a generated column as changed nor keeps a '
+      'value set for it; refresh() reads the new one', () {
+    return app.run(() async {
+      final created = await Person.definition.query().create({
+        'first': 'Ada',
+        'last': 'Lovelace',
+      });
+      final read = (await Person.definition.query().find(created.key!))!
+        ..setAttr('first', 'Grace')
+        ..setAttr('name_length', 99)
+        ..setAttr('FULL_NAME', 'written');
+      expect(read.isDirty('name_length'), isFalse);
+      expect(read.isDirty('FULL_NAME'), isFalse);
+      expect(read.getDirty(), {'first': 'Grace'});
+
+      await read.save();
+      expect(read.getChanges(), {'first': 'Grace'});
+      expect(read.wasChanged('name_length'), isFalse);
+      expect(read.wasChanged(), isTrue);
+      expect(read.isDirty(), isFalse);
+      // The values read from the database stay; the ones set are dropped.
+      expect(read['name_length'], 3);
+      expect(read.original['name_length'], 3);
+      expect(read['full_name'], 'Ada Lovelace');
+      expect(read.hasAttribute('FULL_NAME'), isFalse);
+      expect(read.original.containsKey('FULL_NAME'), isFalse);
+
+      await read.refresh();
+      expect(read['name_length'], 5);
+      expect(read['full_name'], 'Grace Lovelace');
+    });
+  });
+
+  test('replicate() leaves the generated columns out', () {
+    return app.run(() async {
+      final created = await Person.definition.query().create({
+        'first': 'Ada',
+        'last': 'Lovelace',
+      });
+      final read = (await Person.definition.query().find(created.key!))!
+        ..setAttr('Full_Name', 'written');
+      final copy = read.replicate();
+      expect(
+        copy.attributes.keys,
+        unorderedEquals(['first', 'last', 'visits']),
+      );
+      expect(await copy.save(), isTrue);
+      final row = await DB.table('people').where('id', copy.key).first();
+      expect(row!['full_name'], 'Ada Lovelace');
+    });
+  });
+
+  group('a write that names a generated column throws an ArgumentError '
+      'before it sets or sends anything:', () {
+    late List<String> queries;
+    late Person read;
+
+    Matcher refused(String column) => throwsA(
+      isA<ArgumentError>().having(
+        (e) => '${e.message} ${e.invalidValue}',
+        'message',
+        allOf(contains(column), contains('generated')),
+      ),
+    );
+
+    Future<void> prepare() async {
+      final created = await Person.definition.query().create({
+        'first': 'Ada',
+        'last': 'Lovelace',
+      });
+      read = (await Person.definition.query().find(created.key!))!;
+      queries = <String>[];
+      DB.listen((event) => queries.add(event.sql));
+    }
+
+    test('increment() of the column', () {
+      return app.run(() async {
+        await prepare();
+        final before = Map<String, Object?>.of(read.attributes);
+        await expectLater(
+          read.increment('name_length'),
+          refused('name_length'),
+        );
+        await expectLater(
+          read.decrement('Name_Length'),
+          refused('Name_Length'),
+        );
+        expect(read.attributes, before);
+        expect(read.isDirty(), isFalse);
+        expect(queries, isEmpty);
+      });
+    });
+
+    test('increment() whose extra names one', () {
+      return app.run(() async {
+        await prepare();
+        final before = Map<String, Object?>.of(read.attributes);
+        await expectLater(
+          read.increment('visits', 1, {'full_name': 'x'}),
+          refused('full_name'),
+        );
+        expect(read.attributes, before);
+        expect(read.isDirty(), isFalse);
+        expect(queries, isEmpty);
+      });
+    });
+
+    test('increment() of a model that does not exist', () {
+      return app.run(() async {
+        await prepare();
+        final fresh = Person()..setAttr('id', read.key);
+        await expectLater(
+          fresh.increment('visits', 1, {'NAME_LENGTH': 1}),
+          refused('NAME_LENGTH'),
+        );
+        expect(fresh.attributes, {'id': read.key});
+        expect(queries, isEmpty);
+      });
+    });
+
+    test('a bulk update(), increment() or decrement()', () {
+      return app.run(() async {
+        await prepare();
+        final query = Person.definition.query().where('id', read.key);
+        await expectLater(
+          query.update({'first': 'Grace', 'Full_Name': 'x'}),
+          refused('Full_Name'),
+        );
+        await expectLater(
+          Person.definition.query().increment('name_length'),
+          refused('name_length'),
+        );
+        await expectLater(
+          Person.definition.query().decrement('name_length', 2),
+          refused('name_length'),
+        );
+        expect(queries, isEmpty);
+        expect(await query.update({'first': 'Grace'}), 1);
+        expect(await Person.definition.query().increment('visits'), 1);
+      });
     });
   });
 }

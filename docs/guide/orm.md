@@ -69,9 +69,17 @@ final copy = await Person.create(ada.toMap()..remove('id'));
 
 `dartisan model:sync` writes `static const List<String> generatedColumns`
 into the model from the table, and warns when the definition passes
-another list or none. Names compare in any letter case. A value set on the
-model for a generated column (`setAttr`) is not written; the model keeps
-it until `refresh()`.
+another list or none. Names compare in any letter case.
+
+A generated column is never dirty: `isDirty`, `getDirty`, `getChanges` and
+`wasChanged` do not name it, and `replicate()` leaves it out. A value set
+on the model for one (`setAttr`, `forceFill`) is not written, and the save
+drops it: the model keeps the value it read from the row, or none after an
+insert. `refresh()` reads what the database computed. The model's
+`increment` and `decrement` (as the column or in `extra`) and a model
+query's bulk `update`, `increment` and `decrement` throw an
+`ArgumentError` naming a generated column before anything is written. The
+query builder (`DB.table`) does not know the list.
 
 ## Attributes
 

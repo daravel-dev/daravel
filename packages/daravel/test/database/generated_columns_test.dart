@@ -231,6 +231,30 @@ void main() {
       });
     });
 
+    test('a rebuild that drops a generated column whose expression it '
+        'cannot read drops it (#904)', () async {
+      await db.statement(
+        'CREATE TABLE gen_unread_drop (id INTEGER PRIMARY KEY, a TEXT, '
+        'b TEXT GENERATED ALWAYS AS (lower(a)) VIRTUAL)',
+      );
+      await db.table('gen_unread_drop').insert({'a': 'ABC'});
+      await db.statement('PRAGMA writable_schema = ON');
+      await db.statement(
+        "UPDATE sqlite_master SET sql = replace(sql, "
+        "' GENERATED ALWAYS AS (lower(a)) VIRTUAL', '') "
+        "WHERE name = 'gen_unread_drop'",
+      );
+      await db.statement('PRAGMA writable_schema = OFF');
+      await schema.table('gen_unread_drop', (t) {
+        t.dropColumn('b');
+        t.text('a').nullable().change();
+      });
+      final after = await schema.getColumns('gen_unread_drop');
+      expect(after.map((c) => c.name), ['id', 'a']);
+      expect(after[1].nullable, isTrue, reason: 'the change was applied');
+      expect(await db.table('gen_unread_drop').sole(), {'id': 1, 'a': 'ABC'});
+    });
+
     test('a rebuild that drops or renames a generated column', () async {
       await db.statement(
         'CREATE TABLE gen_edit (id INTEGER PRIMARY KEY, a TEXT, '

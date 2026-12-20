@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:aae179a89459 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:b91f61092cbc -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -75,9 +75,17 @@ final copy = await Person.create(ada.toMap()..remove('id'));
 `dartisan model:sync` menulis `static const List<String> generatedColumns`
 ke model dari tabelnya, dan memberi peringatan bila definisinya memberi
 daftar lain atau tidak memberi sama sekali. Nama dibandingkan tanpa
-membedakan huruf besar dan kecil. Nilai yang di-set pada model untuk kolom
-generated (`setAttr`) tidak ditulis; model menyimpannya sampai
-`refresh()`.
+membedakan huruf besar dan kecil.
+
+Kolom generated tidak pernah dirty: `isDirty`, `getDirty`, `getChanges` dan
+`wasChanged` tidak menyebutnya, dan `replicate()` tidak menyalinnya. Nilai
+yang di-set pada model untuknya (`setAttr`, `forceFill`) tidak ditulis, dan
+save membuangnya: model menyimpan nilai yang dibacanya dari baris, atau
+tidak ada nilai setelah insert. `refresh()` membaca nilai yang dihitung
+database. `increment` dan `decrement` milik model (sebagai kolom atau di
+`extra`) serta `update`, `increment` dan `decrement` massal dari query model
+melempar `ArgumentError` yang menyebut kolom generated itu sebelum apa pun
+ditulis. Query builder (`DB.table`) tidak mengenal daftar ini.
 
 ## Atribut
 

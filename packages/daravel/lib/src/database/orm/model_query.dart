@@ -11,6 +11,7 @@ import '../query/query_grammar.dart';
 import '../query/sql_tokens.dart';
 import '../query_executor.dart';
 import 'casts.dart';
+import 'generated_columns.dart';
 import 'model.dart';
 import 'model_collection.dart';
 import 'model_definition.dart';
@@ -1635,11 +1636,17 @@ final class ModelQuery<T extends Model> {
   }
 
   /// Bulk update (adds `updated_at`).
-  Future<int> update(Map<String, Object?> values) => prepared().update({
-    ...values,
-    if (definition.timestamps && !values.containsKey(definition.updatedAt))
-      definition.updatedAt: _stamp(definition.updatedAt),
-  });
+  ///
+  /// A generated column ([ModelDefinition.generated]) in [values] is an
+  /// [ArgumentError], before anything is sent.
+  Future<int> update(Map<String, Object?> values) async {
+    refuseGeneratedColumns(definition, values.keys, 'update()', 'values');
+    return prepared().update({
+      ...values,
+      if (definition.timestamps && !values.containsKey(definition.updatedAt))
+        definition.updatedAt: _stamp(definition.updatedAt),
+    });
+  }
 
   /// Bulk delete (soft delete when configured).
   Future<int> delete() {
@@ -1671,13 +1678,25 @@ final class ModelQuery<T extends Model> {
           definition.updatedAt: _stamp(definition.updatedAt),
       });
 
-  /// Adds [amount] to [column] of the matching rows.
-  Future<int> increment(Object column, [num amount = 1]) =>
-      prepared().increment(column, amount);
+  /// Adds [amount] to [column] of the matching rows. A generated column
+  /// ([ModelDefinition.generated]) is an [ArgumentError], before anything
+  /// is sent.
+  Future<int> increment(Object column, [num amount = 1]) async {
+    _refuseGenerated(column, 'increment()');
+    return prepared().increment(column, amount);
+  }
 
-  /// Subtracts [amount] from [column] of the matching rows.
-  Future<int> decrement(Object column, [num amount = 1]) =>
-      prepared().decrement(column, amount);
+  /// Subtracts [amount] from [column] of the matching rows, as [increment].
+  Future<int> decrement(Object column, [num amount = 1]) async {
+    _refuseGenerated(column, 'decrement()');
+    return prepared().decrement(column, amount);
+  }
+
+  void _refuseGenerated(Object column, String method) {
+    if (column is String) {
+      refuseGeneratedColumns(definition, [column], method, 'column');
+    }
+  }
 
   ModelQuery<T> _copy() {
     final copy = ModelQuery<T>(definition, db: _db)
