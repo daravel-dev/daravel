@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:args/args.dart';
 
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import '../dartisan_cli.dart';
 
@@ -547,17 +548,22 @@ final class QueueRestartCommand extends DaravelCommand {
 /// `schedule:run` — runs the tasks due this minute, and repeats the
 /// sub-minute ones until the minute ends.
 final class ScheduleRunCommand extends DaravelCommand {
-  /// The `dartisan schedule:run` command. The named parameters replace how
-  /// it stops (tests): [watchSignals] the signal handlers, [drain] what
-  /// running tasks get once stopped, [cleanup] what the shutdown after a
-  /// drain that gave up gets, and [exitProcess] the forced exit.
-  ScheduleRunCommand(
+  /// The `dartisan schedule:run` command.
+  ScheduleRunCommand(AppFactory createApp, DartisanRunner dartisan)
+    : this.withHooks(createApp, dartisan);
+
+  /// A test seam: the named parameters replace how it stops.
+  /// [watchSignals] the signal handlers, [drain] what running tasks get
+  /// once stopped, [cleanup] what the shutdown after a drain that gave up
+  /// gets, and [exitProcess] the forced exit.
+  @visibleForTesting
+  ScheduleRunCommand.withHooks(
     super.createApp,
     this.dartisan, {
-    this.watchSignals = watchStopSignals,
-    this.drain = Scheduler.defaultDrain,
-    this.cleanup = scheduleCleanup,
-    this.exitProcess = exit,
+    this._watchSignals = watchStopSignals,
+    this._drain = Scheduler.defaultDrain,
+    this._cleanup = scheduleCleanup,
+    this._exitProcess = exit,
   });
 
   /// Runs the scheduled commands.
@@ -565,17 +571,17 @@ final class ScheduleRunCommand extends DaravelCommand {
 
   /// Calls its argument on a stop signal; answers the function that stops
   /// watching ([watchStopSignals]).
-  final Future<void> Function() Function(void Function() stop) watchSignals;
+  final Future<void> Function() Function(void Function() stop) _watchSignals;
 
   /// How long tasks under way get once a stop signal arrives.
-  final Duration drain;
+  final Duration _drain;
 
   /// How long the shutdown after a drain that gave up gets before the
   /// process ends anyway.
-  final Duration cleanup;
+  final Duration _cleanup;
 
   /// Ends the process ([exit]).
-  final void Function(int code) exitProcess;
+  final void Function(int code) _exitProcess;
 
   @override
   String get name => 'schedule:run';
@@ -598,7 +604,7 @@ final class ScheduleRunCommand extends DaravelCommand {
       );
       // SIGTERM (and SIGINT) start nothing new and drain what runs, as
       // schedule:work does.
-      final stopWatching = watchSignals(() => scheduler.stop(drain: drain));
+      final stopWatching = _watchSignals(() => scheduler.stop(drain: _drain));
       try {
         final running = scheduler.run();
         List<TaskRunResult>? results;
@@ -610,9 +616,9 @@ final class ScheduleRunCommand extends DaravelCommand {
         if (await scheduler.finish() > 0) {
           // Tasks still running after the drain had their locks released:
           // end them with the process rather than let them run on
-          // unprotected, once the shutdown is done or [cleanup] passed.
+          // unprotected, once the shutdown is done or [_cleanup] passed.
           final code = (results?.any((r) => r.error != null) ?? true) ? 1 : 0;
-          deadline = Timer(cleanup, () => exitProcess(code));
+          deadline = Timer(_cleanup, () => _exitProcess(code));
           return code;
         }
         final done = await running;
@@ -627,7 +633,7 @@ final class ScheduleRunCommand extends DaravelCommand {
     if (deadline case final Timer timer) {
       await stdout.flush();
       timer.cancel();
-      exitProcess(code);
+      _exitProcess(code);
     }
     return code;
   }
@@ -655,15 +661,20 @@ const Duration scheduleCleanup = Duration(seconds: 10);
 
 /// `schedule:work` — runs the scheduler loop in the foreground.
 final class ScheduleWorkCommand extends DaravelCommand {
-  /// The `dartisan schedule:work` command. The named parameters replace how
-  /// it stops (tests), as [ScheduleRunCommand]'s do.
-  ScheduleWorkCommand(
+  /// The `dartisan schedule:work` command.
+  ScheduleWorkCommand(AppFactory createApp, DartisanRunner dartisan)
+    : this.withHooks(createApp, dartisan);
+
+  /// A test seam: the named parameters replace how it stops, as those of
+  /// [ScheduleRunCommand.withHooks] do.
+  @visibleForTesting
+  ScheduleWorkCommand.withHooks(
     super.createApp,
     this.dartisan, {
-    this.watchSignals = watchStopSignals,
-    this.drain = Scheduler.defaultDrain,
-    this.cleanup = scheduleCleanup,
-    this.exitProcess = exit,
+    this._watchSignals = watchStopSignals,
+    this._drain = Scheduler.defaultDrain,
+    this._cleanup = scheduleCleanup,
+    this._exitProcess = exit,
   });
 
   /// Runs the scheduled commands.
@@ -671,17 +682,17 @@ final class ScheduleWorkCommand extends DaravelCommand {
 
   /// Calls its argument on a stop signal; answers the function that stops
   /// watching ([watchStopSignals]).
-  final Future<void> Function() Function(void Function() stop) watchSignals;
+  final Future<void> Function() Function(void Function() stop) _watchSignals;
 
   /// How long tasks under way get once a stop signal arrives.
-  final Duration drain;
+  final Duration _drain;
 
   /// How long the shutdown after a drain that gave up gets before the
   /// process ends anyway.
-  final Duration cleanup;
+  final Duration _cleanup;
 
   /// Ends the process ([exit]).
-  final void Function(int code) exitProcess;
+  final void Function(int code) _exitProcess;
 
   @override
   String get name => 'schedule:work';
@@ -694,7 +705,7 @@ final class ScheduleWorkCommand extends DaravelCommand {
     Timer? deadline;
     final code = await withApp((app) async {
       final scheduler = app.scheduler(commandRunner: dartisan.runNamed);
-      final stopWatching = watchSignals(() => scheduler.stop(drain: drain));
+      final stopWatching = _watchSignals(() => scheduler.stop(drain: _drain));
       stdout.writeln(
         'Schedule worker started (${app.config.section<AppConfig>().env}).',
       );
@@ -702,15 +713,15 @@ final class ScheduleWorkCommand extends DaravelCommand {
       if (scheduler.abandonedTasks > 0) {
         // Tasks still running after the drain had their locks released:
         // end them with the process rather than let them run on
-        // unprotected, once the shutdown is done or [cleanup] passed.
-        deadline = Timer(cleanup, () => exitProcess(0));
+        // unprotected, once the shutdown is done or [_cleanup] passed.
+        deadline = Timer(_cleanup, () => _exitProcess(0));
       }
       return 0;
     });
     if (deadline case final Timer timer) {
       await stdout.flush();
       timer.cancel();
-      exitProcess(code);
+      _exitProcess(code);
     }
     return code;
   }
