@@ -22,6 +22,7 @@ import '../cache/stores.dart';
 import '../database/database_config.dart';
 import '../concurrency/concurrency.dart';
 import '../database/database_manager.dart';
+import '../database/orphaned_session_ender.dart';
 import '../database/query_executor.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
@@ -2326,14 +2327,19 @@ final class Application {
             );
     Supervisor? supervisor;
     // Ends the database sessions of a worker the supervisor kills (#207):
-    // a manager of this isolate's own, opened when first needed.
-    DatabaseManager? sessionEnder;
-    Future<bool> endSession(String connection, String id) =>
-        (sessionEnder ??= DatabaseManager(
-          probe.config.section<DatabaseConfig>(),
-          logger: probe.logger,
-          drivers: probe._builder._databaseDrivers,
-        )).terminateSession(connection, id);
+    // a manager of this isolate's own, opened when first needed. Off with
+    // DB_TERMINATE_ORPHANED_SESSIONS=false (a pooler in between).
+    final sessionEnder =
+        probe.config.hasSection<DatabaseConfig>() &&
+            probe.env.boolean('DB_TERMINATE_ORPHANED_SESSIONS', true)
+        ? OrphanedSessionEnder(
+            () => DatabaseManager(
+              probe.config.section<DatabaseConfig>(),
+              logger: probe.logger,
+              drivers: probe._builder._databaseDrivers,
+            ),
+          )
+        : null;
     Future<void> Function()? stopWatchingParent;
     // The probe is shut down once, whichever way serving ends; serve()
     // closes it itself.
@@ -2420,9 +2426,7 @@ final class Application {
         // closed below.
         ownsCoordinator: false,
         onStopping: embedded == null ? null : () => unawaited(stopEmbedded()),
-        terminateSession: probe.config.hasSection<DatabaseConfig>()
-            ? endSession
-            : null,
+        terminateSession: sessionEnder?.terminate,
       );
       if (hooks.isEmpty) {
         return await started.run();
@@ -2515,7 +2519,7 @@ final class Application {
         );
       }
       try {
-        await sessionEnder?.closeAll();
+        await sessionEnder?.close();
       } on Object catch (error, stackTrace) {
         probe.logger.error(
           'Closing the connections that end killed workers\' sessions '

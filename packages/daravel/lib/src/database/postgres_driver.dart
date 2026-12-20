@@ -337,6 +337,11 @@ final class PostgresDriver
 
   static final Random _tags = Random.secure();
 
+  /// Each physical connection's tagged `application_name`
+  /// ([_taggedName]): a session reset (`DISCARD ALL`, then `onOpen` once
+  /// more) sets the same one again, so the id reported stays its id.
+  final Expando<String> _names = Expando<String>('application_name');
+
   /// [applicationName] and a tag of 12 hex digits, cut to the 63 bytes the
   /// server keeps.
   String _taggedName() {
@@ -355,16 +360,24 @@ final class PostgresDriver
   Future<void> _identify(pg.Connection connection) async {
     await connection.execute(
       pg.Sql(r"SELECT set_config('application_name', $1, false)"),
-      parameters: [_taggedName()],
+      parameters: [_names[connection] ??= _taggedName()],
     );
     final row = (await connection.execute(
       'SELECT pid, extract(epoch from backend_start)::text, application_name '
       'FROM pg_stat_activity WHERE pid = pg_backend_pid()',
-    )).first;
+    )).firstOrNull;
+    if (row == null || row.length < 3) {
+      // A server that does not show its own backend (a compatible server,
+      // a proxy): the session is not known, and so never ended.
+      return;
+    }
+    final known = _backends.containsKey(connection);
     _backends[connection] = '${row[0]}:${row[1]}:${row[2]}';
-    unawaited(
-      connection.closed.whenComplete(() => _backends.remove(connection)),
-    );
+    if (!known) {
+      unawaited(
+        connection.closed.whenComplete(() => _backends.remove(connection)),
+      );
+    }
   }
 
   @override
@@ -477,40 +490,59 @@ final class PostgresDriver
   /// nothing. A backend that started then but carries another name now
   /// serves another client, as behind a pooler such as PgBouncer: nothing
   /// is ended, and [SessionReassignedException] says so.
+  ///
+  /// Behind a pooler in transaction or statement mode the check and the
+  /// end are one statement, but the backend can change hands between the
+  /// worker's report and that statement, and a backend that kept its name
+  /// would be ended under another client: set
+  /// `DB_TERMINATE_ORPHANED_SESSIONS=false` there.
   @override
-  Future<bool> terminateSession(String id) async {
+  Future<bool> terminateSession(String id, {bool Function()? proceed}) async {
     final parts = id.split(':');
     final pid = int.tryParse(parts.first);
     if (pid == null || parts.length < 3) {
       return false;
     }
     final name = parts.skip(2).join(':');
-    // Runs on another connection of the pool.
-    final rows = await select(
-      r'SELECT application_name = $3 AS ours, CASE WHEN application_name = '
-      r'$3 THEN pg_terminate_backend(pid) ELSE false END AS ended FROM '
-      r'pg_stat_activity WHERE pid = $1::int AND '
-      r'extract(epoch from backend_start)::text = $2',
-      [pid, parts[1], name],
+    const sql =
+        r'SELECT application_name = $3 AS ours, CASE WHEN application_name = '
+        r'$3 THEN pg_terminate_backend(pid) ELSE false END AS ended FROM '
+        r'pg_stat_activity WHERE pid = $1::int AND '
+        r'extract(epoch from backend_start)::text = $2';
+    // Runs on another connection of the pool, acquired first, so that a
+    // caller that gave up while it waited ends nothing.
+    final outcome = await _acquiring(
+      () => _session.withConnection((connection) async {
+        if (proceed != null && !proceed()) {
+          return (ended: false, other: null);
+        }
+        final executor = _PgExecutor(connection);
+        final rows = await executor.select(sql, [pid, parts[1], name]);
+        if (rows.isEmpty) {
+          return (ended: false, other: null);
+        }
+        if (rows.first['ours'] != true) {
+          final now = await executor.select(
+            r'SELECT application_name FROM pg_stat_activity '
+            r'WHERE pid = $1::int',
+            [pid],
+          );
+          return (
+            ended: false,
+            other: now.isEmpty ? '' : '${now.first['application_name']}',
+          );
+        }
+        return (ended: rows.first['ended'] == true, other: null);
+      }),
+      sql: sql,
     );
-    if (rows.isEmpty) {
-      return false;
-    }
-    if (rows.first['ours'] != true) {
+    if (outcome.other case final other?) {
       throw SessionReassignedException(
-        'backend $pid now carries the application_name '
-        '"${await _nameOf(pid)}", not "$name"',
+        'backend $pid now carries the application_name "$other", not '
+        '"$name"',
       );
     }
-    return rows.first['ended'] == true;
-  }
-
-  Future<String> _nameOf(int pid) async {
-    final rows = await select(
-      r'SELECT application_name FROM pg_stat_activity WHERE pid = $1::int',
-      [pid],
-    );
-    return rows.isEmpty ? '' : '${rows.first['application_name']}';
+    return outcome.ended;
   }
 
   @override

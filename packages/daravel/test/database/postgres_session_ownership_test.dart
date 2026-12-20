@@ -167,4 +167,70 @@ void main() {
       'the ended LISTEN connection no longer listed',
     );
   }, skip: skip);
+
+  test('a session reset (a dirty session: DISCARD ALL, then the setup '
+      'again) keeps the connection\'s tag, and so its id', () async {
+    final driver = await opened(victim);
+    final before = driver.sessionIds().single;
+    // A session-level SET makes the session dirty: the pool resets it when
+    // it comes back, and runs the connection setup again.
+    await driver.execute('SET statement_timeout = 12345');
+    await driver.select('SELECT 1');
+    await driver.select('SELECT 1');
+    expect(
+      (await driver.select('SHOW statement_timeout')).single.values.single,
+      isNot('12345ms'),
+      reason: 'the reset ran',
+    );
+    expect(driver.sessionIds(), [before]);
+    final (:pid, started: _, :name) = _parts(before);
+    final rows = await (await killer.connection()).select(
+      r'SELECT application_name AS name FROM pg_stat_activity '
+      r'WHERE pid = $1::int',
+      [int.parse(pid)],
+    );
+    expect(rows.single['name'], name);
+  }, skip: skip);
+
+  test('a LISTEN connection stays in openSessions after closeAll, until '
+      'its subscription is cancelled', () async {
+    final driver = await opened(victim) as PostgresDriver;
+    final subscription = driver
+        .listen('daravel_session_ownership_close')
+        .listen((_) {}, onError: (Object _) {});
+    var cancelled = false;
+    addTearDown(() => cancelled ? null : subscription.cancel());
+    await until(
+      () async => driver.sessionIds().length == 2,
+      'the LISTEN connection listed',
+    );
+    await victim.closeAll();
+    final listed = victim.openSessions()['pgsql'];
+    expect(listed, hasLength(1), reason: 'the pool is closed, the LISTEN not');
+    expect(driver.sessionIds(), listed);
+    cancelled = true;
+    await subscription.cancel();
+    await until(
+      () async => victim.openSessions().isEmpty,
+      'the LISTEN connection no longer listed',
+    );
+  }, skip: skip);
+
+  test('the driver asks proceed before the end: false ends nothing', () async {
+    final id = (await opened(victim)).sessionIds().single;
+    var asked = 0;
+    expect(
+      await ((await killer.connection()) as SessionTerminatingDriver)
+          .terminateSession(
+            id,
+            proceed: () {
+              asked++;
+              return false;
+            },
+          ),
+      isFalse,
+    );
+    expect(asked, greaterThan(0));
+    expect(await alive(_parts(id).pid), isTrue);
+  }, skip: skip);
 }

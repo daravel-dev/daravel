@@ -2160,6 +2160,8 @@ ctor ServerSizing.new(value:) optional String = ''
 ctor ServiceProvider.new const generative
 ctor ServiceUnavailableHttpException.new const generative
 ctor ServiceUnavailableHttpException.new(0) optional String = 'Service Unavailable'
+ctor SessionReassignedException.new const generative
+ctor SessionReassignedException.new(0) required String
 ctor SessionStore.new generative
 ctor SessionTerminatingDriver.new generative
 ctor SetLocaleMiddleware.new const generative
@@ -2307,6 +2309,7 @@ ctor Supervisor.new(logger:) optional Logger?
 ctor Supervisor.new(maxCrashesPerMinute:) optional int = 5
 ctor Supervisor.new(onStopping:) optional void Function()?
 ctor Supervisor.new(ownsCoordinator:) optional bool = true
+ctor Supervisor.new(terminateSession:) optional Future<bool> Function(String, String)?
 ctor SyncQueue.new generative
 ctor SystemDnsResolver.new generative
 ctor SystemDnsResolver.new(bind:) optional Future<RawDatagramSocket> Function(InternetAddress, int)?
@@ -2548,6 +2551,11 @@ ctor WorkerRestartOutcome.new(1) required WorkerRestartStatus
 ctor WorkerRestartOutcome.new(2) required Duration
 ctor WorkerRestarting.new const generative
 ctor WorkerRestarting.new(0) required int
+ctor WorkerSessions.new const generative
+ctor WorkerSessions.new(0) required int
+ctor WorkerSessions.new(1) required int
+ctor WorkerSessions.new(2) required Map<String, List<String>>
+ctor WorkerSessions.new(sqliteFiles:) optional List<String> = const []
 ctor WorkersRestarted.new const generative
 ctor WorkersRestarted.new(0) required RollingRestart
 ctor WriteOptionsDisk.new generative
@@ -3298,6 +3306,7 @@ lib daravel.dart ServerEngine
 lib daravel.dart ServerSizing
 lib daravel.dart ServiceProvider
 lib daravel.dart ServiceUnavailableHttpException
+lib daravel.dart SessionReassignedException
 lib daravel.dart SessionStore
 lib daravel.dart SessionTerminatingDriver
 lib daravel.dart SetLocaleMiddleware
@@ -3424,6 +3433,7 @@ lib daravel.dart WorkerReports
 lib daravel.dart WorkerRestartOutcome
 lib daravel.dart WorkerRestartStatus
 lib daravel.dart WorkerRestarting
+lib daravel.dart WorkerSessions
 lib daravel.dart WorkersRestarted
 lib daravel.dart WriteOptionsDisk
 lib daravel.dart Xxh128
@@ -3683,6 +3693,7 @@ lib database.dart SchemaGrammar
 lib database.dart ScopeFn
 lib database.dart Seeder
 lib database.dart SeederRegistry
+lib database.dart SessionReassignedException
 lib database.dart SessionTerminatingDriver
 lib database.dart SimplePaginator
 lib database.dart SqlBindings
@@ -6570,6 +6581,7 @@ member DatabaseManager.notify(0) required String
 member DatabaseManager.notify(1) optional String = ''
 member DatabaseManager.notify(2) optional String?
 member DatabaseManager.openSessions method -> Map<String, List<String>>
+member DatabaseManager.openSqliteFiles method -> List<String>
 member DatabaseManager.raw method -> RawExpression
 member DatabaseManager.raw(0) required String
 member DatabaseManager.raw(1) optional List<Object?> = const []
@@ -6598,6 +6610,10 @@ member DatabaseManager.statement(2) optional String?
 member DatabaseManager.table method -> QueryBuilder
 member DatabaseManager.table(0) required String
 member DatabaseManager.table(connection:) optional String?
+member DatabaseManager.terminateSession method -> Future<bool>
+member DatabaseManager.terminateSession(0) required String
+member DatabaseManager.terminateSession(1) required String
+member DatabaseManager.terminateSession(proceed:) optional bool Function()?
 member DatabaseManager.totalQueryDuration getter -> Duration
 member DatabaseManager.transaction method <T> -> Future<T>
 member DatabaseManager.transaction(0) required Future<T> Function()
@@ -10568,6 +10584,7 @@ member PostgresDriver.sslModeOf static method -> ({PostgresSslMode mode, String?
 member PostgresDriver.sslModeOf(0) required Object?
 member PostgresDriver.terminateSession method -> Future<bool>
 member PostgresDriver.terminateSession(0) required String
+member PostgresDriver.terminateSession(proceed:) optional bool Function()?
 member PostgresDriver.timeoutOption static method -> Duration?
 member PostgresDriver.timeoutOption(0) required Object?
 member PostgresDriver.timeoutOption(1) required Duration
@@ -14030,6 +14047,8 @@ member ServiceProvider.boot method -> FutureOr<void>
 member ServiceProvider.boot(0) required Container
 member ServiceProvider.register method -> FutureOr<void>
 member ServiceProvider.register(0) required Container
+member SessionReassignedException.message field final String
+member SessionReassignedException.toString method -> String
 member SessionStore.all abstract getter -> Map<String, Object?>
 member SessionStore.attribute field static const String
 member SessionStore.errors abstract getter -> Map<String, Object?>
@@ -14052,6 +14071,7 @@ member SessionStore.token abstract getter -> String?
 member SessionTerminatingDriver.sessionIds abstract method -> List<String>
 member SessionTerminatingDriver.terminateSession abstract method -> Future<bool>
 member SessionTerminatingDriver.terminateSession(0) required String
+member SessionTerminatingDriver.terminateSession(proceed:) optional bool Function()?
 member SetLocaleMiddleware.handle method -> Future<Response>
 member SetLocaleMiddleware.handle(0) required Request
 member SetLocaleMiddleware.handle(1) required Future<Response> Function(Request)
@@ -14553,8 +14573,10 @@ member Supervisor.ports getter -> List<int>
 member Supervisor.rollingRestart method -> Future<RollingRestart>
 member Supervisor.rollingRestart(readyTimeout:) optional Duration = const Duration(seconds: 30)
 member Supervisor.run method -> Future<int>
+member Supervisor.sessionReportInterval field static const Duration
 member Supervisor.start method -> Future<void>
 member Supervisor.stop method -> Future<void>
+member Supervisor.terminateSession field final Future<bool> Function(String, String)?
 member SyncQueue.clear method -> Future<int>
 member SyncQueue.clear(0) required String
 member SyncQueue.delete method -> Future<void>
@@ -15141,6 +15163,10 @@ member WorkerRestartStatus.restarted value
 member WorkerRestartStatus.skipped value
 member WorkerRestartStatus.timedOut value
 member WorkerRestarting.index field final int
+member WorkerSessions.generation field final int
+member WorkerSessions.index field final int
+member WorkerSessions.sessions field final Map<String, List<String>>
+member WorkerSessions.sqliteFiles field final List<String>
 member WorkersRestarted.result field final RollingRestart
 member WriteOptionsDisk.copyWithOptions abstract method -> Future<void>
 member WriteOptionsDisk.copyWithOptions(0) required String
@@ -16423,6 +16449,7 @@ type ServerEngine final class
 type ServerSizing final class
 type ServiceProvider abstract class
 type ServiceUnavailableHttpException final class extends HttpException
+type SessionReassignedException final class implements Exception
 type SessionStore abstract interface class
 type SessionTerminatingDriver abstract interface class implements DatabaseDriver
 type SetLocaleMiddleware final class implements Middleware
@@ -16550,6 +16577,7 @@ type WorkerReports final class
 type WorkerRestartOutcome final class
 type WorkerRestartStatus enum
 type WorkerRestarting final class
+type WorkerSessions final class
 type WorkersRestarted final class
 type WriteOptionsDisk abstract interface class implements Disk
 type Xxh128 abstract final class

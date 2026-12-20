@@ -94,22 +94,30 @@ final class DatabaseManager {
   /// ([SessionTerminatingDriver]); connections not opened yet and other
   /// drivers are left out. A connection [closeAll] is closing, or left
   /// behind when it did not close in time, is still listed while its
-  /// sessions are open: a transaction it holds keeps them (#207).
+  /// sessions are open: a transaction it holds keeps them, and a
+  /// PostgreSQL `LISTEN` connection outlives the pool's close until its
+  /// subscription is cancelled (#207).
   Map<String, List<String>> openSessions() {
     final sessions = <String, List<String>>{};
-    void add(String name, DatabaseDriver driver) {
+    List<String> add(String name, DatabaseDriver driver) {
       if (driver case final SessionTerminatingDriver terminating) {
         final ids = terminating.sessionIds();
         if (ids.isNotEmpty) {
           (sessions[name] ??= <String>[]).addAll(ids);
         }
+        return ids;
       }
+      return const [];
     }
 
     _connections.forEach(add);
-    for (final driver in _closing) {
-      add(driver.name, driver);
-    }
+    final gone = <DatabaseDriver>[];
+    _closing.forEach((driver, closed) {
+      if (add(driver.name, driver).isEmpty && closed) {
+        gone.add(driver);
+      }
+    });
+    gone.forEach(_closing.remove);
     return sessions;
   }
 
@@ -124,25 +132,35 @@ final class DatabaseManager {
     return <String>{
       for (final MapEntry(key: name, value: driver) in _connections.entries)
         if (onFile(name, driver)) name,
-      for (final driver in _closing)
-        if (onFile(driver.name, driver)) driver.name,
+      for (final MapEntry(key: driver, value: closed) in _closing.entries)
+        if (!closed && onFile(driver.name, driver)) driver.name,
     }.toList();
   }
 
   /// The drivers [closeAll] is closing, or left behind (their close timed
-  /// out or failed): their sessions may still be open ([openSessions]).
-  final Set<DatabaseDriver> _closing = <DatabaseDriver>{};
+  /// out or failed), with whether their close completed: their sessions
+  /// may still be open ([openSessions]), and one whose close completed is
+  /// dropped once it lists none.
+  final Map<DatabaseDriver, bool> _closing = <DatabaseDriver, bool>{};
 
   /// Ends the server session [id] of the connection named [connection]
   /// ([openSessions] of another manager, such as a killed worker's) from
   /// this manager's own connection of that name: `pg_terminate_backend`,
   /// `KILL CONNECTION`. True when the server ended it; false for a session
   /// already gone, or a driver that cannot end sessions
-  /// ([SessionTerminatingDriver]).
-  Future<bool> terminateSession(String connection, String id) async {
+  /// ([SessionTerminatingDriver]). [proceed] is asked right before the
+  /// session is ended, once the connection is open and one of its pool's
+  /// is acquired: `false` ends nothing
+  /// ([SessionTerminatingDriver.terminateSession]).
+  Future<bool> terminateSession(
+    String connection,
+    String id, {
+    bool Function()? proceed,
+  }) async {
     final driver = await this.connection(connection);
     return driver is SessionTerminatingDriver &&
-        await driver.terminateSession(id);
+        (proceed == null || proceed()) &&
+        await driver.terminateSession(id, proceed: proceed);
   }
 
   /// A connection in logs: its name, then its driver (`[sqlite] (pgsql)`
@@ -981,16 +999,28 @@ final class DatabaseManager {
   Future<void> closeAll({Duration timeout = closeTimeout}) async {
     final drivers = List<DatabaseDriver>.of(_connections.values);
     _connections.clear();
-    _closing.addAll(drivers);
+    for (final driver in drivers) {
+      _closing[driver] = false;
+    }
     (Object, StackTrace)? failure;
     for (final driver in drivers) {
-      final closed = driver.close();
-      // A close that outlives the timeout still ends: the driver is no
-      // longer listed then.
-      unawaited(
-        closed.then<void>((_) => _closing.remove(driver), onError: (_) {}),
-      );
       try {
+        // Inside the try: a close that throws at once is a failure like
+        // another, and the next drivers are still closed.
+        final closed = driver.close();
+        // A close that outlives the timeout still ends: the driver is
+        // dropped then, or, while it still lists a session (a PostgreSQL
+        // LISTEN connection), once it lists none ([openSessions]).
+        unawaited(
+          closed.then<void>((_) {
+            if (driver is SessionTerminatingDriver &&
+                driver.sessionIds().isNotEmpty) {
+              _closing[driver] = true;
+            } else {
+              _closing.remove(driver);
+            }
+          }, onError: (_) {}),
+        );
         await closed.timeout(timeout);
         _logger?.debug(
           'Database connection ${_described(driver.name)} closed.',

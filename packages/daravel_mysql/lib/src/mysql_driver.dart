@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:math' show Random;
 import 'dart:io' show SecurityContext, stderr;
 import 'dart:typed_data';
 
@@ -768,20 +769,105 @@ final class MySqlDriver
         onWarning: onWarning,
       );
     }
+    await _identify(connection);
+  }
+
+  /// Lists [connection]'s session ([sessionIds]): its id, the server's
+  /// identity and start, its tag and its user. A server that does not say
+  /// them (a proxy, a fake) leaves the session unlisted, and so never
+  /// ended; the connection is used all the same.
+  Future<void> _identify(my.MySQLConnection connection) async {
     final row = (await connection.execute(
-      "SELECT CONNECTION_ID() AS id, SUBSTRING_INDEX(USER(), '@', 1) AS user, "
-      'UNIX_TIMESTAMP() AS now',
-    )).rows.first;
+      'SELECT CONNECTION_ID() AS id, UNIX_TIMESTAMP() AS now, (SELECT USER '
+      'FROM information_schema.PROCESSLIST WHERE ID = CONNECTION_ID()) '
+      'AS user',
+    )).rows.firstOrNull?.assoc();
     final uptime = (await connection.execute(
       "SHOW GLOBAL STATUS LIKE 'Uptime'",
-    )).rows.first.colByName('Value');
+    )).rows.firstOrNull?.assoc()['Value'];
+    final id = int.tryParse('${row?['id']}');
+    final now = int.tryParse('${row?['now']}');
+    final up = int.tryParse('$uptime');
+    final user = row?['user'];
+    if (id == null || now == null || up == null || user == null) {
+      return;
+    }
     // When the server started, in Unix seconds: connection ids start again
     // from 1 at each start, so this tells an id of this run from the same
-    // id of an earlier one.
-    final boot = int.parse('${row.colByName('now')}') - int.parse('$uptime');
-    _sessions[connection] =
-        '${row.colByName('id')}:$boot:${row.colByName('user')}';
+    // id of an earlier one when the tag cannot be read back.
+    final boot = now - up;
+    final server = await _serverOf(connection);
+    var tag = _noTag;
+    if (connection.connectAttributes[sessionTagAttribute] case final sent?) {
+      // Listed only when the server shows it back: performance_schema is on
+      // (MySQL's default, not MariaDB's) and the account may read it.
+      try {
+        final shown = (await connection.execute(
+          'SELECT ATTR_VALUE AS v FROM '
+          'performance_schema.session_account_connect_attrs WHERE '
+          "PROCESSLIST_ID = CONNECTION_ID() AND ATTR_NAME = '"
+          "$sessionTagAttribute'",
+        )).rows.firstOrNull?.assoc()['v'];
+        if (shown == sent) {
+          tag = sent;
+        }
+      } on MySQLServerException {
+        // Not readable: the checks without the tag apply.
+      }
+    }
+    _sessions[connection] = '$id:$server:$boot:$tag:$user';
     connection.onClose(() => _sessions.remove(connection));
+  }
+
+  /// The connection attribute that carries each connection's tag (12 hex
+  /// digits), shown in `performance_schema.session_connect_attrs`: with
+  /// it, [terminateSession] ends the session of that connection only.
+  static const String sessionTagAttribute = 'daravel_tag';
+
+  /// The tag part of a session id when the server does not show the tag.
+  static const String _noTag = '-';
+
+  static final Random _tags = Random.secure();
+
+  /// A new connection's attributes: its tag ([sessionTagAttribute]).
+  static Map<String, String> _connectAttributes() => {
+    sessionTagAttribute: [
+      for (var i = 0; i < 6; i++)
+        _tags.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ].join(),
+  };
+
+  /// Which statement reads the server's identity: `@@server_uuid` on
+  /// MySQL, `@@server_uid` on MariaDB, none on a server with neither;
+  /// found on the first connection.
+  String? _serverQuery;
+  bool _serverQueryFound = false;
+
+  /// The server's identity ([_serverQuery]), or `-` for none: a session id
+  /// is ended only on the server that gave it.
+  Future<String> _serverOf(my.MySQLConnection connection) async {
+    if (!_serverQueryFound) {
+      for (final query in [
+        'SELECT @@server_uuid AS s',
+        'SELECT @@server_uid AS s',
+      ]) {
+        try {
+          await connection.execute(query);
+          _serverQuery = query;
+          break;
+        } on MySQLServerException {
+          // Unknown system variable: the other one, or none.
+        }
+      }
+      _serverQueryFound = true;
+    }
+    final query = _serverQuery;
+    if (query == null) {
+      return _noTag;
+    }
+    final value = (await connection.execute(query)).rows.firstOrNull
+        ?.assoc()['s'];
+    return value == null || '$value'.isEmpty ? _noTag : '$value';
   }
 
   /// How far apart two reads of the server's start of one run may be
@@ -815,54 +901,101 @@ final class MySqlDriver
     }
   }
 
-  /// The sessions of the open connections: `<id>:<server start>:<user>`,
-  /// the connection id, when the server started (Unix seconds) and the
-  /// user.
+  /// The sessions of the open connections:
+  /// `<id>:<server>:<server start>:<tag>:<user>`, the connection id, the
+  /// server's `@@server_uuid` (MariaDB: `@@server_uid`), when it started
+  /// (Unix seconds), the connection's tag ([sessionTagAttribute], `-` when
+  /// the server does not show it) and the user as the process list shows
+  /// it (`service@tenant` for that user, whatever the host).
   @override
   List<String> sessionIds() => [
     for (final entry in _sessions.entries)
       if (entry.key.connected) entry.value,
   ];
 
-  /// `KILL CONNECTION` of the session [id] ([sessionIds]), from another
-  /// connection of the pool, only while it is still that session: the
-  /// server has not restarted since (a restart gives the ids again from
-  /// the start) and a connection of that user has the id. `false` for an
-  /// id the server does not know, or that names another session.
+  /// `KILL CONNECTION` of the session [id] ([sessionIds]), only while it is
+  /// still that session. The checks and the `KILL` run on one connection of
+  /// the pool, held from the first check to the `KILL`, and the server's
+  /// identity is read on it right before the `KILL`:
+  ///
+  /// - a connection of the same user holds the id;
+  /// - with a tag, that connection carries it
+  ///   (`performance_schema.session_account_connect_attrs`); without one
+  ///   (performance_schema off, MariaDB's default), the server has not
+  ///   restarted since (a restart gives the ids again from 1);
+  /// - the server is the one that gave the id.
+  ///
+  /// `false` for an id the server does not know, or that names another
+  /// session. A pooler in between (ProxySQL, MaxScale) can hand the
+  /// connection to another client while it keeps its id: set
+  /// `DB_TERMINATE_ORPHANED_SESSIONS=false` there.
   @override
-  Future<bool> terminateSession(String id) async {
+  Future<bool> terminateSession(String id, {bool Function()? proceed}) async {
     final parts = id.split(':');
-    final connectionId = int.tryParse(parts.first);
-    final boot = parts.length < 3 ? null : int.tryParse(parts[1]);
+    if (parts.length < 5) {
+      return false;
+    }
+    final connectionId = int.tryParse(parts[0]);
+    final server = parts[1];
+    final boot = int.tryParse(parts[2]);
+    final tag = parts[3];
+    final user = parts.skip(4).join(':');
     if (connectionId == null || boot == null) {
       return false;
     }
-    final user = parts.skip(2).join(':');
-    final rows = await select(
-      'SELECT UNIX_TIMESTAMP() AS now, (SELECT USER FROM '
-      'information_schema.PROCESSLIST WHERE ID = ?) AS user',
-      [connectionId],
-    );
-    final holder = rows.first['user'];
-    if (holder == null || '$holder' != user) {
-      return false;
-    }
-    final status = await select("SHOW GLOBAL STATUS LIKE 'Uptime'");
-    final started =
-        int.parse('${rows.first['now']}') -
-        int.parse('${status.first['Value']}');
-    if ((started - boot).abs() > _serverStartSlack) {
-      return false;
-    }
-    try {
-      await execute('KILL CONNECTION $connectionId');
-      return true;
-    } on MySQLServerException catch (error) {
-      if (error.errorCode == 1094) {
+    final kill = 'KILL CONNECTION $connectionId';
+    return _withConnection((connection) async {
+      if (proceed != null && !proceed()) {
         return false;
       }
-      rethrow;
-    }
+      final executor = _executor(connection);
+      final rows = await executor.select(
+        'SELECT UNIX_TIMESTAMP() AS now, (SELECT USER FROM '
+        'information_schema.PROCESSLIST WHERE ID = ?) AS user',
+        [connectionId],
+      );
+      final holder = rows.first['user'];
+      if (holder == null || '$holder' != user) {
+        return false;
+      }
+      if (tag != _noTag) {
+        final shown = await executor.select(
+          'SELECT ATTR_VALUE AS v FROM '
+          'performance_schema.session_account_connect_attrs WHERE '
+          'PROCESSLIST_ID = ? AND ATTR_NAME = ?',
+          [connectionId, sessionTagAttribute],
+        );
+        if (shown.firstOrNull?['v'] != tag) {
+          return false;
+        }
+      } else {
+        final status = await executor.select(
+          "SHOW GLOBAL STATUS LIKE 'Uptime'",
+        );
+        final started =
+            int.parse('${rows.first['now']}') -
+            int.parse('${status.first['Value']}');
+        if ((started - boot).abs() > _serverStartSlack) {
+          return false;
+        }
+      }
+      // The same server, read on this connection right before the KILL.
+      if (await _serverOf(connection) != server) {
+        return false;
+      }
+      if (proceed != null && !proceed()) {
+        return false;
+      }
+      try {
+        await executor.execute(kill);
+        return true;
+      } on MySQLServerException catch (error) {
+        if (error.errorCode == 1094) {
+          return false;
+        }
+        rethrow;
+      }
+    }, sql: kill);
   }
 
   @override
@@ -967,6 +1100,7 @@ final class MySqlDriver
       allowPublicKeyRetrieval: !secure,
       timeZone: sessionTimeZone,
       onConnectionOpen: _configure,
+      connectAttributes: _connectAttributes,
       autoPreparedStatementCacheCapacity: statementCacheSize,
     );
     _opening = pool;

@@ -92,7 +92,11 @@ abstract interface class SessionTerminatingDriver implements DatabaseDriver {
   /// that session. `false` when the server knows no such session, or the id
   /// names another one now; throws [SessionReassignedException] when the
   /// session now serves another client, or when the user may not end it.
-  Future<bool> terminateSession(String id);
+  ///
+  /// [proceed], when given, is asked once a connection to run on has been
+  /// acquired, right before the session is ended: `false` ends nothing and
+  /// returns `false` (its caller gave up, or is closing).
+  Future<bool> terminateSession(String id, {bool Function()? proceed});
 }
 
 /// Thrown by [SessionTerminatingDriver.terminateSession] when the id

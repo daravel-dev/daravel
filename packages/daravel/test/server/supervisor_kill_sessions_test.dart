@@ -79,7 +79,7 @@ final class _HeldDriver implements SessionTerminatingDriver {
   ];
 
   @override
-  Future<bool> terminateSession(String id) async {
+  Future<bool> terminateSession(String id, {bool Function()? proceed}) async {
     terminated.add('$name $id');
     return true;
   }
@@ -212,6 +212,31 @@ Application servedApp() => _base()
     })
     .create();
 
+/// As [servedApp], with `DB_TERMINATE_ORPHANED_SESSIONS=false`.
+Application servedWithoutEndingApp() => _base()
+    .withEnv(const {
+      'APP_ENV': 'testing',
+      'SHUTDOWN_TIMEOUT': '500ms',
+      'DB_TERMINATE_ORPHANED_SESSIONS': 'false',
+    })
+    .withSupervisorHook((_, supervisor) {
+      hooked = supervisor;
+      return null;
+    })
+    .create();
+
+/// Opens the connection while it boots and holds it: the worker is ready,
+/// and is killed at the stop.
+final class _HoldingBoot extends ServiceProvider {
+  @override
+  Future<void> boot(Container container) async {
+    await container.make<DatabaseManager>().connection();
+    _HeldDriver.current!.hold();
+  }
+}
+
+Application holdingApp() => _base().withProviders([_HoldingBoot()]).create();
+
 /// Opens the SQLite file while it boots, then never finishes booting.
 final class _HangingLiteBoot extends ServiceProvider {
   @override
@@ -320,8 +345,8 @@ void main() {
     expect(
       log.records.map((r) => r.message),
       contains(
-        'Worker 0 killed after its drain timed out: ended 1 of its 1 '
-        'database session(s).',
+        'Worker 0 killed after its drain timed out: termination requested '
+        'for 1 of its 1 database session(s).',
       ),
     );
     expect(
@@ -430,7 +455,9 @@ void main() {
     await reported();
     await supervisor.rollingRestart();
     await until(
-      () => log.records.any((r) => r.message.contains('ended 0 of its 1')),
+      () => log.records.any(
+        (r) => r.message.contains('requested for 0 of its 1'),
+      ),
       'the result',
     );
     expect(
@@ -513,15 +540,16 @@ void main() {
     await reported();
     await supervisor.rollingRestart();
     await until(
-      () => log.records.any((r) => r.message.contains('nothing can end them')),
+      () => log.records.any((r) => r.message.contains('nothing ends them')),
       'the warning',
     );
     expect(
       log.records.map((r) => r.message),
       contains(
         'Worker 0 killed after its drain timed out with 1 database '
-        'session(s) open; nothing can end them, so their transactions and '
-        'locks stay until the process exits.',
+        'session(s) open; nothing ends them (no terminateSession; serveWith '
+        'gives none with DB_TERMINATE_ORPHANED_SESSIONS=false), so their '
+        'transactions and locks stay until the process exits.',
       ),
     );
   }, timeout: const Timeout(Duration(minutes: 1)));
@@ -627,7 +655,9 @@ void main() {
     await reported();
     await supervisor.rollingRestart();
     await until(
-      () => log.records.any((r) => r.message.contains('ended 0 of its 3')),
+      () => log.records.any(
+        (r) => r.message.contains('requested for 0 of its 3'),
+      ),
       'the result',
     );
     expect(asked, hasLength(1));
@@ -641,7 +671,8 @@ void main() {
   }, timeout: const Timeout(Duration(minutes: 1)));
 
   test('a session that changed hands (a pooler in between) is not ended: '
-      'one warning, and the others of its connection are not tried', () async {
+      'one warning, and no session of that connection is tried again, '
+      'from this worker or a later one', () async {
     final asked = <String>[];
     final supervisor = makeSupervisor(
       terminate: (connection, id) async {
@@ -653,20 +684,36 @@ void main() {
     request('/many');
     await reported();
     await supervisor.rollingRestart();
-    await until(
-      () => log.records.any((r) => r.message.contains('ended 0 of its 3')),
-      'the result',
-    );
+    bool results(int n) =>
+        log.records
+            .where(
+              (r) => r.message.endsWith(
+                'termination requested for 0 of its 3 database session(s) '
+                '(3 left behind a pooler).',
+              ),
+            )
+            .length >=
+        n;
+    await until(() => results(1), 'the result');
+    expect(asked, hasLength(1));
+
+    // The replacement holds sessions of the same connection: none is tried.
+    await readyAgain();
+    request('/many');
+    await reported();
+    await supervisor.rollingRestart();
+    await until(() => results(2), 'the second result');
     expect(asked, hasLength(1));
     expect(
       log.records
-          .where((r) => r.message.contains('pooler'))
+          .where((r) => r.message.contains('pooler such as'))
           .map((r) => r.message),
       [
         'Worker 0: session ${asked.single} of connection held now serves '
             'another client (another client has it now): a pooler such as '
-            'PgBouncer seems to be in between, so its 3 remaining '
-            'session(s) are left.',
+            'PgBouncer in transaction mode seems to be in between, so no '
+            'session of connection held is ended from now on. Set '
+            'DB_TERMINATE_ORPHANED_SESSIONS=false behind such a pooler.',
       ],
     );
     expect(
@@ -675,5 +722,51 @@ void main() {
       ),
       isEmpty,
     );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('the sessions of one connection name are ended one at a time across '
+      'workers killed at once', () async {
+    var inFlight = 0;
+    var most = 0;
+    final supervisor = Supervisor(
+      holdingApp,
+      ServeOptions(
+        host: '127.0.0.1',
+        port: port,
+        isolates: 2,
+        handleSignals: false,
+        shutdownTimeout: const Duration(milliseconds: 500),
+        readyTimeout: const Duration(seconds: 60),
+      ),
+      logger: Logger(handlers: [log]),
+      terminateSession: (connection, id) async {
+        most = max(most, ++inFlight);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        inFlight--;
+        ended.add('$connection $id');
+        return true;
+      },
+    );
+    addTearDown(supervisor.stop);
+    await supervisor.start();
+    await reported();
+    await supervisor.stop();
+    expect(ended, hasLength(2), reason: 'both workers held one');
+    expect(most, 1);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('serveWith with DB_TERMINATE_ORPHANED_SESSIONS=false gives the '
+      'supervisor nothing to end sessions with', () async {
+    hooked = null;
+    final served = Application.serveWith(
+      servedWithoutEndingApp,
+      host: '127.0.0.1',
+      port: port,
+      isolates: 2,
+    );
+    await until(() => hooked != null, 'the supervisor');
+    expect(hooked!.terminateSession, isNull);
+    await hooked!.stop();
+    expect(await served, 0);
   }, timeout: const Timeout(Duration(minutes: 1)));
 }

@@ -87,6 +87,11 @@ class MySQLConnectionPool {
   final int maxErrorCount;
   final String? timeZone;
   final FutureOr<void> Function(MySQLConnection conn)? onConnectionOpen;
+
+  /// The connection attributes of each new connection, asked once per
+  /// connection (see `connectAttributes` in
+  /// [MySQLConnection.createConnection]).
+  final Map<String, String> Function()? connectAttributes;
   final MySQLPoolRetryOptions retryOptions;
   final int autoPreparedStatementCacheCapacity;
   final ZeroDateBehavior zeroDateBehavior;
@@ -137,6 +142,7 @@ class MySQLConnectionPool {
     this.maxErrorCount = 64,
     this.timeZone,
     this.onConnectionOpen,
+    this.connectAttributes,
     this.retryOptions = const MySQLPoolRetryOptions(),
     this.autoPreparedStatementCacheCapacity = 32,
     this.zeroDateBehavior = ZeroDateBehavior.convertToNull,
@@ -316,6 +322,7 @@ class MySQLConnectionPool {
         serverPublicKey: serverPublicKey,
         autoPreparedStatementCacheCapacity: autoPreparedStatementCacheCapacity,
         zeroDateBehavior: zeroDateBehavior,
+        connectAttributes: connectAttributes?.call() ?? const {},
       );
 
       if (closes != _closes) {

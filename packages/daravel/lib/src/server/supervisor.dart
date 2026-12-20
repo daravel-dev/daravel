@@ -267,12 +267,14 @@ final class Supervisor {
   /// interval before the kill is not known, nor is a SQLite file's lock,
   /// which only a process restart releases.
   ///
-  /// The sessions of one database are ended one after another: one that
-  /// is not ended within 5 seconds leaves the others, and one that now
-  /// serves another client ([SessionReassignedException]: a pooler in
-  /// between) leaves them with a warning. The driver ends an id only while
-  /// it still names the session reported. [done] completes once they are
-  /// over.
+  /// The sessions of one connection name are ended one after another,
+  /// also across workers killed at once: one that is not ended within 5
+  /// seconds leaves the others, and one that now serves another client
+  /// ([SessionReassignedException]: a pooler in between) leaves them with
+  /// a warning, and no session of that connection is ended for the rest of
+  /// this supervisor's life. The driver ends an id only while it still
+  /// names the session reported. [done] completes once they are over.
+  /// `serveWith` gives none with `DB_TERMINATE_ORPHANED_SESSIONS=false`.
   final Future<bool> Function(String connection, String id)? terminateSession;
 
   /// How often a worker reports its sessions when they change.
@@ -895,30 +897,42 @@ final class Supervisor {
     if (terminate == null) {
       logger.warning(
         'Worker ${worker.index} $why with $count database session(s) open; '
-        'nothing can end them, so their transactions and locks stay until '
-        'the process exits.',
+        'nothing ends them (no terminateSession; serveWith gives none with '
+        'DB_TERMINATE_ORPHANED_SESSIONS=false), so their transactions and '
+        'locks stay until the process exits.',
       );
       return;
     }
-    // One connection at a time per database, so that ending them takes
-    // one connection of each, and the databases at once. A session that is
-    // not ended in time, or that changed hands, leaves the others of its
-    // connection: the server does not answer, or a pooler is in between.
-    var ended = 0;
+    // One session at a time per connection name, across workers (two
+    // killed at once queue on the name), so that ending them takes one
+    // connection of each database, and the databases at once. A session
+    // that is not ended in time leaves the others of its connection: the
+    // server does not answer.
+    var requested = 0;
+    var skipped = 0;
     await Future.wait<void>([
       for (final MapEntry(key: connection, value: ids) in sessions.entries)
-        Future(() async {
+        _onConnection(connection, () async {
           for (final (i, id) in ids.indexed) {
+            if (_reassigned.contains(connection)) {
+              // A pooler is in between: nothing more is ended on it.
+              skipped += ids.length - i;
+              return;
+            }
             try {
               if (await terminate(connection, id).timeout(_terminateTimeout)) {
-                ended++;
+                requested++;
               }
             } on SessionReassignedException catch (error) {
+              _reassigned.add(connection);
+              skipped += ids.length - i;
               logger.warning(
                 'Worker ${worker.index}: session $id of connection '
                 '$connection now serves another client (${error.message}): '
-                'a pooler such as PgBouncer seems to be in between, so its '
-                '${ids.length - i} remaining session(s) are left.',
+                'a pooler such as PgBouncer in transaction mode seems to be '
+                'in between, so no session of connection $connection is '
+                'ended from now on. Set DB_TERMINATE_ORPHANED_SESSIONS=false '
+                'behind such a pooler.',
               );
               return;
             } on TimeoutException {
@@ -945,9 +959,36 @@ final class Supervisor {
         }),
     ]);
     logger.info(
-      'Worker ${worker.index} $why: ended $ended of its $count database '
-      'session(s).',
+      'Worker ${worker.index} $why: termination requested for $requested of '
+      'its $count database session(s)'
+      '${skipped == 0 ? '' : ' ($skipped left behind a pooler)'}.',
     );
+  }
+
+  /// The connection names on which a session changed hands
+  /// ([SessionReassignedException]): a pooler is in between, and no
+  /// session of theirs is ended for the rest of this supervisor's life.
+  final Set<String> _reassigned = <String>{};
+
+  /// The last session ending queued on each connection name ([_onConnection]).
+  final Map<String, Future<void>> _endings = <String, Future<void>>{};
+
+  /// Runs [body] after the endings already queued on [connection], from
+  /// any worker: one session of a database is ended at a time.
+  Future<void> _onConnection(String connection, Future<void> Function() body) {
+    final previous = _endings[connection] ?? Future<void>.value();
+    final next = previous.then((_) => body());
+    // The queue goes on after a failure; the failure is the caller's.
+    final queued = next.then<void>((_) {}, onError: (Object _) {});
+    _endings[connection] = queued;
+    unawaited(
+      queued.whenComplete(() {
+        if (identical(_endings[connection], queued)) {
+          _endings.remove(connection);
+        }
+      }),
+    );
+    return next;
   }
 
   void _checkAllStopped() {

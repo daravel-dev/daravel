@@ -131,6 +131,17 @@ class MySQLConnection {
   int _autoPreparedCacheEvictions = 0;
   int _preparesSent = 0;
 
+  Map<String, String> _connectAttributes = const {};
+
+  /// The connection attributes given to [createConnection], sent in the
+  /// handshake when the server takes them (`CLIENT_CONNECT_ATTRS`).
+  Map<String, String> get connectAttributes => _connectAttributes;
+
+  /// Whether the server takes connection attributes.
+  bool get _sendsAttributes =>
+      _connectAttributes.isNotEmpty &&
+      _serverCapabilities & mysqlCapFlagClientConnectAttrs != 0;
+
   SecurityContext? _securityContext;
   bool Function(X509Certificate certificate)? _onBadCertificate;
   bool _verifyServerCertificate = true;
@@ -235,6 +246,7 @@ class MySQLConnection {
     bool queueConcurrentCalls = true,
     ZeroDateBehavior zeroDateBehavior = ZeroDateBehavior.convertToNull,
     Duration? socketTimeout,
+    Map<String, String> connectAttributes = const {},
   }) async {
     if (autoPreparedStatementCacheCapacity < 1) {
       throw ArgumentError.value(
@@ -279,6 +291,7 @@ class MySQLConnection {
     client._socketTimeout = socketTimeout;
     client._host = host;
     client._port = port;
+    client._connectAttributes = Map.unmodifiable(connectAttributes);
 
     return client;
   }
@@ -806,6 +819,7 @@ class MySQLConnection {
     final responsePayload = MySQLPacketSSLRequest.createDefault(
       initialHandshakePayload: payload,
       connectWithDB: _databaseName != null,
+      connectAttributes: _sendsAttributes,
     );
 
     final responsePacket = MySQLPacket(
@@ -897,6 +911,9 @@ class MySQLConnection {
           );
 
     responsePayload.database = _databaseName;
+    if (_sendsAttributes) {
+      responsePayload.connectAttributes = _connectAttributes;
+    }
 
     final responsePacket = MySQLPacket(
       payload: responsePayload,
