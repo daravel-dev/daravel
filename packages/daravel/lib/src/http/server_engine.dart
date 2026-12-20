@@ -81,10 +81,15 @@ final class ServeOptions {
   /// Render, Fly.io and Heroku is used, and the host then defaults to
   /// `0.0.0.0` so the platform can reach the server (`APP_HOST` still
   /// wins). Otherwise the defaults are `127.0.0.1:8000`.
+  ///
+  /// [handleSignals] is not read from the environment: a server that a
+  /// command starts beside its own work, such as Horizon's dashboard, passes
+  /// `false` and keeps the limits `serve` applies.
   factory ServeOptions.fromEnv(
     Env env, {
     String? host,
     int? port,
+    bool handleSignals = true,
     int? isolates,
     bool? embedQueue,
     bool? embedScheduler,
@@ -162,6 +167,7 @@ final class ServeOptions {
       ),
       maxHeaders: _limitFromEnv(env, 'HTTP_MAX_HEADERS', defaultMaxHeaders),
       accessLog: env.boolean('HTTP_ACCESS_LOG', true),
+      handleSignals: handleSignals,
     );
   }
 

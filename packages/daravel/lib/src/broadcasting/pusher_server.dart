@@ -234,7 +234,17 @@ final class PusherServer {
 
   /// Serves one client connection until it closes.
   Future<void> connect(WebSocket socket, Request request, String appKey) async {
-    final app = await apps.byKey(appKey);
+    final BroadcastApp? app;
+    try {
+      app = await apps.byKey(appKey);
+    } on BroadcastAppRefused {
+      // Its settings are refused (a `reverb_apps` row that cannot work):
+      // the provider reported it. 4100, so the client comes back after a
+      // backoff once the row is corrected; it costs no query meanwhile.
+      socket.add(_error(4100, _refusedApp));
+      await socket.close(4100, 'Application unavailable');
+      return;
+    }
     if (app == null) {
       socket.add(_error(4001, 'Application does not exist'));
       await socket.close();
@@ -375,6 +385,12 @@ final class PusherServer {
     'data': jsonEncode({'code': code, 'message': message}),
   });
 
+  /// What a client (closed with 4100) or a caller of the HTTP API (403) is
+  /// told about an application whose settings the [apps] provider refuses
+  /// ([BroadcastAppRefused]).
+  static const String _refusedApp =
+      'Application unavailable: its settings are refused (see the server log)';
+
   // ---------------------------------------------------------------------
   // The HTTP API (`/apps/{id}/...`), signed with the app secret.
 
@@ -384,7 +400,12 @@ final class PusherServer {
     Request request,
     String appId,
   ) async {
-    final app = await apps.byId(appId);
+    final BroadcastApp? app;
+    try {
+      app = await apps.byId(appId);
+    } on BroadcastAppRefused {
+      return (null, Response.json({'message': _refusedApp}, status: 403));
+    }
     if (app == null) {
       return (
         null,
@@ -441,11 +462,17 @@ final class PusherServer {
     if (channels.any(_scopedName)) {
       return _invalid('Channel names cannot contain ":".');
     }
+    // A number here was a TypeError, answered 500; a newline split the
+    // envelope.
+    final socketId = body?['socket_id'];
+    if (!_socketIdOrNone(socketId)) {
+      return _invalid('socket_id must be a socket id such as "123.456".');
+    }
     await publish(
       name,
       channels,
       data,
-      exceptSocket: body?['socket_id'] as String?,
+      exceptSocket: socketId as String?,
       app: app,
     );
     return Response.json(<String, Object?>{});
@@ -466,10 +493,12 @@ final class PusherServer {
               item['name'] is! String ||
               item['data'] is! String ||
               item['channel'] is! String ||
-              _scopedName(item['channel']! as String),
+              _scopedName(item['channel']! as String) ||
+              !_socketIdOrNone(item['socket_id']),
         )) {
       return _invalid(
-        'Each batch item needs name, data and a channel without ":".',
+        'Each batch item needs name, data and a channel without ":" '
+        '(and socket_id, when given, a socket id such as "123.456").',
       );
     }
     for (final item in batch.cast<Map<String, Object?>>()) {
@@ -554,6 +583,12 @@ final class PusherServer {
 
   static Response _invalid(String message) =>
       Response.json({'message': message}, status: 422);
+
+  /// Null, or a socket id as Pusher writes them (`\d+\.\d+`).
+  static bool _socketIdOrNone(Object? value) =>
+      value == null || (value is String && _socketId.hasMatch(value));
+
+  static final RegExp _socketId = RegExp(r'^\d+\.\d+$');
 }
 
 /// The coordinator's `ChannelMembershipService`: one server, every isolate.
@@ -645,9 +680,9 @@ final class _Connection {
       send(PusherServer._error(code, message));
 
   Future<void> receive(Object? message) async {
-    _server.observer
-      ..received(_app.id)
-      ..frame(_app.id, id, 'in', message);
+    // Counted as it arrives; shown to observers (the `--debug` log decodes
+    // it) only once it is within the rate limit and the size limit.
+    _server.observer.received(_app.id);
     if (!_withinRateLimit()) {
       _server._rejected('rate_limit', _app);
       _error(4301, 'Rate limit exceeded');
@@ -662,6 +697,7 @@ final class _Connection {
         (message.length * 3 > max && utf8.encode(message).length > max)) {
       return _error(4200, 'Invalid message format');
     }
+    _server.observer.frame(_app.id, id, 'in', message);
     final Map<String, Object?> payload;
     try {
       final decoded = jsonDecode(message);
@@ -705,11 +741,15 @@ final class _Connection {
             'Too many channels on this connection (at most $most)',
           );
         }
-        await _subscribe(
-          channel,
-          data['auth'] as String?,
-          data['channel_data'] as String?,
-        );
+        // Strings or nothing: a number here was a TypeError that closed
+        // the connection (4200, reconnect) instead of refusing the frame.
+        final auth = data['auth'];
+        final channelData = data['channel_data'];
+        if ((auth != null && auth is! String) ||
+            (channelData != null && channelData is! String)) {
+          return _error(4200, 'Invalid message format');
+        }
+        await _subscribe(channel, auth as String?, channelData as String?);
       case 'pusher:unsubscribe':
         final channel = data['channel'];
         if (channel is String) {
@@ -812,20 +852,33 @@ final class _Connection {
       userInfo = member?['user_info'];
     }
     final topic = _topic(channel);
+    BroadcastSubscription? created;
     if (!_subscriptions.containsKey(channel)) {
       // Listening first, so nothing published from here on is missed;
       // what arrives before subscription_succeeded waits for it.
       _early[channel] = [];
-      final subscription = await _server._broadcaster.subscribe(topic);
-      subscription.messages.listen((envelope) {
-        final newline = envelope.indexOf('\n');
-        // `<except>\n<frame>`: not to the connection that sent it.
-        if (envelope.substring(0, newline) != id) {
-          _deliver(channel, envelope.substring(newline + 1));
-        }
-      });
+      final subscription = created = await _server._broadcaster.subscribe(
+        topic,
+      );
+      subscription.messages.listen(
+        (envelope) {
+          final newline = envelope.indexOf('\n');
+          // `<except>\n<frame>`, as PusherServer._send publishes it;
+          // anything else on the topic is not a frame for clients.
+          if (newline < 0) {
+            return;
+          }
+          // Not to the connection that sent it.
+          if (envelope.substring(0, newline) != id) {
+            _deliver(channel, envelope.substring(newline + 1));
+          }
+        },
+        onError: (Object error) => _server.onError?.call(
+          'Connection $id lost a message on $channel',
+          error,
+        ),
+      );
       _subscriptions[channel] = subscription;
-      _server.observer.subscribed(_app.id, channel);
     }
     final Map<Object?, Object?> joined;
     try {
@@ -840,7 +893,32 @@ final class _Connection {
               as Map;
     } on Object {
       _early.remove(channel); // nothing to wait for any more
+      if (created != null) {
+        // Not subscribed: the channel is not this connection's to leave
+        // on close, nor counted. The join may still have reached the
+        // shared state (a reply that timed out), so leave it there.
+        _subscriptions.remove(channel);
+        _members.remove(channel);
+        // As close(): a leave that fails is tried once more, then
+        // reported, so a join that landed late leaves no member behind.
+        try {
+          await created.cancel();
+          await _leave(channel);
+        } on Object {
+          try {
+            await _leave(channel);
+          } on Object catch (error) {
+            _server.onError?.call(
+              'Connection $id could not leave $channel',
+              error,
+            );
+          }
+        }
+      }
       rethrow;
+    }
+    if (created != null) {
+      _server.observer.subscribed(_app.id, channel);
     }
     final members = joined['members'] as Map?;
     send(
@@ -936,12 +1014,33 @@ final class _Connection {
         !(channel.startsWith('private-') || channel.startsWith('presence-'))) {
       return;
     }
+    // Refused, the connection kept: JSON could not write it back, which
+    // closed the connection.
+    if (!_writable(payload['data'])) {
+      return _error(4200, 'Invalid message format');
+    }
     await _server._send(_topic(channel), {
       'event': event,
       'channel': channel,
       'data': payload['data'],
     }, id);
   }
+
+  /// How deep the `data` of a client event may nest.
+  static const int _maxDataDepth = 32;
+
+  /// Whether [value], decoded from a client's frame, can be written as
+  /// JSON again: no number JSON cannot write (`1e999` decodes to
+  /// infinity), and at most [_maxDataDepth] levels deep (jsonEncode
+  /// recurses).
+  static bool _writable(Object? value, [int depth = 0]) => switch (value) {
+    final double number => number.isFinite,
+    final Map<String, Object?> map =>
+      depth < _maxDataDepth && map.values.every((v) => _writable(v, depth + 1)),
+    final List<Object?> list =>
+      depth < _maxDataDepth && list.every((v) => _writable(v, depth + 1)),
+    _ => true,
+  };
 
   /// Leaves every channel, each on its own: a `leave` that fails (the
   /// coordinator timed out) is tried once more and then reported, and

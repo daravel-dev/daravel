@@ -122,7 +122,8 @@ abstract final class WebSocketGuardStats {
   }
 
   /// [length] bytes were read from a client after this side started
-  /// closing or its session ended (bounded, then the socket destroyed).
+  /// closing or its session ended (bounded: past it reading stops, and the
+  /// grace destroys the socket).
   static void readWhileEnding(int length) {
     _readWhileEnding += length;
   }

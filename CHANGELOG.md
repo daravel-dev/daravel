@@ -7,9 +7,9 @@ All notable changes to the published Daravel packages (`daravel`, `daravel_test`
 `daravel_teorion`, `daravel_livekit`, `daravel_google`, `daravel_teobiefy`,
 `daravel_s3`, `daravel_scout`, `daravel_session`, `daravel_mcp`,
 `daravel_horizon`, `daravel_reverb`, `daravel_reverb_client`,
-`daravel_lints_plugin`, `dartisan_cli`). Versions follow SemVer: breaking changes to the Dart API
-wait for a new major version, and Laravel-facing formats change only to
-match Laravel more closely.
+`daravel_lints_plugin`, `dartisan_cli`). Daravel stays on 1.x: a patch release never breaks
+existing code, a breaking change to the Dart API comes only in a minor release with a Breaking
+upgrade note, and Laravel-facing formats change only to match Laravel more closely.
 
 ## Unreleased
 

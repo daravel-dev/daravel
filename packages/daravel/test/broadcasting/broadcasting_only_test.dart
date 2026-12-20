@@ -210,7 +210,8 @@ void main() {
       PusherFrameLog.mask(established),
       contains(r'\"socket_id\":\"1.2\"'),
     );
-    expect(PusherFrameLog.mask('not json'), 'not json');
+    // Text that is not JSON could hold a secret: only its length shows.
+    expect(PusherFrameLog.mask('not json'), '[not JSON, 8 characters]');
 
     // Secrets nothing should send are masked anywhere in a frame.
     final leaky = PusherFrameLog.mask(
