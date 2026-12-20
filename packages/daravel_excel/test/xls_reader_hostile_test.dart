@@ -450,21 +450,65 @@ void _round3() {
       );
     });
 
-    test('offsets that go back', () async {
-      final stream = _sheetsAt(
-        (at, body) => [at + body, at],
-        count: 2,
-        bodies: 2,
-      );
-      expect(await openError(stream), isA<XlsFormatException>());
-      // In order, the same two sheets read.
-      final ordered = _sheetsAt(
-        (at, body) => [at, at + body],
-        count: 2,
-        bodies: 2,
-      );
-      expect(await openError(ordered), 'read');
+    test('listed in another order than they lie in the stream', () async {
+      // The second sheet's records come first: each sheet ends where the
+      // next one in the stream starts.
+      final a = [...bofRecord(0x10), ...label(0, 0, 'a'), ...eofRecord()];
+      final b = [...bofRecord(0x10), ...label(0, 0, 'b'), ...eofRecord()];
+      final globals =
+          bofRecord(5).length +
+          2 * boundSheet(0, 'First').length +
+          eofRecord().length;
+      final stream = Uint8List.fromList([
+        ...bofRecord(5),
+        ...boundSheet(globals + a.length, 'First'),
+        ...boundSheet(globals, 'Secnd'),
+        ...eofRecord(),
+        ...a,
+        ...b,
+      ]);
+      expect(await _read(compoundFile({'Workbook': stream})), {
+        'First': [
+          [
+            1,
+            ['b'],
+          ],
+        ],
+        'Secnd': [
+          [
+            1,
+            ['a'],
+          ],
+        ],
+      });
     });
+
+    test(
+      'a sheet that runs into the next one: 1,024 BOFs over junk',
+      timeout: const Timeout(Duration(seconds: 30)),
+      () async {
+        const count = XlsReader.maxSheets;
+        final bof = bofRecord(0x10);
+        // Records the reader passes over, 2 MB of them.
+        final junk = record(0x0099, List.filled(1000, 7));
+        for (final eofs in [count, 1]) {
+          final stream = _sheetsAt(
+            (at, _) => [for (var i = 0; i < count; i++) at + i * bof.length],
+            count: count,
+            bodies: 0,
+          );
+          final file = compoundFile({
+            'Workbook': [
+              ...stream,
+              for (var i = 0; i < count; i++) ...bof,
+              for (var i = 0; i < 2000; i++) ...junk,
+              for (var i = 0; i < eofs; i++) ...eofRecord(),
+            ],
+          });
+          await expectLater(_read(file), _format, reason: '$eofs EOF');
+        }
+      },
+    );
 
     test('an offset in the globals or at the end of the stream', () async {
       expect(

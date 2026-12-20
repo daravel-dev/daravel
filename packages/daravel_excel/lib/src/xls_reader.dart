@@ -41,8 +41,9 @@ final class XlsReader {
   /// The workbook's worksheets.
   final List<SheetInfo> sheets;
 
-  /// Where each sheet's records start in [_stream].
-  final Map<SheetInfo, int> _offsets;
+  /// Where each sheet's records start in [_stream], and where they must
+  /// end: where the next sheet in the stream starts, or the stream's end.
+  final Map<SheetInfo, (int, int)> _offsets;
 
   final List<String> _shared;
 
@@ -104,7 +105,7 @@ final class XlsReader {
       );
     }
     final sheets = <SheetInfo>[];
-    final offsets = Map<SheetInfo, int>.identity();
+    final starts = Map<SheetInfo, int>.identity();
     // Every BOUNDSHEET's offset, chart and macro sheets included.
     final positions = <int>[];
     var shared = const <String>[];
@@ -119,7 +120,12 @@ final class XlsReader {
       }
       switch (record.type) {
         case _eof:
-          _checkPositions(positions, record.end, stream.length);
+          final ends = _sheetEnds(positions, record.end, stream.length);
+          final offsets = Map<SheetInfo, (int, int)>.identity()
+            ..addAll({
+              for (final MapEntry(key: sheet, value: start) in starts.entries)
+                sheet: (start, ends[start]!),
+            });
           return XlsReader._(source, stream, sheets, offsets, shared, date1904);
         case _filePass:
           throw UnsupportedSpreadsheetFormatException(
@@ -145,7 +151,7 @@ final class XlsReader {
           if (kind == 0) {
             final sheet = SheetInfo(name, name);
             sheets.add(sheet);
-            offsets[sheet] = position;
+            starts[sheet] = position;
           }
         case _sst:
           shared = _sharedStrings(records, record);
@@ -161,8 +167,8 @@ final class XlsReader {
   /// row that holds a cell or a row record, as an `.xlsx` lists its
   /// rows, with `null` for empty cells.
   Stream<SheetRow> rows(SheetInfo sheet) async* {
-    final offset = _offsets[sheet];
-    if (offset == null) {
+    final bounds = _offsets[sheet];
+    if (bounds == null) {
       throw ArgumentError.value(
         sheet.name,
         'sheet',
@@ -170,6 +176,7 @@ final class XlsReader {
             'workbook',
       );
     }
+    final (offset, end) = bounds;
     final records = _Records(_stream);
     final bof = records.next(offset);
     if (bof == null || bof.type != _bof) {
@@ -219,10 +226,14 @@ final class XlsReader {
     // own EOF.
     var depth = 0;
     while (true) {
+      // Not past the next sheet: a sheet read to the end of the stream
+      // for each of a thousand BOFs would read it a thousand times. (A
+      // record at the bound, or a BOF across it, ends past it too.)
       final record = records.next(at);
-      if (record == null) {
+      if (record == null || record.end > end) {
         throw XlsFormatException(
-          'The sheet "${sheet.name}" ends without an EOF record.',
+          'The sheet "${sheet.name}" ends without an EOF record before the '
+          'next sheet.',
         );
       }
       at = record.end;
@@ -366,21 +377,32 @@ final class XlsReader {
     return null;
   }
 
-  /// Refuses the sheets' [positions] unless each starts past the globals
-  /// (which end at [globalsEnd]), before the end of the stream ([end]),
-  /// and after the one before: sheets that share their records would be
-  /// read again for each.
-  static void _checkPositions(List<int> positions, int globalsEnd, int end) {
-    var last = globalsEnd - 1;
-    for (final position in positions) {
-      if (position <= last || position >= end) {
+  /// Where the sheet starting at each of [positions] must end: where the
+  /// next one in the stream starts, or at [end], the stream's. Refuses them
+  /// unless each starts past the globals (which end at [globalsEnd]) and
+  /// before [end], and no two at the same place: sheets that share their
+  /// records would be read again for each. They may be listed in another
+  /// order than they lie in.
+  static Map<int, int> _sheetEnds(
+    List<int> positions,
+    int globalsEnd,
+    int end,
+  ) {
+    final sorted = [...positions]..sort();
+    final ends = <int, int>{};
+    for (var i = 0; i < sorted.length; i++) {
+      final position = sorted[i];
+      if (position < globalsEnd ||
+          position >= end ||
+          (i > 0 && sorted[i - 1] == position)) {
         throw XlsFormatException(
-          'A sheet starts at $position: not after the workbook globals and '
-          'the sheet before it, within the stream of $end bytes.',
+          'A sheet starts at $position: not after the workbook globals, '
+          'within the stream of $end bytes, apart from the other sheets.',
         );
       }
-      last = position;
+      ends[position] = i + 1 < sorted.length ? sorted[i + 1] : end;
     }
+    return ends;
   }
 
   static void _need(_Record record, int length) {
