@@ -52,6 +52,54 @@ void main() {
     });
   });
 
+  test('without a storage the changed marks stay bounded: they go with '
+      'the data they mark', () {
+    Clock.fake(DateTime.utc(2026, 12, 21));
+    final recorder = PulseRecorder(worker: 'w0');
+    // Thirty hours of a slow request a minute, never taken.
+    for (var minute = 0; minute < 30 * 60; minute++) {
+      recorder.recordRequest(
+        method: 'GET',
+        route: '/',
+        status: 200,
+        duration: const Duration(seconds: 2),
+        slow: true,
+      );
+      Clock.travel(const Duration(minutes: 1));
+    }
+    recorder.report();
+    expect(recorder.pendingChanges, lessThanOrEqualTo(24 * 60 + 24 * 6 + 2));
+  });
+
+  test("the dashboard's memory and workers are those of the servers still "
+      'running', () {
+    final now = DateTime.utc(2026, 12, 21, 12);
+    Map<String, Object?> report(String worker, int memory, Duration ago) => {
+      'worker': worker,
+      'started_at': 0,
+      'requests_total': 1,
+      'in_flight': 0,
+      'memory_bytes': memory,
+      'reported_at': now.subtract(ago).millisecondsSinceEpoch,
+      'minutes': const <Object?>[],
+      'buckets': const <Object?>[],
+    };
+    final snapshot = PulseSnapshot.build(
+      [
+        report('a-dead', 999, const Duration(minutes: 30)),
+        report('b-live', 5, const Duration(seconds: 3)),
+      ],
+      window: const Duration(hours: 1),
+      now: now,
+      liveSince: now.subtract(const Duration(minutes: 2)),
+    );
+    expect(snapshot['memory_bytes'], 5);
+    expect(
+      [for (final w in snapshot['workers']! as List) (w as Map)['name']],
+      ['b-live'],
+    );
+  });
+
   test('a long server name is shortened to fit the instance column, and '
       'two names stay apart', () {
     final long = 'h' * 300;
@@ -72,6 +120,33 @@ void main() {
   if (mysql != null && mysql.isNotEmpty) {
     group('mysql', () => storageTests(databaseUrl: mysql), tags: 'integration');
   }
+
+  test(
+    'the database storage on SQLite is refused at boot unless allowed',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('daravel_pulse_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final app = Application.configure(basePath: dir.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_DATABASE': '${dir.path}/app.sqlite',
+            'LOG_LEVEL': 'emergency',
+            'PULSE_STORAGE_DRIVER': 'database',
+          })
+          .withPulse()
+          .create();
+      await expectLater(
+        app.boot(),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('SQLite'), contains('PULSE_STORAGE_ALLOW_SQLITE')),
+          ),
+        ),
+      );
+    },
+  );
 
   test('an unknown storage driver is refused at boot', () async {
     final dir = Directory.systemTemp.createTempSync('daravel_pulse_');
@@ -130,6 +205,7 @@ void storageTests({String? databaseUrl}) {
             'DB_URL': databaseUrl,
           'LOG_LEVEL': 'emergency',
           'PULSE_STORAGE_DRIVER': 'database',
+          if (databaseUrl == null) 'PULSE_STORAGE_ALLOW_SQLITE': 'true',
           'PULSE_SLOW_REQUESTS_THRESHOLD': '0',
           'PULSE_SLOW_QUERIES_THRESHOLD': '0',
           ...env,
@@ -492,6 +568,337 @@ void storageTests({String? databaseUrl}) {
       );
     });
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test(
+    'inside a transaction of the application nothing is written: the '
+    'changes are given back, and kept when that transaction rolls back',
+    () async {
+      final app = await server(fresh: true);
+      await app.run(() async {
+        final storage = App.make<PulseStorage>();
+        final recorder = PulseRecorder(worker: 'web-5/isolate')
+          ..recordRequest(
+            method: 'GET',
+            route: '/x',
+            status: 200,
+            duration: Duration.zero,
+            slow: false,
+          );
+        final changes = recorder.takeChanges();
+        await expectLater(
+          DB.transaction(() async {
+            expect(await storage.store(changes), isFalse);
+            throw StateError('rolled back');
+          }),
+          throwsStateError,
+        );
+        recorder.giveBack(changes);
+        expect(await storage.store(recorder.takeChanges()), isTrue);
+        expect(
+          await DB
+              .table('daravel_pulse_minutes')
+              .where('instance', recorder.instance)
+              .count(),
+          1,
+        );
+      });
+    },
+  );
+
+  test('after the stop nothing is written: the publish timer is '
+      'cancelled', () async {
+    late _Counting counting;
+    final app = await server(
+      fresh: true,
+      env: {'PULSE_PUBLISH_SECONDS': '1'},
+      storage: (container) => counting = _Counting(
+        DatabasePulseStorage(container.make<DatabaseManager>()),
+      ),
+    );
+    expect(await get(app, '/api/users/1'), 200);
+    await app.shutdown();
+    apps.remove(app);
+    final atStop = counting.stores;
+    expect(atStop, 1, reason: 'the last write, at the stop');
+    await Future<void>.delayed(const Duration(milliseconds: 1600));
+    expect(counting.stores, atStop);
+    // Nor before a dashboard read.
+    await Pulse.reports(app.container);
+    expect(counting.stores, atStop);
+  });
+
+  test('a dashboard whose storage write hangs still answers', () async {
+    final app = await server(
+      fresh: true,
+      storage: (container) =>
+          _HungWrite(DatabasePulseStorage(container.make<DatabaseManager>())),
+    );
+    expect(await get(app, '/api/users/1'), 200);
+    final watch = Stopwatch()..start();
+    await stats(app);
+    expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('a first write that finds its row made meanwhile by another write '
+      'of its recorder answers false, and does not fail', () async {
+    final app = await server(fresh: true);
+    await app.run(() async {
+      final storage = App.make<PulseStorage>();
+      final recorder = PulseRecorder(worker: 'web-0/isolate')
+        ..recordRequest(
+          method: 'GET',
+          route: '/x',
+          status: 200,
+          duration: Duration.zero,
+          slow: false,
+        );
+      final changes = recorder.takeChanges();
+      var updated = false;
+      var raced = false;
+      final db = App.make<DatabaseManager>();
+      db.listen((QueryExecuted query) {
+        if (!query.sql.contains('daravel_pulse_workers')) {
+          return;
+        }
+        if (query.sql.startsWith('UPDATE')) {
+          updated = true;
+        } else if (updated && !raced && query.sql.startsWith('SELECT')) {
+          // Between "no row" and the insert: the other write's insert.
+          raced = true;
+          // In a savepoint of its own: whichever insert comes second
+          // fails without ending the other.
+          unawaited(
+            db
+                .transaction(
+                  () => db.table('daravel_pulse_workers').insert({
+                    'instance': recorder.instance,
+                    'worker': 'web-0/isolate',
+                    'sequence': 99,
+                    'started_at': 0,
+                    'reported_at': 0,
+                    'requests_total': 0,
+                    'in_flight': 0,
+                  }),
+                )
+                .then<void>((_) {}, onError: (Object _) {}),
+          );
+        }
+      });
+      final stored = await storage.store(changes);
+      expect(raced, isTrue);
+      expect(stored, isA<bool>());
+      expect(
+        await DB
+            .table('daravel_pulse_workers')
+            .where('instance', recorder.instance)
+            .count(),
+        1,
+      );
+    });
+  });
+
+  test('concurrent writes of one recorder keep the newest', () async {
+    final app = await server(fresh: true);
+    await app.run(() async {
+      Clock.fake(DateTime.utc(2026, 12, 21, 9));
+      final storage = App.make<PulseStorage>();
+      final recorder = PulseRecorder(worker: 'web-4/isolate');
+      final takes = <Map<String, Object?>>[];
+      for (var i = 0; i < 16; i++) {
+        recorder.recordRequest(
+          method: 'GET',
+          route: '/x',
+          status: 200,
+          duration: Duration.zero,
+          slow: false,
+        );
+        takes.add(recorder.takeChanges());
+      }
+      expect(await storage.store(takes.first), isTrue);
+      await Future.wait([
+        for (final take in takes.skip(1).toList().reversed) storage.store(take),
+      ]);
+      final minute = await DB
+          .table('daravel_pulse_minutes')
+          .where('instance', recorder.instance)
+          .first();
+      expect(minute!['requests'], 16);
+      final worker = await DB
+          .table('daravel_pulse_workers')
+          .where('instance', recorder.instance)
+          .first();
+      expect('${worker!['sequence']}', '16');
+    });
+  });
+
+  test('a group too long for a TEXT column is shortened, and the rest of '
+      'the write goes in', () async {
+    final app = await server(fresh: true);
+    await app.run(() async {
+      final storage = App.make<PulseStorage>();
+      final recorder = PulseRecorder(worker: 'web-3/isolate')
+        ..recordRequest(
+          method: 'GET',
+          route: '/x',
+          status: 200,
+          duration: const Duration(seconds: 2),
+          slow: true,
+        )
+        ..recordQuery('SELECT 1', 'db', const Duration(seconds: 2));
+      final changes = recorder.takeChanges();
+      final bucket =
+          (changes['buckets']! as List).single as Map<String, Object?>;
+      ((bucket['requests']! as List).single as Map<String, Object?>)['route'] =
+          'é' * 100000;
+      expect(await storage.store(changes), isTrue);
+      final rows = await DB
+          .table('daravel_pulse_entries')
+          .where('instance', recorder.instance)
+          .get();
+      expect(rows, hasLength(2));
+      for (final row in rows) {
+        expect(
+          utf8.encode('${row['data']}').length,
+          lessThanOrEqualTo(DatabasePulseStorage.maxGroupBytes),
+        );
+      }
+    });
+  });
+
+  test('a prune stops when its lease is taken over between pieces, and '
+      'leases run from the time of the prune', () async {
+    final app = await server(fresh: true);
+    await app.run(() async {
+      final db = App.make<DatabaseManager>();
+      final start = DateTime.now().toUtc();
+      Clock.fake(start);
+      final recorder = PulseRecorder(worker: 'web-2/isolate')
+        ..recordRequest(
+          method: 'GET',
+          route: '/x',
+          status: 200,
+          duration: Duration.zero,
+          slow: false,
+        );
+      // Taken now, written ten minutes later.
+      final changes = recorder.takeChanges();
+      Clock.travel(const Duration(minutes: 10));
+      final old = Clock.now().subtract(const Duration(days: 3));
+      await DB.table('daravel_pulse_minutes').insert([
+        for (var i = 0; i < 1200; i++)
+          {
+            'instance': 'gone#2',
+            'minute': old.millisecondsSinceEpoch ~/ 60000 - i,
+            'requests': 1,
+            'errors': 0,
+            'slow': 0,
+            'micros': 1,
+          },
+      ]);
+      var stolen = false;
+      int? leaseUntil;
+      db.listen((QueryExecuted query) {
+        if (!stolen &&
+            query.sql.startsWith('DELETE') &&
+            query.sql.contains('daravel_pulse_minutes') &&
+            RegExp(r'\bid["`]? IN').hasMatch(query.sql)) {
+          stolen = true;
+          unawaited(() async {
+            leaseUntil = int.parse(
+              '${(await DB.table('daravel_pulse_leases').first())!['expires_at']}',
+            );
+            await DB.table('daravel_pulse_leases').update({
+              'holder': 'thief',
+              'expires_at': 1 << 50,
+            });
+          }());
+        }
+      });
+      expect(await App.make<PulseStorage>().store(changes), isTrue);
+      expect(stolen, isTrue);
+      expect(
+        leaseUntil,
+        greaterThanOrEqualTo(Clock.now().millisecondsSinceEpoch),
+        reason: 'a minute from the prune, not from the take',
+      );
+      final left = await DB
+          .table('daravel_pulse_minutes')
+          .where('instance', 'gone#2')
+          .count();
+      expect(left, greaterThan(0), reason: 'the thief prunes the rest');
+      expect(left, lessThan(1200));
+    });
+  });
+
+  test(
+    "the dashboard reads at most maxEntriesPerKind of a card's entries",
+    () async {
+      final app = await server(fresh: true);
+      await app.run(() async {
+        final start = DateTime.now().toUtc().subtract(
+          const Duration(hours: 23),
+        );
+        final recorder = PulseRecorder(worker: 'web-1/isolate');
+        for (var b = 0; b < 138; b++) {
+          Clock.fake(start.add(PulseRecorder.bucket * b));
+          for (var i = 0; i < 50; i++) {
+            recorder.recordQuery('SELECT $i', 'db', const Duration(seconds: 2));
+          }
+        }
+        final storage = App.make<PulseStorage>();
+        expect(await storage.store(recorder.takeChanges()), isTrue);
+        expect(
+          await DB.table('daravel_pulse_entries').count(),
+          greaterThan(DatabasePulseStorage.maxEntriesPerKind),
+        );
+        final reports = await storage.reports(
+          from: Clock.now().subtract(const Duration(hours: 24)),
+        );
+        var entries = 0;
+        for (final report in reports) {
+          for (final bucket in report['buckets']! as List) {
+            entries += ((bucket as Map)['queries'] as List?)?.length ?? 0;
+          }
+        }
+        expect(entries, DatabasePulseStorage.maxEntriesPerKind);
+      });
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
+  test('the migration makes the tables on PULSE_DB_CONNECTION', () async {
+    final app = Application.configure(basePath: dir.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': '${dir.path}/app.sqlite',
+          'LOG_LEVEL': 'emergency',
+          'PULSE_STORAGE_DRIVER': 'database',
+          'PULSE_STORAGE_ALLOW_SQLITE': 'true',
+          'PULSE_DB_CONNECTION': 'pulse',
+        })
+        .withDatabaseConnection(
+          'pulse',
+          (env) => ConnectionConfig(
+            driver: 'sqlite',
+            database: '${dir.path}/pulse.sqlite',
+          ),
+        )
+        .withPulse()
+        .withMigrations(const [CreatePulseTables()])
+        .create();
+    await app.boot();
+    apps.add(app);
+    await app.run(() async {
+      await App.make<Migrator>().run();
+      final db = App.make<DatabaseManager>();
+      final pulse = SchemaBuilder(await db.executor('pulse'));
+      final main = SchemaBuilder(await db.executor());
+      for (final table in CreatePulseTables.tables) {
+        expect(await pulse.hasTable(table), isTrue, reason: table);
+        expect(await main.hasTable(table), isFalse, reason: table);
+      }
+    });
+  });
 }
 
 /// A storage whose first write waits for [hold], counting the writes that
@@ -555,6 +962,38 @@ final class _SkipOnce implements PulseStorage {
     }
     return inner.store(changes);
   }
+
+  @override
+  Future<List<Map<String, Object?>>> reports({required DateTime from}) =>
+      inner.reports(from: from);
+}
+
+/// A storage counting its writes.
+final class _Counting implements PulseStorage {
+  _Counting(this.inner);
+
+  final PulseStorage inner;
+  int stores = 0;
+
+  @override
+  Future<bool> store(Map<String, Object?> changes) {
+    stores++;
+    return inner.store(changes);
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> reports({required DateTime from}) =>
+      inner.reports(from: from);
+}
+
+/// A storage whose writes never end, and whose reads answer.
+final class _HungWrite implements PulseStorage {
+  _HungWrite(this.inner);
+
+  final PulseStorage inner;
+
+  @override
+  Future<bool> store(Map<String, Object?> changes) => Completer<bool>().future;
 
   @override
   Future<List<Map<String, Object?>>> reports({required DateTime from}) =>

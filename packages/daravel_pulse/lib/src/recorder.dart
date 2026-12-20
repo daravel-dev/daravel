@@ -76,6 +76,10 @@ final class PulseRecorder {
   final Set<int> _changedMinutes = <int>{};
   final Set<int> _changedBuckets = <int>{};
 
+  /// How many minutes and buckets are marked as changed, waiting for
+  /// [takeChanges].
+  int get pendingChanges => _changedMinutes.length + _changedBuckets.length;
+
   /// When recording started.
   final DateTime startedAt = Clock.now();
   int _requestsTotal = 0;
@@ -332,6 +336,12 @@ final class PulseRecorder {
         _buckets.firstKey()! + bucket.inMilliseconds <= oldest) {
       _buckets.remove(_buckets.firstKey());
     }
+    // The marks go with what they mark: without a storage nothing takes
+    // them.
+    _changedMinutes.removeWhere((minute) => minute * 60000 < oldest);
+    _changedBuckets.removeWhere(
+      (start) => start + bucket.inMilliseconds <= oldest,
+    );
   }
 
   static String _clip(String text, int max) =>
@@ -421,12 +431,15 @@ abstract final class PulseSnapshot {
   };
 
   /// Merges [reports] over [window] ending at [now]: totals, a 60-point
-  /// series, the top [limit] groups of each kind, and the workers.
+  /// series, the top [limit] groups of each kind, and the workers. With
+  /// [liveSince], the workers and the memory are those of the reports
+  /// made since (the servers running); what the others recorded counts.
   static Map<String, Object?> build(
     Iterable<Map<String, Object?>> reports, {
     required Duration window,
     required DateTime now,
     int limit = 10,
+    DateTime? liveSince,
   }) {
     final end = now.millisecondsSinceEpoch;
     final from = end - window.inMilliseconds;
@@ -442,15 +455,21 @@ abstract final class PulseSnapshot {
     final workers = <Map<String, Object?>>[];
     int? memory;
     for (final report in reports) {
-      workers.add({
-        'name': report['worker'],
-        'started_at': report['started_at'],
-        'requests_total': report['requests_total'],
-        'in_flight': report['in_flight'],
-        'reported_at': report['reported_at'],
-      });
-      // One process: every isolate reports the same resident memory.
-      memory ??= report['memory_bytes'] as int?;
+      final live =
+          liveSince == null ||
+          ((report['reported_at'] as int?) ?? 0) >=
+              liveSince.millisecondsSinceEpoch;
+      if (live) {
+        workers.add({
+          'name': report['worker'],
+          'started_at': report['started_at'],
+          'requests_total': report['requests_total'],
+          'in_flight': report['in_flight'],
+          'reported_at': report['reported_at'],
+        });
+        // One process: every isolate reports the same resident memory.
+        memory ??= report['memory_bytes'] as int?;
+      }
       for (final row in report['minutes']! as List<Object?>) {
         final minute = (row! as List<Object?>).cast<int>();
         final at = minute[0] * 60000;

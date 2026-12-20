@@ -36,7 +36,17 @@ extension PulseApplicationBuilder on ApplicationBuilder {
             final storage = container.resolved<PulseStorage>();
             final recorder = container.resolved<PulseRecorder>();
             if (storage != null && recorder != null) {
-              await Pulse._write(container, recorder, storage).timeout(
+              // This write is the last: no timer write, no dashboard write
+              // from now on, since the connections are closing.
+              Pulse._writer(recorder)
+                ..closed = true
+                ..cancelTimer();
+              await Pulse._write(
+                container,
+                recorder,
+                storage,
+                last: true,
+              ).timeout(
                 Pulse._shutdownWrite,
                 onTimeout: () => container.tryMake<Logger>()?.warning(
                   'Pulse stopped waiting for its storage after '
@@ -68,6 +78,19 @@ final class _PulseProvider extends ServiceProvider {
     );
     container.instance<PulseRecorder>(recorder);
     if (database && !own) {
+      final db = container.make<DatabaseManager>();
+      if (db.dialectOf(config.storageConnection) == .sqlite &&
+          !config.storageAllowSqlite) {
+        throw ConfigException(
+          'PULSE_STORAGE_DRIVER=database needs a database server '
+          '(PostgreSQL, MySQL or MariaDB) on '
+          '${config.storageConnection ?? 'the default connection'}: SQLite '
+          'blocks the isolate while it waits for its write lock, and every '
+          'server shares one store only through a server. Set '
+          'PULSE_STORAGE_ALLOW_SQLITE=true to use SQLite anyway (one '
+          'server, tests).',
+        );
+      }
       container.instance<PulseStorage>(
         DatabasePulseStorage(
           container.make<DatabaseManager>(),
@@ -168,11 +191,14 @@ abstract final class Pulse {
       // Each isolate writes what it recorded a few seconds after recording
       // something; one timer at a time, none when idle. The timer is not
       // the request's: it outlives it.
-      Timer? pending;
+      final writer = _writer(recorder);
       recorder.onRecord = () {
-        pending ??= Zone.root.run(
+        if (writer.closed) {
+          return;
+        }
+        writer.timer ??= Zone.root.run(
           () => Timer(config.publishEvery, () {
-            pending = null;
+            writer.timer = null;
             _write(container, recorder, storage).ignore();
           }),
         );
@@ -199,6 +225,13 @@ abstract final class Pulse {
 
   static final Expando<_Writer> _writers = Expando<_Writer>('pulse writes');
 
+  static _Writer _writer(PulseRecorder recorder) =>
+      _writers[recorder] ??= _Writer();
+
+  /// How long the dashboard waits for this isolate's write before it
+  /// reads without it.
+  static const Duration _dashboardWrite = Duration(seconds: 2);
+
   /// Writes what [recorder] recorded since its last write to [storage],
   /// one write of a recorder at a time: a write asked for while one runs
   /// waits for it, and those asked for meanwhile are one. What a write
@@ -206,9 +239,14 @@ abstract final class Pulse {
   static Future<void> _write(
     Container container,
     PulseRecorder recorder,
-    PulseStorage storage,
-  ) {
-    final writer = _writers[recorder] ??= _Writer();
+    PulseStorage storage, {
+    bool last = false,
+  }) {
+    final writer = _writer(recorder);
+    if (writer.closed && !last) {
+      // The application stopped: its connections are closed.
+      return Future<void>.value();
+    }
     return writer.run(() async {
       final changes = recorder.takeChanges();
       try {
@@ -334,25 +372,22 @@ abstract final class Pulse {
         }
       }
     }
-    final snapshot = PulseSnapshot.build(all, window: window, now: end);
-    if (container.tryMake<PulseStorage>() != null) {
-      // From a shared store: the servers that are running, not every one
-      // that wrote in the window.
-      final live = now
-          .subtract(
-            _config.publishEvery * 3 > const Duration(minutes: 2)
-                ? _config.publishEvery * 3
-                : const Duration(minutes: 2),
-          )
-          .subtract(_skew)
-          .millisecondsSinceEpoch;
-      snapshot['workers'] = [
-        for (final worker in snapshot['workers']! as List<Object?>)
-          if (((worker! as Map<String, Object?>)['reported_at'] as int? ?? 0) >=
-              live)
-            worker,
-      ];
-    }
+    // From a shared store: the workers and memory of the servers that are
+    // running, not of every one that wrote in the window.
+    final snapshot = PulseSnapshot.build(
+      all,
+      window: window,
+      now: end,
+      liveSince: container.tryMake<PulseStorage>() == null
+          ? null
+          : now
+                .subtract(
+                  _config.publishEvery * 3 > const Duration(minutes: 2)
+                      ? _config.publishEvery * 3
+                      : const Duration(minutes: 2),
+                )
+                .subtract(_skew),
+    );
     snapshot['queues'] = await _queues(container);
     // daravel_horizon's dashboard, when the application has one: the
     // Queues card links to it (no dependency on the package).
@@ -382,7 +417,13 @@ abstract final class Pulse {
   }) async {
     final recorder = container.make<PulseRecorder>();
     if (container.tryMake<PulseStorage>() case final storage?) {
-      await _write(container, recorder, storage);
+      // A write that hangs does not hold the dashboard: it reads what is
+      // stored.
+      await _write(
+        container,
+        recorder,
+        storage,
+      ).timeout(_dashboardWrite, onTimeout: () {});
       try {
         return await storage.reports(
           from: Clock.now()
@@ -657,6 +698,17 @@ final class PulseMiddleware implements Middleware {
 final class _Writer {
   Future<void>? _running;
   Future<void>? _queued;
+
+  /// The publish timer, while one is set.
+  Timer? timer;
+
+  /// Whether the application stopped: nothing more is written.
+  bool closed = false;
+
+  void cancelTimer() {
+    timer?.cancel();
+    timer = null;
+  }
 
   /// Whether the last write failed (its warning is logged).
   bool failing = false;

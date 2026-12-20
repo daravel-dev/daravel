@@ -1,4 +1,4 @@
-<!-- source: pulse.md sha256:6ae6e5e0af9d -->
+<!-- source: pulse.md sha256:2447f0f0fb14 -->
 # Pulse
 
 `daravel_pulse` menyajikan sebuah dashboard, dari aplikasi Anda, tentang apa
@@ -118,7 +118,8 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 | `PULSE_QUEUES` | `default` | Queue di koneksi default yang ukurannya ditampilkan |
 | `PULSE_PUBLISH_SECONDS` | `5` | Seberapa sering worker mengirim laporannya, di bawah supervisor, atau menulis ke storage database |
 | `PULSE_STORAGE_DRIVER` | `process` | `database`: setiap server menulis ke tabel `CreatePulseTables` (lihat di bawah) |
-| `PULSE_DB_CONNECTION` | koneksi default | Koneksi untuk storage `database` |
+| `PULSE_DB_CONNECTION` | koneksi default | Koneksi untuk storage `database`, dan untuk `CreatePulseTables` |
+| `PULSE_STORAGE_ALLOW_SQLITE` | `false` | `true` mengizinkan storage `database` memakai SQLite (satu server, test) |
 
 Key threshold sama dengan Laravel Pulse, jadi satu `.env` melayani keduanya.
 
@@ -154,6 +155,12 @@ PULSE_STORAGE_DRIVER=database
 # PULSE_DB_CONNECTION=pulse   (koneksi lain; selain itu koneksi default)
 ```
 
+Storage-nya adalah server database: PostgreSQL, MySQL, atau MariaDB.
+SQLite ditolak saat boot, karena tulisan yang menunggu lock-nya memblokir
+isolate beserta request-nya; `PULSE_STORAGE_ALLOW_SQLITE=true` mengizinkannya
+untuk satu server atau test. `CreatePulseTables` membuat tabel di
+`PULSE_DB_CONNECTION` (atau di `CreatePulseTables(connection: ...)`).
+
 Setiap isolate di setiap server menulis apa yang dicatatnya beberapa detik
 setelah mencatat sesuatu (`PULSE_PUBLISH_SECONDS`, satu transaksi, tidak ada
 saat menganggur), sebelum dashboard-nya membaca, dan sekali lagi saat
@@ -164,12 +171,20 @@ menitnya, masing-masing utuh), sehingga server tidak pernah saling
 menunggu; setiap tulisan bernomor, jadi tulisan yang diambil lebih awal
 tetapi datang terlambat tidak mengubah apa pun, apa pun yang dilakukan jam,
 dan datanya ikut di tulisan berikutnya. Server yang mati membawa apa yang
-dicatatnya sejak tulisan terakhirnya, paling lama beberapa detik. Baris yang
-lebih tua dari sehari dihapus di luar tulisan, beberapa ratus sekaligus,
-oleh satu isolate di cluster dalam satu waktu. Setiap isolate dinamai
+dicatatnya sejak tulisan terakhirnya, paling lama beberapa detik. Di dalam
+transaksi aplikasi (request dashboard di dalam transaksi) isolate tidak
+menulis: timer-nya menulis beberapa detik kemudian. Tidak ada yang ditulis
+setelah aplikasi berhenti. Grup yang terlalu panjang untuk kolom `TEXT`
+(65.535 byte) dipendekkan teksnya. Dashboard menunggu tulisan isolate-nya
+paling lama dua detik, lalu membaca apa yang tersimpan, dan membaca paling
+banyak 5.000 entri terbaru per kartu: lebih dari itu, kartu meninggalkan
+yang paling lama. Baris yang lebih tua dari sehari dihapus di luar tulisan,
+beberapa ratus sekaligus, oleh satu isolate di cluster dalam satu waktu,
+yang berhenti bila isolate lain mengambil alih lease-nya. Setiap isolate dinamai
 menurut server-nya: nama host, lalu isolate (`web-1/daravel-worker-2`, nama
-yang sangat panjang dipendekkan dengan hash); kartu Workers menampilkan yang
-menulis dalam dua menit terakhir, dan catatan yang lain tetap dihitung.
+yang sangat panjang dipendekkan dengan hash); kartu Workers dan memorinya
+adalah milik yang menulis dalam dua menit terakhir, dan catatan yang lain
+tetap dihitung.
 Dashboard menoleransi selisih jam satu menit antar server. Query dan
 transaksi Pulse sendiri tidak dicatat sebagai milik aplikasi. Tanpa
 tabelnya, log meminta Anda menjalankan `CreatePulseTables`, dan dashboard

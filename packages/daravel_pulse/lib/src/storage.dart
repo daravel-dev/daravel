@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 
+import 'config.dart';
 import 'recorder.dart';
 
 /// Where the recorders of every server keep what they saw, so that the
@@ -47,40 +48,42 @@ final class DatabasePulseStorage implements PulseStorage {
 
   QueryBuilder _table(String name) => db.table(name, connection: connection);
 
+  /// The most bytes of one group's JSON: longer, its texts are shortened.
+  static const int maxGroupBytes = 60000;
+
+  /// The most entries (a group of a bucket of a recorder) of one kind the
+  /// dashboard reads, the newest: past them a card leaves the oldest out.
+  static const int maxEntriesPerKind = 5000;
+
   /// Rows of one statement: under every driver's limit of bound values.
   static const int _chunk = 500;
 
+  /// Inside a transaction of the application on [connection], nothing is
+  /// written and the result is false: Pulse's write would be a savepoint
+  /// of it, gone if it rolls back after the recorder forgot the changes.
+  /// The next write, from the publish timer, has them.
   @override
-  Future<bool> store(Map<String, Object?> changes) => runZoned(() async {
-    final stored = await db.transaction(
-      () => _store(changes),
-      connection: connection,
-    );
-    if (stored) {
-      // Outside the write's transaction: its locks stay short.
-      await _prune(
-        changes['reported_at']! as int,
-        changes['instance']! as String,
-      );
+  Future<bool> store(Map<String, Object?> changes) async {
+    if (db.inTransactionOn(connection)) {
+      return false;
     }
-    return stored;
-  }, zoneValues: {_writing: true});
+    return runZoned(() async {
+      final stored = await db.transaction(
+        () => _store(changes),
+        connection: connection,
+      );
+      if (stored) {
+        // Outside the write's transaction: its locks stay short.
+        await _prune(changes['instance']! as String);
+      }
+      return stored;
+    }, zoneValues: {_writing: true});
+  }
 
   Future<bool> _store(Map<String, Object?> changes) async {
     final instance = changes['instance']! as String;
     final sequence = changes['sequence']! as int;
-    final known = await _table('daravel_pulse_workers')
-        .where('instance', instance)
-        .first();
-    // The recorder's own count, not the clock: a clock stepping back
-    // loses nothing, and only a write taken before the last one stored is
-    // left out (its recorder takes it again).
-    if (known != null && _int(known['sequence']) >= sequence) {
-      return false;
-    }
-    await _table('daravel_pulse_workers').where('instance', instance).delete();
-    await _table('daravel_pulse_workers').insert({
-      'instance': instance,
+    final worker = {
       'worker': changes['worker'],
       'sequence': sequence,
       'started_at': changes['started_at'],
@@ -88,7 +91,37 @@ final class DatabasePulseStorage implements PulseStorage {
       'requests_total': changes['requests_total'],
       'in_flight': changes['in_flight'],
       'memory_bytes': changes['memory_bytes'],
-    });
+    };
+    // The recorder's own count, not the clock: a clock stepping back
+    // loses nothing, and only a write taken before the last one stored is
+    // left out (its recorder takes it again). The UPDATE locks the row
+    // until the commit, so two writes of one recorder at once take turns,
+    // and the second sees the first's sequence.
+    final updated = await _table('daravel_pulse_workers')
+        .where('instance', instance)
+        .where('sequence', '<', sequence)
+        .update(worker);
+    if (updated == 0) {
+      if (await _table('daravel_pulse_workers')
+          .where('instance', instance)
+          .exists()) {
+        return false;
+      }
+      try {
+        // In a savepoint: on PostgreSQL a failed statement would end the
+        // whole transaction.
+        await db.transaction(
+          () =>
+              _table('daravel_pulse_workers')
+                  .insert({'instance': instance, ...worker}),
+          connection: connection,
+        );
+      } on UniqueConstraintViolationException {
+        // Another write of this recorder made the row first: this one is
+        // taken again with the next.
+        return false;
+      }
+    }
     final minutes = [
       for (final row in changes['minutes']! as List<Object?>)
         (row! as List<Object?>).cast<int>(),
@@ -128,7 +161,7 @@ final class DatabasePulseStorage implements PulseStorage {
               'instance': instance,
               'bucket_at': bucket['at'],
               'kind': kind,
-              'data': jsonEncode(group),
+              'data': _fit(group),
             },
     ];
     for (final part in _parts(rows)) {
@@ -136,6 +169,29 @@ final class DatabasePulseStorage implements PulseStorage {
     }
     return true;
   }
+
+  /// [group] as JSON of at most [maxGroupBytes] (a MySQL `TEXT` holds
+  /// 65,535): its texts shortened when it is longer, so that one long
+  /// group (a drift's description) never blocks the write of the rest.
+  static String _fit(Object? group) {
+    var data = jsonEncode(group);
+    for (final max in const [4000, 500, 60]) {
+      if (utf8.encode(data).length <= maxGroupBytes) {
+        return data;
+      }
+      data = jsonEncode(_clip(group, max));
+    }
+    return data;
+  }
+
+  static Object? _clip(Object? value, int max) => switch (value) {
+    final String text when text.length > max => '${text.substring(0, max)}…',
+    final Map<Object?, Object?> map => {
+      for (final MapEntry(:key, :value) in map.entries) key: _clip(value, max),
+    },
+    final List<Object?> list => [for (final item in list) _clip(item, max)],
+    _ => value,
+  };
 
   static Iterable<List<T>> _parts<T>(List<T> rows) sync* {
     for (var i = 0; i < rows.length; i += _chunk) {
@@ -148,10 +204,12 @@ final class DatabasePulseStorage implements PulseStorage {
 
   /// Removes what is older than [PulseRecorder.retention]: tried at most
   /// once a minute per storage, done by one isolate of the cluster at a
-  /// time (the one holding the `prune` lease for a minute), a few hundred
-  /// rows per statement. A failure waits for the next minute.
-  Future<void> _prune(int now, String holder) async {
-    final at = DateTime.fromMillisecondsSinceEpoch(now, isUtc: true);
+  /// time (the one holding the `prune` lease, renewed for a minute before
+  /// each piece), a few hundred rows per statement. A failure, or the
+  /// lease taken over, waits for the next minute.
+  Future<void> _prune(String holder) async {
+    final at = Clock.now().toUtc();
+    final now = at.millisecondsSinceEpoch;
     final last = _prunedAt;
     if (last != null && at.difference(last) < const Duration(minutes: 1)) {
       return;
@@ -162,25 +220,47 @@ final class DatabasePulseStorage implements PulseStorage {
         return;
       }
       final oldest = now - PulseRecorder.retention.inMilliseconds;
-      await _deleteOld(
-        'daravel_pulse_minutes',
-        (rows) => rows.where('minute', '<', oldest ~/ 60000),
-      );
-      await _deleteOld(
-        'daravel_pulse_entries',
-        (rows) => rows.where(
-          'bucket_at',
-          '<=',
-          oldest - PulseRecorder.bucket.inMilliseconds,
+      final pieces = [
+        (
+          'daravel_pulse_minutes',
+          (QueryBuilder rows) => rows.where('minute', '<', oldest ~/ 60000),
         ),
-      );
-      await _deleteOld(
-        'daravel_pulse_workers',
-        (rows) => rows.where('reported_at', '<', oldest),
-      );
+        (
+          'daravel_pulse_entries',
+          (QueryBuilder rows) => rows.where(
+            'bucket_at',
+            '<=',
+            oldest - PulseRecorder.bucket.inMilliseconds,
+          ),
+        ),
+        (
+          'daravel_pulse_workers',
+          (QueryBuilder rows) => rows.where('reported_at', '<', oldest),
+        ),
+      ];
+      for (final (table, old) in pieces) {
+        if (!await _deleteOld(table, old, holder)) {
+          return;
+        }
+      }
     } on Object {
       // Pruning is housekeeping: the write is stored.
     }
+  }
+
+  /// Keeps the `prune` lease of [holder] a minute more from now; false when
+  /// another isolate took it over.
+  Future<bool> _renew(String holder) async {
+    QueryBuilder mine() =>
+        _table('daravel_pulse_leases')
+            .where('name', 'prune')
+            .where('holder', holder);
+    // MySQL counts the rows changed, not those matched: an expiry that
+    // stays the same counts none, so the lease is read back.
+    await mine().update({
+      'expires_at': Clock.now().millisecondsSinceEpoch + 60000,
+    });
+    return mine().exists();
   }
 
   /// Takes the `prune` lease until a minute from [now], when nobody holds
@@ -206,12 +286,17 @@ final class DatabasePulseStorage implements PulseStorage {
     }
   }
 
-  /// Deletes the rows of [table] that [old] selects, [_chunk] at a time.
-  Future<void> _deleteOld(
+  /// Deletes the rows of [table] that [old] selects, [_chunk] at a time,
+  /// while [holder] keeps the lease; false when it lost it.
+  Future<bool> _deleteOld(
     String table,
     QueryBuilder Function(QueryBuilder rows) old,
+    String holder,
   ) async {
     while (true) {
+      if (!await _renew(holder)) {
+        return false;
+      }
       final ids = [
         for (final row in await old(
           _table(table),
@@ -219,11 +304,11 @@ final class DatabasePulseStorage implements PulseStorage {
           row['id'],
       ];
       if (ids.isEmpty) {
-        return;
+        return true;
       }
       await _table(table).whereIn('id', ids).delete();
       if (ids.length < _chunk) {
-        return;
+        return true;
       }
     }
   }
@@ -274,15 +359,23 @@ final class DatabasePulseStorage implements PulseStorage {
       ]);
     }
     final buckets = <String, Map<int, Map<String, List<Object?>>>>{};
-    for (final row
-        in await _table('daravel_pulse_entries')
-            .where(
-              'bucket_at',
-              '>',
-              start - PulseRecorder.bucket.inMilliseconds,
-            )
-            .orderBy('id')
-            .get()) {
+    // The newest [maxEntriesPerKind] of each card: every server's groups
+    // of a day could be millions.
+    final entries = [
+      for (final kind in PulseRecorder.kinds)
+        ...(await _table('daravel_pulse_entries')
+                .where('kind', kind)
+                .where(
+                  'bucket_at',
+                  '>',
+                  start - PulseRecorder.bucket.inMilliseconds,
+                )
+                .orderBy('id', 'desc')
+                .limit(maxEntriesPerKind)
+                .get())
+            .reversed,
+    ];
+    for (final row in entries) {
       final instance = '${row['instance']}';
       of(instance);
       buckets
@@ -312,9 +405,45 @@ final class DatabasePulseStorage implements PulseStorage {
 /// `daravel_pulse_minutes`, `daravel_pulse_entries` and
 /// `daravel_pulse_leases` (who prunes old rows), named apart from
 /// Laravel Pulse's `pulse_*` tables, whose shape differs.
+///
+/// They are made on [connection], else on `PULSE_DB_CONNECTION` when the
+/// application uses `withPulse`, else on the connection of the migrations
+/// (as a Laravel migration's `$connection`).
 final class CreatePulseTables extends Migration {
-  /// The migration creating the Pulse tables.
-  const CreatePulseTables();
+  /// The migration creating the Pulse tables, on [connection] when given.
+  const CreatePulseTables({this.connection});
+
+  /// The connection of the tables; null: see the class.
+  final String? connection;
+
+  /// Pulse's tables on another connection than the migrations': not in
+  /// their transaction.
+  @override
+  bool get withinTransaction => _connection == null;
+
+  String? get _connection {
+    if (connection != null) {
+      return connection;
+    }
+    final container = Container.current;
+    final config = container.tryMake<ConfigRepository>();
+    if (config == null || !config.hasSection<PulseConfig>()) {
+      return null;
+    }
+    final name = config.section<PulseConfig>().storageConnection;
+    final db = container.tryMake<DatabaseManager>();
+    return name == null || name == db?.config.defaultConnection ? null : name;
+  }
+
+  Future<SchemaBuilder> _schema(SchemaBuilder given) async {
+    final name = _connection;
+    if (name == null) {
+      return given;
+    }
+    return SchemaBuilder(
+      await Container.current.make<DatabaseManager>().executor(name),
+    );
+  }
 
   /// The tables it creates.
   static const List<String> tables = [
@@ -328,7 +457,8 @@ final class CreatePulseTables extends Migration {
   String get name => '2026_12_21_000000_create_daravel_pulse_tables';
 
   @override
-  Future<void> up(SchemaBuilder schema) async {
+  Future<void> up(SchemaBuilder given) async {
+    final schema = await _schema(given);
     await schema.create('daravel_pulse_workers', (table) {
       table.id();
       table.string('instance', length: 191).unique();
@@ -359,6 +489,7 @@ final class CreatePulseTables extends Migration {
       table.text('data');
       table.index(['instance', 'bucket_at']);
       table.index(['bucket_at']);
+      table.index(['kind', 'bucket_at']);
     });
     await schema.create('daravel_pulse_leases', (table) {
       table.string('name', length: 64).primary();
@@ -368,7 +499,8 @@ final class CreatePulseTables extends Migration {
   }
 
   @override
-  Future<void> down(SchemaBuilder schema) async {
+  Future<void> down(SchemaBuilder given) async {
+    final schema = await _schema(given);
     for (final table in tables.reversed) {
       await schema.dropIfExists(table);
     }

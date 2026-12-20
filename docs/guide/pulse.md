@@ -115,7 +115,8 @@ unchanged.
 | `PULSE_QUEUES` | `default` | Queues of the default connection whose size is shown |
 | `PULSE_PUBLISH_SECONDS` | `5` | How often a worker sends its report, under a supervisor, or writes to the database storage |
 | `PULSE_STORAGE_DRIVER` | `process` | `database`: every server writes to the tables of `CreatePulseTables` (below) |
-| `PULSE_DB_CONNECTION` | the default | The connection of the `database` storage |
+| `PULSE_DB_CONNECTION` | the default | The connection of the `database` storage, and of `CreatePulseTables` |
+| `PULSE_STORAGE_ALLOW_SQLITE` | `false` | `true` lets the `database` storage use SQLite (one server, tests) |
 
 The threshold keys are Laravel Pulse's, so one `.env` serves both.
 
@@ -149,6 +150,12 @@ PULSE_STORAGE_DRIVER=database
 # PULSE_DB_CONNECTION=pulse   (another connection; the default otherwise)
 ```
 
+The store is a database server: PostgreSQL, MySQL or MariaDB. SQLite is
+refused at boot, since a write waiting for its lock blocks the isolate
+and its requests; `PULSE_STORAGE_ALLOW_SQLITE=true` allows it for one
+server or tests. `CreatePulseTables` makes the tables on
+`PULSE_DB_CONNECTION` (or on `CreatePulseTables(connection: ...)`).
+
 Each isolate of each server writes what it recorded a few seconds after
 recording something (`PULSE_PUBLISH_SECONDS`, one transaction, none while
 idle), before its dashboard reads, and once more when the application
@@ -158,12 +165,19 @@ and ten-minute buckets, each whole), so servers never wait on each other;
 each write is numbered, so one taken earlier that arrives late changes
 nothing, whatever the clock does, and its data goes out with the next
 write. A server dies with what it recorded since its last write, a few
-seconds at most. Rows older than a day are removed outside the writes, a
-few hundred at a time, by one isolate of the cluster at a time. Each
+seconds at most. Inside a transaction of the application (a dashboard
+request in one) the isolate does not write: its timer writes a few
+seconds later. Nothing is written once the application has stopped. A
+group too long for a `TEXT` column (65,535 bytes) has its texts shortened.
+The dashboard waits two seconds at most for its isolate's write, then
+reads what is stored, and reads at most the newest 5,000 entries of a
+card: past them, the card leaves the oldest out. Rows older than a day are
+removed outside the writes, a few hundred at a time, by one isolate of
+the cluster at a time, which stops when another took its lease over. Each
 isolate is named after its server: the host name, then the isolate
 (`web-1/daravel-worker-2`, a very long name shortened with a hash); the
-Workers card lists the ones that wrote in the last two minutes, and what
-the others recorded still counts. The dashboard allows a minute of clock
+Workers card and the memory are those of the ones that wrote in the last
+two minutes, and what the others recorded still counts. The dashboard allows a minute of clock
 difference between servers. Pulse's own queries and transactions are not
 listed as the application's. Without the tables, the log says to run
 `CreatePulseTables`, and the dashboard shows the server it runs on. A
