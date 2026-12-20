@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/permissions.md`.
 const String pageIdPermissions =
-    r'''<!-- source: permissions.md sha256:71d5f94a6251 -->
+    r'''<!-- source: permissions.md sha256:f5dbabf596cb -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -251,9 +251,10 @@ atau perintah yang tidak menetapkan team tidak punya team (tidak ada role
 team), meski isolate-nya punya: team milik isolate, yang ditetapkan di luar
 semua itu (misalnya di test), tidak pernah terlihat di dalamnya.
 `Permission.setTeamId` dan `Permission.teamId` sama saja. Key team adalah
-bilangan bulat, sesuai kolom team-nya: teks berisi angka (`'12'`, dari
-route) dibaca sebagai bilangan, dan teks lain melempar `ArgumentError`
-alih-alih sampai ke database, yang bisa memotong `'7-west'` menjadi `7`.
+bilangan bulat 0 atau lebih, sesuai isi kolom team-nya: teks berisi angka
+(`'12'`, dari route) dibaca sebagai bilangan, dan teks lain, atau key
+negatif, melempar `ArgumentError` alih-alih sampai ke database, yang bisa
+memotong `'7-west'` menjadi `7` (dan MySQL menulis `-1` sebagai `0`).
 Hal yang sama berlaku untuk team yang diberikan sebagai `team:` ke
 pengecekan, pencarian, atau `Role.create`, dan `--team` pada perintah
 hanya menerima angka desimal (bukan `0x7` atau `+7`).
@@ -284,7 +285,11 @@ barisnya).
   yang berlaku saat dipanggil, untuk semua yang dibacanya: team yang
   ditetapkan selagi berjalan tidak mengubahnya. Untuk gate, itu saat
   `Gate.allows` (atau `denies`, `inspect`, `authorize`, `any`) dipanggil,
-  sebelum gate mencari user-nya. `team:` mengecek di team lain.
+  sebelum gate mencari user-nya. `team:` mengecek di team lain; model team
+  yang diberikan di sana dibaca key-nya sekali, saat pengecekan dipanggil.
+  Middleware `role:`, `permission:`, dan `role_or_permission:` memutuskan
+  di team yang berlaku saat middleware itu dimasuki, baik untuk role user
+  maupun gate.
 - `Role` (atau id) yang diberikan ke `hasRole` dan kerabatnya dicocokkan
   dari id-nya: `editor` milik team lain, atau `editor` global yang
   tertutup oleh role team bernama sama, bukan role yang dimiliki. Nama

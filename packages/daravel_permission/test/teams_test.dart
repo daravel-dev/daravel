@@ -646,6 +646,108 @@ void teamTests({String? databaseUrl}) {
     expect(await status('8'), 403);
   });
 
+  test('the permission middleware decide in the team they were entered '
+      'in: a team set while the user is resolved or the gate asked '
+      'changes nothing', () async {
+    final app =
+        builder(
+              const {'PERMISSION_TEAMS': 'true'},
+              const [CreatePermissionTables()],
+            )
+            .withAuth((auth) {
+              auth.register(
+                'token',
+                ClosureGuard<Member>(
+                  name: 'token',
+                  resolver: (request) async {
+                    final user = await Member.definition.query().find(
+                      int.parse(request.bearerToken()!),
+                    );
+                    // Something else in the request switches the team
+                    // while the user is resolved.
+                    if (request.header('x-switch') == 'auth') {
+                      setPermissionsTeamId(8);
+                    }
+                    return user;
+                  },
+                ),
+              );
+            })
+            .withPolicies(
+              (gate) => gate.define('switch', (user, args) {
+                setPermissionsTeamId(8);
+                return false;
+              }),
+            )
+            .withRouting(
+              apiPrefix: '',
+              api: (router) {
+                FunctionalMiddleware team() =>
+                    FunctionalMiddleware((request, next) {
+                      setPermissionsTeamId(
+                        int.parse(request.header('x-team') ?? '0'),
+                      );
+                      return next(request);
+                    });
+                router.get('/role', (_) => {'ok': true}).middleware([
+                  team(),
+                  'role:agent',
+                ]);
+                router.get('/permission', (_) => {'ok': true}).middleware([
+                  team(),
+                  'permission:inbox.read',
+                ]);
+                router.get('/either', (_) => {'ok': true}).middleware([
+                  team(),
+                  'role_or_permission:switch|agent',
+                ]);
+                // Decided by the gate alone: no role has that name.
+                router.get('/either-gate', (_) => {'ok': true}).middleware([
+                  team(),
+                  'role_or_permission:inbox.read',
+                ]);
+              },
+            )
+            .create();
+    await app.boot();
+    apps.add(app);
+    await migrate(app);
+    final id = await app.run(() async {
+      await Permission.create('inbox.read');
+      setPermissionsTeamId(8);
+      final agent = await Role.create('agent');
+      await agent.givePermissionTo('inbox.read');
+      final ana = await member('Ana');
+      await ana.assignRole(agent);
+      return ana.key;
+    });
+    Future<int> status(String path, String team, [String? switching]) async =>
+        (await app.handle(
+          Request.fake(
+            path: path,
+            headers: {
+              'authorization': 'Bearer $id',
+              'x-team': team,
+              'x-switch': ?switching,
+            },
+          ),
+        )).status;
+    for (final path in ['/role', '/permission', '/either', '/either-gate']) {
+      expect(await status(path, '8'), 200, reason: '$path in team 8');
+      expect(await status(path, '7'), 403, reason: '$path in team 7');
+      expect(
+        await status(path, '7', 'auth'),
+        403,
+        reason: '$path: entered in team 7, switched to 8 during auth',
+      );
+    }
+    expect(
+      await status('/either', '7', 'gate'),
+      403,
+      reason: 'entered in team 7, switched to 8 by the gate',
+    );
+  });
+
   test('the add-teams migration moves existing tables to teams: roles '
       'become global, assignments go to team 1', () async {
     final before = await boot(env: const {});
@@ -1490,6 +1592,96 @@ void teamTests({String? databaseUrl}) {
       },
     );
   }
+
+  test('a team model whose key changes during a check is read once: '
+      'hasAllPermissions combines no two teams', () async {
+    final app = await migrated();
+    addTearDown(() => PermissionRegistrar.debugBetweenQueries = null);
+    await app.run(() async {
+      await Permission.create('a');
+      await Permission.create('b');
+      final ana = await member('Ana');
+      final one = await Team.definition.query().create({'name': 'One'});
+      final two = await Team.definition.query().create({'name': 'Two'});
+      setPermissionsTeamId(one);
+      await ana.givePermissionTo('a');
+      setPermissionsTeamId(two);
+      await ana.givePermissionTo('b');
+      setPermissionsTeamId(null);
+      final team = (await Team.definition.query().find(one.key!))!;
+      // The model's key changes while the first permission is looked up.
+      PermissionRegistrar.debugBetweenQueries = () async {
+        PermissionRegistrar.debugBetweenQueries = null;
+        team['id'] = two.key;
+      };
+      expect(
+        await ana.hasAllPermissions(['a', 'b'], team: team),
+        isFalse,
+        reason: 'Ana holds a only in One and b only in Two',
+      );
+      expect(
+        PermissionRegistrar.debugBetweenQueries,
+        isNull,
+        reason: 'the interleaving ran',
+      );
+    });
+  });
+
+  test('direct permissions and those of roles are read together: a '
+      'change committed between them combines nothing', () async {
+    final app = await migrated();
+    addTearDown(() => PermissionRegistrar.debugBetweenQueries = null);
+    await app.run(() async {
+      await Permission.create('a');
+      await Permission.create('b');
+      final ana = await member('Ana');
+      setPermissionsTeamId(1);
+      final editor = await Role.create('editor');
+      await ana.assignRole(editor);
+      await ana.givePermissionTo('a');
+      // Another transaction, committed after the direct permissions were
+      // read and before what the roles give was: a taken, b given.
+      PermissionRegistrar.debugBetweenQueries = () async {
+        PermissionRegistrar.debugBetweenQueries = null;
+        await DB.transaction(() async {
+          await ana.revokePermissionTo('a');
+          await editor.givePermissionTo('b');
+        });
+      };
+      expect(
+        await ana.hasAllPermissions(['a', 'b']),
+        isFalse,
+        reason: 'Ana never held a and b at once',
+      );
+      expect(
+        PermissionRegistrar.debugBetweenQueries,
+        isNull,
+        reason: 'the interleaving ran',
+      );
+      expect(await ana.hasAllPermissions(['b']), isTrue);
+    });
+  });
+
+  test('a negative team key is refused, from a model too: MySQL would '
+      'write it into team 0', () async {
+    final app = await migrated();
+    await app.run(() async {
+      expect(() => setPermissionsTeamId(-1), throwsArgumentError);
+      expect(() => PermissionRegistrar.teamKey(-1), throwsArgumentError);
+      final team = await Team.definition.query().create({'name': 'Acme'});
+      team['id'] = -1;
+      expect(() => setPermissionsTeamId(team), throwsArgumentError);
+      final ana = await member('Ana');
+      await expectLater(ana.hasRole('agent', team: team), throwsArgumentError);
+      await expectLater(
+        ana.hasAllPermissions(['a'], team: -1),
+        throwsArgumentError,
+      );
+      await expectLater(Role.create('agent', team: -1), throwsArgumentError);
+      expect(await DB.table('roles').get(), isEmpty);
+      expect(await DB.table('model_has_roles').get(), isEmpty);
+    });
+  });
 
   test('findOrCreate makes the role in the team current when it was '
       'called', () async {

@@ -36,13 +36,18 @@ base mixin HasRoles on Model {
 
   /// The team a check looks in: [team] when given, else the current one,
   /// read once when the check is called, so that a team set while it runs
-  /// changes none of it ([PermissionRegistrar.currentTeam]).
+  /// changes none of it ([PermissionRegistrar.currentTeam]). A given team
+  /// is resolved to its key then too ([PermissionRegistrar.teamKey]): a
+  /// team [Model] whose key changes while the check runs changes none of
+  /// it either, and a check of several looks in one team.
   static Object? _checkTeam(Object? team) {
-    if (!identical(team, PermissionRegistrar.currentTeam)) {
-      return team;
-    }
     final registrar = PermissionRegistrar.current;
-    return registrar.teams ? registrar.getPermissionsTeamId() : null;
+    if (!registrar.teams) {
+      return null;
+    }
+    return identical(team, PermissionRegistrar.currentTeam)
+        ? registrar.getPermissionsTeamId()
+        : PermissionRegistrar.teamKey(team);
   }
 
   /// The team of a change made now: with `PERMISSION_TEAMS` on, the
