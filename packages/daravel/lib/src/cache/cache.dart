@@ -81,6 +81,17 @@ abstract interface class LockFlushingCacheStore implements CacheStore {
   Future<void> flushLocks();
 }
 
+/// A store whose locks their owner can extend (#565): [refreshLock] checks
+/// the owner and sets the new end in one step, so a lock that expired, or
+/// that another owner took meanwhile, is never extended. Laravel's locks
+/// have no such call. Every store of the framework has it ([Lock.refresh]
+/// uses it); a store of another package may not.
+abstract interface class LockRefreshingCacheStore implements CacheStore {
+  /// Makes the lock [name] last [ttl] from now when [owner] holds it and
+  /// it has not expired; returns whether it did. A free lock stays free.
+  Future<bool> refreshLock(String name, String owner, Duration ttl);
+}
+
 /// A store holding expired entries until they are read (files, rows):
 /// [pruneExpired] deletes them, and the expired locks.
 abstract interface class PrunableCacheStore implements CacheStore {
@@ -205,6 +216,25 @@ final class Lock {
 
   /// Releases only when this instance owns the lock.
   Future<bool> release() => _store.releaseLock(name, owner);
+
+  /// Makes the lock last [ttl] (the lock's own [ttl] unless given) from
+  /// now, when [owner] still holds it; returns whether it did. The owner
+  /// check and the new end are one step in the store, so a lock that
+  /// expired or that another owner took is never extended: false says the
+  /// work it guards is no longer protected.
+  ///
+  /// A store that does not implement [LockRefreshingCacheStore] (one of
+  /// another package) throws an [UnsupportedError].
+  Future<bool> refresh([Duration? ttl]) async {
+    final store = _store;
+    if (store is! LockRefreshingCacheStore) {
+      throw UnsupportedError(
+        'The ${store.runtimeType} cache store cannot refresh a lock: it does '
+        'not implement LockRefreshingCacheStore.',
+      );
+    }
+    return store.refreshLock(name, owner, ttl ?? this.ttl);
+  }
 
   /// Releases the lock whoever holds it.
   Future<void> forceRelease() => _store.forceReleaseLock(name);

@@ -1,0 +1,7 @@
+### Added
+
+- `Lock.refresh([ttl])`: the owner of a cache lock makes it last its `ttl` (or the one given) from now, and learns whether it still held it, so work with no firm upper bound can hold a short lock and renew it instead of taking a long one that stays after a crash. The owner check and the new end are one step in every store of the framework: the `memory` store, the `process` store in the coordinator (a refresh the caller gave up on is dropped, as an acquisition is), the `file` store under the lock file's mutex with its layer of the isolates (released again when the lock file is no longer the owner's), the `database` store in one `UPDATE` of the owner's row that has not expired, and Redis in a script beside the release (`daravel_redis`, also through its tags and the tiered store). It answers `false`, and extends nothing, when the lock expired, was released or another owner holds it. Stores implement the new `LockRefreshingCacheStore`; `refresh` on a store of another package that does not throws an `UnsupportedError` (#565).
+
+### Upgrade notes
+
+- `LockRefreshingCacheStore` is a new public name of `package:daravel/daravel.dart`: a file that imports it and another library with that name has to hide one of the two. `MemoryStore`, `ProcessStore`, `FileStore`, `DatabaseStore`, `TagSetCacheStore`, `RedisStore`, `TieredStore` and `RedisTaggedCacheStore` implement it, and `MemoryStore` has `refreshLockSync`: a subclass or a class that implements one of them by hand needs `refreshLock`.
