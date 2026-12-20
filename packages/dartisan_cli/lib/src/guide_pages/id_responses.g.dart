@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/responses.md`.
 const String pageIdResponses =
-    r'''<!-- source: responses.md sha256:f4926ef4da53 -->
+    r'''<!-- source: responses.md sha256:6937e843af55 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -714,6 +714,60 @@ Daftarkan renderer sendiri dengan `withExceptions((e) =>
 e.render<MyError>((error, request) => Response.json({...}, status: 409)))`.
 Renderer boleh `async`: renderer bisa menulis baris audit atau membaca
 terjemahan sebelum menjawab.
+
+### Halaman error debug
+
+Dengan `APP_DEBUG=true` (tidak pernah di production: boot menolaknya
+dengan `APP_ENV=production`), exception yang bukan exception HTTP
+mendapat halaman error, seperti Ignition di Laravel. Browser (`Accept:
+text/html`, bukan request JSON) melihat:
+
+- exception dan pesannya, serta frame stack trace, frame aplikasi
+  dipisahkan dari frame framework, masing-masing dengan 15 baris source di
+  sekitar barisnya (frame aplikasi pertama terbuka);
+- request: method, URL, header, dan route (nama, path, action,
+  parameter); `authorization`, `cookie`, `x-api-key`, dan setiap nama
+  sensitif lain ditampilkan sebagai `***`, begitu pula nilai sensitif di
+  query string;
+- query yang dijalankan request (100 pertama), beserta binding, waktu, dan
+  koneksinya;
+- aplikasi: `APP_NAME`, `APP_ENV`, versi Daravel, Dart, dan sistem (tanpa
+  setelan lain dan tanpa nilai environment);
+- solusi (lihat di bawah);
+- **Copy as Markdown**: laporan yang sama dalam Markdown, untuk issue atau
+  asisten.
+
+Client JSON tetap mendapat key yang sudah ada (`message` tetap `Server
+Error`, dengan `exception`, `error`, dan `trace`) dan juga mendapat `file`
+dan `line` (dari frame aplikasi pertama), `frames` (masing-masing dengan
+`excerpt`), `request`, `queries`, `solutions`, dan `app`. Error HTTP (404,
+403, 422, ...) tetap memakai response-nya sendiri. Halaman paling besar
+256 KiB: laporan yang lebih besar dipangkas. Executable hasil kompilasi
+(`dart compile exe`) biasanya tidak punya source untuk dibaca, jadi
+frame-nya tampil tanpa excerpt.
+
+Solusi adalah perbaikan yang ditampilkan di halaman: exception bisa
+menyebut solusinya sendiri (`implements ProvidesSolution`), provider yang
+didaftarkan untuk suatu tipe menambah solusi lain, dan dua solusi sudah
+bawaan, untuk binding container yang tidak ada (tempat mendaftarkannya)
+dan tabel yang tidak ada (`dartisan migrate`):
+
+```dart
+.withExceptions((e) => e.solution<PaymentDeclined>(
+  (error, request) => [
+    Solution(
+      'Use a test card',
+      description: 'The sandbox declines real card numbers.',
+      docs: Uri.parse('https://example.com/testing-cards'),
+    ),
+  ],
+))
+```
+
+`e.sourceLocator` membaca source (`PackageSourceLocator`, file dan package
+dari program yang berjalan). Tanpa `APP_DEBUG` semua ini tidak dibuat:
+body-nya `{"message": "Server Error"}`, tidak ada source yang dibaca, dan
+tidak ada query yang disimpan.
 
 ## Padanan Laravel
 

@@ -425,11 +425,12 @@ const Map<String, (int, String)> _knownLongLived = {
     'LISTEN for its caller: the detached relay loop, or a worker loop',
   ),
   'foundation/application.dart': (
-    3,
+    4,
     'coordinator.listen() at boot; a streamed body read by '
         'Application.handle, in its request zone until the body ends; '
         'the DatabaseManager query listener of serve(), removed when the '
-        'engine stops',
+        'engine stops; the APP_DEBUG query log listener, a function added '
+        'when the DatabaseManager is made (no stream, no zone kept)',
   ),
   'foundation/embedded_workers.dart': (4, 'embedded workers, at boot'),
   'http/buffered_web_socket.dart': (

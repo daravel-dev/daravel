@@ -1,0 +1,7 @@
+### Added
+
+- The `APP_DEBUG` error page, as Laravel's Ignition: with `APP_DEBUG=true`, an exception that is not an HTTP one gives a browser an HTML page with the exception, the stack frames (the application's apart from the framework's) with the source around each line, the request (method, URL, headers and route; sensitive headers and query values masked), the queries the request ran, the application (name, environment, versions), solutions, and a Copy as Markdown button for an issue or an assistant. A JSON client keeps `message`, `exception`, `error` and `trace` and gets `file`, `line`, `frames`, `request`, `queries`, `solutions` and `app`. Solutions come from the exception (`ProvidesSolution`), from providers registered with `ExceptionHandler.solution<T>()`, and built in for a missing container binding and a missing table (`dartisan migrate`). `ExceptionHandler.sourceLocator` reads the sources (`PackageSourceLocator`); a compiled executable without them shows the frames without excerpts. The page is capped at 256 KiB and is sent with `cache-control: no-store`. Without `APP_DEBUG` the response is unchanged, no source is read and no query is kept.
+
+### Upgrade notes
+
+- `Solution`, `ProvidesSolution`, `SolutionProvider`, `SourceLocator` and `PackageSourceLocator` are new public names of `package:daravel/daravel.dart`: a file that imports it and another library with one of those names has to hide one of the two.

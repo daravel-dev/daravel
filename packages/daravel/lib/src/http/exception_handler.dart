@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import '../foundation/php.dart';
 import '../logging/logger.dart';
+import 'debug_error_page.dart';
+import 'error_report.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
 import '../validation/validation_exception.dart';
@@ -45,12 +47,30 @@ final class _Reporter<T extends Object> {
   ) => error is T ? report(error, stackTrace, request) : null;
 }
 
+final class _SolutionProvider<T extends Object> {
+  const _SolutionProvider(this.provide);
+
+  final SolutionProvider<T> provide;
+
+  List<Solution> tryProvide(Object error, Request request) =>
+      error is T ? provide(error, request) : const <Solution>[];
+}
+
 /// Central exception → response mapping (ADR-009).
 ///
 /// Default rendering produces Laravel-compatible JSON:
 /// `{"message": "..."}` for [HttpException]s and
-/// `{"message": "Server Error"}` for everything else (with `exception`,
-/// `file`-less `trace` details when [debug] is enabled).
+/// `{"message": "Server Error"}` for everything else.
+///
+/// With [debug] (`APP_DEBUG`), everything else gets the error page
+/// (Ignition's): for a browser ([Request.acceptsHtml], not
+/// [Request.expectsJson]) an HTML page with the exception, the frames with
+/// the source around each line ([sourceLocator]), the request with its
+/// sensitive headers masked, the route, the request's queries, the
+/// application, the [solution]s, and the whole as Markdown to copy; for
+/// any other client the JSON body gains `exception`, `error`, `trace`,
+/// `file`, `line`, `frames`, `request`, `queries`, `solutions` and `app`.
+/// Without it nothing of that is built, and no source is read.
 final class ExceptionHandler {
   /// Request attribute that makes [handle] rethrow instead of rendering
   /// (`withoutExceptionHandling()` in tests).
@@ -69,6 +89,13 @@ final class ExceptionHandler {
   final List<_Reporter<Object>> _reporters = <_Reporter<Object>>[];
   final List<bool Function(Object error)> _dontReport =
       <bool Function(Object)>[];
+  final List<_SolutionProvider<Object>> _solutions =
+      <_SolutionProvider<Object>>[];
+
+  /// Reads the source shown around each frame of the [debug] error page;
+  /// a locator that finds nothing (a compiled executable) leaves the
+  /// excerpts out.
+  SourceLocator sourceLocator = const PackageSourceLocator();
 
   /// Attaches the logger used for default reporting.
   set logger(Logger logger) => _logger = logger;
@@ -80,6 +107,13 @@ final class ExceptionHandler {
   /// Registers an additional reporter for exceptions of type [T].
   void report<T extends Object>(ExceptionReporter<T> reporter) =>
       _reporters.add(_Reporter<T>(reporter));
+
+  /// Registers fixes for exceptions of type [T], shown on the [debug]
+  /// error page after the exception's own ([ProvidesSolution]) and before
+  /// the built-in ones (a missing binding, a missing table). A provider
+  /// that throws is left out.
+  void solution<T extends Object>(SolutionProvider<T> provider) =>
+      _solutions.add(_SolutionProvider<T>(provider));
 
   /// Excludes exceptions of type [T] from default logging.
   void dontReport<T extends Object>() => _dontReport.add((error) => error is T);
@@ -166,12 +200,50 @@ final class ExceptionHandler {
             );
     }
     final payload = <String, Object?>{'message': 'Server Error'};
-    if (debug) {
-      payload['exception'] = error.runtimeType.toString();
-      payload['error'] = error.toString();
-      payload['trace'] = stackTrace.toString().trimRight().split('\n');
+    if (!debug) {
+      return laravelErrorResponse(payload, status: 500);
+    }
+    ErrorReport? report;
+    try {
+      report = ErrorReport.build(
+        error,
+        stackTrace,
+        request,
+        sources: sourceLocator,
+        solutions: _solutionsFor(error, request),
+        queries: DebugQueryLog.current(),
+      );
+    } on Object {
+      // The page is a help: a failure building it leaves the trace below.
+      report = null;
+    }
+    if (report != null && request.acceptsHtml && !request.expectsJson) {
+      return debugErrorPageResponse(report);
+    }
+    payload['exception'] = error.runtimeType.toString();
+    payload['error'] = error.toString();
+    payload['trace'] = stackTrace.toString().trimRight().split('\n');
+    if (report != null) {
+      payload.addAll(report.toJson());
     }
     return laravelErrorResponse(payload, status: 500);
+  }
+
+  List<Solution> _solutionsFor(Object error, Request request) {
+    List<Solution> safely(List<Solution> Function() provide) {
+      try {
+        return provide();
+      } on Object {
+        return const <Solution>[];
+      }
+    }
+
+    return <Solution>[
+      if (error is ProvidesSolution) ...safely(() => error.solutions),
+      for (final provider in _solutions)
+        ...safely(() => provider.tryProvide(error, request)),
+      ...safely(() => ErrorReport.builtIn(error)),
+    ];
   }
 }
 
