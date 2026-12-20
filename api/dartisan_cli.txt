@@ -549,6 +549,7 @@ lib dartisan_cli.dart builtInStubs
 lib dartisan_cli.dart bundleExecutableName
 lib dartisan_cli.dart canonical
 lib dartisan_cli.dart ciVariables
+lib dartisan_cli.dart cleanImportPaths
 lib dartisan_cli.dart clientStates
 lib dartisan_cli.dart colsLines
 lib dartisan_cli.dart columnNames
@@ -693,6 +694,7 @@ lib dartisan_cli.dart syncModelSource
 lib dartisan_cli.dart syncRequestSource
 lib dartisan_cli.dart systemSqliteConfigured
 lib dartisan_cli.dart systemSqliteHooks
+lib dartisan_cli.dart tinkerImports
 lib dartisan_cli.dart typeStatics
 lib dartisan_cli.dart typedIdRepresentation
 lib dartisan_cli.dart typedWriteLines
@@ -972,6 +974,8 @@ member Generator.event(0) required String
 member Generator.factory method -> GeneratedFile
 member Generator.factory(0) required String
 member Generator.factory(model:) optional String?
+member Generator.findModel method -> String?
+member Generator.findModel(0) required String
 member Generator.force field final bool
 member Generator.hints field final List<String>
 member Generator.job method -> GeneratedFile
@@ -991,8 +995,11 @@ member Generator.migration(create:) optional String?
 member Generator.migration(table:) optional String?
 member Generator.model method -> GeneratedFile
 member Generator.model(0) required String
+member Generator.model(path:) optional String?
 member Generator.model(softDeletes:) optional bool = false
 member Generator.model(table:) optional String?
+member Generator.modelPath method -> String
+member Generator.modelPath(0) required String
 member Generator.notification method -> GeneratedFile
 member Generator.notification(0) required String
 member Generator.observer method -> GeneratedFile
@@ -1162,6 +1169,8 @@ member NamesSyncCommand.name getter -> String
 member NamesSyncCommand.readNames static method -> ({List<String> abilities, List<String> connections, List<String> disks, List<String> guards, bool policies, List<String> rateLimiters, List<({List<String> methods, String name, String path})> routes})
 member NamesSyncCommand.readNames(0) required Application
 member NamesSyncCommand.run method -> Future<int>
+member Naming.baseName static method -> String
+member Naming.baseName(0) required String
 member Naming.camel static method -> String
 member Naming.camel(0) required String
 member Naming.kebab static method -> String
@@ -1235,6 +1244,7 @@ member ProjectPaths.mail getter -> String
 member ProjectPaths.middleware getter -> String
 member ProjectPaths.migrations getter -> String
 member ProjectPaths.migrationsRegistry getter -> String
+member ProjectPaths.modelFiles method -> List<File>
 member ProjectPaths.models getter -> String
 member ProjectPaths.modelsBarrel getter -> String
 member ProjectPaths.modelsRegistry getter -> String
@@ -1568,6 +1578,7 @@ top addModelImports function -> ({List<String> added, String source})
 top addModelImports(0) required String
 top addModelImports(1) required Map<String, String>
 top addModelImports(barrel:) optional String?
+top addModelImports(from:) optional String = 'model.dart'
 top addPackageEnv function -> String
 top addPackageEnv(0) required String
 top addPackageEnv(1) required PackageManifest
@@ -1619,6 +1630,8 @@ top bundleExecutableName(1) required String?
 top canonical function -> Object?
 top canonical(0) required Object?
 top ciVariables const List<String>
+top cleanImportPaths function -> String
+top cleanImportPaths(0) required String
 top clientStates const List<String>
 top colsLines function -> List<String>
 top colsLines(0) required ModelSource
@@ -1920,6 +1933,7 @@ top reservedAccessors const Set<String>
 top resetModelRegions function -> List<String>
 top resetModelRegions(0) required Directory
 top resetModelRegions(dryRun:) optional bool = false
+top resetModelRegions(files:) optional Iterable<File>?
 top resetModelRegions(only:) optional String?
 top resettableRegions const List<String>
 top resolvePackages function -> List<PackageManifest>
@@ -1982,6 +1996,8 @@ top syncRequestSource(formatter:) optional RegionFormatter?
 top systemSqliteConfigured function -> bool
 top systemSqliteConfigured(0) required String
 top systemSqliteHooks const String
+top tinkerImports function -> List<String>
+top tinkerImports(0) required ProjectPaths
 top typeStatics function -> String
 top typeStatics(0) required String
 top typeStatics(1) required String

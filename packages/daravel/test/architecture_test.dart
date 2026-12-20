@@ -443,7 +443,7 @@ const Map<String, (int, String)> _knownLongLived = {
     'per WebSocket connection: the TCP socket read, and what the '
         'WebSocket reads and writes through the guard',
   ),
-  'http/client.dart': (1, 'per response body'),
+  'http/client.dart': (2, 'per response body, read or written to a sink'),
   'http/graceful_server_socket.dart': (1, 'the server socket, at start'),
   'http/multipart.dart': (2, 'per request body'),
   'http/request_framing.dart': (
