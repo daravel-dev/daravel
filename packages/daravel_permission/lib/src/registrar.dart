@@ -67,7 +67,7 @@ final class PermissionRegistrar {
   /// It belongs to the current request, job or command scope
   /// ([Container.runScoped]), so concurrent requests and jobs never see
   /// each other's (a queued job sets its own); outside any scope, to this
-  /// isolate. Set it in a middleware once the tenant is known, before the
+  /// isolate, which no scope sees. Set it in a middleware once the tenant is known, before the
   /// `role:` and `permission:` middleware. Without
   /// [PermissionConfig.teams] it changes nothing.
   void setPermissionsTeamId(Object? id) {
@@ -81,9 +81,13 @@ final class PermissionRegistrar {
   }
 
   /// The current team ([setPermissionsTeamId]); null when none is set.
+  ///
+  /// Inside a request, job or command scope, only the scope's own: a scope
+  /// that set none has none, and never sees the isolate's, so no team
+  /// leaks into it. The isolate's only outside any scope.
   Object? getPermissionsTeamId() {
-    final scoped = Container.currentOrNull?.currentScope?.get<_ScopedTeam>();
-    return scoped == null ? _isolateTeam : scoped.id;
+    final scope = Container.currentOrNull?.currentScope;
+    return scope == null ? _isolateTeam : scope.get<_ScopedTeam>()?.id;
   }
 
   /// The current team for a change of the pivots, which hold a team on

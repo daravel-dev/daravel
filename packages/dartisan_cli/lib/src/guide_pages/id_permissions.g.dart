@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/permissions.md`.
 const String pageIdPermissions =
-    r'''<!-- source: permissions.md sha256:cf3df69281c5 -->
+    r'''<!-- source: permissions.md sha256:b3c9eeb41168 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -246,17 +246,24 @@ getPermissionsTeamId(); // team saat ini
 
 Team itu milik request, job, atau perintah yang menetapkannya, sehingga
 request yang berjalan bersamaan tidak pernah melihat team satu sama lain;
-job di queue menetapkan team-nya sendiri, seperti di Laravel. Di luar semua
-itu, team milik isolate. `Permission.setTeamId` dan `Permission.teamId`
-sama saja.
+job di queue menetapkan team-nya sendiri, seperti di Laravel. Request, job,
+atau perintah yang tidak menetapkan team tidak punya team (tidak ada role
+team), meski isolate-nya punya: team milik isolate, yang ditetapkan di luar
+semua itu (misalnya di test), tidak pernah terlihat di dalamnya.
+`Permission.setTeamId` dan `Permission.teamId` sama saja.
 
 - `Role.create('agent')` membuat role milik team saat ini;
   `Role.create('admin', global: true)` membuat role global (team null),
   yang bisa diberikan di setiap team; `team:` menyebut team lain. Sebuah
   role hanya ditemukan (`findByName`, `findById`, nama yang diberikan ke
   `assignRole`) bila role itu global atau milik team saat ini, dan nama
-  yang sudah dipakai salah satunya tidak bisa dibuat lagi, seperti di
-  Spatie.
+  yang sudah dipakai salah satunya tidak bisa dibuat lagi di team itu,
+  seperti di Spatie. Nama role global tidak boleh sudah dipakai role global
+  lain; sebuah team boleh punya role sendiri dengan nama itu.
+- Bila team punya role sendiri dengan nama yang sama dengan role global,
+  `findByName`, `findOrCreate`, dan nama yang diberikan ke `assignRole`
+  mengambil role milik team; team lain mendapat role global. Spatie
+  mengambil mana pun dari keduanya yang lebih dulu dikembalikan database.
 - `assignRole`, `givePermissionTo`, beserta pencabutan dan sync-nya hanya
   mengubah pemberian di team saat ini; tanpa team yang ditetapkan,
   semuanya melempar error, dan pengecekan tidak menemukan apa pun.
@@ -279,14 +286,21 @@ migration `add_teams_fields` dari Spatie:
 ])
 ```
 
-Migration itu tidak melakukan apa pun selama teams mati, atau bila kolomnya
-sudah ada (tabel yang dibuat dalam bentuk teams, atau sudah di-upgrade oleh
-Laravel). Selain itu, role yang ada menjadi global dan role serta
-permission yang sudah diberikan masuk ke team `1`, seperti migration
-Spatie: pindahkan dengan `UPDATE` bila team pertama Anda punya key lain.
-`model_has_roles` dan `model_has_permissions` masing-masing disalin ke
-tabel baru, karena primary key tidak bisa diubah di tempat pada semua
-database.
+Daftarkan hanya saat menyalakan teams: selama teams mati, migration itu
+melempar error sebelum mengubah apa pun, sehingga tidak tercatat sudah
+dijalankan dan tetap meng-upgrade tabel begitu teams menyala (milik Spatie
+kembali tanpa pesan, lalu tidak pernah dijalankan lagi). Migration itu
+tidak melakukan apa pun bila tabelnya sudah dalam bentuk teams (dibuat
+begitu, atau sudah di-upgrade oleh Laravel). Selain itu, role yang ada
+menjadi global dan role serta permission yang sudah diberikan masuk ke
+team `1`, seperti migration Spatie: pindahkan dengan `UPDATE` bila team
+pertama Anda punya key lain. `model_has_roles` dan `model_has_permissions`
+masing-masing disalin ke tabel baru, karena primary key tidak bisa diubah
+di tempat pada semua database; kolom team-nya tetap ber-default `1`, seperti
+yang diberikan migration Spatie. Setiap langkah dilewati bila sudah
+selesai, sehingga run yang berhenti di tengah (MySQL tidak bisa
+membatalkan perubahan schema) diselesaikan oleh run berikutnya; unique
+index lama di `roles` dicari dari kolomnya, apa pun namanya.
 
 ## Konfigurasi
 

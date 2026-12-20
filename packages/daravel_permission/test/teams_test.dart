@@ -154,6 +154,24 @@ void teamTests({String? databaseUrl}) {
   Future<List<Map<String, Object?>>> rows(String table) =>
       DB.table(table).orderBy('role_id').get();
 
+  /// The names of [table]'s indexes, unique ones included.
+  Future<List<String>> indexNames(String table) async {
+    final dialect = (await Schema.builder()).grammar.dialect;
+    final rows = switch (dialect) {
+      SqlDialect.sqlite => await DB.select('PRAGMA index_list("$table")'),
+      SqlDialect.postgres => await DB.select(
+        'SELECT indexname AS name FROM pg_indexes WHERE tablename = ?',
+        [table],
+      ),
+      _ => await DB.select(
+        'SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS '
+        'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+        [table],
+      ),
+    };
+    return [for (final row in rows) '${row['name']}'];
+  }
+
   test(
     'off by default: no team column, and a team id changes nothing',
     () async {
@@ -399,6 +417,99 @@ void teamTests({String? databaseUrl}) {
     });
   });
 
+  test('a global role is checked against the global roles only, and the '
+      "team's own role of a name wins over a global one", () async {
+    final app = await migrated();
+    await app.run(() async {
+      setPermissionsTeamId(1);
+      final mine = await Role.create('editor');
+      final global = await Role.create('editor', global: true);
+      expect(global.teamId, isNull);
+      await expectLater(
+        Role.create('editor', global: true),
+        throwsA(isA<RoleAlreadyExists>()),
+      );
+      expect((await Role.findByName('editor')).id, mine.id);
+      expect((await Role.findOrCreate('editor')).id, mine.id);
+      setPermissionsTeamId(2);
+      expect((await Role.findByName('editor')).id, global.id);
+      // Rows another application wrote, the global one first: the team's
+      // own still wins, and the global one serves the other teams.
+      for (final (name, first) in [('viewer', null), ('owner', 2)]) {
+        final firstId = await DB.table('roles').insertGetId({
+          'name': name,
+          'guard_name': 'web',
+          'team_id': first,
+        });
+        final secondId = await DB.table('roles').insertGetId({
+          'name': name,
+          'guard_name': 'web',
+          'team_id': first == null ? 2 : null,
+        });
+        final (teams, globals) = first == null
+            ? (secondId, firstId)
+            : (firstId, secondId);
+        setPermissionsTeamId(2);
+        expect((await Role.findByName(name)).id, teams, reason: name);
+        setPermissionsTeamId(3);
+        expect((await Role.findByName(name)).id, globals, reason: name);
+      }
+      setPermissionsTeamId(2);
+      final ana = await member('Ana');
+      await ana.assignRole('viewer');
+      expect(
+        [for (final row in await rows('model_has_roles')) row['role_id']],
+        [(await Role.findByName('viewer')).id],
+      );
+      expect((await Role.findByName('viewer')).teamId, 2);
+    });
+  });
+
+  test('the super-admin role, wildcards and the cache hold per team', () async {
+    final app = await migrated(
+      env: const {
+        'PERMISSION_TEAMS': 'true',
+        'PERMISSION_WILDCARD': 'true',
+        'PERMISSION_SUPER_ADMIN_ROLE': 'root',
+      },
+    );
+    await app.run(() async {
+      final gate = App.make<AuthorizationGate>();
+      final ana = await member('Ana');
+      setPermissionsTeamId(1);
+      await Role.create('root', global: true);
+      final editor = await Role.create('editor', global: true);
+      await Permission.create('posts.*');
+      await editor.givePermissionTo('posts.*');
+      await ana.assignRole('root');
+      expect(await gate.forUser(ana).allows('anything.at.all'), isTrue);
+      setPermissionsTeamId(2);
+      expect(
+        await gate.forUser(ana).allows('anything.at.all'),
+        isFalse,
+        reason: 'the super-admin role is given in team 1 only',
+      );
+      await ana.assignRole('editor');
+      expect(await ana.hasPermissionTo('posts.edit'), isTrue);
+      expect(await gate.forUser(ana).allows('posts.edit'), isTrue);
+      setPermissionsTeamId(1);
+      expect(
+        await ana.hasPermissionTo('posts.edit'),
+        isFalse,
+        reason: 'the wildcard comes with a role given in team 2 only',
+      );
+      // Each team's answer, read again after the other's, then changed in
+      // one team only.
+      setPermissionsTeamId(2);
+      expect(await ana.hasPermissionTo('posts.edit'), isTrue);
+      await ana.removeRole('editor');
+      expect(await ana.hasPermissionTo('posts.edit'), isFalse);
+      expect(await gate.forUser(ana).allows('posts.edit'), isFalse);
+      setPermissionsTeamId(1);
+      expect(await gate.forUser(ana).allows('anything.at.all'), isTrue);
+    });
+  });
+
   test('a model gives its key, and without a team nothing is held and '
       'nothing can be given', () async {
     final app = await migrated();
@@ -458,11 +569,15 @@ void teamTests({String? databaseUrl}) {
       request(2, second, first),
     ]);
     expect(results, [(1, true), (2, false)]);
-    // Outside any scope: the isolate's, which a scope without its own
-    // team sees, and a scope's own wins.
+    // Outside any scope: the isolate's, which a scope never sees: a
+    // request or job without a team of its own has none, so no team's
+    // roles leak into it from a command or a boot step.
     setPermissionsTeamId(9);
     expect(getPermissionsTeamId(), 9);
-    expect(await container.runScoped('job', (_) => getPermissionsTeamId()), 9);
+    expect(
+      await container.runScoped('job', (_) => getPermissionsTeamId()),
+      isNull,
+    );
     expect(
       await container.runScoped('job', (_) {
         setPermissionsTeamId(null);
@@ -644,17 +759,132 @@ void teamTests({String? databaseUrl}) {
     });
   });
 
-  test('the add-teams migration does nothing while teams are off', () async {
-    final app = await boot(
-      env: const {},
-      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+  test('the add-teams migration refuses to run while teams are off, so '
+      'it still runs once they are turned on', () async {
+    const tables = [CreatePermissionTables(), AddPermissionTeamFields()];
+    final off = await boot(env: const {}, tables: tables);
+    await expectLater(
+      migrate(off),
+      throwsA(
+        predicate(
+          (Object e) => '$e'.contains('PERMISSION_TEAMS is off'),
+          'an error naming PERMISSION_TEAMS',
+        ),
+      ),
     );
-    await migrate(app);
-    await app.run(() async {
+    await off.run(() async {
       final schema = await Schema.builder();
       expect(await schema.hasColumn('model_has_roles', 'team_id'), isFalse);
+      expect(
+        [
+          for (final row in await DB.table('migrations').get())
+            row['migration'],
+        ],
+        isNot(contains(const AddPermissionTeamFields().name)),
+        reason: 'not recorded as run',
+      );
+      await Role.create('writer');
+    });
+    await off.shutdown();
+    apps.remove(off);
+
+    final on = await boot(tables: tables);
+    await on.run(() async {
+      await App.make<Migrator>().run();
+      final schema = await Schema.builder();
+      for (final table in [
+        'roles',
+        'model_has_roles',
+        'model_has_permissions',
+      ]) {
+        expect(await schema.hasColumn(table, 'team_id'), isTrue, reason: table);
+      }
+      expect((await Role.findByName('writer')).teamId, isNull);
     });
   });
+
+  // DDL is not transactional on MySQL: a run that stopped part way leaves
+  // the roles table half done, and the next run finishes it. The old
+  // unique index may have another name (a table made elsewhere).
+  for (final (stop, steps) in [
+    ('the column', 1),
+    ('the column and its index', 2),
+    ('the column, its index and the new unique index', 3),
+  ]) {
+    test('the add-teams migration finishes a roles table left with $stop '
+        'added', () async {
+      final before = await boot(env: const {});
+      await migrate(before);
+      await before.run(() async {
+        await Role.create('writer');
+        final schema = await Schema.builder();
+        await schema.table('roles', (table) {
+          table.dropUnique('roles_name_guard_name_unique');
+        });
+        if (schema.grammar.dialect == SqlDialect.postgres) {
+          // Laravel makes a unique constraint on PostgreSQL.
+          await DB.statement(
+            'ALTER TABLE roles ADD CONSTRAINT roles_named_elsewhere '
+            'UNIQUE (name, guard_name)',
+          );
+        } else {
+          await schema.table('roles', (table) {
+            table.unique(['name', 'guard_name'], name: 'roles_named_elsewhere');
+          });
+        }
+        await schema.table('roles', (table) {
+          table.unsignedBigInteger('team_id').nullable();
+        });
+        if (steps >= 2) {
+          await schema.table('roles', (table) {
+            table.index(['team_id'], name: 'roles_team_foreign_key_index');
+          });
+        }
+        if (steps >= 3) {
+          await schema.table('roles', (table) {
+            table.unique(['team_id', 'name', 'guard_name']);
+          });
+        }
+      });
+      await before.shutdown();
+      apps.remove(before);
+
+      final after = await boot(
+        tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+      );
+      await after.run(() async {
+        await App.make<Migrator>().run();
+        final names = await indexNames('roles');
+        expect(names, contains('roles_team_foreign_key_index'));
+        expect(names, contains('roles_team_id_name_guard_name_unique'));
+        expect(names, isNot(contains('roles_named_elsewhere')));
+        expect(
+          await (await Schema.builder()).hasColumn(
+            'model_has_roles',
+            'team_id',
+          ),
+          isTrue,
+        );
+        // Unique per team: the old index is gone, the new one holds.
+        await DB.table('roles').insert({
+          'name': 'writer',
+          'guard_name': 'web',
+          'team_id': 2,
+        });
+        await expectLater(
+          DB.table('roles').insert({
+            'name': 'writer',
+            'guard_name': 'web',
+            'team_id': 2,
+          }),
+          throwsA(isA<QueryException>()),
+        );
+        // Run again: nothing to do.
+        await const AddPermissionTeamFields().up(await Schema.builder());
+        expect(await indexNames('roles'), unorderedEquals(names));
+      });
+    });
+  }
 
   test('another team column name (PERMISSION_TEAM_FOREIGN_KEY)', () async {
     final app = await migrated(

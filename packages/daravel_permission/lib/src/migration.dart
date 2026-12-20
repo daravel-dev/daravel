@@ -159,9 +159,19 @@ final class CreatePermissionTables extends Migration {
 /// pivots' column default, as Spatie's migration leaves them: move them
 /// with an `UPDATE` when the first team has another key.
 ///
-/// A table that has the column already is left alone, so it does nothing
-/// on tables made in the teams shape, or upgraded by Spatie's own
-/// migration, and nothing at all while teams are off. A primary key cannot
+/// Each step is skipped when done already, so it does nothing on tables
+/// made in the teams shape or upgraded by Spatie's own migration, and a run
+/// that stopped part way (MySQL cannot roll schema changes back) is
+/// finished by the next: on `roles`, the column, its index, the unique
+/// index with the team and the drop of the old one (found by its columns,
+/// whatever its name). The pivots keep Spatie's column default of `1`, as
+/// its migration leaves them.
+///
+/// While teams are off it throws, before changing anything, instead of
+/// being recorded as run without adding the columns: list it only when
+/// turning `PERMISSION_TEAMS` on (Spatie's migration returns without a
+/// word, so turning teams on later never upgrades the tables). A primary
+/// key cannot
 /// be changed in place on every database, so each pivot is copied into a
 /// new table of the teams shape, with Spatie's names: the old one is first
 /// renamed `<table>_before_teams` and dropped once its rows are copied.
@@ -176,23 +186,142 @@ final class AddPermissionTeamFields extends Migration {
   Future<void> up(SchemaBuilder schema) async {
     final config = _config();
     if (!config.teams) {
-      return;
+      throw StateError(
+        'AddPermissionTeamFields adds the team columns of PERMISSION_TEAMS, '
+        'and PERMISSION_TEAMS is off: list it in the migrations only when '
+        'turning teams on. Nothing was changed or recorded.',
+      );
     }
     final team = config.teamForeignKey;
-    if (!await schema.hasColumn('roles', team)) {
-      await schema.table('roles', (table) {
-        table.unsignedBigInteger(team).nullable();
-        table.index([team], name: 'roles_team_foreign_key_index');
-        table.dropUnique('roles_name_guard_name_unique');
-        table.unique([team, 'name', 'guard_name']);
-      });
-    }
+    await _upgradeRoles(schema, team);
     for (final (pivot, shape) in [
       ('model_has_permissions', CreatePermissionTables.modelHasPermissions),
       ('model_has_roles', CreatePermissionTables.modelHasRoles),
     ]) {
       await _upgrade(schema, pivot, team, shape);
     }
+  }
+
+  /// Gives `roles` the team column, its index and the unique index with
+  /// the team, then drops the unique index on the name and the guard alone;
+  /// each step on its own, skipped when done already.
+  static Future<void> _upgradeRoles(SchemaBuilder schema, String team) async {
+    if (!await schema.hasColumn('roles', team)) {
+      await schema.table('roles', (table) {
+        table.unsignedBigInteger(team).nullable();
+      });
+    }
+    final indexes = await _indexes(schema, 'roles');
+    bool has(List<String> columns, {bool unique = false}) => indexes.any(
+      (index) =>
+          (index.unique || !unique) && _sameColumns(index.columns, columns),
+    );
+    if (!has([team])) {
+      await schema.table('roles', (table) {
+        table.index([team], name: 'roles_team_foreign_key_index');
+      });
+    }
+    if (!has([team, 'name', 'guard_name'], unique: true)) {
+      // Made before the old one goes: the names stay unique throughout.
+      await schema.table('roles', (table) {
+        table.unique([team, 'name', 'guard_name']);
+      });
+    }
+    for (final old in indexes) {
+      if (old.unique && _sameColumns(old.columns, ['name', 'guard_name'])) {
+        await _dropUnique(schema, 'roles', old);
+      }
+    }
+  }
+
+  static bool _sameColumns(List<String> a, List<String> b) =>
+      a.length == b.length &&
+      [for (var i = 0; i < a.length; i++) a[i] == b[i]].every((same) => same);
+
+  /// The indexes of [table], unique ones and those behind a unique or
+  /// primary key constraint included, with their columns in order.
+  static Future<List<_Index>> _indexes(
+    SchemaBuilder schema,
+    String table,
+  ) async {
+    final g = schema.grammar;
+    final List<Map<String, Object?>> rows;
+    switch (g.dialect) {
+      case .sqlite:
+        final indexes = <_Index>[];
+        for (final index in await DB.select(
+          'PRAGMA index_list(${g.wrap(table)})',
+        )) {
+          final name = '${index['name']}';
+          final columns = await DB.select('PRAGMA index_info(${g.wrap(name)})');
+          columns.sort(
+            (a, b) => (a['seqno']! as num).compareTo(b['seqno']! as num),
+          );
+          indexes.add(
+            _Index(
+              name,
+              unique: '${index['unique']}' == '1',
+              constraint: '${index['origin']}' != 'c',
+              columns: [for (final column in columns) '${column['name']}'],
+            ),
+          );
+        }
+        return indexes;
+      case .postgres:
+        rows = await DB.select(
+          'SELECT i.relname AS name, x.indisunique AS is_unique, '
+          'c.conname IS NOT NULL AS is_constraint, a.attname AS column_name '
+          'FROM pg_index x '
+          'JOIN pg_class i ON i.oid = x.indexrelid '
+          'LEFT JOIN pg_constraint c ON c.conindid = x.indexrelid '
+          'AND c.conrelid = x.indrelid '
+          'CROSS JOIN LATERAL unnest(x.indkey) WITH ORDINALITY AS k(num, pos) '
+          'JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.num '
+          'WHERE x.indrelid = ?::regclass ORDER BY i.relname, k.pos',
+          [g.wrap(table)],
+        );
+      case .mysql || .mariadb:
+        rows = await DB.select(
+          'SELECT INDEX_NAME AS name, NON_UNIQUE = 0 AS is_unique, '
+          "INDEX_NAME = 'PRIMARY' AS is_constraint, "
+          'COLUMN_NAME AS column_name FROM information_schema.STATISTICS '
+          'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? '
+          'ORDER BY INDEX_NAME, SEQ_IN_INDEX',
+          [table],
+        );
+    }
+    final byName = <String, _Index>{};
+    for (final row in rows) {
+      final name = '${row['name']}';
+      final index = byName[name] ??= _Index(
+        name,
+        unique: _true(row['is_unique']),
+        constraint: _true(row['is_constraint']),
+        columns: [],
+      );
+      index.columns.add('${row['column_name']}');
+    }
+    return [...byName.values];
+  }
+
+  static bool _true(Object? value) =>
+      value == true || value == 1 || value == '1' || value == 't';
+
+  /// Drops the unique [index] of [table]: an index on SQLite and MySQL; a
+  /// constraint on PostgreSQL when it is one (Laravel's), else an index.
+  static Future<void> _dropUnique(
+    SchemaBuilder schema,
+    String table,
+    _Index index,
+  ) async {
+    final g = schema.grammar;
+    if (g.dialect == .postgres && index.constraint) {
+      await DB.statement(
+        'ALTER TABLE ${g.wrap(table)} DROP CONSTRAINT ${g.wrap(index.name)}',
+      );
+      return;
+    }
+    await schema.table(table, (blueprint) => blueprint.dropUnique(index.name));
   }
 
   static Future<void> _upgrade(
@@ -261,4 +390,22 @@ final class AddPermissionTeamFields extends Migration {
 
   @override
   Future<void> down(SchemaBuilder schema) async {}
+}
+
+/// An index of a table, as [AddPermissionTeamFields] reads it.
+final class _Index {
+  _Index(
+    this.name, {
+    required this.unique,
+    required this.constraint,
+    required this.columns,
+  });
+
+  final String name;
+  final bool unique;
+
+  /// Behind a constraint (PostgreSQL, SQLite's inline ones): not dropped
+  /// as an index.
+  final bool constraint;
+  final List<String> columns;
 }

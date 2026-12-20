@@ -40,8 +40,11 @@ final class Role extends Model {
   ///
   /// With `PERMISSION_TEAMS` on, the role belongs to [team], or to the
   /// current team ([PermissionRegistrar.getPermissionsTeamId]) when none is
-  /// given, or to none with [global], and the name must not be taken by a
-  /// role of that team nor by a global one, as in Spatie.
+  /// given, and the name must not be taken by a role of that team nor by a
+  /// global one, as in Spatie. With [global] (or without a current team)
+  /// it belongs to no team, and the name must not be taken by another
+  /// global role: a team may keep a role of its own by that name, which
+  /// wins over the global one in that team ([findByName]).
   static Future<Role> create(
     String name, {
     String? guard,
@@ -54,7 +57,7 @@ final class Role extends Model {
     final registrar = PermissionRegistrar.current;
     final guardName = guard ?? registrar.config.guard;
     final owner = global ? null : team ?? registrar.getPermissionsTeamId();
-    if (await _find(name, guardName, team: owner) != null) {
+    if (await _find(name, guardName, owner: _Owner(owner)) != null) {
       throw RoleAlreadyExists(name, guardName);
     }
     final role = query().make({'name': name, 'guard_name': guardName});
@@ -67,28 +70,54 @@ final class Role extends Model {
     return role;
   }
 
-  static Future<Role?> _find(String name, String guard, {Object? team}) =>
-      _visible(
-        query().where('name', name).where('guard_name', guard),
-        team,
-      ).first();
+  /// The role [name] of [guard] seen from [owner] (the current team when
+  /// null): with `PERMISSION_TEAMS` on, the team's own role first, then a
+  /// global one, so that a lookup never depends on the order the database
+  /// returns rows in. A null team sees the global roles only.
+  static Future<Role?> _find(String name, String guard, {_Owner? owner}) async {
+    ModelQuery<Role> named() =>
+        query().where('name', name).where('guard_name', guard);
+    final registrar = _registrar();
+    if (registrar == null || !registrar.teams) {
+      return named().first();
+    }
+    final key = registrar.teamsKey;
+    final team = owner != null ? owner.team : registrar.getPermissionsTeamId();
+    if (team != null) {
+      final own = await named().where(key, team).orderBy('id').first();
+      if (own != null) {
+        return own;
+      }
+    }
+    return named().whereNull(key).orderBy('id').first();
+  }
 
-  /// With `PERMISSION_TEAMS` on, only the roles of [team] (the current team
-  /// when null) and the global ones, as Spatie's `findByParam`.
-  ///
-  /// A lookup with a guard needs no registrar (no `withPermissions()`):
-  /// without one, teams are off.
-  static ModelQuery<Role> _visible(ModelQuery<Role> query, [Object? team]) {
-    final registrar = Container.currentOrNull?.tryMake<PermissionRegistrar>();
+  /// The registrar, when there is one: a lookup with a guard needs none
+  /// (no `withPermissions()`), and without one teams are off.
+  static PermissionRegistrar? _registrar() =>
+      Container.currentOrNull?.tryMake<PermissionRegistrar>();
+
+  /// With `PERMISSION_TEAMS` on, only the roles of the current team and
+  /// the global ones, as Spatie's `findByParam`; only the global ones
+  /// without a current team.
+  static ModelQuery<Role> _visible(ModelQuery<Role> query) {
+    final registrar = _registrar();
     if (registrar == null || !registrar.teams) {
       return query;
     }
     final key = registrar.teamsKey;
-    final owner = team ?? registrar.getPermissionsTeamId();
-    return query.whereNested((q) => q.whereNull(key).orWhere(key, owner));
+    final team = registrar.getPermissionsTeamId();
+    return team == null
+        ? query.whereNull(key)
+        : query.whereNested((q) => q.whereNull(key).orWhere(key, team));
   }
 
-  /// Throws [RoleDoesNotExist] when there is none.
+  /// The role [name] of [guard] (the configured guard when null); throws
+  /// [RoleDoesNotExist] when there is none.
+  ///
+  /// With `PERMISSION_TEAMS` on, the current team's own role, or else a
+  /// global one of that name. Spatie takes whichever of the two the
+  /// database returns first; Daravel always takes the team's.
   static Future<Role> findByName(String name, {String? guard}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
     return await _find(name, guardName) ??
@@ -301,4 +330,12 @@ Never _missing(String guard, Object error) {
   }
   registrar.startGuardCheck(guard);
   throw error;
+}
+
+/// The team a role lookup is made for, null for the global roles only, as
+/// opposed to no owner given: the current team.
+final class _Owner {
+  const _Owner(this.team);
+
+  final Object? team;
 }

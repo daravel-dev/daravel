@@ -230,7 +230,9 @@ getPermissionsTeamId(); // the current team
 
 The team belongs to the request, job or command that set it, so
 concurrent requests never see each other's; a queued job sets its own, as
-in Laravel. Outside any of them, it is the isolate's. `Permission.setTeamId`
+in Laravel. A request, job or command that set none has none (no team's
+roles), even when the isolate has one: the isolate's team, set outside any
+of them (in a test, say), is never seen inside one. `Permission.setTeamId`
 and `Permission.teamId` are the same.
 
 - `Role.create('agent')` makes a role of the current team;
@@ -238,7 +240,13 @@ and `Permission.teamId` are the same.
   can be given in every team; `team:` names another team. A role is found
   (`findByName`, `findById`, a name given to `assignRole`) only when it is
   global or of the current team, and a name taken by either cannot be
-  created again, as in Spatie.
+  created in the team again, as in Spatie. A global role's name must not
+  be taken by another global role; a team may keep a role of its own by
+  that name.
+- When the team has a role of its own by the name of a global one,
+  `findByName`, `findOrCreate` and a name given to `assignRole` take the
+  team's; other teams get the global one. Spatie takes whichever of the
+  two the database returns first.
 - `assignRole`, `givePermissionTo` and their removals and syncs change the
   current team's assignments only; without a team set they throw, and
   checks hold nothing.
@@ -261,13 +269,20 @@ without teams, add `AddPermissionTeamFields` after it, Spatie's
 ])
 ```
 
-It does nothing while teams are off, or when the column is there already
-(tables made in the teams shape, or upgraded by Laravel). Otherwise the
-roles become global and the roles and permissions already given go to
-team `1`, as with Spatie's migration: move them with an `UPDATE` when your
-first team has another key. Each of `model_has_roles` and
-`model_has_permissions` is copied into a new table, since a primary key
-cannot be changed in place on every database.
+List it only when turning teams on: while teams are off it throws before
+changing anything, so it is not recorded as run and still upgrades the
+tables once teams are on (Spatie's returns without a word, and is then
+never run again). It does nothing when the tables are in the teams shape
+already (made so, or upgraded by Laravel). Otherwise the roles become
+global and the roles and permissions already given go to team `1`, as
+with Spatie's migration: move them with an `UPDATE` when your first team
+has another key. Each of `model_has_roles` and `model_has_permissions` is
+copied into a new table, since a primary key cannot be changed in place
+on every database; their team column keeps the default of `1` that
+Spatie's migration gives it. Each step is skipped when done already, so a
+run that stopped part way (MySQL cannot roll a schema change back) is
+finished by the next; the old unique index of `roles` is found by its
+columns, whatever its name.
 
 ## Configuration
 
