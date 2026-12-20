@@ -12,7 +12,7 @@ import '../foundation/env.dart';
 import '../foundation/processors.dart';
 import '../foundation/shared_result.dart';
 import '../logging/logger.dart';
-import '../support/direct_local_request.dart';
+import 'direct_local_request.dart';
 import '../support/request_id.dart';
 import 'buffered_web_socket.dart';
 import 'concurrency_controller.dart';
