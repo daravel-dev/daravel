@@ -1,0 +1,314 @@
+@TestOn('!windows')
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+/// #447: a server of two processes (fixtures/swap_server.dart) swapped to
+/// new code with `SIGHUP` while clients keep sending requests through a
+/// proxy that balances over both banks of ports, checking `/up/ready` as
+/// Caddy's active health checks do, and trying the next server on a
+/// refused or cut connection. Not one request fails: the new generation takes
+/// requests once it is ready, the old one drains. A swap to code that
+/// never gets ready rolls back, and the clients see nothing of it.
+void main() {
+  final script = p.join('test', 'server', 'fixtures', 'swap_server.dart');
+
+  Future<int> freePorts() async {
+    final random = Random();
+    while (true) {
+      final port = 20000 + random.nextInt(12000);
+      final bound = <ServerSocket>[];
+      try {
+        for (var i = 0; i < 4; i++) {
+          bound.add(await ServerSocket.bind('127.0.0.1', port + i));
+        }
+        return port;
+      } on SocketException {
+        // Taken: try another.
+      } finally {
+        for (final socket in bound) {
+          await socket.close();
+        }
+      }
+    }
+  }
+
+  test(
+    'a swap under load fails no request, and a swap to code that is not '
+    'ready rolls back',
+    timeout: const Timeout(Duration(minutes: 10)),
+    () async {
+      final directory = await Directory.systemTemp.createTemp('daravel_swap_');
+      final version = File(p.join(directory.path, 'version'))
+        ..writeAsStringSync('1');
+      final port = await freePorts();
+      final server = await Process.start(
+        Platform.resolvedExecutable,
+        [script, '$port'],
+        environment: {'SERVED_DIRECTORY': directory.path},
+      );
+      final output = <String>[];
+      final lines = StreamController<String>.broadcast();
+      addTearDown(lines.close);
+      for (final stream in [server.stdout, server.stderr]) {
+        stream.transform(utf8.decoder).transform(const LineSplitter()).listen((
+          line,
+        ) {
+          output.add(line);
+          lines.add(line);
+        });
+      }
+      var exited = false;
+      unawaited(server.exitCode.then((_) => exited = true));
+      addTearDown(() async {
+        if (!exited) {
+          server.kill(ProcessSignal.sigkill);
+          await server.exitCode.timeout(const Duration(seconds: 20));
+        }
+        await Future<void>.delayed(const Duration(seconds: 1));
+        await directory.delete(recursive: true);
+      });
+
+      Future<String> logged(String text, Duration within) async {
+        if (output.any((line) => line.contains(text))) {
+          return output.lastWhere((line) => line.contains(text));
+        }
+        return Future.any([
+          lines.stream.firstWhere((line) => line.contains(text)),
+          server.exitCode.then<String>(
+            (code) => fail(
+              'the server exited ($code) before "$text":\n'
+              '${output.join('\n')}',
+            ),
+          ),
+        ]).timeout(
+          within,
+          onTimeout: () =>
+              fail('no "$text" within $within:\n${output.join('\n')}'),
+        );
+      }
+
+      await logged('processes listening', const Duration(minutes: 4));
+      final proxy = await _Proxy.start([for (var i = 0; i < 4; i++) port + i]);
+      addTearDown(proxy.close);
+
+      final load = _Load(proxy.port);
+      final running = load.run(clients: 4);
+      await load.until((seen) => seen.contains('1'));
+
+      // New code at the launcher's path, then SIGHUP.
+      version.writeAsStringSync('2');
+      server.kill(ProcessSignal.sighup);
+      final swapped = await logged(
+        'Swapped to generation 1',
+        const Duration(minutes: 4),
+      );
+      expect(swapped, contains('generation 1'));
+      load.seen.clear();
+      await load.until((seen) => seen.contains('2'));
+      await Future<void>.delayed(const Duration(seconds: 2));
+      load.seen.clear();
+      await Future<void>.delayed(const Duration(seconds: 1));
+      expect(load.seen, {'2'}, reason: 'only the new generation answers');
+      // The old bank is closed.
+      for (final old in [port, port + 1]) {
+        await expectLater(
+          Socket.connect('127.0.0.1', old),
+          throwsA(isA<SocketException>()),
+        );
+      }
+
+      // Code that never gets ready: rolled back, the clients unaware.
+      version.writeAsStringSync('unready');
+      server.kill(ProcessSignal.sighup);
+      final rolledBack = await logged(
+        'Swap rolled back',
+        const Duration(minutes: 4),
+      );
+      expect(
+        rolledBack,
+        matches(RegExp('port ($port|${port + 1}) was not ready')),
+      );
+      load.seen.clear();
+      await Future<void>.delayed(const Duration(seconds: 1));
+      expect(load.seen, {'2'});
+
+      load.stop();
+      await running;
+      expect(
+        load.failures,
+        isEmpty,
+        reason: '${load.failures.length} of ${load.requests} failed',
+      );
+      expect(load.requests, greaterThan(100));
+
+      server.kill(ProcessSignal.sigterm);
+      expect(await server.exitCode.timeout(const Duration(seconds: 30)), 0);
+    },
+  );
+}
+
+/// A balancer over [upstreams] as Caddy's `reverse_proxy` with
+/// `health_uri /up/ready` and `lb_try_duration`: requests go to the
+/// upstreams whose readiness answered 200 at the last check (every
+/// 200 ms), and a request whose connection is refused or cut before the
+/// response is tried on the next one. A server that answers is never
+/// retried.
+final class _Proxy {
+  _Proxy._(this._server, this.upstreams);
+
+  static Future<_Proxy> start(List<int> upstreams) async {
+    final proxy = _Proxy._(await HttpServer.bind('127.0.0.1', 0), upstreams);
+    await proxy._check();
+    proxy._checks = Timer.periodic(
+      const Duration(milliseconds: 200),
+      (_) => unawaited(proxy._check()),
+    );
+    proxy._server.listen(proxy._handle);
+    return proxy;
+  }
+
+  final HttpServer _server;
+  final List<int> upstreams;
+  final HttpClient _client = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 2);
+  final HttpClient _checker = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 1)
+    ..idleTimeout = Duration.zero;
+  Timer? _checks;
+  Set<int> _healthy = {};
+  bool _checking = false;
+  int _next = 0;
+
+  int get port => _server.port;
+
+  Future<void> _check() async {
+    if (_checking) {
+      return;
+    }
+    _checking = true;
+    try {
+      final healthy = <int>{};
+      await Future.wait([
+        for (final upstream in upstreams)
+          () async {
+            try {
+              final request = await _checker
+                  .get('127.0.0.1', upstream, '/up/ready')
+                  .timeout(const Duration(seconds: 1));
+              final response = await request.close().timeout(
+                const Duration(seconds: 2),
+              );
+              await response.drain<void>();
+              if (response.statusCode == HttpStatus.ok) {
+                healthy.add(upstream);
+              }
+            } on Object {
+              // Down.
+            }
+          }(),
+      ]);
+      _healthy = healthy;
+    } finally {
+      _checking = false;
+    }
+  }
+
+  Future<void> _handle(HttpRequest request) async {
+    for (var attempt = 0; attempt < 40; attempt++) {
+      final candidates = [
+        for (final upstream in upstreams)
+          if (_healthy.contains(upstream)) upstream,
+      ];
+      if (candidates.isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        continue;
+      }
+      final upstream = candidates[_next++ % candidates.length];
+      try {
+        final forward = await _client.get(
+          '127.0.0.1',
+          upstream,
+          request.uri.path,
+        );
+        final response = await forward.close();
+        final body = await response.fold<List<int>>(
+          <int>[],
+          (all, chunk) => all..addAll(chunk),
+        );
+        request.response
+          ..statusCode = response.statusCode
+          ..add(body);
+        await request.response.close();
+        return;
+      } on IOException {
+        // Refused or cut before the response: the next server.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    }
+    request.response.statusCode = HttpStatus.badGateway;
+    await request.response.close();
+  }
+
+  Future<void> close() async {
+    _checks?.cancel();
+    _client.close(force: true);
+    _checker.close(force: true);
+    await _server.close(force: true);
+  }
+}
+
+/// Clients sending `GET /version` one after the other until [stop].
+final class _Load {
+  _Load(this.port);
+
+  final int port;
+  final Set<String> seen = <String>{};
+  final List<String> failures = <String>[];
+  int requests = 0;
+  bool _stopped = false;
+
+  void stop() => _stopped = true;
+
+  Future<void> run({required int clients}) =>
+      Future.wait([for (var i = 0; i < clients; i++) _client()]);
+
+  Future<void> _client() async {
+    final client = HttpClient();
+    try {
+      while (!_stopped) {
+        requests++;
+        try {
+          final request = await client.get('127.0.0.1', port, '/version');
+          final response = await request.close();
+          final body = await response.transform(utf8.decoder).join();
+          if (response.statusCode != 200) {
+            failures.add('${response.statusCode}: $body');
+            continue;
+          }
+          seen.add('${(jsonDecode(body) as Map<String, Object?>)['version']}');
+        } on Object catch (error) {
+          failures.add('$error');
+        }
+      }
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> until(bool Function(Set<String> seen) done) async {
+    final deadline = DateTime.now().add(const Duration(minutes: 2));
+    while (!done(seen)) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('the load never saw it; seen: $seen, failures: $failures');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+}

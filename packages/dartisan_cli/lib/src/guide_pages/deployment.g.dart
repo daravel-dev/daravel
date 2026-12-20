@@ -394,6 +394,49 @@ endpoints: four processes of two isolates on an eight-core machine.
 Container platforms do the same with replicas; use one process per
 replica there ([Several replicas](#several-replicas)).
 
+### Swapping to a new release
+
+With `APP_PROCESSES` above 1, `SIGHUP` to the supervisor swaps its
+processes for new ones without a refused request:
+
+1. It starts a new generation from what is now at the path it was started
+   from (point a `current` symlink at the new release first), on the
+   other bank of ports: `APP_PORT + N` to `APP_PORT + 2N - 1`, then back
+   to the first bank at the next swap. The printed `upstream` block lists
+   both banks.
+2. It waits until each new process answers `/up/ready` with `200`
+   (the health path of `withRouting`, with `/ready`; a port that accepts
+   connections when there is none), within `ServeOptions.readyTimeout`
+   (30 s).
+3. Then it stops the old generation as `SIGTERM` does: `/up/ready` answers
+   `503`, it stops accepting, and requests in progress finish within
+   `SHUTDOWN_TIMEOUT`. From here, a process that exits is restarted from
+   the new release, and the crash count starts again.
+
+When a new process exits, or is not ready in time, the new generation is
+killed and the old one serves on: `Swap rolled back: <reason>` is logged.
+A `SIGHUP` during a swap is refused, not queued.
+
+The proxy must send requests only to processes that are ready: Caddy's
+`health_uri /up/ready` (with `lb_try_duration`), HAProxy's
+`option httpchk GET /up/ready`. nginx without active health checks sends
+requests to a new process as soon as it listens, before it is ready, so
+there its readiness only decides whether the swap goes on.
+
+```
+reverse_proxy 127.0.0.1:8000 127.0.0.1:8001 127.0.0.1:8002 127.0.0.1:8003 {
+    health_uri /up/ready
+    health_interval 1s
+    lb_try_duration 5s
+}
+```
+
+The swap starts the same executable with the same arguments, so it suits
+an AOT binary behind a symlink (`/srv/app/current/server`): build the new
+release next to the old one, move the symlink, send `SIGHUP`
+(`systemctl reload` with `ExecReload=/bin/kill -HUP $MAINPID`). Not on
+Windows.
+
 ### Several replicas
 
 Replicas of one server behind a load balancer (Kubernetes, ECS, Cloud Run,

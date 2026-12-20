@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:5ea48b63d419 -->
+    r'''<!-- source: deployment.md sha256:dcbf8bdbd943 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -415,6 +415,51 @@ Gabungkan dengan `APP_ISOLATES` untuk endpoint yang terikat I/O: empat
 proses berisi dua isolate di mesin delapan core. Platform container
 melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
+
+### Berganti ke rilis baru
+
+Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
+prosesnya dengan proses baru tanpa satu request pun ditolak:
+
+1. Supervisor menjalankan generasi baru dari apa yang sekarang ada di
+   path tempat ia dijalankan (arahkan symlink `current` ke rilis baru
+   lebih dulu), di bank port yang lain: `APP_PORT + N` sampai
+   `APP_PORT + 2N - 1`, lalu kembali ke bank pertama pada swap
+   berikutnya. Blok `upstream` yang dicetak mencantumkan kedua bank.
+2. Supervisor menunggu sampai setiap proses baru menjawab `/up/ready`
+   dengan `200` (health path dari `withRouting`, ditambah `/ready`; port
+   yang menerima koneksi bila tidak ada), dalam
+   `ServeOptions.readyTimeout` (30 detik).
+3. Lalu generasi lama dihentikan seperti oleh `SIGTERM`: `/up/ready`
+   menjawab `503`, proses berhenti menerima koneksi, dan request yang
+   sedang berjalan selesai dalam `SHUTDOWN_TIMEOUT`. Sejak itu proses
+   yang mati dijalankan ulang dari rilis baru, dan hitungan crash mulai
+   dari nol.
+
+Bila proses baru mati, atau tidak siap tepat waktu, generasi baru
+dimatikan dan generasi lama tetap melayani: log mencatat
+`Swap rolled back: <alasan>`. `SIGHUP` selama swap berjalan ditolak, tidak
+diantrekan.
+
+Proxy harus mengirim request hanya ke proses yang sudah siap: Caddy dengan
+`health_uri /up/ready` (dan `lb_try_duration`), HAProxy dengan
+`option httpchk GET /up/ready`. nginx tanpa health check aktif mengirim
+request ke proses baru begitu proses itu listen, sebelum siap, jadi di
+sana kesiapannya hanya menentukan apakah swap dilanjutkan.
+
+```
+reverse_proxy 127.0.0.1:8000 127.0.0.1:8001 127.0.0.1:8002 127.0.0.1:8003 {
+    health_uri /up/ready
+    health_interval 1s
+    lb_try_duration 5s
+}
+```
+
+Swap menjalankan executable yang sama dengan argumen yang sama, jadi
+cocok untuk binary AOT di balik symlink (`/srv/app/current/server`): build
+rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP`
+(`systemctl reload` dengan `ExecReload=/bin/kill -HUP $MAINPID`). Tidak
+tersedia di Windows.
 
 ### Beberapa replika
 

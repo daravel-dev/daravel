@@ -2202,13 +2202,25 @@ final class Application {
         // processes share, is not shared with them.
         .._ensureClusterSharesState();
       final logger = probe.logger;
+      final health = probe.healthPath;
       await probe.shutdown();
+      // A swap (SIGHUP) starts what is at the path this process was
+      // started from now: a symlink moved to a new release starts that
+      // release. Found on the PATH instead, the same executable again.
+      final launchedAs = Platform.executable;
+      final nextExecutable = launchedAs.contains(Platform.pathSeparator)
+          ? File(launchedAs).absolute.path
+          : Platform.resolvedExecutable;
       return await ProcessSupervisor(
         executable: Platform.resolvedExecutable,
         arguments: selfArguments(childArguments),
         options: options,
         processes: processCount,
         logger: logger,
+        readinessPath: health == null
+            ? null
+            : '${health == '/' ? '' : health}/ready',
+        nextExecutable: () => nextExecutable,
         environment: <String, String>{
           ...children,
           // Read by the child over its withEnv, which wins over the
