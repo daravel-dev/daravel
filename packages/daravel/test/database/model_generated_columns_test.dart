@@ -147,6 +147,8 @@ void main() {
       final queries = <String>[];
       DB.listen((event) => queries.add(event.sql));
       expect(await read.save(), isTrue);
+      // Not written, so dropped here too: the model keeps what it read.
+      expect(read['full_name'], 'Ada Lovelace');
       expect(
         queries.where(
           (sql) => sql.trimLeft().toLowerCase().startsWith('update'),

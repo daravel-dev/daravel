@@ -495,6 +495,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (exists) {
       if (getDirty().isEmpty) {
         _changes = const {};
+        _dropUnwrittenGenerated();
         return _fire(ModelEvent.saved);
       }
       if (!await _fire(ModelEvent.updating)) {
