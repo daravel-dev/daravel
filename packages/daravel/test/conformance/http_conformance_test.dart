@@ -271,7 +271,7 @@ void main() {
       final extensions = daravel.keys
           .where((k) => !laravelValidationMessages.containsKey(k))
           .toSet();
-      expect(extensions, <String>{'map', 'custom'});
+      expect(extensions, <String>{'map', 'max_bytes', 'custom'});
     });
   });
 

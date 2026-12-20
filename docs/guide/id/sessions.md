@@ -1,4 +1,4 @@
-<!-- source: sessions.md sha256:1cafc8cf3183 -->
+<!-- source: sessions.md sha256:e8e7373a1b8e -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -209,6 +209,53 @@ bisa Anda bungkus dengan 512 tingkat buatan Anda. PHP sendiri membaca 4096
 tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
 
+### Session read-only untuk route polling
+
+Setiap request menulis kembali session-nya setelah respons, dan yang
+terakhir selesai yang menang. Route yang melakukan polling (htmx, fallback
+SSE, hitung mundur) bisa membatalkan apa yang baru dilakukan sebuah form:
+poll yang memuat session sebelum logout menyimpannya lagi dengan id lama dan
+memasang cookie itu, sehingga browser login kembali. Beri route seperti itu
+session read-only dengan `session.read`:
+
+```dart
+router.get('/status', (request) => {
+  'seen': request.session.get<int>('seen'),
+}).middleware(['session.read']);
+```
+
+Middleware ini memuat session dan guard seperti `session`, dan tidak menulis
+apa pun: tidak ada penyimpanan, penuaan flash, cookie session, `XSRF-TOKEN`
+atau cookie antrean, URL sebelumnya, maupun garbage collection. Route di
+dalam grup `web` cukup menyebut `session.read` (middleware session milik
+grup melihatnya dan hanya membaca); route di luar grup menyebut
+`session.read` sebagai ganti `session`. Route di bawah middleware session
+yang berjalan sebelum routing (middleware global) juga menyebut
+`session.read`. Alias ini mewakili `ReadOnlySessionMiddleware`, jadi
+`.withoutMiddleware(['session.read'])` mengeluarkannya dari grup route
+polling dan membiarkan session milik grup `web`; sebaliknya,
+`.withoutMiddleware(['web'])` atau `.withoutMiddleware(['session'])`
+membiarkan `session.read` tetap ada, dan route tetap punya session read-only
+(sebut `encrypt_cookies` bersamanya, seperti route di luar grup). Cookie
+remember mengenali user untuk request itu tanpa memasukkannya ke session.
+Perubahan pada session read-only hanya berlaku di request itu: dalam mode
+debug (`APP_DEBUG=true`) perubahan melempar `StateError`, agar route tidak
+ditandai read-only karena keliru, dan selain itu perubahan pertama dicatat
+sebagai peringatan. `request.session.isReadOnly` memberi tahu session mana
+yang dimiliki request.
+
+Poll tidak menjaga session tetap hidup: ia tidak memperbarui aktivitas
+terakhir session maupun masa berlaku cookie, jadi user yang hanya melakukan
+polling akan logout `SESSION_LIFETIME` menit setelah request biasa
+terakhirnya. Logout tidak berfungsi di route read-only: di sana
+`guard.logout()` tidak mengeluarkan user, jadi route logout tidak boleh
+menyebut `session.read`. `guard.login(user)` dan `guard.logout()` di sana
+adalah perubahan seperti yang lain: ditolak dalam mode debug, dan selain itu
+hanya berlaku untuk request itu, tanpa mengubah session, cookie remember,
+maupun remember token user di database. Validasi yang gagal di sana menjawab
+`422`, bukan kembali dengan error yang di-flash, karena tidak ada yang
+di-flash.
+
 ## Cookie
 
 `EncryptCookiesMiddleware` mengenkripsi setiap cookie yang di-set respons
@@ -313,7 +360,8 @@ Laravel.
 ## Belum tercakup
 
 Driver session `cookie`, `ViewErrorBag` (`back()->withErrors()`), dan session
-blocking (`Route::block`). Tabel
+blocking (`Route::block`; route polling bisa memakai
+[session read-only](#session-read-only-untuk-route-polling) sebagai gantinya). Tabel
 `sessions` dan format cookie Laravel adalah kontraknya; selebihnya adalah
 API Daravel sendiri.
 

@@ -17,8 +17,9 @@ const Set<String> defaultDontFlash = {
 /// `Handler::invalid()`: a browser or an Inertia visit goes back with the
 /// errors and its input flashed, without uploaded files at any depth
 /// (`RedirectResponse::removeFilesFromInput`) and without the
-/// [defaultDontFlash] keys. Clients expecting JSON, and requests without a
-/// session, fall through to the 422.
+/// [defaultDontFlash] keys. Clients expecting JSON, requests without a
+/// session and requests with a read-only one (`session.read`, which keeps
+/// no flash data) fall through to the 422.
 ///
 /// See [Session.flashErrors] for a page Laravel renders from this session.
 Future<Response?> redirectInvalidRequest(
@@ -32,7 +33,7 @@ Future<Response?> _redirectInvalid(
   Set<String> dontFlash,
 ) async {
   final session = Session.current;
-  if (session == null || request.expectsJson) {
+  if (session == null || session.isReadOnly || request.expectsJson) {
     return null;
   }
   var input = flashableInput(await request.all());
@@ -204,6 +205,7 @@ extension SessionApplicationBuilder on ApplicationBuilder {
             EncryptCookiesMiddleware(except: cookiesExcept),
           )
           ..alias('session', const StartSessionMiddleware())
+          ..alias('session.read', const ReadOnlySessionMiddleware())
           ..alias('csrf', VerifyCsrfTokenMiddleware(except: csrfExcept))
           ..group('web', const <Object>['encrypt_cookies', 'session', 'csrf']),
       );

@@ -985,6 +985,67 @@ Future<void> main() async {
     );
   });
 
+  group('a disk on this machine (#735)', () {
+    Future<List<DoctorCheck>> diagnoseMedia(
+      Map<String, String> env, {
+      bool production = false,
+    }) => inProject(
+      () => DoctorCommand(
+        () => Application.configure(basePath: root.path)
+            .withEnv({
+              'APP_ENV': production ? 'production' : 'local',
+              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_PORT': '0',
+              'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+              ...env,
+            })
+            .withSharedDisk(
+              'MEDIA_DISK',
+              (config) => 'public',
+              holds: 'media files',
+            )
+            .create(),
+      ).diagnose(production: production),
+    );
+    List<String> diskChecks(List<DoctorCheck> checks) => [
+      for (final c in checks)
+        if (c.title.startsWith('MEDIA_DISK')) '${c.status.name}: ${c.title}',
+    ];
+
+    test('APP_CLUSTERED=true, or production with it unset, notes it as the '
+        'server warns, and --production does not fail on it', () async {
+      for (final (env, production) in [
+        ({'APP_CLUSTERED': 'true'}, false),
+        ({'APP_CLUSTERED': 'true'}, true),
+        (<String, String>{}, true),
+      ]) {
+        final checks = await diagnoseMedia(env, production: production);
+        expect(diskChecks(checks), [
+          'notice: MEDIA_DISK=public keeps its files on this machine',
+        ], reason: '$env $production');
+        expect(
+          checks.singleWhere((c) => c.title.startsWith('MEDIA_DISK')).detail,
+          contains('FILESYSTEM_SHARED_DISKS'),
+        );
+      }
+    });
+
+    test('a shared disk, APP_CLUSTERED=false or another environment says '
+        'nothing', () async {
+      for (final (env, production) in [
+        ({'APP_CLUSTERED': 'true', 'FILESYSTEM_SHARED_DISKS': 'public'}, false),
+        ({'APP_CLUSTERED': 'false'}, true),
+        (<String, String>{}, false),
+      ]) {
+        expect(
+          diskChecks(await diagnoseMedia(env, production: production)),
+          isEmpty,
+          reason: '$env $production',
+        );
+      }
+    });
+  });
+
   group('APP_CLUSTERED (#734)', () {
     const shared = {
       'CACHE_STORE': 'database',
