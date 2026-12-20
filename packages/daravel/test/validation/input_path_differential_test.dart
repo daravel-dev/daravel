@@ -183,22 +183,144 @@ void main() {
         same(literal),
       );
       // `items.x*` reads `items.x*_confirmation` today; the frozen copy
-      // put the key `x*` in place of the asterisk (`items.xx*_confirmation`).
+      // put the key `x*` in place of the asterisk (`items.xx*_confirmation`)
+      // and misses. `x*_confirmation` misses its own in both, and stays.
       expect(
         plain(
           {
-            'items': {'x*': 'v', 'b*': 'w'},
-            'other': {'y*': 'v'},
+            'items': {'x*': 'v', 'x*_confirmation': 'v'},
+            'other': {'y*': 'v', 'y*_confirmation': 'v'},
           },
           {
             'items.*': [const Dsl('confirmed')],
           },
         ),
         {
-          'items': {'x∗': 'v', 'b∗': 'w'},
-          'other': {'y*': 'v'},
+          'items': {'x∗': 'v', 'x*_confirmation': 'v'},
+          'other': {'y*': 'v', 'y*_confirmation': 'v'},
         },
       );
+    });
+
+    test('confirmed: only the key whose asterisk moves the lookup', () {
+      // The frozen copy resolves `*.b*_confirmation` to
+      // `*.bb*_confirmation`: the asterisk of `b*` takes the key `b*`.
+      // Renaming `b*` alone makes both read `*` / `b∗_confirmation`; the
+      // key `*` gives its own key back, and stays.
+      expect(
+        plain(
+          {
+            '*': {'b*': 'x', 'b*_confirmation': 'x'},
+          },
+          {
+            '*.*': [const Dsl('confirmed')],
+          },
+        ),
+        {
+          '*': {'b∗': 'x', 'b*_confirmation': 'x'},
+        },
+      );
+      // Both copies miss their `_confirmation` (`items.0.b*_confirmation`,
+      // `items.0.b0_confirmation`): the rule fails alike, `b*` stays.
+      final miss = {
+        'items': [
+          {'a': 'x', 'b*': 'x'},
+        ],
+      };
+      expect(
+        plain(miss, {
+          'items.*.b*': [const Dsl('confirmed')],
+          'items.*.a': [const Dsl('same:items.*.b*')],
+        }),
+        same(miss),
+      );
+    });
+
+    test('confirmed on a key the input does not hold renames nothing', () {
+      // `*.b*` writes the key `b*`, which `k` does not hold: the frozen
+      // copy finds `k.bk_confirmation` and today's validator misses
+      // `k.b*_confirmation`, but the rule does not run on an absent
+      // attribute, and there is no key to rename.
+      final data = {
+        'k': {'bk_confirmation': 'v'},
+      };
+      expect(
+        plain(data, {
+          '*.b*': [const Dsl('confirmed')],
+        }),
+        same(data),
+      );
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('a rule in the arm of when or unless that does not run', () {
+      final data = {
+        'items': {
+          '*': {'a': 1},
+        },
+      };
+      Map<String, List<RuleSpec>> rules({
+        required bool constant,
+        String? inputKey,
+      }) => {
+        'items.*': [
+          Conditional(
+            unless: false,
+            constant: constant,
+            inputKey: inputKey,
+            rules: const [
+              EachNested({
+                'a': [Dsl('integer')],
+              }),
+            ],
+            otherwise: const [Dsl('array')],
+          ),
+        ],
+      };
+      expect(plain(data, rules(constant: false)), same(data));
+      expect(
+        plain(data, rules(constant: true, inputKey: 'absent')),
+        same(data),
+      );
+      final renamed = {
+        'items': {
+          '∗': {'a': 1},
+        },
+      };
+      expect(plain(data, rules(constant: true)), renamed);
+      expect(plain(data, rules(constant: false, inputKey: 'items')), renamed);
+    });
+
+    test('a rule that runs only once an earlier rename is made', () {
+      // `*` renames the root key `a.b`; with it gone, the unless arm that
+      // re-expands `*` under `items` runs, so a second round renames it.
+      final data = {
+        'a.b': 1,
+        'items': {
+          '*': {'a': 1},
+        },
+      };
+      final rules = <String, List<RuleSpec>>{
+        '*': const [Dsl('integer')],
+        'items.*': const [
+          Conditional(
+            unless: true,
+            constant: false,
+            inputKey: 'a.b',
+            rules: [
+              EachNested({
+                'a': [Dsl('integer')],
+              }),
+            ],
+            otherwise: [Dsl('array')],
+          ),
+        ],
+      };
+      expect(plain(data, rules), {
+        'a·b': 1,
+        'items': {
+          '∗': {'a': 1},
+        },
+      });
     });
 
     test('a key `*` that its own forEachNested re-expands', () {
@@ -249,21 +371,27 @@ void main() {
 
     test('a dotted key whose leaf text a distinct pattern matches', () {
       final data = {
-        'x': {'a.b': 1, 'c': 1},
+        'x': {
+          'a.b': 1,
+          'a': {'p': 1},
+        },
         'y': {
           'z': {'a.b': 1},
         },
         'meta': {'a.b': 1},
       };
-      // `x.a.b` reads as `x.a.*` in the frozen copy; `y.z.a.b` and
-      // `meta.a.b` do not, in either copy.
+      // `x.a.*` runs on `x.a.p`; the frozen copy reads `x.a.b` among its
+      // values too. `y.z.a.b` and `meta.a.b` it does not, in either copy.
       expect(
         plain(data, {
           'x.a.*': [const Dsl('distinct')],
           'meta': [const Dsl('required_array_keys:a.b')],
         }),
         {
-          'x': {'a·b': 1, 'c': 1},
+          'x': {
+            'a·b': 1,
+            'a': {'p': 1},
+          },
           'y': {
             'z': {'a.b': 1},
           },
@@ -275,6 +403,17 @@ void main() {
           'x.a': [const Dsl('string')],
         }),
         same(data),
+      );
+      // `x.a.*` meets no attribute here, so `distinct` does not run.
+      final idle = {
+        'x': {'a.b': 1},
+      };
+      expect(
+        plain(idle, {
+          'x.a.*': [const Dsl('distinct')],
+          'x': [const Dsl('required_array_keys:a.b')],
+        }),
+        same(idle),
       );
     });
 

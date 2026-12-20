@@ -32,16 +32,23 @@ import 'rule_catalog.dart';
 /// - it holds a dot and a wildcard of a rule key (or of a key below one,
 ///   given by `forEachNested`) meets it: the frozen copy reads it as
 ///   several levels;
-/// - it holds an asterisk, it is on the path of an attribute with a
-///   `confirmed` rule without a field, and the frozen copy resolves that
-///   attribute's `<attribute>_confirmation` to another path (it puts keys
-///   in place of the asterisks);
+/// - it holds an asterisk on the path of an attribute with a `confirmed`
+///   rule without a field, the two copies read different values for
+///   `<attribute>_confirmation` (the frozen copy puts keys in place of
+///   the asterisks), and it is one of the fewest such keys whose renaming
+///   makes both resolve the same path;
 /// - it is `*` and on the path of an attribute with a `forEachNested`
 ///   rule: the frozen copy re-expands `<attribute>.<key>`, where it is a
 ///   wildcard again;
 /// - it holds a dot and is on the path of a leaf whose dotted text a
-///   `distinct` pattern matches in one copy and not in the other: the
-///   frozen copy matches the dotted text of every leaf.
+///   `distinct` pattern matches in one copy and not in the other, and the
+///   pattern meets an attribute the rule runs on: the frozen copy matches
+///   the dotted text of every leaf.
+///
+/// A rule counts only in the arm of `when` or `unless` that runs, chosen
+/// on the data as both copies choose it. The renaming is done in
+/// rounds on what the last one gave, until a round finds nothing (a
+/// renamed key can change what another rule reads).
 ///
 /// Every other key is left as it is, so both copies still read it. A
 /// renamed key is renamed in its map wherever that map is held. A map or
@@ -49,6 +56,48 @@ import 'rule_catalog.dart';
 /// other is itself. A copy holds the copy of itself where the original
 /// held itself.
 ({Map<String, Object?> data, int renamed, int kept}) plainKeys(
+  Map<String, Object?> data,
+  Map<String, List<RuleSpec>> rules,
+) {
+  var current = data;
+  var renamed = 0;
+  while (true) {
+    final renames = _misread(current, rules);
+    if (renames.isEmpty) {
+      break;
+    }
+    for (final keys in renames.values) {
+      renamed += keys.length;
+    }
+    current = _renamed(current, renames);
+  }
+  var kept = 0;
+  final seen = Set<Object>.identity()..add(current);
+  final stack = <Object>[current];
+  while (stack.isNotEmpty) {
+    final node = stack.removeLast();
+    final Iterable<Object?> children;
+    if (node is Map<Object?, Object?>) {
+      kept += node.keys
+          .where((k) => k is String && (k.contains('.') || k.contains('*')))
+          .length;
+      children = node.values;
+    } else {
+      children = node as List<Object?>;
+    }
+    for (final child in children) {
+      if ((child is Map<Object?, Object?> || child is List<Object?>) &&
+          seen.add(child!)) {
+        stack.add(child);
+      }
+    }
+  }
+  return (data: current, renamed: renamed, kept: kept);
+}
+
+// One round of [plainKeys]: the keys of [data] to rename, by the map that
+// holds them.
+Map<Object, Set<String>> _misread(
   Map<String, Object?> data,
   Map<String, List<RuleSpec>> rules,
 ) {
@@ -81,9 +130,20 @@ import 'rule_catalog.dart';
             patterns.add('$key.$below');
             scan(list, '$key.$below');
           }
-        case Conditional(:final rules, :final otherwise):
-          scan(rules, key);
-          scan(otherwise, key);
+        case Conditional(
+          :final unless,
+          :final constant,
+          :final inputKey,
+          :final rules,
+          :final otherwise,
+        ):
+          // The arm both copies take on this input: they are given the same
+          // condition ([Conditional.today], [Conditional.before]), and
+          // decide it once, on the whole input.
+          final holds = inputKey == null
+              ? constant
+              : data.containsKey(inputKey);
+          scan(holds != unless ? rules : otherwise, key);
         case Probe() || EachAgain():
           break;
       }
@@ -95,7 +155,6 @@ import 'rule_catalog.dart';
     scan(specs, key);
   }
 
-  // The keys to rename, by the map that holds them.
   final renames = Map<Object, Set<String>>.identity();
   // Renames the keys along [path] that [which] picks, by their place.
   void mark(InputPath path, bool Function(int at, String key) which) {
@@ -104,6 +163,11 @@ import 'rule_catalog.dart';
       final segment = path.segments[i];
       switch (current) {
         case final Map<Object?, Object?> map:
+          // A key the rule writes and the input does not hold (a literal
+          // part past the input) is not renamed, and nothing below it is.
+          if (!map.containsKey(segment.key)) {
+            return;
+          }
           if (which(i, segment.key)) {
             (renames[map] ??= {}).add(segment.key);
           }
@@ -120,23 +184,55 @@ import 'rule_catalog.dart';
     }
   }
 
+  String plain(String key) => key.replaceAll('.', '·').replaceAll('*', '∗');
+
+  // `<attribute>_confirmation` of [path] as the frozen copy resolves it,
+  // and as today's validator does.
+  (String, InputPath) confirmation(InputPath path, String written) => (
+    frozen.ValidationContext(
+      attribute: path.dotted,
+      pattern: written,
+      value: null,
+      present: false,
+      data: const {},
+    ).resolve('${path.dotted}_confirmation'),
+    path.parent.child(PathSegment('${path.segments.last.key}_confirmation')),
+  );
+
   for (final written in patterns) {
     final pattern = PathPattern.parse(written);
     for (final path in pattern.expand(data)) {
       mark(path, (at, key) => pattern.parts[at] == null && key.contains('.'));
       if (confirmed.contains(written)) {
-        final then = frozen.ValidationContext(
-          attribute: path.dotted,
-          pattern: written,
-          value: null,
-          present: false,
-          data: const {},
-        ).resolve('${path.dotted}_confirmation');
-        final now = path.parent.child(
-          PathSegment('${path.segments.last.key}_confirmation'),
-        );
-        if (then != now.dotted) {
-          mark(path, (at, key) => key.contains('*'));
+        final (then, now) = confirmation(path, written);
+        final found = now.lookup(data);
+        final agree =
+            frozen.ValidationContext.exists(data, then) == found.found &&
+            identical(frozen.ValidationContext.dig(data, then), found.value);
+        final starred = [
+          for (var i = 0; i < path.length; i++)
+            if (path.segments[i].key.contains('*')) i,
+        ];
+        if (then != now.dotted && !agree && starred.isNotEmpty) {
+          // The fewest of them whose renaming makes both resolve alike.
+          var pick = starred.toSet();
+          search:
+          for (var size = 1; size < starred.length; size++) {
+            for (final subset in _subsets(starred, size)) {
+              final renamed = InputPath([
+                for (var i = 0; i < path.length; i++)
+                  subset.contains(i)
+                      ? PathSegment(plain(path.segments[i].key))
+                      : path.segments[i],
+              ]);
+              final (then2, now2) = confirmation(renamed, written);
+              if (then2 == now2.dotted) {
+                pick = subset;
+                break search;
+              }
+            }
+          }
+          mark(path, (at, key) => pick.contains(at));
         }
       }
       if (nested.contains(written)) {
@@ -146,6 +242,15 @@ import 'rule_catalog.dart';
   }
 
   for (final written in distinct) {
+    // The rule runs only on an attribute that is there and not an empty
+    // string.
+    final runs = PathPattern.parse(written).expand(data).any((path) {
+      final (:found, :value) = path.lookup(data);
+      return found && !(value is String && value.trim().isEmpty);
+    });
+    if (!runs) {
+      continue;
+    }
     final pattern = KeyPattern(written, crossDots: false);
     final depth = PathPattern.parse(written).parts.length;
     final keys = <PathSegment>[];
@@ -202,32 +307,38 @@ import 'rule_catalog.dart';
 
     walk(data);
   }
+  return renames;
+}
 
-  // The maps and lists to copy: those that hold a renamed key, and those
-  // that hold one of them, a cycle included.
+// The subsets of [items] with [size] of them, in order.
+Iterable<Set<int>> _subsets(List<int> items, int size, [int from = 0]) sync* {
+  if (size == 0) {
+    yield <int>{};
+    return;
+  }
+  for (var i = from; i <= items.length - size; i++) {
+    for (final rest in _subsets(items, size - 1, i + 1)) {
+      yield {items[i], ...rest};
+    }
+  }
+}
+
+// [data] with the keys of [renames] renamed: the maps and lists that hold
+// one, or hold one that does (a cycle included), are copied; any other is
+// itself. Each copy is recorded before what it holds is copied, so a map
+// or list met again inside itself is its copy there, and the copy ends.
+Map<String, Object?> _renamed(
+  Map<String, Object?> data,
+  Map<Object, Set<String>> renames,
+) {
   final holdersOf = Map<Object, List<Object>>.identity();
-  final seen = Set<Object>.identity();
-  var renamed = 0;
-  var kept = 0;
+  final seen = Set<Object>.identity()..add(data);
   final stack = <Object>[data];
-  seen.add(data);
   while (stack.isNotEmpty) {
     final node = stack.removeLast();
-    final Iterable<Object?> children;
-    if (node is Map<Object?, Object?>) {
-      for (final key in node.keys) {
-        if (key is String && (key.contains('.') || key.contains('*'))) {
-          if (renames[node]?.contains(key) ?? false) {
-            renamed++;
-          } else {
-            kept++;
-          }
-        }
-      }
-      children = node.values;
-    } else {
-      children = node as List<Object?>;
-    }
+    final children = node is Map<Object?, Object?>
+        ? node.values
+        : node as List<Object?>;
     for (final child in children) {
       if (child is Map<Object?, Object?> || child is List<Object?>) {
         (holdersOf[child!] ??= []).add(node);
@@ -246,8 +357,6 @@ import 'rule_catalog.dart';
     }
   }
 
-  // Each copy is recorded before what it holds is copied, so a map or list
-  // met again inside itself is its copy there, and the copy ends.
   final copies = Map<Object, Object>.identity();
   Object? copy(Object? value) {
     if (value == null || !dirty.contains(value)) {
@@ -283,11 +392,7 @@ import 'rule_catalog.dart';
     }
   }
 
-  return (
-    data: copy(data)! as Map<String, Object?>,
-    renamed: renamed,
-    kept: kept,
-  );
+  return copy(data)! as Map<String, Object?>;
 }
 
 /// [value] as text that tells a list from a map, an int from a double and
