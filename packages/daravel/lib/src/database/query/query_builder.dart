@@ -1173,7 +1173,7 @@ final class QueryBuilder {
         ))
           {
             for (final MapEntry(:key, :value) in row.entries)
-              if (key != GroupLimit.rowNumberColumn) key: value,
+              if (!key.startsWith(GroupLimit.reservedPrefix)) key: value,
           },
       ];
     }
@@ -1184,14 +1184,40 @@ final class QueryBuilder {
 
   static final RegExp _mariaDbPrefix = RegExp(r'^5\.5\.5-');
 
-  /// The server version of each driver, read once: the first read is
-  /// shared by the queries that need it meanwhile (a [SharedResult], so a
-  /// failure reaches each of them whatever its zone), and forgotten when it
-  /// fails. It is not read again for the driver's later connections (a
-  /// failover behind the same driver keeps the first answer).
-  static final Expando<SharedResult<String>> _serverVersions = Expando(
-    'server version',
+  /// The server version of each driver, once read: it is not read again
+  /// for the driver's later connections (a failover behind the same driver
+  /// keeps the first answer).
+  static final Expando<String> _serverVersions = Expando('server version');
+
+  /// The version read running for each driver, shared by the queries that
+  /// need it meanwhile (a [SharedResult], so a failure reaches each of them
+  /// whatever its zone) and forgotten when it ends.
+  static final Expando<SharedResult<String>> _versionReads = Expando(
+    'server version read',
   );
+
+  /// The version of the server [executor] reads from.
+  Future<String> _serverVersion(QueryExecutor executor) async {
+    final driver = await _db.connection(_connection);
+    if (_serverVersions[driver] case final version?) {
+      return version;
+    }
+    Future<String> read() async => _serverVersions[driver] =
+        '${(await executor.select(executor.dialect == .sqlite ? 'SELECT sqlite_version() AS v' : 'SELECT VERSION() AS v')).first['v']}';
+    if (_db.inTransactionOn(_connection)) {
+      // A read started outside the transaction may wait for the connection
+      // it holds: read on that connection instead.
+      return read();
+    }
+    final pending = _versionReads[driver] ??= SharedResult(read);
+    try {
+      return await pending.value;
+    } finally {
+      if (identical(_versionReads[driver], pending)) {
+        _versionReads[driver] = null;
+      }
+    }
+  }
 
   /// Throws an [UnsupportedError] when the server of [executor] has no
   /// window functions, which an eager load's limit per parent needs;
@@ -1201,20 +1227,7 @@ final class QueryBuilder {
     if (dialect == .postgres) {
       return;
     }
-    final driver = await _db.connection(_connection);
-    final pending = _serverVersions[driver] ??= SharedResult(
-      () async =>
-          '${(await executor.select(dialect == .sqlite ? 'SELECT sqlite_version() AS v' : 'SELECT VERSION() AS v')).first['v']}',
-    );
-    final String version;
-    try {
-      version = await pending.value;
-    } on Object {
-      if (identical(_serverVersions[driver], pending)) {
-        _serverVersions[driver] = null;
-      }
-      rethrow;
-    }
+    final version = await _serverVersion(executor);
     final needed = _windowFunctionsNeed(dialect, version);
     if (needed != null) {
       throw UnsupportedError(

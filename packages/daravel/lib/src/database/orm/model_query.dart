@@ -1361,21 +1361,22 @@ final class ModelQuery<T extends Model> {
     return scoped._hydrateAll(await scoped._compiled().get());
   }
 
-  /// [get] for an eager-load batch of many parents: a limit or offset the
-  /// query has, once its global scopes are applied, holds for each value
-  /// of [partition] (the column holding the parent's key, [partitionOutput]
-  /// in the rows) instead of the whole batch, as in Laravel 11. Ties in
-  /// the query's order go by [key] ([keyOutput] in the rows) in the
-  /// direction of its last order. A union or a row lock with a limit is
-  /// refused before the query runs.
+  /// [get] for an eager-load batch of many parents. [keep] adds the
+  /// columns the relation matches its rows on to the query once its global
+  /// scopes are applied, which may have replaced the selection. A limit or
+  /// offset the query has then holds for each value of the column named
+  /// [partition] in the rows (holding the parent's key) instead of the
+  /// whole batch, as in Laravel 11; ties in the query's order go by [key],
+  /// the related key, qualified, in the direction of its last order. A
+  /// union or a row lock with a limit is refused before the query runs.
   @internal
   Future<ModelCollection<T>> getPerParent({
     required String partition,
-    required String partitionOutput,
     required String key,
-    required String keyOutput,
+    required void Function(QueryBuilder query) keep,
   }) async {
     final scoped = _applyScopes();
+    keep(scoped.builder);
     final query = scoped._compiled();
     final ast = query.ast;
     if (ast.limit != null || ast.offset != null) {
@@ -1394,18 +1395,18 @@ final class ModelQuery<T extends Model> {
           columns.add('$tableName.*');
         } else {
           for (var i = 0; i < columns.length; i++) {
-            if (columns[i] == '*') {
+            if (columns[i] == '*' ||
+                (columns[i] is RawExpression &&
+                    (columns[i] as RawExpression).sql.trim() == '*')) {
               columns[i] = '$tableName.*';
             }
           }
         }
       }
       ast.groupLimit = GroupLimit(
-        column: partition,
-        outputColumn: partitionOutput,
+        partition: partition,
         table: tableName,
-        key: _rowsHaveKey(ast, key, keyOutput) ? key : null,
-        keyOutput: keyOutput,
+        key: key,
         limit: ast.limit,
         offset: ast.offset,
       );
@@ -1414,23 +1415,6 @@ final class ModelQuery<T extends Model> {
         ..offset = null;
     }
     return scoped._hydrateAll(await query.get());
-  }
-
-  /// Whether the rows of [ast] hold the related key, so ties can go by it:
-  /// not those of a grouped query, nor of a `DISTINCT` one that does not
-  /// select it.
-  bool _rowsHaveKey(QueryAst ast, String key, String keyOutput) {
-    if (ast.groups.isNotEmpty) {
-      return false;
-    }
-    if (!ast.distinct) {
-      return true;
-    }
-    final columns = ast.columns;
-    return columns.isEmpty ||
-        columns.any(
-          (c) => c == '*' || c == '$tableName.*' || c == keyOutput || c == key,
-        );
   }
 
   /// The first model, or null.

@@ -240,41 +240,18 @@ abstract class QueryGrammar {
 
   String _select(QueryAst query, Compilation c) {
     final group = query.groupLimit;
-    if (group == null) {
-      return _plainSelect(query, c);
-    }
-    if (query.distinct) {
-      // Made distinct first: a row number would make every row distinct.
-      final inner = _plainSelect(query, c, ordered: false);
-      final source = _quote(GroupLimit.sourceAlias);
-      return _groupLimited(
-        'SELECT $source.*, ${_distinctRowNumber(query, group)} '
-        'FROM ($inner) AS $source',
-        query,
-        group,
-        c,
-      );
-    }
-    return _groupLimited(
-      _plainSelect(
-        query,
-        c,
-        ordered: false,
-        window: () => _rowNumber(query, group, c),
-      ),
-      query,
-      group,
-      c,
-    );
+    return group == null
+        ? _plainSelect(query, c)
+        : _groupLimited(query, group, c);
   }
 
   /// The `SELECT` of [query]; without its orders, limit and offset unless
-  /// [ordered], and with the column [window] gives after the selected ones.
+  /// [ordered], and with the columns [extra] gives after the selected ones.
   String _plainSelect(
     QueryAst query,
     Compilation c, {
     bool ordered = true,
-    String Function()? window,
+    String Function()? extra,
   }) {
     final buffer = StringBuffer('SELECT ');
     if (query.distinct) {
@@ -293,8 +270,8 @@ abstract class QueryGrammar {
     } else {
       buffer.write(query.columns.map((col) => _column(col, c)).join(', '));
     }
-    if (window != null) {
-      buffer.write(', ${window()}');
+    if (extra != null) {
+      buffer.write(', ${extra()}');
     }
     buffer.write(' FROM ${_from(query, c)}');
     for (final join in query.joins) {
@@ -347,161 +324,90 @@ abstract class QueryGrammar {
   String _subSelect(QueryAst query, bool exists, Compilation c) =>
       '${exists ? 'EXISTS' : ''}(${_select(query, c)})';
 
-  static final RegExp _rawAlias = RegExp(
-    r'^(.+?)\s+as\s+["`]?(\w+)["`]?\s*$',
-    caseSensitive: false,
-    dotAll: true,
-  );
-
-  /// The expressions [columns] select under an alias, by alias: a window
-  /// cannot read the select list's aliases, so its orders use these.
-  Map<String, Object> _aliases(List<Object> columns) {
-    final aliases = <String, Object>{};
-    for (final column in columns) {
-      switch (column) {
-        case SubSelect(:final alias):
-          aliases[alias] = column;
-        case RawExpression(:final sql, :final bindings):
-          final match = _rawAlias.firstMatch(sql);
-          // One expression only: `a, b AS c` is left as written.
-          if (match != null && _singleExpression(match[1]!)) {
-            aliases[match[2]!] = RawExpression(match[1]!, bindings);
-          }
-        case String():
-          final match = _alias.firstMatch(column);
-          if (match != null) {
-            aliases[match.group(2)!.trim()] = match.group(1)!;
-          }
-      }
-    }
-    return aliases;
-  }
-
-  /// Whether [sql] has no comma outside parentheses and quotes.
-  static bool _singleExpression(String sql) {
-    var depth = 0;
-    String? quote;
-    for (final char in sql.split('')) {
-      if (quote != null) {
-        if (char == quote) {
-          quote = null;
-        }
-      } else if (char == "'" || char == '"' || char == '`') {
-        quote = char;
-      } else if (char == '(') {
-        depth++;
-      } else if (char == ')') {
-        depth--;
-      } else if (char == ',' && depth == 0) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  /// The direction of the tiebreak on [GroupLimit.key]: the last order's,
-  /// ascending after a raw one or without any.
-  static String _tieDirection(List<OrderClause> orders) {
-    final last = orders.lastOrNull;
-    return last == null || last.raw != null ? 'ASC' : last.direction;
-  }
-
-  /// The row number of [group]: per value of its column, in the query's
-  /// orders, then by its key. Aliases of the select list are replaced by
-  /// what they select and bare names are read from the related table, as
-  /// the query's own `ORDER BY` would read them from its rows.
-  String _rowNumber(QueryAst query, GroupLimit group, Compilation c) {
-    final aliases = _aliases(query.columns);
-    final orders = [
-      for (final order in query.orders) _windowOrder(order, aliases, group, c),
-      if (group.key case final key?)
-        '${wrap(key)} ${_tieDirection(query.orders)}',
-    ];
-    return _windowOver(wrap(group.column), orders);
-  }
-
-  /// [order] inside the window of [group].
-  String _windowOrder(
-    OrderClause order,
-    Map<String, Object> aliases,
-    GroupLimit group,
-    Compilation c,
-  ) {
-    if (order.raw case final raw?) {
-      return c.raw(raw);
-    }
-    final column = switch (order.column) {
-      final String name when aliases.containsKey(name) =>
-        switch (aliases[name]!) {
-          SubSelect(:final query, :final exists) => _subSelect(
-            query,
-            exists,
-            c,
-          ),
-          final RawExpression expression => c.raw(expression),
-          final Object source => wrap(source),
-        },
-      final String name when _bareName.hasMatch(name) => wrap(
-        '${group.table}.$name',
-      ),
-      final RawExpression expression => c.raw(expression),
-      final Object column => wrap(column),
-    };
-    return '$column ${order.direction}';
-  }
-
-  static final RegExp _bareName = RegExp(r'^\w+$');
-
-  /// The row number of a `DISTINCT` query's [group], over its distinct
-  /// rows: the partition, orders and key by the names they have there.
-  String _distinctRowNumber(QueryAst query, GroupLimit group) {
-    final aliases = _aliases(query.columns);
-    final source = GroupLimit.sourceAlias;
-    String output(Object column) {
-      if (column is! String) {
+  /// [query] with the bounds of [group] for each parent: its rows, as
+  /// written, numbered per parent by the names they have, those of each
+  /// parent numbered past the group's offset and up to its offset + limit
+  /// kept, in the order of their number (Laravel's `compileGroupLimit`);
+  /// the query's own limit and offset, when it has any, bound the whole.
+  ///
+  /// Numbered over the rows rather than beside the selection: a window
+  /// cannot read the select list's aliases, and writing an alias's
+  /// expression again would evaluate it again (`random()`), nest a window
+  /// function, or bind a parameter a grouped query does not recognise as
+  /// the one it groups by. A `DISTINCT` query is made distinct first: a
+  /// row number would make every row distinct.
+  String _groupLimited(QueryAst query, GroupLimit group, Compilation c) {
+    final projection = Projection(query.columns, group.table);
+    for (final name in projection.outputs) {
+      if (name.startsWith(GroupLimit.reservedPrefix)) {
         throw UnsupportedError(
-          'A DISTINCT eager-load constraint with a limit or offset orders '
-          'by column names; it was given $column.',
+          'An eager-load constraint with a limit or offset cannot select '
+          '[$name]: names starting with ${GroupLimit.reservedPrefix} are '
+          'reserved for the columns it adds.',
         );
       }
-      final name = aliases.containsKey(column)
-          ? column
-          : column.split('.').last;
-      return wrap('$source.$name');
+    }
+    // Orders the rows do not hold, selected under a reserved name.
+    final hidden = <Object>[];
+    String hide(Object expression, String what) {
+      if (query.distinct) {
+        throw UnsupportedError(
+          'A DISTINCT eager-load constraint with a limit or offset orders by '
+          'what it selects, made distinct first; it does not select $what.',
+        );
+      }
+      hidden.add(expression);
+      return GroupLimit.orderColumn(hidden.length - 1);
     }
 
-    final orders = [
-      for (final order in query.orders)
-        if (order.raw != null)
-          throw UnsupportedError(
-            'A DISTINCT eager-load constraint with a limit or offset orders '
-            'by column names, not by raw SQL (${order.raw!.sql}).',
-          )
-        else
-          '${output(order.column)} ${order.direction}',
-      if (group.key != null)
-        '${wrap('$source.${group.keyOutput}')} ${_tieDirection(query.orders)}',
-    ];
-    return _windowOver(wrap('$source.${group.outputColumn}'), orders);
-  }
-
-  String _windowOver(String partition, List<String> orders) {
-    final order = orders.isEmpty ? '' : ' ORDER BY ${orders.join(', ')}';
-    return 'ROW_NUMBER() OVER (PARTITION BY $partition$order) '
-        'AS ${_quote(GroupLimit.rowNumberColumn)}';
-  }
-
-  /// [numbered] rows of [query], keeping those of each parent numbered past
-  /// the group's offset and up to its offset + limit, in the order of their
-  /// number (Laravel's `compileGroupLimit`); the query's own limit and
-  /// offset, when it has any, bound the whole.
-  String _groupLimited(
-    String numbered,
-    QueryAst query,
-    GroupLimit group,
-    Compilation c,
-  ) {
+    final orders = <String>[];
+    for (final order in query.orders) {
+      if (order.raw case final raw?) {
+        for (final (expression, direction) in _rawOrders(raw)) {
+          final name = hide(expression, 'the raw order (${raw.sql})');
+          orders.add('${_numbered(name)} $direction');
+        }
+        continue;
+      }
+      final column = order.column;
+      final name = switch (column) {
+        final String name =>
+          projection.outputOf(name) ??
+              hide(
+                _bareName.hasMatch(name) ? '${group.table}.$name' : name,
+                '[$name]',
+              ),
+        _ => hide(column, '[$column]'),
+      };
+      orders.add('${_numbered(name)} ${order.direction}');
+    }
+    if (query.groups.isEmpty) {
+      final key =
+          projection.outputOf(group.key) ??
+          (query.distinct ? null : hide(group.key, '[${group.key}]'));
+      if (key != null) {
+        orders.add('${_numbered(key)} ${_tieDirection(query.orders)}');
+      }
+    }
+    final rows = _plainSelect(
+      query,
+      c,
+      ordered: false,
+      extra: hidden.isEmpty
+          ? null
+          : () => [
+              for (final (i, expression) in hidden.indexed)
+                '${expression is RawExpression ? c.raw(expression) : wrap(expression)} '
+                    'AS ${_quote(GroupLimit.orderColumn(i))}',
+            ].join(', '),
+    );
+    final source = _quote(GroupLimit.sourceAlias);
     final row = _quote(GroupLimit.rowNumberColumn);
+    final order = orders.isEmpty ? '' : ' ORDER BY ${orders.join(', ')}';
+    final numbered =
+        'SELECT $source.*, ROW_NUMBER() OVER (PARTITION BY '
+        '${_numbered(group.partition)}$order) AS $row FROM '
+        '($rows$_computedOnce) AS $source';
     final GroupLimit(:limit, :offset) = group;
     final bounds = [
       if (offset != null) '$row > ${c.bind(offset)}',
@@ -510,6 +416,57 @@ abstract class QueryGrammar {
     return 'SELECT * FROM ($numbered) AS ${_quote(GroupLimit.tableAlias)} '
         'WHERE ${bounds.join(' AND ')} ORDER BY $row'
         '${compileLimitOffset(query.limit, query.offset, c)}';
+  }
+
+  /// Ends the rows a group limit numbers so the database computes them
+  /// once: merged into the numbering query, an alias's expression would be
+  /// evaluated again where it is read (SQLite does, with `random()`). A
+  /// derived table with an offset (MySQL: a limit) is not merged.
+  String get _computedOnce => switch (dialect) {
+    .sqlite => ' LIMIT -1 OFFSET 0',
+    .postgres => ' OFFSET 0',
+    .mysql || .mariadb => ' LIMIT 18446744073709551615',
+  };
+
+  /// The column [name] of the rows a group limit numbers.
+  String _numbered(String name) => wrap('${GroupLimit.sourceAlias}.$name');
+
+  static final RegExp _bareName = RegExp(r'^\w+$');
+
+  static final RegExp _rawDirection = RegExp(
+    r'^(.*?)(?:\s+(asc|desc))?(?:\s+nulls\s+(first|last))?\s*$',
+    caseSensitive: false,
+    dotAll: true,
+  );
+
+  /// The expressions of a raw order, each with its direction (ascending
+  /// when it has none) and its share of the bindings.
+  static List<(RawExpression, String)> _rawOrders(RawExpression raw) {
+    final orders = <(RawExpression, String)>[];
+    var bound = 0;
+    for (final part in Projection.parts(raw.sql)) {
+      final match = _rawDirection.firstMatch(part.trim())!;
+      final sql = match[1]!;
+      final count = '?'.allMatches(sql).length;
+      final end = bound + count > raw.bindings.length
+          ? raw.bindings.length
+          : bound + count;
+      final nulls = match[3];
+      orders.add((
+        RawExpression(sql, raw.bindings.sublist(bound, end)),
+        '${(match[2] ?? 'ASC').toUpperCase()}'
+            '${nulls == null ? '' : ' NULLS ${nulls.toUpperCase()}'}',
+      ));
+      bound = end;
+    }
+    return orders;
+  }
+
+  /// The direction of the tiebreak on [GroupLimit.key]: the last order's,
+  /// ascending after a raw one or without any.
+  static String _tieDirection(List<OrderClause> orders) {
+    final last = orders.lastOrNull;
+    return last == null || last.raw != null ? 'ASC' : last.direction;
   }
 
   String _from(QueryAst query, Compilation c) {

@@ -247,8 +247,10 @@ selected, and their columns are qualified, so `id` is never ambiguous.
 ### A limit per parent
 
 A `limit` or `offset` inside an eager-load constraint applies to each
-parent, as in Laravel 11: the example above loads the five latest comments
-of every post, not five comments in total. The related rows of each parent
+parent, as a limit does in Laravel 11: the example above loads the five
+latest comments of every post, not five comments in total. (Laravel applies
+an `offset` without a limit to the whole batch; Daravel applies it to each
+parent too.) The related rows of each parent
 are numbered with `ROW_NUMBER() OVER (PARTITION BY ...)` once the related
 model's global scopes are applied, in the constraint's order, and each
 parent keeps the rows past its offset up to its limit. Ties go by the
@@ -273,19 +275,32 @@ most one model each, so `offset(1)` leaves them empty. A query that is not
 an eager load, such as `post.relatedQuery('comments').limit(5)`, keeps its
 plain `LIMIT`.
 
-Inside the numbering, an order by an alias of the selection
-(`selectRaw('points * 10 AS weight')`, a `withCount` column) reads what the
-alias selects, and a bare column name is read from the related table:
-order by a pivot or intermediate column by its qualified name
-(`role_user.created_at`). A `DISTINCT` constraint is made distinct first
-and then orders by column names only. A union or a row lock in a
-constraint with a limit is refused with an `UnsupportedError`.
+The rows are numbered over what the constraint selects, so an order by an
+alias of the selection (`selectRaw('points * 10 AS weight')`, or
+`points * 10 weight` without `AS`, or a `withCount` column) ranks the value
+the model receives, computed once. A bare column name is read from the
+related table: order by a pivot or intermediate column by its qualified
+name (`role_user.created_at`). An order the selection does not hold (a
+column left out of it, `orderByRaw`) is selected too, under a name starting
+with `__daravel_`, and dropped from the rows. Daravel reserves that prefix:
+a constraint with a limit that selects such a name is refused.
+
+A `DISTINCT` constraint is made distinct first, so it orders only by what
+it selects, by column or by alias (`role_user.created_at` reads the
+`pivot_created_at` it selects); any other order, raw ones included, is
+refused. It breaks ties by the primary key only when it selects the key,
+under any alias: without it, tied rows of a parent come in no set order.
+The columns the relation matches its rows on (the parent key, the pivot and
+intermediate keys) are selected again after the related model's global
+scopes run, even when a scope replaces the selection. A union or a row lock
+in a constraint with a limit is refused with an `UnsupportedError`.
 
 It needs window functions: PostgreSQL, MySQL 8.0.2, MariaDB 10.2 or SQLite
 3.25 and later. On an older server the eager load throws an
 `UnsupportedError` before the query runs, instead of returning some of
 the rows. The server version is read once per database driver, so a
-failover to an older server behind the same driver is not checked again.
+failover to an older server behind the same driver is not checked again;
+a load inside a transaction reads it on the transaction's connection.
 
 ### Nested existence queries
 

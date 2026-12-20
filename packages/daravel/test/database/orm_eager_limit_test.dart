@@ -76,6 +76,10 @@ final class GlPost extends Model {
         () => GlLimitedComment.definition,
         foreignKey: 'post_id',
       ),
+      'bodyComments': () => HasMany<GlBodyComment>(
+        () => GlBodyComment.definition,
+        foreignKey: 'post_id',
+      ),
       'rows': () =>
           HasMany<GlRow>(() => GlRow.definition, foreignKey: 'post_id'),
       'oneComment': () =>
@@ -91,6 +95,13 @@ final class GlPost extends Model {
         relatedPivotKey: 'tag_id',
         withPivot: ['note'],
         withTimestamps: true,
+      ),
+      'scopedTags': () => BelongsToMany<GlScopedTag>(
+        () => GlScopedTag.definition,
+        pivotTable: 'gl_post_tag',
+        foreignPivotKey: 'post_id',
+        relatedPivotKey: 'tag_id',
+        withPivot: ['note'],
       ),
       'notes': () =>
           MorphMany<GlNote>(() => GlNote.definition, morphName: 'notable'),
@@ -177,6 +188,23 @@ final class GlLimitedComment extends Model {
       GlLimitedComment.definition;
 }
 
+/// The comments, whose global scope selects only their body.
+final class GlBodyComment extends Model {
+  static final ModelDefinition<GlBodyComment> definition =
+      ModelDefinition<GlBodyComment>(
+        table: 'gl_comments',
+        factory: GlBodyComment.new,
+        guarded: [],
+        timestamps: false,
+        globalScopes: [
+          (q) => q.select(['body']).orderBy('body').limit(2),
+        ],
+      );
+  @override
+  ModelDefinition<GlBodyComment> get modelDefinition =>
+      GlBodyComment.definition;
+}
+
 final class GlVote extends Model {
   static final ModelDefinition<GlVote> definition = ModelDefinition<GlVote>(
     table: 'gl_votes',
@@ -217,6 +245,22 @@ final class GlTag extends Model {
   );
   @override
   ModelDefinition<GlTag> get modelDefinition => GlTag.definition;
+}
+
+/// The tags, whose global scope selects every column of their table.
+final class GlScopedTag extends Model {
+  static final ModelDefinition<GlScopedTag> definition =
+      ModelDefinition<GlScopedTag>(
+        table: 'gl_tags',
+        factory: GlScopedTag.new,
+        guarded: [],
+        timestamps: false,
+        globalScopes: [
+          (q) => q.select(['gl_tags.*']),
+        ],
+      );
+  @override
+  ModelDefinition<GlScopedTag> get modelDefinition => GlScopedTag.definition;
 }
 
 final class GlNote extends Model {
@@ -391,6 +435,7 @@ void main() {
   forEachDatabase(eagerLimitTests);
   group('grammar snapshots', groupLimitGrammarTests);
   group('a database without window functions', windowFunctionRefusalTests);
+  group('the version read and transactions', versionReadTransactionTests);
 }
 
 /// Also run on MySQL and MariaDB by daravel_mysql/test/orm_matrix_test.dart.
@@ -538,6 +583,222 @@ void eagerLimitTests(DatabaseOpener open) {
         final comment = post.related<List<Model>>('comments').single;
         expect(comment.getAttr<int>('votes_count'), 3);
       }
+    });
+
+    test('ordered by an alias of a raw select of several columns', () async {
+      final loaded = await posts({
+        'comments': (q) => q
+            .selectRaw('id, post_id, body, points * 10 AS weight')
+            .orderBy('weight', 'desc')
+            .limit(1),
+      });
+      for (final (i, post) in loaded.indexed) {
+        final p = i + 1;
+        expect(bodies(post, 'comments'), ['p${p}c3']);
+        expect(
+          post.related<List<Model>>('comments').single.getAttr<int>('weight'),
+          50,
+        );
+      }
+    });
+
+    test('ordered by an alias written without AS', () async {
+      final loaded = await posts({
+        'comments': (q) => q
+            .select(['gl_comments.*'])
+            .selectRaw('points * 10 weight')
+            .orderBy('weight', 'desc')
+            .limit(1),
+      });
+      for (final (i, post) in loaded.indexed) {
+        expect(bodies(post, 'comments'), ['p${i + 1}c3']);
+      }
+    });
+
+    test('ordered by the alias of a window function', () async {
+      final loaded = await posts({
+        'comments': (q) => q
+            .selectRaw(
+              'gl_comments.*, DENSE_RANK() OVER (ORDER BY points) AS score',
+            )
+            .orderBy('score', 'desc')
+            .limit(2),
+      });
+      for (final (i, post) in loaded.indexed) {
+        final p = i + 1;
+        expect(bodies(post, 'comments'), ['p${p}c3', 'p${p}c2']);
+        expect(
+          [
+            for (final c in post.related<List<Model>>('comments'))
+              c.getAttr<int>('score'),
+          ],
+          [3, 3],
+        );
+      }
+    });
+
+    test(
+      'ordered by a volatile alias: numbered by the value selected',
+      () async {
+        final random = switch (db.dialectOf()) {
+          SqlDialect.mysql || SqlDialect.mariadb => 'RAND()',
+          _ => 'random()',
+        };
+        // Five comments a post: a second evaluation of the alias shows.
+        final (loaded, queries) = await db.captureQueries(
+          () => posts({
+            'comments': (q) => q
+                .select(['gl_comments.*'])
+                .selectRaw('$random AS score')
+                .orderBy('score', 'desc')
+                .limit(2),
+          }),
+        );
+        for (final post in loaded) {
+          final scores = [
+            for (final c in post.related<List<Model>>('comments'))
+              c.getAttr<num>('score'),
+          ];
+          expect(scores, hasLength(2));
+          expect(scores.first, greaterThanOrEqualTo(scores.last));
+        }
+        expect(random.allMatches(queries.last.sql), hasLength(1));
+      },
+    );
+
+    test('grouped by an alias with a binding, ordered by it', () async {
+      final loaded = await posts({
+        'comments': (q) => q
+            .select(['post_id'])
+            .selectRaw('points * ? AS weight', [10])
+            .groupBy(['post_id', 'weight'])
+            .orderBy('weight', 'desc')
+            .limit(2),
+      });
+      for (final post in loaded) {
+        expect(
+          [
+            for (final c in post.related<List<Model>>('comments'))
+              c.getAttr<int>('weight'),
+          ],
+          [50, 20],
+        );
+      }
+    });
+
+    test('a raw order of several parts, with a binding', () async {
+      // Distance to 1: 1, 4, 4, 0, 0.
+      await expectComments(
+        'comments',
+        (q) => q.orderByRaw('ABS(points - ?) ASC, id DESC', [1]).limit(3),
+        [5, 4, 1],
+      );
+    });
+
+    test('a raw wildcard is not selected twice with the parent key', () async {
+      final (loaded, queries) = await db.captureQueries(
+        () => posts({
+          'comments': (q) =>
+              q.selectRaw('gl_comments.*').orderBy('id').limit(2),
+        }),
+      );
+      for (final (i, post) in loaded.indexed) {
+        final p = i + 1;
+        expect(bodies(post, 'comments'), ['p${p}c1', 'p${p}c2']);
+      }
+      expect(
+        queries.last.sql,
+        isNot(contains('gl_comments.*, "gl_comments"."post_id"')),
+      );
+    });
+
+    test(
+      'a global scope selecting other columns keeps the parent key',
+      () async {
+        await expectComments('bodyComments', null, [1, 2]);
+        await expectComments('bodyComments', (q) => q.distinct(), [1, 2]);
+      },
+    );
+
+    test('a name Daravel reserves is refused in the selection', () async {
+      await expectLater(
+        posts({
+          'comments': (q) => q
+              .select(['gl_comments.*'])
+              .selectRaw('1 AS ${GroupLimit.rowNumberColumn}')
+              .limit(1),
+        }),
+        throwsA(
+          isA<UnsupportedError>().having(
+            (e) => e.message,
+            'message',
+            contains('reserved'),
+          ),
+        ),
+      );
+    });
+
+    test('DISTINCT ordered by a column selected under an alias', () async {
+      final loaded = await posts({
+        'comments': (q) => q
+            .select(['gl_comments.post_id', 'gl_comments.points as score'])
+            .distinct()
+            .orderBy('gl_comments.points', 'desc')
+            .limit(2),
+      });
+      for (final post in loaded) {
+        expect(
+          [
+            for (final c in post.related<List<Model>>('comments'))
+              c.getAttr<int>('score'),
+          ],
+          [5, 2],
+        );
+      }
+    });
+
+    test(
+      'DISTINCT ordered by a column it does not select is refused',
+      () async {
+        await expectLater(
+          posts({
+            'comments': (q) => q
+                .select(['gl_comments.post_id', 'gl_comments.body'])
+                .distinct()
+                .orderBy('points')
+                .limit(1),
+          }),
+          throwsA(
+            isA<UnsupportedError>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('DISTINCT'), contains('points')),
+            ),
+          ),
+        );
+      },
+    );
+
+    test('DISTINCT with the key selected under an alias: ties by it', () async {
+      final (loaded, queries) = await db.captureQueries(
+        () => posts({
+          'comments': (q) => q
+              .select([
+                'gl_comments.id as comment_id',
+                'gl_comments.post_id',
+                'gl_comments.points',
+              ])
+              .distinct()
+              .orderBy('points', 'desc')
+              .limit(1),
+        }),
+      );
+      for (final (i, post) in loaded.indexed) {
+        final comment = post.related<List<Model>>('comments').single;
+        // Comments 2 and 3 have 5 points: the larger key.
+        expect(comment.getAttr<int>('comment_id'), 6 + i + 1);
+      }
+      expect(queries.last.sql, matches(RegExp(r'comment_id.? DESC\)')));
     });
 
     test('joined, without a selection: the related columns only, a bare '
@@ -689,9 +950,14 @@ void eagerLimitTests(DatabaseOpener open) {
 
     test('501 parents, over two batches of keys', () async {
       final first = await db.table('gl_posts').max('id') as int;
-      await db.table('gl_posts').insert([
+      // Batched under SQLite's former limit of 999 bound values.
+      final bulkPosts = [
         for (var i = 1; i <= 501; i++) {'user_id': 6, 'title': 'bulk$i'},
-      ]);
+      ];
+      for (var i = 0; i < bulkPosts.length; i += 400) {
+        final end = i + 400 > bulkPosts.length ? bulkPosts.length : i + 400;
+        await db.table('gl_posts').insert(bulkPosts.sublist(i, end));
+      }
       final rows = [
         for (var p = first + 1; p <= first + 501; p++)
           for (final points in [1, 2])
@@ -824,17 +1090,94 @@ void eagerLimitTests(DatabaseOpener open) {
       },
     );
 
-    test('a joined `*` reads only the related table\'s columns', () async {
-      final loaded = await posts({
-        'tags': (q) => q.select(['*']).orderBy('id').limit(1),
-      });
-      for (final (i, post) in loaded.indexed) {
-        final tag = post.related<List<Model>>('tags').single;
-        expect(tag.getAttr<int>('id'), 1);
-        expect(tag.attributes, isNot(contains('note')));
-        expect(tag.pivot?['note'], 'p${i + 1}t1');
+    test('a joined `*`, raw or not, reads only the related table\'s '
+        'columns', () async {
+      for (final RelationConstraint constraint in [
+        (q) => q.select(['*']).orderBy('id').limit(1),
+        (q) => q.selectRaw('*').orderBy('id').limit(1),
+      ]) {
+        final loaded = await posts({'tags': constraint});
+        for (final (i, post) in loaded.indexed) {
+          final tag = post.related<List<Model>>('tags').single;
+          expect(tag.getAttr<int>('id'), 1);
+          expect(tag.attributes, isNot(contains('note')));
+          expect(tag.pivot?['note'], 'p${i + 1}t1');
+        }
       }
     });
+
+    test('bare names selected are the related table\'s', () async {
+      // The pivot has a `created_at` too.
+      final loaded = await posts({
+        'tags': (q) => q.select(['id', 'created_at']).orderBy('id').limit(2),
+      });
+      for (final post in loaded) {
+        expect(ids(post, 'tags'), [1, 2]);
+        expect(
+          post.related<List<Model>>('tags').first.getAttr<String>('created_at'),
+          startsWith('2026-01-05'),
+        );
+      }
+    });
+
+    test('DISTINCT ordered by a pivot column: by its pivot alias', () async {
+      for (final (RelationConstraint constraint, expected) in [
+        // Attached in the order of their ids, created in the reverse one.
+        (
+          (q) => q.distinct().orderBy('gl_post_tag.created_at').limit(2),
+          [1, 2],
+        ),
+        (
+          (q) => q.distinct().orderBy('gl_post_tag.note', 'desc').limit(2),
+          [5, 4],
+        ),
+      ]) {
+        final loaded = await posts({'tags': constraint});
+        for (final post in loaded) {
+          expect(ids(post, 'tags'), expected);
+        }
+      }
+    });
+
+    test('a pivot alias spelled in capitals is not selected twice', () async {
+      final (loaded, queries) = await db.captureQueries(
+        () => posts({
+          'tags': (q) => q
+              .select(['gl_tags.*', 'gl_post_tag.post_id AS pivot_post_id'])
+              .orderBy('id')
+              .limit(2),
+        }),
+      );
+      for (final post in loaded) {
+        expect(ids(post, 'tags'), [1, 2]);
+      }
+      expect(
+        RegExp(
+          r'as\s+["`]?pivot_post_id',
+          caseSensitive: false,
+        ).allMatches(queries.last.sql),
+        hasLength(1),
+      );
+    });
+
+    test(
+      'a global scope selecting the related columns keeps the pivot',
+      () async {
+        for (final (RelationConstraint constraint, expected) in [
+          ((q) => q.orderBy('id').limit(2), [1, 2]),
+          ((q) => q.orderBy('id'), [1, 2, 3, 4, 5]),
+        ]) {
+          final loaded = await posts({'scopedTags': constraint});
+          for (final (i, post) in loaded.indexed) {
+            expect(ids(post, 'scopedTags'), expected);
+            expect(
+              post.related<List<Model>>('scopedTags').first.pivot?['note'],
+              'p${i + 1}t1',
+            );
+          }
+        }
+      },
+    );
 
     test('MorphToMany: per parent, other types left out', () async {
       final loaded = await posts({
@@ -908,6 +1251,40 @@ void eagerLimitTests(DatabaseOpener open) {
       for (final (i, country) in countries.indexed) {
         expect(ids(country, 'posts'), [4 * (i + 1) - 3]);
       }
+    });
+
+    test('ordered by a bare column it does not select: the related '
+        'table\'s, beside the intermediate one', () async {
+      final countries = await GlCountry.definition
+          .query(db: db)
+          .orderBy('id')
+          .with_(<String, RelationConstraint>{
+            'posts': (q) => q.select(['title']).orderBy('id', 'desc').limit(1),
+          })
+          .get();
+      for (final (i, country) in countries.indexed) {
+        final posts = country.related<List<Model>>('posts');
+        expect(
+          [for (final p in posts) p.getAttr<String>('title')],
+          ['post${4 * (i + 1)}'],
+        );
+      }
+    });
+
+    test('DISTINCT ordered by an intermediate column it does not select is '
+        'refused', () async {
+      await expectLater(
+        GlCountry.definition.query(db: db).with_(<String, RelationConstraint>{
+          'posts': (q) => q.distinct().orderBy('gl_users.id').limit(1),
+        }).get(),
+        throwsA(
+          isA<UnsupportedError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('DISTINCT'), contains('gl_users.id')),
+          ),
+        ),
+      );
     });
 
     test('HasOneThrough with an offset', () async {
@@ -1069,11 +1446,9 @@ void groupLimitGrammarTests() {
     final ast = QueryAst('comments')
       ..distinct = distinct
       ..groupLimit = const GroupLimit(
-        column: 'comments.post_id',
-        outputColumn: 'post_id',
+        partition: 'post_id',
         table: 'comments',
         key: 'comments.id',
-        keyOutput: 'id',
         limit: 2,
         offset: 1,
       );
@@ -1089,29 +1464,33 @@ void groupLimitGrammarTests() {
     return ast;
   }
 
-  test('SQLite: aliases resolved, bare names qualified, the key last', () {
+  const numbered =
+      'SELECT "__daravel_group_source".*, ROW_NUMBER() OVER (PARTITION BY '
+      '"__daravel_group_source"."post_id" ORDER BY '
+      '"__daravel_group_source"."weight" DESC, '
+      '"__daravel_group_source"."points" ASC, '
+      '"__daravel_group_source"."id" ASC) AS "__daravel_group_row" FROM ';
+  const bounded =
+      'AS "__daravel_group_source") AS "__daravel_group" WHERE '
+      '"__daravel_group_row" > ? AND "__daravel_group_row" <= ? ORDER BY '
+      '"__daravel_group_row"';
+
+  test('SQLite: numbered by the names in the rows, the key last', () {
     final compiled = const SqliteQueryGrammar().compileSelect(comments());
     expect(
       compiled.sql,
-      'SELECT * FROM (SELECT "comments".*, points * ? AS weight, '
-      'ROW_NUMBER() OVER (PARTITION BY "comments"."post_id" ORDER BY '
-      'points * ? DESC, "comments"."points" ASC, "comments"."id" ASC) AS '
-      '"__daravel_group_row" FROM "comments" WHERE "approved" = ?) AS '
-      '"__daravel_group" WHERE "__daravel_group_row" > ? AND '
-      '"__daravel_group_row" <= ? ORDER BY "__daravel_group_row"',
+      'SELECT * FROM ($numbered(SELECT "comments".*, points * ? AS weight '
+      'FROM "comments" WHERE "approved" = ? LIMIT -1 OFFSET 0) $bounded',
     );
-    expect(compiled.bindings, [10, 10, true, 1, 3]);
+    expect(compiled.bindings, [10, true, 1, 3]);
   });
 
   test('PostgreSQL numbers the placeholders in order', () {
     expect(
       const PostgresQueryGrammar().compileSelect(comments()).sql,
-      r'SELECT * FROM (SELECT "comments".*, points * $1 AS weight, '
-      r'ROW_NUMBER() OVER (PARTITION BY "comments"."post_id" ORDER BY '
-      r'points * $2 DESC, "comments"."points" ASC, "comments"."id" ASC) AS '
-      r'"__daravel_group_row" FROM "comments" WHERE "approved" = $3) AS '
-      r'"__daravel_group" WHERE "__daravel_group_row" > $4 AND '
-      r'"__daravel_group_row" <= $5 ORDER BY "__daravel_group_row"',
+      'SELECT * FROM ($numbered(SELECT "comments".*, points * \$1 AS weight '
+      'FROM "comments" WHERE "approved" = \$2 OFFSET 0) '
+      '${bounded.replaceFirst('?', r'$3').replaceFirst('?', r'$4')}',
     );
   });
 
@@ -1122,14 +1501,52 @@ void groupLimitGrammarTests() {
     ]) {
       expect(
         grammar.compileSelect(comments()).sql,
-        'SELECT * FROM (SELECT `comments`.*, points * ? AS weight, '
-        'ROW_NUMBER() OVER (PARTITION BY `comments`.`post_id` ORDER BY '
-        'points * ? DESC, `comments`.`points` ASC, `comments`.`id` ASC) AS '
-        '`__daravel_group_row` FROM `comments` WHERE `approved` = ?) AS '
-        '`__daravel_group` WHERE `__daravel_group_row` > ? AND '
-        '`__daravel_group_row` <= ? ORDER BY `__daravel_group_row`',
+        'SELECT * FROM ($numbered(SELECT "comments".*, points * ? AS weight '
+                'FROM "comments" WHERE "approved" = ? LIMIT '
+                '18446744073709551615) $bounded'
+            .replaceAll('"', '`'),
       );
     }
+  });
+
+  test('orders the rows do not hold are selected under reserved names, a '
+      'raw one split with its bindings', () {
+    final ast = comments();
+    ast.columns
+      ..clear()
+      ..addAll(['comments.body', 'comments.post_id']);
+    ast.orders
+      ..clear()
+      ..addAll([
+        const OrderClause('created_at', 'DESC'),
+        OrderClause(
+          '',
+          '',
+          raw: const RawExpression(
+            'ABS(points - ?) asc, id - ? DESC NULLS LAST',
+            [3, 7],
+          ),
+        ),
+      ]);
+    final compiled = const PostgresQueryGrammar().compileSelect(ast);
+    expect(
+      compiled.sql,
+      'SELECT * FROM (SELECT "__daravel_group_source".*, ROW_NUMBER() OVER '
+      '(PARTITION BY "__daravel_group_source"."post_id" ORDER BY '
+      '"__daravel_group_source"."__daravel_order_0" DESC, '
+      '"__daravel_group_source"."__daravel_order_1" ASC, '
+      '"__daravel_group_source"."__daravel_order_2" DESC NULLS LAST, '
+      '"__daravel_group_source"."__daravel_order_3" ASC) AS '
+      '"__daravel_group_row" FROM (SELECT "comments"."body", '
+      '"comments"."post_id", "comments"."created_at" AS "__daravel_order_0", '
+      r'ABS(points - $1) AS "__daravel_order_1", id - $2 AS '
+      '"__daravel_order_2", "comments"."id" AS "__daravel_order_3" FROM '
+      r'"comments" WHERE "approved" = $3 OFFSET 0) AS '
+      r'"__daravel_group_source") AS "__daravel_group" '
+      r'WHERE "__daravel_group_row" > $4 AND "__daravel_group_row" <= $5 '
+      'ORDER BY "__daravel_group_row"',
+    );
+    expect(compiled.bindings, [3, 7, true, 1, 3]);
   });
 
   test('DISTINCT: numbered over the distinct rows, by their names', () {
@@ -1143,9 +1560,27 @@ void groupLimitGrammarTests() {
       '(PARTITION BY "__daravel_group_source"."post_id" ORDER BY '
       '"__daravel_group_source"."points" DESC, "__daravel_group_source"."id" '
       'DESC) AS "__daravel_group_row" FROM (SELECT DISTINCT "comments".* '
-      'FROM "comments" WHERE "approved" = ?) AS "__daravel_group_source") '
+      'FROM "comments" WHERE "approved" = ? LIMIT -1 OFFSET 0) AS '
+      '"__daravel_group_source") '
       'AS "__daravel_group" WHERE "__daravel_group_row" > ? AND '
       '"__daravel_group_row" <= ? ORDER BY "__daravel_group_row"',
+    );
+  });
+
+  test('DISTINCT without the key selected: no tiebreak', () {
+    final ast = comments(distinct: true);
+    ast.columns
+      ..clear()
+      ..addAll(['comments.post_id', 'comments.points']);
+    ast.orders
+      ..clear()
+      ..add(const OrderClause('points', 'DESC'));
+    expect(
+      const SqliteQueryGrammar().compileSelect(ast).sql,
+      contains(
+        'ORDER BY "__daravel_group_source"."points" DESC) AS '
+        '"__daravel_group_row"',
+      ),
     );
   });
 
@@ -1158,22 +1593,85 @@ void groupLimitGrammarTests() {
     );
   });
 
-  test('a raw select of several columns is not taken for an alias', () {
-    final ast = QueryAst('comments')
-      ..groupLimit = const GroupLimit(
-        column: 'comments.post_id',
-        outputColumn: 'post_id',
-        table: 'comments',
-        key: null,
-        keyOutput: 'id',
-        limit: 1,
+  group('the select list read', () {
+    Projection read(List<Object> columns) => Projection(columns, 'comments');
+
+    test('columns, aliases in any case, wildcards, raw lists', () {
+      final projection = read([
+        'id',
+        'comments.post_id',
+        'users.name AS author',
+        const RawExpression(
+          '"comments".points, body as text, posts.* , COUNT(*) total, '
+          'CAST(points AS INT) AS whole, points * 2',
+        ),
+      ]);
+      expect(projection.outputs, {
+        'id',
+        'post_id',
+        'author',
+        'points',
+        'text',
+        'total',
+        'whole',
+      });
+      expect(projection.wildcards, {'posts'});
+      expect(projection.sources, {
+        'comments.id': 'id',
+        'comments.post_id': 'post_id',
+        'users.name': 'author',
+        'comments.points': 'points',
+        'comments.body': 'text',
+      });
+      expect(projection.outputOf('users.name'), 'author');
+      expect(projection.outputOf('author'), 'author');
+      expect(projection.outputOf('posts.title'), 'title');
+      expect(projection.outputOf('comments.created_at'), isNull);
+      expect(projection.outputOf('created_at'), isNull);
+      expect(projection.outputOf('meta->a'), isNull);
+    });
+
+    test('a keyword ending an expression is not an alias', () {
+      expect(
+        read([
+          const RawExpression(
+            'CASE WHEN points > 1 THEN 1 ELSE 0 END, body IS NULL, '
+            "'x' label",
+          ),
+        ]).outputs,
+        {'label'},
       );
-    ast.columns.add(const RawExpression('id, points AS weight'));
-    ast.orders.add(const OrderClause('weight', 'DESC'));
-    expect(
-      const SqliteQueryGrammar().compileSelect(ast).sql,
-      contains('ORDER BY "comments"."weight" DESC)'),
-    );
+    });
+
+    test('a name held: listed, aliased, not another table\'s column', () {
+      final projection = read([
+        'users.id',
+        'comments.body',
+        const RawExpression('1 AS post_id'),
+      ]);
+      expect(projection.holds('id'), isFalse);
+      expect(projection.holds('users.id'), isTrue);
+      expect(projection.holds('body'), isTrue);
+      expect(projection.holds('post_id'), isTrue);
+      expect(projection.holds('points'), isFalse);
+      // Listed itself, beside another table's column of that name.
+      expect(read(['users.id', 'comments.id']).holds('id'), isTrue);
+    });
+
+    test('nothing listed, `*`, raw or not: every column of the table', () {
+      for (final columns in [
+        <Object>[],
+        ['*'],
+        [const RawExpression(' * ')],
+        [const RawExpression('`comments`.*')],
+      ]) {
+        final projection = read(columns);
+        expect(projection.wildcards, {'comments'});
+        expect(projection.holds('post_id'), isTrue);
+        expect(projection.holds('comments.post_id'), isTrue);
+        expect(projection.holds('posts.id'), isFalse);
+      }
+    });
   });
 }
 
@@ -1303,6 +1801,23 @@ void windowFunctionRefusalTests() {
     expect(fake.queries.single, isNot(contains('ROW_NUMBER')));
   });
 
+  test('PostgreSQL: a grouped alias with a binding is numbered by its name, '
+      'its expression written once', () async {
+    final (db, fake) = server('pgsql', '16.4');
+    await eagerLoad(
+      db,
+      (q) => q
+          .select(['post_id'])
+          .selectRaw('points * ? AS weight', [10])
+          .groupBy(['post_id', 'weight'])
+          .orderBy('weight', 'desc')
+          .limit(2),
+    );
+    final sql = fake.queries.single;
+    expect(sql, contains(r'points * $1 AS weight'));
+    expect(sql, isNot(contains(r'points * $2')));
+  });
+
   test('a failed version read is not kept', () async {
     final (db, fake) = server('mysql', '8.0.36');
     fake.failVersion = true;
@@ -1334,4 +1849,59 @@ void windowFunctionRefusalTests() {
       expect(fake.queries.first, contains('ROW_NUMBER() OVER'));
     });
   }
+}
+
+void versionReadTransactionTests() {
+  test('a load in a transaction does not wait for a version read that '
+      'waits for the transaction', () async {
+    final db = await _database(
+      () => DatabaseManager(
+        const DatabaseConfig(
+          defaultConnection: 'sqlite',
+          connections: {
+            'sqlite': ConnectionConfig(
+              driver: 'sqlite',
+              database: ':memory:',
+              options: {'busy_timeout': 300},
+            ),
+          },
+        ),
+      ),
+    );
+    addTearDown(db.closeAll);
+    Future<ModelCollection<GlPost>> read() => GlPost.definition
+        .query(db: db)
+        .whereIn('id', [1, 2, 3])
+        .orderBy('id')
+        .get();
+    final outsidePosts = await read();
+    final insidePosts = await read();
+    final constraint = <String, RelationConstraint>{
+      'comments': (q) => q.orderBy('points', 'desc').limit(1),
+    };
+    final opened = Completer<void>();
+    final proceed = Completer<void>();
+    final transaction = db.transaction(() async {
+      opened.complete();
+      await proceed.future;
+      await insidePosts.load(constraint);
+    });
+    await opened.future;
+    // Outside the transaction: its version read waits for the connection.
+    final outside = outsidePosts.load(constraint);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    proceed.complete();
+    await Future.wait([transaction, outside]);
+    for (final loaded in [insidePosts, outsidePosts]) {
+      for (final (i, post) in loaded.indexed) {
+        expect(
+          [
+            for (final c in post.related<List<Model>>('comments'))
+              c.getAttr<String>('body'),
+          ],
+          ['p${i + 1}c3'],
+        );
+      }
+    }
+  });
 }
