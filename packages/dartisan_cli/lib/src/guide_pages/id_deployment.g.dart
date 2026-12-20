@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:5ea48b63d419 -->
+    r'''<!-- source: deployment.md sha256:f666e8d15da2 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -471,6 +471,37 @@ sama dengan replika. `dartisan doctor` melaporkan apa yang ditolak
 karena akan menggagalkan `doctor --production`. Laravel tidak punya
 pemeriksaan seperti ini (`CACHE_STORE` default-nya `database`): ini
 tambahan Daravel.
+
+File juga state: file yang ditulis satu replika di disk lokal tidak ada di
+replika lain, sehingga tautan yang dilayani replika lain menjawab 404, dan
+file itu ikut hilang bersama replikanya. Di tempat server memeriksa
+penyimpanan, server juga memperingatkan, tanpa menolak start, tentang
+setiap disk yang harus dibagi tetapi menyimpan file-nya di satu mesin
+(disk lokal): dengan `APP_CLUSTERED=true` di setiap environment, dan bila
+tidak diset di production, sama seperti untuk penyimpanan.
+`dartisan doctor` mencatat hal yang sama. Sebuah disk harus dibagi bila
+ada yang menyatakannya dengan `withSharedDisk`: media library
+melakukannya untuk `MEDIA_DISK` ([Media library](medialibrary.md)), dan
+aplikasi yang menyimpan upload di disk default-nya menyatakannya:
+
+```dart
+Application.configure(basePath: '.')
+    .withSharedDisk(
+      'FILESYSTEM_DISK',
+      (config) => config.section<StorageConfig>().defaultDisk,
+      holds: 'uploads',
+    )
+```
+
+Disk default tidak diperiksa dengan sendirinya, karena setiap proyek
+dimulai dengan `FILESYSTEM_DISK=local` dan banyak yang hanya menyimpan
+file sementara di sana. `APP_PROCESSES` saja tidak memicu peringatan apa
+pun: proses-prosesnya berbagi mesin, dan disk-nya. Gunakan disk yang
+dibagi para replika (`s3`, [S3](s3.md)), atau sebutkan disk lokal yang
+direktorinya di-mount setiap replika (volume NFS atau EFS) di
+`FILESYSTEM_SHARED_DISKS=public,local`. Disk buatan Anda sendiri yang
+bukan `LocalDisk` dianggap dibagi. `APP_CLUSTERED=false` dan
+`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` membungkam peringatannya.
 
 ## Konkurensi handler
 

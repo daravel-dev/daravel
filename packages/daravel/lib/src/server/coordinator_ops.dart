@@ -56,6 +56,11 @@ sealed class CacheOp {
         args['owner']! as String,
         ttlMs: ttlMs ?? 10000,
       ),
+      RefreshLock.op => RefreshLock(
+        key,
+        args['owner']! as String,
+        ttlMs: ttlMs ?? 10000,
+      ),
       ReleaseLock.op => ReleaseLock(key, args['owner']! as String),
       ForceReleaseLock.op => ForceReleaseLock(key),
       LockOwner.op => LockOwner(key),
@@ -303,6 +308,7 @@ sealed class LockOp extends CacheOp {
   /// The names of the lock calls.
   static const Set<String> names = {
     AcquireLock.op,
+    RefreshLock.op,
     ReleaseLock.op,
     ForceReleaseLock.op,
     LockOwner.op,
@@ -311,6 +317,11 @@ sealed class LockOp extends CacheOp {
   /// The call [message] carries; null when it names none.
   static LockOp? of(LockMessage message) => switch (message.op) {
     AcquireLock.op => AcquireLock(
+      message.key,
+      message.owner!,
+      ttlMs: message.ttlMs,
+    ),
+    RefreshLock.op => RefreshLock(
       message.key,
       message.owner!,
       ttlMs: message.ttlMs,
@@ -334,6 +345,27 @@ final class AcquireLock extends LockOp {
   final String owner;
 
   /// How long it is held, in milliseconds.
+  final int ttlMs;
+
+  @override
+  String get name => op;
+
+  @override
+  Map<String, Object?> toArgs() => {'key': key, 'owner': owner, 'ttl': ttlMs};
+}
+
+/// `refreshLock`: holds [key] for [ttlMs] more if [owner] holds it.
+final class RefreshLock extends LockOp {
+  /// Extends [owner]'s hold on [key].
+  const RefreshLock(super.key, this.owner, {required this.ttlMs});
+
+  /// Its name.
+  static const String op = 'refreshLock';
+
+  /// Who holds the lock.
+  final String owner;
+
+  /// How long it is held from now, in milliseconds.
   final int ttlMs;
 
   @override

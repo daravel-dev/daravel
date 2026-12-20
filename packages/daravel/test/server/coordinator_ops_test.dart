@@ -59,6 +59,11 @@ void main() {
       'acquireLock',
       {'key': 'l', 'owner': 'o', 'ttl': 900},
     ),
+    (
+      const RefreshLock('l', 'o', ttlMs: 800),
+      'refreshLock',
+      {'key': 'l', 'owner': 'o', 'ttl': 800},
+    ),
     (const ReleaseLock('l', 'o'), 'releaseLock', {'key': 'l', 'owner': 'o'}),
     (const ForceReleaseLock('l'), 'forceReleaseLock', {'key': 'l'}),
     (const LockOwner('l'), 'lockOwner', {'key': 'l'}),
@@ -178,6 +183,7 @@ void main() {
         ReleaseLock() => 13,
         ForceReleaseLock() => 14,
         LockOwner() => 15,
+        RefreshLock() => 16,
       };
       int channelsArm(ChannelsOp op) => switch (op) {
         JoinChannel() => 0,
@@ -202,7 +208,7 @@ void main() {
         ForgetReport() => 2,
       };
       Set<int> upTo(int n) => {for (var i = 0; i < n; i++) i};
-      expect({for (final (op, _, _) in cache) cacheArm(op)}, upTo(16));
+      expect({for (final (op, _, _) in cache) cacheArm(op)}, upTo(17));
       expect({for (final (op, _, _) in channels) channelsArm(op)}, upTo(10));
       expect({for (final (op, _, _) in broadcast) broadcastArm(op)}, upTo(3));
       expect({for (final (op, _, _) in reports) reportsArm(op)}, upTo(3));
@@ -213,6 +219,10 @@ void main() {
         (
           const LockMessage('acquireLock', 'l', owner: 'o', ttlMs: 900),
           {'key': 'l', 'owner': 'o', 'ttl': 900},
+        ),
+        (
+          const LockMessage('refreshLock', 'l', owner: 'o', ttlMs: 800),
+          {'key': 'l', 'owner': 'o', 'ttl': 800},
         ),
         (
           const LockMessage('releaseLock', 'l', owner: 'o'),
@@ -226,9 +236,25 @@ void main() {
         expect(call.toArgs(), args);
         expect(message.toArgs(), args);
       }
+      // Dropped when the caller gave up: a take, a refresh, an owner
+      // lookup; a release never is.
+      expect(
+        {
+          for (final op in LockOp.names)
+            op: LockMessage(op, 'l', owner: 'o').expiresWithCall,
+        },
+        {
+          'acquireLock': true,
+          'refreshLock': true,
+          'lockOwner': true,
+          'releaseLock': false,
+          'forceReleaseLock': false,
+        },
+      );
       expect(LockOp.of(const LockMessage('get', 'l')), isNull);
       expect(LockOp.names, {
         'acquireLock',
+        'refreshLock',
         'releaseLock',
         'forceReleaseLock',
         'lockOwner',
@@ -248,6 +274,10 @@ void main() {
           CacheOp.decode('acquireLock', {'key': 'l', 'owner': 'o'})!
               as AcquireLock;
       expect(acquire.ttlMs, 10000);
+      final refresh =
+          CacheOp.decode('refreshLock', {'key': 'l', 'owner': 'o'})!
+              as RefreshLock;
+      expect(refresh.ttlMs, 10000);
       expect((CacheOp.decode('put', {'key': 'k'})! as CachePut).ttlMs, isNull);
     });
 
@@ -313,6 +343,43 @@ void main() {
         () => WorkerReportService().handle('nope', {'topic': 't'}),
         refused('Unknown worker_reports op [nope].'),
       );
+    });
+  });
+
+  group('the service answers a refresh, as a map or as a message', () {
+    test('the holder extends its lock, another owner does not', () async {
+      final service = ProcessCacheService();
+      expect(
+        await service.handle('acquireLock', {
+          'key': 'l',
+          'owner': 'o',
+          'ttl': 50,
+        }),
+        isTrue,
+      );
+      expect(
+        await service.handle('refreshLock', {
+          'key': 'l',
+          'owner': 'o',
+          'ttl': 60000,
+        }),
+        isTrue,
+      );
+      expect(
+        service.handleTyped(
+          const LockMessage('refreshLock', 'l', owner: 'x', ttlMs: 60000),
+        ),
+        isFalse,
+      );
+      expect(
+        service.handleTyped(
+          const LockMessage('refreshLock', 'l', owner: 'o', ttlMs: 60000),
+        ),
+        isTrue,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      // Extended past its first 50 ms: still held.
+      expect(service.store.lockOwnerSync('l'), 'o');
     });
   });
 
@@ -425,12 +492,13 @@ void main() {
     test('ProcessStore locks, to a channel that takes maps only', () async {
       final channel = _Recording(
         (op) => switch (op) {
-          'acquireLock' || 'releaseLock' => true,
+          'acquireLock' || 'refreshLock' || 'releaseLock' => true,
           _ => null,
         },
       );
       final store = ProcessStore(channel);
       await store.acquireLock('l', 'o', const Duration(seconds: 3));
+      await store.refreshLock('l', 'o', const Duration(seconds: 4));
       await store.releaseLock('l', 'o');
       await store.forceReleaseLock('l');
       await store.lockOwner('l');
@@ -439,6 +507,11 @@ void main() {
           'processCache',
           'acquireLock',
           {'key': 'l', 'owner': 'o', 'ttl': 3000},
+        ],
+        [
+          'processCache',
+          'refreshLock',
+          {'key': 'l', 'owner': 'o', 'ttl': 4000},
         ],
         [
           'processCache',
