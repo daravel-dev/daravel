@@ -4,6 +4,7 @@ import 'package:args/command_runner.dart' show UsageException;
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 
+import 'exceptions.dart';
 import 'models.dart';
 import 'registrar.dart';
 
@@ -39,7 +40,10 @@ void _team(DaravelCommand command) {
 
 /// `permission:create-role <name> [--guard] [--permissions=a,b] [--team]`
 /// (Spatie's `permission:create-role`). With `PERMISSION_TEAMS` on, the
-/// role belongs to `--team`, or is global without it.
+/// role belongs to `--team`, or is global without it. With `--team` it
+/// finds or creates that team's own role only: a global role of that name
+/// is never the one given the permissions, and since a team cannot take a
+/// global role's name, the command then fails without changing anything.
 final class PermissionCreateRoleCommand extends DaravelCommand {
   /// The `dartisan permission:create-role` command.
   PermissionCreateRoleCommand(super.createApp) {
@@ -66,7 +70,33 @@ final class PermissionCreateRoleCommand extends DaravelCommand {
       return 64;
     }
     _team(this);
-    final role = await Role.findOrCreate(name, guard: _guard(this));
+    final registrar = PermissionRegistrar.current;
+    final guard = _guard(this) ?? registrar.config.guard;
+    final Role role;
+    if (registrar.teams && argResults!['team'] != null) {
+      final team = registrar.getPermissionsTeamId();
+      final own = await Role.query()
+          .where('name', name)
+          .where('guard_name', guard)
+          .where(registrar.teamsKey, team)
+          .first();
+      if (own != null) {
+        role = own;
+      } else {
+        try {
+          role = await Role.create(name, guard: guard, team: team);
+        } on RoleAlreadyExists {
+          stderr.writeln(
+            'Role `$name` (guard `$guard`) is a global role, and team $team '
+            'has none of its own: a team cannot take the name of a global '
+            'role. Nothing was changed.',
+          );
+          return 1;
+        }
+      }
+    } else {
+      role = await Role.findOrCreate(name, guard: guard);
+    }
     final permissions = [
       for (final permission
           in (argResults!['permissions'] as String? ?? '').split(','))
@@ -135,6 +165,14 @@ abstract base class _AssignmentCommand extends DaravelCommand {
         ? argResults!.rest
         : (throw UsageException('Expected <model-id> <role>.', usage));
     _team(this);
+    final registrar = PermissionRegistrar.current;
+    if (registrar.teams && registrar.getPermissionsTeamId() == null) {
+      stderr.writeln(
+        'PERMISSION_TEAMS is on: give the team with --team. Nothing was '
+        'changed.',
+      );
+      return 1;
+    }
     final role = await Role.findByName(roleName, guard: _guard(this));
     await apply(argResults!['model'] as String, int.tryParse(id) ?? id, role);
     await PermissionRegistrar.current.forgetCachedPermissions();
@@ -168,7 +206,7 @@ final class PermissionAssignCommand extends _AssignmentCommand {
 }
 
 /// `permission:revoke <model-id> <role> [--model] [--guard] [--team]`; with
-/// `PERMISSION_TEAMS` on, in `--team` only.
+/// `PERMISSION_TEAMS` on, in `--team` only, which it needs.
 final class PermissionRevokeCommand extends _AssignmentCommand {
   /// The `dartisan permission:revoke` command.
   PermissionRevokeCommand(super.createApp);
@@ -188,13 +226,15 @@ final class PermissionRevokeCommand extends _AssignmentCommand {
         .where('model_type', type)
         .where('model_id', id);
     if (registrar.teams) {
-      query.where(registrar.teamsKey, registrar.getPermissionsTeamId());
+      query.where(registrar.teamsKey, registrar.assignmentTeam());
     }
     return query.delete();
   }
 }
 
 /// `permission:show [--guard]`: roles against permissions, as Spatie's.
+/// With `PERMISSION_TEAMS` on, a team's role is shown with its team
+/// (`editor (team 2)`), so that two teams' roles of one name stay apart.
 final class PermissionShowCommand extends DaravelCommand {
   /// The `dartisan permission:show` command.
   PermissionShowCommand(super.createApp) {
@@ -226,7 +266,12 @@ final class PermissionShowCommand extends DaravelCommand {
       final roles = await Role.query()
           .where('guard_name', name)
           .orderBy('name')
+          .orderBy('id')
           .get();
+      String label(Role role) => switch (role.teamId) {
+        null => role.name,
+        final team => '${role.name} (team $team)',
+      };
       final permissions = [
         for (final row
             in await DB
@@ -239,7 +284,7 @@ final class PermissionShowCommand extends DaravelCommand {
       ];
       final granted = {
         for (final role in roles)
-          role.name: (await role.permissionNames()).toSet(),
+          role.id: (await role.permissionNames()).toSet(),
       };
       stdout.writeln('Guard: $name');
       final width = [
@@ -247,13 +292,13 @@ final class PermissionShowCommand extends DaravelCommand {
         ...permissions.map((p) => p.length),
       ].reduce((a, b) => a > b ? a : b);
       stdout.writeln(
-        '${'Permission'.padRight(width)}  ${roles.map((r) => r.name).join('  ')}',
+        '${'Permission'.padRight(width)}  ${roles.map(label).join('  ')}',
       );
       for (final permission in permissions) {
         final marks = [
           for (final role in roles)
-            (granted[role.name]!.contains(permission) ? '✔' : '·').padRight(
-              role.name.length,
+            (granted[role.id]!.contains(permission) ? '✔' : '·').padRight(
+              label(role).length,
             ),
         ];
         stdout.writeln('${permission.padRight(width)}  ${marks.join('  ')}');

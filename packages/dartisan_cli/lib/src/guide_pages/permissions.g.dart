@@ -252,12 +252,19 @@ and `Permission.teamId` are the same.
   team's; other teams get the global one. Spatie takes whichever of the
   two the database returns first.
 - `assignRole`, `givePermissionTo` and their removals and syncs change the
-  current team's assignments only; without a team set they throw, and
-  checks hold nothing.
+  current team's assignments only, the team they found when called;
+  without a team set they throw, and checks hold nothing.
+- A `Role` (or an id) given to `hasRole` and its siblings is matched by
+  its id: another team's `editor`, or a global `editor` that the team's
+  own role of that name shadows, is not the one held. A name is matched
+  among the current team's roles and the global ones.
 - What a role grants (`role_has_permissions`) is the same in every team.
 - The cache keeps each model's roles per team.
 - `permission:create-role`, `permission:assign` and `permission:revoke`
-  take `--team=<key>`.
+  take `--team=<key>`. `create-role --team` finds or creates that team's
+  own role only, and fails without changing anything when the name is a
+  global role's; `assign` and `revoke` fail without a team.
+  `permission:show` names the team of each team role (`editor (team 2)`).
 
 The tables need the team column, `team_id` unless
 `PERMISSION_TEAM_FOREIGN_KEY` names another. `CreatePermissionTables`
@@ -286,7 +293,13 @@ on every database; their team column keeps the default of `1` that
 Spatie's migration gives it. Each step is skipped when done already, so a
 run that stopped part way (MySQL cannot roll a schema change back) is
 finished by the next; the old unique index of `roles` is found by its
-columns, whatever its name.
+columns, whatever its name. A pivot's rows are copied, and the old table
+emptied, in one transaction, so the new table, which may already hold
+assignments made since, is never dropped. On SQLite a unique constraint
+written inline in `CREATE TABLE roles` cannot be dropped as an index, so
+the table is rebuilt without it. The migration runs in a transaction on
+PostgreSQL only: MySQL and MariaDB commit at each schema change, and that
+rebuild cannot run in one.
 
 ## Configuration
 

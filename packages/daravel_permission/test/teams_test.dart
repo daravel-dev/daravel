@@ -727,8 +727,9 @@ void teamTests({String? databaseUrl}) {
     await before.run(() async {
       await Role.create('writer');
       final schema = await Schema.builder();
-      // As a stop left it: the rows in the renamed table, and a new table
-      // made, still empty.
+      // As a stop right after the rename left it: the rows in the renamed
+      // table, and no new table yet.
+      await schema.drop('model_has_roles');
       await schema.create('model_has_roles_before_teams', (table) {
         table.unsignedBigInteger('role_id');
         table.string('model_type');
@@ -958,4 +959,386 @@ void teamTests({String? databaseUrl}) {
       expect(await ana.hasRole('auditor'), isTrue, reason: 'revoked in 3 only');
     });
   });
+
+  /// Runs a `dartisan permission:*` command in an application of its own,
+  /// with teams on; its output goes to [out] when given.
+  Future<int?> dartisan(List<String> args, {StringBuffer? out}) =>
+      IOOverrides.runZoned(
+        () => DartisanRunner(
+          () => builder(
+            {'PERMISSION_TEAMS': 'true', 'LOG_LEVEL': 'error'},
+            const [CreatePermissionTables()],
+          ).create(),
+          commands: permissionCommands,
+        ).run(args),
+        stdout: out == null ? null : () => _Capture(out),
+      );
+
+  test('a Role is matched by its id: another team\'s role of that name, or '
+      'a global one, is not the role held', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final editorA = await Role.create('editor', team: 1);
+      final editorB = await Role.create('editor', team: 2);
+      final ana = await member('Ana');
+      setPermissionsTeamId(2);
+      await ana.assignRole(editorB);
+      expect(await ana.hasRole(editorB), isTrue);
+      expect(await ana.hasRole('editor'), isTrue);
+      expect(await ana.hasRole(editorB.id), isTrue);
+      expect(await ana.hasRole(editorA), isFalse);
+      expect(await ana.hasRole(editorA.id), isFalse);
+      expect(await ana.hasAllRoles([editorB, editorA]), isFalse);
+      expect(await ana.hasExactRoles([editorB]), isTrue);
+      expect(await ana.hasExactRoles(['editor']), isTrue);
+      expect(await ana.hasExactRoles([editorA]), isFalse);
+      // The team's role shadows the global one of that name.
+      final global = await Role.create('editor', global: true);
+      expect(await ana.hasRole(global), isFalse);
+      expect(await ana.hasAnyRole([global]), isFalse);
+      final writer = await Role.create('writer');
+      await ana.assignRole(writer);
+      expect(await ana.hasExactRoles([editorB]), isFalse, reason: 'writer');
+      expect(await ana.hasExactRoles([editorB, writer.id]), isTrue);
+    });
+  });
+
+  test(
+    'the team id "null" (text) and no team are cached apart',
+    () async {
+      final app = await migrated();
+      await app.run(() async {
+        final agent = await Role.create('agent', global: true);
+        final ana = await member('Ana');
+        setPermissionsTeamId('null');
+        await ana.assignRole(agent);
+        expect(await ana.hasRole('agent'), isTrue);
+        setPermissionsTeamId(null);
+        expect(await ana.hasRole('agent'), isFalse);
+      });
+    },
+    skip: databaseUrl == null
+        ? null
+        : 'text in an integer column: SQLite keeps it, a server refuses it',
+  );
+
+  test('permission:create-role --team finds or creates the team\'s own '
+      'role only, never a global one of that name', () async {
+    final app = await migrated();
+    expect(await dartisan(['permission:create-role', 'editor']), 0);
+    expect(
+      await dartisan([
+        'permission:create-role',
+        'editor',
+        '--team=2',
+        '--permissions=posts.delete',
+      ]),
+      isNot(0),
+    );
+    for (final permission in ['tickets.reply', 'tickets.close']) {
+      expect(
+        await dartisan([
+          'permission:create-role',
+          'agent',
+          '--team=3',
+          '--permissions=$permission',
+        ]),
+        0,
+      );
+    }
+    await app.run(() async {
+      final editor = await Role.findByName('editor');
+      expect(editor.teamId, isNull);
+      expect(await editor.permissionNames(), isEmpty, reason: 'untouched');
+      setPermissionsTeamId(3);
+      final agent = await Role.findByName('agent');
+      expect(agent.teamId, 3);
+      expect(await agent.permissionNames(), ['tickets.close', 'tickets.reply']);
+      expect(await Role.query().where('name', 'agent').count(), 1);
+    });
+  });
+
+  test('the add-teams migration renames a pivot whose index and foreign '
+      'key a stopped run dropped already', () async {
+    final before = await boot(env: const {});
+    await migrate(before);
+    await before.run(() async {
+      final writer = await Role.create('writer');
+      final ana = await member('Ana');
+      await ana.assignRole(writer);
+      final schema = await Schema.builder();
+      final mysql = switch (schema.grammar.dialect) {
+        SqlDialect.mysql || SqlDialect.mariadb => true,
+        _ => false,
+      };
+      // As a run that stopped after dropping the index left it: before
+      // the rename, and on MySQL before dropping the foreign key.
+      await schema.table('model_has_roles', (table) {
+        table.dropIndex('model_has_roles_model_id_model_type_index');
+      });
+      if (mysql) {
+        expect(
+          await DB.select(
+            'SELECT 1 FROM information_schema.KEY_COLUMN_USAGE WHERE '
+            'TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND '
+            'REFERENCED_TABLE_NAME IS NOT NULL',
+            ['model_has_roles'],
+          ),
+          isNotEmpty,
+          reason: 'the foreign key is still there',
+        );
+      }
+    });
+    await before.shutdown();
+    apps.remove(before);
+    final after = await boot(
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+    await after.run(() async {
+      await App.make<Migrator>().run();
+      final schema = await Schema.builder();
+      expect(await schema.hasTable('model_has_roles_before_teams'), isFalse);
+      expect(
+        [
+          for (final row in await DB.table('model_has_roles').get())
+            row['team_id'],
+        ],
+        [1],
+      );
+    });
+  });
+
+  test('the add-teams migration resumes a copy without dropping the new '
+      'pivot, which may hold assignments made since', () async {
+    final before = await boot(env: const {});
+    await migrate(before);
+    await before.run(() async {
+      final writer = (await Role.create('writer')).id;
+      final schema = await Schema.builder();
+      // As a run that stopped after the copy left it: the old rows in the
+      // renamed table, and the new table with their copy and an
+      // assignment made since.
+      await schema.drop('model_has_roles');
+      await schema.create('model_has_roles_before_teams', (table) {
+        table.unsignedBigInteger('role_id');
+        table.string('model_type');
+        table.unsignedBigInteger('model_id');
+      });
+      await DB.table('model_has_roles_before_teams').insert({
+        'role_id': writer,
+        'model_type': r'App\Models\User',
+        'model_id': 7,
+      });
+      await schema.create(
+        'model_has_roles',
+        (table) => CreatePermissionTables.modelHasRoles(
+          table,
+          team: 'team_id',
+          teamDefault: 1,
+        ),
+      );
+      for (final (model, team) in [(7, 1), (8, 2)]) {
+        await DB.table('model_has_roles').insert({
+          'role_id': writer,
+          'model_type': r'App\Models\User',
+          'model_id': model,
+          'team_id': team,
+        });
+      }
+    });
+    await before.shutdown();
+    apps.remove(before);
+    final after = await boot(
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+    await after.run(() async {
+      await App.make<Migrator>().run();
+      final schema = await Schema.builder();
+      expect(await schema.hasTable('model_has_roles_before_teams'), isFalse);
+      expect([
+        for (final row in await DB.table('model_has_roles').get())
+          (row['model_id'], row['team_id']),
+      ], unorderedEquals([(7, 1), (8, 2)]));
+    });
+  });
+
+  test('the add-teams migration refuses to guess when the renamed copy and '
+      'a pivot without the team column both exist', () async {
+    final before = await boot(env: const {});
+    await migrate(before);
+    await before.run(() async {
+      final schema = await Schema.builder();
+      await schema.create('model_has_roles_before_teams', (table) {
+        table.unsignedBigInteger('role_id');
+        table.string('model_type');
+        table.unsignedBigInteger('model_id');
+      });
+    });
+    await before.shutdown();
+    apps.remove(before);
+    final after = await boot(
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+    await expectLater(
+      after.run(() => App.make<Migrator>().run()),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('Both model_has_roles and model_has_roles_before_teams'),
+        ),
+      ),
+    );
+    await after.run(() async {
+      final schema = await Schema.builder();
+      expect(await schema.hasTable('model_has_roles'), isTrue, reason: 'kept');
+      expect(await schema.hasTable('model_has_roles_before_teams'), isTrue);
+    });
+  });
+
+  test(
+    'a sync keeps to the team that was current when it was called',
+    () async {
+      final app = await migrated();
+      await app.run(() async {
+        setPermissionsTeamId(1);
+        await Role.create('a');
+        final b = await Role.create('b');
+        for (final name in ['p', 'q', 'r']) {
+          await Permission.create(name);
+        }
+        final ana = await member('Ana');
+        await ana.assignRole('a');
+        await ana.givePermissionTo('r');
+        final roles = ana.syncRoles(['a', b.id]);
+        final permissions = ana.syncPermissions(['p', 'q']);
+        setPermissionsTeamId(2);
+        await roles;
+        await permissions;
+        expect(await ana.getRoleNames(), isEmpty);
+        expect(await ana.getAllPermissions(), isEmpty);
+        setPermissionsTeamId(1);
+        expect(await ana.getRoleNames(), ['a', 'b']);
+        expect(await ana.getAllPermissions(), ['p', 'q']);
+      });
+    },
+  );
+
+  test('removals and syncs without a team throw, as assignments do', () async {
+    final app = await migrated();
+    late Object id;
+    await app.run(() async {
+      await Role.create('admin', global: true);
+      await Permission.create('tickets.reply');
+      final ana = await member('Ana');
+      id = ana.key!;
+      setPermissionsTeamId(1);
+      await ana.assignRole('admin');
+      await ana.givePermissionTo('tickets.reply');
+      setPermissionsTeamId(null);
+      for (final change in <Future<void> Function()>[
+        () => ana.removeRole('admin'),
+        () => ana.revokePermissionTo('tickets.reply'),
+        () => ana.syncRoles(['admin']),
+        () => ana.syncPermissions(['tickets.reply']),
+      ]) {
+        await expectLater(change(), throwsA(isA<StateError>()));
+      }
+      setPermissionsTeamId(1);
+      expect(await ana.hasRole('admin'), isTrue);
+      expect(await ana.hasDirectPermission('tickets.reply'), isTrue);
+    });
+    expect(await dartisan(['permission:revoke', '$id', 'admin']), isNot(0));
+    await app.run(() async {
+      final ana = (await Member.definition.query().first())!;
+      setPermissionsTeamId(1);
+      expect(
+        await DB.table('model_has_roles').where('model_id', ana.key).count(),
+        1,
+        reason: 'not revoked',
+      );
+    });
+  });
+
+  test('the add-teams migration drops an inline UNIQUE (name, guard_name) of a '
+      'SQLite roles table, keeping the assignments', () async {
+    final before = await boot(env: const {});
+    await migrate(before);
+    await before.run(() async {
+      // A roles table made elsewhere, its unique constraint inline.
+      await DB.statement('PRAGMA foreign_keys = OFF');
+      await DB.statement('DROP TABLE roles');
+      await DB.statement(
+        'CREATE TABLE roles (id integer primary key autoincrement not '
+        'null, name varchar not null, guard_name varchar not null, '
+        'created_at datetime, updated_at datetime, '
+        'UNIQUE (name, guard_name))',
+      );
+      await DB.statement('PRAGMA foreign_keys = ON');
+      final writer = await Role.create('writer');
+      await Permission.create('posts.edit');
+      await writer.givePermissionTo('posts.edit');
+      final ana = await member('Ana');
+      await ana.assignRole(writer);
+    });
+    await before.shutdown();
+    apps.remove(before);
+    final after = await boot(
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+    await after.run(() async {
+      await App.make<Migrator>().run();
+      final ana = (await Member.definition.query().first())!;
+      setPermissionsTeamId(1);
+      expect(await ana.hasRole('writer'), isTrue);
+      expect(await ana.hasPermissionTo('posts.edit'), isTrue);
+      // Unique per team now.
+      await DB.table('roles').insert({
+        'name': 'writer',
+        'guard_name': 'web',
+        'team_id': 2,
+      });
+      await expectLater(
+        DB.table('roles').insert({
+          'name': 'writer',
+          'guard_name': 'web',
+          'team_id': 2,
+        }),
+        throwsA(isA<QueryException>()),
+      );
+    });
+  }, skip: databaseUrl == null ? null : 'an inline constraint: SQLite only');
+
+  test('permission:show keys the roles by id and names their team', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final a = await Role.create('editor', team: 1);
+      final b = await Role.create('editor', team: 2);
+      await Permission.create('posts.edit');
+      await Permission.create('posts.delete');
+      await a.givePermissionTo('posts.edit');
+      await b.givePermissionTo('posts.delete');
+    });
+    final out = StringBuffer();
+    expect(await dartisan(['permission:show'], out: out), 0);
+    final lines = [for (final line in '$out'.split('\n')) line.trimRight()];
+    const a = 'editor (team 1)';
+    const b = 'editor (team 2)';
+    String row(String first, String x, String y) =>
+        '${first.padRight(12)}  ${x.padRight(a.length)}  $y'.trimRight();
+    expect(lines, contains(row('Permission', a, b)));
+    expect(lines, contains(row('posts.delete', '·', '✔')));
+    expect(lines, contains(row('posts.edit', '✔', '·')));
+  });
+}
+
+final class _Capture implements Stdout {
+  _Capture(this._buffer);
+  final StringBuffer _buffer;
+  @override
+  void write(Object? object) => _buffer.write(object);
+  @override
+  void writeln([Object? object = '']) => _buffer.writeln(object);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }

@@ -175,12 +175,37 @@ final class CreatePermissionTables extends Migration {
 /// be changed in place on every database, so each pivot is copied into a
 /// new table of the teams shape, with Spatie's names: the old one is first
 /// renamed `<table>_before_teams` and dropped once its rows are copied.
+/// The rows are copied, and the old table emptied, in one transaction: a
+/// run stopped before its end copies them again, one stopped after finds
+/// nothing left to copy, and the new table, which may already hold
+/// assignments made since, is never dropped.
 final class AddPermissionTeamFields extends Migration {
   /// The migration adding the team column, as Spatie's.
   const AddPermissionTeamFields();
 
   @override
   String get name => '2026_12_20_000000_add_teams_fields';
+
+  /// In a transaction on PostgreSQL only. MySQL and MariaDB commit at
+  /// each schema change, so a transaction around the migration would end
+  /// at its first one (and the copy's own transaction below would start
+  /// outside it). On SQLite a `roles` table whose unique index on the name
+  /// and the guard is an inline constraint is rebuilt to drop it, and a
+  /// rebuild of a table that others reference with `ON DELETE CASCADE`
+  /// cannot run in a transaction (SQLite cannot turn foreign keys off in
+  /// one). Each step is resumable instead.
+  @override
+  bool get withinTransaction {
+    try {
+      final db = Container.current
+          .make<ConfigRepository>()
+          .section<DatabaseConfig>();
+      final driver = db.connections[db.defaultConnection]?.driver;
+      return !const {'sqlite', 'mysql', 'mariadb'}.contains(driver);
+    } on Object {
+      return true;
+    }
+  }
 
   @override
   Future<void> up(SchemaBuilder schema) async {
@@ -309,12 +334,21 @@ final class AddPermissionTeamFields extends Migration {
 
   /// Drops the unique [index] of [table]: an index on SQLite and MySQL; a
   /// constraint on PostgreSQL when it is one (Laravel's), else an index.
+  /// SQLite cannot drop an inline `UNIQUE` constraint: the table is
+  /// rebuilt without it.
   static Future<void> _dropUnique(
     SchemaBuilder schema,
     String table,
     _Index index,
   ) async {
     final g = schema.grammar;
+    if (g is SqliteSchemaGrammar && index.constraint) {
+      await SqliteTableRebuilder(
+        await DB.connection(),
+        grammar: g,
+      ).rebuild(Blueprint(table, alter: true)..dropUnique(index.name));
+      return;
+    }
     if (g.dialect == .postgres && index.constraint) {
       await DB.statement(
         'ALTER TABLE ${g.wrap(table)} DROP CONSTRAINT ${g.wrap(index.name)}',
@@ -337,19 +371,41 @@ final class AddPermissionTeamFields extends Migration {
       }
       await _freeNames(schema, pivot, before);
     }
-    // A run stopped after the rename: the copy is made again.
-    await schema.dropIfExists(pivot);
-    await schema.create(
-      pivot,
-      (table) => shape(table, team: team, teamDefault: 1),
-    );
+    if (!await schema.hasTable(pivot)) {
+      await schema.create(
+        pivot,
+        (table) => shape(table, team: team, teamDefault: 1),
+      );
+    } else if (!await schema.hasColumn(pivot, team)) {
+      throw StateError(
+        'Both $pivot and $before exist, and $pivot has no $team column: '
+        'AddPermissionTeamFields does not know which holds the '
+        'assignments. Keep the one that does, under the name $before, and '
+        'run it again.',
+      );
+    }
+    // A run stopped after the rename, or after the new table was made:
+    // what is left in the old table is copied, and the rows the new one
+    // has (copied, or assignments made since) are kept. The copy and the
+    // emptying are one transaction, so a stop between them leaves both
+    // as they were.
     final g = schema.grammar;
     final key = pivot == 'model_has_roles' ? 'role_id' : 'permission_id';
-    final columns = [key, 'model_type', 'model_id'].map(g.wrap).join(', ');
-    await DB.statement(
-      'INSERT INTO ${g.wrap(pivot)} ($columns) '
-      'SELECT $columns FROM ${g.wrap(before)}',
-    );
+    final keys = [key, 'model_type', 'model_id'];
+    final columns = keys.map(g.wrap).join(', ');
+    final same = [
+      for (final column in keys) 'p.${g.wrap(column)} = b.${g.wrap(column)}',
+      'p.${g.wrap(team)} = 1',
+    ].join(' AND ');
+    await DB.transaction(() async {
+      await DB.statement(
+        'INSERT INTO ${g.wrap(pivot)} ($columns) '
+        'SELECT ${keys.map((c) => 'b.${g.wrap(c)}').join(', ')} '
+        'FROM ${g.wrap(before)} b WHERE NOT EXISTS '
+        '(SELECT 1 FROM ${g.wrap(pivot)} p WHERE $same)',
+      );
+      await DB.table(before).delete();
+    });
     await schema.drop(before);
   }
 
@@ -364,14 +420,35 @@ final class AddPermissionTeamFields extends Migration {
   ) async {
     final g = schema.grammar;
     final mysql = g.dialect == .mysql || g.dialect == .mariadb;
-    await schema.table(pivot, (table) {
-      table.dropIndex('${pivot}_model_id_model_type_index');
-      if (mysql) {
-        table.dropForeign([
-          pivot == 'model_has_roles' ? 'role_id' : 'permission_id',
-        ]);
-      }
-    });
+    // Each drop only when still there: on MySQL a run that stopped after
+    // a drop, before the rename, is finished by the next.
+    final index = '${pivot}_model_id_model_type_index';
+    final hasIndex = (await _indexes(
+      schema,
+      pivot,
+    )).any((i) => i.name == index);
+    final foreign = mysql
+        ? [
+            for (final row in await DB.select(
+              'SELECT CONSTRAINT_NAME AS name FROM '
+              'information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = '
+              'DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? AND '
+              'REFERENCED_TABLE_NAME IS NOT NULL',
+              [pivot, pivot == 'model_has_roles' ? 'role_id' : 'permission_id'],
+            ))
+              '${row['name']}',
+          ]
+        : const <String>[];
+    if (hasIndex || foreign.isNotEmpty) {
+      await schema.table(pivot, (table) {
+        if (hasIndex) {
+          table.dropIndex(index);
+        }
+        for (final name in foreign) {
+          table.dropForeign(name);
+        }
+      });
+    }
     await schema.rename(pivot, before);
     if (g.dialect == .postgres) {
       final primary = await DB.select(

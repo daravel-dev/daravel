@@ -100,13 +100,13 @@ final class Role extends Model {
   /// With `PERMISSION_TEAMS` on, only the roles of the current team and
   /// the global ones, as Spatie's `findByParam`; only the global ones
   /// without a current team.
-  static ModelQuery<Role> _visible(ModelQuery<Role> query) {
+  static ModelQuery<Role> _visible(ModelQuery<Role> query, {Object? team}) {
     final registrar = _registrar();
     if (registrar == null || !registrar.teams) {
       return query;
     }
     final key = registrar.teamsKey;
-    final team = registrar.getPermissionsTeamId();
+    team ??= registrar.getPermissionsTeamId();
     return team == null
         ? query.whereNull(key)
         : query.whereNested((q) => q.whereNull(key).orWhere(key, team));
@@ -117,18 +117,30 @@ final class Role extends Model {
   ///
   /// With `PERMISSION_TEAMS` on, the current team's own role, or else a
   /// global one of that name. Spatie takes whichever of the two the
-  /// database returns first; Daravel always takes the team's.
-  static Future<Role> findByName(String name, {String? guard}) async {
+  /// database returns first; Daravel always takes the team's. [team]
+  /// looks from that team instead of the current one.
+  static Future<Role> findByName(
+    String name, {
+    String? guard,
+    Object? team,
+  }) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
-    return await _find(name, guardName) ??
+    return await _find(
+          name,
+          guardName,
+          owner: team == null ? null : _Owner(team),
+        ) ??
         _missing(guardName, RoleDoesNotExist.named(name, guardName));
   }
 
-  /// The role with [id]; throws [RoleDoesNotExist] without one.
-  static Future<Role> findById(int id, {String? guard}) async {
+  /// The role with [id]; throws [RoleDoesNotExist] without one. With
+  /// `PERMISSION_TEAMS` on, only a global role or one of the current team,
+  /// or of [team] when given.
+  static Future<Role> findById(int id, {String? guard, Object? team}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
     return await _visible(
           query().where('id', id).where('guard_name', guardName),
+          team: team,
         ).first() ??
         _missing(guardName, RoleDoesNotExist.withId(id, guardName));
   }

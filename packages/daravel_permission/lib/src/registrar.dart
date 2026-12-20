@@ -8,6 +8,19 @@ import 'wildcard.dart';
 /// A model's roles and permissions of one guard.
 typedef Access = ({Set<String> roles, Set<String> permissions});
 
+/// A role a model holds: its id and its name ([PermissionRegistrar.heldRoles]).
+typedef HeldRole = ({int id, String name});
+
+/// What the cache keeps of a model: its [Access], and the roles behind its
+/// names, by id.
+typedef _Held = ({Access access, List<HeldRole> roles});
+
+/// A model's entry in the cache: its type, its key, the guard, and the team
+/// (null with teams off, or none set). A record, so that no value of one
+/// part can pass for another: the team id `'null'` (text, which SQLite
+/// keeps in an integer column) is not the absence of a team.
+typedef _CacheKey = (String type, Object id, String guard, Object? team);
+
 /// The team set in a request's or a job's scope ([Scope]), null included.
 final class _ScopedTeam {
   const _ScopedTeam(this.id);
@@ -112,7 +125,7 @@ final class PermissionRegistrar {
   /// Models cached on this isolate.
   int get cachedModels => _local.length;
 
-  final Map<String, ({int version, DateTime expires, Access access})> _local =
+  final Map<_CacheKey, ({int version, DateTime expires, _Held held})> _local =
       {};
   final Map<String, ({int version, DateTime expires, Set<String> names})>
   _allPermissions = {};
@@ -373,10 +386,24 @@ final class PermissionRegistrar {
 
   /// The roles and permissions (direct and through roles) of the model
   /// [type] / [id] for [guard].
-  Future<Access> accessOf(String type, Object id, String guard) async {
+  Future<Access> accessOf(String type, Object id, String guard) async =>
+      (await _heldOf(type, id, guard)).access;
+
+  /// The roles the model [type] / [id] holds for [guard], with their ids:
+  /// with `PERMISSION_TEAMS` on, those given in the current team, of that
+  /// team or global. A [Role] given to a check is matched by its id among
+  /// them, so that another team's role of the same name, or a global one
+  /// that a team's role of its name shadows, is not taken for it.
+  Future<List<HeldRole>> heldRoles(
+    String type,
+    Object id,
+    String guard,
+  ) async => (await _heldOf(type, id, guard)).roles;
+
+  Future<_Held> _heldOf(String type, Object id, String guard) async {
     startGuardCheck(guard);
     final team = teams ? getPermissionsTeamId() : null;
-    final key = teams ? '$type#$id#$guard#$team' : '$type#$id#$guard';
+    final _CacheKey key = (type, id, guard, team);
     final version = await _version();
     final now = Clock.now();
     final cached = _local[key];
@@ -386,9 +413,9 @@ final class PermissionRegistrar {
       // Most recently used last, so the sweep below drops cold entries.
       _local.remove(key);
       _local[key] = cached;
-      return cached.access;
+      return cached.held;
     }
-    final access = await _load(type, id, guard, team);
+    final held = await _load(type, id, guard, team);
     if (_local.length >= maxCachedModels) {
       // One entry per model ever checked on this isolate: bounded by
       // dropping what a newer version or the TTL has already retired, and
@@ -406,9 +433,9 @@ final class PermissionRegistrar {
     _local[key] = (
       version: version,
       expires: now.add(config.cacheTtl),
-      access: access,
+      held: held,
     );
-    return access;
+    return held;
   }
 
   /// Every permission name of [guard] (to tell an unknown permission from
@@ -438,7 +465,7 @@ final class PermissionRegistrar {
     return names;
   }
 
-  Future<Access> _load(
+  Future<_Held> _load(
     String type,
     Object id,
     String guard,
@@ -492,10 +519,16 @@ final class PermissionRegistrar {
               .select(['permissions.name'])
               .get();
     return (
-      roles: {for (final row in roles) '${row['name']}'},
-      permissions: {
-        for (final row in [...direct, ...viaRoles]) '${row['name']}',
-      },
+      access: (
+        roles: {for (final row in roles) '${row['name']}'},
+        permissions: {
+          for (final row in [...direct, ...viaRoles]) '${row['name']}',
+        },
+      ),
+      roles: [
+        for (final row in roles)
+          (id: int.parse('${row['id']}'), name: '${row['name']}'),
+      ],
     );
   }
 

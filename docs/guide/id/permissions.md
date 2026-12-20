@@ -1,4 +1,4 @@
-<!-- source: permissions.md sha256:b3c9eeb41168 -->
+<!-- source: permissions.md sha256:ef18e36b6964 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -260,12 +260,20 @@ semua itu (misalnya di test), tidak pernah terlihat di dalamnya.
   mengambil role milik team; team lain mendapat role global. Spatie
   mengambil mana pun dari keduanya yang lebih dulu dikembalikan database.
 - `assignRole`, `givePermissionTo`, beserta pencabutan dan sync-nya hanya
-  mengubah pemberian di team saat ini; tanpa team yang ditetapkan,
-  semuanya melempar error, dan pengecekan tidak menemukan apa pun.
+  mengubah pemberian di team saat ini, yaitu team yang berlaku saat
+  dipanggil; tanpa team yang ditetapkan, semuanya melempar error, dan
+  pengecekan tidak menemukan apa pun.
+- `Role` (atau id) yang diberikan ke `hasRole` dan kerabatnya dicocokkan
+  dari id-nya: `editor` milik team lain, atau `editor` global yang
+  tertutup oleh role team bernama sama, bukan role yang dimiliki. Nama
+  dicocokkan di antara role team saat ini dan role global.
 - Isi sebuah role (`role_has_permissions`) sama di setiap team.
 - Cache menyimpan role setiap model per team.
 - `permission:create-role`, `permission:assign`, dan `permission:revoke`
-  menerima `--team=<key>`.
+  menerima `--team=<key>`. `create-role --team` hanya mencari atau membuat
+  role milik team itu sendiri, dan gagal tanpa mengubah apa pun bila
+  namanya milik role global; `assign` dan `revoke` gagal tanpa team.
+  `permission:show` menyebut team setiap role team (`editor (team 2)`).
 
 Tabelnya memerlukan kolom team, `team_id` kecuali
 `PERMISSION_TEAM_FOREIGN_KEY` menyebut nama lain. `CreatePermissionTables`
@@ -295,7 +303,15 @@ di tempat pada semua database; kolom team-nya tetap ber-default `1`, seperti
 yang diberikan migration Spatie. Setiap langkah dilewati bila sudah
 selesai, sehingga run yang berhenti di tengah (MySQL tidak bisa
 membatalkan perubahan schema) diselesaikan oleh run berikutnya; unique
-index lama di `roles` dicari dari kolomnya, apa pun namanya.
+index lama di `roles` dicari dari kolomnya, apa pun namanya. Baris sebuah
+pivot disalin, dan tabel lamanya dikosongkan, dalam satu transaksi,
+sehingga tabel baru, yang mungkin sudah berisi pemberian baru, tidak
+pernah di-drop. Di SQLite, unique constraint yang ditulis inline di
+`CREATE TABLE roles` tidak bisa di-drop sebagai index, jadi tabelnya
+dibangun ulang tanpa constraint itu. Migration ini berjalan dalam
+transaksi hanya di PostgreSQL: MySQL dan MariaDB melakukan commit di
+setiap perubahan schema, dan pembangunan ulang itu tidak bisa berjalan di
+dalam transaksi.
 
 ## Konfigurasi
 
