@@ -404,6 +404,9 @@ final class EmbeddedControl {
 
   /// Messages from the server: `'stop'` when it shuts down (then
   /// [stopping] completes too), and what [EmbeddedWorkers.send] sends.
+  /// What came before the first listener is kept for it, in order; once
+  /// listened to, a broadcast stream (what comes while nothing listens is
+  /// dropped).
   final Stream<Object?> messages;
 
   /// The server's coordinator, shared with the HTTP workers (null when the
@@ -475,16 +478,34 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
                 '(withEmbeddedWorker).',
               );
             }
-            final messages = StreamController<Object?>.broadcast();
+            // What comes before the entry first listens is kept for it: a
+            // worker that starts something first (Horizon's master) lost a
+            // `pause` sent meanwhile. Later, as on any broadcast stream,
+            // what comes while nothing listens is dropped.
+            final early = <Object?>[];
+            var listened = false;
+            late final StreamController<Object?> messages;
+            messages = StreamController<Object?>.broadcast(
+              onListen: () {
+                if (listened) {
+                  return;
+                }
+                listened = true;
+                early.forEach(messages.add);
+                early.clear();
+              },
+            );
+            void deliver(Object? message) =>
+                listened ? messages.add(message) : early.add(message);
             final stopping = Completer<Duration>();
             inbox.listen((message) {
               if (message is int) {
                 if (!stopping.isCompleted) {
                   stopping.complete(Duration(milliseconds: message));
                 }
-                messages.add('stop');
+                deliver('stop');
               } else if (message is _EmbeddedMessage) {
-                messages.add(message.payload);
+                deliver(message.payload);
               }
             });
             final code = await entry(

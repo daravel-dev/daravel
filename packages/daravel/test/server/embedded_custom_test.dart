@@ -103,6 +103,28 @@ Future<int> _stopCounter(Application app, EmbeddedControl control) async {
   return 0;
 }
 
+/// Listens to its messages only a second after it started (as a worker
+/// that starts something of its own first, such as Horizon's master), then
+/// counts them in the order they come.
+Future<int> _lateListener(Application app, EmbeddedControl control) async {
+  await _hit(app, 'late:entered');
+  await Future<void>.delayed(const Duration(seconds: 1));
+  final got = <Future<int>>[];
+  final listening = control.messages.listen((message) {
+    if (message != 'stop') {
+      got.add(_hit(app, 'late:$message:${got.length}'));
+    }
+  });
+  await control.stopping;
+  await listening.cancel();
+  await Future.wait(got);
+  return 0;
+}
+
+/// With the `late` worker too.
+Application lateApp() =>
+    _base().withEmbeddedWorker('late', _lateListener).create();
+
 /// Returns at once: a restart the worker asks for.
 Future<int> _quitter(Application app, EmbeddedControl control) async => 0;
 
@@ -240,6 +262,41 @@ void main() {
       await until(() async => tally.counts['message:ping'] == 1, 'the message');
       await embedded.stop(timeout: const Duration(seconds: 10));
       expect(tally.counts['started'], 2, reason: 'no respawn after stop');
+    },
+  );
+
+  test(
+    'a message sent before a custom embedded worker listens reaches it once '
+    'it does, in order',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final tally = TallyService();
+      final coordinator = createStandardCoordinator()..register(tally);
+      addTearDown(coordinator.close);
+      final embedded = EmbeddedWorkers(
+        lateApp,
+        roles: const [],
+        custom: const ['late'],
+        logger: Logger(minimumLevel: LogLevel.critical),
+        coordinator: coordinator.listen(),
+      );
+      await embedded.start();
+      addTearDown(() => embedded.stop(timeout: const Duration(seconds: 10)));
+      await until(
+        () async => tally.counts['late:entered'] == 1,
+        'the worker to start',
+      );
+      // It listens a second later: these come before.
+      await embedded.send('late', 'first');
+      await embedded.send('late', 'second');
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (tally.counts['late:second:1'] == null &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(tally.counts['late:first:0'], 1);
+      expect(tally.counts['late:second:1'], 1);
+      await embedded.stop(timeout: const Duration(seconds: 10));
     },
   );
 
