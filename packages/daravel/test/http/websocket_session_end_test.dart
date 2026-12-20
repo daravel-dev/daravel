@@ -49,14 +49,14 @@ void main() {
 
   /// Waits out a long grace once the client went: the server may arm it
   /// only when it sees the client's reset (within three seconds), then it
-  /// runs for [longGrace]. What is left: 0 when none stays.
-  Future<int> longGraceLeft() async {
+  /// runs for [grace]. What is left: 0 when none stays.
+  Future<int> longGraceLeft([Duration grace = longGrace]) async {
     final armedBy = DateTime.now().add(const Duration(seconds: 3));
     while (WebSocketGuardStats.toJson()['graces']! == 0 &&
         DateTime.now().isBefore(armedBy)) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
-    return gracesWithin(longGraceEnds);
+    return gracesWithin(grace + (longGraceEnds - longGrace));
   }
 
   const handlers = ['never', 'late', 'reads', 'paused', 'resumes'];
@@ -588,24 +588,33 @@ void main() {
   group('closing table', () {
     const bound = 4 << 20;
 
+    /// The close grace of the closing-past-the-bound cases: ten times the
+    /// default, so neither a client that reads late nor one that sends
+    /// slowly on a loaded runner sees the connection reset before the
+    /// guard stopped at the bound and the client read what was queued.
+    const closingGrace = Duration(seconds: 10);
+
     /// Sends [frames] binary frames of 64 KiB, one message in fragments,
-    /// each flushed within 2 s; how many went out before one did not.
-    Future<int> sendFragmented(RawWsClient client, int frames) async {
+    /// until [enough] says so (the server stopped reading); whether one
+    /// was held back for 5 s, the socket then taking nothing more.
+    Future<bool> sendFragmented(
+      RawWsClient client,
+      int frames, {
+      required bool Function() enough,
+    }) async {
       final payload = Uint8List(64 << 10);
-      var sent = 0;
-      for (var i = 0; i < frames; i++) {
+      for (var i = 0; i < frames && !enough(); i++) {
         final opcode = i == 0 ? 0x2 : 0x0;
         try {
           client.socket.add(
             RawWsClient.frame(opcode, payload, fin: i == frames - 1),
           );
-          await client.socket.flush().timeout(const Duration(seconds: 2));
+          await client.socket.flush().timeout(const Duration(seconds: 5));
         } on Object {
-          break;
+          return true;
         }
-        sent++;
       }
-      return sent;
+      return false;
     }
 
     /// The data bytes and the close code the client got, until the close
@@ -649,12 +658,11 @@ void main() {
         'closing x past the bound ($name): the client gets what was '
         'queued and the close, as on main; reading stops, no reset',
         () async {
-          // A grace longer than the client's pause below: the connection
-          // stays until it reads again (and the guard was seen to stop at
-          // the bound).
-          final (app, engine) = await serve(
-            closeGrace: paused ? longGrace : null,
-          );
+          // A grace longer than the client's pause below and than its
+          // sending: the connection stays until it read everything (and
+          // the guard was seen to stop at the bound).
+          final (app, engine) = await serve(closeGrace: closingGrace);
+          Timer? readBy;
           try {
             final client = await RawWsClient.connect(
               engine.port!,
@@ -674,16 +682,20 @@ void main() {
             final before = readSinceDone();
             client.send(0x1, utf8.encode('go'));
             // What the server queued waits for a client that does not read
-            // only within the graces (the guard's, long here, and the 5 s a
-            // close gives queued frames): halfway the client reads again,
-            // whatever it is still sending (on a loaded runner the 5 MiB
-            // below can take seconds, and the queue was dropped).
-            final readBy = Timer(const Duration(milliseconds: 2500), read);
+            // only within the 5 s a close gives queued frames: halfway the
+            // client reads again, whatever it is still sending (on a loaded
+            // runner the 5 MiB below can take seconds, and the queue was
+            // dropped).
+            readBy = Timer(const Duration(milliseconds: 2500), read);
             if (waitFirst) {
               await Future<void>.delayed(const Duration(milliseconds: 200));
             }
             // 5 MiB in fragments, under the message limit: past the bound.
-            final sent = await sendFragmented(client, 80);
+            final heldBack = await sendFragmented(
+              client,
+              80,
+              enough: () => readSinceDone() - before >= bound,
+            );
             if (waitFirst) {
               // Sent once the close is queued, all of it is counted: the
               // server reads on (the session's end does not stop it, only
@@ -696,7 +708,7 @@ void main() {
               // only after: what was queued, and the close, still reach
               // it; nothing past the bound resets the connection while
               // they wait in the server's send buffer.
-              for (var i = 0; sent == 80 && i < 2; i++) {
+              for (var i = 0; !heldBack && i < 2; i++) {
                 try {
                   client.send(0x2, Uint8List(1 << 10));
                   await client.socket.flush().timeout(
@@ -710,7 +722,6 @@ void main() {
               expect(readSinceDone() - before, bound);
             }
             read();
-            readBy.cancel();
             final (bytes, close) = await drain(client);
             expect(bytes, 12 * (64 << 10), reason: 'everything queued');
             expect(close, 1000);
@@ -721,15 +732,14 @@ void main() {
               expect(readSinceDone() - before, lessThanOrEqualTo(bound));
             }
             client.socket.destroy();
-            if (paused) {
-              expect(await longGraceLeft(), 0);
-            }
+            expect(await longGraceLeft(closingGrace), 0);
           } finally {
+            readBy?.cancel();
             await engine.stop();
             await app.shutdown();
           }
         },
-        timeout: const Timeout(Duration(seconds: 60)),
+        timeout: const Timeout(Duration(seconds: 90)),
       );
     }
 
