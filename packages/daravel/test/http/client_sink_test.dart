@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 /// `sink` and `sinkToFile` (#475): a response body streamed to a disk or
@@ -24,10 +25,12 @@ void main() {
     temp.deleteSync(recursive: true);
   });
 
-  /// The files left in [temp], by name.
+  /// The files left in [dir], by path, with `/` between the parts on every
+  /// system: the listing has `\` on Windows, where a Storage path is still
+  /// `a/b.bin`.
   List<String> leftIn(Directory dir) => [
     for (final e in dir.listSync(recursive: true))
-      if (e is File) e.path.substring(dir.path.length + 1),
+      if (e is File) p.split(p.relative(e.path, from: dir.path)).join('/'),
   ]..sort();
 
   group('fake', () {
