@@ -1,3 +1,8 @@
+ctor CreatePulseTables.new const generative
+ctor CreatePulseTables.new(connection:) optional String?
+ctor DatabasePulseStorage.new generative
+ctor DatabasePulseStorage.new(0) required DatabaseManager
+ctor DatabasePulseStorage.new(connection:) optional String?
 ctor Pulse.new generative
 ctor PulseConfig.fromEnv factory
 ctor PulseConfig.fromEnv(0) required Env
@@ -13,6 +18,9 @@ ctor PulseConfig.new(queues:) optional List<String> = const ['default']
 ctor PulseConfig.new(slowJobThreshold:) optional Duration = const Duration(seconds: 1)
 ctor PulseConfig.new(slowQueryThreshold:) optional Duration = const Duration(seconds: 1)
 ctor PulseConfig.new(slowRequestThreshold:) optional Duration = const Duration(seconds: 1)
+ctor PulseConfig.new(storage:) optional String = 'process'
+ctor PulseConfig.new(storageAllowSqlite:) optional bool = false
+ctor PulseConfig.new(storageConnection:) optional String?
 ctor PulseMiddleware.new const generative
 ctor PulseMiddleware.new(0) required PulseRecorder
 ctor PulseMiddleware.new(1) required PulseConfig
@@ -21,20 +29,45 @@ ctor PulseRecorder.new generative
 ctor PulseRecorder.new(maxGroups:) optional int = 50
 ctor PulseRecorder.new(worker:) optional String?
 ctor PulseSnapshot.new generative
+ctor PulseStorage.new generative
 ctor QueryTally.new generative
+lib daravel_pulse.dart CreatePulseTables
+lib daravel_pulse.dart DatabasePulseStorage
 lib daravel_pulse.dart Pulse
 lib daravel_pulse.dart PulseApplicationBuilder
 lib daravel_pulse.dart PulseConfig
 lib daravel_pulse.dart PulseMiddleware
 lib daravel_pulse.dart PulseRecorder
 lib daravel_pulse.dart PulseSnapshot
+lib daravel_pulse.dart PulseStorage
 lib daravel_pulse.dart QueryTally
+member CreatePulseTables.connection field final String?
+member CreatePulseTables.down method -> Future<void>
+member CreatePulseTables.down(0) required SchemaBuilder
+member CreatePulseTables.instanceLength field static const int
+member CreatePulseTables.name getter -> String
+member CreatePulseTables.tables field static const List<String>
+member CreatePulseTables.up method -> Future<void>
+member CreatePulseTables.up(0) required SchemaBuilder
+member CreatePulseTables.withinTransaction getter -> bool
+member DatabasePulseStorage.connection field final String?
+member DatabasePulseStorage.db field final DatabaseManager
+member DatabasePulseStorage.endedTransaction static method -> bool
+member DatabasePulseStorage.endedTransaction(0) required Object
+member DatabasePulseStorage.maxEntriesPerKind field static const int
+member DatabasePulseStorage.maxGroupBytes field static const int
+member DatabasePulseStorage.reports method -> Future<List<Map<String, Object?>>>
+member DatabasePulseStorage.reports(from:) required DateTime
+member DatabasePulseStorage.store method -> Future<bool>
+member DatabasePulseStorage.store(0) required Map<String, Object?>
+member DatabasePulseStorage.writing static getter -> bool
 member Pulse.auth static method -> void
 member Pulse.auth(0) required FutureOr<bool> Function(Request)?
 member Pulse.horizonPath static method -> String?
 member Pulse.horizonPath(0) required Router
 member Pulse.reports static method -> Future<List<Map<String, Object?>>>
 member Pulse.reports(0) required Container
+member Pulse.reports(window:) optional Duration?
 member Pulse.reverb static method -> Future<List<Map<String, Object?>>>
 member Pulse.reverb(0) required Container
 member Pulse.reverbPath static method -> String?
@@ -59,6 +92,10 @@ member PulseConfig.queues field final List<String>
 member PulseConfig.slowJobThreshold field final Duration
 member PulseConfig.slowQueryThreshold field final Duration
 member PulseConfig.slowRequestThreshold field final Duration
+member PulseConfig.storage field final String
+member PulseConfig.storageAllowSqlite field final bool
+member PulseConfig.storageConnection field final String?
+member PulseConfig.storageDrivers field static const List<String>
 member PulseConfig.toMap method -> Map<String, Object?>
 member PulseMiddleware.config field final PulseConfig
 member PulseMiddleware.except field final String
@@ -67,10 +104,15 @@ member PulseMiddleware.handle(0) required Request
 member PulseMiddleware.handle(1) required Future<Response> Function(Request)
 member PulseMiddleware.recorder field final PulseRecorder
 member PulseRecorder.bucket field static const Duration
+member PulseRecorder.giveBack method -> void
+member PulseRecorder.giveBack(0) required Map<String, Object?>
 member PulseRecorder.inFlight getter -> int
+member PulseRecorder.instance field late final String
 member PulseRecorder.kinds field static const List<String>
 member PulseRecorder.maxGroups field final int
+member PulseRecorder.maxWorkerLength field static const int
 member PulseRecorder.onRecord field var void Function()?
+member PulseRecorder.pendingChanges getter -> int
 member PulseRecorder.recordException method -> void
 member PulseRecorder.recordException(0) required Object
 member PulseRecorder.recordException(1) required StackTrace
@@ -106,13 +148,19 @@ member PulseRecorder.requestStarted method -> void
 member PulseRecorder.requestsTotal getter -> int
 member PulseRecorder.retention field static const Duration
 member PulseRecorder.startedAt field final DateTime
+member PulseRecorder.takeChanges method -> Map<String, Object?>
 member PulseRecorder.worker field final String
 member PulseSnapshot.build static method -> Map<String, Object?>
 member PulseSnapshot.build(0) required Iterable<Map<String, Object?>>
 member PulseSnapshot.build(limit:) optional int = 10
+member PulseSnapshot.build(liveSince:) optional DateTime?
 member PulseSnapshot.build(now:) required DateTime
 member PulseSnapshot.build(window:) required Duration
 member PulseSnapshot.windows field static const Map<String, Duration>
+member PulseStorage.reports abstract method -> Future<List<Map<String, Object?>>>
+member PulseStorage.reports(from:) required DateTime
+member PulseStorage.store abstract method -> Future<bool>
+member PulseStorage.store(0) required Map<String, Object?>
 member QueryTally.add method -> void
 member QueryTally.add(0) required String
 member QueryTally.add(1) required Duration
@@ -125,10 +173,13 @@ member QueryTally.run(0) required Future<T> Function()
 member QueryTally.time field var Duration
 member QueryTally.total field var int
 member QueryTally.worst getter -> (String, int)?
+type CreatePulseTables final class extends Migration
+type DatabasePulseStorage final class implements PulseStorage
 type Pulse abstract final class
 type PulseApplicationBuilder extension on ApplicationBuilder
 type PulseConfig final class implements ConfigSection
 type PulseMiddleware final class implements Middleware
 type PulseRecorder final class
 type PulseSnapshot abstract final class
+type PulseStorage abstract interface class
 type QueryTally final class
