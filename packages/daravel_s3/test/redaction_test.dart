@@ -35,7 +35,9 @@ void main() {
     pathStyle: true,
     retries: 0,
     retryDelay: Duration.zero,
-    timeout: timeout ?? const Duration(seconds: 5),
+    // Long enough for a refusal on Windows, which retries a connection
+    // to a closed loopback port for about two seconds first.
+    timeout: timeout ?? const Duration(seconds: 15),
   );
 
   test('config:show (toMap) masks the endpoint and the URL', () {

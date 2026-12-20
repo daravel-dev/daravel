@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_s3/daravel_s3.dart';
@@ -15,15 +16,20 @@ void main() {
     region: 'us-east-1',
   );
 
-  /// The timeout of a client whose attempt must be refused, not time out:
-  /// Windows retries a connection to a closed loopback port for about two
-  /// seconds before it refuses it, where Linux and macOS refuse at once.
-  const refusal = Duration(seconds: 15);
+  /// The default timeout: every test whose outcome is the OS's answer (a
+  /// refusal, a reset, a closed connection) must get that answer, not a
+  /// timeout. Windows answers later than Linux and macOS: it retries a
+  /// connection to a closed loopback port for about two seconds before
+  /// refusing it.
+  const osAnswer = Duration(seconds: 15);
+
+  /// The timeout of a test whose outcome is the timeout itself.
+  const quick = Duration(milliseconds: 300);
 
   S3Client client(
     String endpoint, {
     int retries = 0,
-    Duration timeout = const Duration(milliseconds: 300),
+    Duration timeout = osAnswer,
   }) => S3Client(
     signer: signer,
     bucket: 'b',
@@ -33,6 +39,22 @@ void main() {
     retryDelay: Duration.zero,
     timeout: timeout,
   );
+
+  /// Closes [socket] with a reset (`SO_LINGER` 0) rather than a FIN.
+  void reset(Socket socket) {
+    final (option, linger) = Platform.isWindows
+        // `struct linger` of two u_shorts; SO_LINGER is 0x0080.
+        ? (0x0080, Uint8List.fromList([1, 0, 0, 0]))
+        : Platform.isLinux || Platform.isAndroid
+        // Two ints; SO_LINGER is 13.
+        ? (13, Uint8List.fromList([1, 0, 0, 0, 0, 0, 0, 0]))
+        // macOS and the BSDs: two ints; SO_LINGER is 0x0080.
+        : (0x0080, Uint8List.fromList([1, 0, 0, 0, 0, 0, 0, 0]));
+    socket.setRawOption(
+      RawSocketOption(RawSocketOption.levelSocket, option, linger),
+    );
+    socket.destroy();
+  }
 
   /// A server that hands each connection to [onSocket].
   Future<int> serve(void Function(Socket socket) onSocket) async {
@@ -65,11 +87,10 @@ void main() {
   /// A client whose attempts connect, in turn, as [plan] says: `drop` to
   /// a server that reads the request and closes the connection, `refuse`
   /// to a port nobody listens on, `stall` never. It retries once per
-  /// further step, without delay, and times out after [timeout] ([refusal]
-  /// when a step is `refuse`).
+  /// further step, without delay, and times out after [timeout].
   Future<S3Client> planned(
     List<String> plan, {
-    Duration timeout = const Duration(milliseconds: 300),
+    Duration timeout = osAnswer,
   }) async {
     final port = await serve(
       (socket) => socket.listen((_) => socket.destroy(), onError: (_) {}),
@@ -99,7 +120,7 @@ void main() {
 
   test('refused before the request opened: not sent', () async {
     // Nothing listens on port 1: refused.
-    final s3 = client('http://127.0.0.1:1', timeout: refusal);
+    final s3 = client('http://127.0.0.1:1');
     addTearDown(s3.close);
     expect(
       await failure(s3.send('PUT', 'k', body: [1])),
@@ -110,7 +131,7 @@ void main() {
   test('a handshake that stalls times out before the request opened', () async {
     // TLS never completes, so openUrl itself is late.
     final port = await serve((socket) => socket.listen((_) {}));
-    final s3 = client('https://127.0.0.1:$port');
+    final s3 = client('https://127.0.0.1:$port', timeout: quick);
     addTearDown(s3.close);
     expect(
       await failure(s3.send('DELETE', 'k')),
@@ -133,7 +154,7 @@ void main() {
 
   group('an earlier attempt that opened makes the call sent', () {
     test('then refused', () async {
-      final s3 = await planned(['drop', 'refuse'], timeout: refusal);
+      final s3 = await planned(['drop', 'refuse']);
       expect(
         await failure(s3.send('POST', 'k', body: [1])),
         fields(method: 'POST', sent: true, arm: 'Could not reach'),
@@ -141,7 +162,11 @@ void main() {
     });
 
     test('then a connection that never opens', () async {
-      final s3 = await planned(['drop', 'stall']);
+      // Long enough for the drop to arrive first, short for the stall.
+      final s3 = await planned([
+        'drop',
+        'stall',
+      ], timeout: const Duration(seconds: 3));
       expect(
         await failure(s3.send('POST', 'k', body: [1])),
         fields(method: 'POST', sent: true, timeout: true),
@@ -149,7 +174,7 @@ void main() {
     });
 
     test('refused, then dropped after it opened', () async {
-      final s3 = await planned(['refuse', 'drop'], timeout: refusal);
+      final s3 = await planned(['refuse', 'drop']);
       expect(
         await failure(s3.send('POST', 'k', body: [1])),
         fields(method: 'POST', sent: true, arm: 'HTTP error for'),
@@ -157,7 +182,7 @@ void main() {
     });
 
     test('no attempt opened: not sent', () async {
-      final s3 = await planned(['refuse', 'refuse'], timeout: refusal);
+      final s3 = await planned(['refuse', 'refuse']);
       expect(
         await failure(s3.send('POST', 'k', body: [1])),
         fields(method: 'POST', sent: false, arm: 'Could not reach'),
@@ -167,7 +192,7 @@ void main() {
 
   test('no answer after the request opened: it may have been sent', () async {
     final port = await serve((socket) => socket.listen((_) {}));
-    final s3 = client('http://127.0.0.1:$port');
+    final s3 = client('http://127.0.0.1:$port', timeout: quick);
     addTearDown(s3.close);
     expect(
       await failure(s3.send('POST', 'k')),
@@ -176,15 +201,17 @@ void main() {
   });
 
   test('reset while the body is written: it may have been sent', () async {
-    // The server reads 64 KiB of a 16 MiB body and closes with the rest
-    // unread, which resets the connection: the write itself fails (the
-    // SocketException arm), not the wait for an answer.
+    // The server reads 64 KiB of a 16 MiB body and resets the connection
+    // (an abortive close), so the write itself fails (the SocketException
+    // arm), not the wait for an answer. A plain close with data unread
+    // resets at once on Linux, but Windows closes gracefully and the
+    // reset comes only when more data reaches the closed socket.
     final port = await serve((socket) {
       var read = 0;
       socket.listen((chunk) {
         read += chunk.length;
         if (read >= 64 << 10) {
-          socket.destroy();
+          reset(socket);
         }
       }, onError: (_) {});
     });
@@ -221,7 +248,7 @@ void main() {
 
     test('gone quiet: it was sent', () async {
       final port = await serve((socket) => answer(socket, cut: false));
-      final s3 = client('http://127.0.0.1:$port');
+      final s3 = client('http://127.0.0.1:$port', timeout: quick);
       addTearDown(s3.close);
       expect(
         await failure(s3.send('PUT', 'k')),
