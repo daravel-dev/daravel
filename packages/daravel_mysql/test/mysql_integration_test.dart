@@ -413,6 +413,55 @@ void main() {
       expect(await DB.table('my_items').count(), 0);
     });
   });
+
+  test(
+    'DB_INIT_COMMANDS runs on every connection the pool opens (#709)',
+    () async {
+      final app = Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_CONNECTION': 'mysql',
+            'DB_HOST': connection.host!,
+            'DB_PORT': '${connection.port}',
+            'DB_DATABASE': connection.database,
+            'DB_USERNAME': connection.username ?? '',
+            'DB_PASSWORD': connection.password ?? '',
+            'DB_POOL_SIZE': '2',
+            'DB_INIT_COMMANDS':
+                'SET SESSION group_concat_max_len = 1000000; '
+                'SET SESSION sql_safe_updates = 1',
+          })
+          .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      const sql =
+          'SELECT CONNECTION_ID() AS id, '
+          '@@SESSION.group_concat_max_len AS max_len, '
+          '@@SESSION.sql_safe_updates AS safe';
+      await app.run(() async {
+        final db = DB.manager;
+        // One connection held by a transaction, so the query beside it needs
+        // a second one from the pool.
+        final holding = Completer<Map<String, Object?>>();
+        final release = Completer<void>();
+        final held = db.transaction(() async {
+          holding.complete((await db.select(sql)).single);
+          await release.future;
+        });
+        final first = await holding.future;
+        final second = (await db.select(sql)).single;
+        release.complete();
+        await held;
+        expect('${second['id']}', isNot('${first['id']}'));
+        for (final row in [first, second]) {
+          expect('${row['max_len']}', '1000000');
+          expect('${row['safe']}', '1');
+        }
+      });
+    },
+  );
+
   test('a duplicate is a UniqueConstraintViolationException', () async {
     await db.table('my_items').insert({'name': 'dup'});
     await expectLater(
