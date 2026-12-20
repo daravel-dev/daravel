@@ -1,4 +1,4 @@
-<!-- source: dartisan.md sha256:d7c4e90f4196 -->
+<!-- source: dartisan.md sha256:214450705117 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -232,23 +232,37 @@ Server dijalankan lewat `tool/dartisan_mcp.dart`, launcher yang ditulis
 `mcp:install`. `dart run bin/dartisan.dart` mengompilasi seluruh CLI dan
 menjalankan build hook setiap kali start, yang di Windows bisa memakan
 beberapa menit, melewati batas waktu koneksi client MCP. Launcher hanya
-mengimpor `dart:io`. Launcher mem-build `bin/dartisan.dart` dengan
-`dart build cli` ke `.dart_tool/dartisan_mcp/` bila `pubspec.yaml`,
-`pubspec.lock`, atau file Dart di `bin`, `bootstrap`, `config`, `database`,
-`lib` atau `routes` berubah sejak build terakhir dimulai, lalu menjalankan
-`mcp:serve` dari binary itu: sekitar satu detik bila tidak ada perubahan.
-Dependency path di luar proyek tidak dipantau: setelah mengubahnya,
-jalankan `dart tool/dartisan_mcp.dart --build`. Folder yang tidak bisa
-dibaca launcher disebutkan di stderr, dan perubahan di dalamnya tidak
-memicu build; folder lain tetap memicunya. `mcp:install` langsung
-mengompilasinya sekali dan keluar dengan kode 1 bila build itu gagal
-(`--no-build` menyerahkan build ke start pertama). Build baru dihitung
-setelah lengkap; build yang gagal dihapus, dan launcher melayani dari
-build lengkap terakhir, atau dengan `dart run` bila belum ada (yang dicetak
-`dart run` sebelum server menjawab lalu masuk ke stderr). Dua client yang
-start bersamaan masing-masing mem-build ke foldernya sendiri, dan tidak
-ada yang menghapus build yang sedang dilayani yang lain. Entri yang masih berupa default `dart run` lama diganti, dan
-`--force` juga menulis ulang launcher yang sudah diubah.
+mengimpor `dart:io`, jadi `dart tool/dartisan_mcp.dart` adalah perintah
+yang sama di Windows, Linux, dan macOS, dan `.mcp.json` yang di-commit
+berjalan di setiap mesin. Launcher menjalankan `mcp:serve` dari binary
+yang dibuat `dart build cli` dari `bin/dartisan.dart` di
+`.dart_tool/dartisan_mcp/`: sekitar satu detik.
+
+Bila `pubspec.yaml`, `pubspec.lock`, atau file Dart di `bin`, `bootstrap`,
+`config`, `database`, `lib` atau `routes` berubah sejak build terakhir
+dimulai, build itu tetap langsung melayani, karena sebuah build (setengah
+menit atau lebih) lebih lama daripada waktu tunggu client untuk server-nya.
+Build baru dimulai di background, dengan output-nya di
+`.dart_tool/dartisan_mcp/build.log`, dan start berikutnya memakainya.
+Sampai saat itu, server melaporkan route dan model dari build terakhir.
+Hanya start pertama, saat belum ada build sama sekali, yang menunggu build.
+Hanya satu build yang berjalan pada satu waktu, berapa pun client yang
+start: client yang start selama build pertama menunggunya, dan build di
+background mengalah pada build yang sudah berjalan. Dependency path di luar
+proyek tidak dipantau: setelah mengubahnya, jalankan
+`dart tool/dartisan_mcp.dart --build`, yang langsung mem-build dan
+menunggunya. Folder yang tidak bisa dibaca launcher disebutkan di stderr,
+dan perubahan di dalamnya tidak memicu build; folder lain tetap
+memicunya.
+
+`mcp:install` langsung mengompilasinya sekali dan keluar dengan kode 1 bila
+build itu gagal (`--no-build` menyerahkan build ke start pertama). Build
+baru dihitung setelah lengkap; build yang gagal dihapus, dan launcher
+melayani dari build lengkap terakhir, atau dengan `dart run` bila belum ada
+(yang dicetak `dart run` sebelum server menjawab lalu masuk ke stderr).
+Entri yang masih berupa default `dart run` lama diganti, dan `--force` juga
+menulis ulang launcher yang sudah diubah dan mengganti entri `daravel`
+apa pun.
 
 Claude Code membaca `.mcp.json` dari proyek; untuk mendaftarkan server
 secara manual:
@@ -282,6 +296,13 @@ Entri `.mcp.json`, yang juga dibaca client MCP lain:
   }
 }
 ```
+
+`doctor` memberi peringatan bila entri ini dijalankan dengan shell milik
+satu sistem operasi (`powershell`, `pwsh`, `cmd`, `bash`, `sh`, `zsh`,
+`fish`), yang mungkin tidak ada di mesin lain, dengan `dart run`, atau
+dengan script Dart yang tidak dimiliki proyek. `dartisan mcp:install
+--force` menulis entri di atas. `doctor --production` melewatinya: ini
+tooling mesin yang mengerjakan proyek, bukan tooling server.
 
 ### DDEV
 

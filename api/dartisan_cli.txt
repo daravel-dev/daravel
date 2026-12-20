@@ -612,6 +612,7 @@ lib dartisan_cli.dart machineFields
 lib dartisan_cli.dart mcpArgumentUses
 lib dartisan_cli.dart mcpArgumentUsesOf
 lib dartisan_cli.dart mcpBuildLockVariable
+lib dartisan_cli.dart mcpConfigCheck
 lib dartisan_cli.dart mcpDartRunServerEntry
 lib dartisan_cli.dart mcpDdevServerEntry
 lib dartisan_cli.dart mcpLauncherPath
@@ -1773,6 +1774,8 @@ top mcpArgumentUses const Map<String, Map<String, McpArgumentUse>>
 top mcpArgumentUsesOf function -> Map<String, McpArgumentUse>?
 top mcpArgumentUsesOf(0) required String
 top mcpBuildLockVariable const String
+top mcpConfigCheck function -> DoctorCheck?
+top mcpConfigCheck(0) required String
 top mcpDartRunServerEntry const Map<String, Object?>
 top mcpDdevServerEntry const Map<String, Object?>
 top mcpLauncherPath const String
