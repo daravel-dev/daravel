@@ -190,10 +190,14 @@ void main() {
   });
 
   group('presence members (REVERB_APP_MAX_PRESENCE_MEMBERS)', () {
-    Future<Map<String, Object?>> join(_Client client, String user) {
+    Future<Map<String, Object?>> join(
+      _Client client,
+      String user, {
+      String? info,
+    }) {
       final data = jsonEncode({
         'user_id': user,
-        'user_info': {'name': 'u$user'},
+        'user_info': {'name': info ?? 'u$user'},
       });
       client.send({
         'event': 'pusher:subscribe',
@@ -248,14 +252,68 @@ void main() {
       }
     });
 
-    test("Pusher's 100 members by default; 0 for no limit", () {
-      expect(BroadcastConfig.fromEnv(Env.fromMap({})).maxPresenceMembers, 100);
+    test(
+      'no limit by default, as Reverb: the configured cap applies',
+      () async {
+        expect(BroadcastConfig.fromEnv(Env.fromMap({})).maxPresenceMembers, 0);
+        expect(
+          BroadcastConfig.fromEnv(
+            Env.fromMap({'REVERB_APP_MAX_PRESENCE_MEMBERS': '100'}),
+          ).maxPresenceMembers,
+          100,
+        );
+        await boot({});
+        final clients = [for (var i = 0; i < 3; i++) await connect()];
+        for (final (i, client) in clients.indexed) {
+          expect(
+            (await join(client, '$i'))['event'],
+            'pusher_internal:subscription_succeeded',
+          );
+        }
+        for (final client in clients) {
+          await client.close();
+        }
+      },
+    );
+
+    test("Pusher's user_id and user_info limits, when set: past them 4300 "
+        'and the connection stays open', () async {
+      await boot({
+        'REVERB_APP_MAX_PRESENCE_USER_ID_LENGTH': '128',
+        'REVERB_APP_MAX_PRESENCE_USER_INFO_BYTES': '1024',
+      });
+      final client = await connect();
+      const joined = 'pusher_internal:subscription_succeeded';
+      final long = await join(client, 'u' * 129);
+      expect(long['event'], 'pusher:error');
+      expect(jsonDecode(long['data']! as String), {
+        'code': 4300,
+        'message': 'Presence user_id is too long (at most 128 characters)',
+      });
+      // {"name":"..."} of 1025 bytes.
+      final large = await join(client, '1', info: 'x' * (1025 - 11));
+      expect(jsonDecode(large['data']! as String), {
+        'code': 4300,
+        'message': 'Presence user_info is too large (at most 1024 bytes)',
+      });
+      client.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
+      expect((await client.next())['event'], 'pusher:pong');
+      expect(await metrics(), contains('reason="presence_user"} 2'));
       expect(
-        BroadcastConfig.fromEnv(
-          Env.fromMap({'REVERB_APP_MAX_PRESENCE_MEMBERS': '0'}),
-        ).maxPresenceMembers,
-        0,
+        (await join(client, 'u' * 128, info: 'x' * (1024 - 11)))['event'],
+        joined,
       );
+      await client.close();
+    });
+
+    test('no user_id or user_info limit by default', () async {
+      await boot({});
+      final client = await connect();
+      expect(
+        (await join(client, 'u' * 300, info: 'x' * 4000))['event'],
+        'pusher_internal:subscription_succeeded',
+      );
+      await client.close();
     });
   });
 
