@@ -115,7 +115,7 @@ Uint8List _randomBytes(int length) {
 const int _maxRsaModulusBits = 16384;
 
 /// The shortest modulus taken, as the core's check of a pinned key: under
-/// 1024 bits a key is too weak, and leaves no room for a password.
+/// 1024 bits an RSA key is too weak.
 const int _minRsaModulusBits = 1024;
 
 _RsaPublicKey _parseRsaPublicKeyFromPem(String pem) {

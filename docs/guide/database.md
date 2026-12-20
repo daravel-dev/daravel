@@ -447,12 +447,12 @@ A `DB_URL` that names MySQL makes every `DB_*` connection a MySQL one,
 the default `sqlite` too when `DB_CONNECTION` is not set: each then starts
 from the MySQL connection's settings, the key, the retrieval and
 `MYSQL_ATTR_SSL_CA` included (and a PostgreSQL URL from PostgreSQL's,
-keeping the CA of the connection it replaces when `DB_SSLROOTCERT` is not
-set; set `DB_SSLROOTCERT` for PostgreSQL's own). `server_public_key` in
-`DB_URL` is a path as written (`00123`, or a file named `null`), and an
-empty one is refused rather than read as no key; `public_key_retrieval`
-there is read as `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` is (`null` or `0x1` is
-refused). A key given to `MySqlDriver(serverPublicKey: ...)` directly
+whose CA is `DB_SSLROOTCERT` only). In `DB_URL`, `sslmode`, `sslrootcert`,
+`server_public_key` and `public_key_retrieval` are taken as written
+(`00123` and `null` are file names or values, not numbers or none), and
+an empty one is refused rather than read as unset;
+`public_key_retrieval` is read as `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` is
+(`null` or `0x1` is refused). A key given to `MySqlDriver(serverPublicKey: ...)` directly
 meets the same rules, its key block alone is kept, and the client itself
 refuses a modulus under 1024 bits.
 

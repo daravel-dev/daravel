@@ -294,8 +294,8 @@ void main() {
     expect(off.connections['mysql']!.options['public_key_retrieval'], 'false');
   });
 
-  test('a PostgreSQL DB_URL keeps the CA of the connection it replaces when '
-      'its own has none', () {
+  test('a PostgreSQL DB_URL takes no CA of the MySQL connection it '
+      'replaces: trust does not cross drivers', () {
     final set = config(const {
       'DB_CONNECTION': 'mysql',
       'DB_URL': 'postgres://u@db/shop?sslmode=require',
@@ -303,23 +303,49 @@ void main() {
     });
     final connection = set.connections['mysql']!;
     expect(connection.driver, 'pgsql');
-    expect(connection.options['sslrootcert'], '/etc/ssl/db-ca.pem');
-    // So require with a CA is refused as before, not left unchecked.
-    expect(
-      () => PostgresDriver.sslModeFor(connection),
-      throwsA(isA<ConfigException>()),
-    );
-    // Its own CA wins.
-    final own = config(const {
-      'DB_CONNECTION': 'mysql',
-      'DB_URL': 'postgres://u@db/shop',
-      'MYSQL_ATTR_SSL_CA': '/etc/ssl/db-ca.pem',
-      'DB_SSLROOTCERT': '/etc/ssl/pg-ca.pem',
-    });
-    expect(
-      own.connections['mysql']!.options['sslrootcert'],
-      '/etc/ssl/pg-ca.pem',
-    );
+    expect(connection.options['sslrootcert'], isNull);
+    // require encrypts without checking the certificate, as in libpq.
+    expect(PostgresDriver.sslModeFor(connection).mode, PostgresSslMode.require);
+  });
+
+  test('a blank security option in DB_URL is refused: it never turns the '
+      'setting of the env back to its default', () {
+    for (final (key, env) in [
+      ('public_key_retrieval', {'DB_MYSQL_PUBLIC_KEY_RETRIEVAL': 'false'}),
+      ('sslmode', {'DB_SSLMODE': 'verify-full'}),
+      ('sslrootcert', {'DB_SSLROOTCERT': '/etc/ssl/ca.pem'}),
+    ]) {
+      for (final value in ['', '%20', '%09']) {
+        for (final scheme in ['mysql', 'mariadb', 'postgres']) {
+          expect(
+            () => config({
+              'DB_URL': '$scheme://u:secret@h/db?$key=$value',
+              ...env,
+            }),
+            throwsA(
+              isA<ConfigException>().having(
+                (e) => e.message,
+                'message',
+                allOf(contains(key), isNot(contains('secret'))),
+              ),
+            ),
+            reason: '$scheme $key=$value',
+          );
+          // fromUrl reads MySQL's key options for MySQL only.
+          if (scheme != 'postgres' || key.startsWith('ssl')) {
+            expect(
+              () => ConnectionConfig.fromUrl('$scheme://u@h/db?$key=$value'),
+              throwsA(isA<ConfigException>()),
+              reason: 'fromUrl $scheme $key=$value',
+            );
+          }
+        }
+      }
+      // `null` is not read as none: kept as written, so the setting is
+      // refused or used as text, never removed.
+      final kept = config({'DB_URL': 'mysql://u@h/db?$key=null', ...env});
+      expect(kept.connections['mysql']!.options[key], 'null', reason: key);
+    }
   });
 
   test('publicKeyRetrievalOption reads a boolean, unset or blank is null', () {
