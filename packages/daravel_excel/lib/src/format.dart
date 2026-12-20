@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'ole2.dart';
 import 'xls_reader.dart';
 import 'zip.dart';
@@ -63,12 +61,6 @@ final class UnsupportedSpreadsheetFormatException implements Exception {
   String toString() => 'UnsupportedSpreadsheetFormatException: $message';
 }
 
-/// The sectors read at most from each chain, the DIFAT's and the
-/// directory's: a defence against a chain that loops (a 4 KB sector of
-/// version 4 holds 32 directory entries, a 512-byte one of version 3,
-/// four).
-const int _maxSectors = 1024;
-
 /// The format of a workbook encrypted with a password to open.
 const String passwordProtectedFormat = 'a password-protected workbook';
 
@@ -85,17 +77,19 @@ const String _otherOle2 = 'an OLE2 compound file that is not an Excel workbook';
 /// false when it does not start with the OLE2 signature. An OLE2 file
 /// throws [UnsupportedSpreadsheetFormatException] when it is:
 ///
-/// - a password-protected workbook: its directory has the streams
-///   `EncryptionInfo` and `EncryptedPackage` (as PhpSpreadsheet's
-///   `Xlsx::hasEncryptedPackage` tests);
+/// - a password-protected workbook: the streams `EncryptionInfo` and
+///   `EncryptedPackage` (as PhpSpreadsheet's `Xlsx::hasEncryptedPackage`
+///   tests);
 /// - a workbook of Excel 5.0/95: a `Book` stream and no `Workbook`;
 /// - not an Excel workbook: neither stream.
 ///
 /// It is a `.xls` (true) when it has a `Workbook` stream, or when its
 /// directory cannot be read (reading it then says why).
 ///
-/// Reads the 512-byte header, then, for an OLE2 file, its DIFAT, FAT and
-/// directory.
+/// Only the streams at the root count, found as [XlsReader] finds them:
+/// by the directory's tree, their names compared without case. A stream
+/// of an embedded object (a workbook in a Word document) is in a storage
+/// under the root, and does not.
 Future<bool> isXlsWorkbook(
   RandomAccessSource source, {
   String? fileName,
@@ -104,20 +98,27 @@ Future<bool> isXlsWorkbook(
   if (!CompoundFile.isCompoundFile(header)) {
     return false;
   }
-  final streams = await _directoryStreams(source, header);
-  if (streams != null &&
-      streams.contains('EncryptionInfo') &&
-      streams.contains('EncryptedPackage')) {
+  final Set<String> streams;
+  try {
+    streams = {
+      for (final name in (await CompoundFile.open(source)).streamNames)
+        name.toUpperCase(),
+    };
+  } on XlsFormatException {
+    return true;
+  }
+  if (streams.contains('ENCRYPTIONINFO') &&
+      streams.contains('ENCRYPTEDPACKAGE')) {
     throw UnsupportedSpreadsheetFormatException(
       passwordProtectedFormat,
       fileName: fileName,
       advice: passwordAdvice,
     );
   }
-  if (streams == null || streams.contains('Workbook')) {
+  if (streams.contains('WORKBOOK')) {
     return true;
   }
-  if (streams.contains('Book')) {
+  if (streams.contains('BOOK')) {
     throw UnsupportedSpreadsheetFormatException(
       XlsReader.biff5Format,
       fileName: fileName,
@@ -130,95 +131,4 @@ Future<bool> isXlsWorkbook(
         'If it holds a spreadsheet, open that in Excel and save it as .xlsx '
         '(Excel Workbook).',
   );
-}
-
-/// The names of the streams (entries of type 2; storages are left out)
-/// in the directory of the OLE2 file whose header is [header], or null
-/// when not one directory sector can be read. A chain that leaves the
-/// file or loops ends the walk with the names found so far.
-Future<Set<String>?> _directoryStreams(
-  RandomAccessSource source,
-  Uint8List header,
-) async {
-  if (header.length < 512) {
-    return null;
-  }
-  final fields = ByteData.sublistView(header);
-  final shift = fields.getUint16(30, Endian.little);
-  if (shift != 9 && shift != 12) {
-    return null;
-  }
-  final sectorSize = 1 << shift;
-  final perSector = sectorSize ~/ 4;
-  final size = await source.length();
-  int offset(int sector) => (sector + 1) * sectorSize;
-  // A sector number past the end of the file (the free and end-of-chain
-  // markers included) ends a walk.
-  bool inFile(int sector) => offset(sector) + sectorSize <= size;
-  Future<ByteData> sectorAt(int sector) async =>
-      ByteData.sublistView(await source.read(offset(sector), sectorSize));
-
-  // Where the FAT's sectors are: the first 109 in the header, the others
-  // in the DIFAT's chain of sectors (past about 7 MB with 512-byte
-  // sectors), each listing perSector - 1 and then the next.
-  final fat = [
-    for (var i = 0; i < 109; i++) fields.getUint32(76 + i * 4, Endian.little),
-  ];
-  var difat = fields.getUint32(68, Endian.little);
-  var difatRead = 0;
-  Future<int?> fatSector(int index) async {
-    while (index >= fat.length) {
-      if (difatRead >= _maxSectors || !inFile(difat)) {
-        return null;
-      }
-      final list = await sectorAt(difat);
-      difatRead++;
-      for (var i = 0; i < perSector - 1; i++) {
-        fat.add(list.getUint32(i * 4, Endian.little));
-      }
-      difat = list.getUint32(sectorSize - 4, Endian.little);
-    }
-    return fat[index];
-  }
-
-  Future<int?> next(int sector) async {
-    final holder = await fatSector(sector ~/ perSector);
-    if (holder == null || !inFile(holder)) {
-      return null;
-    }
-    final entry = await source.read(
-      offset(holder) + (sector % perSector) * 4,
-      4,
-    );
-    return entry.length < 4
-        ? null
-        : ByteData.sublistView(entry).getUint32(0, Endian.little);
-  }
-
-  Set<String>? streams;
-  int? sector = fields.getUint32(48, Endian.little);
-  for (var read = 0; read < _maxSectors; read++) {
-    if (sector == null || !inFile(sector)) {
-      break;
-    }
-    final entries = await sectorAt(sector);
-    streams ??= {};
-    for (var at = 0; at + 128 <= entries.lengthInBytes; at += 128) {
-      final length = entries.getUint16(at + 64, Endian.little);
-      if (entries.getUint8(at + 66) != 2 ||
-          length < 2 ||
-          length > 64 ||
-          length.isOdd) {
-        continue;
-      }
-      streams.add(
-        String.fromCharCodes([
-          for (var c = 0; c < length - 2; c += 2)
-            entries.getUint16(at + c, Endian.little),
-        ]),
-      );
-    }
-    sector = await next(sector);
-  }
-  return streams;
 }

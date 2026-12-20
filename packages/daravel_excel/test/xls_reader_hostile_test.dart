@@ -192,6 +192,53 @@ void main() {
     await expectLater(_sheet([labelSst(0, 0, 0)], sst: sst), _format);
   });
 
+  group('an SST of many strings', () {
+    /// A workbook whose SST lists [count] strings of no characters, three
+    /// bytes each, in records of 8,224 bytes of data, as Excel splits it.
+    Uint8List workbook(int count) {
+      final data = Uint8List(8 + count * 3);
+      ByteData.sublistView(data)
+        ..setUint32(0, count, Endian.little)
+        ..setUint32(4, count, Endian.little);
+      final sst = BytesBuilder(copy: false);
+      for (var at = 0; at < data.length; at += 8224) {
+        final end = at + 8224 < data.length ? at + 8224 : data.length;
+        sst.add(record(at == 0 ? 0x00FC : 0x003C, data.sublist(at, end)));
+      }
+      return compoundFile({
+        'Workbook': workbookStream([
+          ('S', 0, [labelSst(0, 0, count - 1)]),
+        ], sst: sst.takeBytes()),
+      }, shift: 12);
+    }
+
+    test('is read up to XlsReader.maxSharedStrings', () async {
+      final rows = (await _read(workbook(XlsReader.maxSharedStrings)))['S']!;
+      expect(rows, [
+        [
+          1,
+          [''],
+        ],
+      ]);
+    }, timeout: const Timeout(Duration(minutes: 1)));
+
+    test('is refused past it, before a string is read', () async {
+      final watch = Stopwatch()..start();
+      await expectLater(
+        _read(workbook(XlsReader.maxSharedStrings + 1)),
+        throwsA(
+          isA<XlsFormatException>().having(
+            (e) => e.message,
+            'message',
+            'The SST record lists ${XlsReader.maxSharedStrings + 1} '
+                'strings, more than ${XlsReader.maxSharedStrings}.',
+          ),
+        ),
+      );
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    }, timeout: const Timeout(Duration(minutes: 1)));
+  });
+
   group('the compound file', () {
     test('cut anywhere: a FAT that lists sectors past the end', () async {
       for (final whole in [sample(padTo: 5000), _xlwt]) {

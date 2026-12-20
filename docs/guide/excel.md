@@ -274,8 +274,8 @@ another as a `double`, a date as its serial number (see `ExcelDate`), a
 boolean, text, a formula's saved result, and an error cell as its text
 (`#DIV/0!`). Hidden worksheets are read; chart sheets, macro sheets,
 formats and styles are not. Daravel does not write `.xls`:
-`Excel.download`, `Excel.store` and `Excel.raw` with `ExcelType.xls`
-throw an `UnsupportedError`.
+`Excel.download`, `Excel.store`, `Excel.raw` and `Excel.stream` with
+`ExcelType.xls` throw an `UnsupportedError`.
 
 Unlike a `.xlsx`, a `.xls` is read into memory: its `Workbook` stream
 whole (at most 256 MiB, `XlsReader.maxStreamBytes`), and each sheet's
@@ -284,7 +284,9 @@ cells before its first row. A BIFF8 sheet holds at most 65,536 rows of
 is a workbook that lists more than 1,024 sheets (`XlsReader.maxSheets`),
 or whose sheets hold more than 4,194,304 cells in all
 (`XlsReader.maxCells`, 32 MiB): each row counts once, plus its cells up
-to its last one, the empty ones before it included.
+to its last one, the empty ones before it included. So is a shared
+string table that lists more strings than that
+(`XlsReader.maxSharedStrings`).
 
 Laravel Excel reads `.xls` with PhpSpreadsheet's `Xls` reader, Excel
 5.0/95 files included; Daravel reads them from Excel 97 on. The

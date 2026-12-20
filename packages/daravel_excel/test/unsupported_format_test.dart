@@ -57,12 +57,15 @@ const List<int> _magic = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 /// A tiny OLE2 compound file (version 3, 512-byte sectors): the header,
 /// one FAT sector (sector 0) and the directory, four entries a sector:
 /// the root entry and an empty stream per name of [streams] (a storage
-/// for a name in [storages]). The
-/// directory's sectors are chained backwards (it starts at the last one),
-/// so only a reader that follows the FAT finds the later entries.
+/// for a name in [storages]). Each entry is a child of the root, linked
+/// as the right sibling of the one before, unless [parents] puts it under
+/// a storage. The directory's sectors are chained backwards (it starts at
+/// the last one), so only a reader that follows the FAT finds the later
+/// entries.
 Uint8List ole2([
   List<String> streams = const ['Workbook'],
   Set<String> storages = const {},
+  Map<String, String> parents = const {},
 ]) {
   final names = ['Root Entry', ...streams];
   final sectors = (names.length + 3) ~/ 4;
@@ -103,7 +106,26 @@ Uint8List ole2([
       ..setUint16(at + 64, (name.length + 1) * 2, Endian.little)
       // The root storage, a storage, or a stream.
       ..setUint8(at + 66, e == 0 ? 5 : (storages.contains(name) ? 1 : 2))
+      // No left sibling, right sibling or child unless linked below.
+      ..setUint32(at + 68, 0xFFFFFFFF, Endian.little)
+      ..setUint32(at + 72, 0xFFFFFFFF, Endian.little)
+      ..setUint32(at + 76, 0xFFFFFFFF, Endian.little)
       ..setUint32(at + 116, 0xFFFFFFFE, Endian.little); // no data
+  }
+  int entryAt(int e) => (sectors - e ~/ 4 + 1) * 512 + (e % 4) * 128;
+  // Each storage's children (the root's, at 0), chained as right siblings.
+  final children = <int, List<int>>{};
+  for (var e = 1; e < names.length; e++) {
+    final parent = parents[names[e]];
+    children
+        .putIfAbsent(parent == null ? 0 : names.indexOf(parent), () => [])
+        .add(e);
+  }
+  for (final MapEntry(key: parent, value: list) in children.entries) {
+    data.setUint32(entryAt(parent) + 76, list.first, Endian.little);
+    for (var i = 0; i + 1 < list.length; i++) {
+      data.setUint32(entryAt(list[i]) + 72, list[i + 1], Endian.little);
+    }
   }
   return file;
 }
@@ -123,6 +145,12 @@ Matcher _unsupported(String format, {String? fileName}) =>
 const String _biff5 = '.xls (Excel 5.0/95, BIFF5)';
 const String _password = 'a password-protected workbook';
 const String _other = 'an OLE2 compound file that is not an Excel workbook';
+
+/// Why an empty Workbook stream cannot be read.
+const String _noBof = 'The Workbook stream does not start with a BOF record.';
+
+Matcher _xlsFormat(String message) =>
+    isA<XlsFormatException>().having((e) => e.message, 'message', message);
 
 void main() {
   late Directory dir;
@@ -191,14 +219,21 @@ void main() {
       final import = NotesImport();
       await nothingSaved(() async {
         // An empty Workbook stream; the signature alone.
-        for (final bytes in [ole2(), _magic]) {
+        for (final (bytes, reason) in [
+          (ole2(), _noBof),
+          (
+            _magic,
+            'Not an .xls workbook: the file is not an OLE2 compound '
+                'file.',
+          ),
+        ]) {
           await expectLater(
             Excel.import(import, UploadedFile.fromBytes(bytes, name: 'p.xls')),
-            throwsA(isA<XlsFormatException>()),
+            throwsA(_xlsFormat(reason)),
           );
           await expectLater(
             Excel.toArray(bytes, type: ExcelType.csv),
-            throwsA(isA<XlsFormatException>()),
+            throwsA(_xlsFormat(reason)),
           );
         }
       });
@@ -309,7 +344,7 @@ void main() {
       ]) {
         await expectLater(
           Excel.toArray(ole2(streams), type: ExcelType.xlsx),
-          throwsA(isA<XlsFormatException>()),
+          throwsA(_xlsFormat(_noBof)),
           reason: '$streams',
         );
       }
@@ -322,7 +357,7 @@ void main() {
       );
       await expectLater(
         Excel.toArray(storages, type: ExcelType.xlsx),
-        throwsA(isA<XlsFormatException>()),
+        throwsA(_xlsFormat(_noBof)),
       );
     });
 
@@ -372,6 +407,43 @@ void main() {
           reason: name,
         );
       }
+    });
+
+    test('only the streams at the root count, named in any case', () async {
+      // A Word document holding a workbook: the Workbook stream is the
+      // embedded object's, in a storage under the root.
+      final word = ole2(
+        ['WordDocument', 'ObjectPool', '_1', 'Workbook'],
+        {'ObjectPool', '_1'},
+        {'_1': 'ObjectPool', 'Workbook': '_1'},
+      );
+      await expectLater(
+        Excel.toArray(word, type: ExcelType.xlsx),
+        throwsA(_unsupported(_other)),
+      );
+      // Names compare without case, as the format says: an upper-case
+      // WORKBOOK is the workbook (this one is empty).
+      await expectLater(
+        Excel.toArray(ole2(['WORKBOOK']), type: ExcelType.xlsx),
+        throwsA(_xlsFormat(_noBof)),
+      );
+      for (final streams in [
+        ['BOOK'],
+        ['book'],
+      ]) {
+        await expectLater(
+          Excel.toArray(ole2(streams), type: ExcelType.xlsx),
+          throwsA(_unsupported(_biff5)),
+          reason: '$streams',
+        );
+      }
+      await expectLater(
+        Excel.toArray(
+          ole2(['ENCRYPTIONINFO', 'encryptedpackage']),
+          type: ExcelType.xlsx,
+        ),
+        throwsA(_unsupported(_password)),
+      );
     });
 
     test('a directory that cannot be read is read as a .xls, which '
@@ -438,8 +510,16 @@ void main() {
       expect(await passes(file, content), isFalse, reason: name);
       expect(await passes(file, laravel), isTrue, reason: name);
       final locked = UploadedFile.fromBytes(encrypted(), name: name);
+      // Typed by its streams: encrypted, not an unknown OLE2 file.
+      expect(locked.mimeType, 'application/encrypted', reason: name);
       expect(await passes(locked, content), isFalse, reason: name);
       expect(await passes(locked, laravel), isFalse, reason: name);
+      final word = UploadedFile.fromBytes(
+        ole2(['WordDocument', '\u0001CompObj']),
+        name: name,
+      );
+      expect(word.mimeType, 'application/msword', reason: name);
+      expect(await passes(word, laravel), isFalse, reason: name);
     }
     // Text named .xls passes `mimes` (it is text), not `extensions`.
     final named = UploadedFile.fromBytes(csv, name: 'p.xls');
@@ -600,6 +680,7 @@ final class _SparseOle2 implements RandomAccessSource {
       ..setUint16(30, 9, Endian.little)
       ..setUint32(44, 110, Endian.little) // FAT sectors
       ..setUint32(48, _first, Endian.little) // the directory
+      ..setUint32(56, 4096, Endian.little) // the mini stream cutoff
       ..setUint32(60, 0xFFFFFFFE, Endian.little)
       ..setUint32(68, 110, Endian.little) // the DIFAT's first sector
       ..setUint32(72, 1, Endian.little);
@@ -639,7 +720,17 @@ final class _SparseOle2 implements RandomAccessSource {
       }
       d
         ..setUint16(at + 64, (names[e].length + 1) * 2, Endian.little)
-        ..setUint8(at + 66, e == 0 ? 5 : 2);
+        ..setUint8(at + 66, e == 0 ? 5 : 2)
+        // The root's child is the first entry; each entry's right
+        // sibling is the next.
+        ..setUint32(at + 68, 0xFFFFFFFF, Endian.little)
+        ..setUint32(
+          at + 72,
+          e > 0 && e + 1 < names.length ? e + 1 : 0xFFFFFFFF,
+          Endian.little,
+        )
+        ..setUint32(at + 76, e == 0 ? 1 : 0xFFFFFFFF, Endian.little)
+        ..setUint32(at + 116, 0xFFFFFFFE, Endian.little);
     }
   }
 

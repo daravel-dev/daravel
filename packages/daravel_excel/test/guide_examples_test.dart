@@ -281,8 +281,8 @@ void webRoutes(Router router) {
     final data = await request.validate({
       'spreadsheet': Rules.required()
           .file()
-          .mimes(['xlsx', 'csv', 'txt'])
-          .extensions(['xlsx', 'csv', 'tsv', 'txt']),
+          .mimes(['xlsx', 'xls', 'csv', 'txt'])
+          .extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt']),
     });
     await Excel.import(StudentsImport(1), data.file('spreadsheet'));
     return Response.noContent();
@@ -528,14 +528,30 @@ void main() {
     });
 
     test('refuses an OLE2 file that is not a workbook', () async {
-      // The OLE2 signature alone: no Workbook stream can be read.
-      final ole2 = Uint8List(512)
-        ..setAll(0, [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
-      for (final name in ['students.xls', 'students.xlsx', 'students.csv']) {
-        (await client.post(
-          '/students/import',
-          files: {'spreadsheet': UploadedFile.fromBytes(ole2, name: name)},
-        )).assertJsonValidationErrors(['spreadsheet']);
+      final files = {
+        // The OLE2 signature alone: no directory can be read.
+        'application/x-ole-storage': Uint8List(512)
+          ..setAll(0, [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]),
+        // A Word document.
+        'application/msword': compoundFile({
+          'WordDocument': List.filled(64, 1),
+          '\u0001CompObj': List.filled(16, 2),
+        }),
+        // A workbook saved with a password to open: an encrypted .xlsx.
+        'application/encrypted': compoundFile({
+          'EncryptionInfo': List.filled(64, 3),
+          'EncryptedPackage': List.filled(64, 4),
+        }),
+      };
+      for (final MapEntry(key: type, value: bytes) in files.entries) {
+        for (final name in ['students.xls', 'students.xlsx', 'students.csv']) {
+          final file = UploadedFile.fromBytes(bytes, name: name);
+          expect(file.mimeType, type, reason: name);
+          (await client.post(
+            '/students/import',
+            files: {'spreadsheet': file},
+          )).assertJsonValidationErrors(['spreadsheet']);
+        }
       }
       expect(await app.run(() => Student.query().count()), 0);
     });

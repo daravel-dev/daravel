@@ -341,6 +341,10 @@ void main() {
         () => Excel.download(_Rows(), 'report.xls'),
         throwsUnsupportedError,
       );
+      expect(
+        () => Excel.stream(_Rows(), ExcelType.xls),
+        throwsUnsupportedError,
+      );
     });
   });
 }

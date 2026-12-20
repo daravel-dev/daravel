@@ -68,6 +68,13 @@ final class XlsReader {
   /// NUMBER record of 18 bytes in the last column of a row makes 256.
   static const int maxCells = 4 * 1024 * 1024;
 
+  /// The most strings the workbook's shared string table (its SST
+  /// record) may list: [maxCells], since no read makes more cells than
+  /// that to hold them. A workbook that lists more is an
+  /// [XlsFormatException]: a string of no characters takes three bytes,
+  /// so a 256 MiB stream could otherwise list 89 million of them.
+  static const int maxSharedStrings = maxCells;
+
   /// The cells made so far, against [maxCells].
   int _cells = 0;
 
@@ -302,11 +309,10 @@ final class XlsReader {
           put(records.uint16(start), records.uint16(start + 2), _shared[index]);
         case _label || _rString:
           // Its CONTINUE records come next, and the loop skips them.
-          final segments = records.segments(record);
           put(
             records.uint16(start),
             records.uint16(start + 2),
-            _Strings(_stream, segments, 6).next(),
+            _Strings(records, record, 6).next(),
           );
         case _boolErr:
           _need(record, 8);
@@ -363,8 +369,7 @@ final class XlsReader {
         return null;
       }
       if (record.type == _string) {
-        final segments = records.segments(record);
-        return _Strings(records.bytes, segments, 0).next();
+        return _Strings(records, record, 0).next();
       }
       if (record.type != _shrFmla &&
           record.type != _array &&
@@ -415,12 +420,16 @@ final class XlsReader {
 
   /// The strings of the SST record [record] and its CONTINUE records.
   static List<String> _sharedStrings(_Records records, _Record record) {
-    final segments = records.segments(record);
     if (record.length < 8) {
       throw const XlsFormatException('The SST record is too short.');
     }
     final unique = records.uint32(record.start + 4);
-    final strings = _Strings(records.bytes, segments, 8);
+    if (unique > maxSharedStrings) {
+      throw XlsFormatException(
+        'The SST record lists $unique strings, more than $maxSharedStrings.',
+      );
+    }
+    final strings = _Strings(records, record, 8);
     final out = [
       for (var i = 0; i < unique && !strings.atEnd; i++) strings.next(),
     ];
@@ -557,23 +566,19 @@ final class _Records {
     return (type: type, start: at + 4, length: length, end: at + 4 + length);
   }
 
-  /// [record]'s data and that of the CONTINUE records after it: each
-  /// segment as its start and end in [bytes].
-  List<(int, int)> segments(_Record record) {
-    final out = [(record.start, record.end)];
+  /// Where the record after [record] and its CONTINUE records starts.
+  /// Nothing is kept for each CONTINUE: a stream may hold millions of
+  /// them, four bytes each when empty.
+  int endWithContinues(_Record record) {
     var at = record.end;
     while (true) {
       final next = this.next(at);
       if (next == null || next.type != _continue) {
-        return out;
+        return at;
       }
-      out.add((next.start, next.end));
       at = next.end;
     }
   }
-
-  /// Where the record after [record] and its CONTINUE records starts.
-  int endWithContinues(_Record record) => segments(record).last.$2;
 
   int uint16(int at) => data.getUint16(at, Endian.little);
 
@@ -582,36 +587,56 @@ final class _Records {
   double float64(int at) => data.getFloat64(at, Endian.little);
 }
 
-/// Reads XLUnicodeRichExtendedStrings one after the other from segments
-/// of a record and its CONTINUE records. Where a string's characters go
-/// on in the next segment, that segment starts with a byte of options
-/// again, whose lowest bit says whether they go on in two bytes each.
+/// Reads XLUnicodeRichExtendedStrings one after the other from the data
+/// of a record and of its CONTINUE records (its segments), from [offset]
+/// into the record's. Where a string's characters go on in the next
+/// segment, that segment starts with a byte of options again, whose
+/// lowest bit says whether they go on in two bytes each. Each segment is
+/// found when the reading reaches it: nothing is kept for those passed.
 final class _Strings {
-  _Strings(this._data, this._segments, int offset)
-    : _at = _segments.first.$1 + offset;
+  _Strings(this._records, _Record record, int offset)
+    : _data = _records.bytes,
+      _at = record.start + offset,
+      _end = record.end;
 
+  final _Records _records;
   final Uint8List _data;
-  final List<(int, int)> _segments;
-  int _segment = 0;
+
+  /// Where the next byte is, and where the segment it is in ends.
   int _at;
+  int _end;
+
+  /// Whether the segment that ends at [_end] is the last.
+  bool _last = false;
+
+  /// Moves to the next segment, the data of the CONTINUE record at
+  /// [_end]; false when no CONTINUE record follows.
+  bool _nextSegment() {
+    if (_last) {
+      return false;
+    }
+    final next = _records.next(_end);
+    if (next == null || next.type != _continue) {
+      _last = true;
+      return false;
+    }
+    _at = next.start;
+    _end = next.end;
+    return true;
+  }
 
   bool get atEnd {
     _skipEmpty();
-    return _segment >= _segments.length;
+    return _at >= _end;
   }
 
   void _skipEmpty() {
-    while (_segment < _segments.length && _at >= _segments[_segment].$2) {
-      _segment++;
-      if (_segment < _segments.length) {
-        _at = _segments[_segment].$1;
-      }
-    }
+    while (_at >= _end && _nextSegment()) {}
   }
 
   int _byte() {
     _skipEmpty();
-    if (_segment >= _segments.length) {
+    if (_at >= _end) {
       throw const XlsFormatException('A string runs past its record.');
     }
     return _data[_at++];
@@ -624,12 +649,10 @@ final class _Strings {
   void _skip(int count) {
     for (var left = count; left > 0;) {
       _skipEmpty();
-      if (_segment >= _segments.length) {
+      if (_at >= _end) {
         throw const XlsFormatException('A string runs past its record.');
       }
-      final take = left < _segments[_segment].$2 - _at
-          ? left
-          : _segments[_segment].$2 - _at;
+      final take = left < _end - _at ? left : _end - _at;
       _at += take;
       left -= take;
     }
@@ -645,19 +668,12 @@ final class _Strings {
     final text = StringBuffer();
     var left = count;
     while (left > 0) {
-      if (_segment >= _segments.length) {
-        throw const XlsFormatException('A string runs past its record.');
-      }
-      var end = _segments[_segment].$2;
-      if (_at >= end) {
+      if (_at >= _end) {
         // The characters go on in the next segment, after its options.
-        _segment++;
-        if (_segment >= _segments.length) {
+        if (!_nextSegment()) {
           throw const XlsFormatException('A string runs past its record.');
         }
-        _at = _segments[_segment].$1;
-        end = _segments[_segment].$2;
-        if (_at >= end) {
+        if (_at >= _end) {
           throw const XlsFormatException(
             'A string goes on in an empty CONTINUE record.',
           );
@@ -665,7 +681,7 @@ final class _Strings {
         wide = _data[_at++] & 0x01 != 0;
       }
       final size = wide ? 2 : 1;
-      final available = (end - _at) ~/ size;
+      final available = (_end - _at) ~/ size;
       final take = left < available ? left : available;
       if (take == 0) {
         throw const XlsFormatException('A string is cut inside a character.');

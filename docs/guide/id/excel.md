@@ -1,4 +1,4 @@
-<!-- source: excel.md sha256:9713e435473a -->
+<!-- source: excel.md sha256:8138bd4dee63 -->
 # Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari
@@ -281,8 +281,8 @@ melempar `XlsFormatException`. `XlsxReader.open` melempar
 (lihat `ExcelDate`), boolean, teks, hasil formula yang tersimpan, dan
 sel error sebagai teksnya (`#DIV/0!`). Worksheet tersembunyi ikut
 dibaca; chart sheet, macro sheet, format, dan style tidak. Daravel
-tidak menulis `.xls`: `Excel.download`, `Excel.store`, dan `Excel.raw`
-dengan `ExcelType.xls` melempar `UnsupportedError`.
+tidak menulis `.xls`: `Excel.download`, `Excel.store`, `Excel.raw`, dan
+`Excel.stream` dengan `ExcelType.xls` melempar `UnsupportedError`.
 
 Berbeda dengan `.xlsx`, `.xls` dibaca ke memori: stream `Workbook`-nya
 utuh (paling banyak 256 MiB, `XlsReader.maxStreamBytes`), dan sel setiap
@@ -292,7 +292,8 @@ baris dengan 256 kolom, dan sel setelah kolom 256 menjadi
 1.024 sheet (`XlsReader.maxSheets`), atau yang sheet-sheetnya berisi
 lebih dari 4.194.304 sel seluruhnya (`XlsReader.maxCells`, 32 MiB):
 setiap baris dihitung sekali, ditambah selnya sampai sel terakhirnya,
-termasuk sel kosong sebelumnya.
+termasuk sel kosong sebelumnya. Begitu juga tabel shared string yang
+mencantumkan lebih banyak string dari itu (`XlsReader.maxSharedStrings`).
 
 Laravel Excel membaca `.xls` dengan reader `Xls` dari PhpSpreadsheet,
 termasuk file Excel 5.0/95; Daravel membacanya mulai Excel 97.
