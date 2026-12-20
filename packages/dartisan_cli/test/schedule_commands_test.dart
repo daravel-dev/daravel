@@ -30,6 +30,14 @@ final class TagCommand extends Command<int> {
   }
 }
 
+/// [TagCommand], also called `tag:say`.
+final class AliasedTagCommand extends TagCommand {
+  AliasedTagCommand(super._);
+
+  @override
+  List<String> get aliases => const ['tag:say'];
+}
+
 /// `schedule:list` shows a sub-minute task as Laravel does, and
 /// `schedule:interrupt` leaves its signal in the default cache store
 /// (#530).
@@ -155,6 +163,21 @@ void main() {
     expect(TagCommand.seen, ['a', 'b']);
   });
 
+  test('a command added after it was built, called by its name and by an '
+      'alias, runs one call at a time', () async {
+    TagCommand.release = Completer<void>();
+    TagCommand.seen.clear();
+    final runner = DartisanRunner(() => createApp('file'))
+      ..addCommand(AliasedTagCommand((() => createApp('file'))));
+    final a = runner.runNamed('tag:echo', ['--tag=a']);
+    final b = runner.runNamed('tag:say', ['--tag=b']);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(TagCommand.seen, isEmpty);
+    TagCommand.release.complete();
+    expect(await Future.wait([a, b]), [0, 0]);
+    expect(TagCommand.seen, ['a', 'b']);
+  });
+
   test(
     'the command factories are the ones the runner was built with',
     () async {
@@ -220,7 +243,18 @@ void main() {
       );
     }
 
+    // Frozen at the start of a minute: on the real clock a first tick
+    // landing at a minute's end is skipped as late, and nothing starts.
+    void freezeClock() {
+      Clock.fake(DateTime.utc(2026, 10, 24, 3, 0));
+      addTearDown(Clock.restore);
+    }
+
+    // A bound, so a run that never starts fails instead of hanging.
+    const bound = Duration(seconds: 10);
+
     test('a foreground task that never returns', () async {
+      freezeClock();
       final started = Completer<void>();
       final code = scheduleRun((schedule) {
         schedule
@@ -234,13 +268,14 @@ void main() {
             .withoutOverlapping()
             .named('stalled');
       });
-      await started.future;
+      await started.future.timeout(bound);
       signal();
       expect(await code.timeout(const Duration(seconds: 3)), 1);
-      expect(await exited.future, 1);
+      expect(await exited.future.timeout(bound), 1);
     });
 
     test('a filter that never answers', () async {
+      freezeClock();
       final started = Completer<void>();
       final code = scheduleRun((schedule) {
         schedule
@@ -254,10 +289,10 @@ void main() {
             })
             .named('stalled filter');
       });
-      await started.future;
+      await started.future.timeout(bound);
       signal();
       expect(await code.timeout(const Duration(seconds: 3)), 1);
-      expect(await exited.future, 1);
+      expect(await exited.future.timeout(bound), 1);
     });
 
     test('a shutdown that never ends after the drain gave up', () async {
@@ -277,7 +312,7 @@ void main() {
               builder.withShutdown((_) => Completer<void>().future),
         ),
       );
-      await started.future;
+      await started.future.timeout(bound);
       signal();
       expect(await exited.future.timeout(const Duration(seconds: 3)), 1);
     });

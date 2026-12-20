@@ -212,7 +212,8 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   bool _built = false;
   final Set<String> _addedLater = <String>{};
 
-  /// The last [runNamed] call of each command added after construction.
+  /// The last [runNamed] call of each command added after construction,
+  /// by its name (a call by an alias included).
   final Map<String, Future<void>> _sharedRuns = <String, Future<void>>{};
 
   @override
@@ -307,7 +308,8 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
         ? <String>[..._splitCommandLine(command), ...args]
         : <String>[command, ...args];
     if (argv.isNotEmpty && _addedLater.contains(argv.first)) {
-      return _runShared(argv.first, argv);
+      // By the command, not the word: its name and its aliases share turns.
+      return _runShared(commands[argv.first]?.name ?? argv.first, argv);
     }
     final runner = DartisanRunner(
       _createApp,

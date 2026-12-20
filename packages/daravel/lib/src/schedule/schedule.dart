@@ -803,7 +803,7 @@ final class Scheduler {
     final servers = <ScheduledTask, bool>{};
     final frozen = _readsClock && Clock.isFaked;
     // The interrupt count when the run started, read beside the first tick.
-    final generation = _generation();
+    var generation = _baseline();
     var interrupted = false;
     // Skips once each tick of [task] after the last one it took and before
     // [index]: `overlap` if the task was running then, `missed` otherwise.
@@ -880,7 +880,12 @@ final class Scheduler {
       } else {
         await _sleep(wake.difference(_clock()));
       }
-      if (_stop || await _interrupted(generation)) {
+      if (!_stop) {
+        final check = await _interrupted(await generation);
+        generation = Future<int?>.value(check.baseline);
+        interrupted = check.interrupted;
+      }
+      if (_stop || interrupted) {
         interrupted = true;
         break;
       }
@@ -998,26 +1003,60 @@ final class Scheduler {
     }
   }
 
-  /// Whether an [interrupt] was counted since [generation] was read; a
-  /// run whose first read failed cannot be interrupted.
-  Future<bool> _interrupted(Future<int?> generation) async {
-    final before = await generation;
-    if (before == null) {
-      return false;
+  /// Whether an [interrupt] was counted since [baseline], the count the
+  /// run started from, and the baseline for the next check. While the
+  /// baseline is unknown (null: its read failed), the next count read
+  /// becomes it instead: a count already above zero is not an interrupt.
+  Future<({bool interrupted, int? baseline})> _interrupted(
+    int? baseline,
+  ) async {
+    if (signalStore == null) {
+      return (interrupted: false, baseline: null);
     }
     final now = await _generation();
-    return now != null && now > before;
+    if (now == null || baseline == null) {
+      return (interrupted: false, baseline: baseline ?? now);
+    }
+    return (interrupted: now > baseline, baseline: baseline);
   }
 
-  /// How many interrupts [signalStore] counted (0 for none); null without a
-  /// store or when it fails, which is logged: delivery is best effort.
+  /// The interrupt count a run starts from: the count read, or zero once
+  /// written when none was there; null without a store or when it cannot
+  /// be read. A store may answer a failure as a miss (the Redis store does
+  /// while its connection is down): writing zero only where there is no
+  /// count tells the two apart, as that write fails too.
+  Future<int?> _baseline() async {
+    final store = signalStore;
+    if (store == null) {
+      return null;
+    }
+    final count = await _generation();
+    if (count != null) {
+      return count;
+    }
+    try {
+      // Zero only where there is still no count.
+      await store.add(interruptKey, 0);
+    } on Object catch (error, stackTrace) {
+      logger?.error(
+        'Could not write the schedule interrupt signal',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      return null;
+    }
+    return _generation();
+  }
+
+  /// How many interrupts [signalStore] counted; null without a store, for
+  /// a miss, or when it fails, which is logged: delivery is best effort.
   Future<int?> _generation() async {
     final store = signalStore;
     if (store == null) {
       return null;
     }
     try {
-      return await store.get<int>(interruptKey) ?? 0;
+      return await store.get<int>(interruptKey);
     } on Object catch (error, stackTrace) {
       logger?.error(
         'Could not read the schedule interrupt signal',
@@ -1025,6 +1064,23 @@ final class Scheduler {
         stackTrace: stackTrace,
       );
       return null;
+    }
+  }
+
+  /// Releases [lock] of [task], logging an error rather than throwing it:
+  /// a stopped run has nothing left to report it to.
+  Future<void> _releaseLogged(ScheduledTask task, Lock? lock) async {
+    if (lock == null) {
+      return;
+    }
+    try {
+      await lock.release();
+    } on Object catch (error, stackTrace) {
+      logger?.error(
+        'Could not release a lock of [${task.name}]',
+        error: error,
+        stackTrace: stackTrace,
+      );
     }
   }
 
@@ -1127,12 +1183,13 @@ final class Scheduler {
     }
     if (_stop) {
       // Stopped while its locks were awaited: start nothing new, and give
-      // back the minute it claimed meanwhile for another server to run.
-      await lock?.release();
+      // back the minute it claimed meanwhile for another server to run,
+      // even when the overlap lock cannot be released.
       if (claimed != null) {
         servers?[task] = false;
-        await claimed.release();
       }
+      await _releaseLogged(task, lock);
+      await _releaseLogged(task, claimed);
       return (skipped: await _skipped(task, 'stopping'), execution: null);
     }
     if (_past(deadline)) {
@@ -1448,10 +1505,14 @@ final class Scheduler {
   /// it uses no clock, so servers need not agree on the time. A run reads
   /// the count beside its first tick and stops at its next tick once the
   /// count grew: an interrupt counted before that first read does not stop
-  /// it. Delivery is best effort: a run that cannot read the store (the
-  /// error is logged; the Redis store answers a lost connection as a miss)
-  /// goes on, and clearing the store while runs are under way loses the
-  /// interrupts they would have seen until the count grows past theirs.
+  /// it. A run on a store with no count yet writes a count of zero, so the
+  /// first interrupt grows it. Delivery is best effort: a run that cannot
+  /// read the store (the error is logged; the Redis store answers a lost
+  /// connection as a miss, and fails the write) goes on, taking the next
+  /// count it reads as the one it started from, so an interrupt counted
+  /// while it could not read is missed; clearing the store while runs are
+  /// under way loses the interrupts they would have seen until the count
+  /// grows past theirs.
   Future<void> interrupt() async {
     final store = signalStore;
     if (store == null) {

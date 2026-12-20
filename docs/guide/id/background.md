@@ -1,4 +1,4 @@
-<!-- source: background.md sha256:2766e21191ed -->
+<!-- source: background.md sha256:9a7df4a47fe2 -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -604,10 +604,15 @@ sehingga server tidak perlu sepakat soal waktu. Sebuah run membaca hitungan
 itu di samping tick pertamanya dan berhenti di tick berikutnya begitu
 hitungannya bertambah; interrupt yang terhitung sebelum pembacaan pertama
 itu tidak menghentikannya, sehingga scheduler yang mulai di tengah deploy
-tetap berjalan. Pengirimannya best effort: run yang tidak bisa membaca
-store tetap berjalan (error-nya dicatat ke log; store Redis membaca koneksi
-yang putus sebagai miss), dan mengosongkan store selagi ada run berjalan
-menghilangkan interrupt yang seharusnya mereka lihat. Store-nya harus bisa dibaca
+tetap berjalan. Di store yang belum punya hitungan, run menulis hitungan
+nol, sehingga interrupt pertama menambahnya. Pengirimannya best effort: run
+yang tidak bisa membaca store tetap berjalan (error-nya dicatat ke log).
+Store Redis membaca koneksi yang putus sebagai miss dan gagal menulis nol,
+jadi run yang pembacaan pertamanya gagal memakai hitungan berikutnya yang
+terbaca sebagai titik awalnya, alih-alih menganggap interrupt lama sebagai
+interrupt baru; interrupt yang terhitung selagi run tidak bisa membaca
+terlewat. Mengosongkan store selagi ada run berjalan menghilangkan
+interrupt yang seharusnya mereka lihat. Store-nya harus bisa dibaca
 scheduler dari proses lain: store cluster (`database`, `redis`) atau `file`
 di satu mesin; command ini menolak store di memori proses, apa pun namanya.
 Deploy me-restart `schedule:work` dan `serve` seperti biasa;

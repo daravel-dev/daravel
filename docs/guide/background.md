@@ -561,10 +561,14 @@ count, a write that lands late never hides a newer one, and no clock is
 compared, so servers need not agree on the time. A run reads the count
 beside its first tick and stops at its next tick once the count grew; an
 interrupt counted before that first read does not stop it, so a scheduler
-started during the deploy runs on. Delivery is best effort: a run that
-cannot read the store goes on (the error is logged; the Redis store reads a
-lost connection as a miss), and clearing the store while runs are under way
-loses the interrupts they would have seen. The store must be one the
+started during the deploy runs on. On a store with no count yet, the run
+writes a count of zero, so the first interrupt grows it. Delivery is best
+effort: a run that cannot read the store goes on (the error is logged). The
+Redis store reads a lost connection as a miss and fails the write of zero,
+so a run whose first read failed takes the next count it reads as the one
+it started from, rather than taking an earlier interrupt for a new one; an
+interrupt counted while it could not read is missed. Clearing the store
+while runs are under way loses the interrupts they would have seen. The store must be one the
 scheduler reads from another process: a cluster store (`database`, `redis`)
 or `file` on one machine; the command refuses a store in process memory,
 whatever its name. A deploy restarts `schedule:work` and `serve` as usual;

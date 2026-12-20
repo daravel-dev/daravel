@@ -12,7 +12,9 @@ import 'package:test/test.dart';
 /// completes its first value read or removal ([gated]), its first lock
 /// taken ([gateLocks]) or its first write ([gateWrites]); with
 /// [holdReleases] a lock release never answers, with [failReads] a read
-/// throws.
+/// throws. The releases of the locks named in [failReleases] throw; with
+/// [blip] the first read answers a miss and the first `add` throws, as the
+/// Redis store does while its connection is down.
 final class SharedStore implements CacheStore {
   SharedStore({
     this.gated = false,
@@ -20,6 +22,7 @@ final class SharedStore implements CacheStore {
     this.gateWrites = false,
     this.holdReleases = false,
     this.failReads = false,
+    this.blip = false,
   });
 
   final MemoryStore _inner = MemoryStore();
@@ -28,6 +31,10 @@ final class SharedStore implements CacheStore {
   final bool gateWrites;
   final bool holdReleases;
   final bool failReads;
+  final bool blip;
+  bool _blipRead = false;
+  bool _blipAdd = false;
+  final Set<String> failReleases = <String>{};
   final Completer<void> gate = Completer<void>();
   bool _held = false;
   bool _heldLock = false;
@@ -60,6 +67,10 @@ final class SharedStore implements CacheStore {
     if (failReads) {
       throw StateError('the store is down');
     }
+    if (blip && !_blipRead) {
+      _blipRead = true;
+      return null;
+    }
     await _hold();
     return _inner.get(key);
   }
@@ -84,8 +95,13 @@ final class SharedStore implements CacheStore {
       _inner.putMany(values, ttl: ttl);
 
   @override
-  Future<bool> add(String key, Object? value, {Duration? ttl}) =>
-      _inner.add(key, value, ttl: ttl);
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async {
+    if (blip && !_blipAdd) {
+      _blipAdd = true;
+      throw StateError('the connection is down');
+    }
+    return _inner.add(key, value, ttl: ttl);
+  }
 
   @override
   Future<int> increment(String key, [int by = 1]) async {
@@ -117,8 +133,14 @@ final class SharedStore implements CacheStore {
   }
 
   @override
-  Future<bool> releaseLock(String name, String owner) =>
-      holdReleases ? Completer<bool>().future : _inner.releaseLock(name, owner);
+  Future<bool> releaseLock(String name, String owner) async {
+    if (failReleases.contains(name)) {
+      throw StateError('the store is down');
+    }
+    return holdReleases
+        ? Completer<bool>().future
+        : _inner.releaseLock(name, owner);
+  }
 
   @override
   Future<void> forceReleaseLock(String name) => _inner.forceReleaseLock(name);
@@ -496,6 +518,35 @@ void main() {
       expect(await store.lockOwner(Scheduler.serverLockName(task, at)), isNull);
     });
 
+    test('a minute claimed while stopping is given back when the overlap '
+        'lock cannot be released', () async {
+      final log = StringBuffer();
+      final store = SharedStore(gateLocks: true);
+      final schedule = Schedule();
+      final task = schedule
+          .call(() {})
+          .everyMinute()
+          .onOneServer()
+          .withoutOverlapping()
+          .named('one');
+      store.failReleases.add(Scheduler.overlapLockName(task));
+      final scheduler = Scheduler(
+        schedule,
+        environment: 'testing',
+        lockStore: CacheRepository(store),
+        clock: () => at,
+        logger: Logger(out: log, err: log),
+      );
+      final running = scheduler.run();
+      await store.waiting.future;
+      scheduler.stop();
+      store.gate.complete();
+      final results = await running;
+      expect(results.single.skipped, 'stopping');
+      expect(await store.lockOwner(Scheduler.serverLockName(task, at)), isNull);
+      expect('$log', contains('Could not release a lock of [one]'));
+    });
+
     test('the drain counts a run still waiting on a filter', () async {
       final schedule = Schedule();
       schedule
@@ -681,6 +732,62 @@ void main() {
         signalStore: CacheRepository(SharedStore(failReads: true)),
       ).run();
       expect(ticks, [0, 30]);
+    });
+
+    test('a baseline the store could not read is the next count read, not '
+        'an interrupt', () async {
+      final store = SharedStore(blip: true);
+      final signals = CacheRepository(store);
+      // Interrupts counted before the run.
+      await signals.increment(Scheduler.interruptKey, 3);
+      final ticks = <int>[];
+      late final Scheduler scheduler;
+      final schedule = Schedule();
+      schedule
+          .call(() async {
+            ticks.add(second());
+            if (second() == 20) {
+              await scheduler.interrupt();
+            }
+          })
+          .everyTenSeconds()
+          .named('ten');
+      Clock.fake(at);
+      scheduler = Scheduler(
+        schedule,
+        environment: 'testing',
+        signalStore: signals,
+        logger: Logger(out: StringBuffer(), err: StringBuffer()),
+      );
+      await scheduler.run();
+      // The read at :10 takes 3 as the baseline; the interrupt at :20 counts.
+      expect(ticks, [0, 10, 20]);
+    });
+
+    test('a run on a store that never counted an interrupt stops at the '
+        'first one', () async {
+      final signals = CacheRepository(SharedStore());
+      final ticks = <int>[];
+      late final Scheduler scheduler;
+      final schedule = Schedule();
+      schedule
+          .call(() async {
+            ticks.add(second());
+            if (second() == 10) {
+              await scheduler.interrupt();
+            }
+          })
+          .everyTenSeconds()
+          .named('ten');
+      Clock.fake(at);
+      scheduler = Scheduler(
+        schedule,
+        environment: 'testing',
+        signalStore: signals,
+      );
+      await scheduler.run();
+      expect(ticks, [0, 10]);
+      expect(await signals.get<int>(Scheduler.interruptKey), 1);
     });
 
     test('a signal left from the minute before interrupts nothing', () async {
