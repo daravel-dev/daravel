@@ -93,7 +93,7 @@ void main() {
   group('statement stacking (DB-1)', () => statementStackingTests(open));
   group('cursor values', () => cursorValueTests(open));
   group('whereLike (#740)', () => whereLikeTests(open));
-  group('generated columns (#541)', () => generatedColumnTests(open));
+  group('generated columns (#541, #478)', () => generatedColumnTests(open));
   group(
     'broadcast scaling',
     () => scalingTests(

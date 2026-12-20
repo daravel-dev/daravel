@@ -441,6 +441,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$table->id() / string() / foreignId()->constrained()` | `table.id() / string() / foreignId().constrained()` |  |
 | `$table->morphs('taggable') / nullableMorphs / uuidMorphs / ulidMorphs` | `table.morphs('taggable') / nullableMorphs / uuidMorphs / ulidMorphs` |  |
 | `$table->timestamps() / softDeletes() / rememberToken()` | `table.timestamps() / softDeletes() / rememberToken()` |  |
+| `$table->integer('n')->virtualAs($expression) / storedAs($expression)` | `table.integer('n').virtualAs(expression) / storedAs(expression)` | PostgreSQL gets storedAs only, as in Laravel; MariaDB needs nullable() on a generated column. |
 | `return new class extends Migration { up / down }` | `final class CreateX extends Migration { up / down }` |  |
 | `class DatabaseSeeder extends Seeder` | `final class DatabaseSeeder extends Seeder` |  |
 | `User::factory()->count(3)->create()` | `UserFactory().count(3).create()` |  |
@@ -654,4 +655,3 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | optional() helper | Not planned: Dart has ?. and ?? |
 | app() / route() / url() global helpers | Use App.make<T>(), router.url(...); a global app() would be shadowed by the idiomatic app variable |
 | dd() / dump() | Not planned: use print or Log in development |
-| $table->...->virtualAs() / storedAs() (generated columns) | Not yet (issue 478). Until then write the column with DB.statement in the migration; the SQL differs per database |
