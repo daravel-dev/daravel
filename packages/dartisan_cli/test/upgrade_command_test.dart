@@ -560,6 +560,58 @@ packages:
     String lock() =>
         File(p.join(project.path, 'pubspec.lock')).readAsStringSync();
 
+    group('--to takes the versions pub takes (#830)', () {
+      // Build metadata, a release candidate as Daravel names them, both,
+      // and a hyphen inside a pre-release identifier.
+      for (final version in [
+        '1.29.0+build',
+        '1.29.0-rc.3',
+        '1.29.0-rc.3+build.1',
+        '1.29.0-beta-1',
+      ]) {
+        test('$version is a version', () async {
+          expect(
+            await run(['upgrade', '--to=$version', '--no-get', '--no-global']),
+            0,
+          );
+          expect(pubspec(), contains('  daravel: ^$version\n'));
+          expect(asked, contains('daravel@$version'));
+        });
+      }
+
+      // `_` is not allowed in an identifier, and none may be empty.
+      for (final version in [
+        '1.29.0-rc_1',
+        '1.29.0-rc..1',
+        '1.29.0-rc.',
+        '1.29.0-.rc',
+        '1.29.0+build_1',
+      ]) {
+        test('$version is not a version', () async {
+          final err = StringBuffer();
+          final code = await IOOverrides.runZoned(
+            () => run(['upgrade', '--check', '--to=$version']),
+            stderr: () => _Capture(err),
+          );
+          expect(code, 64);
+          expect(err.toString(), contains('"$version" is not a version'));
+        });
+      }
+
+      test('a version that is not one reaches neither pub.dev nor the '
+          'pubspec', () async {
+        final err = StringBuffer();
+        final code = await IOOverrides.runZoned(
+          () => run(['upgrade', '--to=1.29.0-rc_1']),
+          stderr: () => _Capture(err),
+        );
+        expect(code, 64);
+        expect(asked, isEmpty);
+        expect(calls, isEmpty);
+        expect(pubspec(), _pubspec);
+      });
+    });
+
     test('asks pub.dev for every package it moves, and the CLI', () async {
       expect(await run(['upgrade']), 0);
       // daravel_lints comes from git: not moved, not asked.
