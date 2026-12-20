@@ -1132,8 +1132,26 @@ void eagerLimitTests(DatabaseOpener open) {
       for (final RelationConstraint constraint in [
         (q) => q.select(['*']).orderBy('id').limit(1),
         (q) => q.selectRaw('*').orderBy('id').limit(1),
+        (q) => q.addSelect(['gl_tags.*']).orderBy('id').limit(1),
+        (q) => q.selectRaw('gl_tags.*').orderBy('id').limit(1),
+        (q) => q.select(['*', 'gl_tags.*']).orderBy('id').limit(1),
       ]) {
-        final loaded = await posts({'tags': constraint});
+        final sqls = <String>[];
+        final stop = db.listen((event) => sqls.add(event.sql));
+        final List<GlPost> loaded;
+        try {
+          loaded = await posts({'tags': constraint});
+        } finally {
+          stop();
+        }
+        // A derived table refuses two columns of one name (MySQL, MariaDB),
+        // and PostgreSQL finds an order by one of them ambiguous.
+        final tags = sqls.singleWhere((sql) => sql.contains('gl_post_tag'));
+        expect(
+          RegExp(r'[`"]?gl_tags[`"]?\.\*').allMatches(tags),
+          hasLength(1),
+          reason: tags,
+        );
         for (final (i, post) in loaded.indexed) {
           final tag = post.related<List<Model>>('tags').single;
           expect(tag.getAttr<int>('id'), 1);
@@ -1150,8 +1168,10 @@ void eagerLimitTests(DatabaseOpener open) {
       });
       for (final post in loaded) {
         expect(ids(post, 'tags'), [1, 2]);
+        // A string on SQLite and MySQL, a date on PostgreSQL: the tag's,
+        // not the pivot row's (February).
         expect(
-          post.related<List<Model>>('tags').first.getAttr<String>('created_at'),
+          '${post.related<List<Model>>('tags').first.attributes['created_at']}',
           startsWith('2026-01-05'),
         );
       }

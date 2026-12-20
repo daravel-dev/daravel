@@ -1387,22 +1387,7 @@ final class ModelQuery<T extends Model> {
           '${ast.unions.isNotEmpty ? 'a union' : 'a row lock'}.',
         );
       }
-      if (ast.joins.isNotEmpty) {
-        // `*` would select the joined tables' columns too, and a derived
-        // table refuses two columns of one name (`id`).
-        final columns = ast.columns;
-        if (columns.isEmpty) {
-          columns.add('$tableName.*');
-        } else {
-          for (var i = 0; i < columns.length; i++) {
-            if (columns[i] == '*' ||
-                (columns[i] is RawExpression &&
-                    (columns[i] as RawExpression).sql.trim() == '*')) {
-              columns[i] = '$tableName.*';
-            }
-          }
-        }
-      }
+      _selectTableOnce(ast);
       ast.groupLimit = GroupLimit(
         partition: partition,
         table: tableName,
@@ -1415,6 +1400,45 @@ final class ModelQuery<T extends Model> {
         ..offset = null;
     }
     return scoped._hydrateAll(await query.get());
+  }
+
+  /// Selects every column of the table at most once in [ast], ahead of a
+  /// limit per parent: the rows become a derived table, which refuses two
+  /// columns of one name (MySQL, MariaDB), and PostgreSQL finds an order by
+  /// such a name ambiguous. `*` and `table.*`, raw or not, after the first
+  /// are dropped; the relation selects `table.*` itself and a constraint
+  /// may select it again (`selectRaw('*')` adds). With a join, `*` would
+  /// select the joined tables' columns too: it becomes `table.*`.
+  void _selectTableOnce(QueryAst ast) {
+    final columns = ast.columns;
+    final joined = ast.joins.isNotEmpty;
+    if (columns.isEmpty) {
+      if (joined) {
+        columns.add('$tableName.*');
+      }
+      return;
+    }
+    final all = '$tableName.*';
+    var seen = false;
+    for (var i = 0; i < columns.length; i++) {
+      final column = columns[i];
+      final text = column is String
+          ? column
+          : column is RawExpression && column.bindings.isEmpty
+          ? column.sql.trim()
+          : null;
+      if (text != '*' && text != all) {
+        continue;
+      }
+      if (seen) {
+        columns.removeAt(i--);
+      } else {
+        seen = true;
+        if (joined) {
+          columns[i] = all;
+        }
+      }
+    }
   }
 
   /// The first model, or null.
