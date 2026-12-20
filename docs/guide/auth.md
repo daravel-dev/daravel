@@ -116,7 +116,7 @@ named by its `passwordKey`, which Daravel leaves out in addition: a
 ## JWT
 
 `Auth.issueJwt(user)` signs HS256 tokens with `JWT_SECRET` (or `APP_KEY`),
-or EdDSA with `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`. Verification rejects
+or EdDSA or ES256 with `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`. Verification rejects
 `alg: none`, algorithms without a configured key, bad signatures and expired
 tokens. A token must also carry the claims in `JWT_REQUIRED_CLAIMS`
 (comma-separated, `exp` by default, as tymon/jwt-auth's `required_claims`;
@@ -143,6 +143,41 @@ times as fast as the Dart implementation (about 0.1 ms for a token instead
 of 2 ms). Where the library is missing (a slim container image may not have
 it), on other systems, or with `DARAVEL_NATIVE_CRYPT=false`, the Dart
 implementation signs and verifies.
+
+### ES256
+
+`JWT_ALGO=ES256` signs with ECDSA P-256 and SHA-256, as tymon/jwt-auth and
+firebase/php-jwt do, so tokens pass both ways between a Laravel and a
+Daravel application that share the key pair. The keys are PEM, as `openssl`
+writes them and tymon reads them, or `file://` and the path of one:
+
+```bash
+openssl ecparam -name prime256v1 -genkey -noout -out jwt-private.pem
+openssl ec -in jwt-private.pem -pubout -out jwt-public.pem
+```
+
+```dotenv
+JWT_ALGO=ES256
+JWT_PRIVATE_KEY=file:///etc/app/jwt-private.pem   # to sign; SEC 1 or PKCS#8
+JWT_PUBLIC_KEY=file:///etc/app/jwt-public.pem     # derived from the private key when left out
+```
+
+A key kept on one line of `.env` may write its line breaks as `\n`. An
+encrypted key is not read (`JWT_PASSPHRASE` has no equivalent), nor a
+curve other than P-256. A service that only verifies sets
+`JWT_PUBLIC_KEY` alone. In code, `Es256JwtKey.fromPem(privateKey:,
+publicKey:)` and `Es256JwtKey.fromJwk({...})` (a JWK of `crv` `P-256`, as a
+JWKS lists them) make the key for a `JwtCodec`.
+
+The signature is the 64 bytes `r || s` of RFC 7518. On Linux the system's
+`libcrypto` signs and verifies, some thirty times as fast as the Dart
+implementation (`pointycastle`): about 0.15 ms instead of 6 ms to verify a
+token, and the same with a key read from PEM, whose public key OpenSSL
+derives. Elsewhere, or with `DARAVEL_NATIVE_CRYPT=false`, the Dart
+implementation does. Both accept and refuse the same signatures. ECDSA
+signatures are not deterministic: `libcrypto` takes a random nonce, the
+Dart implementation the nonce of RFC 6979, so signing the same claims twice
+gives two tokens, both valid. Compare claims, never tokens.
 
 A Laravel application on tymon/jwt-auth (its `jwt` guard with
 `lock_subject`) shares its tokens with Daravel when both use the same
