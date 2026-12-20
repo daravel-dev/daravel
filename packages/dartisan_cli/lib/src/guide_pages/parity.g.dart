@@ -639,6 +639,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->assertCookie / assertPlainCookie / assertCookieExpired / assertCookieMissing` | `.assertCookie / assertPlainCookie / assertCookieExpired / assertCookieMissing` |  |
 | `->assertOk() / assertCreated() / assertUnprocessable()` | `.assertOk() / .assertCreated() / .assertUnprocessable()` |  |
 | `->assertJsonPath('data.id', 1)` | `.assertJsonPath('data.id', 1)` |  |
+| `->assertJsonMissingPath('data.password')` | `.assertJsonMissingPath('data.password') / .assertJsonPathExists('data.deleted_at')` | assertJsonPath(path, null) also passes when the path is missing, as in Laravel; assertJsonPathExists requires the field, also a null one. |
 | `use RefreshDatabase;` | `refreshDatabase(() => app)` |  |
 | `$this->freezeTime() / travel(5)->minutes()` | `freezeTime() / travel(5.minutes)` |  |
 

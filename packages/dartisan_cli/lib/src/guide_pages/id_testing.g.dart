@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/testing.md`.
-const String pageIdTesting = r'''<!-- source: testing.md sha256:3b8fd876e560 -->
+const String pageIdTesting = r'''<!-- source: testing.md sha256:7101e90982e9 -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -27,7 +27,8 @@ const String pageIdTesting = r'''<!-- source: testing.md sha256:3b8fd876e560 -->
   `withSession`, `withCookie`, `followingRedirects()`,
   `withHeaders`, `withoutExceptionHandling()`.
 - Assertion `TestResponse`: helper status, `assertJson`,
-  `assertExactJson`, `assertJsonPath`, `assertJsonStructure`,
+  `assertExactJson`, `assertJsonPath`, `assertJsonPathExists`,
+  `assertJsonMissingPath`, `assertJsonStructure`,
   `assertJsonValidationErrors`, header, cookie, `assertRedirect`, session
   (`assertSessionHas`, `assertSessionHasErrors`), dan guard
   (`assertAuthenticated`, `assertGuest`).
@@ -119,6 +120,35 @@ bernama `mysql`, menjadi SQLite di memori):
 Nilai `DB_*` lain yang dibaca koneksi server (`DB_PORT`, `DB_USERNAME`,
 `DB_PASSWORD`) diambil dari `.env`, `.env.testing` atau environment proses
 kecuali `env` memberikannya.
+
+## Path JSON
+
+`assertJsonPath`, `assertJsonPathExists`, `assertJsonMissingPath`,
+`assertJsonCount`, dan `assertJsonStructure` menerima path dengan notasi
+titik: setiap segmen adalah key sebuah object atau indeks sebuah list
+(`data.items.0.id`).
+
+Seperti di Laravel, `assertJsonPath(path, null)` juga lolos ketika tidak
+ada apa pun di path itu, sehingga tidak menyadari field yang berhenti
+dikirim API. Untuk memastikan field-nya ada, tambahkan
+`assertJsonPathExists`, yang lolos untuk `null` yang ada dan gagal untuk
+field yang hilang; `assertJsonMissingPath` adalah kebalikannya:
+
+<!-- include: packages/daravel_test/test/json_path_test.dart#json-paths -->
+```dart
+response
+    .assertJsonPathExists('data.deleted_at') // present, even when null
+    .assertJsonPath('data.deleted_at', null)
+    .assertJsonMissingPath('data.password'); // absent
+```
+<!-- /include -->
+
+Ketika sebuah path tidak menuju ke mana pun, pesan kegagalannya menyebut
+segmennya dan apa yang ada di sana: `key [deleted_at] is missing at [data]
+(keys there: id, title)`, `index [2] is out of range at [data.tags] (list
+length 2)`, `[first] is not a list index at [items] (list length 2)`, atau
+`[name] cannot be read at [data.author]: it is null, not an object or a
+list`. Paling banyak 20 key yang disebut.
 
 ## Route web: cookie, session, dan CSRF
 
@@ -285,4 +315,5 @@ Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub
 | :-- | :-- | :-- | :-- |
 | `$this->actingAs($user)` | `client.actingAs(user)` | `TestClient.actingAs` |  |
 | `->assertOk() / assertCreated() / assertUnprocessable()` | `.assertOk() / .assertCreated() / .assertUnprocessable()` | `TestResponse.assertUnprocessable` |  |
+| `->assertJsonMissingPath('data.password')` | `.assertJsonMissingPath('data.password')` | `TestResponse.assertJsonMissingPath` | `.assertJsonPathExists('data.deleted_at')` mewajibkan sebuah field, juga yang `null`, yang tidak diperiksa `assertJsonPath(path, null)`. |
 ''';
