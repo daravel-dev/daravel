@@ -449,6 +449,35 @@ void main() {
       expect(shownUrl('u@h/x'), '…');
     });
 
+    test('shownUrl masks a password-shaped `user:pw@` in the path', () {
+      for (final (url, shown) in [
+        (
+          'http://cdn.example/app:S3cr3t@files/a.jpg',
+          'http://cdn.example/app:***@files/a.jpg',
+        ),
+        (
+          'https://cdn.example:8443/x/app:S3cr3t@files/a.jpg?t=1',
+          'https://cdn.example:8443/x/app:***@files/a.jpg',
+        ),
+        (
+          'https://u:S3cr3t@cdn.example/r/https://v:S3cr3t@h2/a.jpg',
+          'https://cdn.example/r/https://v:***@h2/a.jpg',
+        ),
+        // Without a password nothing changes.
+        ('https://cdn.example/a@2x.png', 'https://cdn.example/a@2x.png'),
+        ('http://[::1]:8080/a:b', 'http://[::1]:8080/a:b'),
+      ]) {
+        expect(shownUrl(url), shown, reason: url);
+      }
+      for (final error in [
+        InvalidUrl('http://cdn.example/app:S3cr3t@files/a.jpg', 'no'),
+        UnreachableUrl('http://cdn.example/app:S3cr3t@files/a.jpg', 'no'),
+      ]) {
+        expect('$error', isNot(contains('S3cr3t')), reason: '$error');
+        expect('$error', contains('app:***@files'), reason: '$error');
+      }
+    });
+
     test('refuses a URL without a host', () {
       expect(
         () => vetUrl('https:///a.jpg', allowHttp: false),
