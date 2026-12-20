@@ -61,6 +61,42 @@ stream or `Event.fake()`); a read nobody listens to dispatches nothing.
 Laravel's `KeyWritten` and `KeyForgotten` are not dispatched. The re-reads
 of `Cache.remember` under its lock are not counted.
 
+`lock.refresh()` lets the owner of a lock make it last its `ttl` again
+from now (`refresh(ttl)` for another time), so work with no firm upper
+bound can hold a short lock and renew it while it runs instead of taking
+a long one that stays after a crash:
+
+```dart
+final lock = Cache.lock('import:${file.id}', ttl: const Duration(seconds: 15));
+if (!await lock.acquire()) {
+  return;
+}
+try {
+  for (final chunk in chunks) {
+    await importChunk(chunk);
+    if (!await lock.refresh()) {
+      // It expired or another worker took it: stop.
+      return;
+    }
+  }
+} finally {
+  await lock.release();
+}
+```
+
+The owner check and the new end are one step in every store (Redis: a
+script beside the release; `database`: one `UPDATE` of the row of this
+owner that has not expired; `process`: in the coordinator; `file`: under
+the lock file's mutex, both layers), so `refresh` answers `false`, and
+extends nothing, when the lock expired, was released, or another owner
+holds it. The new end is set, not added: a shorter time ends the lock
+sooner. A time of zero or less is an `ArgumentError` and leaves the lock
+as it was, since a refresh never frees a lock (`release` does); `acquire`
+with such a `ttl` is not refused, but takes a lock that is free at once
+(1 ms on Redis). Laravel's locks have no such call. A store of another package
+gets it by implementing `LockRefreshingCacheStore`; without it, `refresh`
+throws an `UnsupportedError`.
+
 `Cache.flush()` and `dartisan cache:clear` remove the values but keep the
 locks, as Laravel's array and database stores do, so a clear in production
 does not hand a held lock to a second holder; `Cache.flushLocks()` and

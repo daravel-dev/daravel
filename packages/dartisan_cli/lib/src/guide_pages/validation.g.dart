@@ -135,6 +135,15 @@ message can name a field differently from the server's.
   numeric, or another field of the same type. Numbers compare as exact decimals.
 - **Numbers:** `decimal:2` and `decimal:0,4`, `multiple_of:5`, `min_digits:3`,
   `max_digits:5`.
+- **Bytes (Daravel):** `max_bytes:65535` (`Rules.string().maxBytes(65535)`)
+  limits a string's length once UTF-8 encoded, for a column limited in bytes:
+  a MySQL or MariaDB `TEXT` holds 65,535 bytes, and under `utf8mb4` a
+  character takes 1 to 4. `max` counts characters, so `max:65535` lets
+  through text the column refuses (*Data too long*, a `500` under strict
+  mode) and `max:16383` refuses long ASCII text it would store. Other types
+  pass: their own rules apply. The message names the limit as `:max`
+  (*must not be greater than 65535 bytes*). Laravel has no such rule; an
+  application there writes a custom one.
 - **Conditions:** `required_with_all`, `required_without_all`,
   `required_if_accepted`, `present_if`, `prohibited_if`, `prohibited_unless`,
   `prohibits`.
@@ -148,7 +157,13 @@ message can name a field differently from the server's.
   items of either. `distinct` decides as Laravel 13 does: on `items.*.tags.*`
   it compares the tags of all items, and `1`, `1.0`, `'1.0'` and `true` are
   one value unless you write `distinct:strict`; `distinct:ignore_case` ignores
-  case. `in_array:others.*` compares strictly (`1` is not `'1'`).
+  case. `in_array:others.*` compares strictly (`1` is not `'1'`) with every
+  value under the pattern, where a `*` takes any text, dots included. A data
+  key that holds a dot is one key there, as in Laravel: `in_array:a.b` reads
+  the key `b` of `a`, never a key `a.b`, which only a `*` reaches
+  (`in_array:a*`), and `{"a.b": 1, "a": {"b": 2}}` gives both values to
+  `in_array:*`. As in Laravel, a rule key or a parameter has no way to
+  escape a dot.
 - **Dates:** `after`, `after_or_equal`, `before`, `before_or_equal` and
   `date_equals` compare the value with a date (`after:2026-01-01`), a relative
   date (`after_or_equal:today`) or another field (`after:start_date`), tried in

@@ -95,8 +95,11 @@ final class MySqlDriver
   /// `DB_SSLMODE` is reported once, at boot, through [onWarning] (standard
   /// error by default). `statement_cache_size` (`DB_STATEMENT_CACHE_SIZE`)
   /// sets [statementCacheSize]; a value that is not a whole number of at
-  /// least 1 throws a [ConfigException]. The counters go to the
-  /// application's metrics ([metrics]) when an application is running.
+  /// least 1 throws a [ConfigException]. `init_commands`
+  /// (`DB_INIT_COMMANDS`, Laravel's `PDO::MYSQL_ATTR_INIT_COMMAND`) sets
+  /// [initCommands]: a list of statements, or a string of statements
+  /// separated by `;`. The counters go to the application's metrics
+  /// ([metrics]) when an application is running.
   factory MySqlDriver.fromConfig(
     String name,
     ConnectionConfig connection, {
@@ -158,6 +161,19 @@ final class MySqlDriver
         _ => null,
       },
       isolationLevel: connection.options['isolation_level'] as String?,
+      initCommands: switch (connection.options['init_commands']) {
+        null => const [],
+        // A list as given, so that a statement may hold a `;`.
+        final List<Object?> list => [
+          for (final command in list)
+            if ('${command ?? ''}'.trim() case final sql when sql.isNotEmpty)
+              sql,
+        ],
+        final Object text => [
+          for (final command in '$text'.split(';'))
+            if (command.trim() case final sql when sql.isNotEmpty) sql,
+        ],
+      },
       idleTransactionTimeout: PostgresDriver.idleTransactionTimeoutOption(
         connection.options['idle_transaction_timeout'],
       ),
@@ -542,7 +558,11 @@ final class MySqlDriver
   /// MySQL connection ids of the pool's open connections, for [sessionIds].
   final Map<my.MySQLConnection, int> _sessions = <my.MySQLConnection, int>{};
 
-  /// Statements run on every new connection, after the session settings.
+  /// Statements run on every new connection, after the session settings
+  /// (time zone, lock wait, isolation level, `sql_mode`,
+  /// [idleTransactionTimeout]) and before the server-side statement
+  /// timeout of [queryTimeout] and [onConnectionOpen]
+  /// (`init_commands`, `DB_INIT_COMMANDS`).
   final List<String> initCommands;
 
   /// Runs on every new connection of the pool, last.
@@ -810,6 +830,9 @@ final class MySqlDriver
 
   my.MySQLConnectionPool? _pool;
 
+  /// The pool [connect] is opening, which [close] closes.
+  my.MySQLConnectionPool? _opening;
+
   /// [SqlDialect.mariadb] for a `mariadb` connection, for what MariaDB adds.
   @override
   final SqlDialect dialect;
@@ -906,15 +929,23 @@ final class MySqlDriver
       onConnectionOpen: _configure,
       autoPreparedStatementCacheCapacity: statementCacheSize,
     );
+    _opening = pool;
     try {
       // Fail fast on bad credentials or hosts instead of at the first query.
       // Bounded: mysql_dart 3 opened its socket without a timeout; 4 bounds
       // the TCP connect, TLS and authentication with timeoutMs, and this
       // stays as a second guard until the 4.x follow-up review.
       await pool.execute('SELECT 1').timeout(connectTimeout + probeGrace);
+      if (!identical(_opening, pool)) {
+        // close() came while the probe ran: the pool it closed is not to be
+        // kept.
+        throw MySQLClientException('Connection closed');
+      }
     } catch (_) {
       await pool.close();
       rethrow;
+    } finally {
+      if (identical(_opening, pool)) _opening = null;
     }
     _pool = pool;
     await _reportSessionOffset(pool);
@@ -1011,6 +1042,11 @@ final class MySqlDriver
 
   @override
   Future<void> close() async {
+    // Ends a connect() under way, even in a TLS handshake the server never
+    // answers: it fails with the pool's `Connection closed`.
+    final opening = _opening;
+    _opening = null;
+    await opening?.close();
     final pool = _pool;
     _pool = null;
     if (pool == null) {

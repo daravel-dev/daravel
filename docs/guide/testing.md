@@ -22,7 +22,8 @@
   `withSession`, `withCookie`, `followingRedirects()`,
   `withHeaders`, `withoutExceptionHandling()`.
 - `TestResponse` assertions: status helpers, `assertJson`,
-  `assertExactJson`, `assertJsonPath`, `assertJsonStructure`,
+  `assertExactJson`, `assertJsonPath`, `assertJsonPathExists`,
+  `assertJsonMissingPath`, `assertJsonStructure`,
   `assertJsonValidationErrors`, headers, cookies, `assertRedirect`, the
   session (`assertSessionHas`, `assertSessionHasErrors`) and the guards
   (`assertAuthenticated`, `assertGuest`).
@@ -33,6 +34,9 @@
   `assertDispatched`, `assertPushed`, ...
 - Time: `freezeTime()`, `travel(duration)`, `travelTo(time)`; domain time
   reads `Clock.now()`.
+- Commands: `db.dartisan(commands, ['stock:report'])` runs a `dartisan`
+  command in the test's application and asserts on its output and exit
+  code (Laravel's `$this->artisan()`, [below](#commands)).
 - Architecture: `expectRegistryComplete()` and lints via `dartisan lint`.
 - Form requests: `expectFormRequestTyped(form, sampleInput, read: (input)
   => input.typed)` validates a sample and reads every field as its declared
@@ -112,6 +116,34 @@ Other `DB_*` values a server connection reads (`DB_PORT`,
 `DB_USERNAME`, `DB_PASSWORD`) come from `.env`, `.env.testing` or the
 process environment unless `env` gives them.
 
+## JSON paths
+
+`assertJsonPath`, `assertJsonPathExists`, `assertJsonMissingPath`,
+`assertJsonCount` and `assertJsonStructure` take a dot-notation path: each
+segment is a key of an object or an index of a list (`data.items.0.id`).
+
+As in Laravel, `assertJsonPath(path, null)` also passes when nothing is
+at the path, so it does not notice a field the API stopped sending. To
+pin the field, add `assertJsonPathExists`, which passes for a present
+`null` and fails for a missing one; `assertJsonMissingPath` is its
+opposite:
+
+<!-- include: packages/daravel_test/test/json_path_test.dart#json-paths -->
+```dart
+response
+    .assertJsonPathExists('data.deleted_at') // present, even when null
+    .assertJsonPath('data.deleted_at', null)
+    .assertJsonMissingPath('data.password'); // absent
+```
+<!-- /include -->
+
+When a path leads nowhere, the failure names the segment and what was
+there: `key [deleted_at] is missing at [data] (keys there: id, title)`,
+`index [2] is out of range at [data.tags] (list length 2)`, `[first] is
+not a list index at [items] (list length 2)`, or `[name] cannot be read at
+[data.author]: it is null, not an object or a list`. It names at most 20
+keys.
+
 ## Web routes: cookies, session and CSRF
 
 Laravel's tests keep the session in memory between requests and skip CSRF.
@@ -171,6 +203,109 @@ The session assertions need `daravel_session`'s `web` group on the route;
 `daravel_test` reads the session through the core `SessionStore` interface
 and does not depend on that package. All of this works over the socket
 transport too.
+
+## Commands
+
+`dartisan(app, commands, args)` runs a `dartisan` command in the test's
+application, in this isolate (Laravel's `$this->artisan()`), and returns
+its exit code and what it wrote. On `refreshDatabase`, `db.dartisan(commands,
+args)` runs it inside the test's transaction, so the command sees the rows
+the test inserted, `Queue.fake()` and `freezeTime()`:
+
+```dart
+import '../bootstrap/commands.dart';
+
+final db = refreshDatabase(
+  () => createApp(basePath: Directory.current.path, env: testEnv()),
+);
+
+void main() {
+  db.test('stock:report names the next action', () async {
+    await Product.query().create({'name': 'Tea', 'stock': 0});
+    (await db.dartisan(commands, ['stock:report', '--next']))
+        .assertSuccessful()
+        .expectsOutput('Next: reserve Tea')
+        .doesntExpectErrorOutput();
+  });
+
+  db.test('data:purge refuses without --force', () async {
+    (await db.dartisan(commands, ['data:purge']))
+        .assertExitCode(1)
+        .expectsErrorOutputToContain('--force');
+  });
+}
+```
+
+- `commands` is the list of `bootstrap/commands.dart`; a built-in command
+  can be added to it (`[...commands, MigrateCommand.new]`). Each command is
+  given a factory that returns the test's application, booted: `withApp`
+  of a `DaravelCommand` uses an application that is already booted and
+  leaves it running (since 1.30), and so do `doctor`, `down` and `up`
+  (`(createApp) => UpCommand(createApp: createApp)`). `dartisan(app, ...)`
+  boots `app` if it is not, and never shuts it down.
+- The command runs inside `app.run`. What it writes to `stdout`, to
+  `stderr` and with `print` is captured; colours are left out of the
+  comparisons, and so are the blanks at the end of a line. Only what runs
+  in the test's isolate and zone is captured: not the output of another
+  isolate or of a child process started with `inheritStdio`, and `exit()`
+  ends the test run. A command that runs until it is stopped, such as
+  `queue:work` or `serve`, is not tested this way: test the job or the
+  route instead.
+- The exit code and stderr are those of `dartisan`: a usage error (an
+  option or a command that does not exist) is exit code 64 with the usage;
+  a framework error (`DaravelException`), a `StateError`, an
+  `ArgumentError` or a `TimeoutException` is exit code 1 with `Error: ` and
+  its message (and the stack trace with `--verbose` or
+  `DARAVEL_DEBUG=true`). Any other exception the command throws fails the
+  test with its stack trace.
+- On the result: `assertExitCode(code)`, `assertSuccessful()`,
+  `assertFailed()`; `expectsOutput(line)` (a whole line),
+  `doesntExpectOutput([line])` (no line given: no output at all),
+  `expectsOutputToContain(text)`, `doesntExpectOutputToContain(text)`;
+  `expectsErrorOutput(line)`, `expectsErrorOutputToContain(text)`,
+  `doesntExpectErrorOutput([line])` for stderr; `expectsTable(headers,
+  rows)`, a header line and then each row, the cells set apart by blanks
+  (as `Console.table` writes them) or by bars (`| a | b |`). `exitCode`,
+  `output` and `errorOutput` are there for anything else. A failed
+  expectation names the command and shows both outputs.
+
+Answers to the command's questions are given before it runs, in the order
+it asks them:
+
+```dart
+(await db
+        .dartisan(commands, ['user:create'])
+        .expectsQuestion('What is the name?', 'Ana')
+        .expectsQuestion('Password?', 'secret')
+        .expectsChoice('Which role?', 'admin', ['admin', 'editor'])
+        .expectsConfirmation('Create Ana?', answer: true))
+    .assertSuccessful()
+    .expectsOutput('Created Ana.');
+```
+
+The questions are read from stdin, as `ask`, `secret`, `confirm` and
+`choice` of a `DaravelCommand` read them ([dartisan](dartisan.md#your-own-commands)),
+and so is a command's own `stdin.readLineSync()`; stdin is a terminal for
+the command. The question asked is the prompt the command waits on: its
+last line, or the line above a prompt without words (`> `). As in
+Laravel, that line must be the whole question: `expectsQuestion('Name?',
+...)` does not match `Last Name?`. Colours, blanks at either end and what
+`ConsolePrompts` appends (a default such as ` [Ana]`, ` (yes/no) [no]`
+after a confirmation) do not count. A choice's options are lines of their
+own next to that prompt (an expected option, or a line with a list marker
+such as `[1] admin`, `a)` or `-`: digits or a single letter number an
+option), and its question may stand above them; the same words in an
+earlier line do not count. A `confirm` or `choice` that asks again after
+another answer is expected again (`expectsChoice` once for each time it
+is asked). Reading
+stdin as a stream or byte by byte fails the test: only `readLineSync()`
+gets the answers. A question that was not expected, or another one, fails
+the test where it is asked, even if the command catches the failure; an
+expected question that was never asked fails it once the command ends. The
+answers show in `output` as a terminal echoes them, a secret's excepted.
+`expectsChoice` also checks that each option given was offered as a line
+of its own;
+`expectsConfirmation` answers `yes` or `no` (`answer: false` by default).
 
 ## In process or over a socket
 
@@ -267,3 +402,7 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 | :-- | :-- | :-- | :-- |
 | `$this->actingAs($user)` | `client.actingAs(user)` | `TestClient.actingAs` |  |
 | `->assertOk() / assertCreated() / assertUnprocessable()` | `.assertOk() / .assertCreated() / .assertUnprocessable()` | `TestResponse.assertUnprocessable` |  |
+| `$this->artisan('stock:report', ['--next' => true])->assertExitCode(0)` | `(await db.dartisan(commands, ['stock:report', '--next'])).assertExitCode(0)` | `DatabaseTestHarness.dartisan` | In the test's application and transaction; `dartisan(app, commands, args)` without `refreshDatabase`. |
+| `->expectsQuestion($q, $a) / expectsConfirmation / expectsChoice` | `.expectsQuestion(q, a) / expectsConfirmation / expectsChoice` | `PendingCommand.expectsQuestion` | Before the `await`, in the order the command asks. |
+| `->expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful` | `.expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful` | `CommandResult.expectsTable` | After the `await`; stderr has its own (`expectsErrorOutput`). |
+| `->assertJsonMissingPath('data.password')` | `.assertJsonMissingPath('data.password')` | `TestResponse.assertJsonMissingPath` | `.assertJsonPathExists('data.deleted_at')` requires a field, also a `null` one, which `assertJsonPath(path, null)` does not. |

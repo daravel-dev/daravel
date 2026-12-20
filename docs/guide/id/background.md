@@ -1,4 +1,4 @@
-<!-- source: background.md sha256:fc63c4dff0ff -->
+<!-- source: background.md sha256:c34032c5077d -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -65,6 +65,46 @@ didengarkan (`Event.listen<CacheHit>(...)`, stream, atau `Event.fake()`);
 pembacaan yang tidak didengarkan siapa pun tidak mengirim apa-apa.
 `KeyWritten` dan `KeyForgotten` Laravel tidak dikirim. Pembacaan ulang
 `Cache.remember` di bawah lock-nya tidak dihitung.
+
+`lock.refresh()` membuat pemilik sebuah lock bisa memperpanjangnya
+sepanjang `ttl`-nya lagi terhitung dari sekarang (`refresh(ttl)` untuk
+durasi lain), sehingga pekerjaan tanpa batas atas yang pasti bisa memegang
+lock pendek dan memperbaruinya selama berjalan, alih-alih mengambil lock
+panjang yang tetap tertahan setelah crash:
+
+```dart
+final lock = Cache.lock('import:${file.id}', ttl: const Duration(seconds: 15));
+if (!await lock.acquire()) {
+  return;
+}
+try {
+  for (final chunk in chunks) {
+    await importChunk(chunk);
+    if (!await lock.refresh()) {
+      // Sudah kedaluwarsa atau diambil worker lain: berhenti.
+      return;
+    }
+  }
+} finally {
+  await lock.release();
+}
+```
+
+Pengecekan pemilik dan akhir yang baru adalah satu langkah di setiap store
+(Redis: sebuah script di samping release; `database`: satu `UPDATE` pada
+baris milik owner ini yang belum kedaluwarsa; `process`: di coordinator;
+`file`: di bawah mutex berkas lock, untuk kedua lapisannya), sehingga
+`refresh` menjawab `false`, dan tidak memperpanjang apa pun, ketika lock
+sudah kedaluwarsa, sudah dilepas, atau dipegang owner lain. Akhir yang
+baru ditetapkan, bukan ditambahkan: durasi yang lebih pendek mengakhiri
+lock lebih cepat. Durasi nol atau kurang menghasilkan `ArgumentError` dan
+membiarkan lock seperti semula, karena refresh tidak pernah membebaskan
+lock (itu tugas `release`); `acquire` dengan `ttl` seperti itu tidak
+ditolak, tetapi mengambil lock yang langsung bebas (1 ms di Redis). Lock
+Laravel tidak punya pemanggilan seperti ini. Store
+dari package lain mendapatkannya dengan mengimplementasikan
+`LockRefreshingCacheStore`; tanpanya, `refresh` melempar
+`UnsupportedError`.
 
 `Cache.flush()` dan `dartisan cache:clear` menghapus nilai tetapi
 mempertahankan lock, seperti store array dan database di Laravel, sehingga

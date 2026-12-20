@@ -54,6 +54,12 @@ abstract final class Rules {
   /// `max_digits`: an integer of at most [digits] digits.
   static Rule maxDigits(int digits) => DigitCountRule('max_digits', digits);
 
+  /// `max_bytes`: a string of at most [bytes] bytes once UTF-8 encoded, for
+  /// a byte-limited column (a MySQL `TEXT` holds 65,535 bytes, one to four
+  /// per character under utf8mb4), where [max] counts characters. Not a
+  /// Laravel rule. Other types pass: their own rules apply.
+  static Rule maxBytes(int bytes) => MaxBytesRule(bytes);
+
   /// `date_equals`: the same day as a date or another field.
   static Rule dateEquals(String dateOrField) =>
       DateCompareRule('date_equals', dateOrField);
@@ -1665,6 +1671,48 @@ final class MaxRule extends Rule {
   }
 }
 
+/// `max_bytes`: see [Rules.maxBytes].
+final class MaxBytesRule extends Rule {
+  /// At most [max] UTF-8 bytes.
+  const MaxBytesRule(this.max);
+
+  /// The most bytes allowed.
+  final int max;
+  @override
+  String get name => 'max_bytes';
+  @override
+  Map<String, Object?> get parameters => {'max': max};
+  @override
+  String? passes(ValidationContext c) {
+    final value = c.value;
+    return value is! String || _fitsUtf8(value, max) ? null : 'max_bytes';
+  }
+}
+
+/// Whether [text] takes at most [max] bytes encoded as UTF-8, counted as
+/// `utf8.encode` writes it (a lone surrogate as U+FFFD, three bytes)
+/// without encoding it, and no further than [max].
+bool _fitsUtf8(String text, int max) {
+  var bytes = 0;
+  for (var i = 0; i < text.length && bytes <= max; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit < 0x80) {
+      bytes += 1;
+    } else if (unit < 0x800) {
+      bytes += 2;
+    } else if (unit >= 0xD800 &&
+        unit < 0xDC00 &&
+        i + 1 < text.length &&
+        (text.codeUnitAt(i + 1) & 0xFC00) == 0xDC00) {
+      bytes += 4;
+      i++;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes <= max;
+}
+
 /// `between`: see [Rules.between].
 final class BetweenRule extends Rule {
   /// From [min] to [max] inclusive.
@@ -1949,9 +1997,16 @@ Map<InputPath, Object?> _distinctLeaves(
 }
 
 /// Laravel's `Arr::dot` of [data] (a non-empty list or map is walked; any
-/// other value, an empty list or map too, is a leaf), the leaves whose
-/// dotted key matches [pattern], each `*` any text, dots and line breaks
-/// included (`Str::is` with `su`, `in_array`'s parameter).
+/// other value, an empty list or map too, is a leaf), the values of the
+/// leaves whose dotted key matches [pattern], each `*` any text, dots and
+/// line breaks included (`Str::is` with `su`, `in_array`'s parameter).
+///
+/// A key that holds a dot is one key, as Laravel's placeholders make it
+/// (`Validator::parseData`): its dot is written as a character [pattern]
+/// does not hold, which only a `*` matches, so a dot of [pattern] matches
+/// a nesting dot alone (`a.b` is the key `b` of `a`, not the key `a.b`).
+/// Every matching leaf gives its value, also two whose keys read alike
+/// once written with dots (`{"a.b": 1, "a": {"b": 2}}` under `*`).
 ///
 /// The walk keeps its own stack, so its depth is not the call stack's: a
 /// value nested tens of thousands of levels deep is read like any other.
@@ -1959,21 +2014,25 @@ Map<InputPath, Object?> _distinctLeaves(
 /// walked again and gives no value (a PHP array cannot contain itself, so
 /// Laravel has no answer there); one met twice side by side is walked
 /// twice.
-Map<String, Object?> _leavesMatching(
-  Map<String, Object?> data,
-  PathPattern pattern,
-) {
+List<Object?> _leavesMatching(Map<String, Object?> data, PathPattern pattern) {
   // Not a RegExp: one with two `*` and a literal tail backtracks
   // quadratically on a long key, which the client writes ([KeyPattern]).
   final keys = KeyPattern.of(pattern, crossDots: true);
-  final leaves = <String, Object?>{};
+  final leaves = <Object?>[];
   if (data.isEmpty) {
     // `Arr::dot` of nothing: the one leaf is the empty input, at ``.
     if (keys.matches('')) {
-      leaves[''] = data;
+      leaves.add(data);
     }
     return leaves;
   }
+  // The dot inside a key, as a character no literal of [pattern] equals.
+  final dot = _absentFrom(pattern.written);
+  String keyOf(Object? key) {
+    final text = '$key';
+    return text.contains('.') ? text.replaceAll('.', dot) : text;
+  }
+
   // The lists and maps being walked, the root first: one frame each.
   final stack = <_WalkFrame>[_WalkFrame(data, null)..hasPath = true];
   // The same ones by instance, to know one met again inside itself.
@@ -1994,8 +2053,9 @@ Map<String, Object?> _leavesMatching(
     final above = stack[index - 1];
     if (above.hasPath) {
       final base = above.path;
+      final key = keyOf(frame.key);
       frame
-        ..path = base == null ? '${frame.key}' : '$base.${frame.key}'
+        ..path = base == null ? key : '$base.$key'
         ..hasPath = true;
       return frame.path;
     }
@@ -2014,7 +2074,7 @@ Map<String, Object?> _leavesMatching(
         out.write('.');
       }
       first = false;
-      out.write(stack[i].key);
+      out.write(keyOf(stack[i].key));
     }
     frame
       ..path = out.toString()
@@ -2038,9 +2098,9 @@ Map<String, Object?> _leavesMatching(
 
   void leaf(Object? key, Object? value) {
     final path = pathOf(stack.length - 1);
-    final dotted = path == null ? '$key' : '$path.$key';
+    final dotted = path == null ? keyOf(key) : '$path.${keyOf(key)}';
     if (keys.matches(dotted)) {
-      leaves[dotted] = value;
+      leaves.add(value);
     }
   }
 
@@ -2075,6 +2135,17 @@ Map<String, Object?> _leavesMatching(
     stack.removeLast();
   }
   return leaves;
+}
+
+/// A character that [text] does not hold: the first from U+E000, a private
+/// use one, up (the text is finite, so one is free).
+String _absentFrom(String text) {
+  final held = text.codeUnits.toSet();
+  var unit = 0xE000;
+  while (held.contains(unit)) {
+    unit++;
+  }
+  return String.fromCharCode(unit);
 }
 
 // A list or map that is not empty, being walked by [_leavesMatching].
@@ -4083,7 +4154,9 @@ final class DoesntAffixRule extends Rule {
 ///
 /// As Laravel 13's `validateInArray`: the value must be, by `===`, one of
 /// the leaves of the input whose dotted key matches [other], where a `*`
-/// is any text, dots included (`Str::is`). So `others.*` takes every leaf
+/// is any text, dots included (`Str::is`). A key that holds a dot is one
+/// key, which only a `*` takes, as Laravel's placeholders make it: the
+/// key `a.b` is not under `a`. So `others.*` takes every leaf
 /// below `others`, however deep, and all of it is read, on a stack of the
 /// rule's own: a value nested tens of thousands of levels deep is read
 /// like any other. A list or map met again inside itself is not walked
@@ -4113,7 +4186,7 @@ final class InArrayRule extends Rule {
     // not `1.0` or `'1'`. Gathered once per run (in the memo): walking the
     // input for every item took time quadratic in its size.
     PhpValueIndex build() =>
-        PhpValueIndex(_leavesMatching(c.data, PathPattern.parse(other)).values);
+        PhpValueIndex(_leavesMatching(c.data, PathPattern.parse(other)));
     final memo = c.memo;
     final index = memo == null
         ? build()

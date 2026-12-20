@@ -1,4 +1,4 @@
-<!-- source: dartisan.md sha256:3b396a020c4e -->
+<!-- source: dartisan.md sha256:d7c4e90f4196 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -96,7 +96,7 @@ sebelum pindah ke versi minor baru.
 | :-- | :-- |
 | `serve [--watch] [--isolates=N] [--embed-queue] [--embed-scheduler]` | Server HTTP; `--watch` melakukan hot reload |
 | `test [--conformance] [--security] [--coverage]` | Menjalankan test |
-| `build [--with-cli] [--docker [--distroless]] [--no-sqlite] [--target-os] [--target-arch]` | Bundle native di `build/server/bundle`, opsional `Dockerfile` (`--distroless`: tanpa shell, non-root, lihat [Deployment](deployment.md#docker)); `--no-sqlite` tidak menyertakan library SQLite (aplikasi PostgreSQL/MySQL); `--target-os=linux` (dan `--target-arch=x64` atau `arm64`) mem-build untuk mesin lain, lihat [Deployment](deployment.md#build-di-satu-os-jalankan-di-os-lain) |
+| `build [--with-cli] [--include <path>] [--docker [--distroless]] [--no-sqlite] [--target-os] [--target-arch]` | Bundle native di `build/server/bundle`; `--include` menyalin file run-time (`public`, SQL, ...) ke dalamnya, lihat [Deployment](deployment.md#2-kompilasi-native-bundle); opsional `Dockerfile` (`--distroless`: tanpa shell, non-root, lihat [Deployment](deployment.md#docker)); `--no-sqlite` tidak menyertakan library SQLite (aplikasi PostgreSQL/MySQL); `--target-os=linux` (dan `--target-arch=x64` atau `arm64`) mem-build untuk mesin lain, lihat [Deployment](deployment.md#build-di-satu-os-jalankan-di-os-lain) |
 | `route:list` | Tabel route |
 | `openapi:generate [--output]` | OpenAPI 3.1 dari route dan metadata yang dideklarasikan |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | Paket client Dart/Flutter bertipe dari route, dengan rule validasi milik server ([Client Flutter](flutter-client.md)) |
@@ -371,3 +371,28 @@ final class SendReports extends DaravelCommand {
 
 `dartisan make:command SendReports` menulis ini dan mendaftarkannya di
 `bootstrap/commands.dart`.
+
+Sebuah command bertanya dengan `ask`, `secret`, `confirm`, dan `choice`
+(padanan `$this->ask()` dan kawan-kawannya di Laravel, sejak 1.30):
+pertanyaannya ditulis ke stdout dan jawabannya adalah satu baris dari
+stdin.
+
+```dart
+final name = ask('What is the name?', defaultValue: 'Ana');
+final password = secret('Password?'); // tidak di-echo di terminal
+final role = choice('Which role?', ['admin', 'editor'], defaultValue: 'editor');
+if (!confirm('Create $name as $role?')) {
+  return 1;
+}
+```
+
+Jawaban kosong, atau akhir input (stdin tertutup, seperti di CI atau
+pipe), berarti nilai default: `''` untuk `ask` dan `secret` tanpa default,
+`false` untuk `confirm` kecuali `defaultValue: true`. `confirm` menerima
+`y`, `yes`, `n`, dan `no` dengan huruf besar atau kecil, dan bertanya lagi
+untuk jawaban lain; `choice` menerima sebuah opsi atau nomornya dan
+bertanya lagi untuk jawaban lain (pertanyaan beserta opsinya juga,
+seperti di Laravel), dan tanpa default, akhir input adalah
+error. `Command<int>` biasa mendapatkannya dengan `with ConsolePrompts`.
+Test menjawabnya dengan `expectsQuestion` dan kawan-kawannya
+([Testing](testing.md#command-dartisan)).

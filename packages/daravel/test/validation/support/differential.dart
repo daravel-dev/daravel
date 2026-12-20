@@ -44,6 +44,12 @@ import 'rule_catalog.dart';
 ///   `distinct` pattern matches in one copy and not in the other, and the
 ///   pattern meets an attribute the rule runs on: the frozen copy matches
 ///   the dotted text of every leaf.
+/// - it holds a dot and is on the path of a leaf that the parameter of an
+///   `in_array` rule that runs matches in one copy and not in the other
+///   (the frozen copy matches the dot in the key as a nesting dot), or
+///   that it matches in the frozen copy where another matching leaf has
+///   the same dotted text: the frozen copy keeps one value for that text
+///   (#852).
 ///
 /// A rule counts only where it runs: in the arm of `when` or `unless`
 /// that the compared data chooses, and on an attribute the validator does
@@ -179,6 +185,8 @@ Map<Object, Set<String>> _misread(
   // The rule lists that hold `confirmed` or `distinct`, by pattern.
   final confirmed = <String, List<_RuleList>>{};
   final distinct = <String, List<_RuleList>>{};
+  // The rule lists that hold `in_array`, by its parameter and pattern.
+  final inArray = <String, Map<String, List<_RuleList>>>{};
   void named(String name, String key, _RuleList list) {
     if (name == 'nullable') {
       list.nullable = true;
@@ -186,6 +194,10 @@ Map<Object, Set<String>> _misread(
       (confirmed[key] ??= []).add(list);
     } else if (name == 'distinct' || name.startsWith('distinct:')) {
       (distinct[key] ??= []).add(list);
+    } else if (name.startsWith('in_array:')) {
+      ((inArray[name.substring('in_array:'.length)] ??= {})[key] ??= []).add(
+        list,
+      );
     }
   }
 
@@ -393,6 +405,100 @@ Map<Object, Set<String>> _misread(
     }
 
     walk(data);
+  }
+
+  for (final MapEntry(key: other, value: holding) in inArray.entries) {
+    if (!holding.entries.any(
+      (entry) =>
+          PathPattern.parse(entry.key)
+              .expand(data)
+              .any((path) => runs(path, entry.value)),
+    )) {
+      continue;
+    }
+    final pattern = KeyPattern(other, crossDots: true);
+    // Today's validator writes the dot in a key as a character the
+    // parameter does not hold, which only a `*` matches.
+    var unit = 0xE000;
+    while (other.codeUnits.contains(unit)) {
+      unit++;
+    }
+    final dot = String.fromCharCode(unit);
+    final keys = <String>[];
+    final holders = <Map<Object?, Object?>?>[];
+    // The matching leaves of the frozen copy by dotted text, each as the
+    // keys holding a dot on its path (by the map that holds them).
+    final byText = <String, List<List<(Map<Object?, Object?>, String)>>>{};
+    void leaf() {
+      final dotted = [
+        for (var i = 0; i < keys.length; i++)
+          if (keys[i].contains('.') && holders[i] != null)
+            (holders[i]!, keys[i]),
+      ];
+      final text = keys.isEmpty ? '' : keys.join('.');
+      final then = pattern.matches(text);
+      final now = pattern.matches(
+        keys.isEmpty
+            ? ''
+            : [for (final key in keys) key.replaceAll('.', dot)].join('.'),
+      );
+      if (then != now) {
+        for (final (holder, key) in dotted) {
+          (renames[holder] ??= {}).add(key);
+        }
+      } else if (then) {
+        (byText[text] ??= []).add(dotted);
+      }
+    }
+
+    // Every leaf of `Arr::dot`, as both copies walk them: a list or map
+    // met again inside itself is not walked again.
+    final walking = Set<Object>.identity();
+    void walk(Object? node) {
+      void visit(Map<Object?, Object?>? holder, String key, Object? v) {
+        keys.add(key);
+        holders.add(holder);
+        final empty = switch (v) {
+          Map<Object?, Object?>() => v.isEmpty,
+          List<Object?>() => v.isEmpty,
+          _ => null,
+        };
+        if (empty ?? true) {
+          leaf();
+        } else if (walking.add(v!)) {
+          walk(v);
+          walking.remove(v);
+        }
+        keys.removeLast();
+        holders.removeLast();
+      }
+
+      switch (node) {
+        case final Map<Object?, Object?> map:
+          for (final MapEntry(:key, value: held) in map.entries) {
+            visit(key is String ? map : null, '$key', held);
+          }
+        case final List<Object?> list:
+          for (var i = 0; i < list.length; i++) {
+            visit(null, '$i', list[i]);
+          }
+      }
+    }
+
+    if (data.isNotEmpty) {
+      walking.add(data);
+      walk(data);
+    }
+    for (final leaves in byText.values) {
+      if (leaves.length < 2) {
+        continue;
+      }
+      for (final dotted in leaves) {
+        for (final (holder, key) in dotted) {
+          (renames[holder] ??= {}).add(key);
+        }
+      }
+    }
   }
   return renames;
 }

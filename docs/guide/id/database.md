@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:ec8faecade6c -->
+<!-- source: database.md sha256:0fb011e4d88b -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -37,11 +37,32 @@ strict yang dipasang Laravel, `DB_STRICT=false` memasang
 (`INSERT` tanpa nilai untuk kolom `NOT NULL` lalu menyimpan `''` atau `0`
 alih-alih gagal), dan `DB_SQL_MODES` memasang daftar mode yang eksplisit.
 Samakan dengan aplikasi Laravel yang memakai database yang sama.
-`DB_ISOLATION_LEVEL` mengatur isolation level transaksi, dan
-`MySqlDriver(initCommands: [...], onConnectionOpen: ...)` menjalankan
-perintah lain pada setiap koneksi baru. Koneksi yang diterima
-`onConnectionOpen` adalah `MySQLConnection` milik client itu sendiri, yang
-tidak diekspor: biarkan parameter callback tanpa tipe
+`DB_ISOLATION_LEVEL` mengatur isolation level transaksi.
+
+Statement lain yang dibutuhkan session, yang di Laravel ditaruh di
+`'options' => [PDO::MYSQL_ATTR_INIT_COMMAND => ...]`, masuk ke
+`DB_INIT_COMMANDS`: statement yang dipisahkan `;`, dijalankan berurutan
+pada setiap koneksi yang dibuka pool, setelah zona waktu session, lock
+wait, isolation level, dan `sql_mode`:
+
+```dotenv
+DB_INIT_COMMANDS="SET SESSION group_concat_max_len = 1000000; SET SESSION sql_safe_updates = 1"
+```
+
+Koneksi yang ditambahkan dengan `withDatabaseConnection` menerimanya di
+options sebagai list, `options: {'init_commands': ['SET ...', 'SET ...']}`,
+dan di situ sebuah statement boleh berisi `;`; `DB_URL` menerimanya dalam
+bentuk URL-encoded, sebagai `?init_commands=`. `time_zone` atau
+`innodb_lock_wait_timeout` yang di-set olehnya menang atas setting driver
+(lihat [Zona waktu session](#zona-waktu-session) dan
+[Statement timeout](#statement-timeout-di-mysql-dan-mariadb)). Pada mode
+`server` (default), statement timeout dari `DB_QUERY_TIMEOUT`
+(`max_execution_time` di MySQL, `max_statement_time` di MariaDB) dipasang
+setelahnya dan menggantikan nilai darinya: atur lewat `DB_QUERY_TIMEOUT`.
+Di kode, `MySqlDriver(initCommands: [...], onConnectionOpen: ...)`
+melakukan hal yang sama, dengan `onConnectionOpen` paling akhir. Koneksi
+yang diterima `onConnectionOpen` adalah `MySQLConnection` milik client itu
+sendiri, yang tidak diekspor: biarkan parameter callback tanpa tipe
 (`(connection) async { ... }`).
 
 Pengaturan yang dipasang Daravel pada koneksi (`sql_mode`, isolation
@@ -51,7 +72,7 @@ dijalankan aplikasi sendiri tetap menempel pada koneksi pool itu, dan pool
 tidak me-reset koneksi saat dikembalikan: request berikutnya yang
 meminjamnya mendapat nilai tersebut. Batasi ke transaksi (`SET LOCAL` di
 PostgreSQL di dalam `DB.transaction`), atau, di MySQL, pasang di setiap
-koneksi dengan `initCommands` atau `onConnectionOpen`.
+koneksi dengan `DB_INIT_COMMANDS` atau `onConnectionOpen`.
 
 ### Zona waktu session
 
@@ -649,6 +670,53 @@ dulu lolos sementara baris-baris itu hilang. Hapus dulu baris anaknya,
 atau tulis test itu dengan `test` dan `migrateFresh()` (`DatabaseMigrations`
 dari Laravel), yang tidak membungkus transaksi.
 
+### Kolom generated
+
+`virtualAs` dan `storedAs` menjadikan kolom generated, seperti di Laravel:
+database menghitungnya dari sebuah ekspresi, dan menolak nilai untuknya.
+
+```dart
+await schema.table('conversations', (table) {
+  table
+      .tinyInteger('active_flag')
+      .nullable()
+      .virtualAs("CASE WHEN status IN ('open', 'pending') THEN 1 END");
+  table.unique(['tenant_id', 'contact_id', 'active_flag']);
+});
+```
+
+| Database | `virtualAs` | `storedAs` |
+| --- | --- | --- |
+| MySQL, MariaDB | `GENERATED ALWAYS AS (...) VIRTUAL` | `GENERATED ALWAYS AS (...) STORED` |
+| PostgreSQL | Ditolak dengan `UnsupportedError`, karena Laravel tidak punya kolom virtual di sana (PostgreSQL baru punya sejak versi 18) | `GENERATED ALWAYS AS (...) STORED` |
+| SQLite | `GENERATED ALWAYS AS (...) VIRTUAL` | `GENERATED ALWAYS AS (...) STORED` |
+
+- Ekspresinya adalah SQL yang ditulis apa adanya ke dalam statement.
+  Tulis dengan SQL yang dibaca setiap database tempat migrasi berjalan
+  (`char_length` di MySQL adalah `length` di SQLite), dan jangan pernah
+  menyusunnya dari input.
+- Kolom generated tidak menerima default: `defaultTo`, `defaultRaw`, dan
+  `useCurrent` padanya memberi `ArgumentError`.
+- MariaDB menolak `NULL` dan `NOT NULL` pada kolom generated. Di MySQL dan
+  MariaDB, kolom yang nullable tidak mendapat klausa null, seperti yang
+  ditulis Laravel. Kolom yang tidak nullable menjadi `NOT NULL` di MySQL,
+  dan ditolak Daravel di MariaDB dengan `UnsupportedError`: beri
+  `nullable()`.
+- Di `Schema.table`, SQLite menambah kolom virtual dengan `ALTER TABLE`
+  dan membangun ulang tabel untuk kolom stored, yang tidak bisa ditambah
+  `ALTER TABLE` ke tabel yang sudah berisi baris. Dengan `change()`, MySQL
+  dan MariaDB menulis `MODIFY`, SQLite membangun ulang tabel dan
+  menghitung kolomnya lagi, dan PostgreSQL menolaknya dengan
+  `UnsupportedError`: hapus kolomnya lalu tambahkan lagi.
+- Model tidak tahu kolom mana yang generated. `dartisan model:sync`
+  memberi kolom generated getter saja dan tidak menyertakannya di
+  `createWith` dan `fillWith`. Map yang membawanya, seperti
+  `create(other.toMap())`, tetap menulisnya, dan database menolak
+  penulisan itu (MariaDB tanpa `sql_mode` strict mengabaikannya dengan
+  warning). Keluarkan kolom seperti itu dari map.
+- `dartisan db:table` menyebut kolom generated di kolom `Key`-nya
+  (`virtual generated` atau `stored generated`).
+
 ### Membaca skema
 
 `Schema.hasTable`, `Schema.hasColumn`, dan `Schema.getColumns` (serta
@@ -684,8 +752,8 @@ perubahan yang sama ikut di-rename di dalam ekspresi, seperti yang
 dilakukan `ALTER TABLE ... RENAME COLUMN`. Menghapus kolom yang dipakai
 sebuah ekspresi gagal, seperti `ALTER TABLE ... DROP COLUMN`: hapus kolom
 generated-nya dalam perubahan yang sama, atau lebih dulu. Kolom generated
-yang diubah dengan `change()` menjadi kolom biasa dan mempertahankan
-nilainya. Kolom generated yang ekspresinya tidak bisa dibaca Daravel dari
+yang diubah dengan `change()` tanpa `virtualAs` atau `storedAs` menjadi
+kolom biasa dan mempertahankan nilainya. Kolom generated yang ekspresinya tidak bisa dibaca Daravel dari
 statement `CREATE TABLE` tidak disertakan di tabel hasil rebuild, seperti
 semua kolom generated sebelum 1.29.0.
 

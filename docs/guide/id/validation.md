@@ -1,4 +1,4 @@
-<!-- source: validation.md sha256:f247a0ec0bf8 -->
+<!-- source: validation.md sha256:ac6b5a1a0c93 -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -140,6 +140,16 @@ yang berbeda dari pesan server.
   desimal eksak.
 - **Angka:** `decimal:2` dan `decimal:0,4`, `multiple_of:5`, `min_digits:3`,
   `max_digits:5`.
+- **Byte (Daravel):** `max_bytes:65535` (`Rules.string().maxBytes(65535)`)
+  membatasi panjang string setelah di-encode sebagai UTF-8, untuk kolom yang
+  dibatasi dalam byte: `TEXT` MySQL atau MariaDB menampung 65.535 byte, dan
+  di bawah `utf8mb4` satu karakter memakan 1 sampai 4 byte. `max` menghitung
+  karakter, sehingga `max:65535` meloloskan teks yang ditolak kolom (*Data
+  too long*, sebuah `500` dalam mode strict) dan `max:16383` menolak teks
+  ASCII panjang yang sebenarnya muat. Tipe lain lolos: rule mereka sendiri
+  yang berlaku. Pesannya menyebut batasnya sebagai `:max` (*maksimal 65535
+  byte*). Laravel tidak punya rule ini; aplikasi di sana menulis rule
+  kustom.
 - **Kondisi:** `required_with_all`, `required_without_all`,
   `required_if_accepted`, `present_if`, `prohibited_if`, `prohibited_unless`,
   `prohibits`.
@@ -154,7 +164,14 @@ yang berbeda dari pesan server.
   seperti Laravel 13: pada `items.*.tags.*`, tag dari semua item dibandingkan,
   dan `1`, `1.0`, `'1.0'`, serta `true` dianggap satu nilai kecuali Anda
   menulis `distinct:strict`; `distinct:ignore_case` mengabaikan huruf besar
-  kecil. `in_array:others.*` membandingkan secara ketat (`1` bukan `'1'`).
+  kecil. `in_array:others.*` membandingkan secara ketat (`1` bukan `'1'`)
+  dengan setiap nilai di bawah pola, dan `*` di sana menerima teks apa pun,
+  termasuk titik. Key data yang memuat titik tetap satu key, seperti di
+  Laravel: `in_array:a.b` membaca key `b` dari `a`, tidak pernah key `a.b`,
+  yang hanya terjangkau oleh `*` (`in_array:a*`), dan
+  `{"a.b": 1, "a": {"b": 2}}` memberi kedua nilainya kepada `in_array:*`.
+  Seperti di Laravel, rule key maupun parameter tidak punya cara untuk
+  meng-escape titik.
 - **Tanggal:** `after`, `after_or_equal`, `before`, `before_or_equal`, dan
   `date_equals` membandingkan nilai dengan tanggal (`after:2026-01-01`),
   tanggal relatif (`after_or_equal:today`), atau field lain

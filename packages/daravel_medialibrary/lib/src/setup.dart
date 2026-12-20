@@ -9,9 +9,18 @@ extension MediaLibraryApplicationBuilder on ApplicationBuilder {
   /// [PerformConversionsJob]. Add `CreateMediaTable()` to
   /// `bootstrap/migrations.dart`, and the models that have media to
   /// `withModels(...)` so queued conversions can load them.
+  ///
+  /// `MEDIA_DISK` is a disk every instance must see: a server that may
+  /// run as several warns when it keeps its files on one machine
+  /// (`ApplicationBuilder.withSharedDisk`).
   ApplicationBuilder withMediaLibrary() =>
       withConfig<MediaLibraryConfig>(MediaLibraryConfig.fromEnv)
-          .withProviders([_MediaLibraryProvider()]);
+          .withProviders([_MediaLibraryProvider()])
+          .withSharedDisk(
+            'MEDIA_DISK',
+            (config) => config.section<MediaLibraryConfig>().diskName,
+            holds: 'media files and their conversions',
+          );
 }
 
 final class _MediaLibraryProvider extends ServiceProvider {
