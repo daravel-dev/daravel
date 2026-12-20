@@ -25,23 +25,68 @@ final class Role extends Model {
   /// The guard it belongs to.
   String get guardName => getAttr('guard_name');
 
+  /// The team it belongs to, with `PERMISSION_TEAMS` on; null for a global
+  /// role, which can be given in every team.
+  Object? get teamId {
+    final registrar = PermissionRegistrar.current;
+    return registrar.teams ? getAttr<Object?>(registrar.teamsKey) : null;
+  }
+
   /// A query on roles.
   static ModelQuery<Role> query() => definition.query();
 
   /// Creates a role; throws [RoleAlreadyExists] when [guard] has one by
   /// that name.
-  static Future<Role> create(String name, {String? guard}) async {
-    final guardName = guard ?? PermissionRegistrar.current.config.guard;
-    if (await _find(name, guardName) != null) {
+  ///
+  /// With `PERMISSION_TEAMS` on, the role belongs to [team], or to the
+  /// current team ([PermissionRegistrar.getPermissionsTeamId]) when none is
+  /// given, or to none with [global], and the name must not be taken by a
+  /// role of that team nor by a global one, as in Spatie.
+  static Future<Role> create(
+    String name, {
+    String? guard,
+    Object? team,
+    bool global = false,
+  }) async {
+    if (global && team != null) {
+      throw ArgumentError('A global role belongs to no team; got team $team.');
+    }
+    final registrar = PermissionRegistrar.current;
+    final guardName = guard ?? registrar.config.guard;
+    final owner = global ? null : team ?? registrar.getPermissionsTeamId();
+    if (await _find(name, guardName, team: owner) != null) {
       throw RoleAlreadyExists(name, guardName);
     }
-    final role = await query().create({'name': name, 'guard_name': guardName});
-    await PermissionRegistrar.current.forgetCachedPermissions();
+    final role = query().make({'name': name, 'guard_name': guardName});
+    if (registrar.teams) {
+      // The team column is named by the configuration, not fillable.
+      role.forceFill({registrar.teamsKey: owner});
+    }
+    await role.save();
+    await registrar.forgetCachedPermissions();
     return role;
   }
 
-  static Future<Role?> _find(String name, String guard) =>
-      query().where('name', name).where('guard_name', guard).first();
+  static Future<Role?> _find(String name, String guard, {Object? team}) =>
+      _visible(
+        query().where('name', name).where('guard_name', guard),
+        team,
+      ).first();
+
+  /// With `PERMISSION_TEAMS` on, only the roles of [team] (the current team
+  /// when null) and the global ones, as Spatie's `findByParam`.
+  ///
+  /// A lookup with a guard needs no registrar (no `withPermissions()`):
+  /// without one, teams are off.
+  static ModelQuery<Role> _visible(ModelQuery<Role> query, [Object? team]) {
+    final registrar = Container.currentOrNull?.tryMake<PermissionRegistrar>();
+    if (registrar == null || !registrar.teams) {
+      return query;
+    }
+    final key = registrar.teamsKey;
+    final owner = team ?? registrar.getPermissionsTeamId();
+    return query.whereNested((q) => q.whereNull(key).orWhere(key, owner));
+  }
 
   /// Throws [RoleDoesNotExist] when there is none.
   static Future<Role> findByName(String name, {String? guard}) async {
@@ -53,10 +98,9 @@ final class Role extends Model {
   /// The role with [id]; throws [RoleDoesNotExist] without one.
   static Future<Role> findById(int id, {String? guard}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
-    return await query()
-            .where('id', id)
-            .where('guard_name', guardName)
-            .first() ??
+    return await _visible(
+          query().where('id', id).where('guard_name', guardName),
+        ).first() ??
         _missing(guardName, RoleDoesNotExist.withId(id, guardName));
   }
 
@@ -166,6 +210,16 @@ final class Permission extends Model {
 
   /// A query on permissions.
   static ModelQuery<Permission> query() => definition.query();
+
+  /// Sets the current team, with `PERMISSION_TEAMS` on
+  /// ([PermissionRegistrar.setPermissionsTeamId], Laravel's
+  /// `setPermissionsTeamId`).
+  static void setTeamId(Object? id) =>
+      PermissionRegistrar.current.setPermissionsTeamId(id);
+
+  /// The current team ([PermissionRegistrar.getPermissionsTeamId]).
+  static Object? get teamId =>
+      PermissionRegistrar.current.getPermissionsTeamId();
 
   /// Creates a permission; throws [PermissionAlreadyExists] when [guard] has
   /// one by that name.

@@ -24,8 +24,22 @@ const List<CommandFactory> permissionCommands = [
 String? _guard(DaravelCommand command) =>
     command.argResults?['guard'] as String?;
 
-/// `permission:create-role <name> [--guard] [--permissions=a,b]`
-/// (Spatie's `permission:create-role`).
+const String _teamHelp =
+    'The team, with PERMISSION_TEAMS on (its key; a number or text).';
+
+/// Sets the team `--team` names for the rest of the command.
+void _team(DaravelCommand command) {
+  final team = command.argResults?['team'] as String?;
+  if (team != null) {
+    PermissionRegistrar.current.setPermissionsTeamId(
+      int.tryParse(team) ?? team,
+    );
+  }
+}
+
+/// `permission:create-role <name> [--guard] [--permissions=a,b] [--team]`
+/// (Spatie's `permission:create-role`). With `PERMISSION_TEAMS` on, the
+/// role belongs to `--team`, or is global without it.
 final class PermissionCreateRoleCommand extends DaravelCommand {
   /// The `dartisan permission:create-role` command.
   PermissionCreateRoleCommand(super.createApp) {
@@ -34,7 +48,8 @@ final class PermissionCreateRoleCommand extends DaravelCommand {
       ..addOption(
         'permissions',
         help: 'Comma-separated permissions to give it (created if missing).',
-      );
+      )
+      ..addOption('team', help: _teamHelp);
   }
 
   @override
@@ -50,6 +65,7 @@ final class PermissionCreateRoleCommand extends DaravelCommand {
       stderr.writeln('Usage: dartisan permission:create-role <name>');
       return 64;
     }
+    _team(this);
     final role = await Role.findOrCreate(name, guard: _guard(this));
     final permissions = [
       for (final permission
@@ -107,7 +123,8 @@ abstract base class _AssignmentCommand extends DaravelCommand {
         'model',
         defaultsTo: r'App\Models\User',
         help: 'The model type stored in model_has_roles.',
-      );
+      )
+      ..addOption('team', help: _teamHelp);
   }
 
   Future<void> apply(String type, Object id, Role role);
@@ -117,6 +134,7 @@ abstract base class _AssignmentCommand extends DaravelCommand {
     final [id, roleName] = argResults!.rest.length == 2
         ? argResults!.rest
         : (throw UsageException('Expected <model-id> <role>.', usage));
+    _team(this);
     final role = await Role.findByName(roleName, guard: _guard(this));
     await apply(argResults!['model'] as String, int.tryParse(id) ?? id, role);
     await PermissionRegistrar.current.forgetCachedPermissions();
@@ -125,7 +143,8 @@ abstract base class _AssignmentCommand extends DaravelCommand {
   });
 }
 
-/// `permission:assign <model-id> <role> [--model] [--guard]`.
+/// `permission:assign <model-id> <role> [--model] [--guard] [--team]`; with
+/// `PERMISSION_TEAMS` on, in `--team`, which it needs.
 final class PermissionAssignCommand extends _AssignmentCommand {
   /// The `dartisan permission:assign` command.
   PermissionAssignCommand(super.createApp);
@@ -137,12 +156,19 @@ final class PermissionAssignCommand extends _AssignmentCommand {
   String get description => 'Gives a role to a model (a user by default).';
 
   @override
-  Future<void> apply(String type, Object id, Role role) => DB
-      .table('model_has_roles')
-      .insertOrIgnore({'role_id': role.id, 'model_type': type, 'model_id': id});
+  Future<void> apply(String type, Object id, Role role) {
+    final registrar = PermissionRegistrar.current;
+    return DB.table('model_has_roles').insertOrIgnore({
+      'role_id': role.id,
+      'model_type': type,
+      'model_id': id,
+      if (registrar.teams) registrar.teamsKey: registrar.assignmentTeam(),
+    });
+  }
 }
 
-/// `permission:revoke <model-id> <role> [--model] [--guard]`.
+/// `permission:revoke <model-id> <role> [--model] [--guard] [--team]`; with
+/// `PERMISSION_TEAMS` on, in `--team` only.
 final class PermissionRevokeCommand extends _AssignmentCommand {
   /// The `dartisan permission:revoke` command.
   PermissionRevokeCommand(super.createApp);
@@ -154,12 +180,18 @@ final class PermissionRevokeCommand extends _AssignmentCommand {
   String get description => 'Takes a role away from a model.';
 
   @override
-  Future<void> apply(String type, Object id, Role role) => DB
-      .table('model_has_roles')
-      .where('role_id', role.id)
-      .where('model_type', type)
-      .where('model_id', id)
-      .delete();
+  Future<void> apply(String type, Object id, Role role) {
+    final registrar = PermissionRegistrar.current;
+    final query = DB
+        .table('model_has_roles')
+        .where('role_id', role.id)
+        .where('model_type', type)
+        .where('model_id', id);
+    if (registrar.teams) {
+      query.where(registrar.teamsKey, registrar.getPermissionsTeamId());
+    }
+    return query.delete();
+  }
 }
 
 /// `permission:show [--guard]`: roles against permissions, as Spatie's.

@@ -33,6 +33,27 @@ base mixin HasRoles on Model {
   Future<Access> _access([String? guard]) =>
       PermissionRegistrar.current.accessOf(_type, _id, guard ?? guardName);
 
+  /// The team column and value of a pivot row written now, with
+  /// `PERMISSION_TEAMS` on: the current team, which must be set.
+  static Map<String, Object?> _teamColumn() {
+    final registrar = PermissionRegistrar.current;
+    return registrar.teams
+        ? {registrar.teamsKey: registrar.assignmentTeam()}
+        : const {};
+  }
+
+  /// [query] on a pivot, kept to the current team's rows with
+  /// `PERMISSION_TEAMS` on (Spatie's `wherePivot`).
+  static QueryBuilder _inTeam(QueryBuilder query, String table) {
+    final registrar = PermissionRegistrar.current;
+    return registrar.teams
+        ? query.where(
+            '$table.${registrar.teamsKey}',
+            registrar.getPermissionsTeamId(),
+          )
+        : query;
+  }
+
   // ---------------------------------------------------------------------
   // Roles.
 
@@ -47,12 +68,18 @@ base mixin HasRoles on Model {
   ];
 
   /// Gives this model [roles]: a name, a [Role], an id, or a list of them.
+  ///
+  /// With `PERMISSION_TEAMS` on, they are given in the current team, which
+  /// must be set ([PermissionRegistrar.setPermissionsTeamId]); a role of
+  /// another team is not found.
   Future<void> assignRole(Object roles) async {
+    final team = _teamColumn();
     for (final role in await _roles(roles)) {
       await DB.table('model_has_roles').insertOrIgnore({
         'role_id': role.id,
         'model_type': _type,
         'model_id': _id,
+        ...team,
       });
     }
     await PermissionRegistrar.current.forgetCachedPermissions();
@@ -62,12 +89,14 @@ base mixin HasRoles on Model {
   Future<void> removeRole(Object roles) async {
     final ids = [for (final role in await _roles(roles)) role.id];
     if (ids.isNotEmpty) {
-      await DB
-          .table('model_has_roles')
-          .where('model_type', _type)
-          .where('model_id', _id)
-          .whereIn('role_id', ids)
-          .delete();
+      await _inTeam(
+        DB
+            .table('model_has_roles')
+            .where('model_type', _type)
+            .where('model_id', _id)
+            .whereIn('role_id', ids),
+        'model_has_roles',
+      ).delete();
     }
     await PermissionRegistrar.current.forgetCachedPermissions();
   }
@@ -75,6 +104,7 @@ base mixin HasRoles on Model {
   /// Replaces this model's roles (of its guard) with [roles].
   Future<void> syncRoles(Object roles) async {
     final resolved = await _roles(roles);
+    // The delete below keeps to the current team's rows.
     final current = [
       for (final row
           in await DB
@@ -88,12 +118,14 @@ base mixin HasRoles on Model {
         row['id'],
     ];
     if (current.isNotEmpty) {
-      await DB
-          .table('model_has_roles')
-          .where('model_type', _type)
-          .where('model_id', _id)
-          .whereIn('role_id', current)
-          .delete();
+      await _inTeam(
+        DB
+            .table('model_has_roles')
+            .where('model_type', _type)
+            .where('model_id', _id)
+            .whereIn('role_id', current),
+        'model_has_roles',
+      ).delete();
     }
     await assignRole(resolved);
   }
@@ -142,12 +174,15 @@ base mixin HasRoles on Model {
   // Direct permissions.
 
   /// Gives [permissions] to the user directly.
+  /// With `PERMISSION_TEAMS` on, in the current team, which must be set.
   Future<void> givePermissionTo(Object permissions) async {
+    final team = _teamColumn();
     for (final permission in await Permission.resolve(permissions, guardName)) {
       await DB.table('model_has_permissions').insertOrIgnore({
         'permission_id': permission.id,
         'model_type': _type,
         'model_id': _id,
+        ...team,
       });
     }
     await PermissionRegistrar.current.forgetCachedPermissions();
@@ -159,12 +194,14 @@ base mixin HasRoles on Model {
       for (final p in await Permission.resolve(permissions, guardName)) p.id,
     ];
     if (ids.isNotEmpty) {
-      await DB
-          .table('model_has_permissions')
-          .where('model_type', _type)
-          .where('model_id', _id)
-          .whereIn('permission_id', ids)
-          .delete();
+      await _inTeam(
+        DB
+            .table('model_has_permissions')
+            .where('model_type', _type)
+            .where('model_id', _id)
+            .whereIn('permission_id', ids),
+        'model_has_permissions',
+      ).delete();
     }
     await PermissionRegistrar.current.forgetCachedPermissions();
   }
@@ -172,11 +209,13 @@ base mixin HasRoles on Model {
   /// Makes [permissions] the user's only direct permissions.
   Future<void> syncPermissions(Object permissions) async {
     final resolved = await Permission.resolve(permissions, guardName);
-    await DB
-        .table('model_has_permissions')
-        .where('model_type', _type)
-        .where('model_id', _id)
-        .delete();
+    await _inTeam(
+      DB
+          .table('model_has_permissions')
+          .where('model_type', _type)
+          .where('model_id', _id),
+      'model_has_permissions',
+    ).delete();
     await givePermissionTo(resolved);
   }
 
@@ -231,19 +270,21 @@ base mixin HasRoles on Model {
 
   /// Whether [permission] was given to this model itself, not via a role.
   Future<bool> hasDirectPermission(String permission) async =>
-      (await DB
-          .table('model_has_permissions')
-          .join(
-            'permissions',
-            'permissions.id',
-            '=',
-            'model_has_permissions.permission_id',
-          )
-          .where('model_has_permissions.model_type', _type)
-          .where('model_has_permissions.model_id', _id)
-          .where('permissions.name', permission)
-          .where('permissions.guard_name', guardName)
-          .count()) >
+      (await _inTeam(
+        DB
+            .table('model_has_permissions')
+            .join(
+              'permissions',
+              'permissions.id',
+              '=',
+              'model_has_permissions.permission_id',
+            )
+            .where('model_has_permissions.model_type', _type)
+            .where('model_has_permissions.model_id', _id)
+            .where('permissions.name', permission)
+            .where('permissions.guard_name', guardName),
+        'model_has_permissions',
+      ).count()) >
       0;
 
   /// Every permission name this model has, directly or through roles.

@@ -215,6 +215,64 @@ cache store shared between servers (`CACHE_STORE=database` or `redis`),
 on every server. A change made by a
 Laravel application shows within `PERMISSION_CACHE_TTL` (5 minutes).
 
+## Teams
+
+With `PERMISSION_TEAMS=true` (Spatie's `permission.teams`), roles and their
+assignments belong to teams, for an application where one user is an
+admin in one tenant and an agent in another. Off by default: without it
+nothing below applies, and the tables keep their shape.
+
+Set the current team once the tenant is known, in a middleware before the
+`role:` and `permission:` middleware:
+
+```dart
+setPermissionsTeamId(tenant.id); // or the team model; Laravel's helper
+await user.assignRole('agent'); // given in this team
+await user.hasRole('agent'); // true in this team only
+getPermissionsTeamId(); // the current team
+```
+
+The team belongs to the request, job or command that set it, so
+concurrent requests never see each other's; a queued job sets its own, as
+in Laravel. Outside any of them, it is the isolate's. `Permission.setTeamId`
+and `Permission.teamId` are the same.
+
+- `Role.create('agent')` makes a role of the current team;
+  `Role.create('admin', global: true)` a global one (a null team), which
+  can be given in every team; `team:` names another team. A role is found
+  (`findByName`, `findById`, a name given to `assignRole`) only when it is
+  global or of the current team, and a name taken by either cannot be
+  created again, as in Spatie.
+- `assignRole`, `givePermissionTo` and their removals and syncs change the
+  current team's assignments only; without a team set they throw, and
+  checks hold nothing.
+- What a role grants (`role_has_permissions`) is the same in every team.
+- The cache keeps each model's roles per team.
+- `permission:create-role`, `permission:assign` and `permission:revoke`
+  take `--team=<key>`.
+
+The tables need the team column, `team_id` unless
+`PERMISSION_TEAM_FOREIGN_KEY` names another. `CreatePermissionTables`
+makes them in Spatie's teams shape while teams are on. For tables made
+without teams, add `AddPermissionTeamFields` after it, Spatie's
+`add_teams_fields` migration:
+
+```dart
+.withMigrations([
+  ...migrations,
+  const CreatePermissionTables(),
+  const AddPermissionTeamFields(),
+])
+```
+
+It does nothing while teams are off, or when the column is there already
+(tables made in the teams shape, or upgraded by Laravel). Otherwise the
+roles become global and the roles and permissions already given go to
+team `1`, as with Spatie's migration: move them with an `UPDATE` when your
+first team has another key. Each of `model_has_roles` and
+`model_has_permissions` is copied into a new table, since a primary key
+cannot be changed in place on every database.
+
 ## Configuration
 
 | Variable | Default | |
@@ -226,6 +284,8 @@ Laravel application shows within `PERMISSION_CACHE_TTL` (5 minutes).
 | `PERMISSION_SUPER_ADMIN_ROLE` | none | A role that passes every gate check |
 | `PERMISSION_DISPLAY_ROLE_IN_EXCEPTION` | `false` | Spatie's `display_role_in_exception` |
 | `PERMISSION_DISPLAY_PERMISSION_IN_EXCEPTION` | `false` | Spatie's `display_permission_in_exception` |
+| `PERMISSION_TEAMS` | `false` | Roles and their assignments belong to teams ([Teams](#teams)) |
+| `PERMISSION_TEAM_FOREIGN_KEY` | `team_id` | The team column |
 
 ## Commands
 
@@ -240,9 +300,9 @@ final List<CommandFactory> commands = [...permissionCommands];
 
 | Command | What it does |
 | :-- | :-- |
-| `permission:create-role <name> [--guard] [--permissions=a,b]` | Creates a role, and gives it permissions |
+| `permission:create-role <name> [--guard] [--permissions=a,b] [--team]` | Creates a role, and gives it permissions |
 | `permission:create-permission <name> [--guard]` | Creates a permission |
-| `permission:assign <id> <role> [--model] [--guard]`, `permission:revoke ...` | Gives or takes a role (`--model` is the stored type, `App\Models\User` by default) |
+| `permission:assign <id> <role> [--model] [--guard] [--team]`, `permission:revoke ...` | Gives or takes a role (`--model` is the stored type, `App\Models\User` by default) |
 | `permission:show [--guard]` | Roles against permissions |
 | `permission:cache-reset` | Forgets the cached roles and permissions |
 
@@ -250,8 +310,11 @@ final List<CommandFactory> commands = [...permissionCommands];
 
 `bench/interop/permission.sh` runs Laravel 12 with spatie/laravel-permission
 6 and Daravel on one database: Laravel migrates and assigns, Daravel reads
-it, Daravel assigns, Laravel reads it (`hasRole`, `can`). Teams
-(`permission.teams`) and UUID model keys are not supported yet.
+it, Daravel assigns, Laravel reads it (`hasRole`, `can`), on tables
+without teams. The teams tables are Spatie's shape and its rules (a role
+given in one team, global roles with a null team), so a Laravel
+application with `'teams' => true` shares them; the script does not run
+that variant yet. UUID model keys are not supported yet.
 
 ## Laravel equivalents
 

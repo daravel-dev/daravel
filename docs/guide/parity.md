@@ -182,6 +182,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Route::middleware('role:admin\|editor')` | `.middleware(['role:admin\|editor'])` | Also permission: and role_or_permission:, with Spatie's 403 messages. |
 | `php artisan permission:show` | `dartisan permission:show` |  |
 | `app(PermissionRegistrar::class)->forgetCachedPermissions()` | `await PermissionRegistrar.current.forgetCachedPermissions()` | **async** |
+| `setPermissionsTeamId($team->id)` | `setPermissionsTeamId(team.id)` | With PERMISSION_TEAMS=true (permission.teams); it belongs to the current request, job or command. |
+| `getPermissionsTeamId()` | `getPermissionsTeamId()` |  |
 
 ## Excel and CSV (daravel_excel)
 

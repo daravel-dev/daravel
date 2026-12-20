@@ -8,6 +8,12 @@ import 'wildcard.dart';
 /// A model's roles and permissions of one guard.
 typedef Access = ({Set<String> roles, Set<String> permissions});
 
+/// The team set in a request's or a job's scope ([Scope]), null included.
+final class _ScopedTeam {
+  const _ScopedTeam(this.id);
+  final Object? id;
+}
+
 /// Keeps every model's roles and permissions in this isolate's memory, so a
 /// check is a set lookup instead of a join per request.
 ///
@@ -42,6 +48,52 @@ final class PermissionRegistrar {
   /// The permission settings.
   final PermissionConfig config;
   final CacheRepository Function() _shared;
+
+  /// Whether roles and their assignments belong to teams
+  /// ([PermissionConfig.teams]).
+  bool get teams => config.teams;
+
+  /// The team column ([PermissionConfig.teamForeignKey]).
+  String get teamsKey => config.teamForeignKey;
+
+  /// The team of this isolate, set outside any request or job (a command).
+  Object? _isolateTeam;
+
+  /// Sets the current team (Spatie's `setPermissionsTeamId`): a team's key,
+  /// or the team [Model] itself, whose key is taken; null for none. Checks
+  /// and assignments then see the roles given in that team, and the global
+  /// roles (a null team) given in it.
+  ///
+  /// It belongs to the current request, job or command scope
+  /// ([Container.runScoped]), so concurrent requests and jobs never see
+  /// each other's (a queued job sets its own); outside any scope, to this
+  /// isolate. Set it in a middleware once the tenant is known, before the
+  /// `role:` and `permission:` middleware. Without
+  /// [PermissionConfig.teams] it changes nothing.
+  void setPermissionsTeamId(Object? id) {
+    final team = id is Model ? id.key : id;
+    final scope = Container.currentOrNull?.currentScope;
+    if (scope != null) {
+      scope.put<_ScopedTeam>(_ScopedTeam(team));
+    } else {
+      _isolateTeam = team;
+    }
+  }
+
+  /// The current team ([setPermissionsTeamId]); null when none is set.
+  Object? getPermissionsTeamId() {
+    final scoped = Container.currentOrNull?.currentScope?.get<_ScopedTeam>();
+    return scoped == null ? _isolateTeam : scoped.id;
+  }
+
+  /// The current team for a change of the pivots, which hold a team on
+  /// every row: a [StateError] when none is set.
+  Object assignmentTeam() =>
+      getPermissionsTeamId() ??
+      (throw StateError(
+        'PERMISSION_TEAMS is on: call setPermissionsTeamId with the team '
+        'before giving or taking roles and permissions.',
+      ));
 
   /// The registrar of the current application.
   static PermissionRegistrar get current =>
@@ -319,7 +371,8 @@ final class PermissionRegistrar {
   /// [type] / [id] for [guard].
   Future<Access> accessOf(String type, Object id, String guard) async {
     startGuardCheck(guard);
-    final key = '$type#$id#$guard';
+    final team = teams ? getPermissionsTeamId() : null;
+    final key = teams ? '$type#$id#$guard#$team' : '$type#$id#$guard';
     final version = await _version();
     final now = Clock.now();
     final cached = _local[key];
@@ -331,7 +384,7 @@ final class PermissionRegistrar {
       _local[key] = cached;
       return cached.access;
     }
-    final access = await _load(type, id, guard);
+    final access = await _load(type, id, guard, team);
     if (_local.length >= maxCachedModels) {
       // One entry per model ever checked on this isolate: bounded by
       // dropping what a newer version or the TTL has already retired, and
@@ -381,16 +434,20 @@ final class PermissionRegistrar {
     return names;
   }
 
-  static Future<Access> _load(String type, Object id, String guard) async {
-    final roles = await DB
+  Future<Access> _load(
+    String type,
+    Object id,
+    String guard,
+    Object? team,
+  ) async {
+    final roleQuery = DB
         .table('model_has_roles')
         .join('roles', 'roles.id', '=', 'model_has_roles.role_id')
         .where('model_has_roles.model_type', type)
         .where('model_has_roles.model_id', id)
         .where('roles.guard_name', guard)
-        .select(['roles.id', 'roles.name'])
-        .get();
-    final direct = await DB
+        .select(['roles.id', 'roles.name']);
+    final directQuery = DB
         .table('model_has_permissions')
         .join(
           'permissions',
@@ -401,8 +458,20 @@ final class PermissionRegistrar {
         .where('model_has_permissions.model_type', type)
         .where('model_has_permissions.model_id', id)
         .where('permissions.guard_name', guard)
-        .select(['permissions.name'])
-        .get();
+        .select(['permissions.name']);
+    if (teams) {
+      // As Spatie's relations: given in this team, and a role of this team
+      // or a global one. No team: none (every pivot row has one).
+      roleQuery
+        ..where('model_has_roles.$teamsKey', team)
+        ..whereNested(
+          (q) =>
+              q.whereNull('roles.$teamsKey').orWhere('roles.$teamsKey', team),
+        );
+      directQuery.where('model_has_permissions.$teamsKey', team);
+    }
+    final roles = await roleQuery.get();
+    final direct = await directQuery.get();
     final roleIds = [for (final row in roles) row['id']];
     final viaRoles = roleIds.isEmpty
         ? const <Map<String, Object?>>[]

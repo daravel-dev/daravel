@@ -174,6 +174,8 @@ sections:
       - { php: "Route::middleware('role:admin|editor')", dart: ".middleware(['role:admin|editor'])", symbol: RoleMiddleware, note: "Also permission: and role_or_permission:, with Spatie's 403 messages." }
       - { php: "php artisan permission:show", dart: "dartisan permission:show", symbol: PermissionShowCommand }
       - { php: "app(PermissionRegistrar::class)->forgetCachedPermissions()", dart: "await PermissionRegistrar.current.forgetCachedPermissions()", symbol: PermissionRegistrar.forgetCachedPermissions, async: true }
+      - { php: "setPermissionsTeamId($team->id)", dart: "setPermissionsTeamId(team.id)", symbol: setPermissionsTeamId, note: "With PERMISSION_TEAMS=true (permission.teams); it belongs to the current request, job or command." }
+      - { php: "getPermissionsTeamId()", dart: "getPermissionsTeamId()", symbol: getPermissionsTeamId }
   - name: Excel and CSV (daravel_excel)
     symbols:
       - { php: "class UsersExport implements FromQuery, WithHeadings, WithMapping", dart: "final class UsersExport implements FromQuery, WithHeadings, WithMapping", symbol: FromQuery, note: "Laravel Excel 3.1's concerns; a query is read a chunk at a time and the file streamed." }
