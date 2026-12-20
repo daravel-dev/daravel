@@ -1,4 +1,4 @@
-<!-- source: background.md sha256:87b3e4311c2e -->
+<!-- source: background.md sha256:b7c4d3b16fb3 -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -37,6 +37,11 @@ bersama.
 Di store `process`, lock yang diberikan coordinator setelah jawabannya
 timeout langsung dilepas alih-alih tertahan sampai TTL-nya habis, dan
 `lock.block` menganggap percobaan itu tidak berhasil lalu mencoba lagi.
+Di bawah `CancellationToken` yang dibatalkan (misalnya job antrean yang
+melewati `timeout`-nya), `lock.block` berhenti menunggu dalam sekitar 10 ms
+dengan `OperationCancelledException`, bukan pada timeout-nya sendiri, dan
+tidak mengambil lock: lock yang didapat saat token dibatalkan dilepas lagi.
+Callback yang sudah dijalankan lock dibiarkan selesai.
 `Cache.tags(['people', 'artists']).put(...)` memberi tag pada entri dan
 `Cache.tags(['people']).flush()` melupakannya, di store `memory` dan
 `process` serta dengan [Redis](redis.md#cache-tags), dengan key yang sama

@@ -39,6 +39,11 @@ give each its own `CACHE_PREFIX` on a shared table.
 On the `process` store, a lock the coordinator granted after its answer
 timed out is released at once rather than held until its TTL, and
 `lock.block` counts such a try as not acquired and tries again.
+Under a cancelled `CancellationToken` (a queued job past its `timeout`, for
+one), `lock.block` stops waiting within about 10 ms with
+`OperationCancelledException` instead of at its own timeout, and does not
+take the lock: one acquired as the token was cancelled is released again.
+A callback the lock already runs is left to finish.
 `Cache.tags(['people', 'artists']).put(...)` tags entries and
 `Cache.tags(['people']).flush()` forgets them, on the `memory` and
 `process` stores and with [Redis](redis.md#cache-tags), where the keys are

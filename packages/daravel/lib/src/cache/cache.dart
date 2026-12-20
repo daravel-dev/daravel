@@ -9,6 +9,7 @@ import '../database/database_manager.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/config.dart';
+import '../foundation/cancellation.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/shared_result.dart';
@@ -182,24 +183,57 @@ final class Lock {
   /// A try the coordinator did not answer in time counts as not acquired
   /// (the store has released whatever it may have taken), so a stalled
   /// coordinator ends in [LockTimeoutException] like a held lock.
+  ///
+  /// Under a [CancellationToken] that is cancelled, the wait ends within
+  /// about 10 ms with [OperationCancelledException], and the lock
+  /// is not taken: one acquired as the token was cancelled is given back.
+  /// A [callback] already running is left to finish.
   Future<T> block<T>(
     Duration timeout,
     FutureOr<T> Function() callback, {
     Duration interval = const Duration(milliseconds: 100),
   }) async {
+    final token = CancellationToken.current;
     // A Stopwatch: the wait is wall time, and neither a frozen `Clock` nor
     // a system clock change may stretch or cut it.
     final waited = Stopwatch()..start();
-    while (!await _tryAcquire()) {
+    while (true) {
+      token?.throwIfCancelled();
+      if (await _tryAcquire()) {
+        if (token != null && token.isCancelled) {
+          await release();
+          token.throwIfCancelled();
+        }
+        break;
+      }
       if (waited.elapsed >= timeout) {
         throw LockTimeoutException(name, timeout);
       }
-      await Future<void>.delayed(interval);
+      await _pause(interval, token);
     }
     try {
       return await callback();
     } finally {
       await release();
+    }
+  }
+
+  /// How often a wait under a token looks at it.
+  static const Duration _cancelPoll = Duration(milliseconds: 10);
+
+  /// Sleeps [interval], or under [token] until it is cancelled, whichever
+  /// comes first.
+  static Future<void> _pause(
+    Duration interval,
+    CancellationToken? token,
+  ) async {
+    if (token == null) {
+      return Future<void>.delayed(interval);
+    }
+    final slept = Stopwatch()..start();
+    while (!token.isCancelled && slept.elapsed < interval) {
+      final left = interval - slept.elapsed;
+      await Future<void>.delayed(left < _cancelPoll ? left : _cancelPoll);
     }
   }
 
