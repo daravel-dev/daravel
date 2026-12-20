@@ -407,6 +407,40 @@ A server in Docker or on the same host often uses the certificate MySQL or
 MariaDB generates on first start, which no CA signed: `require` connects to
 it, `verify-full` refuses it before the password is sent.
 
+#### MySQL without TLS: the server's public key
+
+Without TLS, MySQL 8's default `caching_sha2_password` sends the password
+encrypted to the server's RSA public key whenever the account's password
+is not in the server's cache yet: the first login after a restart, after
+`FLUSH PRIVILEGES` or after a password change. By default the driver asks
+the server for that key, as the `mysql` client's
+`--get-server-public-key` does. An active attacker on the network can hand
+over a key of their own and read the password. On a network you do not
+trust, use TLS, or pin the key:
+
+```dotenv
+DB_CONNECTION=mysql
+DB_SSLMODE=disable
+# The server's public_key.pem (in its data directory, or
+# SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key').
+DB_MYSQL_SERVER_PUBLIC_KEY=/etc/mysql/server-public-key.pem
+```
+
+| Setting | `DB_URL` | Meaning |
+| :-- | :-- | :-- |
+| `DB_MYSQL_SERVER_PUBLIC_KEY` | `?server_public_key=` | a PEM file with the server's RSA public key (`BEGIN PUBLIC KEY` or `BEGIN RSA PUBLIC KEY`), as PDO's `MYSQL_ATTR_SERVER_PUBLIC_KEY` and the `mysql` client's `--server-public-key-path`. The key is then never asked of the server |
+| `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` | `?public_key_retrieval=` | `false` never asks the server for its key; `true` allows it. Unset: allowed unless a key is pinned, as before |
+
+A file that cannot be read or holds no RSA public key, and a retrieval
+value that is not a boolean, are reported at boot for the default
+connection (`dartisan doctor` too), and when another connection is first
+used. The key covers `caching_sha2_password` only: the driver does not
+implement `sha256_password`. Over TLS the password goes through TLS and the
+key is not used. With retrieval off and no key, a login that needs the full
+password fails with `Auth plugin caching_sha2_password requires TLS, a
+pinned serverPublicKey, or allowPublicKeyRetrieval: true`. MariaDB does
+not use `caching_sha2_password`, so both settings change nothing there.
+
 ### Several databases at once
 
 The `DB_*` keys configure one database. Add others with their own settings

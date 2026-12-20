@@ -1,3 +1,5 @@
+import 'dart:io' show File, FileSystemException;
+
 import 'package:path/path.dart' as p;
 
 import '../foundation/config.dart';
@@ -6,6 +8,7 @@ import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/url_redaction.dart' as redact_url;
 import 'postgres_driver.dart';
+import 'rsa_public_key.dart';
 
 /// A single named connection (`config/database.php` parity).
 final class ConnectionConfig {
@@ -184,6 +187,8 @@ final class ConnectionConfig {
             final text => int.tryParse(text) ?? text,
           },
           'init_commands': ?query['init_commands'],
+          'server_public_key': ?query['server_public_key'],
+          'public_key_retrieval': ?query['public_key_retrieval'],
         },
       },
     );
@@ -272,6 +277,14 @@ final class DatabaseConfig implements ConfigSection {
           connection.options['statement_cache_size'],
           connection: db.defaultConnection,
         );
+        serverPublicKeyOption(
+          connection.options['server_public_key'],
+          connection: db.defaultConnection,
+        );
+        publicKeyRetrievalOption(
+          connection.options['public_key_retrieval'],
+          connection: db.defaultConnection,
+        );
       } on ConfigException catch (error) {
         return [ConfigIssue(ConfigIssueLevel.error, error.message)];
       }
@@ -343,6 +356,84 @@ final class DatabaseConfig implements ConfigSection {
       );
     }
     return size;
+  }
+
+  /// The `server_public_key` option of a MySQL connection
+  /// (`DB_MYSQL_SERVER_PUBLIC_KEY`, or `server_public_key` in `DB_URL`):
+  /// the path of a PEM file with the server's RSA public key, as PDO's
+  /// `MYSQL_ATTR_SERVER_PUBLIC_KEY` and the `mysql` client's
+  /// `--server-public-key-path`. Gives the file's text; null when it is
+  /// not set (null, empty or blank).
+  ///
+  /// A file that cannot be read, or that holds no RSA public key in PEM
+  /// (`BEGIN PUBLIC KEY`, as the server's `public_key.pem`, or
+  /// `BEGIN RSA PUBLIC KEY`), is a [ConfigException] naming [connection]
+  /// and the file: [check] reports it at boot for the default connection,
+  /// and the driver throws it when it is made for any other.
+  static String? serverPublicKeyOption(
+    Object? path, {
+    required String connection,
+  }) {
+    final file = path?.toString().trim() ?? '';
+    if (file.isEmpty) {
+      return null;
+    }
+    const setting = 'DB_MYSQL_SERVER_PUBLIC_KEY';
+    final String pem;
+    try {
+      pem = File(file).readAsStringSync();
+    } on FileSystemException catch (error) {
+      throw ConfigException(
+        '$setting (server_public_key of connection [$connection]) "$file" '
+        'cannot be read: ${error.osError?.message ?? error.message}.',
+      );
+    }
+    if (rsaPublicKeyProblem(pem) case final problem?) {
+      throw ConfigException(
+        '$setting (server_public_key of connection [$connection]) "$file" '
+        'is not an RSA public key in PEM ($problem); give the server\'s '
+        'public_key.pem (SHOW STATUS LIKE \'Caching_sha2_password_rsa_'
+        'public_key\').',
+      );
+    }
+    return pem;
+  }
+
+  /// The `public_key_retrieval` option of a MySQL connection
+  /// (`DB_MYSQL_PUBLIC_KEY_RETRIEVAL`, or `public_key_retrieval` in
+  /// `DB_URL`): whether, without TLS, the client may ask the server for
+  /// its RSA public key, as the `mysql` client's `--get-server-public-key`.
+  /// `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off` (any case); null
+  /// when it is not set (null, empty or blank), so the driver's default
+  /// applies. Anything else is a [ConfigException] naming [connection] and
+  /// the value, reported as [serverPublicKeyOption]'s.
+  static bool? publicKeyRetrievalOption(
+    Object? value, {
+    required String connection,
+  }) {
+    switch (value) {
+      case null:
+        return null;
+      case final bool flag:
+        return flag;
+      case 1:
+        return true;
+      case 0:
+        return false;
+      case final String text:
+        switch (text.trim().toLowerCase()) {
+          case '':
+            return null;
+          case 'true' || '1' || 'yes' || 'on':
+            return true;
+          case 'false' || '0' || 'no' || 'off':
+            return false;
+        }
+    }
+    throw ConfigException(
+      'DB_MYSQL_PUBLIC_KEY_RETRIEVAL (public_key_retrieval of connection '
+      '[$connection]) must be true or false, got "$value".',
+    );
   }
 
   /// The [defaultConnection] and every named connection.
@@ -432,6 +523,13 @@ final class DatabaseConfig implements ConfigSection {
             // Laravel's PDO::MYSQL_ATTR_INIT_COMMAND: statements, separated
             // by `;`, run on every new connection.
             'init_commands': env.maybeString('DB_INIT_COMMANDS'),
+            // Without TLS: the server's RSA public key (a PEM file) for
+            // caching_sha2_password, as PDO's MYSQL_ATTR_SERVER_PUBLIC_KEY,
+            // and whether the key may be asked of the server instead.
+            'server_public_key': env.maybeString('DB_MYSQL_SERVER_PUBLIC_KEY'),
+            'public_key_retrieval': env.maybeString(
+              'DB_MYSQL_PUBLIC_KEY_RETRIEVAL',
+            ),
           },
         ),
     };

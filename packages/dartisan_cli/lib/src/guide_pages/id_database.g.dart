@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:6dac368b43ea -->
+    r"""<!-- source: database.md sha256:4aa723ea8d5e -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -428,6 +428,42 @@ Server di Docker atau di host yang sama sering memakai sertifikat yang
 dibangkitkan MySQL atau MariaDB saat pertama kali jalan, yang tidak
 ditandatangani CA mana pun: `require` tersambung ke server itu,
 `verify-full` menolaknya sebelum password dikirim.
+
+#### MySQL tanpa TLS: public key server
+
+Tanpa TLS, `caching_sha2_password` (bawaan MySQL 8) mengirim password yang
+dienkripsi dengan RSA public key server setiap kali password akun belum
+ada di cache server: login pertama setelah restart, setelah
+`FLUSH PRIVILEGES`, atau setelah password diganti. Secara bawaan driver
+meminta key itu dari server, seperti `--get-server-public-key` pada client
+`mysql`. Penyerang aktif di jaringan bisa menyerahkan key miliknya sendiri
+dan membaca password. Di jaringan yang tidak Anda percayai, pakai TLS,
+atau pin key-nya:
+
+```dotenv
+DB_CONNECTION=mysql
+DB_SSLMODE=disable
+# public_key.pem milik server (di data directory-nya, atau
+# SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key').
+DB_MYSQL_SERVER_PUBLIC_KEY=/etc/mysql/server-public-key.pem
+```
+
+| Setelan | `DB_URL` | Arti |
+| :-- | :-- | :-- |
+| `DB_MYSQL_SERVER_PUBLIC_KEY` | `?server_public_key=` | file PEM berisi RSA public key server (`BEGIN PUBLIC KEY` atau `BEGIN RSA PUBLIC KEY`), seperti `MYSQL_ATTR_SERVER_PUBLIC_KEY` di PDO dan `--server-public-key-path` di client `mysql`. Key tidak pernah lagi diminta dari server |
+| `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` | `?public_key_retrieval=` | `false` tidak pernah meminta key dari server; `true` mengizinkannya. Tidak diisi: diizinkan kecuali ada key yang di-pin, seperti sebelumnya |
+
+File yang tidak bisa dibaca atau tidak berisi RSA public key, dan nilai
+retrieval yang bukan boolean, dilaporkan saat boot untuk koneksi default
+(juga oleh `dartisan doctor`), dan saat koneksi lain pertama kali dipakai.
+Key ini hanya berlaku untuk `caching_sha2_password`: driver tidak
+mengimplementasikan `sha256_password`. Lewat TLS, password dikirim lewat
+TLS dan key tidak dipakai. Dengan retrieval dimatikan dan tanpa key, login
+yang memerlukan password lengkap gagal dengan `Auth plugin
+caching_sha2_password requires TLS, a pinned serverPublicKey, or
+allowPublicKeyRetrieval: true`. MariaDB tidak memakai
+`caching_sha2_password`, jadi kedua setelan itu tidak mengubah apa pun di
+sana.
 
 ### Beberapa database sekaligus
 

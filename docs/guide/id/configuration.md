@@ -1,4 +1,4 @@
-<!-- source: configuration.md sha256:cfb76a3d0827 -->
+<!-- source: configuration.md sha256:dcd6bd1ec4c0 -->
 # Konfigurasi
 
 ## File environment
@@ -146,6 +146,7 @@ setelah boot.
 | `DB_INIT_COMMANDS` | tidak ada | Statement yang dipisahkan `;` yang dijalankan setiap koneksi MySQL atau MariaDB baru setelah pengaturan session, seperti `PDO::MYSQL_ATTR_INIT_COMMAND` di Laravel (`init_commands` di options koneksi atau `DB_URL`) ([Database](database.md)) |
 | `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, tidak diisi | Pool koneksi per isolate (kosong dengan `APP_ISOLATES=auto`, atau `auto`: disesuaikan untuk isolate, [Operasional](operations.md#koneksi-database)); TLS: `disable`, `require` (terenkripsi, tidak diperiksa), `verify-full` ([Database](database.md#tls-ke-server-database)) |
 | `DB_SSLROOTCERT` (MySQL juga `MYSQL_ATTR_SSL_CA`) | | Berkas CA yang menandatangani sertifikat server database; di MySQL dan MariaDB, bila diisi tanpa `DB_SSLMODE`, berarti `verify-full` |
+| `DB_MYSQL_SERVER_PUBLIC_KEY`, `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` | tidak ada, tidak diisi | MySQL tanpa TLS: berkas PEM berisi RSA public key server untuk `caching_sha2_password`, seperti `MYSQL_ATTR_SERVER_PUBLIC_KEY` di PDO, dan apakah key boleh diminta dari server sebagai gantinya (`false` tidak pernah; tidak diisi: kecuali ada key yang di-pin) ([Database](database.md#mysql-tanpa-tls-public-key-server)) |
 | `DB_SEARCH_PATH` (atau `DB_SCHEMA`) | dari server | Schema PostgreSQL pada setiap koneksi (`billing, hr, public`), `'search_path'` dari Laravel |
 | `DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT` | `10`, `30` | Detik yang boleh dipakai koneksi PostgreSQL atau MySQL untuk terbuka, dan sebuah statement untuk berjalan (`0` untuk tanpa batas; statement yang macet akan menahan koneksi pool-nya selamanya) |
 | `DB_STATEMENT_CACHE_SIZE` | `32` | Prepared statement yang disimpan setiap koneksi pool MySQL atau MariaDB; setiap koneksi dari setiap proses berbagi `max_prepared_stmt_count` milik server (default 16.382) ([Database](database.md#prepared-statement-di-mysql-dan-mariadb)) |

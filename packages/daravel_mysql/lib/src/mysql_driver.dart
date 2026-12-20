@@ -60,6 +60,8 @@ final class MySqlDriver
     this.verifyServerCertificate = true,
     this.securityContext,
     this.sslCa,
+    this.serverPublicKey,
+    this.allowPublicKeyRetrieval,
     this.collation = 'utf8mb4_unicode_ci',
     this.timeZone,
     this.connectTimeout = const Duration(seconds: 10),
@@ -97,8 +99,12 @@ final class MySqlDriver
   /// least 1 throws a [ConfigException]. `init_commands`
   /// (`DB_INIT_COMMANDS`, Laravel's `PDO::MYSQL_ATTR_INIT_COMMAND`) sets
   /// [initCommands]: a list of statements, or a string of statements
-  /// separated by `;`. The counters go to the application's metrics
-  /// ([metrics]) when an application is running.
+  /// separated by `;`. `server_public_key` (`DB_MYSQL_SERVER_PUBLIC_KEY`,
+  /// a PEM file) sets [serverPublicKey] and `public_key_retrieval`
+  /// (`DB_MYSQL_PUBLIC_KEY_RETRIEVAL`) sets [allowPublicKeyRetrieval]; a
+  /// file that holds no RSA public key, or a value that is not a boolean,
+  /// throws a [ConfigException]. The counters go to the application's
+  /// metrics ([metrics]) when an application is running.
   factory MySqlDriver.fromConfig(
     String name,
     ConnectionConfig connection, {
@@ -132,6 +138,14 @@ final class MySqlDriver
       secure: ssl.secure,
       verifyServerCertificate: ssl.verify,
       sslCa: ca,
+      serverPublicKey: DatabaseConfig.serverPublicKeyOption(
+        connection.options['server_public_key'],
+        connection: name,
+      ),
+      allowPublicKeyRetrieval: DatabaseConfig.publicKeyRetrievalOption(
+        connection.options['public_key_retrieval'],
+        connection: name,
+      ),
       onWarning: onWarning,
       collation:
           (connection.options['collation'] as String?) ?? 'utf8mb4_unicode_ci',
@@ -320,6 +334,38 @@ final class MySqlDriver
   /// (`DB_SSLROOTCERT`, `MYSQL_ATTR_SSL_CA`), trusted beside the system
   /// roots when [securityContext] is null.
   final String? sslCa;
+
+  /// The server's RSA public key, in PEM, that `caching_sha2_password`
+  /// encrypts the password to over a connection without TLS
+  /// (`DB_MYSQL_SERVER_PUBLIC_KEY`, as PDO's `MYSQL_ATTR_SERVER_PUBLIC_KEY`
+  /// and the `mysql` client's `--server-public-key-path`). MySQL 8 asks
+  /// for the password that way when the account's password is not in its
+  /// cache yet: the first login after a restart, `FLUSH PRIVILEGES` or a
+  /// password change. With it, the key is never asked of the server, where
+  /// an active attacker could hand over their own and read the password.
+  ///
+  /// It covers `caching_sha2_password` only, MySQL 8's default: the client
+  /// does not implement `sha256_password`. Over TLS the password goes
+  /// through the TLS connection and the key is not used.
+  final String? serverPublicKey;
+
+  /// Over a connection without TLS, whether the client may ask the server
+  /// for its RSA public key when `caching_sha2_password` wants the full
+  /// password ([serverPublicKey] says when), as the `mysql` client's
+  /// `--get-server-public-key` (`DB_MYSQL_PUBLIC_KEY_RETRIEVAL`).
+  ///
+  /// `null`, the default: yes unless [serverPublicKey] is set, so such
+  /// logins work as before. A key asked of the server is open to an active
+  /// attacker, who can read the password: on a network you do not trust,
+  /// use TLS or [serverPublicKey]. `false` refuses those logins instead
+  /// (MySQL 8 then needs the password cached by a login over TLS or a
+  /// socket first).
+  final bool? allowPublicKeyRetrieval;
+
+  /// Whether the pool may ask the server for its RSA public key: only
+  /// without TLS, and as [allowPublicKeyRetrieval] says.
+  bool get retrievesServerPublicKey =>
+      !secure && (allowPublicKeyRetrieval ?? serverPublicKey == null);
 
   /// How `DB_SSLMODE` (any case, `-` or `_`) and a CA map to TLS, the same
   /// as the PostgreSQL driver and libpq, with MySQL's `--ssl-mode` names:
@@ -920,7 +966,8 @@ final class MySqlDriver
       securityContext: tlsContext(),
       collation: collation,
       timeoutMs: connectTimeout.inMilliseconds,
-      allowPublicKeyRetrieval: !secure,
+      allowPublicKeyRetrieval: retrievesServerPublicKey,
+      serverPublicKey: serverPublicKey,
       timeZone: sessionTimeZone,
       onConnectionOpen: _configure,
       autoPreparedStatementCacheCapacity: statementCacheSize,
