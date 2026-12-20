@@ -113,7 +113,9 @@ unchanged.
 | `PULSE_PARITY_DRIFT_THRESHOLD` | `5` | Drifts of one route in the period from which the Shadow parity drift card marks it; Daravel's own |
 | `PULSE_SLOW_JOBS_THRESHOLD` | `1000` | Milliseconds from which a job is listed |
 | `PULSE_QUEUES` | `default` | Queues of the default connection whose size is shown |
-| `PULSE_PUBLISH_SECONDS` | `5` | How often a worker sends its report, under a supervisor |
+| `PULSE_PUBLISH_SECONDS` | `5` | How often a worker sends its report, under a supervisor, or writes to the database storage |
+| `PULSE_STORAGE_DRIVER` | `process` | `database`: every server writes to the tables of `CreatePulseTables` (below) |
+| `PULSE_DB_CONNECTION` | the default | The connection of the `database` storage |
 
 The threshold keys are Laravel Pulse's, so one `.env` serves both.
 
@@ -127,11 +129,43 @@ bounded however busy the server is.
 With `APP_ISOLATES` above 1, an isolate that recorded something sends its
 report to the coordinator a few seconds later (`PULSE_PUBLISH_SECONDS`), and
 the isolate answering the dashboard merges every worker's latest report
-with its own. A worker that crashes takes its report with it. Data lives in
-the process: a restart starts from zero, and two servers behind a load
-balancer each show their own. For history across restarts and servers,
-export `/metrics` to Prometheus ([Operations](operations.md)).
+with its own. A worker that crashes takes its report with it. By default
+data lives in the process: a restart starts from zero, and two servers
+behind a load balancer each show their own.
 
-Laravel Pulse stores its data in `pulse_*` tables; Daravel's is not
-compatible with them, so a Laravel application sharing the database keeps
-its own dashboard.
+### Every server, across restarts
+
+With `PULSE_STORAGE_DRIVER=database` the data goes to the database, so that
+the dashboard of any server shows every server and a restart keeps the
+day's history. List the tables' migration:
+
+```dart
+.withPulse()
+.withMigrations([...migrations, const CreatePulseTables()])
+```
+
+```dotenv
+PULSE_STORAGE_DRIVER=database
+# PULSE_DB_CONNECTION=pulse   (another connection; the default otherwise)
+```
+
+Each isolate of each server writes what it recorded a few seconds after
+recording something (`PULSE_PUBLISH_SECONDS`, one transaction, none while
+idle), once more when the application stops, and before its dashboard
+reads. It writes its own rows only (its minutes and ten-minute buckets,
+each whole), so servers never wait on each other, and an older write that
+arrives late changes nothing. Rows older than a day are removed as they
+write. A server dies with what it recorded since its last write, a few
+seconds at most. Each isolate is named after its server: the host name,
+then the isolate (`web-1/daravel-worker-2`); the Workers card lists the
+ones that wrote in the last two minutes, and what the others recorded
+still counts. Pulse's own queries are not listed as the application's.
+
+The tables are `daravel_pulse_workers`, `daravel_pulse_minutes` and
+`daravel_pulse_entries`. Laravel Pulse stores its data in `pulse_*` tables
+of another shape; the names keep apart, so a Laravel application sharing
+the database keeps its own dashboard. Laravel's `PULSE_INGEST_DRIVER=redis`
+and `pulse:work` are not needed here: each isolate already gathers its
+requests in memory and writes them in one batch every few seconds, where
+Laravel writes on every request. For metrics beyond a day, export
+`/metrics` to Prometheus ([Operations](operations.md)).

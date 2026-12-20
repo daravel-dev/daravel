@@ -1,4 +1,4 @@
-<!-- source: pulse.md sha256:06e2f2beb9c8 -->
+<!-- source: pulse.md sha256:df8e40b5a700 -->
 # Pulse
 
 `daravel_pulse` menyajikan sebuah dashboard, dari aplikasi Anda, tentang apa
@@ -116,7 +116,9 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 | `PULSE_PARITY_DRIFT_THRESHOLD` | `5` | Jumlah drift satu route dalam periode, mulai dari mana kartu Shadow parity drift menandainya; khusus Daravel |
 | `PULSE_SLOW_JOBS_THRESHOLD` | `1000` | Milidetik mulai sebuah job dicatat |
 | `PULSE_QUEUES` | `default` | Queue di koneksi default yang ukurannya ditampilkan |
-| `PULSE_PUBLISH_SECONDS` | `5` | Seberapa sering worker mengirim laporannya, di bawah supervisor |
+| `PULSE_PUBLISH_SECONDS` | `5` | Seberapa sering worker mengirim laporannya, di bawah supervisor, atau menulis ke storage database |
+| `PULSE_STORAGE_DRIVER` | `process` | `database`: setiap server menulis ke tabel `CreatePulseTables` (lihat di bawah) |
+| `PULSE_DB_CONNECTION` | koneksi default | Koneksi untuk storage `database` |
 
 Key threshold sama dengan Laravel Pulse, jadi satu `.env` melayani keduanya.
 
@@ -132,11 +134,45 @@ Dengan `APP_ISOLATES` di atas 1, isolate yang mencatat sesuatu mengirim
 laporannya ke coordinator beberapa detik kemudian (`PULSE_PUBLISH_SECONDS`),
 dan isolate yang menjawab dashboard menggabungkan laporan terakhir setiap
 worker dengan laporannya sendiri. Worker yang crash membawa laporannya
-pergi. Data hidup di dalam proses: restart dimulai dari nol, dan dua server
-di belakang load balancer masing-masing menampilkan datanya sendiri. Untuk
-riwayat lintas restart dan lintas server, ekspor `/metrics` ke Prometheus
-([Operasional](operations.md)).
+pergi. Secara default data hidup di dalam proses: restart dimulai dari nol,
+dan dua server di belakang load balancer masing-masing menampilkan datanya
+sendiri.
 
-Laravel Pulse menyimpan datanya di tabel `pulse_*`; data Daravel tidak
-kompatibel dengan tabel itu, jadi aplikasi Laravel yang berbagi database
-tetap memakai dashboard-nya sendiri.
+### Semua server, lintas restart
+
+Dengan `PULSE_STORAGE_DRIVER=database` data disimpan di database, sehingga
+dashboard server mana pun menampilkan semua server dan restart tetap
+menyimpan riwayat hari itu. Daftarkan migration tabelnya:
+
+```dart
+.withPulse()
+.withMigrations([...migrations, const CreatePulseTables()])
+```
+
+```dotenv
+PULSE_STORAGE_DRIVER=database
+# PULSE_DB_CONNECTION=pulse   (koneksi lain; selain itu koneksi default)
+```
+
+Setiap isolate di setiap server menulis apa yang dicatatnya beberapa detik
+setelah mencatat sesuatu (`PULSE_PUBLISH_SECONDS`, satu transaksi, tidak ada
+saat menganggur), sekali lagi saat aplikasi berhenti, dan sebelum
+dashboard-nya membaca. Isolate hanya menulis baris miliknya sendiri (menit
+dan bucket sepuluh menitnya, masing-masing utuh), sehingga server tidak
+pernah saling menunggu, dan tulisan lama yang datang terlambat tidak
+mengubah apa pun. Baris yang lebih tua dari sehari dihapus sambil menulis.
+Server yang mati membawa apa yang dicatatnya sejak tulisan terakhirnya,
+paling lama beberapa detik. Setiap isolate dinamai menurut server-nya: nama
+host, lalu isolate (`web-1/daravel-worker-2`); kartu Workers menampilkan yang
+menulis dalam dua menit terakhir, dan catatan yang lain tetap dihitung.
+Query Pulse sendiri tidak dicatat sebagai query aplikasi.
+
+Tabelnya adalah `daravel_pulse_workers`, `daravel_pulse_minutes`, dan
+`daravel_pulse_entries`. Laravel Pulse menyimpan datanya di tabel `pulse_*`
+dengan bentuk lain; namanya terpisah, jadi aplikasi Laravel yang berbagi
+database tetap memakai dashboard-nya sendiri. `PULSE_INGEST_DRIVER=redis`
+dan `pulse:work` dari Laravel tidak diperlukan di sini: setiap isolate
+sudah mengumpulkan request-nya di memori dan menulisnya dalam satu batch
+setiap beberapa detik, sedangkan Laravel menulis di setiap request. Untuk
+metrik lebih dari sehari, ekspor `/metrics` ke Prometheus
+([Operasional](operations.md)).

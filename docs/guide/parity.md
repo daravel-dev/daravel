@@ -208,7 +208,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 
 | Laravel | Daravel | Notes |
 | :-- | :-- | :-- |
-| `composer require laravel/pulse (/pulse)` | `.withPulse()` | Kept in memory by each isolate and merged through the coordinator, not in pulse_* tables; open in APP_ENV=local only, as laravel/pulse. |
+| `composer require laravel/pulse (/pulse)` | `.withPulse()` | Kept in memory by each isolate and merged through the coordinator; PULSE_STORAGE_DRIVER=database writes every server to daravel_pulse_* tables (CreatePulseTables), not Laravel's pulse_*; open in APP_ENV=local only, as laravel/pulse. |
 | `Gate::define('viewPulse', fn ($user) => ...)` | `Gate.define('viewPulse', (user, _) => ...)` | Decides outside APP_ENV=local, as laravel/pulse's Authorize middleware. Pulse.auth((request) => ...) is a Daravel addition (Laravel Pulse has only the gate), for applications without sessions. |
 | `PULSE_SLOW_QUERIES_THRESHOLD, PULSE_SLOW_REQUESTS_THRESHOLD, PULSE_SLOW_JOBS_THRESHOLD` | `the same .env keys` |  |
 | `DB::transaction($fn, attempts: 5)` | `DB.transaction(fn, attempts: 5), with jitter between retries` |  |

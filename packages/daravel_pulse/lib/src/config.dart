@@ -15,10 +15,17 @@ final class PulseConfig implements ConfigSection {
     this.queryStormThreshold = 25,
     this.poolWaitThreshold = const Duration(milliseconds: 20),
     this.parityDriftThreshold = 5,
+    this.storage = 'process',
+    this.storageConnection,
   });
+
+  /// The values of [storage].
+  static const List<String> storageDrivers = ['process', 'database'];
 
   /// The settings in `PULSE_*`.
   factory PulseConfig.fromEnv(Env env) => PulseConfig(
+    storage: _storage(env.string('PULSE_STORAGE_DRIVER', 'process')),
+    storageConnection: env.maybeString('PULSE_DB_CONNECTION'),
     enabled: env.boolean('PULSE_ENABLED', true),
     path: env.string('PULSE_PATH', '/pulse'),
     slowRequestThreshold: Duration(
@@ -41,6 +48,30 @@ final class PulseConfig implements ConfigSection {
       seconds: env.integer('PULSE_PUBLISH_SECONDS', 5).clamp(1, 60),
     ),
   );
+
+  static String _storage(String value) {
+    final driver = value.trim().toLowerCase();
+    if (driver.isEmpty) {
+      return 'process';
+    }
+    if (!storageDrivers.contains(driver)) {
+      throw ConfigException(
+        'PULSE_STORAGE_DRIVER must be process or database, got "$value".',
+      );
+    }
+    return driver;
+  }
+
+  /// Where the recorded data is kept (`PULSE_STORAGE_DRIVER`): `process`,
+  /// the default, in each process, merged across its worker isolates and
+  /// lost on a restart; `database`, in the tables of `CreatePulseTables`,
+  /// written by every server, so that any dashboard shows them all and a
+  /// restart keeps the history.
+  final String storage;
+
+  /// The connection of the `database` storage (`PULSE_DB_CONNECTION`, as
+  /// Laravel Pulse's); the default connection when null.
+  final String? storageConnection;
 
   /// `false` records nothing and answers 404 on every route
   /// (`PULSE_ENABLED`).
@@ -101,5 +132,7 @@ final class PulseConfig implements ConfigSection {
     'query_storm_threshold': queryStormThreshold,
     'pool_wait_threshold_ms': poolWaitThreshold.inMilliseconds,
     'parity_drift_threshold': parityDriftThreshold,
+    'storage': storage,
+    'storage_connection': storageConnection,
   };
 }

@@ -191,7 +191,7 @@ sections:
       - { php: "LogViewer::auth(fn ($request) => ...) / Gate::define('viewLogViewer', ...)", dart: "LogViewer.auth((request) => ...) / Gate.define('viewLogViewer', ...)", symbol: LogViewer.auth, note: "Unlike opcodesio/log-viewer, an environment other than local with neither is closed (staging too)." }
   - name: Pulse (daravel_pulse)
     symbols:
-      - { php: "composer require laravel/pulse (/pulse)", dart: ".withPulse()", symbol: PulseApplicationBuilder.withPulse, note: "Kept in memory by each isolate and merged through the coordinator, not in pulse_* tables; open in APP_ENV=local only, as laravel/pulse." }
+      - { php: "composer require laravel/pulse (/pulse)", dart: ".withPulse()", symbol: PulseApplicationBuilder.withPulse, note: "Kept in memory by each isolate and merged through the coordinator; PULSE_STORAGE_DRIVER=database writes every server to daravel_pulse_* tables (CreatePulseTables), not Laravel's pulse_*; open in APP_ENV=local only, as laravel/pulse." }
       - { php: "Gate::define('viewPulse', fn ($user) => ...)", dart: "Gate.define('viewPulse', (user, _) => ...)", symbol: Pulse.auth, note: "Decides outside APP_ENV=local, as laravel/pulse's Authorize middleware. Pulse.auth((request) => ...) is a Daravel addition (Laravel Pulse has only the gate), for applications without sessions." }
       - { php: "PULSE_SLOW_QUERIES_THRESHOLD, PULSE_SLOW_REQUESTS_THRESHOLD, PULSE_SLOW_JOBS_THRESHOLD", dart: "the same .env keys", symbol: PulseConfig.fromEnv }
       - { php: "DB::transaction($fn, attempts: 5)", dart: "DB.transaction(fn, attempts: 5), with jitter between retries", symbol: DatabaseManager.retryDelay }

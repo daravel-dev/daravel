@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
 import 'recorder.dart';
+import 'storage.dart';
 import 'ui.dart';
 
 /// `withPulse()` on the application builder.
@@ -19,9 +22,21 @@ extension PulseApplicationBuilder on ApplicationBuilder {
   /// runs before that decision: without it, the `web` group when the
   /// application registers it (the session and its user), else none.
   /// Middleware the application does not register is a ConfigException.
+  ///
+  /// With `PULSE_STORAGE_DRIVER=database` the data goes to the tables of
+  /// [CreatePulseTables] (list it in the migrations): every isolate of
+  /// every server writes what it recorded every `PULSE_PUBLISH_SECONDS`,
+  /// and once more when the application stops.
   ApplicationBuilder withPulse({String? path, List<Object>? middleware}) =>
       withConfig<PulseConfig>(PulseConfig.fromEnv)
-          .withProviders([_PulseProvider(path, middleware)]);
+          .withProviders([_PulseProvider(path, middleware)])
+          .withShutdown((container) async {
+            final storage = container.resolved<PulseStorage>();
+            final recorder = container.resolved<PulseRecorder>();
+            if (storage != null && recorder != null) {
+              await Pulse._write(container, recorder, storage);
+            }
+          });
 }
 
 final class _PulseProvider extends ServiceProvider {
@@ -33,8 +48,23 @@ final class _PulseProvider extends ServiceProvider {
   void boot(Container container) {
     final config = container.make<ConfigRepository>().section<PulseConfig>();
     final base = _trim(path ?? config.path);
-    final recorder = PulseRecorder();
+    final database = config.enabled && config.storage == 'database';
+    // In a shared store, each isolate is named after its server too.
+    final recorder = PulseRecorder(
+      worker: database
+          ? '${Platform.localHostname}/'
+                '${Isolate.current.debugName ?? Isolate.current.hashCode}'
+          : null,
+    );
     container.instance<PulseRecorder>(recorder);
+    if (database) {
+      container.instance<PulseStorage>(
+        DatabasePulseStorage(
+          container.make<DatabaseManager>(),
+          connection: config.storageConnection,
+        ),
+      );
+    }
     if (config.enabled) {
       Pulse._record(container, recorder, config, base);
     }
@@ -85,6 +115,10 @@ abstract final class Pulse {
       }
     });
     container.make<DatabaseManager>().listen((QueryExecuted query) {
+      if (DatabasePulseStorage.writing) {
+        // Pulse's own storage: not the application's queries.
+        return;
+      }
       if (query.time >= config.slowQueryThreshold) {
         recorder.recordQuery(query.sql, query.connectionName, query.time);
       }
@@ -116,7 +150,20 @@ abstract final class Pulse {
         ),
       );
     final channel = container.make<CoordinatorChannel>();
-    if (channel.isRemote) {
+    if (container.tryMake<PulseStorage>() case final storage?) {
+      // Each isolate writes what it recorded a few seconds after recording
+      // something; one timer at a time, none when idle. The timer is not
+      // the request's: it outlives it.
+      Timer? pending;
+      recorder.onRecord = () {
+        pending ??= Zone.root.run(
+          () => Timer(config.publishEvery, () {
+            pending = null;
+            _write(container, recorder, storage).ignore();
+          }),
+        );
+      };
+    } else if (channel.isRemote) {
       // Under a supervisor each worker sends its report a few seconds
       // after recording something; one timer at a time, none when idle.
       final reports = WorkerReports(channel, worker: recorder.worker);
@@ -127,6 +174,24 @@ abstract final class Pulse {
           reports.publish(topic, recorder.report()).ignore();
         });
       };
+    }
+  }
+
+  /// Writes what [recorder] recorded since its last write to [storage];
+  /// after a failure it is written with the next.
+  static Future<void> _write(
+    Container container,
+    PulseRecorder recorder,
+    PulseStorage storage,
+  ) async {
+    final changes = recorder.takeChanges();
+    try {
+      await storage.store(changes);
+    } on Object catch (error) {
+      recorder.giveBack(changes);
+      container.tryMake<Logger>()?.warning(
+        'Pulse could not write to its storage: $error',
+      );
     }
   }
 
@@ -211,10 +276,27 @@ abstract final class Pulse {
         PulseSnapshot.windows['1h']!;
     final now = Clock.now();
     final snapshot = PulseSnapshot.build(
-      await reports(container),
+      await reports(container, window: window),
       window: window,
       now: now,
     );
+    if (container.tryMake<PulseStorage>() != null) {
+      // From a shared store: the servers that are running, not every one
+      // that wrote in the window.
+      final live = now
+          .subtract(
+            _config.publishEvery * 3 > const Duration(minutes: 2)
+                ? _config.publishEvery * 3
+                : const Duration(minutes: 2),
+          )
+          .millisecondsSinceEpoch;
+      snapshot['workers'] = [
+        for (final worker in snapshot['workers']! as List<Object?>)
+          if (((worker! as Map<String, Object?>)['reported_at'] as int? ?? 0) >=
+              live)
+            worker,
+      ];
+    }
     snapshot['queues'] = await _queues(container);
     // daravel_horizon's dashboard, when the application has one: the
     // Queues card links to it (no dependency on the package).
@@ -235,9 +317,20 @@ abstract final class Pulse {
   }
 
   /// The reports of every isolate: this one's, fresh, and under a
-  /// supervisor the latest the others sent to the coordinator.
-  static Future<List<Map<String, Object?>>> reports(Container container) async {
+  /// supervisor the latest the others sent to the coordinator. With a
+  /// [PulseStorage], those of every server that wrote in the [window]
+  /// (a day when null), this isolate's written first.
+  static Future<List<Map<String, Object?>>> reports(
+    Container container, {
+    Duration? window,
+  }) async {
     final recorder = container.make<PulseRecorder>();
+    if (container.tryMake<PulseStorage>() case final storage?) {
+      await _write(container, recorder, storage);
+      return storage.reports(
+        from: Clock.now().subtract(window ?? PulseRecorder.retention),
+      );
+    }
     final own = recorder.report();
     final channel = container.make<CoordinatorChannel>();
     if (!channel.isRemote) {

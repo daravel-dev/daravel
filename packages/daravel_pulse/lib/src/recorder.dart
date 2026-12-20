@@ -1,6 +1,7 @@
 import 'dart:collection';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:daravel/daravel.dart';
 
@@ -13,7 +14,16 @@ final class PulseRecorder {
   /// A recorder keeping [maxGroups] groups per card.
   PulseRecorder({this.maxGroups = 50, String? worker})
     : worker =
-          worker ?? Isolate.current.debugName ?? '${Isolate.current.hashCode}';
+          worker ?? Isolate.current.debugName ?? '${Isolate.current.hashCode}' {
+    instance = '${this.worker}#${_token()}';
+  }
+
+  static final math.Random _random = math.Random.secure();
+
+  static String _token() =>
+      [for (var i = 0; i < 4; i++) _random.nextInt(256).toRadixString(16)]
+          .map((byte) => byte.padLeft(2, '0'))
+          .join();
 
   /// How long recorded data is kept.
   static const Duration retention = Duration(hours: 24);
@@ -37,6 +47,14 @@ final class PulseRecorder {
 
   /// This isolate's name (`daravel-worker-N` under a supervisor).
   final String worker;
+
+  /// This recorder among every one that writes to the same storage:
+  /// [worker] and a random token, so that two servers, or a server before
+  /// and after a restart, never write over each other.
+  late final String instance;
+
+  final Set<int> _changedMinutes = <int>{};
+  final Set<int> _changedBuckets = <int>{};
 
   /// When recording started.
   final DateTime startedAt = Clock.now();
@@ -90,6 +108,7 @@ final class PulseRecorder {
       });
     }
     minute[3] += duration.inMicroseconds;
+    _changedMinutes.add(now.millisecondsSinceEpoch ~/ 60000);
     _recorded(now);
   }
 
@@ -194,6 +213,41 @@ final class PulseRecorder {
     _recorded(now);
   }
 
+  /// What changed since the last call, for a [PulseStorage]: the report's
+  /// fields ([report]) and [instance], with only the minutes and the
+  /// buckets recorded into since then, each whole (the totals so far, so
+  /// that writing one again changes nothing).
+  Map<String, Object?> takeChanges() {
+    final all = report();
+    final minutes = Set.of(_changedMinutes);
+    final buckets = Set.of(_changedBuckets);
+    _changedMinutes.clear();
+    _changedBuckets.clear();
+    return {
+      ...all,
+      'instance': instance,
+      'minutes': [
+        for (final row in all['minutes']! as List<Object?>)
+          if (minutes.contains((row! as List<Object?>).first)) row,
+      ],
+      'buckets': [
+        for (final bucket in all['buckets']! as List<Object?>)
+          if (buckets.contains((bucket! as Map<String, Object?>)['at'])) bucket,
+      ],
+    };
+  }
+
+  /// Marks what [changes] ([takeChanges]) held as changed again, after a
+  /// write of it failed: the next [takeChanges] has it.
+  void giveBack(Map<String, Object?> changes) {
+    for (final row in changes['minutes']! as List<Object?>) {
+      _changedMinutes.add((row! as List<Object?>).first! as int);
+    }
+    for (final bucket in changes['buckets']! as List<Object?>) {
+      _changedBuckets.add((bucket! as Map<String, Object?>)['at']! as int);
+    }
+  }
+
   /// What this isolate recorded, as sendable data for
   /// [PulseSnapshot.build] (and the coordinator, under a supervisor).
   Map<String, Object?> report() {
@@ -228,6 +282,7 @@ final class PulseRecorder {
   ) {
     final ms = now.millisecondsSinceEpoch;
     final start = ms - ms % bucket.inMilliseconds;
+    _changedBuckets.add(start);
     final groups = _buckets
         .putIfAbsent(start, () => {})
         .putIfAbsent(kind, () => {});
