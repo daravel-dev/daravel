@@ -1,4 +1,3 @@
-<!-- source: mcp.md sha256:a1f1b221ea94 -->
 # Server MCP (daravel_mcp)
 
 [Model Context Protocol](https://modelcontextprotocol.io) memungkinkan

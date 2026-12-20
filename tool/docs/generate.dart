@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:yaml/yaml.dart';
@@ -14,6 +15,8 @@ import 'site.dart';
 /// dart run tool/docs/generate.dart                 # refresh docs/guide, build build/site
 /// dart run tool/docs/generate.dart --check         # CI: fail when docs/guide is stale
 /// dart run tool/docs/generate.dart --version=main --keep   # add a version to build/site
+/// dart run tool/docs/generate.dart --stamp=id/routing.md   # a translation is up to date
+/// dart run tool/docs/generate.dart --carry-stamps  # move stamps of before #873, then refresh
 /// ```
 ///
 /// 1. Renders `docs/guide/parity.md` from `parity.yaml` (side-by-side
@@ -55,6 +58,14 @@ void main(List<String> args) {
   if (stamp != null) {
     stdout.writeln(stampTranslation(guide, stamp));
     return;
+  }
+  // `--carry-stamps`: a branch of before #873, with main merged into it,
+  // gets its translations' stamps moved to their companion files; the
+  // generated files are refreshed below.
+  if (args.contains('--carry-stamps')) {
+    for (final line in carryStamps(guide, englishAt: _gitShow)) {
+      stdout.writeln(line);
+    }
   }
   final changed = <String>[];
 
@@ -228,6 +239,19 @@ void main(List<String> args) {
     'Updated ${changed.length} guide file(s); built $pages pages of '
     '$version in ${out.path}.',
   );
+}
+
+/// [path] at the commit [ref] names, or null when there is none.
+String? _gitShow(String ref, String path) {
+  try {
+    final result = Process.runSync('git', [
+      'show',
+      '$ref:$path',
+    ], stdoutEncoding: utf8);
+    return result.exitCode == 0 ? result.stdout as String : null;
+  } on ProcessException {
+    return null;
+  }
 }
 
 String _releaseVersion() =>

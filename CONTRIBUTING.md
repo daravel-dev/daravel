@@ -179,16 +179,34 @@ out of the history comes second.
   daravel.dev) follow [docs/contributing/examples.md](docs/contributing/examples.md):
   Laravel's names, Daravel's typed APIs, code that compiles. That page also
   says which test each kind of example comes from.
-- **Translations** (`docs/guide/id/`) start with the hash of the English
-  page they follow (`<!-- source: routing.md sha256:... -->`). When you change
-  an English page that has a translation, `generate.dart --check` fails until
-  the translation is updated (same headings and code blocks) and stamped
-  again with `dart run tool/docs/generate.dart --stamp=id/routing.md`. If you
-  cannot write the Indonesian text, say so in the pull request. Changes to
-  generated code samples do not count. Pages without a translation are only
-  listed, and the site shows them in English with a notice. `README.id.md`
-  files (the repository's and each package's) follow their `README.md`
-  the same way: `--stamp=packages/daravel/README.id.md`.
+- **Translations** (`docs/guide/id/`) are stamped against the English page
+  they follow in a companion file, `docs/guide/id/.stamps/<page>.sha256`:
+  one hash per line of the English page as it was when the translation was
+  last brought up to date (generated samples and the release number left
+  out). When you change an English page that has a translation,
+  `generate.dart --check` fails, naming the first English line and section
+  that changed, until the translation is updated (same headings and code
+  blocks) and stamped again with
+  `dart run tool/docs/generate.dart --stamp=id/routing.md`. Only `--stamp`
+  writes a stamp: it says you checked the translation. Commit the companion
+  file with the page. Because the stamp is line by line, two pull requests
+  that change different sections of one page and of its translation merge
+  without a conflict; the same line changed on both sides still conflicts.
+  If you cannot write the Indonesian text, say so in the pull request.
+  Changes to generated code samples do not count. Pages without a
+  translation are only listed, and the site shows them in English with a
+  notice. `README.id.md` files (the repository's and each package's) keep
+  their stamp on their first line (`<!-- source: README.md sha256:... -->`)
+  and follow their `README.md` the same way:
+  `--stamp=packages/daravel/README.id.md`.
+- **A branch from before the companion stamps** (#873), whose
+  translations still begin with `<!-- source: page.md sha256:... -->`:
+  merge main into it, then run
+  `dart run tool/docs/generate.dart --carry-stamps`. It resolves conflicts
+  that are about that first line only, moves each stamp that was up to date
+  on your branch to its companion file, and refreshes the generated files.
+  It lists what it did: a translation it names as stale, or a conflict
+  beyond the stamp, is yours to finish.
 - **Domain time** reads `Clock.now()` so tests can freeze it.
 - **Security fixes** get a regression test in
   `packages/daravel/test/security`; report vulnerabilities privately as

@@ -1,4 +1,3 @@
-<!-- source: sessions.md sha256:e3cbf1cffca1 -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id

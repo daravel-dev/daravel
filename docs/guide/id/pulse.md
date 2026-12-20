@@ -1,4 +1,3 @@
-<!-- source: pulse.md sha256:06e2f2beb9c8 -->
 # Pulse
 
 `daravel_pulse` menyajikan sebuah dashboard, dari aplikasi Anda, tentang apa

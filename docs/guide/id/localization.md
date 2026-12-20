@@ -1,4 +1,3 @@
-<!-- source: localization.md sha256:95650970f184 -->
 # Lokalisasi
 
 Terjemahan bekerja seperti di Laravel: baris ber-key dengan locale fallback,

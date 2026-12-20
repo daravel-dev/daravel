@@ -1,4 +1,3 @@
-<!-- source: migrating-from-laravel.md sha256:0b464909504d -->
 # Migrasi dari Laravel, route demi route
 
 Anda tidak harus menulis ulang aplikasi Laravel sekaligus. Karena Daravel

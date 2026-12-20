@@ -1,4 +1,3 @@
-<!-- source: performance.md sha256:49595becac6c -->
 # Performa
 
 Daravel tidak membuat klaim performa tanpa angka yang bisa direproduksi.

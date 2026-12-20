@@ -1,4 +1,3 @@
-<!-- source: background.md sha256:f25517db8c40 -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->

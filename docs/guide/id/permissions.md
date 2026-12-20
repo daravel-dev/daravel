@@ -1,4 +1,3 @@
-<!-- source: permissions.md sha256:b4a8df7822c8 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima

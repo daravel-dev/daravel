@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/testing.md`.
-const String pageIdTesting = r'''<!-- source: testing.md sha256:3b8fd876e560 -->
-# Testing
+const String pageIdTesting = r'''# Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
 

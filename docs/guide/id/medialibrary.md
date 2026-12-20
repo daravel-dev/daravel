@@ -1,4 +1,3 @@
-<!-- source: medialibrary.md sha256:c060be71e9f1 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti

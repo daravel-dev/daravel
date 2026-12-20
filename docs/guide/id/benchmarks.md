@@ -1,4 +1,3 @@
-<!-- source: benchmarks.md sha256:295fc633903c -->
 # Benchmark
 
 Daravel hanya memublikasikan angka bersama skrip yang menghasilkannya,

@@ -1,4 +1,3 @@
-<!-- source: security.md sha256:d0fedba0d8fe -->
 # Keamanan Sistem (Security Guide)
 
 Pelaporan kerentanan keamanan secara privat dijelaskan pada berkas

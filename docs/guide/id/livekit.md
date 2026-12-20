@@ -1,4 +1,3 @@
-<!-- source: livekit.md sha256:d3c1d689a6c7 -->
 # LiveKit
 
 [LiveKit](https://livekit.io) membawa video, audio, dan berbagi layar

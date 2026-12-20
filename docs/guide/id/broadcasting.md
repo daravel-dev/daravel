@@ -1,4 +1,3 @@
-<!-- source: broadcasting.md sha256:55d83afa0008 -->
 # Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port

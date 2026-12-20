@@ -1,4 +1,3 @@
-<!-- source: activitylog.md sha256:3b909722b4ea -->
 # Activity log
 
 `daravel_activitylog` mencatat siapa mengubah apa pada model Anda, juga

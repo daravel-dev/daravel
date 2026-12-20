@@ -1,4 +1,3 @@
-<!-- source: excel.md sha256:d71d01426a1d -->
 # Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari

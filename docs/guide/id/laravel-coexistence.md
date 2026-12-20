@@ -1,4 +1,3 @@
-<!-- source: laravel-coexistence.md sha256:1515bf51777c -->
 # Koeksistensi dengan Laravel
 
 Tujuan produk Daravel adalah aplikasi Laravel dan aplikasi Daravel bisa

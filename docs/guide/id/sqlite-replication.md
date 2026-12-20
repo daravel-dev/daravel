@@ -1,4 +1,3 @@
-<!-- source: sqlite-replication.md sha256:7ffd7d888d73 -->
 # Replikasi SQLite
 
 Container di Cloud Run, Fargate, atau Fly.io kehilangan disk-nya setiap

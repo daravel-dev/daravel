@@ -3553,7 +3553,8 @@ void _releaseChecks(void Function(String, Object?, Object?) check) {
         read('docs/guide/releases.md').contains('| `1.0.1` | A patch |\n'),
         read('docs/guide/id/releases.md')
             .contains('| `1.0.1` | Sebuah patch |\n'),
-        read('docs/guide/id/releases.md').contains('sha256:000000000000'),
+        read('docs/guide/id/.stamps/releases.md.sha256')
+            .contains('000000000000'),
       ],
       [true, true, true, true, true, true, true, true, true, false],
     );
@@ -3768,8 +3769,9 @@ Directory _workspace({Map<String, String> replace = const {}}) {
         '# Releases\n\n| Version | Summary |\n| --- | --- |\n'
         '| `1.0.0` | First |\n',
     'docs/guide/id/releases.md':
-        '<!-- source: releases.md sha256:000000000000 -->\n# Rilis\n\n'
+        '# Rilis\n\n'
         '| Versi | Ringkasan |\n| --- | --- |\n| `1.0.0` | Pertama |\n',
+    'docs/guide/id/.stamps/releases.md.sha256': '000000000000\n',
   };
   for (final MapEntry(key: path, value: text) in {
     ...files,

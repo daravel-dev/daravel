@@ -1,4 +1,3 @@
-<!-- source: teobiefy.md sha256:ef70788f98f4 -->
 # Teobiefy
 
 `daravel_teobiefy` berbicara dengan protokol payload terenkripsi teobiefy

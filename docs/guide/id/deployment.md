@@ -1,4 +1,3 @@
-<!-- source: deployment.md sha256:4c742c36cd7e -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle

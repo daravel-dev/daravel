@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/medialibrary.md`.
-const String pageIdMedialibrary =
-    r'''<!-- source: medialibrary.md sha256:c060be71e9f1 -->
-# Media library
+const String pageIdMedialibrary = r'''# Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
 [spatie/laravel-medialibrary](https://spatie.be/docs/laravel-medialibrary)

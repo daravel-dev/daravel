@@ -1,4 +1,3 @@
-<!-- source: auth.md sha256:cd9740f98f7b -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:

@@ -1,4 +1,3 @@
-<!-- source: helpers.md sha256:dac481302fec -->
 # String, helper, dan koleksi
 
 Utilitas sehari-hari Laravel, dengan nama dan semantik yang sama sejauh

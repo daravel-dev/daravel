@@ -1,4 +1,3 @@
-<!-- source: responses.md sha256:f4926ef4da53 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,

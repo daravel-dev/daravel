@@ -1,4 +1,3 @@
-<!-- source: validation.md sha256:f247a0ec0bf8 -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule

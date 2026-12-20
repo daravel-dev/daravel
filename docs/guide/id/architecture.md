@@ -1,4 +1,3 @@
-<!-- source: architecture.md sha256:efb088bd95d9 -->
 # Arsitektur
 
 Daravel mempertahankan konsep Laravel dan mengubah mekanisme yang tidak bisa

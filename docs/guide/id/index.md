@@ -1,4 +1,3 @@
-<!-- source: index.md sha256:27b8dfb8912c -->
 # Dokumentasi Daravel
 
 Daravel adalah framework backend untuk Dart yang mengikuti filosofi Laravel

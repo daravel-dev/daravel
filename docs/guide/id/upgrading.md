@@ -1,4 +1,3 @@
-<!-- source: upgrading.md sha256:09166d7afa19 -->
 # Upgrade ke 1.29
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.28.x dan akan pindah

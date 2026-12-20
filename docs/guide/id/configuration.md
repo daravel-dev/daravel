@@ -1,4 +1,3 @@
-<!-- source: configuration.md sha256:b292d3fc976e -->
 # Konfigurasi
 
 ## File environment

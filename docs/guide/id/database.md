@@ -1,4 +1,3 @@
-<!-- source: database.md sha256:ec8faecade6c -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),

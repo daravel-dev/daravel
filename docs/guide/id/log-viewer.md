@@ -1,4 +1,3 @@
-<!-- source: log-viewer.md sha256:04a9a750ccd2 -->
 # Log viewer
 
 `daravel_log_viewer` menyajikan sebuah halaman, dari aplikasi Anda, yang

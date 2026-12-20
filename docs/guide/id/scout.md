@@ -1,4 +1,3 @@
-<!-- source: scout.md sha256:f418377b13d4 -->
 # Pencarian (daravel_scout)
 
 `daravel_scout` adalah engine `database` dari Laravel Scout: pencarian berjalan di

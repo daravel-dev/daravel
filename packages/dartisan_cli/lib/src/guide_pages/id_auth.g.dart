@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:cd9740f98f7b -->
-# Autentikasi dan otorisasi
+const String pageIdAuth = r'''# Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
 

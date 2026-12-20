@@ -1,4 +1,3 @@
-<!-- source: query-filters.md sha256:a3a403e31ec6 -->
 # Query filter
 
 `daravel_teorion` mengubah query string sebuah listing menjadi filter, eager

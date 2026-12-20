@@ -1,4 +1,3 @@
-<!-- source: payments.md sha256:661b4311ee17 -->
 # Pembayaran
 
 `daravel_payments` menerima pembayaran lewat Midtrans, Xendit, atau Stripe

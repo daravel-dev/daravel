@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/responses.md`.
-const String pageIdResponses =
-    r'''<!-- source: responses.md sha256:f4926ef4da53 -->
-# Respons dan resource
+const String pageIdResponses = r'''# Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
 `Response.text`, `Response.html`, `Response.redirect`, `Response.stream`,

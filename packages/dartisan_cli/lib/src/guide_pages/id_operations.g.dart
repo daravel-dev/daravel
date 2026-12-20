@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/operations.md`.
-const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:735a15c18e01 -->
-# Operasional
+const String pageIdOperations = r'''# Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
 database, kapan menolak pekerjaan, apa yang dipantau, dan bagaimana

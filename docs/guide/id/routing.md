@@ -1,4 +1,3 @@
-<!-- source: routing.md sha256:568b1cd372ed -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan

@@ -1,4 +1,3 @@
-<!-- source: dartisan.md sha256:3b396a020c4e -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek

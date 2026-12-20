@@ -1,4 +1,3 @@
-<!-- source: getting-started.md sha256:1cd0a9ef1b5e -->
 # Memulai
 
 > [!TIP]

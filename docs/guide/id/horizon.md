@@ -1,4 +1,3 @@
-<!-- source: horizon.md sha256:4be028a93682 -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti

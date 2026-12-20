@@ -1,4 +1,3 @@
-<!-- source: feature-flags.md sha256:299d01db7e60 -->
 # Feature flag
 
 `Feature` adalah Laravel Pennant: sebuah fitur di-resolve sekali per scope

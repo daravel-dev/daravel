@@ -1,4 +1,3 @@
-<!-- source: releases.md sha256:5ea11a3af764 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar

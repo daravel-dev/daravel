@@ -1,4 +1,3 @@
-<!-- source: redis.md sha256:37ffbbdb8349 -->
 # Redis
 
 Di satu server, Daravel tidak membutuhkan Redis: coordinator, di main

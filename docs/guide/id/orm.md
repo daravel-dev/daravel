@@ -1,4 +1,3 @@
-<!-- source: orm.md sha256:6b982e62cd84 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap

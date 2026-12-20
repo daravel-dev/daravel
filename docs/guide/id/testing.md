@@ -1,4 +1,3 @@
-<!-- source: testing.md sha256:3b8fd876e560 -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:

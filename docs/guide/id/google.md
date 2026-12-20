@@ -1,4 +1,3 @@
-<!-- source: google.md sha256:e4f0f5a0db70 -->
 # Google
 
 `daravel_google` menghubungkan aplikasi dengan Google: user masuk ke akun

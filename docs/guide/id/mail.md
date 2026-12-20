@@ -1,4 +1,3 @@
-<!-- source: mail.md sha256:ef6f1ba11003 -->
 # Mail dan notifikasi
 
 `Mail` mengirim email lewat SMTP (atau transport lain) dan `Notifications`

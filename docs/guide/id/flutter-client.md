@@ -1,4 +1,3 @@
-<!-- source: flutter-client.md sha256:8e9761d850af -->
 # Client Flutter
 
 `dartisan client:flutter` menghasilkan paket client Dart bertipe dari route
