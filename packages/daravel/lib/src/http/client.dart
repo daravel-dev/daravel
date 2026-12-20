@@ -8,6 +8,7 @@ import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/glob.dart';
 import '../foundation/url_redaction.dart';
+import '../storage/storage.dart' show Disk;
 import 'headers.dart';
 
 /// Outgoing HTTP requests, like Laravel's `Http` facade:
@@ -185,7 +186,17 @@ abstract final class Http {
   static HttpFake fake([Map<String, Object> stubs = const {}]) =>
       factory.fake(stubs);
 
-  /// A stubbed response: maps and lists become JSON.
+  /// A request whose successful response body is streamed to [path] on
+  /// [disk] (see [PendingRequest.sink]).
+  static PendingRequest sink(Disk disk, String path) =>
+      request().sink(disk, path);
+
+  /// A request whose successful response body is streamed to [file] (see
+  /// [PendingRequest.sinkToFile]).
+  static PendingRequest sinkToFile(io.File file) => request().sinkToFile(file);
+
+  /// A stubbed response: maps and lists become JSON, and a
+  /// `Stream<List<int>>` is the body as it comes, read once.
   static ClientResponse response([
     Object? body,
     int status = 200,
@@ -272,11 +283,17 @@ final class HttpClientFactory {
   Future<ClientResponse> _send(
     ClientRequest request,
     Duration timeout,
-    int? maxBytes,
-  ) async {
+    int? maxBytes, [
+    _Sink? sink,
+  ]) async {
     final fake = _fake;
     if (fake != null) {
-      return fake._answer(request, preventStray: _preventStray);
+      return _fakeBody(
+        fake._answer(request, preventStray: _preventStray),
+        request.url,
+        maxBytes,
+        sink,
+      );
     }
     final client = _client ??= _clientFactory()
       ..idleTimeout = const Duration(seconds: 5)
@@ -316,6 +333,28 @@ final class HttpClientFactory {
           ..add(bytes);
       }
       final incoming = await outgoing.close().timeout(left());
+      final headers = Headers();
+      incoming.headers.forEach((name, values) {
+        for (final value in values) {
+          headers.add(name, value);
+        }
+      });
+      if (sink != null && incoming.statusCode ~/ 100 == 2) {
+        final written = await _sinkBody(
+          incoming,
+          left(),
+          maxBytes,
+          request.url,
+          outgoing,
+          sink,
+        );
+        return ClientResponse(
+          incoming.statusCode,
+          '',
+          headers: headers,
+          bytesWritten: written,
+        );
+      }
       final bytes = await _readBody(
         incoming,
         left(),
@@ -323,18 +362,16 @@ final class HttpClientFactory {
         request.url,
         outgoing,
       );
-      final headers = Headers();
-      incoming.headers.forEach((name, values) {
-        for (final value in values) {
-          headers.add(name, value);
-        }
-      });
       return ClientResponse(
         incoming.statusCode,
         utf8.decode(bytes, allowMalformed: true),
         headers: headers,
         bodyBytes: bytes,
       );
+    } on _SinkError catch (error) {
+      // The disk or file failed: its own error, not a connection one.
+      outgoing?.abort();
+      Error.throwWithStackTrace(error.error, error.stackTrace);
     } on TimeoutException {
       // Stop the exchange: the server sees the connection close, and no
       // more of the body is read into memory.
@@ -382,16 +419,7 @@ final class HttpClientFactory {
     Uri url,
     io.HttpClientRequest outgoing,
   ) {
-    if (maxBytes != null && incoming.contentLength > maxBytes) {
-      // Not a byte of it is read: the socket is closed under the client.
-      unawaited(
-        incoming.detachSocket().then<void>(
-          (socket) => socket.destroy(),
-          onError: (Object _) {},
-        ),
-      );
-      throw ResponseTooLargeException(url, maxBytes);
-    }
+    _refuseDeclared(incoming, maxBytes, url);
     final done = Completer<Uint8List>();
     final body = BytesBuilder(copy: false);
     late final StreamSubscription<List<int>> subscription;
@@ -435,6 +463,149 @@ final class HttpClientFactory {
     return done.future;
   }
 
+  /// How long a failed download waits for its sink to remove what it
+  /// wrote.
+  static const Duration _sinkCleanup = Duration(seconds: 2);
+
+  /// Throws when [incoming] says it is longer than [maxBytes]; not a byte
+  /// of it is read: the socket is closed under the client.
+  static void _refuseDeclared(
+    io.HttpClientResponse incoming,
+    int? maxBytes,
+    Uri url,
+  ) {
+    if (maxBytes != null && incoming.contentLength > maxBytes) {
+      unawaited(
+        incoming.detachSocket().then<void>(
+          (socket) => socket.destroy(),
+          onError: (Object _) {},
+        ),
+      );
+      throw ResponseTooLargeException(url, maxBytes);
+    }
+  }
+
+  /// Streams [incoming] into [sink] within [timeout], refusing more than
+  /// [maxBytes], and returns the bytes written. The sink takes the body as
+  /// fast as it writes it (the socket waits for it), so the body is never
+  /// held whole. On the deadline or the limit the request is aborted and
+  /// the sink sees an error, so it keeps no partial file. An error of the
+  /// sink itself comes out as a [_SinkError].
+  static Future<int> _sinkBody(
+    io.HttpClientResponse incoming,
+    Duration timeout,
+    int? maxBytes,
+    Uri url,
+    io.HttpClientRequest outgoing,
+    _Sink sink,
+  ) async {
+    _refuseDeclared(incoming, maxBytes, url);
+    var written = 0;
+    Object? fromNetwork;
+    StreamSubscription<List<int>>? subscription;
+    late final StreamController<List<int>> body;
+    final failed = Completer<Never>();
+
+    void fail(Object error) {
+      if (fromNetwork != null || body.isClosed) {
+        return;
+      }
+      fromNetwork = error;
+      unawaited(subscription?.cancel().catchError((Object _) {}));
+      outgoing.abort();
+      body
+        ..addError(error)
+        ..close();
+      // A sink that has stopped reading (a stalled disk) does not see the
+      // error: the wait ends on it anyway.
+      failed.completeError(error);
+    }
+
+    body = StreamController<List<int>>(
+      onListen: () => subscription = incoming.listen(
+        (chunk) {
+          written += chunk.length;
+          if (maxBytes != null && written > maxBytes) {
+            fail(ResponseTooLargeException(url, maxBytes));
+          } else {
+            body.add(chunk);
+          }
+        },
+        onError: fail,
+        onDone: () {
+          if (!body.isClosed) {
+            body.close();
+          }
+        },
+        cancelOnError: true,
+      ),
+      onPause: () => subscription?.pause(),
+      onResume: () => subscription?.resume(),
+      onCancel: () => subscription?.cancel(),
+    );
+    final timer = Timer(
+      timeout,
+      () => fail(TimeoutException('The response body was too slow.', timeout)),
+    );
+    final writing = sink.write(body.stream);
+    try {
+      await Future.any([writing, failed.future]);
+    } on Object catch (error, stackTrace) {
+      if (fromNetwork != null) {
+        // The sink sees the error too: let it remove what it wrote, unless
+        // it has stalled.
+        await writing
+            .then<void>((_) {}, onError: (Object _) {})
+            .timeout(_sinkCleanup, onTimeout: () {});
+        Error.throwWithStackTrace(fromNetwork!, stackTrace);
+      }
+      throw _SinkError(error, stackTrace);
+    } finally {
+      timer.cancel();
+    }
+    return written;
+  }
+
+  /// [answer] of a fake, with a streamed body read (refusing more than
+  /// [maxBytes]) or, when successful, written to [sink].
+  static Future<ClientResponse> _fakeBody(
+    ClientResponse answer,
+    Uri url,
+    int? maxBytes,
+    _Sink? sink,
+  ) async {
+    final stream = answer._stream;
+    if (sink == null && stream == null) {
+      return answer;
+    }
+    var count = 0;
+    final source = (stream ?? Stream.value(answer.bodyBytes)).map((chunk) {
+      count += chunk.length;
+      if (maxBytes != null && count > maxBytes) {
+        throw ResponseTooLargeException(url, maxBytes);
+      }
+      return chunk;
+    });
+    if (sink != null && answer.successful) {
+      await sink.write(source);
+      return ClientResponse(
+        answer.status,
+        '',
+        headers: answer.headers,
+        bytesWritten: count,
+      );
+    }
+    final bytes = BytesBuilder(copy: false);
+    await source.forEach(bytes.add);
+    final all = bytes.takeBytes();
+    return ClientResponse(
+      answer.status,
+      utf8.decode(all, allowMalformed: true),
+      headers: answer.headers,
+      bodyBytes: all,
+    );
+  }
+
   /// Closes pooled connections (called when the application shuts down).
   void close() {
     _client?.close(force: true);
@@ -458,6 +629,33 @@ final class PendingRequest {
   bool _honorRetryAfter = false;
   Duration _maxRetryAfter = const Duration(seconds: 10);
   bool _asForm = false;
+  _Sink? _sink;
+
+  /// Streams the body of a successful (2xx) response to [path] on [disk],
+  /// as Laravel's `sink()`, through [Disk.putStream]: it is written as it
+  /// arrives, never held whole in memory, and the response's `body` is
+  /// empty, its [ClientResponse.bytesWritten] the bytes written.
+  ///
+  /// A failed response is read as usual and not written, so its body
+  /// stays readable and a file already at [path] is kept. The timeout and
+  /// [maxResponseSize] (32 MiB by default; raise it, or `null`, for larger
+  /// downloads) cover the download: past either it is aborted, and a disk
+  /// that writes through a temporary file (the local disk) keeps no part
+  /// of it. An error of the disk is thrown as it is, not as a
+  /// [ConnectionException].
+  PendingRequest sink(Disk disk, String path) {
+    _sink = _DiskSink(disk, path);
+    return this;
+  }
+
+  /// Streams the body of a successful response to [file], as [sink] does:
+  /// through a temporary file beside it, renamed over [file] once complete,
+  /// so a failed download leaves [file] as it was. Missing directories are
+  /// created.
+  PendingRequest sinkToFile(io.File file) {
+    _sink = _FileSink(file);
+    return this;
+  }
 
   /// Resolves relative URLs against [url].
   PendingRequest baseUrl(String url) {
@@ -663,6 +861,7 @@ final class PendingRequest {
           request,
           _timeout,
           _maxResponseBytesSet ? _maxResponseBytes : _factory.maxResponseBytes,
+          _sink,
         );
       } on ConnectionException catch (e, s) {
         error = e;
@@ -782,16 +981,33 @@ final class ClientRequest {
 /// A response to an outgoing request (Laravel's `Http\Client\Response`).
 final class ClientResponse {
   /// A response with [status] and [body]; tests build them for fakes.
-  ClientResponse(this.status, this.body, {Headers? headers, this._bodyBytes})
-    : headers = headers ?? Headers();
+  ClientResponse(
+    this.status,
+    this.body, {
+    Headers? headers,
+    this._bodyBytes,
+    this.bytesWritten,
+  }) : headers = headers ?? Headers(),
+       _stream = null;
 
-  /// A stubbed response: maps and lists become JSON.
+  ClientResponse._streamed(this.status, this.headers, Stream<List<int>> body)
+    : body = '',
+      _bodyBytes = null,
+      bytesWritten = null,
+      _stream = body;
+
+  /// A stubbed response: maps and lists become JSON, and a
+  /// `Stream<List<int>>` is the body as it comes (read once: a stub that
+  /// answers more than one request returns it from a function).
   factory ClientResponse.fake(
     Object? body, {
     int status = 200,
     Map<String, String> headers = const {},
   }) {
     final all = Headers(headers);
+    if (body is Stream<List<int>>) {
+      return ClientResponse._streamed(status, all, body);
+    }
     final String text;
     if (body is String) {
       text = body;
@@ -813,6 +1029,14 @@ final class ClientResponse {
   final String body;
 
   final Uint8List? _bodyBytes;
+
+  /// The body of a fake that streams it, read by the client.
+  final Stream<List<int>>? _stream;
+
+  /// The bytes written to the disk or file of [PendingRequest.sink] or
+  /// [PendingRequest.sinkToFile]; null when the body was not written there
+  /// (no sink, or a failed response).
+  final int? bytesWritten;
 
   /// The body as received, for binary responses (an image, a PDF); for a
   /// response built from text, its UTF-8 encoding.
@@ -1015,6 +1239,63 @@ final class ResponseTooLargeException extends DaravelException {
 
   /// The limit it went past.
   final int maxBytes;
+}
+
+/// Where [PendingRequest.sink] writes a response body.
+sealed class _Sink {
+  /// Writes [body] as it comes; nothing is kept when it fails.
+  Future<void> write(Stream<List<int>> body);
+}
+
+final class _DiskSink implements _Sink {
+  _DiskSink(this.disk, this.path);
+
+  final Disk disk;
+  final String path;
+
+  @override
+  Future<void> write(Stream<List<int>> body) => disk.putStream(path, body);
+}
+
+final class _FileSink implements _Sink {
+  _FileSink(this.file);
+
+  final io.File file;
+
+  static final math.Random _random = math.Random();
+
+  @override
+  Future<void> write(Stream<List<int>> body) async {
+    await file.parent.create(recursive: true);
+    final temp = io.File(
+      '${file.path}.${_random.nextInt(1 << 32).toRadixString(36)}.part',
+    );
+    final out = temp.openWrite();
+    try {
+      await out.addStream(body);
+      await out.close();
+      await temp.rename(file.path);
+    } on Object {
+      try {
+        await out.close();
+      } on Object {
+        // Already closed by the failure.
+      }
+      if (await temp.exists()) {
+        await temp.delete();
+      }
+      rethrow;
+    }
+  }
+}
+
+/// An error of a sink while the body was written, told apart from the
+/// connection's own errors.
+final class _SinkError {
+  _SinkError(this.error, this.stackTrace);
+
+  final Object error;
+  final StackTrace stackTrace;
 }
 
 /// A 4xx or 5xx response, thrown by [ClientResponse.throwIfFailed].

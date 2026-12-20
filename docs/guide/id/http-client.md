@@ -1,4 +1,4 @@
-<!-- source: http-client.md sha256:9f0a88a3037f -->
+<!-- source: http-client.md sha256:3903f99ad206 -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
@@ -72,6 +72,36 @@ Future<Object?> createCharge(String apiKey) async {
   biner), serta `throwIfFailed` / `throwIfClientError` /
   `throwIfServerError`.
 
+## Unduhan
+
+`sink(disk, path)` mengalirkan body response yang berhasil ke disk
+`Storage`, seperti `sink()` di Laravel; `sinkToFile(file)` mengalirkannya
+ke file. Body ditulis begitu tiba, jadi unduhan besar tidak pernah ditahan
+di memori:
+
+```dart
+final response = await Http.withToken(token)
+    .timeout(2.minutes)
+    .maxResponseSize(200 * 1024 * 1024)
+    .sink(Storage.disk('s3'), 'media/2026/11/abc.pdf')
+    .get(url);
+response.bytesWritten; // byte yang ditulis
+response.header('content-type');
+```
+
+- `body` response kosong dan `bytesWritten` adalah ukuran yang ditulis.
+- Hanya body 2xx yang ditulis. Response yang gagal dibaca seperti biasa dan
+  tetap punya `body`, untuk `throwIfFailed` atau pesan error, dan file yang
+  sudah ada di path itu tetap disimpan.
+- `timeout` dan `maxResponseSize` mencakup unduhan. Naikkan
+  `maxResponseSize` (default 32 MiB) atau beri `null` untuk file yang lebih
+  besar. Bila salah satunya habis, koneksi ditutup dan tidak ada yang
+  disimpan: `sinkToFile` menulis ke file sementara di samping target lalu
+  mengganti namanya setelah selesai, dan disk local melakukan hal yang sama.
+- Error dari disk atau file, misalnya `FileSystemException`, dilempar apa
+  adanya, bukan sebagai `ConnectionException`.
+- Dengan `retry`, hanya percobaan yang berhasil yang ditulis.
+
 ## Testing
 
 `Http.fake` menjawab request tanpa jaringan dan merekamnya:
@@ -103,3 +133,15 @@ Pola dicocokkan seperti di Laravel: `*` adalah wildcard dan scheme boleh
 tidak ditulis, jadi `example.com/*` juga cocok dengan
 `https://shop.example.com/x`. Tanpa stub, setiap request menjawab 200
 kosong.
+
+Body stub ditulis ke sink milik request yang memakainya.
+`Http.response(stream)` menjawab dengan `Stream<List<int>>`, dibaca sekali,
+untuk menguji unduhan per potongan; kembalikan dari fungsi agar bisa
+menjawab lebih dari satu request:
+
+```dart
+Http.fake({
+  'cdn.example.com/*': (ClientRequest request) =>
+      Http.response(File('test/fixtures/report.pdf').openRead()),
+});
+```

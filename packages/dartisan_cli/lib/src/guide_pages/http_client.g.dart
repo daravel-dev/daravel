@@ -74,6 +74,36 @@ Future<Object?> createCharge(String apiKey) async {
   responses), and `throwIfFailed` / `throwIfClientError` /
   `throwIfServerError`.
 
+## Downloads
+
+`sink(disk, path)` streams the body of a successful response to a
+`Storage` disk, as Laravel's `sink()`; `sinkToFile(file)` streams it to a
+file. The body is written as it arrives, so a large download is never held
+in memory:
+
+```dart
+final response = await Http.withToken(token)
+    .timeout(2.minutes)
+    .maxResponseSize(200 * 1024 * 1024)
+    .sink(Storage.disk('s3'), 'media/2026/11/abc.pdf')
+    .get(url);
+response.bytesWritten; // the bytes written
+response.header('content-type');
+```
+
+- The response's `body` is empty and `bytesWritten` is the size written.
+- Only a 2xx body is written. A failed response is read as usual and keeps
+  its `body`, for `throwIfFailed` or an error message, and a file already
+  at the path is kept.
+- The `timeout` and `maxResponseSize` cover the download. Raise
+  `maxResponseSize` (32 MiB by default) or pass `null` for larger files.
+  When either runs out, the connection is closed and nothing is kept:
+  `sinkToFile` writes to a temporary file beside the target and renames it
+  when complete, and the local disk does the same.
+- An error of the disk or file, such as a `FileSystemException`, is thrown
+  as it is, not as a `ConnectionException`.
+- With `retry`, only the try that succeeds is written.
+
 ## Testing
 
 `Http.fake` answers requests without the network and records them:
@@ -104,4 +134,16 @@ http.assertNotSent((request) => request.method == 'DELETE');
 Patterns match like Laravel's: `*` is a wildcard and a missing scheme is
 allowed, so `example.com/*` also matches `https://shop.example.com/x`.
 Without stubs, every request answers an empty 200.
+
+A stub body is written to the sink of a request that has one.
+`Http.response(stream)` answers with a `Stream<List<int>>`, read once, to
+test a download chunk by chunk; return it from a function to answer more
+than one request:
+
+```dart
+Http.fake({
+  'cdn.example.com/*': (ClientRequest request) =>
+      Http.response(File('test/fixtures/report.pdf').openRead()),
+});
+```
 ''';

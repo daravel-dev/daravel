@@ -341,6 +341,7 @@ ctor ClientResponse.new generative
 ctor ClientResponse.new(0) required int
 ctor ClientResponse.new(1) required String
 ctor ClientResponse.new(bodyBytes:) optional Uint8List?
+ctor ClientResponse.new(bytesWritten:) optional int?
 ctor ClientResponse.new(headers:) optional Headers?
 ctor Clock.new generative
 ctor ClosureGuard.new generative
@@ -5548,6 +5549,7 @@ member ClientRequest.toString method -> String
 member ClientRequest.url field final Uri
 member ClientResponse.body field final String
 member ClientResponse.bodyBytes getter -> Uint8List
+member ClientResponse.bytesWritten field final int?
 member ClientResponse.clientError getter -> bool
 member ClientResponse.failed getter -> bool
 member ClientResponse.header method -> String?
@@ -7798,6 +7800,11 @@ member Http.retryOnConnectionOr5xx(0) required ClientResponse?
 member Http.retryOnConnectionOr5xx(1) required Object?
 member Http.sequence static method -> ResponseSequence
 member Http.sequence(0) required List<ClientResponse>
+member Http.sink static method -> PendingRequest
+member Http.sink(0) required Disk
+member Http.sink(1) required String
+member Http.sinkToFile static method -> PendingRequest
+member Http.sinkToFile(0) required File
 member Http.timeout static method -> PendingRequest
 member Http.timeout(0) required Duration
 member Http.withBasicAuth static method -> PendingRequest
@@ -10410,6 +10417,11 @@ member PendingRequest.send(body:) optional String?
 member PendingRequest.send(form:) optional Map<String, String>?
 member PendingRequest.send(json:) optional Object?
 member PendingRequest.send(query:) optional Map<String, Object?>?
+member PendingRequest.sink method -> PendingRequest
+member PendingRequest.sink(0) required Disk
+member PendingRequest.sink(1) required String
+member PendingRequest.sinkToFile method -> PendingRequest
+member PendingRequest.sinkToFile(0) required File
 member PendingRequest.timeout method -> PendingRequest
 member PendingRequest.timeout(0) required Duration
 member PendingRequest.withBasicAuth method -> PendingRequest
