@@ -130,7 +130,7 @@ final class PermissionRegistrar {
     _ => throw ArgumentError.value(
       key,
       'team',
-      'A team key is an integer, as the team columns are',
+      'A team key is a non-negative integer, as the team columns hold',
     ),
   };
 
@@ -565,7 +565,10 @@ final class PermissionRegistrar {
   ) async {
     // The roles, the permissions given directly and those the roles give,
     // in one statement (UNION ALL), so that all three are read at one
-    // moment: separately, a transaction committed in between (a permission
+    // moment. Role names and permission names are in columns of their own
+    // (null in the other's rows): a Laravel application's tables may give
+    // them different collations, which MySQL refuses to mix in one UNION
+    // column (1271). separately, a transaction committed in between (a permission
     // taken from the model and another given to its role, a role taken
     // away and then given a permission) would combine permissions the
     // model never held together. A writer that bumps no cache version, as
@@ -576,7 +579,12 @@ final class PermissionRegistrar {
         .where('model_has_roles.model_type', type)
         .where('model_has_roles.model_id', id)
         .where('roles.guard_name', guard)
-        .select([DB.raw("'r' AS kind"), 'roles.id', 'roles.name']);
+        .select([
+          DB.raw("'r' AS kind"),
+          'roles.id',
+          'roles.name as role_name',
+          DB.raw('NULL AS permission_name'),
+        ]);
     final directQuery = DB
         .table('model_has_permissions')
         .join(
@@ -591,7 +599,8 @@ final class PermissionRegistrar {
         .select([
           DB.raw("'p' AS kind"),
           DB.raw('NULL AS id'),
-          'permissions.name',
+          DB.raw('NULL AS role_name'),
+          'permissions.name as permission_name',
         ]);
     final viaRolesQuery = DB
         .table('role_has_permissions')
@@ -615,7 +624,8 @@ final class PermissionRegistrar {
         .select([
           DB.raw("'p' AS kind"),
           DB.raw('NULL AS id'),
-          'permissions.name',
+          DB.raw('NULL AS role_name'),
+          'permissions.name as permission_name',
         ]);
     if (teams) {
       // As Spatie's relations: given in this team, and a role of this team
@@ -641,15 +651,17 @@ final class PermissionRegistrar {
     ];
     return (
       access: (
-        roles: Set.unmodifiable({for (final row in roles) '${row['name']}'}),
+        roles: Set.unmodifiable({
+          for (final row in roles) '${row['role_name']}',
+        }),
         permissions: Set.unmodifiable({
           for (final row in rows)
-            if (row['kind'] != 'r') '${row['name']}',
+            if (row['kind'] != 'r') '${row['permission_name']}',
         }),
       ),
       roles: List<HeldRole>.unmodifiable([
         for (final row in roles)
-          (id: int.parse('${row['id']}'), name: '${row['name']}'),
+          (id: int.parse('${row['id']}'), name: '${row['role_name']}'),
       ]),
     );
   }

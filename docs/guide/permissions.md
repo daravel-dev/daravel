@@ -269,7 +269,9 @@ reaches a query. Map each tenant to an integer key (its row id) for now.
   the user. `team:` checks in another team; a team model given there is
   read for its key once, when the check is called. The `role:`,
   `permission:` and `role_or_permission:` middleware decide in the team
-  current as they are entered, for the user's roles and the gate alike.
+  current as they are entered, for the user's roles and the gate alike; a
+  scope opened inside the gate's check (a job a policy runs) reads its own
+  team.
 - A `Role` (or an id) given to `hasRole` and its siblings is matched by
   its id: another team's `editor`, or a global `editor` that the team's
   own role of that name shadows, is not the one held. A name is matched

@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:daravel_permission/commands.dart';
 import 'package:daravel_permission/daravel_permission.dart';
+import 'package:daravel_permission/src/gate_team.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
@@ -1659,6 +1660,25 @@ void teamTests({String? databaseUrl}) {
         reason: 'the interleaving ran',
       );
       expect(await ana.hasAllPermissions(['b']), isTrue);
+      // A cold load reads the roles and both kinds of permission in one
+      // statement: nothing can commit between two.
+      await PermissionRegistrar.current.forgetCachedPermissions();
+      final statements = <String>[];
+      final stop = DB.listen((query) => statements.add(query.sql));
+      try {
+        await PermissionRegistrar.current.accessOf(
+          r'App\Models\User',
+          ana.key!,
+          'web',
+        );
+      } finally {
+        stop();
+      }
+      expect(
+        statements.where((sql) => sql.contains('model_has_')),
+        hasLength(1),
+        reason: '$statements',
+      );
     });
   });
 
@@ -1667,7 +1687,16 @@ void teamTests({String? databaseUrl}) {
     final app = await migrated();
     await app.run(() async {
       expect(() => setPermissionsTeamId(-1), throwsArgumentError);
-      expect(() => PermissionRegistrar.teamKey(-1), throwsArgumentError);
+      expect(
+        () => PermissionRegistrar.teamKey(-1),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            contains('non-negative integer'),
+          ),
+        ),
+      );
       final team = await Team.definition.query().create({'name': 'Acme'});
       team['id'] = -1;
       expect(() => setPermissionsTeamId(team), throwsArgumentError);
@@ -1680,6 +1709,64 @@ void teamTests({String? databaseUrl}) {
       await expectLater(Role.create('agent', team: -1), throwsArgumentError);
       expect(await DB.table('roles').get(), isEmpty);
       expect(await DB.table('model_has_roles').get(), isEmpty);
+    });
+  });
+
+  test('the team pinned for the gate is not seen in a scope opened inside '
+      "it: there the scope's own team decides", () async {
+    final app = await migrated();
+    final container = app.container;
+    await app.run(() async {
+      await Permission.create('read');
+      final ana = await member('Ana');
+      setPermissionsTeamId(7);
+      await ana.givePermissionTo('read');
+      final gate = App.make<AuthorizationGate>().forUser(ana);
+      final nested = await withGateTeam(
+        7,
+        () => container.runScoped('job', (_) async {
+          setPermissionsTeamId(8);
+          return (
+            gate: await gate.allows('read'),
+            check: await ana.checkPermissionTo('read'),
+          );
+        }),
+      );
+      expect(nested, (gate: false, check: false), reason: 'team 8 decides');
+      // Where it was pinned, the pinned team decides.
+      final pinned = await withGateTeam(7, () async {
+        setPermissionsTeamId(8);
+        return gate.allows('read');
+      });
+      expect(pinned, isTrue);
+    });
+  });
+
+  test('roles and permissions whose names have other collations are read '
+      "together (a Laravel application's tables on MySQL)", () async {
+    final app = await migrated();
+    await app.run(() async {
+      final dialect = (await Schema.builder()).grammar.dialect;
+      if (dialect == SqlDialect.sqlite || dialect == SqlDialect.postgres) {
+        markTestSkipped('MySQL and MariaDB collations');
+        return;
+      }
+      await DB.statement(
+        'ALTER TABLE `roles` MODIFY `name` VARCHAR(255) '
+        'CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL',
+      );
+      await DB.statement(
+        'ALTER TABLE `permissions` MODIFY `name` VARCHAR(255) '
+        'CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL',
+      );
+      await Permission.create('read');
+      final ana = await member('Ana');
+      setPermissionsTeamId(1);
+      final editor = await Role.create('editor');
+      await editor.givePermissionTo('read');
+      await ana.assignRole(editor);
+      expect(await ana.hasRole('editor'), isTrue);
+      expect(await ana.checkPermissionTo('read'), isTrue);
     });
   });
 

@@ -1,4 +1,4 @@
-<!-- source: permissions.md sha256:f5dbabf596cb -->
+<!-- source: permissions.md sha256:f74b7033b782 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -284,7 +284,8 @@ barisnya).
   yang diberikan di sana dibaca key-nya sekali, saat pengecekan dipanggil.
   Middleware `role:`, `permission:`, dan `role_or_permission:` memutuskan
   di team yang berlaku saat middleware itu dimasuki, baik untuk role user
-  maupun gate.
+  maupun gate; scope yang dibuka di dalam pengecekan gate (job yang
+  dijalankan sebuah policy) membaca team-nya sendiri.
 - `Role` (atau id) yang diberikan ke `hasRole` dan kerabatnya dicocokkan
   dari id-nya: `editor` milik team lain, atau `editor` global yang
   tertutup oleh role team bernama sama, bukan role yang dimiliki. Nama
