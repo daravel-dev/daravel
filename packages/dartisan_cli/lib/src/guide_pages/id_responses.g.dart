@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/responses.md`.
 const String pageIdResponses =
-    r'''<!-- source: responses.md sha256:f11df49f0bf8 -->
+    r'''<!-- source: responses.md sha256:ecf0b9ebc89b -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -641,8 +641,12 @@ void sessionRoutes(Router router) {
   saat itu juga, dan error-nya dilempar ke listener yang memanggilnya.
   Setelah 1.000 `publish` berturut-turut (listener yang selalu menerbitkan
   lagi), sisanya dikirim di giliran event loop berikutnya, supaya pekerjaan
-  lain bisa berjalan. Listener juga boleh memanggil `close()` pada
-  channel: sisa `publish` itu dibuang.
+  lain bisa berjalan. Selama sebuah perubahan menunggu, perubahan
+  berikutnya dengan nama yang sama menggantikannya, jadi yang menunggu
+  paling banyak perubahan terakhir dari setiap nama, selama apa pun
+  listener terus menerbitkan. Perubahan dari listener tidak menggantikan
+  perubahan yang diterbitkan dari luar. Listener juga boleh memanggil
+  `close()` pada channel: sisa `publish` itu dibuang.
 - `close()` tidak menghilangkan `publish` yang sudah kembali: yang masih
   menunggu giliran event loop berikutnya dikirim lebih dulu, berurutan,
   dan setiap `publish` sesudah `close()` melempar error. Yang diterbitkan

@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/drain.dart';
@@ -114,7 +116,11 @@ final class SseEvent {
 /// current one has reached every subscriber, so all of them see the
 /// changes in the same order. Past 1,000 publishes in a row (a
 /// listener that always publishes again), the rest go out in a later
-/// event-loop turn, so other work can run.
+/// event-loop turn, so other work can run. While a change waits, a later
+/// change of its name takes its place: what waits is at most the latest
+/// change of each name, however long a listener goes on. A listener's
+/// change does not take the place of one published from outside, which
+/// [close] still sends.
 ///
 /// What subscribers and [snapshot] get is the data as it was published:
 /// a string or a number as it is, anything else as its JSON, decoded and
@@ -161,10 +167,12 @@ final class SseStateChannel {
   Completer<void>? _closeDone;
 
   /// Work published while a fan-out runs (from a listener) or a cut drain
-  /// waits, done in order once it ends; `outside` when a publish from
-  /// outside a fan-out queued it, which [close] still does.
-  final Queue<(void Function(), bool outside)> _queue =
-      Queue<(void Function(), bool outside)>();
+  /// waits, done in order once it ends.
+  final Queue<_Queued> _queue = Queue<_Queued>();
+
+  /// The queued batch that holds the change waiting for each name: a later
+  /// change of the name takes its place (see [_coalesce]).
+  final Map<String, _Queued> _queuedBy = <String, _Queued>{};
   bool _running = false;
 
   /// A drain cut at [_drainLimit] goes on in a later event-loop turn.
@@ -176,6 +184,10 @@ final class SseStateChannel {
 
   /// How many streams from [subscribe] are being listened to.
   int get subscribers => _subscribers.length;
+
+  /// How much work waits behind the fan-out running or a cut drain.
+  @visibleForTesting
+  int get queued => _queue.length;
 
   /// The state a new subscriber gets first: the last event sent under each
   /// name.
@@ -222,13 +234,14 @@ final class SseStateChannel {
     if (_scheduled) {
       // Queued behind a drain that a changeKey's publish started and that
       // was cut (one already running had every event encoded): what was
-      // left unencoded as unchanged may be a change by the time it runs. Encoded now, so the data is taken as it is now, and an event
-      // that cannot be encoded throws to this caller, with nothing queued.
+      // left unencoded as unchanged may be a change by the time it runs.
+      // Encoded now, so the data is taken as it is now, and an event that
+      // cannot be encoded throws to this caller, with nothing queued.
       for (var i = 0; i < changes.length; i++) {
         changes[i] = changes[i].encoded();
       }
     }
-    _run(() => _apply(changes), outside: !_running);
+    _run(_Queued.batch(this, changes, outside: !_running));
   }
 
   bool _isSent(String name, Object? key) =>
@@ -238,15 +251,38 @@ final class SseStateChannel {
   /// publishes) or a drain cut at [_drainLimit], in the order it came. An
   /// error of [work] is thrown to this caller when [work] runs now; one of
   /// another caller's work goes to the zone, and the rest still runs.
-  void _run(void Function() work, {bool outside = false}) {
-    _queue.add((work, outside));
+  void _run(_Queued work) {
     if (_running || _scheduled) {
+      _coalesce(work);
+      _queue.add(work);
       return;
     }
+    _queue.add(work);
     _drain(work);
   }
 
-  void _drain([void Function()? own]) {
+  /// Keeps one queued change per name, the latest: subscribers get the
+  /// state, not every step to it, so a listener that publishes again on
+  /// each event holds at most one change per name waiting, however long
+  /// it goes on. [work]'s changes take the place of the ones waiting for
+  /// their names, which leave their batches (a batch left empty leaves
+  /// the queue). A listener's change does not take the place of one
+  /// published from outside, which [close] still sends: it waits after it.
+  void _coalesce(_Queued work) {
+    for (final change in work.changes) {
+      final name = change.name;
+      if (_queuedBy[name] case final earlier?
+          when work.outside || !earlier.outside) {
+        earlier.changes.removeWhere((c) => c.name == name);
+        if (earlier.changes.isEmpty) {
+          _queue.remove(earlier);
+        }
+      }
+      _queuedBy[name] = work;
+    }
+  }
+
+  void _drain([_Queued? own]) {
     _running = true;
     (Object, StackTrace)? failed;
     try {
@@ -262,12 +298,18 @@ final class SseStateChannel {
           });
           break;
         }
-        final (next, outside) = _queue.removeFirst();
-        if (_closing && !outside) {
+        final next = _queue.removeFirst();
+        for (final change in next.changes) {
+          // Running: a change published from now on waits after it.
+          if (identical(_queuedBy[change.name], next)) {
+            _queuedBy.remove(change.name);
+          }
+        }
+        if (_closing && !next.outside) {
           continue; // a listener's or a throttle's: dropped by close
         }
         try {
-          next();
+          next.run();
         } on Object catch (error, stackTrace) {
           if (identical(next, own)) {
             failed = (error, stackTrace);
@@ -319,7 +361,7 @@ final class SseStateChannel {
           _waiting[name] = (frame, key);
           _timers[name] ??= Timer(
             period - elapsed,
-            () => _run(() => _sendWaiting(name)),
+            () => _run(_Queued(() => _sendWaiting(name))),
           );
           continue;
         }
@@ -385,6 +427,7 @@ final class SseStateChannel {
     _closed = true;
     _stopTimers();
     _queue.clear();
+    _queuedBy.clear();
     final subscribers = [..._subscribers];
     _subscribers.clear();
     _closeDone!.complete(
@@ -470,6 +513,25 @@ final class SseStateChannel {
       _record(name, frame, key);
     }
   }
+}
+
+/// Work of a [SseStateChannel] waiting in its queue: a batch of changes
+/// to apply, or a throttled change to send.
+final class _Queued {
+  _Queued(this.run) : changes = const <_Change>[], outside = false;
+
+  /// [changes] applied by [channel]; [outside] when published from outside
+  /// a fan-out, which [SseStateChannel.close] still sends.
+  _Queued.batch(SseStateChannel channel, this.changes, {required this.outside})
+    : run = (() => channel._apply(changes));
+
+  final void Function() run;
+
+  /// The changes of a batch, which a later change of the same name takes
+  /// out of it.
+  final List<_Change> changes;
+
+  final bool outside;
 }
 
 /// An event of a publish, encoded: its frame is made only when it is a

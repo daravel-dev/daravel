@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -1086,11 +1087,12 @@ void main() {
       await pumpEventQueue();
       channel.publish([const SseEvent('0', event: 'n')]);
       for (var i = 0; i < 1500; i++) {
-        channel.publish([SseEvent('$i', event: 'o')]);
+        // A name each: none takes the place of another.
+        channel.publish([SseEvent('$i', event: 'o$i')]);
       }
       await channel.close();
-      expect(seen.where((e) => e.startsWith('o=')), [
-        for (var i = 0; i < 1500; i++) 'o=$i',
+      expect(seen.where((e) => e.startsWith('o')), [
+        for (var i = 0; i < 1500; i++) 'o$i=$i',
       ]);
     });
 
@@ -1123,6 +1125,141 @@ void main() {
       expect(seen.sublist(seen.length - 2), ['n=1000', 'other=x']);
     });
   });
+
+  group('round 6', () {
+    test('a publish from outside of a value a queued batch holds is not '
+        'lost when a listener closes the channel during that batch', () async {
+      final channel = SseStateChannel();
+      final seen = <String>[];
+      Future<void>? closing;
+      channel.subscribe().listen((event) {
+        seen.add('${event.event}=${event.data}');
+        if (event.event != 'n') {
+          return;
+        }
+        final n = int.parse(event.data! as String);
+        if (n < 999) {
+          channel.publish([SseEvent('${n + 1}', event: 'n')]);
+        } else if (n == 999) {
+          // Queued when the drain is cut after 1,000.
+          channel.publish([
+            const SseEvent('1000', event: 'n'),
+            const SseEvent('X', event: 'x'),
+          ]);
+        } else {
+          closing = channel.close();
+        }
+      });
+      await pumpEventQueue();
+      channel.publish([const SseEvent('0', event: 'n')]);
+      expect(seen.last, 'n=999');
+      // Accepted: it must reach the subscriber before close completes.
+      channel.publish([const SseEvent('X', event: 'x')]);
+      while (closing == null) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      await closing;
+      expect(seen, contains('x=X'));
+      expect(channel.snapshot.firstWhere((e) => e.event == 'x').data, 'X');
+    });
+
+    test('a listener that publishes two changes per event keeps the queue '
+        'bounded: what waits is the latest change of each name', () async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      var events = 0;
+      var most = 0;
+      channel.subscribe().listen((event) {
+        events++;
+        if (events < 6000) {
+          channel
+            ..publish([SseEvent('$events', event: 'a')])
+            ..publish([SseEvent('$events', event: 'b')]);
+        }
+        most = max(most, channel.queued);
+      });
+      await pumpEventQueue();
+      channel.publish([const SseEvent('0', event: 'a')]);
+      while (events < 6000) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      await pumpEventQueue();
+      expect(most, lessThanOrEqualTo(2));
+      expect(channel.queued, 0);
+      // Every subscriber still ends on the latest state.
+      expect([
+        for (final e in channel.snapshot) e.data,
+      ], everyElement(isNot('0')));
+    });
+
+    test('a batch running is no longer waiting: a change its keys publish '
+        'as it runs waits after it', () async {
+      late final SseStateChannel channel;
+      var published = false;
+      channel = SseStateChannel(
+        changeKey: (event) => event.id == 'loud'
+            ? _Loud(() {
+                if (!published) {
+                  published = true;
+                  channel.publish([const SseEvent('2', event: 'k', id: 'k2')]);
+                }
+              })
+            : event.id,
+      );
+      addTearDown(channel.close);
+      // k's key is then loud: comparing it publishes k again, once.
+      channel.publish([const SseEvent('0', event: 'k', id: 'loud')]);
+      final seen = collect(channel.subscribe());
+      channel.subscribe().listen((event) {
+        if (event.event == 'go') {
+          // Queued; comparing its key with k's publishes k again.
+          channel.publish([
+            const SseEvent('1', event: 'k', id: 'k1'),
+            const SseEvent('y', event: 'y', id: 'y'),
+          ]);
+        }
+      });
+      await pumpEventQueue();
+      final errors = <Object>[];
+      runZonedGuarded(
+        () => channel.publish([const SseEvent('go', event: 'go', id: 'g')]),
+        (error, _) => errors.add(error),
+      );
+      expect(errors, isEmpty);
+      expect(seen, ['k=0', 'go=go', 'k=1', 'y=y', 'k=2']);
+    });
+
+    test('a later change from a listener does not replace a publish from '
+        'outside that waits: close() still sends it', () async {
+      final channel = SseStateChannel();
+      final seen = <String>[];
+      Future<void>? closing;
+      channel.subscribe().listen((event) {
+        seen.add('${event.event}=${event.data}');
+        if (event.event != 'n') {
+          return;
+        }
+        final n = int.parse(event.data! as String);
+        if (n < 1000) {
+          channel.publish([SseEvent('${n + 1}', event: 'n')]);
+        }
+        if (n == 1000) {
+          // Queued behind the outside x=out, for the same name.
+          channel.publish([const SseEvent('in', event: 'x')]);
+          closing = channel.close();
+        }
+      });
+      await pumpEventQueue();
+      channel.publish([const SseEvent('0', event: 'n')]);
+      channel.publish([const SseEvent('out', event: 'x')]);
+      while (closing == null) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      await closing;
+      expect(seen, contains('x=out'));
+      expect(seen, isNot(contains('x=in')));
+    });
+  });
 }
 
 /// A change key whose == throws.
@@ -1131,6 +1268,22 @@ final class _Touchy {
 
   @override
   bool operator ==(Object other) => throw StateError('touchy');
+
+  @override
+  int get hashCode => 0;
+}
+
+/// A change key whose == calls [onCompare], then compares by identity.
+final class _Loud {
+  _Loud(this.onCompare);
+
+  final void Function() onCompare;
+
+  @override
+  bool operator ==(Object other) {
+    onCompare();
+    return identical(this, other);
+  }
 
   @override
   int get hashCode => 0;

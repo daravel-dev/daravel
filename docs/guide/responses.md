@@ -609,8 +609,11 @@ void sessionRoutes(Router router) {
   order. It is still checked and encoded at once, and throws to the
   listener that called it. After 1,000 publishes in a row (a listener that
   always publishes again), the rest go out in a later event-loop turn, so
-  other work can run. A listener may also `close()` the channel: the rest
-  of that publish is dropped.
+  other work can run. While a change waits, a later change of the same
+  name takes its place, so what waits is at most the latest change of
+  each name, however long a listener goes on. A listener's change does
+  not take the place of one published from outside. A listener may also
+  `close()` the channel: the rest of that publish is dropped.
 - `close()` loses no `publish` that has returned: one still waiting for
   a later event-loop turn goes out first, in order, and any `publish`
   after `close()` throws. What listeners published that still waits, and
