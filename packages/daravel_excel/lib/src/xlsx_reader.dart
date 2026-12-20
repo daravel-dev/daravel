@@ -4,6 +4,7 @@ import 'package:xml/xml_events.dart';
 
 import 'cells.dart';
 import 'format.dart';
+import 'xls_reader.dart' show XlsReader;
 import 'zip.dart';
 
 /// A sheet row as read: its 1-based [number] in the sheet and its cells
@@ -46,12 +47,18 @@ final class XlsxReader {
   /// strings): a defence against ZIP bombs.
   static const int maxPartBytes = 256 * 1024 * 1024;
 
-  /// Opens the workbook in [source]. An OLE2 compound file (a legacy
-  /// `.xls` workbook, a password-protected one, a `.doc`) throws
+  /// Opens the workbook in [source]. A legacy `.xls` workbook throws a
+  /// [ZipFormatException] that names [XlsReader]; another OLE2 compound
+  /// file (a password-protected workbook, a `.doc`),
   /// [UnsupportedSpreadsheetFormatException]; any other file that is not
   /// an XLSX workbook, a [ZipFormatException].
   static Future<XlsxReader> open(RandomAccessSource source) async {
-    await refuseUnsupported(source);
+    if (await isXlsWorkbook(source)) {
+      throw const ZipFormatException(
+        'Not an XLSX workbook: it is a legacy .xls workbook (Excel '
+        '97-2003), which XlsReader reads.',
+      );
+    }
     final zip = await ZipReader.open(source);
     if (!zip.entries.containsKey('xl/workbook.xml')) {
       await zip.close();

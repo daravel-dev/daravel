@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/excel.md`.
-const String pageIdExcel = r'''<!-- source: excel.md sha256:d71d01426a1d -->
+const String pageIdExcel = r'''<!-- source: excel.md sha256:d9177ab7a00c -->
 # Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari
@@ -183,9 +183,10 @@ tiga baris, adalah teks biasa (`txt`). Aturan lengkapnya ada di [Upload
 file](validation.md#upload-file). Rule-nya mencantumkan `txt` di samping
 `csv`, karena `mimes:xlsx,csv` saja menolak CSV seperti itu.
 `extensions` membaca nama file dari client, sehingga teks bernama `.md`
-atau `.xls` juga ditolak. Workbook `.xls` ditolak apa pun namanya (lihat
-[Format](#format)). File teks bernama `.xlsx` lolos kedua rule lalu
-gagal saat dibaca, dengan `ZipFormatException`.
+atau `.xls` juga ditolak. `mimes` tidak mengenali jenis apa pun di
+workbook `.xls`, jadi route ini menolaknya; [Format](#format) menunjukkan
+cara menerimanya. File teks bernama `.xlsx` lolos kedua rule lalu gagal
+saat dibaca, dengan `ZipFormatException`.
 
 `WithHeadingRow` memberi key pada setiap baris dari sel baris pertama,
 di-slug dengan `_` (`Full Name` → `full_name`); heading kosong memakai
@@ -250,35 +251,47 @@ sana.
 | File | Dibaca sebagai | Dipilih dari |
 | :-- | :-- | :-- |
 | `.xlsx` (Excel 2007 ke atas) | workbook, semua sheet | nama file, atau `type: ExcelType.xlsx` |
+| `.xls`, `.xlt` (Excel 97-2003, BIFF8) | workbook, semua worksheet | isi file, apa pun kata nama file atau `type:` |
 | `.csv`, `.txt` | CSV | nama file, atau `type: ExcelType.csv` |
 | `.tsv` | nilai yang dipisah tab | nama file, atau `type: ExcelType.tsv` |
-| `.xls`, `.xlt` (Excel 97-2003, BIFF8) | tidak dibaca | |
+| workbook Excel 5.0/95 (BIFF5) | tidak dibaca | |
 | workbook dengan password untuk membuka | tidak dibaca | |
 | file OLE2 lain (`.doc`, `.ppt`) | tidak dibaca | |
 
 Jenis file mengikuti namanya (nama dari client untuk upload, path di
 disk) kecuali `type:` menentukan lain; bytes memerlukan `type:`, dan
 nama lain melempar `ArgumentError`. Sebelum melihat nama,
-`Excel.import` dan `Excel.toArray` membaca byte pertama: file compound
+`Excel.import` dan `Excel.toArray` membaca byte pertama. File compound
 OLE2, yaitu yang disimpan Excel 97-2003 sebagai `.xls` dan yang
-disimpan Excel ketika workbook dienkripsi dengan password, apa pun
-ekstensinya, melempar `UnsupportedSpreadsheetFormatException`, apa pun
-kata nama file atau `type:`. `format`-nya `.xls (Excel 97-2003, BIFF8)`
-bila direktori file itu punya stream `Workbook` atau `Book`, atau tidak
-bisa dibaca; `a password-protected workbook` bila punya stream
-`EncryptionInfo` dan `EncryptedPackage`; dan `an OLE2 compound file
-that is not an Excel workbook` selain itu. Nama yang berakhiran `.xls`
-atau `.xlt` tanpa `type:` juga melemparnya. Tidak ada baris yang dibaca
-dan tidak ada transaksi yang dibuka. `XlsxReader.open` menolak file
-OLE2 dengan cara yang sama.
+disimpan Excel ketika workbook dienkripsi dengan password, dibaca
+sebagai `.xls` bila direktorinya punya stream `Workbook`, apa pun kata
+nama file atau `type:`. File OLE2 lain melempar
+`UnsupportedSpreadsheetFormatException` sebelum ada baris yang dibaca
+atau transaksi yang dibuka. `format`-nya `.xls (Excel 5.0/95, BIFF5)`
+untuk stream `Book`, `a password-protected workbook` untuk stream
+`EncryptionInfo` dan `EncryptedPackage`, dan `an OLE2 compound file
+that is not an Excel workbook` selain itu. `.xls` yang dienkripsi
+dengan password (record `FILEPASS`) melempar yang password saat
+dibaca. File bernama `.xls` yang bukan file OLE2, atau yang rusak,
+melempar `XlsFormatException`. `XlsxReader.open` melempar
+`ZipFormatException` untuk `.xls`, yang dibaca oleh `XlsReader`.
 
-Laravel Excel membaca `.xls` (reader `Xls` dari PhpSpreadsheet);
-Daravel tidak. `message` dari exception ini menyebut format yang
-ditemukan, format yang dibaca Daravel, dan apa yang harus dilakukan,
-untuk pengguna atau log (pesannya dalam bahasa Inggris):
+`.xls` memberi nilai yang sama dengan `.xlsx`: bilangan bulat sebagai
+`int`, bilangan lain sebagai `double`, tanggal sebagai nomor serinya
+(lihat `ExcelDate`), boolean, teks, hasil formula yang tersimpan, dan
+sel error sebagai teksnya (`#DIV/0!`). Worksheet tersembunyi ikut
+dibaca; chart sheet, macro sheet, format, dan style tidak. Daravel
+tidak menulis `.xls`: `Excel.download`, `Excel.store`, dan `Excel.raw`
+dengan `ExcelType.xls` melempar `UnsupportedError`.
+
+Laravel Excel membaca `.xls` dengan reader `Xls` dari PhpSpreadsheet,
+termasuk file Excel 5.0/95; Daravel membacanya mulai Excel 97.
+`message` dari exception ini menyebut format yang ditemukan, format
+yang dibaca Daravel, dan apa yang harus dilakukan, untuk pengguna atau
+log (pesannya dalam bahasa Inggris):
 
 ```text
-Cannot read "posts.xls": it is .xls (Excel 97-2003, BIFF8), which Daravel does not read. Daravel reads .xlsx (Excel 2007 and later), .csv and .tsv (.txt is read as CSV). Open it in Excel and save it as .xlsx (Excel Workbook).
+Cannot read "posts.xls": it is .xls (Excel 5.0/95, BIFF5), which Daravel does not read. Daravel reads .xlsx (Excel 2007 and later), .xls (Excel 97-2003), .csv and .tsv (.txt is read as CSV). Open it in Excel and save it as .xlsx (Excel Workbook).
 ```
 
 Workbook yang dilindungi password menyebut `it is a password-protected
@@ -287,12 +300,14 @@ workbook` dan meminta password dihapus sebelum disimpan sebagai
 
 Untuk menjawab 422, validasi seperti route di atas:
 
-- `mimes(['xlsx', 'csv', 'txt'])` membaca isi file, sehingga file OLE2
-  (`.xls`, workbook yang dilindungi password) ditolak apa pun namanya,
-  termasuk yang diganti namanya menjadi `.xlsx`. Daravel tidak
-  mengenali jenis apa pun di file OLE2, sehingga `mimes:xlsx,xls` yang
-  di-port dari Laravel juga menolak `.xls`, dengan pesan rule, bukan
-  pesan exception.
+- `mimes(['xlsx', 'csv', 'txt'])` membaca isi file. Daravel belum
+  mengenali jenis apa pun di file OLE2, jadi `mimes` menolak semuanya,
+  termasuk workbook `.xls`, apa pun namanya; `mimes:xlsx,xls` yang
+  di-port dari Laravel juga menolak `.xls`. Untuk menerima upload
+  `.xls`, jangan pakai `mimes` dan validasi namanya dengan
+  `extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt'])`. Import lalu
+  melempar exception untuk apa yang tidak bisa dibacanya, seperti di
+  atas.
 - `extensions(['xlsx', 'csv', 'tsv', 'txt'])` membaca nama file dari
   client, dan menolak teks yang lolos `mimes` sebagai `txt` bila
   namanya menyebut jenis lain: `.md`, atau `.xls` yang berisi teks.

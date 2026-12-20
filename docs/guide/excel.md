@@ -177,9 +177,10 @@ of fewer than three lines, is plain text (`txt`). The exact rule is
 under [File uploads](validation.md#file-uploads). The rule lists `txt`
 beside `csv`, since `mimes:xlsx,csv` alone refuses such a CSV.
 `extensions` reads the client's file name, so text named `.md` or `.xls`
-is refused too. A `.xls` workbook is refused whatever it is called (see
-[Formats](#formats)). A text file named `.xlsx` passes both rules and
-then fails when read, with a `ZipFormatException`.
+is refused too. `mimes` recognises no type in a `.xls` workbook, so this
+route refuses one; [Formats](#formats) shows how to take them. A text
+file named `.xlsx` passes both rules and then fails when read, with a
+`ZipFormatException`.
 
 `WithHeadingRow` keys each row by the first row's cells, slugged with `_`
 (`Full Name` → `full_name`); an empty heading is keyed by its column index.
@@ -241,33 +242,45 @@ the format and Excel allow: a cell past `XFD` makes the read fail with a
 | File | Read as | Chosen by |
 | :-- | :-- | :-- |
 | `.xlsx` (Excel 2007 and later) | a workbook, every sheet | the name, or `type: ExcelType.xlsx` |
+| `.xls`, `.xlt` (Excel 97-2003, BIFF8) | a workbook, every worksheet | the content, whatever the name or `type:` |
 | `.csv`, `.txt` | CSV | the name, or `type: ExcelType.csv` |
 | `.tsv` | tab-separated values | the name, or `type: ExcelType.tsv` |
-| `.xls`, `.xlt` (Excel 97-2003, BIFF8) | not read | |
+| a workbook of Excel 5.0/95 (BIFF5) | not read | |
 | a workbook with a password to open | not read | |
 | another OLE2 file (`.doc`, `.ppt`) | not read | |
 
 The type follows the name (the upload's client name, the path on the
 disk) unless `type:` says otherwise; bytes need `type:`, and another
 name throws an `ArgumentError`. Before the name, `Excel.import` and
-`Excel.toArray` read the first bytes: an OLE2 compound file, which is
+`Excel.toArray` read the first bytes. An OLE2 compound file, which is
 what Excel 97-2003 saves as `.xls` and what Excel saves when a workbook
-is encrypted with a password, whatever its extension, throws
-`UnsupportedSpreadsheetFormatException`, whatever the name or `type:`
-say. Its `format` is `.xls (Excel 97-2003, BIFF8)` when the file's
-directory has a `Workbook` or `Book` stream, or cannot be read; `a
-password-protected workbook` when it has the `EncryptionInfo` and
-`EncryptedPackage` streams; `an OLE2 compound file that is not an Excel
-workbook` otherwise. A name ending in `.xls` or `.xlt` without `type:`
-throws it as well. No row is read and no transaction is opened.
-`XlsxReader.open` refuses an OLE2 file the same way.
+is encrypted with a password, is read as a `.xls` when its directory has
+a `Workbook` stream, whatever the name or `type:` say. Any other OLE2
+file throws `UnsupportedSpreadsheetFormatException` before a row is read
+or a transaction is opened. Its `format` is `.xls (Excel 5.0/95, BIFF5)`
+for a `Book` stream, `a password-protected workbook` for the
+`EncryptionInfo` and `EncryptedPackage` streams, and `an OLE2 compound
+file that is not an Excel workbook` otherwise. A `.xls` encrypted with a
+password (a `FILEPASS` record) throws the password one when it is read.
+A file named `.xls` that is not an OLE2 file, or a damaged one, throws
+`XlsFormatException`. `XlsxReader.open` throws a `ZipFormatException`
+for a `.xls`, which `XlsReader` reads.
 
-Laravel Excel reads `.xls` (PhpSpreadsheet's `Xls` reader); Daravel
-does not. The exception's `message` names the format found, the formats
-Daravel reads and what to do, for a user or a log:
+A `.xls` gives the values a `.xlsx` gives: a whole number as an `int`,
+another as a `double`, a date as its serial number (see `ExcelDate`), a
+boolean, text, a formula's saved result, and an error cell as its text
+(`#DIV/0!`). Hidden worksheets are read; chart sheets, macro sheets,
+formats and styles are not. Daravel does not write `.xls`:
+`Excel.download`, `Excel.store` and `Excel.raw` with `ExcelType.xls`
+throw an `UnsupportedError`.
+
+Laravel Excel reads `.xls` with PhpSpreadsheet's `Xls` reader, Excel
+5.0/95 files included; Daravel reads them from Excel 97 on. The
+exception's `message` names the format found, the formats Daravel reads
+and what to do, for a user or a log:
 
 ```text
-Cannot read "posts.xls": it is .xls (Excel 97-2003, BIFF8), which Daravel does not read. Daravel reads .xlsx (Excel 2007 and later), .csv and .tsv (.txt is read as CSV). Open it in Excel and save it as .xlsx (Excel Workbook).
+Cannot read "posts.xls": it is .xls (Excel 5.0/95, BIFF5), which Daravel does not read. Daravel reads .xlsx (Excel 2007 and later), .xls (Excel 97-2003), .csv and .tsv (.txt is read as CSV). Open it in Excel and save it as .xlsx (Excel Workbook).
 ```
 
 A password-protected workbook says `it is a password-protected
@@ -276,11 +289,13 @@ workbook` and asks to remove the password before saving it as `.xlsx`.
 
 To answer a 422 instead, validate as the route above does:
 
-- `mimes(['xlsx', 'csv', 'txt'])` reads the content, so an OLE2 file (a
-  `.xls`, a password-protected workbook) is refused whatever it is
-  called, renamed `.xlsx` included. Daravel recognises no type in an
-  OLE2 file, so `mimes:xlsx,xls` ported from Laravel refuses a `.xls`
-  too, with the rule's message instead of the exception's.
+- `mimes(['xlsx', 'csv', 'txt'])` reads the content. Daravel recognises
+  no type in an OLE2 file yet, so `mimes` refuses every one of them, a
+  `.xls` workbook included, whatever it is called; `mimes:xlsx,xls`
+  ported from Laravel refuses a `.xls` too. To take `.xls` uploads,
+  leave `mimes` out and validate the name with `extensions(['xlsx',
+  'xls', 'csv', 'tsv', 'txt'])`. The import then throws for what it
+  cannot read, as above.
 - `extensions(['xlsx', 'csv', 'tsv', 'txt'])` reads the client's file
   name, and refuses text that `mimes` lets through as `txt` when its
   name says another type: `.md`, or a `.xls` that holds text.

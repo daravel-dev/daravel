@@ -1,7 +1,7 @@
-// Formats Daravel does not read (#719): a legacy .xls workbook (BIFF8 in
-// an OLE2 compound file) or a password-protected one is refused with
+// Formats Daravel does not read (#719): a password-protected workbook, a
+// workbook of Excel 5.0/95 or another OLE2 compound file is refused with
 // UnsupportedSpreadsheetFormatException before any row is read, whatever
-// its name says.
+// its name says. A legacy .xls workbook (BIFF8) is read, by its content.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -10,6 +10,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_excel/daravel_excel.dart';
 import 'package:daravel_excel/src/zip.dart' show ZipStreamWriter;
 import 'package:test/test.dart';
+
+import 'support/xls_samples.dart';
 
 final class Note extends Model {
   static final ModelDefinition<Note> definition = ModelDefinition<Note>(
@@ -118,7 +120,7 @@ Matcher _unsupported(String format, {String? fileName}) =>
         .having((e) => e.format, 'format', format)
         .having((e) => e.fileName, 'fileName', fileName);
 
-const String _xls = '.xls (Excel 97-2003, BIFF8)';
+const String _biff5 = '.xls (Excel 5.0/95, BIFF5)';
 const String _password = 'a password-protected workbook';
 const String _other = 'an OLE2 compound file that is not an Excel workbook';
 
@@ -152,91 +154,92 @@ void main() {
   });
 
   group('a legacy .xls workbook', () {
-    test('by its extension: an upload named .xls', () async {
-      final import = NotesImport();
-      await nothingSaved(() async {
-        await expectLater(
-          Excel.import(import, UploadedFile.fromBytes(ole2(), name: 'p.xls')),
-          throwsA(_unsupported(_xls, fileName: 'p.xls')),
+    /// The rows of the first sheet of [sample], keyed by column.
+    final rows = [
+      for (final (_, cells) in sampleRows)
+        {for (var i = 0; i < cells.length; i++) '$i': cells[i]},
+    ];
+
+    test('is read by its content: named .xls, .xlsx, .csv, or bytes of any '
+        'type', () async {
+      for (final name in ['p.xls', 'p.xlsx', 'p.csv', 'p']) {
+        final [first, hidden] = await Excel.toArray(
+          UploadedFile.fromBytes(sample(), name: name),
         );
+        expect(first, rows, reason: name);
+        expect(hidden, [
+          {'0': 'hidden but read'},
+        ]);
+      }
+      for (final type in ExcelType.values) {
+        final [first, _] = await Excel.toArray(sample(), type: type);
+        expect(first, rows, reason: '$type');
+      }
+      await app.run(() async {
+        final import = NotesImport();
+        await Excel.import(
+          import,
+          UploadedFile.fromBytes(sample(), name: 'p.csv'),
+        );
+        expect(import.rows, rows.length);
+        expect(await Note.definition.query().count(), rows.length);
       });
-      expect(import.rows, 0);
     });
 
-    test('by its content: named .xlsx, .csv, or bytes of any type', () async {
+    test('one that cannot be read throws XlsFormatException, and nothing is '
+        'saved', () async {
       final import = NotesImport();
       await nothingSaved(() async {
-        await expectLater(
-          Excel.import(import, UploadedFile.fromBytes(ole2(), name: 'p.xlsx')),
-          throwsA(_unsupported(_xls, fileName: 'p.xlsx')),
-        );
-        // Read as CSV, its bytes made rows of noise before.
-        await expectLater(
-          Excel.import(import, UploadedFile.fromBytes(ole2(), name: 'p.csv')),
-          throwsA(_unsupported(_xls, fileName: 'p.csv')),
-        );
-        for (final type in ExcelType.values) {
+        // An empty Workbook stream; the signature alone.
+        for (final bytes in [ole2(), _magic]) {
           await expectLater(
-            Excel.import(import, ole2(), type: type, transaction: false),
-            throwsA(_unsupported(_xls)),
-            reason: '$type',
+            Excel.import(import, UploadedFile.fromBytes(bytes, name: 'p.xls')),
+            throwsA(isA<XlsFormatException>()),
           );
           await expectLater(
-            Excel.toArray(ole2(), type: type),
-            throwsA(_unsupported(_xls)),
-            reason: '$type',
+            Excel.toArray(bytes, type: ExcelType.csv),
+            throwsA(isA<XlsFormatException>()),
           );
         }
       });
       expect(import.rows, 0);
     });
 
-    test('the signature alone is enough', () async {
-      await expectLater(
-        Excel.toArray(_magic, type: ExcelType.xlsx),
-        throwsA(_unsupported(_xls)),
-      );
-      await expectLater(
-        Excel.toArray(_magic, type: ExcelType.csv),
-        throwsA(_unsupported(_xls)),
-      );
-    });
-
     test('a file on a disk, and an upload kept on disk', () async {
-      await nothingSaved(() async {
-        final disk = Storage.fake('uploads');
-        await disk.put('in/p.xls', ole2());
-        await expectLater(
-          Excel.import(NotesImport(), 'in/p.xls', disk: 'uploads'),
-          throwsA(_unsupported(_xls, fileName: 'in/p.xls')),
-        );
-        final path = '${dir.path}/upload';
-        File(path).writeAsBytesSync(ole2());
-        await expectLater(
-          Excel.toArray(
-            UploadedFile.temporary(
-              path: path,
-              clientName: 'p.xlsx',
-              clientMimeType: 'application/octet-stream',
-              size: File(path).lengthSync(),
-              header: const [],
-            ),
-          ),
-          throwsA(_unsupported(_xls, fileName: 'p.xlsx')),
-        );
-      });
+      final disk = Storage.fake('uploads');
+      await disk.put('in/p.xls', sample());
+      final [fromDisk, _] = await Excel.toArray('in/p.xls', disk: 'uploads');
+      expect(fromDisk, rows);
+      final path = '${dir.path}/upload';
+      File(path).writeAsBytesSync(sample());
+      final [uploaded, _] = await Excel.toArray(
+        UploadedFile.temporary(
+          path: path,
+          clientName: 'p.xlsx',
+          clientMimeType: 'application/octet-stream',
+          size: File(path).lengthSync(),
+          header: const [],
+        ),
+      );
+      expect(uploaded, rows);
     });
 
     test('a name ending in .xls without the signature', () async {
-      // Not a BIFF8 file, but nothing Daravel reads by that name either.
-      await expectLater(
-        Excel.toArray(
-          UploadedFile.fromBytes(utf8.encode('a,b\n1,2\n'), name: 'p.XLS'),
-        ),
-        throwsA(
-          _unsupported('.xls (Excel 97-2003), by its name', fileName: 'p.XLS'),
-        ),
-      );
+      // Read as a .xls by its name, which it is not.
+      for (final name in ['p.XLS', 'p.xlt']) {
+        await expectLater(
+          Excel.toArray(
+            UploadedFile.fromBytes(utf8.encode('a,b\n1,2\n'), name: name),
+          ),
+          throwsA(
+            isA<XlsFormatException>().having(
+              (e) => e.message,
+              'message',
+              'Not an .xls workbook: the file is not an OLE2 compound file.',
+            ),
+          ),
+        );
+      }
       // A type given says how to read it, as before.
       final [rows] = await Excel.toArray(
         UploadedFile.fromBytes(utf8.encode('a,b\n1,2\n'), name: 'p.xls'),
@@ -245,10 +248,16 @@ void main() {
       expect(rows.last, {'0': 1, '1': 2});
     });
 
-    test('XlsxReader refuses it too', () async {
+    test('XlsxReader leaves it to XlsReader', () async {
       await expectLater(
-        XlsxReader.open(RandomAccessSource.bytes(ole2())),
-        throwsA(_unsupported(_xls)),
+        XlsxReader.open(RandomAccessSource.bytes(sample())),
+        throwsA(
+          isA<ZipFormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('XlsReader reads'),
+          ),
+        ),
       );
     });
   });
@@ -292,14 +301,15 @@ void main() {
     });
 
     test('needs both streams', () async {
-      // A workbook with one of the two is a .xls, not an encrypted one.
+      // A workbook with one of the two is a .xls, not an encrypted one:
+      // read as one, and this one's Workbook stream is empty.
       for (final streams in [
         ['Workbook', 'EncryptionInfo'],
         ['Workbook', 'EncryptedPackage'],
       ]) {
         await expectLater(
           Excel.toArray(ole2(streams), type: ExcelType.xlsx),
-          throwsA(_unsupported(_xls)),
+          throwsA(isA<XlsFormatException>()),
           reason: '$streams',
         );
       }
@@ -312,7 +322,7 @@ void main() {
       );
       await expectLater(
         Excel.toArray(storages, type: ExcelType.xlsx),
-        throwsA(_unsupported(_xls)),
+        throwsA(isA<XlsFormatException>()),
       );
     });
 
@@ -341,53 +351,53 @@ void main() {
           e.message,
           'Cannot read the file: it is an OLE2 compound file that is not an '
           'Excel workbook, which Daravel does not read. Daravel reads .xlsx '
-          '(Excel 2007 and later), .csv and .tsv (.txt is read as CSV). If '
+          '(Excel 2007 and later), .xls (Excel 97-2003), .csv and .tsv (.txt '
+          'is read as CSV). If '
           'it holds a spreadsheet, open that in Excel and save it as .xlsx '
           '(Excel Workbook).',
         );
       }
     });
 
-    test(
-      'a Workbook or Book stream makes a .xls, a storage does not',
-      () async {
+    test('a Book stream alone makes a workbook of Excel 5.0/95, a storage '
+        'does not', () async {
+      await expectLater(
+        Excel.toArray(ole2(['Book']), type: ExcelType.xlsx),
+        throwsA(_unsupported(_biff5)),
+      );
+      for (final name in ['Workbook', 'Book']) {
         await expectLater(
-          Excel.toArray(ole2(['Book']), type: ExcelType.xlsx),
-          throwsA(_unsupported(_xls)),
+          Excel.toArray(ole2([name], {name}), type: ExcelType.xlsx),
+          throwsA(_unsupported(_other)),
+          reason: name,
         );
-        for (final name in ['Workbook', 'Book']) {
-          await expectLater(
-            Excel.toArray(ole2([name], {name}), type: ExcelType.xlsx),
-            throwsA(_unsupported(_other)),
-            reason: name,
-          );
-        }
-      },
-    );
+      }
+    });
 
-    test('a directory that cannot be read counts as a .xls', () async {
+    test('a directory that cannot be read is read as a .xls, which '
+        'fails', () async {
       // The directory's first sector is past the end of the file.
       final file = ole2();
       ByteData.sublistView(file).setUint32(48, 1000, Endian.little);
       await expectLater(
         Excel.toArray(file, type: ExcelType.xlsx),
-        throwsA(_unsupported(_xls)),
+        throwsA(isA<XlsFormatException>()),
       );
     });
   });
 
   test('the message names the format, what Daravel reads, the fix', () {
-    const e = UnsupportedSpreadsheetFormatException(_xls, fileName: 'p.xls');
+    const e = UnsupportedSpreadsheetFormatException(_biff5, fileName: 'p.xls');
     expect(
       e.message,
-      'Cannot read "p.xls": it is .xls (Excel 97-2003, BIFF8), which '
+      'Cannot read "p.xls": it is .xls (Excel 5.0/95, BIFF5), which '
       'Daravel does not read. Daravel reads .xlsx (Excel 2007 and later), '
-      '.csv and .tsv (.txt is read as CSV). Open it in Excel and save it as '
-      '.xlsx (Excel Workbook).',
+      '.xls (Excel 97-2003), .csv and .tsv (.txt is read as CSV). Open it in '
+      'Excel and save it as .xlsx (Excel Workbook).',
     );
     expect(e.toString(), 'UnsupportedSpreadsheetFormatException: ${e.message}');
     expect(
-      const UnsupportedSpreadsheetFormatException(_xls).message,
+      const UnsupportedSpreadsheetFormatException(_biff5).message,
       startsWith('Cannot read the file: it is .xls'),
     );
   });
@@ -401,7 +411,8 @@ void main() {
         e.message,
         'Cannot read the file: it is a password-protected workbook, which '
         'Daravel does not read. Daravel reads .xlsx (Excel 2007 and later), '
-        '.csv and .tsv (.txt is read as CSV). Open it in Excel, remove the '
+        '.xls (Excel 97-2003), .csv and .tsv (.txt is read as CSV). Open it '
+        'in Excel, remove the '
         'password (File > Info > Protect Workbook > Encrypt with Password) '
         'and save it as .xlsx.',
       );
@@ -449,7 +460,7 @@ void main() {
 
   test('an application can turn the exception into a 422', () async {
     try {
-      await Excel.toArray(UploadedFile.fromBytes(ole2(), name: 'p.xls'));
+      await Excel.toArray(UploadedFile.fromBytes(encrypted(), name: 'p.xls'));
       fail('expected UnsupportedSpreadsheetFormatException');
     } on UnsupportedSpreadsheetFormatException catch (e) {
       final error = ValidationException.withMessages({
@@ -559,7 +570,7 @@ void main() {
       );
       await expectLater(
         Excel.toArray(UploadedFile.fromBytes(ole2(), name: 'p.ods')),
-        throwsA(_unsupported(_xls, fileName: 'p.ods')),
+        throwsA(isA<XlsFormatException>()),
         reason: 'the signature is read before the name',
       );
       await expectLater(

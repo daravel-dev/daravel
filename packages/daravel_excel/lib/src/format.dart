@@ -1,19 +1,18 @@
 import 'dart:typed_data';
 
+import 'ole2.dart';
+import 'xls_reader.dart';
 import 'zip.dart';
 
 /// A file in a format that Daravel does not read, refused before any row
-/// is read: a legacy `.xls` workbook (Excel 97-2003, BIFF8 in an OLE2
-/// compound file), a password-protected workbook (which Excel also
-/// stores in an OLE2 compound file, whatever its extension), or another
-/// OLE2 file (a `.doc`, a `.ppt`).
+/// is read: a password-protected workbook (which Excel stores in an OLE2
+/// compound file, whatever its extension), a workbook of Excel 5.0/95
+/// (BIFF5), or another OLE2 file (a `.doc`, a `.ppt`).
 ///
 /// `Excel.import` and `Excel.toArray` read the first bytes of the file
-/// before its name, so a `.xls` renamed `.xlsx` or `.csv` is refused the
-/// same way. Laravel Excel reads `.xls` and Daravel does not: validate
-/// uploads with `mimes(['xlsx', 'csv', 'txt'])`, which also reads the
-/// content, and `extensions(['xlsx', 'csv', 'tsv', 'txt'])`, which reads
-/// the name, to answer a 422 instead.
+/// before its name, so such a file renamed `.xlsx` or `.csv` is refused
+/// the same way. A legacy `.xls` workbook of Excel 97-2003 (BIFF8) is
+/// read.
 ///
 /// ```dart
 /// try {
@@ -33,17 +32,16 @@ final class UnsupportedSpreadsheetFormatException implements Exception {
 
   /// The formats Daravel reads, as the message names them.
   static const String readableFormats =
-      '.xlsx (Excel 2007 and later), .csv and .tsv (.txt is read as CSV)';
+      '.xlsx (Excel 2007 and later), .xls (Excel 97-2003), .csv and .tsv '
+      '(.txt is read as CSV)';
 
-  /// The advice for a legacy `.xls` workbook, and the default.
+  /// The advice for a workbook of an older Excel, and the default.
   static const String resaveAdvice =
       'Open it in Excel and save it as .xlsx (Excel Workbook).';
 
-  /// The format detected. From the content: `.xls (Excel 97-2003,
-  /// BIFF8)`, `a password-protected workbook`, or `an OLE2 compound file
-  /// that is not an Excel workbook`. From a name without the OLE2
-  /// signature: `.xls (Excel 97-2003), by its name` or `.xlt (Excel
-  /// 97-2003), by its name`.
+  /// The format detected, from the content: `a password-protected
+  /// workbook`, `.xls (Excel 5.0/95, BIFF5)`, or `an OLE2 compound file
+  /// that is not an Excel workbook`.
   final String format;
 
   /// The upload's client name or the path on the disk; null for bytes.
@@ -52,10 +50,10 @@ final class UnsupportedSpreadsheetFormatException implements Exception {
   /// What to do with the file instead.
   final String advice;
 
-  /// `Cannot read "posts.xls": it is .xls (Excel 97-2003, BIFF8), which
+  /// `Cannot read "posts.xls": it is .xls (Excel 5.0/95, BIFF5), which
   /// Daravel does not read. Daravel reads .xlsx (Excel 2007 and later),
-  /// .csv and .tsv (.txt is read as CSV). Open it in Excel and save it as
-  /// .xlsx (Excel Workbook).`
+  /// .xls (Excel 97-2003), .csv and .tsv (.txt is read as CSV). Open it in
+  /// Excel and save it as .xlsx (Excel Workbook).`
   String get message =>
       'Cannot read ${fileName == null ? 'the file' : '"$fileName"'}: it is '
       '$format, which Daravel does not read. Daravel reads $readableFormats. '
@@ -65,12 +63,6 @@ final class UnsupportedSpreadsheetFormatException implements Exception {
   String toString() => 'UnsupportedSpreadsheetFormatException: $message';
 }
 
-/// The signature of an OLE2 compound file, the container of `.xls`
-/// (BIFF8) workbooks and of password-protected workbooks.
-const List<int> _ole2Signature = [
-  0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, //
-];
-
 /// The sectors read at most from each chain, the DIFAT's and the
 /// directory's: a defence against a chain that loops (a 4 KB sector of
 /// version 4 holds 32 directory entries, a 512-byte one of version 3,
@@ -78,56 +70,58 @@ const List<int> _ole2Signature = [
 const int _maxSectors = 1024;
 
 /// The format of a workbook encrypted with a password to open.
-const String _passwordProtected = 'a password-protected workbook';
+const String passwordProtectedFormat = 'a password-protected workbook';
 
-/// The format of a legacy Excel workbook.
-const String _xls = '.xls (Excel 97-2003, BIFF8)';
+/// What to do with a workbook encrypted with a password to open.
+const String passwordAdvice =
+    'Open it in Excel, remove the password (File > Info > Protect '
+    'Workbook > Encrypt with Password) and save it as .xlsx.';
 
 /// The format of an OLE2 file without a workbook stream (a `.doc`, a
 /// `.ppt`, an `.msg`).
 const String _otherOle2 = 'an OLE2 compound file that is not an Excel workbook';
 
-/// Throws [UnsupportedSpreadsheetFormatException] when [source] starts
-/// with the OLE2 signature:
+/// Whether [source] is a legacy `.xls` workbook, by its first bytes:
+/// false when it does not start with the OLE2 signature. An OLE2 file
+/// throws [UnsupportedSpreadsheetFormatException] when it is:
 ///
-/// - a password-protected workbook when its directory has the streams
+/// - a password-protected workbook: its directory has the streams
 ///   `EncryptionInfo` and `EncryptedPackage` (as PhpSpreadsheet's
 ///   `Xlsx::hasEncryptedPackage` tests);
-/// - `.xls` when it has a `Workbook` or `Book` stream, or when its
-///   directory cannot be read;
-/// - an OLE2 file that is not an Excel workbook otherwise.
+/// - a workbook of Excel 5.0/95: a `Book` stream and no `Workbook`;
+/// - not an Excel workbook: neither stream.
+///
+/// It is a `.xls` (true) when it has a `Workbook` stream, or when its
+/// directory cannot be read (reading it then says why).
 ///
 /// Reads the 512-byte header, then, for an OLE2 file, its DIFAT, FAT and
 /// directory.
-Future<void> refuseUnsupported(
+Future<bool> isXlsWorkbook(
   RandomAccessSource source, {
   String? fileName,
 }) async {
   final header = await source.read(0, 512);
-  if (header.length < _ole2Signature.length) {
-    return;
-  }
-  for (var i = 0; i < _ole2Signature.length; i++) {
-    if (header[i] != _ole2Signature[i]) {
-      return;
-    }
+  if (!CompoundFile.isCompoundFile(header)) {
+    return false;
   }
   final streams = await _directoryStreams(source, header);
   if (streams != null &&
       streams.contains('EncryptionInfo') &&
       streams.contains('EncryptedPackage')) {
     throw UnsupportedSpreadsheetFormatException(
-      _passwordProtected,
+      passwordProtectedFormat,
       fileName: fileName,
-      advice:
-          'Open it in Excel, remove the password (File > Info > Protect '
-          'Workbook > Encrypt with Password) and save it as .xlsx.',
+      advice: passwordAdvice,
     );
   }
-  if (streams == null ||
-      streams.contains('Workbook') ||
-      streams.contains('Book')) {
-    throw UnsupportedSpreadsheetFormatException(_xls, fileName: fileName);
+  if (streams == null || streams.contains('Workbook')) {
+    return true;
+  }
+  if (streams.contains('Book')) {
+    throw UnsupportedSpreadsheetFormatException(
+      XlsReader.biff5Format,
+      fileName: fileName,
+    );
   }
   throw UnsupportedSpreadsheetFormatException(
     _otherOle2,

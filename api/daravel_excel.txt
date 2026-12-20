@@ -60,6 +60,8 @@ ctor WithSheetSelection.new generative
 ctor WithStartRow.new generative
 ctor WithTitle.new generative
 ctor WithValidation.new generative
+ctor XlsFormatException.new const generative
+ctor XlsFormatException.new(0) required String
 ctor XlsxWriter.new generative
 ctor ZipFormatException.new const generative
 ctor ZipFormatException.new(0) required String
@@ -105,6 +107,8 @@ lib daravel_excel.dart WithSheetSelection
 lib daravel_excel.dart WithStartRow
 lib daravel_excel.dart WithTitle
 lib daravel_excel.dart WithValidation
+lib daravel_excel.dart XlsFormatException
+lib daravel_excel.dart XlsReader
 lib daravel_excel.dart XlsxReader
 lib daravel_excel.dart XlsxWriter
 lib daravel_excel.dart ZipFormatException
@@ -160,6 +164,7 @@ member ExcelType.fromFileName static method -> ExcelType?
 member ExcelType.fromFileName(0) required String
 member ExcelType.label field final String
 member ExcelType.tsv value
+member ExcelType.xls value
 member ExcelType.xlsx value
 member ExcelValidationException.failures field final List<Failure>
 member Failure.attribute field final String
@@ -249,6 +254,17 @@ member WithSheetSelection.sheet abstract getter -> Object
 member WithStartRow.startRow abstract method -> int
 member WithTitle.title abstract method -> String
 member WithValidation.rules abstract method -> Map<String, Object>
+member XlsFormatException.message field final String
+member XlsFormatException.toString method -> String
+member XlsReader.biff5Format field static const String
+member XlsReader.close method -> Future<void>
+member XlsReader.maxStreamBytes field static const int
+member XlsReader.open static method -> Future<XlsReader>
+member XlsReader.open(0) required RandomAccessSource
+member XlsReader.open(fileName:) optional String?
+member XlsReader.rows method -> Stream<SheetRow>
+member XlsReader.rows(0) required SheetInfo
+member XlsReader.sheets field final List<SheetInfo>
 member XlsxReader.close method -> Future<void>
 member XlsxReader.maxPartBytes field static const int
 member XlsxReader.open static method -> Future<XlsxReader>
@@ -316,6 +332,8 @@ type WithSheetSelection abstract interface class
 type WithStartRow abstract interface class
 type WithTitle abstract interface class
 type WithValidation abstract interface class
+type XlsFormatException final class implements Exception
+type XlsReader final class
 type XlsxReader final class
 type XlsxWriter final class
 type ZipFormatException final class implements Exception

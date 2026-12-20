@@ -1,0 +1,552 @@
+import 'dart:collection';
+import 'dart:typed_data';
+
+import 'format.dart';
+import 'ole2.dart';
+import 'xlsx_reader.dart';
+import 'zip.dart';
+
+/// Reads a legacy Excel 97-2003 workbook (`.xls`: BIFF8 records in the
+/// `Workbook` stream of an OLE2 compound file): its worksheets in order,
+/// and each one's rows, as [XlsxReader] reads an `.xlsx`.
+///
+/// Values come as they do from an `.xlsx`: a number as an `int` when it is
+/// whole, else a `double` (a date cell is its serial number; see
+/// `ExcelDate`), a boolean as a `bool`, text as a `String`, a formula as
+/// the result Excel saved with it and an error cell as its text
+/// (`#DIV/0!`). Formats, styles, charts and macros are not read. Chart
+/// sheets and macro sheets are left out of [sheets].
+///
+/// A workbook saved by Excel 5.0/95 (BIFF5) or encrypted with a password
+/// throws [UnsupportedSpreadsheetFormatException]; a damaged one,
+/// [XlsFormatException].
+final class XlsReader {
+  XlsReader._(
+    this._source,
+    this._stream,
+    this.sheets,
+    this._offsets,
+    this._shared,
+  );
+
+  final RandomAccessSource _source;
+  final Uint8List _stream;
+
+  /// The workbook's worksheets.
+  final List<SheetInfo> sheets;
+
+  /// Where each sheet's records start in [_stream].
+  final Map<SheetInfo, int> _offsets;
+
+  final List<String> _shared;
+
+  /// The largest `Workbook` stream read: a defence against a file that
+  /// claims a huge one.
+  static const int maxStreamBytes = 256 * 1024 * 1024;
+
+  /// Opens the workbook in [source] (closed by [close]). [fileName] goes
+  /// into the message of an [UnsupportedSpreadsheetFormatException].
+  static Future<XlsReader> open(
+    RandomAccessSource source, {
+    String? fileName,
+  }) async {
+    final file = await CompoundFile.open(source);
+    final stream = await file.stream('Workbook', maxBytes: maxStreamBytes);
+    if (stream == null) {
+      if (file.streamNames.any((n) => n.toUpperCase() == 'BOOK')) {
+        throw UnsupportedSpreadsheetFormatException(
+          biff5Format,
+          fileName: fileName,
+        );
+      }
+      throw const XlsFormatException(
+        'Not an Excel workbook: the compound file has no Workbook stream.',
+      );
+    }
+    final records = _Records(stream);
+    final first = records.next(0);
+    if (first == null || first.type != _bof) {
+      throw const XlsFormatException(
+        'The Workbook stream does not start '
+        'with a BOF record.',
+      );
+    }
+    if (first.length < 4 || records.uint16(first.start) != 0x0600) {
+      throw UnsupportedSpreadsheetFormatException(
+        biff5Format,
+        fileName: fileName,
+      );
+    }
+    final sheets = <SheetInfo>[];
+    final offsets = Map<SheetInfo, int>.identity();
+    var shared = const <String>[];
+    var at = first.end;
+    while (true) {
+      final record = records.next(at);
+      if (record == null) {
+        throw const XlsFormatException(
+          'The workbook globals end without an EOF record.',
+        );
+      }
+      switch (record.type) {
+        case _eof:
+          return XlsReader._(source, stream, sheets, offsets, shared);
+        case _filePass:
+          throw UnsupportedSpreadsheetFormatException(
+            passwordProtectedFormat,
+            fileName: fileName,
+            advice: passwordAdvice,
+          );
+        case _boundSheet:
+          if (record.length < 8) {
+            throw const XlsFormatException('A BOUNDSHEET record is too short.');
+          }
+          final position = records.uint32(record.start);
+          final kind = stream[record.start + 5];
+          final name = _shortString(stream, record.start + 6, record.end);
+          // 0 a worksheet (or a dialog sheet); 1 a macro sheet, 2 a chart,
+          // 6 a VB module: no cells to import.
+          if (kind == 0) {
+            final sheet = SheetInfo(name, name);
+            sheets.add(sheet);
+            offsets[sheet] = position;
+          }
+        case _sst:
+          shared = _sharedStrings(records, record);
+      }
+      at = records.endWithContinues(record);
+    }
+  }
+
+  /// The rows of [sheet], in order, with their row numbers from 1: each
+  /// row that holds a cell or a row record, as an `.xlsx` lists its
+  /// rows, with `null` for empty cells.
+  Stream<SheetRow> rows(SheetInfo sheet) async* {
+    final offset = _offsets[sheet];
+    if (offset == null) {
+      throw ArgumentError.value(
+        sheet.name,
+        'sheet',
+        'Not a sheet of this '
+            'workbook',
+      );
+    }
+    final records = _Records(_stream);
+    final bof = records.next(offset);
+    if (bof == null || bof.type != _bof) {
+      throw XlsFormatException(
+        'The sheet "${sheet.name}" does not start with a BOF record.',
+      );
+    }
+    final rows = SplayTreeMap<int, List<Object?>>();
+    void put(int row, int column, Object? value) {
+      final cells = rows.putIfAbsent(row, () => <Object?>[]);
+      if (value == null) {
+        return;
+      }
+      while (cells.length <= column) {
+        cells.add(null);
+      }
+      cells[column] = value;
+    }
+
+    var at = bof.end;
+    // Embedded substreams (a chart inside the sheet) are skipped to their
+    // own EOF.
+    var depth = 0;
+    while (true) {
+      final record = records.next(at);
+      if (record == null) {
+        throw XlsFormatException(
+          'The sheet "${sheet.name}" ends without an EOF record.',
+        );
+      }
+      at = record.end;
+      if (record.type == _bof) {
+        depth++;
+        continue;
+      }
+      if (record.type == _eof) {
+        if (depth == 0) {
+          break;
+        }
+        depth--;
+        continue;
+      }
+      if (depth > 0) {
+        continue;
+      }
+      final start = record.start;
+      if (record.length < 6 && _cellTypes.contains(record.type)) {
+        throw XlsFormatException(
+          'A cell record (0x${record.type.toRadixString(16)}) is too short.',
+        );
+      }
+      switch (record.type) {
+        case _row:
+          rows.putIfAbsent(records.uint16(start), () => <Object?>[]);
+        case _number:
+          _need(record, 14);
+          put(
+            records.uint16(start),
+            records.uint16(start + 2),
+            _whole(records.float64(start + 6)),
+          );
+        case _rk:
+          _need(record, 10);
+          put(
+            records.uint16(start),
+            records.uint16(start + 2),
+            _rkValue(records.uint32(start + 6)),
+          );
+        case _mulRk:
+          final row = records.uint16(start);
+          final first = records.uint16(start + 2);
+          final count = (record.length - 6) ~/ 6;
+          for (var i = 0; i < count; i++) {
+            put(row, first + i, _rkValue(records.uint32(start + 6 + i * 6)));
+          }
+        case _labelSst:
+          _need(record, 10);
+          final index = records.uint32(start + 6);
+          if (index >= _shared.length) {
+            throw XlsFormatException(
+              'A cell refers to shared string $index of ${_shared.length}.',
+            );
+          }
+          put(records.uint16(start), records.uint16(start + 2), _shared[index]);
+        case _label || _rString:
+          // Its CONTINUE records come next, and the loop skips them.
+          final segments = records.segments(record);
+          put(
+            records.uint16(start),
+            records.uint16(start + 2),
+            _Strings(_stream, segments, 6).next(),
+          );
+        case _boolErr:
+          _need(record, 8);
+          final value = _stream[start + 6];
+          put(
+            records.uint16(start),
+            records.uint16(start + 2),
+            _stream[start + 7] == 0 ? value != 0 : _errorText(value),
+          );
+        case _formula:
+          _need(record, 20);
+          final row = records.uint16(start);
+          final column = records.uint16(start + 2);
+          if (records.uint16(start + 12) != 0xFFFF) {
+            put(row, column, _whole(records.float64(start + 6)));
+            break;
+          }
+          switch (_stream[start + 6]) {
+            case 0:
+              // A text result: the STRING record after it (and after a
+              // shared formula or array record of its own) holds it.
+              put(row, column, _formulaString(records, record.end));
+            case 1:
+              put(row, column, _stream[start + 8] != 0);
+            case 2:
+              put(row, column, _errorText(_stream[start + 8]));
+            case 3:
+              put(row, column, '');
+          }
+        case _blank:
+          rows.putIfAbsent(records.uint16(start), () => <Object?>[]);
+        case _mulBlank:
+          rows.putIfAbsent(records.uint16(start), () => <Object?>[]);
+      }
+    }
+    for (final MapEntry(:key, :value) in rows.entries) {
+      yield SheetRow(key + 1, value);
+    }
+  }
+
+  /// Closes the file.
+  Future<void> close() => _source.close();
+
+  /// The format named for a workbook of Excel 5.0/95.
+  static const String biff5Format = '.xls (Excel 5.0/95, BIFF5)';
+
+  /// The text of the STRING record that follows the FORMULA record ending
+  /// at [at], past the records that may come between.
+  static String? _formulaString(_Records records, int at) {
+    var position = at;
+    for (var i = 0; i < 4; i++) {
+      final record = records.next(position);
+      if (record == null) {
+        return null;
+      }
+      if (record.type == _string) {
+        final segments = records.segments(record);
+        return _Strings(records.bytes, segments, 0).next();
+      }
+      if (record.type != _shrFmla &&
+          record.type != _array &&
+          record.type != _table &&
+          record.type != _continue) {
+        return null;
+      }
+      position = record.end;
+    }
+    return null;
+  }
+
+  static void _need(_Record record, int length) {
+    if (record.length < length) {
+      throw XlsFormatException(
+        'A record (0x${record.type.toRadixString(16)}) is too short.',
+      );
+    }
+  }
+
+  /// The strings of the SST record [record] and its CONTINUE records.
+  static List<String> _sharedStrings(_Records records, _Record record) {
+    final segments = records.segments(record);
+    if (record.length < 8) {
+      throw const XlsFormatException('The SST record is too short.');
+    }
+    final unique = records.uint32(record.start + 4);
+    final strings = _Strings(records.bytes, segments, 8);
+    return [for (var i = 0; i < unique && !strings.atEnd; i++) strings.next()];
+  }
+
+  /// A ShortXLUnicodeString from [at] to at most [end]: a sheet's name.
+  static String _shortString(Uint8List bytes, int at, int end) {
+    if (at + 2 > end) {
+      return '';
+    }
+    final count = bytes[at];
+    final wide = bytes[at + 1] & 1 != 0;
+    final available = (end - at - 2) ~/ (wide ? 2 : 1);
+    final length = count < available ? count : available;
+    return wide
+        ? utf16le(bytes, at + 2, length)
+        : latin1Chars(bytes, at + 2, length);
+  }
+
+  /// An RK number: 30 bits of an integer or the high 30 bits of a double,
+  /// divided by 100 when its lowest bit says so.
+  static num _rkValue(int rk) {
+    final hundredths = rk & 1 != 0;
+    num value;
+    if (rk & 2 != 0) {
+      // A signed 30-bit integer.
+      value = (rk.toSigned(32)) >> 2;
+    } else {
+      final bits = ByteData(8)..setUint32(4, rk & 0xFFFFFFFC, Endian.little);
+      value = bits.getFloat64(0, Endian.little);
+    }
+    return hundredths ? _whole(value / 100) : _whole(value);
+  }
+
+  /// [value] as an `int` when it is whole (as an `.xlsx` stores `5`, not
+  /// `5.0`), else as it is.
+  static num _whole(num value) {
+    if (value is int) {
+      return value;
+    }
+    final number = value.toDouble();
+    if (number.isFinite &&
+        number == number.truncateToDouble() &&
+        number.abs() < 9007199254740992) {
+      return number.toInt();
+    }
+    return number;
+  }
+
+  /// The text Excel shows for the error code [code].
+  static String _errorText(int code) => switch (code) {
+    0x00 => '#NULL!',
+    0x07 => '#DIV/0!',
+    0x0F => '#VALUE!',
+    0x17 => '#REF!',
+    0x1D => '#NAME?',
+    0x24 => '#NUM!',
+    0x2A => '#N/A',
+    0x2B => '#GETTING_DATA',
+    _ => '#N/A',
+  };
+}
+
+const int _formula = 0x0006;
+const int _eof = 0x000A;
+const int _filePass = 0x002F;
+const int _continue = 0x003C;
+const int _boundSheet = 0x0085;
+const int _mulRk = 0x00BD;
+const int _mulBlank = 0x00BE;
+const int _rString = 0x00D6;
+const int _sst = 0x00FC;
+const int _labelSst = 0x00FD;
+const int _blank = 0x0201;
+const int _number = 0x0203;
+const int _label = 0x0204;
+const int _boolErr = 0x0205;
+const int _string = 0x0207;
+const int _row = 0x0208;
+const int _array = 0x0221;
+const int _table = 0x0236;
+const int _rk = 0x027E;
+const int _shrFmla = 0x04BC;
+const int _bof = 0x0809;
+
+/// The records whose first six bytes are a row, a column and a format.
+const Set<int> _cellTypes = {
+  _formula,
+  _mulRk,
+  _mulBlank,
+  _rString,
+  _labelSst,
+  _blank,
+  _number,
+  _label,
+  _boolErr,
+  _rk,
+};
+
+/// A record: its [type] and where its data lies.
+typedef _Record = ({int type, int start, int length, int end});
+
+/// The records of a BIFF8 stream.
+final class _Records {
+  _Records(this.bytes) : data = ByteData.sublistView(bytes);
+
+  final Uint8List bytes;
+  final ByteData data;
+
+  /// The record whose header is at [at], or null at the end of the
+  /// stream; [XlsFormatException] when its data runs past the end.
+  _Record? next(int at) {
+    if (at + 4 > bytes.length) {
+      return null;
+    }
+    final type = data.getUint16(at, Endian.little);
+    final length = data.getUint16(at + 2, Endian.little);
+    if (at + 4 + length > bytes.length) {
+      throw XlsFormatException(
+        'A record (0x${type.toRadixString(16)}) runs past the end of the '
+        'stream.',
+      );
+    }
+    return (type: type, start: at + 4, length: length, end: at + 4 + length);
+  }
+
+  /// [record]'s data and that of the CONTINUE records after it: each
+  /// segment as its start and end in [bytes].
+  List<(int, int)> segments(_Record record) {
+    final out = [(record.start, record.end)];
+    var at = record.end;
+    while (true) {
+      final next = this.next(at);
+      if (next == null || next.type != _continue) {
+        return out;
+      }
+      out.add((next.start, next.end));
+      at = next.end;
+    }
+  }
+
+  /// Where the record after [record] and its CONTINUE records starts.
+  int endWithContinues(_Record record) => segments(record).last.$2;
+
+  int uint16(int at) => data.getUint16(at, Endian.little);
+
+  int uint32(int at) => data.getUint32(at, Endian.little);
+
+  double float64(int at) => data.getFloat64(at, Endian.little);
+}
+
+/// Reads XLUnicodeRichExtendedStrings one after the other from segments
+/// of a record and its CONTINUE records. Where a string's characters go
+/// on in the next segment, that segment starts with a byte of options
+/// again, whose lowest bit says whether they go on in two bytes each.
+final class _Strings {
+  _Strings(this._data, this._segments, int offset)
+    : _at = _segments.first.$1 + offset;
+
+  final Uint8List _data;
+  final List<(int, int)> _segments;
+  int _segment = 0;
+  int _at;
+
+  bool get atEnd {
+    _skipEmpty();
+    return _segment >= _segments.length;
+  }
+
+  void _skipEmpty() {
+    while (_segment < _segments.length && _at >= _segments[_segment].$2) {
+      _segment++;
+      if (_segment < _segments.length) {
+        _at = _segments[_segment].$1;
+      }
+    }
+  }
+
+  int _byte() {
+    _skipEmpty();
+    if (_segment >= _segments.length) {
+      throw const XlsFormatException('A string runs past its record.');
+    }
+    return _data[_at++];
+  }
+
+  int _uint16() => _byte() | _byte() << 8;
+
+  int _uint32() => _uint16() | _uint16() << 16;
+
+  void _skip(int count) {
+    for (var left = count; left > 0;) {
+      _skipEmpty();
+      if (_segment >= _segments.length) {
+        throw const XlsFormatException('A string runs past its record.');
+      }
+      final take = left < _segments[_segment].$2 - _at
+          ? left
+          : _segments[_segment].$2 - _at;
+      _at += take;
+      left -= take;
+    }
+  }
+
+  /// The next string.
+  String next() {
+    final count = _uint16();
+    final options = _byte();
+    var wide = options & 0x01 != 0;
+    final runs = options & 0x08 != 0 ? _uint16() : 0;
+    final extended = options & 0x04 != 0 ? _uint32() : 0;
+    final text = StringBuffer();
+    var left = count;
+    while (left > 0) {
+      if (_segment >= _segments.length) {
+        throw const XlsFormatException('A string runs past its record.');
+      }
+      var end = _segments[_segment].$2;
+      if (_at >= end) {
+        // The characters go on in the next segment, after its options.
+        _segment++;
+        if (_segment >= _segments.length) {
+          throw const XlsFormatException('A string runs past its record.');
+        }
+        _at = _segments[_segment].$1;
+        end = _segments[_segment].$2;
+        wide = _data[_at++] & 0x01 != 0;
+      }
+      final size = wide ? 2 : 1;
+      final available = (end - _at) ~/ size;
+      final take = left < available ? left : available;
+      if (take == 0) {
+        throw const XlsFormatException('A string is cut inside a character.');
+      }
+      text.write(
+        wide ? utf16le(_data, _at, take) : latin1Chars(_data, _at, take),
+      );
+      _at += take * size;
+      left -= take;
+    }
+    _skip(runs * 4 + extended);
+    return text.toString();
+  }
+}

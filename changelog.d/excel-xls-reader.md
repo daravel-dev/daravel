@@ -1,0 +1,10 @@
+### Added
+
+- daravel_excel reads legacy Excel 97-2003 workbooks (`.xls`, `.xlt`: BIFF8 in an OLE2 compound file) (#719). `Excel.import` and `Excel.toArray` read one by its content, whatever its name or `type:` says, with the values an `.xlsx` gives: a whole number as an `int`, another as a `double`, a date as its serial number, booleans, text (shared strings split across records included), a formula's saved result and an error cell as its text (`#DIV/0!`). Hidden worksheets are read; chart sheets, macro sheets, formats and styles are not. `XlsReader` reads one directly, as `XlsxReader` reads an `.xlsx`, and `ExcelType.xls` names the type (`ExcelType.fromFileName` gives it for `.xls` and `.xlt`). A workbook of Excel 5.0/95 (BIFF5) or one encrypted with a password still throws `UnsupportedSpreadsheetFormatException`; a damaged one, or a file named `.xls` that is not an OLE2 file, throws the new `XlsFormatException`. Daravel does not write `.xls`: `Excel.download`, `Excel.store`, `Excel.raw` and `Excel.stream` with `ExcelType.xls` throw an `UnsupportedError`.
+
+### Upgrade notes
+
+- `XlsReader` and `XlsFormatException` are new public names of `package:daravel_excel/daravel_excel.dart`: a file that imports one of them and another library with one of those names has to hide one of the two.
+- Breaking: `ExcelType` has a new value, `xls`. A `switch` over `ExcelType` without a default case no longer compiles: add a case for `ExcelType.xls`.
+- A `.xls` workbook (an OLE2 file with a `Workbook` stream) that `Excel.import` and `Excel.toArray` refused with `UnsupportedSpreadsheetFormatException` is now read. Code that caught the exception to tell users to save as `.xlsx` no longer sees it for those files; the validation rule `mimes` still refuses them, since it recognises no type in an OLE2 file.
+- `XlsxReader.open` throws a `ZipFormatException` naming `XlsReader` for a `.xls` workbook, instead of an `UnsupportedSpreadsheetFormatException`; for another OLE2 file it throws that exception as before.
