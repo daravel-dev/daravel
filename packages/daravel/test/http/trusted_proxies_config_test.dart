@@ -44,6 +44,37 @@ void main() {
       expect(request.fullUrl, 'https://shop.example.com:8443/orders?page=2');
     });
 
+    test('fullUrlWithoutQuery reaches into lists by index, and keeps the '
+        'indices of the rest, as Arr::except and http_build_query', () {
+      final request = Request.fake(
+        path: '/x?users[0][token]=secret&users[0][name]=Ana&users[1][token]=t2',
+      );
+      expect(
+        request.fullUrlWithoutQuery('users.0.token'),
+        'http://localhost/x?users%5B0%5D%5Bname%5D=Ana&users%5B1%5D%5Btoken%5D=t2',
+      );
+      // The second user keeps its index once the first is gone.
+      expect(
+        request.fullUrlWithoutQuery('users.0'),
+        'http://localhost/x?users%5B1%5D%5Btoken%5D=t2',
+      );
+      expect(
+        request.fullUrlWithoutQuery(['users.1.token', 'users.0.token']),
+        'http://localhost/x?users%5B0%5D%5Bname%5D=Ana',
+      );
+      // Not an index of the list: nothing removed.
+      for (final key in ['users.2.token', 'users.x', 'users.-1', 'users.01']) {
+        expect(
+          request.fullUrlWithoutQuery(key),
+          'http://localhost/x?users%5B0%5D%5Btoken%5D=secret&users%5B0%5D%5Bname%5D=Ana&users%5B1%5D%5Btoken%5D=t2',
+          reason: key,
+        );
+      }
+      // The request's own query is not changed.
+      expect(request.fullUrlWithoutQuery('users.0.token'), contains('name'));
+      expect(request.queryInput['users'], hasLength(2));
+    });
+
     test('fullUrlWithQuery merges, fullUrlWithoutQuery removes', () {
       final request = Request.fake(path: '/posts?sort=new&page=1&tags[]=a');
       expect(
@@ -194,6 +225,7 @@ void main() {
     Future<TestClient> boot(
       Map<String, String> env, {
       void Function(MiddlewareRegistry middleware)? configure,
+      List<ServiceProvider> providers = const [],
     }) async {
       app = Application.configure(basePath: Directory.systemTemp.path)
           .withEnv(<String, String>{
@@ -216,6 +248,7 @@ void main() {
             ),
           )
           .withMiddleware(configure ?? (_) {})
+          .withProviders(providers)
           .create();
       await app.boot();
       addTearDown(app.shutdown);
@@ -398,6 +431,44 @@ void main() {
       },
     );
 
+    test('trustProxies(at:) takes an untyped list: empty, or of strings', () {
+      final none = MiddlewareRegistry()..trustProxies(at: []);
+      expect(none.trustedProxies, isEmpty);
+      final dynamicList = <dynamic>['10.0.0.1', ' 10.1.0.0/16 '];
+      final some = MiddlewareRegistry()..trustProxies(at: dynamicList);
+      expect(some.trustedProxies, ['10.0.0.1', '10.1.0.0/16']);
+      expect(
+        MiddlewareRegistry()..trustProxies(at: <Object?>{'10.0.0.2'}),
+        isA<MiddlewareRegistry>(),
+      );
+      expect(
+        () => MiddlewareRegistry().trustProxies(at: <dynamic>['10.0.0.1', 7]),
+        throwsArgumentError,
+      );
+    });
+
+    test('a CIDR prefix is decimal digits only', () {
+      for (final bad in [
+        '10.0.0.0/-0',
+        '10.0.0.0/0x0',
+        '10.0.0.0/+8',
+        '10.0.0.0/',
+        '10.0.0.0/8.0',
+        '10.0.0.0/1e1',
+        '::/-0',
+      ]) {
+        expect(() => Cidr.parse(bad), throwsFormatException, reason: bad);
+        expect(
+          () => TrustProxiesMiddleware.parseProxies(bad),
+          throwsFormatException,
+          reason: bad,
+        );
+      }
+      expect(Cidr.parse('10.0.0.0/08').contains('10.9.9.9'), isTrue);
+      expect(Cidr.parse('10.0.0.0/ 8 ').prefixLength, 8);
+      expect(Cidr.parse('0.0.0.0/0').contains('8.8.8.8'), isTrue);
+    });
+
     test('trustProxies(at: \'*\') and a bad address there', () async {
       final body = await where(
         await boot(const {}, configure: (m) => m.trustProxies(at: '*')),
@@ -433,5 +504,32 @@ void main() {
         expect(body['ip'], '127.0.0.1');
       },
     );
+
+    test('one a service provider mounts when it boots is the only one that '
+        'applies: the automatic one yields to it', () async {
+      final body = await where(
+        await boot({'TRUSTED_PROXIES': '*'}, providers: [_TrustProtoOnly()]),
+      );
+      // Only the provider's headers: the scheme, not the host or port.
+      expect(body['scheme'], 'https');
+      expect(body['host'], 'localhost');
+      expect(body['port'], 443);
+      expect(body['full'], 'https://localhost/where?a=1');
+      expect(body['ip'], '127.0.0.1');
+    });
   });
+}
+
+/// Mounts a TrustProxiesMiddleware of its own, for the scheme only, when
+/// it boots: after the automatic one was mounted from TRUSTED_PROXIES.
+final class _TrustProtoOnly extends ServiceProvider {
+  @override
+  Future<void> boot(Container container) async {
+    container.make<MiddlewareRegistry>().use([
+      TrustProxiesMiddleware(
+        proxies: ['127.0.0.1'],
+        headers: {ForwardedHeader.forwardedProto},
+      ),
+    ]);
+  }
 }

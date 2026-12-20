@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:2ccf044c6d0e -->
+    r'''<!-- source: deployment.md sha256:444a880823ec -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -900,7 +900,8 @@ diambil. Di kode, `withMiddleware` melakukan hal yang sama, seperti
 `$middleware->trustProxies(at:, headers:)` di Laravel; yang diaturnya
 mengalahkan environment (`at: []` tidak memercayai siapa pun), dan
 `TrustProxiesMiddleware` yang Anda pasang sendiri di stack global dipakai
-sebagai gantinya. Request id dari peer tepercaya
+sebagai gantinya, termasuk yang dipasang service provider saat boot.
+Request id dari peer tepercaya
 (`REQUEST_ID_TRUST_HEADER`) diambil apa pun isi `TRUSTED_HEADERS`:
 
 ```dart
@@ -912,16 +913,36 @@ sebagai gantinya. Request id dari peer tepercaya
 })
 ```
 
-- **AWS ALB** mengirim `X-Forwarded-For`, `-Proto`, dan `-Port`, dan
-  mempertahankan `Host` dari klien. Percayai subnet VPC tempat load
-  balancer berjalan (`TRUSTED_PROXIES=10.0.0.0/16`) dengan
-  `TRUSTED_HEADERS=aws-elb`.
+Percayai hanya header yang diisi atau ditimpa proxy Anda di setiap
+request. Header yang diteruskannya tanpa diubah adalah milik klien,
+sehingga klien bisa memilih `request.host`, `request.port`, dan `fullUrl`:
+
+- **AWS ALB** menambahkan ke `X-Forwarded-For` serta mengisi
+  `X-Forwarded-Proto` dan `-Port`, dan mempertahankan `Host` dari klien;
+  `X-Forwarded-Host` dari klien diteruskannya. Percayai subnet VPC tempat
+  load balancer berjalan (`TRUSTED_PROXIES=10.0.0.0/16`) dengan
+  `TRUSTED_HEADERS=aws-elb` (`for,proto,port`).
 - **CloudFront di depan ALB** sampai ke aplikasi lewat ALB, yang
-  menambahkan alamat CloudFront ke `X-Forwarded-For`. Percayai subnet ALB
-  seperti di atas. Percayai juga rentang CloudFront yang dipublikasikan
-  hanya bila `request.ip` harus alamat penonton, bukan alamat CloudFront.
-  Teruskan header `Host` ke origin, atau `request.host` menjadi nama ALB.
-- **Satu nginx atau Caddy di mesin yang sama**: `TRUSTED_PROXIES=127.0.0.1`.
+  menambahkan alamat CloudFront ke `X-Forwarded-For` serta mengisi
+  `-Proto` dan `-Port` untuk koneksi dari CloudFront: pakai juga
+  `TRUSTED_HEADERS=aws-elb` di sini, dan origin protocol policy HTTPS
+  saja, atau skemanya `http`. Percayai subnet ALB seperti di atas.
+  Percayai juga rentang CloudFront yang dipublikasikan hanya bila
+  `request.ip` harus alamat penonton, bukan alamat CloudFront. Teruskan
+  header `Host` ke origin, atau `request.host` menjadi nama ALB.
+- **nginx** hanya mengisi header yang diperintahkan dan meneruskan yang
+  lain, jadi dengan baris yang biasa
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` dan
+  `proxy_set_header X-Forwarded-Proto $scheme;` pakai
+  `TRUSTED_HEADERS=for,proto` (dengan `proxy_set_header Host $host;` untuk
+  host). Untuk memercayai keempatnya, timpa juga dua yang lain:
+  `proxy_set_header X-Forwarded-Host $host;` dan
+  `proxy_set_header X-Forwarded-Port $server_port;`.
+- **Caddy** (`reverse_proxy`) mengisi `X-Forwarded-For`, `-Proto`, dan
+  `-Host`, mengabaikan milik klien, dan meneruskan `X-Forwarded-Port`:
+  pakai `TRUSTED_HEADERS=for,proto,host`.
+- **Satu nginx atau Caddy di mesin yang sama**: `TRUSTED_PROXIES=127.0.0.1`,
+  dengan header di atas.
 - `*` memercayai peer mana pun yang terhubung, seperti Laravel: hanya
   peer itu yang dihitung sebagai proxy di `X-Forwarded-For`, jadi klien
   adalah alamat paling kanan di sana, alamat yang dilihat peer itu.
@@ -932,8 +953,9 @@ sebagai gantinya. Request id dari peer tepercaya
 
 Dengan proxy dipercaya, `request.url` dan `request.fullUrl` adalah URL yang
 diminta klien: skema, host, dan port dari proxy, dan `fullUrl` dengan
-query string seperti yang dikirim (Laravel mengurutkannya menurut key;
-Daravel mempertahankannya). `request.fullUrlWithQuery({'page': 2})` dan
+query string dalam urutan yang dikirim (Laravel mengurutkannya menurut key;
+Daravel mempertahankan urutannya). Escape karakter yang tidak memerlukannya
+di-decode, seperti `Uri` Dart membaca request (`%7e` menjadi `~`). `request.fullUrlWithQuery({'page': 2})` dan
 `fullUrlWithoutQuery('page')` mengubah query, di-encode seperti
 `http_build_query` di PHP.
 
@@ -1214,8 +1236,8 @@ api.example.com {
 ```
 
 Pertahankan `APP_HOST=127.0.0.1` (default) agar server hanya bisa dijangkau
-melalui Caddy, dan percayai Caddy dengan `TrustProxiesMiddleware(proxies:
-['127.0.0.1/32'])`. Untuk memindahkan aplikasi Laravel endpoint demi endpoint
+melalui Caddy, dan percayai Caddy untuk header yang diisinya dengan
+`TRUSTED_PROXIES=127.0.0.1` dan `TRUSTED_HEADERS=for,proto,host`. Untuk memindahkan aplikasi Laravel endpoint demi endpoint
 di belakang Caddy yang sama, lihat [Migrasi dari Laravel](migrating-from-laravel.md).
 
 ## Backup
