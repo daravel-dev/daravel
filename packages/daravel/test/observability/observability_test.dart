@@ -273,6 +273,55 @@ void main() {
   });
 
   group('HealthChecker', () {
+    test('a run that never ends holds its check back for abandonAfter '
+        'only: a probe then starts it again, so readiness can recover '
+        '(#165)', () async {
+      var calls = 0;
+      final never = Completer<HealthResult>();
+      final checker = HealthChecker(
+        [
+          CallbackHealthCheck('never', () {
+            calls++;
+            return never.future;
+          }),
+        ],
+        timeout: const Duration(milliseconds: 20),
+        abandonAfter: const Duration(milliseconds: 300),
+      );
+      Future<String> error() async {
+        final (:healthy, :body) = await checker.run();
+        return ((body['checks']! as Map)['never'] as Map)['error'] as String;
+      }
+
+      expect(await error(), contains('Timed out after'));
+      expect(await error(), contains('still running'));
+      expect(calls, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(await error(), contains('Timed out after'));
+      expect(calls, 2, reason: 'abandonAfter passed: started again');
+      expect(await error(), contains('still running'));
+      expect(calls, 2, reason: 'the new run holds it back in turn');
+    });
+
+    test('abandonAfter is 30 timeouts, at least a minute', () {
+      expect(HealthChecker(const []).abandonAfter, const Duration(minutes: 1));
+      expect(
+        HealthChecker(
+          const [],
+          timeout: const Duration(seconds: 1),
+        ).abandonAfter,
+        const Duration(minutes: 1),
+        reason: 'the floor',
+      );
+      expect(
+        HealthChecker(
+          const [],
+          timeout: const Duration(seconds: 3),
+        ).abandonAfter,
+        const Duration(seconds: 90),
+      );
+    });
+
     test('a check that timed out is not started again while it still runs: '
         'an abandoned SELECT 1 holds its pool connection until the '
         "database's own timeout (#165)", () async {

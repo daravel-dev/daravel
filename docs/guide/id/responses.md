@@ -1,4 +1,4 @@
-<!-- source: responses.md sha256:b3795b7dfbbe -->
+<!-- source: responses.md sha256:0b7ef1d57eb3 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -347,7 +347,12 @@ mengubah `ETag` kuat menjadi lemah. Stream dibiarkan. Body 1 MiB atau
 lebih (`offloadAbove`) dikompresi di isolate worker `Concurrency`, sehingga
 request lain di isolate itu tidak menunggunya (sekitar 6 ms per MB pada
 level default); `offloadAbove: null` membuat setiap body tetap di event
-loop. Di belakang proxy yang
+loop. Saat pool tidak bisa menjalankannya (dimatikan, kehilangan worker,
+atau menolak karena `Concurrency.maxQueue` dibatasi), body dikompresi di
+event loop. Dengan antrean default yang tidak dibatasi, body besar
+menunggu worker yang kosong. Pool setiap isolate menjalankan sampai
+`Concurrency.maxWorkers` worker, sehingga `serve --isolates=N` bisa
+menjalankan N kali sebanyak itu. Di belakang proxy yang
 sudah mengompresi (`encode` di Caddy, `gzip` di nginx), jangan pakai
 middleware ini.
 

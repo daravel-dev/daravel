@@ -2,8 +2,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:meta/meta.dart';
 
-import '../../concurrency/compute_pool.dart';
 import '../../concurrency/concurrency.dart';
 import '../file_response.dart';
 import '../headers.dart';
@@ -237,6 +237,11 @@ final class CompressResponseMiddleware implements Middleware {
   /// gzip level, 1 (fastest) to 9 (smallest).
   final int level;
 
+  /// Replaces the hand-over to the worker pool in tests (a pool that
+  /// fails); null uses `Concurrency.runBytes`.
+  @visibleForTesting
+  static Future<Uint8List> Function(Uint8List Function() task)? debugOffload;
+
   /// The smallest body compressed on a worker isolate, in bytes; null
   /// compresses every body on this isolate's event loop.
   final int? offloadAbove;
@@ -285,8 +290,13 @@ final class CompressResponseMiddleware implements Middleware {
       return GZipCodec(level: level).encode(bytes);
     }
     try {
-      return (await Concurrency.runBytes([_gzipTask(bytes, level)])).single;
-    } on ComputePoolSaturatedError {
+      final task = _gzipTask(bytes, level);
+      return await (debugOffload?.call(task) ??
+          Concurrency.runBytes([task]).then((results) => results.single));
+    } on Object {
+      // The pool refused it (saturated), was shut down, or lost the
+      // worker: the task is pure, so it is done here instead of failing
+      // the response.
       return GZipCodec(level: level).encode(bytes);
     }
   }

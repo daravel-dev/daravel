@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
@@ -95,9 +96,16 @@ void main() {
     });
     Concurrency.maxWorkers = 1;
     Concurrency.maxQueue = 0;
+    // The busy task says when it holds the one worker.
+    final started = ReceivePort();
+    final holding = started.sendPort;
     final busy = Concurrency.run<void>([
-      () => sleep(const Duration(seconds: 2)),
+      () {
+        holding.send(null);
+        sleep(const Duration(seconds: 2));
+      },
     ]);
+    await started.first;
     await expectLater(
       Concurrency.run<int>([() => 1]),
       throwsA(isA<StateError>()),
@@ -111,5 +119,30 @@ void main() {
     expect(response.headers.first('content-encoding'), 'gzip');
     expect(gzip.decode(gzipped), large);
     await busy;
+  });
+
+  test('a pool that fails the task (shut down, a worker that died) leaves '
+      'it to be compressed here instead of failing the response', () async {
+    addTearDown(() => CompressResponseMiddleware.debugOffload = null);
+    for (final failure in [
+      StateError('The compute pool was shut down.'),
+      StateError('The worker exited at start.'),
+      RemoteError('worker died', ''),
+    ]) {
+      var handedOver = 0;
+      CompressResponseMiddleware.debugOffload = (task) {
+        handedOver++;
+        throw failure;
+      };
+      final large = body(1 << 20);
+      final (response, gzipped) = await compress(
+        const CompressResponseMiddleware(),
+        large,
+      );
+      expect(handedOver, 1, reason: '$failure');
+      expect(response.status, 200, reason: '$failure');
+      expect(response.headers.first('content-encoding'), 'gzip');
+      expect(gzip.decode(gzipped), large, reason: '$failure');
+    }
   });
 }

@@ -881,6 +881,7 @@ ctor Headers.new(0) optional Map<String, Object>?
 ctor HealthCheck.new generative
 ctor HealthChecker.new generative
 ctor HealthChecker.new(0) required List<HealthCheck>
+ctor HealthChecker.new(abandonAfter:) optional Duration?
 ctor HealthChecker.new(timeout:) optional Duration = const Duration(seconds: 2)
 ctor HealthResult.failed const generative
 ctor HealthResult.failed(0) required String?
@@ -7725,7 +7726,10 @@ member Headers.toSingleValueMap method -> Map<String, String>
 member Headers.toString method -> String
 member HealthCheck.check abstract method -> Future<HealthResult>
 member HealthCheck.name abstract getter -> String
+member HealthChecker.abandonAfter field final Duration
 member HealthChecker.checks field final List<HealthCheck>
+member HealthChecker.defaultAbandonAfter static method -> Duration
+member HealthChecker.defaultAbandonAfter(0) required Duration
 member HealthChecker.run method -> Future<({Map<String, Object?> body, bool healthy})>
 member HealthChecker.timeout field final Duration
 member HealthResult.error field final String?

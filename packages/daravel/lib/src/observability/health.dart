@@ -96,7 +96,26 @@ final class CacheHealthCheck implements HealthCheck {
 /// Runs every check with a timeout and builds the `/up/ready` payload.
 final class HealthChecker {
   /// Runs [checks], each limited to [timeout].
-  HealthChecker(this.checks, {this.timeout = const Duration(seconds: 2)});
+  HealthChecker(
+    this.checks, {
+    this.timeout = const Duration(seconds: 2),
+    Duration? abandonAfter,
+  }) : abandonAfter = abandonAfter ?? defaultAbandonAfter(timeout);
+
+  /// The default of [abandonAfter] for [timeout]: 30 timeouts, and at
+  /// least a minute, past PostgreSQL's 30 s `query_timeout` and a pool
+  /// wait, so a database check that ends at all ends before it.
+  static Duration defaultAbandonAfter(Duration timeout) {
+    final scaled = timeout * 30;
+    const floor = Duration(minutes: 1);
+    return scaled > floor ? scaled : floor;
+  }
+
+  /// How long a run that timed out keeps its check from starting again.
+  /// Past it the run is given up on and the next probe starts the check
+  /// anew: a check that never ends (a future nothing completes) would
+  /// otherwise fail readiness until the process restarts.
+  final Duration abandonAfter;
 
   /// The checks run.
   final List<HealthCheck> checks;
@@ -129,6 +148,10 @@ final class HealthChecker {
   Future<(String, Map<String, Object?>)> _run(HealthCheck check) async {
     final stopwatch = Stopwatch()..start();
     HealthResult result;
+    if (_overdue[check] case final since? when since.elapsed >= abandonAfter) {
+      // Given up on: it may still end, but no longer holds the check back.
+      _overdue.remove(check);
+    }
     if (_overdue[check] case final since?) {
       result = HealthResult.failed(
         'Timed out, and still running ${since.elapsed.inMilliseconds}ms '
