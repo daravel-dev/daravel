@@ -5,10 +5,12 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
 import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
+import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
 import 'address_in_use.dart';
+import 'bundle_include.dart';
 import 'names_sync.dart';
 import 'region_format.dart';
 
@@ -533,13 +535,20 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    // The pool of DB_POOL_SIZE=auto is the one the server sizes.
-    app.sizeForServing(vmArguments: vmOptions(dartVmOptions));
-    try {
-      await app.boot();
-    } catch (error) {
-      checks.add(DoctorCheck(CheckStatus.error, 'Application boot', '$error'));
-      return checks;
+    // An application that is already booted (a test's, see withApp) is
+    // checked as it is and left running.
+    final owned = !app.booted;
+    if (owned) {
+      // The pool of DB_POOL_SIZE=auto is the one the server sizes.
+      app.sizeForServing(vmArguments: vmOptions(dartVmOptions));
+      try {
+        await app.boot();
+      } catch (error) {
+        checks.add(
+          DoctorCheck(CheckStatus.error, 'Application boot', '$error'),
+        );
+        return checks;
+      }
     }
     try {
       await app.run(() async {
@@ -548,7 +557,9 @@ final class DoctorCommand extends DaravelCommand {
         );
       });
     } finally {
-      await app.shutdown();
+      if (owned) {
+        await app.shutdown();
+      }
     }
     return checks;
   }
@@ -868,6 +879,17 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     checks.addAll(_clusterChecks(app));
+    // What a server logs as warnings when it starts (#735); a notice here,
+    // so that `--production` does not fail on advice.
+    for (final kept in app.localDisksAcrossInstances()) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.notice,
+          '${kept.setting} keeps its files on this machine',
+          kept.advice,
+        ),
+      );
+    }
     if (production && processes != null) {
       try {
         checks.addAll(_topologyChecks(app, serve?.isolates, processes, cores));
@@ -1451,8 +1473,18 @@ final class TestCommand extends Command<int> {
 /// the prebuilt for the target (`dart compile exe` is no alternative: it
 /// refuses packages with build hooks).
 final class BuildCommand extends Command<int> {
-  /// The `dartisan build` command.
-  BuildCommand() {
+  /// The `dartisan build` command; the native build runs `dart build cli`.
+  BuildCommand() : this._(null);
+
+  /// A test seam: [build] stands in for the native build. It receives the
+  /// arguments `dart` would get (`build cli ...`) and the project root, and
+  /// returns the exit code; the rest of the command runs as usual.
+  @visibleForTesting
+  BuildCommand.withCompiler(
+    Future<int> Function(List<String> args, String root) build,
+  ) : this._(build);
+
+  BuildCommand._(this._build) {
     argParser
       ..addOption(
         'output',
@@ -1503,8 +1535,21 @@ final class BuildCommand extends Command<int> {
         help:
             'Overwrite an existing Dockerfile; build --no-sqlite even when '
             'DB_CONNECTION is sqlite.',
+      )
+      ..addMultiOption(
+        'include',
+        valueHelp: 'path',
+        help:
+            'Copy a file or directory the server reads at run time (public, '
+            'database, ...) into the bundle at the same relative path. '
+            'Repeatable. Refused: absolute and drive paths, paths outside '
+            'the project (also through a symbolic link), bin/ and lib/, '
+            '.env files, the build output. Inside a directory .env files, '
+            'symbolic links and named pipes are not copied.',
       );
   }
+
+  final Future<int> Function(List<String> args, String root)? _build;
 
   @override
   String get name => 'build';
@@ -1557,6 +1602,21 @@ final class BuildCommand extends Command<int> {
     final targetOs = r['target-os'] as String?;
     final targetArch = r['target-arch'] as String?;
     final withSqlite = r['sqlite'] as bool;
+    final includes = r['include'] as List<String>;
+    final includeOutputs = [
+      output,
+      if (r['with-cli'] as bool) p.join(p.dirname(output), 'dartisan'),
+    ];
+    // Checked before the build: a wrong path should not cost a compile.
+    final includeErrors = bundleIncludeErrors(
+      paths.root,
+      includes,
+      outputs: includeOutputs,
+    );
+    if (includeErrors.isNotEmpty) {
+      includeErrors.forEach(stderr.writeln);
+      return 1;
+    }
     if (!withSqlite) {
       final connection =
           projectEnvValue(paths.root, 'DB_CONNECTION') ?? 'sqlite';
@@ -1584,7 +1644,7 @@ final class BuildCommand extends Command<int> {
           targetArch: targetArch,
         );
         stdout.writeln('dart ${args.join(' ')}');
-        final code = await _runBuild(args, paths.root);
+        final code = await (_build ?? _runBuild)(args, paths.root);
         if (code != 0) {
           return code;
         }
@@ -1607,10 +1667,37 @@ final class BuildCommand extends Command<int> {
       );
     }
     final bundle = Directory(p.join(paths.root, output, 'bundle'));
-    final size = bundle
-        .listSync(recursive: true)
-        .whereType<File>()
-        .fold<int>(0, (sum, f) => sum + f.lengthSync());
+    if (includes.isNotEmpty) {
+      // Checked again against the built bundle, then copied.
+      final copy = copyBundleIncludes(
+        paths.root,
+        bundle.path,
+        includes,
+        outputs: includeOutputs,
+      );
+      for (final (why, label) in const [
+        (
+          IncludeSkip.link,
+          'symbolic links; include their target, or create them on the '
+              'server (storage:link)',
+        ),
+        (IncludeSkip.special, 'not regular files: pipes, sockets, devices'),
+      ]) {
+        if (copy.skipped[why] case final entries?) {
+          stdout.writeln('Not copied ($label): $entries.');
+        }
+      }
+      if (copy.errors.isNotEmpty) {
+        copy.errors.forEach(stderr.writeln);
+        return 1;
+      }
+      stdout.writeln('Included ${includes.join(', ')} (${copy.files} files).');
+    }
+    final hint = bundleIncludeHint(paths.root, includes);
+    if (hint != null) {
+      stdout.writeln(hint);
+    }
+    final size = _directorySize(bundle.path);
     stdout.writeln(
       'Built ${p.join(output, 'bundle')} '
       '(${(size / 1024 / 1024).toStringAsFixed(1)} MB; '
@@ -1651,6 +1738,25 @@ final class BuildCommand extends Command<int> {
     }
     return code;
   }
+}
+
+/// The bytes of the files under [path], walked one directory listing at a
+/// time: an included tree may be large. Links are not followed.
+int _directorySize(String path) {
+  var size = 0;
+  final pending = [path];
+  while (pending.isNotEmpty) {
+    for (final entry in Directory(
+      pending.removeLast(),
+    ).listSync(followLinks: false)) {
+      if (entry is Directory) {
+        pending.add(entry.path);
+      } else if (entry is File) {
+        size += entry.lengthSync();
+      }
+    }
+  }
+  return size;
 }
 
 /// Operating systems `dartisan build --target-os` accepts.
@@ -2344,8 +2450,11 @@ regions.''';
       final dryRun = args['dry-run'] as bool;
       final emptied = resetModelRegions(
         Directory(paths.models),
-        only: args.rest.isEmpty ? null : Naming.snake(args.rest.first),
+        only: args.rest.isEmpty
+            ? null
+            : Naming.snake(Naming.baseName(args.rest.first)),
         dryRun: dryRun,
+        files: paths.modelFiles(),
       );
       for (final line in emptied) {
         stdout.writeln('${dryRun ? 'Would empty' : 'Emptied'} $line.');
@@ -2390,12 +2499,35 @@ regions.''';
   Future<int> _sync(Application app) async {
     final paths = ProjectPaths.locate(app.basePath);
     // `model:sync Attempt AttemptItem`: these models only.
-    final only = {for (final name in argResults!.rest) Naming.snake(name)};
-    final dir = Directory(paths.models);
-    if (!dir.existsSync()) {
-      stdout.writeln('No models found in lib/app/models.');
+    final only = {
+      for (final name in argResults!.rest) Naming.snake(Naming.baseName(name)),
+    };
+    // Every models folder under lib/app: lib/app/models, its subfolders,
+    // a module's lib/app/billing/models (#480).
+    final modelFiles = paths.modelFiles();
+    if (modelFiles.isEmpty) {
+      stdout.writeln('No models found in the models folders under lib/app.');
       return 0;
     }
+    // One class in two model files (two modules with an Invoice): the
+    // registry and the barrel do not compile, and a foreign key typed by
+    // that model would not say which (#480).
+    final duplicates = duplicateModelClasses(modelFiles);
+    if (duplicates.isNotEmpty) {
+      for (final MapEntry(key: className, value: files) in duplicates.entries) {
+        stderr.writeln(
+          'The model $className is declared by ${files.length} files: '
+          '${files.map((f) => p.relative(f.path, from: paths.root).replaceAll(r'\', '/')).join(', ')}. '
+          'The model registry and the models barrel import both, so the '
+          'project does not compile: rename one of them.',
+        );
+      }
+      return 1;
+    }
+    // A model file as a path from lib/app/models (`user.dart`,
+    // `../billing/models/invoice.dart`): how model files import each other.
+    String fromModels(File file) =>
+        p.relative(file.path, from: paths.models).replaceAll(r'\', '/');
     final dryRun = argResults!['dry-run'] as bool;
     final check = argResults!['check'] as bool;
     final typedIds = argResults!['typed-ids'] as bool;
@@ -2413,14 +2545,7 @@ regions.''';
             bool typed,
           })
         >[];
-    final files =
-        dir
-            .listSync()
-            .whereType<File>()
-            .where((f) => f.path.endsWith('.dart'))
-            .toList()
-          ..sort((a, b) => a.path.compareTo(b.path));
-    for (final file in files) {
+    for (final file in modelFiles) {
       final source = file.readAsStringSync();
       final model = ModelSource.parse(source);
       if (model == null) {
@@ -2455,7 +2580,7 @@ regions.''';
         table: model.table,
         primaryKey: model.primaryKey,
         idType: representation == null ? null : idTypeName(model.className),
-        file: p.basename(file.path),
+        file: fromModels(file),
       ));
     }
     // Foreign keys are typed, and their notes printed, only in a project
@@ -2491,7 +2616,7 @@ regions.''';
         try {
           foreign = foreignIdTypes(
             model,
-            p.basename(file.path),
+            fromModels(file),
             await Schema.getForeignKeys(model.table),
             byTable,
           );
@@ -2519,6 +2644,7 @@ regions.''';
           updated,
           foreign.files,
           barrel: barrel,
+          from: fromModels(file),
         );
         updated = imported.source;
         for (final added in imported.added) {
@@ -2563,7 +2689,7 @@ regions.''';
     if (unmodelled > 0) {
       stdout.writeln(
         '$unmodelled foreign key(s) reference a table without a model in '
-        'lib/app/models: left untyped.',
+        'the models folders: left untyped.',
       );
     }
     if (withPaths > 0 && !File(paths.modelsBarrel).existsSync()) {
@@ -3045,7 +3171,8 @@ final class UpCommand extends Command<int> {
 }
 
 /// Runs [body] on the maintenance driver of the application [createApp]
-/// builds in the project's root (booted, then shut down), or on the down
+/// builds in the project's root (booted, then shut down; one it returns
+/// already booted is used and left running, as `withApp` does), or on the down
 /// file of [root] without one. Returns null, after printing why to
 /// stderr, when the driver's store lives in this process's memory or
 /// [body] fails, as Laravel's `down` and `up` print `Failed to ...` and
@@ -3092,8 +3219,11 @@ Future<T?> _withApp<T>(
   String action,
   Future<T> Function(MaintenanceModeDriver mode) body,
 ) async {
+  final owned = !app.booted;
   try {
-    await app.boot();
+    if (owned) {
+      await app.boot();
+    }
     return await app.run<T?>(() async {
       final mode = app.maintenanceMode;
       if (mode is CacheBasedMaintenanceMode &&
@@ -3116,7 +3246,9 @@ Future<T?> _withApp<T>(
       }
     });
   } finally {
-    await app.shutdown();
+    if (owned) {
+      await app.shutdown();
+    }
   }
 }
 

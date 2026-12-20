@@ -38,10 +38,31 @@ as Laravel does with `'strict' => false` (an `INSERT` without a value for
 a `NOT NULL` column then stores `''` or `0` instead of failing), and
 `DB_SQL_MODES` sets an explicit list. Match the Laravel application that
 shares the database. `DB_ISOLATION_LEVEL` sets the transaction isolation
-level, and `MySqlDriver(initCommands: [...], onConnectionOpen: ...)` runs
-anything else on each new connection. The connection `onConnectionOpen`
-gets is the client's own `MySQLConnection`, which is not exported: leave
-the callback's parameter without a type (`(connection) async { ... }`).
+level.
+
+Any other statement a session needs, what Laravel puts in
+`'options' => [PDO::MYSQL_ATTR_INIT_COMMAND => ...]`, goes in
+`DB_INIT_COMMANDS`: statements separated by `;`, run in order on every
+connection the pool opens, after the session time zone, the lock wait,
+the isolation level and `sql_mode`:
+
+```dotenv
+DB_INIT_COMMANDS="SET SESSION group_concat_max_len = 1000000; SET SESSION sql_safe_updates = 1"
+```
+
+A connection added with `withDatabaseConnection` takes them in its
+options as a list, `options: {'init_commands': ['SET ...', 'SET ...']}`,
+where a statement may hold a `;`; `DB_URL` takes them URL-encoded, as
+`?init_commands=`. A `time_zone` or `innodb_lock_wait_timeout` they set
+wins over the driver's (see [Session time zone](#session-time-zone) and
+[Statement timeouts](#statement-timeouts-on-mysql-and-mariadb)). In the
+default `server` mode the statement timeout of `DB_QUERY_TIMEOUT`
+(`max_execution_time` on MySQL, `max_statement_time` on MariaDB) is set
+after them and replaces theirs: set it with `DB_QUERY_TIMEOUT`. In code,
+`MySqlDriver(initCommands: [...], onConnectionOpen: ...)` does the same,
+`onConnectionOpen` last. The connection `onConnectionOpen` gets is the
+client's own `MySQLConnection`, which is not exported: leave the
+callback's parameter without a type (`(connection) async { ... }`).
 
 The settings Daravel puts on a connection (`sql_mode`, isolation level,
 statement and lock timeouts, `search_path`) are set once when the pool
@@ -50,7 +71,7 @@ application runs itself stays on that pooled connection, and the pool does
 not reset a connection when it comes back: the next request that borrows
 it gets the value. Scope it to a transaction instead (`SET LOCAL` on
 PostgreSQL inside `DB.transaction`), or, on MySQL, set it on every
-connection with `initCommands` or `onConnectionOpen`.
+connection with `DB_INIT_COMMANDS` or `onConnectionOpen`.
 
 ### Session time zone
 
@@ -627,6 +648,51 @@ the child rows first, or write that test with `test` and
 `migrateFresh()` (Laravel's `DatabaseMigrations`), which wraps no
 transaction.
 
+### Generated columns
+
+`virtualAs` and `storedAs` make a column generated, as in Laravel: the
+database computes it from an expression, and refuses a value for it.
+
+```dart
+await schema.table('conversations', (table) {
+  table
+      .tinyInteger('active_flag')
+      .nullable()
+      .virtualAs("CASE WHEN status IN ('open', 'pending') THEN 1 END");
+  table.unique(['tenant_id', 'contact_id', 'active_flag']);
+});
+```
+
+| Database | `virtualAs` | `storedAs` |
+| --- | --- | --- |
+| MySQL, MariaDB | `GENERATED ALWAYS AS (...) VIRTUAL` | `GENERATED ALWAYS AS (...) STORED` |
+| PostgreSQL | Refused with an `UnsupportedError`, as Laravel has no virtual column there (PostgreSQL has them from version 18 only) | `GENERATED ALWAYS AS (...) STORED` |
+| SQLite | `GENERATED ALWAYS AS (...) VIRTUAL` | `GENERATED ALWAYS AS (...) STORED` |
+
+- The expression is SQL written into the statement as it is. Write it in
+  SQL that every database the migration runs on reads (MySQL's
+  `char_length` is `length` on SQLite), and never build it from input.
+- A generated column takes no default: `defaultTo`, `defaultRaw` and
+  `useCurrent` with it give an `ArgumentError`.
+- MariaDB refuses `NULL` and `NOT NULL` on a generated column. On MySQL
+  and MariaDB a nullable one gets no null clause, as Laravel writes it.
+  One that is not nullable is `NOT NULL` on MySQL, and Daravel refuses it
+  on MariaDB with an `UnsupportedError`: give it `nullable()`.
+- In `Schema.table`, SQLite adds a virtual column with `ALTER TABLE` and
+  rebuilds the table for a stored one, which `ALTER TABLE` cannot add to
+  a table with rows. With `change()`, MySQL and MariaDB write `MODIFY`,
+  SQLite rebuilds the table and computes the column again, and PostgreSQL
+  refuses it with an `UnsupportedError`: drop the column and add it
+  again.
+- A model does not know which columns are generated. `dartisan model:sync`
+  gives a generated column a getter only and leaves it out of
+  `createWith` and `fillWith`. A map that carries one, such as
+  `create(other.toMap())`, still writes it, and the database refuses the
+  write (MariaDB without a strict `sql_mode` ignores it with a warning).
+  Leave such columns out of the map.
+- `dartisan db:table` names a generated column in its `Key` column
+  (`virtual generated` or `stored generated`).
+
 ### Reading the schema
 
 `Schema.hasTable`, `Schema.hasColumn` and `Schema.getColumns` (and
@@ -658,8 +724,8 @@ rows are copied without it. A column renamed in the same change is renamed
 in the expressions too, as `ALTER TABLE ... RENAME COLUMN` does. Dropping
 a column that an expression uses fails, as `ALTER TABLE ... DROP COLUMN`
 does: drop the generated column in the same change, or first. A generated
-column changed with `change()` becomes a plain column and keeps the values
-it had. A generated column whose expression Daravel cannot read from the
+column changed with `change()` and no `virtualAs` or `storedAs` becomes a
+plain column and keeps the values it had. A generated column whose expression Daravel cannot read from the
 `CREATE TABLE` statement is left out of the rebuilt table, as every
 generated column was before 1.29.0.
 

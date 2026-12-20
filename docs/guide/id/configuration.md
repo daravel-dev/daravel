@@ -1,4 +1,4 @@
-<!-- source: configuration.md sha256:b292d3fc976e -->
+<!-- source: configuration.md sha256:4068eaa48033 -->
 # Konfigurasi
 
 ## File environment
@@ -127,6 +127,7 @@ setelah boot.
 | `APP_MAINTENANCE_DRIVER`, `APP_MAINTENANCE_STORE` | `file`, `CACHE_STORE` | Tempat `dartisan down` menyimpan mode maintenance: `file` (`storage/framework/down`) atau `cache`, cache store `APP_MAINTENANCE_STORE` yang dipakai bersama oleh beberapa server ([Deployment](deployment.md#beberapa-server)); bila tidak diisi atau kosong, store-nya `CACHE_STORE` (skeleton Laravel memakai `database`). Driver lain, atau store yang tidak dikenal dengan `cache`, menggagalkan boot |
 | `APP_CLUSTERED` | tidak diset | Beberapa instance aplikasi melayani bersama (replika di belakang load balancer). `true`: server tidak mau start selama `CACHE_STORE`, `CACHE_LIMITER`, atau `QUEUE_UNIQUE_LOCK_STORE` bernilai `memory`, `array`, `process`, atau `file`; tidak diset: server production dengan penyimpanan seperti itu mencatat satu peringatan; `false`: tanpa pemeriksaan (tambahan Daravel; [Deployment](deployment.md#beberapa-replika)) |
 | `APP_PROCESSES_ALLOW_UNSHARED_STATE` | `false` | `true` menerima state milik sendiri di setiap proses atau instance, di bawah `APP_PROCESSES` dan `APP_CLUSTERED`, dan membungkam peringatannya |
+| `FILESYSTEM_SHARED_DISKS` | tidak diset | Disk lokal yang direktorinya di-mount setiap instance (nama dipisah koma), dikecualikan dari peringatan tentang disk di satu mesin di bawah `APP_CLUSTERED` (tambahan Daravel; [Deployment](deployment.md#beberapa-replika)) |
 | `SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_COOKIE` | `file`, `120`, `<app>_session` | Session, cookie terenkripsi, dan CSRF, dengan `daravel_session` ([Session](sessions.md)) |
 | `COMPAT_LARAVEL_VERSION` | `12` | Versi mayor Laravel (8 sampai 13) yang body error dan validasinya dipakai aplikasi ([Koeksistensi dengan Laravel](laravel-coexistence.md#versi-laravel-yang-lebih-lama)) |
 | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `sqlite` | `sqlite`, `pgsql`, `mysql`, atau `mariadb` (path di `DB_HOST` berarti Unix socket PostgreSQL) |
@@ -143,6 +144,7 @@ setelah boot.
 | `REVERB_ENCRYPTION_MASTER_KEY_BASE64` | tidak ada | 32 byte dalam base64 untuk mengenkripsi channel `private-encrypted-` (`PUSHER_ENCRYPTION_MASTER_KEY_BASE64` dengan `pusher`) |
 | `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL dan MariaDB, sebagaimana dibaca Laravel. Zona waktu session adalah UTC sejak 1.28.0; set untuk memakai zona lain, misalnya `SYSTEM` untuk zona host server (lihat [Database](database.md#zona-waktu-session)) |
 | `DB_STRICT`, `DB_SQL_MODES`, `DB_ISOLATION_LEVEL` | dari server | Pengaturan session MySQL dan MariaDB, seperti `'strict'`, `'modes'`, dan `'isolation_level'` di Laravel ([Database](database.md)) |
+| `DB_INIT_COMMANDS` | tidak ada | Statement yang dipisahkan `;` yang dijalankan setiap koneksi MySQL atau MariaDB baru setelah pengaturan session, seperti `PDO::MYSQL_ATTR_INIT_COMMAND` di Laravel (`init_commands` di options koneksi atau `DB_URL`) ([Database](database.md)) |
 | `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, tidak diisi | Pool koneksi per isolate (kosong dengan `APP_ISOLATES=auto`, atau `auto`: disesuaikan untuk isolate, [Operasional](operations.md#koneksi-database)); TLS: `disable`, `require` (terenkripsi, tidak diperiksa), `verify-full` ([Database](database.md#tls-ke-server-database)) |
 | `DB_SSLROOTCERT` (MySQL juga `MYSQL_ATTR_SSL_CA`) | | Berkas CA yang menandatangani sertifikat server database; di MySQL dan MariaDB, bila diisi tanpa `DB_SSLMODE`, berarti `verify-full` |
 | `DB_SEARCH_PATH` (atau `DB_SCHEMA`) | dari server | Schema PostgreSQL pada setiap koneksi (`billing, hr, public`), `'search_path'` dari Laravel |

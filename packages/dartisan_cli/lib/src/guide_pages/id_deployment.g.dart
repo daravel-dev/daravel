@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:4c742c36cd7e -->
+    r'''<!-- source: deployment.md sha256:f666e8d15da2 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -109,6 +109,50 @@ menjalankan build hook: SQLite diunduh (hash-nya diverifikasi) dan diletakkan
 di `bundle/lib/`. Salin seluruh direktori `bundle/` ke server lalu jalankan
 `bin/server`. (`dart compile exe` tidak bisa dipakai karena menolak paket yang
 punya build hook.)
+
+Bundle berisi executable dan library-nya, bukan file yang dibaca server dari
+disk. `--include` menyalin file itu ke bundle di path relatif yang sama:
+
+```bash
+dart run bin/dartisan.dart build --with-cli \
+  --include public --include database/migrations --include redis/lua
+```
+
+Path diperiksa sebelum kompilasi, dan sekali lagi terhadap bundle yang sudah
+di-build sebelum penyalinan. Yang berikut ditolak, dan path yang tidak ada
+menggagalkan build:
+
+- path absolut, path drive seperti `C:public`, dan path di luar proyek,
+  termasuk lewat symbolic link;
+- `bin/` dan `lib/`, milik bundle, dengan nama apa pun yang dibuka file
+  system sebagai keduanya (`LIB` di Windows dan macOS), juga link ke
+  keduanya;
+- file `.env`, termasuk lewat symbolic link;
+- path yang memuat output build atau berada di dalamnya, seperti `build`.
+
+Di dalam direktori yang disertakan, file `.env` dilewati (letakkan `.env` di
+server) dan symbolic link tidak disalin: build menyebutkannya. Sertakan
+target link itu sendiri, atau buat link-nya di server, seperti yang
+dilakukan `storage:link` untuk `public/storage`. Named pipe, socket, dan
+device juga tidak disalin. Setiap path diperiksa lagi tepat sebelum
+disalin, lebih dulu disalin ke tempat sementara di dalam bundle, dan baru
+dipindahkan ke tempatnya kalau penyalinan berhasil: salinan yang gagal
+(disk penuh, atau file yang ternyata sudah menjadi symbolic link atau
+hilang saat gilirannya tiba) tidak meninggalkan salinan setengah jadi dan
+menggagalkan build. Direktori kosong tetap ada. `dart build` mengosongkan
+direktori output lebih dulu, jadi aset yang sudah dihapus tidak
+tertinggal. Proyek yang punya direktori `public/` tetapi tidak
+menyertakannya mendapat pengingat.
+
+Direktori output build dan direktori di atasnya (termasuk `build/` di root
+proyek) dianggap tepercaya: akses tulis ke sana sudah cukup untuk
+mengganti executable, jadi pemeriksaan di sisi bundle (bundle atau
+direktori target yang berubah menjadi symbolic link) bersifat upaya
+terbaik. Bagian lain pohon proyek diperiksa sebelum kompilasi, sekali lagi
+sebelum setiap include disalin, dan entri demi entri; file yang ditukar
+dengan link di antara pemeriksaannya dan penyalinannya tidak tertangkap,
+karena `dart:io` menyalin berdasarkan path. Hanya symbolic link yang
+dijaga: hard link adalah file itu sendiri dan ikut disalin.
 
 Aplikasi di PostgreSQL atau MySQL tidak membutuhkan library SQLite di
 bundle-nya:
@@ -427,6 +471,37 @@ sama dengan replika. `dartisan doctor` melaporkan apa yang ditolak
 karena akan menggagalkan `doctor --production`. Laravel tidak punya
 pemeriksaan seperti ini (`CACHE_STORE` default-nya `database`): ini
 tambahan Daravel.
+
+File juga state: file yang ditulis satu replika di disk lokal tidak ada di
+replika lain, sehingga tautan yang dilayani replika lain menjawab 404, dan
+file itu ikut hilang bersama replikanya. Di tempat server memeriksa
+penyimpanan, server juga memperingatkan, tanpa menolak start, tentang
+setiap disk yang harus dibagi tetapi menyimpan file-nya di satu mesin
+(disk lokal): dengan `APP_CLUSTERED=true` di setiap environment, dan bila
+tidak diset di production, sama seperti untuk penyimpanan.
+`dartisan doctor` mencatat hal yang sama. Sebuah disk harus dibagi bila
+ada yang menyatakannya dengan `withSharedDisk`: media library
+melakukannya untuk `MEDIA_DISK` ([Media library](medialibrary.md)), dan
+aplikasi yang menyimpan upload di disk default-nya menyatakannya:
+
+```dart
+Application.configure(basePath: '.')
+    .withSharedDisk(
+      'FILESYSTEM_DISK',
+      (config) => config.section<StorageConfig>().defaultDisk,
+      holds: 'uploads',
+    )
+```
+
+Disk default tidak diperiksa dengan sendirinya, karena setiap proyek
+dimulai dengan `FILESYSTEM_DISK=local` dan banyak yang hanya menyimpan
+file sementara di sana. `APP_PROCESSES` saja tidak memicu peringatan apa
+pun: proses-prosesnya berbagi mesin, dan disk-nya. Gunakan disk yang
+dibagi para replika (`s3`, [S3](s3.md)), atau sebutkan disk lokal yang
+direktorinya di-mount setiap replika (volume NFS atau EFS) di
+`FILESYSTEM_SHARED_DISKS=public,local`. Disk buatan Anda sendiri yang
+bukan `LocalDisk` dianggap dibagi. `APP_CLUSTERED=false` dan
+`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` membungkam peringatannya.
 
 ## Konkurensi handler
 
