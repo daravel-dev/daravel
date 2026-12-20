@@ -549,6 +549,7 @@ lib dartisan_cli.dart builtInStubs
 lib dartisan_cli.dart bundleExecutableName
 lib dartisan_cli.dart canonical
 lib dartisan_cli.dart ciVariables
+lib dartisan_cli.dart cleanImportPaths
 lib dartisan_cli.dart clientStates
 lib dartisan_cli.dart colsLines
 lib dartisan_cli.dart columnNames
@@ -688,6 +689,7 @@ lib dartisan_cli.dart syncModelSource
 lib dartisan_cli.dart syncRequestSource
 lib dartisan_cli.dart systemSqliteConfigured
 lib dartisan_cli.dart systemSqliteHooks
+lib dartisan_cli.dart tinkerImports
 lib dartisan_cli.dart typeStatics
 lib dartisan_cli.dart typedIdRepresentation
 lib dartisan_cli.dart typedWriteLines
@@ -1621,6 +1623,8 @@ top bundleExecutableName(1) required String?
 top canonical function -> Object?
 top canonical(0) required Object?
 top ciVariables const List<String>
+top cleanImportPaths function -> String
+top cleanImportPaths(0) required String
 top clientStates const List<String>
 top colsLines function -> List<String>
 top colsLines(0) required ModelSource
@@ -1978,6 +1982,8 @@ top syncRequestSource(formatter:) optional RegionFormatter?
 top systemSqliteConfigured function -> bool
 top systemSqliteConfigured(0) required String
 top systemSqliteHooks const String
+top tinkerImports function -> List<String>
+top tinkerImports(0) required ProjectPaths
 top typeStatics function -> String
 top typeStatics(0) required String
 top typeStatics(1) required String

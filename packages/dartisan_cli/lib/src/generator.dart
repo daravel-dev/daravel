@@ -717,7 +717,7 @@ final class Generator {
     String path,
     String stubName,
     Map<String, String> values,
-  ) => _write(path, renderStub(stub(stubName), values));
+  ) => _write(path, cleanImportPaths(renderStub(stub(stubName), values)));
 
   // ---------------------------------------------------------------------------
   // Generators
@@ -760,6 +760,27 @@ final class Generator {
   String _fromLib(String path) =>
       p.relative(path, from: p.join(paths.root, 'lib')).replaceAll(r'\', '/');
 
+  /// [path] with the links of its deepest existing part resolved, the rest
+  /// appended as written (normalized first, so no `..` is left past it).
+  static String _realPath(String path) {
+    var existing = p.normalize(p.absolute(path));
+    final missing = <String>[];
+    while (FileSystemEntity.typeSync(existing) ==
+        FileSystemEntityType.notFound) {
+      final parent = p.dirname(existing);
+      if (parent == existing) {
+        break;
+      }
+      missing.insert(0, p.basename(existing));
+      existing = parent;
+    }
+    final real =
+        FileSystemEntity.typeSync(existing) == FileSystemEntityType.notFound
+        ? existing
+        : Directory(existing).resolveSymbolicLinksSync();
+    return p.joinAll([real, ...missing]);
+  }
+
   /// The placeholders of a stub that imports the model [modelName]:
   /// `model`, `modelImport` (`package:app/app/billing/models/invoice.dart`)
   /// and `modelFile`, its path from `lib/app/models` without `.dart`,
@@ -799,18 +820,28 @@ final class Generator {
     ];
     var folder = paths.models;
     if (path != null) {
-      final relative = p
-          .normalize(
-            p.isAbsolute(path) ? p.relative(path, from: paths.root) : path,
-          )
-          .replaceAll(r'\', '/');
+      Never refuse() => throw ArgumentError.value(
+        path,
+        'path',
+        'Not a models folder under lib/app (lib/app/billing/models), '
+            'where model:sync and the registry check look for models',
+      );
+      // `\` separates folders here on every system, before anything reads
+      // the parts: `lib\app\..\..\x` must not pass as one name.
+      final slashed = path.replaceAll(r'\', '/');
+      // Both sides with their links resolved: the MCP server passes a
+      // resolved path, and the project may sit behind a link (/tmp on
+      // macOS).
+      final root = _realPath(paths.root);
+      final target = _realPath(
+        p.isAbsolute(slashed) ? slashed : p.join(paths.root, slashed),
+      );
+      if (!p.isWithin(root, target)) {
+        refuse();
+      }
+      final relative = p.relative(target, from: root).replaceAll(r'\', '/');
       if (!inAppFolder('$relative/model.dart', 'models')) {
-        throw ArgumentError.value(
-          path,
-          'path',
-          'Not a models folder under lib/app (lib/app/billing/models), '
-              'where model:sync and the registry check look for models',
-        );
+        refuse();
       }
       folder = p.join(paths.root, relative);
     }
@@ -820,6 +851,17 @@ final class Generator {
       '${Naming.snake(className)}.dart',
     ]);
     final fromLib = _fromLib(target);
+    // Another model file with this class: the registry and the barrel
+    // would import both and not compile (#480).
+    if (findModel(className) case final other? when other != fromLib) {
+      throw ArgumentError.value(
+        name,
+        'name',
+        'lib/$other already declares the model $className; the model '
+            'registry and the models barrel import every model, so two '
+            'classes of one name do not compile. Pick another name',
+      );
+    }
     _modelPaths[className] = fromLib;
     final file = _render(target, 'model', {
       'class': className,

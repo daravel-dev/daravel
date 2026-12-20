@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:537c7e038356 -->
+    r'''<!-- source: dartisan.md sha256:9a33d342bfae -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -158,9 +158,16 @@ meminta setiap model ada di `bootstrap/models.dart` berdasarkan path-nya, dan
 `string_column_name` membaca kolomnya. Generator lain menemukan model di mana
 pun letaknya (`make:policy InvoicePolicy --model=Invoice`). Job di folder `jobs`
 milik sebuah modul (`lib/app/billing/jobs`) diperiksa terhadap
-`bootstrap/jobs.dart` dengan cara yang sama. Stub milik proyek meng-import model
-dengan `import '{{ modelImport }}';`; `{{ modelFile }}` tetap berlaku untuk
-model di `lib/app/models`.
+`bootstrap/jobs.dart` dengan cara yang sama. Nama folder dicocokkan persis
+seperti tertulis, termasuk huruf besar-kecilnya (`lib/app/Models` bukan folder
+models), dan `--path` harus tetap di dalam proyek: `..` yang mengarah ke luar
+ditolak. Satu nama class adalah satu model di seluruh proyek, karena registry
+dan barrel meng-import setiap model: `make:model` menolak class yang sudah
+dideklarasikan folder models lain, serta `model:sync` dan pemeriksaan registry
+melaporkan dua file yang mendeklarasikan class yang sama. Stub milik proyek
+meng-import model dengan `import '{{ modelImport }}';`; stub dengan
+`{{ modelFile }}` setelah `app/models/` juga mendapat path yang bersih ke model
+milik sebuah modul.
 
 ## Agen AI coding (MCP)
 

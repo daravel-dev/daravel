@@ -352,6 +352,17 @@ Future<void> f(Request request, Map<String, Object?> data) async {
     expect(inAppFolder('test/app/models/user.dart', 'models'), isFalse);
     expect(inAppFolder('lib/app/models/notes.txt', 'models'), isFalse);
     expect(inAppFolder('lib/app/billing/jobs/x.dart', 'models'), isFalse);
+    // No part that could lead out of lib/app, and names as written.
+    for (final path in [
+      'lib/app/../../../tmp/models/x.dart',
+      r'lib\app\..\..\tmp\models\x.dart',
+      'lib/app/models/../../../x/models/y.dart',
+      'lib/app/./models/x.dart',
+      'lib/app//models/x.dart',
+      'lib/app/Models/x.dart',
+    ]) {
+      expect(inAppFolder(path, 'models'), isFalse, reason: path);
+    }
     final root = await Directory.systemTemp.createTemp('daravel_lints_');
     addTearDown(() => root.delete(recursive: true));
     for (final path in [
@@ -371,6 +382,53 @@ Future<void> f(Request request, Map<String, Object?> data) async {
       ['lib/app/billing/models/payment.dart', 'lib/app/models/user.dart'],
     );
     expect(appFolderFiles(p.join(root.path, 'none'), 'models'), isEmpty);
+    // A link back up is not followed: the walk ends.
+    if (!Platform.isWindows) {
+      Link(p.join(root.path, 'lib/app/billing/models/loop'))
+          .createSync(p.join(root.path, 'lib'));
+      expect(appFolderFiles(root.path, 'models'), hasLength(2));
+    }
+  });
+  test('one model class in two model files is reported: the registry and '
+      'the barrel would not compile (#480)', () async {
+    final root = await Directory.systemTemp.createTemp('daravel_lints_');
+    addTearDown(() => root.delete(recursive: true));
+    void write(String path, String content) {
+      File(p.join(root.path, path))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(content);
+    }
+
+    write(
+      'lib/app/billing/models/invoice.dart',
+      'final class Invoice extends Model {}\n',
+    );
+    write(
+      'lib/app/sales/models/invoice.dart',
+      'final class Invoice extends Model {}\n',
+    );
+    // Another class of the name that is no model is not reported.
+    write('lib/app/models/helpers.dart', 'class Invoice2 {}\nclass X {}\n');
+    write(
+      'bootstrap/models.dart',
+      "import 'package:demo/app/billing/models/invoice.dart';\n"
+          "import 'package:demo/app/sales/models/invoice.dart';\n"
+          "import 'package:demo/app/models/helpers.dart';\n",
+    );
+    final issues = checkRegistries(root.path);
+    expect(issues, hasLength(1));
+    expect(issues.single.rule, 'registry_entry_missing');
+    expect(issues.single.path, 'lib/app/sales/models/invoice.dart');
+    expect(
+      issues.single.message,
+      allOf(
+        contains('declares the model Invoice'),
+        contains('lib/app/billing/models/invoice.dart'),
+      ),
+    );
+    expect(duplicateModelClasses(appFolderFiles(root.path, 'models')).keys, [
+      'Invoice',
+    ]);
   });
   test('invalid_timezone checks scheduler zone names', () {
     const source = '''

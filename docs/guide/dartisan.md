@@ -150,9 +150,14 @@ check of `dartisan lint` wants each model in `bootstrap/models.dart` by its
 path, and `string_column_name` reads their columns. The other generators find a
 model wherever it is (`make:policy InvoicePolicy --model=Invoice`). A job in the
 `jobs` folder of a module (`lib/app/billing/jobs`) is checked against
-`bootstrap/jobs.dart` the same way. A project's own stubs import the model with
-`import '{{ modelImport }}';`; `{{ modelFile }}` still works for a model of
-`lib/app/models`.
+`bootstrap/jobs.dart` the same way. Folder names are matched as written, case
+included (`lib/app/Models` is not a models folder), and `--path` must stay inside
+the project: a `..` that leads out is refused. A class name is one model in the
+whole project, since the registry and the barrel import every model: `make:model`
+refuses a class another models folder declares, and `model:sync` and the
+registry check report two files that declare one. A project's own stubs import
+the model with `import '{{ modelImport }}';`; a stub with `{{ modelFile }}`
+after `app/models/` also gets a clean path to a model of a module.
 
 ## AI coding agents (MCP)
 

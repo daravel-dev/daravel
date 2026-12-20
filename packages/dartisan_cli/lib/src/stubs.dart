@@ -3,6 +3,8 @@
 /// where a project can customise them (project stubs win).
 library;
 
+import 'package:path/path.dart' as p;
+
 /// Renders [template], replacing every `{{ key }}` from [values].
 /// Unknown placeholders are left untouched so mistakes stay visible.
 String renderStub(String template, Map<String, String> values) =>
@@ -13,6 +15,26 @@ String renderStub(String template, Map<String, String> values) =>
         return values[key] ?? match.group(0)!;
       },
     );
+
+/// [source] with the `.` and `..` parts of its `import` and `export`
+/// paths resolved: a stub published before 1.30 writes
+/// `package:app/app/models/{{ modelFile }}.dart`, which for a model of a
+/// module (`../billing/models/invoice`) becomes
+/// `package:app/app/billing/models/invoice.dart` (#480).
+String cleanImportPaths(String source) => source.replaceAllMapped(
+  RegExp(r'''^((?:import|export)\s+)(['"])([^'"]*)\2''', multiLine: true),
+  (match) {
+    final uri = match[3]!;
+    if (!RegExp(r'(^|/)\.\.?/').hasMatch(uri)) {
+      return match[0]!;
+    }
+    final colon = uri.startsWith('package:') ? 'package:'.length : 0;
+    final path = uri.substring(colon);
+    // A relative path keeps the `..` that lead out of its folder.
+    final clean = p.posix.normalize(path);
+    return '${match[1]}${match[2]}${uri.substring(0, colon)}$clean${match[2]}';
+  },
+);
 
 /// Stub name → template.
 const Map<String, String> builtInStubs = <String, String>{

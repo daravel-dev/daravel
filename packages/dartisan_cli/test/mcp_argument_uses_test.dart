@@ -134,6 +134,32 @@ void main() {
       );
     }
 
+    test('a "\\" outside Windows is refused: make:model --path takes it as a '
+        'separator, so lib\\app\\..\\..\\x would leave the project (#480)', () {
+      for (final value in [
+        r'lib\app\..\..\..\tmp\models',
+        r'lib\app\billing\models',
+        r'docs\x.json',
+      ]) {
+        expect(
+          () => check(value),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('separates nothing'),
+            ),
+          ),
+          reason: value,
+        );
+      }
+      // The same folder with `/` is taken, resolved, for the generator.
+      expect(
+        check('lib/app/billing/models'),
+        p.join(real, 'lib', 'app', 'billing', 'models'),
+      );
+    }, testOn: '!windows');
+
     test('an absolute path outside is refused, also by the root of the '
         'drive', () {
       expect(() => check(p.join(parent.path, 'x.json')), throwsStateError);

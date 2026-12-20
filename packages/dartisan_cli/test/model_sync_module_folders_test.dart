@@ -166,6 +166,37 @@ void main() {
       isNot(contains('String get title')),
     );
   });
+  test('one model class in two model files is refused with both paths, '
+      'before anything is written (#480)', () async {
+    expect((await run(['migrate'])).$1, 0);
+    final twin = File(p.join(root.path, 'lib/app/exam/models/user.dart'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync(_model('User', 'users'));
+    final before = model('user').readAsStringSync();
+    // ignore: close_sinks (stderr of the zone, never opened)
+    final err = _Capture();
+    final code = await IOOverrides.runZoned<Future<int?>>(
+      () => (CommandRunner<int>(
+        'dartisan',
+        'test',
+      )..addCommand(ModelSyncCommand(createApp))).run(['model:sync', '--boot']),
+      getCurrentDirectory: () => root,
+      // ignore: close_sinks (stdout of the zone, never opened)
+      stdout: () => _Capture(),
+      stderr: () => err,
+    );
+    expect(code, 1);
+    expect(
+      err.buffer.toString(),
+      allOf(
+        contains('The model User is declared by 2 files'),
+        contains('lib/app/exam/models/user.dart'),
+        contains('lib/app/models/user.dart'),
+      ),
+    );
+    expect(model('user').readAsStringSync(), before);
+    expect(twin.readAsStringSync(), _model('User', 'users'));
+  });
 }
 
 final class _Capture implements Stdout {

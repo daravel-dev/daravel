@@ -30,6 +30,7 @@ import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'src/app_folders.dart';
+import 'src/lint_config.dart' show registryRuleName;
 import 'src/ignore_comments.dart';
 import 'src/lint_fix.dart';
 import 'src/model_columns.dart';
@@ -2182,6 +2183,32 @@ List<LintIssue> checkRegistries(
         if (!reached.contains(name) && imports(source, name)) {
           reached.add(name);
           queue.add(name);
+        }
+      }
+    }
+    // Two model files declaring one class: the registry and the barrel,
+    // which import both, do not compile (#480).
+    if (appFolder == 'models') {
+      for (final MapEntry(key: className, value: twice)
+          in duplicateModelClasses(files).entries) {
+        final named = [
+          for (final file in twice)
+            p.relative(file.path, from: root).replaceAll(r'\', '/'),
+        ];
+        for (final path in named.skip(1)) {
+          issues.add(
+            LintIssue(
+              rule: registryRuleName,
+              message:
+                  '$path declares the model $className, as ${named.first} '
+                  'does; ${entry.value} and the models barrel import both, '
+                  'so the name is ambiguous and the project does not '
+                  'compile. Rename one of them.',
+              path: path,
+              line: 1,
+              column: 1,
+            ),
+          );
         }
       }
     }

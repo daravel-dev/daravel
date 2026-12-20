@@ -64,6 +64,7 @@ lib daravel_lints.dart appFolderFiles
 lib daravel_lints.dart checkRegistries
 lib daravel_lints.dart daravelName
 lib daravel_lints.dart defaultRules
+lib daravel_lints.dart duplicateModelClasses
 lib daravel_lints.dart fixSource
 lib daravel_lints.dart inAppFolder
 lib daravel_lints.dart leaveConstantContext
@@ -258,6 +259,8 @@ top daravelName function -> ({LintEdit? addImport, String prefix})?
 top daravelName(0) required CompilationUnit
 top daravelName(1) required String
 top defaultRules const List<LintRule>
+top duplicateModelClasses function -> Map<String, List<File>>
+top duplicateModelClasses(0) required Iterable<File>
 top fixSource function -> ({List<String> messages, String source})?
 top fixSource(0) required String
 top fixSource(1) required String
