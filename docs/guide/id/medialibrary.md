@@ -1,4 +1,4 @@
-<!-- source: medialibrary.md sha256:27206bb1d608 -->
+<!-- source: medialibrary.md sha256:c060be71e9f1 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -559,23 +559,24 @@ profil ICC 1 MiB memakan 2,0 GiB. Karena itu gambar tidak dikonversi bila:
   frame, berjumlah lebih dari 16 MiB;
 - direktori TIFF dan nilai tag-nya berjumlah lebih dari 16 MiB, dengan
   setiap nilai rasional dihitung 64 byte (objek hasil bacaannya), begitu
-  pula EXIF WebP;
+  pula EXIF sebuah TIFF atau WebP;
 - direktori TIFF, atau EXIF di JPEG atau WebP, beserta nilainya berjumlah
   lebih dari byte yang memuatnya, dengan kelonggaran 64 KiB: direktori
-  itu berbagi nilai. EXIF JPEG dibaca seperti `package:image` membacanya:
-  setiap segmen APP1 berisi EXIF yang dibaca decoder, di file maupun di
-  tile JPEG sebuah TIFF, setiap entri di posisi tempat pembaca berhenti
+  itu berbagi nilai. EXIF dibaca seperti `package:image` membacanya:
+  EXIF file TIFF dari awal file, chunk EXIF WebP, dan setiap segmen APP1
+  berisi EXIF yang dibaca decoder JPEG, di file maupun di tile JPEG
+  sebuah TIFF; setiap entri di posisi tempat pembaca berhenti
   setelah entri sebelumnya (8 byte setelahnya untuk tipe yang tidak
   dikenal), direktori EXIF, GPS, dan interoperabilitas diikuti sampai
-  akhir byte, dan direktori dari segmen sebelumnya dibaca lagi dari
+  akhir byte, dan direktori dari segmen JPEG sebelumnya dibaca lagi dari
   setiap segmen sesudahnya, karena pembaca menyimpannya; nilai yang
   dibaca segmen-segmen sebuah stream dihitung terhadap byte segmen-segmen
   itu;
-- direktorinya memuat lebih dari 65 536 entri, entri EXIF WebP dihitung
-  sekali untuk setiap frame, dan entri yang dibaca pembaca EXIF JPEG
-  dihitung seperti ia membacanya, setiap sub-direktori yang dicobanya
-  ikut dihitung satu, di semua segmennya dan semua tile sebuah TIFF, dua
-  kali untuk JPEG yang di-decode dua kali oleh decoder;
+- direktorinya memuat lebih dari 65 536 entri, atau EXIF-nya begitu
+  seperti pembaca EXIF membacanya, setiap sub-direktori yang dicobanya
+  ikut dihitung satu: EXIF WebP dihitung sekali untuk setiap frame, EXIF
+  JPEG di semua segmennya dan semua tile sebuah TIFF, dua kali untuk JPEG
+  yang di-decode dua kali oleh decoder;
 - TIFF punya halaman lebih banyak dari `MEDIA_MAX_IMAGE_FRAMES`, dihitung
   sebelum halaman mana pun dibaca.
 

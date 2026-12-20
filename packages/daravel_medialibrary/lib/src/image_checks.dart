@@ -366,30 +366,23 @@ const List<int> _typeSizes = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4];
 /// in all. Ten MB of them in a file took 259 MiB.
 const int _rationalBytes = 64;
 
-/// The EXIF, GPS and interoperability directories `package:image`'s EXIF
-/// reader follows from each directory.
-const Set<int> _subDirectoryTags = {0x8769, 0x8825, 0xa005};
-
-/// What the TIFF structure in [bytes] from [start] to [end] declares:
-/// [directories] in the chain from the header (at most [maxDirectories],
-/// each read once), and of them and their EXIF, GPS and interoperability
-/// directories (of the first [subDirectoriesOf]) the [entries], the
+/// What the chain of directories of the TIFF file [bytes] declares, as
+/// `TiffInfo` reads it: [directories] in the chain from the header (at
+/// most [maxDirectories], each read once), and of them the [entries], the
 /// bytes of the directories and of the values held outside them ([all]),
 /// and those bytes with each RATIONAL or SRATIONAL value counted as
-/// [_rationalBytes] ([cost]).
+/// [_rationalBytes] ([cost]). The file's EXIF, which `package:image`'s
+/// EXIF reader reads from the same bytes, is checked apart ([ExifReads]).
 ({int directories, int entries, int all, int cost}) _tiffStructure(
-  Uint8List bytes,
-  int start,
-  int end, {
+  Uint8List bytes, {
   required int maxDirectories,
-  required int subDirectoriesOf,
 }) {
-  final length = end - start;
+  final length = bytes.length;
   const none = (directories: 0, entries: 0, all: 0, cost: 0);
   if (length < 8) {
     return none;
   }
-  final data = ByteData.sublistView(bytes, start, end);
+  final data = ByteData.sublistView(bytes);
   final Endian endian;
   if (data.getUint16(0) == 0x4949) {
     endian = Endian.little;
@@ -405,11 +398,10 @@ const Set<int> _subDirectoryTags = {0x8769, 0x8825, 0xa005};
   var cost = 0;
   var entries = 0;
   var directories = 0;
-  final subDirectories = <int>[];
 
   /// Adds the directory at [offset]; returns where its entries end, or -1
   /// when they do not fit in the data.
-  int directory(int offset, {required bool chained}) {
+  int directory(int offset) {
     final count = data.getUint16(offset, endian);
     final fit = math.min(count, (length - offset - 2) ~/ 12);
     all += 2 + 12 * fit + 4;
@@ -417,7 +409,6 @@ const Set<int> _subDirectoryTags = {0x8769, 0x8825, 0xa005};
     entries += fit;
     for (var i = 0; i < fit; i++) {
       final entry = offset + 2 + 12 * i;
-      final tag = data.getUint16(entry, endian);
       final type = data.getUint16(entry + 2, endian);
       if (type < 1 || type >= _typeSizes.length) {
         continue;
@@ -429,16 +420,6 @@ const Set<int> _subDirectoryTags = {0x8769, 0x8825, 0xa005};
         all += held;
         cost += type == 5 || type == 10 ? held ~/ 8 * _rationalBytes : held;
       }
-      if (chained &&
-          directories < subDirectoriesOf &&
-          _subDirectoryTags.contains(tag)) {
-        // package:image follows the first value, as an integer.
-        final at = size <= 4 ? entry + 8 : data.getUint32(entry + 8, endian);
-        final first = _firstValue(data, at, type, endian);
-        if (first != null) {
-          subDirectories.add(first);
-        }
-      }
     }
     return fit == count ? offset + 2 + 12 * count : -1;
   }
@@ -449,58 +430,27 @@ const Set<int> _subDirectoryTags = {0x8769, 0x8825, 0xa005};
       offset + 2 <= length &&
       directories < maxDirectories &&
       visited.add(offset)) {
-    final next = directory(offset, chained: true);
+    final next = directory(offset);
     directories++;
     if (next < 0 || next + 4 > length) {
       break;
     }
     offset = data.getUint32(next, endian);
   }
-  for (final offset in subDirectories) {
-    if (offset >= 0 && offset + 2 <= length) {
-      directory(offset, chained: false);
-    }
-  }
   return (directories: directories, entries: entries, all: all, cost: cost);
-}
-
-/// The first value of [type] at [at] in [data] as an integer, as
-/// `IfdValue.toInt` gives it, or null when it is not in the data or is not
-/// an integer.
-int? _firstValue(ByteData data, int at, int type, Endian endian) {
-  final size = _typeSizes[type];
-  if (at + size > data.lengthInBytes) {
-    return null;
-  }
-  return switch (type) {
-    1 || 7 => data.getUint8(at),
-    6 => data.getInt8(at),
-    3 => data.getUint16(at, endian),
-    8 => data.getInt16(at, endian),
-    4 || 13 => data.getUint32(at, endian),
-    9 => data.getInt32(at, endian),
-    5 when data.getUint32(at + 4, endian) == 0 => 0,
-    5 => data.getUint32(at, endian) ~/ data.getUint32(at + 4, endian),
-    10 when data.getInt32(at + 4, endian) == 0 => 0,
-    10 => data.getInt32(at, endian) ~/ data.getInt32(at + 4, endian),
-    _ => null,
-  };
 }
 
 /// Refuses a TIFF file of more pages than [maxFrames], whose directories
 /// and values overlap (each directory that shares one reads it again, and
 /// `package:image` keeps a copy for each), whose directories and values
 /// pass [budget] bytes (a rational value counted as [_rationalBytes]), or
-/// whose directories pass [maxEntries] entries.
+/// whose directories pass [maxEntries] entries; and one whose EXIF does so
+/// as `package:image`'s EXIF reader reads it ([_checkExifBlock]).
 void _checkTiff(Uint8List bytes, int maxFrames, int budget, int maxEntries) {
-  // package:image reads up to 1 024 directories, its EXIF reader the
-  // directories of the first 64.
+  // package:image reads up to 1 024 directories.
   final tiff = _tiffStructure(
     bytes,
-    0,
-    bytes.length,
     maxDirectories: math.min(1024, maxFrames + 1),
-    subDirectoriesOf: 64,
   );
   if (tiff.directories > maxFrames) {
     throw ImageTooLargeException(
@@ -516,6 +466,28 @@ void _checkTiff(Uint8List bytes, int maxFrames, int budget, int maxEntries) {
     );
   }
   _checkEntries(tiff.entries, 1, maxEntries);
+  // TiffDecoder reads the file as one EXIF block, from its start, handing
+  // the reader the file's own bytes (a signed byte is its first byte). The
+  // probe and the decoder each read it once, with a reader of their own.
+  _checkExifBlock(ExifReads(bytes, ExifTally(maxEntries: maxEntries)), budget);
+}
+
+/// Reads the one EXIF block of [reads] (all of its bytes), and refuses it
+/// past the tally's entries, with values it does not hold
+/// ([_checkExifTally]), or past [budget] bytes of directories and values,
+/// each rational value counted as [_rationalBytes]; returns the tally.
+ExifTally _checkExifBlock(ExifReads reads, int budget) {
+  reads.read(0, reads.bytes.length);
+  final tally = reads.tally;
+  _checkExifTally(tally);
+  final cost = tally.structure + tally.rationals * (_rationalBytes - 8);
+  if (cost > budget) {
+    throw ImageTooLargeException(
+      'The EXIF\'s directories and tag values count as $cost bytes, past '
+      'the limit of $budget bytes of metadata; it was not converted.',
+    );
+  }
+  return tally;
 }
 
 /// Refuses [entries] directory entries, parsed for each of [frames]
@@ -541,22 +513,6 @@ void _checkShared(String what, int all, int length) {
       'be read again for each; it was not converted.',
     );
   }
-}
-
-/// Refuses the EXIF block in [bytes] from [start] to [end] whose
-/// directories share their values (see [_checkShared]); returns its
-/// directory entries, and what its rational values count as beyond their
-/// bytes ([_rationalBytes]).
-({int entries, int rationals}) _checkExif(Uint8List bytes, int start, int end) {
-  final exif = _tiffStructure(
-    bytes,
-    start,
-    end,
-    maxDirectories: 64,
-    subDirectoriesOf: 64,
-  );
-  _checkShared('The EXIF block', exif.all, end - start);
-  return (entries: exif.entries, rationals: exif.cost - exif.all);
 }
 
 /// Refuses metadata of [perFrame] bytes, kept for each of [frames] frames,
@@ -604,7 +560,8 @@ void _checkPng(Uint8List bytes, int budget) {
 /// Refuses a WebP whose ICCP and EXIF chunks, which `package:image` keeps
 /// with every frame of an animation, pass [budget] once counted for each
 /// frame (ANMF chunk), a rational value of the EXIF as [_rationalBytes];
-/// whose EXIF, which it parses again for each frame, passes [maxEntries]
+/// whose EXIF, read as `package:image`'s EXIF reader reads it
+/// ([_checkExifBlock]) and copied for each frame, passes [maxEntries]
 /// entries counted so; or whose EXIF directories share their values.
 void _checkWebP(Uint8List bytes, int budget, int maxEntries) {
   final data = ByteData.sublistView(bytes);
@@ -620,8 +577,17 @@ void _checkWebP(Uint8List bytes, int budget, int maxEntries) {
       case 'ICCP':
         kept += size;
       case 'EXIF':
-        final exif = _checkExif(bytes, offset + 8, end);
-        kept += size + exif.rationals;
+        // Read from a list of the chunk's code units: a signed byte is the
+        // value's own.
+        final exif = _checkExifBlock(
+          ExifReads(
+            Uint8List.sublistView(bytes, offset + 8, end),
+            ExifTally(maxEntries: maxEntries),
+            signedByteOfValue: true,
+          ),
+          budget,
+        );
+        kept += size + exif.rationals * (_rationalBytes - 8);
         entries += exif.entries;
       case 'ANMF':
         frames++;

@@ -540,22 +540,23 @@ values took 1.5 GiB, an animated WebP of 1 MB with an ICC profile of 1 MiB
   come to more than 16 MiB;
 - the directories of a TIFF and the values of their tags come to more than
   16 MiB, a rational value counted as 64 bytes (the objects it is read
-  to), and so does a WebP's EXIF;
+  to), and so does the EXIF of a TIFF or a WebP;
 - the directories of a TIFF, or of the EXIF of a JPEG or WebP, and their
   values come to more than the bytes that hold them, 64 KiB aside: they
-  share their values. A JPEG's EXIF is read as `package:image` reads it:
-  every APP1 segment of EXIF the decoder reads, in a file or in the JPEG
-  tiles of a TIFF, each entry where the reader is left after the one
+  share their values. EXIF is read as `package:image` reads it: a TIFF
+  file's from its start, a WebP's EXIF chunk, and every APP1 segment of
+  EXIF a JPEG decoder reads, in a file or in the JPEG tiles of a TIFF;
+  each entry where the reader is left after the one
   before (8 bytes on after an unknown type), the EXIF, GPS and
   interoperability directories followed to the end of the bytes, and the
-  directories of earlier segments read again from each later one, as the
-  reader keeps them; the values the segments of a stream read count
-  against the bytes of those segments;
-- its directories hold more than 65 536 entries, those of a WebP's EXIF
-  counted once for each frame, and those a JPEG's EXIF reader reads
-  counted as it reads them, each sub-directory it tries counting as one
-  too, in all of its segments and all the tiles of a TIFF, twice for a
-  JPEG the decoder decodes again;
+  directories of earlier segments of a JPEG read again from each later
+  one, as the reader keeps them; the values the segments of a stream read
+  count against the bytes of those segments;
+- its directories hold more than 65 536 entries, or its EXIF does as the
+  EXIF reader reads it, each sub-directory it tries counting as one too:
+  a WebP's counted once for each frame, a JPEG's in all of its segments
+  and all the tiles of a TIFF, twice for a JPEG the decoder decodes
+  again;
 - a TIFF has more pages than `MEDIA_MAX_IMAGE_FRAMES`, counted before any
   is read.
 

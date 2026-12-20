@@ -68,22 +68,52 @@ List<Map<String, List<int>>> _kept(ExifReads reads) => [
     },
 ];
 
+/// How package:image's reader is handed the EXIF.
+enum _Kind {
+  /// Each APP1 segment of a JPEG stream: a block of the stream's bytes.
+  app1,
+
+  /// A TIFF file: the file's bytes, read from their start.
+  tiff,
+
+  /// A WebP's EXIF chunk: a list of its code units, not a `Uint8List`.
+  webp,
+}
+
 /// Reads the EXIF [blocks] of [bytes] (where each TIFF header starts, and
 /// where its block ends) with the model and with package:image's reader,
 /// as `JpegData` hands it each block (`Exif\0\0` read), and expects them
 /// to hold the same; the decoding fails where the reader throws, and
-/// nothing after it is read. Returns the model, and the reader.
+/// nothing after it is read. Returns the model, and the reader. As [kind]
+/// says, [bytes] may be read instead as one block from their start, as
+/// TiffDecoder and WebPDecoder hand them to the reader.
 (ExifReads, img.ExifData) _both(
   Uint8List bytes,
   List<(int, int)> blocks, {
   ExifTally? tally,
+  _Kind kind = _Kind.app1,
 }) {
   final reads = ExifReads(
     bytes,
     tally ?? ExifTally(maxEntries: 1 << 30),
     record: true,
+    signedByteOfValue: kind == _Kind.webp,
   );
   final exif = img.ExifData();
+  if (kind != _Kind.app1) {
+    reads.read(0, bytes.length);
+    try {
+      exif.read(
+        img.InputBuffer(
+          kind == _Kind.webp ? String.fromCharCodes(bytes).codeUnits : bytes,
+        ),
+      );
+    } on Object {
+      // The decoding fails.
+    }
+    expect(_kept(reads), _held(exif));
+    return (reads, exif);
+  }
   for (final (tiff, end) in blocks) {
     reads.read(tiff, end);
     final block = img.InputBuffer(
@@ -182,9 +212,9 @@ void main() {
       final whole = Uint8List(700)..[0] = 0xB0;
       whole.setRange(100, 700, pointing(6, 1, 240).buffer.asUint8List());
       final view = Uint8List.sublistView(whole, 100);
-      final reads = ExifReads(view, ExifTally(maxEntries: 1 << 30))
-        ..read(_block, view.length);
+      final (reads, exif) = _both(view, [(_block, view.length)]);
       expect(reads.entries, 5);
+      expect(exif.directories['ifd0']!.sub.directories['exif']!.keys, _planted);
       // No value, no directory.
       expect(_entries(pointing(6, 0, 240)), 2);
     });
@@ -226,6 +256,53 @@ void main() {
         '0 no attempt', () {
       expect(_entries(pointing(3, 0, 240)), 2);
       expect(_entries(pointing(0, 1, 240)), 1);
+    });
+  });
+
+  group('a TIFF file and a WebP\'s EXIF are one block each, from their '
+      'start', () {
+    // A TIFF header at 0, its directory at 8 pointing its EXIF directory
+    // with a signed byte of 0x78 (120): three entries at 73 (the first
+    // byte, I), two others at 120.
+    Uint8List signed() {
+      final data = ByteData(400)
+        ..setUint16(0, 0x4949)
+        ..setUint16(2, 42, Endian.little)
+        ..setUint32(4, 8, Endian.little)
+        ..setUint16(8, 1, Endian.little)
+        ..setUint16(10, 0x8769, Endian.little)
+        ..setUint16(12, 6, Endian.little)
+        ..setUint32(14, 1, Endian.little)
+        ..setUint8(18, 0x78);
+      for (final (at, tags) in const [
+        (73, [0x0100, 0x0101, 0x0102]),
+        (120, [0x0200, 0x0201]),
+      ]) {
+        data.setUint16(at, tags.length, Endian.little);
+        for (final (i, tag) in tags.indexed) {
+          data
+            ..setUint16(at + 2 + 12 * i, tag, Endian.little)
+            ..setUint16(at + 4 + 12 * i, 3, Endian.little)
+            ..setUint32(at + 6 + 12 * i, 1, Endian.little);
+        }
+      }
+      return data.buffer.asUint8List();
+    }
+
+    test('a signed byte in a TIFF file is its first byte', () {
+      final (reads, exif) = _both(signed(), const [], kind: _Kind.tiff);
+      expect(exif.directories['ifd0']!.sub.directories['exif']!.keys, _planted);
+      // The pointer, the attempt and the three at 73.
+      expect(reads.entries, 5);
+    });
+
+    test("a signed byte in a WebP's EXIF is the value's own", () {
+      final (reads, exif) = _both(signed(), const [], kind: _Kind.webp);
+      expect(exif.directories['ifd0']!.sub.directories['exif']!.keys, [
+        0x0200,
+        0x0201,
+      ]);
+      expect(reads.entries, 4);
     });
   });
 
@@ -348,6 +425,50 @@ void main() {
       expect(again.entries, 6);
     });
 
+    test('a block makes no attempt, and gathers none, while no directory '
+        'held has a sub-directory tag', () {
+      // 64 empty directories, then blocks of one: the attempts are not
+      // gathered again for each.
+      final data = _buffer(1200);
+      for (var i = 0; i < 64; i++) {
+        _directory(data, 8 + 6 * i, const [], next: i == 63 ? 0 : 14 + 6 * i);
+      }
+      data
+        ..setUint16(_block + 600, 0x4949)
+        ..setUint16(_block + 602, 42, Endian.little)
+        ..setUint32(_block + 604, 8, Endian.little);
+      _directory(data, 608, const []);
+      final bytes = data.buffer.asUint8List();
+      final (reads, _) = _both(bytes, [
+        (_block, bytes.length),
+        for (var i = 0; i < 100; i++) (_block + 600, bytes.length),
+      ]);
+      expect(reads.entries, 0);
+      expect(reads.gathered, 0);
+      // One directory with the tag: each block gathers them all again.
+      _directory(data, 608, [(0x8769, 4, 1, 0)]);
+      final (again, _) = _both(bytes, [
+        (_block, bytes.length),
+        for (var i = 0; i < 100; i++) (_block + 600, bytes.length),
+      ]);
+      expect(again.gathered, 100 * 64);
+      // A directory with the tag, replaced by one without: none after.
+      final replaced = _buffer(1200);
+      _directory(replaced, 8, [(0x8769, 4, 1, 300)]);
+      replaced
+        ..setUint16(_block + 600, 0x4949)
+        ..setUint16(_block + 602, 42, Endian.little)
+        ..setUint32(_block + 604, 8, Endian.little);
+      _directory(replaced, 608, const []);
+      final both = replaced.buffer.asUint8List();
+      final (last, _) = _both(both, [
+        (_block, both.length),
+        for (var i = 0; i < 100; i++) (_block + 600, both.length),
+      ]);
+      expect(last.entries, 2);
+      expect(last.gathered, 1);
+    });
+
     test('the values of each block count up to 16 MiB', () {
       // 1 000 RATIONAL entries of 12 KB, all of the same: 12 MB a block.
       final data = _buffer(_block + 12100 + 12 * 1024 + 8);
@@ -384,8 +505,18 @@ void main() {
     while (watch.elapsed < const Duration(seconds: 3) && cases < 20000) {
       cases++;
       final n = 32 + random.nextInt(1200);
-      final bytes = Uint8List(n);
+      // Now and then a view of a larger buffer, whose first byte is not the
+      // view's; a TIFF file or a WebP's EXIF now and then, one block from
+      // the start.
+      final prefix = random.nextInt(3) == 0 ? 1 + random.nextInt(64) : 0;
+      final whole = Uint8List(prefix + n)..[0] = random.nextInt(256);
+      final bytes = Uint8List.sublistView(whole, prefix);
       final data = ByteData.sublistView(bytes);
+      final kind = switch (random.nextInt(6)) {
+        0 => _Kind.tiff,
+        1 => _Kind.webp,
+        _ => _Kind.app1,
+      };
       if (random.nextInt(4) == 0) {
         for (var i = 0; i < n; i++) {
           bytes[i] = random.nextInt(256);
@@ -393,11 +524,12 @@ void main() {
       }
       bytes[0] = random.nextInt(256);
       final blocks = <(int, int)>[];
-      for (var b = 1 + random.nextInt(3); b > 0; b--) {
+      for (var b = kind == _Kind.app1 ? 1 + random.nextInt(3) : 1; b > 0; b--) {
         final segment = random.nextInt(n - 6);
-        final tiff = segment + 6;
+        final tiff = kind == _Kind.app1 ? segment + 6 : 0;
         // A short block now and then: it ends before its header.
         final end = switch (random.nextInt(5)) {
+          _ when kind != _Kind.app1 => n,
           0 => segment + random.nextInt(7),
           1 || 2 || 3 => n,
           _ => tiff + random.nextInt(n - tiff + 1),
@@ -470,7 +602,7 @@ void main() {
           u32(at + 2 + 12 * min(count, 12), random.nextBool() ? 0 : offset());
         }
       }
-      final (_, exif) = _both(bytes, blocks);
+      final (_, exif) = _both(bytes, blocks, kind: kind);
       if (exif.directories.values.any((d) => d.sub.directories.isNotEmpty)) {
         followed++;
       }

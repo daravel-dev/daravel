@@ -8,7 +8,7 @@ import 'package:daravel_medialibrary/src/jpeg_walk.dart';
 import 'package:image/image.dart' as img;
 import 'package:test/test.dart';
 
-import 'conversion_limits_test.dart' show sharedTiff, tiffPage;
+import 'conversion_limits_test.dart' show sharedTiff, tiffPage, webpWith;
 
 /// Limits a conversion checks before it decodes that the pixel limit does
 /// not cover: an image read, or made by a manipulation, has sides of at
@@ -289,6 +289,107 @@ void main() {
       // A value that does not fit leaves the reader at it: the next entry
       // is read there, a RATIONAL of 12 KB read 1 398 times again.
       expect(convert(jpeg([_app1(_shiftedExif(unfit: true))]), {}), share);
+    });
+  });
+
+  group('TIFF and WebP EXIF, read as package:image reads it', () {
+    final share = isA<ImageTooLargeException>().having(
+      (e) => e.message,
+      'message',
+      contains('share'),
+    );
+    final entries = isA<ImageTooLargeException>().having(
+      (e) => e.message,
+      'message',
+      contains('directory entries'),
+    );
+    Duration timed(void Function() body) {
+      final watch = Stopwatch()..start();
+      body();
+      return watch.elapsed;
+    }
+
+    test('a TIFF and a WebP whose EXIF an encoder wrote, with EXIF and GPS '
+        'directories, convert, and so does a phone\'s EXIF in a WebP', () {
+      img.Image photo(int frames) {
+        final photo = img.Image(width: 8, height: 8);
+        for (var i = 1; i < frames; i++) {
+          photo.addFrame(img.Image(width: 8, height: 8));
+        }
+        photo.exif.imageIfd['Make'] = img.IfdValueAscii('Camera');
+        photo.exif.imageIfd['Model'] = img.IfdValueAscii('Model 7');
+        photo.exif.imageIfd['XResolution'] = img.IfdValueRational(72, 1);
+        photo.exif.exifIfd['ExposureTime'] = img.IfdValueRational(1, 120);
+        photo.exif.exifIfd['FNumber'] = img.IfdValueRational(18, 10);
+        photo.exif.exifIfd['ISOSpeedRatings'] = img.IfdValueShort(50);
+        photo.exif.gpsIfd['GPSLatitudeRef'] = img.IfdValueAscii('S');
+        photo.exif.gpsIfd['GPSLatitude'] = img.IfdValueRational.list([
+          img.Rational(6, 1),
+          img.Rational(12, 1),
+          img.Rational(3000, 100),
+        ]);
+        return photo;
+      }
+
+      final tiff = img.encodeTiff(photo(1));
+      expect(
+        img.TiffDecoder().decode(tiff)!.exif.directories['ifd0']!.sub.keys,
+        containsAll(['exif', 'gps']),
+      );
+      expect(convert(tiff, {}), converted);
+      for (final frames in [1, 3]) {
+        expect(convert(img.encodeWebP(photo(frames)), {}), converted);
+      }
+      expect(convert(webpWith(2, 'EXIF', _phoneExif()), {}), converted);
+    });
+
+    test("the review's shapes of round 10: an EXIF pointer that reads the "
+        'header as a directory, in a TIFF and a WebP, and signed-byte '
+        'pointers in a TIFF of 64 pages, are refused at once', () {
+      // A LONG of 0, and the types IfdValue.toInt gives 0 for.
+      for (final (type, value) in [
+        (4, _le32(0)),
+        (2, const [0, 0, 0, 0]),
+        (7, const [0x40, 0, 0, 0]),
+        (11, _le32(0x3F800000)),
+        (12, _le32(0)),
+      ]) {
+        final tiff = Uint8List.fromList(_headerExif(type, value));
+        expect(
+          timed(() => expect(convert(tiff, {}), share, reason: '$type')),
+          lessThan(const Duration(seconds: 1)),
+        );
+      }
+      for (final frames in [1, 8]) {
+        final webp = webpWith(
+          frames,
+          'EXIF',
+          _headerExif(2, const [0, 0, 0, 0], page: false),
+        );
+        expect(
+          timed(() => expect(convert(webp, {}), share)),
+          lessThan(const Duration(seconds: 1)),
+        );
+      }
+      // A signed byte in a WebP is its value, 0x60, read from a list of the
+      // chunk's code units, not the file's first byte (R, 82, where a
+      // directory of no entry is): 65 535 entries of a type past 13 at 96.
+      final signed = webpWith(2, 'EXIF', [
+        ..._tiffHeader(8),
+        ..._ifd([
+          (0x8769, 6, 1, const [0x60, 0, 0, 0]),
+        ]),
+        ...List.filled(96 - 26, 0),
+        ...List.filled(2 + 0xFFFF * 8, 0xFF),
+      ]);
+      expect(
+        timed(() => expect(convert(signed, {}), entries)),
+        lessThan(const Duration(seconds: 1)),
+      );
+      expect(
+        timed(() => expect(convert(_signedBytePages(), {}), entries)),
+        lessThan(const Duration(seconds: 1)),
+      );
     });
   });
 
@@ -1898,3 +1999,75 @@ List<int> _phoneExif() {
 /// some 60 000 entries of 8 bytes in: within the limit once, past it
 /// twice.
 const _ffEnough = 8192 + 60000 * 8;
+
+/// An EXIF block, or with [page] a TIFF file of one 1 x 1 grey page, whose
+/// first directory comes after 64 KB of values and points its EXIF
+/// directory with a value of [type] and the 4 bytes [value] that
+/// `IfdValue.toInt` gives 0 for: the reader reads the TIFF header as a
+/// directory of 0x4949 entries, whose first, of a type past 13 (the low
+/// half of the first directory's offset), takes it 8 bytes on, to 256
+/// RATIONAL entries of 8 192 values each, all of the same 64 KB: 16 MiB of
+/// values in 220 KB, whose zeros after the directory let the reader read
+/// the rest of its entries and keep it.
+List<int> _headerExif(int type, List<int> value, {bool page = true}) {
+  const values = 65536;
+  const at = 10 + 256 * 12;
+  const first = at + values;
+  final pixel = first + 2 + 12 * (page ? 10 : 1) + 4;
+  return [
+    ..._tiffHeader(first),
+    0,
+    0,
+    for (var i = 0; i < 256; i++) ...[
+      ..._le16(0x1000 + i),
+      ..._le16(5),
+      ..._le32(values ~/ 8),
+      ..._le32(at),
+    ],
+    for (var i = 0; i < values ~/ 8; i++) ...[..._le32(1), ..._le32(1)],
+    ..._ifd([
+      if (page) ...[
+        (256, 4, 1, _le32(1)),
+        (257, 4, 1, _le32(1)),
+        (258, 3, 1, _le32(8)),
+        (259, 3, 1, _le32(1)),
+        (262, 3, 1, _le32(1)),
+        (273, 4, 1, _le32(pixel)),
+        (277, 3, 1, _le32(1)),
+        (278, 4, 1, _le32(1)),
+        (279, 4, 1, _le32(1)),
+      ],
+      (0x8769, type, 1, value),
+    ]),
+    if (page) 0,
+    ...List.filled(2 + 8 + 0x4948 * 12 - pixel, 0),
+  ];
+}
+
+/// A TIFF of 64 pages of 1 x 1, each pointing its EXIF, interoperability
+/// and GPS directories with a signed byte of -1, after 512 KB of `FF`: the
+/// reader takes a signed byte for the file's first byte, 73, where the
+/// `FF` bytes read as a directory of 65 535 entries of a type past 13, 8
+/// bytes each, for each of the 192 pointers.
+Uint8List _signedBytePages() {
+  const filler = 524400;
+  const first = 8 + filler;
+  const size = 2 + 11 * 12 + 4;
+  return Uint8List.fromList([
+    ..._tiffHeader(first),
+    ...List.filled(filler, 0xFF),
+    for (var i = 0; i < 64; i++)
+      ..._ifd([
+        (256, 4, 1, _le32(1)),
+        (257, 4, 1, _le32(1)),
+        (258, 3, 1, _le32(8)),
+        (259, 3, 1, _le32(1)),
+        (262, 3, 1, _le32(1)),
+        (273, 4, 1, _le32(8)),
+        (278, 4, 1, _le32(1)),
+        (279, 4, 1, _le32(1)),
+        for (final tag in const [0x8769, 0xa005, 0x8825])
+          (tag, 6, 1, const [0xFF, 0, 0, 0]),
+      ], next: i == 63 ? 0 : first + (i + 1) * size),
+  ]);
+}
