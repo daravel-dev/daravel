@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/background.md`.
 const String pageIdBackground =
-    r'''<!-- source: background.md sha256:5e20f0fff82f -->
+    r'''<!-- source: background.md sha256:d24fba02f650 -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -56,24 +56,36 @@ test, atau proses `queue:work`, coordinator itu milik aplikasi sendiri dan
 hidup selama proses itu; worker Horizon berbagi coordinator prosesnya.
 Dibanding `memory`, yang berubah:
 
-- Nilai berbentuk JSON (string, serta map dan list persis seperti yang
-  dibangun `jsonDecode`: `Map<String, dynamic>`, `List<dynamic>`)
-  berpindah ke coordinator sebagai JSON, sehingga setiap pembacaan
-  mendapat objek baru, tidak pernah objek yang disimpan: mengubah list
-  yang Anda baca tidak mengubah yang ada di cache.
-- Nilai lain mempertahankan tipenya: koleksi bertipe (`Map<String, int>`,
-  `List<String>`, hasil literal map berisi int), `DateTime`, atau objek
-  milik Anda berpindah sebagai objek itu sendiri, disalin antar-isolate,
-  sehingga `Cache.get<Map<String, int>>` dan `Cache.remember` menemukannya
-  lagi. Di isolate yang menyimpannya (dan di salinan dekat
-  `CACHE_PROCESS_L1_TTL`) objek itu sama, seperti pada `memory`: jangan
-  mengubahnya setelah di-cache. Nilai yang tidak bisa dikirim
-  antar-isolate (closure, socket) gagal bila ada beberapa isolate.
+- Nilai berbentuk JSON berpindah ke coordinator sebagai JSON, sehingga
+  setiap pembacaan mendapat objek baru, tidak pernah objek yang disimpan:
+  mengubah list yang Anda baca tidak mengubah yang ada di cache. Berbentuk
+  JSON adalah allowlist: string, boolean, null, integer, double yang
+  hingga, serta map dan list dari kelas yang persis dibangun `jsonDecode`
+  dan literal `<String, dynamic>{}`, `<String, Object?>{}`, `<dynamic>[]`,
+  dan `<Object?>[]` (`ProcessStore.isJsonShaped`). `List<dynamic>` yang
+  panjangnya tetap atau tidak bisa diubah juga termasuk (VM melaporkannya
+  sebagai tipe itu), dan dibaca kembali sebagai list yang bisa tumbuh.
+- Nilai lain mempertahankan tipe dan maknanya: koleksi bertipe
+  (`Map<String, int>`, `List<String>`, hasil literal map berisi int), map
+  konstan, map yang membandingkan key berdasarkan identitas atau dengan
+  caranya sendiri, pembungkus cast atau `Delegating*`, NaN, `DateTime`,
+  atau objek milik Anda berpindah sebagai objek itu sendiri, disalin
+  antar-isolate, sehingga `Cache.get<Map<String, int>>` dan
+  `Cache.remember` menemukannya lagi. Bila coordinator milik aplikasi
+  sendiri (satu isolate, command, test), atau dari salinan dekat
+  `CACHE_PROCESS_L1_TTL`, pembacaan memberi objek yang disimpan, seperti
+  pada `memory`: jangan mengubahnya setelah di-cache. Dengan beberapa
+  isolate setiap pembacaan adalah salinan, juga di isolate yang
+  menyimpannya. Nilai yang tidak bisa dikirim antar-isolate (closure,
+  socket) gagal bila ada beberapa isolate, saat itu juga, dengan error
+  dari pengirimannya.
 - Penyimpanan ini menyimpan `CACHE_PROCESS_MAX_ENTRIES` (10 000) nilai
   untuk seluruh server; yang paling lama tidak dipakai dibuang lebih dulu.
 
 Lock, tag, `increment`, `remember`, `flexible`, denylist JWT, dan sesi
-driver `cache` berjalan di atasnya sama seperti di `memory`.
+driver `cache` berjalan di atasnya sama seperti di `memory`; sesi membaca
+melewati salinan dekat `CACHE_PROCESS_L1_TTL`, sehingga logout di satu
+isolate langsung terlihat di isolate lain.
 `CACHE_STORE=memory` menyimpan nilai setiap isolate di isolate itu, seperti
 bawaan sebelum 1.30; `APP_ISOLATES=auto` lalu menahan server pada satu
 isolate ([Operasional](operations.md#app_isolatesauto)).

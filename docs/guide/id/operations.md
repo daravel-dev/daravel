@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:1efccf5fa4ac -->
+<!-- source: operations.md sha256:1033e3e042ae -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -79,8 +79,9 @@ hanya berjalan di satu isolate.
   sebagai objek, disalin, dan disalin lagi pada setiap pembacaan dari
   isolate lain: JSON akan mengembalikannya sebagai `Map<String, dynamic>`,
   dan `Cache.get<Map<String, int>>` serta `remember` akan melewatkannya.
-  Membedakan keduanya cukup satu penelusuran yang berhenti di koleksi
-  bertipe pertama: untuk dokumen 1 MB 1,6 ms dibanding 12 ms untuk
+  Membedakan keduanya cukup satu penelusuran yang mencocokkan tipe runtime
+  setiap map dan list dengan allowlist dan berhenti di yang pertama tidak
+  cocok: untuk dokumen 1 MB sekitar 7 ms dibanding 16 ms untuk
   meng-encode-nya (Dart 3.14 AOT), yang dibayar nilai berbentuk JSON pada
   setiap penulisan. Untuk nilai besar yang sering dibaca, bangun sebagai
   `Map<String, dynamic>` (atau `toJson()` dulu) agar tetap memakai string
@@ -99,10 +100,15 @@ setiap prosesor yang boleh dipakai, dibagi di antara proses
 
 - 1 dengan SQLite (satu isolate yang menulis),
 - 1 dengan state yang akan terpecah di antara beberapa isolate:
-  `QUEUE_CONNECTION=memory` (job), `QUEUE_UNIQUE_LOCK_STORE=memory` (lock
-  job unik), serta `CACHE_STORE` atau `CACHE_LIMITER` yang penyimpanannya
+  `QUEUE_CONNECTION=memory` (job), `QUEUE_UNIQUE_LOCK_STORE` yang nilai
+  atau lock-nya disimpan di setiap isolate (lock job unik dan scheduler,
+  sinyal queue), `CACHE_STORE` atau `CACHE_LIMITER` yang penyimpanannya
   menyimpan state di setiap isolate (`memory`, `array`, atau penyimpanan
-  `withCacheStore` yang scope-nya isolate),
+  `withCacheStore` yang scope-nya isolate), `PENNANT_STORE=array` (fitur;
+  default saat `APP_ENV=testing`), dan apa yang disebut package lewat
+  `withIsolateState`: `SESSION_DRIVER=array` dan driver `cache` di
+  penyimpanan seperti itu (daravel_session: login di satu isolate tidak
+  dikenal isolate lain), `MCP_SESSION_STORE=memory` (daravel_mcp),
 - batas memori container, dengan hitungan 256 MiB per isolate (patokan
   kasar, bukan jaminan bahwa semuanya muat),
 - jumlah isolate yang dijalankan Dart VM pada saat yang sama (flag di
@@ -143,8 +149,45 @@ disesuaikan saat boot untuk jumlah yang dipilih tetap seperti itu (pool
 database, isolate hashing, `APP_ISOLATES` yang dibaca `env()`), dan
 barisnya menyebutkannya: `(CACHE_STORE=local keeps its state in each
 isolate; seen once booted, so the database pool and hashing were sized for
-7)`. Penyimpanan sesi `memory` dari daravel_mcp (`MCP_SESSION_STORE`)
-tidak ditahan: ia memberi warning, sama seperti dengan angka.
+7)`. Begitu juga koneksi default yang baru menjadi SQLite di konfigurasi
+(`withDatabaseConnection` atau `withConfig`): `(SQLite: one isolate
+writes; seen once booted, …)`, sedangkan angka isolate dengan SQLite di
+memori tetap ditolak.
+
+Package yang state-nya disimpan di setiap isolate menyatakannya lewat
+`withIsolateState`, bukan framework yang menyebut setting-nya:
+
+```dart
+builder.withIsolateState((query) => [
+  if (query.cacheStoreIsIsolateLocal(query.env.maybeString('WIDGET_STORE')))
+    (
+      setting: 'WIDGET_STORE=${query.env.maybeString('WIDGET_STORE')}',
+      advice: 'WIDGET_STORE keeps widgets in each isolate. Use process.',
+    ),
+]);
+```
+
+Ia ditanya sebelum boot dari environment (`query.app` bernilai null) dan
+sesudah boot; apa yang disebutnya menahan `auto` pada 1, dan dengan angka
+isolate server mencatat sarannya saat start (`dartisan doctor` juga),
+sama seperti untuk cache.
+
+Sebelum aplikasi mengandalkan `auto` (`APP_ISOLATES` berapa pun di atas 1),
+periksa:
+
+- `ApplicationFactory` yang diberikan ke `serveWith` harus bisa dikirim ke
+  worker isolate: fungsi top-level atau static yang tidak menangkap apa pun
+  (socket, `ReceivePort`, file yang terbuka), atau worker gagal start.
+- Apa yang didaftarkan `main` di luar `createApp` (callback otorisasi
+  dashboard, static yang diisi sebelum `serveWith`) hanya ada di isolate
+  utama: daftarkan di dalam `createApp`, yang dijalankan setiap isolate.
+- Provider berjalan di setiap isolate: timer atau tugas berkala yang
+  dimulainya berjalan sekali per isolate, dan singleton atau static
+  memegang nilai per isolate. Pakai scheduler, embedded worker, atau
+  coordinator service untuk yang harus berjalan sekali.
+- Batas berlaku per isolate: `HTTP_MAX_IN_FLIGHT=40` menerima 40 request di
+  setiap isolate, 280 dengan tujuh isolate; `DB_POOL_SIZE` juga per isolate
+  (bila tidak diisi, `auto` membagi sekitar 40).
 
 `auto` hanya membaca environment, sesudah `.env` diekspansi: `DB_*`,
 `HASH_CONCURRENCY`, `SERVER_EMBED_*` dan opsi `serve`, `APP_PROCESSES`,
@@ -186,8 +229,9 @@ isolate HTTP alih-alih 7, tetapi endpoint yang banyak
 - Memori bertambah bersama jumlah isolate, karena itulah batas memori
   container ikut menahan jumlahnya.
 - State yang disimpan di setiap isolate terbagi di antara isolate. Karena
-  itulah `auto` ditahan pada 1 dengan penyimpanan cache `memory` atau
-  `CACHE_LIMITER` di memori. Dengan angka di atas 1, server memberi
+  itulah `auto` ditahan pada 1 dengan penyimpanan cache `memory`,
+  `CACHE_LIMITER` di memori, `PENNANT_STORE=array`, atau sesi di memori.
+  Dengan angka di atas 1, server memberi
   warning saat start dan `dartisan doctor` mencatatnya: nilai yang di-cache di satu isolate tidak
   terlihat oleh isolate lain, dua isolate bisa memegang `Cache.lock()` yang
   sama, dan rate limit yang dihitung di setiap isolate meloloskan klien

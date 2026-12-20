@@ -46,23 +46,34 @@ server of one isolate, a console command, a test, a `queue:work` process
 it is the application's own, and lives as long as that process; Horizon's
 workers share the one of their process. Against `memory`, what changes:
 
-- A JSON-shaped value (strings, and maps and lists as `jsonDecode` builds
-  them: `Map<String, dynamic>`, `List<dynamic>`) crosses to the
-  coordinator as JSON, so every read gets a fresh object, never the one
-  stored: changing a list you read does not change the cached one.
-- Any other value keeps its type: a typed collection (`Map<String, int>`,
-  `List<String>`, what a map literal of ints gives), a `DateTime`, an
-  object of your own crosses as the object, copied between isolates, so
-  `Cache.get<Map<String, int>>` and `Cache.remember` find it again. In
-  the isolate that stored it (and in the near copy of `CACHE_PROCESS_L1_TTL`)
-  it is the same object, as with `memory`: do not change it after caching
+- A JSON-shaped value crosses to the coordinator as JSON, so every read
+  gets a fresh object, never the one stored: changing a list you read does
+  not change the cached one. JSON-shaped is an allowlist: strings,
+  booleans, null, integers, finite doubles, and maps and lists of exactly
+  the classes `jsonDecode` and the literals `<String, dynamic>{}`,
+  `<String, Object?>{}`, `<dynamic>[]` and `<Object?>[]` build
+  (`ProcessStore.isJsonShaped`). A fixed-length or unmodifiable
+  `List<dynamic>` is one too (the VM reports it as that type), and is read
+  back growable.
+- Any other value keeps its type and meaning: a typed collection
+  (`Map<String, int>`, `List<String>`, what a map literal of ints gives), a
+  constant map, a map that compares keys by identity or in its own way, a
+  cast or `Delegating*` wrapper, NaN, a `DateTime`, an object of your own
+  crosses as the object, copied between isolates, so
+  `Cache.get<Map<String, int>>` and `Cache.remember` find it again. Where
+  the coordinator is the application's own (one isolate, a command, a
+  test), or from the near copy of `CACHE_PROCESS_L1_TTL`, a read gives the
+  object stored, as with `memory`: do not change it after caching it. With
+  several isolates every read is a copy, also in the isolate that stored
   it. A value that cannot be sent between isolates (a closure, a socket)
-  fails with several isolates.
+  fails with several isolates, at once, with the error of the send.
 - The store keeps `CACHE_PROCESS_MAX_ENTRIES` (10 000) values for the
   whole server, the least recently used going first.
 
 Locks, tags, `increment`, `remember`, `flexible`, the JWT denylist and
-sessions of the `cache` driver work on it as on `memory`.
+sessions of the `cache` driver work on it as on `memory`; sessions read
+past the near copy of `CACHE_PROCESS_L1_TTL`, so a logout in one isolate
+is seen at once in the others.
 `CACHE_STORE=memory` keeps each isolate's values in that isolate, as the
 default did before 1.30; `APP_ISOLATES=auto` then holds the server to one
 isolate ([Operations](operations.md#app_isolatesauto)).

@@ -148,7 +148,11 @@ so copy them from the Laravel application's `config/cache.php` and
 `SESSION_DRIVER=cache` keeps sessions in any cache store: `SESSION_STORE`
 names it, and the default store (`CACHE_STORE`) is used without it. Its key is
 the store's prefix and the session id, and the entry expires with the
-session. Laravel offers the same handler (`CacheBasedSessionHandler`) through
+session. On the `process` store it reads past the near copy of
+`CACHE_PROCESS_L1_TTL`: a logout in one isolate is seen at once in the
+others. Sessions kept in each isolate (`SESSION_DRIVER=array`, or the
+`cache` driver on the `memory` store) hold an unset `APP_ISOLATES` to one
+isolate, and a server of several warns of them ([Operations](operations.md#app_isolatesauto)). Laravel offers the same handler (`CacheBasedSessionHandler`) through
 its `apc`, `memcached`, `dynamodb` and `redis` drivers.
 
 ## The session
