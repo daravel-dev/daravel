@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:47a86966054f -->
+<!-- source: orm.md sha256:de24a13a90fa -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -453,6 +453,14 @@ await user.syncWithoutDetaching('roles', [1, 2]);
 await user.toggle('roles', [1, 2]);
 await user.updateExistingPivot('roles', 1, {'note': 'x'});
 ```
+
+`sync` dan `toggle` mengambil setiap id sekali dan menulis detach serta attach
+dalam satu transaksi, berupa savepoint bila sudah ada transaksi terbuka: insert
+yang gagal membiarkan pivot seperti semula. Seperti di Laravel, `attached`
+memuat id sesuai urutan yang diberikan dan `detached` sesuai urutan yang
+dikembalikan pivot. Id dibandingkan sebagai nilai Dart, jadi `'1'` bukan `1`.
+Baris dalam jumlah banyak ditulis bertahap sesuai batas database, juga untuk
+`attach` dan `detach`.
 
 `withDefault` menggantikan owner yang tidak ada saat relasi dimuat, dan tidak
 disimpan. `latestOfMany` membaca satu baris per parent saat eager loading, dalam

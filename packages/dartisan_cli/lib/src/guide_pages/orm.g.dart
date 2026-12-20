@@ -442,6 +442,13 @@ await user.toggle('roles', [1, 2]);
 await user.updateExistingPivot('roles', 1, {'note': 'x'});
 ```
 
+`sync` and `toggle` take each id once and write their detaches and attaches in
+one transaction, a savepoint when one is open: a failing insert leaves the pivot
+as it was. As in Laravel, `attached` lists the ids in the order given and
+`detached` in the order the pivot returned them. Ids compare as Dart values, so
+`'1'` is not `1`. Many rows go in batches the database takes, for `attach` and
+`detach` too.
+
 `withDefault` stands in for a missing owner when the relation is loaded, and it
 is not saved. `latestOfMany` reads one row per parent when eager loading, in one
 query, ignoring soft deleted rows; rows with the same value go by the primary key.

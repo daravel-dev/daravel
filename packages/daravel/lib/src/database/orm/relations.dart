@@ -6,6 +6,7 @@ import 'model.dart';
 import 'model_collection.dart';
 import 'model_definition.dart';
 import 'model_query.dart';
+import 'pivot_changes.dart';
 import '../../foundation/clock.dart';
 
 /// Constraint applied to a relation query (`with({'posts': (q) => ...})`).
@@ -713,17 +714,27 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     _ => [ids],
   };
 
-  /// Inserts pivot rows linking [parent] to [ids] (keys or models), with
-  /// the extra [pivot] columns.
-  Future<void> attach(
+  /// Keys in the `IN` list of one detach statement, as the eager loads
+  /// batch theirs ([Relation.chunk]).
+  static const int _detachBatch = 500;
+
+  /// Values bound by one attach statement: within the 999 of SQLite before
+  /// 3.32, far within PostgreSQL's and MySQL's 65,535.
+  static const int _attachBindings = 999;
+
+  /// [body] in a transaction on the related connection: its own, or a
+  /// savepoint of the one already open, so a failure undoes all of it.
+  Future<T> _atomically<T>(DatabaseManager db, Future<T> Function() body) =>
+      db.transaction(body, connection: related.connection);
+
+  List<Map<String, Object?>> _pivotRows(
     Model parent,
-    DatabaseManager db,
-    Object ids,
+    List<Object?> ids,
     Map<String, Object?> pivot,
-  ) async {
+  ) {
     final now = formatNow();
-    final rows = [
-      for (final id in _ids(ids))
+    return [
+      for (final id in ids)
         {
           foreignPivotKey: parent.attributes[parentKey],
           relatedPivotKey: id,
@@ -732,44 +743,125 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
           if (withTimestamps) ...{'created_at': now, 'updated_at': now},
         },
     ];
-    await _pivot(db).insert(rows);
+  }
+
+  /// [rows] in inserts of at most [_attachBindings] values each.
+  List<List<Map<String, Object?>>> _attachBatches(
+    List<Map<String, Object?>> rows,
+  ) => rows.isEmpty
+      ? [rows]
+      : Relation.chunk(
+          rows,
+          (_attachBindings ~/ rows.first.length).clamp(1, rows.length),
+        );
+
+  Future<void> _insert(
+    DatabaseManager db,
+    List<List<Map<String, Object?>>> batches,
+  ) async {
+    for (final batch in batches) {
+      await _pivot(db).insert(batch);
+    }
+  }
+
+  Future<int> _delete(
+    Model parent,
+    DatabaseManager db,
+    List<List<Object?>> batches,
+  ) async {
+    var deleted = 0;
+    for (final batch in batches) {
+      deleted += await _parentPivot(
+        parent,
+        db,
+      ).whereIn(relatedPivotKey, batch).delete();
+    }
+    return deleted;
+  }
+
+  /// Inserts pivot rows linking [parent] to [ids] (keys or models), with
+  /// the extra [pivot] columns. Many rows are inserted in batches the
+  /// database takes, together in one transaction.
+  Future<void> attach(
+    Model parent,
+    DatabaseManager db,
+    Object ids,
+    Map<String, Object?> pivot,
+  ) async {
+    final batches = _attachBatches(_pivotRows(parent, _ids(ids), pivot));
+    if (batches.length == 1) {
+      await _pivot(db).insert(batches.single);
+    } else {
+      await _atomically(db, () => _insert(db, batches));
+    }
   }
 
   /// Deletes the pivot rows linking [parent] to [ids], or to every related
-  /// model when [ids] is null; returns how many were deleted.
-  Future<int> detach(Model parent, DatabaseManager db, Object? ids) {
+  /// model when [ids] is null; returns how many were deleted. Many keys are
+  /// deleted in batches, together in one transaction.
+  Future<int> detach(Model parent, DatabaseManager db, Object? ids) async {
     final query = _parentPivot(parent, db);
-    if (ids != null) {
-      query.whereIn(relatedPivotKey, _ids(ids));
+    if (ids == null) {
+      return query.delete();
     }
-    return query.delete();
+    final keys = _ids(ids);
+    if (keys.length <= _detachBatch) {
+      return query.whereIn(relatedPivotKey, keys).delete();
+    }
+    return _atomically(
+      db,
+      () => _delete(parent, db, Relation.chunk(keys, _detachBatch)),
+    );
   }
 
+  /// Writes [changes] (detaches, then attaches) in one transaction, so a
+  /// failing insert leaves the pivot as it was.
+  Future<void> _apply(
+    Model parent,
+    DatabaseManager db,
+    PivotChanges changes,
+  ) async {
+    if (changes.attach.isEmpty && changes.detach.isEmpty) {
+      return;
+    }
+    await _atomically(db, () async {
+      if (changes.detach.isNotEmpty) {
+        await _delete(parent, db, Relation.chunk(changes.detach, _detachBatch));
+      }
+      if (changes.attach.isNotEmpty) {
+        await _insert(
+          db,
+          _attachBatches(_pivotRows(parent, changes.attach, const {})),
+        );
+      }
+    });
+  }
+
+  Future<List<Object?>> _currentKeys(Model parent, DatabaseManager db) async =>
+      (await _parentPivot(parent, db).pluck(relatedPivotKey)) as List<Object?>;
+
   /// Makes [ids] the only related models of [parent]: attaches the missing
-  /// ones and, when [detaching], detaches the rest. Returns the keys under
-  /// `attached`, `detached` and `updated`.
+  /// ones and, when [detaching], detaches the rest, in one transaction (a
+  /// savepoint of an open one). Returns the keys under `attached` (each
+  /// once, in the order given), `detached` (in the order the pivot returned
+  /// them) and `updated`. Keys compare with `==`: `'1'` is not `1`.
   Future<Map<String, List<Object?>>> sync(
     Model parent,
     DatabaseManager db,
     Object ids, {
     bool detaching = true,
   }) async {
-    final wanted = _ids(ids);
-    final current = (await _parentPivot(
-      parent,
-      db,
-    ).pluck(relatedPivotKey)) as List<Object?>;
-    final toAttach = wanted.where((id) => !current.contains(id)).toList();
-    final toDetach = detaching
-        ? current.where((id) => !wanted.contains(id)).toList()
-        : const <Object?>[];
-    if (toDetach.isNotEmpty) {
-      await detach(parent, db, toDetach);
-    }
-    if (toAttach.isNotEmpty) {
-      await attach(parent, db, toAttach, const {});
-    }
-    return {'attached': toAttach, 'detached': toDetach, 'updated': const []};
+    final changes = pivotSyncChanges(
+      _ids(ids),
+      await _currentKeys(parent, db),
+      detaching: detaching,
+    );
+    await _apply(parent, db, changes);
+    return {
+      'attached': changes.attach,
+      'detached': changes.detach,
+      'updated': const [],
+    };
   }
 
   /// `sync` that leaves the other rows.
@@ -779,26 +871,21 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     Object ids,
   ) => sync(parent, db, ids, detaching: false);
 
-  /// Attaches the [ids] that are not attached, detaches those that are.
+  /// Attaches the [ids] that are not attached, detaches those that are, in
+  /// one transaction (a savepoint of an open one). Returns the keys under
+  /// `attached` (each once, in the order given) and `detached` (in the
+  /// order the pivot returned them).
   Future<Map<String, List<Object?>>> toggle(
     Model parent,
     DatabaseManager db,
     Object ids,
   ) async {
-    final wanted = _ids(ids);
-    final current = (await _parentPivot(
-      parent,
-      db,
-    ).pluck(relatedPivotKey)) as List<Object?>;
-    final toDetach = wanted.where(current.contains).toList();
-    final toAttach = wanted.where((id) => !current.contains(id)).toList();
-    if (toDetach.isNotEmpty) {
-      await detach(parent, db, toDetach);
-    }
-    if (toAttach.isNotEmpty) {
-      await attach(parent, db, toAttach, const {});
-    }
-    return {'attached': toAttach, 'detached': toDetach};
+    final changes = pivotToggleChanges(
+      _ids(ids),
+      await _currentKeys(parent, db),
+    );
+    await _apply(parent, db, changes);
+    return {'attached': changes.attach, 'detached': changes.detach};
   }
 
   /// Updates the pivot row of [id].
