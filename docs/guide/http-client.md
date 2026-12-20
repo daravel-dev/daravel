@@ -74,8 +74,9 @@ Future<Object?> createCharge(String apiKey) async {
 
 `attach(name, contents)` sends the request as `multipart/form-data`, as
 Laravel's `Http::attach()`. The contents can be a `File`, bytes, a `String`
-or a `Stream<List<int>>`. `form:` fields, or the entries of a `json:` map,
-are sent as text parts before the files:
+or a `Stream<List<int>>`. `form:` fields, or the entries of a `json:` map
+(a nested map or list as its JSON), are sent as text parts before the
+files:
 
 ```dart
 await Http.withToken(token)
@@ -90,7 +91,8 @@ await Http.withToken(token)
 - `filename` defaults to the file's name. `contentType` defaults to the type
   of the file's extension (`application/octet-stream` when there is none);
   a part without a file name gets no content type. `headers:` adds headers
-  to the part.
+  to the part, except `Content-Disposition` and `Content-Type`, which the
+  part sets itself (`ArgumentError`).
 - When every length is known (files, bytes, text, and streams given
   `length:`), the request has an exact `Content-Length`. Otherwise it is
   sent chunked. A stream that gives a different number of bytes than its
@@ -100,8 +102,9 @@ await Http.withToken(token)
   as a `ConnectionException`.
 - `retry` reads a file again on each try. A stream can be read only once,
   so a request with a stream part is sent once.
-- Quotes and line breaks in a part's name or file name are
-  percent-encoded, as browsers do. A line break in a header value throws
+- Only `"`, CR and LF in a part's name or file name are percent-encoded,
+  as browsers do; everything else, such as `résumé.pdf`, is sent as UTF-8.
+  A line break in a header value throws
   `ArgumentError`. A raw `body:`, or a `json:` value that is not a map,
   cannot be sent with attachments and throws `ArgumentError`.
 

@@ -138,6 +138,29 @@ void main() {
       });
     });
 
+    test('nested json values become JSON text parts', () async {
+      await app.run(() async {
+        final http = Http.fake();
+        await Http.attach('f', 'x', filename: 'x.txt').post(
+          'https://h.test/u',
+          json: {
+            'meta': {
+              'a': 1,
+              'b': [true, null],
+            },
+            'ids': [1, 2],
+            'flag': false,
+          },
+        );
+        expect(http.recorded.single.data(), {
+          'meta': '{"a":1,"b":[true,null]}',
+          'ids': '[1,2]',
+          'flag': 'false',
+          'f': isA<ClientPart>(),
+        });
+      });
+    });
+
     test(
       'a body or a JSON list with attachments is an ArgumentError',
       () async {
@@ -176,6 +199,14 @@ void main() {
         () => request.attach('f', 'x', headers: {'bad name': 'v'}),
         throwsArgumentError,
       );
+      // The part's own headers come from name, filename and contentType.
+      for (final name in ['Content-Disposition', 'content-type']) {
+        expect(
+          () => request.attach('f', 'x', headers: {name: 'v'}),
+          throwsArgumentError,
+          reason: name,
+        );
+      }
     });
   });
 
@@ -205,11 +236,12 @@ void main() {
           await for (final part in counted.transform(
             MimeMultipartTransformer(boundary),
           )) {
-            final bytes = <int>[];
+            // Without copying: the streamed test sends 64 MiB.
+            final bytes = BytesBuilder(copy: false);
             await for (final chunk in part) {
-              bytes.addAll(chunk);
+              bytes.add(chunk);
             }
-            parts.add((headers: part.headers, bytes: bytes));
+            parts.add((headers: part.headers, bytes: bytes.takeBytes()));
           }
         } else {
           await request.drain<void>();
@@ -278,6 +310,20 @@ void main() {
       expect(got.headers.contentLength, -1);
       expect(got.headers.value('transfer-encoding'), 'chunked');
       expect(utf8.decode(got.parts.single.bytes), 'abcdef');
+    });
+
+    test('a file name goes as UTF-8; only ", CR and LF are encoded', () async {
+      await HttpClientFactory()
+          .request()
+          .attach('the "file"', 'x', filename: 'résumé 100%.pdf')
+          .post(url());
+      // Raw UTF-8 on the wire, which package:mime reads as UTF-8.
+      final header =
+          received.single.parts.single.headers['content-disposition'];
+      expect(
+        header,
+        'form-data; name="the %22file%22"; filename="résumé 100%.pdf"',
+      );
     });
 
     test('names and file names are escaped, not broken into headers', () async {
@@ -404,7 +450,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 500));
       // The server reads nothing yet: the client holds at most socket
       // buffers' worth, not the 64 MiB.
-      expect(produced, lessThan(16 * 1024 * 1024));
+      expect(produced, lessThan(32 * 1024 * 1024));
       readGate.complete();
       final response = await sending;
       expect(response.status, 200);

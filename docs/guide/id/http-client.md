@@ -1,4 +1,4 @@
-<!-- source: http-client.md sha256:c48ddcca5974 -->
+<!-- source: http-client.md sha256:f51228bedadd -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
@@ -76,8 +76,9 @@ Future<Object?> createCharge(String apiKey) async {
 
 `attach(name, contents)` mengirim request sebagai `multipart/form-data`,
 seperti `Http::attach()` di Laravel. Isinya boleh `File`, byte, `String`,
-atau `Stream<List<int>>`. Field `form:`, atau entri map `json:`, dikirim
-sebagai bagian teks sebelum file:
+atau `Stream<List<int>>`. Field `form:`, atau entri map `json:` (map atau
+list bersarang sebagai JSON-nya), dikirim sebagai bagian teks sebelum
+file:
 
 ```dart
 await Http.withToken(token)
@@ -92,7 +93,8 @@ await Http.withToken(token)
 - `filename` default-nya nama file. `contentType` default-nya tipe dari
   ekstensi file (`application/octet-stream` bila tidak ada); bagian tanpa
   nama file tidak mendapat content type. `headers:` menambah header ke
-  bagian itu.
+  bagian itu, kecuali `Content-Disposition` dan `Content-Type`, yang diatur
+  bagian itu sendiri (`ArgumentError`).
 - Bila semua panjangnya diketahui (file, byte, teks, dan stream yang diberi
   `length:`), request punya `Content-Length` yang tepat. Bila tidak,
   request dikirim chunked. Stream yang memberi jumlah byte berbeda dari
@@ -102,8 +104,9 @@ await Http.withToken(token)
   sebagai `ConnectionException`.
 - `retry` membaca file lagi di setiap percobaan. Stream hanya bisa dibaca
   sekali, jadi request dengan bagian stream hanya dikirim sekali.
-- Tanda kutip dan baris baru di nama bagian atau nama file di-encode
-  dengan persen, seperti yang dilakukan browser. Baris baru di nilai header
+- Hanya `"`, CR, dan LF di nama bagian atau nama file yang di-encode
+  dengan persen, seperti yang dilakukan browser; selebihnya, misalnya
+  `résumé.pdf`, dikirim sebagai UTF-8. Baris baru di nilai header
   melempar `ArgumentError`. `body:` mentah, atau nilai `json:` yang bukan
   map, tidak bisa dikirim bersama lampiran dan melempar `ArgumentError`.
 

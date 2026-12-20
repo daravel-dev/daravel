@@ -505,7 +505,8 @@ final class PendingRequest {
   /// Sends the request as `multipart/form-data` with [contents] as the
   /// part [name], as Laravel's `attach()`: a `String` (UTF-8), bytes, a
   /// `Stream<List<int>>` or a `File`. `form:` fields, or the entries of a
-  /// `json:` map, become text parts before the attachments.
+  /// `json:` map, become text parts before the attachments (a nested map
+  /// or list as its JSON).
   ///
   /// The body is streamed: a file or stream is read as the connection
   /// takes it, never held in memory. With every length known (a file's
@@ -518,7 +519,10 @@ final class PendingRequest {
   /// extension names (`application/octet-stream` when none does), and to
   /// none for a part without a file name. [headers] are added to the
   /// part. A header that would break the part (a line break, a bad name)
-  /// is an [ArgumentError].
+  /// or that the part sets itself (`Content-Disposition`, `Content-Type`)
+  /// is an [ArgumentError]. In the part's headers only `"`, CR and LF of
+  /// [name] and [filename] are percent-encoded, as browsers do; the rest
+  /// goes as UTF-8.
   PendingRequest attach(
     String name,
     Object contents, {
@@ -544,6 +548,14 @@ final class PendingRequest {
     for (final MapEntry(:key, :value) in headers.entries) {
       if (!_token.hasMatch(key)) {
         throw ArgumentError.value(key, 'headers', 'Not a header name');
+      }
+      final lower = key.toLowerCase();
+      if (lower == 'content-disposition' || lower == 'content-type') {
+        throw ArgumentError.value(
+          key,
+          'headers',
+          'Set by name, filename and contentType',
+        );
       }
       _checkHeaderValue(value, 'headers');
     }
@@ -852,7 +864,10 @@ final class PendingRequest {
         ...?form,
         if (json is Map)
           for (final MapEntry(:key, :value) in json.entries)
-            if (value != null) '$key': '$value',
+            if (value != null)
+              '$key': value is Map || value is List
+                  ? jsonEncode(value)
+                  : '$value',
       };
       final boundary = _Multipart.newBoundary();
       headers.set('content-type', 'multipart/form-data; boundary=$boundary');
