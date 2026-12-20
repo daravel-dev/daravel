@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -56,6 +57,84 @@ void main() {
   });
 
   tearDown(() => db.closeAll());
+
+  test('the read_only option opens the file only to read it: no journal '
+      'mode switch, no write, no file left or made', () async {
+    final dir = Directory.systemTemp.createTempSync('sqlite_read_only');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = '${dir.path}/app.sqlite';
+    final writer = SqliteDriver(path: file);
+    await writer.connect();
+    await writer.execute('PRAGMA journal_mode = DELETE');
+    await writer.execute('CREATE TABLE t (id INTEGER)');
+    await writer.close();
+    int journal() => File(file).readAsBytesSync()[18];
+    expect(journal(), 1, reason: 'a rollback journal');
+
+    final reader = SqliteDriver.fromConfig(
+      'sqlite',
+      ConnectionConfig(
+        driver: 'sqlite',
+        database: file,
+        options: const {'read_only': true},
+      ),
+    );
+    await reader.connect();
+    expect(await reader.select('SELECT count(*) AS n FROM t'), [
+      {'n': 0},
+    ]);
+    await expectLater(
+      reader.execute('INSERT INTO t VALUES (1)'),
+      throwsA(anything),
+    );
+    await reader.close();
+    expect(journal(), 1, reason: 'not switched to WAL');
+
+    // A WAL database: read, and nothing left beside it.
+    final wal = '${dir.path}/wal.sqlite';
+    final walWriter = SqliteDriver(path: wal);
+    await walWriter.connect();
+    await walWriter.execute('CREATE TABLE t (id INTEGER)');
+    await walWriter.close();
+    final walReader = SqliteDriver.fromConfig(
+      'sqlite',
+      ConnectionConfig(
+        driver: 'sqlite',
+        database: wal,
+        options: const {'read_only': true},
+      ),
+    );
+    await walReader.connect();
+    expect(await walReader.select('SELECT count(*) AS n FROM t'), [
+      {'n': 0},
+    ]);
+    await walReader.close();
+    expect([for (final f in dir.listSync()) f.uri.pathSegments.last]..sort(), [
+      'app.sqlite',
+      'wal.sqlite',
+    ]);
+
+    final missing = SqliteDriver.fromConfig(
+      'sqlite',
+      ConnectionConfig(
+        driver: 'sqlite',
+        database: '${dir.path}/sub/missing.sqlite',
+        options: const {'read_only': 'true'},
+      ),
+    );
+    await expectLater(missing.connect(), throwsA(anything));
+    expect(Directory('${dir.path}/sub').existsSync(), isFalse);
+    final beside = SqliteDriver.fromConfig(
+      'sqlite',
+      ConnectionConfig(
+        driver: 'sqlite',
+        database: '${dir.path}/missing.sqlite',
+        options: const {'read_only': true},
+      ),
+    );
+    await expectLater(beside.connect(), throwsA(anything));
+    expect(File('${dir.path}/missing.sqlite').existsSync(), isFalse);
+  });
 
   test('select keeps the last duplicate value in the first position', () async {
     final rows = await db.select(

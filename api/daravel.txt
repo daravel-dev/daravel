@@ -2235,6 +2235,7 @@ ctor SqliteDriver.new generative
 ctor SqliteDriver.new(busyTimeout:) optional Duration = const Duration(seconds: 5)
 ctor SqliteDriver.new(name:) optional String = 'sqlite'
 ctor SqliteDriver.new(path:) required String
+ctor SqliteDriver.new(readOnly:) optional bool = false
 ctor SqliteQueryGrammar.new const generative
 ctor SqliteReplicator.new generative
 ctor SqliteReplicator.new(0) required String
@@ -14222,6 +14223,7 @@ member SqliteDriver.isUniqueConstraintError method -> bool
 member SqliteDriver.isUniqueConstraintError(0) required Object
 member SqliteDriver.name field final String
 member SqliteDriver.path field final String
+member SqliteDriver.readOnly field final bool
 member SqliteDriver.select method -> Future<List<Map<String, Object?>>>
 member SqliteDriver.select(0) required String
 member SqliteDriver.select(1) optional List<Object?> = const <Object?>[]

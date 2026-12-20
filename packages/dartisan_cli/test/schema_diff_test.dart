@@ -133,6 +133,14 @@ final class EagerQueueProvider extends ServiceProvider {
   void boot(Container container) => container.make<QueueManager>();
 }
 
+/// A provider whose boot fails.
+final class FailingProvider extends ServiceProvider {
+  const FailingProvider();
+
+  @override
+  void boot(Container container) => throw StateError('provider boom');
+}
+
 final class Audited {
   const Audited();
 }
@@ -305,6 +313,67 @@ void main() {
   });
 
   group('diffSchemas', () {
+    test('a default is compared as a value and a kind, not as the text '
+        'shown', () {
+      List<SchemaDifference> diff(ColumnInfo want, ColumnInfo have) =>
+          diffSchemas(
+            {
+              't': [want],
+            },
+            {
+              't': [have],
+            },
+          );
+      // No default against the literal 'none'.
+      expect(diff(column('a'), column('a', dflt: 'none')), hasLength(1));
+      // A literal that reads like an expression against that expression.
+      expect(
+        diff(
+          column('a', dflt: 'now() (expression)'),
+          column('a', dflt: 'now()', expression: true),
+        ),
+        hasLength(1),
+      );
+      expect(
+        diff(
+          column('a', dflt: 'now()', expression: true),
+          column('a', dflt: 'now()', expression: true),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('the current time as SQL keywords matches in any case; literal '
+        'strings keep theirs', () {
+      List<SchemaDifference> diff(ColumnInfo want, ColumnInfo have) =>
+          diffSchemas(
+            {
+              't': [want],
+            },
+            {
+              't': [have],
+            },
+          );
+      expect(
+        diff(
+          column('a', dflt: 'CURRENT_TIMESTAMP', expression: true),
+          column('a', dflt: 'current_timestamp', expression: true),
+        ),
+        isEmpty,
+      );
+      expect(
+        diff(
+          column('a', dflt: 'current_date', expression: true),
+          column('a', dflt: 'CURRENT_DATE', expression: true),
+        ),
+        isEmpty,
+      );
+      expect(
+        diff(column('a', dflt: "'abc'"), column('a', dflt: "'ABC'")),
+        hasLength(1),
+      );
+    });
+
     test('ignoreTypeCase: types that differ only in case match', () {
       final expected = {
         't': [column('a', type: 'VARCHAR(255)')],
@@ -608,7 +677,9 @@ void main() {
     var appEnv = const <String, String>{};
     // The tables of the scratch database when its application shut down.
     List<String>? scratchTablesAtShutdown;
+    var scratchShutdowns = 0;
     setUp(() {
+      scratchShutdowns = 0;
       appMigrations = migrations;
       appEnv = const {};
     });
@@ -622,10 +693,14 @@ void main() {
         .withLogLevel(LogLevel.critical)
         .withMigrations(appMigrations)
         .withJobs([JobDefinition('note', (_) => const NoteJob())])
-        .withProviders(const [EagerQueueProvider()])
+        .withProviders([
+          const EagerQueueProvider(),
+          if (appEnv['TEST_BOOT_FAILS'] == '1') const FailingProvider(),
+        ])
         .withShutdown((c) async {
           final db = c.resolved<DatabaseManager>();
           if (db != null && db.config.defaultConnection == 'scratch') {
+            scratchShutdowns++;
             scratchTablesAtShutdown = await SchemaBuilder(await db.executor())
                 .getTables();
           }
@@ -693,6 +768,73 @@ void main() {
       expect(matchedOut, contains("matches the migrations' schema"));
     });
 
+    test('a SQLite database compared is only read: its journal mode stays, '
+        'and a path that does not exist is refused, not made', () async {
+      await onApp(createLiveUsers);
+      final file = p.join(root.path, 'database.sqlite');
+      // Back to a rollback journal, as a database Laravel made has.
+      final db = manager(ConnectionConfig(driver: 'sqlite', database: file));
+      await db.select('PRAGMA journal_mode = DELETE');
+      await db.closeAll();
+      int journal() => File(file).readAsBytesSync()[18];
+      expect(journal(), 1, reason: 'rollback journal');
+      final (code, _, err) = await run(['schema:diff']);
+      expect(code, 1, reason: err);
+      expect(journal(), 1, reason: 'not switched to WAL');
+
+      final missing = p.join(root.path, 'missing.sqlite');
+      final (absent, _, absentErr) = await run([
+        'schema:diff',
+        '--connection=sqlite:$missing',
+      ]);
+      expect(absent, 2);
+      expect(absentErr, contains('missing.sqlite'));
+      expect(File(missing).existsSync(), isFalse);
+    });
+
+    test('an in-memory SQLite scratch database is refused', () async {
+      await onApp(createLiveUsers);
+      final (code, _, err) = await run([
+        'schema:diff',
+        '--scratch=sqlite::memory:',
+      ]);
+      expect(code, 2);
+      expect(err, contains(':memory:'));
+    });
+
+    test('a temporary database that cannot be dropped fails the command '
+        'and is named, whatever the comparison found', () async {
+      await onApp(createLiveUsers);
+      String? left;
+      final (code, _, err) = await run(
+        ['schema:diff'],
+        command: () => SchemaDiffCommand(
+          createApp,
+          createTemporary: (target, config) async {
+            final (scratch, drop) = await temporaryDatabase(target, config);
+            left = scratch.database;
+            return (
+              scratch,
+              () async {
+                await drop();
+                throw StateError('DROP denied');
+              },
+            );
+          },
+        ),
+      );
+      expect(code, 2);
+      expect(err, contains('DROP denied'));
+      expect(err, contains(left));
+    });
+
+    test('an application that fails to boot exits 2, not 1', () async {
+      appEnv = const {'TEST_BOOT_FAILS': '1'};
+      final (code, _, err) = await run(['schema:diff']);
+      expect(code, 2);
+      expect(err, contains('provider boom'));
+    });
+
     test('APP_ENV=production refuses it without --force', () async {
       await onApp(createLiveUsers);
       appEnv = const {
@@ -737,6 +879,7 @@ void main() {
         expect(await SignalledMigration.exited.future, code);
         expect(goneAtExit, isTrue, reason: 'dropped before the exit');
         expect(watching, 0, reason: 'the handlers are removed');
+        expect(scratchShutdowns, 1, reason: 'its application shut down once');
         expect(result, isNot(0));
       });
     }
@@ -1100,6 +1243,81 @@ void main() {
 
   // A temporary database on the compared database's server, as the
   // command makes one when --scratch is left out.
+  // The server, not the scheme of its URL, says whether two databases are
+  // alike: `mysql://` and `mariadb://` reach one MariaDB alike, and two
+  // `mysql://` URLs may reach MySQL and MariaDB.
+  final mysqlUrl = Platform.environment['DARAVEL_TEST_MYSQL'];
+  test(
+    'MySQL/MariaDB: the same server under mysql:// and mariadb:// is one '
+    'kind',
+    () async {
+      final config = ConnectionConfig.fromUrl(mysqlUrl!);
+      final target = manager(config);
+      addTearDown(target.closeAll);
+      final (scratchConfig, drop) = await temporaryDatabase(target, config);
+      final other = ConnectionConfig(
+        driver: config.driver == 'mariadb' ? 'mysql' : 'mariadb',
+        database: scratchConfig.database,
+        host: scratchConfig.host,
+        port: scratchConfig.port,
+        username: scratchConfig.username,
+        password: scratchConfig.password,
+      );
+      final scratch = manager(other);
+      try {
+        await SchemaDiff(
+          scratch: scratch,
+          target: target,
+          migrations: migrations,
+          tables: {'diff_posts'},
+        ).run();
+      } finally {
+        await scratch.closeAll();
+        await drop();
+      }
+    },
+    skip: mysqlUrl == null || mysqlUrl.isEmpty
+        ? 'DARAVEL_TEST_MYSQL not set'
+        : false,
+  );
+
+  final mariadbUrl = Platform.environment['DARAVEL_TEST_MARIADB_URL'];
+  test(
+    'MySQL against MariaDB, both under mysql://, is refused',
+    () async {
+      final mysql = manager(ConnectionConfig.fromUrl(mysqlUrl!));
+      final mariadb = manager(ConnectionConfig.fromUrl(mariadbUrl!));
+      addTearDown(() async {
+        await mysql.closeAll();
+        await mariadb.closeAll();
+      });
+      for (final (scratch, target) in [(mysql, mariadb), (mariadb, mysql)]) {
+        await expectLater(
+          SchemaDiff(
+            scratch: scratch,
+            target: target,
+            migrations: migrations,
+            tables: {'diff_posts'},
+          ).run(),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('mysql'), contains('mariadb')),
+            ),
+          ),
+        );
+      }
+    },
+    skip:
+        mysqlUrl == null ||
+            mysqlUrl.isEmpty ||
+            mariadbUrl == null ||
+            mariadbUrl.isEmpty
+        ? 'DARAVEL_TEST_MYSQL (MySQL) and DARAVEL_TEST_MARIADB_URL not set'
+        : false,
+  );
+
   for (final (variable, label) in [
     ('DARAVEL_TEST_PG', 'PostgreSQL'),
     ('DARAVEL_TEST_MYSQL', 'MySQL/MariaDB'),

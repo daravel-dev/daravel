@@ -50,12 +50,14 @@ final class SqliteDriver
     required this.path,
     this.name = 'sqlite',
     this.busyTimeout = const Duration(seconds: 5),
+    this.readOnly = false,
   });
 
   /// The driver for a configured connection (`DB_DATABASE` is the file), as
   /// a `DatabaseDriverFactory`:
   /// `withDatabaseDriver('sqlite', SqliteDriver.fromConfig)`. The option
-  /// `busy_timeout` (milliseconds, as in Laravel) sets [busyTimeout].
+  /// `busy_timeout` (milliseconds, as in Laravel) sets [busyTimeout], and
+  /// `read_only` (`true`) [readOnly].
   factory SqliteDriver.fromConfig(String name, ConnectionConfig connection) {
     final busy = switch (connection.options['busy_timeout']) {
       final int ms => ms,
@@ -68,8 +70,20 @@ final class SqliteDriver
       busyTimeout: busy == null || busy < 0
           ? const Duration(seconds: 5)
           : Duration(milliseconds: busy),
+      readOnly: switch (connection.options['read_only']) {
+        true || 'true' || '1' || 1 => true,
+        _ => false,
+      },
     );
   }
+
+  /// Opens the file only to read it: a file that does not exist is an
+  /// error, not made, its journal mode is left as it is (not switched to
+  /// WAL), and every write fails (`PRAGMA query_only`). Not SQLite's
+  /// read-only open, which leaves the `-wal` and `-shm` files of a WAL
+  /// database behind. For tools that only read a database (`dartisan
+  /// schema:diff`).
+  final bool readOnly;
 
   /// File path, `:memory:` or a `file:` URI.
   final String path;
@@ -147,7 +161,7 @@ final class SqliteDriver
       return;
     }
     final isMemory = !_setsFilePragmas;
-    if (!isMemory) {
+    if (!isMemory && !readOnly) {
       final parent = File(path).parent;
       if (!parent.existsSync()) {
         parent.createSync(recursive: true);
@@ -155,7 +169,9 @@ final class SqliteDriver
     }
     final Database db;
     try {
-      db = sqlite3.open(path);
+      db = readOnly
+          ? sqlite3.open(path, mode: OpenMode.readWrite)
+          : sqlite3.open(path);
     } on ArgumentError catch (error) {
       if (!'$error'.contains('dynamic library')) {
         rethrow;
@@ -175,8 +191,12 @@ final class SqliteDriver
         // for another isolate or process opening the same file instead of
         // failing with SQLITE_BUSY.
         db.execute('PRAGMA busy_timeout = ${busyTimeout.inMilliseconds}');
-        await _enableWal(db);
-        db.execute('PRAGMA synchronous = NORMAL');
+        if (readOnly) {
+          db.execute('PRAGMA query_only = ON');
+        } else {
+          await _enableWal(db);
+          db.execute('PRAGMA synchronous = NORMAL');
+        }
       }
       db.execute('PRAGMA foreign_keys = ON');
     } on Object {

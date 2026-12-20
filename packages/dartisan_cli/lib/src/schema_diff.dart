@@ -89,7 +89,8 @@ final class SchemaDifference {
 }
 
 /// The columns of each table of [db], by table name: every table but the
-/// `migrations` ledger and SQLite's own, or only [tables].
+/// `migrations` ledger (and SQLite's own, which `Schema.getTables` leaves
+/// out), or only [tables].
 Future<Map<String, List<ColumnInfo>>> readSchema(
   DatabaseManager db, {
   Set<String>? tables,
@@ -97,9 +98,7 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
   final schema = SchemaBuilder(await db.executor());
   final names = [
     for (final table in await schema.getTables())
-      if (table != Migrator.table &&
-          !table.startsWith('sqlite_') &&
-          (tables == null || tables.contains(table)))
+      if (table != Migrator.table && (tables == null || tables.contains(table)))
         table,
   ]..sort();
   return {for (final table in names) table: await schema.getColumns(table)};
@@ -143,12 +142,14 @@ List<SchemaDifference> diffSchemas(
         );
         continue;
       }
-      for (final (kind, describe) in _compared) {
+      for (final (kind, describe, compare) in _compared) {
         final (want, have) = (describe(column), describe(other));
-        if (want != have &&
-            !(ignoreTypeCase &&
-                kind == SchemaDifferenceKind.type &&
-                want.toLowerCase() == have.toLowerCase())) {
+        final same = kind == SchemaDifferenceKind.type && ignoreTypeCase
+            ? want.toLowerCase() == have.toLowerCase()
+            : compare == null
+            ? want == have
+            : compare(column) == compare(other);
+        if (!same) {
           differences.add(
             SchemaDifference(
               table,
@@ -185,10 +186,18 @@ List<SchemaDifference> diffSchemas(
   return differences;
 }
 
-/// What [diffSchemas] compares of a column found on both sides, as text.
-final List<(SchemaDifferenceKind, String Function(ColumnInfo))> _compared = [
-  (SchemaDifferenceKind.type, (c) => c.type),
-  (SchemaDifferenceKind.nullable, (c) => c.nullable ? 'yes' : 'no'),
+/// What [diffSchemas] compares of a column found on both sides: how it
+/// is shown, and, when the text shown is not what is compared, what is.
+final List<
+  (
+    SchemaDifferenceKind,
+    String Function(ColumnInfo),
+    Object? Function(ColumnInfo)?,
+  )
+>
+_compared = [
+  (SchemaDifferenceKind.type, (c) => c.type, null),
+  (SchemaDifferenceKind.nullable, (c) => c.nullable ? 'yes' : 'no', null),
   (
     SchemaDifferenceKind.defaultValue,
     (c) => switch (c.defaultValue) {
@@ -196,6 +205,15 @@ final List<(SchemaDifferenceKind, String Function(ColumnInfo))> _compared = [
       final value when c.defaultIsExpression => '$value (expression)',
       final value => value,
     },
+    // The value and its kind, not their text: no default is not the
+    // literal `none`.
+    (c) => (
+      switch (c.defaultValue) {
+        null => null,
+        final value => _normalizeDefault(value),
+      },
+      c.defaultIsExpression,
+    ),
   ),
   (
     SchemaDifferenceKind.generation,
@@ -203,9 +221,52 @@ final List<(SchemaDifferenceKind, String Function(ColumnInfo))> _compared = [
       null => 'none',
       final g => '${g.type.name} ${g.expression ?? ''}'.trimRight(),
     },
+    null,
   ),
-  (SchemaDifferenceKind.autoIncrement, (c) => c.autoIncrement ? 'yes' : 'no'),
+  (
+    SchemaDifferenceKind.autoIncrement,
+    (c) => c.autoIncrement ? 'yes' : 'no',
+    null,
+  ),
 ];
+
+/// [value], a default as a database reports it, with the SQL keywords
+/// that may come in any case (`current_timestamp`, `null`) in capitals,
+/// what is in single quotes left as it is: SQLite reports a default as it
+/// was written.
+String _normalizeDefault(String value) {
+  final out = StringBuffer();
+  var at = 0;
+  while (at < value.length) {
+    final quote = value.indexOf("'", at);
+    final plain = value.substring(at, quote < 0 ? value.length : quote);
+    out.write(plain.replaceAllMapped(_keyword, (m) => m[0]!.toUpperCase()));
+    if (quote < 0) {
+      break;
+    }
+    // To the closing quote; '' inside is an escaped one.
+    var end = quote + 1;
+    while (end < value.length) {
+      if (value[end] == "'") {
+        if (end + 1 < value.length && value[end + 1] == "'") {
+          end += 2;
+          continue;
+        }
+        break;
+      }
+      end++;
+    }
+    out.write(value.substring(quote, end < value.length ? end + 1 : end));
+    at = end + 1;
+  }
+  return '$out';
+}
+
+final RegExp _keyword = RegExp(
+  r'\b(?:current_timestamp|current_date|current_time|localtimestamp|'
+  r'localtime|null|true|false)\b',
+  caseSensitive: false,
+);
 
 /// A new, empty database on the server of [target] (whose connection is
 /// [config]), with the name of [config]'s database and a suffix of its
@@ -323,10 +384,7 @@ final class SchemaDiff {
   /// writes through `DB` writes there too, never into [target].
   Future<List<SchemaDifference>> run() async {
     final scratchSchema = SchemaBuilder(await scratch.executor());
-    final tables = [
-      for (final table in await scratchSchema.getTables())
-        if (!table.startsWith('sqlite_')) table,
-    ];
+    final tables = await scratchSchema.getTables();
     if (tables.isNotEmpty) {
       throw StateError(
         'The scratch database has tables (${tables.join(', ')}): the '
@@ -334,12 +392,16 @@ final class SchemaDiff {
         'after the comparison.',
       );
     }
-    final dialect = SchemaBuilder(await target.executor()).grammar.dialect;
-    if (scratchSchema.grammar.dialect != dialect) {
+    final targetExecutor = await target.executor();
+    final dialect = SchemaBuilder(targetExecutor).grammar.dialect;
+    final (scratchServer, targetServer) = (
+      await _server(scratchSchema.grammar.dialect, await scratch.executor()),
+      await _server(dialect, targetExecutor),
+    );
+    if (scratchServer != targetServer) {
       throw StateError(
-        'The scratch database is ${scratchSchema.grammar.dialect.name} and '
-        'the database compared ${dialect.name}: compare on the same '
-        'database server.',
+        'The scratch database is $scratchServer and the database compared '
+        '$targetServer: compare on the same database server.',
       );
     }
     try {
@@ -373,6 +435,17 @@ final class SchemaDiff {
       }
     }
   }
+}
+
+/// The kind of server behind [executor]: the server says whether it is
+/// MySQL or MariaDB, whatever the scheme of the URL that reached it.
+Future<String> _server(SqlDialect dialect, QueryExecutor executor) async {
+  if (!dialect.isMySqlFamily) {
+    return dialect.name;
+  }
+  final version = (await executor.select('SELECT VERSION() AS version'))
+      .single['version'];
+  return '$version'.toLowerCase().contains('mariadb') ? 'mariadb' : 'mysql';
 }
 
 /// The `dartisan schema:diff` command.
@@ -413,8 +486,19 @@ final class SchemaDiffCommand extends DaravelCommand {
       "Compare the migrations' schema with a database (exit 1 on a "
       'difference, 2 when it could not run).';
 
+  /// Exit 2 also when the application cannot be made or booted (a
+  /// provider that throws): CI reads 1 as a difference.
   @override
-  Future<int> run() => withApp((app) async {
+  Future<int> run() async {
+    try {
+      return await withApp(_compare);
+    } on Object catch (error) {
+      stderr.writeln('$name: the application could not boot: $error');
+      return 2;
+    }
+  }
+
+  Future<int> _compare(Application app) async {
     final r = argResults!;
     if (refuseInProduction(app, r, name)) {
       return 2;
@@ -436,6 +520,22 @@ final class SchemaDiffCommand extends DaravelCommand {
       stderr.writeln('$name: $error');
       return 2;
     }
+    if (given != null && _inMemory(given)) {
+      stderr.writeln(
+        'The scratch database is SQLite in memory (${given.database}): each '
+        'connection to :memory: is a database of its own, so the one the '
+        'migrations run in would not be the one read. Pass a file.',
+      );
+      return 2;
+    }
+    if (to.driver == 'sqlite' &&
+        (_inMemory(to) || !File(to.database).existsSync())) {
+      stderr.writeln(
+        'The database compared, ${to.database}, does not exist: '
+        'schema:diff only reads it, and does not make one.',
+      );
+      return 2;
+    }
     if (given != null && sameDatabase(given, to)) {
       stderr.writeln(
         'The scratch database is the same database as the one compared: '
@@ -452,33 +552,57 @@ final class SchemaDiffCommand extends DaravelCommand {
       return 2;
     }
     final db = app.container.make<DatabaseManager>();
-    final target = db.forConnection('target', to);
+    // Only read: a SQLite file is opened read-only, so that its journal
+    // mode stays as it is.
+    final target = db.forConnection(
+      'target',
+      to.driver == 'sqlite'
+          ? ConnectionConfig(
+              driver: to.driver,
+              database: to.database,
+              options: {...to.options, 'read_only': true},
+            )
+          : to,
+    );
     DatabaseManager? scratch;
     Application? scratchApp;
+    Future<void>? scratchDown;
+    // One shutdown of the scratch application, whoever asks first: the
+    // migrations when they end, or a signal while they run.
+    Future<void> shutDownScratch(Application booted) =>
+        scratchDown ??= booted.shutdown().timeout(const Duration(seconds: 30));
+    String? temporaryName;
     Future<void> Function()? drop;
+    var dropped = true;
     Future<void> Function()? unwatch;
     Future<void>? cleaning;
     // Each step on its own: one that fails is reported, and the next still
     // runs, the drop above all.
     Future<void> cleanUp() => cleaning ??= () async {
-      Future<void> step(String what, Future<void> Function() body) async {
+      Future<bool> step(String what, Future<void> Function() body) async {
         try {
           await body().timeout(const Duration(seconds: 30));
+          return true;
         } on Object catch (error) {
           stderr.writeln('$name: could not $what: $error');
+          return false;
         }
       }
 
       if (scratchApp case final booted?) {
-        await step('shut the scratch application down', booted.shutdown);
+        await step(
+          'shut the scratch application down',
+          () => shutDownScratch(booted),
+        );
       }
       if (scratch case final opened?) {
         await step('close the scratch database', opened.closeAll);
       }
       if (drop case final dropping?) {
-        await step('drop the temporary database', dropping);
+        dropped = await step('drop the temporary database', dropping);
       }
     }();
+    var code = 2;
     try {
       final ConnectionConfig scratchConfig;
       if (given != null) {
@@ -495,6 +619,7 @@ final class SchemaDiffCommand extends DaravelCommand {
         });
         final creating = createTemporary(target, to)
             .then((made) {
+              temporaryName = made.$1.database;
               drop = made.$2;
               return made;
             })
@@ -537,9 +662,8 @@ final class SchemaDiffCommand extends DaravelCommand {
             // Down before the scratch database is emptied, also after a
             // migration that failed: what it holds (a lock, an open
             // transaction) must not block that.
-            scratchApp = null;
             try {
-              await booting.shutdown().timeout(const Duration(seconds: 30));
+              await shutDownScratch(booting);
             } on Object catch (error) {
               stderr.writeln(
                 '$name: could not shut the scratch application down: $error',
@@ -550,24 +674,23 @@ final class SchemaDiffCommand extends DaravelCommand {
       ).run();
       if (differences.isEmpty) {
         stdout.writeln("The database matches the migrations' schema.");
-        return 0;
+        code = 0;
+      } else {
+        stdout
+          ..write(
+            renderTable([
+              ['Table', 'Column', 'Difference', 'Migrations', 'Database'],
+              for (final d in differences)
+                [d.table, d.column ?? '', d.kind.label, d.expected, d.actual],
+            ]),
+          )
+          ..writeln('${differences.length} difference(s).');
+        code = 1;
       }
-      stdout
-        ..write(
-          renderTable([
-            ['Table', 'Column', 'Difference', 'Migrations', 'Database'],
-            for (final d in differences)
-              [d.table, d.column ?? '', d.kind.label, d.expected, d.actual],
-          ]),
-        )
-        ..writeln('${differences.length} difference(s).');
-      return 1;
     } on StateError catch (error) {
       stderr.writeln('$name: ${error.message}');
-      return 2;
     } on Object catch (error) {
       stderr.writeln('$name: $error');
-      return 2;
     } finally {
       await cleanUp();
       await unwatch?.call();
@@ -577,7 +700,25 @@ final class SchemaDiffCommand extends DaravelCommand {
         stderr.writeln('$name: could not close the database compared: $error');
       }
     }
-  });
+    if (!dropped) {
+      // Whatever the comparison found: a CI step must not pass with a
+      // database left behind on the server.
+      stderr.writeln(
+        '$name: the temporary database $temporaryName was left behind; '
+        'drop it by hand.',
+      );
+      return 2;
+    }
+    return code;
+  }
+
+  /// SQLite in memory: `:memory:`, or a `file:` URI of an in-memory one.
+  static bool _inMemory(ConnectionConfig config) =>
+      config.driver == 'sqlite' &&
+      (config.database == ':memory:' ||
+          config.database.startsWith('file::memory:') ||
+          (config.database.startsWith('file:') &&
+              config.database.contains('mode=memory')));
 
   static String _family(String driver) =>
       driver == 'mariadb' ? 'mysql' : driver;

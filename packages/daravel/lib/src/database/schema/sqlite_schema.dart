@@ -55,7 +55,9 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
 
   @override
   String compileListTables() =>
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'";
+      // `_` escaped: a wildcard would leave `sqlitedata` out as well.
+      "SELECT name FROM sqlite_master WHERE type = 'table' "
+      r"AND name NOT LIKE 'sqlite\_%' ESCAPE '\'";
 
   /// The columns of a table, generated ones included (`hidden` 2 virtual,
   /// 3 stored) as in Laravel's `SQLiteGrammar::compileColumns`; the hidden
@@ -80,6 +82,26 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
 
   static final RegExp _doubleQuoted = RegExp(r'^"(?:[^"]|"")*"$');
 
+  /// A bare word, a string to SQLite (`DEFAULT draft`), but for the
+  /// current time, date and timestamp.
+  static final RegExp _bareWord = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
+
+  static final RegExp _currentTime = RegExp(
+    r'^current_(?:time|date|timestamp)$',
+    caseSensitive: false,
+  );
+
+  /// A hexadecimal integer (`0x10`).
+  static final RegExp _hexNumber = RegExp(r'^[+-]?0[xX][0-9A-Fa-f]+$');
+
+  static bool _literal(String dflt) {
+    final text = dflt.trim();
+    return SchemaGrammar.isLiteralDefault(text) ||
+        _doubleQuoted.hasMatch(text) ||
+        _hexNumber.hasMatch(text) ||
+        (_bareWord.hasMatch(text) && !_currentTime.hasMatch(text));
+  }
+
   @override
   ColumnInfo columnInfo(Map<String, Object?> row) => ColumnInfo(
     name: row['name'] as String,
@@ -87,10 +109,9 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
     nullable: row['notnull'] == 0,
     defaultValue: row['dflt_value'] as String?,
     defaultIsExpression: switch (row['dflt_value']) {
-      // A double-quoted string is a literal to SQLite (a legacy schema's).
-      final String dflt =>
-        !SchemaGrammar.isLiteralDefault(dflt) &&
-            !_doubleQuoted.hasMatch(dflt.trim()),
+      // A double-quoted string is a literal to SQLite (a legacy schema's),
+      // and so is a bare word or a hexadecimal number.
+      final String dflt => !_literal(dflt),
       _ => false,
     },
     primary: row['pk'] != 0,

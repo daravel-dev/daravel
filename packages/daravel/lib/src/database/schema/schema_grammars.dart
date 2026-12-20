@@ -72,7 +72,9 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
 
   @override
   String compileListTables() =>
-      "SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema() AND tablename NOT LIKE 'pg_%'";
+      // `_` escaped: a wildcard would leave `pgpayments` out as well.
+      "SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema() "
+      r"AND tablename NOT LIKE 'pg\_%' ESCAPE '\'";
 
   /// The columns of a table from `information_schema.columns`, with
   /// `is_generated` and `generation_expression` (null on a column that is
@@ -81,7 +83,8 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
   @override
   String compileColumns() =>
       'SELECT column_name AS name, data_type AS type, is_nullable AS nullable, column_default AS dflt, '
-      'is_generated AS generated, generation_expression AS expression '
+      'is_generated AS generated, generation_expression AS expression, '
+      'is_identity AS identity '
       r'FROM information_schema.columns WHERE table_schema = COALESCE($1::text, current_schema()) AND table_name = $2::text ORDER BY ordinal_position';
 
   /// The generated columns of a table and their `pg_attribute.attgenerated`
@@ -158,7 +161,10 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
           !SchemaGrammar.isLiteralDefault(dflt) &&
           !_castLiteral.hasMatch(dflt.trim()) &&
           !_negativeNumber.hasMatch(dflt.trim()),
-      autoIncrement: dflt != null && dflt.startsWith('nextval('),
+      // A serial column (nextval) or an identity one.
+      autoIncrement:
+          (dflt != null && dflt.startsWith('nextval(')) ||
+          row['identity'] == 'YES',
       // Laravel's `PostgresProcessor::processColumns`: `v` virtual, `s`
       // stored; before PostgreSQL 18 every generated column is stored.
       generation: row['generated'] == 'ALWAYS'

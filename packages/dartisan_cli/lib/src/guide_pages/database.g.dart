@@ -309,7 +309,9 @@ isolate wrote in between, and a lock still busy after the wait throws an
 error that `attempts:` retries. Within one isolate, a query outside a
 transaction waits for that transaction to end, also at most 5 seconds
 (`busy_timeout` in the connection's options, in milliseconds, changes both
-waits). `serve` logs a
+waits). The option `read_only` (`true`) opens the file only to read it:
+a file that does not exist is an error instead of a new database, the
+journal mode is left as it is, and every write fails. `serve` logs a
 warning when it starts several isolates on a SQLite file, and
 `dartisan doctor` notes it; see [Operations](operations.md) for sizing
 PostgreSQL connections.
@@ -464,9 +466,10 @@ and column by column. It reports:
   against a literal included), generation and auto increment.
 
 It exits 0 when the database matches, 1 on any difference, and 2 when it
-could not run (a connection that fails, a migration that throws, a
-refused scratch database), so a CI step can gate a cutover to a database
-that Laravel built:
+could not run (an application that does not boot, a connection that
+fails, a migration that throws, a refused scratch database, a temporary
+database it could not drop), so a CI step can gate a cutover to a
+database that Laravel built:
 
 ```bash
 dart run bin/dartisan.dart schema:diff --connection=mysql://app:secret@db.internal:3306/laravel
@@ -484,11 +487,15 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 ```
 
 - **`--connection`** is the database compared, by connection name or URL.
-  It defaults to the default connection. It is only read.
+  It defaults to the default connection. It is only read: a SQLite file
+  is opened with its journal mode left as it is and every write refused,
+  and one that does not exist is refused (exit 2), not made.
 - **`--scratch`** is where the migrations run, by connection name or URL.
   It must have no table: the command refuses one that has any, or that is
-  the database compared. It runs the migrations there and drops every
-  table again afterwards, also when a migration throws.
+  the database compared, or that is SQLite in memory (`:memory:`, where
+  each connection has a database of its own). It runs the migrations
+  there and drops every table again afterwards, also when a migration
+  throws.
 - **The migrations run in an application of their own**, booted with the
   scratch database as its only connection. A migration that writes
   through `DB`, pushes a job on the `database` queue or fires an event
@@ -501,18 +508,25 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   exits 130 or 143). For SQLite it is a temporary file. That needs the
   right to create a database. Without it, pass an empty one with
   `--scratch`. On PostgreSQL the sessions still open on it are ended
-  first, so the drop does not wait for them.
+  first, so the drop does not wait for them. A temporary database that
+  could not be dropped (a user with the right to create but not to drop)
+  is named, and the command exits 2, whatever the comparison found.
 - **The scratch database must be the same kind as the one compared.**
   Both are PostgreSQL, both MySQL, or both MariaDB: column types differ
   between them on their own. A scratch database of another driver is
-  refused before any connection.
+  refused before any connection. MySQL and MariaDB are told apart by what
+  the server reports (`VERSION()`), not by the URL: a `mysql://` and a
+  `mariadb://` URL to one MariaDB are the same kind.
 - **`APP_ENV=production` needs `--force`**, as `migrate:fresh` and
   `db:transfer` do, since the command creates and drops a database. Pass
   it for a CI check against a production-like server.
 - **`--tables`** limits the comparison, repeated per table. The
   `migrations` ledger is never compared.
 - **On SQLite, types compare without case**: a table Laravel built says
-  `varchar`, the same one built by Daravel `VARCHAR`.
+  `varchar`, the same one built by Daravel `VARCHAR`. So do the keywords
+  of a default (`current_timestamp` and `CURRENT_TIMESTAMP`); a quoted
+  string keeps its case. A default is compared as its value and whether
+  it is an expression, not as the text shown.
 
 The type is compared as `Schema.getColumns` reports it. On PostgreSQL
 that is `information_schema`'s `data_type`, without a length:

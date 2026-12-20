@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:ee420456538e -->
+    r"""<!-- source: database.md sha256:6692d4d22d85 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -323,7 +323,10 @@ membaca lalu menulis tidak pernah ditolak karena isolate lain menulis di
 antaranya, dan lock yang masih sibuk setelah masa tunggu melempar error yang
 di-retry oleh `attempts:`. Di dalam satu isolate, query di luar transaksi
 menunggu transaksi itu selesai, juga paling lama 5 detik (`busy_timeout` di
-options koneksi, dalam milidetik, mengubah kedua masa tunggu). `serve` mencatat warning saat menjalankan
+options koneksi, dalam milidetik, mengubah kedua masa tunggu). Option
+`read_only` (`true`) membuka file hanya untuk dibaca: file yang tidak ada
+menjadi error alih-alih database baru, journal mode-nya dibiarkan, dan
+setiap penulisan gagal. `serve` mencatat warning saat menjalankan
 beberapa isolate di atas file SQLite, dan `dartisan doctor` memberi
 catatan; lihat [Operasional](operations.md) untuk menghitung koneksi
 PostgreSQL.
@@ -487,7 +490,8 @@ dipakai, tabel demi tabel dan kolom demi kolom. Yang dilaporkan:
 
 Command ini keluar dengan kode 0 bila database cocok, 1 bila ada
 perbedaan, dan 2 bila tidak bisa berjalan (koneksi yang gagal, migrasi
-yang melempar error, database scratch yang ditolak), sehingga langkah CI
+yang melempar error, database scratch yang ditolak, aplikasi yang gagal
+boot, database sementara yang tidak bisa di-drop), sehingga langkah CI
 bisa menjadi gerbang cutover ke database yang dibangun Laravel:
 
 ```bash
@@ -507,10 +511,13 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 
 - **`--connection`** adalah database yang dibandingkan, berupa nama
   koneksi atau URL. Default-nya koneksi default. Database itu hanya
-  dibaca.
+  dibaca: file SQLite dibuka dengan journal mode-nya dibiarkan, setiap
+  penulisan ditolak, dan file yang tidak ada ditolak (kode 2), bukan
+  dibuat.
 - **`--scratch`** adalah tempat migrasi dijalankan, berupa nama koneksi
   atau URL. Database itu harus tidak punya tabel: command menolak yang
-  punya tabel, atau yang sama dengan database yang dibandingkan. Migrasi
+  punya tabel, yang sama dengan database yang dibandingkan, atau SQLite
+  di memori (`:memory:`, setiap koneksinya punya database sendiri). Migrasi
   dijalankan di sana, lalu semua tabel di-drop lagi sesudahnya, juga bila
   sebuah migrasi melempar error.
 - **Migrasi dijalankan dalam aplikasinya sendiri**, yang di-boot dengan
@@ -526,10 +533,15 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   sementara. Cara ini butuh hak untuk membuat database. Tanpa hak itu,
   berikan database kosong lewat `--scratch`. Di PostgreSQL, sesi yang
   masih terbuka padanya diakhiri dulu, sehingga drop tidak menunggunya.
+  Database sementara yang tidak bisa di-drop (user yang boleh membuat
+  tetapi tidak boleh men-drop) disebut namanya, dan command keluar dengan
+  kode 2, apa pun hasil perbandingannya.
 - **Database scratch harus sejenis dengan yang dibandingkan.** Keduanya
   PostgreSQL, keduanya MySQL, atau keduanya MariaDB: type kolom di antara
   mereka berbeda dengan sendirinya. Database scratch dengan driver lain
-  ditolak sebelum koneksi apa pun.
+  ditolak sebelum koneksi apa pun. MySQL dan MariaDB dibedakan dari yang
+  dilaporkan server (`VERSION()`), bukan dari URL: URL `mysql://` dan
+  `mariadb://` ke satu MariaDB dianggap sejenis.
 - **`APP_ENV=production` butuh `--force`**, seperti `migrate:fresh` dan
   `db:transfer`, karena command ini membuat dan men-drop database. Berikan
   flag itu untuk pemeriksaan CI terhadap server yang mirip production.
@@ -537,7 +549,10 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   `migrations` tidak pernah dibandingkan.
 - **Di SQLite, type dibandingkan tanpa membedakan huruf besar-kecil**:
   tabel yang dibangun Laravel menulis `varchar`, tabel yang sama dari
-  Daravel `VARCHAR`.
+  Daravel `VARCHAR`. Begitu juga keyword sebuah default
+  (`current_timestamp` dan `CURRENT_TIMESTAMP`); string berkutip tetap
+  dengan huruf aslinya. Default dibandingkan sebagai nilainya dan apakah
+  ia ekspresi, bukan sebagai teks yang ditampilkan.
 
 Type dibandingkan seperti yang dilaporkan `Schema.getColumns`. Di
 PostgreSQL itu adalah `data_type` dari `information_schema`, tanpa
