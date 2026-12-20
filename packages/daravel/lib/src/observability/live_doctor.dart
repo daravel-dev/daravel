@@ -12,7 +12,7 @@ import '../http/request.dart';
 import '../logging/logger.dart';
 import '../server/coordinator.dart';
 import '../server/worker_reports.dart';
-import '../support/direct_local_request.dart';
+import '../http/direct_local_request.dart';
 
 /// `DOCTOR_LIVE_*`: the endpoint `dartisan doctor --live` asks a running
 /// server to diagnose itself on (#448). Off unless `DOCTOR_LIVE_TOKEN` is
