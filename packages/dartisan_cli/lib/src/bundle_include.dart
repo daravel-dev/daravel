@@ -1,5 +1,13 @@
 /// `dartisan build --include`: the checks on the paths and the copy into
 /// the bundle. Not exported by `package:dartisan_cli`.
+///
+/// The trust boundary is the project tree. It is treated as untrusted
+/// while the build runs: every include is checked before the compile and
+/// again right before its copy, and each entry when its turn comes. The
+/// build output directory is trusted: whoever can write to it during the
+/// build can already replace the compiled executable. The checks on the
+/// bundle side (a linked bundle, a linked parent of a target) are best
+/// effort, not a defence against such a writer.
 library;
 
 import 'dart:io';
@@ -158,8 +166,12 @@ _Project _project(String root) => (
   final String real;
   try {
     real = File(source).resolveSymbolicLinksSync();
-  } on FileSystemException {
-    return refuse('not found in the project.');
+  } on FileSystemException catch (error) {
+    return refuse(
+      _isNotFound(error)
+          ? 'not found in the project.'
+          : 'cannot be resolved (${error.osError?.message ?? error.message}).',
+    );
   }
   final realRoot = project.realRoot;
   if (p.equals(realRoot, real)) {
@@ -194,6 +206,11 @@ _Project _project(String root) => (
     return refuse('holds or lies in the build output (${outputs.join(', ')}).');
   }
   if (bundle != null) {
+    // `dart build cli` replaces a linked bundle with a directory, and fails
+    // on a linked output directory: a link here was made after the build.
+    if (FileSystemEntity.isLinkSync(bundle)) {
+      return refuse('the bundle $bundle is a symbolic link.');
+    }
     final target = p.join(bundle, relative);
     final realParent = _realPath(p.dirname(target));
     if (!p.isWithin(bundle, target) ||
@@ -258,14 +275,56 @@ enum IncludeSkip {
   special,
 }
 
+/// The entries left out for one [IncludeSkip]: how many, and the first
+/// [kept] of them (relative to the project), so a tree with many links
+/// costs a count, not a list.
+final class SkippedEntries {
+  /// How many names are kept.
+  static const kept = 10;
+
+  /// How many entries were left out.
+  int count = 0;
+
+  /// The first [kept] of them.
+  final List<String> first = [];
+
+  /// Counts [path], and keeps it among the first [kept].
+  void add(String path) {
+    count++;
+    if (first.length < kept) {
+      first.add(path);
+    }
+  }
+
+  /// Counts [other]'s entries, and keeps their names up to [kept].
+  void addAll(SkippedEntries other) {
+    count += other.count;
+    first.addAll(other.first.take(kept - first.length));
+  }
+
+  /// The names, and how many more there are.
+  @override
+  String toString() => count == first.length
+      ? first.join(', ')
+      : '${first.join(', ')} and ${count - first.length} more';
+}
+
 /// What [copyBundleIncludes] did: the refusals and failures ([errors]),
-/// the number of files copied, and what was left out ([skipped], relative
-/// to the project).
+/// the number of files copied, and what was left out ([skipped]).
 typedef BundleIncludeCopy = ({
   List<String> errors,
   int files,
-  List<({String path, IncludeSkip why})> skipped,
+  Map<IncludeSkip, SkippedEntries> skipped,
 });
+
+void _merge(
+  Map<IncludeSkip, SkippedEntries> into,
+  Map<IncludeSkip, SkippedEntries> from,
+) {
+  for (final MapEntry(key: why, value: entries) in from.entries) {
+    into.putIfAbsent(why, SkippedEntries.new).addAll(entries);
+  }
+}
 
 /// Copies each of [includes] from the project at [root] into [bundle] at
 /// the same relative path.
@@ -307,7 +366,7 @@ BundleIncludeCopy copyBundleIncludes(
     bundle: bundle,
     same: same,
   );
-  final skipped = <({String path, IncludeSkip why})>[];
+  final skipped = <IncludeSkip, SkippedEntries>{};
   var files = 0;
   if (errors.isNotEmpty) {
     return (errors: errors, files: 0, skipped: skipped);
@@ -346,7 +405,7 @@ BundleIncludeCopy copyBundleIncludes(
       );
       _swap(bundle, fresh, target, p.join(staging.path, 'old'), beforeSwap);
       files += copy.files;
-      skipped.addAll(copy.skipped);
+      _merge(skipped, copy.skipped);
     } on _RestoreFailed catch (failure) {
       keepStaging = true;
       errors.add(
@@ -375,6 +434,13 @@ BundleIncludeCopy copyBundleIncludes(
   return (errors: errors, files: files, skipped: skipped);
 }
 
+/// Whether [error] says the path does not exist (or a part of it is not a
+/// directory), rather than that it cannot be read or loops.
+bool _isNotFound(FileSystemException error) {
+  final code = error.osError?.errorCode;
+  return Platform.isWindows ? code == 2 || code == 3 : code == 2 || code == 20;
+}
+
 String _describe(FileSystemException error) =>
     '${error.message}${error.path == null ? '' : ': ${error.path}'}';
 
@@ -387,14 +453,14 @@ String _describe(FileSystemException error) =>
 /// copy of the entry itself is not caught: `dart:io` copies by path and
 /// cannot open a file without following a link (the project is the user's
 /// own tree).
-({int files, List<({String path, IncludeSkip why})> skipped}) _copyInto(
+({int files, Map<IncludeSkip, SkippedEntries> skipped}) _copyInto(
   String source,
   String destination,
   String relative,
   void Function(String directory)? beforeListing,
   void Function(String entry)? beforeEntry,
 ) {
-  final skipped = <({String path, IncludeSkip why})>[];
+  final skipped = <IncludeSkip, SkippedEntries>{};
   switch (FileStat.statSync(source).type) {
     case FileSystemEntityType.file:
       File(source).copySync(destination);
@@ -413,8 +479,9 @@ String _describe(FileSystemException error) =>
     beforeListing?.call(directory);
     for (final entry in Directory(directory).listSync(followLinks: false)) {
       final name = p.relative(entry.path, from: source);
-      void skip(IncludeSkip why) =>
-          skipped.add((path: p.join(relative, name), why: why));
+      void skip(IncludeSkip why) => skipped
+          .putIfAbsent(why, SkippedEntries.new)
+          .add(p.join(relative, name));
       beforeEntry?.call(entry.path);
       if (entry is Link) {
         skip(IncludeSkip.link);
@@ -424,8 +491,14 @@ String _describe(FileSystemException error) =>
       final String resolved;
       try {
         resolved = File(entry.path).resolveSymbolicLinksSync();
-      } on FileSystemException {
-        throw FileSystemException('Gone while copying', entry.path);
+      } on FileSystemException catch (error) {
+        throw FileSystemException(
+          _isNotFound(error)
+              ? 'Gone while copying'
+              : 'Cannot be resolved while copying '
+                    '(${error.osError?.message ?? error.message})',
+          entry.path,
+        );
       }
       if (!p.equals(resolved, entry.path)) {
         throw FileSystemException(
@@ -464,9 +537,10 @@ final class _RestoreFailed implements Exception {
 /// first and back when the move of [fresh] fails ([_RestoreFailed] when
 /// that fails too).
 ///
-/// The target's directory is checked again first (the bundle may have
-/// changed while the include was copied): it must resolve to its own path
-/// in the bundle, outside the bundle's `bin/` and `lib/`. What changes
+/// The target's directory is checked again first, before and after it is
+/// created: no symbolic link between the bundle and it, inside the
+/// resolved bundle, outside its `bin/` and `lib/`. This is best effort:
+/// the build output is trusted (see the library comment), and what changes
 /// between this check and the renames is not caught.
 void _swap(
   String bundle,
@@ -500,20 +574,36 @@ void _swap(
   }
 }
 
-/// Throws unless [path], a directory in [bundle], resolves to its own path
-/// under the resolved bundle and outside its `bin/` and `lib/`.
+/// Throws unless [path], a directory in [bundle], has no symbolic link from
+/// the bundle down to it and lies in the resolved bundle, outside its
+/// `bin/` and `lib/`.
+///
+/// Each part is asked whether it is a link rather than compared as a
+/// string: on a case-insensitive file system `Public/css` and `public/js`
+/// share one directory, whose resolved name is `public`.
 void _requireOwnPath(String bundle, String path) {
+  Never changed(String why) => throw FileSystemException(
+    'The bundle changed during the copy ($why)',
+    path,
+  );
+  var part = bundle;
+  for (final name in ['.', ...p.split(p.relative(path, from: bundle))]) {
+    if (name != '.') {
+      part = p.join(part, name);
+    }
+    if (FileSystemEntity.isLinkSync(part)) {
+      changed('$part is a symbolic link');
+    }
+  }
   final realBundle = _realPath(bundle);
   final real = _realPath(path);
-  final own = p.join(realBundle, p.relative(path, from: bundle));
-  if (!p.equals(real, own) ||
+  // Defence in depth: with no link on the way and include names that are
+  // never bin/ or lib/, neither can fire.
+  if (!_inOrAt(realBundle, real) ||
       _bundleOwnDirectories.any(
-        (name) => _inOrAt(p.join(realBundle, name), real),
+        (own) => _inOrAt(p.join(realBundle, own), real),
       )) {
-    throw FileSystemException(
-      'The bundle changed during the copy (it now leads to $real)',
-      path,
-    );
+    changed('it now leads to $real');
   }
 }
 
@@ -527,12 +617,6 @@ void _rename(String from, String to) {
       File(from).renameSync(to);
   }
 }
-
-/// The first [shown] of [items] joined with commas, and how many more there
-/// are: a tree with many links would otherwise print one endless line.
-String listSome(List<String> items, {int shown = 10}) => items.length <= shown
-    ? items.join(', ')
-    : '${items.take(shown).join(', ')} and ${items.length - shown} more';
 
 /// A reminder when the project has a `public/` directory that [includes]
 /// leaves out: the bundled server would answer 404 for its files. An

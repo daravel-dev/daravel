@@ -47,10 +47,8 @@ void main() {
   );
 
   /// The paths of [copy]'s skipped entries left out for [why], sorted.
-  List<String> skippedFor(BundleIncludeCopy copy, IncludeSkip why) => [
-    for (final skip in copy.skipped)
-      if (skip.why == why) skip.path,
-  ]..sort();
+  List<String> skippedFor(BundleIncludeCopy copy, IncludeSkip why) =>
+      [...?copy.skipped[why]?.first]..sort();
 
   /// A file system that opens each name of [aliases] as the name it maps
   /// to (as Windows opens `LIB` as `lib`), for the paths [where] says. The
@@ -659,6 +657,83 @@ void main() {
       );
     });
 
+    test('the skipped entries are counted; ten are named', () {
+      write('public/index.html', '<p>');
+      for (var i = 1; i <= 12; i++) {
+        link('public/link$i', p.join(root.path, 'public', 'index.html'));
+      }
+      final entries = copy(['public']).skipped[IncludeSkip.link]!;
+      expect(entries.count, 12);
+      expect(entries.first, hasLength(SkippedEntries.kept));
+      expect('$entries', endsWith(' and 2 more'));
+    });
+
+    test('a bundle that is a symbolic link is refused', () {
+      write('public/index.html', '<p>');
+      File(p.join(outside.path, 'public', 'keep.txt'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('theirs');
+      Directory(p.dirname(bundle)).createSync(recursive: true);
+      Link(bundle).createSync(outside.path);
+
+      final result = copy(['public']);
+      expect(
+        result.errors.single,
+        '--include public: the bundle $bundle is a symbolic link.',
+      );
+      expect(
+        File(p.join(outside.path, 'public', 'keep.txt')).readAsStringSync(),
+        'theirs',
+      );
+      expect(
+        File(p.join(outside.path, 'public', 'index.html')).existsSync(),
+        isFalse,
+      );
+    });
+
+    test('a link between bundle directories is not written through', () {
+      write('assets/css/app.css', 'body{}');
+      Directory(p.join(bundle, 'other')).createSync(recursive: true);
+
+      final result = copy(
+        ['assets/css'],
+        // While the include is copied, its parent in the bundle becomes a
+        // link to another directory of the bundle.
+        beforeListing: (directory) {
+          if (directory.endsWith(p.join('assets', 'css'))) {
+            Link(p.join(bundle, 'assets')).createSync(p.join(bundle, 'other'));
+          }
+        },
+      );
+      expect(result.errors.single, contains('is a symbolic link'));
+      expect(Directory(p.join(bundle, 'other')).listSync(), isEmpty);
+    });
+
+    test('a link loop is told apart from a missing path', () {
+      link('loop', p.join(root.path, 'loop2'));
+      link('loop2', p.join(root.path, 'loop'));
+      write('public/a.txt', 'a');
+      expect(bundleIncludeErrors(root.path, ['loop', 'missing']), [
+        contains('loop: cannot be resolved ('),
+        '--include missing: not found in the project.',
+      ]);
+
+      final entry = p.join(root.path, 'public', 'a.txt');
+      final result = copy(
+        ['public'],
+        beforeEntry: (path) {
+          if (p.basename(path) == 'a.txt') {
+            File(entry).deleteSync();
+            Link(entry).createSync(entry);
+          }
+        },
+      );
+      expect(
+        result.errors.single,
+        contains('Cannot be resolved while copying'),
+      );
+    });
+
     test('a link to the build output is refused before the first build', () {
       // The project is reached through a link (on macOS the temporary
       // directory is), and build/server does not exist yet.
@@ -739,10 +814,32 @@ void main() {
     );
   });
 
-  test('a long list of skipped entries is cut short', () {
-    final names = [for (var i = 1; i <= 12; i++) 'public/link$i'];
-    expect(listSome(names.take(10).toList()), names.take(10).join(', '));
-    expect(listSome(names), '${names.take(10).join(', ')} and 2 more');
+  test('SkippedEntries counts every entry and keeps ten names', () {
+    final entries = SkippedEntries();
+    for (var i = 1; i <= 12; i++) {
+      entries.add('public/link$i');
+    }
+    expect(entries.count, 12);
+    expect(entries.first, [for (var i = 1; i <= 10; i++) 'public/link$i']);
+    final more = SkippedEntries()
+      ..add('assets/a')
+      ..addAll(entries);
+    expect(more.count, 13);
+    expect(more.first, hasLength(SkippedEntries.kept));
+    expect('$more', endsWith(' and 3 more'));
+  });
+
+  test('two spellings of one parent share it where the OS folds case', () {
+    write('public/js/app.js', 'js');
+    write('public/css/app.css', 'css');
+    if (!File(p.join(root.path, 'PUBLIC', 'js', 'app.js')).existsSync()) {
+      markTestSkipped('this file system tells Public from public');
+      return;
+    }
+    final result = copy(['public/js', 'Public/css']);
+    expect(result.errors, isEmpty);
+    expect(inBundle('public/js/app.js'), isTrue);
+    expect(inBundle('public/css/app.css'), isTrue);
   });
 
   group('device nodes', () {

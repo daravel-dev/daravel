@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:ad146d548aad -->
+    r'''<!-- source: deployment.md sha256:0d6a273877c0 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -140,7 +140,13 @@ dipindahkan ke tempatnya kalau penyalinan berhasil: salinan yang gagal
 (disk penuh, atau file yang berubah menjadi symbolic link atau hilang di
 tengah jalan) tidak meninggalkan salinan setengah jadi dan menggagalkan
 build. Direktori kosong tetap ada. Hanya symbolic link yang dijaga: hard
-link adalah file itu sendiri dan ikut disalin. `dart build` mengosongkan direktori
+link adalah file itu sendiri dan ikut disalin.
+
+Pohon proyek dianggap tidak tepercaya selama build berjalan; direktori
+output build dianggap tepercaya, karena akses tulis ke sana sudah cukup
+untuk mengganti executable. Pemeriksaan di sisi bundle (bundle atau
+direktori target yang berubah menjadi symbolic link) bersifat upaya
+terbaik. `dart build` mengosongkan direktori
 output lebih dulu, jadi aset yang sudah dihapus tidak tertinggal. Proyek
 yang punya direktori `public/` tetapi tidak menyertakannya mendapat
 pengingat.

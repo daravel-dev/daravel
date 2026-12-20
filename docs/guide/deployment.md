@@ -128,7 +128,12 @@ copy, copied aside in the bundle first and moved into place only when the
 copy succeeded: a copy that fails (a full disk, or a file that turns into
 a symbolic link or disappears meanwhile) leaves no partial copy and fails
 the build. Empty directories are kept. Only symbolic links are guarded
-against: a hard link is the file itself and is copied. `dart build` empties the
+against: a hard link is the file itself and is copied.
+
+The project tree is treated as untrusted while the build runs; the build
+output directory is trusted, since write access to it already allows
+replacing the executable. The checks on the bundle side (a bundle or a
+target directory that became a symbolic link) are best effort. `dart build` empties the
 output directory first, so a deleted asset does not linger. A project with
 a `public/` directory that is not included gets a reminder.
 

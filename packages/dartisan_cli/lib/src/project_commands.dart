@@ -1634,12 +1634,8 @@ final class BuildCommand extends Command<int> {
         ),
         (IncludeSkip.special, 'not regular files: pipes, sockets, devices'),
       ]) {
-        final paths = [
-          for (final skip in copy.skipped)
-            if (skip.why == why) skip.path,
-        ];
-        if (paths.isNotEmpty) {
-          stdout.writeln('Not copied ($label): ${listSome(paths)}.');
+        if (copy.skipped[why] case final entries?) {
+          stdout.writeln('Not copied ($label): $entries.');
         }
       }
       if (copy.errors.isNotEmpty) {
