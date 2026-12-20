@@ -78,12 +78,21 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
       'order by id desc, seq) '
       'group by id, "table", on_update, on_delete';
 
+  static final RegExp _doubleQuoted = RegExp(r'^"(?:[^"]|"")*"$');
+
   @override
   ColumnInfo columnInfo(Map<String, Object?> row) => ColumnInfo(
     name: row['name'] as String,
     type: row['type'] as String,
     nullable: row['notnull'] == 0,
     defaultValue: row['dflt_value'] as String?,
+    defaultIsExpression: switch (row['dflt_value']) {
+      // A double-quoted string is a literal to SQLite (a legacy schema's).
+      final String dflt =>
+        !SchemaGrammar.isLiteralDefault(dflt) &&
+            !_doubleQuoted.hasMatch(dflt.trim()),
+      _ => false,
+    },
     primary: row['pk'] != 0,
     autoIncrement: row['autoincrement'] == true,
     generation: switch (row['hidden']) {

@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:8ce1fb215542 -->
+<!-- source: database.md sha256:c35156367b63 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -469,6 +469,63 @@ dalam `DB.transaction(...)` tidak ikut bergabung, jadi tetap ter-commit
 meskipun transaksinya di-rollback. `DB.transaction(..., connection:
 'legacy')` memulai transaksinya sendiri di koneksi itu.
 
+### Membandingkan migrasi dengan database
+
+`dartisan schema:diff` menjalankan migrasi aplikasi di database scratch
+yang kosong, lalu membandingkan hasilnya dengan database yang sedang
+dipakai, tabel demi tabel dan kolom demi kolom. Yang dilaporkan:
+
+- tabel dan kolom yang dibuat migrasi tetapi tidak ada di database, atau
+  sebaliknya;
+- per kolom, perbedaan type, nullability, default (termasuk ekspresi
+  lawan literal), generation, dan auto increment.
+
+Command ini keluar dengan kode 1 bila ada perbedaan dan 0 bila database
+cocok, sehingga langkah CI bisa menjadi gerbang cutover ke database yang
+dibangun Laravel:
+
+```bash
+dart run bin/dartisan.dart schema:diff --connection=mysql://app:secret@db.internal:3306/laravel
+dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
+```
+
+```
++-------+---------------+--------------------------+------------+-------------------------------+
+| Table | Column        | Difference               | Migrations | Database                      |
++-------+---------------+--------------------------+------------+-------------------------------+
+| users | ts_created_at | default                  | NULL       | unix_timestamp() (expression) |
+| users | legacy_flag   | column not in migrations |            | tinyint(1)                    |
++-------+---------------+--------------------------+------------+-------------------------------+
+2 difference(s).
+```
+
+- **`--connection`** adalah database yang dibandingkan, berupa nama
+  koneksi atau URL. Default-nya koneksi default. Database itu hanya
+  dibaca.
+- **`--scratch`** adalah tempat migrasi dijalankan, berupa nama koneksi
+  atau URL. Database itu harus tidak punya tabel: command menolak yang
+  punya tabel, atau yang sama dengan database yang dibandingkan. Migrasi
+  dijalankan di sana, lalu semua tabel di-drop lagi sesudahnya. Migrasi
+  yang menulis lewat `DB` juga menulis ke sana, tidak pernah ke database
+  yang dibandingkan.
+- **Tanpa `--scratch`**, migrasi dijalankan di database sementara pada
+  server database yang dibandingkan: `<database>_schema_diff_<suffix>`,
+  yang di-drop di akhir. Untuk SQLite, itu berupa file sementara. Cara ini
+  butuh hak untuk membuat database. Tanpa hak itu, berikan database kosong
+  lewat `--scratch`.
+- **Database scratch harus sejenis dengan yang dibandingkan.** Keduanya
+  PostgreSQL, keduanya MySQL, atau keduanya MariaDB: type kolom di antara
+  mereka berbeda dengan sendirinya.
+- **`--tables`** membatasi perbandingan, diulang untuk setiap tabel. Ledger
+  `migrations` tidak pernah dibandingkan.
+
+Type dibandingkan seperti yang dilaporkan `Schema.getColumns`. Di
+PostgreSQL itu adalah `data_type` dari `information_schema`, tanpa
+panjang: `varchar(100)` dan `varchar(255)` sama-sama terbaca `character
+varying`. Index dan foreign key tidak dibandingkan. Dengan
+`APP_ENV=production`, `mcp:serve` tidak membuka command ini (command ini
+membuat database); jalankan di terminal.
+
 ### Menyalin data antar-database
 
 `dartisan db:transfer` menyalin data aplikasi ke database lain, misalnya
@@ -711,20 +768,35 @@ perubahan juga tetap menulis default berupa ekspresi di dalam tanda kurung.
 `PRAGMA table_info` melaporkan default itu tanpa tanda kurung, dan sebelum
 rilis ini tabel hasil rebuild gagal dibuat.
 
-Untuk memeriksa apakah migrasi cocok dengan tabel yang sedang dipakai,
-bandingkan apa yang dilaporkan `Schema.getColumns` untuk masing-masing
-(di bawah): `defaultValue` adalah default seperti yang ditulis kembali oleh
-setiap database, misalnya `unix_timestamp()` di MariaDB,
+Untuk memeriksa apakah migrasi cocok dengan database yang sedang dipakai,
+jalankan `dartisan schema:diff` ([Membandingkan migrasi dengan
+database](#membandingkan-migrasi-dengan-database)). Command itu
+membandingkan apa yang dilaporkan `Schema.getColumns` (di bawah).
+`defaultValue` adalah default seperti yang ditulis kembali oleh setiap
+database, misalnya `unix_timestamp()` di MariaDB,
 `extract(epoch from now())::integer` di PostgreSQL, dan ekspresinya tanpa
-tanda kurung terluar di SQLite.
+tanda kurung terluar di SQLite. `defaultIsExpression` membedakan ekspresi
+seperti itu dari default literal.
 
 ### Membaca skema
 
 `Schema.hasTable`, `Schema.hasColumn`, dan `Schema.getColumns` (serta
 `hasColumns` pada `SchemaBuilder`) membaca tabel seperti yang dilaporkan
 database. `getColumns` memberi satu `ColumnInfo` per kolom: `name`,
-`type`, `nullable`, `defaultValue`, `autoIncrement`, `primary`, dan
-`generation`. `generation` adalah key `generation` dari
+`type`, `nullable`, `defaultValue`, `defaultIsExpression`,
+`autoIncrement`, `primary`, dan `generation`.
+
+`defaultIsExpression` bernilai true untuk default yang dihitung database
+untuk setiap baris (`unix_timestamp()`, `CURRENT_TIMESTAMP`,
+`nextval(...)`), seperti yang ditulis `defaultRaw`. Nilainya false untuk
+literal (`'draft'`, `0`, `NULL`), seperti yang ditulis `defaultTo`, dan
+untuk kolom tanpa default. MySQL menandai ekspresi dengan
+`DEFAULT_GENERATED` di `information_schema.columns`. MariaDB, PostgreSQL,
+dan SQLite memberi tanda kutip pada string literal, sedangkan ekspresi
+tetap tanpa tanda kutip. Koneksi `mysql` ke server MariaDB membacanya
+seperti MariaDB.
+
+`generation` adalah key `generation` dari
 `Schema::getColumns()` Laravel. Untuk kolom generated, isinya
 `ColumnGeneration` dengan `type`-nya (`ColumnGenerationType.virtual` atau
 `ColumnGenerationType.stored`) dan `expression`-nya seperti yang ditulis

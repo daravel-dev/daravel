@@ -452,6 +452,59 @@ connection inside `DB.transaction(...)` do not join it, so they commit even
 when it rolls back. `DB.transaction(..., connection: 'legacy')` starts a
 transaction of its own on that connection.
 
+### Comparing the migrations with a database
+
+`dartisan schema:diff` runs the application's migrations in an empty
+scratch database and compares the result with a live one, table by table
+and column by column. It reports:
+
+- tables and columns that the migrations create and the database lacks,
+  or the other way around;
+- per column, differences in type, nullability, default (an expression
+  against a literal included), generation and auto increment.
+
+It exits 1 on any difference and 0 when the database matches, so a CI step
+can gate a cutover to a database that Laravel built:
+
+```bash
+dart run bin/dartisan.dart schema:diff --connection=mysql://app:secret@db.internal:3306/laravel
+dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
+```
+
+```
++-------+---------------+--------------------------+------------+-------------------------------+
+| Table | Column        | Difference               | Migrations | Database                      |
++-------+---------------+--------------------------+------------+-------------------------------+
+| users | ts_created_at | default                  | NULL       | unix_timestamp() (expression) |
+| users | legacy_flag   | column not in migrations |            | tinyint(1)                    |
++-------+---------------+--------------------------+------------+-------------------------------+
+2 difference(s).
+```
+
+- **`--connection`** is the database compared, by connection name or URL.
+  It defaults to the default connection. It is only read.
+- **`--scratch`** is where the migrations run, by connection name or URL.
+  It must have no table: the command refuses one that has any, or that is
+  the database compared. It runs the migrations there and drops every
+  table again afterwards. A migration that writes through `DB` writes
+  there too, never into the database compared.
+- **Without `--scratch`**, the migrations run in a temporary database on
+  the compared database's server: `<database>_schema_diff_<suffix>`,
+  dropped at the end. For SQLite it is a temporary file. That needs the
+  right to create a database. Without it, pass an empty one with
+  `--scratch`.
+- **The scratch database must be the same kind as the one compared.**
+  Both are PostgreSQL, both MySQL, or both MariaDB: column types differ
+  between them on their own.
+- **`--tables`** limits the comparison, repeated per table. The
+  `migrations` ledger is never compared.
+
+The type is compared as `Schema.getColumns` reports it. On PostgreSQL
+that is `information_schema`'s `data_type`, without a length:
+`varchar(100)` and `varchar(255)` both read `character varying`. Indexes
+and foreign keys are not compared. With `APP_ENV=production`, `mcp:serve`
+does not open the command (it creates a database); run it in a terminal.
+
 ### Copying data between databases
 
 `dartisan db:transfer` copies an application's data to another database,
@@ -686,18 +739,31 @@ is rebuilt for a change keeps an expression default in parentheses too.
 `PRAGMA table_info` reports the default without them, and before this
 release the rebuilt table failed to create.
 
-To check that a migration matches a live table, compare what
-`Schema.getColumns` reports for each (below): `defaultValue` is the default
-as each database writes it back, for example `unix_timestamp()` on
-MariaDB, `extract(epoch from now())::integer` on PostgreSQL, and the
-expression without its outer parentheses on SQLite.
+To check that the migrations match a live database, run `dartisan
+schema:diff` ([Comparing the migrations with a
+database](#comparing-the-migrations-with-a-database)). It compares what
+`Schema.getColumns` reports (below). `defaultValue` is the default as each
+database writes it back, for example `unix_timestamp()` on MariaDB,
+`extract(epoch from now())::integer` on PostgreSQL, and the expression
+without its outer parentheses on SQLite. `defaultIsExpression` tells such
+an expression from a literal default.
 
 ### Reading the schema
 
 `Schema.hasTable`, `Schema.hasColumn` and `Schema.getColumns` (and
 `hasColumns` on a `SchemaBuilder`) read a table as the database reports
 it. `getColumns` gives one `ColumnInfo` per column: `name`, `type`,
-`nullable`, `defaultValue`, `autoIncrement`, `primary` and `generation`.
+`nullable`, `defaultValue`, `defaultIsExpression`, `autoIncrement`,
+`primary` and `generation`.
+
+`defaultIsExpression` is true for a default the database evaluates for each
+row (`unix_timestamp()`, `CURRENT_TIMESTAMP`, `nextval(...)`), as
+`defaultRaw` writes one. It is false for a literal (`'draft'`, `0`,
+`NULL`), as `defaultTo` writes one, and for no default. MySQL marks an
+expression `DEFAULT_GENERATED` in `information_schema.columns`. MariaDB,
+PostgreSQL and SQLite quote a literal string, where an expression stays
+bare. A `mysql` connection to a MariaDB server reads it as MariaDB's.
+
 `generation` is the `generation` key of Laravel's `Schema::getColumns()`.
 For a generated column it is a `ColumnGeneration` with its `type`
 (`ColumnGenerationType.virtual` or `ColumnGenerationType.stored`) and its

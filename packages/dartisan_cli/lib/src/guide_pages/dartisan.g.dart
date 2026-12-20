@@ -116,6 +116,7 @@ before moving to a new minor version.
 | `db:install <driver> [--no-get]` | Adds a driver package (`sqlite`, `pgsql`, `mysql`, `mariadb`) and registers it ([Database](database.md#drivers-and-connections)) |
 | `redis:install [--docker] [--server=valkey\|redis] [--no-get]` | Adds daravel_redis, registers `.withRedis()` and its commands, documents its `.env` keys and, with `--docker`, a Valkey service ([Redis](redis.md)) |
 | `db:transfer --from --to [--dry-run] [--truncate] [--tables] [--no-migrate]` | Copies the data to another database, migrating it first ([Database](database.md#copying-data-between-databases)) |
+| `schema:diff [--connection] [--scratch] [--tables]` | Compares the schema the migrations build with a database; exits 1 on a difference ([Database](database.md#comparing-the-migrations-with-a-database)) |
 | `db:backup [--output] [--keep=N]` | Hot backup of the SQLite database into `storage/backups` (see [Deployment](deployment.md#backups)) |
 | `tinker "<expression>"` | Evaluates a Dart expression in the booted application |
 | `model:sync [Model...] [--typed-ids] [--check] [--boot] [--reset-regions]` | Regenerates a model's typed accessors from its table, and fills an empty `<dartisan:statics>` region, without compiling the application (`--boot`: through it); `--typed-ids` opts the synced models in to a typed id, kept by later runs, and types foreign keys to them ([Database](database.md#typed-ids-opt-in)) |
@@ -196,7 +197,7 @@ Any other command is refused, the project's own commands too. Open one with
 `.mcp.json`; long-running commands (`serve`, `mcp:serve`, `tinker`,
 `queue:work`, `schedule:work`) cannot be opened, nor, with
 `APP_ENV=production`, the ones that change data or the deployment
-(`db:restore`, `db:transfer`, `db:replicate`, `queue:flush`,
+(`db:restore`, `db:transfer`, `db:replicate`, `schema:diff`, `queue:flush`,
 `queue:prune-batches`, `queue:prune-failed`, `queue:clear`,
 `key:generate`, `env:decrypt`, `env:encrypt`, `down`, `up` and the
 outside-production list). The tool's description names what is offered.

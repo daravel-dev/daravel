@@ -714,6 +714,7 @@ final class ColumnInfo {
     required this.type,
     required this.nullable,
     this.defaultValue,
+    this.defaultIsExpression = false,
     this.autoIncrement = false,
     this.primary = false,
     this.generation,
@@ -730,6 +731,15 @@ final class ColumnInfo {
 
   /// The default as the database reports it, or null.
   final String? defaultValue;
+
+  /// Whether [defaultValue] is an expression the database evaluates for
+  /// each row (`unix_timestamp()`, `CURRENT_TIMESTAMP`, `nextval(...)`),
+  /// not a literal (`'draft'`, `0`, `NULL`): what `defaultRaw` writes
+  /// against what `defaultTo` writes. Each database reports the two its
+  /// own way: MySQL marks an expression `DEFAULT_GENERATED`, and MariaDB,
+  /// PostgreSQL and SQLite quote a literal string where an expression
+  /// stays bare.
+  final bool defaultIsExpression;
 
   /// Whether the column auto-increments.
   final bool autoIncrement;
@@ -1039,6 +1049,17 @@ abstract class SchemaGrammar {
           !_mysqlCurrentTime.hasMatch(text);
     }
     return !_sqliteBareWord.hasMatch(text);
+  }
+
+  /// Whether [reported], a default as a database reports it in
+  /// `Schema.getColumns`, is a literal: a number, a single-quoted string,
+  /// a hex or bit string (`X'00'`, `b'1'`), `NULL`, `TRUE` or `FALSE`.
+  /// Anything else is an expression the database evaluates
+  /// ([ColumnInfo.defaultIsExpression]); each grammar adds the literals
+  /// its database reports its own way.
+  static bool isLiteralDefault(String reported) {
+    final text = reported.trim();
+    return _literalDefault.hasMatch(text) || _mysqlBareWord.hasMatch(text);
   }
 
   static final RegExp _literalDefault = RegExp(

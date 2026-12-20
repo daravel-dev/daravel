@@ -1,0 +1,614 @@
+import 'dart:io';
+
+import 'package:args/command_runner.dart';
+import 'package:daravel/daravel.dart';
+import 'package:daravel_mysql/daravel_mysql.dart';
+import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+/// The issue's table, as the migrations write it: `ts_created_at` without
+/// the default the live table has.
+final class CreateDiffUsers extends Migration {
+  const CreateDiffUsers();
+
+  @override
+  String get name => '2026_01_01_000000_create_diff_users';
+
+  @override
+  Future<void> up(SchemaBuilder schema) => schema.create('diff_users', (t) {
+    t.id();
+    t.string('name');
+    t.integer('ts_created_at').nullable();
+    t.string('status').defaultTo('draft');
+  });
+
+  @override
+  Future<void> down(SchemaBuilder schema) => schema.dropIfExists('diff_users');
+}
+
+final class CreateDiffPosts extends Migration {
+  const CreateDiffPosts();
+
+  @override
+  String get name => '2026_01_01_000001_create_diff_posts';
+
+  @override
+  Future<void> up(SchemaBuilder schema) => schema.create('diff_posts', (t) {
+    t.id();
+    t.string('title');
+  });
+
+  @override
+  Future<void> down(SchemaBuilder schema) => schema.dropIfExists('diff_posts');
+}
+
+/// A migration that writes through the `DB` facade, as a data migration
+/// does.
+final class CreateViaFacade extends Migration {
+  const CreateViaFacade();
+
+  @override
+  String get name => '2026_01_01_000002_create_via_facade';
+
+  @override
+  Future<void> up(SchemaBuilder schema) async {
+    await DB.statement('CREATE TABLE "via_facade" ("id" INTEGER)');
+  }
+
+  @override
+  Future<void> down(SchemaBuilder schema) => schema.dropIfExists('via_facade');
+}
+
+const List<Migration> migrations = [CreateDiffUsers(), CreateDiffPosts()];
+
+ColumnInfo column(
+  String name, {
+  String type = 'INTEGER',
+  bool nullable = false,
+  String? dflt,
+  bool expression = false,
+  bool autoIncrement = false,
+  ColumnGeneration? generation,
+}) => ColumnInfo(
+  name: name,
+  type: type,
+  nullable: nullable,
+  defaultValue: dflt,
+  defaultIsExpression: expression,
+  autoIncrement: autoIncrement,
+  generation: generation,
+);
+
+DatabaseManager manager(ConnectionConfig connection) => DatabaseManager(
+  DatabaseConfig(defaultConnection: 'main', connections: {'main': connection}),
+  drivers: const {
+    'mysql': MySqlDriver.fromConfig,
+    'mariadb': MySqlDriver.fromConfig,
+  },
+);
+
+/// Makes [db]'s `diff_users` the issue's live table: `ts_created_at` with
+/// an expression default, and `status` of another length.
+Future<void> createLiveUsers(DatabaseManager db) async {
+  final schema = SchemaBuilder(await db.executor());
+  await schema.dropIfExists('diff_users');
+  await schema.create('diff_users', (t) {
+    t.id();
+    t.string('name');
+    t
+        .integer('ts_created_at')
+        .nullable()
+        .defaultRaw(
+          'unix_timestamp()',
+          sqlite: "CAST(strftime('%s', 'now') AS INTEGER)",
+          postgres: 'extract(epoch from now())::integer',
+        );
+    t.string('status').defaultTo('draft');
+    t.string('legacy').nullable();
+  });
+}
+
+void main() {
+  group('diffSchemas', () {
+    test('nothing when the schemas match', () {
+      final schema = {
+        'users': [column('id', autoIncrement: true), column('name')],
+      };
+      expect(diffSchemas(schema, schema), isEmpty);
+    });
+
+    test('lists missing and extra tables and columns, and each column '
+        'difference, in the order of the migrations', () {
+      final expected = {
+        'users': [
+          column('id', autoIncrement: true),
+          column('name', type: 'VARCHAR(255)'),
+          column('ts_created_at', nullable: true),
+          column('status', type: 'VARCHAR(255)', dflt: "'draft'"),
+          column('score', dflt: '0'),
+          column(
+            'total',
+            generation: const ColumnGeneration(
+              type: ColumnGenerationType.stored,
+              expression: 'a + b',
+            ),
+          ),
+          column('email', type: 'VARCHAR(255)'),
+        ],
+        'posts': [column('id')],
+      };
+      final actual = {
+        'users': [
+          column('id'),
+          column('name', type: 'VARCHAR(100)'),
+          column(
+            'ts_created_at',
+            nullable: true,
+            dflt: 'unix_timestamp()',
+            expression: true,
+          ),
+          column('legacy', nullable: true),
+          column('status', type: 'VARCHAR(255)', dflt: "'draft'"),
+          column('score', dflt: '0', expression: true),
+          column(
+            'total',
+            generation: const ColumnGeneration(
+              type: ColumnGenerationType.virtual,
+              expression: 'a + b',
+            ),
+          ),
+        ],
+        'audit': [column('id')],
+      };
+      expect(diffSchemas(expected, actual), [
+        const SchemaDifference(
+          'users',
+          'id',
+          SchemaDifferenceKind.autoIncrement,
+          expected: 'yes',
+          actual: 'no',
+        ),
+        const SchemaDifference(
+          'users',
+          'name',
+          SchemaDifferenceKind.type,
+          expected: 'VARCHAR(255)',
+          actual: 'VARCHAR(100)',
+        ),
+        const SchemaDifference(
+          'users',
+          'ts_created_at',
+          SchemaDifferenceKind.defaultValue,
+          expected: 'none',
+          actual: 'unix_timestamp() (expression)',
+        ),
+        const SchemaDifference(
+          'users',
+          'score',
+          SchemaDifferenceKind.defaultValue,
+          expected: '0',
+          actual: '0 (expression)',
+        ),
+        const SchemaDifference(
+          'users',
+          'total',
+          SchemaDifferenceKind.generation,
+          expected: 'stored a + b',
+          actual: 'virtual a + b',
+        ),
+        const SchemaDifference(
+          'users',
+          'email',
+          SchemaDifferenceKind.missingColumn,
+          expected: 'VARCHAR(255)',
+        ),
+        const SchemaDifference(
+          'users',
+          'legacy',
+          SchemaDifferenceKind.extraColumn,
+          actual: 'INTEGER',
+        ),
+        const SchemaDifference(
+          'posts',
+          null,
+          SchemaDifferenceKind.missingTable,
+        ),
+        const SchemaDifference('audit', null, SchemaDifferenceKind.extraTable),
+      ]);
+    });
+
+    test('nullability, and a default against none', () {
+      expect(
+        diffSchemas(
+          {
+            't': [column('a', nullable: true), column('b', dflt: '1')],
+          },
+          {
+            't': [column('a'), column('b')],
+          },
+        ),
+        [
+          const SchemaDifference(
+            't',
+            'a',
+            SchemaDifferenceKind.nullable,
+            expected: 'yes',
+            actual: 'no',
+          ),
+          const SchemaDifference(
+            't',
+            'b',
+            SchemaDifferenceKind.defaultValue,
+            expected: '1',
+            actual: 'none',
+          ),
+        ],
+      );
+    });
+  });
+
+  group('SQLite', () {
+    late Directory dir;
+    late DatabaseManager scratch;
+    late DatabaseManager target;
+
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('dartisan_schema_diff');
+      scratch = manager(
+        ConnectionConfig(
+          driver: 'sqlite',
+          database: p.join(dir.path, 'scratch.sqlite'),
+        ),
+      );
+      target = manager(
+        ConnectionConfig(
+          driver: 'sqlite',
+          database: p.join(dir.path, 'target.sqlite'),
+        ),
+      );
+    });
+    tearDown(() async {
+      await scratch.closeAll();
+      await target.closeAll();
+      dir.deleteSync(recursive: true);
+    });
+
+    test('readSchema leaves out the migrations ledger and SQLite\'s own '
+        'tables; tables limits it', () async {
+      await Migrator(target, migrations).run();
+      final schema = await readSchema(target);
+      expect(schema.keys.toSet(), {'diff_users', 'diff_posts'});
+      expect(schema['diff_posts']!.map((c) => c.name), ['id', 'title']);
+      expect((await readSchema(target, tables: {'diff_posts'})).keys, [
+        'diff_posts',
+      ]);
+    });
+
+    test('the issue\'s table: an expression default the migrations do not '
+        'have, a column they do not create, a table missing', () async {
+      await createLiveUsers(target);
+      final differences = await SchemaDiff(
+        scratch: scratch,
+        target: target,
+        migrations: migrations,
+      ).run();
+      // Tables in name order.
+      expect(differences, [
+        const SchemaDifference(
+          'diff_posts',
+          null,
+          SchemaDifferenceKind.missingTable,
+        ),
+        const SchemaDifference(
+          'diff_users',
+          'ts_created_at',
+          SchemaDifferenceKind.defaultValue,
+          expected: 'none',
+          actual: "CAST(strftime('%s', 'now') AS INTEGER) (expression)",
+        ),
+        const SchemaDifference(
+          'diff_users',
+          'legacy',
+          SchemaDifferenceKind.extraColumn,
+          actual: 'VARCHAR(255)',
+        ),
+      ]);
+      expect(
+        await SchemaBuilder(await scratch.executor()).getTables(),
+        isEmpty,
+        reason: 'the scratch database is emptied again',
+      );
+      expect(
+        await SchemaDiff(
+          scratch: scratch,
+          target: target,
+          migrations: migrations,
+          tables: {'diff_posts'},
+        ).run(),
+        [
+          const SchemaDifference(
+            'diff_posts',
+            null,
+            SchemaDifferenceKind.missingTable,
+          ),
+        ],
+      );
+    });
+
+    test('nothing when the database has the migrations\' schema', () async {
+      await Migrator(target, migrations).run();
+      expect(
+        await SchemaDiff(
+          scratch: scratch,
+          target: target,
+          migrations: migrations,
+        ).run(),
+        isEmpty,
+      );
+    });
+
+    test(
+      'a scratch database with tables is refused and left as it is',
+      () async {
+        await scratch.statement('CREATE TABLE "keep" ("id" INTEGER)');
+        await expectLater(
+          SchemaDiff(
+            scratch: scratch,
+            target: target,
+            migrations: migrations,
+          ).run(),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('keep'),
+            ),
+          ),
+        );
+        expect(await SchemaBuilder(await scratch.executor()).getTables(), [
+          'keep',
+        ]);
+      },
+    );
+  });
+
+  group('schema:diff', () {
+    late Directory root;
+
+    setUp(() {
+      root = Directory.systemTemp.createTempSync('dartisan_schema_diff_cmd');
+      File(p.join(root.path, 'pubspec.yaml')).writeAsStringSync('name: demo\n');
+      Directory(p.join(root.path, 'bootstrap')).createSync();
+    });
+    tearDown(() => root.deleteSync(recursive: true));
+
+    var appMigrations = migrations;
+    Application createApp() => Application.configure(basePath: root.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+        })
+        .withMigrations(appMigrations)
+        .create();
+
+    Future<(int, String, String)> run(List<String> args) async {
+      // ignore: close_sinks (stdout of the zone, never opened)
+      final out = _Capture();
+      // ignore: close_sinks (stderr of the zone, never opened)
+      final err = _Capture();
+      final runner = CommandRunner<int>('dartisan', 'test')
+        ..addCommand(SchemaDiffCommand(createApp));
+      final code =
+          await IOOverrides.runZoned<Future<int?>>(
+            () => runner.run(args),
+            getCurrentDirectory: () => root,
+            stdout: () => out,
+            stderr: () => err,
+          ) ??
+          0;
+      return (code, out.text, err.text);
+    }
+
+    Future<void> onApp(Future<void> Function(DatabaseManager db) body) async {
+      final app = createApp();
+      await app.boot();
+      try {
+        await app.run(() => body(DB.manager));
+      } finally {
+        await app.shutdown();
+      }
+    }
+
+    test('lists the differences and exits 1; exits 0 once the database '
+        'matches, in a temporary SQLite database each time', () async {
+      await onApp(createLiveUsers);
+      final (code, out, _) = await run(['schema:diff']);
+      expect(code, 1);
+      expect(out, contains('ts_created_at'));
+      expect(out, contains('(expression)'));
+      expect(out, contains('table missing'));
+      expect(out, contains('3 difference(s)'));
+      expect(root.listSync().map((e) => p.basename(e.path)).toSet(), {
+        'pubspec.yaml',
+        'bootstrap',
+        'database.sqlite',
+      }, reason: 'no scratch file left behind');
+
+      await onApp((db) async {
+        final schema = SchemaBuilder(await db.executor());
+        await schema.dropIfExists('diff_users');
+        await Migrator(db, migrations).run();
+      });
+      final (matched, matchedOut, _) = await run(['schema:diff']);
+      expect(matched, 0);
+      expect(matchedOut, contains("matches the migrations' schema"));
+    });
+
+    test('a migration that writes through DB writes into the scratch '
+        'database, not the one compared', () async {
+      appMigrations = const [...migrations, CreateViaFacade()];
+      addTearDown(() => appMigrations = migrations);
+      await onApp(createLiveUsers);
+      final (code, out, _) = await run(['schema:diff']);
+      expect(code, 1);
+      expect(out, contains('via_facade'));
+      expect(out, contains('table missing'));
+      await onApp((db) async {
+        expect(
+          await SchemaBuilder(await db.executor()).hasTable('via_facade'),
+          isFalse,
+        );
+      });
+    });
+
+    final pgUrl = Platform.environment['DARAVEL_TEST_PG'];
+    test('PostgreSQL: --connection takes a URL; the temporary database is '
+        'dropped after', () async {
+      final target = manager(ConnectionConfig.fromUrl(pgUrl!));
+      addTearDown(() async {
+        await SchemaBuilder(await target.executor()).dropIfExists('diff_users');
+        await target.closeAll();
+      });
+      await createLiveUsers(target);
+      Future<List<Object?>> databases() async => [
+        for (final row in await target.select(
+          "SELECT datname FROM pg_database WHERE datname LIKE '%schema_diff%'",
+        ))
+          row['datname'],
+      ];
+      final before = await databases();
+      final (code, out, err) = await run([
+        'schema:diff',
+        '--connection=$pgUrl',
+        '--tables=diff_users',
+        '--tables=diff_posts',
+      ]);
+      expect(code, 1, reason: err);
+      expect(out, contains('(expression)'));
+      expect(out, contains('3 difference(s)'));
+      expect(out, isNot(contains('secret')), reason: 'no password shown');
+      expect(await databases(), before);
+
+      // A scratch database of another kind is refused.
+      final (other, _, otherErr) = await run([
+        'schema:diff',
+        '--connection=$pgUrl',
+        '--scratch=sqlite:${p.join(root.path, 'scratch.sqlite')}',
+      ]);
+      expect(other, 1);
+      expect(otherErr, contains('sqlite'));
+      expect(otherErr, contains('postgres'));
+    }, skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
+
+    test('a scratch that is the database compared, or has tables, is '
+        'refused', () async {
+      await onApp(createLiveUsers);
+      final target = 'sqlite:${p.join(root.path, 'database.sqlite')}';
+      final (same, _, sameErr) = await run([
+        'schema:diff',
+        '--scratch=$target',
+      ]);
+      expect(same, 64);
+      expect(sameErr, contains('same database'));
+      final (spelled, _, _) = await run([
+        'schema:diff',
+        '--scratch=sqlite:${p.join(root.path, '.', 'database.sqlite')}',
+      ]);
+      expect(spelled, 64, reason: 'the same file, written another way');
+      final (used, _, usedErr) = await run([
+        'schema:diff',
+        '--connection=$target',
+        '--scratch=sqlite',
+      ]);
+      expect(used, 64);
+      expect(usedErr, contains('same database'));
+      final other = p.join(root.path, 'other.sqlite');
+      await onApp((_) async {
+        final db = manager(ConnectionConfig(driver: 'sqlite', database: other));
+        await db.statement('CREATE TABLE "keep" ("id" INTEGER)');
+        await db.closeAll();
+      });
+      final (busy, _, busyErr) = await run([
+        'schema:diff',
+        '--scratch=sqlite:$other',
+      ]);
+      expect(busy, 1);
+      expect(busyErr, contains('keep'));
+    });
+  });
+
+  // A temporary database on the compared database's server, as the
+  // command makes one when --scratch is left out.
+  for (final (variable, label) in [
+    ('DARAVEL_TEST_PG', 'PostgreSQL'),
+    ('DARAVEL_TEST_MYSQL', 'MySQL/MariaDB'),
+  ]) {
+    final url = Platform.environment[variable];
+    test(
+      '$label: the issue\'s table in a temporary database, dropped after',
+      () async {
+        final config = ConnectionConfig.fromUrl(url!);
+        final target = manager(config);
+        addTearDown(() async {
+          final schema = SchemaBuilder(await target.executor());
+          await schema.dropIfExists('diff_users');
+          await target.closeAll();
+        });
+        await createLiveUsers(target);
+        final (scratchConfig, drop) = await temporaryDatabase(target, config);
+        final scratch = manager(scratchConfig);
+        late List<SchemaDifference> differences;
+        try {
+          differences = await SchemaDiff(
+            scratch: scratch,
+            target: target,
+            migrations: migrations,
+            tables: {'diff_users', 'diff_posts'},
+          ).run();
+        } finally {
+          await scratch.closeAll();
+          await drop();
+        }
+        final ts = differences.firstWhere((d) => d.column == 'ts_created_at');
+        expect(ts.kind, SchemaDifferenceKind.defaultValue);
+        expect(ts.expected, anyOf('none', 'NULL'));
+        expect(ts.actual, endsWith('(expression)'));
+        expect(
+          differences.map((d) => (d.column, d.kind)),
+          containsAll([
+            ('legacy', SchemaDifferenceKind.extraColumn),
+            (null, SchemaDifferenceKind.missingTable),
+          ]),
+        );
+        expect(differences, hasLength(3), reason: '$differences');
+        final databases = await target.select(
+          config.driver == 'pgsql'
+              ? 'SELECT datname AS name FROM pg_database'
+              : 'SELECT schema_name AS name FROM information_schema.schemata',
+        );
+        expect(
+          databases.map((r) => r['name']),
+          isNot(contains(scratchConfig.database)),
+          reason: 'dropped',
+        );
+      },
+      skip: url == null || url.isEmpty ? '$variable not set' : false,
+    );
+  }
+}
+
+final class _Capture implements Stdout {
+  final StringBuffer _buffer = StringBuffer();
+
+  String get text => '$_buffer';
+
+  @override
+  void write(Object? object) => _buffer.write(object);
+
+  @override
+  void writeln([Object? object = '']) => _buffer.writeln(object);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}

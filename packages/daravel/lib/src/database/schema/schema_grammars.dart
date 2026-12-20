@@ -131,6 +131,20 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     _ => null,
   };
 
+  /// A quoted string or `NULL` with its casts, as PostgreSQL reports a
+  /// literal default: `'draft'::character varying`, `'-1'::integer`,
+  /// `'{}'::text[]`, `NULL::character varying`.
+  static final RegExp _castLiteral = RegExp(
+    r"^(?:'(?:[^']|'')*'|null)"
+    r'(?:::(?:"[^"]+"|[A-Za-z_][\w .]*)(?:\(\d+(?:,\s*\d+)?\))?(?:\[\])*)+$',
+    caseSensitive: false,
+  );
+
+  /// A negative number, as PostgreSQL reports one in parentheses: `(-1)`.
+  static final RegExp _negativeNumber = RegExp(
+    r'^\(\s*-\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*\)$',
+  );
+
   @override
   ColumnInfo columnInfo(Map<String, Object?> row) {
     final dflt = row['dflt'] as String?;
@@ -139,6 +153,11 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
       type: row['type'] as String,
       nullable: row['nullable'] == 'YES',
       defaultValue: dflt,
+      defaultIsExpression:
+          dflt != null &&
+          !SchemaGrammar.isLiteralDefault(dflt) &&
+          !_castLiteral.hasMatch(dflt.trim()) &&
+          !_negativeNumber.hasMatch(dflt.trim()),
       autoIncrement: dflt != null && dflt.startsWith('nextval('),
       // Laravel's `PostgresProcessor::processColumns`: `v` virtual, `s`
       // stored; before PostgreSQL 18 every generated column is stored.
@@ -277,7 +296,9 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
       // upper case (EXTRA), MariaDB in lower case.
       'SELECT column_name AS name, column_type AS type, is_nullable AS nullable, '
       'column_default AS dflt, extra AS extra, column_key AS ckey, '
-      'generation_expression AS expression '
+      // VERSION(): a mysql connection may reach MariaDB, which reports
+      // defaults its own way (ColumnInfo.defaultIsExpression).
+      'generation_expression AS expression, VERSION() AS server '
       'FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position';
 
   /// Laravel 13's `MySqlGrammar::compileForeignKeys`, in the current
@@ -306,10 +327,27 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
     type: row['type'] as String,
     nullable: row['nullable'] == 'YES',
     defaultValue: row['dflt'] as String?,
+    defaultIsExpression: _defaultIsExpression(row),
     autoIncrement: '${row['extra']}'.contains('auto_increment'),
     primary: row['ckey'] == 'PRI',
     generation: _generation(row),
   );
+
+  /// MySQL marks an expression default `DEFAULT_GENERATED` in `extra` and
+  /// reports a literal string bare; MariaDB marks nothing, and quotes a
+  /// literal string where an expression stays bare. MariaDB is a `mariadb`
+  /// connection's server, or one whose version says so.
+  bool _defaultIsExpression(Map<String, Object?> row) {
+    final dflt = row['dflt'] as String?;
+    if (dflt == null) {
+      return false;
+    }
+    if (dialect == .mariadb ||
+        '${row['server']}'.toLowerCase().contains('mariadb')) {
+      return !SchemaGrammar.isLiteralDefault(dflt);
+    }
+    return '${row['extra']}'.toUpperCase().contains('DEFAULT_GENERATED');
+  }
 
   /// Laravel's `MySqlProcessor::processColumns`: a column with a
   /// `generation_expression` is generated, `STORED GENERATED` in `extra`
