@@ -274,7 +274,7 @@ Uint8List _point(List<int> encoded) {
     }
     // RFC 5208, section 5: `attributes [0] IMPLICIT` may follow, once, and
     // nothing else (a public key [1] is version 1's, RFC 5958).
-    if (inner.peek == 0xa0 && inner.read(0xa0) == null) {
+    if (inner.peek == 0xa0 && !_attributes(inner.read(0xa0))) {
       throw const FormatException('Not a PKCS#8 private key.');
     }
     if (!inner.atEnd) {
@@ -283,6 +283,38 @@ Uint8List _point(List<int> encoded) {
     return _sec1(sec1, curveKnown: true);
   }
   return _sec1(der, curveKnown: false);
+}
+
+/// Whether [content] is a whole `SET OF Attribute` (RFC 5208, section 5;
+/// RFC 2985): each a `SEQUENCE { OID, SET OF ANY }`, every value a whole
+/// TLV, nothing more.
+bool _attributes(Uint8List? content) {
+  if (content == null) {
+    return false;
+  }
+  final set = _Der(content);
+  while (!set.atEnd) {
+    final attribute = set.read(0x30);
+    if (attribute == null) {
+      return false;
+    }
+    final fields = _Der(attribute);
+    final oid = fields.read(0x06);
+    final values = fields.read(0x31);
+    if (oid == null || oid.isEmpty || values == null || !fields.atEnd) {
+      return false;
+    }
+    final any = _Der(values);
+    while (!any.atEnd) {
+      final tag = any.peek;
+      // A tag number past 30 takes more bytes, which no attribute of a
+      // key needs.
+      if (tag & 0x1f == 0x1f || any.read(tag) == null) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 ({Uint8List privateKey, Uint8List? publicKey}) _sec1(

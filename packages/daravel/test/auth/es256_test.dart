@@ -510,9 +510,25 @@ void main() {
     test('PKCS#8 (RFC 5208, section 5): the key, then the attributes or '
         'nothing', () {
       final key = sec1([public]);
+      const oid = [0x2a, 0x03, 0x04];
+      final attribute = _tlv(0x30, [
+        ..._tlv(0x06, oid),
+        ..._tlv(0x31, [5, 0]),
+      ]);
       for (final good in [
         pkcs8(key, []),
         pkcs8(key, [_tlv(0xa0, [])]),
+        // One Attribute: SEQUENCE { OID 1.2.3.4, SET { NULL } }.
+        pkcs8(key, [_tlv(0xa0, attribute)]),
+        pkcs8(key, [
+          _tlv(0xa0, [...attribute, ...attribute]),
+        ]),
+        // An attribute with no values (SET OF may be empty).
+        pkcs8(key, [
+          _tlv(0xa0, [
+            ..._tlv(0x30, [..._tlv(0x06, oid), ..._tlv(0x31, [])]),
+          ]),
+        ]),
       ]) {
         expect(p256PrivateKeyFromDer(good).privateKey, scalar);
       }
@@ -535,6 +551,83 @@ void main() {
           pkcs8(key, [_tlv(0xa0, []), _tlv(0x05, [])]),
         ),
         ('a SEC 1 key with a byte more', pkcs8([...key, 0], [])),
+        // The attributes are a SET OF Attribute, and nothing else.
+        (
+          'a NULL as the attributes',
+          pkcs8(key, [
+            _tlv(0xa0, [5, 0]),
+          ]),
+        ),
+        (
+          'a SEQUENCE cut short',
+          pkcs8(key, [
+            _tlv(0xa0, [0x30, 1]),
+          ]),
+        ),
+        (
+          'an attribute and a byte more',
+          pkcs8(key, [
+            _tlv(0xa0, [...attribute, 0]),
+          ]),
+        ),
+        (
+          'an attribute without its OID',
+          pkcs8(key, [
+            _tlv(0xa0, [
+              ..._tlv(0x30, [..._tlv(0x31, [])]),
+            ]),
+          ]),
+        ),
+        (
+          'an attribute without its values',
+          pkcs8(key, [
+            _tlv(0xa0, [
+              ..._tlv(0x30, [..._tlv(0x06, oid)]),
+            ]),
+          ]),
+        ),
+        (
+          'an attribute with a field more',
+          pkcs8(key, [
+            _tlv(0xa0, [
+              ..._tlv(0x30, [
+                ..._tlv(0x06, oid),
+                ..._tlv(0x31, []),
+                ..._tlv(0x05, []),
+              ]),
+            ]),
+          ]),
+        ),
+        (
+          'a value cut short',
+          pkcs8(key, [
+            _tlv(0xa0, [
+              ..._tlv(0x30, [
+                ..._tlv(0x06, oid),
+                ..._tlv(0x31, [0x04, 5, 1]),
+              ]),
+            ]),
+          ]),
+        ),
+        (
+          'a value with a tag number of more bytes',
+          pkcs8(key, [
+            _tlv(0xa0, [
+              ..._tlv(0x30, [
+                ..._tlv(0x06, oid),
+                ..._tlv(0x31, [0x1f, 0x01, 0x00]),
+              ]),
+            ]),
+          ]),
+        ),
+        (
+          'an empty OID',
+          pkcs8(key, [
+            _tlv(0xa0, [
+              ..._tlv(0x30, [..._tlv(0x06, []), ..._tlv(0x31, [])]),
+            ]),
+          ]),
+        ),
       ]) {
         expect(
           () => p256PrivateKeyFromDer(bad),
