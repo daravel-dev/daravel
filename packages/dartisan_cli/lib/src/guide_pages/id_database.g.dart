@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:e076664edaf4 -->
+    r"""<!-- source: database.md sha256:7a28f2b924a3 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -950,6 +950,27 @@ yang timeout, sehingga tidak pernah menulis ke transaksi di sekitarnya atau
 di luar transaksi). Query yang sudah menunggu di dalam database (misalnya pada row lock) baru
 selesai saat database melepaskannya, jadi pasangkan dengan lock timeout
 dari database itu sendiri.
+
+Query builder bersifat mutable, seperti di Laravel: setiap pemanggilan
+`where…` atau `orderBy…` pada `DB.table(...)`, `Model.query()`, atau
+`Model.where(...)` mengubah builder itu dan mengembalikan builder yang sama,
+sehingga pemanggilan yang hasilnya dibuang tetap berlaku. Untuk
+mencabangkan satu query dasar menjadi dua, panggil `clone()` pada builder
+`DB.table(...)` terlebih dahulu. Query model tidak punya `clone()`; mulai
+setiap cabang dari `Model.query()` masing-masing.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#mutable-builder -->
+```dart
+final query = DB.table('posts').where('user_id', 1);
+query.whereNotIn('title', ['Hello']); // result unused, still applies
+final drafts = await query.pluck('title'); // ['Ana draft']
+
+// clone() branches one base query without changing it.
+final base = DB.table('posts').where('user_id', 1).orderBy('id');
+final hello = await base.clone().where('title', 'Hello').pluck('title');
+final all = await base.pluck('title'); // ['Hello', 'Ana draft']
+```
+<!-- /include -->
 
 ### Kondisi bersarang
 

@@ -373,6 +373,16 @@ void main() {
     });
   });
 
+  test('a builder is mutable; clone() branches it', () async {
+    await app.run(() async {
+      await seed();
+      final (drafts, hello, all) = await mutableBuilder();
+      expect(drafts, ['Ana draft']);
+      expect(hello, ['Hello']);
+      expect(all, ['Hello', 'Ana draft']);
+    });
+  });
+
   test('nested conditions and value under strict-inference', () async {
     await app.run(() async {
       await seed();
@@ -444,6 +454,21 @@ Future<(ModelCollection<User>, List<QueryExecuted>)> queryCount() async {
   expect(count, 2); // users, then every post in one query
   // #endregion query-count
   return (users, queries);
+}
+
+/// database.md, "Querying": builders are mutable.
+Future<(Object, Object, Object)> mutableBuilder() async {
+  // #region mutable-builder
+  final query = DB.table('posts').where('user_id', 1);
+  query.whereNotIn('title', ['Hello']); // result unused, still applies
+  final drafts = await query.pluck('title'); // ['Ana draft']
+
+  // clone() branches one base query without changing it.
+  final base = DB.table('posts').where('user_id', 1).orderBy('id');
+  final hello = await base.clone().where('title', 'Hello').pluck('title');
+  final all = await base.pluck('title'); // ['Hello', 'Ana draft']
+  // #endregion mutable-builder
+  return (drafts, hello, all);
 }
 
 /// database.md, "Nested conditions".
