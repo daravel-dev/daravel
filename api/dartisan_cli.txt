@@ -294,14 +294,24 @@ ctor RouteListCommand.new generative
 ctor RouteListCommand.new(0) required Application Function()
 ctor ScheduleClearCacheCommand.new generative
 ctor ScheduleClearCacheCommand.new(0) required Application Function()
+ctor ScheduleInterruptCommand.new generative
+ctor ScheduleInterruptCommand.new(0) required Application Function()
 ctor ScheduleListCommand.new generative
 ctor ScheduleListCommand.new(0) required Application Function()
 ctor ScheduleRunCommand.new generative
 ctor ScheduleRunCommand.new(0) required Application Function()
 ctor ScheduleRunCommand.new(1) required DartisanRunner
+ctor ScheduleRunCommand.new(cleanup:) optional Duration = scheduleCleanup
+ctor ScheduleRunCommand.new(drain:) optional Duration = Scheduler.defaultDrain
+ctor ScheduleRunCommand.new(exitProcess:) optional void Function(int) = exit
+ctor ScheduleRunCommand.new(watchSignals:) optional Future<void> Function() Function(void Function()) = watchStopSignals
 ctor ScheduleWorkCommand.new generative
 ctor ScheduleWorkCommand.new(0) required Application Function()
 ctor ScheduleWorkCommand.new(1) required DartisanRunner
+ctor ScheduleWorkCommand.new(cleanup:) optional Duration = scheduleCleanup
+ctor ScheduleWorkCommand.new(drain:) optional Duration = Scheduler.defaultDrain
+ctor ScheduleWorkCommand.new(exitProcess:) optional void Function(int) = exit
+ctor ScheduleWorkCommand.new(watchSignals:) optional Future<void> Function() Function(void Function()) = watchStopSignals
 ctor SecurityAudit.new generative
 ctor SecurityAudit.new(0) required Uri
 ctor SecurityAudit.new(jsonPath:) optional String?
@@ -491,6 +501,7 @@ lib dartisan_cli.dart RouteDiffCommand
 lib dartisan_cli.dart RouteKey
 lib dartisan_cli.dart RouteListCommand
 lib dartisan_cli.dart ScheduleClearCacheCommand
+lib dartisan_cli.dart ScheduleInterruptCommand
 lib dartisan_cli.dart ScheduleListCommand
 lib dartisan_cli.dart ScheduleRunCommand
 lib dartisan_cli.dart ScheduleWorkCommand
@@ -567,6 +578,7 @@ lib dartisan_cli.dart daravelPath
 lib dartisan_cli.dart dartExecutable
 lib dartisan_cli.dart dartTypeFor
 lib dartisan_cli.dart dartisanCheckout
+lib dartisan_cli.dart dartisanMcpLauncher
 lib dartisan_cli.dart ddevDartisanCommand
 lib dartisan_cli.dart describeConnection
 lib dartisan_cli.dart describeDatabase
@@ -579,6 +591,7 @@ lib dartisan_cli.dart driverPackages
 lib dartisan_cli.dart e2eDirectory
 lib dartisan_cli.dart e2eSpec
 lib dartisan_cli.dart e2eTemplates
+lib dartisan_cli.dart embeddedQueueNames
 lib dartisan_cli.dart errorsInGeneratedRegions
 lib dartisan_cli.dart extraMakeCommands
 lib dartisan_cli.dart fillStatics
@@ -609,7 +622,10 @@ lib dartisan_cli.dart lockedVersion
 lib dartisan_cli.dart machineFields
 lib dartisan_cli.dart mcpArgumentUses
 lib dartisan_cli.dart mcpArgumentUsesOf
+lib dartisan_cli.dart mcpBuildLockVariable
+lib dartisan_cli.dart mcpDartRunServerEntry
 lib dartisan_cli.dart mcpDdevServerEntry
+lib dartisan_cli.dart mcpLauncherPath
 lib dartisan_cli.dart mcpNeverOffered
 lib dartisan_cli.dart mcpOfferedCommands
 lib dartisan_cli.dart mcpOfferedOutsideProduction
@@ -674,6 +690,7 @@ lib dartisan_cli.dart routesUnder
 lib dartisan_cli.dart runDart
 lib dartisan_cli.dart runModelSyncEntry
 lib dartisan_cli.dart runStressRound
+lib dartisan_cli.dart scheduleCleanup
 lib dartisan_cli.dart searchGuide
 lib dartisan_cli.dart searchPackages
 lib dartisan_cli.dart searchPubDev
@@ -696,6 +713,7 @@ lib dartisan_cli.dart unreadRelations
 lib dartisan_cli.dart untypeStatics
 lib dartisan_cli.dart upgradeNotes
 lib dartisan_cli.dart useSystemSqlite
+lib dartisan_cli.dart waitingJobsChecks
 lib dartisan_cli.dart watchStopSignals
 lib dartisan_cli.dart whereStaticLines
 lib dartisan_cli.dart whereStaticWarning
@@ -834,6 +852,9 @@ member DartisanConsole.setUpConsole(console:) optional Console?
 member DartisanConsole.setUpConsole(nudges:) optional Nudges Function(Console)?
 member DartisanConsole.setUpConsole(project:) optional Set<String> = const {}
 member DartisanConsole.usage getter -> String
+member DartisanRunner.addCommand method -> void
+member DartisanRunner.addCommand(0) required Command<int>
+member DartisanRunner.environment getter -> Map<String, String>
 member DartisanRunner.execute method -> Future<int>
 member DartisanRunner.execute(0) required List<String>
 member DartisanRunner.runCommand method -> Future<int?>
@@ -1368,17 +1389,28 @@ member RouteListCommand.run method -> Future<int>
 member ScheduleClearCacheCommand.description getter -> String
 member ScheduleClearCacheCommand.name getter -> String
 member ScheduleClearCacheCommand.run method -> Future<int>
+member ScheduleInterruptCommand.description getter -> String
+member ScheduleInterruptCommand.name getter -> String
+member ScheduleInterruptCommand.run method -> Future<int>
 member ScheduleListCommand.description getter -> String
 member ScheduleListCommand.name getter -> String
 member ScheduleListCommand.run method -> Future<int>
+member ScheduleRunCommand.cleanup field final Duration
 member ScheduleRunCommand.dartisan field final DartisanRunner
 member ScheduleRunCommand.description getter -> String
+member ScheduleRunCommand.drain field final Duration
+member ScheduleRunCommand.exitProcess field final void Function(int)
 member ScheduleRunCommand.name getter -> String
 member ScheduleRunCommand.run method -> Future<int>
+member ScheduleRunCommand.watchSignals field final Future<void> Function() Function(void Function())
+member ScheduleWorkCommand.cleanup field final Duration
 member ScheduleWorkCommand.dartisan field final DartisanRunner
 member ScheduleWorkCommand.description getter -> String
+member ScheduleWorkCommand.drain field final Duration
+member ScheduleWorkCommand.exitProcess field final void Function(int)
 member ScheduleWorkCommand.name getter -> String
 member ScheduleWorkCommand.run method -> Future<int>
+member ScheduleWorkCommand.watchSignals field final Future<void> Function() Function(void Function())
 member SecurityAudit.all field static const List<AuditCheck>
 member SecurityAudit.cookieFlags field static const AuditCheck
 member SecurityAudit.cors field static const AuditCheck
@@ -1573,7 +1605,7 @@ top addRedisService(0) required String
 top addRedisService(server:) optional String = 'valkey'
 top adoptedEnvKeys const List<String>
 top agentGuidelines function -> String
-top agentGuidelines(server:) optional String = 'dart run bin/dartisan.dart mcp:serve'
+top agentGuidelines(server:) optional String = 'dart $mcpLauncherPath'
 top analyzeErrors function -> Future<Map<String, int>?>
 top analyzeErrors(0) required String
 top analyzeErrors(1) required List<String>
@@ -1655,6 +1687,7 @@ top dartTypeFor(0) required ColumnInfo
 top dartTypeFor(1) required String?
 top dartTypeFor(dialect:) optional SqlDialect = SqlDialect.sqlite
 top dartisanCheckout function -> String?
+top dartisanMcpLauncher const String
 top ddevDartisanCommand const String
 top describeConnection function -> String
 top describeConnection(0) required ConnectionConfig
@@ -1680,6 +1713,9 @@ top e2eSpec(0) required String
 top e2eSpec(api:) required bool
 top e2eTemplates function -> Map<String, String>
 top e2eTemplates(auth:) optional bool = true
+top embeddedQueueNames function -> List<String>
+top embeddedQueueNames(0) required Env
+top embeddedQueueNames(1) required QueueConfig
 top errorsInGeneratedRegions function -> List<String>
 top errorsInGeneratedRegions(0) required String
 top errorsInGeneratedRegions(1) required String
@@ -1761,7 +1797,10 @@ top machineFields(0) required String
 top mcpArgumentUses const Map<String, Map<String, McpArgumentUse>>
 top mcpArgumentUsesOf function -> Map<String, McpArgumentUse>?
 top mcpArgumentUsesOf(0) required String
+top mcpBuildLockVariable const String
+top mcpDartRunServerEntry const Map<String, Object?>
 top mcpDdevServerEntry const Map<String, Object?>
+top mcpLauncherPath const String
 top mcpNeverOffered const Set<String>
 top mcpOfferedCommands const Set<String>
 top mcpOfferedOutsideProduction const Set<String>
@@ -1928,6 +1967,7 @@ top runStressRound(1) required StressScenario
 top runStressRound(concurrency:) required int
 top runStressRound(isolates:) optional int = 1
 top runStressRound(requests:) required int
+top scheduleCleanup const Duration
 top searchGuide function -> List<Map<String, Object?>>
 top searchGuide(0) required String
 top searchGuide(limit:) optional int = 5
@@ -1997,6 +2037,10 @@ top upgradeNotes(from:) optional String?
 top upgradeNotes(to:) required String
 top useSystemSqlite function -> void Function()
 top useSystemSqlite(0) required String
+top waitingJobsChecks function -> Future<List<DoctorCheck>>
+top waitingJobsChecks(0) required Application
+top waitingJobsChecks(reachable:) optional bool = true
+top waitingJobsChecks(waiting:) optional Duration = const Duration(minutes: 5)
 top watchStopSignals function -> Future<void> Function()
 top watchStopSignals(0) required void Function()
 top whereStaticLines function -> List<String>
@@ -2139,6 +2183,7 @@ type RouteDiffCommand final class extends DaravelCommand
 type RouteKey typedef ({String method, String uri})
 type RouteListCommand final class extends DaravelCommand
 type ScheduleClearCacheCommand final class extends DaravelCommand
+type ScheduleInterruptCommand final class extends DaravelCommand
 type ScheduleListCommand final class extends DaravelCommand
 type ScheduleRunCommand final class extends DaravelCommand
 type ScheduleWorkCommand final class extends DaravelCommand

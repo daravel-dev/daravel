@@ -531,7 +531,10 @@ void main() {
 
   test('200 sessions ended by a violation whose clients cut the connection '
       'leave no grace timer', () async {
-    final (app, engine) = await serve();
+    // A grace that cannot run out while the test looks: each one is gone
+    // because the client's reset destroyed its socket, however late a
+    // loaded machine sees the reset (Windows CI took over 300 ms).
+    final (app, engine) = await serve(closeGrace: const Duration(seconds: 30));
     try {
       for (var i = 0; i < 200; i++) {
         final client = await RawWsClient.connect(
@@ -549,9 +552,9 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
       expect(engine.openWebSockets, 0);
-      // Every socket is gone: no timer of theirs is left (the grace is
-      // 1 s; this looks well before).
-      expect(await gracesWithin(const Duration(milliseconds: 300)), 0);
+      // Every socket is gone: no timer of theirs is left, well before
+      // the grace could have run out.
+      expect(await gracesWithin(const Duration(seconds: 5)), 0);
       await expectWebSocketCountsReleased();
     } finally {
       await engine.stop();

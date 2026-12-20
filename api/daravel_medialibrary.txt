@@ -13,6 +13,9 @@ ctor FileCannotBeAdded.new generative
 ctor FileCannotBeAdded.new(0) required String
 ctor ImageConversionException.new const generative
 ctor ImageConversionException.new(0) required String
+ctor ImageLibraryException.new const generative
+ctor ImageLibraryException.new(0) required String
+ctor ImageLibraryException.new(1) required String
 ctor ImageTooLargeException.new const generative
 ctor ImageTooLargeException.new(0) required String
 ctor InvalidUploadToken.expired generative
@@ -34,7 +37,7 @@ ctor MediaLibraryConfig.fromEnv factory
 ctor MediaLibraryConfig.fromEnv(0) required Env
 ctor MediaLibraryConfig.new const generative
 ctor MediaLibraryConfig.new(checkNameMatchesContent:) optional bool = true
-ctor MediaLibraryConfig.new(conversionTimeout:) optional Duration?
+ctor MediaLibraryConfig.new(conversionTimeout:) optional Duration? = defaultConversionTimeout
 ctor MediaLibraryConfig.new(disallowedExtensions:) optional List<String> = defaultDisallowedExtensions
 ctor MediaLibraryConfig.new(diskName:) optional String = 'public'
 ctor MediaLibraryConfig.new(downloaderAllowsHttp:) optional bool = false
@@ -88,6 +91,7 @@ lib daravel_medialibrary.dart FileCannotBeAdded
 lib daravel_medialibrary.dart Fit
 lib daravel_medialibrary.dart ImageConversionException
 lib daravel_medialibrary.dart ImageFormat
+lib daravel_medialibrary.dart ImageLibraryException
 lib daravel_medialibrary.dart ImageTooLargeException
 lib daravel_medialibrary.dart InteractsWithMedia
 lib daravel_medialibrary.dart InvalidUploadToken
@@ -188,6 +192,8 @@ member ImageFormat.gif value
 member ImageFormat.jpg value
 member ImageFormat.png value
 member ImageFormat.tiff value
+member ImageLibraryException.errorType field final String
+member ImageLibraryException.toString method -> String
 member ImageTooLargeException.toString method -> String
 member InteractsWithMedia.addMedia method -> FileAdder
 member InteractsWithMedia.addMedia(0) required UploadedFile
@@ -366,6 +372,7 @@ member MediaLibrary.presignUpload(size:) required int
 member MediaLibraryApplicationBuilder.withMediaLibrary method -> ApplicationBuilder
 member MediaLibraryConfig.checkNameMatchesContent field final bool
 member MediaLibraryConfig.conversionTimeout field final Duration?
+member MediaLibraryConfig.defaultConversionTimeout field static const Duration
 member MediaLibraryConfig.defaultDisallowedExtensions field static const List<String>
 member MediaLibraryConfig.defaultMaxConcurrentConversions field static const int
 member MediaLibraryConfig.defaultMaxImageFrames field static const int
@@ -449,6 +456,7 @@ type FileCannotBeAdded final class extends DaravelException
 type Fit enum
 type ImageConversionException final class implements Exception
 type ImageFormat enum
+type ImageLibraryException final class extends ImageConversionException
 type ImageTooLargeException final class extends ImageConversionException
 type InteractsWithMedia base mixin on Model
 type InvalidUploadToken final class extends FileCannotBeAdded
