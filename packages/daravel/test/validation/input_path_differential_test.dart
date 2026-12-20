@@ -327,6 +327,88 @@ void main() {
       );
     });
 
+    group('nullable counts only in the rule list that holds it:', () {
+      final data = {
+        'x': {
+          'a': {'p': null},
+          'a.b': null,
+        },
+      };
+      final renamed = {
+        'x': {
+          'a': {'p': null},
+          'a·b': null,
+        },
+      };
+      test('a rule key and a forEachNested key that give one pattern', () {
+        expect(
+          plain(data, {
+            'x.a.*': const [Dsl('nullable')],
+            'x.a': const [
+              EachNested({
+                '*': [Dsl('distinct')],
+              }),
+            ],
+          }),
+          renamed,
+        );
+      });
+      test('two levels of forEachNested under one rule key', () {
+        expect(
+          plain(data, {
+            'x.a': const [
+              EachNested({
+                '*': [Dsl('nullable')],
+              }),
+              Each([
+                EachNested({
+                  '*': [Dsl('distinct')],
+                }),
+              ]),
+            ],
+          }),
+          renamed,
+        );
+      });
+      test('confirmed', () {
+        expect(
+          plain(
+            {
+              'items': {
+                'x*': {'a': null, 'a_confirmation': 'v'},
+              },
+            },
+            {
+              'items.*.a': const [Dsl('nullable')],
+              'items.*': const [
+                EachNested({
+                  'a': [Dsl('confirmed')],
+                }),
+              ],
+            },
+          ),
+          {
+            'items': {
+              'x∗': {'a': null, 'a_confirmation': 'v'},
+            },
+          },
+        );
+      });
+    });
+
+    test('distinct over a key that is not a String', () {
+      // `1.5` holds a dot as text but cannot be renamed.
+      final data = {
+        'x': <Object?, Object?>{1.5: 1, 'p': 2},
+      };
+      expect(
+        plain(data, {
+          'x.*': const [Dsl('distinct')],
+        }),
+        same(data),
+      );
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
     test('a rule in an arm that a rename turns off', () {
       // `*` renames the root key `a.b`; the data compared then has no
       // `a.b`, so the arm that re-expands `*` under `items` does not run
@@ -363,8 +445,10 @@ void main() {
 
     test('an arm choice that a rename keeps turning over', () {
       // With `a*` there, `confirmed` runs and `a*` must be renamed; with it
-      // renamed, the arm is off and nothing needs it. The rounds then go
-      // on from the input as given, and keep the rename.
+      // renamed, the arm is off and nothing needs it. That choice comes
+      // back, so the rounds go on from the last result (here the input
+      // itself), choosing the arms on each round's data, and the rename
+      // stays.
       final data = {'a*': 'v', 'a*_confirmation': 'v'};
       final rules = <String, List<RuleSpec>>{
         '*': const [

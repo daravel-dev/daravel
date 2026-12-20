@@ -47,13 +47,17 @@ import 'rule_catalog.dart';
 ///
 /// A rule counts only where it runs: in the arm of `when` or `unless`
 /// that the compared data chooses, and on an attribute the validator does
-/// not skip it for (missing, blank, or null under `nullable`).
+/// not skip it for (missing, blank, or null under a `nullable` in the same
+/// rule list).
 ///
 /// The renaming is done in rounds on what the last one gave, until a round
 /// finds nothing (a renamed key can change what another rule reads). The
 /// arms are chosen once for those rounds; when the result would choose
-/// other arms, the rounds start again from [data] with its choice, so a
-/// key is renamed only for an arm that runs on the data compared.
+/// other arms, the rounds start again from [data] with its choice. If that
+/// choice is one already tried, the rounds go on from the last result
+/// instead, each choosing the arms on the data it is given: nothing
+/// misread is left, but a key renamed for an arm the compared data no
+/// longer takes can stay renamed.
 ///
 /// Every other key is left as it is, so both copies still read it. A
 /// renamed key is renamed in its map wherever that map is held. A map or
@@ -171,36 +175,39 @@ Map<Object, Set<String>> _misread(
   bool Function(String key) holdsKey,
 ) {
   final patterns = <String>{};
-  final confirmed = <String>{};
   final nested = <String>{};
-  final distinct = <String>{};
-  final nullable = <String>{};
-  void named(String name, String key) {
+  // The rule lists that hold `confirmed` or `distinct`, by pattern.
+  final confirmed = <String, List<_RuleList>>{};
+  final distinct = <String, List<_RuleList>>{};
+  void named(String name, String key, _RuleList list) {
     if (name == 'nullable') {
-      nullable.add(key);
+      list.nullable = true;
     } else if (name == 'confirmed') {
-      confirmed.add(key);
+      (confirmed[key] ??= []).add(list);
     } else if (name == 'distinct' || name.startsWith('distinct:')) {
-      distinct.add(key);
+      (distinct[key] ??= []).add(list);
     }
   }
 
-  void scan(List<RuleSpec> specs, String key) {
+  // [specs] of the pattern [key], into [list]; [depth] counts the
+  // `forEach` rules they are inside, whose `forEachNested` keys the
+  // validator plans as lists apart.
+  void scan(List<RuleSpec> specs, String key, _RuleList list, int depth) {
     for (final spec in specs) {
       switch (spec) {
         case Dsl(:final text):
           for (final name in text.split('|')) {
-            named(name, key);
+            named(name, key, list);
           }
         case Twin(:final label):
-          named(label.split('#').first, key);
-        case Each(rules: final list):
-          scan(list, key);
+          named(label.split('#').first, key, list);
+        case Each(rules: final inner):
+          scan(inner, key, list, depth + 1);
         case EachNested(rules: final map):
           nested.add(key);
-          for (final MapEntry(key: below, value: list) in map.entries) {
+          for (final MapEntry(key: below, value: inner) in map.entries) {
             patterns.add('$key.$below');
-            scan(list, '$key.$below');
+            scan(inner, '$key.$below', list.below(depth, below), 0);
           }
         case Conditional(
           :final unless,
@@ -213,7 +220,7 @@ Map<Object, Set<String>> _misread(
           // condition ([Conditional.today], [Conditional.before]), and
           // decide it once, on the whole input.
           final holds = inputKey == null ? constant : holdsKey(inputKey);
-          scan(holds != unless ? rules : otherwise, key);
+          scan(holds != unless ? rules : otherwise, key, list, depth);
         case Probe() || EachAgain():
           break;
       }
@@ -222,17 +229,18 @@ Map<Object, Set<String>> _misread(
 
   for (final MapEntry(:key, value: specs) in rules.entries) {
     patterns.add(key);
-    scan(specs, key);
+    scan(specs, key, _RuleList(), 0);
   }
 
   // Whether the validator runs a rule that is not implicit, such as
-  // `confirmed` or `distinct`, on [path] of [written]: not when the
-  // attribute is missing or blank, or null under `nullable`.
-  bool runs(InputPath path, String written) {
+  // `confirmed` or `distinct`, on [path] from one of the [lists] that hold
+  // it: not when the attribute is missing or blank, or null under a
+  // `nullable` in that list.
+  bool runs(InputPath path, List<_RuleList> lists) {
     final (:found, :value) = path.lookup(data);
     return found &&
         !(value is String && value.trim().isEmpty) &&
-        !(value == null && nullable.contains(written));
+        lists.any((list) => value != null || !list.nullable);
   }
 
   final renames = Map<Object, Set<String>>.identity();
@@ -283,7 +291,8 @@ Map<Object, Set<String>> _misread(
     final pattern = PathPattern.parse(written);
     for (final path in pattern.expand(data)) {
       mark(path, (at, key) => pattern.parts[at] == null && key.contains('.'));
-      if (confirmed.contains(written) && runs(path, written)) {
+      final holding = confirmed[written];
+      if (holding != null && runs(path, holding)) {
         final (then, now) = confirmation(path, written);
         final found = now.lookup(data);
         final agree =
@@ -321,10 +330,10 @@ Map<Object, Set<String>> _misread(
     }
   }
 
-  for (final written in distinct) {
+  for (final MapEntry(key: written, value: holding) in distinct.entries) {
     if (!PathPattern.parse(written)
         .expand(data)
-        .any((path) => runs(path, written))) {
+        .any((path) => runs(path, holding))) {
       continue;
     }
     final pattern = KeyPattern(written, crossDots: false);
@@ -372,7 +381,9 @@ Map<Object, Set<String>> _misread(
       switch (node) {
         case final Map<Object?, Object?> map:
           for (final MapEntry(:key, value: held) in map.entries) {
-            visit(map, PathSegment('$key'), held);
+            // Only a String key can be renamed; a key of another type
+            // whose text holds a dot would be found again every round.
+            visit(key is String ? map : null, PathSegment('$key'), held);
           }
         case final List<Object?> list:
           for (var i = 0; i < list.length; i++) {
@@ -384,6 +395,22 @@ Map<Object, Set<String>> _misread(
     walk(data);
   }
   return renames;
+}
+
+// One rule list as the validator plans it: the rule key's own list (with
+// the arm of `when` or `unless` it takes and what its `forEach` rules
+// give), or the list of one `forEachNested` key. Each level of `forEach`
+// rules has its own `forEachNested` lists.
+final class _RuleList {
+  bool nullable = false;
+  final List<Map<String, _RuleList>> _levels = [];
+
+  _RuleList below(int depth, String key) {
+    while (_levels.length <= depth) {
+      _levels.add({});
+    }
+    return _levels[depth][key] ??= _RuleList();
+  }
 }
 
 // The subsets of [items] with [size] of them, in order.
