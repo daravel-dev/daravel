@@ -530,7 +530,10 @@ APP_DEBUG=true
 APP_URL=http://127.0.0.1:8000
 APP_HOST=127.0.0.1
 APP_PORT=8000
-APP_ISOLATES=1
+# HTTP isolates. Unset is auto: one per usable processor, held to 1 with
+# SQLite or a store kept in each isolate (CACHE_STORE=memory); a number
+# fixes it (APP_ISOLATES=1 for one)
+# APP_ISOLATES=auto
 # Server processes on consecutive ports behind a reverse proxy
 # APP_PROCESSES=1
 # Several replicas behind a load balancer: true refuses to start while

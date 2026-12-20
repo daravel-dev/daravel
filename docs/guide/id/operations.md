@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:735a15c18e01 -->
+<!-- source: operations.md sha256:6f8452b908fc -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -11,11 +11,15 @@ satunya ([Benchmark](benchmarks.md) menunjukkan caranya).
 
 `APP_ISOLATES=N` menjalankan supervisor dan N worker isolate di satu port.
 Setiap worker punya event loop sendiri, sehingga satu worker memakai paling
-banyak satu core; satu isolate membiarkan core lainnya menganggur.
+banyak satu core; satu isolate membiarkan core lainnya menganggur. Bila
+tidak diisi, `APP_ISOLATES` berarti [`auto`](#app_isolatesauto): satu
+isolate per prosesor yang boleh dipakai, ditahan pada 1 bila konfigurasinya
+hanya berjalan di satu isolate.
 
 - Mulailah dengan satu isolate per core (atau vCPU) yang boleh dipakai
   server, lalu ukur. `dartisan doctor` mencatat
-  `APP_ISOLATES=1: you are using 1 of N cores`.
+  `APP_ISOLATES=1: you are using 1 of N cores` bila Anda sendiri
+  mengisi 1.
 - Di platform container, jumlah core adalah batas CPU container, bukan
   jumlah core host: dua vCPU berarti `APP_ISOLATES=2`. Di Linux, nilai
   bawaan yang bergantung pada prosesor (`HASH_CONCURRENCY`,
@@ -77,11 +81,17 @@ banyak satu core; satu isolate membiarkan core lainnya menganggur.
 
 ### `APP_ISOLATES=auto`
 
-`APP_ISOLATES=auto` membiarkan server memilih jumlahnya saat start: satu
-isolate HTTP untuk setiap prosesor yang boleh dipakai, dibagi di antara
-proses `APP_PROCESSES`, dan ditahan pada
+`APP_ISOLATES=auto`, juga `APP_ISOLATES` yang tidak diisi (atau kosong),
+membiarkan server memilih jumlahnya saat start: satu isolate HTTP untuk
+setiap prosesor yang boleh dipakai, dibagi di antara proses
+`APP_PROCESSES`, dan ditahan pada
 
 - 1 dengan SQLite (satu isolate yang menulis),
+- 1 dengan state yang akan terpecah di antara beberapa isolate:
+  `QUEUE_CONNECTION=memory` (job), `QUEUE_UNIQUE_LOCK_STORE=memory` (lock
+  job unik), serta `CACHE_STORE` atau `CACHE_LIMITER` yang penyimpanannya
+  menyimpan state di setiap isolate (`memory`, `array`, atau penyimpanan
+  `withCacheStore` yang scope-nya isolate),
 - batas memori container, dengan hitungan 256 MiB per isolate (patokan
   kasar, bukan jaminan bahwa semuanya muat),
 - jumlah isolate yang dijalankan Dart VM pada saat yang sama (flag di
@@ -91,14 +101,36 @@ proses `APP_PROCESSES`, dan ditahan pada
 Setiap proses tetap mendapat paling sedikit satu isolate HTTP, juga bila
 prosesnya lebih banyak daripada prosesor atau batas memorinya kecil. Selain
 itu, `auto` tidak pernah menjalankan lebih dari itu (`auto:MAX` hanya
-menurunkannya): tulis angka bila Anda ingin lebih. Default tetap `1`.
-Server mencatat pilihannya beserta alasannya; `dartisan doctor`
+menurunkannya): tulis angka bila Anda ingin lebih.
+Server mencatat pilihannya beserta alasannya, dan menyebut `(the default)`
+bila `APP_ISOLATES` tidak diisi; `dartisan doctor`
 menampilkan baris yang sama untuk environment dan `DART_VM_OPTIONS` yang
 dibacanya, tanpa opsi yang diberikan ke `serve`:
 
 ```text
 APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
+APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=memory keeps its state in each isolate). Database pool: 10 each, 10 connections at most.
 ```
+
+`memory` adalah `CACHE_STORE` bawaan, dan itu pula yang ditulis
+`dartisan new`, sehingga aplikasi tetap memakai satu isolate sampai
+cache-nya dipindahkan: di satu mesin `CACHE_STORE=process` (nilai
+berpindah antar-isolate sebagai JSON, dan penyimpanan ini menyimpan
+`CACHE_PROCESS_MAX_ENTRIES` entri), di beberapa mesin penyimpanan
+`database` atau Redis. Angka adalah cara keluarnya: `APP_ISOLATES=1`
+mempertahankan satu isolate, dan angka apa pun menjalankan sebanyak itu,
+dengan warning atau penolakan yang diberikan penyimpanan-penyimpanan di
+atas. `serve --isolates=N` menang atas keduanya, dan `serve --watch`
+menjalankan satu isolate. Command konsol membaca `APP_ISOLATES` yang tidak
+diisi sebagai 1.
+
+Penyimpanan yang baru terlihat setelah aplikasi di-boot (yang didaftarkan
+provider, atau penyimpanan `withCacheStore` yang namanya sama dengan
+penyimpanan bawaan) diperiksa sesudah boot: server, juga
+`dartisan doctor`, lalu mem-boot aplikasi sekali lagi dengan jumlah yang
+ditahan pada 1 untuknya. Penyimpanan sesi `memory` dari daravel_mcp
+(`MCP_SESSION_STORE`) tidak ditahan: ia memberi warning, sama seperti
+dengan angka.
 
 `auto` hanya membaca environment, sesudah `.env` diekspansi: `DB_*`,
 `HASH_CONCURRENCY`, `SERVER_EMBED_*` dan opsi `serve`, `APP_PROCESSES`,
@@ -139,10 +171,10 @@ isolate HTTP alih-alih 7, tetapi endpoint yang banyak
   sekitar 5 ms pada keduanya; dengan flag di atas, 10 ms).
 - Memori bertambah bersama jumlah isolate, karena itulah batas memori
   container ikut menahan jumlahnya.
-- State yang disimpan di setiap isolate terbagi di antara isolate. Dengan
-  penyimpanan cache `memory` (default) atau `CACHE_LIMITER` di memori,
-  server dengan beberapa isolate memberi warning saat start dan
-  `dartisan doctor` mencatatnya: nilai yang di-cache di satu isolate tidak
+- State yang disimpan di setiap isolate terbagi di antara isolate. Karena
+  itulah `auto` ditahan pada 1 dengan penyimpanan cache `memory` (default)
+  atau `CACHE_LIMITER` di memori. Dengan angka di atas 1, server memberi
+  warning saat start dan `dartisan doctor` mencatatnya: nilai yang di-cache di satu isolate tidak
   terlihat oleh isolate lain, dua isolate bisa memegang `Cache.lock()` yang
   sama, dan rate limit yang dihitung di setiap isolate meloloskan klien
   sampai N kali batasnya. Dalam satu proses, pakai `CACHE_STORE=process` dan biarkan
@@ -208,7 +240,7 @@ MariaDB). `dartisan doctor` menghitung hasil kali satu instance untuk
 PostgreSQL, MySQL, dan MariaDB, membandingkannya dengan `max_connections`
 server, dan memberi warning di atas 80%.
 
-Dengan `APP_ISOLATES=auto`, `DB_POOL_SIZE` yang kosong disesuaikan untuk
+Dengan `APP_ISOLATES=auto` (atau tidak diisi), `DB_POOL_SIZE` yang kosong disesuaikan untuk
 isolate-isolate itu (kecuali koneksi default adalah SQLite): sekitar 40
 koneksi dibagi oleh setiap isolate yang memegang pool, 5 sampai 10 per
 isolate, jadi lebih dari 40 mulai 9 isolate seperti itu, yang disebutkan

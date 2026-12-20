@@ -27,6 +27,7 @@ int reportingCalls = 0;
 Future<Application> booted(
   Map<String, String> env, {
   bool server = false,
+  bool sharedCache = true,
   ApplicationBuilder Function(ApplicationBuilder builder)? configure,
 }) async {
   final builder = Application.configure(basePath: Directory.systemTemp.path)
@@ -34,6 +35,8 @@ Future<Application> booted(
         'APP_ENV': 'testing',
         'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
         'DB_CONNECTION': 'pgsql',
+        // Shared by the isolates: auto is not held to 1 for it.
+        if (sharedCache) 'CACHE_STORE': 'process',
         ...env,
       });
   final app = (configure?.call(builder) ?? builder).create();
@@ -507,6 +510,163 @@ void main() {
       final app = await booted({'APP_ISOLATES': '3'}, server: true);
       expect(app.serverSizing, isNull);
       expect(poolOf(app), 10);
+    });
+
+    group('APP_ISOLATES unset is auto:', () {
+      for (final value in [null, '']) {
+        test('"$value"', () async {
+          final app = await booted({'APP_ISOLATES': ?value}, server: true);
+          final plan = expected(isolates: value);
+          expect(app.env.integer('APP_ISOLATES'), plan.isolates);
+          expect(app.env.integer('APP_ISOLATES'), _envIsolates());
+          expect(poolOf(app), plan.pool);
+          expect(app.serverSizing?.isolatesByDefault, isTrue);
+          expect(
+            app.describeServerSizing(),
+            startsWith('APP_ISOLATES=auto (the default): '),
+          );
+        });
+      }
+
+      test('APP_ISOLATES=1 is the opt-out', () async {
+        final app = await booted({'APP_ISOLATES': '1'}, server: true);
+        expect(app.env.integer('APP_ISOLATES'), 1);
+        expect(app.serverSizing, isNull);
+        expect(poolOf(app), 10);
+      });
+
+      test('a command leaves it unset', () async {
+        final app = await booted(const {});
+        expect(app.env.maybeString('APP_ISOLATES'), isNull);
+        expect(app.serverSizing, isNull);
+        expect(app.config.section<HashConfig>().serverIsolates, 1);
+      });
+    });
+
+    group('held to 1 by state kept in each isolate, written or by '
+        'default:', () {
+      for (final (env, setting) in [
+        (const {'CACHE_STORE': 'memory'}, 'CACHE_STORE=memory'),
+        (const {'CACHE_STORE': 'array'}, 'CACHE_STORE=memory'),
+        (const {'CACHE_LIMITER': 'memory'}, 'CACHE_LIMITER=memory'),
+        (const {'CACHE_LIMITER': 'array'}, 'CACHE_LIMITER=array'),
+        (const {'QUEUE_CONNECTION': 'memory'}, 'QUEUE_CONNECTION=memory'),
+        (
+          const {'QUEUE_UNIQUE_LOCK_STORE': 'memory'},
+          'QUEUE_UNIQUE_LOCK_STORE=memory',
+        ),
+      ]) {
+        for (final isolates in [null, 'auto']) {
+          test('$setting, APP_ISOLATES=${isolates ?? 'unset'}', () async {
+            final app = await booted({
+              ...env,
+              'APP_ISOLATES': ?isolates,
+            }, server: true);
+            expect(app.env.integer('APP_ISOLATES'), 1);
+            expect(app.serverSizing!.heldBy, SizingLimit.isolateState);
+            expect(app.serverSizing!.isolateState, [setting]);
+            expect(
+              app.describeServerSizing(),
+              contains(
+                '1 HTTP isolate ($setting keeps its state in each '
+                'isolate)',
+              ),
+            );
+          });
+        }
+      }
+
+      test('CACHE_STORE unset is the memory store', () async {
+        final app = await booted(const {}, server: true, sharedCache: false);
+        expect(app.env.integer('APP_ISOLATES'), 1);
+        expect(app.serverSizing!.isolateState, ['CACHE_STORE=memory']);
+        expect(
+          app.describeServerSizing(),
+          'APP_ISOLATES=auto (the default): 1 HTTP isolate '
+          '(CACHE_STORE=memory keeps its state in each isolate). Database '
+          'pool: 10 each, 10 connections at most.',
+        );
+      });
+
+      test('not for a number: the server warns or refuses as before', () async {
+        final app = await booted({
+          'APP_ISOLATES': '3',
+          'CACHE_STORE': 'memory',
+        }, server: true);
+        expect(app.env.integer('APP_ISOLATES'), 3);
+      });
+
+      test('not for stores shared by the isolates', () async {
+        final app = await booted({
+          'CACHE_STORE': 'file',
+          'CACHE_LIMITER': 'process',
+          'QUEUE_CONNECTION': 'sync',
+          'QUEUE_UNIQUE_LOCK_STORE': 'process',
+        }, server: true);
+        expect(app.env.integer('APP_ISOLATES'), _envIsolates());
+      });
+
+      test('a store of withCacheStore named memory is not the memory '
+          'store', () async {
+        final app = await booted(
+          {'CACHE_STORE': 'memory'},
+          server: true,
+          configure: (builder) => builder.withCacheStore(
+            'memory',
+            (c) => FileStore(Directory.systemTemp.path),
+          ),
+        );
+        expect(app.env.integer('APP_ISOLATES'), _envIsolates());
+        expect(app.isolateScopedSettings(), isEmpty);
+      });
+
+      test('a store of one isolate that only the booted application shows: '
+          'named after boot, held when booted again with it', () async {
+        ApplicationBuilder local(ApplicationBuilder builder) =>
+            builder.withCacheStore('local', (c) => MemoryStore());
+        final first = await booted(
+          {'CACHE_STORE': 'local'},
+          server: true,
+          configure: local,
+        );
+        expect(first.env.integer('APP_ISOLATES'), _envIsolates());
+        expect(first.isolateScopedSettings(), ['CACHE_STORE=local']);
+        final again =
+            local(
+                Application.configure(basePath: Directory.systemTemp.path)
+                    .withEnv({
+                      'APP_ENV': 'testing',
+                      'DB_CONNECTION': 'pgsql',
+                      'CACHE_STORE': 'local',
+                    }),
+              ).create()
+              ..sizeForServing()
+              ..holdIsolatesFor(first.isolateScopedSettings());
+        await again.boot();
+        addTearDown(again.shutdown);
+        expect(again.env.integer('APP_ISOLATES'), 1);
+        expect(again.serverSizing!.isolateState, ['CACHE_STORE=local']);
+      });
+
+      test('a queue connection of one isolate that only the booted '
+          'application shows is named', () async {
+        final app = await booted(
+          {'QUEUE_CONNECTION': 'local', 'QUEUE_UNIQUE_LOCK_STORE': 'near'},
+          server: true,
+          configure: (builder) => builder
+              .withQueueDriver('local', (c) => MemoryQueue())
+              .withCacheStore('near', (c) => MemoryStore()),
+        );
+        expect(app.isolateScopedSettings(), [
+          'QUEUE_CONNECTION=local',
+          'QUEUE_UNIQUE_LOCK_STORE=near',
+        ]);
+      });
+
+      test('holdIsolatesFor after boot is a StateError', () async {
+        final app = await booted(const {});
+        expect(() => app.holdIsolatesFor(const ['x']), throwsStateError);
+      });
     });
   });
 

@@ -10,10 +10,13 @@ numbers. Measure on your own hardware before settling on any of them
 
 `APP_ISOLATES=N` runs a supervisor and N worker isolates on one port. Each
 worker has its own event loop, so a worker uses at most one core; one
-isolate leaves the other cores idle.
+isolate leaves the other cores idle. Unset, `APP_ISOLATES` is
+[`auto`](#app_isolatesauto): one isolate per usable processor, held to 1
+where the configuration only works in one isolate.
 
 - Start with one isolate per core (or vCPU) the server may use, and measure.
-  `dartisan doctor` notes `APP_ISOLATES=1: you are using 1 of N cores`.
+  `dartisan doctor` notes `APP_ISOLATES=1: you are using 1 of N cores`
+  when you set 1 yourself.
 - On a container platform the number of cores is the container's CPU
   limit, not the host's: two vCPUs means `APP_ISOLATES=2`. On Linux the
   defaults that depend on the processors (`HASH_CONCURRENCY`,
@@ -71,11 +74,16 @@ isolate leaves the other cores idle.
 
 ### `APP_ISOLATES=auto`
 
-`APP_ISOLATES=auto` lets the server choose the number when it starts: one
-HTTP isolate for each usable processor, shared by the processes of
-`APP_PROCESSES`, and held to
+`APP_ISOLATES=auto`, and an unset (or empty) `APP_ISOLATES`, lets the
+server choose the number when it starts: one HTTP isolate for each usable
+processor, shared by the processes of `APP_PROCESSES`, and held to
 
 - 1 with SQLite (one isolate writes),
+- 1 with state that several isolates would split: `QUEUE_CONNECTION=memory`
+  (jobs), `QUEUE_UNIQUE_LOCK_STORE=memory` (unique-job locks), and a
+  `CACHE_STORE` or `CACHE_LIMITER` whose store keeps its state in each
+  isolate (`memory`, `array`, or a store of `withCacheStore` whose scope is
+  the isolate),
 - the memory limit of the container, counting 256 MiB for each isolate (a
   rule of thumb, not a promise that they fit),
 - the isolates the Dart VM runs at a time (the flags of `DART_VM_OPTIONS`,
@@ -85,13 +93,30 @@ HTTP isolate for each usable processor, shared by the processes of
 Each process still gets at least one HTTP isolate, even with more
 processes than processors or a small memory limit. Otherwise `auto` never
 starts more than that (`auto:MAX` only lowers it): write a number to get
-more. The default stays `1`. The server logs what it chose
-and why; `dartisan doctor` shows the same line for its environment and
+more. The server logs what it chose
+and why, and says `(the default)` when `APP_ISOLATES` is unset;
+`dartisan doctor` shows the same line for its environment and
 `DART_VM_OPTIONS`, without the options given to `serve`:
 
 ```text
 APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
+APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=memory keeps its state in each isolate). Database pool: 10 each, 10 connections at most.
 ```
+
+`memory` is the default `CACHE_STORE`, and the one `dartisan new` writes,
+so an application keeps one isolate until it moves its cache: on one
+machine `CACHE_STORE=process` (values cross between isolates as JSON, and
+the store keeps `CACHE_PROCESS_MAX_ENTRIES`), on several the `database` or
+Redis store. A number is the opt-out: `APP_ISOLATES=1` keeps one isolate,
+and any number runs that many, with the warning or refusal the stores above
+give it. `serve --isolates=N` wins over both, and `serve --watch` runs one
+isolate. A console command reads an unset `APP_ISOLATES` as 1.
+
+A store that only the booted application shows (one a provider registers,
+or one of `withCacheStore` named like a built-in) is seen after boot: the
+server, and `dartisan doctor`, then boot the application again, held to 1
+for it. The `memory` session store of daravel_mcp (`MCP_SESSION_STORE`) is
+not held: it warns, as with a number.
 
 `auto` reads the environment only, after `.env` is expanded: `DB_*`,
 `HASH_CONCURRENCY`, `SERVER_EMBED_*` and the options of `serve`,
@@ -131,12 +156,12 @@ isolates instead of 7, but
   either way; with the flag above, 10 ms).
 - Memory grows with the isolates, which is why the memory limit of the
   container holds the number.
-- State kept in each isolate is split between them. With the `memory`
-  cache store (the default) or a `CACHE_LIMITER` in memory, a server with
-  several isolates warns when it starts and `dartisan doctor` notes it: a
-  value cached in one isolate is not seen by another, two of them can hold
-  the same `Cache.lock()`, and a rate limit counted in each lets a client
-  make up to N times its limit. In one process, use `CACHE_STORE=process` and leave
+- State kept in each isolate is split between them. That is why `auto`
+  holds to 1 with the `memory` cache store (the default) or a
+  `CACHE_LIMITER` in memory. With a number above 1, a server warns when it
+  starts and `dartisan doctor` notes it: a value cached in one isolate is
+  not seen by another, two of them can hold the same `Cache.lock()`, and a
+  rate limit counted in each lets a client make up to N times its limit. In one process, use `CACHE_STORE=process` and leave
   `CACHE_LIMITER` unset (the coordinator counts for every isolate); with
   several processes or machines, use the `database` or Redis store for
   both.
@@ -198,7 +223,7 @@ MariaDB). `dartisan doctor` computes one instance's product for
 PostgreSQL, MySQL and MariaDB, compares it with the server's
 `max_connections` and warns above 80%.
 
-With `APP_ISOLATES=auto`, an unset `DB_POOL_SIZE` is sized for those
+With `APP_ISOLATES=auto` (or unset), an unset `DB_POOL_SIZE` is sized for those
 isolates (unless the default connection is SQLite): about 40 connections
 shared by every isolate that holds a pool, 5 to 10 each, so more than 40
 from 9 such isolates, which the start line and `dartisan doctor` say.

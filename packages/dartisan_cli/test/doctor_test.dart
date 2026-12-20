@@ -243,6 +243,76 @@ void main() {
     expect(sizing(await diagnose({'APP_ISOLATES': '2'})), isNull);
   });
 
+  group('APP_ISOLATES unset is auto:', () {
+    DoctorCheck? sizing(List<DoctorCheck> checks) => [
+      for (final c in checks)
+        if (c.title == 'What a server starts with') c,
+    ].firstOrNull;
+
+    test('the start line says it is the default, and the note of one isolate '
+        'is not made', () async {
+      final checks = await diagnose(const {});
+      expect(
+        sizing(checks)?.detail,
+        'APP_ISOLATES=auto (the default): 1 HTTP isolate (SQLite: one '
+        'isolate writes).',
+      );
+      expect(notices(checks), isNot(contains(startsWith('APP_ISOLATES=1'))));
+    });
+
+    test(
+      'a store of one isolate that only the booted application shows: '
+      'held as a server holds it',
+      () async {
+        final checks = await inProject(
+          () => DoctorCommand(
+            () => Application.configure(basePath: root.path)
+                .withEnv({
+                  'APP_ENV': 'local',
+                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_PORT': '0',
+                  'DB_CONNECTION': 'pgsql',
+                  'DB_HOST': '127.0.0.1',
+                  'DB_PORT': '1',
+                  'CACHE_STORE': 'local',
+                })
+                .withCacheStore('local', (c) => MemoryStore())
+                .create(),
+          ).diagnose(),
+        );
+        expect(
+          sizing(checks)?.detail,
+          'APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=local '
+          'keeps its state in each isolate). Database pool: 10 each, 10 '
+          'connections at most.',
+        );
+        expect(
+          notices(checks),
+          contains(
+            'Connection pool: 10 × 1 isolates = 10 per instance '
+            '(max_connections check skipped)',
+          ),
+        );
+        expect(
+          notices(checks),
+          isNot(contains(startsWith('CACHE_STORE=local kept in each'))),
+        );
+      },
+      skip:
+          planServerSizing(
+                isolates: null,
+                pool: null,
+                server: true,
+                processors: usableProcessors,
+                memory: usableMemory,
+                budget: isolateRunBudget(),
+              ).isolates ==
+              1
+          ? 'auto is one isolate here anyway'
+          : null,
+    );
+  });
+
   test('DB_POOL_SIZE=auto: the pool the server sizes', () async {
     final checks = await diagnose({
       'DB_CONNECTION': 'pgsql',

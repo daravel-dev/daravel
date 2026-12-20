@@ -77,6 +77,9 @@ Application createApp() {
           'DARAVEL_PROCESS_OVERRIDES': '',
         },
       })
+      // A store of one isolate that only the booted application shows
+      // (CACHE_STORE=local in the environment).
+      .withCacheStore('local', (c) => MemoryStore())
       // Logs APP_ISOLATES and the pool of the default connection of its
       // application.
       .withEmbeddedWorker('probe', (app, control) async {

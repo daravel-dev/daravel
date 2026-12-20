@@ -267,6 +267,99 @@ final class Application {
   bool _sizesServer = false;
   List<String>? _sizingVmArguments;
 
+  /// Holds `APP_ISOLATES=auto` (and an unset one, for a server) to 1
+  /// for [settings] (`CACHE_STORE=local`), as for those the environment
+  /// names: settings whose store or queue keeps its state in each isolate,
+  /// which only a booted application shows ([isolateScopedSettings]).
+  /// [serveWith] and `dartisan doctor` boot a fresh application with them
+  /// when the first one chose more than one HTTP isolate. Throws a
+  /// [StateError] once [boot] was called.
+  void holdIsolatesFor(Iterable<String> settings) {
+    if (_booting != null) {
+      throw StateError(
+        'holdIsolatesFor() must be called before boot(): the environment '
+        'is read once, when the application boots.',
+      );
+    }
+    _heldFor = {..._heldFor, ...settings}.toList();
+  }
+
+  List<String> _heldFor = const [];
+
+  /// The settings among `CACHE_STORE`, `CACHE_LIMITER`, `QUEUE_CONNECTION`
+  /// and `QUEUE_UNIQUE_LOCK_STORE` whose store or queue keeps its state in
+  /// each isolate, as the [StateScope] of what they name says once booted
+  /// (`CACHE_STORE=memory`, or a store of
+  /// [ApplicationBuilder.withCacheStore] whose scope is the isolate). Each
+  /// is held to one isolate by `APP_ISOLATES=auto`: the environment shows
+  /// the built-in stores before boot, and [holdIsolatesFor] the others.
+  /// A store or connection that cannot be built is not named.
+  List<String> isolateScopedSettings() {
+    final queue = config.section<QueueConfig>();
+    bool isolate(StateScope? Function() scope) {
+      try {
+        return scope() == StateScope.isolate;
+      } on Object {
+        return false;
+      }
+    }
+
+    return [
+      for (final kept in isolateLocalState(2)) kept.setting,
+      if (isolate(() {
+        final driver = container.make<QueueManager>().connection(
+          queue.defaultConnection,
+        );
+        return driver is SyncQueue ? null : driver.scope;
+      }))
+        'QUEUE_CONNECTION=${queue.defaultConnection}',
+      if (isolate(
+        () => container.make<CacheManager>().store(queue.uniqueLockStore).scope,
+      ))
+        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
+    ];
+  }
+
+  /// The settings of [read] whose built-in store or queue keeps its state
+  /// in each isolate (`memory`, `array`), before boot: a name that
+  /// [ApplicationBuilder.withCacheStore] or
+  /// [ApplicationBuilder.withQueueDriver] registers is not the built-in
+  /// one, and [isolateScopedSettings] sees it once booted. A value that
+  /// cannot be read names nothing; the configuration refuses it after
+  /// this.
+  List<String> _isolateScopedInEnv(Env read) {
+    final CacheConfig cache;
+    final QueueConfig queue;
+    try {
+      cache = CacheConfig.fromEnv(read);
+      queue = QueueConfig.fromEnv(read);
+    } on Object {
+      return const [];
+    }
+    final stores = _builder._cacheStores.keys.toSet();
+    // `array` is the memory store unless a store has that name.
+    bool memory(String name) {
+      final resolved =
+          name == CacheManager.arrayStore &&
+              !stores.contains(CacheManager.arrayStore)
+          ? 'memory'
+          : name;
+      return resolved == 'memory' && !stores.contains('memory');
+    }
+
+    final limiter = cache.limiter;
+    return [
+      if (memory(cache.defaultStore)) 'CACHE_STORE=${cache.defaultStore}',
+      // `process` is the coordinator's, whatever store has that name.
+      if (limiter != null && memory(limiter)) 'CACHE_LIMITER=$limiter',
+      if (queue.defaultConnection == 'memory' &&
+          !_builder._queueDrivers.containsKey('memory'))
+        'QUEUE_CONNECTION=memory',
+      if (memory(queue.uniqueLockStore))
+        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
+    ];
+  }
+
   /// Whether `HTTP_MAX_CONCURRENCY` reads [value]: bounds as the parent
   /// checks them.
   static bool _concurrencyReads(String value) {
@@ -417,7 +510,9 @@ final class Application {
         value?.trim().toLowerCase().startsWith('auto') ?? false;
     final isolates = env.maybeString('APP_ISOLATES');
     final pool = env.maybeString('DB_POOL_SIZE');
-    if (!auto(isolates) && !auto(pool)) {
+    // A server reads an unset APP_ISOLATES as auto.
+    final unset = isolates?.trim().isEmpty ?? true;
+    if (!auto(isolates) && !(unset && _sizesServer) && !auto(pool)) {
       return null;
     }
     // Neither reads a number from `auto`.
@@ -448,6 +543,7 @@ final class Application {
       urlPool:
           url.isNotEmpty &&
           (Uri.tryParse(url)?.queryParameters.containsKey('pool') ?? false),
+      isolateState: {..._isolateScopedInEnv(read), ..._heldFor}.toList(),
     );
   }
 
@@ -2119,7 +2215,7 @@ final class Application {
     }
     concurrency?.checkBounds('concurrency');
     final guard = ServeGuard();
-    final probe = guard.create(factory);
+    var probe = guard.create(factory);
     // Command-line flags: the config checks at boot see the embedded
     // workers too, not only the environment's, and the default of
     // HASH_CONCURRENCY counts the isolates the server runs (the Supervisor
@@ -2140,6 +2236,24 @@ final class Application {
     }
     probe.sizeForServing();
     await probe._bootGuarded(guard);
+    // APP_ISOLATES=auto chose several isolates, and the booted application
+    // shows a store or queue of one isolate the environment did not (one
+    // of withCacheStore or a provider): boot a fresh one, held to 1 for
+    // it, with what it sizes (the pool, hashing) for that one isolate.
+    if ((probe.serverSizing?.isolates ?? 0) > 1) {
+      final missed = probe.isolateScopedSettings();
+      if (missed.isNotEmpty) {
+        await probe.shutdown();
+        probe = guard.create(factory);
+        if (flags.isNotEmpty) {
+          probe.overrideEnv(flags);
+        }
+        probe
+          ..sizeForServing()
+          ..holdIsolatesFor(missed);
+        await probe._bootGuarded(guard);
+      }
+    }
     probe.ensureAppKey();
     // The numbers APP_ISOLATES=auto and DB_POOL_SIZE=auto stand for: every
     // isolate and process of the server is handed them, rather than
@@ -2252,10 +2366,13 @@ final class Application {
     for (final kept in probe.isolateLocalState(options.isolates)) {
       probe.logger.warning(kept.advice);
     }
-    final sizing = isolateSizingAdvice(
-      production: probe.config.section<AppConfig>().isProduction,
-      isolates: options.isolates,
-    );
+    // What auto chose is said in its line, with why.
+    final sizing = sized?.isolates != null
+        ? null
+        : isolateSizingAdvice(
+            production: probe.config.section<AppConfig>().isProduction,
+            isolates: options.isolates,
+          );
     if (sizing != null) {
       probe.logger.notice(sizing);
     }

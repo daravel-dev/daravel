@@ -513,7 +513,7 @@ final class DoctorCommand extends DaravelCommand {
       }
     }
 
-    final app = createApp();
+    var app = createApp();
     if (root != null &&
         besideExecutable &&
         !_sameDirectory(app.basePath, root)) {
@@ -536,6 +536,19 @@ final class DoctorCommand extends DaravelCommand {
     app.sizeForServing(vmArguments: vmOptions(dartVmOptions));
     try {
       await app.boot();
+      // As serve does: APP_ISOLATES=auto chose several isolates, and the
+      // booted application shows a store of one isolate the environment
+      // did not. A fresh one, held to 1 for it.
+      if ((app.serverSizing?.isolates ?? 0) > 1) {
+        final missed = app.isolateScopedSettings();
+        if (missed.isNotEmpty) {
+          await app.shutdown();
+          app = createApp()
+            ..sizeForServing(vmArguments: vmOptions(dartVmOptions))
+            ..holdIsolatesFor(missed);
+          await app.boot();
+        }
+      }
     } catch (error) {
       checks.add(DoctorCheck(CheckStatus.error, 'Application boot', '$error'));
       return checks;
@@ -830,7 +843,11 @@ final class DoctorCommand extends DaravelCommand {
       }
     }
     final cores = usableProcessors;
-    if (serve != null && serve.isolates == 1 && cores > 1) {
+    // What auto chose is said in its line, with why.
+    if (serve != null &&
+        serve.isolates == 1 &&
+        cores > 1 &&
+        app.serverSizing?.isolates == null) {
       checks.add(
         DoctorCheck(
           CheckStatus.notice,
