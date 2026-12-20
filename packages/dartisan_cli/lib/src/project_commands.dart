@@ -13,6 +13,7 @@ import 'address_in_use.dart';
 import 'bundle_include.dart';
 import 'names_sync.dart';
 import 'region_format.dart';
+import 'runner_environment.dart' show mcpBuildLockVariable;
 
 /// Sets `KEY=value` in a `.env` file body (replacing or appending).
 String setEnvValue(String content, String key, String value) {
@@ -1942,6 +1943,7 @@ void removeBundledSqlite(String bundle) {
 /// reads them; empty without `SERVER_EMBED_QUEUE`, and when `serve`
 /// refuses its settings (it does not start, so nothing is embedded; doctor
 /// reports the refusal itself).
+@visibleForTesting
 List<String> embeddedQueueNames(Env env, QueueConfig queue) =>
     (_serveOptionsOf(env).$1?.embedQueue ?? false)
     ? _embedQueueList(env, queue)
@@ -1982,6 +1984,7 @@ String _spanOf(Duration duration) {
 /// Empty for other drivers. With [reachable] false (doctor could not reach
 /// the database) or a jobs table that cannot be read, one notice says the
 /// check was skipped.
+@visibleForTesting
 Future<List<DoctorCheck>> waitingJobsChecks(
   Application app, {
   Duration waiting = const Duration(minutes: 5),
