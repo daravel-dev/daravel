@@ -28,6 +28,8 @@ import '../../daravel/test/database/pagination_cursor_values_test.dart'
 import '../../daravel/test/database/statement_stacking_test.dart'
     show statementStackingTests;
 import '../../daravel/test/database/transaction_concurrency_test.dart';
+import '../../daravel/test/database/transaction_level_test.dart'
+    show transactionLevelTests;
 import '../../daravel/test/database/transaction_timeout_test.dart'
     show transactionTimeoutTests;
 import '../../daravel/test/database/where_like_test.dart' show whereLikeTests;
@@ -71,6 +73,7 @@ void main() {
   );
   group('transaction concurrency', () => transactionConcurrencyTests(open));
   group('transaction timeout', () => transactionTimeoutTests(open));
+  group('transaction level (#532)', () => transactionLevelTests(open));
   group('cache store concurrency', () => cacheStoreConcurrencyTests(open));
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));
   group('cache lock insert (LK-1)', () => cacheLockInsertTests(open));

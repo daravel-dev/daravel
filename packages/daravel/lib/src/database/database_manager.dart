@@ -65,6 +65,9 @@ final class DatabaseManager {
   /// Zone key of the active transaction level (its lock and executor).
   static const Symbol _scopeKey = #daravel.txScope;
 
+  /// Zone key of the transaction [rollbackAfter] opened (the test's).
+  static const Symbol _baselineScopeKey = #daravel.txBaselineScope;
+
   /// The connections it manages.
   final DatabaseConfig config;
   final Logger? _logger;
@@ -335,6 +338,36 @@ final class DatabaseManager {
 
   /// Current savepoint depth (0 outside, 1 in the outer transaction).
   int get transactionDepth => Zone.current[depthKey] as int? ?? 0;
+
+  /// How many transaction levels are open on [connection] (the default
+  /// connection when `null`) in the current zone: 0 outside, 1 in a
+  /// transaction, one more for each savepoint inside it (Laravel's
+  /// `DB::transactionLevel()`). As in Laravel, the transaction of
+  /// [rollbackAfter] (refreshDatabase's) counts:
+  /// [applicationTransactionLevel] leaves it out.
+  int transactionLevel({String? connection}) =>
+      _activeScope(connection) == null ? 0 : transactionDepth;
+
+  /// [transactionLevel] without the transaction of [rollbackAfter]: 0 in
+  /// the body of a refreshDatabase test, 1 inside its first [transaction].
+  /// Outside such a wrapper, the same as [transactionLevel]. For code that
+  /// must own its transaction and checks it is not a savepoint of a
+  /// caller's ([inApplicationTransaction]).
+  int applicationTransactionLevel({String? connection}) {
+    final level = transactionLevel(connection: connection);
+    final baseline = Zone.current[_baselineScopeKey];
+    return level > 0 &&
+            baseline is _TransactionScope &&
+            identical(baseline.owner, this) &&
+            baseline.connectionName == (connection ?? config.defaultConnection)
+        ? level - 1
+        : level;
+  }
+
+  /// Whether a transaction of the application is open on the default
+  /// connection: [inTransaction] without the transaction of
+  /// [rollbackAfter], false in the body of a refreshDatabase test.
+  bool get inApplicationTransaction => applicationTransactionLevel() > 0;
 
   /// Dialect of [name] (or the default connection) without connecting.
   SqlDialect dialectOf([String? name]) {
@@ -801,7 +834,9 @@ final class DatabaseManager {
   /// Runs [body] in a transaction that is always rolled back (Laravel
   /// `RefreshDatabase`). Application transactions inside become savepoints
   /// and their after-commit callbacks fire when they "commit", as they
-  /// would without the wrapper.
+  /// would without the wrapper. [inTransaction] and [transactionLevel]
+  /// count this transaction; [inApplicationTransaction] and
+  /// [applicationTransactionLevel] do not.
   Future<T> rollbackAfter<T>(
     Future<T> Function() body, {
     String? connection,
@@ -827,6 +862,7 @@ final class DatabaseManager {
             depthKey: 1,
             afterCommitKey: baseline,
             baselineKey: baseline,
+            _baselineScopeKey: scope,
           },
         ).whenComplete(scope.close);
       });

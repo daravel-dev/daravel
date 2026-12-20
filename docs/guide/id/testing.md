@@ -1,4 +1,4 @@
-<!-- source: testing.md sha256:3b8fd876e560 -->
+<!-- source: testing.md sha256:61b303bff671 -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -29,7 +29,10 @@
   (`assertAuthenticated`, `assertGuest`).
 - `refreshDatabase(() => createApp(...))` menjalankan setiap test di dalam
   transaksi yang di-rollback (`RefreshDatabase` dari Laravel); `assertDatabaseHas` /
-  `assertDatabaseMissing` / `assertDatabaseCount`.
+  `assertDatabaseMissing` / `assertDatabaseCount`. `DB.inTransaction` dan
+  `DB.transactionLevel()` menghitung transaksi itu, seperti di Laravel;
+  `DB.inApplicationTransaction` dan `DB.applicationTransactionLevel()`
+  tidak ([Database](database.md#query)).
 - Fake: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, dengan
   `assertDispatched`, `assertPushed`, ...
 - Waktu: `freezeTime()`, `travel(duration)`, `travelTo(time)`; waktu domain

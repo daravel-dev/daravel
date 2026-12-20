@@ -893,6 +893,22 @@ after-commit callbacks (`App.make<DatabaseManager>().afterCommit(...)`, used
 by queued jobs and `Event.dispatchAfterCommit`) run only when the outer
 transaction commits.
 
+`DB.transactionLevel()` says how many levels are open (Laravel's
+`DB::transactionLevel()`: 0 outside, 1 in a transaction, one more per
+savepoint). As in Laravel, it counts the transaction `refreshDatabase` runs
+each test in, and so does `DB.inTransaction`.
+`DB.applicationTransactionLevel()` and `DB.inApplicationTransaction` leave
+that transaction out: 0 and false in a test body, as in production. Code
+that must own its transaction, and not become a savepoint of a caller's
+(where `attempts:` does not retry), can guard on them and be tested both
+ways:
+
+```dart
+if (DB.inApplicationTransaction) {
+  throw StateError('reserve must not run inside a transaction');
+}
+```
+
 Dart can run several things at once inside one transaction, which PHP
 cannot, so two rules keep it safe:
 

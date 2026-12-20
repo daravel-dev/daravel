@@ -373,6 +373,7 @@ sections:
       - { php: "DB::statement($sql)", dart: "await DB.statement(sql)", symbol: DB.statement, async: true }
       - { php: "DB::unprepared($sql)", dart: "await DB.unprepared(sql)", symbol: DB.unprepared, async: true, note: "The only call that runs several statements; select, statement and insertGetId refuse a second one on every driver. Laravel on SQLite runs the first statement of a stack and drops the rest; Daravel refuses it." }
       - { php: "DB::transaction(fn)", dart: "await DB.transaction(() async {...})", symbol: DB.transaction, async: true }
+      - { php: "DB::transactionLevel()", dart: "DB.transactionLevel() / DB.applicationTransactionLevel()", symbol: DB.transactionLevel, note: "Counts refreshDatabase's transaction, as Laravel's counts RefreshDatabase's. applicationTransactionLevel() and DB.inApplicationTransaction leave it out (a Daravel addition), for a guard that must hold in tests too." }
       - { php: "DB::afterRollBack(fn)", dart: "DB.afterRollback(fn)", symbol: DB.afterRollback, note: "Runs when the active level rolls back and before a transaction(attempts:) retry; a released savepoint passes its callbacks to the level around it (Laravel drops them)." }
       - { php: "DB_CONNECTION=mysql / mariadb", dart: "withDatabaseDriver('mysql', MySqlDriver.fromConfig)", symbol: ApplicationBuilder.withDatabaseDriver, note: "package:daravel_mysql; registered by new projects." }
       - { php: "DB::connection('legacy')->table('orders')", dart: "DB.table('orders', connection: 'legacy')", symbol: DB.table }

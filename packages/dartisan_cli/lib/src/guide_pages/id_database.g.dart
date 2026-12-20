@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:ec8faecade6c -->
+    r"""<!-- source: database.md sha256:c948a7160648 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -927,6 +927,23 @@ Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
 callback after-commit (`App.make<DatabaseManager>().afterCommit(...)`, yang
 dipakai job di queue dan `Event.dispatchAfterCommit`) hanya berjalan saat
 transaksi terluar di-commit.
+
+`DB.transactionLevel()` menyebutkan berapa level yang sedang terbuka
+(`DB::transactionLevel()` dari Laravel: 0 di luar, 1 di dalam transaksi,
+bertambah satu untuk setiap savepoint). Seperti di Laravel, transaksi
+tempat `refreshDatabase` menjalankan setiap test ikut dihitung, begitu pula
+oleh `DB.inTransaction`. `DB.applicationTransactionLevel()` dan
+`DB.inApplicationTransaction` tidak menghitung transaksi itu: 0 dan false
+di dalam body test, sama seperti di production. Kode yang harus memiliki
+transaksinya sendiri, dan tidak boleh menjadi savepoint dari transaksi
+pemanggilnya (tempat `attempts:` tidak mengulang), bisa memeriksanya dan
+diuji dari kedua sisi:
+
+```dart
+if (DB.inApplicationTransaction) {
+  throw StateError('reserve must not run inside a transaction');
+}
+```
 
 Dart bisa menjalankan beberapa hal sekaligus di dalam satu transaksi, hal
 yang tidak bisa dilakukan PHP, jadi dua aturan menjaganya tetap aman:
