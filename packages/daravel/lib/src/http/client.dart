@@ -4,6 +4,10 @@ import 'dart:io' as io;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart';
+import 'package:mime/mime.dart';
+import 'package:path/path.dart' as p;
+
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/glob.dart';
@@ -55,6 +59,24 @@ abstract final class Http {
 
   /// A request sending its body as a form (`application/x-www-form-urlencoded`).
   static PendingRequest asForm() => request().asForm();
+
+  /// A `multipart/form-data` request carrying [contents] as the part
+  /// [name] (see [PendingRequest.attach]).
+  static PendingRequest attach(
+    String name,
+    Object contents, {
+    String? filename,
+    String? contentType,
+    int? length,
+    Map<String, String> headers = const {},
+  }) => request().attach(
+    name,
+    contents,
+    filename: filename,
+    contentType: contentType,
+    length: length,
+    headers: headers,
+  );
 
   /// A request that fails after [timeout].
   static PendingRequest timeout(Duration timeout) => request().timeout(timeout);
@@ -287,14 +309,22 @@ final class HttpClientFactory {
     _Sink? sink,
   ]) async {
     final fake = _fake;
+    final multipart = request._multipart;
     if (fake != null) {
+      // The fake records every part read, so tests can assert on them.
+      final recorded = multipart == null
+          ? request
+          : await multipart.recorded(request);
       return _fakeBody(
-        fake._answer(request, preventStray: _preventStray),
+        fake._answer(recorded, preventStray: _preventStray),
         request.url,
         maxBytes,
         sink,
       );
     }
+    // File lengths first: a file that cannot be read fails before a
+    // connection opens.
+    final bodyLength = await multipart?.length();
     final client = _client ??= _clientFactory()
       ..idleTimeout = const Duration(seconds: 5)
       ..connectionTimeout = connectTimeout
@@ -326,7 +356,12 @@ final class HttpClientFactory {
           outgoing.headers.add(key, item);
         }
       }
-      if (request.body.isNotEmpty) {
+      if (multipart != null) {
+        // Streamed part by part: addStream waits for the socket, so a file
+        // is never held in memory. Without every length, chunked.
+        outgoing.contentLength = bodyLength ?? -1;
+        await outgoing.addStream(multipart.body()).timeout(left());
+      } else if (request.body.isNotEmpty) {
         final bytes = utf8.encode(request.body);
         outgoing
           ..contentLength = bytes.length
@@ -368,6 +403,11 @@ final class HttpClientFactory {
         headers: headers,
         bodyBytes: bytes,
       );
+    } on _BodyError catch (error) {
+      // An attachment failed to read (or gave another length than it
+      // said): its own error, not a connection one.
+      outgoing?.abort();
+      Error.throwWithStackTrace(error.error, error.stackTrace);
     } on _SinkError catch (error) {
       // The disk or file failed: its own error, not a connection one.
       outgoing?.abort();
@@ -657,6 +697,92 @@ final class PendingRequest {
     return this;
   }
 
+  final List<_Attachment> _attachments = [];
+
+  static final RegExp _token = RegExp(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$");
+
+  /// Sends the request as `multipart/form-data` with [contents] as the
+  /// part [name], as Laravel's `attach()`: a `String` (UTF-8), bytes, a
+  /// `Stream<List<int>>` or a `File`. `form:` fields, or the entries of a
+  /// `json:` map, become text parts before the attachments (a nested map
+  /// or list as its JSON).
+  ///
+  /// The body is streamed: a file or stream is read as the connection
+  /// takes it, never held in memory. With every length known (a file's
+  /// own, a stream's [length]) the request has an exact `Content-Length`;
+  /// otherwise it is sent chunked. A stream that gives another length than
+  /// [length] fails with a [StateError]. A stream can be read once, so a
+  /// request with one is not retried; a file is read again on each try.
+  ///
+  /// [filename] defaults to a file's name; [contentType] to the type its
+  /// extension names (`application/octet-stream` when none does), and to
+  /// none for a part without a file name. [headers] are added to the
+  /// part. A header that would break the part (a line break, a bad name)
+  /// or that the part sets itself (`Content-Disposition`, `Content-Type`)
+  /// is an [ArgumentError]. In the part's headers only `"`, CR and LF of
+  /// [name] and [filename] are percent-encoded, as browsers do; the rest
+  /// goes as UTF-8.
+  PendingRequest attach(
+    String name,
+    Object contents, {
+    String? filename,
+    String? contentType,
+    int? length,
+    Map<String, String> headers = const {},
+  }) {
+    if (contents is! String &&
+        contents is! List<int> &&
+        contents is! Stream<List<int>> &&
+        contents is! io.File) {
+      throw ArgumentError.value(
+        contents,
+        'contents',
+        'A String, List<int>, Stream<List<int>> or File',
+      );
+    }
+    if (length != null && length < 0) {
+      throw RangeError.range(length, 0, null, 'length');
+    }
+    _checkHeaderValue(contentType, 'contentType');
+    for (final MapEntry(:key, :value) in headers.entries) {
+      if (!_token.hasMatch(key)) {
+        throw ArgumentError.value(key, 'headers', 'Not a header name');
+      }
+      final lower = key.toLowerCase();
+      if (lower == 'content-disposition' || lower == 'content-type') {
+        throw ArgumentError.value(
+          key,
+          'headers',
+          'Set by name, filename and contentType',
+        );
+      }
+      _checkHeaderValue(value, 'headers');
+    }
+    _attachments.add(
+      _Attachment(
+        name,
+        contents,
+        filename:
+            filename ??
+            (contents is io.File ? p.basename(contents.path) : null),
+        contentType: contentType,
+        length: length,
+        headers: Map.of(headers),
+      ),
+    );
+    return this;
+  }
+
+  static void _checkHeaderValue(String? value, String name) {
+    if (value != null && (value.contains('\r') || value.contains('\n'))) {
+      throw ArgumentError.value(
+        value,
+        name,
+        'A header value has no line break',
+      );
+    }
+  }
+
   /// Resolves relative URLs against [url].
   PendingRequest baseUrl(String url) {
     _baseUrl = url;
@@ -870,7 +996,9 @@ final class PendingRequest {
       final retryable =
           _retryWhen?.call(response, error) ??
           (error != null || response!.failed);
-      if (attempt >= _tries || !retryable) {
+      // A stream attachment was read by this try: it cannot be sent again.
+      final once = request._multipart?.oneShot ?? false;
+      if (attempt >= _tries || !retryable || once) {
         if (error != null) {
           Error.throwWithStackTrace(error, stackTrace!);
         }
@@ -915,6 +1043,45 @@ final class PendingRequest {
         headers.add(key, item);
       }
     }
+    if (_attachments.isNotEmpty) {
+      if (body != null) {
+        throw ArgumentError.value(
+          body,
+          'body',
+          'A request with attachments sends a multipart body: give its '
+              'fields in form: or a json: map',
+        );
+      }
+      if (json != null && json is! Map) {
+        throw ArgumentError.value(
+          json,
+          'json',
+          'A request with attachments takes a json: map, whose entries '
+              'become text parts',
+        );
+      }
+      final fields = <String, String>{
+        ...?form,
+        if (json is Map)
+          for (final MapEntry(:key, :value) in json.entries)
+            if (value != null)
+              '$key': value is Map || value is List
+                  ? jsonEncode(value)
+                  : '$value',
+      };
+      final boundary = _Multipart.newBoundary();
+      headers.set('content-type', 'multipart/form-data; boundary=$boundary');
+      return ClientRequest._multipart(
+        method.toUpperCase(),
+        uri,
+        headers,
+        _Multipart(boundary, [
+          for (final MapEntry(:key, :value) in fields.entries)
+            _Attachment(key, value),
+          ..._attachments,
+        ]),
+      );
+    }
     var payload = body ?? '';
     final formData =
         form ??
@@ -934,8 +1101,53 @@ final class PendingRequest {
 
 /// An outgoing request, as sent (and as recorded by [HttpFake]).
 final class ClientRequest {
-  /// A request of [method] to [url], as a fake sees it.
-  ClientRequest(this.method, this.url, this.headers, this.body);
+  /// A request of [method] to [url], as a fake sees it; a multipart one
+  /// with its [parts].
+  ClientRequest(
+    this.method,
+    this.url,
+    this.headers,
+    this.body, {
+    List<ClientPart> parts = const [],
+  }) : parts = List.unmodifiable(parts),
+       _multipart = null;
+
+  ClientRequest._multipart(
+    this.method,
+    this.url,
+    this.headers,
+    _Multipart multipart,
+  ) : body = '',
+      parts = const [],
+      _multipart = multipart;
+
+  /// The parts of a multipart request as [HttpFake] records them, in the
+  /// order sent: the text fields, then the attachments. Empty otherwise.
+  final List<ClientPart> parts;
+
+  /// The body to send of a multipart request; null otherwise.
+  final _Multipart? _multipart;
+
+  /// Whether the request is `multipart/form-data` ([PendingRequest.attach]).
+  bool get isMultipart =>
+      (headers.first('content-type') ?? '').startsWith('multipart/form-data');
+
+  /// Whether a part [name] was sent (Laravel's `hasFile`), holding
+  /// [contents] (a `String`, or bytes) and named [filename] when given.
+  bool hasFile(String name, {Object? contents, String? filename}) => parts.any(
+    (part) =>
+        part.name == name &&
+        (filename == null || part.filename == filename) &&
+        switch (contents) {
+          null => true,
+          final String text => part.text == text,
+          final List<int> bytes => const ListEquality<int>().equals(
+            part.bytes,
+            bytes,
+          ),
+          _ => false,
+        },
+  );
 
   /// The HTTP method, upper case.
   final String method;
@@ -957,7 +1169,14 @@ final class ClientRequest {
       (headers.first('content-type') ?? '').contains('application/json');
 
   /// The decoded JSON or form body as a map (empty when there is none).
+  /// Of a multipart request: each text part's value, and each file part
+  /// as its [ClientPart].
   Map<String, Object?> data() {
+    if (parts.isNotEmpty) {
+      return {
+        for (final part in parts) part.name: part.isFile ? part : part.text,
+      };
+    }
     if (body.isEmpty) {
       return const {};
     }
@@ -976,6 +1195,235 @@ final class ClientRequest {
 
   @override
   String toString() => '$method $url';
+}
+
+/// One part of a multipart request, as [HttpFake] records it
+/// ([ClientRequest.parts]): a text field or an attachment.
+final class ClientPart {
+  /// The part [name] holding [bytes].
+  const ClientPart(
+    this.name,
+    this.bytes, {
+    this.filename,
+    this.contentType,
+    this.headers = const {},
+  });
+
+  /// The field name.
+  final String name;
+
+  /// The contents, read.
+  final List<int> bytes;
+
+  /// The file name, or null for a part sent without one.
+  final String? filename;
+
+  /// The part's `Content-Type`, or null without one.
+  final String? contentType;
+
+  /// The part's other headers.
+  final Map<String, String> headers;
+
+  /// Whether the part has a file name.
+  bool get isFile => filename != null;
+
+  /// The contents as UTF-8 text.
+  String get text => utf8.decode(bytes, allowMalformed: true);
+
+  @override
+  String toString() =>
+      'ClientPart($name${filename == null ? '' : ', $filename'}, '
+      '${bytes.length} bytes)';
+}
+
+/// An attached part, before it is sent: its contents are read only then.
+final class _Attachment {
+  _Attachment(
+    this.name,
+    this.contents, {
+    this.filename,
+    this.contentType,
+    this.length,
+    this.headers = const {},
+  });
+
+  final String name;
+
+  /// A `String`, a `List<int>`, a `Stream<List<int>>` or an `io.File`.
+  final Object contents;
+  final String? filename;
+  final String? contentType;
+
+  /// The length a stream gives, when known.
+  final int? length;
+  final Map<String, String> headers;
+
+  String? get type =>
+      contentType ??
+      (filename == null
+          ? null
+          : lookupMimeType(filename!) ?? 'application/octet-stream');
+
+  /// The length of the contents, or null for a stream without one.
+  Future<int?> size() async => switch (contents) {
+    final String text => utf8.encode(text).length,
+    final List<int> bytes => bytes.length,
+    final io.File file => await file.length(),
+    _ => length,
+  };
+
+  /// The contents, read as they are sent.
+  Stream<List<int>> read() async* {
+    switch (contents) {
+      case final String text:
+        yield utf8.encode(text);
+      case final List<int> bytes:
+        yield bytes;
+      case final io.File file:
+        yield* file.openRead();
+      case final Stream<List<int>> stream:
+        final expected = length;
+        var count = 0;
+        await for (final chunk in stream) {
+          count += chunk.length;
+          if (expected != null && count > expected) {
+            throw StateError(_mismatch(count, expected));
+          }
+          yield chunk;
+        }
+        if (expected != null && count != expected) {
+          throw StateError(_mismatch(count, expected));
+        }
+    }
+  }
+
+  String _mismatch(int count, int expected) =>
+      'Attachment [$name] gave ${count > expected ? 'more than ' : ''}'
+      '$count bytes where its length is $expected.';
+}
+
+/// An error of an attachment while the body was sent, told apart from the
+/// connection's own errors.
+final class _BodyError {
+  _BodyError(this.error, this.stackTrace);
+
+  final Object error;
+  final StackTrace stackTrace;
+}
+
+/// A `multipart/form-data` body (RFC 7578), written part by part.
+final class _Multipart {
+  _Multipart(this.boundary, this.parts);
+
+  final String boundary;
+  final List<_Attachment> parts;
+
+  static final math.Random _random = math.Random.secure();
+  static const String _chars =
+      'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+
+  /// A boundary no part is expected to contain: 32 random characters.
+  static String newBoundary() =>
+      'daravel-${String.fromCharCodes([for (var i = 0; i < 32; i++) _chars.codeUnitAt(_random.nextInt(_chars.length))])}';
+
+  /// Whether a part is a stream, which can be read once.
+  bool get oneShot => parts.any((part) => part.contents is Stream);
+
+  static const List<int> _crlf = [13, 10];
+
+  /// [value] in a quoted header parameter: `"`, CR and LF percent-encoded,
+  /// as the HTML standard writes form data, so a name cannot add headers.
+  static String _quote(String value) => value
+      .replaceAll('"', '%22')
+      .replaceAll('\r', '%0D')
+      .replaceAll('\n', '%0A');
+
+  List<int> _head(_Attachment part) {
+    final head = StringBuffer('--$boundary\r\n')
+      ..write('content-disposition: form-data; name="${_quote(part.name)}"');
+    if (part.filename case final filename?) {
+      head.write('; filename="${_quote(filename)}"');
+    }
+    head.write('\r\n');
+    if (part.type case final type?) {
+      head.write('content-type: $type\r\n');
+    }
+    for (final MapEntry(:key, :value) in part.headers.entries) {
+      head.write('$key: $value\r\n');
+    }
+    head.write('\r\n');
+    return utf8.encode(head.toString());
+  }
+
+  List<int> get _tail => utf8.encode('--$boundary--\r\n');
+
+  /// The length of the whole body, or null when a stream's is unknown.
+  /// Reads the length of each file, so a missing one throws here.
+  Future<int?> length() async {
+    var total = _tail.length;
+    var known = true;
+    for (final part in parts) {
+      final size = await part.size();
+      if (size == null) {
+        known = false;
+      } else {
+        total += _head(part).length + size + _crlf.length;
+      }
+    }
+    return known ? total : null;
+  }
+
+  /// The body, each file and stream read as it is sent. An error of a
+  /// part comes out as a [_BodyError].
+  Stream<List<int>> body() async* {
+    for (final part in parts) {
+      yield _head(part);
+      // yield* passes a part's errors on as they are: wrap them.
+      yield* part.read().transform(_wrapErrors);
+      yield _crlf;
+    }
+    yield _tail;
+  }
+
+  static final StreamTransformer<List<int>, List<int>> _wrapErrors =
+      StreamTransformer.fromHandlers(
+        handleError: (error, stackTrace, sink) =>
+            sink.addError(_BodyError(error, stackTrace), stackTrace),
+      );
+
+  /// [request] as [HttpFake] records it: every part read into memory.
+  Future<ClientRequest> recorded(ClientRequest request) async {
+    final all = BytesBuilder(copy: false);
+    final read = <ClientPart>[];
+    for (final part in parts) {
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in part.read()) {
+        bytes.add(chunk);
+      }
+      final contents = bytes.takeBytes();
+      read.add(
+        ClientPart(
+          part.name,
+          contents,
+          filename: part.filename,
+          contentType: part.type,
+          headers: part.headers,
+        ),
+      );
+      all
+        ..add(_head(part))
+        ..add(contents)
+        ..add(_crlf);
+    }
+    all.add(_tail);
+    return ClientRequest(
+      request.method,
+      request.url,
+      request.headers,
+      utf8.decode(all.takeBytes(), allowMalformed: true),
+      parts: read,
+    );
+  }
 }
 
 /// A response to an outgoing request (Laravel's `Http\Client\Response`).
