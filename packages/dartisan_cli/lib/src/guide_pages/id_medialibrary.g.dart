@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/medialibrary.md`.
 const String pageIdMedialibrary =
-    r'''<!-- source: medialibrary.md sha256:5be17cf2639a -->
+    r'''<!-- source: medialibrary.md sha256:27206bb1d608 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -578,8 +578,9 @@ profil ICC 1 MiB memakan 2,0 GiB. Karena itu gambar tidak dikonversi bila:
   itu;
 - direktorinya memuat lebih dari 65 536 entri, entri EXIF WebP dihitung
   sekali untuk setiap frame, dan entri yang dibaca pembaca EXIF JPEG
-  dihitung seperti ia membacanya, di semua segmennya dan semua tile
-  sebuah TIFF, dua kali untuk JPEG yang di-decode dua kali oleh decoder;
+  dihitung seperti ia membacanya, setiap sub-direktori yang dicobanya
+  ikut dihitung satu, di semua segmennya dan semua tile sebuah TIFF, dua
+  kali untuk JPEG yang di-decode dua kali oleh decoder;
 - TIFF punya halaman lebih banyak dari `MEDIA_MAX_IMAGE_FRAMES`, dihitung
   sebelum halaman mana pun dibaca.
 
@@ -745,7 +746,12 @@ satu media pada `MEDIA_MAX_IMAGE_PIXELS` default dalam pengukuran kami
 naikkan bersama batas piksel, atau pakai 0 untuk tanpa batas, seperti di
 1.29. Di kode, batasnya adalah `MediaLibraryConfig(conversionTimeout:)`,
 dengan null untuk tanpa batas. Panggilan `convertImage` tidak punya batas
-waktu.
+waktu. Karena menunggu giliran hanya dibatasi antrean, upload
+`nonQueued()` di belakang file-file yang masing-masing berjalan sampai
+timeout menunggu semuanya, dua sekaligus: dengan default sampai 32 x 120
+detik, sekitar satu jam. `HTTP_REQUEST_TIMEOUT` (default 30 detik)
+menjawab request sebelum itu, sementara konversinya tetap menunggu
+gilirannya.
 
 Konversi yang terlambat gagal seperti konversi lain yang gagal: file asli
 tetap tersimpan, konversi `nonQueued()` membuat `toMediaCollection`

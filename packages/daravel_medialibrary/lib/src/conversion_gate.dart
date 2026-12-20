@@ -72,7 +72,9 @@ final class ConversionGate {
   /// once with a [ConversionQueueFullException] (see [checkRoom]); every
   /// waiting turn counts, those of calls without a [maxQueue] too. A turn
   /// waits as long as the turns ahead of it take: [maxQueue] is what bounds
-  /// the wait, and a time limit is the work's own (`convertImages`).
+  /// the wait, and a time limit is the work's own (`convertImages`), so a
+  /// turn behind work that runs to its limit waits up to [maxQueue] /
+  /// [maxConcurrent] times that limit.
   Future<T> run<T>(
     Future<T> Function() body, {
     required bool urgent,

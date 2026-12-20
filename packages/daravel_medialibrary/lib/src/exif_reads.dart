@@ -67,22 +67,28 @@ final class _Over implements Exception {
 ///   fit. Values are read only when they fit in the block.
 /// - The directories are kept between blocks: those a block reads replace
 ///   the ones of the same rank, and the others stay. After its chain, each
-///   block reads, from every directory the stream holds, the EXIF,
+///   block tries, for every directory the stream holds, the EXIF,
 ///   interoperability and GPS directory its last value of those tags
 ///   points at, from the block's own start: with no count check, to the
 ///   end of the bytes (not of the block).
 /// - The first value of such a tag as `IfdValue.toInt` gives it: an
-///   integer type's first value (none: the directory is passed over), a
+///   integer type's first value (none: the attempt reads nothing), a
 ///   rational's quotient (0 when divided by 0), a signed one for the
 ///   signed types and for an IFD offset, and 0 for ASCII, UNDEFINED,
-///   FLOAT and DOUBLE.
+///   FLOAT and DOUBLE. A signed byte is the first byte of the buffer
+///   behind the bytes, whatever the value (`IfdValueSByte.data` views
+///   the buffer from its start): `FF` for a JPEG file, the TIFF's first
+///   byte for a tile, which is a view of the TIFF's buffer.
 ///
-/// Every entry read counts in the [ExifTally], so a file of many small
-/// blocks that each read the same directories again counts each time.
-/// Reading stops once the tally is past its entries.
+/// Every entry read counts in the [ExifTally], and so does every attempt
+/// at a sub-directory, whether it reads an entry or not: a file of many
+/// small blocks that each try the same directories again counts each
+/// time. Reading stops once the tally is past its entries.
 final class ExifReads {
-  /// The reader of a stream in [bytes], counting in [tally].
-  ExifReads(this.bytes, this.tally);
+  /// The reader of a stream in [bytes], counting in [tally]. With
+  /// [record], it keeps the tags it reads a value of, as the reader's
+  /// directories hold them ([recorded]), for the tests to compare.
+  ExifReads(this.bytes, this.tally, {this.record = false});
 
   /// The bytes the reader reads in: the whole JPEG stream.
   final Uint8List bytes;
@@ -90,18 +96,31 @@ final class ExifReads {
   /// Where the reads count.
   final ExifTally tally;
 
-  /// The entries this stream's reads read.
+  /// Whether [recorded] is kept.
+  final bool record;
+
+  /// The entries and sub-directory attempts of this stream's reads.
   int entries = 0;
 
-  /// The directories the reader holds, by rank: for each, the last value
-  /// (as [_firstValue] gives it; null when there is none) of each of the
-  /// [_subDirectoryTags] it holds.
-  final List<Map<int, int?>> _directories = [];
+  /// The directories the reader holds, by rank.
+  final List<_Directory> _directories = [];
+
+  /// The sub-directory attempts each block makes, in the reader's order:
+  /// the directory, the name of the sub-directory and its offset (null
+  /// for none), of every directory held.
+  List<(_Directory, String, int?)> _attempts = const [];
 
   late bool _little;
   late int _block;
   late int _end;
   int _valueBytes = 0;
+
+  /// What the reader's directories hold, by rank, with [record]: the
+  /// tags of each directory, and of each of its sub-directories by name.
+  List<({Set<int> tags, Map<String, Set<int>> subs})> get recorded => [
+    for (final directory in _directories)
+      (tags: directory.tags!, subs: directory.subs!),
+  ];
 
   /// Reads the EXIF whose TIFF header is at [block], in a segment whose
   /// block ends at [end] (which may come before [block]: the reader reads
@@ -125,16 +144,18 @@ final class ExifReads {
     _valueBytes = 0;
     tally.held += math.max(0, end - block);
     try {
-      _chain(_u32(block + 4));
-      for (final directory in _directories) {
-        for (final tag in _subDirectoryTags) {
-          if (!directory.containsKey(tag)) {
-            continue;
-          }
-          final offset = directory[tag];
-          if (offset != null) {
-            _subDirectory(block + offset);
-          }
+      if (_chain(_u32(block + 4))) {
+        _attempts = [
+          for (final directory in _directories)
+            for (final tag in _subDirectoryTags)
+              if (directory.pointers.containsKey(tag))
+                (directory, _names[tag]!, directory.pointers[tag]),
+        ];
+      }
+      for (final (directory, name, offset) in _attempts) {
+        _count();
+        if (offset != null) {
+          _subDirectory(directory, name, block + offset);
         }
       }
     } on _Over {
@@ -142,29 +163,35 @@ final class ExifReads {
     }
   }
 
-  /// The directories chained from the first, at [first] from the block.
-  void _chain(int first) {
+  /// The directories chained from the first, at [first] from the block;
+  /// whether any was read.
+  bool _chain(int first) {
     var next = first;
     var rank = 0;
     final visited = <int>{};
     while (next > 0 && rank < 64 && visited.add(next)) {
       var at = _block + next;
       if (_end - at < 2) {
-        return;
+        break;
       }
       final count = _u16(at);
       at += 2;
       if (count * 12 > _end - at) {
-        return;
+        break;
       }
       tally.structure += 6;
-      final directory = <int, int?>{};
+      final directory = _Directory(record: record);
+      var thrown = false;
       for (var i = 0; i < count; i++) {
-        final entry = _entry(at, directory);
+        final entry = _entry(at, directory.pointers, directory.tags);
         if (entry < 0) {
-          return;
+          thrown = true;
+          break;
         }
         at = entry;
+      }
+      if (thrown) {
+        break;
       }
       if (rank < _directories.length) {
         _directories[rank] = directory;
@@ -173,14 +200,16 @@ final class ExifReads {
       }
       rank++;
       if (at < 0 || at + 4 > bytes.length) {
-        return;
+        break;
       }
       next = _u32(at);
     }
+    return rank > 0;
   }
 
-  /// A directory that the reader reads with no count check, at [at].
-  void _subDirectory(int at) {
+  /// A sub-directory [name] of [directory] that the reader reads with no
+  /// count check, at [at]; kept when all of its entries are read.
+  void _subDirectory(_Directory directory, String name, int at) {
     if (at < 0 || at + 2 > bytes.length) {
       return;
     }
@@ -188,31 +217,39 @@ final class ExifReads {
     if (at >= _block && at + 2 <= _end) {
       tally.structure += 2;
     }
+    final tags = record ? <int>{} : null;
     var position = at + 2;
     for (var i = 0; i < count; i++) {
-      position = _entry(position, null);
+      position = _entry(position, null, tags);
       if (position < 0) {
         return;
       }
     }
+    if (tags != null) {
+      directory.subs![name] = tags;
+    }
+  }
+
+  void _count() {
+    entries++;
+    if (++tally.entries > tally.maxEntries) {
+      throw const _Over();
+    }
   }
 
   /// Reads the entry at [at], keeping the value of a sub-directory tag in
-  /// [directory]; returns where the reader is left, or -1 when it throws
-  /// (the entry runs off the bytes).
-  int _entry(int at, Map<int, int?>? directory) {
+  /// [pointers], and the tag of a value read in [tags]; returns where the
+  /// reader is left, or -1 when it throws (the entry runs off the bytes).
+  int _entry(int at, Map<int, int?>? pointers, Set<int>? tags) {
     final n = bytes.length;
     if (at < 0 || at + 8 > n) {
       return -1;
     }
-    entries++;
     if (at >= _block && at + 12 <= _end) {
       // An entry outside the block counts in the entries alone.
       tally.structure += 12;
     }
-    if (++tally.entries > tally.maxEntries) {
-      throw const _Over();
-    }
+    _count();
     final tag = _u16(at);
     final type = _u16(at + 2);
     final count = _u32(at + 4);
@@ -237,13 +274,13 @@ final class ExifReads {
     if (size > 4) {
       tally.structure += size;
     }
-    if (directory != null &&
-        _subDirectoryTags.contains(tag) &&
-        type != 0 &&
-        (type != 13 || count == 1)) {
-      // A value is kept (none for type 0, or an IFD offset of more than
-      // one): the last one of the tag counts.
-      directory[tag] = _firstValue(position, type, count);
+    // A value is kept but for type 0 and an IFD offset of more than one;
+    // the last one of a tag counts.
+    if (type != 0 && (type != 13 || count == 1)) {
+      tags?.add(tag);
+      if (pointers != null && _names.containsKey(tag)) {
+        pointers[tag] = _firstValue(position, type, count);
+      }
     }
     return at + 12;
   }
@@ -260,7 +297,7 @@ final class ExifReads {
     }
     return switch (type) {
       1 => bytes[at],
-      6 => bytes[at].toSigned(8),
+      6 => bytes.buffer.asUint8List(0, 1)[0].toSigned(8),
       3 => _u16(at),
       8 => _u16(at).toSigned(16),
       4 => _u32(at),
@@ -287,4 +324,24 @@ final class ExifReads {
             (bytes[at + 1] << 16) |
             (bytes[at + 2] << 8) |
             bytes[at + 3];
+}
+
+/// The names the reader keeps the EXIF, interoperability and GPS
+/// directories under.
+const Map<int, String> _names = {
+  0x8769: 'exif',
+  0xa005: 'interop',
+  0x8825: 'gps',
+};
+
+/// A directory the reader holds: the last value of each sub-directory tag
+/// it holds, and with recording its tags and sub-directories.
+final class _Directory {
+  _Directory({required bool record})
+    : tags = record ? <int>{} : null,
+      subs = record ? <String, Set<int>>{} : null;
+
+  final Map<int, int?> pointers = {};
+  final Set<int>? tags;
+  final Map<String, Set<int>>? subs;
 }

@@ -549,8 +549,9 @@ values took 1.5 GiB, an animated WebP of 1 MB with an ICC profile of 1 MiB
   against the bytes of those segments;
 - its directories hold more than 65 536 entries, those of a WebP's EXIF
   counted once for each frame, and those a JPEG's EXIF reader reads
-  counted as it reads them, in all of its segments and all the tiles of a
-  TIFF, twice for a JPEG the decoder decodes again;
+  counted as it reads them, each sub-directory it tries counting as one
+  too, in all of its segments and all the tiles of a TIFF, twice for a
+  JPEG the decoder decodes again;
 - a TIFF has more pages than `MEDIA_MAX_IMAGE_FRAMES`, counted before any
   is read.
 
@@ -701,7 +702,12 @@ minutes is some 30 times what the conversions of a media at the default
 three to five conversions of a 40 MP photo); raise it with the pixel
 limit, or set 0 for no limit, as in 1.29. In code the limit is
 `MediaLibraryConfig(conversionTimeout:)`, where null sets no limit. A
-`convertImage` call has no limit.
+`convertImage` call has no limit. With the wait bounded by the queue
+alone, a `nonQueued()` upload behind files that each run to the timeout
+waits for all of them, two at a time: at the defaults up to 32 x 120
+seconds, about an hour. `HTTP_REQUEST_TIMEOUT` (30 seconds by default)
+answers the request by then, while its conversions go on waiting for
+their turn.
 
 A late conversion fails as any failing conversion does: the original stays
 stored, a `nonQueued()` conversion makes `toMediaCollection` throw, and a

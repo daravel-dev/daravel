@@ -134,13 +134,14 @@ void main() {
         'end of the bytes, and again from every later APP1 of EXIF, which '
         'reads the directories of the earlier ones from its own start', () {
       // A directory pointing its EXIF directory 8 KB on, into `FF` bytes
-      // after the end of image: the reader reads 65 535 entries of an
-      // unknown type there, 8 bytes each, within the limit. An APP1 of a
-      // TIFF header alone reads them again, from its own start.
+      // after the end of image: the reader reads some 60 000 entries of an
+      // unknown type there, 8 bytes each, to the end of the bytes, within
+      // the limit. An APP1 of a TIFF header alone reads them again, from
+      // its own start.
       final ifd = _ifd([(0x8769, 4, 1, _le32(8192))]);
       final first = _app1([..._tiffHeader(8), ...ifd]);
       final header = _app1(_tiffHeader(0));
-      final after = List.filled(1 << 20, 0xFF);
+      final after = List.filled(_ffEnough, 0xFF);
       expect(convert(jpeg([first], after: after), {}), converted);
       expect(convert(jpeg([first, header], after: after), {}), entries);
       expect(convert(tiled([first, header], after: after), {}), entries);
@@ -159,17 +160,17 @@ void main() {
         0xFF, 0xE1, 0x00, 0x02, ...'Exif'.codeUnits, 0, 0, //
         ..._tiffHeader(0),
       ];
-      final after = List.filled(1 << 20, 0xFF);
+      final after = List.filled(_ffEnough, 0xFF);
       expect(convert(jpeg([first, short], after: after), {}), entries);
     });
 
     test('the entries of every stream of a file count together', () {
-      // Two tiles, each reading 65 536 entries: within the limit each,
+      // Two tiles, each reading some 60 000 entries: within the limit each,
       // past it together.
       final ifd = _ifd([(0x8769, 4, 1, _le32(8192))]);
       final tile = jpeg([
         _app1([..._tiffHeader(8), ...ifd]),
-      ], after: List.filled(1 << 20, 0xFF));
+      ], after: List.filled(_ffEnough, 0xFF));
       expect(
         convert(_jpegTiff(64, 64, [tile], tileWidth: 64, tileHeight: 64), {}),
         converted,
@@ -182,12 +183,12 @@ void main() {
 
     test('a JPEG decoded again reads its EXIF again', () {
       // A baseline frame whose first scan names its component, then a
-      // second scan: decoded twice, its 65 536 entries count twice.
+      // second scan: decoded twice, its 60 000 entries count twice.
       final ifd = _ifd([(0x8769, 4, 1, _le32(8192))]);
       final app1 = _app1([..._tiffHeader(8), ...ifd]);
       Uint8List baseline(int scans) => Uint8List.fromList([
         ..._scansOnly(64, 48, scans, frameMarker: 0xC0, afterStart: app1),
-        ...List.filled(1 << 20, 0xFF),
+        ...List.filled(_ffEnough, 0xFF),
       ]);
       expect(jpegScanBound(baseline(2), 64, 48, 40000000).decodes, 2);
       expect(convert(baseline(1), {}), isNot(entries));
@@ -221,6 +222,41 @@ void main() {
           timed(() => expect(convert(bytes, {}), entries)),
           lessThan(const Duration(seconds: 1)),
         );
+      }
+    });
+
+    test('the review\'s shapes of round 9: signed-byte pointers, and '
+        'pointers off the bytes, tried again by APP1s of a header alone, are '
+        'refused at once', () {
+      // 64 directories of the three sub-directory tags, each a pointer of
+      // [type] with the 4 bytes [value].
+      List<int> directories(int type, int value) => _app1([
+        ..._tiffHeader(8),
+        for (var i = 0; i < 64; i++)
+          ..._ifd([
+            for (final tag in const [0x8769, 0xa005, 0x8825])
+              (tag, type, 1, _le32(value)),
+          ], next: i == 63 ? 0 : 8 + (i + 1) * (2 + 3 * 12 + 4)),
+      ]);
+      final header = _app1(_tiffHeader(0));
+      for (final (first, headers, after) in [
+        // A signed byte is the buffer's first byte: FF, -1, for a file; the
+        // TIFF's I, 73, for a tile. The value, 16, is not read. 300 KB of
+        // zeros after the end of image for the directories to be read in.
+        (directories(6, 16), 256, List.filled(300 << 10, 0)),
+        // A LONG off the bytes: each attempt throws, and is tried again.
+        (directories(4, 0x7FFFFFFF), (1 << 20) ~/ 18, const <int>[]),
+      ]) {
+        final app1s = [first, for (var i = 0; i < headers; i++) header];
+        for (final bytes in [
+          jpeg(app1s, after: after),
+          tiled(app1s, after: after),
+        ]) {
+          expect(
+            timed(() => expect(convert(bytes, {}), entries)),
+            lessThan(const Duration(seconds: 1)),
+          );
+        }
       }
     });
 
@@ -1857,3 +1893,8 @@ List<int> _phoneExif() {
   out.add([0xFF, 0xD8, ...List.filled(6140, 0x55), 0xFF, 0xD9]);
   return out.takeBytes();
 }
+
+/// `FF` bytes after the end of image for an EXIF directory 8 KB on to read
+/// some 60 000 entries of 8 bytes in: within the limit once, past it
+/// twice.
+const _ffEnough = 8192 + 60000 * 8;
