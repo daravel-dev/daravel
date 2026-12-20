@@ -36,12 +36,10 @@ import '../support/request_id.dart';
 import '../translation/translator.dart';
 import '../storage/storage.dart';
 import '../events/events.dart';
-import 'slashes.dart';
 import '../http/client.dart';
 import '../http/exception_handler.dart';
 import '../http/handler_concurrency.dart';
 import '../http/headers.dart';
-import '../http/http_exceptions.dart';
 import '../http/middleware/body_limits.dart';
 import '../http/proxy/shadow_parity.dart';
 import '../http/proxy/upstream_proxy.dart';
@@ -1051,6 +1049,13 @@ final class Application {
         _metricsTimer = metrics.startPublishing();
       }
     }
+    // dartisan doctor --live: ahead of routing and of every other
+    // middleware (maintenance mode included). No route: a request it does
+    // not answer goes on as one for a path nothing serves, whatever its
+    // method, so no 405 or Allow tells the endpoint is there.
+    if (_liveDoctor != null) {
+      middleware.prepend(FunctionalMiddleware(_liveDoctorGate));
+    }
     _builder._exceptionsConfig?.call(exceptions);
 
     for (final configure in _builder._bindings) {
@@ -1477,9 +1482,6 @@ final class Application {
     if (metricsConfig.enabled) {
       target.get(metricsConfig.path, _metrics);
     }
-    if (_liveDoctor != null) {
-      target.get(LiveDoctorConfig.path, _liveDiagnosis);
-    }
   }
 
   void _registerRoutes() {
@@ -1497,9 +1499,6 @@ final class Application {
     final metricsConfig = config.section<MetricsConfig>();
     if (metricsConfig.enabled) {
       router.get(metricsConfig.path, _metrics);
-    }
-    if (_liveDoctor != null) {
-      router.get(LiveDoctorConfig.path, _liveDiagnosis);
     }
     // Live API reference (Laravel Scramble): local only unless API_DOCS.
     final appConfig = config.section<AppConfig>();
@@ -1939,24 +1938,35 @@ final class Application {
   void startLiveDoctor() => _liveDoctor?.start();
 
   /// `GET /_daravel/doctor` (`dartisan doctor --live`, #448): the state of
-  /// this server process, for a request from this machine with the token
-  /// ([liveDoctorAccess]).
-  Future<Object?> _liveDiagnosis(Request request) async {
-    final doctor = _liveDoctor!;
+  /// this server process for a request from this machine with the token
+  /// ([liveDoctorAccess]); 401 for one from this machine without it.
+  /// Anything else goes on to [next], as for a path nothing serves.
+  Future<Response> _liveDoctorGate(Request request, Next next) async {
+    if (request.path != LiveDoctorConfig.path) {
+      return next(request);
+    }
     switch (liveDoctorAccess(
       request,
       config.section<LiveDoctorConfig>().token!,
     )) {
       case LiveDoctorAccess.hidden:
-        final path = trimSlashes(request.path);
-        throw NotFoundHttpException('The route $path could not be found.');
+        return next(request);
       case LiveDoctorAccess.unauthenticated:
         return Response.json(const <String, Object?>{
           'message': 'Unauthenticated.',
         }, status: 401);
       case LiveDoctorAccess.granted:
-        break;
+        return request.method == 'GET' || request.method == 'HEAD'
+            ? _liveDiagnosis(request)
+            : next(request);
     }
+  }
+
+  /// The maximum of `?queues=` names sized.
+  static const int _liveQueueLimit = 20;
+
+  Future<Response> _liveDiagnosis(Request request) async {
+    final doctor = _liveDoctor!;
     const limit = Duration(seconds: 5);
     Future<T> bounded<T>(Future<T> work, T Function(Object error) failed) =>
         work.timeout(limit).catchError((Object error) => failed(error));
@@ -1966,6 +1976,7 @@ final class Application {
         .split(',')
         .map((name) => name.trim())
         .where((name) => name.isNotEmpty)
+        .take(_liveQueueLimit)
         .toSet();
     final (workers, readiness, database, queues, metricsText) = await (
       bounded(doctor.reports(), (error) => <String, Object?>{}),

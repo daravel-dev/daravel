@@ -38,8 +38,61 @@ void main() {
       Map<String, String> headers = const {'authorization': 'Bearer $token'},
       String ip = '127.0.0.1',
       String query = '',
-    }) =>
-        app.handle(Request.fake(path: '$path$query', headers: headers, ip: ip));
+      String method = 'GET',
+    }) => app.handle(
+      Request.fake(
+        method: method,
+        path: '$path$query',
+        headers: headers,
+        ip: ip,
+      ),
+    );
+
+    /// What a request answers that sees nothing there: status, body and
+    /// header names (values such as a request id differ every time).
+    Future<(int, String, String)> seen(Response response) async => (
+      response.status,
+      await response.bodyText(),
+      (response.headers.names.map((name) => name.toLowerCase()).toList()
+            ..sort())
+          .join(','),
+    );
+
+    test('another method, or one from elsewhere, gets what a path nothing '
+        'serves gets: no 405, no Allow', () async {
+      // The answers of an application without the endpoint.
+      await boot({});
+      final unknown = <String, (int, String, String)>{};
+      for (final method in ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']) {
+        unknown[method] = await seen(
+          await ask(method: method, ip: '203.0.113.9'),
+        );
+      }
+      await app.shutdown();
+      await boot({'DOCTOR_LIVE_TOKEN': token});
+      for (final MapEntry(key: method, value: expected) in unknown.entries) {
+        for (final ip in ['203.0.113.9', '127.0.0.1']) {
+          if (ip == '127.0.0.1' && method == 'GET') {
+            continue; // answered
+          }
+          final response = await ask(method: method, ip: ip);
+          expect(response.headers['allow'], isNull, reason: '$method $ip');
+          expect(await seen(response), expected, reason: '$method $ip');
+        }
+      }
+      expect(expected404(unknown['GET']!), isTrue);
+    });
+
+    test('?queues= sizes 20 queues at most', () async {
+      await boot({'DOCTOR_LIVE_TOKEN': token});
+      final names = [for (var i = 0; i < 50; i++) 'q$i'].join(',');
+      final body = jsonDecode(
+        await (await ask(query: '?queues=$names')).bodyText(),
+      ) as Map;
+      final sizes = (body['queues'] as Map)['sizes'] as Map;
+      expect(sizes.keys, hasLength(21), reason: 'default and 20 named');
+      expect(sizes.keys, isNot(contains('q20')));
+    });
 
     test('is not there without DOCTOR_LIVE_TOKEN', () async {
       await boot({});
@@ -266,3 +319,5 @@ final class _Failing implements HealthCheck {
   @override
   Future<HealthResult> check() async => throw StateError('cannot reach $dsn');
 }
+
+bool expected404((int, String, String) answer) => answer.$1 == 404;

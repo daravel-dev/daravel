@@ -342,6 +342,41 @@ http_requests_in_flight{worker="c"} 0
       expect((body['process']! as Map)['pid'], pid);
     });
 
+    test('a redirect is a failure, followed nowhere: the token is sent '
+        'once', () async {
+      // Where a redirect would lead: it must never be asked.
+      final elsewhere = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      var asked = 0;
+      elsewhere.listen((request) {
+        asked++;
+        request.response.close();
+      });
+      addTearDown(elsewhere.close);
+      final redirecting = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      redirecting.listen((request) {
+        request.response
+          ..statusCode = HttpStatus.found
+          ..headers.set(
+            'location',
+            'http://127.0.0.1:${elsewhere.port}/_daravel/doctor',
+          )
+          ..close();
+      });
+      addTearDown(redirecting.close);
+      final (code, _, err) = await run([
+        '--live',
+        '--url=http://127.0.0.1:${redirecting.port}',
+        '--token=$token',
+      ]);
+      expect(code, 1);
+      expect(err, contains('answered 302'));
+      expect(err, contains('redirect'));
+      expect(asked, 0);
+    });
+
     test('a wrong token, no token, a server without the endpoint and a '
         'URL elsewhere are refused with what to do', () async {
       var (code, _, err) = await run([
@@ -381,7 +416,9 @@ http_requests_in_flight{worker="c"} 0
           isA<UsageException>().having(
             (e) => e.message,
             'message',
-            contains('--url must be an http:// URL on this machine'),
+            contains(
+              '--url must be an http:// or https:// URL on this machine',
+            ),
           ),
         ),
       );

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:1fcee781b621 -->
+    r'''<!-- source: operations.md sha256:70163c07dd96 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -444,11 +444,13 @@ keluarnya 1 bila ada pengecekan yang gagal. Setiap jawaban mencakup:
 - koneksi database default: sebuah `SELECT 1`, waktu tunggunya untuk
   koneksi dari pool, dan ukuran pool;
 - queue: job yang menunggu di queue default pada koneksi default, dan di
-  queue dari `--queues=emails,reports`;
+  queue dari `--queues=emails,reports` (paling banyak 20);
 - isolate: lag event loop setiap worker (paling lama event loop itu
   tertahan dalam satu atau dua menit terakhir), kapan worker itu terakhir
   melapor, dan error terakhirnya (waktu, pesan, dan tipe error, masing-masing
-  satu baris, dengan alamat dan DSN disensor);
+  satu baris). URL dan DSN di dalamnya disensor, tetapi teks lain tidak:
+  pesan error yang mengutip rahasia (sebuah key, token di header yang
+  dicetaknya) menampilkannya di sini;
 - `/metrics`, dibaca baik `METRICS_ENABLED` menyajikannya atau tidak: saran
   coordinator dari `coordinator:stats`, request yang ditolak load shedding,
   baris log dan label set yang dibuang, dan worker dengan request in-flight
@@ -471,19 +473,26 @@ menjawab request yang datang langsung dari mesin ini:
 - `Authorization: Bearer <DOCTOR_LIVE_TOKEN>`, dibandingkan dalam waktu
   konstan.
 
-Request yang gagal di salah satu dari tiga syarat pertama mendapat 404,
-dengan token atau tanpa token. Request langsung dari mesin ini dengan token
-yang salah mendapat 401. Proxy di mesin yang sama juga tersambung dari
+Request yang gagal di salah satu dari tiga syarat pertama mendapat jawaban
+yang sama dengan request untuk path yang tidak dilayani apa pun, dengan
+token atau tanpa token: 404 yang sama, dengan method apa pun, tanpa `405`
+atau `Allow`. Request langsung dari mesin ini dengan token yang salah
+mendapat 401. Endpoint ini bukan route: ia menjawab sebelum routing dan
+middleware lain, dan tidak muncul di `route:list`. Proxy di mesin yang sama juga tersambung dari
 alamat loopback, jadi token itulah yang menahan request yang diteruskan
 proxy. Pengecekan lainnya memastikan token yang bocor saja tidak cukup dari
-luar. Load shedding tidak pernah menolak endpoint ini, sama seperti `/up`.
+luar. Tetap blokir path ini di proxy tersebut: `respond /_daravel/* 404` di
+Caddyfile, `location /_daravel/ { return 404; }` di nginx. Load shedding
+tidak pernah menolak endpoint ini, sama seperti `/up`.
 
 Command ini membaca `DOCTOR_LIVE_TOKEN` dan `APP_PORT` dari `.env` yang
 sama dengan server. Command ini bertanya ke setiap proses `APP_PROCESSES`,
 di port masing-masing. `--url=http://127.0.0.1:8001` dan `--token=...`
-menggantikannya, dan `--json` mencetak jawabannya apa adanya. Command ini
-menolak `--url` yang tidak berada di mesin ini, jadi token tidak pernah
-dikirim ke tempat lain. Di dalam container, jalankan di dalamnya:
+menggantikannya, dan `--json` mencetak jawabannya apa adanya. Utamakan
+`DOCTOR_LIVE_TOKEN` di environment daripada `--token`, yang bisa dilihat
+pengguna lain di mesin ini dalam daftar proses. Command ini menolak `--url`
+yang tidak berada di mesin ini dan tidak mengikuti redirect, jadi token
+tidak pernah dikirim ke tempat lain. Di dalam container, jalankan di dalamnya:
 `docker compose exec app bin/dartisan doctor --live`.
 
 ## Graceful shutdown

@@ -20,9 +20,10 @@ import '../server/worker_reports.dart';
 /// machine and carries the token: from a loopback address, with a loopback
 /// `Host`, through no proxy (no `Forwarded`, `X-Forwarded-*`, `X-Real-IP`
 /// or similar header) and with `Authorization: Bearer <token>`. Anything
-/// else gets a 404, as if the endpoint did not exist, except a direct
-/// request from this machine with a wrong or missing token, which gets a
-/// 401. A proxy on the same machine connects from a loopback address, so
+/// else, with any method, goes on as a request for a path nothing serves
+/// (it is not a route: no `405` or `Allow` tells it is there), except a
+/// direct request from this machine with a wrong or missing token, which
+/// gets a 401. A proxy on the same machine connects from a loopback address, so
 /// the token is what keeps a request it forwards out; the other checks
 /// keep the token from being enough on its own.
 final class LiveDoctorConfig implements ConfigSection {

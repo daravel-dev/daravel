@@ -625,7 +625,7 @@ final class DoctorCommand extends DaravelCommand {
       final uri = Uri.tryParse(given);
       if (uri == null || !uri.hasScheme || !_loopbackUri(uri)) {
         usageException(
-          '--url must be an http:// URL on this machine (localhost, '
+          '--url must be an http:// or https:// URL on this machine (localhost, '
           '127.0.0.1 or [::1]): the server answers the live diagnosis '
           'nowhere else, and the token is not sent elsewhere.',
         );
@@ -672,7 +672,10 @@ final class DoctorCommand extends DaravelCommand {
           final request = await client
               .getUrl(target)
               .timeout(const Duration(seconds: 5));
-          request.headers.set('authorization', 'Bearer $token');
+          // A redirect is never followed: the token would go along.
+          request
+            ..followRedirects = false
+            ..headers.set('authorization', 'Bearer $token');
           final response = await request.close().timeout(
             const Duration(seconds: 15),
           );
@@ -684,6 +687,7 @@ final class DoctorCommand extends DaravelCommand {
             stderr.writeln(
               '$shown answered ${response.statusCode}: ${switch (response.statusCode) {
                 401 => 'the token is not the server\'s DOCTOR_LIVE_TOKEN',
+                >= 300 && < 400 => 'a redirect (to ${redactUrlInText(response.headers.value('location') ?? 'nowhere')}), not followed: ask the server itself with --url',
                 404 => 'the live diagnosis is off there (DOCTOR_LIVE_TOKEN unset when it started), or it is not a Daravel server',
                 _ => 'not a live diagnosis',
               }}.',
