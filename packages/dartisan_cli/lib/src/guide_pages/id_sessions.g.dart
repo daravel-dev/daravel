@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/sessions.md`.
 const String pageIdSessions =
-    r'''<!-- source: sessions.md sha256:e3cbf1cffca1 -->
+    r'''<!-- source: sessions.md sha256:97a7bcb2bccb -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -206,6 +206,34 @@ bisa Anda bungkus dengan 512 tingkat buatan Anda. PHP sendiri membaca 4096
 tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
 
+### Session read-only untuk route polling
+
+Setiap request menulis kembali session-nya setelah respons, dan yang
+terakhir selesai yang menang. Route yang melakukan polling (htmx, fallback
+SSE, hitung mundur) bisa membatalkan apa yang baru dilakukan sebuah form:
+poll yang memuat session sebelum logout menyimpannya lagi dengan id lama dan
+memasang cookie itu, sehingga browser login kembali. Beri route seperti itu
+session read-only dengan `session.read`:
+
+```dart
+router.get('/status', (request) => {
+  'seen': request.session.get<int>('seen'),
+}).middleware(['session.read']);
+```
+
+Middleware ini memuat session dan guard seperti `session`, dan tidak
+menulis apa pun: tidak ada penyimpanan, penuaan flash, cookie session,
+`XSRF-TOKEN` atau cookie antrean, URL sebelumnya, maupun garbage collection.
+Route di dalam grup `web` cukup menyebut `session.read` (middleware session
+milik grup melihatnya dan hanya membaca); route di luar grup menyebut
+`session.read` sebagai ganti `session`. `StartSessionMiddleware(readOnly:
+true)` adalah middleware yang sama. Cookie remember mengenali user untuk
+request itu tanpa memasukkannya ke session. Perubahan pada session read-only
+hanya berlaku di request itu: dalam mode debug (`APP_DEBUG=true`) perubahan
+melempar `StateError`, agar route tidak ditandai read-only karena keliru, dan
+selain itu perubahan pertama dicatat sebagai peringatan.
+`request.session.isReadOnly` memberi tahu session mana yang dimiliki request.
+
 ## Cookie
 
 `EncryptCookiesMiddleware` mengenkripsi setiap cookie yang di-set respons
@@ -310,7 +338,8 @@ Laravel.
 ## Belum tercakup
 
 Driver session `cookie`, `ViewErrorBag` (`back()->withErrors()`), dan session
-blocking (`Route::block`). Tabel
+blocking (`Route::block`; route polling bisa memakai
+[session read-only](#session-read-only-untuk-route-polling) sebagai gantinya). Tabel
 `sessions` dan format cookie Laravel adalah kontraknya; selebihnya adalah
 API Daravel sendiri.
 

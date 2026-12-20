@@ -145,6 +145,7 @@ extension SessionApplicationBuilder on ApplicationBuilder {
             EncryptCookiesMiddleware(except: cookiesExcept),
           )
           ..alias('session', const StartSessionMiddleware())
+          ..alias('session.read', const StartSessionMiddleware(readOnly: true))
           ..alias('csrf', VerifyCsrfTokenMiddleware(except: csrfExcept))
           ..group('web', const <Object>['encrypt_cookies', 'session', 'csrf']),
       );

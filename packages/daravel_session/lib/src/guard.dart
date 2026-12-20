@@ -70,7 +70,11 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     final remembered = await _userFromRecaller(request);
     if (remembered != null) {
       request.attributes[_viaRememberAttribute] = true;
-      await _updateSession(session, remembered);
+      // A read-only session (a polling route) keeps its id: the user is
+      // known for this request, and the next page logs them in.
+      if (!session.isReadOnly) {
+        await _updateSession(session, remembered);
+      }
     }
     return remembered;
   }

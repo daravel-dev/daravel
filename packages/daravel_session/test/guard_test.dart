@@ -107,6 +107,15 @@ void main() {
                   'via': guard().viaRemember,
                 },
               );
+              r
+                  .get(
+                    '/via/read',
+                    (request) async => {
+                      'id': await guard().id(),
+                      'via': guard().viaRemember,
+                    },
+                  )
+                  .middleware(const ['session.read']);
               r.post('/remember', (request) async {
                 final ok = await guard().attempt({
                   'email': 'ana@x.io',
@@ -305,6 +314,23 @@ void main() {
         expect(other.jsonMap, {'id': null, 'via': false});
       },
     );
+
+    test('on a read-only session (#566) the cookie identifies the user '
+        'for the request and the session is left as it was', () async {
+      // In debug mode, where a write to a read-only session throws.
+      await app.shutdown();
+      await start({'APP_DEBUG': 'true'});
+      await rememberThenLoseTheSession();
+      final polled = await client.get('/via/read', headers: headers());
+      expect(polled.jsonMap, {'id': 1, 'via': true});
+      expect(
+        polled.headers.all('set-cookie').where((l) => l.startsWith(cookie)),
+        isEmpty,
+      );
+      // The next page logs in from the cookie, as it would have.
+      final next = keep(await client.get('/via', headers: headers()));
+      expect(next.jsonMap, {'id': 1, 'via': true});
+    });
 
     test('the cookie logs in after the session is gone', () async {
       await rememberThenLoseTheSession();

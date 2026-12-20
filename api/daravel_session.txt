@@ -55,6 +55,7 @@ ctor SessionManager.new(0) required SessionConfig
 ctor SessionManager.new(basePath:) required String
 ctor StartSessionMiddleware.new const generative
 ctor StartSessionMiddleware.new(lottery:) optional Random?
+ctor StartSessionMiddleware.new(readOnly:) optional bool = false
 ctor SweepsInRounds.new generative
 ctor TokenMismatchException.new const generative
 ctor VerifyCsrfTokenMiddleware.new const generative
@@ -188,11 +189,14 @@ member Session.increment method -> int
 member Session.increment(0) required String
 member Session.increment(1) optional int = 1
 member Session.invalidate method -> Future<void>
+member Session.isReadOnly getter -> bool
 member Session.isStarted getter -> bool
 member Session.isValidId static method -> bool
 member Session.isValidId(0) required String
 member Session.keep method -> void
 member Session.keep(0) required List<String>
+member Session.makeReadOnly method -> void
+member Session.makeReadOnly(onWrite:) optional void Function(String)?
 member Session.migrate method -> Future<void>
 member Session.migrate(destroy:) optional bool = false
 member Session.missing method -> bool
@@ -302,6 +306,7 @@ member StartSessionMiddleware.handle method -> Future<Response>
 member StartSessionMiddleware.handle(0) required Request
 member StartSessionMiddleware.handle(1) required Future<Response> Function(Request)
 member StartSessionMiddleware.lottery field final Random?
+member StartSessionMiddleware.readOnly field final bool
 member VerifyCsrfTokenMiddleware.addHttpCookie field final bool
 member VerifyCsrfTokenMiddleware.except field final List<String>
 member VerifyCsrfTokenMiddleware.handle method -> Future<Response>

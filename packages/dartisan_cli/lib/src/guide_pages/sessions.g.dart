@@ -193,6 +193,33 @@ inside 512 levels of your own. PHP itself reads 4096 levels by default
 (`unserialize_max_depth`): a session a Laravel application wrote with 1025
 to 4096 levels is not read here.
 
+### Read-only sessions for polling routes
+
+Every request writes its session back after the response, the last one to
+end winning. A route that polls (htmx, an SSE fallback, a countdown) can
+undo what a form did meanwhile: a poll that loaded the session before a
+logout saves it again under the old id and sets that cookie, and the
+browser is signed in again. Give such a route a read-only session with
+`session.read`:
+
+```dart
+router.get('/status', (request) => {
+  'seen': request.session.get<int>('seen'),
+}).middleware(['session.read']);
+```
+
+It loads the session and the guard as `session` does, and writes nothing:
+no save, no flash ageing, no session, `XSRF-TOKEN` or queued cookie, no
+previous URL and no garbage collection. A route inside the `web` group
+names `session.read` only (the group's session middleware sees it and reads
+only); one outside it names `session.read` in place of `session`.
+`StartSessionMiddleware(readOnly: true)` is the same middleware. A remember
+cookie identifies the user for the request without logging them in to the
+session. A change to a read-only session stays in the request: in debug mode
+(`APP_DEBUG=true`) it throws a `StateError`, so a route is not marked
+read-only by mistake, and otherwise the first one is logged as a warning.
+`request.session.isReadOnly` tells which session a request has.
+
 ## Cookies
 
 `EncryptCookiesMiddleware` encrypts every cookie the response sets and
@@ -295,7 +322,8 @@ routes. From `COMPAT_LARAVEL_VERSION=12` the login also stores
 ## Not covered
 
 The `cookie` session driver, `ViewErrorBag` (`back()->withErrors()`),
-and session blocking (`Route::block`). Laravel's `sessions` table and cookie formats are the contract; the
+and session blocking (`Route::block`; a polling route can use a
+[read-only session](#read-only-sessions-for-polling-routes) instead). Laravel's `sessions` table and cookie formats are the contract; the
 rest is Daravel's own API.
 
 ## Laravel equivalents
