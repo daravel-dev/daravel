@@ -9,7 +9,8 @@ import 'package:test/test.dart';
 /// published, so merging and rendering every worker's series no longer
 /// runs on its event loop, in front of rate limits and locks (#148).
 void main() {
-  test('snapshots answers the published snapshots as they arrived, and the '
+  test('snapshots answers the published snapshots as they arrived (a '
+      'string is shared with the asking isolate, not decoded here), and the '
       "coordinator's own numbers", () {
     final service = MetricsService(
       coordinatorStats: () => const {'messages': 7},
@@ -28,7 +29,11 @@ void main() {
     final answer = service.handle('snapshots', const {})! as Map;
     final snapshots = answer['snapshots']! as List<Object?>;
     expect(snapshots, hasLength(2));
-    expect(identical(snapshots.first, first), isTrue, reason: 'not decoded');
+    expect(
+      identical(snapshots.first, first),
+      isTrue,
+      reason: 'the string as published: not decoded on the coordinator',
+    );
     expect(snapshots.last, const {'up': 1});
     final coordinator = answer['coordinator']! as Map<String, Object?>;
     expect(
@@ -94,13 +99,76 @@ void main() {
     final merged = service.handle('collect', const {})! as Map;
     expect(((merged['n']! as Map)['series']! as Map)[''], 3.0);
   });
+
+  test('render gives byte for byte what collect gave: two workers, a '
+      "histogram, a gauge, this worker's RSS and the coordinator's "
+      'numbers', () async {
+    final ops = <String>[];
+    final published = <String, Object?>{};
+    const stats = <String, Object?>{
+      'messages': 41,
+      'rejected': 2,
+      'in_flight': 1,
+      'in_flight_peak': 3,
+      'max_queue': 10000,
+      'expired': 5,
+    };
+    final inner = MetricsService(coordinatorStats: () => stats);
+    final service = _OpsSpy(inner, ops, published);
+    final coordinator = Coordinator()..register(service);
+    addTearDown(coordinator.close);
+    final channel = RemoteCoordinatorChannel(coordinator.listen());
+    addTearDown(channel.close);
+
+    final other = MetricsRegistry();
+    other.counter('queue_jobs_total', 'Jobs.').inc({'status': 'processed'}, 3);
+    other.histogram('lat', 'Latency.').observe(0.3);
+    other.gauge('workers_busy', 'Busy.').set(4, {'pool': 'a'});
+    // Another worker's RSS too: summed it would count the process twice,
+    // so the scraped worker's own replaces the sum.
+    other.gauge('process_resident_memory_bytes', 'Resident memory.').set(1e9);
+    await channel.call(MetricsService.serviceName, 'publish', {
+      'worker': 'daravel-worker-9',
+      'snapshot': jsonEncode(other.snapshot()),
+    });
+    final metrics = AppMetrics(MetricsRegistry(), channel: channel);
+    metrics.jobs.inc({'status': 'processed'}, 2);
+    metrics.registry.histogram('lat', 'Latency.')
+      ..observe(0.2)
+      ..observe(1.5);
+    metrics.registry.gauge('workers_busy', 'Busy.').set(1, {'pool': 'b'});
+
+    final text = await metrics.render();
+    expect(ops, contains('snapshots'));
+
+    final own = published.entries
+        .singleWhere((e) => e.key != 'daravel-worker-9')
+        .value!;
+    final ownSnapshot =
+        (own is String ? jsonDecode(own) : own) as Map<String, Object?>;
+    expect(ownSnapshot, contains('process_resident_memory_bytes'));
+    final merged =
+        Map<String, Object?>.of(
+            inner.handle('collect', const {})! as Map<String, Object?>,
+          )
+          ..['process_resident_memory_bytes'] =
+              ownSnapshot['process_resident_memory_bytes'];
+    expect(text, MetricsRegistry.renderSnapshot(merged));
+    expect(text, contains('queue_jobs_total{status="processed"} 5'));
+    expect(text, contains('lat_count 3'));
+    expect(text, contains('coordinator_expired_total 5'));
+  });
 }
 
 final class _OpsSpy implements CoordinatorService {
-  _OpsSpy(this.inner, this.ops);
+  _OpsSpy(this.inner, this.ops, [Map<String, Object?>? published])
+    : published = published ?? <String, Object?>{};
 
   final CoordinatorService inner;
   final List<String> ops;
+
+  /// The latest snapshot each worker published, as it arrived.
+  final Map<String, Object?> published;
 
   @override
   String get name => inner.name;
@@ -108,6 +176,9 @@ final class _OpsSpy implements CoordinatorService {
   @override
   FutureOr<Object?> handle(String op, Map<String, Object?> args) {
     ops.add(op);
+    if (op == 'publish') {
+      published[args['worker']! as String] = args['snapshot'];
+    }
     return inner.handle(op, args);
   }
 

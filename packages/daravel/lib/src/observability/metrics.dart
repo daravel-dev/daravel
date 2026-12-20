@@ -452,7 +452,9 @@ final class MetricsService
   /// The default of [maxSnapshotBytes]: 16 MiB.
   static const int defaultMaxSnapshotBytes = 16 * 1024 * 1024;
 
-  /// The largest snapshot (JSON characters) a worker may publish.
+  /// The largest snapshot (JSON characters) a worker may publish. A scrape
+  /// hands every worker's snapshot to the worker being scraped, which
+  /// decodes and merges them: up to workers × [maxSnapshotBytes] at once.
   final int maxSnapshotBytes;
 
   int _refused = 0;
@@ -594,8 +596,10 @@ final class MetricsService
         return null;
       case 'snapshots':
         // A scrape: the snapshots as they arrived, merged and rendered by
-        // the worker asking, off this event loop (#148). Strings cross
-        // isolates without a copy.
+        // the worker asking, off this event loop (#148). A JSON string is
+        // shared with the other isolate, not copied (measured: 16 MB in
+        // about 20 µs, against 9 ms for 16 MB of bytes); the list and map
+        // around them, and a snapshot that went as a map (a NaN), are.
         final stats = coordinatorStats;
         return <String, Object?>{
           'snapshots': _snapshots.values.toList(),
