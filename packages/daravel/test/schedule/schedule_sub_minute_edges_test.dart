@@ -8,20 +8,46 @@ import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 /// A store shared "between servers" in one test: a memory store that says
-/// it is cluster-wide, counts the locks taken, and can hold its first
-/// value read or removal until [gate] completes.
+/// it is cluster-wide, counts the locks taken, and can hold until [gate]
+/// completes its first value read or removal ([gated]), its first lock
+/// taken ([gateLocks]) or its first write ([gateWrites]); with
+/// [holdReleases] a lock release never answers, with [failReads] a read
+/// throws.
 final class SharedStore implements CacheStore {
-  SharedStore({this.gated = false});
+  SharedStore({
+    this.gated = false,
+    this.gateLocks = false,
+    this.gateWrites = false,
+    this.holdReleases = false,
+    this.failReads = false,
+  });
 
   final MemoryStore _inner = MemoryStore();
   final bool gated;
+  final bool gateLocks;
+  final bool gateWrites;
+  final bool holdReleases;
+  final bool failReads;
   final Completer<void> gate = Completer<void>();
   bool _held = false;
+  bool _heldLock = false;
+  bool _heldWrite = false;
   final List<String> acquired = <String>[];
+
+  /// Completes when the first held lock or write is waiting on [gate].
+  final Completer<void> waiting = Completer<void>();
 
   Future<void> _hold() async {
     if (gated && !_held) {
       _held = true;
+      await gate.future;
+    }
+  }
+
+  Future<void> _holdWrite() async {
+    if (gateWrites && !_heldWrite) {
+      _heldWrite = true;
+      waiting.complete();
       await gate.future;
     }
   }
@@ -31,6 +57,9 @@ final class SharedStore implements CacheStore {
 
   @override
   Future<Object?> get(String key) async {
+    if (failReads) {
+      throw StateError('the store is down');
+    }
     await _hold();
     return _inner.get(key);
   }
@@ -45,8 +74,10 @@ final class SharedStore implements CacheStore {
   Future<Map<String, Object?>> many(List<String> keys) => _inner.many(keys);
 
   @override
-  Future<void> put(String key, Object? value, {Duration? ttl}) =>
-      _inner.put(key, value, ttl: ttl);
+  Future<void> put(String key, Object? value, {Duration? ttl}) async {
+    await _holdWrite();
+    return _inner.put(key, value, ttl: ttl);
+  }
 
   @override
   Future<void> putMany(Map<String, Object?> values, {Duration? ttl}) =>
@@ -57,7 +88,10 @@ final class SharedStore implements CacheStore {
       _inner.add(key, value, ttl: ttl);
 
   @override
-  Future<int> increment(String key, [int by = 1]) => _inner.increment(key, by);
+  Future<int> increment(String key, [int by = 1]) async {
+    await _holdWrite();
+    return _inner.increment(key, by);
+  }
 
   @override
   Future<int> decrement(String key, [int by = 1]) => _inner.decrement(key, by);
@@ -69,14 +103,22 @@ final class SharedStore implements CacheStore {
   Future<void> flush() => _inner.flush();
 
   @override
-  Future<bool> acquireLock(String name, String owner, Duration ttl) {
+  Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     acquired.add(name);
+    if (gateLocks && !_heldLock) {
+      _heldLock = true;
+      // Taken now, answered once the gate opens: a slow round trip.
+      final taken = await _inner.acquireLock(name, owner, ttl);
+      waiting.complete();
+      await gate.future;
+      return taken;
+    }
     return _inner.acquireLock(name, owner, ttl);
   }
 
   @override
   Future<bool> releaseLock(String name, String owner) =>
-      _inner.releaseLock(name, owner);
+      holdReleases ? Completer<bool>().future : _inner.releaseLock(name, owner);
 
   @override
   Future<void> forceReleaseLock(String name) => _inner.forceReleaseLock(name);
@@ -111,32 +153,130 @@ void main() {
   int second() => Clock.now().toUtc().difference(at).inSeconds;
 
   group('the minute hand-off', () {
-    test('a run held up past its minute takes no tick in the next '
-        'one', () async {
-      final store = SharedStore(gated: true);
+    test('a tick held up past its minute does not start, and does not cost '
+        'the next minute its first tick', () async {
+      final gate = Completer<bool>();
       var now = at.add(const Duration(seconds: 59, milliseconds: 800));
+      var filters = 0;
       final ticks = <DateTime>[];
+      final results = <TaskRunResult>[];
       final schedule = Schedule();
-      schedule.call(() => ticks.add(now)).everyThirtySeconds().named('half');
+      schedule
+          .call(() => ticks.add(now))
+          .everyThirtySeconds()
+          .when(() => ++filters == 1 ? gate.future : true)
+          .named('half');
       final scheduler = Scheduler(
         schedule,
         environment: 'testing',
-        signalStore: CacheRepository(store),
         clock: () => now,
+        onResult: results.add,
       );
       final working = scheduler.work(tick: const Duration(milliseconds: 5));
       await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(filters, 1, reason: "the 03:00 run's tick waits on its filter");
       now = at.add(const Duration(minutes: 1, milliseconds: 300));
       await Future<void>.delayed(const Duration(milliseconds: 60));
-      store.gate.complete();
+      gate.complete(true);
       await Future<void>.delayed(const Duration(milliseconds: 60));
       scheduler.stop(drain: const Duration(milliseconds: 100));
       await working.timeout(const Duration(seconds: 2));
-      expect(
-        ticks.where((t) => t.minute == 1),
-        hasLength(1),
-        reason: 'only the 03:01 run ticks in 03:01',
+      expect(ticks, [now], reason: 'only the 03:01 run ticks in 03:01');
+      expect(results.map((r) => r.skipped), unorderedEquals([null, 'late']));
+    });
+
+    test("a late tick of the minute before leaves the next minute's tick "
+        'busy', () async {
+      final late = Completer<bool>();
+      final hung = Completer<void>();
+      var now = at.add(const Duration(seconds: 59, milliseconds: 800));
+      var filters = 0;
+      var ran = 0;
+      final results = <TaskRunResult>[];
+      final schedule = Schedule();
+      schedule
+          .call(() {
+            ran++;
+            return hung.future;
+          })
+          .everySecond()
+          .when(() => ++filters == 1 ? late.future : true)
+          .named('second');
+      final scheduler = Scheduler(
+        schedule,
+        environment: 'testing',
+        clock: () => now,
+        onResult: results.add,
       );
+      final old = scheduler.run();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      now = at.add(const Duration(minutes: 1, milliseconds: 300));
+      final next = scheduler.run();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ran, 1, reason: "the 03:01 run's first tick runs");
+      late.complete(true);
+      await old;
+      now = at.add(const Duration(minutes: 1, seconds: 1, milliseconds: 300));
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      expect(ran, 1, reason: 'its next tick finds it running');
+      expect(results.map((r) => r.skipped), ['late', 'overlap']);
+      scheduler.stop();
+      hung.complete();
+      await next;
+    });
+
+    test('a tick whose filter answers after its minute ended does not '
+        'start, and takes no lock', () async {
+      final gate = Completer<bool>();
+      final store = SharedStore();
+      var now = at.add(const Duration(seconds: 59, milliseconds: 800));
+      var ran = 0;
+      final schedule = Schedule();
+      schedule
+          .call(() => ran++)
+          .everySecond()
+          .when(() => gate.future)
+          .withoutOverlapping()
+          .named('slow filter');
+      final running = Scheduler(
+        schedule,
+        environment: 'testing',
+        lockStore: CacheRepository(store),
+        clock: () => now,
+      ).run();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      now = at.add(const Duration(minutes: 1, milliseconds: 300));
+      gate.complete(true);
+      final results = await running.timeout(const Duration(seconds: 2));
+      expect(ran, 0);
+      expect(results.single.skipped, 'late');
+      expect(store.acquired, isEmpty, reason: 'it contests no lock');
+    });
+
+    test('a tick whose lock is taken after its minute ended does not start, '
+        'and gives the lock back', () async {
+      final store = SharedStore(gateLocks: true);
+      var now = at.add(const Duration(seconds: 59, milliseconds: 800));
+      var ran = 0;
+      final schedule = Schedule();
+      final task = schedule
+          .call(() => ran++)
+          .everySecond()
+          .withoutOverlapping()
+          .named('slow lock');
+      final running = Scheduler(
+        schedule,
+        environment: 'testing',
+        lockStore: CacheRepository(store),
+        clock: () => now,
+      ).run();
+      await store.waiting.future;
+      now = at.add(const Duration(minutes: 1, milliseconds: 300));
+      store.gate.complete();
+      final results = await running.timeout(const Duration(seconds: 2));
+      expect(ran, 0);
+      expect(results.single.skipped, 'late');
+      expect(await store.lockOwner(Scheduler.overlapLockName(task)), isNull);
     });
 
     test('run(now) for another minute than the clock takes no sub-minute '
@@ -306,6 +446,129 @@ void main() {
       expect(results.single.skipped, 'stopping');
     });
 
+    test('a scheduler stopped while a filter is awaited claims no '
+        'minute', () async {
+      final store = SharedStore();
+      final filter = Completer<bool>();
+      final schedule = Schedule();
+      final task = schedule
+          .call(() {})
+          .everyMinute()
+          .onOneServer()
+          .when(() => filter.future)
+          .named('one');
+      final scheduler = Scheduler(
+        schedule,
+        environment: 'testing',
+        lockStore: CacheRepository(store),
+        clock: () => at,
+      );
+      final running = scheduler.run();
+      await Future<void>.delayed(Duration.zero);
+      scheduler.stop();
+      filter.complete(true);
+      final results = await running;
+      expect(results.single.skipped, 'stopping');
+      expect(store.acquired, isEmpty, reason: 'another server takes it');
+      expect(await store.lockOwner(Scheduler.serverLockName(task, at)), isNull);
+    });
+
+    test('a minute claimed while stopping is given back', () async {
+      final store = SharedStore(gateLocks: true);
+      final schedule = Schedule();
+      final task = schedule
+          .call(() {})
+          .everyMinute()
+          .onOneServer()
+          .named('one');
+      final scheduler = Scheduler(
+        schedule,
+        environment: 'testing',
+        lockStore: CacheRepository(store),
+        clock: () => at,
+      );
+      final running = scheduler.run();
+      await store.waiting.future;
+      scheduler.stop();
+      store.gate.complete();
+      final results = await running;
+      expect(results.single.skipped, 'stopping');
+      expect(await store.lockOwner(Scheduler.serverLockName(task, at)), isNull);
+    });
+
+    test('the drain counts a run still waiting on a filter', () async {
+      final schedule = Schedule();
+      schedule
+          .call(() {})
+          .everyMinute()
+          .when(() => Completer<bool>().future)
+          .named('stalled filter');
+      final scheduler = Scheduler(
+        schedule,
+        environment: 'testing',
+        clock: () => at,
+      );
+      final working = scheduler.work(tick: const Duration(milliseconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      scheduler.stop(drain: const Duration(milliseconds: 20));
+      await working.timeout(const Duration(seconds: 2));
+      expect(scheduler.abandonedTasks, 1);
+    });
+
+    test('a lock release that never answers does not hold the drain '
+        'forever', () async {
+      final store = SharedStore(holdReleases: true);
+      final started = Completer<void>();
+      final schedule = Schedule();
+      schedule
+          .call(() {
+            started.complete();
+            return Completer<void>().future;
+          })
+          .everyMinute()
+          .withoutOverlapping()
+          .named('hung');
+      final scheduler = Scheduler(
+        schedule,
+        environment: 'testing',
+        lockStore: CacheRepository(store),
+        clock: () => at,
+      );
+      final working = scheduler.work(tick: const Duration(milliseconds: 5));
+      await started.future;
+      scheduler.stop(drain: const Duration(milliseconds: 20));
+      await working.timeout(
+        Scheduler.releaseTimeout + const Duration(seconds: 2),
+      );
+      expect(scheduler.abandonedTasks, 1);
+    });
+
+    for (final (what, stall) in [
+      (
+        'foreground tick',
+        (Schedule s) => s.call(() => Completer<void>().future),
+      ),
+      (
+        'filter',
+        (Schedule s) => s.call(() {}).when(() => Completer<bool>().future),
+      ),
+    ]) {
+      test('finish() beside run() ends a stopped run whose $what never '
+          'answers, and counts it', () async {
+        final schedule = Schedule();
+        stall(schedule).everySecond().named('stalled');
+        final scheduler = Scheduler(schedule, environment: 'testing');
+        unawaited(scheduler.run());
+        final finished = scheduler.finish();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        scheduler.stop(drain: const Duration(milliseconds: 20));
+        expect(
+          await finished.timeout(const Duration(seconds: 2)),
+          greaterThan(0),
+        );
+      });
+    }
+
     test('finish() waits for background executions, or for the drain once '
         'stopped', () async {
       final gate = Completer<void>();
@@ -374,6 +637,50 @@ void main() {
         expect(ticks, [16, 20, 30, 40, 50]);
         expect(await Cache.get<Object>(Scheduler.interruptKey), isNotNull);
       });
+    });
+
+    test('an interrupt written late never hides a newer one', () async {
+      final store = SharedStore(gateWrites: true);
+      final signals = CacheRepository(store);
+      final base = at.add(const Duration(seconds: 10));
+      final watch = Stopwatch()..start();
+      Scheduler issuer(Duration after) => Scheduler(
+        Schedule(),
+        environment: 'testing',
+        signalStore: signals,
+        clock: () => base.add(after),
+      );
+      var ticks = 0;
+      final schedule = Schedule();
+      schedule.call(() => ticks++).everySecond().named('second');
+      // Raised at :10, its write held up until after the newer one.
+      final late = issuer(Duration.zero).interrupt();
+      await store.waiting.future;
+      final running = Scheduler(
+        schedule,
+        environment: 'testing',
+        signalStore: signals,
+        clock: () => base.add(const Duration(seconds: 2)).add(watch.elapsed),
+      ).run();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await issuer(const Duration(seconds: 5)).interrupt();
+      store.gate.complete();
+      await late;
+      await running.timeout(const Duration(seconds: 6));
+      expect(ticks, lessThan(5));
+    });
+
+    test('a store that cannot be read stops nothing', () async {
+      final ticks = <int>[];
+      final schedule = Schedule();
+      schedule.call(() => ticks.add(second())).everyThirtySeconds().named('h');
+      Clock.fake(at);
+      await Scheduler(
+        schedule,
+        environment: 'testing',
+        signalStore: CacheRepository(SharedStore(failReads: true)),
+      ).run();
+      expect(ticks, [0, 30]);
     });
 
     test('a signal left from the minute before interrupts nothing', () async {
@@ -466,6 +773,51 @@ void main() {
     });
   });
 
+  group('a clock that jumps past the minute', () {
+    test('the ticks it passed are accounted for as overlaps while the task '
+        'ran', () async {
+      var ran = 0;
+      final schedule = Schedule();
+      schedule
+          .call(() {
+            if (++ran == 1) {
+              Clock.travel(const Duration(seconds: 65));
+            }
+          })
+          .everyTenSeconds()
+          .named('ten');
+      Clock.fake(at);
+      final results = await Scheduler(schedule, environment: 'testing').run();
+      expect(ran, 1);
+      expect(results.map((r) => r.skipped), [
+        null,
+        ...List.filled(5, 'overlap'),
+      ]);
+    });
+
+    test('and as missed when it did not', () async {
+      var ran = 0;
+      var reported = 0;
+      final schedule = Schedule();
+      schedule.call(() => ran++).everyTenSeconds().named('ten');
+      Clock.fake(at);
+      final results = await Scheduler(
+        schedule,
+        environment: 'testing',
+        onResult: (_) {
+          if (++reported == 1) {
+            Clock.travel(const Duration(seconds: 65));
+          }
+        },
+      ).run();
+      expect(ran, 1);
+      expect(results.map((r) => r.skipped), [
+        null,
+        ...List.filled(5, 'missed'),
+      ]);
+    });
+  });
+
   group('next run across daylight saving time', () {
     final schedule = Schedule();
 
@@ -483,6 +835,32 @@ void main() {
       expect(
         task.nextRun(DateTime.utc(2026, 3, 8, 7, 30, 5)),
         DateTime.utc(2026, 3, 8, 7, 30, 10),
+      );
+    });
+
+    test('the earliest time of several across a 30-minute jump', () {
+      final task = schedule
+          .call(() {})
+          .cronExpression('20,35 2 * * *')
+          .timezone('Australia/Lord_Howe');
+      // 02:00 jumps to 02:30 on 2026-10-04: 02:20 runs at 02:50, after
+      // 02:35 (15:35 UTC).
+      expect(
+        task.nextRun(DateTime.utc(2026, 10, 3, 14, 30)),
+        DateTime.utc(2026, 10, 3, 15, 35),
+      );
+    });
+
+    test('the earliest time of several across a 45-minute offset', () {
+      final task = schedule
+          .call(() {})
+          .cronExpression('0,50 3 * * *')
+          .timezone('Pacific/Chatham');
+      // 02:45 jumps to 03:45 on 2026-09-27: 03:00 runs at 04:00, after
+      // 03:50 (14:05 UTC).
+      expect(
+        task.nextRun(DateTime.utc(2026, 9, 26, 13)),
+        DateTime.utc(2026, 9, 26, 14, 5),
       );
     });
 

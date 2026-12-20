@@ -337,25 +337,19 @@ void main() {
       });
     });
 
-    test(
-      'the interrupt is the time it was raised, kept for a minute',
-      () async {
-        await app.run(() async {
-          final store = Cache.store();
-          final raised = at.add(const Duration(seconds: 50));
-          Clock.fake(raised);
-          await app.scheduler().interrupt();
-          expect(
-            await store.get<int>(Scheduler.interruptKey),
-            raised.millisecondsSinceEpoch,
-          );
-          Clock.travel(const Duration(seconds: 59));
-          expect(await store.get<int>(Scheduler.interruptKey), isNotNull);
-          Clock.travel(const Duration(seconds: 2));
-          expect(await store.get<int>(Scheduler.interruptKey), isNull);
-        });
-      },
-    );
+    test('the interrupt is a count that only grows, and uses no '
+        'clock', () async {
+      await app.run(() async {
+        final store = Cache.store();
+        Clock.fake(at.add(const Duration(seconds: 50)));
+        await app.scheduler().interrupt();
+        expect(await store.get<int>(Scheduler.interruptKey), 1);
+        // An issuer whose clock is behind still counts.
+        Clock.fake(at);
+        await app.scheduler().interrupt();
+        expect(await store.get<int>(Scheduler.interruptKey), 2);
+      });
+    });
 
     test('stop() wakes a run sleeping until its next tick', () async {
       await app.run(() async {

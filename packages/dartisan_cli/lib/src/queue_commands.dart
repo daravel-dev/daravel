@@ -547,11 +547,35 @@ final class QueueRestartCommand extends DaravelCommand {
 /// `schedule:run` — runs the tasks due this minute, and repeats the
 /// sub-minute ones until the minute ends.
 final class ScheduleRunCommand extends DaravelCommand {
-  /// The `dartisan schedule:run` command.
-  ScheduleRunCommand(super.createApp, this.dartisan);
+  /// The `dartisan schedule:run` command. The named parameters replace how
+  /// it stops (tests): [watchSignals] the signal handlers, [drain] what
+  /// running tasks get once stopped, [cleanup] what the shutdown after a
+  /// drain that gave up gets, and [exitProcess] the forced exit.
+  ScheduleRunCommand(
+    super.createApp,
+    this.dartisan, {
+    this.watchSignals = watchStopSignals,
+    this.drain = Scheduler.defaultDrain,
+    this.cleanup = scheduleCleanup,
+    this.exitProcess = exit,
+  });
 
   /// Runs the scheduled commands.
   final DartisanRunner dartisan;
+
+  /// Calls its argument on a stop signal; answers the function that stops
+  /// watching ([watchStopSignals]).
+  final Future<void> Function() Function(void Function() stop) watchSignals;
+
+  /// How long tasks under way get once a stop signal arrives.
+  final Duration drain;
+
+  /// How long the shutdown after a drain that gave up gets before the
+  /// process ends anyway.
+  final Duration cleanup;
+
+  /// Ends the process ([exit]).
+  final void Function(int code) exitProcess;
 
   @override
   String get name => 'schedule:run';
@@ -561,10 +585,10 @@ final class ScheduleRunCommand extends DaravelCommand {
 
   @override
   Future<int> run() async {
-    var abandoned = false;
+    Timer? deadline;
     final code = await withApp((app) async {
-      // Each result as it comes: with sub-minute tasks the run lasts the
-      // rest of the minute.
+      // Each result as it comes: with sub-minute tasks the run lasts until
+      // their last tick of the minute.
       final scheduler = app.scheduler(
         commandRunner: dartisan.runNamed,
         onResult: (result) => stdout.writeln(
@@ -574,24 +598,36 @@ final class ScheduleRunCommand extends DaravelCommand {
       );
       // SIGTERM (and SIGINT) start nothing new and drain what runs, as
       // schedule:work does.
-      final stopWatching = watchStopSignals(scheduler.stop);
+      final stopWatching = watchSignals(() => scheduler.stop(drain: drain));
       try {
-        final results = await scheduler.run();
-        if (results.isEmpty) {
+        final running = scheduler.run();
+        List<TaskRunResult>? results;
+        running.then((done) => results = done).ignore();
+        // Beside the run, not after it: from a stop signal the drain bounds
+        // the run itself (a foreground task, a filter or a cache read that
+        // never answers), and the background tasks before the application
+        // shuts down.
+        if (await scheduler.finish() > 0) {
+          // Tasks still running after the drain had their locks released:
+          // end them with the process rather than let them run on
+          // unprotected, once the shutdown is done or [cleanup] passed.
+          final code = (results?.any((r) => r.error != null) ?? true) ? 1 : 0;
+          deadline = Timer(cleanup, () => exitProcess(code));
+          return code;
+        }
+        final done = await running;
+        if (done.isEmpty) {
           stdout.writeln('No scheduled commands are ready to run.');
         }
-        // Background tasks too, before the application shuts down.
-        abandoned = await scheduler.finish() > 0;
-        return results.any((r) => r.error != null) ? 1 : 0;
+        return done.any((r) => r.error != null) ? 1 : 0;
       } finally {
         await stopWatching();
       }
     });
-    if (abandoned) {
-      // Tasks still running after the drain had their locks released: end
-      // them with the process rather than let them run on unprotected.
+    if (deadline case final Timer timer) {
       await stdout.flush();
-      exit(code);
+      timer.cancel();
+      exitProcess(code);
     }
     return code;
   }
@@ -612,13 +648,40 @@ final class ScheduleRunCommand extends DaravelCommand {
   }
 }
 
+/// What the shutdown of `schedule:run` and `schedule:work` gets after a
+/// drain that gave up (overlap locks, the application's shutdown, the last
+/// output) before the process ends anyway.
+const Duration scheduleCleanup = Duration(seconds: 10);
+
 /// `schedule:work` — runs the scheduler loop in the foreground.
 final class ScheduleWorkCommand extends DaravelCommand {
-  /// The `dartisan schedule:work` command.
-  ScheduleWorkCommand(super.createApp, this.dartisan);
+  /// The `dartisan schedule:work` command. The named parameters replace how
+  /// it stops (tests), as [ScheduleRunCommand]'s do.
+  ScheduleWorkCommand(
+    super.createApp,
+    this.dartisan, {
+    this.watchSignals = watchStopSignals,
+    this.drain = Scheduler.defaultDrain,
+    this.cleanup = scheduleCleanup,
+    this.exitProcess = exit,
+  });
 
   /// Runs the scheduled commands.
   final DartisanRunner dartisan;
+
+  /// Calls its argument on a stop signal; answers the function that stops
+  /// watching ([watchStopSignals]).
+  final Future<void> Function() Function(void Function() stop) watchSignals;
+
+  /// How long tasks under way get once a stop signal arrives.
+  final Duration drain;
+
+  /// How long the shutdown after a drain that gave up gets before the
+  /// process ends anyway.
+  final Duration cleanup;
+
+  /// Ends the process ([exit]).
+  final void Function(int code) exitProcess;
 
   @override
   String get name => 'schedule:work';
@@ -628,22 +691,26 @@ final class ScheduleWorkCommand extends DaravelCommand {
 
   @override
   Future<int> run() async {
-    var abandoned = false;
+    Timer? deadline;
     final code = await withApp((app) async {
       final scheduler = app.scheduler(commandRunner: dartisan.runNamed);
-      final stopWatching = watchStopSignals(scheduler.stop);
+      final stopWatching = watchSignals(() => scheduler.stop(drain: drain));
       stdout.writeln(
         'Schedule worker started (${app.config.section<AppConfig>().env}).',
       );
       await scheduler.work().whenComplete(stopWatching);
-      abandoned = scheduler.abandonedTasks > 0;
+      if (scheduler.abandonedTasks > 0) {
+        // Tasks still running after the drain had their locks released:
+        // end them with the process rather than let them run on
+        // unprotected, once the shutdown is done or [cleanup] passed.
+        deadline = Timer(cleanup, () => exitProcess(0));
+      }
       return 0;
     });
-    if (abandoned) {
-      // Tasks still running after the drain had their locks released: end
-      // them with the process rather than let them run on unprotected.
+    if (deadline case final Timer timer) {
       await stdout.flush();
-      exit(code);
+      timer.cancel();
+      exitProcess(code);
     }
     return code;
   }

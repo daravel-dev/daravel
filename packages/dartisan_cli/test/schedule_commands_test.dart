@@ -140,6 +140,149 @@ void main() {
     expect(TagCommand.seen, unorderedEquals(['a', 'b']));
   });
 
+  test('a command added to the runner after it was built runs too, one run '
+      'at a time', () async {
+    TagCommand.release = Completer<void>();
+    TagCommand.seen.clear();
+    final runner = DartisanRunner(() => createApp('file'))
+      ..addCommand(TagCommand((() => createApp('file'))));
+    final a = runner.runNamed('tag:echo', ['--tag=a']);
+    final b = runner.runNamed('tag:echo', ['--tag=b']);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(TagCommand.seen, isEmpty);
+    TagCommand.release.complete();
+    expect(await Future.wait([a, b]), [0, 0]);
+    expect(TagCommand.seen, ['a', 'b']);
+  });
+
+  test(
+    'the command factories are the ones the runner was built with',
+    () async {
+      TagCommand.release = Completer<void>()..complete();
+      TagCommand.seen.clear();
+      final factories = <CommandFactory>[TagCommand.new];
+      final runner = DartisanRunner(
+        () => createApp('file'),
+        commands: factories,
+      );
+      factories.clear();
+      expect(await runner.runNamed('tag:echo', ['--tag=kept']), 0);
+      expect(TagCommand.seen, ['kept']);
+    },
+  );
+
+  group('a stop signal bounds schedule:run', () {
+    late void Function() signal;
+    late Completer<int> exited;
+
+    Future<int> scheduleRun(
+      void Function(Schedule schedule) tasks, {
+      void Function(ApplicationBuilder builder)? configure,
+    }) {
+      exited = Completer<int>();
+      Application factory() {
+        final builder = Application.configure(basePath: root.path)
+            .withEnv({
+              'APP_ENV': 'testing',
+              'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+              'CACHE_STORE': 'file',
+            })
+            .withSchedule(tasks);
+        configure?.call(builder);
+        return builder.create();
+      }
+
+      final runner = CommandRunner<int>('dartisan', 'test')
+        ..addCommand(
+          ScheduleRunCommand(
+            factory,
+            DartisanRunner(factory),
+            watchSignals: (stop) {
+              signal = stop;
+              return () async {};
+            },
+            drain: const Duration(milliseconds: 50),
+            cleanup: const Duration(milliseconds: 200),
+            exitProcess: (code) {
+              if (!exited.isCompleted) {
+                exited.complete(code);
+              }
+            },
+          ),
+        );
+      // ignore: close_sinks (stdout of the zone, never opened)
+      final out = _Capture();
+      return IOOverrides.runZoned(
+        () async => await runner.run(['schedule:run']) ?? 0,
+        getCurrentDirectory: () => root,
+        stdout: () => out,
+        stderr: () => out,
+      );
+    }
+
+    test('a foreground task that never returns', () async {
+      final started = Completer<void>();
+      final code = scheduleRun((schedule) {
+        schedule
+            .call(() {
+              if (!started.isCompleted) {
+                started.complete();
+              }
+              return Completer<void>().future;
+            })
+            .everySecond()
+            .withoutOverlapping()
+            .named('stalled');
+      });
+      await started.future;
+      signal();
+      expect(await code.timeout(const Duration(seconds: 3)), 1);
+      expect(await exited.future, 1);
+    });
+
+    test('a filter that never answers', () async {
+      final started = Completer<void>();
+      final code = scheduleRun((schedule) {
+        schedule
+            .call(() {})
+            .everySecond()
+            .when(() {
+              if (!started.isCompleted) {
+                started.complete();
+              }
+              return Completer<bool>().future;
+            })
+            .named('stalled filter');
+      });
+      await started.future;
+      signal();
+      expect(await code.timeout(const Duration(seconds: 3)), 1);
+      expect(await exited.future, 1);
+    });
+
+    test('a shutdown that never ends after the drain gave up', () async {
+      final started = Completer<void>();
+      unawaited(
+        scheduleRun(
+          (schedule) {
+            schedule
+                .call(() {
+                  started.complete();
+                  return Completer<void>().future;
+                })
+                .everyMinute()
+                .named('stalled');
+          },
+          configure: (builder) =>
+              builder.withShutdown((_) => Completer<void>().future),
+        ),
+      );
+      await started.future;
+      signal();
+      expect(await exited.future.timeout(const Duration(seconds: 3)), 1);
+    });
+  });
+
   test('schedule:run waits for a background task before it shuts down, and '
       'prints each result as it comes', () async {
     var done = false;
@@ -175,6 +318,9 @@ final class _Capture implements Stdout {
 
   @override
   void writeln([Object? object = '']) => buffer.writeln(object);
+
+  @override
+  Future<void> flush() async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;

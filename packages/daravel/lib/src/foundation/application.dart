@@ -1242,7 +1242,15 @@ final class Application {
     config.freeze();
     Container.setRoot(container);
     _booted = true;
+    if (!_holdsWorkers) {
+      _holdsWorkers = true;
+      Concurrency.holdForApplication();
+    }
   }
+
+  /// Whether this application holds the isolate's compute workers
+  /// (`Concurrency.holdForApplication`), from its boot to its shutdown.
+  bool _holdsWorkers = false;
 
   MaintenanceModeDriver? _maintenanceMode;
 
@@ -2997,7 +3005,9 @@ final class Application {
       await hook(container);
     }
     await container.resolved<HashManager>()?.close();
-    await Concurrency.shutdown();
+    final held = _holdsWorkers;
+    _holdsWorkers = false;
+    await Concurrency.releaseApplication(held: held);
     final db = container.resolved<DatabaseManager>();
     if (db != null) {
       await db.closeAll();
