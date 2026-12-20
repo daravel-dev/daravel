@@ -16,6 +16,7 @@ ctor FileSessionHandler.new(0) required String
 ctor FileSessionHandler.new(gcBatch:) optional int = 2000
 ctor FileSessionHandler.new(gcBudget:) optional Duration = const Duration(milliseconds: 250)
 ctor FileSessionHandler.new(lifetime:) required Duration
+ctor ReadOnlySessionMiddleware.new const generative
 ctor Session.new generative
 ctor Session.new(encrypter:) optional Encrypter?
 ctor Session.new(handler:) required SessionHandler
@@ -67,6 +68,7 @@ lib daravel_session.dart CreateSessionsTable
 lib daravel_session.dart DatabaseSessionHandler
 lib daravel_session.dart EncryptCookiesMiddleware
 lib daravel_session.dart FileSessionHandler
+lib daravel_session.dart ReadOnlySessionMiddleware
 lib daravel_session.dart RequestSession
 lib daravel_session.dart Session
 lib daravel_session.dart SessionApplicationBuilder
@@ -194,11 +196,14 @@ member Session.increment(1) optional int = 1
 member Session.intendedUrl getter -> String?
 member Session.intendedUrl= setter String?
 member Session.invalidate method -> Future<void>
+member Session.isReadOnly getter -> bool
 member Session.isStarted getter -> bool
 member Session.isValidId static method -> bool
 member Session.isValidId(0) required String
 member Session.keep method -> void
 member Session.keep(0) required List<String>
+member Session.makeReadOnly method -> void
+member Session.makeReadOnly(onWrite:) optional void Function(String)?
 member Session.migrate method -> Future<void>
 member Session.migrate(destroy:) optional bool = false
 member Session.missing method -> bool
@@ -308,6 +313,7 @@ member StartSessionMiddleware.handle method -> Future<Response>
 member StartSessionMiddleware.handle(0) required Request
 member StartSessionMiddleware.handle(1) required Future<Response> Function(Request)
 member StartSessionMiddleware.lottery field final Random?
+member StartSessionMiddleware.readOnly field final bool
 member VerifyCsrfTokenMiddleware.addHttpCookie field final bool
 member VerifyCsrfTokenMiddleware.except field final List<String>
 member VerifyCsrfTokenMiddleware.handle method -> Future<Response>
@@ -329,6 +335,7 @@ type CreateSessionsTable final class extends Migration
 type DatabaseSessionHandler final class implements SessionHandler
 type EncryptCookiesMiddleware final class implements RunsBeforeBindings
 type FileSessionHandler final class implements SweepsInRounds
+type ReadOnlySessionMiddleware final class extends StartSessionMiddleware
 type RequestSession extension on Request
 type Session final class implements SessionStore
 type SessionApplicationBuilder extension on ApplicationBuilder

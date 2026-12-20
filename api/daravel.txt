@@ -176,6 +176,8 @@ ctor BroadcastApp.new(maxMessageSize:) optional int = 10000
 ctor BroadcastApp.new(rateLimiting:) optional BroadcastRateLimit?
 ctor BroadcastApp.new(secret:) required String
 ctor BroadcastAppProvider.new generative
+ctor BroadcastAppRefused.new const generative
+ctor BroadcastAppRefused.new(0) required String
 ctor BroadcastAuthorization.new generative
 ctor BroadcastAuthorization.new(0) required BroadcastConfig
 ctor BroadcastAuthorization.new(1) required ChannelRegistry
@@ -419,6 +421,8 @@ ctor ConnectionConfig.new(username:) optional String?
 ctor ConnectionException.new const generative
 ctor ConnectionException.new(0) required String
 ctor ConnectionException.new(isTimeout:) optional bool = false
+ctor ConnectionException.new(mayHaveBeenSent:) optional bool = false
+ctor ConnectionException.new(method:) optional String?
 ctor ConnectionWaits.new generative
 ctor ConsoleHandler.new generative
 ctor ConsoleHandler.new(err:) optional StringSink?
@@ -2678,6 +2682,7 @@ lib daravel.dart BooleanSchema
 lib daravel.dart Broadcast
 lib daravel.dart BroadcastApp
 lib daravel.dart BroadcastAppProvider
+lib daravel.dart BroadcastAppRefused
 lib daravel.dart BroadcastAuthorization
 lib daravel.dart BroadcastChannel
 lib daravel.dart BroadcastConfig
@@ -3468,6 +3473,7 @@ lib daravel.dart formatPhpDate
 lib daravel.dart guestRedirectFor
 lib daravel.dart inject
 lib daravel.dart isEmptyValue
+lib daravel.dart isSensitiveKeyName
 lib daravel.dart isWebSocketUpgrade
 lib daravel.dart isolateBudgetAdvice
 lib daravel.dart isolateRunBudget
@@ -3490,6 +3496,7 @@ lib daravel.dart modelClassName
 lib daravel.dart multipartBoundary
 lib daravel.dart normalizeDiskPath
 lib daravel.dart normalizeFilePath
+lib daravel.dart normalizeKeyName
 lib daravel.dart now
 lib daravel.dart once
 lib daravel.dart overflowSeries
@@ -3508,6 +3515,8 @@ lib daravel.dart phpUnserialize
 lib daravel.dart planServerSizing
 lib daravel.dart readWalFrames
 lib daravel.dart reasonPhrases
+lib daravel.dart redactUrl
+lib daravel.dart redactUrlInText
 lib daravel.dart redactUrlPassword
 lib daravel.dart relationTokenMembers
 lib daravel.dart rescue
@@ -3520,6 +3529,7 @@ lib daravel.dart runDetached
 lib daravel.dart runDetachedAsync
 lib daravel.dart secureRandomString
 lib daravel.dart selfArguments
+lib daravel.dart sensitiveKeyNames
 lib daravel.dart setApplicationLocale
 lib daravel.dart setCurrentLocale
 lib daravel.dart singularize
@@ -3785,9 +3795,11 @@ lib foundation.dart daravelVersion
 lib foundation.dart env
 lib foundation.dart escapeHtml
 lib foundation.dart inject
+lib foundation.dart isSensitiveKeyName
 lib foundation.dart jsonDate
 lib foundation.dart looksPhpSerialized
 lib foundation.dart maybeInject
+lib foundation.dart normalizeKeyName
 lib foundation.dart phpJsonDouble
 lib foundation.dart phpJsonFromDart
 lib foundation.dart phpRawUrlEncode
@@ -3795,9 +3807,12 @@ lib foundation.dart phpSerialize
 lib foundation.dart phpSerializeMaxDepth
 lib foundation.dart phpUnserialize
 lib foundation.dart planServerSizing
+lib foundation.dart redactUrl
+lib foundation.dart redactUrlInText
 lib foundation.dart redactUrlPassword
 lib foundation.dart runDetached
 lib foundation.dart runDetachedAsync
+lib foundation.dart sensitiveKeyNames
 lib foundation.dart setApplicationLocale
 lib foundation.dart setCurrentLocale
 lib foundation.dart translationLine
@@ -5606,6 +5621,7 @@ member ColumnDefinition.defaultRaw(0) required String
 member ColumnDefinition.defaultTo method -> ColumnDefinition
 member ColumnDefinition.defaultTo(0) required Object?
 member ColumnDefinition.defaultValue getter -> Object?
+member ColumnDefinition.generation getter -> ColumnGeneration?
 member ColumnDefinition.hasDefault getter -> bool
 member ColumnDefinition.hasIndex getter -> bool
 member ColumnDefinition.index method -> ColumnDefinition
@@ -5623,11 +5639,15 @@ member ColumnDefinition.precision field final int?
 member ColumnDefinition.primary method -> ColumnDefinition
 member ColumnDefinition.rawDefault getter -> String?
 member ColumnDefinition.scale field final int?
+member ColumnDefinition.storedAs method -> ColumnDefinition
+member ColumnDefinition.storedAs(0) required String
 member ColumnDefinition.type field final ColumnType
 member ColumnDefinition.unique method -> ColumnDefinition
 member ColumnDefinition.unsigned method -> ColumnDefinition
 member ColumnDefinition.useCurrent method -> ColumnDefinition
 member ColumnDefinition.usesCurrent getter -> bool
+member ColumnDefinition.virtualAs method -> ColumnDefinition
+member ColumnDefinition.virtualAs(0) required String
 member ColumnGeneration.== operator -> bool
 member ColumnGeneration.==(0) required Object
 member ColumnGeneration.expression field final String?
@@ -5802,6 +5822,8 @@ member ConnectionConfig.withUrl(0) required String
 member ConnectionConfig.withUrl(basePath:) optional String = '.'
 member ConnectionConfig.withUrl(pool:) optional int?
 member ConnectionException.isTimeout field final bool
+member ConnectionException.mayHaveBeenSent field final bool
+member ConnectionException.method field final String?
 member ConnectionWaits.begin abstract method -> void Function({required bool connected})
 member ConnectionWaits.begin(0) required Object
 member ConnectionWaits.begin(1) required int
@@ -7764,6 +7786,8 @@ member Http.get(query:) optional Map<String, Object?>?
 member Http.head static method -> Future<ClientResponse>
 member Http.head(0) required String
 member Http.head(query:) optional Map<String, Object?>?
+member Http.isIdempotent static method -> bool
+member Http.isIdempotent(0) required String?
 member Http.patch static method -> Future<ClientResponse>
 member Http.patch(0) required String
 member Http.patch(body:) optional String?
@@ -10126,6 +10150,8 @@ member MySqlSchemaGrammar.dialect field final SqlDialect
 member MySqlSchemaGrammar.enumAsCheck getter -> bool
 member MySqlSchemaGrammar.foreignKeyBindings method -> List<Object?>
 member MySqlSchemaGrammar.foreignKeyBindings(0) required String
+member MySqlSchemaGrammar.nullClause method -> String
+member MySqlSchemaGrammar.nullClause(0) required ColumnDefinition
 member MySqlSchemaGrammar.quoteClose getter -> String
 member MySqlSchemaGrammar.quoteOpen getter -> String
 member MySqlSchemaGrammar.supportsUnsigned getter -> bool
@@ -10625,6 +10651,9 @@ member PostgresSchemaGrammar.compileViewExists method -> String
 member PostgresSchemaGrammar.dialect getter -> SqlDialect
 member PostgresSchemaGrammar.foreignKeyAction method -> String?
 member PostgresSchemaGrammar.foreignKeyAction(0) required String?
+member PostgresSchemaGrammar.generatedClause method -> String
+member PostgresSchemaGrammar.generatedClause(0) required ColumnDefinition
+member PostgresSchemaGrammar.generatedClause(1) required ColumnGeneration
 member PostgresSchemaGrammar.literal method -> String
 member PostgresSchemaGrammar.literal(0) required Object?
 member PostgresSchemaGrammar.tableBindings method -> List<Object?>
@@ -13782,6 +13811,8 @@ member SchemaBuilder.table method -> Future<void>
 member SchemaBuilder.table(0) required String
 member SchemaBuilder.table(1) required void Function(Blueprint)
 member SchemaGrammar.autoIncrementClause abstract getter -> String
+member SchemaGrammar.checkGenerated method -> void
+member SchemaGrammar.checkGenerated(0) required ColumnDefinition
 member SchemaGrammar.columnIndexes method -> List<IndexDefinition>
 member SchemaGrammar.columnIndexes(0) required Blueprint
 member SchemaGrammar.columnInfo abstract method -> ColumnInfo
@@ -13837,9 +13868,14 @@ member SchemaGrammar.foreignKeyBindings method -> List<Object?>
 member SchemaGrammar.foreignKeyBindings(0) required String
 member SchemaGrammar.foreignKeyInfo method -> ForeignKeyInfo
 member SchemaGrammar.foreignKeyInfo(0) required Map<String, Object?>
+member SchemaGrammar.generatedClause method -> String
+member SchemaGrammar.generatedClause(0) required ColumnDefinition
+member SchemaGrammar.generatedClause(1) required ColumnGeneration
 member SchemaGrammar.inlineUnique getter -> bool
 member SchemaGrammar.literal method -> String
 member SchemaGrammar.literal(0) required Object?
+member SchemaGrammar.nullClause method -> String
+member SchemaGrammar.nullClause(0) required ColumnDefinition
 member SchemaGrammar.quoteClose getter -> String
 member SchemaGrammar.quoteOpen getter -> String
 member SchemaGrammar.skipsVectorIndex getter -> bool
@@ -15380,6 +15416,9 @@ top input(type:) optional String = 'text'
 top input(value:) optional Object?
 top isEmptyValue function -> bool
 top isEmptyValue(0) required Object?
+top isSensitiveKeyName function -> bool
+top isSensitiveKeyName(0) required String
+top isSensitiveKeyName(1) optional List<String> = sensitiveKeyNames
 top isWebSocketUpgrade function -> bool
 top isWebSocketUpgrade(0) required Request
 top isolateBudgetAdvice function -> String?
@@ -15474,6 +15513,8 @@ top normalizeDiskPath function -> String
 top normalizeDiskPath(0) required String
 top normalizeFilePath function -> String
 top normalizeFilePath(0) required String
+top normalizeKeyName function -> String
+top normalizeKeyName(0) required String
 top now function -> DateTime
 top ol function -> Element
 top ol(0) required List<Object?>
@@ -15543,6 +15584,13 @@ top readWalFrames(checksum1:) required int
 top readWalFrames(checksum2:) required int
 top readWalFrames(offset:) required int
 top reasonPhrases const Map<int, String>
+top redactUrl function -> String
+top redactUrl(0) required String
+top redactUrl(loneUserIsPassword:) optional bool = false
+top redactUrl(names:) optional List<String> = sensitiveKeyNames
+top redactUrlInText function -> String
+top redactUrlInText(0) required String
+top redactUrlInText(names:) optional List<String> = sensitiveKeyNames
 top redactUrlPassword function -> String
 top redactUrlPassword(0) required String
 top redactUrlPassword(loneUserIsPassword:) optional bool = false
@@ -15602,6 +15650,7 @@ top secureRandomString function -> String
 top secureRandomString(0) required int
 top selfArguments function -> List<String>
 top selfArguments(0) optional List<String> = const <String>[]
+top sensitiveKeyNames const List<String>
 top setApplicationLocale function -> void
 top setApplicationLocale(0) required String
 top setCurrentLocale function -> void
@@ -15778,6 +15827,7 @@ type BooleanSchema final class extends SchemaType
 type Broadcast abstract final class
 type BroadcastApp final class
 type BroadcastAppProvider abstract interface class
+type BroadcastAppRefused final class extends DaravelException
 type BroadcastAuthorization final class
 type BroadcastChannel final class implements QueueableNotificationChannel
 type BroadcastConfig final class implements ConfigSection

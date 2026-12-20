@@ -99,7 +99,7 @@ before moving to a new minor version.
 | :-- | :-- |
 | `serve [--watch] [--isolates=N] [--embed-queue] [--embed-scheduler]` | HTTP server; `--watch` hot-reloads |
 | `test [--conformance] [--security] [--coverage]` | Runs the tests |
-| `build [--with-cli] [--docker [--distroless]] [--no-sqlite] [--target-os] [--target-arch]` | Native bundle in `build/server/bundle`, optional `Dockerfile` (`--distroless`: no shell, non-root, see [Deployment](deployment.md#docker)); `--no-sqlite` leaves the SQLite library out (PostgreSQL/MySQL apps); `--target-os=linux` (and `--target-arch=x64` or `arm64`) builds for another machine, see [Deployment](deployment.md#build-on-one-os-run-on-another) |
+| `build [--with-cli] [--include <path>] [--docker [--distroless]] [--no-sqlite] [--target-os] [--target-arch]` | Native bundle in `build/server/bundle`; `--include` copies run-time files (`public`, SQL, ...) into it, see [Deployment](deployment.md#2-native-bundle-compilation); optional `Dockerfile` (`--distroless`: no shell, non-root, see [Deployment](deployment.md#docker)); `--no-sqlite` leaves the SQLite library out (PostgreSQL/MySQL apps); `--target-os=linux` (and `--target-arch=x64` or `arm64`) builds for another machine, see [Deployment](deployment.md#build-on-one-os-run-on-another) |
 | `route:list` | The route table |
 | `openapi:generate [--output]` | OpenAPI 3.1 from the routes and their declared metadata |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | A typed Dart/Flutter client package from the routes, with the server's validation rules ([Flutter client](flutter-client.md)) |
@@ -365,4 +365,27 @@ final class SendReports extends DaravelCommand {
 
 `dartisan make:command SendReports` writes this and registers it in
 `bootstrap/commands.dart`.
+
+A command asks with `ask`, `secret`, `confirm` and `choice` (Laravel's
+`$this->ask()` and its siblings, since 1.30): the question goes to stdout
+and the answer is a line of stdin.
+
+```dart
+final name = ask('What is the name?', defaultValue: 'Ana');
+final password = secret('Password?'); // not echoed on a terminal
+final role = choice('Which role?', ['admin', 'editor'], defaultValue: 'editor');
+if (!confirm('Create $name as $role?')) {
+  return 1;
+}
+```
+
+An empty answer, or the end of input (stdin closed, as in CI or a pipe), is
+the default: `''` for `ask` and `secret` without one, `false` for `confirm`
+unless `defaultValue: true`. `confirm` takes `y`, `yes`, `n` and `no` in any
+case and asks again after anything else; `choice` takes an option or its
+number and asks again after anything else (the question and its options
+too, as Laravel does), and without a default the end
+of input is an error. A plain `Command<int>` gets them with `with
+ConsolePrompts`. A test answers them with `expectsQuestion` and its
+siblings ([Testing](testing.md#commands)).
 ''';

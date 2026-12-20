@@ -127,7 +127,8 @@ Future<List<List<String>>> describeDatabase(DatabaseManager db) async {
 }
 
 /// Rows for `db:table`: the columns of [table], or `null` when it does not
-/// exist.
+/// exist. The `Key` column names a generated column too (`virtual
+/// generated` or `stored generated`).
 Future<List<List<String>>?> describeTable(
   DatabaseManager db,
   String table,
@@ -147,6 +148,8 @@ Future<List<List<String>>?> describeTable(
         [
           if (column.primary) 'primary',
           if (column.autoIncrement) 'auto increment',
+          if (column.generation case final generation?)
+            '${generation.type.name} generated',
         ].join(', '),
       ],
   ];

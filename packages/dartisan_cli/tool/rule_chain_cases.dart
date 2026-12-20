@@ -111,6 +111,7 @@ const List<String> convertible = [
   'decimal:1,3',
   'min_digits:3',
   'max_digits:5',
+  'max_bytes:65535',
   'digits:4',
   'digits_between:2,6',
   'min:3',

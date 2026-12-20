@@ -1,0 +1,3 @@
+### Added
+
+- `DB_INIT_COMMANDS`, Laravel's `PDO::MYSQL_ATTR_INIT_COMMAND` for `daravel_mysql`: statements separated by `;` that every connection a MySQL or MariaDB pool opens runs, in order, after the driver's session settings (time zone, lock wait, isolation level, `sql_mode`). `MySqlDriver.fromConfig` now passes them to `initCommands`, which it never set, so a connection configured through `DB_*` could not run any. A connection of `withDatabaseConnection` gives them as `options: {'init_commands': [...]}`, a list whose statements may hold a `;`, or as a `;`-separated string; `DB_URL` as `?init_commands=` (URL-encoded) (#709).
