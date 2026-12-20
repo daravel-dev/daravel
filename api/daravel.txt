@@ -1952,6 +1952,12 @@ ctor Response.new(webSocketMaxPayloadBytes:) optional int = defaultWebSocketMaxP
 ctor Response.new(webSocketSlowClientCode:) optional int = 1008
 ctor Response.noContent factory
 ctor Response.noContent(headers:) optional Map<String, String>?
+ctor Response.pdf factory
+ctor Response.pdf(0) required List<int>
+ctor Response.pdf(filename:) optional String?
+ctor Response.pdf(headers:) optional Map<String, String>?
+ctor Response.pdf(inline:) optional bool = true
+ctor Response.pdf(status:) optional int = 200
 ctor Response.redirect factory
 ctor Response.redirect(0) required String
 ctor Response.redirect(status:) optional int = 302
