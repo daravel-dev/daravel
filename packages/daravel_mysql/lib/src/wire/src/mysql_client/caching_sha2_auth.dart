@@ -114,6 +114,10 @@ Uint8List _randomBytes(int length) {
 
 const int _maxRsaModulusBits = 16384;
 
+/// The shortest modulus taken, as the core's check of a pinned key: under
+/// 1024 bits a key is too weak, and leaves no room for a password.
+const int _minRsaModulusBits = 1024;
+
 _RsaPublicKey _parseRsaPublicKeyFromPem(String pem) {
   final normalized = pem
       .replaceAll('-----BEGIN PUBLIC KEY-----', '')
@@ -185,6 +189,7 @@ _RsaPublicKey _readPkcs1PublicKey(List<_DerObject> children) {
 void _validateRsaPublicKeyParameters(BigInt modulus, BigInt exponent) {
   if (modulus <= BigInt.zero ||
       modulus.isEven ||
+      modulus.bitLength < _minRsaModulusBits ||
       modulus.bitLength > _maxRsaModulusBits) {
     throw const FormatException('Invalid RSA modulus');
   }

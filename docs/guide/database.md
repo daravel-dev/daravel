@@ -443,6 +443,15 @@ password fails with `Auth plugin caching_sha2_password requires TLS, a
 pinned serverPublicKey, or allowPublicKeyRetrieval: true`. MariaDB does
 not use `caching_sha2_password`, so both settings change nothing there.
 
+A `DB_URL` that names MySQL makes every `DB_*` connection a MySQL one,
+the default `sqlite` too when `DB_CONNECTION` is not set: each then starts
+from the MySQL connection's settings, the key, the retrieval and
+`MYSQL_ATTR_SSL_CA` included (and a PostgreSQL URL from PostgreSQL's).
+`server_public_key` in `DB_URL` is a path as written (`00123`, or a file
+named `null`). A key given to `MySqlDriver(serverPublicKey: ...)` directly
+meets the same rules, and the client itself refuses a modulus under 1024
+bits.
+
 ### Several databases at once
 
 The `DB_*` keys configure one database. Add others with their own settings

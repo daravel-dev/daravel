@@ -78,6 +78,10 @@ final class MySqlDriver
     this.statementCacheSize = defaultStatementCacheSize,
     this.metrics,
   }) {
+    // The rules of DB_MYSQL_SERVER_PUBLIC_KEY, for a key given here too.
+    if (serverPublicKey case final pem?) {
+      DatabaseConfig.serverPublicKeyPem(pem, connection: name);
+    }
     if (statementCacheSize < 1) {
       throw ArgumentError.value(
         statementCacheSize,

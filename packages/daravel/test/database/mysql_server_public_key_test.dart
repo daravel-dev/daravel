@@ -164,6 +164,81 @@ void main() {
     );
   });
 
+  test('a DB_URL that makes a connection MySQL gives it the MySQL '
+      'settings, whatever connection it was', () {
+    final set = config(const {
+      'DB_URL': 'mysql://u:p@db/shop',
+      'DB_MYSQL_SERVER_PUBLIC_KEY': '/etc/mysql/public_key.pem',
+      'DB_MYSQL_PUBLIC_KEY_RETRIEVAL': 'false',
+      'MYSQL_ATTR_SSL_CA': '/etc/mysql/ca.pem',
+    });
+    expect(set.defaultConnection, 'sqlite');
+    for (final name in ['sqlite', 'pgsql', 'mysql', 'mariadb']) {
+      final connection = set.connections[name]!;
+      expect(connection.driver, 'mysql', reason: name);
+      expect(connection.host, 'db', reason: name);
+      expect(connection.port, 3306, reason: name);
+      expect(connection.database, 'shop', reason: name);
+      expect(connection.username, 'u', reason: name);
+      expect(connection.password, 'p', reason: name);
+      final options = connection.options;
+      expect(
+        options['server_public_key'],
+        '/etc/mysql/public_key.pem',
+        reason: name,
+      );
+      expect(options['public_key_retrieval'], 'false', reason: name);
+      expect(options['sslrootcert'], '/etc/mysql/ca.pem', reason: name);
+      expect(options['sslmode'], isNull, reason: "not PostgreSQL's disable");
+      expect(options.containsKey('search_path'), isFalse, reason: name);
+    }
+    // Laravel's mysql2 scheme too.
+    final mysql2 = config(const {
+      'DB_URL': 'mysql2://u@db/shop',
+      'DB_MYSQL_SERVER_PUBLIC_KEY': '/etc/mysql/public_key.pem',
+    }).connections['sqlite']!;
+    expect(mysql2.driver, 'mysql');
+    expect(mysql2.options['server_public_key'], '/etc/mysql/public_key.pem');
+    // And the other way: PostgreSQL's settings, none of MySQL's.
+    final pg = config(const {
+      'DB_URL': 'postgres://u@db/shop',
+      'DB_SEARCH_PATH': 'app',
+      'DB_MYSQL_SERVER_PUBLIC_KEY': '/etc/mysql/public_key.pem',
+    });
+    for (final name in ['sqlite', 'mysql']) {
+      final options = pg.connections[name]!.options;
+      expect(pg.connections[name]!.driver, 'pgsql');
+      expect(options['search_path'], 'app', reason: name);
+      expect(options.containsKey('server_public_key'), isFalse, reason: name);
+    }
+    // A SQLite URL keeps the SQLite connection as it was.
+    expect(
+      config(const {'DB_URL': 'sqlite:///tmp/app.sqlite'})
+          .connections['sqlite']!
+          .options,
+      isEmpty,
+    );
+  });
+
+  test("DB_URL's server_public_key is a path as written: not a number, not "
+      'null', () {
+    final numeric = config(const {
+      'DB_URL': 'mysql://u@h/db?server_public_key=00123',
+    });
+    expect(numeric.connections['mysql']!.options['server_public_key'], '00123');
+    final pinned = config(const {
+      'DB_URL': 'mysql://u@h/db?server_public_key=null',
+      'DB_MYSQL_SERVER_PUBLIC_KEY': '/etc/mysql/public_key.pem',
+    });
+    expect(
+      pinned.connections['mysql']!.options['server_public_key'],
+      'null',
+      reason:
+          'a file named null, refused when it cannot be read; never '
+          'the pin removed',
+    );
+  });
+
   test('publicKeyRetrievalOption reads a boolean, unset or blank is null', () {
     bool? of(Object? value) =>
         DatabaseConfig.publicKeyRetrievalOption(value, connection: 'mysql');

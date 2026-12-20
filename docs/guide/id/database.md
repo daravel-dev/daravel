@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:1452143edee2 -->
+<!-- source: database.md sha256:75dc9cf6582f -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -466,6 +466,15 @@ caching_sha2_password requires TLS, a pinned serverPublicKey, or
 allowPublicKeyRetrieval: true`. MariaDB tidak memakai
 `caching_sha2_password`, jadi kedua setelan itu tidak mengubah apa pun di
 sana.
+
+`DB_URL` yang menyebut MySQL menjadikan setiap koneksi `DB_*` koneksi
+MySQL, termasuk `sqlite` default bila `DB_CONNECTION` tidak diisi: masing-
+masing lalu berangkat dari setelan koneksi MySQL, termasuk key, retrieval,
+dan `MYSQL_ATTR_SSL_CA` (dan URL PostgreSQL dari setelan PostgreSQL).
+`server_public_key` di `DB_URL` adalah path apa adanya (`00123`, atau file
+bernama `null`). Key yang diberikan langsung ke
+`MySqlDriver(serverPublicKey: ...)` mengikuti aturan yang sama, dan client
+sendiri menolak modulus di bawah 1024 bit.
 
 ### Beberapa database sekaligus
 

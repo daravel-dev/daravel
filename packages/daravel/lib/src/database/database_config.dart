@@ -47,12 +47,7 @@ final class ConnectionConfig {
       );
     }
     final uri = _parse(url);
-    final driver = switch (uri.scheme) {
-      'postgres' || 'postgresql' => 'pgsql',
-      'mysql2' => 'mysql',
-      '' => this.driver,
-      final scheme => scheme,
-    };
+    final driver = driverOfUrl(url) ?? this.driver;
     final user = uri.userInfo.isEmpty ? null : uri.userInfo.split(':');
     final database = uri.path.length > 1 ? uri.path.substring(1) : null;
     return ConnectionConfig(
@@ -77,9 +72,28 @@ final class ConnectionConfig {
           // number, to be refused rather than read as none (`pool=null`).
           key: key == 'pool' && DatabaseConfig.pooledDrivers.contains(driver)
               ? int.tryParse(value) ?? value
+              // A path as written, as fromUrl keeps it: `00123` is a file
+              // name, and `null` must not remove the pin of the env.
+              : key == 'server_public_key'
+              ? value
               : _native(value),
       },
     );
+  }
+
+  /// The driver [url]'s scheme names, as [withUrl] reads it (`postgres`
+  /// and `postgresql` → `pgsql`, `mysql2` → `mysql`, `sqlite3` →
+  /// `sqlite`); null when it names none or cannot be read.
+  static String? driverOfUrl(String url) {
+    if (url.startsWith('sqlite:') || url.startsWith('sqlite3:')) {
+      return 'sqlite';
+    }
+    return switch (Uri.tryParse(url)?.scheme) {
+      null || '' => null,
+      'postgres' || 'postgresql' => 'pgsql',
+      'mysql2' => 'mysql',
+      final scheme => scheme,
+    };
   }
 
   /// A query value as PHP's `parseStringsToNativeTypes` reads it.
@@ -411,6 +425,23 @@ final class DatabaseConfig implements ConfigSection {
     throw ConfigException(notAKey(key.problem!));
   }
 
+  /// The PEM block of the RSA public key in [pem] with the rules of
+  /// [serverPublicKeyOption] (the key itself rather than a file): for a
+  /// driver given its key directly, so that both ways agree. A [pem] that
+  /// holds none is a [ConfigException] naming [connection].
+  static String serverPublicKeyPem(String pem, {required String connection}) {
+    final key = rsaPublicKey(pem);
+    if (key.block case final block?) {
+      return block;
+    }
+    throw ConfigException(
+      'The server public key of connection [$connection] is not an RSA '
+      "public key in PEM (${key.problem}); give the server's "
+      "public_key.pem (SHOW STATUS LIKE 'Caching_sha2_password_rsa_"
+      "public_key').",
+    );
+  }
+
   /// The `public_key_retrieval` option of a MySQL connection
   /// (`DB_MYSQL_PUBLIC_KEY_RETRIEVAL`, or `public_key_retrieval` in
   /// `DB_URL`): whether, without TLS, the client may ask the server for
@@ -553,11 +584,22 @@ final class DatabaseConfig implements ConfigSection {
           ? connections
           : {
               for (final MapEntry(:key, :value) in connections.entries)
-                key: value.withUrl(
-                  url,
-                  basePath: basePath,
-                  pool: env.integer('DB_POOL_SIZE', 10),
-                ),
+                // A connection the URL turns into another driver starts
+                // from that driver's own: its settings (the MySQL key
+                // pin, its CA, PostgreSQL's search path) come with it, and
+                // another driver's do not.
+                key:
+                    (switch (ConnectionConfig.driverOfUrl(url)) {
+                      final driver?
+                          when driver != value.driver &&
+                              connections.containsKey(driver) =>
+                        connections[driver]!,
+                      _ => value,
+                    }).withUrl(
+                      url,
+                      basePath: basePath,
+                      pool: env.integer('DB_POOL_SIZE', 10),
+                    ),
             },
     );
   }

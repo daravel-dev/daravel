@@ -1,10 +1,13 @@
 @Tags(['integration'])
 library;
 
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
+import 'package:daravel_mysql/src/wire/src/mysql_client/caching_sha2_auth.dart';
 import 'package:test/test.dart';
 
 /// An RSA public key that is not the server's.
@@ -53,6 +56,53 @@ void main() {
       options: {'pool': 1, 'connect_timeout': '10', ...options},
     ),
   );
+
+  test('a key given to the driver directly meets the same rules, and the '
+      'client refuses a modulus under 1024 bits', () {
+    List<int> der(int tag, List<int> content) => [
+      tag,
+      if (content.length < 0x80) content.length else ...[0x81, content.length],
+      ...content,
+    ];
+    // 512 bits: odd, with a usable exponent, too short.
+    final short =
+        '-----BEGIN RSA PUBLIC KEY-----\n'
+        '${base64.encode(der(0x30, [
+          ...der(0x02, [0x00, 0xc5, ...List.filled(62, 0x5a), 0x01]),
+          ...der(0x02, [0x01, 0x00, 0x01]),
+        ]))}\n'
+        '-----END RSA PUBLIC KEY-----\n';
+    expect(
+      () => MySqlDriver(host: 'h', database: 'd', serverPublicKey: short),
+      throwsA(
+        isA<ConfigException>().having(
+          (e) => e.message,
+          'message',
+          contains('[mysql]'),
+        ),
+      ),
+    );
+    expect(
+      () => MySqlDriver(host: 'h', database: 'd', serverPublicKey: 'not a key'),
+      throwsA(isA<ConfigException>()),
+    );
+    expect(
+      MySqlDriver(
+        host: 'h',
+        database: 'd',
+        serverPublicKey: _otherKey,
+      ).serverPublicKey,
+      _otherKey,
+    );
+    expect(
+      () => buildCachingSha2EncryptedPassword(
+        'pw',
+        Uint8List.fromList(List.filled(20, 7)),
+        short,
+      ),
+      throwsFormatException,
+    );
+  });
 
   test('the key and the retrieval reach the pool as configured', () {
     final key = file('server.pem', _otherKey);
