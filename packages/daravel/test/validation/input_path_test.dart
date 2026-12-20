@@ -436,16 +436,26 @@ void main() {
       );
     });
 
-    test('legacyOfConcrete and append: the pattern written below a path', () {
-      final below = PathPattern.legacyOfConcrete(InputPath.parse('items.2'))
+    test('exact and append: the pattern written below a path', () {
+      final below = PathPattern.exact(InputPath.parse('items.2'))
           .append('meta.*.id');
       expect(below.written, 'items.2.meta.*.id');
       expect(below.parts, ['items', '2', 'meta', null, 'id']);
       expect(below, PathPattern.parse('items.2.meta.*.id'));
-      expect(PathPattern.legacyOfConcrete(InputPath.parse('items.*')).parts, [
-        'items',
-        null,
-      ]);
+      // A key `*` or one that holds a dot is that key (#832).
+      final star = PathPattern.exact(InputPath.parse('items.*'));
+      expect(star.parts, ['items', '*']);
+      expect(
+        star.expand({
+          'items': {'*': 1, 'x': 2},
+        }),
+        [InputPath.parse('items.*')],
+      );
+      final dotted = PathPattern.exact(
+        InputPath([PathSegment('items'), PathSegment('a.b')]),
+      );
+      expect(dotted.parts, ['items', 'a.b']);
+      expect(dotted.written, 'items.a.b');
       expect(PathPattern.parse('a.*').append('b').parts, ['a', null, 'b']);
       expect(PathPattern.parse('a.*').append('b').written, 'a.*.b');
     });

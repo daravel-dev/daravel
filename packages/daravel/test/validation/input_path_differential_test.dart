@@ -15,7 +15,11 @@ import 'support/rule_catalog.dart';
 /// `ValidatedData.get`/`has`, do the same on a second run, show their
 /// rules and hooks the same, and throw the same exception where one
 /// throws. `support/differential.dart` says what is generated and what is
-/// compared.
+/// compared. A key of the input that the frozen copy reads otherwise
+/// than the validator does since #832 (a dotted key a wildcard meets, and
+/// the few others `plainKeys` names) is compared with its dots and
+/// asterisks replaced; every other key, one with a dot or an asterisk
+/// included, is compared as it is.
 ///
 /// The cases are the same on every run: [_seed] and the number of the
 /// chunk seed each chunk. A failure names its chunk and case, and prints
@@ -82,6 +86,528 @@ void main() {
       }
     }
     expect(twins.keys.toSet(), objects);
+  });
+
+  group('plainKeys renames only the keys the frozen copy reads otherwise', () {
+    Map<String, Object?> plain(
+      Map<String, Object?> data,
+      Map<String, List<RuleSpec>> rules,
+    ) => plainKeys(data, rules).data;
+
+    test('a dotted key a wildcard meets, and no other', () {
+      final data = {
+        'items': {
+          'a.b': {'c.d': 1},
+        },
+        'x.y': 2,
+      };
+      expect(
+        plain(data, {
+          'items.*.c': [const Dsl('string')],
+        }),
+        {
+          'items': {
+            'a\u00b7b': {'c.d': 1},
+          },
+          'x.y': 2,
+        },
+      );
+      expect(
+        plain(data, {
+          'items.a': [const Dsl('string')],
+        }),
+        same(data),
+      );
+    });
+
+    test('a dotted key a pattern below forEachNested meets', () {
+      expect(
+        plain(
+          {
+            'items': [
+              {
+                'm': {'a.b': 1},
+              },
+            ],
+          },
+          {
+            'items.*': [
+              const EachNested({
+                'm.*': [Dsl('string')],
+              }),
+            ],
+          },
+        ),
+        {
+          'items': [
+            {
+              'm': {'a\u00b7b': 1},
+            },
+          ],
+        },
+      );
+    });
+
+    test('a key with an asterisk is kept unless confirmed reads it', () {
+      final data = {
+        'items': [
+          {'a': 'x', 'b*': 'x'},
+        ],
+        'password': 'p',
+        'password_confirmation': 'p',
+      };
+      final rules = {
+        'items.*.a': [const Dsl('same:items.*.b*')],
+      };
+      final (data: out, :renamed, :kept) = plainKeys(data, rules);
+      expect(out, same(data));
+      expect((renamed, kept), (0, 1));
+      // `confirmed` reads `items.0.a_confirmation` and `password_confirmation`
+      // in both copies: `b*` is on neither path.
+      expect(
+        plain(data, {
+          ...rules,
+          'items.*.a': [const Dsl('required|confirmed')],
+          'password': [const Dsl('confirmed')],
+        }),
+        same(data),
+      );
+      // `x.b*` has no wildcard: both copies read `x.b*_confirmation`.
+      final literal = {
+        'x': {'b*': 'v', 'b*_confirmation': 'v'},
+      };
+      expect(
+        plain(literal, {
+          'x.b*': [const Dsl('confirmed')],
+        }),
+        same(literal),
+      );
+      // `items.x*` reads `items.x*_confirmation` today; the frozen copy
+      // put the key `x*` in place of the asterisk (`items.xx*_confirmation`)
+      // and misses. `x*_confirmation` misses its own in both, and stays.
+      expect(
+        plain(
+          {
+            'items': {'x*': 'v', 'x*_confirmation': 'v'},
+            'other': {'y*': 'v', 'y*_confirmation': 'v'},
+          },
+          {
+            'items.*': [const Dsl('confirmed')],
+          },
+        ),
+        {
+          'items': {'x∗': 'v', 'x*_confirmation': 'v'},
+          'other': {'y*': 'v', 'y*_confirmation': 'v'},
+        },
+      );
+    });
+
+    test('confirmed: only the key whose asterisk moves the lookup', () {
+      // The frozen copy resolves `*.b*_confirmation` to
+      // `*.bb*_confirmation`: the asterisk of `b*` takes the key `b*`.
+      // Renaming `b*` alone makes both read `*` / `b∗_confirmation`; the
+      // key `*` gives its own key back, and stays.
+      expect(
+        plain(
+          {
+            '*': {'b*': 'x', 'b*_confirmation': 'x'},
+          },
+          {
+            '*.*': [const Dsl('confirmed')],
+          },
+        ),
+        {
+          '*': {'b∗': 'x', 'b*_confirmation': 'x'},
+        },
+      );
+      // Both copies miss their `_confirmation` (`items.0.b*_confirmation`,
+      // `items.0.b0_confirmation`): the rule fails alike, `b*` stays.
+      final miss = {
+        'items': [
+          {'a': 'x', 'b*': 'x'},
+        ],
+      };
+      expect(
+        plain(miss, {
+          'items.*.b*': [const Dsl('confirmed')],
+          'items.*.a': [const Dsl('same:items.*.b*')],
+        }),
+        same(miss),
+      );
+    });
+
+    test('confirmed on a key the input does not hold renames nothing', () {
+      // `*.b*` writes the key `b*`, which `k` does not hold: the frozen
+      // copy finds `k.bk_confirmation` and today's validator misses
+      // `k.b*_confirmation`, but the rule does not run on an absent
+      // attribute, and there is no key to rename.
+      final data = {
+        'k': {'bk_confirmation': 'v'},
+      };
+      expect(
+        plain(data, {
+          '*.b*': [const Dsl('confirmed')],
+        }),
+        same(data),
+      );
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('a rule in the arm of when or unless that does not run', () {
+      final data = {
+        'items': {
+          '*': {'a': 1},
+        },
+      };
+      Map<String, List<RuleSpec>> rules({
+        required bool constant,
+        String? inputKey,
+      }) => {
+        'items.*': [
+          Conditional(
+            unless: false,
+            constant: constant,
+            inputKey: inputKey,
+            rules: const [
+              EachNested({
+                'a': [Dsl('integer')],
+              }),
+            ],
+            otherwise: const [Dsl('array')],
+          ),
+        ],
+      };
+      expect(plain(data, rules(constant: false)), same(data));
+      expect(
+        plain(data, rules(constant: true, inputKey: 'absent')),
+        same(data),
+      );
+      final renamed = {
+        'items': {
+          '∗': {'a': 1},
+        },
+      };
+      expect(plain(data, rules(constant: true)), renamed);
+      expect(plain(data, rules(constant: false, inputKey: 'items')), renamed);
+    });
+
+    test('confirmed or distinct where the validator skips it', () {
+      // Blank: `confirmed` does not run on `items.x*`.
+      final blank = {
+        'items': {'x*': ' ', 'xx*_confirmation': 'v'},
+      };
+      expect(
+        plain(blank, {
+          'items.*': const [Dsl('confirmed')],
+        }),
+        same(blank),
+      );
+      // Null under `nullable`: `distinct` does not run on `x.a.p`.
+      final empty = {
+        'x': {
+          'a': {'p': null},
+          'a.b': 1,
+        },
+      };
+      expect(
+        plain(empty, {
+          'x.a.*': const [Dsl('nullable|distinct')],
+        }),
+        same(empty),
+      );
+      expect(
+        plain(empty, {
+          'x.a.*': const [Dsl('distinct')],
+        }),
+        {
+          'x': {
+            'a': {'p': null},
+            'a·b': 1,
+          },
+        },
+      );
+    });
+
+    group('nullable counts only in the rule list that holds it:', () {
+      final data = {
+        'x': {
+          'a': {'p': null},
+          'a.b': null,
+        },
+      };
+      final renamed = {
+        'x': {
+          'a': {'p': null},
+          'a·b': null,
+        },
+      };
+      test('a rule key and a forEachNested key that give one pattern', () {
+        expect(
+          plain(data, {
+            'x.a.*': const [Dsl('nullable')],
+            'x.a': const [
+              EachNested({
+                '*': [Dsl('distinct')],
+              }),
+            ],
+          }),
+          renamed,
+        );
+      });
+      test('two levels of forEachNested under one rule key', () {
+        expect(
+          plain(data, {
+            'x.a': const [
+              EachNested({
+                '*': [Dsl('nullable')],
+              }),
+              Each([
+                EachNested({
+                  '*': [Dsl('distinct')],
+                }),
+              ]),
+            ],
+          }),
+          renamed,
+        );
+      });
+      test('confirmed', () {
+        expect(
+          plain(
+            {
+              'items': {
+                'x*': {'a': null, 'a_confirmation': 'v'},
+              },
+            },
+            {
+              'items.*.a': const [Dsl('nullable')],
+              'items.*': const [
+                EachNested({
+                  'a': [Dsl('confirmed')],
+                }),
+              ],
+            },
+          ),
+          {
+            'items': {
+              'x∗': {'a': null, 'a_confirmation': 'v'},
+            },
+          },
+        );
+      });
+    });
+
+    test('distinct over a key that is not a String', () {
+      // `1.5` holds a dot as text but cannot be renamed.
+      final data = {
+        'x': <Object?, Object?>{1.5: 1, 'p': 2},
+      };
+      expect(
+        plain(data, {
+          'x.*': const [Dsl('distinct')],
+        }),
+        same(data),
+      );
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('a rule in an arm that a rename turns off', () {
+      // `*` renames the root key `a.b`; the data compared then has no
+      // `a.b`, so the arm that re-expands `*` under `items` does not run
+      // and that `*` stays.
+      final data = {
+        'a.b': 1,
+        'items': {
+          '*': {'a': 1},
+        },
+      };
+      final rules = <String, List<RuleSpec>>{
+        '*': const [Dsl('integer')],
+        'items.*': const [
+          Conditional(
+            unless: false,
+            constant: false,
+            inputKey: 'a.b',
+            rules: [
+              EachNested({
+                'a': [Dsl('integer')],
+              }),
+            ],
+            otherwise: [Dsl('array')],
+          ),
+        ],
+      };
+      expect(plain(data, rules), {
+        'a·b': 1,
+        'items': {
+          '*': {'a': 1},
+        },
+      });
+    });
+
+    test('an arm choice that a rename keeps turning over', () {
+      // With `a*` there, `confirmed` runs and `a*` must be renamed; with it
+      // renamed, the arm is off and nothing needs it. That choice comes
+      // back, so the rounds go on from the last result (here the input
+      // itself), choosing the arms on each round's data, and the rename
+      // stays.
+      final data = {'a*': 'v', 'a*_confirmation': 'v'};
+      final rules = <String, List<RuleSpec>>{
+        '*': const [
+          Conditional(
+            unless: false,
+            constant: false,
+            inputKey: 'a*',
+            rules: [Dsl('confirmed')],
+            otherwise: [Dsl('string')],
+          ),
+        ],
+      };
+      expect(plain(data, rules), {'a∗': 'v', 'a*_confirmation': 'v'});
+    });
+
+    test('a rule that runs only once an earlier rename is made', () {
+      // `*` renames the root key `a.b`; with it gone, the unless arm that
+      // re-expands `*` under `items` runs, so a second round renames it.
+      final data = {
+        'a.b': 1,
+        'items': {
+          '*': {'a': 1},
+        },
+      };
+      final rules = <String, List<RuleSpec>>{
+        '*': const [Dsl('integer')],
+        'items.*': const [
+          Conditional(
+            unless: true,
+            constant: false,
+            inputKey: 'a.b',
+            rules: [
+              EachNested({
+                'a': [Dsl('integer')],
+              }),
+            ],
+            otherwise: [Dsl('array')],
+          ),
+        ],
+      };
+      expect(plain(data, rules), {
+        'a·b': 1,
+        'items': {
+          '∗': {'a': 1},
+        },
+      });
+    });
+
+    test('a key `*` that its own forEachNested re-expands', () {
+      final data = {
+        'items': {
+          '*': {'a': 1},
+        },
+        'bag': {
+          'k': {'z': 1},
+        },
+      };
+      expect(
+        plain(data, {
+          'items.*': [const Dsl('array')],
+        }),
+        same(data),
+      );
+      // A forEachNested of another attribute re-expands `bag.k.z` only.
+      expect(
+        plain(data, {
+          'items.*': [const Dsl('array')],
+          'bag.*': [
+            const EachNested({
+              'z': [Dsl('integer')],
+            }),
+          ],
+        }),
+        same(data),
+      );
+      expect(
+        plain(data, {
+          'items.*': [
+            const EachNested({
+              'a': [Dsl('integer')],
+            }),
+          ],
+        }),
+        {
+          'items': {
+            '∗': {'a': 1},
+          },
+          'bag': {
+            'k': {'z': 1},
+          },
+        },
+      );
+    });
+
+    test('a dotted key whose leaf text a distinct pattern matches', () {
+      final data = {
+        'x': {
+          'a.b': 1,
+          'a': {'p': 1},
+        },
+        'y': {
+          'z': {'a.b': 1},
+        },
+        'meta': {'a.b': 1},
+      };
+      // `x.a.*` runs on `x.a.p`; the frozen copy reads `x.a.b` among its
+      // values too. `y.z.a.b` and `meta.a.b` it does not, in either copy.
+      expect(
+        plain(data, {
+          'x.a.*': [const Dsl('distinct')],
+          'meta': [const Dsl('required_array_keys:a.b')],
+        }),
+        {
+          'x': {
+            'a·b': 1,
+            'a': {'p': 1},
+          },
+          'y': {
+            'z': {'a.b': 1},
+          },
+          'meta': {'a.b': 1},
+        },
+      );
+      expect(
+        plain(data, {
+          'x.a': [const Dsl('string')],
+        }),
+        same(data),
+      );
+      // `x.a.*` meets no attribute here, so `distinct` does not run.
+      final idle = {
+        'x': {'a.b': 1},
+      };
+      expect(
+        plain(idle, {
+          'x.a.*': [const Dsl('distinct')],
+          'x': [const Dsl('required_array_keys:a.b')],
+        }),
+        same(idle),
+      );
+    });
+
+    test('a map that holds itself is copied as a cycle', () {
+      final map = <String, Object?>{'a.b': 'x'};
+      map['self'] = map;
+      // `root.self.a.b` is met by the wildcards of `root.*.*`: renamed in
+      // the copy, which holds itself where the map did.
+      final out = plain(
+        {'root': map},
+        {
+          'root.*.*': [const Dsl('string')],
+        },
+      );
+      final copy = out['root']! as Map<String, Object?>;
+      expect(copy, isNot(same(map)));
+      expect(copy.keys, ['a·b', 'self']);
+      expect(copy['self'], same(copy));
+      expect(map.keys, ['a.b', 'self']);
+    });
   });
 
   test('the seed cases', () async {
@@ -174,9 +700,16 @@ void main() {
     expect(stats.validatedSomething, greaterThan(stats.cases ~/ 5));
     expect(stats.shown, greaterThan(stats.cases ~/ 5));
     expect(stats.direct, greaterThan(run ~/ 20));
+    // Keys with a dot or an asterisk that both copies read as they are
+    // ([plainKeys] renames only those the frozen copy reads otherwise).
+    expect(stats.keptKeys, greaterThan(run ~/ 2));
+    expect(stats.renamedKeys, greaterThan(run ~/ 20));
     for (final name in catalog.keys) {
       expect(stats.byKind[name] ?? 0, greaterThan(run ~/ 1500), reason: name);
     }
+    // The data keys with a dot or an asterisk are generated; those the
+    // frozen copy reads otherwise are renamed first, the others compared
+    // as they are ([Differential.compare], `plainKeys`).
     const reached = [
       'data key with a dot',
       'data key with an asterisk',
@@ -224,11 +757,14 @@ void main() {
   });
 }
 
-/// Inputs in which an attribute, written out as its dotted form, is read
+/// Inputs in which an attribute, written out as its dotted form, was read
 /// back as another place than the one it was found at: a key that is an
-/// asterisk or holds one, a key that holds a dot. Each one as it is. The
-/// last ones name no column for `unique` and `exists`, which then read the
-/// last part of the rule key, a wildcard.
+/// asterisk or holds one, a key that holds a dot. [Differential.compare]
+/// renames such a key only where the frozen copy reads it otherwise since
+/// #832 (`plainKeys`; `wildcard_dotted_keys_test.dart` tests those keys),
+/// so `same:items.*.b*` reads the key `b*` as it is in both copies. Some
+/// name no column for `unique` and `exists`, which then read the last part
+/// of the rule key, a wildcard.
 List<DiffCase> _readBackCases() => [
   DiffCase(
     kind: 'seed',

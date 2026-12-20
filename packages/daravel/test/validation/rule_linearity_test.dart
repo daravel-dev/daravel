@@ -236,18 +236,11 @@ void main() {
               over[(name, variant.name, shape.name, _Measure.output.name)] =
                   '${run.outputNodes} values from ${run.inputNodes}';
             }
-            if (variant == _Variant.keys) {
-              // Today: see [_keysReadAsLevels].
-              expect(run.unreached, _keysReadAsLevels, reason: name);
-              expect(run.errors.keys.toSet(), {
-                if (_failOnKeyReadAsLevels.contains(name))
-                  for (final key in _keysReadAsLevels) 'items.$key.$field',
-              }, reason: '$name: ${run.errors}');
-            } else {
-              // The catalogue's values pass: the rule did its whole work.
-              expect(run.unreached, isEmpty, reason: name);
-              expect(run.errors, isEmpty, reason: name);
-            }
+            // The catalogue's values pass: the rule did its whole work,
+            // on the item under a key that holds a dot or is an asterisk
+            // too, which is one key (#832).
+            expect(run.unreached, isEmpty, reason: name);
+            expect(run.errors, isEmpty, reason: '$name: ${run.errors}');
           }
         }
         report.over.addAll(over.keys);
@@ -396,27 +389,6 @@ typedef _Cell = (String rule, String variant, String shape, String measure);
 
 const String _dottedKey = 'a.b';
 const String _asteriskKey = '*';
-
-/// Today a key of the input that holds a dot is read as two levels, so the
-/// item under it is not reached: a rule does not see its fields, a rule
-/// that needs the field fails on it, and `validated()` leaves it out. A
-/// key that is an asterisk is read as the key it is. The keys of the
-/// `keys` variant whose item a rule does not reach, for every rule; empty
-/// once a key is a key whatever it holds.
-const Set<String> _keysReadAsLevels = {_dottedKey};
-
-/// The rules that fail on the item of such a key today: the ones that ask
-/// for the field, which they do not find. Every other rule passes it by.
-const Set<String> _failOnKeyReadAsLevels = {
-  'required',
-  'present',
-  'accepted',
-  'declined',
-  'required_unless',
-  'required_without',
-  'required_without_all',
-  'present_unless',
-};
 
 /// The rules that cannot be run here, each with its reason. Empty: every
 /// need of the catalogue is met by `RuleEnvironment`.
