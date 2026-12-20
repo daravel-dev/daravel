@@ -585,7 +585,7 @@ final class Request {
 
   /// [url] with the query without [keys] (Laravel's
   /// `fullUrlWithoutQuery()`): a key, or a list of them; dots reach into
-  /// the query (`filter.status`), as `Arr::except`.
+  /// the query (`filter.status`), as `Arr::forget`.
   String fullUrlWithoutQuery(Object keys) {
     final names = switch (keys) {
       final String key => [key],

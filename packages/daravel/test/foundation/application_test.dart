@@ -55,6 +55,67 @@ ApplicationBuilder _builder(Map<String, String> env) =>
 void main() {
   tearDown(() => Container.setRoot(null));
 
+  group('two applications in one isolate (#889)', () {
+    Application? appOf() => Container.currentOrNull?.make<Application>();
+
+    test('each resolves its own bindings in its zone, and the shutdown of '
+        'the second gives the root back to the first', () async {
+      final first = _builder({}).create();
+      final second = _builder({}).create();
+      await first.boot();
+      expect(appOf(), same(first));
+      await second.boot();
+      // Outside any zone, the root is the one booted last.
+      expect(appOf(), same(second));
+      expect(await first.run(appOf), same(first));
+      expect(await second.run(appOf), same(second));
+      await second.shutdown();
+      expect(Container.rootOrNull, same(first.container));
+      expect(appOf(), same(first));
+      expect(await first.run(appOf), same(first));
+      await first.shutdown();
+      expect(Container.rootOrNull, isNull);
+    });
+
+    test('the first shut down first leaves the second the root', () async {
+      final first = _builder({}).create();
+      final second = _builder({}).create();
+      await first.boot();
+      await second.boot();
+      await first.shutdown();
+      expect(appOf(), same(second));
+      expect(await second.run(appOf), same(second));
+      await second.shutdown();
+      expect(Container.rootOrNull, isNull);
+    });
+
+    test('an application whose container was already the root is the '
+        'root once, and none after its shutdown', () async {
+      final app = _builder({}).create();
+      Container.setRoot(app.container);
+      await app.boot();
+      expect(Container.rootOrNull, same(app.container));
+      await app.shutdown();
+      expect(Container.rootOrNull, isNull);
+    });
+
+    test('setRoot replaces every root: an application shut down later '
+        'brings none back', () async {
+      final first = _builder({}).create();
+      final second = _builder({}).create();
+      await first.boot();
+      await second.boot();
+      Container.setRoot(null);
+      expect(Container.rootOrNull, isNull);
+      await second.shutdown();
+      expect(Container.rootOrNull, isNull, reason: 'not the first again');
+      final other = Container();
+      Container.setRoot(other);
+      await first.shutdown();
+      expect(Container.rootOrNull, same(other));
+    });
+  });
+
   group('Application.overrideEnv', () {
     test('wins over withEnv and the environment, and the config checks at '
         'boot see it', () async {

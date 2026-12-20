@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:485984938c12 -->
+<!-- source: deployment.md sha256:5ee065b0dfd6 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -467,6 +467,37 @@ karena akan menggagalkan `doctor --production`. Laravel tidak punya
 pemeriksaan seperti ini (`CACHE_STORE` default-nya `database`): ini
 tambahan Daravel.
 
+File juga state: file yang ditulis satu replika di disk lokal tidak ada di
+replika lain, sehingga tautan yang dilayani replika lain menjawab 404, dan
+file itu ikut hilang bersama replikanya. Di tempat server memeriksa
+penyimpanan, server juga memperingatkan, tanpa menolak start, tentang
+setiap disk yang harus dibagi tetapi menyimpan file-nya di satu mesin
+(disk lokal): dengan `APP_CLUSTERED=true` di setiap environment, dan bila
+tidak diset di production, sama seperti untuk penyimpanan.
+`dartisan doctor` mencatat hal yang sama. Sebuah disk harus dibagi bila
+ada yang menyatakannya dengan `withSharedDisk`: media library
+melakukannya untuk `MEDIA_DISK` ([Media library](medialibrary.md)), dan
+aplikasi yang menyimpan upload di disk default-nya menyatakannya:
+
+```dart
+Application.configure(basePath: '.')
+    .withSharedDisk(
+      'FILESYSTEM_DISK',
+      (config) => config.section<StorageConfig>().defaultDisk,
+      holds: 'uploads',
+    )
+```
+
+Disk default tidak diperiksa dengan sendirinya, karena setiap proyek
+dimulai dengan `FILESYSTEM_DISK=local` dan banyak yang hanya menyimpan
+file sementara di sana. `APP_PROCESSES` saja tidak memicu peringatan apa
+pun: proses-prosesnya berbagi mesin, dan disk-nya. Gunakan disk yang
+dibagi para replika (`s3`, [S3](s3.md)), atau sebutkan disk lokal yang
+direktorinya di-mount setiap replika (volume NFS atau EFS) di
+`FILESYSTEM_SHARED_DISKS=public,local`. Disk buatan Anda sendiri yang
+bukan `LocalDisk` dianggap dibagi. `APP_CLUSTERED=false` dan
+`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` membungkam peringatannya.
+
 ## Konkurensi handler
 
 Tanpa batas, worker memulai handler setiap request begitu `dart:io`
@@ -934,7 +965,8 @@ sehingga klien bisa memilih `request.host`, `request.port`, dan `fullUrl`:
   `TRUSTED_HEADERS=aws-elb` di sini. Skemanya adalah skema dari CloudFront
   ke ALB: dengan origin protocol policy HTTPS saja selalu `https`, jadi
   buat juga viewer protocol policy mengalihkan HTTP ke HTTPS (atau HTTPS
-  saja); "Match viewer" memberi skema penonton. Percayai subnet ALB seperti di atas.
+  saja); "Match viewer" memberi skema penonton. Percayai subnet ALB
+  seperti di atas.
   Percayai juga rentang CloudFront yang dipublikasikan hanya bila
   `request.ip` harus alamat penonton, bukan alamat CloudFront. Teruskan
   header `Host` ke origin, atau `request.host` menjadi nama ALB.
@@ -979,8 +1011,9 @@ Dengan proxy dipercaya, `request.url` dan `request.fullUrl` adalah URL yang
 diminta klien: skema, host, dan port dari proxy, dan `fullUrl` dengan
 query string dalam urutan yang dikirim (Laravel mengurutkannya menurut key;
 Daravel mempertahankan urutannya). Escape karakter yang tidak memerlukannya
-di-decode, seperti `Uri` Dart membaca request (`%7e` menjadi `~`). `request.fullUrlWithQuery({'page': 2})` dan
-`fullUrlWithoutQuery('page')` mengubah query, di-encode seperti
+di-decode, seperti `Uri` Dart membaca request (`%7e` menjadi `~`).
+`request.fullUrlWithQuery({'page': 2})` dan `fullUrlWithoutQuery('page')`
+mengubah query, di-encode seperti
 `http_build_query` di PHP.
 
 Biarkan proxy itu menyangga respons (nginx `proxy_buffering on`, nilai
@@ -1261,8 +1294,9 @@ api.example.com {
 
 Pertahankan `APP_HOST=127.0.0.1` (default) agar server hanya bisa dijangkau
 melalui Caddy, dan percayai Caddy untuk header yang diisinya dengan
-`TRUSTED_PROXIES=127.0.0.1` dan `TRUSTED_HEADERS=for,proto,host`. Untuk memindahkan aplikasi Laravel endpoint demi endpoint
-di belakang Caddy yang sama, lihat [Migrasi dari Laravel](migrating-from-laravel.md).
+`TRUSTED_PROXIES=127.0.0.1` dan `TRUSTED_HEADERS=for,proto,host`. Untuk
+memindahkan aplikasi Laravel endpoint demi endpoint di belakang Caddy yang
+sama, lihat [Migrasi dari Laravel](migrating-from-laravel.md).
 
 ## Backup
 
