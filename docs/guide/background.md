@@ -444,9 +444,9 @@ tasks run. The task keeps the string as written, as its name in
 `schedule:list` and `onOneServer` locks, and a scheduler given a command
 runner of its own receives the string as written.
 
-On `SIGTERM`, `schedule:work` (and the embedded scheduler) starts nothing
-new and waits for the tasks under way, background ones included, for up to
-30 seconds (`Scheduler.stop(drain:)`; the embedded scheduler takes three
+On `SIGTERM`, `schedule:work`, `schedule:run` and the embedded scheduler
+start nothing new and wait for the tasks under way, background ones
+included, for up to 30 seconds (`Scheduler.stop(drain:)`; the embedded scheduler takes three
 quarters of the shutdown timeout). A task still running then has its
 `withoutOverlapping` lock released and ends with the process, instead of
 keeping the next runs away until the lock expires;
@@ -487,8 +487,8 @@ reports it (`invalid_timezone`).
 As in Laravel 10.x and later, a task can run more than once a minute:
 `everySecond()`, `everyTwoSeconds()`, `everyFiveSeconds()`,
 `everyTenSeconds()`, `everyFifteenSeconds()`, `everyTwentySeconds()` and
-`everyThirtySeconds()`, or `everySeconds(n)` for another `n` that divides 60
-(an `ArgumentError` otherwise).
+`everyThirtySeconds()`, or `everySeconds(n)` for another `n` that is a
+positive divisor of 60 below 60 (an `ArgumentError` otherwise).
 
 ```dart
 schedule.job(const CollectResults()).everyTenSeconds().withoutOverlapping();
@@ -500,28 +500,51 @@ The task is due every minute (a constraint set after it, such as
 seconds that are multiples of its interval (0, 10, 20, ... for
 `everyTenSeconds()`) until the minute ends: `schedule:run` started by cron
 stays for the rest of the minute, and `schedule:work` and
-`serve --embed-scheduler` do the same every minute. A run that starts late
-takes the current tick at once. Filters are checked at every tick. Minute
-tasks run as before, and an application without sub-minute tasks still
-wakes once a minute. `schedule:list` shows the interval after the
-expression (`* * * * * 10s`) and the next tick.
+`serve --embed-scheduler` do the same every minute. Ticks follow the
+scheduler's clock: a run takes one only while the clock is in the run's
+minute, so a run held up past its minute leaves the next minute to the next
+run. A run that starts late takes the current tick at once. Filters are
+checked at every tick. Minute tasks run as before, and an application
+without sub-minute tasks still wakes once a minute. `schedule:list` shows
+the interval after the expression (`* * * * * 10s`) and the next tick, and
+`schedule:run` prints each result as it comes, with its time (a background
+task as `RUNNING IN BACKGROUND` when it is dispatched).
 
 A tick that finds the task's previous run still going in the same scheduler
 is skipped (`ScheduledTaskSkipped` with reason `overlap`), never queued: a
-25-second run of an `everyTenSeconds()` task skips two ticks and runs again
-at the next one. Between processes and servers, `withoutOverlapping()` still
-does that, with its lock taken for each tick. With `onOneServer()`, the
-server that takes the minute's lock runs all of that minute's ticks and the
-others stop trying until the next minute, as in Laravel: one lock a minute,
-not one a tick.
+25-second run of an `everyTenSeconds()` task skips the ticks at 10 and 20
+and runs again at 30. When the clock passes several ticks at once (a long
+pause), each of the earlier ones is skipped once (`overlap`, or `missed`
+when the task was not running) and only the latest can run.
 
-`SIGTERM` (`Scheduler.stop()`) ends the repeats at once, without waiting for
-the next tick; the ticks under way get the drain as any task does.
-`dartisan schedule:interrupt` (Laravel's, for a deploy) makes the runs under
-way start no further tick until the minute ends. It leaves its signal in the
-default cache store (`CACHE_STORE`), which the scheduler must share (`file`
-on one machine, `database` or `redis`); the command refuses `memory` and
-`process`. A deploy restarts `schedule:work` and `serve` as usual;
+Between processes and servers, two settings matter. `withoutOverlapping()`
+and `onOneServer()` take their locks in the `QUEUE_UNIQUE_LOCK_STORE` store,
+which must be one they share (`database` or `redis`): with the sync queue it
+is `process` by default, a copy in each process, so two `schedule:run`
+processes started by cron do not see each other's locks. And
+`withoutOverlapping()` keeps runs of a task apart, taking its lock for each
+tick, only for as long as the lock lasts (`expiresAfter`, 24 hours by
+default): a run longer than that can meet the next one. It does not make a
+tick run once across servers (each server runs it when the lock is free);
+`onOneServer()` does that: the server that takes the minute's lock runs all
+of that minute's ticks and the others stop trying until the next minute, as
+in Laravel (one lock a minute, not one a tick). With both, the minute is
+settled first, so a server without it never contests the overlap lock.
+
+`SIGTERM` ends the repeats at once, without waiting for the next tick, under
+`schedule:work`, `serve` and now `schedule:run` too; the ticks under way, and
+background tasks, get the drain of 30 seconds, after which `schedule:run` and
+`schedule:work` end the process (`Scheduler.stop()`, `Scheduler.finish()`).
+Without a signal, `schedule:run` waits for its background tasks before it
+shuts the application down. `dartisan schedule:interrupt` (Laravel's, for a
+deploy) makes the runs that started before it start no further tick. It
+leaves the time it was raised in the default cache store (`CACHE_STORE`) for
+a minute; a run that starts later is not interrupted and no run removes it,
+so a scheduler starting during a deploy cannot cancel it for the others
+(servers compare it with their own clocks). The store must be one the
+scheduler reads from another process: a cluster store (`database`, `redis`)
+or `file` on one machine; the command refuses a store in process memory,
+whatever its name. A deploy restarts `schedule:work` and `serve` as usual;
 `schedule:interrupt` is for `schedule:run` from cron, which would otherwise
 repeat the old code until the minute ends.
 
@@ -531,14 +554,16 @@ other, so a slow one delays the rest); ticks fall on fixed seconds of the
 minute, while Laravel counts the interval from the previous check, so it
 reruns a slow task as soon as the run ends; a tick that finds the task still
 running in the same scheduler is skipped even without
-`withoutOverlapping()`; and `everySeconds(n)` is public (Laravel's
-`repeatEvery()` is protected) and takes only divisors of 60 below 60.
+`withoutOverlapping()`; Laravel's `schedule:run` clears the interrupt as it
+starts, Daravel's compares its time; and `everySeconds(n)` is public
+(Laravel's `repeatEvery()` is protected).
 
 In a test, freeze the clock: with `Clock.fake(...)` and no `clock:` given to
 the `Scheduler`, `run()` travels the frozen time from tick to tick instead of
-sleeping, once the ticks under way have ended, so a whole minute runs at
-once. A task that travels the clock itself (`Clock.travel(25.seconds)`)
-plays a slow run.
+sleeping, so a whole minute runs at once. A foreground tick takes no frozen
+time (the run waits for it), and a task that travels the clock itself
+(`Clock.travel(25.seconds)`) plays a slow run; a background tick runs beside
+the frozen clock and skips the ticks that come while it is still running.
 
 ## Laravel equivalents
 

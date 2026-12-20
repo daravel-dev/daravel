@@ -560,21 +560,56 @@ final class ScheduleRunCommand extends DaravelCommand {
   String get description => 'Run the scheduled commands that are due.';
 
   @override
-  Future<int> run() => withApp((app) async {
-    final results = await app.scheduler(commandRunner: dartisan.runNamed).run();
-    if (results.isEmpty) {
-      stdout.writeln('No scheduled commands are ready to run.');
+  Future<int> run() async {
+    var abandoned = false;
+    final code = await withApp((app) async {
+      // Each result as it comes: with sub-minute tasks the run lasts the
+      // rest of the minute.
+      final scheduler = app.scheduler(
+        commandRunner: dartisan.runNamed,
+        onResult: (result) => stdout.writeln(
+          '${_timestamp(Clock.now())} Running [${result.task.name}] ... '
+          '${_status(result)}',
+        ),
+      );
+      // SIGTERM (and SIGINT) start nothing new and drain what runs, as
+      // schedule:work does.
+      final stopWatching = watchStopSignals(scheduler.stop);
+      try {
+        final results = await scheduler.run();
+        if (results.isEmpty) {
+          stdout.writeln('No scheduled commands are ready to run.');
+        }
+        // Background tasks too, before the application shuts down.
+        abandoned = await scheduler.finish() > 0;
+        return results.any((r) => r.error != null) ? 1 : 0;
+      } finally {
+        await stopWatching();
+      }
+    });
+    if (abandoned) {
+      // Tasks still running after the drain had their locks released: end
+      // them with the process rather than let them run on unprotected.
+      await stdout.flush();
+      exit(code);
     }
-    for (final result in results) {
-      final status = !result.ran
-          ? 'SKIPPED (${result.skipped})'
-          : result.error == null
-          ? 'DONE'
-          : 'FAILED: ${result.error}';
-      stdout.writeln('Running [${result.task.name}] ... $status');
-    }
-    return results.any((r) => r.error != null) ? 1 : 0;
-  });
+    return code;
+  }
+
+  static String _status(TaskRunResult result) => !result.ran
+      ? 'SKIPPED (${result.skipped})'
+      : result.error != null
+      ? 'FAILED: ${result.error}'
+      : result.background
+      ? 'RUNNING IN BACKGROUND'
+      : 'DONE';
+
+  static String _timestamp(DateTime time) {
+    final t = time.toUtc();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${t.year}-${two(t.month)}-${two(t.day)} '
+        '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+  }
 }
 
 /// `schedule:work` — runs the scheduler loop in the foreground.
@@ -601,7 +636,7 @@ final class ScheduleWorkCommand extends DaravelCommand {
         'Schedule worker started (${app.config.section<AppConfig>().env}).',
       );
       await scheduler.work().whenComplete(stopWatching);
-      abandoned = scheduler.runningTasks > 0;
+      abandoned = scheduler.abandonedTasks > 0;
       return 0;
     });
     if (abandoned) {
@@ -628,14 +663,17 @@ final class ScheduleInterruptCommand extends DaravelCommand {
 
   @override
   Future<int> run() => withApp((app) async {
-    // The signal goes through the default cache store: one in this
-    // process's memory never reaches the scheduler's.
-    final store = App.make<CacheManager>().config.defaultStore;
-    if (const {'memory', 'process', CacheManager.arrayStore}.contains(store)) {
+    // The signal goes through the default cache store, which the scheduler
+    // must read from another process: a cluster-wide store, or the file
+    // store (its files are shared by the processes of a machine). A store
+    // in a process's memory never reaches the scheduler, whatever its name.
+    final cache = App.make<CacheManager>();
+    final store = cache.store();
+    if (store.scope != .cluster && store.store is! FileStore) {
       stderr.writeln(
         'schedule:interrupt needs a cache store the scheduler shares: the '
-        '[$store] store lives in each process. Set CACHE_STORE to file, '
-        'database or redis.',
+        '[${cache.config.defaultStore}] store lives in each process. Set '
+        'CACHE_STORE to file, database or redis.',
       );
       return 1;
     }

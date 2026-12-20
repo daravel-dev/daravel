@@ -107,6 +107,9 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     Nudges Function(Console console)? nudges,
     this._environment,
   }) : _createApp = createApp,
+       _commandFactories = commands,
+       _console = console,
+       _nudges = nudges,
        super('dartisan', 'Daravel command-line interface.') {
     argParser.addFlag(
       'version',
@@ -221,6 +224,9 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
 
   final AppFactory _createApp;
   final Map<String, String>? _environment;
+  final List<CommandFactory> _commandFactories;
+  final Console? _console;
+  final Nudges Function(Console console)? _nudges;
 
   /// Where the runner reads [mcpRunCommandVariable] and `mcp:serve` reads
   /// [mcpBuildLockVariable]: a read-only view of the environment given to
@@ -263,12 +269,24 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   /// arguments like any other), and [args] follow those arguments. A quote
   /// left open, or a backslash at the end, throws an [ArgumentError], which
   /// fails that task.
+  ///
+  /// Each call runs on a runner of its own, with commands of their own:
+  /// `package:args` keeps the parsed arguments on the command, so two
+  /// scheduled runs of one command at once (sub-minute tasks, or a slow
+  /// run and the next minute's) would otherwise read each other's.
   Future<int> runNamed(String command, List<String> args) async {
+    final runner = DartisanRunner(
+      _createApp,
+      commands: _commandFactories,
+      console: _console,
+      nudges: _nudges,
+      environment: _environment,
+    );
     if (!command.contains(_blank)) {
-      return await run(<String>[command, ...args]) ?? 1;
+      return await runner.run(<String>[command, ...args]) ?? 1;
     }
     final words = _splitCommandLine(command);
-    return await run(<String>[...words, ...args]) ?? 1;
+    return await runner.run(<String>[...words, ...args]) ?? 1;
   }
 
   static final RegExp _blank = RegExp(r'[ \t\n]');

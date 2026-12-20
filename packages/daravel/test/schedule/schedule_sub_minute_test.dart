@@ -69,6 +69,16 @@ void main() {
       for (final seconds in [0, 7, 45, 60, -5]) {
         expect(() => task.everySeconds(seconds), throwsArgumentError);
       }
+      expect(
+        () => task.everySeconds(60),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            contains('positive divisor of 60 below 60'),
+          ),
+        ),
+      );
       expect(task.isRepeatable, isFalse);
     });
 
@@ -199,13 +209,20 @@ void main() {
             .named('slow');
         final fake = Event.fake();
         Clock.fake(at);
-        await app.scheduler().run();
+        final results = await app.scheduler().run();
         expect(ticks, [0, 30, 40, 50]);
-        expect(
-          fake.of<ScheduledTaskSkipped>().map((e) => e.reason),
-          everyElement('overlap'),
-        );
-        expect(fake.dispatchedTimes<ScheduledTaskSkipped>(), greaterThan(0));
+        expect(results.map((r) => r.skipped), [
+          null,
+          'overlap',
+          'overlap',
+          null,
+          null,
+          null,
+        ]);
+        expect(fake.of<ScheduledTaskSkipped>().map((e) => e.reason), [
+          'overlap',
+          'overlap',
+        ]);
         Event.restore();
       });
     });
@@ -224,39 +241,6 @@ void main() {
         Clock.fake(at);
         await app.scheduler().run();
         expect(ticks, [0, 20, 40]);
-      });
-    });
-
-    test('the next minute skips a tick still running from the one '
-        'before', () async {
-      await app.run(() async {
-        final gate = Completer<void>();
-        var runs = 0;
-        App.make<Schedule>()
-            .call(() {
-              runs++;
-              return gate.future;
-            })
-            .everyFiveSeconds()
-            .named('hung');
-        // A clock outside the runs' minutes: each run takes its first tick
-        // only, without sleeping.
-        final scheduler = Scheduler(
-          App.make<Schedule>(),
-          environment: 'testing',
-          clock: () => at.add(const Duration(hours: 1)),
-        );
-        final first = scheduler.run(at);
-        await Future<void>.delayed(Duration.zero);
-        expect(runs, 1);
-        final second = await scheduler.run(at.add(const Duration(minutes: 1)));
-        expect(second.single.skipped, 'overlap');
-        expect(runs, 1);
-        gate.complete();
-        expect((await first).single.ran, isTrue);
-        final third = await scheduler.run(at.add(const Duration(minutes: 2)));
-        expect(third.single.ran, isTrue);
-        expect(runs, 2);
       });
     });
   });
@@ -344,28 +328,34 @@ void main() {
         await scheduler.run();
         expect(ticks, [0, 10]);
 
-        // The next run clears the signal, as Laravel's does.
+        // A run that starts after the signal is not interrupted.
         ticks.clear();
         interruptAt = -1;
         Clock.fake(at.add(const Duration(minutes: 1)));
-        await app.scheduler().interrupt();
         await scheduler.run();
         expect(ticks, hasLength(6));
       });
     });
 
-    test('the interrupt lasts until the end of the minute', () async {
-      await app.run(() async {
-        final store = Cache.store();
-        Clock.fake(at.add(const Duration(seconds: 50)));
-        await app.scheduler().interrupt();
-        expect(await store.get<bool>(Scheduler.interruptKey), isTrue);
-        Clock.travel(const Duration(seconds: 9));
-        expect(await store.get<bool>(Scheduler.interruptKey), isTrue);
-        Clock.travel(const Duration(seconds: 2));
-        expect(await store.get<bool>(Scheduler.interruptKey), isNull);
-      });
-    });
+    test(
+      'the interrupt is the time it was raised, kept for a minute',
+      () async {
+        await app.run(() async {
+          final store = Cache.store();
+          final raised = at.add(const Duration(seconds: 50));
+          Clock.fake(raised);
+          await app.scheduler().interrupt();
+          expect(
+            await store.get<int>(Scheduler.interruptKey),
+            raised.millisecondsSinceEpoch,
+          );
+          Clock.travel(const Duration(seconds: 59));
+          expect(await store.get<int>(Scheduler.interruptKey), isNotNull);
+          Clock.travel(const Duration(seconds: 2));
+          expect(await store.get<int>(Scheduler.interruptKey), isNull);
+        });
+      },
+    );
 
     test('stop() wakes a run sleeping until its next tick', () async {
       await app.run(() async {

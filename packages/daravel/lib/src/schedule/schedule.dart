@@ -196,8 +196,9 @@ final class ScheduledTask {
   ScheduledTask everyThirtySeconds() => everySeconds(30);
 
   /// Runs every [seconds] seconds, on the seconds of the minute that are
-  /// multiples of it; [seconds] must divide 60 (1, 2, 3, 4, 5, 6, 10, 12,
-  /// 15, 20 or 30), or an [ArgumentError] is thrown. Laravel's
+  /// multiples of it; [seconds] must be a positive divisor of 60 below 60
+  /// (1, 2, 3, 4, 5, 6, 10, 12, 15, 20 or 30), or an [ArgumentError] is
+  /// thrown. Laravel's
   /// `repeatEvery()`: the task is due every minute (a cron expression or a
   /// constraint set afterwards narrows the minutes, and keeps the repeat),
   /// and the minute's run repeats it until the minute ends.
@@ -206,7 +207,8 @@ final class ScheduledTask {
       throw ArgumentError.value(
         seconds,
         'seconds',
-        'Must divide 60 (1, 2, 3, 4, 5, 6, 10, 12, 15, 20 or 30)',
+        'Must be a positive divisor of 60 below 60 (1, 2, 3, 4, 5, 6, 10, '
+            '12, 15, 20 or 30)',
       );
     }
     everyMinute();
@@ -415,10 +417,12 @@ final class ScheduledTask {
     }
     DateTime? best;
     // The offset now and the one just ahead cover a repeated hour (the
-    // second 01:30 after the clocks go back).
+    // second 01:30 after the clocks go back); the one before covers a time
+    // skipped by a forward jump that is still to run (02:30 at 03:30).
     for (final offset in {
       _offsetAt(utc),
       _offsetAt(utc.add(const Duration(hours: 3))),
+      _offsetAt(utc.subtract(const Duration(hours: 3))),
     }) {
       final wall = _cron.next(utc.add(offset));
       if (wall == null) {
@@ -520,7 +524,17 @@ final class Schedule {
 /// Result of one task execution.
 final class TaskRunResult {
   /// Whether [task] [ran], failed with [error], or was skipped.
-  const TaskRunResult(this.task, {required this.ran, this.error, this.skipped});
+  const TaskRunResult(
+    this.task, {
+    required this.ran,
+    this.error,
+    this.skipped,
+    this.background = false,
+  });
+
+  /// Whether the task was handed to the background (`runInBackground()`):
+  /// it started, and how it ends is not known yet.
+  final bool background;
 
   /// The task.
   final ScheduledTask task;
@@ -549,6 +563,7 @@ final class Scheduler {
     this.logger,
     this.container,
     this.signalStore,
+    this.onResult,
     DateTime Function()? clock,
   }) : _clock = clock ?? _utcNow,
        _readsClock = clock == null;
@@ -583,6 +598,35 @@ final class Scheduler {
   /// runs read it: the default cache store, as in Laravel. Without one,
   /// runs cannot be interrupted.
   final CacheRepository? signalStore;
+
+  /// Receives each result as soon as it is known (`schedule:run` prints
+  /// them): a task's when it ends or is skipped, a background one's when it
+  /// is dispatched ([TaskRunResult.background]). [run] still returns them
+  /// all. A callback that throws is logged.
+  final void Function(TaskRunResult result)? onResult;
+
+  /// How many task executions the last drain gave up on ([work] once
+  /// stopped, [finish]): still running when the drain ended, with their
+  /// overlap locks released. The process should end them rather than let
+  /// them run on unprotected.
+  int get abandonedTasks => _abandoned;
+  int _abandoned = 0;
+
+  /// Waits for the task executions under way, background ones included,
+  /// before a one-shot run (`schedule:run`) lets the application shut
+  /// down: until they end or, once [stop] is called, for the drain it was
+  /// given. Answers how many were abandoned ([abandonedTasks]).
+  Future<int> finish() async {
+    while (!_stop && _running.isNotEmpty) {
+      await _sleepUntil(
+        Future.wait([
+          for (final execution in _running.keys.toList())
+            execution.then<void>((_) {}, onError: (Object _) {}),
+        ]),
+      );
+    }
+    return _drainRunning();
+  }
 
   /// The cache key of the [interrupt] signal.
   static const String interruptKey = 'daravel:schedule:interrupt';
@@ -626,16 +670,29 @@ final class Scheduler {
   ///
   /// When sub-minute tasks are due ([ScheduledTask.repeatSeconds]), the run
   /// stays in the minute, as Laravel's `schedule:run` does, and repeats
-  /// them on the seconds that are multiples of their interval until the
-  /// minute ends, [stop] is called or [interrupt] is signalled; it then
-  /// waits for their ticks under way. A run that starts late takes the
-  /// current tick at once. Each sub-minute task keeps its own cadence beside
-  /// the minute's other tasks, and a tick that finds the task's previous one
-  /// still running in this scheduler is skipped (`ScheduledTaskSkipped`
-  /// with reason `overlap`), never queued. While [Clock] is frozen and the
-  /// scheduler reads it (no clock given), the run travels the frozen time
-  /// from tick to tick instead of sleeping, after each tick under way has
-  /// ended: a test runs the whole minute at once.
+  /// them on the seconds that are multiples of their interval, then waits
+  /// for their ticks under way. Ticks follow the scheduler's clock: one is
+  /// taken only while the clock reads a time in the run's minute, the first
+  /// one included, so a run held up past its minute, or a [now] in another
+  /// minute than the clock's, takes none (its minute tasks still run). A run
+  /// that starts late takes the current tick at once. The repeats end with
+  /// the minute, at [stop], or at an [interrupt] raised after the run
+  /// started.
+  ///
+  /// Each sub-minute task keeps its own cadence beside the minute's other
+  /// tasks. A tick that finds the task's previous one still running in this
+  /// scheduler is skipped (`ScheduledTaskSkipped` with reason `overlap`),
+  /// never queued; when the clock passed several ticks at once (a long
+  /// pause, a frozen clock that jumped), each of the earlier ones is
+  /// skipped once (`overlap` if the task was running then, `missed`
+  /// otherwise) and only the latest can run.
+  ///
+  /// While [Clock] is frozen and the scheduler reads it (no clock given),
+  /// the run travels the frozen time from tick to tick instead of sleeping:
+  /// a test runs the whole minute at once. A foreground tick takes no frozen
+  /// time (the run waits for it) unless its task travels the clock itself;
+  /// a background tick runs beside the frozen clock and skips the ticks
+  /// that come while it is still running.
   Future<List<TaskRunResult>> run([DateTime? now]) async {
     final at = (now ?? _clock()).toUtc();
     final repeating = [
@@ -651,16 +708,35 @@ final class Scheduler {
       if (task.isRepeatable || !task.isDue(at)) {
         continue;
       }
+      TaskRunResult result;
       try {
-        results.add(await runTask(task, at: at));
+        result = await runTask(task, at: at);
       } on Object catch (error, stackTrace) {
-        results.add(await _couldNotStart(task, error, stackTrace));
+        result = await _couldNotStart(task, error, stackTrace);
       }
+      results.add(_reported(result));
     }
     if (repeats != null) {
       results.addAll(await repeats);
     }
     return results;
+  }
+
+  /// [result], once given to [onResult].
+  TaskRunResult _reported(TaskRunResult result) {
+    final callback = onResult;
+    if (callback != null) {
+      try {
+        callback(result);
+      } on Object catch (error, stackTrace) {
+        logger?.error(
+          'A scheduler result callback threw',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+    }
+    return result;
   }
 
   Future<TaskRunResult> _couldNotStart(
@@ -692,9 +768,9 @@ final class Scheduler {
     final taken = <ScheduledTask, int>{};
     final servers = <ScheduledTask, bool>{};
     final frozen = _readsClock && Clock.isFaked;
-    await _clearInterrupt();
-    var now = at;
-    while (true) {
+    final began = _clock().toUtc();
+    var now = began;
+    while (!_stop && !now.isBefore(start) && now.isBefore(end)) {
       for (final task in tasks) {
         if (_stop) {
           break;
@@ -704,16 +780,22 @@ final class Scheduler {
         }
         final repeat = task.repeatSeconds!;
         final index = now.difference(start).inSeconds ~/ repeat;
-        if (taken[task] == index) {
+        final last = taken[task];
+        if (last == index) {
           continue;
         }
         taken[task] = index;
-        final tick = start.add(Duration(seconds: index * repeat));
-        final ended = _ended[task];
-        if (_busy.containsKey(task) ||
-            (ended != null && ended.isAfter(tick) && ended.isBefore(end))) {
-          // Still running at this tick, or it was when the tick came.
-          outcomes.add(_skipped(task, 'overlap'));
+        for (var passed = (last ?? index) + 1; passed < index; passed++) {
+          final tick = start.add(Duration(seconds: passed * repeat));
+          outcomes.add(
+            _skipped(
+              task,
+              _busyAt(task, tick) ? 'overlap' : 'missed',
+            ).then(_reported),
+          );
+        }
+        if (_busyAt(task, start.add(Duration(seconds: index * repeat)))) {
+          outcomes.add(_skipped(task, 'overlap').then(_reported));
           continue;
         }
         outcomes.add(_tick(task, at, servers));
@@ -737,30 +819,37 @@ final class Scheduler {
         break;
       }
       if (frozen) {
-        // A tick takes no frozen time unless its task travels the clock.
         await _sleepUntil(
-          Future.wait([for (final task in tasks) ?_busy[task]]),
+          Future.wait([
+            for (final task in tasks)
+              if (!task.runsInBackground) ?_busy[task],
+          ]),
         );
-        if (tasks.every((task) => servers[task] == false)) {
+        // One turn of the event loop: a background tick that needs no more
+        // ends before the next one.
+        await _sleep(Duration.zero);
+        if (_stop || tasks.every((task) => servers[task] == false)) {
           break;
         }
         final current = _clock();
-        if (!_stop && current.isBefore(wake)) {
+        if (current.isBefore(wake)) {
           Clock.travel(wake.difference(current));
         }
       } else {
         await _sleep(wake.difference(_clock()));
       }
-      if (_stop || await _interrupted()) {
+      if (_stop || await _interrupted(began)) {
         break;
       }
       now = _clock().toUtc();
-      if (now.isBefore(start) || !now.isBefore(end)) {
-        break;
-      }
     }
     return Future.wait(outcomes);
   }
+
+  /// Whether the sub-minute [task] was running at [tick]: a tick of it is
+  /// under way, or the last one ended after [tick].
+  bool _busyAt(ScheduledTask task, DateTime tick) =>
+      _busy.containsKey(task) || (_ended[task]?.isAfter(tick) ?? false);
 
   /// One tick of the sub-minute [task] in the run started at [at]; the
   /// task stays busy until its execution ends, in the background too.
@@ -790,7 +879,7 @@ final class Scheduler {
         }
         if (task.runsInBackground) {
           unawaited(execution.whenComplete(release));
-          return TaskRunResult(task, ran: true);
+          return TaskRunResult(task, ran: true, background: true);
         }
         try {
           return await execution;
@@ -803,7 +892,7 @@ final class Scheduler {
       }
     }
 
-    return body();
+    return body().then(_reported);
   }
 
   Future<TaskRunResult> _skipped(ScheduledTask task, String reason) async {
@@ -811,10 +900,20 @@ final class Scheduler {
     return TaskRunResult(task, ran: false, skipped: reason);
   }
 
-  /// Waits [duration], or less when [stop] is called.
-  Future<void> _sleep(Duration duration) => _sleepUntil(
-    Future<void>.delayed(duration.isNegative ? Duration.zero : duration),
-  );
+  /// Waits [duration], or less when [stop] is called; the timer is
+  /// cancelled either way, so a stopped scheduler keeps no process alive.
+  Future<void> _sleep(Duration duration) async {
+    final done = Completer<void>();
+    final timer = Timer(
+      duration.isNegative ? Duration.zero : duration,
+      done.complete,
+    );
+    try {
+      await _sleepUntil(done.future);
+    } finally {
+      timer.cancel();
+    }
+  }
 
   /// Waits for [done], or less when [stop] is called.
   Future<void> _sleepUntil(Future<void> done) async {
@@ -830,15 +929,16 @@ final class Scheduler {
     }
   }
 
-  /// Whether [interrupt] was signalled; a store that fails is logged and
-  /// does not stop the run.
-  Future<bool> _interrupted() async {
+  /// Whether an [interrupt] was raised since [began]; a store that fails is
+  /// logged and does not stop the run.
+  Future<bool> _interrupted(DateTime began) async {
     final store = signalStore;
     if (store == null) {
       return false;
     }
     try {
-      return await store.get<bool>(interruptKey) ?? false;
+      final raised = await store.get<int>(interruptKey);
+      return raised != null && raised >= began.millisecondsSinceEpoch;
     } on Object catch (error, stackTrace) {
       logger?.error(
         'Could not read the schedule interrupt signal',
@@ -846,18 +946,6 @@ final class Scheduler {
         stackTrace: stackTrace,
       );
       return false;
-    }
-  }
-
-  Future<void> _clearInterrupt() async {
-    try {
-      await signalStore?.forget(interruptKey);
-    } on Object catch (error, stackTrace) {
-      logger?.error(
-        'Could not clear the schedule interrupt signal',
-        error: error,
-        stackTrace: stackTrace,
-      );
     }
   }
 
@@ -870,7 +958,9 @@ final class Scheduler {
     if (execution == null) {
       return begun.skipped!;
     }
-    return task.runsInBackground ? TaskRunResult(task, ran: true) : execution;
+    return task.runsInBackground
+        ? TaskRunResult(task, ran: true, background: true)
+        : execution;
   }
 
   /// The filters and locks of one run of [task] (the run started at [at]),
@@ -907,12 +997,28 @@ final class Scheduler {
           'needs a name (named(...)), or every closure shares one lock.',
         );
       }
-      // Two locks, as Laravel's EventMutex and SchedulingMutex: the overlap
-      // lock names the task and its expression (two tasks sharing a name on
-      // different schedules do not block each other) and is released when
-      // the run ends; the single-server lock names the minute and expires
-      // on its own. A task with both used to take only the minute's lock,
-      // which protected nothing against overlap.
+      // Two locks, as Laravel's SchedulingMutex and EventMutex. The
+      // single-server lock names the minute and expires on its own; it is
+      // taken first, as Laravel's runSingleServerEvent does, so a server
+      // that does not have the minute never contests the overlap lock (the
+      // owner would skip a tick that nobody runs). The overlap lock names
+      // the task and its expression (two tasks sharing a name on different
+      // schedules do not block each other) and is released when the run
+      // ends.
+      if (task.singleServer && servers?[task] != true) {
+        final owned =
+            servers?[task] != false &&
+            await store
+                .lock(serverLockName(task, at), ttl: const Duration(hours: 1))
+                .acquire();
+        servers?[task] = owned;
+        if (!owned) {
+          return (
+            skipped: await _skipped(task, 'another server'),
+            execution: null,
+          );
+        }
+      }
       if (task.overlapProtected) {
         lock = store.lock(
           overlapLockName(task),
@@ -922,27 +1028,11 @@ final class Scheduler {
           return (skipped: await _skipped(task, 'overlap'), execution: null);
         }
       }
-      if (task.singleServer && servers?[task] != true) {
-        final bool owned;
-        try {
-          owned =
-              servers?[task] != false &&
-              await store
-                  .lock(serverLockName(task, at), ttl: const Duration(hours: 1))
-                  .acquire();
-        } catch (_) {
-          await lock?.release();
-          rethrow;
-        }
-        servers?[task] = owned;
-        if (!owned) {
-          await lock?.release();
-          return (
-            skipped: await _skipped(task, 'another server'),
-            execution: null,
-          );
-        }
-      }
+    }
+    if (_stop) {
+      // Stopped while its filters or locks were awaited: start nothing new.
+      await lock?.release();
+      return (skipped: await _skipped(task, 'stopping'), execution: null);
     }
     final execution = _execute(task, releaseLock: lock);
     _running[execution] = lock;
@@ -1126,10 +1216,11 @@ final class Scheduler {
   /// completes, neither stops the scheduler nor skips the minutes in
   /// between (as Laravel's `schedule:work` starts a fresh `schedule:run`
   /// each minute); `withoutOverlapping` keeps such a task from running
-  /// beside itself. Within a minute the tasks still run in order. A minute's
-  /// run repeats its sub-minute tasks until the minute ends ([run]), and a
-  /// tick that finds the task's previous one still running, in this
-  /// minute's run or the one before, is skipped.
+  /// beside itself. Within a minute the minute tasks run one after the
+  /// other, in the order they were scheduled; the sub-minute tasks run
+  /// beside them, each on its own cadence, repeated until the minute ends
+  /// ([run]), and a tick that finds the task's previous one still running,
+  /// in this minute's run or the one before, is skipped.
   ///
   /// Once stopped it waits for the tasks under way, background ones
   /// included, for the drain [stop] was given; tasks still running then
@@ -1164,26 +1255,20 @@ final class Scheduler {
     await _drainRunning();
   }
 
-  Future<void> _drainRunning() async {
+  /// Waits for the minute runs and executions under way, for the drain of
+  /// [stop]; answers how many executions were abandoned, with their overlap
+  /// locks released ([abandonedTasks]).
+  Future<int> _drainRunning() async {
+    _abandoned = 0;
     // The tick in progress first: it may still start tasks (it checks
     // [_stop] before each), then whatever runs.
     final pending = <Future<void>>[..._ticks, ..._running.keys];
     if (pending.isEmpty) {
-      return;
+      return 0;
     }
-    var drained = true;
-    await Future.wait(pending).timeout(
-      _drain,
-      onTimeout: () {
-        drained = false;
-        return const <void>[];
-      },
-    );
-    if (drained && _running.isEmpty) {
-      return;
-    }
-    for (final MapEntry(key: execution, value: lock)
-        in _running.entries.toList()) {
+    await _sleepUntilOrTimeout(Future.wait(pending), _drain);
+    final abandoned = _running.entries.toList();
+    for (final MapEntry(key: execution, value: lock) in abandoned) {
       _running.remove(execution);
       if (lock == null) {
         continue;
@@ -1202,6 +1287,24 @@ final class Scheduler {
         );
       }
     }
+    return _abandoned = abandoned.length;
+  }
+
+  /// Waits for [done], at most [timeout] (a cancelled timer either way).
+  static Future<void> _sleepUntilOrTimeout(
+    Future<void> done,
+    Duration timeout,
+  ) async {
+    final expired = Completer<void>();
+    final timer = Timer(timeout, expired.complete);
+    try {
+      await Future.any([
+        done.then<void>((_) {}, onError: (Object _) {}),
+        expired.future,
+      ]);
+    } finally {
+      timer.cancel();
+    }
   }
 
   /// Stops [work] after the running tick, without waiting for the next
@@ -1218,11 +1321,13 @@ final class Scheduler {
     }
   }
 
-  /// Laravel's `schedule:interrupt`: the runs under way that repeat
-  /// sub-minute tasks, in this process and in every other one reading
-  /// [signalStore], start no further tick this minute. The signal lasts
-  /// until the minute ends, and a run that repeats tasks clears it as it
-  /// starts.
+  /// Laravel's `schedule:interrupt`: the runs that started before it and
+  /// repeat sub-minute tasks, in this process and in every other one reading
+  /// [signalStore], start no further tick. The signal is the time it was
+  /// raised (epoch milliseconds, the scheduler's clock), kept for a minute,
+  /// the longest such a run lasts; a run that starts later is not
+  /// interrupted, and no run removes it. Servers compare it with their own
+  /// clocks, so keep them in sync.
   Future<void> interrupt() async {
     final store = signalStore;
     if (store == null) {
@@ -1230,16 +1335,10 @@ final class Scheduler {
         'Interrupting the schedule needs a cache store (signalStore).',
       );
     }
-    final now = _clock().toUtc();
-    final left = _minuteStart(now).add(_minute).difference(now);
-    // A store that keeps whole seconds would forget a shorter one at once;
-    // the next minute's run clears what lingers.
     await store.put(
       interruptKey,
-      true,
-      ttl: left < const Duration(seconds: 1)
-          ? const Duration(seconds: 1)
-          : left,
+      _clock().toUtc().millisecondsSinceEpoch,
+      ttl: _minute,
     );
   }
 

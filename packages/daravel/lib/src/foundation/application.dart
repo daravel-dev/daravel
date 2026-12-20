@@ -1363,8 +1363,12 @@ final class Application {
     return manager;
   }
 
-  /// A scheduler over the registered [Schedule] (`schedule:run/work`).
-  Scheduler scheduler({ScheduleCommandRunner? commandRunner}) => Scheduler(
+  /// A scheduler over the registered [Schedule] (`schedule:run/work`);
+  /// [onResult] receives each result as it is known.
+  Scheduler scheduler({
+    ScheduleCommandRunner? commandRunner,
+    void Function(TaskRunResult result)? onResult,
+  }) => Scheduler(
     container.make<Schedule>(),
     environment: config.section<AppConfig>().env,
     events: container.make<EventDispatcher>(),
@@ -1376,6 +1380,7 @@ final class Application {
     logger: logger,
     container: container,
     signalStore: container.make<CacheManager>().store(),
+    onResult: onResult,
   );
 
   static Future<Authenticatable?> _currentUser(AuthManager auth) async {
