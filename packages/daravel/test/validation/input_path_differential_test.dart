@@ -290,6 +290,96 @@ void main() {
       expect(plain(data, rules(constant: false, inputKey: 'items')), renamed);
     });
 
+    test('confirmed or distinct where the validator skips it', () {
+      // Blank: `confirmed` does not run on `items.x*`.
+      final blank = {
+        'items': {'x*': ' ', 'xx*_confirmation': 'v'},
+      };
+      expect(
+        plain(blank, {
+          'items.*': const [Dsl('confirmed')],
+        }),
+        same(blank),
+      );
+      // Null under `nullable`: `distinct` does not run on `x.a.p`.
+      final empty = {
+        'x': {
+          'a': {'p': null},
+          'a.b': 1,
+        },
+      };
+      expect(
+        plain(empty, {
+          'x.a.*': const [Dsl('nullable|distinct')],
+        }),
+        same(empty),
+      );
+      expect(
+        plain(empty, {
+          'x.a.*': const [Dsl('distinct')],
+        }),
+        {
+          'x': {
+            'a': {'p': null},
+            'a·b': 1,
+          },
+        },
+      );
+    });
+
+    test('a rule in an arm that a rename turns off', () {
+      // `*` renames the root key `a.b`; the data compared then has no
+      // `a.b`, so the arm that re-expands `*` under `items` does not run
+      // and that `*` stays.
+      final data = {
+        'a.b': 1,
+        'items': {
+          '*': {'a': 1},
+        },
+      };
+      final rules = <String, List<RuleSpec>>{
+        '*': const [Dsl('integer')],
+        'items.*': const [
+          Conditional(
+            unless: false,
+            constant: false,
+            inputKey: 'a.b',
+            rules: [
+              EachNested({
+                'a': [Dsl('integer')],
+              }),
+            ],
+            otherwise: [Dsl('array')],
+          ),
+        ],
+      };
+      expect(plain(data, rules), {
+        'a·b': 1,
+        'items': {
+          '*': {'a': 1},
+        },
+      });
+    });
+
+    test('an arm choice that a rename keeps turning over', () {
+      // With `a*` there, `confirmed` runs and `a*` must be renamed; with it
+      // renamed, the arm is off and nothing needs it. The rounds then go
+      // on from the input as given, and keep the rename.
+      final data = {'a*': 'v', 'a*_confirmation': 'v'};
+      final rules = <String, List<RuleSpec>>{
+        '*': const [
+          Conditional(
+            unless: false,
+            constant: false,
+            inputKey: 'a*',
+            rules: [Dsl('confirmed')],
+            otherwise: [Dsl('string')],
+          ),
+        ],
+      };
+      expect(plain(data, rules), {'a∗': 'v', 'a*_confirmation': 'v'});
+    });
+
     test('a rule that runs only once an earlier rename is made', () {
       // `*` renames the root key `a.b`; with it gone, the unless arm that
       // re-expands `*` under `items` runs, so a second round renames it.

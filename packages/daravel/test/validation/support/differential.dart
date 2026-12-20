@@ -45,10 +45,15 @@ import 'rule_catalog.dart';
 ///   pattern meets an attribute the rule runs on: the frozen copy matches
 ///   the dotted text of every leaf.
 ///
-/// A rule counts only in the arm of `when` or `unless` that runs, chosen
-/// on the data as both copies choose it. The renaming is done in
-/// rounds on what the last one gave, until a round finds nothing (a
-/// renamed key can change what another rule reads).
+/// A rule counts only where it runs: in the arm of `when` or `unless`
+/// that the compared data chooses, and on an attribute the validator does
+/// not skip it for (missing, blank, or null under `nullable`).
+///
+/// The renaming is done in rounds on what the last one gave, until a round
+/// finds nothing (a renamed key can change what another rule reads). The
+/// arms are chosen once for those rounds; when the result would choose
+/// other arms, the rounds start again from [data] with its choice, so a
+/// key is renamed only for an arm that runs on the data compared.
 ///
 /// Every other key is left as it is, so both copies still read it. A
 /// renamed key is renamed in its map wherever that map is held. A map or
@@ -59,26 +64,63 @@ import 'rule_catalog.dart';
   Map<String, Object?> data,
   Map<String, List<RuleSpec>> rules,
 ) {
-  var current = data;
-  var renamed = 0;
+  final inputKeys = (_inputKeys(rules).toList()..sort());
+  String arms(bool Function(String key) holds) =>
+      [for (final key in inputKeys) holds(key) ? '1' : '0'].join();
+
+  // Each arm choice is tried at most once, and there are finitely many,
+  // so this loop ends. If the choice comes back to one already tried, the
+  // rounds go on from that result choosing the arms on the data they are
+  // given, which compares a few more keys renamed and never one misread.
+  final tried = <String>{};
+  var holds = data.containsKey;
+  Map<String, Object?> current;
   while (true) {
-    final renames = _misread(current, rules);
-    if (renames.isEmpty) {
+    tried.add(arms(holds));
+    current = _rounds(data, rules, holds);
+    final now = arms(current.containsKey);
+    if (now == arms(holds)) {
       break;
     }
-    for (final keys in renames.values) {
-      renamed += keys.length;
+    if (tried.contains(now)) {
+      current = _rounds(current, rules, null);
+      break;
+    }
+    holds = current.containsKey;
+  }
+  final kept = _dottedKeys(current);
+  return (data: current, renamed: _dottedKeys(data) - kept, kept: kept);
+}
+
+// [plainKeys] with the arms chosen by [holds], or on the data each round
+// is given when it is null. Each round renames only keys that are there
+// and hold a `.` or a `*`, into keys that hold neither, and adds no key;
+// so each round has fewer such keys than the last, and the rounds end.
+Map<String, Object?> _rounds(
+  Map<String, Object?> data,
+  Map<String, List<RuleSpec>> rules,
+  bool Function(String key)? holds,
+) {
+  var current = data;
+  while (true) {
+    final renames = _misread(current, rules, holds ?? current.containsKey);
+    if (renames.isEmpty) {
+      return current;
     }
     current = _renamed(current, renames);
   }
-  var kept = 0;
-  final seen = Set<Object>.identity()..add(current);
-  final stack = <Object>[current];
+}
+
+// The keys that hold a `.` or a `*` in [data], each map counted once.
+int _dottedKeys(Map<String, Object?> data) {
+  var count = 0;
+  final seen = Set<Object>.identity()..add(data);
+  final stack = <Object>[data];
   while (stack.isNotEmpty) {
     final node = stack.removeLast();
     final Iterable<Object?> children;
     if (node is Map<Object?, Object?>) {
-      kept += node.keys
+      count += node.keys
           .where((k) => k is String && (k.contains('.') || k.contains('*')))
           .length;
       children = node.values;
@@ -92,21 +134,51 @@ import 'rule_catalog.dart';
       }
     }
   }
-  return (data: current, renamed: renamed, kept: kept);
+  return count;
 }
 
-// One round of [plainKeys]: the keys of [data] to rename, by the map that
-// holds them.
+// The input keys that `when` and `unless` in [rules] test, in every arm.
+Set<String> _inputKeys(Map<String, List<RuleSpec>> rules) {
+  final keys = <String>{};
+  void scan(List<RuleSpec> specs) {
+    for (final spec in specs) {
+      switch (spec) {
+        case Each(rules: final list):
+          scan(list);
+        case EachNested(rules: final map):
+          map.values.forEach(scan);
+        case Conditional(:final inputKey, :final rules, :final otherwise):
+          if (inputKey != null) {
+            keys.add(inputKey);
+          }
+          scan(rules);
+          scan(otherwise);
+        case Dsl() || Twin() || Probe() || EachAgain():
+          break;
+      }
+    }
+  }
+
+  rules.values.forEach(scan);
+  return keys;
+}
+
+// One round of [_rounds]: the keys of [data] to rename, by the map that
+// holds them, with the arms of `when` and `unless` chosen by [holdsKey].
 Map<Object, Set<String>> _misread(
   Map<String, Object?> data,
   Map<String, List<RuleSpec>> rules,
+  bool Function(String key) holdsKey,
 ) {
   final patterns = <String>{};
   final confirmed = <String>{};
   final nested = <String>{};
   final distinct = <String>{};
+  final nullable = <String>{};
   void named(String name, String key) {
-    if (name == 'confirmed') {
+    if (name == 'nullable') {
+      nullable.add(key);
+    } else if (name == 'confirmed') {
       confirmed.add(key);
     } else if (name == 'distinct' || name.startsWith('distinct:')) {
       distinct.add(key);
@@ -140,9 +212,7 @@ Map<Object, Set<String>> _misread(
           // The arm both copies take on this input: they are given the same
           // condition ([Conditional.today], [Conditional.before]), and
           // decide it once, on the whole input.
-          final holds = inputKey == null
-              ? constant
-              : data.containsKey(inputKey);
+          final holds = inputKey == null ? constant : holdsKey(inputKey);
           scan(holds != unless ? rules : otherwise, key);
         case Probe() || EachAgain():
           break;
@@ -153,6 +223,16 @@ Map<Object, Set<String>> _misread(
   for (final MapEntry(:key, value: specs) in rules.entries) {
     patterns.add(key);
     scan(specs, key);
+  }
+
+  // Whether the validator runs a rule that is not implicit, such as
+  // `confirmed` or `distinct`, on [path] of [written]: not when the
+  // attribute is missing or blank, or null under `nullable`.
+  bool runs(InputPath path, String written) {
+    final (:found, :value) = path.lookup(data);
+    return found &&
+        !(value is String && value.trim().isEmpty) &&
+        !(value == null && nullable.contains(written));
   }
 
   final renames = Map<Object, Set<String>>.identity();
@@ -203,7 +283,7 @@ Map<Object, Set<String>> _misread(
     final pattern = PathPattern.parse(written);
     for (final path in pattern.expand(data)) {
       mark(path, (at, key) => pattern.parts[at] == null && key.contains('.'));
-      if (confirmed.contains(written)) {
+      if (confirmed.contains(written) && runs(path, written)) {
         final (then, now) = confirmation(path, written);
         final found = now.lookup(data);
         final agree =
@@ -242,13 +322,9 @@ Map<Object, Set<String>> _misread(
   }
 
   for (final written in distinct) {
-    // The rule runs only on an attribute that is there and not an empty
-    // string.
-    final runs = PathPattern.parse(written).expand(data).any((path) {
-      final (:found, :value) = path.lookup(data);
-      return found && !(value is String && value.trim().isEmpty);
-    });
-    if (!runs) {
+    if (!PathPattern.parse(written)
+        .expand(data)
+        .any((path) => runs(path, written))) {
       continue;
     }
     final pattern = KeyPattern(written, crossDots: false);
