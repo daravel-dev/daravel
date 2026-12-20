@@ -648,8 +648,8 @@ final class SqliteTableRebuilder {
   /// The columns of [table], generated ones included (`table_xinfo`, as
   /// `Schema.getColumns` reads them) with their expression from the
   /// `CREATE TABLE` SQL, so the rebuilt table defines them again. One whose
-  /// expression cannot be read is left out of the rebuilt table, as every
-  /// generated column was before `table_xinfo` was read.
+  /// expression cannot be read throws a [StateError] before anything is
+  /// written: the rebuilt table would lose it.
   Future<List<_ExistingColumn>> _columns(String table) async {
     final rows = await sqliteTableColumns(_executor, grammar.wrap(table));
     if (rows.isEmpty) {
@@ -670,7 +670,11 @@ final class SqliteTableRebuilder {
       if (hidden == 2 || hidden == 3) {
         final expression = expressions[name];
         if (expression == null) {
-          continue;
+          throw StateError(
+            'Column [$name] of [$table] is generated, but its expression '
+            'could not be read from the CREATE TABLE statement: rebuilding '
+            'the table would drop it.',
+          );
         }
         generated = ColumnGeneration(
           type: hidden == 3

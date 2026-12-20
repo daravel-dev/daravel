@@ -376,9 +376,14 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// Whether [key] has a value in the attribute bag.
   bool hasAttribute(String key) => _attributes.containsKey(key);
 
-  /// Mass assigns [attributes] honouring `fillable`/`guarded`.
+  /// Mass assigns [attributes] honouring `fillable`/`guarded`. The
+  /// generated columns of `ModelDefinition.generated` are ignored, never
+  /// refused, so the attributes of another model can be given whole.
   Model fill(Map<String, Object?> attributes) {
     for (final entry in attributes.entries) {
+      if (modelDefinition.isGenerated(entry.key)) {
+        continue;
+      }
       if (modelDefinition.isFillable(entry.key)) {
         setAttr(entry.key, entry.value);
       } else if (preventSilentlyDiscardingAttributes ||
@@ -461,6 +466,10 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   /// Inserts or updates the model. Returns `false` when an observer cancels.
   ///
+  /// The generated columns of `ModelDefinition.generated` are left out of
+  /// the insert and the update: the database computes them. A model whose
+  /// only changes are to them writes nothing.
+  ///
   /// A model that [exists] updates the row it was read or last saved as,
   /// as Laravel does: a key changed on the model is written to that row,
   /// not used to pick another one.
@@ -469,7 +478,7 @@ abstract base class Model implements JsonSerializable, Responsable {
       return false;
     }
     if (exists) {
-      final dirty = getDirty();
+      final dirty = _withoutGenerated(getDirty());
       if (dirty.isEmpty) {
         _changes = const {};
         return _fire(ModelEvent.saved);
@@ -480,7 +489,7 @@ abstract base class Model implements JsonSerializable, Responsable {
       if (modelDefinition.timestamps && !isDirty(modelDefinition.updatedAt)) {
         setAttr(modelDefinition.updatedAt, _now());
       }
-      final changes = getDirty();
+      final changes = _withoutGenerated(getDirty());
       await _query().whereKey(keyForSaveQuery).builder.update(changes);
       _changes = changes;
       syncOriginal();
@@ -518,7 +527,7 @@ abstract base class Model implements JsonSerializable, Responsable {
             break;
         }
       }
-      final values = Map<String, Object?>.of(_attributes);
+      final values = _withoutGenerated(_attributes);
       if (modelDefinition.keyType == .autoInt) {
         final id = await _query().builder.insertGetId(
           values,
@@ -538,6 +547,19 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     await _touchOwners();
     return _fire(ModelEvent.saved);
+  }
+
+  /// [attributes] without the generated columns, which the database
+  /// refuses a value for.
+  Map<String, Object?> _withoutGenerated(Map<String, Object?> attributes) {
+    final definition = modelDefinition;
+    if (definition.generated.isEmpty) {
+      return Map<String, Object?>.of(attributes);
+    }
+    return {
+      for (final entry in attributes.entries)
+        if (!definition.isGenerated(entry.key)) entry.key: entry.value,
+    };
   }
 
   /// Saves without firing events.

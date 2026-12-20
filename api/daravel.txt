@@ -1378,6 +1378,7 @@ ctor ModelDefinition.new(createdAt:) optional String = 'created_at'
 ctor ModelDefinition.new(deletedAt:) optional String = 'deleted_at'
 ctor ModelDefinition.new(factory:) required T Function()
 ctor ModelDefinition.new(fillable:) optional List<String> = const <String>[]
+ctor ModelDefinition.new(generated:) optional List<String> = const <String>[]
 ctor ModelDefinition.new(globalScopes:) optional List<void Function(ModelQuery<T>)> = const []
 ctor ModelDefinition.new(guarded:) optional List<String> = const <String>['*']
 ctor ModelDefinition.new(hidden:) optional List<String> = const <String>[]
@@ -9374,6 +9375,7 @@ member ModelDefinition.eagerLoad(1) required Object
 member ModelDefinition.eagerLoad(db:) optional DatabaseManager?
 member ModelDefinition.factory field final T Function()
 member ModelDefinition.fillable field final List<String>
+member ModelDefinition.generated field final List<String>
 member ModelDefinition.globalScopes field final List<void Function(ModelQuery<Model>)>
 member ModelDefinition.guarded field final List<String>
 member ModelDefinition.hidden field final List<String>
@@ -9385,6 +9387,8 @@ member ModelDefinition.idOf(0) required Model
 member ModelDefinition.idType field final IdType<Object>?
 member ModelDefinition.isFillable method -> bool
 member ModelDefinition.isFillable(0) required String
+member ModelDefinition.isGenerated method -> bool
+member ModelDefinition.isGenerated(0) required String
 member ModelDefinition.keyType field final KeyType
 member ModelDefinition.morphClass field final String
 member ModelDefinition.mutators field final Map<String, Object? Function(Model, Object?)>

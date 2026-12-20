@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:6b982e62cd84 -->
+<!-- source: orm.md sha256:aae179a89459 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -46,6 +46,34 @@ nama kolom `createdAt` / `updatedAt` / `deletedAt`, `perPage`, `touches`,
 `withRelations` (`$with` dari Eloquent), dan `morphClass` (nama kelas
 Laravel yang disimpan di kolom polimorfik, `App\Models\User` secara
 default).
+
+### Kolom generated
+
+`generated:` menyebut kolom yang dihitung database (`virtualAs` dan
+`storedAs` di migration, lihat
+[Kolom generated](database.md#kolom-generated)). Database menolak nilai
+untuk kolom itu, jadi save tidak menyertakannya di insert dan update, dan
+`fill` (bersama `create` dan `update`) mengabaikannya, apa pun kata
+`fillable` dan `guarded`, tanpa `MassAssignmentException`. Model tetap
+membacanya dari barisnya, dan map dari model lain bisa diberikan utuh:
+
+```dart
+static final ModelDefinition<Person> definition = ModelDefinition<Person>(
+  table: 'people',
+  factory: Person.new,
+  fillable: ['first', 'last'],
+  generated: Person.generatedColumns,
+);
+
+final copy = await Person.create(ada.toMap()..remove('id'));
+```
+
+`dartisan model:sync` menulis `static const List<String> generatedColumns`
+ke model dari tabelnya, dan memberi peringatan bila definisinya memberi
+daftar lain atau tidak memberi sama sekali. Nama dibandingkan tanpa
+membedakan huruf besar dan kecil. Nilai yang di-set pada model untuk kolom
+generated (`setAttr`) tidak ditulis; model menyimpannya sampai
+`refresh()`.
 
 ## Atribut
 

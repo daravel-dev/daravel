@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:f1e097dbb762 -->
+<!-- source: database.md sha256:8f8da1d00029 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -675,7 +675,8 @@ await schema.table('conversations', (table) {
   (`char_length` di MySQL adalah `length` di SQLite), dan jangan pernah
   menyusunnya dari input.
 - Kolom generated tidak menerima default: `defaultTo`, `defaultRaw`, dan
-  `useCurrent` padanya memberi `ArgumentError`.
+  `useCurrent` padanya memberi `ArgumentError`. Begitu juga key
+  auto-increment: `id().storedAs(...)`.
 - MariaDB menolak `NULL` dan `NOT NULL` pada kolom generated. Di MySQL dan
   MariaDB, kolom yang nullable tidak mendapat klausa null, seperti yang
   ditulis Laravel. Kolom yang tidak nullable menjadi `NOT NULL` di MySQL,
@@ -687,12 +688,18 @@ await schema.table('conversations', (table) {
   dan MariaDB menulis `MODIFY`, SQLite membangun ulang tabel dan
   menghitung kolomnya lagi, dan PostgreSQL menolaknya dengan
   `UnsupportedError`: hapus kolomnya lalu tambahkan lagi.
-- Model tidak tahu kolom mana yang generated. `dartisan model:sync`
-  memberi kolom generated getter saja dan tidak menyertakannya di
-  `createWith` dan `fillWith`. Map yang membawanya, seperti
-  `create(other.toMap())`, tetap menulisnya, dan database menolak
+- `ModelDefinition(generated: [...])` menyebut kolom generated sebuah
+  model: save tidak menyertakannya di insert dan update, dan mass
+  assignment mengabaikannya, sehingga `create(other.toMap())` berhasil.
+  Model tetap membacanya. `dartisan model:sync` menulis daftar kolom itu
+  dari tabel ke model sebagai `generatedColumns`, dan memberi peringatan
+  selama definisinya belum memberi `generated: User.generatedColumns`.
+  Ia juga memberi kolom generated getter saja dan tidak menyertakannya di
+  `createWith` dan `fillWith`. Lihat
+  [Kolom generated](orm.md#kolom-generated). Tanpa daftar itu, map yang
+  membawa kolom generated tetap menulisnya, dan database menolak
   penulisan itu (MariaDB tanpa `sql_mode` strict mengabaikannya dengan
-  warning). Keluarkan kolom seperti itu dari map.
+  warning).
 - `dartisan db:table` menyebut kolom generated di kolom `Key`-nya
   (`virtual generated` atau `stored generated`).
 
@@ -732,9 +739,10 @@ dilakukan `ALTER TABLE ... RENAME COLUMN`. Menghapus kolom yang dipakai
 sebuah ekspresi gagal, seperti `ALTER TABLE ... DROP COLUMN`: hapus kolom
 generated-nya dalam perubahan yang sama, atau lebih dulu. Kolom generated
 yang diubah dengan `change()` tanpa `virtualAs` atau `storedAs` menjadi
-kolom biasa dan mempertahankan nilainya. Kolom generated yang ekspresinya tidak bisa dibaca Daravel dari
-statement `CREATE TABLE` tidak disertakan di tabel hasil rebuild, seperti
-semua kolom generated sebelum 1.29.0.
+kolom biasa dan mempertahankan nilainya. Bila Daravel tidak bisa membaca
+ekspresi sebuah kolom generated dari statement `CREATE TABLE`, rebuild
+melempar `StateError` sebelum menulis apa pun, karena tabel hasil rebuild
+akan kehilangan kolom itu.
 
 ## Model
 

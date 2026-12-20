@@ -970,6 +970,7 @@ abstract class SchemaGrammar {
 
   /// `name TYPE [NULL|NOT NULL] [DEFAULT ...] [UNIQUE] [PRIMARY KEY]`.
   String compileColumn(ColumnDefinition column) {
+    checkGenerated(column);
     final buffer = StringBuffer()
       ..write(wrap(column.name))
       ..write(' ')
@@ -982,7 +983,6 @@ abstract class SchemaGrammar {
       return buffer.toString();
     }
     if (column.generation case final generation?) {
-      checkGenerated(column);
       buffer.write(generatedClause(column, generation));
     }
     buffer.write(nullClause(column));
@@ -1001,10 +1001,21 @@ abstract class SchemaGrammar {
     return buffer.toString();
   }
 
-  /// Throws an [ArgumentError] when the generated [column] has a default,
-  /// which no database takes on a generated column.
+  /// Throws an [ArgumentError] when the generated [column] is an
+  /// auto-increment key ([Blueprint.id]), whose value the database already
+  /// makes, or has a default, which no database takes on a generated
+  /// column.
   void checkGenerated(ColumnDefinition column) {
-    if (column.generation != null && column.hasDefault) {
+    if (column.generation == null) {
+      return;
+    }
+    if (column.isAutoIncrement) {
+      throw ArgumentError(
+        'Column [${column.name}] is an auto-increment key, which cannot be '
+        'generated.',
+      );
+    }
+    if (column.hasDefault) {
       throw ArgumentError(
         'Column [${column.name}] is generated, and a generated column takes '
         'no default.',
