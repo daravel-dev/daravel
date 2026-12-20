@@ -97,13 +97,22 @@ final class SseEvent {
 /// ```
 ///
 /// An event is a change when its frame differs from the last one sent
-/// under its name, or, with [changeKey], when that key does (compared with
-/// `==`: a string or a record, not a map). Each frame is encoded once, for
-/// every subscriber. An event named in [throttle] goes out at most once per
+/// under its name, or, with [changeKey], when that key does. The key is
+/// compared with `==`, so it must be a value compared by value: a string,
+/// a number or a record of them, not a map or a list (which `==` compares
+/// by identity, so every event would be a change; an assert refuses them).
+/// Each frame is encoded once, for every subscriber: the bytes
+/// `Response.sse` writes are one unmodifiable buffer shared by every
+/// stream. An event named in [throttle] goes out at most once per
 /// its period while anyone subscribes: a change within the period waits
 /// for its end, and only the latest one is sent. Time is read from
 /// [Clock.now]. When the last subscriber leaves, what waits is kept as the
 /// state and the throttle starts afresh.
+///
+/// A subscriber that stops reading (its subscription paused, as
+/// `Response.sse` with `maxBufferedBytes: null` does for a client that
+/// falls behind) is held one frame per event name, the latest: when it
+/// reads on it gets the state, not every change it missed.
 ///
 /// A channel lives in one isolate. With several isolates, publish the state
 /// through `Broadcast` and keep one channel per isolate fed from one
@@ -127,8 +136,7 @@ final class SseStateChannel {
   final Map<String, DateTime> _sentAt = <String, DateTime>{};
   final Map<String, SseEvent> _waiting = <String, SseEvent>{};
   final Map<String, Timer> _timers = <String, Timer>{};
-  final Set<StreamController<SseEvent>> _subscribers =
-      <StreamController<SseEvent>>{};
+  final Set<_StateSubscriber> _subscribers = <_StateSubscriber>{};
   bool _closed = false;
 
   /// How many streams from [subscribe] are being listened to.
@@ -146,6 +154,7 @@ final class SseStateChannel {
     if (_closed) {
       throw StateError('The state channel is closed.');
     }
+    final changed = <_EncodedSseEvent>[];
     for (final event in events) {
       final name = event.event;
       if (name == null) {
@@ -166,35 +175,42 @@ final class SseStateChannel {
       // Set only while someone subscribes: nothing is throttled otherwise.
       final last = _sentAt[name];
       if (period != null && last != null) {
-        final elapsed = Clock.now().difference(last);
+        var elapsed = Clock.now().difference(last);
+        if (elapsed.isNegative) {
+          // The clock went back: wait one period at most.
+          elapsed = Duration.zero;
+        }
         if (elapsed < period) {
           _waiting[name] = event;
           _timers[name] ??= Timer(period - elapsed, () => _sendWaiting(name));
           continue;
         }
       }
-      _send(name, event, key);
+      changed.add(_record(name, event, key));
     }
+    _fanOut(changed);
   }
 
   /// The events of this channel: the last frame of each name at once, then
   /// each change. Cancelling it (the client went away) leaves the channel.
   Stream<SseEvent> subscribe() {
-    late final StreamController<SseEvent> controller;
-    controller = StreamController<SseEvent>(
+    late final _StateSubscriber subscriber;
+    final controller = StreamController<SseEvent>(
       // Synchronous: publish hands every frame on without a task per
       // subscriber, and the snapshot comes before any later change.
       sync: true,
       onListen: () {
         if (_closed) {
-          unawaited(controller.close());
+          unawaited(subscriber.controller.close());
           return;
         }
-        _subscribers.add(controller);
-        _sent.values.forEach(controller.add);
+        _subscribers.add(subscriber);
+        _sent.values.forEach(subscriber.controller.add);
       },
-      onCancel: () => _leave(controller),
+      onResume: () => subscriber.resume(),
+      onCancel: () => _leave(subscriber),
     );
+    subscriber = _StateSubscriber(controller);
     return controller.stream;
   }
 
@@ -208,30 +224,52 @@ final class SseStateChannel {
     _timers.clear();
     final subscribers = [..._subscribers];
     _subscribers.clear();
-    await Future.wait([for (final s in subscribers) s.close()]);
+    await Future.wait([for (final s in subscribers) s.controller.close()]);
   }
 
   Object? _keyOf(SseEvent event) {
     final changeKey = _changeKey;
-    return changeKey == null ? event.encode() : changeKey(event);
+    if (changeKey == null) {
+      return event.encode();
+    }
+    final key = changeKey(event);
+    assert(
+      key is! Map && key is! Iterable,
+      'changeKey returned a ${key.runtimeType}, which == compares by '
+      'identity: return a string, a number or a record.',
+    );
+    return key;
   }
 
-  void _send(String name, SseEvent event, Object? key) {
+  /// Makes [event] the state of [name] and returns its frame, for
+  /// [_fanOut].
+  _EncodedSseEvent _record(String name, SseEvent event, Object? key) {
     _waiting.remove(name);
     _timers.remove(name)?.cancel();
     final text = key is String && _changeKey == null ? key : event.encode();
-    final frame = _EncodedSseEvent(event, utf8.encode(text));
+    final frame = _EncodedSseEvent(
+      event,
+      utf8.encode(text).asUnmodifiableView(),
+    );
     _sent[name] = frame;
     _sentKeys[name] = key;
-    if (_subscribers.isEmpty) {
-      return;
-    }
-    if (_throttle.containsKey(name)) {
+    if (_subscribers.isNotEmpty && _throttle.containsKey(name)) {
       _sentAt[name] = Clock.now();
     }
-    // A copy: a subscriber cut off as a slow client leaves during the loop.
-    for (final subscriber in [..._subscribers]) {
-      subscriber.add(frame);
+    return frame;
+  }
+
+  void _fanOut(List<_EncodedSseEvent> frames) {
+    if (frames.isEmpty || _subscribers.isEmpty) {
+      return;
+    }
+    // A copy, once: a subscriber cut off as a slow client leaves during
+    // the loop.
+    final subscribers = [..._subscribers];
+    for (final frame in frames) {
+      for (final subscriber in subscribers) {
+        subscriber.add(frame);
+      }
     }
   }
 
@@ -239,11 +277,11 @@ final class SseStateChannel {
     _timers.remove(name);
     final event = _waiting.remove(name);
     if (event != null && !_closed) {
-      _send(name, event, _keyOf(event));
+      _fanOut([_record(name, event, _keyOf(event))]);
     }
   }
 
-  void _leave(StreamController<SseEvent> subscriber) {
+  void _leave(_StateSubscriber subscriber) {
     if (!_subscribers.remove(subscriber) || _subscribers.isNotEmpty) {
       return;
     }
@@ -254,13 +292,50 @@ final class SseStateChannel {
     _timers.clear();
     _sentAt.clear();
     for (final entry in _waiting.entries.toList()) {
-      _send(entry.key, entry.value, _keyOf(entry.value));
+      _record(entry.key, entry.value, _keyOf(entry.value));
+    }
+  }
+}
+
+/// A stream of a [SseStateChannel]: while its listener has paused it, the
+/// latest frame of each event name waits here instead of every frame in
+/// the controller.
+final class _StateSubscriber {
+  _StateSubscriber(this.controller);
+
+  final StreamController<SseEvent> controller;
+  final Map<String, _EncodedSseEvent> _held = <String, _EncodedSseEvent>{};
+
+  void add(_EncodedSseEvent frame) {
+    // While something is held, a new frame joins it: sent before what is
+    // held, it would be overtaken by an older frame of its name.
+    if (!controller.isPaused && _held.isEmpty) {
+      controller.add(frame);
+      return;
+    }
+    final name = frame.event!;
+    // Removed first: the names come back in the order they last changed.
+    _held
+      ..remove(name)
+      ..[name] = frame;
+  }
+
+  /// Hands on what was held once the listener reads on: in a microtask,
+  /// since inside `onResume` the controller would queue every frame
+  /// rather than see the listener pause again.
+  void resume() => scheduleMicrotask(_flush);
+
+  void _flush() {
+    while (_held.isNotEmpty && !controller.isPaused && !controller.isClosed) {
+      final name = _held.keys.first;
+      controller.add(_held.remove(name)!);
     }
   }
 }
 
 /// An event of a [SseStateChannel] with its frame encoded once, which
-/// `sseStream` writes as it is.
+/// `sseStream` writes as it is: [bytes] are unmodifiable and shared by
+/// every stream.
 final class _EncodedSseEvent extends SseEvent {
   _EncodedSseEvent(SseEvent source, this.bytes)
     : super(

@@ -608,9 +608,12 @@ void sessionRoutes(Router router) {
   0.39 MB of frames instead of 2.5 MB (`dart run bin/sse_fanout.dart` in
   `bench/`).
 
-Keep `Response.sse`'s default `maxBufferedBytes`: a client that stops
-reading is then cut off and leaves the channel, while with `null` the
-channel's frames queue for it.
+A client that stops reading costs one frame per event name. With
+`Response.sse`'s default `maxBufferedBytes`, it is cut off past 1 MiB and
+leaves the channel. With `maxBufferedBytes: null`, the channel holds the
+latest frame of each name for it, and it gets the current state when it
+reads on, not every change it missed. Each frame's bytes are shared by
+every stream and cannot be modified.
 
 A channel lives in one isolate, and with several isolates each holds its
 own clients. Give each isolate its channel and the same state: compute the

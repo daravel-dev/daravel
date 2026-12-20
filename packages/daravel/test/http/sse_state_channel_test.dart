@@ -233,6 +233,149 @@ void main() {
     expect(await channel.subscribe().toList(), isEmpty);
   });
 
+  group('a subscriber that does not read', () {
+    test('holds the latest frame of each name, not every publish, and gets '
+        'them when it reads on', () async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      final seen = <String>[];
+      final stalled = channel.subscribe().listen(
+        (event) => seen.add('${event.event}=${event.data}'),
+      )..pause();
+      for (var i = 0; i < 1000; i++) {
+        channel.publish([
+          SseEvent('top-$i', event: 'leaderboard'),
+          SseEvent('$i', event: 'countdown'),
+          if (i == 0) const SseEvent('lobby', event: 'state'),
+        ]);
+      }
+      await pumpEventQueue();
+      expect(seen, isEmpty);
+      stalled.resume();
+      await pumpEventQueue();
+      // One frame per name: the latest, in the order the names last
+      // changed.
+      expect(seen, ['state=lobby', 'leaderboard=top-999', 'countdown=999']);
+      channel.publish([const SseEvent('1000', event: 'countdown')]);
+      expect(seen.last, 'countdown=1000');
+      await stalled.cancel();
+    });
+
+    test('a listener that pauses again while it is handed what was held '
+        'keeps the rest held, and coalesced', () async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      final seen = <String>[];
+      late final StreamSubscription<SseEvent> subscription;
+      subscription = channel.subscribe().listen((event) {
+        seen.add('${event.event}=${event.data}');
+        if (event.event == 'a') {
+          subscription.pause(); // busy with the first one
+        }
+      })..pause();
+      channel.publish([
+        const SseEvent('1', event: 'a'),
+        const SseEvent('1', event: 'b'),
+      ]);
+      subscription.resume();
+      await pumpEventQueue();
+      expect(seen, ['a=1']);
+      // b changes while the listener is paused again: only the latest.
+      channel.publish([const SseEvent('2', event: 'b')]);
+      subscription.resume();
+      await pumpEventQueue();
+      expect(seen, ['a=1', 'b=2']);
+      await subscription.cancel();
+    });
+
+    test('a change published as the listener reads on is not overtaken by '
+        'the older frame of its name', () async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      final seen = <String>[];
+      final subscription = channel.subscribe().listen(
+        (event) => seen.add('${event.event}=${event.data}'),
+      )..pause();
+      channel.publish([const SseEvent('1', event: 'a')]);
+      subscription.resume();
+      // Before what was held is handed on.
+      channel.publish([const SseEvent('2', event: 'a')]);
+      await pumpEventQueue();
+      expect(seen, ['a=2']);
+      await subscription.cancel();
+    });
+
+    test('a channel closed while a subscriber is handed what was held '
+        'ends its stream without an error', () async {
+      final channel = SseStateChannel();
+      final done = Completer<void>();
+      final subscription = channel.subscribe().listen(
+        (_) {},
+        onDone: done.complete,
+      )..pause();
+      channel.publish([const SseEvent('1', event: 'a')]);
+      subscription.resume();
+      await channel.close();
+      await done.future;
+      await subscription.cancel();
+    });
+
+    test('behind Response.sse without a byte limit: a stalled client costs '
+        'one frame per name', () async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      final chunks = <String>[];
+      final client = sseStream(
+        channel.subscribe(),
+        heartbeat: null,
+        endStreamWith: null,
+        maxBufferedBytes: null,
+      ).listen((chunk) => chunks.add(utf8.decode(chunk)));
+      await pumpEventQueue();
+      client.pause();
+      for (var i = 0; i < 1000; i++) {
+        channel.publish([
+          SseEvent('top-$i', event: 'leaderboard'),
+          SseEvent('$i', event: 'countdown'),
+        ]);
+      }
+      client.resume();
+      await pumpEventQueue();
+      expect(chunks, [
+        ':\n\n',
+        'event: leaderboard\ndata: top-999\n\n',
+        'event: countdown\ndata: 999\n\n',
+      ]);
+      await client.cancel();
+    });
+  });
+
+  test('a clock that goes back holds a throttled change one period at '
+      'most', () async {
+    Clock.fake(DateTime.utc(2026, 12, 21, 12));
+    final channel = SseStateChannel(
+      throttle: {'leaderboard': const Duration(milliseconds: 80)},
+    );
+    addTearDown(channel.close);
+    final seen = collect(channel.subscribe());
+    channel.publish([const SseEvent('v1', event: 'leaderboard')]);
+    Clock.travel(const Duration(hours: -1));
+    channel.publish([const SseEvent('v2', event: 'leaderboard')]);
+    expect(seen, ['leaderboard=v1']);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(seen, ['leaderboard=v1', 'leaderboard=v2']);
+  });
+
+  test('a changeKey that returns a collection, which == compares by '
+      'identity, is refused', () {
+    final channel = SseStateChannel(changeKey: (event) => {'x': event.data});
+    addTearDown(channel.close);
+    expect(
+      () => channel.publish([const SseEvent('a', event: 'state')]),
+      throwsA(isA<AssertionError>()),
+    );
+  });
+
   group('as Response.sse', () {
     test('every subscriber gets the same frames, encoded once', () async {
       final channel = SseStateChannel();
@@ -264,6 +407,8 @@ void main() {
       // One buffer per frame, shared by every stream.
       expect(identical(chunks[0][1], chunks[1][1]), isTrue);
       expect(identical(chunks[0][2], chunks[1][2]), isTrue);
+      // Which no stream may change.
+      expect(() => chunks[0][1][0] = 0, throwsUnsupportedError);
       for (final subscription in subscriptions) {
         await subscription.cancel();
       }

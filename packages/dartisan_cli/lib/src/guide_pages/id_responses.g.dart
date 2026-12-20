@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/responses.md`.
 const String pageIdResponses =
-    r'''<!-- source: responses.md sha256:4a055c19d409 -->
+    r'''<!-- source: responses.md sha256:df7081eaebda -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -638,9 +638,13 @@ void sessionRoutes(Router router) {
   detik, satu tick memakan sekitar 0,55 ms, bukan 24 ms, di satu core, dan
   0,39 MB frame, bukan 2,5 MB (`dart run bin/sse_fanout.dart` di `bench/`).
 
-Pertahankan `maxBufferedBytes` bawaan `Response.sse`: client yang berhenti
-membaca lalu diputus dan keluar dari channel, sedangkan dengan `null`
-frame dari channel menumpuk untuknya.
+Client yang berhenti membaca hanya memakan satu frame per nama event.
+Dengan `maxBufferedBytes` bawaan `Response.sse`, client itu diputus
+setelah 1 MiB dan keluar dari channel. Dengan `maxBufferedBytes: null`,
+channel menyimpan frame terakhir setiap nama untuknya, dan client itu
+menerima state terkini saat membaca lagi, bukan setiap perubahan yang
+terlewat. Byte setiap frame dipakai bersama oleh semua stream dan tidak
+bisa diubah.
 
 Sebuah channel hidup di satu isolate, dan dengan beberapa isolate setiap
 isolate memegang client-nya sendiri. Beri setiap isolate channel-nya dan
