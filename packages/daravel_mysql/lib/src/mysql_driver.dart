@@ -6,6 +6,7 @@ import 'dart:io' show SecurityContext, stderr;
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import 'wire/exception.dart';
 import 'wire/mysql_dart.dart' as my;
@@ -843,9 +844,17 @@ final class MySqlDriver
   String? _serverQuery;
   bool _serverQueryFound = false;
 
+  /// Makes every driver read no server identity, as on a MariaDB before
+  /// `@@server_uid`, in tests.
+  @visibleForTesting
+  static bool debugNoServerIdentity = false;
+
   /// The server's identity ([_serverQuery]), or `-` for none: a session id
   /// is ended only on the server that gave it.
   Future<String> _serverOf(my.MySQLConnection connection) async {
+    if (debugNoServerIdentity) {
+      return _noTag;
+    }
     if (!_serverQueryFound) {
       for (final query in [
         'SELECT @@server_uuid AS s',
@@ -943,6 +952,21 @@ final class MySqlDriver
     if (connectionId == null || boot == null) {
       return false;
     }
+    if (tag == _noTag && server == _noTag) {
+      // Neither the connection's tag nor the server's identity was read:
+      // a server started within the same second, before @@server_uid and
+      // without performance_schema, can hold the same id and user, and
+      // nothing tells the two apart.
+      final void Function(String) warn = onWarning ?? stderr.writeln;
+      warn(
+        '[$name] Session $connectionId of a killed worker is left: its '
+        'ownership could not be proven (the server shows neither the '
+        'connection\'s tag nor its own identity).',
+      );
+      return false;
+    }
+    // A whole number, written in the statement: sent as text, with no
+    // prepare between the last check and the KILL.
     final kill = 'KILL CONNECTION $connectionId';
     return _withConnection((connection) async {
       if (proceed != null && !proceed()) {
@@ -987,8 +1011,12 @@ final class MySqlDriver
         return false;
       }
       try {
-        await executor.execute(kill);
-        return true;
+        // Asked once more as the KILL is written, with nothing awaited in
+        // between: a close while it waited for its turn ends nothing.
+        return await connection.executeIf(
+          kill,
+          () => proceed == null || proceed(),
+        );
       } on MySQLServerException catch (error) {
         if (error.errorCode == 1094) {
           return false;

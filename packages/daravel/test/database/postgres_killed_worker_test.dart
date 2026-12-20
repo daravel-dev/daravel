@@ -121,7 +121,8 @@ void main() {
           readyTimeout: const Duration(seconds: 60),
         ),
         logger: Logger(handlers: [log]),
-        terminateSession: db.terminateSession,
+        terminateSession: (connection, id, proceed) =>
+            db.terminateSession(connection, id, proceed: proceed),
       );
       await supervisor.start();
       addTearDown(supervisor.stop);

@@ -129,6 +129,33 @@ void main() {
     expect(await alive(pid), isTrue);
   }, skip: skip);
 
+  test('a reassignment is told from the statement that finds it: nothing '
+      'after it can hold it back past the supervisor\'s wait', () async {
+    final (:pid, :started, :name) = _parts(
+      (await opened(victim)).sessionIds().single,
+    );
+    // Any further statement stalls, as a server that stopped answering.
+    final stalled = Completer<void>();
+    PostgresDriver.debugBeforeFurtherStatement = () => stalled.future;
+    addTearDown(() {
+      PostgresDriver.debugBeforeFurtherStatement = null;
+      stalled.complete();
+    });
+    await expectLater(
+      killer
+          .terminateSession('pgsql', '$pid:$started:daravel #other')
+          .timeout(const Duration(seconds: 3)),
+      throwsA(
+        isA<SessionReassignedException>().having(
+          (e) => e.message,
+          'message',
+          contains('"$name"'),
+        ),
+      ),
+    );
+    expect(await alive(pid), isTrue);
+  }, skip: skip);
+
   test('its own id ends the session', () async {
     final id = (await opened(victim)).sessionIds().single;
     expect(await killer.terminateSession('pgsql', id), isTrue);

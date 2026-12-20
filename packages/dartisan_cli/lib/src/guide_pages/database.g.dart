@@ -1366,7 +1366,9 @@ server gives a number again once its session is gone:
   backend only when all three still match. A backend that started then but
   carries another name now serves another client, as behind a pooler such
   as PgBouncer: nothing of that connection is ended, then or later, and the
-  supervisor logs one warning saying so.
+  supervisor logs one warning saying so. That statement also reads the name
+  the backend carries now, so no second statement can hold the warning
+  back.
 - MySQL and MariaDB: an id holds the connection id, the server's identity
   (`@@server_uuid`, MariaDB's `@@server_uid`), when the server started, the
   connection's tag and the user as the process list shows it (a user named
@@ -1378,7 +1380,13 @@ server gives a number again once its session is gone:
   The tag can be checked only where the server shows connection attributes
   to the account (`performance_schema`, on by default in MySQL, off in
   MariaDB): elsewhere the id is `-` in place of the tag, and the server's
-  start stands in for it (ids start again from 1 at each start).
+  start stands in for it (ids start again from 1 at each start). An id
+  with neither a tag nor a server identity (a MariaDB before
+  `@@server_uid`, without `performance_schema`) is never killed: two
+  servers started within the same second can hold the same id and user,
+  so ownership cannot be proven, and the driver warns that it left the
+  session. The `KILL` is sent as text, with no prepare, and `proceed` is
+  asked once more as it is written.
 
 So does the server's supervisor (`APP_ISOLATES` above 1). Each HTTP worker
 reports its sessions about once a second. When the supervisor kills a
@@ -1390,7 +1398,8 @@ database, the sessions ended one after another, also across workers killed
 at once, so plan one connection more than the workers use. A connection
 that does not answer within 5 seconds leaves the other sessions of its
 database. The supervisor's `done` (and its stop) completes once they are
-over; when serving ends, nothing more is ended, and the connections are
+over; an ending still running then (its 5 seconds passed) is told to end
+nothing, and waited for 5 seconds more; when serving ends, nothing more is ended, and the connections are
 closed once the endings under way are done (10 seconds at most). A worker
 reports once more when it stops, after its connections closed, so what
 closed at its drain is not ended; a PostgreSQL `LISTEN` connection is
@@ -1399,8 +1408,19 @@ a report before the kill is not known, and a SQLite file's lock is released
 only by a restart of the process (the supervisor logs a warning naming the
 connection), so `DB_IDLE_TRANSACTION_TIMEOUT` stays useful as a safety
 net. A `Supervisor` you build yourself does this when
-given `terminateSession` (`DatabaseManager.terminateSession`); without it,
-it logs a warning.
+given `terminateSession`; pass its `proceed` on, so that an ending still
+running when the supervisor stops ends nothing:
+
+```dart
+Supervisor(
+  factory,
+  options,
+  terminateSession: (connection, id, proceed) =>
+      db.terminateSession(connection, id, proceed: proceed),
+);
+```
+
+Without it, it logs a warning.
 
 `DB_TERMINATE_ORPHANED_SESSIONS=false` turns this off (`true` by default).
 Set it when a pooler stands between the application and the database and

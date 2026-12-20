@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:07d0a8d0425a -->
+    r"""<!-- source: database.md sha256:08c3f4f8d43e -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -1427,7 +1427,9 @@ server memberikan nomor yang sama lagi setelah sesinya selesai:
   itu tetapi kini membawa nama lain sedang melayani klien lain, seperti di
   belakang pooler semacam PgBouncer: tidak ada sesi koneksi itu yang
   diakhiri, saat itu maupun sesudahnya, dan supervisor mencatat satu
-  peringatan tentangnya.
+  peringatan tentangnya. Statement itu juga membaca nama yang kini dibawa
+  backend, sehingga tidak ada statement kedua yang bisa menahan peringatan
+  itu.
 - MySQL dan MariaDB: sebuah id memuat id koneksi, identitas server
   (`@@server_uuid`, di MariaDB `@@server_uid`), waktu server mulai, tag
   koneksi, dan user seperti yang ditampilkan process list (user bernama
@@ -1441,7 +1443,12 @@ server memberikan nomor yang sama lagi setelah sesinya selesai:
   (`performance_schema`, aktif secara default di MySQL, nonaktif di
   MariaDB): di tempat lain id berisi `-` sebagai ganti tag, dan waktu
   server mulai menggantikannya (id dimulai lagi dari 1 setiap kali server
-  mulai).
+  mulai). Id tanpa tag dan tanpa identitas server (MariaDB sebelum
+  `@@server_uid`, tanpa `performance_schema`) tidak pernah di-kill: dua
+  server yang mulai pada detik yang sama bisa memegang id dan user yang
+  sama, jadi kepemilikannya tidak bisa dibuktikan, dan driver memberi
+  peringatan bahwa sesi itu dibiarkan. `KILL` dikirim sebagai teks, tanpa
+  prepare, dan `proceed` ditanyakan sekali lagi saat statement itu ditulis.
 
 Supervisor server (`APP_ISOLATES` lebih dari 1) juga melakukannya. Setiap
 worker HTTP melaporkan sesinya kira-kira sekali per detik. Saat supervisor
@@ -1453,7 +1460,9 @@ database, dan sesi-sesinya diakhiri satu per satu, juga lintas worker yang
 dibunuh bersamaan, jadi sediakan satu koneksi lebih banyak daripada yang
 dipakai worker. Koneksi yang tidak menjawab dalam 5 detik membiarkan sesi
 lain dari database-nya. `done` milik supervisor (dan stop-nya) selesai
-setelah semuanya selesai; saat serving berakhir, tidak ada lagi yang
+setelah semuanya selesai; pengakhiran yang masih berjalan saat itu (5
+detiknya sudah lewat) diminta tidak mengakhiri apa pun, dan ditunggu 5 detik
+lagi; saat serving berakhir, tidak ada lagi yang
 diakhiri, dan koneksinya ditutup setelah pengakhiran yang sedang berjalan
 selesai (paling lama 10 detik). Worker melapor sekali lagi saat berhenti,
 setelah koneksinya ditutup, sehingga yang sudah tertutup saat drain tidak
@@ -1463,8 +1472,19 @@ sebelum worker dibunuh tidak diketahui, dan lock file SQLite hanya lepas
 saat proses di-restart (supervisor mencatat peringatan yang menyebut
 koneksinya), jadi `DB_IDLE_TRANSACTION_TIMEOUT` tetap berguna sebagai jaring
 pengaman. `Supervisor` yang Anda buat sendiri melakukannya jika diberi
-`terminateSession` (`DatabaseManager.terminateSession`); tanpanya, ia
-mencatat peringatan.
+`terminateSession`; teruskan `proceed`-nya, agar pengakhiran yang masih
+berjalan saat supervisor berhenti tidak mengakhiri apa pun:
+
+```dart
+Supervisor(
+  factory,
+  options,
+  terminateSession: (connection, id, proceed) =>
+      db.terminateSession(connection, id, proceed: proceed),
+);
+```
+
+Tanpanya, ia mencatat peringatan.
 
 `DB_TERMINATE_ORPHANED_SESSIONS=false` mematikannya (default `true`).
 Atur ini bila ada pooler di antara aplikasi dan database yang bisa

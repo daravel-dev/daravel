@@ -275,7 +275,12 @@ final class Supervisor {
   /// this supervisor's life. The driver ends an id only while it still
   /// names the session reported. [done] completes once they are over.
   /// `serveWith` gives none with `DB_TERMINATE_ORPHANED_SESSIONS=false`.
-  final Future<bool> Function(String connection, String id)? terminateSession;
+  final Future<bool> Function(
+    String connection,
+    String id,
+    bool Function() proceed,
+  )?
+  terminateSession;
 
   /// How often a worker reports its sessions when they change.
   static const Duration sessionReportInterval = Duration(seconds: 1);
@@ -327,6 +332,14 @@ final class Supervisor {
   /// closed under them, nor opened again after its close.
   final Set<Future<void>> _cleanups = <Future<void>>{};
   bool _finished = false;
+
+  /// The [terminateSession] calls under way, also those the supervisor
+  /// stopped waiting for.
+  final Set<Future<void>> _terminations = <Future<void>>{};
+
+  /// Set before [done] completes: a [terminateSession] still under way
+  /// ends nothing from then on (its `proceed` answers false).
+  bool _stopped = false;
 
   /// Completes when every worker has stopped, and the database sessions of
   /// those that were killed or died have been ended.
@@ -920,7 +933,16 @@ final class Supervisor {
               return;
             }
             try {
-              if (await terminate(connection, id).timeout(_terminateTimeout)) {
+              // Asked by the driver right before it ends the session: an
+              // ending that outlives the wait below ends nothing once this
+              // supervisor has stopped ([_completeDone]).
+              final ending = terminate(connection, id, () => !_stopped);
+              final settled = ending.then<void>((_) {}, onError: (_) {});
+              _terminations.add(settled);
+              unawaited(
+                settled.whenComplete(() => _terminations.remove(settled)),
+              );
+              if (await ending.timeout(_terminateTimeout)) {
                 requested++;
               }
             } on SessionReassignedException catch (error) {
@@ -1009,10 +1031,24 @@ final class Supervisor {
     unawaited(_completeDone());
   }
 
-  /// Completes [done] once no session ending runs ([_cleanups]).
+  /// Completes [done] once no session ending runs ([_cleanups]); one that
+  /// outlived its wait is told to end nothing ([_stopped]) and waited for
+  /// as long again, so none ends a session after [done].
   Future<void> _completeDone() async {
     while (_cleanups.isNotEmpty) {
       await Future.wait(List.of(_cleanups));
+    }
+    _stopped = true;
+    if (_terminations.isNotEmpty) {
+      try {
+        await Future.wait(List.of(_terminations)).timeout(_terminateTimeout);
+      } on TimeoutException {
+        logger.warning(
+          '${_terminations.length} database session ending(s) still had no '
+          'answer when the supervisor stopped; they were told to end '
+          'nothing.',
+        );
+      }
     }
     _done.complete();
   }

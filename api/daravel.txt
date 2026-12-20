@@ -2309,7 +2309,7 @@ ctor Supervisor.new(logger:) optional Logger?
 ctor Supervisor.new(maxCrashesPerMinute:) optional int = 5
 ctor Supervisor.new(onStopping:) optional void Function()?
 ctor Supervisor.new(ownsCoordinator:) optional bool = true
-ctor Supervisor.new(terminateSession:) optional Future<bool> Function(String, String)?
+ctor Supervisor.new(terminateSession:) optional Future<bool> Function(String, String, bool Function())?
 ctor SyncQueue.new generative
 ctor SystemDnsResolver.new generative
 ctor SystemDnsResolver.new(bind:) optional Future<RawDatagramSocket> Function(InternetAddress, int)?
@@ -14576,7 +14576,7 @@ member Supervisor.run method -> Future<int>
 member Supervisor.sessionReportInterval field static const Duration
 member Supervisor.start method -> Future<void>
 member Supervisor.stop method -> Future<void>
-member Supervisor.terminateSession field final Future<bool> Function(String, String)?
+member Supervisor.terminateSession field final Future<bool> Function(String, String, bool Function())?
 member SyncQueue.clear method -> Future<int>
 member SyncQueue.clear(0) required String
 member SyncQueue.delete method -> Future<void>

@@ -254,7 +254,11 @@ Application hangingApp() => _base().withProviders([_HangingBoot()]).create();
 /// What the supervisor was asked to end.
 final List<String> ended = [];
 
-Future<bool> endSession(String connection, String id) async {
+Future<bool> endSession(
+  String connection,
+  String id,
+  bool Function() proceed,
+) async {
   ended.add('$connection $id');
   return true;
 }
@@ -271,7 +275,12 @@ void main() {
   Supervisor makeSupervisor({
     Application Function() factory = workerApp,
     bool terminates = true,
-    Future<bool> Function(String connection, String id)? terminate,
+    Future<bool> Function(
+      String connection,
+      String id,
+      bool Function() proceed,
+    )?
+    terminate,
     Duration readyTimeout = const Duration(seconds: 60),
   }) {
     final started = Supervisor(
@@ -448,7 +457,7 @@ void main() {
 
   test('a session that cannot be ended is logged as an error', () async {
     final supervisor = makeSupervisor(
-      terminate: (_, _) async => throw StateError('server gone'),
+      terminate: (_, _, _) async => throw StateError('server gone'),
     );
     await supervisor.start();
     request('/hold');
@@ -558,7 +567,7 @@ void main() {
       'stop are ended', () async {
     var finished = 0;
     final supervisor = makeSupervisor(
-      terminate: (connection, id) async {
+      terminate: (connection, id, proceed) async {
         await Future<void>.delayed(const Duration(milliseconds: 600));
         finished++;
         return true;
@@ -574,13 +583,53 @@ void main() {
     expect(atDone, 1);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
+  test('an ending that outlives its 5 s wait ends nothing once the '
+      'supervisor stopped, and done waits for it', () async {
+    final gate = Completer<void>();
+    bool? mayProceed;
+    var hookEnded = false;
+    final supervisor = makeSupervisor(
+      terminate: (connection, id, proceed) async {
+        // The connection is acquired late (a pool that waited, a slow
+        // server): the destructive statement comes after the wait.
+        await gate.future;
+        mayProceed = proceed();
+        hookEnded = true;
+        return mayProceed!;
+      },
+    );
+    await supervisor.start();
+    request('/hold');
+    await reported();
+    var doneFirst = false;
+    unawaited(supervisor.done.then((_) => doneFirst = !hookEnded));
+    // Not awaited: the stop returns with done.
+    final stopping = supervisor.stop();
+    // The supervisor gave up on the ending after its 5 s.
+    await until(
+      () => log.records.any((r) => r.message.contains('no answer within')),
+      'the ending given up',
+    );
+    // The ending answers after the supervisor stopped: at done, or, when
+    // done waits for it, once the stop has had a moment to be marked.
+    await Future.any([
+      supervisor.done,
+      Future<void>.delayed(const Duration(seconds: 1)),
+    ]);
+    gate.complete();
+    await stopping;
+    await supervisor.done;
+    expect(mayProceed, isFalse, reason: 'asked after the supervisor stopped');
+    expect(doneFirst, isFalse, reason: 'done waited for the ending');
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
   test('done completes only once the sessions of a worker killed before it '
       'was ready are ended', () async {
     var finished = 0;
     final supervisor = makeSupervisor(
       factory: hangingApp,
       readyTimeout: const Duration(seconds: 3),
-      terminate: (connection, id) async {
+      terminate: (connection, id, proceed) async {
         await Future<void>.delayed(const Duration(seconds: 1));
         finished++;
         return true;
@@ -625,7 +674,7 @@ void main() {
     var inFlight = 0;
     var most = 0;
     final supervisor = makeSupervisor(
-      terminate: (connection, id) async {
+      terminate: (connection, id, proceed) async {
         most = max(most, ++inFlight);
         await Future<void>.delayed(const Duration(milliseconds: 100));
         inFlight--;
@@ -645,7 +694,7 @@ void main() {
       'connection are not tried', () async {
     final asked = <String>[];
     final supervisor = makeSupervisor(
-      terminate: (connection, id) {
+      terminate: (connection, id, proceed) {
         asked.add(id);
         return Completer<bool>().future;
       },
@@ -675,7 +724,7 @@ void main() {
       'from this worker or a later one', () async {
     final asked = <String>[];
     final supervisor = makeSupervisor(
-      terminate: (connection, id) async {
+      terminate: (connection, id, proceed) async {
         asked.add(id);
         throw const SessionReassignedException('another client has it now');
       },
@@ -739,7 +788,7 @@ void main() {
         readyTimeout: const Duration(seconds: 60),
       ),
       logger: Logger(handlers: [log]),
-      terminateSession: (connection, id) async {
+      terminateSession: (connection, id, proceed) async {
         most = max(most, ++inFlight);
         await Future<void>.delayed(const Duration(milliseconds: 300));
         inFlight--;

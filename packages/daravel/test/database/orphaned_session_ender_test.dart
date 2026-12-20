@@ -146,6 +146,19 @@ void main() {
     expect(driver.closed, isTrue);
   });
 
+  test('the caller\'s proceed is asked too: an ending whose supervisor '
+      'stopped ends nothing, though the ender is still open', () async {
+    _SlowDriver.opened.complete();
+    final ender = OrphanedSessionEnder(open);
+    var stopped = false;
+    final ending = ender.terminate('slow', '7', () => !stopped);
+    stopped = true;
+    expect(await ending, isFalse);
+    expect(_SlowDriver.made.single.terminated, isEmpty);
+    expect(await ender.terminate('slow', '8', () => true), isTrue);
+    await ender.close();
+  });
+
   test('after close, nothing is ended and no manager is opened', () async {
     _SlowDriver.opened.complete();
     final ender = OrphanedSessionEnder(open);

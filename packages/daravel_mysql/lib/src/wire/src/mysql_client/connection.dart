@@ -969,12 +969,27 @@ class MySQLConnection {
   ]) =>
       _serialized(() => _execute(query, params, iterable, queryTimeout));
 
+  /// Daravel: runs [query], a statement without parameters, only when
+  /// [send] answers true, asked right before the command is written, with
+  /// no `await` in between; false when it was not sent. The KILL of an
+  /// orphaned session (#207) asks there whether it may still run.
+  Future<bool> executeIf(String query, bool Function() send) =>
+      _serialized(() async {
+        try {
+          await _execute(query, null, false, null, send: send);
+          return true;
+        } on _NotSent {
+          return false;
+        }
+      });
+
   Future<IResultSet> _execute(
     String query,
     Object? params,
     bool iterable,
-    Duration? queryTimeout,
-  ) async {
+    Duration? queryTimeout, {
+    bool Function()? send,
+  }) async {
     if (!_connected) {
       throw MySQLClientException("Can not execute query: connection closed");
     }
@@ -986,6 +1001,10 @@ class MySQLConnection {
     }
 
     final plan = _buildExecutePlan(query, params);
+
+    if (send != null && plan.usePrepared) {
+      throw ArgumentError.value(query, 'query', 'executeIf sends text only');
+    }
 
     if (plan.usePrepared) {
       final stmt = await _getOrCreateAutoPreparedStmt(
@@ -1024,6 +1043,11 @@ class MySQLConnection {
     // Encoded before the connection is marked busy: a failure here must not
     // leave it "busy with another command" forever.
     final encodedPacket = packet.encode();
+
+    // Daravel (executeIf): from here to the write below nothing is awaited.
+    if (send != null && !send()) {
+      throw const _NotSent();
+    }
 
     _state = _MySQLConnectionState.waitingCommandResponse;
 
@@ -3080,4 +3104,9 @@ class _NamedParamConversionResult {
   final List<String> paramNames;
 
   const _NamedParamConversionResult(this.query, this.paramNames);
+}
+
+/// Daravel: [MySQLConnection.executeIf]'s statement was not sent.
+class _NotSent implements Exception {
+  const _NotSent();
 }

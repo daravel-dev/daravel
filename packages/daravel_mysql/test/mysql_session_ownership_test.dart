@@ -244,6 +244,53 @@ void main() {
     expect(await alive(_parts(own).id), isTrue);
   }, skip: skip);
 
+  test('an id with neither a tag nor a server identity ends nothing, and '
+      'says ownership could not be proven', () async {
+    // Two MariaDB servers started within one second, before @@server_uid
+    // and without performance_schema: the same connection id and user,
+    // and nothing else to tell them apart.
+    MySqlDriver.debugNoServerIdentity = true;
+    addTearDown(() => MySqlDriver.debugNoServerIdentity = false);
+    final warnings = <String>[];
+    final warned = DatabaseManager(
+      _databases(),
+      drivers: {
+        'mysql': (name, connection) =>
+            MySqlDriver.fromConfig(name, connection, onWarning: warnings.add),
+      },
+    );
+    addTearDown(warned.closeAll);
+    final parts = _parts(await session());
+    final unproven = (
+      id: parts.id,
+      server: '-',
+      boot: parts.boot,
+      tag: '-',
+      user: parts.user,
+    );
+    expect(await warned.terminateSession('mysql', _id(unproven)), isFalse);
+    expect(await alive(parts.id), isTrue);
+    expect(
+      warnings,
+      contains(allOf(contains(parts.id), contains('could not be proven'))),
+    );
+  }, skip: skip);
+
+  test('a close while the KILL waits for its turn ends nothing: proceed is '
+      'asked once more as the KILL is written', () async {
+    final own = await session();
+    var asked = 0;
+    // The checks pass; the close comes after the last of them, while the
+    // KILL is on its way (it used to be prepared first, and a prepare that
+    // stalled past the supervisor's wait was followed by the KILL anyway).
+    final ended =
+        await ((await killer.connection()) as SessionTerminatingDriver)
+            .terminateSession(own, proceed: () => ++asked <= 2);
+    expect(ended, isFalse);
+    expect(asked, 3);
+    expect(await alive(_parts(own).id), isTrue);
+  }, skip: skip);
+
   group('with a user that may create users', () {
     final rootSkip =
         skip ??

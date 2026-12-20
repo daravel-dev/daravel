@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
 import 'package:postgres/postgres.dart' as pg;
 
 import '../foundation/clock.dart';
@@ -496,6 +497,13 @@ final class PostgresDriver
   /// worker's report and that statement, and a backend that kept its name
   /// would be ended under another client: set
   /// `DB_TERMINATE_ORPHANED_SESSIONS=false` there.
+  /// Runs before each statement [terminateSession] sends after its first,
+  /// in tests: a statement after the one that found the backend
+  /// reassigned could stall past the supervisor's wait, and the
+  /// reassignment would then never be told.
+  @visibleForTesting
+  static Future<void> Function()? debugBeforeFurtherStatement;
+
   @override
   Future<bool> terminateSession(String id, {bool Function()? proceed}) async {
     final parts = id.split(':');
@@ -504,11 +512,14 @@ final class PostgresDriver
       return false;
     }
     final name = parts.skip(2).join(':');
+    // One statement: the check, the end and, for a backend that changed
+    // hands, the name it carries now, so the reassignment is told without
+    // another statement that could stall past the supervisor's wait.
     const sql =
-        r'SELECT application_name = $3 AS ours, CASE WHEN application_name = '
-        r'$3 THEN pg_terminate_backend(pid) ELSE false END AS ended FROM '
-        r'pg_stat_activity WHERE pid = $1::int AND '
-        r'extract(epoch from backend_start)::text = $2';
+        r'SELECT application_name AS name, application_name = $3 AS ours, '
+        r'CASE WHEN application_name = $3 THEN pg_terminate_backend(pid) '
+        r'ELSE false END AS ended FROM pg_stat_activity WHERE pid = $1::int '
+        r'AND extract(epoch from backend_start)::text = $2';
     // Runs on another connection of the pool, acquired first, so that a
     // caller that gave up while it waited ends nothing.
     final outcome = await _acquiring(
@@ -517,20 +528,24 @@ final class PostgresDriver
           return (ended: false, other: null);
         }
         final executor = _PgExecutor(connection);
-        final rows = await executor.select(sql, [pid, parts[1], name]);
+        var sent = 0;
+        // Each statement of the ending; nothing awaited before the first.
+        Future<List<Map<String, Object?>>> run(
+          String sql,
+          List<Object?> bindings,
+        ) async {
+          if (sent++ > 0) {
+            await debugBeforeFurtherStatement?.call();
+          }
+          return executor.select(sql, bindings);
+        }
+
+        final rows = await run(sql, [pid, parts[1], name]);
         if (rows.isEmpty) {
           return (ended: false, other: null);
         }
         if (rows.first['ours'] != true) {
-          final now = await executor.select(
-            r'SELECT application_name FROM pg_stat_activity '
-            r'WHERE pid = $1::int',
-            [pid],
-          );
-          return (
-            ended: false,
-            other: now.isEmpty ? '' : '${now.first['application_name']}',
-          );
+          return (ended: false, other: '${rows.first['name'] ?? ''}');
         }
         return (ended: rows.first['ended'] == true, other: null);
       }),

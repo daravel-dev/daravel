@@ -31,7 +31,13 @@ final class OrphanedSessionEnder {
 
   /// Ends the session [id] of the connection named [connection]
   /// ([DatabaseManager.terminateSession]); false once [close] was called.
-  Future<bool> terminate(String connection, String id) {
+  /// The driver asks [proceed] too, right before it ends the session: the
+  /// supervisor's, false once it stopped.
+  Future<bool> terminate(
+    String connection,
+    String id, [
+    bool Function()? proceed,
+  ]) {
     if (_closed) {
       return Future.value(false);
     }
@@ -39,7 +45,7 @@ final class OrphanedSessionEnder {
     final ending = manager.terminateSession(
       connection,
       id,
-      proceed: () => !_closed,
+      proceed: () => !_closed && (proceed?.call() ?? true),
     );
     final tracked = ending.then<void>((_) {}, onError: (Object _) {});
     _running.add(tracked);
