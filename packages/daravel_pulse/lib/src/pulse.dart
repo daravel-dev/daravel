@@ -428,15 +428,28 @@ abstract final class Pulse {
         recorder,
         storage,
       ).timeout(_dashboardWrite, onTimeout: () {});
+      // Inside a transaction of the application the read is a savepoint
+      // of it, and is not timed out: one given up on would still run, and
+      // fail once that transaction committed, taking its writes with it.
+      // It waits as the application's own queries do.
+      final inTransaction =
+          storage is DatabasePulseStorage &&
+          storage.db.inTransactionOn(storage.connection);
       try {
-        return await storage
-            .reports(
-              from: Clock.now()
-                  .subtract(window ?? PulseRecorder.retention)
-                  .subtract(_skew),
-            )
-            .timeout(_dashboardRead);
+        final reading = storage.reports(
+          from: Clock.now()
+              .subtract(window ?? PulseRecorder.retention)
+              .subtract(_skew),
+        );
+        return await (inTransaction
+            ? reading
+            : reading.timeout(_dashboardRead));
       } on Object catch (error) {
+        if (DatabasePulseStorage.endedTransaction(error)) {
+          // The application's transaction ended with it: its commit must
+          // not seem to succeed.
+          rethrow;
+        }
         // The dashboard still answers, with this isolate alone.
         container.tryMake<Logger>()?.warning(
           _failure(error).replaceFirst('write to', 'read'),

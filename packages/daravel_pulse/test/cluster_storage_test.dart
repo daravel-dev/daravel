@@ -921,6 +921,131 @@ void storageTests({String? databaseUrl}) {
     timeout: const Timeout(Duration(minutes: 3)),
   );
 
+  /// Runs [body] while another connection holds [lock] in a transaction
+  /// of its own, which ends with [last] after [hold].
+  Future<T> whileLocked<T>(
+    Application app,
+    List<String> lock,
+    Future<T> Function() body, {
+    required Duration hold,
+    List<String> last = const [],
+  }) async {
+    final locker = app.container.make<DatabaseManager>().forConnection(
+      'locker',
+      ConnectionConfig.fromUrl(databaseUrl!),
+    );
+    final locked = Completer<void>();
+    final holding = locker.transaction(() async {
+      for (final sql in lock) {
+        await locker.statement(sql);
+      }
+      locked.complete();
+      await Future<void>.delayed(hold);
+      for (final sql in last) {
+        await locker.statement(sql);
+      }
+    });
+    try {
+      await locked.future;
+      return await body();
+    } finally {
+      await holding;
+      await locker.closeAll();
+    }
+  }
+
+  /// Makes the Pulse tables again, after a test dropped one.
+  Future<void> remake(Application app) => app.run(() async {
+    final schema = await Schema.builder();
+    for (final table in CreatePulseTables.tables) {
+      await schema.dropIfExists(table);
+    }
+    await DB.table('migrations').delete();
+    await App.make<Migrator>().run();
+  });
+
+  test('a read inside a transaction of the application waits for its '
+      "savepoint to end: a read that fails after the dashboard's 5 s does "
+      "not take the application's writes with it", () async {
+    if (!(databaseUrl ?? '').startsWith('postgres')) {
+      markTestSkipped('PostgreSQL ends a transaction on a failed statement');
+      return;
+    }
+    final app = await server(fresh: true);
+    addTearDown(() => remake(app));
+    await app.run(() async {
+      final schema = await Schema.builder();
+      await schema.dropIfExists('pulse_orders');
+      await schema.create('pulse_orders', (table) => table.id());
+      addTearDown(() => app.run(() => schema.dropIfExists('pulse_orders')));
+      await whileLocked(
+        app,
+        ['LOCK TABLE daravel_pulse_workers IN ACCESS EXCLUSIVE MODE'],
+        hold: const Duration(seconds: 7),
+        // The read waiting on it then fails.
+        last: ['DROP TABLE daravel_pulse_workers'],
+        () => DB.transaction(() async {
+          await DB.table('pulse_orders').insert({'id': 1});
+          // The last thing the transaction does: when the read returned
+          // before its savepoint ended, the transaction ends meanwhile.
+          final reports = await Pulse.reports(app.container);
+          expect(reports, hasLength(1), reason: "this isolate's own");
+        }),
+      );
+      expect(await DB.table('pulse_orders').count(), 1, reason: 'committed');
+    });
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('a read whose error ended the transaction of the application (MySQL '
+      'with innodb_rollback_on_timeout) reaches the application: its '
+      'commit does not pretend to succeed', () async {
+    if (!(databaseUrl ?? '').startsWith('mysql')) {
+      markTestSkipped('MySQL rolls back a whole transaction on a lock wait');
+      return;
+    }
+    final app = await server(fresh: true);
+    final settings = (await app.run(
+      () => DB.select(
+        'SELECT @@global.innodb_rollback_on_timeout AS rollback_on_timeout, '
+        '@@global.transaction_isolation AS isolation',
+      ),
+    )).single;
+    if ('${settings['rollback_on_timeout']}' != '1' ||
+        settings['isolation'] != 'SERIALIZABLE') {
+      markTestSkipped(
+        'needs a server started with --innodb-rollback-on-timeout=ON '
+        '--transaction-isolation=SERIALIZABLE',
+      );
+      return;
+    }
+    // A row of this server for the lock to hold.
+    expect(await get(app, '/api/users/1'), 200);
+    await Pulse.reports(app.container);
+    await app.run(() async {
+      final schema = await Schema.builder();
+      await schema.dropIfExists('pulse_orders');
+      await schema.create('pulse_orders', (table) => table.id());
+      addTearDown(() => app.run(() => schema.dropIfExists('pulse_orders')));
+      var committed = false;
+      await whileLocked(
+        app,
+        ['UPDATE daravel_pulse_workers SET in_flight = in_flight'],
+        hold: const Duration(seconds: 4),
+        () => expectLater(
+          DB.transaction(() async {
+            await DB.statement('SET SESSION innodb_lock_wait_timeout = 1');
+            await DB.table('pulse_orders').insert({'id': 1});
+            await Pulse.reports(app.container);
+            await DB.manager.afterCommit(() => committed = true);
+          }),
+          throwsA(anything),
+        ),
+      );
+      expect(committed, isFalse, reason: 'no after-commit callback');
+      expect(await DB.table('pulse_orders').count(), 0);
+    });
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
   test('a dashboard read inside a transaction of the application, without '
       'the Pulse tables, leaves that transaction usable', () async {
     final app = await server();

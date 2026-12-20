@@ -340,15 +340,56 @@ final class DatabasePulseStorage implements PulseStorage {
 
   /// Inside a transaction of the application on [connection], the reads
   /// are a savepoint of it: one that fails (the tables not made yet) does
-  /// not end that transaction on PostgreSQL.
+  /// not end that transaction on PostgreSQL. An error that ended it all the
+  /// same (MySQL rolls the whole transaction back on a deadlock, and on a
+  /// lock wait timeout with `innodb_rollback_on_timeout`) is marked
+  /// ([endedTransaction]): it must reach the application.
   @override
-  Future<List<Map<String, Object?>>> reports({required DateTime from}) =>
-      runZoned(
-        () => db.inTransactionOn(connection)
-            ? db.transaction(() => _reports(from), connection: connection)
-            : _reports(from),
-        zoneValues: {_writing: true},
-      );
+  Future<List<Map<String, Object?>>> reports({
+    required DateTime from,
+  }) => runZoned(() async {
+    if (!db.inTransactionOn(connection)) {
+      return _reports(from);
+    }
+    try {
+      return await db.transaction(() => _reports(from), connection: connection);
+    } on Object catch (error) {
+      if (!await _transactionUsable()) {
+        try {
+          _ended[error] = true;
+        } on ArgumentError {
+          // A string or a number cannot be marked: a StateError can.
+          throw StateError('The transaction ended with a Pulse read: $error');
+        }
+      }
+      rethrow;
+    }
+  }, zoneValues: {_writing: true});
+
+  static final Expando<bool> _ended = Expando<bool>('pulse ended');
+
+  /// Whether [error], from [reports] inside a transaction of the
+  /// application, ended that transaction: it must reach the application
+  /// rather than be answered with a fallback, or its commit would seem to
+  /// succeed.
+  static bool endedTransaction(Object error) {
+    try {
+      return _ended[error] ?? false;
+    } on ArgumentError {
+      return false;
+    }
+  }
+
+  /// Whether the transaction of the application still runs queries: not
+  /// once a savepoint that could not be rolled back closed it.
+  Future<bool> _transactionUsable() async {
+    try {
+      await db.select('SELECT 1', const <Object?>[], connection);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
 
   Future<List<Map<String, Object?>>> _reports(DateTime from) async {
     final start = from.millisecondsSinceEpoch;
