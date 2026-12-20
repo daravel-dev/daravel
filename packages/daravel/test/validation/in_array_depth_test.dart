@@ -3,7 +3,6 @@ import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/validation/input_path.dart';
-import 'package:daravel/src/validation/key_pattern.dart';
 import 'package:test/test.dart';
 
 /// `in_array` on values nested very deep and on values that contain
@@ -22,9 +21,11 @@ import 'package:test/test.dart';
 /// value. A PHP array is a value and cannot contain itself, so Laravel has
 /// no answer there; this is the rule chosen here.
 ///
-/// What the walk finds is compared with the walk as it was, kept below as
-/// [_leavesBefore]. `distinct`, where a `*` is one key, is compared with
-/// [_leavesByKey]: a key that holds a dot is one key there (#832).
+/// What the walk finds is compared with [_leavesLaravel], a walk that calls
+/// itself as Laravel's `Arr::dot` does, on keys with placeholders in place
+/// of their dots: a key that holds a dot is one key there (#852).
+/// `distinct`, where a `*` is one key, is compared with [_leavesByKey]: a
+/// key that holds a dot is one key there too (#832).
 void main() {
   // [depth] lists, one in the other, the innermost holding [leaf]. Built
   // with a loop, not recursion.
@@ -214,16 +215,17 @@ void main() {
     });
   });
 
-  group('the same leaves as the walk before', () {
+  group('the same leaves as the reference walks', () {
     // What the rules read is compared, value by value, with the leaves of
-    // [_leavesBefore]. Every leaf of the trees below holds a value of its
-    // own (or an empty list or map), so asking for each value tells which
-    // leaves a walk took, and which one won where two share a key.
+    // [_leavesLaravel] and [_leavesByKey]. Every leaf of the trees below
+    // holds a value of its own (or an empty list or map), so asking for
+    // each value tells which leaves a walk took, and that two leaves whose
+    // keys read alike once written with dots were both taken.
     //
     // `in_array` reads the walk where a `*` crosses dots: a value is found
     // exactly when it is one of the leaves.
     void sameCrossing(Map<String, Object?> data, String pattern) {
-      final before = _leavesBefore(data, pattern, crossDots: true);
+      final before = _leavesLaravel(data, pattern);
       final rule = InArrayRule(pattern);
       bool finds(Object? value) =>
           rule.passes(
@@ -236,7 +238,7 @@ void main() {
             ),
           ) ==
           null;
-      final values = before.values.toSet();
+      final values = before.toSet();
       for (final value in _scalars(data)) {
         expect(
           finds(value),
@@ -246,7 +248,7 @@ void main() {
       }
       expect(
         finds(<Object?>[]),
-        before.values.any(
+        before.any(
           (v) =>
               (v is List<Object?> && v.isEmpty) ||
               (v is Map<Object?, Object?> && v.isEmpty),
@@ -335,7 +337,7 @@ void main() {
         {
           'a': [++n, ++n, <Object?>[], <String, Object?>{}],
         },
-        // Keys with dots: the same dotted key by two ways, the later wins.
+        // Keys with dots: the same dotted text by two ways, two values.
         {
           'a.b': ++n,
           'a': {'b': ++n},
@@ -453,7 +455,7 @@ void main() {
         for (var p = 0; p < 3; p++) {
           final pattern = patterns[random.nextInt(patterns.length)];
           same(data, pattern);
-          leaves += _leavesBefore(data, pattern, crossDots: true).length;
+          leaves += _leavesLaravel(data, pattern).length;
         }
       }
       // The patterns do match: the comparison is not of nothing.
@@ -477,11 +479,7 @@ void main() {
           'a.x': ++n,
         };
         for (final pattern in ['a.*', 'a.*.b', 'a.*.c.*', '*', 'a.0']) {
-          final values = _leavesBefore(
-            data,
-            pattern,
-            crossDots: true,
-          ).values.toSet();
+          final values = _leavesLaravel(data, pattern).toSet();
           final probes = [for (var v = 0; v <= n + 1; v++) v];
           final errors = await Validator(
             {...data, 'probes': probes},
@@ -578,41 +576,37 @@ Set<Object?> _scalars(Object? data) => switch (data) {
   _ => {data},
 };
 
-/// The walk as it was before it kept its own stack (`_leavesMatching` in
-/// `rules.dart` at 1f95bd98), copied unchanged: the reference of the
-/// comparison. It calls itself for every level and writes a path at each.
-Map<String, Object?> _leavesBefore(
-  Map<String, Object?> data,
-  String pattern, {
-  required bool crossDots,
-}) {
-  final keys = KeyPattern(pattern, crossDots: crossDots);
-  final leaves = <String, Object?>{};
-  final deepest = crossDots ? null : pattern.split('.').length;
-  void walk(Object? node, String? path, int depth) {
-    final descend = deepest == null || depth < deepest;
+/// The values of the leaves `in_array` compares, as Laravel finds them:
+/// `Validator::parseData` writes each dot of a key as a placeholder, then
+/// `Arr::dot` joins the keys with dots and `Str::is` matches [pattern]
+/// against that text, a `*` any text (`[\s\S]*`). The placeholder here
+/// (`§`) is in none of the patterns, as Laravel's random one is in none
+/// in practice. A walk that calls itself for every level and writes a
+/// path at each; every matching leaf gives its value.
+List<Object?> _leavesLaravel(Map<String, Object?> data, String pattern) {
+  final matcher = RegExp(
+    '^${pattern.split('*').map(RegExp.escape).join(r'[\s\S]*')}\$',
+  );
+  String key(Object? key) => '$key'.replaceAll('.', '§');
+  final leaves = <Object?>[];
+  void walk(Object? node, String? path) {
     switch (node) {
       case Map<Object?, Object?>() when node.isNotEmpty:
-        if (descend) {
-          for (final MapEntry(:key, :value) in node.entries) {
-            walk(value, path == null ? '$key' : '$path.$key', depth + 1);
-          }
+        for (final MapEntry(key: k, :value) in node.entries) {
+          walk(value, path == null ? key(k) : '$path.${key(k)}');
         }
       case List<Object?>() when node.isNotEmpty:
-        if (descend) {
-          for (var i = 0; i < node.length; i++) {
-            walk(node[i], path == null ? '$i' : '$path.$i', depth + 1);
-          }
+        for (var i = 0; i < node.length; i++) {
+          walk(node[i], path == null ? '$i' : '$path.$i');
         }
       default:
-        final key = path ?? '';
-        if (keys.matches(key)) {
-          leaves[key] = node;
+        if (matcher.hasMatch(path ?? '')) {
+          leaves.add(node);
         }
     }
   }
 
-  walk(data, null, 0);
+  walk(data, null);
   return leaves;
 }
 

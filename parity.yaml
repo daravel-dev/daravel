@@ -582,6 +582,7 @@ sections:
       - { php: "->assertCookie / assertPlainCookie / assertCookieExpired / assertCookieMissing", dart: ".assertCookie / assertPlainCookie / assertCookieExpired / assertCookieMissing", symbol: TestResponse.assertCookieExpired }
       - { php: "->assertOk() / assertCreated() / assertUnprocessable()", dart: ".assertOk() / .assertCreated() / .assertUnprocessable()", symbol: TestResponse.assertUnprocessable }
       - { php: "->assertJsonPath('data.id', 1)", dart: ".assertJsonPath('data.id', 1)", symbol: TestResponse.assertJsonPath }
+      - { php: "->assertJsonMissingPath('data.password')", dart: ".assertJsonMissingPath('data.password') / .assertJsonPathExists('data.deleted_at')", symbol: TestResponse.assertJsonMissingPath, note: "assertJsonPath(path, null) also passes when the path is missing, as in Laravel; assertJsonPathExists requires the field, also a null one." }
       - { php: "use RefreshDatabase;", dart: "refreshDatabase(() => app)", symbol: refreshDatabase }
       - { php: "$this->freezeTime() / travel(5)->minutes()", dart: "freezeTime() / travel(5.minutes)", symbol: freezeTime }
       - { php: "$this->artisan('stock:report', ['--next' => true])->assertExitCode(0)", dart: "(await db.dartisan(commands, ['stock:report', '--next'])).assertExitCode(0)", symbol: DatabaseTestHarness.dartisan, async: true, note: "In the test's application and transaction; dartisan(app, commands, args) without refreshDatabase." }

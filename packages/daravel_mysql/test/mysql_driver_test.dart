@@ -277,6 +277,94 @@ void main() {
     );
   });
 
+  group('init_commands (#709)', () {
+    MySqlDriver of(Map<String, Object?> options) => MySqlDriver.fromConfig(
+      'mysql',
+      ConnectionConfig(driver: 'mysql', database: 'x', options: options),
+    );
+
+    test('a list is taken statement by statement, a string is split on ;', () {
+      expect(
+        of(const {
+          'init_commands': [
+            "SET SESSION optimizer_switch = 'index_merge=off'",
+            " SET @note = 'a;b' ",
+            '',
+            null,
+          ],
+        }).initCommands,
+        [
+          "SET SESSION optimizer_switch = 'index_merge=off'",
+          "SET @note = 'a;b'",
+        ],
+        reason: 'a statement of a list may hold a ;',
+      );
+      expect(
+        of(const {
+          'init_commands':
+              'SET SESSION group_concat_max_len = 1000000; '
+              ';SET SESSION sql_safe_updates = 1;',
+        }).initCommands,
+        [
+          'SET SESSION group_concat_max_len = 1000000',
+          'SET SESSION sql_safe_updates = 1',
+        ],
+      );
+      expect(of(const {}).initCommands, isEmpty);
+      expect(of(const {'init_commands': null}).initCommands, isEmpty);
+      expect(of(const {'init_commands': '  '}).initCommands, isEmpty);
+    });
+
+    test('they run on every new connection, after the session settings', () {
+      final driver = of(const {
+        'isolation_level': 'READ COMMITTED',
+        'strict': 'false',
+        'init_commands': 'SET SESSION sql_safe_updates = 1',
+      });
+      // _configure runs sessionStatements on each connection the pool opens.
+      for (final version in [null, '8.4.3', '11.4.2-MariaDB']) {
+        expect(driver.sessionStatements(version), [
+          'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED',
+          "SET SESSION sql_mode='NO_ENGINE_SUBSTITUTION'",
+          'SET SESSION sql_safe_updates = 1',
+        ], reason: '$version');
+      }
+    });
+
+    test('DB_INIT_COMMANDS and init_commands in DB_URL reach the driver', () {
+      MySqlDriver fromEnv(Map<String, String> env, String name) =>
+          MySqlDriver.fromConfig(
+            name,
+            DatabaseConfig.fromEnv(
+              Env.fromMap(env),
+              basePath: '/srv',
+            ).connections[name]!,
+          );
+      for (final name in ['mysql', 'mariadb']) {
+        expect(
+          fromEnv(const {
+            'DB_INIT_COMMANDS':
+                'SET SESSION group_concat_max_len = 1000000;'
+                'SET SESSION sql_safe_updates = 1',
+          }, name).initCommands,
+          [
+            'SET SESSION group_concat_max_len = 1000000',
+            'SET SESSION sql_safe_updates = 1',
+          ],
+          reason: name,
+        );
+        expect(
+          fromEnv(const {
+            'DB_URL': 'mysql://u@h/db?init_commands=SET+SESSION+sql_safe_updates+%3D+1',
+          }, name).initCommands,
+          ['SET SESSION sql_safe_updates = 1'],
+          reason: name,
+        );
+        expect(fromEnv(const {}, name).initCommands, isEmpty, reason: name);
+      }
+    });
+  });
+
   test('deadlocks and lock wait timeouts are retryable', () {
     final driver = MySqlDriver(host: 'x', database: 'y');
     expect(
