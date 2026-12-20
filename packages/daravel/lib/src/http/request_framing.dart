@@ -731,9 +731,88 @@ enum _Header { transferEncoding, contentLength, connection, other }
 /// [RequestFraming]; everything else is the socket's.
 final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   /// [inner], read through [RequestFraming].
-  RequestFramingSocket(this._inner);
+  RequestFramingSocket(this._inner, {this.stallCheck = defaultStallCheck});
 
   final Socket _inner;
+
+  /// The writes under way, each failed by [_failPending].
+  final Set<Completer<void>> _pending = <Completer<void>>{};
+
+  /// How long a write may take before the socket is checked, and how often
+  /// it is checked from then on.
+  final Duration stallCheck;
+
+  /// [stallCheck] of the engine's connections.
+  static const Duration defaultStallCheck = Duration(seconds: 1);
+
+  /// [write] (a flush, a stream added), failed once the connection has
+  /// closed under it (#958). `dart:io` reads a connection only between its
+  /// requests: a client that resets it while a request is handled closes
+  /// the socket, whose writes then neither complete nor fail, not even
+  /// once it is destroyed, and the response with its slot waited for the
+  /// whole drain. A write still under way after [stallCheck] has the socket
+  /// asked for its peer every [stallCheck], which a closed socket cannot
+  /// tell; a write that completes in time costs nothing.
+  Future<void> _settled(Future<void> write) {
+    final settled = Completer<void>();
+    _pending.add(settled);
+    Timer? check;
+    void end() {
+      check?.cancel();
+      _pending.remove(settled);
+    }
+
+    write.then(
+      (_) {
+        end();
+        if (!settled.isCompleted) {
+          settled.complete();
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        end();
+        if (!settled.isCompleted) {
+          settled.completeError(error, stackTrace);
+        }
+      },
+    );
+    check = Timer.periodic(stallCheck, (_) {
+      if (settled.isCompleted) {
+        // Failed with the others; its write never ends.
+        end();
+      } else if (_closedUnderWrite) {
+        _inner.destroy();
+        _failPending();
+      }
+    });
+    return settled.future;
+  }
+
+  /// Whether the socket has closed while `dart:io` still holds it: it can
+  /// no longer tell its peer. The address, not the port: a Unix domain
+  /// socket tells its port (0) without looking.
+  bool get _closedUnderWrite {
+    try {
+      _inner.remoteAddress;
+      return false;
+    } on SocketException {
+      return true;
+    }
+  }
+
+  /// Fails every write under way: its socket is gone.
+  void _failPending() {
+    final pending = _pending.toList();
+    _pending.clear();
+    for (final write in pending) {
+      if (!write.isCompleted) {
+        write.completeError(
+          const SocketException('The connection was closed during a write.'),
+        );
+      }
+    }
+  }
+
   final RequestFraming _framing = RequestFraming();
 
   @override
@@ -778,19 +857,23 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
       _inner.addError(error, stackTrace);
 
   @override
-  Future<void> addStream(Stream<List<int>> stream) => _inner.addStream(stream);
+  Future<void> addStream(Stream<List<int>> stream) =>
+      _settled(_inner.addStream(stream));
 
   @override
   Future<void> close() => _inner.close();
 
   @override
-  void destroy() => _inner.destroy();
+  void destroy() {
+    _inner.destroy();
+    _failPending();
+  }
 
   @override
   Future<void> get done => _inner.done;
 
   @override
-  Future<void> flush() => _inner.flush();
+  Future<void> flush() => _settled(_inner.flush());
 
   @override
   void write(Object? object) => _inner.write(object);

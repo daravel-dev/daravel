@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:735a15c18e01 -->
+    r'''<!-- source: operations.md sha256:586958b38f0c -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -445,7 +445,10 @@ dihentikan paksa.
 Server HTTP berhenti setelah request terakhir yang sedang berjalan dijawab,
 dan proses berakhir setelah embedded worker (di bawah) juga berhenti. Itu
 bisa memakan seluruh `SHUTDOWN_TIMEOUT`, berapa pun `HTTP_REQUEST_TIMEOUT`:
-satu client yang tidak membaca responsnya sudah cukup. Beri masa tenggang
+satu client yang tidak membaca responsnya sudah cukup. Client yang sudah
+pergi (koneksinya di-reset di tengah request) tidak menahannya: sekitar
+satu detik setelah penulisan dimulai, responsnya gagal dan request itu tidak
+lagi dihitung. Beri masa tenggang
 orchestrator lebih lama daripada `SHUTDOWN_TIMEOUT`, dan di bawah supervisor
 tambah dua detik:
 
