@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/http-client.md`.
 const String pageIdHttpClient =
-    r'''<!-- source: http-client.md sha256:9f0a88a3037f -->
+    r'''<!-- source: http-client.md sha256:c48ddcca5974 -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
@@ -77,6 +77,41 @@ Future<Object?> createCharge(String apiKey) async {
   biner), serta `throwIfFailed` / `throwIfClientError` /
   `throwIfServerError`.
 
+## Unggahan
+
+`attach(name, contents)` mengirim request sebagai `multipart/form-data`,
+seperti `Http::attach()` di Laravel. Isinya boleh `File`, byte, `String`,
+atau `Stream<List<int>>`. Field `form:`, atau entri map `json:`, dikirim
+sebagai bagian teks sebelum file:
+
+```dart
+await Http.withToken(token)
+    .attach('document', File('storage/app/report.pdf'))
+    .attach('thumbnail', pngBytes, filename: 'thumb.png')
+    .post('https://api.example.com/v1/media', form: {'folder': 'reports'});
+```
+
+- Body dikirim secara streaming. File atau stream hanya dibaca secepat
+  koneksi mengirimnya, jadi unggahan besar tidak ditahan di memori.
+  `timeout` mencakup seluruh unggahan.
+- `filename` default-nya nama file. `contentType` default-nya tipe dari
+  ekstensi file (`application/octet-stream` bila tidak ada); bagian tanpa
+  nama file tidak mendapat content type. `headers:` menambah header ke
+  bagian itu.
+- Bila semua panjangnya diketahui (file, byte, teks, dan stream yang diberi
+  `length:`), request punya `Content-Length` yang tepat. Bila tidak,
+  request dikirim chunked. Stream yang memberi jumlah byte berbeda dari
+  `length:`-nya melempar `StateError`.
+- File yang tidak bisa dibaca melempar `FileSystemException`-nya sebelum
+  terhubung. Error dari stream saat mengirim dilempar apa adanya, bukan
+  sebagai `ConnectionException`.
+- `retry` membaca file lagi di setiap percobaan. Stream hanya bisa dibaca
+  sekali, jadi request dengan bagian stream hanya dikirim sekali.
+- Tanda kutip dan baris baru di nama bagian atau nama file di-encode
+  dengan persen, seperti yang dilakukan browser. Baris baru di nilai header
+  melempar `ArgumentError`. `body:` mentah, atau nilai `json:` yang bukan
+  map, tidak bisa dikirim bersama lampiran dan melempar `ArgumentError`.
+
 ## Testing
 
 `Http.fake` menjawab request tanpa jaringan dan merekamnya:
@@ -108,4 +143,17 @@ Pola dicocokkan seperti di Laravel: `*` adalah wildcard dan scheme boleh
 tidak ditulis, jadi `example.com/*` juga cocok dengan
 `https://shop.example.com/x`. Tanpa stub, setiap request menjawab 200
 kosong.
+
+`Http.fake` membaca setiap bagian request multipart ke `request.parts`
+(`ClientPart`: `name`, `filename`, `contentType`, `bytes`, `text`).
+`request.hasFile(name, contents:, filename:)` bekerja seperti `hasFile`
+di Laravel, dan `request.data()` memberi nilai setiap field teks:
+
+```dart
+http.assertSent(
+  (request) =>
+      request.hasFile('document', filename: 'report.pdf') &&
+      request.data()['folder'] == 'reports',
+);
+```
 ''';
