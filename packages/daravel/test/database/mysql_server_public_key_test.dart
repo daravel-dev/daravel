@@ -38,6 +38,76 @@ GRqeYJQHUzTgOStwbpsoUpnkAwZz3VEUnnMHhgY5/IsAU2OZVKaMMk03bQ==
 -----END PUBLIC KEY-----
 ''';
 
+/// A second RSA public key (1024 bits).
+const String _second = '''
+-----BEGIN PUBLIC KEY-----
+MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC534qJhEfCOtGITq+ItHby8YKO
+OfxL9FBaEifxjvH/VWqqob187e37IVaCawAtPDnRVL+wbhXWQ3U1boxuN2ddZpTY
+LOw5dOPH6qBLe3RUn4Jq1rNSPb/SQReshGaiAgunNrA5lSRoP7A0p2jW+MWc3eZF
+GbYmUcV11cjNSTZwawIDAQAB
+-----END PUBLIC KEY-----
+''';
+
+/// A real RSA private key in PKCS#8 (`BEGIN PRIVATE KEY`).
+const String _private = '''
+-----BEGIN PRIVATE KEY-----
+MIICdwIBADANBgkqhkiG9w0BAQEFAASCAmEwggJdAgEAAoGBALnfiomER8I60YhO
+r4i0dvLxgo45/Ev0UFoSJ/GO8f9VaqqhvXzt7fshVoJrAC08OdFUv7BuFdZDdTVu
+jG43Z11mlNgs7Dl048fqoEt7dFSfgmrWs1I9v9JBF6yEZqICC6c2sDmVJGg/sDSn
+aNb4xZzd5kUZtiZRxXXVyM1JNnBrAgMBAAECgYBoG1e6DFgw5sbjZMcWd5XEHxcz
+2DCCzlWPDWpH9vt+OvZimfLLHWzU4uhUZeAUdg4gPCqdhBtBBkmI4uFO/kMq7eO1
+SqNEYj1nQrYlaR4X133HJmSGOM8bEU0Xkj1vMzkQlf9b8GydswwXspolZYyDU738
+eI/Z9pUPH/O5WgCTyQJBANucDNEKcZ5NzhuE04Be6Eal4q2IocEcQOYyh56mEoBg
+A/g7I8+R4jXB4/QSVlqGS0gBkPhazVNGj8DIvX8O1d8CQQDYrGCcNu2F4eu4bneW
+oaxxQnm5H1TJ2PEZq/iRRjlX5Lq38L58H63wsy0e3cs8lshG2KFBIsF4ha3+8St1
+QH71AkEAmULhqu2X93ujMI9VL4yMm+lfNe5ZvLRkEoMHJNAPr2nSu2VCi7Tq4stq
+s8YsX8bDOQBm1PxBuTFQV6GApfCLjwJAYC9dj9teY9Gf17bKRcctivXMnV6IQDab
+CR9rb+oxqI/0R5WKqgVSLQkNXaduAk6ZR8IBC65HHp6RWBxtg1aHRQJBAMlPLK4j
+ZQIpc5pF6/sjWg96glxpuc9+hJCubrTDL70LvZ2P3iirRkZzDMd6UB6BbXj8Ngmn
+ULJJdOBgnrpSj1c=
+-----END PRIVATE KEY-----
+''';
+
+/// The same private key encrypted (`BEGIN ENCRYPTED PRIVATE KEY`).
+const String _encrypted = '''
+-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIIC3TBXBgkqhkiG9w0BBQ0wSjApBgkqhkiG9w0BBQwwHAQI0ZxaKu9iiCcCAggA
+MAwGCCqGSIb3DQIJBQAwHQYJYIZIAWUDBAECBBD5ZkXufCcYEv813BJd2smuBIIC
+gMwE8TmBADDAq3sNtKUbxwSqueBarTjLC7js5p18V0rDf/X+rR9Hp9Ru8lKtn+Qx
+/GhIcl/S9yUtTZyUaQP3IvS50da53rhTS8lQGDqd/dr41lG2j6jthF2jobVc7xjr
+3pVnWWApGcrIIbywDcdZw0vRwJWXSsfER+AxgCsMhOGG0r7PMn2T2Rb9HdNKfwFm
+NzuJGt2rtpdDLhjL8Ljbt9rxDdoUM3EW3OZJu65neeF9K4+0NAskxXPAGVn5v9ia
+KNU4ivlGLLAScvzjLUfhqQK7vy0+LnNASWHeF6y8WfKzCGGAUcHr1Oh05tet+ezi
+JoiGghRrMsgVxMtUWMQjvsvg9MTOxQdgf9eKYtoC+YHgmkRy0JflwgryU3tJfkFB
+aWUD+6r+ZMaXFhdXSZQRuB1idK80DS2IY9tIyBc0SNW29df+aCE97FDW4m6vIaH5
+dBlPYDPI5oaiED2aYxnbsoD5MZh+8VEfIAuHAO04AI5JCAIMgAuLpeIC7Ef2HzSp
+8jHfC3Xc+a4mjcxsMZ5teQT1tnUuktwfyvsaRBT2OttmCu7Jd2LdHn6rkBGNKHZa
+XYfUKL1KKoG+knI9j/JPUJJbXHVhunErkCO8FbQAnc6hwWRwCiN9pIfnAFA/H10m
+QziTZ+MJCHF2pDXJWYAvlHwJINmZEfv9Je/Rc75U66/LQ+h/pokGmrBz1FM2qMHG
+pEWT3e6l5GAX2T2rg64o1ZD1cRmN/lbaTiczZCsMG95uXntGgV2EzppOHjEwrbiJ
+FxyhO7uw+bJGz2uScSD3oa7hdA0uicu6ljpiTSTG66aFIPUMTCTUOE9CiAxJRbdT
+CpedlqdbVaWU7G6NpgBFiKk=
+-----END ENCRYPTED PRIVATE KEY-----
+''';
+
+/// A certificate for that key (`BEGIN CERTIFICATE`), which holds a public
+/// key but is not one.
+const String _certificate = '''
+-----BEGIN CERTIFICATE-----
+MIIB9jCCAV+gAwIBAgIUJDj79gMSThJBXcsLUnKlgpQT3fYwDQYJKoZIhvcNAQEL
+BQAwDTELMAkGA1UEAwwCZGIwHhcNMjYxMjIwMTUzNDE1WhcNMjYxMjIxMTUzNDE1
+WjANMQswCQYDVQQDDAJkYjCBnzANBgkqhkiG9w0BAQEFAAOBjQAwgYkCgYEAud+K
+iYRHwjrRiE6viLR28vGCjjn8S/RQWhIn8Y7x/1VqqqG9fO3t+yFWgmsALTw50VS/
+sG4V1kN1NW6MbjdnXWaU2CzsOXTjx+qgS3t0VJ+CatazUj2/0kEXrIRmogILpzaw
+OZUkaD+wNKdo1vjFnN3mRRm2JlHFddXIzUk2cGsCAwEAAaNTMFEwHQYDVR0OBBYE
+FFsP2VKM5zqBFA4kAO7sLw1P0qPsMB8GA1UdIwQYMBaAFFsP2VKM5zqBFA4kAO7s
+Lw1P0qPsMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADgYEAJgJvmshm
+T67GZlCVOHU1DOsTVn3jc2b80ghG/BvXiWjU1dJef6oeBDi5vdvcAuC4AGYtC+S9
+wPlP2MV0bQ4Wagbcw+h/z38GF58/QkoOAKye2gyLXuTffTXQbqa6PLTO9Q2TXvLJ
+9kbdGhlh9F3sOEhrZiV0a7kT2CFIhP7yAZk=
+-----END CERTIFICATE-----
+''';
+
 /// #853: the server's RSA public key pinned for MySQL without TLS
 /// (`DB_MYSQL_SERVER_PUBLIC_KEY`), and key retrieval turned off
 /// (`DB_MYSQL_PUBLIC_KEY_RETRIEVAL`).
@@ -130,11 +200,49 @@ void main() {
         DatabaseConfig.serverPublicKeyOption(path, connection: 'mysql');
 
     test('gives the PEM of an RSA public key, in either form', () {
-      expect(of(file('spki.pem', _spki)), _spki);
-      expect(of(file('pkcs1.pem', _pkcs1)), _pkcs1);
-      expect(of(' ${file('padded.pem', _spki)} '), _spki);
+      expect(of(file('spki.pem', _spki)), _spki.trim());
+      expect(of(file('pkcs1.pem', _pkcs1)), _pkcs1.trim());
+      expect(of(' ${file('padded.pem', _spki)} '), _spki.trim());
+      expect(
+        of(file('crlf.pem', _spki.replaceAll('\n', '\r\n'))),
+        _spki.replaceAll('\n', '\r\n').trim(),
+      );
       expect(of(null), isNull);
       expect(of('  '), isNull);
+    });
+
+    test('gives the key block alone: text around it, or a second block, '
+        'stays out of what the client parses', () {
+      expect(
+        of(file('text.pem', 'Server key of db-1:\n${_spki}copied today\n')),
+        _spki.trim(),
+      );
+      expect(of(file('two.pem', '$_spki$_second')), _spki.trim());
+      expect(of(file('two.pem', '$_second\n$_pkcs1')), _second.trim());
+      expect(
+        of(file('cert-first.pem', '$_certificate$_spki')),
+        _spki.trim(),
+        reason: 'the certificate is not a public key block',
+      );
+    });
+
+    test('refuses a file that is not text (binary, DER, encrypted)', () {
+      final path = p.join(dir.path, 'binary.pem');
+      File(path).writeAsBytesSync([0xff, 0xfe, 0x30]);
+      expect(
+        () => of(path),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('DB_MYSQL_SERVER_PUBLIC_KEY'),
+              contains(path),
+              contains('not an RSA public key in PEM (the file is not text)'),
+            ),
+          ),
+        ),
+      );
     });
 
     test('refuses a file it cannot read, or one that holds no RSA public '
@@ -148,8 +256,9 @@ void main() {
           'garbage.pem',
           '-----BEGIN PUBLIC KEY-----\n!!!\n-----END PUBLIC KEY-----\n',
         ): 'not an RSA public key',
-        file('private.pem', _spki.replaceAll('PUBLIC KEY', 'PRIVATE KEY')):
-            'not an RSA public key',
+        file('private.pem', _private): 'not an RSA public key',
+        file('encrypted.pem', _encrypted): 'not an RSA public key',
+        file('certificate.pem', _certificate): 'not an RSA public key',
         file('cut.pem', _spki.substring(0, _spki.length ~/ 2)):
             'not an RSA public key',
       };
@@ -195,7 +304,8 @@ void main() {
 
     List<int> seq(List<List<int>> children) =>
         der(0x30, [for (final c in children) ...c]);
-    final modulus = der(0x02, [0x00, 0xc5, ...List.filled(30, 0x5a), 0x01]);
+    // 1024 bits, the shortest the client has room for the password in.
+    final modulus = der(0x02, [0x00, 0xc5, ...List.filled(126, 0x5a), 0x01]);
     final exponent = der(0x02, [0x01, 0x00, 0x01]);
     final rsaOid = der(0x06, [
       0x2a,
@@ -231,6 +341,25 @@ void main() {
     test('a key built by hand passes, in either form', () {
       expect(of(pem(pkcs1, label: 'RSA PUBLIC KEY')), isNotNull);
       expect(of(pem(spki(rsaOid, pkcs1))), isNotNull);
+      // The longest modulus the client takes: 16384 bits.
+      final longest = der(0x02, [0x00, 0xc5, ...List.filled(2046, 0x5a), 0x01]);
+      expect(
+        of(pem(seq([longest, exponent]), label: 'RSA PUBLIC KEY')),
+        isNotNull,
+      );
+      expect(
+        of(
+          pem(
+            seq([
+              modulus,
+              der(0x02, [0x03]),
+            ]),
+            label: 'RSA PUBLIC KEY',
+          ),
+        ),
+        isNotNull,
+        reason: 'the smallest exponent the client takes',
+      );
     });
 
     test('a malformed key is refused', () {
@@ -249,14 +378,14 @@ void main() {
         'one integer': pem(seq([modulus]), label: 'RSA PUBLIC KEY'),
         'an even modulus': pem(
           seq([
-            der(0x02, [0x00, 0xc5, 0x02]),
+            der(0x02, [0x00, 0xc5, ...List.filled(126, 0x5a), 0x02]),
             exponent,
           ]),
           label: 'RSA PUBLIC KEY',
         ),
         'a negative modulus': pem(
           seq([
-            der(0x02, [0xc5, 0x01]),
+            der(0x02, [0xc5, ...List.filled(126, 0x5a), 0x01]),
             exponent,
           ]),
           label: 'RSA PUBLIC KEY',
@@ -264,7 +393,7 @@ void main() {
         'an even exponent': pem(
           seq([
             modulus,
-            der(0x02, [0x02]),
+            der(0x02, [0x01, 0x00, 0x00]),
           ]),
           label: 'RSA PUBLIC KEY',
         ),
@@ -292,6 +421,70 @@ void main() {
           pkcs1,
           label: 'RSA PUBLIC KEY',
           end: 'PUBLIC KEY',
+        ),
+        // The MySQL client's own rules (caching_sha2_auth.dart), so that a
+        // key passing the boot check also works at the first cold login.
+        'algorithm parameters cut short': pem(
+          seq([
+            seq([
+              rsaOid,
+              [0x05, 0x02],
+            ]),
+            der(0x03, [0, ...pkcs1]),
+          ]),
+        ),
+        'an indefinite length': pem([
+          0x30,
+          0x80,
+          ...pkcs1.sublist(3),
+          0,
+          0,
+        ], label: 'RSA PUBLIC KEY'),
+        'a long length below 0x80': pem(
+          seq([
+            modulus,
+            [0x02, 0x81, 0x03, 0x01, 0x00, 0x01],
+          ]),
+          label: 'RSA PUBLIC KEY',
+        ),
+        'a long length with a leading zero': pem(
+          seq([
+            [0x02, 0x82, 0x00, ...modulus.sublist(2)],
+            exponent,
+          ]),
+          label: 'RSA PUBLIC KEY',
+        ),
+        'an integer with a needless leading zero': pem(
+          seq([
+            modulus,
+            der(0x02, [0x00, 0x01, 0x00, 0x01]),
+          ]),
+          label: 'RSA PUBLIC KEY',
+        ),
+        'an exponent of 1': pem(
+          seq([
+            modulus,
+            der(0x02, [0x01]),
+          ]),
+          label: 'RSA PUBLIC KEY',
+        ),
+        'an exponent as large as the modulus': pem(
+          seq([modulus, modulus]),
+          label: 'RSA PUBLIC KEY',
+        ),
+        'a modulus of 1023 bits': pem(
+          seq([
+            der(0x02, [0x7f, ...List.filled(126, 0x5a), 0x01]),
+            exponent,
+          ]),
+          label: 'RSA PUBLIC KEY',
+        ),
+        'a modulus of 16392 bits': pem(
+          seq([
+            der(0x02, [0x00, 0xc5, ...List.filled(2047, 0x5a), 0x01]),
+            exponent,
+          ]),
+          label: 'RSA PUBLIC KEY',
         ),
         'base64 that is not':
             '-----BEGIN PUBLIC KEY-----\nA===\n'

@@ -1,3 +1,4 @@
+import 'dart:convert' show utf8;
 import 'dart:io' show File, FileSystemException;
 
 import 'package:path/path.dart' as p;
@@ -362,12 +363,15 @@ final class DatabaseConfig implements ConfigSection {
   /// (`DB_MYSQL_SERVER_PUBLIC_KEY`, or `server_public_key` in `DB_URL`):
   /// the path of a PEM file with the server's RSA public key, as PDO's
   /// `MYSQL_ATTR_SERVER_PUBLIC_KEY` and the `mysql` client's
-  /// `--server-public-key-path`. Gives the file's text; null when it is
-  /// not set (null, empty or blank).
+  /// `--server-public-key-path`. Gives the key's PEM block alone, from its
+  /// `BEGIN` line to its `END` line (the first block, without the text
+  /// around it); null when it is not set (null, empty or blank).
   ///
   /// A file that cannot be read, or that holds no RSA public key in PEM
   /// (`BEGIN PUBLIC KEY`, as the server's `public_key.pem`, or
-  /// `BEGIN RSA PUBLIC KEY`), is a [ConfigException] naming [connection]
+  /// `BEGIN RSA PUBLIC KEY`) that the MySQL client can encrypt with (an
+  /// odd modulus of 1024 to 16384 bits, an odd exponent from 3, strict
+  /// DER), is a [ConfigException] naming [connection]
   /// and the file: [check] reports it at boot for the default connection,
   /// and the driver throws it when it is made for any other.
   static String? serverPublicKeyOption(
@@ -379,24 +383,32 @@ final class DatabaseConfig implements ConfigSection {
       return null;
     }
     const setting = 'DB_MYSQL_SERVER_PUBLIC_KEY';
-    final String pem;
+    String notAKey(String problem) =>
+        '$setting (server_public_key of connection [$connection]) "$file" '
+        'is not an RSA public key in PEM ($problem); give the server\'s '
+        'public_key.pem (SHOW STATUS LIKE \'Caching_sha2_password_rsa_'
+        'public_key\').';
+    final List<int> bytes;
     try {
-      pem = File(file).readAsStringSync();
+      bytes = File(file).readAsBytesSync();
     } on FileSystemException catch (error) {
       throw ConfigException(
         '$setting (server_public_key of connection [$connection]) "$file" '
         'cannot be read: ${error.osError?.message ?? error.message}.',
       );
     }
-    if (rsaPublicKeyProblem(pem) case final problem?) {
-      throw ConfigException(
-        '$setting (server_public_key of connection [$connection]) "$file" '
-        'is not an RSA public key in PEM ($problem); give the server\'s '
-        'public_key.pem (SHOW STATUS LIKE \'Caching_sha2_password_rsa_'
-        'public_key\').',
-      );
+    final String pem;
+    try {
+      pem = utf8.decode(bytes);
+    } on FormatException {
+      // Binary, a DER file or an encrypted one: not UTF-8 text.
+      throw ConfigException(notAKey('the file is not text'));
     }
-    return pem;
+    final key = rsaPublicKey(pem);
+    if (key.block case final block?) {
+      return block;
+    }
+    throw ConfigException(notAKey(key.problem!));
   }
 
   /// The `public_key_retrieval` option of a MySQL connection

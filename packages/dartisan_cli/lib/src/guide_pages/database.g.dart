@@ -431,11 +431,17 @@ DB_MYSQL_SERVER_PUBLIC_KEY=/etc/mysql/server-public-key.pem
 | `DB_MYSQL_SERVER_PUBLIC_KEY` | `?server_public_key=` | a PEM file with the server's RSA public key (`BEGIN PUBLIC KEY` or `BEGIN RSA PUBLIC KEY`), as PDO's `MYSQL_ATTR_SERVER_PUBLIC_KEY` and the `mysql` client's `--server-public-key-path`. The key is then never asked of the server |
 | `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` | `?public_key_retrieval=` | `false` never asks the server for its key; `true` allows it. Unset: allowed unless a key is pinned, as before |
 
-A file that cannot be read or holds no RSA public key, and a retrieval
-value that is not a boolean, are reported at boot for the default
-connection (`dartisan doctor` too), and when another connection is first
-used. The key covers `caching_sha2_password` only: the driver does not
-implement `sha256_password`. Over TLS the password goes through TLS and the
+Only the first key block of the file is used, without the text around
+it. A file that cannot be read or holds no RSA public key the client can
+encrypt with (an odd modulus of 1024 to 16384 bits, an odd exponent from
+3, strict DER), and a retrieval value that is not a boolean, are reported
+at boot for the default connection (`dartisan doctor` too), and when
+another connection is first used. The key covers `caching_sha2_password`
+only: the driver does not implement `sha256_password`, and refuses a
+switch to it or to `mysql_clear_password`. A pinned key does not stop a
+server, or someone posing as one, from switching the login to
+`mysql_native_password`, which sends a hash of the password that can be
+attacked offline: TLS with `verify-full` is the full protection. Over TLS the password goes through TLS and the
 key is not used. With retrieval off and no key, a login that needs the full
 password fails with `Auth plugin caching_sha2_password requires TLS, a
 pinned serverPublicKey, or allowPublicKeyRetrieval: true`. MariaDB does

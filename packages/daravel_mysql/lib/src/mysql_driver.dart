@@ -345,8 +345,12 @@ final class MySqlDriver
   /// an active attacker could hand over their own and read the password.
   ///
   /// It covers `caching_sha2_password` only, MySQL 8's default: the client
-  /// does not implement `sha256_password`. Over TLS the password goes
-  /// through the TLS connection and the key is not used.
+  /// does not implement `sha256_password`, and refuses a switch to it or to
+  /// `mysql_clear_password`. It does not stop a switch to
+  /// `mysql_native_password`, which sends a hash of the password that can
+  /// be attacked offline: TLS with `verify-full` is the full protection.
+  /// Over TLS the password goes through the TLS connection and the key is
+  /// not used.
   final String? serverPublicKey;
 
   /// Over a connection without TLS, whether the client may ask the server

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:4aa723ea8d5e -->
+    r"""<!-- source: database.md sha256:1452143edee2 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -453,11 +453,18 @@ DB_MYSQL_SERVER_PUBLIC_KEY=/etc/mysql/server-public-key.pem
 | `DB_MYSQL_SERVER_PUBLIC_KEY` | `?server_public_key=` | file PEM berisi RSA public key server (`BEGIN PUBLIC KEY` atau `BEGIN RSA PUBLIC KEY`), seperti `MYSQL_ATTR_SERVER_PUBLIC_KEY` di PDO dan `--server-public-key-path` di client `mysql`. Key tidak pernah lagi diminta dari server |
 | `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` | `?public_key_retrieval=` | `false` tidak pernah meminta key dari server; `true` mengizinkannya. Tidak diisi: diizinkan kecuali ada key yang di-pin, seperti sebelumnya |
 
-File yang tidak bisa dibaca atau tidak berisi RSA public key, dan nilai
-retrieval yang bukan boolean, dilaporkan saat boot untuk koneksi default
-(juga oleh `dartisan doctor`), dan saat koneksi lain pertama kali dipakai.
-Key ini hanya berlaku untuk `caching_sha2_password`: driver tidak
-mengimplementasikan `sha256_password`. Lewat TLS, password dikirim lewat
+Hanya blok key pertama di file yang dipakai, tanpa teks di sekitarnya.
+File yang tidak bisa dibaca atau tidak berisi RSA public key yang bisa
+dipakai client untuk mengenkripsi (modulus ganjil 1024 sampai 16384 bit,
+exponent ganjil mulai 3, DER yang ketat), dan nilai retrieval yang bukan
+boolean, dilaporkan saat boot untuk koneksi default (juga oleh `dartisan
+doctor`), dan saat koneksi lain pertama kali dipakai. Key ini hanya
+berlaku untuk `caching_sha2_password`: driver tidak mengimplementasikan
+`sha256_password`, dan menolak peralihan ke plugin itu atau ke
+`mysql_clear_password`. Key yang dipin tidak mencegah server, atau pihak
+yang menyamar sebagai server, mengalihkan login ke
+`mysql_native_password`, yang mengirim hash password yang bisa diserang
+secara offline: TLS dengan `verify-full` adalah perlindungan penuh. Lewat TLS, password dikirim lewat
 TLS dan key tidak dipakai. Dengan retrieval dimatikan dan tanpa key, login
 yang memerlukan password lengkap gagal dengan `Auth plugin
 caching_sha2_password requires TLS, a pinned serverPublicKey, or

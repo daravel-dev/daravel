@@ -59,7 +59,10 @@ void main() {
     bool retrieves(Map<String, Object?> options) =>
         driver(options).retrievesServerPublicKey;
 
-    expect(driver({'server_public_key': key}).serverPublicKey, _otherKey);
+    expect(
+      driver({'server_public_key': key}).serverPublicKey,
+      _otherKey.trim(),
+    );
     expect(driver({}).serverPublicKey, isNull);
     expect(driver({}).allowPublicKeyRetrieval, isNull);
     // Without TLS: asked of the server unless a key is pinned or it is off.
@@ -197,7 +200,12 @@ void main() {
       }
       await expectLater(
         cold({'server_public_key': file('other.pem', _otherKey)}),
-        throwsA(anything),
+        throwsA(
+          predicate(
+            (Object e) => '$e'.contains('Access denied'),
+            "the server's refusal (1045): it could not decrypt the password",
+          ),
+        ),
       );
     });
 
