@@ -87,6 +87,7 @@ const _fields = [
   'relations',
   'rows',
   'held',
+  'read',
   'error',
 ];
 
@@ -144,103 +145,222 @@ const _replicateDeletedAt =
 const _replicateRelations =
     'Laravel\'s replicate() copies the loaded relations; Daravel\'s does '
     'not';
+const _stampHeld =
+    'Daravel holds the DateTime it stamps on created_at, updated_at and '
+    'deleted_at, and a DateTime set on a column without a date cast, until '
+    'the row is read again; Laravel holds the text Y-m-d H:i:s. The same '
+    'instant set in the other form is then dirty in Daravel and not in '
+    'Laravel, and a dirty updated_at is not stamped by the next save '
+    '(timestamps-same-instant). The DateTime also shows in '
+    'increment-timestamps and timestamps-insert-null-created-at';
+const _castSaved =
+    'Daravel writes what the cast gives to the row (the integer 7, the '
+    'decimal "1.50", a date cast as Y-m-d); Laravel writes the value as '
+    'given ("7", "1.5") and a date cast as Y-m-d H:i:s';
+const _incrementDecimal =
+    'Daravel\'s increment() needs the column to read as a number and throws '
+    'for the String a Cast.decimalString gives ("1.50"); PHP adds to the '
+    'decimal text (2.5)';
+const _jsonPlainString =
+    'Laravel JSON-encodes a string set on a json cast ("hello" is stored as '
+    '"\\"hello\\"") and reads the string back; Daravel stores a string as '
+    'the JSON text it is, so text that is not JSON is stored as it is and '
+    'reading it throws, which ends the scenario';
 
-Map<String, String> _differ(String id, String reason, List<String> fields) => {
-  for (final field in fields) '$id:$field': reason,
+/// The cells `id:field:index` of [fields] in the observations [at].
+Map<String, String> _differ(
+  String id,
+  String reason,
+  List<String> fields,
+  List<int> at,
+) => {
+  for (final index in at)
+    for (final field in fields) '$id:$field:$index': reason,
 };
 
 const _dirtiness = ['dirty', 'isDirty', 'dirtyKeys'];
 
-/// The fields where Daravel differs from Laravel, `scenario:field`, each
-/// with the reason; `fixtures/daravel_model_dirty.json` holds what Daravel
-/// answers for them.
+/// The cells where Daravel differs from Laravel, `scenario:field:index`
+/// (the index of the observation), each with the reason;
+/// `fixtures/daravel_model_dirty.json` holds Laravel's and Daravel's answer
+/// for each. Issue #851 sorts these into what Daravel should align with
+/// Laravel and what it keeps by design.
 final knownDifferences = <String, String>{
-  ..._differ('uncast-numeric-string', _rawCompare, _dirtiness),
-  ..._differ('uncast-float-original', _rawCompare, _dirtiness),
-  ..._differ('int-cast', _castOnSet, ['attributes', 'dirty']),
-  ..._differ('int-cast-string-original', _castOnSet, ['attributes']),
-  ..._differ('int-cast-string-original', _rawCompare, _dirtiness),
-  ..._differ('float-cast', _castOnSet, ['attributes']),
-  ..._differ('float-cast', _rawCompare, _dirtiness),
-  ..._differ('float-cast-null-original', _castOnSet, ['attributes', 'dirty']),
-  ..._differ('float-cast-string-original', _rawCompare, _dirtiness),
-  ..._differ('decimal-cast', _castOnSet, ['attributes']),
-  ..._differ('decimal-cast-float-original', _rawCompare, _dirtiness),
-  ..._differ('boolean-cast', _castOnSet, ['attributes']),
-  ..._differ('boolean-cast', _rawCompare, _dirtiness),
-  ..._differ('boolean-cast-zero', _castOnSet, ['attributes']),
-  ..._differ('boolean-cast-zero', _rawCompare, _dirtiness),
-  ..._differ('array-cast-spacing', _rawCompare, _dirtiness),
-  ..._differ('array-cast-number-kind', _jsonZeroFraction, [
-    'attributes',
-    ..._dirtiness,
-  ]),
-  ..._differ('json-cast-list', _jsonString, ['attributes', ..._dirtiness]),
-  ..._differ('datetime-cast', _dateOffset, ['attributes', ..._dirtiness]),
-  ..._differ('datetime-cast-fraction-original', _rawCompare, _dirtiness),
-  ..._differ('datetime-cast-iso-original', _rawCompare, _dirtiness),
-  ..._differ('date-cast', _dateStorage, ['attributes', 'dirty']),
-  ..._differ('save-changes', _cleanSaveChanges, ['changes', 'wasChanged']),
-  ..._differ('save-insert', _insertChanges, ['changes', 'wasChanged']),
-  ..._differ('increment', _incrementChanges, ['changes']),
-  ..._differ('increment-string-value', _incrementText, [
-    'attributes',
-    'original',
-    ..._dirtiness,
-    'changes',
-    'wasChanged',
-    'exists',
-    'relations',
-    'rows',
-    'error',
-  ]),
-  ..._differ('increment-timestamps', _incrementStamp, [
-    'attributes',
-    'original',
-    'changes',
-  ]),
-  ..._differ('increment-not-saved', _incrementNotSaved, [
-    'attributes',
-    'original',
-    ..._dirtiness,
-    'rows',
-  ]),
-  ..._differ('timestamps-insert', _insertChanges, ['changes', 'wasChanged']),
-  ..._differ('timestamps-insert-null-created-at', _createdAtNull, [
-    'attributes',
-    'original',
-    'rows',
-  ]),
-  ..._differ('timestamps-insert-null-created-at', _insertChanges, [
-    'changes',
-    'wasChanged',
-  ]),
-  ..._differ('replicate', _replicateDeletedAt, [
-    'attributes',
-    'original',
-    'dirty',
-    'dirtyKeys',
-    'rows',
-  ]),
-  ..._differ('replicate', _insertChanges, ['changes', 'wasChanged']),
-  ..._differ('replicate', _replicateRelations, ['relations']),
-  ..._differ('key-change-increment', _incrementChanges, ['changes']),
+  ..._differ('uncast-numeric-string', _rawCompare, _dirtiness, [0]),
+  ..._differ('uncast-float-original', _rawCompare, _dirtiness, [0]),
+  ..._differ('int-cast', _castOnSet, ['attributes'], [0, 1, 2, 3]),
+  ..._differ('int-cast', _castOnSet, ['dirty'], [3]),
+  ..._differ('int-cast-string-original', _rawCompare, _dirtiness, [1, 2]),
+  ..._differ('int-cast-string-original', _castOnSet, ['attributes'], [2]),
+  ..._differ('float-cast', _castOnSet, ['attributes'], [0]),
+  ..._differ('float-cast', _rawCompare, _dirtiness, [1]),
+  ..._differ(
+    'float-cast-null-original',
+    _castOnSet,
+    ['attributes', 'dirty'],
+    [0],
+  ),
+  ..._differ('float-cast-string-original', _rawCompare, _dirtiness, [1]),
+  ..._differ('decimal-cast', _castOnSet, ['attributes'], [0, 1, 2]),
+  ..._differ('decimal-cast-float-original', _rawCompare, _dirtiness, [1]),
+  ..._differ('boolean-cast', _rawCompare, ['dirty'], [0, 1, 2, 4]),
+  ..._differ('boolean-cast', _rawCompare, ['isDirty', 'dirtyKeys'], [0, 1, 2]),
+  ..._differ('boolean-cast', _castOnSet, ['attributes'], [1, 2, 4]),
+  ..._differ('boolean-cast-zero', _rawCompare, _dirtiness, [0, 1, 2]),
+  ..._differ('boolean-cast-zero', _castOnSet, ['attributes'], [1, 2]),
+  ..._differ('array-cast-spacing', _rawCompare, _dirtiness, [1]),
+  ..._differ(
+    'array-cast-number-kind',
+    _jsonZeroFraction,
+    ['attributes', ..._dirtiness],
+    [1],
+  ),
+  ..._differ('json-cast-list', _jsonString, ['attributes', ..._dirtiness], [1]),
+  ..._differ('datetime-cast', _dateOffset, ['attributes', ..._dirtiness], [3]),
+  ..._differ('datetime-cast-fraction-original', _rawCompare, _dirtiness, [1]),
+  ..._differ('datetime-cast-iso-original', _rawCompare, _dirtiness, [0]),
+  ..._differ('date-cast', _dateStorage, ['attributes'], [0, 1, 2, 3]),
+  ..._differ('date-cast', _dateStorage, ['dirty'], [3]),
+  ..._differ(
+    'save-changes',
+    _cleanSaveChanges,
+    ['changes', 'wasChanged'],
+    [1, 3],
+  ),
+  ..._differ('save-insert', _insertChanges, ['changes', 'wasChanged'], [0]),
+  ..._differ('increment', _incrementChanges, ['changes'], [0]),
+  ..._differ(
+    'increment-string-value',
+    _incrementText,
+    [
+      'attributes',
+      'original',
+      ..._dirtiness,
+      'changes',
+      'wasChanged',
+      'exists',
+      'relations',
+      'rows',
+      'error',
+    ],
+    [0],
+  ),
+  ..._differ(
+    'increment-timestamps',
+    _incrementStamp,
+    ['attributes', 'original', 'changes'],
+    [0],
+  ),
+  ..._differ(
+    'increment-not-saved',
+    _incrementNotSaved,
+    ['attributes', 'original', ..._dirtiness, 'rows'],
+    [0],
+  ),
+  ..._differ('touch', _stampHeld, ['attributes', 'original', 'changes'], [0]),
+  ..._differ(
+    'timestamps-update',
+    _stampHeld,
+    ['attributes', 'original', 'changes'],
+    [0],
+  ),
+  ..._differ('timestamps-insert', _stampHeld, ['attributes', 'original'], [0]),
+  ..._differ(
+    'timestamps-insert',
+    _insertChanges,
+    ['changes', 'wasChanged'],
+    [0],
+  ),
+  ..._differ(
+    'timestamps-insert-null-created-at',
+    _createdAtNull,
+    ['attributes', 'original', 'rows'],
+    [0],
+  ),
+  ..._differ(
+    'timestamps-insert-null-created-at',
+    _insertChanges,
+    ['changes', 'wasChanged'],
+    [0],
+  ),
+  ..._differ('replicate', _replicateDeletedAt, ['attributes'], [0, 1]),
+  ..._differ('replicate', _replicateDeletedAt, ['original', 'rows'], [1]),
+  ..._differ('replicate', _replicateDeletedAt, ['dirty', 'dirtyKeys'], [0]),
+  ..._differ('replicate', _replicateRelations, ['relations'], [0, 1]),
+  ..._differ('replicate', _insertChanges, ['changes', 'wasChanged'], [1]),
+  ..._differ('key-change-increment', _incrementChanges, ['changes'], [0]),
+  ..._differ('soft-delete', _stampHeld, ['attributes', 'original'], [0]),
+  ..._differ(
+    'cast-save',
+    _castSaved,
+    ['attributes', 'original', 'rows'],
+    [0, 1],
+  ),
+  ..._differ('cast-save', _castSaved, ['changes'], [0]),
+  ..._differ(
+    'increment-decimal',
+    _incrementDecimal,
+    [
+      'attributes',
+      'original',
+      ..._dirtiness,
+      'changes',
+      'wasChanged',
+      'exists',
+      'relations',
+      'rows',
+      'error',
+    ],
+    [0],
+  ),
+  ..._differ(
+    'json-cast-plain-string',
+    _jsonPlainString,
+    ['attributes'],
+    [0, 1, 3],
+  ),
+  ..._differ(
+    'json-cast-plain-string',
+    _jsonPlainString,
+    ['original', 'changes', 'rows'],
+    [1, 3],
+  ),
+  ..._differ('json-cast-plain-string', _jsonPlainString, ['dirty'], [0, 3]),
+  ..._differ(
+    'json-cast-plain-string',
+    _jsonPlainString,
+    ['isDirty', 'dirtyKeys', 'wasChanged', 'exists', 'relations', 'held'],
+    [3],
+  ),
+  ..._differ(
+    'json-cast-plain-string',
+    _jsonPlainString,
+    ['read', 'error'],
+    [2, 3],
+  ),
+  ..._differ('timestamps-same-instant', _stampHeld, ['attributes'], [1, 2]),
+  ..._differ('timestamps-same-instant', _stampHeld, ['original'], [0, 2]),
+  ..._differ('timestamps-same-instant', _stampHeld, _dirtiness, [0, 1]),
+  ..._differ('timestamps-same-instant', _stampHeld, ['changes'], [0, 1, 2]),
+  ..._differ('timestamps-same-instant', _stampHeld, ['rows'], [2]),
 };
 
 /// Eloquent's dirty and original state against Daravel's: each scenario
 /// of `fixtures/laravel_model_dirty.json` is a list of steps on a model and
-/// what Laravel 12.77.0 reports after some of them (getAttributes(),
+/// what Laravel 13.48.0 reports at each `obs` step (getAttributes(),
 /// getRawOriginal(), getDirty(), isDirty() with and without a key,
 /// getChanges(), wasChanged(), exists, the relations, the table's rows),
-/// written by `tool/conformance/laravel_model_dirty.php`; Laravel 13.48.0
+/// written by `tool/conformance/laravel_model_dirty.php`; Laravel 12.77.0
 /// gives the same scenarios. Daravel has no cast getOriginal(key): the
 /// original is compared as stored, with getRawOriginal(). The test runs the
-/// same steps on Daravel, against SQLite in memory, and compares field by
-/// field: a map whatever its key order, a number with its kind (int or
-/// double), a date as `Y-m-d H:i:s` in UTC. A field either equals Laravel's
-/// or is one of [knownDifferences], whose Daravel answer is pinned. The
-/// test reads the files and needs no PHP; `DARAVEL_PIN_MODEL_DIRTY=1`
-/// writes the pinned answers again.
+/// same steps on Daravel, against SQLite in memory, and compares cell by
+/// cell, a cell being one field of one observation: a map whatever its key
+/// order, a number with its kind (int or double), a date object as
+/// `<date Y-m-d H:i:s>` in UTC. A cell either equals Laravel's or is one of
+/// [knownDifferences], whose Laravel and Daravel answers are both pinned,
+/// so a change on either side fails the test. The test reads the files and
+/// needs no PHP; `DARAVEL_PIN_MODEL_DIRTY=1` writes the pinned answers
+/// again, on a run of every scenario only.
 void main() {
   final golden = jsonDecode(
     File('$_fixtures/laravel_model_dirty.json').readAsStringSync(),
@@ -252,13 +372,14 @@ void main() {
       jsonDecode(pinnedFile.readAsStringSync()) as Map<String, Object?>;
   final repin = Platform.environment['DARAVEL_PIN_MODEL_DIRTY'] == '1';
   final repinned = <String, Object?>{};
+  final ran = <String>{};
 
   group('the golden', () {
-    test('is from Laravel 12, with every scenario', () {
-      expect(golden['laravel'], startsWith('12.'));
+    test('is from Laravel 13, with every scenario', () {
+      expect(golden['laravel'], startsWith('13.'));
       expect(golden['php'], isA<String>());
-      expect(scenarios, hasLength(52));
-      expect({for (final row in scenarios) row[0]}, hasLength(52));
+      expect(scenarios, hasLength(56));
+      expect({for (final row in scenarios) row[0]}, hasLength(56));
     });
 
     test('holds the scenarios of the generator, in order', () {
@@ -274,13 +395,17 @@ void main() {
       );
     });
 
-    test('the known differences are fields of it, each with a pinned '
+    test('the known differences are cells of it, each with a pinned '
         'answer', () {
-      final ids = {for (final row in scenarios) row[0]};
+      final observed = {
+        for (final row in scenarios) row[0]: (row[3]! as List<Object?>).length,
+      };
       for (final key in knownDifferences.keys) {
-        final [id, field] = key.split(':');
-        expect(ids, contains(id), reason: key);
+        final [id, field, index] = key.split(':');
+        expect(observed, contains(id), reason: key);
         expect(_fields, contains(field), reason: key);
+        // One past Laravel's last observation is Daravel's error.
+        expect(int.parse(index), lessThanOrEqualTo(observed[id]!), reason: key);
       }
       if (!repin) {
         expect(pinned.keys.toSet(), knownDifferences.keys.toSet());
@@ -297,11 +422,15 @@ void main() {
       expect(_same({'a': 1, 'b': 2}, {'b': 2, 'a': 1}), isTrue);
       expect(_same({'a': 1}, {'a': 1, 'b': null}), isFalse);
       expect(_same([1, 2], [2, 1]), isFalse);
-      expect(_plain(DateTime.utc(2026, 1, 2, 3, 4, 5)), '2026-01-02 03:04:05');
+      expect(
+        _plain(DateTime.utc(2026, 1, 2, 3, 4, 5)),
+        '<date 2026-01-02 03:04:05>',
+      );
       expect(
         _plain(DateTime.utc(2026, 1, 2, 3, 4, 5, 6)),
-        '2026-01-02 03:04:05.006000',
+        '<date 2026-01-02 03:04:05.006000>',
       );
+      expect(_same(_plain(DateTime.utc(2026)), '2026-01-01 00:00:00'), isFalse);
     });
   });
 
@@ -333,6 +462,14 @@ void main() {
 
     tearDownAll(() {
       if (repin) {
+        // A run filtered by --name or --plain-name would write a part.
+        if (ran.length != scenarios.length) {
+          throw StateError(
+            'DARAVEL_PIN_MODEL_DIRTY=1 ran ${ran.length} of '
+            '${scenarios.length} scenarios; the pinned answers are written '
+            'only by a run of all of them',
+          );
+        }
         final entries = repinned.entries.toList()
           ..sort((a, b) => a.key.compareTo(b.key));
         pinnedFile.writeAsStringSync(
@@ -345,45 +482,45 @@ void main() {
       final [id as String, kind as String, steps as List<Object?>, laravel] =
           scenario;
       test(id, () async {
+        ran.add(id);
         final daravel = await _run(db, _models[kind]!, steps.cast());
-        final expected = [
-          for (final observation in laravel! as List<Object?>)
-            {
-              for (final MapEntry(:key, :value)
-                  in (observation! as Map<String, Object?>).entries)
-                key: key == 'error' ? true : value,
-            },
-        ];
+        final expected = (laravel! as List<Object?>)
+            .cast<Map<String, Object?>>();
         final different = <String>[];
-        for (final field in _fields) {
-          List<Object?> of(List<Map<String, Object?>> observations) => [
-            for (final observation in observations) observation[field],
-          ];
-          final ours = of(daravel);
-          final theirs = expected.length == daravel.length
-              ? of(expected)
-              : [...of(expected), for (final _ in daravel) null];
-          final name = '$id:$field';
-          if (knownDifferences.containsKey(name)) {
-            repinned[name] = ours;
-            if (_same(ours, theirs)) {
+        final count = daravel.length > expected.length
+            ? daravel.length
+            : expected.length;
+        for (var index = 0; index < count; index++) {
+          for (final field in _fields) {
+            Object? at(List<Map<String, Object?>> observations) =>
+                index < observations.length
+                ? observations[index][field]
+                : _noObservation;
+            final ours = at(daravel);
+            final theirs = at(expected);
+            final name = '$id:$field:$index';
+            if (knownDifferences.containsKey(name)) {
+              final both = {'laravel': theirs, 'daravel': ours};
+              repinned[name] = both;
+              if (_same(ours, theirs)) {
+                different.add(
+                  '$name is listed as a known difference, but Daravel '
+                  'answers as Laravel does: ${jsonEncode(ours)}',
+                );
+              } else if (!repin && !_same(both, pinned[name])) {
+                different.add(
+                  '$name (a known difference):\n'
+                  '  pinned  ${jsonEncode(pinned[name])}\n'
+                  '  now     ${jsonEncode(both)}',
+                );
+              }
+            } else if (!_same(ours, theirs)) {
               different.add(
-                '$name is listed as a known difference, but Daravel answers '
-                'as Laravel does: ${jsonEncode(ours)}',
-              );
-            } else if (!repin && !_same(ours, pinned[name])) {
-              different.add(
-                '$name (a known difference):\n'
-                '  pinned  ${jsonEncode(pinned[name])}\n'
+                '$name:\n'
+                '  Laravel ${jsonEncode(theirs)}\n'
                 '  Daravel ${jsonEncode(ours)}',
               );
             }
-          } else if (!_same(ours, theirs)) {
-            different.add(
-              '$name:\n'
-              '  Laravel ${jsonEncode(theirs)}\n'
-              '  Daravel ${jsonEncode(ours)}',
-            );
           }
         }
         expect(different, isEmpty, reason: different.join('\n'));
@@ -452,6 +589,10 @@ Future<List<Map<String, Object?>>> _run(
           (value! as Map<String, Object?>)['changed'] = true;
         case 'hold':
           held = (model().attributes, model().original);
+        case 'get':
+          observations.add({
+            'read': _plain(model().getAttr<Object?>(step[1]! as String)),
+          });
         case 'clock':
           Clock.fake(DateTime.parse('${step[1]}Z'));
         case 'obs':
@@ -461,8 +602,8 @@ Future<List<Map<String, Object?>>> _run(
       }
     } on TestFailure {
       rethrow;
-    } on Object {
-      observations.add({'error': true});
+    } on Object catch (error) {
+      observations.add({'error': '${error.runtimeType}'});
       break;
     }
   }
@@ -496,8 +637,12 @@ Future<Map<String, Object?>> _observe(
   };
 }
 
-/// [value] as the generator writes it: a date as `Y-m-d H:i:s` in UTC,
-/// with microseconds when it has them.
+/// What a cell holds when its side has no observation of that index.
+const _noObservation = '<no observation>';
+
+/// [value] as the generator writes it: a [DateTime] as `<date Y-m-d
+/// H:i:s>` in UTC, with microseconds when it has them, so that it differs
+/// from the text a column holds.
 Object? _plain(Object? value) => switch (value) {
   DateTime() => () {
     final utc = value.toUtc();
@@ -506,7 +651,9 @@ Object? _plain(Object? value) => switch (value) {
         '${'${utc.year}'.padLeft(4, '0')}-${two(utc.month)}-${two(utc.day)} '
         '${two(utc.hour)}:${two(utc.minute)}:${two(utc.second)}';
     final micros = utc.millisecond * 1000 + utc.microsecond;
-    return micros == 0 ? text : '$text.${'$micros'.padLeft(6, '0')}';
+    return micros == 0
+        ? '<date $text>'
+        : '<date $text.${'$micros'.padLeft(6, '0')}>';
   }(),
   Map() => {
     for (final entry in value.entries) '${entry.key}': _plain(entry.value),

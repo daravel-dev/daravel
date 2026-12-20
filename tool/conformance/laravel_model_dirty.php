@@ -7,15 +7,19 @@
 //
 //   php laravel_model_dirty.php <path to vendor/autoload.php> > laravel_model_dirty.json
 //
-// The golden is from Laravel 12.77.0; Laravel 13.48.0 writes the same
-// scenarios.
+// The golden is from Laravel 13.48.0 on PHP 8.3.6; Laravel 12.77.0 writes
+// the same scenarios. That PHP has no mbstring extension, which Laravel
+// requires: the mb_split shim below stands in for it, and every name it
+// splits is ASCII.
 //
 // No database driver is needed: the connection hands out a query builder
 // that keeps the rows in memory and runs only the queries these scenarios
 // make (find by key, insert, update, increment, delete). It stores a
 // value as the SQLite driver binds it (a date as `Y-m-d H:i:s`, a boolean
 // as 0 or 1) and gives it back as it was stored, as a SQLite column without
-// a declared type does. The Dart test creates its tables that way.
+// a declared type does. The Dart test creates its tables that way. PDO
+// binds a float as text, which this store does not copy, so a float
+// written to a row is an error.
 //
 // A scenario is [id, model, steps]. The models:
 // - `probe`: table `probes`, no timestamps, `$guarded = ['secret']`, casts
@@ -37,9 +41,11 @@
 // - ["readAndChange", key]: reads the cast value of key (an array) and
 //   changes the copy read, without setting it back;
 // - ["hold"]: keeps getAttributes() and getRawOriginal() as they are now;
+// - ["get", key]: reads the value of key, recorded as {"read": value};
 // - ["clock", "Y-m-d H:i:s"]: the time now, in UTC;
 // - ["obs"]: records the state (see observe()).
-// A step that throws records {"error": class} and ends its scenario.
+// A step that throws records {"error": "class: message"} and ends its
+// scenario.
 
 use Carbon\Carbon;
 use Illuminate\Database\Connection;
@@ -166,6 +172,9 @@ class MemoryBuilder extends QueryBuilder
         foreach ($this->connection->prepareBindings($values) as $key => $value) {
             if ($value instanceof Illuminate\Contracts\Database\Query\Expression) {
                 throw new RuntimeException('expression for '.$key);
+            }
+            if (is_float($value)) {
+                throw new RuntimeException('float for '.$key);
             }
             $out[$this->column($key)] = $value;
         }
@@ -378,16 +387,23 @@ $scenarios = [
     '["key-change-refresh","probe",[["row",{"name":"Ann"}],["row",{"name":"Cy"}],["find",1],["set","id",2],["refresh"],["obs"]]]',
     '["key-change-increment","probe",[["row",{"name":"Ann","hits":5}],["row",{"name":"Cy","hits":7}],["find",1],["set","id",2],["increment","hits",1,{}],["obs"]]]',
     '["soft-delete","soft",[["row",{"name":"Ann","created_at":"2025-01-01 00:00:00","updated_at":"2025-01-01 00:00:00"}],["find",1],["clock","2026-01-02 03:04:05"],["set","name","Bob"],["delete"],["obs"]]]',
+    // Cast values written to the row and read back, and the same instant
+    // set on a timestamp in the other form.
+    '["cast-save","probe",[["row",{"name":"Ann"}],["find",1],["set","count","7"],["set","amount","1.5"],["set","flag",true],["set","meta",{"a":1}],["setDate","seen_at","2026-01-02T03:04:05Z"],["setDate","day","2026-01-02T00:00:00Z"],["save"],["obs"],["find",1],["obs"]]]',
+    '["increment-decimal","probe",[["row",{"amount":"1.50"}],["find",1],["increment","amount",1,{}],["obs"]]]',
+    '["json-cast-plain-string","probe",[["row",{"doc":null}],["find",1],["set","doc","hello"],["obs"],["save"],["obs"],["get","doc"],["find",1],["get","doc"]]]',
+    '["timestamps-same-instant","stamp",[["row",{"name":"Ann","created_at":"2025-01-01 00:00:00","updated_at":"2025-01-01 00:00:00"}],["find",1],["clock","2026-01-02 03:04:05"],["set","name","Bob"],["save"],["set","updated_at","2026-01-02 03:04:05"],["obs"],["refresh"],["setDate","updated_at","2026-01-02T03:04:05Z"],["obs"],["clock","2026-01-03 00:00:00"],["set","name","Cy"],["save"],["obs"]]]',
 ];
 
-// A value as JSON: a date as `Y-m-d H:i:s` in UTC (with microseconds when
-// it has them), a map with its keys in order.
+// A value as JSON: a date object as `<date Y-m-d H:i:s>` in UTC (with
+// microseconds when it has them), so that it differs from the text a
+// column holds, a map with its keys in order.
 function plain(mixed $value): mixed
 {
     if ($value instanceof DateTimeInterface) {
         $utc = Carbon::instance($value)->utc();
 
-        return $utc->format((int) $utc->format('u') === 0 ? 'Y-m-d H:i:s' : 'Y-m-d H:i:s.u');
+        return '<date '.$utc->format((int) $utc->format('u') === 0 ? 'Y-m-d H:i:s' : 'Y-m-d H:i:s.u').'>';
     }
     if (is_array($value)) {
         return array_is_list($value) && $value !== [] ? array_map('plain', $value) : (object) array_map('plain', $value);
@@ -478,6 +494,8 @@ foreach ($scenarios as $written) {
                     $value['changed'] = true;
                     break;
                 case 'hold': $held = [$model->getAttributes(), $model->getRawOriginal()];
+                    break;
+                case 'get': $observations[] = ['read' => plain($model->{$step[1]})];
                     break;
                 case 'clock': Carbon::setTestNow(Carbon::parse($step[1], 'UTC'));
                     break;
