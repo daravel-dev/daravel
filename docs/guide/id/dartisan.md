@@ -1,4 +1,4 @@
-<!-- source: dartisan.md sha256:fa1951572edd -->
+<!-- source: dartisan.md sha256:3b396a020c4e -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -226,29 +226,49 @@ Command ini menambahkan server `daravel` ke `.mcp.json` (server lain
 dipertahankan; `--force` mengganti entri `daravel` yang sudah ada) dan
 menulis konvensi Daravel di antara penanda `<!-- daravel:guidelines -->` di
 `AGENTS.md`. Menjalankannya lagi setelah upgrade memperbarui bagian itu dan
-membiarkan sisa file. Claude Code membaca `.mcp.json` dari proyek; untuk
-mendaftarkan server secara manual:
+membiarkan sisa file.
+
+Server dijalankan lewat `tool/dartisan_mcp.dart`, launcher yang ditulis
+`mcp:install`. `dart run bin/dartisan.dart` mengompilasi seluruh CLI dan
+menjalankan build hook setiap kali start, yang di Windows bisa memakan
+beberapa menit, melewati batas waktu koneksi client MCP. Launcher hanya
+mengimpor `dart:io`. Launcher mem-build `bin/dartisan.dart` dengan
+`dart build cli` ke `.dart_tool/dartisan_mcp/` bila `pubspec.yaml`,
+`pubspec.lock`, atau file Dart di `bin`, `bootstrap`, `config`, `database`,
+`lib` atau `routes` berubah sejak build terakhir dimulai, lalu menjalankan
+`mcp:serve` dari binary itu: sekitar satu detik bila tidak ada perubahan.
+Dependency path di luar proyek tidak dipantau: setelah mengubahnya,
+jalankan `dart tool/dartisan_mcp.dart --build`. Folder yang tidak bisa
+dibaca launcher disebutkan di stderr, dan perubahan di dalamnya tidak
+memicu build; folder lain tetap memicunya. `mcp:install` langsung
+mengompilasinya sekali dan keluar dengan kode 1 bila build itu gagal
+(`--no-build` menyerahkan build ke start pertama). Build baru dihitung
+setelah lengkap; build yang gagal dihapus, dan launcher melayani dari
+build lengkap terakhir, atau dengan `dart run` bila belum ada (yang dicetak
+`dart run` sebelum server menjawab lalu masuk ke stderr). Dua client yang
+start bersamaan masing-masing mem-build ke foldernya sendiri, dan tidak
+ada yang menghapus build yang sedang dilayani yang lain. Entri yang masih berupa default `dart run` lama diganti, dan
+`--force` juga menulis ulang launcher yang sudah diubah.
+
+Claude Code membaca `.mcp.json` dari proyek; untuk mendaftarkan server
+secara manual:
 
 ```bash
-claude mcp add daravel -- dart run bin/dartisan.dart mcp:serve
+claude mcp add daravel -- dart tool/dartisan_mcp.dart
 ```
 
-Di Windows, `dart run` mengompilasi CLI setiap kali dimulai, yang bisa
-memakan beberapa menit di proyek yang lebih besar, lebih lama dari waktu
-tunggu client MCP. Bangun CLI sekali dan daftarkan binernya untuk mesin
-ini saja, agar tidak masuk ke `.mcp.json` yang dipakai bersama:
-
-```bash
-dart build cli -t bin/dartisan.dart -o build/mcp
-claude mcp add daravel --scope local -- "<project>/build/mcp/bundle/bin/dartisan.exe" mcp:serve
-```
-
-Biner melaporkan route dan model yang ada saat biner tersebut di-build:
-build ulang setelah dependency, route, atau model berubah. `dart build cli`
-menghapus folder keluarannya lebih dulu. Windows menolaknya selama client
-masih menjalankan biner itu. Jadi hentikan client-nya dulu, atau build ke
-folder baru dan daftarkan biner di folder itu. Pendaftaran lokal dengan
-nama yang sama dihapus lebih dulu: `claude mcp remove daravel --scope local`.
+Launcher paling berguna di Windows, karena di sana `dart run` bisa memakan
+beberapa menit. Setiap build masuk ke folder baru. Launcher dan server yang
+dijalankannya sama-sama memegang lock pada build itu: setelah server mulai
+melayani, build itu tetap ada selama server berjalan, juga bila launcher
+dimatikan. Launcher yang dimatikan saat server-nya masih start bisa
+kehilangan build itu oleh pembersihan dari build lain yang selesai saat
+itu. Build berikutnya yang berhasil menghapus build lama yang tidak dipegang
+server yang sedang berjalan, dan membiarkan yang lain untuk build
+sesudahnya. Ctrl+C
+menghentikan server (di Windows dengan mengakhirinya); client yang
+mengakhiri launcher dengan cara lain mengakhiri server saat client itu
+menutup input server.
 
 Entri `.mcp.json`, yang juga dibaca client MCP lain:
 
@@ -257,7 +277,7 @@ Entri `.mcp.json`, yang juga dibaca client MCP lain:
   "mcpServers": {
     "daravel": {
       "command": "dart",
-      "args": ["run", "bin/dartisan.dart", "mcp:serve"]
+      "args": ["tool/dartisan_mcp.dart"]
     }
   }
 }
@@ -283,8 +303,9 @@ di dalam container:
 
 Command ini juga menambahkan custom command `.ddev/commands/web/dartisan`
 bila belum ada, sehingga `ddev dartisan migrate` dan command lain juga
-berjalan di container. Entri yang masih berisi default host (`dart run ...`)
-diganti, karena tidak bisa berjalan di sana. Entri yang sudah Anda ubah
+berjalan di container. Entri yang masih berisi default host (launcher
+`dart tool/dartisan_mcp.dart`, atau `dart run ...` yang lama) diganti,
+karena tidak bisa berjalan di sana. Entri yang sudah Anda ubah
 dipertahankan. Setelah menambahkan DDEV ke proyek yang sudah ada, jalankan
 lagi `ddev dartisan mcp:install`. `dartisan new --mcp` berjalan sebelum DDEV
 dikonfigurasi, jadi yang ditulis adalah entri untuk host.

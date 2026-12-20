@@ -1389,11 +1389,14 @@ final class TestCommand extends Command<int> {
   ];
 
   /// The environment of the `dart test` process: [environment] without
-  /// [mcpRunCommandVariable].
+  /// [mcpRunCommandVariable] and [mcpBuildLockVariable], as from a
+  /// terminal.
   static Map<String, String> testEnvironment(Map<String, String> environment) =>
       {
         for (final MapEntry(:key, :value) in environment.entries)
-          if (key.toUpperCase() != mcpRunCommandVariable) key: value,
+          if (key.toUpperCase() != mcpRunCommandVariable &&
+              key.toUpperCase() != mcpBuildLockVariable)
+            key: value,
       };
 
   @override
