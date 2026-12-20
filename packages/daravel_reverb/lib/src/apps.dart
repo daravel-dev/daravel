@@ -68,10 +68,14 @@ abstract final class ReverbApps {
 /// (the table is not read at boot), each app's `max_message_size` below it.
 ///
 /// A row whose settings cannot work ([ReverbConfig.appFromMap] throws a
-/// [ConfigException]) is kept [ttl] as well, refused: [byKey] and [byId]
-/// throw that exception again without a query, which the Pusher server
-/// answers with Pusher's "application disabled" (4003, or 403 on the HTTP
-/// API), and [onRefused] is told once per read.
+/// [ConfigException], or a JSON column does not parse) is kept [ttl] as
+/// well, refused: [byKey] and [byId] throw a [BroadcastAppRefused] again
+/// without a query, which the Pusher server answers by closing the client
+/// with 4100 (it reconnects after a backoff) and the HTTP API with 403.
+/// [onRefused] is told each time the row is read: once per [ttl] in each
+/// isolate while clients keep coming, and once per lookup that was already
+/// reading. An error of the query itself (the connection missing, the
+/// database down) is thrown as it is and kept nowhere.
 final class DatabaseAppProvider implements BroadcastAppProvider {
   /// The provider reading [table] on [connection] of [database].
   DatabaseAppProvider(
@@ -111,7 +115,7 @@ final class DatabaseAppProvider implements BroadcastAppProvider {
 
   final Map<
     String,
-    ({BroadcastApp? app, ConfigException? refused, DateTime until})
+    ({BroadcastApp? app, BroadcastAppRefused? refused, DateTime until})
   >
   _cache = {};
 
@@ -149,7 +153,7 @@ final class DatabaseAppProvider implements BroadcastAppProvider {
         return app;
       },
       onError: (Object error, StackTrace stack) {
-        if (error is! ConfigException) {
+        if (error is! BroadcastAppRefused) {
           Error.throwWithStackTrace(error, stack);
         }
         _keep(cacheKey, (app: null, refused: error, until: now.add(ttl)), now);
@@ -166,7 +170,7 @@ final class DatabaseAppProvider implements BroadcastAppProvider {
   /// oldest (a map keeps insertion order; a key kept again moves last).
   void _keep(
     String key,
-    ({BroadcastApp? app, ConfigException? refused, DateTime until}) entry,
+    ({BroadcastApp? app, BroadcastAppRefused? refused, DateTime until}) entry,
     DateTime now,
   ) {
     _cache.remove(key);
@@ -187,16 +191,31 @@ final class DatabaseAppProvider implements BroadcastAppProvider {
     if (row == null) {
       return null;
     }
-    final entry = {
-      for (final MapEntry(:key, :value) in row.entries)
-        key:
-            (key == 'allowed_origins' || key == 'rate_limiting') &&
-                value is String &&
-                value.isNotEmpty
-            ? jsonDecode(value)
-            : value,
-    };
-    return ReverbConfig.appFromMap(entry, '$table row ${row['app_id']}');
+    // Only what the row holds is a refusal; the query's own errors (the
+    // connection missing, the database down) stay the server's.
+    final where = '$table row ${row['app_id']}';
+    try {
+      final entry = {
+        for (final MapEntry(:key, :value) in row.entries)
+          key:
+              (key == 'allowed_origins' || key == 'rate_limiting') &&
+                  value is String &&
+                  value.isNotEmpty
+              ? _json(value, '$where: "$key"')
+              : value,
+      };
+      return ReverbConfig.appFromMap(entry, where);
+    } on ConfigException catch (error) {
+      throw BroadcastAppRefused(error.message);
+    }
+  }
+
+  static Object? _json(String text, String what) {
+    try {
+      return jsonDecode(text);
+    } on FormatException catch (error) {
+      throw ConfigException('$what is not JSON: ${error.message}.');
+    }
   }
 }
 

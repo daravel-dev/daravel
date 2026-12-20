@@ -155,6 +155,9 @@ final class ReverbConfig implements ConfigSection {
       final value = switch (from[name]) {
         null => fallback,
         final int n => n,
+        // What PHP's json_encode writes for a float (60.0).
+        final double d when d.isFinite && d == d.truncateToDouble() =>
+          d.toInt(),
         final String s when int.tryParse(s.trim()) != null => int.parse(
           s.trim(),
         ),
@@ -203,13 +206,8 @@ final class ReverbConfig implements ConfigSection {
       } on FormatException {
         throw ConfigException('$where: "encryption_master_key" is not base64.');
       }
-      // As BroadcastConfig's REVERB_ENCRYPTION_MASTER_KEY_BASE64.
-      if (masterKey.length != 32) {
-        throw ConfigException(
-          '$where: "encryption_master_key" must be 32 bytes '
-          '(openssl rand -base64 32), not ${masterKey.length}.',
-        );
-      }
+      // Its length is a warning of [appIssues]: nothing reads the key of
+      // an application yet, so a key of another length used to work.
     }
     return BroadcastApp(
       id: text('app_id'),
@@ -360,14 +358,23 @@ final class ReverbConfig implements ConfigSection {
   }
 
   /// What is wrong with [app] ([where] names it): a secret under 32 bytes
-  /// (a warning: Laravel's `reverb:install` makes 20 characters), origin
-  /// patterns that are not host names.
+  /// (a warning: Laravel's `reverb:install` makes 20 characters), an
+  /// `encryption_master_key` that is not 32 bytes (a warning, as
+  /// `REVERB_ENCRYPTION_MASTER_KEY_BASE64` requires 32), origin patterns
+  /// that are not host names.
   static Iterable<ConfigIssue> appIssues(BroadcastApp app, String where) => [
     if (utf8.encode(app.secret).length < 32)
       ConfigIssue(
         ConfigIssueLevel.warning,
         '$where: its secret is shorter than 32 bytes; anyone who guesses '
         'it can sign broadcasts.',
+      ),
+    if (app.encryptionMasterKey case final key? when key.length != 32)
+      ConfigIssue(
+        ConfigIssueLevel.warning,
+        '$where: its encryption_master_key is ${key.length} bytes, not 32 '
+        '(openssl rand -base64 32), as REVERB_ENCRYPTION_MASTER_KEY_BASE64 '
+        'requires.',
       ),
     for (final origin in app.allowedOrigins)
       if (!_origin.hasMatch(origin))

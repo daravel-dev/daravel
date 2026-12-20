@@ -329,19 +329,27 @@ check refuses duplicate ids or keys and origins that are not host names,
 and warns of secrets under 32 bytes.
 
 Each entry or row is read with the rules Reverb's settings imply. Numbers
-are whole numbers, or their text (`"60"`); `max_message_size` and
-`activity_timeout` are at least 1; `max_connections` of 0 or less is no
-quota. `rate_limiting.enabled` is `true` or `false`, or what the
-environment's booleans accept (`1`, `0`, `"true"`, `"yes"`, `"on"`,
-`"false"`, `"no"`, `"off"`); when it is on, `max_attempts` and
-`decay_seconds` are at least 1. `encryption_master_key` is 32 bytes in
-base64 (`openssl rand -base64 32`). Reading an entry of `REVERB_APPS`
-that breaks a rule stops the boot with a `ConfigException` naming it. A
-`reverb_apps` row that breaks one is refused when it is read, logged once
-at `warning`, and kept refused for `REVERB_APPS_CACHE_TTL`, as a row is
-kept: its clients get `pusher:error` `4003` (application disabled) and are
-closed with `4003`, after which Pusher clients do not reconnect, and the
-HTTP API answers `403`.
+are whole numbers (`60`, or `60.0` as PHP writes a float), or their text
+(`"60"`); `max_message_size` and `activity_timeout` are at least 1;
+`max_connections` of 0 or less is no quota. `rate_limiting.enabled` is
+`true` or `false`, or what the environment's booleans accept (`1`, `0`,
+`"true"`, `"yes"`, `"on"`, `"false"`, `"no"`, `"off"`); when it is on,
+`max_attempts` and `decay_seconds` are at least 1. `encryption_master_key`
+is base64; the config check warns of one in `REVERB_APPS` that is not 32
+bytes (`openssl rand -base64 32`). Reading an entry of `REVERB_APPS` that
+breaks a rule stops the boot with a `ConfigException` naming it.
+
+A `reverb_apps` row that breaks a rule, or whose `allowed_origins` or
+`rate_limiting` is not JSON, is refused when it is read and kept refused
+for `REVERB_APPS_CACHE_TTL`, as a row is kept. The refusal is logged at
+`warning` each time the row is read: once per `REVERB_APPS_CACHE_TTL` in
+each isolate while its clients keep coming, and once more for each lookup
+already reading it. Its clients get `pusher:error` `4100` and are closed
+with `4100`, so they reconnect after a backoff and come back once the row
+is corrected; the HTTP API answers `403`. A fault of the database itself
+(its connection missing or down) is no refusal: the client is closed with
+`1011` and the call answered `500`, and the next one reads the table
+again.
 
 ## A separate WebSocket server
 

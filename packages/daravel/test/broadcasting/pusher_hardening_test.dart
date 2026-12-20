@@ -19,6 +19,7 @@ void main() {
   late _Recorder recorder;
   late PusherServer pusher;
   final lines = <String>[];
+  final handlerErrors = <Object>[];
 
   Future<void> serve(
     BroadcastConfig config, {
@@ -36,12 +37,22 @@ void main() {
     http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     http.listen((request) async {
       final socket = await WebSocketTransformer.upgrade(request);
-      unawaited(pusher.connect(socket, Request.fake(path: '/app/key'), 'key'));
+      // As the server's WebSocket handler: an error is logged and the
+      // socket closed with 1011.
+      unawaited(
+        pusher
+            .connect(socket, Request.fake(path: '/app/key'), 'key')
+            .catchError((Object error) {
+              handlerErrors.add(error);
+              return socket.close(1011);
+            }),
+      );
     });
   }
 
   setUp(() {
     lines.clear();
+    handlerErrors.clear();
     coordinator = createStandardCoordinator();
     broadcaster = Broadcaster(LocalCoordinatorChannel(coordinator));
   });
@@ -50,6 +61,23 @@ void main() {
     await http.close(force: true);
     await broadcaster.close();
   });
+
+  /// Connects, and waits for the server to close: the close code and the
+  /// frames it sent.
+  Future<(int?, List<Map<String, Object?>>)> connectAndEnd() async {
+    final socket = await WebSocket.connect(
+      'ws://127.0.0.1:${http.port}/app/key',
+    );
+    final frames = <Map<String, Object?>>[];
+    await socket
+        .listen(
+          (message) =>
+              frames.add(jsonDecode(message as String) as Map<String, Object?>),
+        )
+        .asFuture<void>();
+    await socket.close();
+    return (socket.closeCode, frames);
+  }
 
   Future<_Client> connect() async {
     final client = _Client(
@@ -130,25 +158,16 @@ void main() {
     await client.socket.close();
   });
 
-  test('an application whose settings are refused: the client gets 4003, '
-      'the HTTP API a 403, without a log line', () async {
-    final errors = <Object>[];
+  test('an application whose settings are refused: the client is closed with '
+      '4100, the HTTP API answers 403, and nothing is logged', () async {
     await serve(
       const BroadcastConfig(appId: '1', appKey: 'key', appSecret: 'secret'),
       apps: const _Refusing(),
     );
-    final socket = await WebSocket.connect(
-      'ws://127.0.0.1:${http.port}/app/key',
-    );
-    final frames = <Object?>[];
-    await socket.listen(frames.add, onError: errors.add).asFuture<void>();
-    await socket.close();
-    expect(socket.closeCode, 4003);
+    final (closeCode, frames) = await connectAndEnd();
+    expect(closeCode, 4100, reason: 'it reconnects after a backoff');
     expect(frames, hasLength(1));
-    expect(
-      _code(jsonDecode(frames.single! as String) as Map<String, Object?>),
-      4003,
-    );
+    expect(_code(frames.single), 4100);
     final response = await pusher.events(
       Request.fake(method: 'POST', path: '/apps/1/events', json: {}),
       '1',
@@ -158,7 +177,26 @@ void main() {
       utf8.decode(await response.bodyBytes()),
       contains('settings are refused'),
     );
-    expect(errors, isEmpty);
+    expect(handlerErrors, isEmpty);
+  });
+
+  test('a provider that fails otherwise (its database connection missing) is '
+      'an error of the server, not a refused application', () async {
+    await serve(
+      const BroadcastConfig(appId: '1', appKey: 'key', appSecret: 'secret'),
+      apps: const _Failing(),
+    );
+    final (closeCode, frames) = await connectAndEnd();
+    expect(closeCode, 1011);
+    expect(frames, isEmpty);
+    expect(handlerErrors, [isA<ConfigException>()]);
+    await expectLater(
+      pusher.events(
+        Request.fake(method: 'POST', path: '/apps/1/events', json: {}),
+        '1',
+      ),
+      throwsA(isA<ConfigException>()),
+    );
   });
 
   group('PusherFrameLog.mask', () {
@@ -269,11 +307,26 @@ final class _Refusing implements BroadcastAppProvider {
 
   @override
   BroadcastApp? byKey(String key) =>
-      throw const ConfigException('reverb_apps row 1: refused');
+      throw const BroadcastAppRefused('reverb_apps row 1: refused');
 
   @override
   BroadcastApp? byId(String id) =>
-      throw const ConfigException('reverb_apps row 1: refused');
+      throw const BroadcastAppRefused('reverb_apps row 1: refused');
+}
+
+/// Fails as a provider whose database connection is not configured does.
+final class _Failing implements BroadcastAppProvider {
+  const _Failing();
+
+  @override
+  Future<BroadcastApp?> byKey(String key) async => throw const ConfigException(
+    'Database connection [tenants] not configured.',
+  );
+
+  @override
+  Future<BroadcastApp?> byId(String id) async => throw const ConfigException(
+    'Database connection [tenants] not configured.',
+  );
 }
 
 final class _Recorder extends PusherObserver {

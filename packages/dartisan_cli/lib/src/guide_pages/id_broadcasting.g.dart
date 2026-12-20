@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/broadcasting.md`.
 const String pageIdBroadcasting =
-    r'''<!-- source: broadcasting.md sha256:b66000f114aa -->
+    r'''<!-- source: broadcasting.md sha256:55d83afa0008 -->
 # Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
@@ -345,20 +345,28 @@ konfigurasi menolak id atau key ganda dan origin yang bukan nama host, serta
 memperingatkan secret di bawah 32 byte.
 
 Setiap entri atau baris dibaca dengan aturan yang tersirat dari pengaturan
-Reverb. Angka berupa bilangan bulat, atau teksnya (`"60"`);
-`max_message_size` dan `activity_timeout` minimal 1; `max_connections`
-bernilai 0 atau kurang berarti tanpa kuota. `rate_limiting.enabled` bernilai
-`true` atau `false`, atau yang diterima boolean environment (`1`, `0`,
-`"true"`, `"yes"`, `"on"`, `"false"`, `"no"`, `"off"`); bila menyala,
-`max_attempts` dan `decay_seconds` di dalam `rate_limiting` minimal 1.
-`encryption_master_key` berukuran 32 byte dalam base64 (`openssl rand
--base64 32`). Membaca entri `REVERB_APPS` yang melanggar aturan menghentikan
-boot dengan `ConfigException` yang menyebutkannya. Baris `reverb_apps` yang
-melanggar ditolak saat dibaca, dicatat sekali di level `warning`, dan tetap
-ditolak selama `REVERB_APPS_CACHE_TTL`, sama seperti baris disimpan:
-kliennya mendapat `pusher:error` `4003` (application disabled) dan ditutup
-dengan `4003`, setelah itu klien Pusher tidak reconnect, dan API HTTP
-menjawab `403`.
+Reverb. Angka berupa bilangan bulat (`60`, atau `60.0` seperti PHP menulis
+float), atau teksnya (`"60"`); `max_message_size` dan `activity_timeout`
+minimal 1; `max_connections` bernilai 0 atau kurang berarti tanpa kuota.
+`rate_limiting.enabled` bernilai `true` atau `false`, atau yang diterima
+boolean environment (`1`, `0`, `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`,
+`"off"`); bila menyala, `max_attempts` dan `decay_seconds` di dalam
+`rate_limiting` minimal 1. `encryption_master_key` berupa base64;
+pemeriksaan konfigurasi memperingatkan key di `REVERB_APPS` yang bukan 32
+byte (`openssl rand -base64 32`). Membaca entri `REVERB_APPS` yang melanggar
+aturan menghentikan boot dengan `ConfigException` yang menyebutkannya.
+
+Baris `reverb_apps` yang melanggar aturan, atau yang `allowed_origins` atau
+`rate_limiting`-nya bukan JSON, ditolak saat dibaca dan tetap ditolak selama
+`REVERB_APPS_CACHE_TTL`, sama seperti baris disimpan. Penolakan itu dicatat
+di level `warning` setiap kali baris itu dibaca: sekali per
+`REVERB_APPS_CACHE_TTL` di setiap isolate selama kliennya terus datang, dan
+sekali lagi untuk setiap pencarian yang sedang membacanya. Kliennya mendapat
+`pusher:error` `4100` dan ditutup dengan `4100`, sehingga reconnect setelah
+backoff dan kembali begitu baris itu diperbaiki; API HTTP menjawab `403`.
+Gangguan pada database itu sendiri (koneksinya tidak ada atau mati) bukan
+penolakan: klien ditutup dengan `1011` dan panggilan dijawab `500`, dan
+panggilan berikutnya membaca tabel lagi.
 
 ## Server WebSocket tersendiri
 

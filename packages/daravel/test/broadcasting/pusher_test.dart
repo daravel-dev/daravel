@@ -94,6 +94,11 @@ void main() {
               await Event.dispatch(OrderShipped(request.param<int>('id')));
               return Response.noContent();
             });
+            // What toOthers() keeps of the request's X-Socket-ID.
+            r.post('/others', (request) async {
+              final event = OrderShipped(1)..toOthers();
+              return Response.json({'socket': event.broadcastSocket});
+            });
           },
         )
         .create();
@@ -525,6 +530,28 @@ void main() {
     expect(await a.next(), {'event': 'pusher:pong'});
     await a.close();
     await b.close();
+  });
+
+  test('toOthers() keeps an X-Socket-ID that is a socket id, and drops '
+      'any other, so the event goes to everyone', () async {
+    Future<Object?> kept(String? header) async {
+      final http = HttpClient();
+      final request = await http.postUrl(
+        Uri.parse('http://127.0.0.1:${engine.port}/api/others'),
+      );
+      if (header != null) {
+        request.headers.set('x-socket-id', header);
+      }
+      final response = await request.close();
+      final body = await response.transform(utf8.decoder).join();
+      http.close();
+      return (jsonDecode(body) as Map)['socket'];
+    }
+
+    expect(await kept('123.456'), '123.456');
+    for (final header in [null, 'undefined', '', '1.2.3', 'abc', '1 .2']) {
+      expect(await kept(header), isNull, reason: header);
+    }
   });
 
   test('ShouldBroadcast events are broadcast when dispatched', () async {

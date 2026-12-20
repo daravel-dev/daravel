@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../foundation/exceptions.dart';
 import 'broadcast_config.dart';
 
 /// Reverb's per-application rate limiting (`rate_limiting` of an app).
@@ -105,9 +106,11 @@ final class BroadcastApp {
 /// as one reading a table of tenants.
 ///
 /// A provider that finds the application but refuses its settings throws
-/// a `ConfigException`: the client gets Pusher's `4003` (application
-/// disabled) and the HTTP API call a `403`, without a log line per
-/// connection, so the provider reports it itself.
+/// [BroadcastAppRefused]: the client is closed with `4100` (it reconnects
+/// after a backoff) and the HTTP API call gets a `403`, without a log line
+/// per connection, so the provider reports it itself. Any other error (the
+/// database down) is the server's: the connection is closed with `1011`
+/// and the call answered `500`.
 abstract interface class BroadcastAppProvider {
   /// The application with this [key], or null (the client gets `4001`).
   FutureOr<BroadcastApp?> byKey(String key);
@@ -160,4 +163,11 @@ final class ListAppProvider implements BroadcastAppProvider {
 
   @override
   BroadcastApp? byId(String id) => _byId[id];
+}
+
+/// Thrown by a [BroadcastAppProvider] that found an application but
+/// refuses its settings, such as a `reverb_apps` row that cannot work.
+final class BroadcastAppRefused extends DaravelException {
+  /// The application's settings are refused, for the reason [message] says.
+  const BroadcastAppRefused(super.message);
 }

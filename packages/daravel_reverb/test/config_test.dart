@@ -139,10 +139,7 @@ void main() {
         }),
         'rate_limiting.enabled',
       ),
-      (
-        app({'encryption_master_key': base64.encode(List.filled(16, 1))}),
-        'encryption_master_key',
-      ),
+      (app({'encryption_master_key': 'not base64!'}), 'encryption_master_key'),
     ]) {
       expect(
         () => ReverbConfig.appFromMap(entry, 'REVERB_APPS[0]'),
@@ -165,25 +162,37 @@ void main() {
       'secret': 's',
       ...extra,
     };
-    // Numbers as text, at the top level and in rate_limiting; a negative
-    // quota is no quota, as 0; a 32-byte key.
+    // Numbers as text, at the top level and in rate_limiting, and as
+    // PHP's json_encode writes a float (60.0); a negative quota is no
+    // quota, as 0; a key of another length than 32 bytes (unused; a
+    // warning of the config check).
     final ok = ReverbConfig.appFromMap(
       app({
         'max_message_size': '20000',
         'max_connections': -1,
-        'encryption_master_key': base64.encode(List.filled(32, 1)),
+        'encryption_master_key': base64.encode(List.filled(48, 1)),
         'rate_limiting': {
           'enabled': true,
           'max_attempts': '90',
-          'decay_seconds': ' 30 ',
+          'decay_seconds': 30.0,
         },
       }),
       'REVERB_APPS[0]',
     );
     expect(ok.maxMessageSize, 20000);
     expect(ok.maxConnections, -1);
+    expect(ok.encryptionMasterKey, hasLength(48));
     expect(ok.rateLimiting?.maxAttempts, 90);
     expect(ok.rateLimiting?.decay, const Duration(seconds: 30));
+    expect(
+      ReverbConfig.appFromMap(
+        app({
+          'rate_limiting': {'enabled': true, 'max_attempts': ' 45 '},
+        }),
+        'REVERB_APPS[0]',
+      ).rateLimiting?.maxAttempts,
+      45,
+    );
     expect(
       ReverbConfig.appFromMap(
         app({
@@ -227,6 +236,22 @@ void main() {
         reason: '$off',
       );
     }
+  });
+
+  test('check: an encryption_master_key that is not 32 bytes is a warning', () {
+    final issues = check({
+      'REVERB_APPS': jsonEncode([
+        {
+          'app_id': 'a',
+          'key': 'k',
+          'secret': 's' * 32,
+          'encryption_master_key': base64.encode(List.filled(16, 1)),
+        },
+      ]),
+    }).toList();
+    expect(issues, hasLength(1));
+    expect(issues.single.level, ConfigIssueLevel.warning);
+    expect(issues.single.message, contains('16 bytes, not 32'));
   });
 
   test('check: unique ids and keys, origins, short secrets', () {

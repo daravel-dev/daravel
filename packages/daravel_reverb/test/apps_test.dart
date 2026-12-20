@@ -180,7 +180,7 @@ void main() {
       );
       addTearDown(stop);
       final refused = throwsA(
-        isA<ConfigException>().having(
+        isA<BroadcastAppRefused>().having(
           (e) => e.message,
           'message',
           contains('max_message_size'),
@@ -203,6 +203,64 @@ void main() {
       travel(const Duration(seconds: 61));
       expect((await refusing.byKey('key-bad'))?.maxMessageSize, 5000);
       expect(told, hasLength(2));
+    });
+
+    test('a JSON column that does not parse is a refusal naming it, kept '
+        'as the others', () async {
+      await app.run(
+        () => DB.table('reverb_apps').insert({
+          'app_id': '9',
+          'key': 'key-list',
+          'secret': secret,
+          // The form REVERB_APPS takes, not JSON.
+          'allowed_origins': 'example.com,app.example.com',
+        }),
+      );
+      final told = <String>[];
+      final refusing = DatabaseAppProvider(
+        app.container.make<DatabaseManager>(),
+        onRefused: told.add,
+      );
+      var queries = 0;
+      final stop = app.container.make<DatabaseManager>().listen(
+        (_) => queries++,
+      );
+      addTearDown(stop);
+      final refused = throwsA(
+        isA<BroadcastAppRefused>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('reverb_apps row 9'), contains('"allowed_origins"')),
+        ),
+      );
+      await expectLater(() async => refusing.byKey('key-list'), refused);
+      await expectLater(() async => refusing.byKey('key-list'), refused);
+      expect(queries, 1);
+      expect(told, hasLength(1));
+    });
+
+    test('a database fault (the connection missing) is no refused row: '
+        'thrown as it is, every time, and told to nobody', () async {
+      final told = <String>[];
+      final faulty = DatabaseAppProvider(
+        app.container.make<DatabaseManager>(),
+        connection: 'tenants',
+        onRefused: told.add,
+      );
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          () async => faulty.byKey('key-b'),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              contains('tenants'),
+            ),
+          ),
+        );
+      }
+      expect(faulty.cached, 0);
+      expect(told, isEmpty);
     });
 
     test('at most maxEntries lookups are kept, however many keys clients '

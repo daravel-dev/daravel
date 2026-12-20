@@ -8,7 +8,6 @@ import 'package:meta/meta.dart';
 
 import '../foundation/clock.dart';
 import '../foundation/detached.dart';
-import '../foundation/exceptions.dart';
 import '../foundation/glob.dart';
 import '../foundation/shared_result.dart';
 import '../http/request.dart';
@@ -238,11 +237,12 @@ final class PusherServer {
     final BroadcastApp? app;
     try {
       app = await apps.byKey(appKey);
-    } on ConfigException {
+    } on BroadcastAppRefused {
       // Its settings are refused (a `reverb_apps` row that cannot work):
-      // the provider reported it once; the client is told, not logged.
-      socket.add(_error(4003, _refusedApp));
-      await socket.close(4003, 'Application disabled');
+      // the provider reported it. 4100, so the client comes back after a
+      // backoff once the row is corrected; it costs no query meanwhile.
+      socket.add(_error(4100, _refusedApp));
+      await socket.close(4100, 'Application unavailable');
       return;
     }
     if (app == null) {
@@ -385,11 +385,11 @@ final class PusherServer {
     'data': jsonEncode({'code': code, 'message': message}),
   });
 
-  /// What a client or a caller of the HTTP API is told about an
-  /// application whose settings the [apps] provider refuses
-  /// ([ConfigException]): Pusher's 4003 and 403, "application disabled".
+  /// What a client (closed with 4100) or a caller of the HTTP API (403) is
+  /// told about an application whose settings the [apps] provider refuses
+  /// ([BroadcastAppRefused]).
   static const String _refusedApp =
-      'Application disabled: its settings are refused (see the server log)';
+      'Application unavailable: its settings are refused (see the server log)';
 
   // ---------------------------------------------------------------------
   // The HTTP API (`/apps/{id}/...`), signed with the app secret.
@@ -403,7 +403,7 @@ final class PusherServer {
     final BroadcastApp? app;
     try {
       app = await apps.byId(appId);
-    } on ConfigException {
+    } on BroadcastAppRefused {
       return (null, Response.json({'message': _refusedApp}, status: 403));
     }
     if (app == null) {
