@@ -1,4 +1,4 @@
-<!-- source: sessions.md sha256:80f4c70467a5 -->
+<!-- source: sessions.md sha256:68fd66113169 -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -330,6 +330,15 @@ router.post('/login', (request) async {
   return Response.back(request);
 });
 ```
+
+Route API yang dipanggil tanpa `Accept: application/json` (skrip, `curl`) juga
+di-redirect: kirim header itu, atau pertahankan 401 untuk API dengan
+`redirectGuestsTo((r) => r.path.startsWith('/api') ? null : '/login')`. URL dari
+origin lain tidak pernah disimpan: skema, host, dan port harus sama dengan yang
+dipakai klien (di belakang proxy tepercaya, yang diteruskan,
+`request.isSameOrigin(url)`), sehingga halaman `http` dari situs `https` juga
+tidak disimpan. `redirectIntended` hanya mengikuti path situs ini (satu `/`,
+bukan `//`) atau URL dari origin-nya, dan ke fallback bila tidak.
 
 ## Belum tercakup
 

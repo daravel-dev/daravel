@@ -52,9 +52,11 @@ Future<Response?> _redirectInvalid(
 ///
 /// The URL is the request's own for a `GET` page, the page htmx is on for
 /// an htmx request that is not a boosted navigation (`HX-Current-URL`),
-/// and otherwise the page the request came from: the `Referer` when it is
-/// this site, else the session's previous URL, else `/`. A URL of another
-/// site is never kept, so the login cannot become an open redirect.
+/// and otherwise (a `POST`, and `HEAD` as Laravel reads it) the page the
+/// request came from: the `Referer` when it is a URL of this site's origin
+/// ([Request.isSameOrigin]), else the session's previous URL, else `/`. A
+/// URL of another site is never kept, and
+/// [RequestSession.redirectIntended] checks again what it reads.
 Future<Response?> rememberIntendedUrl(
   AuthenticationException error,
   Request request,
@@ -85,15 +87,10 @@ String _intendedUrl(Request request, Session session) {
       '/';
 }
 
-/// [url] when it is an absolute URL of [request]'s own site.
-String? _sameSite(Request request, String? url) {
-  final uri = Uri.tryParse(url ?? '');
-  return uri != null &&
-          uri.hasAuthority &&
-          uri.authority == request.uri.authority
-      ? uri.toString()
-      : null;
-}
+/// [url] when it is an absolute URL of [request]'s own origin
+/// ([Request.isSameOrigin]).
+String? _sameSite(Request request, String? url) =>
+    url != null && request.isSameOrigin(url) ? url : null;
 
 /// [input] without uploaded files, at any depth, as Laravel's
 /// `RedirectResponse::removeFilesFromInput`. A list that loses an element

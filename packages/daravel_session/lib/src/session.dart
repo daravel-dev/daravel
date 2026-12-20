@@ -425,11 +425,27 @@ extension RequestSession on Request {
   ///   return request.redirectIntended(fallback: '/dashboard');
   /// }
   /// ```
-  Response redirectIntended({String fallback = '/', int status = 302}) =>
-      Response.redirect(
-        session.pull<String>('url.intended') ?? fallback,
-        status: status,
-      );
+  ///
+  /// The stored URL is followed only when it is a path of this site (one
+  /// `/`, not `//` or `/\`) or an absolute URL of its origin
+  /// ([Request.isSameOrigin]); anything else, set by hand or by another
+  /// application sharing the session, goes to [fallback].
+  Response redirectIntended({String fallback = '/', int status = 302}) {
+    final intended = session.pull<Object?>('url.intended');
+    return Response.redirect(
+      intended is String && _ownUrl(intended) ? intended : fallback,
+      status: status,
+    );
+  }
+
+  bool _ownUrl(String url) {
+    if (url.startsWith('/')) {
+      return !url.startsWith('//') &&
+          !url.contains(r'\') &&
+          !url.codeUnits.any((unit) => unit <= 0x20 || unit == 0x7f);
+    }
+    return isSameOrigin(url);
+  }
 
   /// Key of the session in [Request.attributes].
   static const String sessionAttribute = SessionStore.attribute;

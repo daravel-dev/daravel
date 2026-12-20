@@ -321,6 +321,15 @@ router.post('/login', (request) async {
 });
 ```
 
+An API route reached without `Accept: application/json` (a script, `curl`) is
+redirected too: send that header, or keep the 401 for the API with
+`redirectGuestsTo((r) => r.path.startsWith('/api') ? null : '/login')`. A URL of
+another origin is never kept: the scheme, host and port must be the ones the
+client used (behind a trusted proxy, the forwarded ones,
+`request.isSameOrigin(url)`), so an `http` page of an `https` site is not kept
+either. `redirectIntended` follows only a path of this site (one `/`, not `//`)
+or a URL of its origin, and goes to the fallback otherwise.
+
 ## Not covered
 
 The `cookie` session driver, `ViewErrorBag` (`back()->withErrors()`),

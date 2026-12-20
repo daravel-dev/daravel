@@ -12144,6 +12144,8 @@ member Request.ip getter -> String
 member Request.ips getter -> List<String>
 member Request.isFromTrustedProxy getter -> bool
 member Request.isJson getter -> bool
+member Request.isSameOrigin method -> bool
+member Request.isSameOrigin(0) required String
 member Request.isSecure getter -> bool
 member Request.jsonMaxDepth field var int?
 member Request.jsonMaxDepthFromEnv static method -> int?
@@ -12198,6 +12200,7 @@ member Request.requestIdTrustHeader field var String?
 member Request.route getter -> RouteEntry?
 member Request.routeParams getter -> Map<String, String>
 member Request.scheme getter -> String
+member Request.schemeAndHttpHost getter -> String
 member Request.setBinding method -> void
 member Request.setBinding(0) required String
 member Request.setBinding(1) required Object?
