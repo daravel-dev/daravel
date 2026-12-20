@@ -687,18 +687,30 @@ final class Router {
   String? _hostName(String? host) =>
       host == null || !_hasDomains ? null : DomainPattern.normalize(host);
 
+  /// The predicate of a lookup without a host, the common case: torn off
+  /// once for the router, not a closure per lookup.
+  late final MatchPredicate<RouteEntry> _acceptWithoutHost =
+      _acceptsWithoutHost;
+
+  /// A domain route needs a host.
+  bool _acceptsWithoutHost(RouteEntry route, Map<String, String> params) =>
+      route.domainPattern == null &&
+      route.matchesConstraints(params, _patterns);
+
   RouteMatch<RouteEntry>? _lookupIn(String method, String path, String? host) {
     final match = _trees[method]?.lookup(
       path,
-      accept: (route, params) {
-        final domain = route.domainPattern;
-        if (domain == null) {
-          return route.matchesConstraints(params, _patterns);
-        }
-        final captured = host == null ? null : domain.match(host);
-        return captured != null &&
-            route.matchesConstraints({...captured, ...params}, _patterns);
-      },
+      accept: host == null
+          ? _acceptWithoutHost
+          : (route, params) {
+              final domain = route.domainPattern;
+              if (domain == null) {
+                return route.matchesConstraints(params, _patterns);
+              }
+              final captured = domain.match(host);
+              return captured != null &&
+                  route.matchesConstraints({...captured, ...params}, _patterns);
+            },
     );
     final domain = match?.value.domainPattern;
     if (match == null || domain == null || domain.names.isEmpty) {

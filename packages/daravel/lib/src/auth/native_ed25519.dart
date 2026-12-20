@@ -106,6 +106,9 @@ final class _Libcrypto {
         'EVP_PKEY_get_raw_public_key',
       ),
       freeKey = library.lookupFunction<_FreeNative, _Free>('EVP_PKEY_free'),
+      keyFinalizer = NativeFinalizer(
+        library.lookup<NativeFunction<_FreeNative>>('EVP_PKEY_free').cast(),
+      ),
       newContext = library.lookupFunction<_NewContextNative, _NewContext>(
         'EVP_MD_CTX_new',
       ),
@@ -130,6 +133,10 @@ final class _Libcrypto {
   final _NewRawKey newRawPublicKey;
   final _GetRawKey getRawPublicKey;
   final _Free freeKey;
+
+  /// Frees the `EVP_PKEY` of a [NativeEd25519Key] that was not freed
+  /// before it was collected.
+  final NativeFinalizer keyFinalizer;
   final _NewContext newContext;
   final _Free freeContext;
   final _Init signInit;
@@ -149,11 +156,14 @@ final class _Libcrypto {
 /// or fails [ed25519KnownAnswers] when it is loaded, [available] is false
 /// and every call answers null: callers then use the Dart implementation.
 ///
-/// Every call builds its key from the bytes it is given and frees it before
-/// it returns, so nothing of a key stays in native memory between calls,
-/// and isolates may call at the same time. The error queue OpenSSL keeps
-/// per thread is cleared after every call: a refused signature leaves an
-/// entry there, and the threads are shared by the isolates.
+/// [sign], [verify] and [publicKeyOf] build their key from the bytes they
+/// are given and free it before they return. A key that signs many
+/// messages is built once instead, by [signingKey], and signs with
+/// [signWith]: building it derives the public key, which is half the work
+/// of a signature. Such a key belongs to the isolate that built it. The
+/// error queue OpenSSL keeps per thread is cleared after every call: a
+/// refused signature leaves an entry there, and the threads are shared by
+/// the isolates.
 abstract final class NativeEd25519 {
   static final _Libcrypto? _library = _load();
 
@@ -223,6 +233,20 @@ abstract final class NativeEd25519 {
     return library == null ? null : _sign(library, seed, message);
   }
 
+  /// The signing key of [seed], built once to sign many messages with
+  /// [signWith]. Null as [sign] is for a seed; the library reads the seed
+  /// when the key is built, not later.
+  static NativeEd25519Key? signingKey(List<int> seed) {
+    final library = _library;
+    return library == null ? null : _signingKey(library, seed);
+  }
+
+  /// The signature (64 bytes) of [message] by [key]. Null when [key] was
+  /// freed, [message] has an element outside 0..255 or the library reports
+  /// a failure. Throws only where native memory cannot be allocated.
+  static Uint8List? signWith(NativeEd25519Key key, List<int> message) =>
+      _signWith(key, message);
+
   /// Whether [signature] is the signature of [message] by [publicKey].
   /// Null when the library is not [available], [publicKey] is not 32 bytes
   /// or [signature] not 64, any of the three has an element outside
@@ -250,32 +274,58 @@ abstract final class NativeEd25519 {
     List<int> seed,
     List<int> message,
   ) {
+    final key = _signingKey(library, seed);
+    if (key == null) {
+      return null;
+    }
+    try {
+      return _signWith(key, message);
+    } finally {
+      key.free();
+    }
+  }
+
+  static NativeEd25519Key? _signingKey(_Libcrypto library, List<int> seed) {
     final seedBytes = _bytes(seed);
-    final messageBytes = _bytes(message);
-    if (seedBytes == null || seedBytes.length != 32 || messageBytes == null) {
+    if (seedBytes == null || seedBytes.length != 32) {
       return null;
     }
     // Allocated inside the try, so that a failure half-way frees, and
     // zeroes, what was already there.
     var seedPointer = nullptr.cast<Uint8>();
+    try {
+      seedPointer = _native(seedBytes);
+      final key = library.newRawPrivateKey(_ed25519, nullptr, seedPointer, 32);
+      return key == nullptr ? null : NativeEd25519Key._(library, key);
+    } finally {
+      library.clearErrors();
+      // The private seed does not stay in freed memory.
+      if (seedPointer != nullptr) {
+        seedPointer.asTypedList(32).fillRange(0, 32, 0);
+      }
+      calloc.free(seedPointer);
+    }
+  }
+
+  static Uint8List? _signWith(NativeEd25519Key key, List<int> message) {
+    final library = key._library;
+    final pkey = key._key;
+    final messageBytes = _bytes(message);
+    if (pkey == nullptr || messageBytes == null) {
+      return null;
+    }
     var messagePointer = nullptr.cast<Uint8>();
     var signature = nullptr.cast<Uint8>();
     var length = nullptr.cast<Size>();
-    var key = nullptr.cast<Void>();
     var context = nullptr.cast<Void>();
     try {
-      seedPointer = _native(seedBytes);
       messagePointer = _native(messageBytes);
       signature = calloc<Uint8>(64);
       length = calloc<Size>()..value = 64;
-      key = library.newRawPrivateKey(_ed25519, nullptr, seedPointer, 32);
-      if (key == nullptr) {
-        return null;
-      }
       context = library.newContext();
       // Ed25519 takes no digest: the message is signed in one call.
       if (context == nullptr ||
-          library.signInit(context, nullptr, nullptr, nullptr, key) != 1 ||
+          library.signInit(context, nullptr, nullptr, nullptr, pkey) != 1 ||
           library.sign(
                 context,
                 signature,
@@ -291,14 +341,8 @@ abstract final class NativeEd25519 {
     } finally {
       library
         ..freeContext(context)
-        ..freeKey(key)
         ..clearErrors();
-      // The private seed does not stay in freed memory.
-      if (seedPointer != nullptr) {
-        seedPointer.asTypedList(32).fillRange(0, 32, 0);
-      }
       calloc
-        ..free(seedPointer)
         ..free(messagePointer)
         ..free(signature)
         ..free(length);
@@ -416,6 +460,38 @@ abstract final class NativeEd25519 {
       pointer.asTypedList(bytes.length).setAll(0, bytes);
     }
     return pointer;
+  }
+}
+
+/// An Ed25519 signing key held by `libcrypto`, built by
+/// [NativeEd25519.signingKey] from a seed: it signs many messages without
+/// deriving its public key again for each ([NativeEd25519.signWith]).
+///
+/// Its native memory is freed by [free], or when the key is collected
+/// (OpenSSL clears the private key as it frees it). A key in use by a call
+/// is never freed under it: the key is [Finalizable]. It belongs to the
+/// isolate that built it.
+final class NativeEd25519Key implements Finalizable {
+  NativeEd25519Key._(this._library, this._key) {
+    _library.keyFinalizer.attach(this, _key.cast(), detach: this);
+  }
+
+  final _Libcrypto _library;
+  Pointer<Void> _key;
+
+  /// Whether [free] was called: the key signs no more.
+  bool get isFreed => _key == nullptr;
+
+  /// Frees the native key now; later signatures with it answer null. A
+  /// second call does nothing.
+  void free() {
+    final key = _key;
+    if (key == nullptr) {
+      return;
+    }
+    _key = nullptr;
+    _library.keyFinalizer.detach(this);
+    _library.freeKey(key);
   }
 }
 

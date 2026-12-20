@@ -6,6 +6,8 @@ import 'dart:io';
 import 'dart:io' as io show HttpException;
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import '../foundation/slashes.dart';
 import '../foundation/container.dart';
 import '../foundation/env.dart';
@@ -609,6 +611,17 @@ final class Request {
     _routeParams = params.isEmpty
         ? const <String, String>{}
         : Map.unmodifiable(params);
+  }
+
+  /// [bindRoute] for the kernel, whose [params] is a map of its own, fresh
+  /// for this request and changed by nothing after: held behind an
+  /// unmodifiable view instead of copied.
+  @internal
+  void bindMatchedRoute(RouteEntry route, Map<String, String> params) {
+    _route = route;
+    _routeParams = params.isEmpty
+        ? const <String, String>{}
+        : UnmodifiableMapView(params);
   }
 
   /// First value of header [name].
