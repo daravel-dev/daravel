@@ -4,7 +4,7 @@ import '../foundation/config.dart';
 import '../foundation/config_validator.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
-import '../foundation/url_redaction.dart';
+import '../foundation/url_redaction.dart' as redact_url;
 import 'postgres_driver.dart';
 
 /// A single named connection (`config/database.php` parity).
@@ -86,14 +86,14 @@ final class ConnectionConfig {
     _ => int.tryParse(value) ?? double.tryParse(value) ?? value,
   };
 
-  /// [url] with its password masked, for messages: the error of a
-  /// malformed `DB_URL` reaches `doctor`'s output, the boot log and error
-  /// trackers, where `user:secret@` must not. It needs no valid URL; see
-  /// [redactUrlPassword].
-  static String redactUrl(String url) => redactUrlPassword(url);
+  /// [url] with its password and sensitive query values masked
+  /// (`?password=`, `?sslpassword=`; see `redactUrl`), for messages: the
+  /// error of a malformed `DB_URL` reaches `doctor`'s output, the boot
+  /// log and error trackers, where `user:secret@` must not. It needs no
+  /// valid URL.
+  static String redactUrl(String url) => redact_url.redactUrl(url);
 
-  /// [url] parsed, or a [FormatException] that names it only redacted:
-  /// `Uri.parse`'s own message quotes the whole URL, password included.
+  /// [url] parsed, or a [FormatException] that displays a redacted URL.
   static Uri _parse(String url) {
     try {
       return Uri.parse(url);
@@ -183,6 +183,7 @@ final class ConnectionConfig {
             null => null,
             final text => int.tryParse(text) ?? text,
           },
+          'init_commands': ?query['init_commands'],
         },
       },
     );
@@ -428,6 +429,9 @@ final class DatabaseConfig implements ConfigSection {
             // Prepared statements each pooled connection keeps; the
             // driver's default (32) applies when unset.
             'statement_cache_size': env.maybeString('DB_STATEMENT_CACHE_SIZE'),
+            // Laravel's PDO::MYSQL_ATTR_INIT_COMMAND: statements, separated
+            // by `;`, run on every new connection.
+            'init_commands': env.maybeString('DB_INIT_COMMANDS'),
           },
         ),
     };

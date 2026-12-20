@@ -1,0 +1,308 @@
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/orm/pivot_changes.dart';
+import 'package:test/test.dart';
+
+final class Reader extends Model {
+  static final ModelDefinition<Reader> definition = ModelDefinition<Reader>(
+    table: 'readers',
+    factory: Reader.new,
+    timestamps: false,
+    relations: {
+      'labels': () => BelongsToMany<Label>(
+        () => Label.definition,
+        pivotTable: 'label_reader',
+        foreignPivotKey: 'reader_id',
+        relatedPivotKey: 'label_id',
+      ),
+    },
+  );
+  @override
+  ModelDefinition<Reader> get modelDefinition => definition;
+}
+
+final class Label extends Model {
+  static final ModelDefinition<Label> definition = ModelDefinition<Label>(
+    table: 'labels',
+    factory: Label.new,
+    timestamps: false,
+  );
+  @override
+  ModelDefinition<Label> get modelDefinition => definition;
+}
+
+/// A key that counts the comparisons and hashes made with it.
+final class _Key {
+  _Key(this.value);
+
+  final int value;
+
+  static int operations = 0;
+
+  @override
+  bool operator ==(Object other) {
+    operations++;
+    return other is _Key && other.value == value;
+  }
+
+  @override
+  int get hashCode {
+    operations++;
+    return value.hashCode;
+  }
+
+  @override
+  String toString() => 'Key($value)';
+}
+
+List<_Key> _keys(Iterable<int> values) => [for (final v in values) _Key(v)];
+
+List<int> _values(List<Object?> keys) => [
+  for (final k in keys) (k! as _Key).value,
+];
+
+void main() {
+  group('the changes', () {
+    test('sync: requested ids once, in the order first given', () {
+      final changes = pivotSyncChanges(
+        [3, 1, 3, 2, 1],
+        [5, 2, 4],
+        detaching: true,
+      );
+      expect(changes.attach, [3, 1]);
+      expect(changes.detach, [5, 4]);
+    });
+
+    test('sync without detaching detaches nothing', () {
+      final changes = pivotSyncChanges([1, 2], [2, 3], detaching: false);
+      expect(changes.attach, [1]);
+      expect(changes.detach, isEmpty);
+    });
+
+    test('ids compare with ==, so 1 and "1" are two keys', () {
+      final changes = pivotSyncChanges(['1'], [1], detaching: true);
+      expect(changes.attach, ['1']);
+      expect(changes.detach, [1]);
+    });
+
+    test('toggle: detached in the pivot order, attached as requested', () {
+      final changes = pivotToggleChanges([2, 9, 1, 9, 2], [1, 5, 2]);
+      expect(changes.detach, [1, 2]);
+      expect(changes.attach, [9]);
+    });
+
+    for (final kind in ['sync', 'toggle']) {
+      test('$kind: membership grows with n + m, not n * m', () {
+        const n = 3000;
+        // Half of the requested keys are attached; equal keys are distinct
+        // objects, as keys read from the database are.
+        final wanted = _keys(Iterable.generate(n, (i) => i + n ~/ 2));
+        final current = _keys(Iterable.generate(n, (i) => i));
+        _Key.operations = 0;
+        final changes = kind == 'sync'
+            ? pivotSyncChanges(wanted, current, detaching: true)
+            : pivotToggleChanges(wanted, current);
+        expect(_Key.operations, lessThan(10 * (n + n)));
+        if (kind == 'sync') {
+          expect(_values(changes.attach), [
+            for (var i = n; i < n + n ~/ 2; i++) i,
+          ]);
+          expect(_values(changes.detach), [for (var i = 0; i < n ~/ 2; i++) i]);
+        } else {
+          expect(_values(changes.attach), [
+            for (var i = n; i < n + n ~/ 2; i++) i,
+          ]);
+          expect(_values(changes.detach), [for (var i = n ~/ 2; i < n; i++) i]);
+        }
+      });
+    }
+  });
+
+  group('on the database', () {
+    late Directory base;
+    late Application app;
+
+    BelongsToMany<Label> labels() =>
+        Reader.definition.relation('labels')! as BelongsToMany<Label>;
+
+    Future<List<Object?>> attached() async {
+      final rows = await DB
+          .table('label_reader')
+          .where('reader_id', 1)
+          .orderBy('label_id')
+          .get();
+      return [for (final r in rows) r['label_id']];
+    }
+
+    setUp(() async {
+      base = Directory.systemTemp.createTempSync('daravel_pivot_sync');
+      app = Application.configure(basePath: base.path)
+          .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withLogLevel(LogLevel.critical)
+          .create();
+      await app.boot();
+      await app.run(() async {
+        await DB.statement('CREATE TABLE readers (id INTEGER PRIMARY KEY)');
+        await DB.statement('CREATE TABLE labels (id INTEGER PRIMARY KEY)');
+        // A negative label breaks the CHECK: an attach that fails.
+        await DB.statement(
+          'CREATE TABLE label_reader (reader_id INTEGER, '
+          'label_id INTEGER CHECK (label_id > 0))',
+        );
+        await DB.table('readers').insert({'id': 1});
+      });
+    });
+
+    tearDown(() async {
+      await app.shutdown();
+      base.deleteSync(recursive: true);
+    });
+
+    test(
+      'a 20,000 by 20,000 sync, in batches the database takes',
+      () => app.run(() async {
+        final reader = (await Reader.definition.query().find(1))!;
+        final db = App.make<DatabaseManager>();
+        await labels().attach(reader, db, [
+          for (var i = 1; i <= 20000; i++) i,
+        ], const {});
+        expect(await attached(), hasLength(20000));
+        final watch = Stopwatch()..start();
+        final result = await labels().sync(reader, db, [
+          for (var i = 10001; i <= 30000; i++) i,
+        ]);
+        watch.stop();
+        expect(result['attached'], [for (var i = 20001; i <= 30000; i++) i]);
+        expect(result['detached'], [for (var i = 1; i <= 10000; i++) i]);
+        expect(result['updated'], isEmpty);
+        final now = await attached();
+        expect(now, hasLength(20000));
+        expect(now.first, 10001);
+        expect(now.last, 30000);
+        expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+      }),
+    );
+
+    test(
+      'a detach of 40,000 keys, in batches the database takes',
+      () => app.run(() async {
+        final reader = (await Reader.definition.query().find(1))!;
+        final db = App.make<DatabaseManager>();
+        await labels().attach(reader, db, [
+          for (var i = 1; i <= 20000; i++) i,
+        ], const {});
+        final deleted = await labels().detach(reader, db, [
+          for (var i = 1; i <= 40000; i++) i,
+        ]);
+        expect(deleted, 20000);
+        expect(await attached(), isEmpty);
+      }),
+    );
+
+    test(
+      'a failing attach in sync leaves the pivot as it was',
+      () => app.run(() async {
+        final reader = (await Reader.definition.query().find(1))!;
+        final db = App.make<DatabaseManager>();
+        await labels().attach(reader, db, [1, 2], const {});
+        await expectLater(
+          labels().sync(reader, db, [2, 3, -1]),
+          throwsA(isA<QueryException>()),
+        );
+        expect(await attached(), [1, 2]);
+      }),
+    );
+
+    test(
+      'a failing attach in toggle leaves the pivot as it was',
+      () => app.run(() async {
+        final reader = (await Reader.definition.query().find(1))!;
+        final db = App.make<DatabaseManager>();
+        await labels().attach(reader, db, [1, 2], const {});
+        await expectLater(
+          labels().toggle(reader, db, [1, -1]),
+          throwsA(isA<QueryException>()),
+        );
+        expect(await attached(), [1, 2]);
+      }),
+    );
+
+    test(
+      'inside a transaction: a failed sync is undone, the transaction goes on',
+      () => app.run(() async {
+        final reader = (await Reader.definition.query().find(1))!;
+        final db = App.make<DatabaseManager>();
+        await labels().attach(reader, db, [1, 2], const {});
+        await DB.transaction(() async {
+          await expectLater(
+            labels().sync(reader, db, [-1]),
+            throwsA(isA<QueryException>()),
+          );
+          await labels().attach(reader, db, [3], const {});
+        });
+        expect(await attached(), [1, 2, 3]);
+      }),
+    );
+
+    test(
+      'inside a transaction: a sync rolls back with it',
+      () => app.run(() async {
+        final reader = (await Reader.definition.query().find(1))!;
+        final db = App.make<DatabaseManager>();
+        await labels().attach(reader, db, [1, 2], const {});
+        await expectLater(
+          DB.transaction(() async {
+            await labels().sync(reader, db, [3]);
+            expect(await attached(), [3]);
+            throw StateError('undo');
+          }),
+          throwsStateError,
+        );
+        expect(await attached(), [1, 2]);
+      }),
+    );
+
+    test(
+      'sync with nothing to change writes nothing',
+      () => app.run(() async {
+        final reader = (await Reader.definition.query().find(1))!;
+        final db = App.make<DatabaseManager>();
+        await labels().attach(reader, db, [1, 2], const {});
+        final sql = <String>[];
+        final transactions = <TransactionEvent>[];
+        DB.listen((event) => sql.add(event.sql));
+        db.listenTransactions(transactions.add);
+        final result = await labels().sync(reader, db, [2, 1, 2]);
+        expect(result, {
+          'attached': isEmpty,
+          'detached': isEmpty,
+          'updated': isEmpty,
+        });
+        expect(sql, hasLength(1));
+        expect(sql.single.toUpperCase(), startsWith('SELECT'));
+        expect(transactions, isEmpty);
+      }),
+    );
+
+    test(
+      'inside a transaction: sync and toggle take a savepoint of it',
+      () => app.run(() async {
+        final reader = (await Reader.definition.query().find(1))!;
+        final db = App.make<DatabaseManager>();
+        final begun = <int>[];
+        db.listenTransactions((event) {
+          if (event is DbTransactionBeginning) {
+            begun.add(event.depth);
+          }
+        });
+        await DB.transaction(() async {
+          await labels().sync(reader, db, [1, 2]);
+          await labels().toggle(reader, db, [2, 3]);
+        });
+        expect(begun, [1, 2, 2]);
+        expect(await attached(), [1, 3]);
+      }),
+    );
+  });
+}

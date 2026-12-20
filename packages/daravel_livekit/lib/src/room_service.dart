@@ -135,7 +135,9 @@ final class RoomServiceClient {
           break;
         }
       } on ConnectionException catch (error) {
-        if (attempt >= retries || error.isTimeout) {
+        // Tried again only when the call cannot have reached the server:
+        // a Twirp call is a POST, which a second send can run twice.
+        if (attempt >= retries || error.isTimeout || error.mayHaveBeenSent) {
           rethrow;
         }
       }

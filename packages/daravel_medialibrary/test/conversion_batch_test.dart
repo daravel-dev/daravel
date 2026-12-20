@@ -347,25 +347,60 @@ void main() {
       expect((await first).converted, hasLength(2));
     });
 
-    test('the timeout counts the wait for a turn', () async {
+    test('the timeout bounds the conversions, not the wait for a turn: a '
+        'media that waits longer than it still converts', () async {
+      final release = Completer<void>();
+      final held = conversionGate.run<void>(
+        () => release.future,
+        urgent: true,
+        maxConcurrent: 1,
+      );
+      final small = img.encodePng(noisy(60, 40));
+      final waiting = convertImages(
+        small,
+        [
+          {
+            'width': [30],
+          },
+        ],
+        maxConcurrent: 1,
+        timeout: const Duration(milliseconds: 200),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      release.complete();
+      await held;
+      final made = await waiting;
+      expect(made.failure, isNull);
+      expect(made.converted, hasLength(1));
+    });
+
+    test('conversions that run past the timeout fail, and their worker is '
+        'stopped', () async {
       final big = img.encodeJpg(noisy(2000, 1500));
       const full = {
         'format': ['png'],
       };
-      final first = convertImages(big, [full, full, full], maxConcurrent: 1);
       final clock = Stopwatch()..start();
       await expectLater(
         convertImages(
           big,
-          [full],
+          [full, full, full],
           maxConcurrent: 1,
-          timeout: const Duration(milliseconds: 200),
+          timeout: const Duration(milliseconds: 50),
         ),
         throwsA(isA<TimeoutException>()),
       );
       expect(clock.elapsed, lessThan(const Duration(seconds: 2)));
-      expect((await first).converted, hasLength(3));
       expect(activeImageConversions, 0);
+      // The pool goes on with a new worker.
+      expect(
+        (await convertImages(big, [
+          {
+            'width': [30],
+          },
+        ])).converted,
+        hasLength(1),
+      );
     });
   });
 
@@ -373,9 +408,16 @@ void main() {
       'and MEDIA_CONVERSION_TIMEOUT', () {
     final defaults = MediaLibraryConfig.fromEnv(Env.fromMap(const {}));
     expect(defaults.maxQueuedConversions, 64);
-    expect(defaults.conversionTimeout, isNull);
+    expect(defaults.conversionTimeout, const Duration(minutes: 2));
     expect(const MediaLibraryConfig().maxQueuedConversions, 64);
-    expect(const MediaLibraryConfig().conversionTimeout, isNull);
+    expect(
+      const MediaLibraryConfig().conversionTimeout,
+      const Duration(minutes: 2),
+    );
+    expect(
+      const MediaLibraryConfig(conversionTimeout: null).conversionTimeout,
+      isNull,
+    );
     final set = MediaLibraryConfig.fromEnv(
       Env.fromMap(const {
         'MEDIA_CONVERSION_MAX_QUEUE': '3',
@@ -401,7 +443,7 @@ void main() {
       const MediaLibraryConfig(maxQueuedConversions: null).maxQueuedConversions,
       isNull,
     );
-    expect(defaults.toMap()['conversion_timeout'], 0);
+    expect(defaults.toMap()['conversion_timeout'], 120);
     expect(
       MediaLibraryConfig.fromEnv(
         Env.fromMap(const {'MEDIA_CONVERSION_TIMEOUT': '0'}),
@@ -574,7 +616,7 @@ void main() {
       final held = [
         for (var i = 0; i < 2; i++)
           conversionGate.run<void>(
-            (_) => release.future,
+            () => release.future,
             urgent: true,
             maxConcurrent: 1,
           ),
@@ -659,7 +701,7 @@ void main() {
         await busy.boot();
         final release = Completer<void>();
         Future<void> hold() => conversionGate.run<void>(
-          (_) => release.future,
+          () => release.future,
           urgent: true,
           maxConcurrent: 1,
         );
@@ -735,14 +777,14 @@ void main() {
             held
               ..add(
                 conversionGate.run<void>(
-                  (_) => release.future,
+                  () => release.future,
                   urgent: true,
                   maxConcurrent: 1,
                 ),
               )
               ..add(
                 conversionGate.run<void>(
-                  (_) => release.future,
+                  () => release.future,
                   urgent: false,
                   maxConcurrent: 1,
                 ),
@@ -906,14 +948,14 @@ void main() {
       await busy.boot();
       final release = Completer<void>();
       final held = conversionGate.run<void>(
-        (_) => release.future,
+        () => release.future,
         urgent: true,
         maxConcurrent: 1,
       );
       final urgentBefore = conversionGate.urgentTurns;
       int? urgentAhead;
       final background = conversionGate.run<void>(
-        (_) async => urgentAhead = conversionGate.urgentTurns - urgentBefore,
+        () async => urgentAhead = conversionGate.urgentTurns - urgentBefore,
         urgent: false,
         maxConcurrent: 1,
       );
@@ -956,18 +998,40 @@ void main() {
       });
     });
 
-    test('MEDIA_CONVERSION_TIMEOUT counts the wait for a turn', () async {
-      await whileBusy({'MEDIA_CONVERSION_TIMEOUT': '1'}, () async {
-        final shot = await Shot.definition.query().create({'title': 'a'});
-        final clock = Stopwatch()..start();
-        await expectLater(
-          shot
-              .addMediaFromBytes(originals()['png']!, fileName: 'shot.png')
-              .toMediaCollection(),
-          throwsA(isA<TimeoutException>()),
-        );
-        expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+    test('MEDIA_CONVERSION_TIMEOUT does not count the wait for a turn: a '
+        'media that waits longer than it converts', () async {
+      final busy = build({
+        'MEDIA_MAX_CONCURRENT_CONVERSIONS': '1',
+        'MEDIA_CONVERSION_TIMEOUT': '1',
       });
+      await busy.boot();
+      final release = Completer<void>();
+      final held = conversionGate.run<void>(
+        () => release.future,
+        urgent: true,
+        maxConcurrent: 1,
+      );
+      final releasing = Future<void>.delayed(
+        const Duration(milliseconds: 1500),
+        release.complete,
+      );
+      try {
+        final media = await busy.run(() async {
+          final shot = await Shot.definition.query().create({'title': 'a'});
+          return shot
+              .addMediaFromBytes(originals()['png']!, fileName: 'shot.png')
+              .toMediaCollection();
+        });
+        expect(release.isCompleted, isTrue);
+        expect(
+          stored('${media.id}/conversions/shot-thumb.jpg').existsSync(),
+          isTrue,
+        );
+      } finally {
+        await releasing;
+        await held;
+        await busy.shutdown();
+      }
     });
 
     test('a full queue refuses before the original is read', () async {
@@ -1016,7 +1080,7 @@ void main() {
       final held = [
         for (var i = 0; i < 2; i++)
           conversionGate.run<void>(
-            (_) => release.future,
+            () => release.future,
             urgent: true,
             maxConcurrent: 1,
           ),

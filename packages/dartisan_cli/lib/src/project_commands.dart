@@ -5,9 +5,12 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
 import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
+import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
+import 'address_in_use.dart';
+import 'bundle_include.dart';
 import 'names_sync.dart';
 import 'region_format.dart';
 
@@ -917,12 +920,27 @@ final class DoctorCommand extends DaravelCommand {
           ),
         );
       } on SocketException catch (e) {
+        final reason = e.osError?.message ?? e.message;
         checks.add(
-          DoctorCheck(
-            CheckStatus.warning,
-            'Port ${serve.host}:${serve.port} is in use',
-            e.message,
-          ),
+          addressInUse(e)
+              // A notice, never a failure of `doctor --production`: on a
+              // redeploy the server being replaced holds the port until
+              // the restart the gate allows, and doctor cannot tell that
+              // listener from another program's.
+              ? DoctorCheck(
+                  CheckStatus.notice,
+                  'Port ${serve.host}:${serve.port} is in use',
+                  'Expected while the server being replaced still runs; '
+                      'otherwise another program holds it ($reason).',
+                )
+              // Any other refusal (an address this machine does not have,
+              // a port it may not bind) refuses `serve` the same way.
+              : DoctorCheck(
+                  CheckStatus.warning,
+                  'Port ${serve.host}:${serve.port} cannot be bound',
+                  '$reason. `serve` cannot listen there either: check '
+                      'APP_HOST and APP_PORT.',
+                ),
         );
       }
       checks.add(bodyLimitsCheck(app, serve));
@@ -1435,8 +1453,18 @@ final class TestCommand extends Command<int> {
 /// the prebuilt for the target (`dart compile exe` is no alternative: it
 /// refuses packages with build hooks).
 final class BuildCommand extends Command<int> {
-  /// The `dartisan build` command.
-  BuildCommand() {
+  /// The `dartisan build` command; the native build runs `dart build cli`.
+  BuildCommand() : this._(null);
+
+  /// A test seam: [build] stands in for the native build. It receives the
+  /// arguments `dart` would get (`build cli ...`) and the project root, and
+  /// returns the exit code; the rest of the command runs as usual.
+  @visibleForTesting
+  BuildCommand.withCompiler(
+    Future<int> Function(List<String> args, String root) build,
+  ) : this._(build);
+
+  BuildCommand._(this._build) {
     argParser
       ..addOption(
         'output',
@@ -1487,8 +1515,21 @@ final class BuildCommand extends Command<int> {
         help:
             'Overwrite an existing Dockerfile; build --no-sqlite even when '
             'DB_CONNECTION is sqlite.',
+      )
+      ..addMultiOption(
+        'include',
+        valueHelp: 'path',
+        help:
+            'Copy a file or directory the server reads at run time (public, '
+            'database, ...) into the bundle at the same relative path. '
+            'Repeatable. Refused: absolute and drive paths, paths outside '
+            'the project (also through a symbolic link), bin/ and lib/, '
+            '.env files, the build output. Inside a directory .env files, '
+            'symbolic links and named pipes are not copied.',
       );
   }
+
+  final Future<int> Function(List<String> args, String root)? _build;
 
   @override
   String get name => 'build';
@@ -1541,6 +1582,21 @@ final class BuildCommand extends Command<int> {
     final targetOs = r['target-os'] as String?;
     final targetArch = r['target-arch'] as String?;
     final withSqlite = r['sqlite'] as bool;
+    final includes = r['include'] as List<String>;
+    final includeOutputs = [
+      output,
+      if (r['with-cli'] as bool) p.join(p.dirname(output), 'dartisan'),
+    ];
+    // Checked before the build: a wrong path should not cost a compile.
+    final includeErrors = bundleIncludeErrors(
+      paths.root,
+      includes,
+      outputs: includeOutputs,
+    );
+    if (includeErrors.isNotEmpty) {
+      includeErrors.forEach(stderr.writeln);
+      return 1;
+    }
     if (!withSqlite) {
       final connection =
           projectEnvValue(paths.root, 'DB_CONNECTION') ?? 'sqlite';
@@ -1568,7 +1624,7 @@ final class BuildCommand extends Command<int> {
           targetArch: targetArch,
         );
         stdout.writeln('dart ${args.join(' ')}');
-        final code = await _runBuild(args, paths.root);
+        final code = await (_build ?? _runBuild)(args, paths.root);
         if (code != 0) {
           return code;
         }
@@ -1591,10 +1647,37 @@ final class BuildCommand extends Command<int> {
       );
     }
     final bundle = Directory(p.join(paths.root, output, 'bundle'));
-    final size = bundle
-        .listSync(recursive: true)
-        .whereType<File>()
-        .fold<int>(0, (sum, f) => sum + f.lengthSync());
+    if (includes.isNotEmpty) {
+      // Checked again against the built bundle, then copied.
+      final copy = copyBundleIncludes(
+        paths.root,
+        bundle.path,
+        includes,
+        outputs: includeOutputs,
+      );
+      for (final (why, label) in const [
+        (
+          IncludeSkip.link,
+          'symbolic links; include their target, or create them on the '
+              'server (storage:link)',
+        ),
+        (IncludeSkip.special, 'not regular files: pipes, sockets, devices'),
+      ]) {
+        if (copy.skipped[why] case final entries?) {
+          stdout.writeln('Not copied ($label): $entries.');
+        }
+      }
+      if (copy.errors.isNotEmpty) {
+        copy.errors.forEach(stderr.writeln);
+        return 1;
+      }
+      stdout.writeln('Included ${includes.join(', ')} (${copy.files} files).');
+    }
+    final hint = bundleIncludeHint(paths.root, includes);
+    if (hint != null) {
+      stdout.writeln(hint);
+    }
+    final size = _directorySize(bundle.path);
     stdout.writeln(
       'Built ${p.join(output, 'bundle')} '
       '(${(size / 1024 / 1024).toStringAsFixed(1)} MB; '
@@ -1635,6 +1718,25 @@ final class BuildCommand extends Command<int> {
     }
     return code;
   }
+}
+
+/// The bytes of the files under [path], walked one directory listing at a
+/// time: an included tree may be large. Links are not followed.
+int _directorySize(String path) {
+  var size = 0;
+  final pending = [path];
+  while (pending.isNotEmpty) {
+    for (final entry in Directory(
+      pending.removeLast(),
+    ).listSync(followLinks: false)) {
+      if (entry is Directory) {
+        pending.add(entry.path);
+      } else if (entry is File) {
+        size += entry.lengthSync();
+      }
+    }
+  }
+  return size;
 }
 
 /// Operating systems `dartisan build --target-os` accepts.

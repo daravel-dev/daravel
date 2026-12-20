@@ -496,7 +496,22 @@ pixels (40 million) or more than `MEDIA_MAX_IMAGE_FRAMES` frames (1 000) is
 not decoded. Its conversions fail with `ImageTooLargeException` (an
 `ImageConversionException`) as any failing conversion does: the original
 stays stored, a `nonQueued()` conversion makes `toMediaCollection` throw,
-and a queued one fails its job.
+and a queued one fails its job at once, without being tried again. So does
+any other `ImageConversionException`, a damaged file among them: the same
+file fails the same way on every try. An `Error` that `package:image`
+throws on a file is one too (`ImageLibraryException`, logged as a warning
+with the error's type), also when its decoder has wrapped the error in an
+`ImageException` of `Invalid image data: ...`. Running out of memory or
+stack is not, wrapped so or not, and the job is tried again, when the
+error reaches the conversion: `package:image` catches some errors itself
+(reading a TIFF's directories, a GIF, EXIF or a compressed TIFF strip),
+and those fail as a damaged file does. What `package:image` refuses past
+its own pixel limits, which only decoding reaches (more than four samples
+a pixel in a TIFF, for one), is an `ImageTooLargeException` too; a limit
+it names that is not `MEDIA_MAX_IMAGE_PIXELS` (a TIFF tile's JPEG frame
+larger than its tile) makes a damaged file. A full
+queue of turns (`ConversionQueueFullException`) or a conversion past
+`MEDIA_CONVERSION_TIMEOUT` is tried again as the job's tries allow.
 
 The pixels are counted as 8-bit RGBA, 4 bytes each, which bounds the
 buffers of the decoded image: width x height, times the frames of an
@@ -521,12 +536,23 @@ values took 1.5 GiB, an animated WebP of 1 MB with an ICC profile of 1 MiB
   come to more than 16 MiB;
 - the directories of a TIFF and the values of their tags come to more than
   16 MiB, a rational value counted as 64 bytes (the objects it is read
-  to), and so does a WebP's EXIF;
+  to), and so does the EXIF of a TIFF or a WebP;
 - the directories of a TIFF, or of the EXIF of a JPEG or WebP, and their
   values come to more than the bytes that hold them, 64 KiB aside: they
-  share their values;
-- its directories hold more than 65 536 entries, those of a WebP's EXIF
-  counted once for each frame;
+  share their values. EXIF is read as `package:image` reads it: a TIFF
+  file's from its start, a WebP's EXIF chunk, and every APP1 segment of
+  EXIF a JPEG decoder reads, in a file or in the JPEG tiles of a TIFF;
+  each entry where the reader is left after the one
+  before (8 bytes on after an unknown type), the EXIF, GPS and
+  interoperability directories followed to the end of the bytes, and the
+  directories of earlier segments of a JPEG read again from each later
+  one, as the reader keeps them; the values the segments of a stream read
+  count against the bytes of those segments;
+- its directories hold more than 65 536 entries, or its EXIF does as the
+  EXIF reader reads it, each sub-directory it tries counting as one too:
+  a WebP's counted once for each frame, a JPEG's in all of its segments
+  and all the tiles of a TIFF, twice for a JPEG the decoder decodes
+  again;
 - a TIFF has more pages than `MEDIA_MAX_IMAGE_FRAMES`, counted before any
   is read.
 
@@ -560,6 +586,56 @@ upload, so a 159-byte PNG of 1 x 40 000 pixels converted to a width of
 the same; `fit(Fit.max, 100, 100)` converts that file to 1 x 100. A size
 below 1 in `width()`, `height()`, `fit()` or `crop()` fails the
 conversion with an `ImageConversionException`.
+
+Within the pixel limit a long side still costs time, since decoding and
+writing go row by row: a PNG of 1 x 40 000 000 pixels took about 20
+seconds. So an image with a side longer than 65 535 pixels (the most a
+JPEG or a GIF can hold) is not converted, whether the file declares it or
+a conversion would make it (`ImageTooLargeException`, before it is decoded
+or made). A progressive JPEG goes over its frame once for each scan, so a
+small file of many scans takes long to decode: a JPEG with more scans than
+its size allows, at most 16 times `MEDIA_MAX_IMAGE_PIXELS` pixels scanned,
+is refused before it is decoded. Each scan counts the 8 x 8 blocks of the
+components its header names, as many times as it names each, padded to
+whole MCUs as the decoder lays them out, and at least the blocks of the
+image: 16 scans of a grey 40 MP image, 64 of a 10 MP one. A scan of all
+three components of a 4:2:0 photo counts one and a half times its pixels,
+so a 40 MP one in libjpeg's 10 progressive scans fits; a CMYK progressive
+JPEG in libjpeg's 18 scans goes over its pixels 24 times, and fits up to
+about 26.7 MP. With a restart interval, the decoder goes over every MCU of
+an interval whatever the size of the frame, so each scan counts its MCUs
+rounded up to whole intervals; a real file overhangs by less than one. A
+baseline JPEG that the decoder decodes twice (a second scan after a first
+of every component) counts its first scan once more and its frame as three
+scans. An AC scan of a progressive JPEG whose spectral range runs past the
+63 coefficients of a block (the decoder's table goes up to the 79th)
+counts its blocks that many times over 63: one from the 1st to the 79th,
+79/63 times. The segments are read once, in order, as the decoder reads
+them, so what they carry (an EXIF thumbnail, a comment) is passed over;
+after a marker the decoder does not know, the walk steps back three bytes
+where the decoder does (when the segment ends in what reads as a marker)
+and ends where the decoder would fail, and it ends at the end of image:
+what follows it (the video of a motion photo, a second image) is not
+counted. A Huffman table whose values run past its segment, which the
+decoder would read from the bytes after it (2 MB of such tables took about
+6 seconds), fails the conversion as a damaged file
+(`ImageConversionException`) before it is decoded. Checking a file takes
+time in proportion to its size: a megabyte of segments made to be slow to
+walk took well under a second in our measurements. The progressive JPEGs
+of cameras and encoders have 5 to 12 scans. A JPEG-compressed TIFF holds a
+JPEG stream in each of its tiles or strips, which `package:image` decodes
+with up to 100 scans each: their scans are counted the same way, each on
+its own frame (of at most the tile's pixels, which the decoder holds it
+to), and share that one budget for the whole file. Each tile's frame
+counts as three scans more, since decoding lays out, transforms and writes
+all of its blocks once, and the frames of tiles add up where a JPEG file
+has one: 13 scans of tile-sized grey progressive frames fit, where a JPEG
+file takes 16. A tile that lies outside the bytes given, and tiles whose
+bytes come to more than the file holds (tiles that share their bytes), are
+refused before they are counted. `convertImage` and `convertImageSync`
+given a view of part of a larger buffer decode a copy of it, since
+`package:image` reads some strips (deflate, JPEG) from the buffer behind
+the bytes it is given.
 
 Conversions keep the metadata `package:image` writes: a JPEG conversion
 the original's EXIF, its GPS position among it, and ICC profile, a TIFF
@@ -615,10 +691,24 @@ no limit and 0 is a limit that lets no turn wait. A waiting `convertImage`
 call counts against the limit, since it holds its image in memory as a
 waiting media holds its original, but it is never refused itself: it has
 no setting of its own, and was not refused in 1.28.
-`MEDIA_CONVERSION_TIMEOUT` (in seconds; 0, the default, for no limit)
-bounds the conversions of one media from the moment they ask for a turn,
-the wait for it and for a worker included: past it they fail with a
-`TimeoutException`, and a worker still converting is stopped.
+`MEDIA_CONVERSION_TIMEOUT` (in seconds; 120 by default, 0 for no limit)
+bounds the conversions of one media once they have their turn (the wait
+for a worker of the framework's pool included, not the wait for the
+turn, which `MEDIA_CONVERSION_MAX_QUEUE` bounds): past it they fail with
+a `TimeoutException`, and the worker converting is stopped (its isolate
+is killed, and a new one takes its place). It is a backstop for a file
+whose decoding takes long in a way the checks above do not foresee. Two
+minutes is some 30 times what the conversions of a media at the default
+`MEDIA_MAX_IMAGE_PIXELS` took in our measurements (2.5 to 3.7 seconds for
+three to five conversions of a 40 MP photo); raise it with the pixel
+limit, or set 0 for no limit, as in 1.29. In code the limit is
+`MediaLibraryConfig(conversionTimeout:)`, where null sets no limit. A
+`convertImage` call has no limit. With the wait bounded by the queue
+alone, a `nonQueued()` upload behind files that each run to the timeout
+waits for all of them, two at a time: at the defaults up to 32 x 120
+seconds, about an hour. `HTTP_REQUEST_TIMEOUT` (30 seconds by default)
+answers the request by then, while its conversions go on waiting for
+their turn.
 
 A late conversion fails as any failing conversion does: the original stays
 stored, a `nonQueued()` conversion makes `toMediaCollection` throw, and a
@@ -663,7 +753,7 @@ waits about a minute; each waiting media holds its original in memory.
 | `MEDIA_MAX_IMAGE_FRAMES` | `1000` | The most frames an image may hold for its conversions |
 | `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Media an isolate converts at once ([Limits](#limits)) |
 | `MEDIA_CONVERSION_MAX_QUEUE` | `64` | Conversion turns that may wait in an isolate; `none` for no limit |
-| `MEDIA_CONVERSION_TIMEOUT` | `0` | Seconds the conversions of one media may take, waiting included; 0 for no limit |
+| `MEDIA_CONVERSION_TIMEOUT` | `120` | Seconds the conversions of one media may take once they have their turn; 0 for no limit |
 | `MEDIA_QUEUE` | the default queue | The queue of conversion jobs |
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Queue conversions that do not say `nonQueued()` |
 | `MEDIA_PREFIX` | none | A directory in front of every media directory |

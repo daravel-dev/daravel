@@ -6,6 +6,9 @@ import 'dart:typed_data';
 import 'package:image/image.dart' as img;
 
 import 'conversion.dart';
+import 'exif_reads.dart';
+import 'image_guard.dart';
+import 'jpeg_walk.dart';
 
 /// The most bytes of metadata `package:image` may keep for an image,
 /// counted once for each frame that keeps a copy of it: 16 MiB, the limit
@@ -28,6 +31,13 @@ const int imageMetadataEntries = 65536;
 /// may declare beyond the bytes that hold them: values one directory shares
 /// with another, which a well-formed file needs a few bytes of.
 const int sharedMetadataSlack = 64 * 1024;
+
+/// The longest side converted, of the image read and of any image a
+/// manipulation makes: the most a JPEG or a GIF can hold. A long side
+/// costs time even with few pixels (decoding and writing go row by row):
+/// measured, a 1 x 1 000 000 PNG took 0.5 s and 40 000 000 rows about
+/// 20 s; at 65 535, 64 ms or less in every format.
+const int maxImageSide = 65535;
 
 const String _notKnown = 'The file is not a known image.';
 
@@ -63,11 +73,18 @@ img.Decoder checkedImageDecoder(
       _checkPng(bytes, metadataBudget);
     case img.ImageFormat.webp:
       _checkWebP(bytes, metadataBudget, metadataEntries);
-    case img.ImageFormat.jpg:
-      _checkJpeg(bytes);
     default:
-    // GIF keeps no metadata for its frames, and BMP has none.
+    // GIF keeps no metadata for its frames, and BMP has none. A JPEG's
+    // EXIF is checked in the walk of its segments (_walkJpeg), which
+    // follows the decoder's reading.
   }
+  // A JPEG's size is the first frame header's that the decoder reads, as
+  // the walk finds it: package:image's own probe (JpegData.readInfo) reads
+  // a restart marker as a segment with a length, and can run past the end
+  // of image into what follows it (the video of a motion photo).
+  final jpeg = format == img.ImageFormat.jpg
+      ? _walkJpeg(bytes, maxPixels, metadataEntries)
+      : null;
   // The formats canConvert names, each with a probe for its header and the
   // decoder that decodes it. In package:image 4.13.1 these probes'
   // startDecode reads the header and the offsets of the data, and allocates
@@ -104,7 +121,13 @@ img.Decoder checkedImageDecoder(
     ),
     _ => throw const ImageConversionException(_notKnown),
   };
-  final info = probe.startDecode(bytes);
+  final header = jpeg?.header;
+  if (jpeg != null && header == null) {
+    throw const ImageConversionException(_notKnown);
+  }
+  final info = header != null
+      ? _JpegHeader(header.width, header.height)
+      : guardImageCall(() => probe.startDecode(bytes));
   if (info == null) {
     throw const ImageConversionException(_notKnown);
   }
@@ -155,7 +178,41 @@ img.Decoder checkedImageDecoder(
       );
     }
   }
+  // Within the pixel limit, a long side still costs time.
+  final sides = info is img.TiffInfo
+      ? [for (final page in pages) (page.width, page.height)]
+      : [(info.width, info.height)];
+  for (final (width, height) in sides) {
+    if (width > maxImageSide || height > maxImageSide) {
+      throw ImageTooLargeException(
+        'The image is $width x $height pixels, a side longer than '
+        '$maxImageSide; it was not converted.',
+      );
+    }
+  }
+  if (jpeg != null) {
+    _checkJpegScans(jpeg, maxPixels);
+  } else if (format == img.ImageFormat.tiff) {
+    _checkTiffJpegScans(bytes, pages, maxPixels, metadataEntries);
+  }
   return decoder;
+}
+
+/// A JPEG's size, from the frame header the walk read.
+final class _JpegHeader implements img.DecodeInfo {
+  _JpegHeader(this.width, this.height);
+
+  @override
+  final int width;
+
+  @override
+  final int height;
+
+  @override
+  img.Color? get backgroundColor => null;
+
+  @override
+  int get numFrames => 1;
 }
 
 /// The format of [bytes] from their signature, for the formats
@@ -309,30 +366,23 @@ const List<int> _typeSizes = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4];
 /// in all. Ten MB of them in a file took 259 MiB.
 const int _rationalBytes = 64;
 
-/// The EXIF, GPS and interoperability directories `package:image`'s EXIF
-/// reader follows from each directory.
-const Set<int> _subDirectoryTags = {0x8769, 0x8825, 0xa005};
-
-/// What the TIFF structure in [bytes] from [start] to [end] declares:
-/// [directories] in the chain from the header (at most [maxDirectories],
-/// each read once), and of them and their EXIF, GPS and interoperability
-/// directories (of the first [subDirectoriesOf]) the [entries], the
+/// What the chain of directories of the TIFF file [bytes] declares, as
+/// `TiffInfo` reads it: [directories] in the chain from the header (at
+/// most [maxDirectories], each read once), and of them the [entries], the
 /// bytes of the directories and of the values held outside them ([all]),
 /// and those bytes with each RATIONAL or SRATIONAL value counted as
-/// [_rationalBytes] ([cost]).
+/// [_rationalBytes] ([cost]). The file's EXIF, which `package:image`'s
+/// EXIF reader reads from the same bytes, is checked apart ([ExifReads]).
 ({int directories, int entries, int all, int cost}) _tiffStructure(
-  Uint8List bytes,
-  int start,
-  int end, {
+  Uint8List bytes, {
   required int maxDirectories,
-  required int subDirectoriesOf,
 }) {
-  final length = end - start;
+  final length = bytes.length;
   const none = (directories: 0, entries: 0, all: 0, cost: 0);
   if (length < 8) {
     return none;
   }
-  final data = ByteData.sublistView(bytes, start, end);
+  final data = ByteData.sublistView(bytes);
   final Endian endian;
   if (data.getUint16(0) == 0x4949) {
     endian = Endian.little;
@@ -348,11 +398,10 @@ const Set<int> _subDirectoryTags = {0x8769, 0x8825, 0xa005};
   var cost = 0;
   var entries = 0;
   var directories = 0;
-  final subDirectories = <int>[];
 
   /// Adds the directory at [offset]; returns where its entries end, or -1
   /// when they do not fit in the data.
-  int directory(int offset, {required bool chained}) {
+  int directory(int offset) {
     final count = data.getUint16(offset, endian);
     final fit = math.min(count, (length - offset - 2) ~/ 12);
     all += 2 + 12 * fit + 4;
@@ -360,7 +409,6 @@ const Set<int> _subDirectoryTags = {0x8769, 0x8825, 0xa005};
     entries += fit;
     for (var i = 0; i < fit; i++) {
       final entry = offset + 2 + 12 * i;
-      final tag = data.getUint16(entry, endian);
       final type = data.getUint16(entry + 2, endian);
       if (type < 1 || type >= _typeSizes.length) {
         continue;
@@ -372,16 +420,6 @@ const Set<int> _subDirectoryTags = {0x8769, 0x8825, 0xa005};
         all += held;
         cost += type == 5 || type == 10 ? held ~/ 8 * _rationalBytes : held;
       }
-      if (chained &&
-          directories < subDirectoriesOf &&
-          _subDirectoryTags.contains(tag)) {
-        // package:image follows the first value, as an integer.
-        final at = size <= 4 ? entry + 8 : data.getUint32(entry + 8, endian);
-        final first = _firstValue(data, at, type, endian);
-        if (first != null) {
-          subDirectories.add(first);
-        }
-      }
     }
     return fit == count ? offset + 2 + 12 * count : -1;
   }
@@ -392,58 +430,27 @@ const Set<int> _subDirectoryTags = {0x8769, 0x8825, 0xa005};
       offset + 2 <= length &&
       directories < maxDirectories &&
       visited.add(offset)) {
-    final next = directory(offset, chained: true);
+    final next = directory(offset);
     directories++;
     if (next < 0 || next + 4 > length) {
       break;
     }
     offset = data.getUint32(next, endian);
   }
-  for (final offset in subDirectories) {
-    if (offset >= 0 && offset + 2 <= length) {
-      directory(offset, chained: false);
-    }
-  }
   return (directories: directories, entries: entries, all: all, cost: cost);
-}
-
-/// The first value of [type] at [at] in [data] as an integer, as
-/// `IfdValue.toInt` gives it, or null when it is not in the data or is not
-/// an integer.
-int? _firstValue(ByteData data, int at, int type, Endian endian) {
-  final size = _typeSizes[type];
-  if (at + size > data.lengthInBytes) {
-    return null;
-  }
-  return switch (type) {
-    1 || 7 => data.getUint8(at),
-    6 => data.getInt8(at),
-    3 => data.getUint16(at, endian),
-    8 => data.getInt16(at, endian),
-    4 || 13 => data.getUint32(at, endian),
-    9 => data.getInt32(at, endian),
-    5 when data.getUint32(at + 4, endian) == 0 => 0,
-    5 => data.getUint32(at, endian) ~/ data.getUint32(at + 4, endian),
-    10 when data.getInt32(at + 4, endian) == 0 => 0,
-    10 => data.getInt32(at, endian) ~/ data.getInt32(at + 4, endian),
-    _ => null,
-  };
 }
 
 /// Refuses a TIFF file of more pages than [maxFrames], whose directories
 /// and values overlap (each directory that shares one reads it again, and
 /// `package:image` keeps a copy for each), whose directories and values
 /// pass [budget] bytes (a rational value counted as [_rationalBytes]), or
-/// whose directories pass [maxEntries] entries.
+/// whose directories pass [maxEntries] entries; and one whose EXIF does so
+/// as `package:image`'s EXIF reader reads it ([_checkExifBlock]).
 void _checkTiff(Uint8List bytes, int maxFrames, int budget, int maxEntries) {
-  // package:image reads up to 1 024 directories, its EXIF reader the
-  // directories of the first 64.
+  // package:image reads up to 1 024 directories.
   final tiff = _tiffStructure(
     bytes,
-    0,
-    bytes.length,
     maxDirectories: math.min(1024, maxFrames + 1),
-    subDirectoriesOf: 64,
   );
   if (tiff.directories > maxFrames) {
     throw ImageTooLargeException(
@@ -459,6 +466,28 @@ void _checkTiff(Uint8List bytes, int maxFrames, int budget, int maxEntries) {
     );
   }
   _checkEntries(tiff.entries, 1, maxEntries);
+  // TiffDecoder reads the file as one EXIF block, from its start, handing
+  // the reader the file's own bytes (a signed byte is its first byte). The
+  // probe and the decoder each read it once, with a reader of their own.
+  _checkExifBlock(ExifReads(bytes, ExifTally(maxEntries: maxEntries)), budget);
+}
+
+/// Reads the one EXIF block of [reads] (all of its bytes), and refuses it
+/// past the tally's entries, with values it does not hold
+/// ([_checkExifTally]), or past [budget] bytes of directories and values,
+/// each rational value counted as [_rationalBytes]; returns the tally.
+ExifTally _checkExifBlock(ExifReads reads, int budget) {
+  reads.read(0, reads.bytes.length);
+  final tally = reads.tally;
+  _checkExifTally(tally);
+  final cost = tally.structure + tally.rationals * (_rationalBytes - 8);
+  if (cost > budget) {
+    throw ImageTooLargeException(
+      'The EXIF\'s directories and tag values count as $cost bytes, past '
+      'the limit of $budget bytes of metadata; it was not converted.',
+    );
+  }
+  return tally;
 }
 
 /// Refuses [entries] directory entries, parsed for each of [frames]
@@ -484,22 +513,6 @@ void _checkShared(String what, int all, int length) {
       'be read again for each; it was not converted.',
     );
   }
-}
-
-/// Refuses the EXIF block in [bytes] from [start] to [end] whose
-/// directories share their values (see [_checkShared]); returns its
-/// directory entries, and what its rational values count as beyond their
-/// bytes ([_rationalBytes]).
-({int entries, int rationals}) _checkExif(Uint8List bytes, int start, int end) {
-  final exif = _tiffStructure(
-    bytes,
-    start,
-    end,
-    maxDirectories: 64,
-    subDirectoriesOf: 64,
-  );
-  _checkShared('The EXIF block', exif.all, end - start);
-  return (entries: exif.entries, rationals: exif.cost - exif.all);
 }
 
 /// Refuses metadata of [perFrame] bytes, kept for each of [frames] frames,
@@ -547,7 +560,8 @@ void _checkPng(Uint8List bytes, int budget) {
 /// Refuses a WebP whose ICCP and EXIF chunks, which `package:image` keeps
 /// with every frame of an animation, pass [budget] once counted for each
 /// frame (ANMF chunk), a rational value of the EXIF as [_rationalBytes];
-/// whose EXIF, which it parses again for each frame, passes [maxEntries]
+/// whose EXIF, read as `package:image`'s EXIF reader reads it
+/// ([_checkExifBlock]) and copied for each frame, passes [maxEntries]
 /// entries counted so; or whose EXIF directories share their values.
 void _checkWebP(Uint8List bytes, int budget, int maxEntries) {
   final data = ByteData.sublistView(bytes);
@@ -563,8 +577,17 @@ void _checkWebP(Uint8List bytes, int budget, int maxEntries) {
       case 'ICCP':
         kept += size;
       case 'EXIF':
-        final exif = _checkExif(bytes, offset + 8, end);
-        kept += size + exif.rationals;
+        // Read from a list of the chunk's code units: a signed byte is the
+        // value's own.
+        final exif = _checkExifBlock(
+          ExifReads(
+            Uint8List.sublistView(bytes, offset + 8, end),
+            ExifTally(maxEntries: maxEntries),
+            signedByteOfValue: true,
+          ),
+          budget,
+        );
+        kept += size + exif.rationals * (_rationalBytes - 8);
         entries += exif.entries;
       case 'ANMF':
         frames++;
@@ -575,56 +598,206 @@ void _checkWebP(Uint8List bytes, int budget, int maxEntries) {
   _checkEntries(entries, math.max(1, frames), maxEntries);
 }
 
-/// Refuses a JPEG with an EXIF segment whose directories share their
-/// values. A JPEG has one frame, and its segments are at most 64 KB, too
-/// few bytes for more entries than [imageMetadataEntries];
-/// `package:image` keeps the EXIF of the last.
-void _checkJpeg(Uint8List bytes) {
-  var offset = 2;
-  while (offset + 4 <= bytes.length) {
-    if (bytes[offset] != 0xff) {
-      offset++;
+/// Walks a JPEG's segments before it is decoded: returns its scans and
+/// the size of its frame header, and refuses EXIF and Huffman tables that
+/// would make decoding slow. [_checkJpegScans] then refuses one with more
+/// scans than its size allows: each scan is a pass over the frame, so a
+/// small file of many scans takes a long time to decode, and the pixel
+/// limit does not bound it.
+///
+/// - The segments are walked as the decoder reads them ([jpegScanBound]):
+///   by their markers and lengths, stepping back three bytes after an
+///   unknown marker where the decoder does, from the start of image to the
+///   end of image or to where the decoder throws. What APPn and COM carry
+///   (an EXIF thumbnail included) is passed over, and what follows the end
+///   of image (the video of a motion photo, a second image) is not read.
+///   The walk is linear in the file.
+/// - Each APP1 the decoder parses as EXIF is read as `package:image`'s
+///   EXIF reader reads it ([ExifReads]), and refused past [maxEntries]
+///   entries read in all of them (twice for a stream decoded again), or
+///   when the directories and values they read come to more than the
+///   blocks hold ([_exifCheck]).
+/// - A Huffman table (`FF C4`) whose 17 bytes and values run past its
+///   segment fails the conversion as a damaged file: `package:image` would
+///   read its values from the bytes after it, up to the end of the file,
+///   and build a table of up to 4 080 codes from a segment of 21 bytes
+///   (100 000 of them took about 6 s to decode, measured, indicative only).
+///   No real file has one.
+/// - Each scan counts the pixels of the 8 x 8 blocks it goes over: those
+///   of the components its header names, as many times as it names each,
+///   padded to whole MCUs as `package:image` lays them out, rounded up to
+///   whole restart intervals (the decoder goes over every MCU of an
+///   interval, whatever the size of the frame), and at least the blocks of
+///   frame's size. An AC scan of a
+///   progressive frame going more than 63 steps a block (its spectral end
+///   up to 79, the end of the decoder's zigzag table) counts its steps in
+///   63rds.
+/// - A baseline JPEG the decoder decodes again (a second scan after a
+///   first of every component) counts its first scan once more, and its
+///   frame as [framePassScans] scans.
+/// - At most `16 x maxPixels` scanned pixels: 16 scans of a grey 40 MP
+///   frame, 64 of a 10 MP one. Measured (indicative only, on a shared
+///   machine), the costliest files at the limit, 16 AC refinement scans of
+///   a grey 40 MP frame, took about 2.4 to 3.4 s; a frame of 8 x 8 with a
+///   restart interval of 65 535, a baseline 40 MP frame decoded again, or
+///   scans naming a component four times took less. Real progressive JPEGs
+///   (5 to 12 `FF DA`) stayed under a third of it.
+JpegScans _walkJpeg(Uint8List bytes, int maxPixels, int maxEntries) {
+  final reads = ExifReads(bytes, ExifTally(maxEntries: maxEntries));
+  final counted = jpegScanBound(
+    bytes,
+    null,
+    null,
+    maxPixels,
+    onExif: _exifCheck(reads),
+  );
+  if (counted.table >= 0) {
+    throw ImageConversionException(
+      'A Huffman table of the JPEG runs past its segment (at byte '
+      '${counted.table}); it was not converted.',
+    );
+  }
+  _checkDecodedAgain(reads, counted);
+  return counted;
+}
+
+/// The budget of [_walkJpeg]'s scans, once the image's size is checked.
+void _checkJpegScans(JpegScans counted, int maxPixels) {
+  final again = (counted.decodes - 1) * framePassScans * counted.frame;
+  if (counted.cost + again > maxPixels * 16.0) {
+    throw ImageTooLargeException(
+      'The JPEG holds up to ${counted.scans} scans of ${counted.width} x '
+      '${counted.height} pixels, more than its size allows; it was not '
+      'converted.',
+    );
+  }
+}
+
+/// The check of each EXIF block [reads] reads in a JPEG stream: refuses
+/// one past the tally's entries (each entry becomes an object of its own)
+/// or whose directories and values come to more than the blocks that hold
+/// them (they share their data, read again for each).
+void Function(int start, int end) _exifCheck(ExifReads reads) => (start, end) {
+  reads.read(start, end);
+  _checkExifTally(reads.tally);
+};
+
+void _checkExifTally(ExifTally tally) {
+  if (tally.over) {
+    throw ImageTooLargeException(
+      'The image\'s EXIF has more than ${tally.maxEntries} directory '
+      'entries to read, past the limit of ${tally.maxEntries}; it was not '
+      'converted.',
+    );
+  }
+  _checkShared('The EXIF', tally.structure, tally.held);
+}
+
+/// A stream the decoder decodes again reads its EXIF again, with a reader
+/// of its own: its entries count twice.
+void _checkDecodedAgain(ExifReads reads, JpegScans counted) {
+  if (counted.decodes > 1) {
+    reads.tally.entries += reads.entries;
+    _checkExifTally(reads.tally);
+  }
+}
+
+/// What decoding a JPEG frame does once with all of its blocks (laying
+/// them out, the inverse transform, writing the pixels) counts as this
+/// many scans of it against the budget of a JPEG-compressed TIFF's tiles,
+/// and of a JPEG decoded again. Measured with `package:image` 4.13.1:
+/// about 0.8 us a block, against about 0.34 us a block for the costliest
+/// scans (16 scans of a 40 MP JPEG at the limit in about 3.4 s).
+const int framePassScans = 3;
+
+/// For a TIFF whose pages are JPEG-compressed (`Compression` 7, or 6 for
+/// old-style JPEG), the scans of every tile or strip, each a JPEG stream
+/// that `package:image` decodes on its own (allowing it up to 100 scans),
+/// held to one budget for the whole file: the same `16 x maxPixels`
+/// scanned pixels as a JPEG file ([_checkJpegScans]). Each stream counts
+/// as [jpegScanBound] counts a JPEG file, on its own frame: at least the
+/// tile's size, and the frame headers of at most the tile's pixels, the
+/// limit its decoder holds a frame to; its EXIF and Huffman tables are
+/// checked as a JPEG file's. Each stream's frame counts
+/// [framePassScans] scans more: decoding lays out, transforms and
+/// writes all of its blocks once, whatever its scans (twice for a stream
+/// decoded again, `JpegScans.decodes`). A JPEG file has one
+/// frame, held to `maxPixels`; the frames of tiles add up, and a tile's
+/// frame may have more blocks than the tile (8 times for a grey 1 x 65 535
+/// in a tile of 256 x 256).
+///
+/// A tile is refused, before any is decoded, when its bytes lie outside
+/// [bytes] (the decoder would read them from the buffer behind a view),
+/// and when the tiles' bytes come to more than [bytes] holds (they share
+/// them): the walk then reads no more than the file. Each stream is walked
+/// once, in the order the decoder reads them.
+void _checkTiffJpegScans(
+  Uint8List bytes,
+  List<img.TiffImage> pages,
+  int maxPixels,
+  int maxEntries,
+) {
+  final budget = maxPixels * 16.0;
+  final tally = ExifTally(maxEntries: maxEntries);
+  var scanned = 0.0;
+  var walked = 0;
+  for (final page in pages) {
+    if (page.compression != img.TiffCompression.jpeg &&
+        page.compression != img.TiffCompression.oldJpeg) {
       continue;
     }
-    final marker = bytes[offset + 1];
-    if (marker == 0xff) {
-      offset++;
+    final offsets = page.tileOffsets ?? const <int>[];
+    final counts = page.tileByteCounts ?? const <int>[];
+    if (page.tileWidth < 1 || page.tileHeight < 1) {
       continue;
     }
-    if (marker == 0x00 ||
-        marker == 0x01 ||
-        marker == 0xd8 ||
-        (marker >= 0xd0 && marker <= 0xd7)) {
-      offset += 2;
-      continue;
-    }
-    if (marker == 0xd9) {
-      return;
-    }
-    final length = (bytes[offset + 2] << 8) | bytes[offset + 3];
-    final end = math.min(bytes.length, offset + 2 + length);
-    if (length < 2) {
-      return;
-    }
-    // APP1 "Exif\0\0": a TIFF structure follows.
-    if (marker == 0xe1 &&
-        end - offset >= 10 &&
-        bytes[offset + 4] == 0x45 &&
-        bytes[offset + 5] == 0x78 &&
-        bytes[offset + 6] == 0x69 &&
-        bytes[offset + 7] == 0x66 &&
-        bytes[offset + 8] == 0 &&
-        bytes[offset + 9] == 0) {
-      _checkExif(bytes, offset + 10, end);
-    }
-    offset = end;
-    if (marker == 0xda) {
-      // The entropy-coded data of a scan runs to the next marker.
-      while (offset + 1 < bytes.length &&
-          !(bytes[offset] == 0xff &&
-              bytes[offset + 1] != 0 &&
-              (bytes[offset + 1] < 0xd0 || bytes[offset + 1] > 0xd7))) {
-        offset++;
+    final tiles =
+        ((page.width + page.tileWidth - 1) ~/ page.tileWidth) *
+        ((page.height + page.tileHeight - 1) ~/ page.tileHeight);
+    final streams = math.min(tiles, math.min(offsets.length, counts.length));
+    for (var i = 0; i < streams; i++) {
+      final start = offsets[i];
+      final count = counts[i];
+      if (count < 1) {
+        continue;
+      }
+      if (start < 0 || start + count > bytes.length) {
+        throw ImageConversionException(
+          'A JPEG tile of the TIFF lies outside the file (bytes $start to '
+          '${start + count} of ${bytes.length}); it was not converted.',
+        );
+      }
+      walked += count;
+      if (walked > bytes.length) {
+        throw const ImageTooLargeException(
+          'The JPEG tiles of the TIFF share their bytes; it was not '
+          'converted.',
+        );
+      }
+      final stream = Uint8List.sublistView(bytes, start, start + count);
+      final reads = ExifReads(stream, tally);
+      final counted = jpegScanBound(
+        stream,
+        page.tileWidth,
+        page.tileHeight,
+        page.tileWidth * page.tileHeight,
+        onExif: _exifCheck(reads),
+      );
+      _checkDecodedAgain(reads, counted);
+      if (counted.table >= 0) {
+        throw ImageConversionException(
+          'A Huffman table of a JPEG tile of the TIFF runs past its segment '
+          '(at byte ${start + counted.table}); it was not converted.',
+        );
+      }
+      scanned +=
+          counted.cost + counted.decodes * framePassScans * counted.frame;
+      if (scanned > budget) {
+        throw ImageTooLargeException(
+          'The JPEG tiles of the TIFF hold more scans than its size allows '
+          '(up to ${counted.scans} scans of ${counted.width} x '
+          '${counted.height} pixels in one); it was not converted.',
+        );
       }
     }
   }
