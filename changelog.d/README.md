@@ -30,6 +30,10 @@ lines and the merge queue can take them one after the other (Blueprint
   `### Security` is not a header of a fragment,
   and a `- Security: ` note under `### Upgrade notes` is refused: upgrade
   notes are never moved.
+- **Breaking notes** start with `- Breaking: ` under `### Upgrade notes`.
+  Breaking changes ship only in a minor release: `tool/release.dart` and
+  the preview refuse a patch (`1.27.9`, or `1.27.9-rc.1`) while a fragment
+  holds one, with the file, the line number and the line.
 
 ```markdown
 ### Added

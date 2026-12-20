@@ -37,6 +37,9 @@ import 'publish_checks.dart';
 /// leading zeros, no `+build`) and comes after the version the workspace
 /// is at. A pre-release takes every note and fragment there is, like any
 /// release: `1.28.0` after `1.28.0-rc.1` has only what was written since.
+/// Breaking changes ship only in a minor release, with a `- Breaking:`
+/// upgrade note: a patch (or a pre-release of one) is refused while a
+/// fragment holds such a note, each named by file and line.
 ///
 /// A package that was not on pub.dev yet says so under `## Unreleased` of
 /// its own CHANGELOG.md (a line that starts with `Not on pub.dev yet:`);
@@ -174,6 +177,9 @@ final class ReleasePlan {
 ///   commit contains only what the tool writes;
 /// - CHANGELOG.md and the fragments pass `validateReleaseInput` and hold a
 ///   note;
+/// - a patch release ([version] `x.y.z` with `z > 0`, or a pre-release of
+///   one) has no fragment with a `- Breaking:` note
+///   (`breakingNoteProblems`): breaking changes ship in a minor release;
 /// - every fragment is tracked by git and `git rm` would take it (no
 ///   uncommitted change);
 /// - every workspace pubspec is there with its `name:` and the current
@@ -285,6 +291,13 @@ ReleasePlan _plan(
   if (File('$root/CHANGELOG.md').existsSync()) {
     final input = readReleaseInput(root: root);
     problems.addAll(input.problems);
+    // Breaking changes ship in a minor release, never in a patch.
+    problems.addAll(
+      breakingNoteProblems(
+        target,
+        readFragmentFiles(Directory('$root/$fragmentsDirectory')),
+      ),
+    );
     if (input.problems.isEmpty) {
       try {
         changelog = releaseChangelog(

@@ -3205,6 +3205,80 @@ void _releaseChecks(void Function(String, Object?, Object?) check) {
     _validate(star).problems.firstOrNull ?? 'a problem',
   );
 
+  // Breaking changes ship in a minor release, never in a patch (#857): a
+  // patch, or a pre-release of one, is refused while a fragment holds a
+  // `- Breaking:` note, naming each such line. A minor takes it.
+  const breaking =
+      '### Changed\n\n- `Old` behaves anew [R5].\n\n'
+      '### Upgrade notes\n\n- Breaking: `old()` is removed; use `fresh()` '
+      '[R6].\n- Breaking: `Gone` is removed [R7].\n';
+  for (final version in ['1.0.1', '1.0.1-rc.1']) {
+    refusedUntouched(
+      'a breaking note in a patch ($version)',
+      (root) =>
+          file(root, 'changelog.d/c-break.md').writeAsStringSync(breaking),
+      'changelog.d/c-break.md:7: "- Breaking: `old()` is removed; use '
+          '`fresh()` [R6]." is a breaking change, and $version is a patch '
+          'release: breaking changes ship only in a minor release (1.1.0) '
+          'with their "- Breaking:" upgrade note, never in a patch.',
+      version: version,
+    );
+  }
+  refusedUntouched(
+    'a breaking note in a patch, its second line named too',
+    (root) => file(root, 'changelog.d/c-break.md').writeAsStringSync(breaking),
+    'changelog.d/c-break.md:8: "- Breaking: `Gone` is removed [R7]." is a '
+        'breaking change',
+  );
+  check(
+    'a patch with breaking notes: one problem per line, nothing else',
+    breakingNoteProblems('1.0.1', {
+      'a-fix.md': '### Fixed\n\n- Not breaking: a fix [R2].\n',
+      'c-break.md': breaking,
+      'd-break.md':
+          '### Upgrade notes\r\n\r\n- Breaking: `X` [R8].\r\n'
+          '- **breaking:** `Y` [R9].\r\n',
+    }).map((p) => p.split(' is a breaking').first).toList(),
+    [
+      'changelog.d/c-break.md:7: "- Breaking: `old()` is removed; use '
+          '`fresh()` [R6]."',
+      'changelog.d/c-break.md:8: "- Breaking: `Gone` is removed [R7]."',
+      'changelog.d/d-break.md:3: "- Breaking: `X` [R8]."',
+      'changelog.d/d-break.md:4: "- **breaking:** `Y` [R9]."',
+    ],
+  );
+  check(
+    'a minor with breaking notes has no such problem',
+    breakingNoteProblems('1.1.0', {'c-break.md': breaking}),
+    <String>[],
+  );
+  final minorRoot = _workspace(replace: {'changelog.d/c-break.md': breaking});
+  try {
+    final errors = StringBuffer();
+    final code = release(
+      minorRoot.path,
+      '1.1.0',
+      summary: 'A minor',
+      summaryId: 'Sebuah minor',
+      out: StringBuffer(),
+      err: errors,
+    );
+    check(
+      'release: a minor release takes a breaking note',
+      [
+        '$code $errors',
+        File('${minorRoot.path}/CHANGELOG.md')
+            .readAsStringSync()
+            .contains('- Breaking: `Gone` is removed [R7].\n'),
+      ],
+      ['0 ', true],
+    );
+  } on Object catch (e) {
+    check('release: a minor release takes a breaking note', 'threw $e', '0');
+  } finally {
+    _delete(minorRoot);
+  }
+
   // No note at all: nothing to release, and nothing to preview. A list in
   // the opening paragraphs is no note.
   const noNotes =

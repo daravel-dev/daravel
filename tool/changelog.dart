@@ -207,6 +207,41 @@ List<String> releaseSections(String version) => isPatchRelease(version)
     ? const ['Security', 'Fixed', 'Added', 'Changed']
     : const ['Security', 'Added', 'Changed', 'Fixed'];
 
+/// A note that marks a breaking change: `- Breaking:`, the upgrade note of
+/// a change that Daravel ships only in a minor release of 1.x, never in a
+/// patch ([breakingNoteProblems]). Another case or emphasis around the
+/// word (`- **breaking:** …`) counts too: a patch is refused rather than
+/// let one through.
+final RegExp _breakingNote = RegExp(
+  r'^- [\s*_]*breaking[\s*_]*:',
+  caseSensitive: false,
+);
+
+/// Why the fragments in [fragmentFiles] (file name → text, as
+/// [readFragmentFiles] gives them) cannot go into a release of [version]:
+/// one problem per `- Breaking:` note when [version] is a patch release,
+/// or a pre-release of one ([isPatchRelease]), each naming the file, the
+/// line number and the line. A minor or major release takes them (#857).
+List<String> breakingNoteProblems(
+  String version,
+  Map<String, String> fragmentFiles,
+) {
+  if (!isPatchRelease(version)) {
+    return const [];
+  }
+  final minor = nextMinorAfter(version);
+  return [
+    for (final MapEntry(key: fileName, value: text) in fragmentFiles.entries)
+      for (final (i, line) in normalizeChangelogText(text).split('\n').indexed)
+        if (_breakingNote.hasMatch(line))
+          '$fragmentsDirectory/$fileName:${i + 1}: ${_quoted(line)} is a '
+              'breaking change, and $version is a patch release: breaking '
+              'changes ship only in a minor release ($minor) with their '
+              '"- Breaking:" upgrade note, never in a patch. Release $minor '
+              'instead, or keep this fragment out of the patch.',
+  ];
+}
+
 /// The minor release after [current] (`1.27.8` gives `1.28.0`, and so does
 /// its own pre-release `1.28.0-beta.1`): the version `--preview` shows
 /// when it is given none. Null when [current] is not a [releaseVersion].
