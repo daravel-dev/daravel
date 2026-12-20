@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/excel.md`.
-const String pageIdExcel = r'''<!-- source: excel.md sha256:d71d01426a1d -->
+const String pageIdExcel = r'''<!-- source: excel.md sha256:28098abae81c -->
 # Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari
@@ -289,10 +289,10 @@ Untuk menjawab 422, validasi seperti route di atas:
 
 - `mimes(['xlsx', 'csv', 'txt'])` membaca isi file, sehingga file OLE2
   (`.xls`, workbook yang dilindungi password) ditolak apa pun namanya,
-  termasuk yang diganti namanya menjadi `.xlsx`. Daravel tidak
-  mengenali jenis apa pun di file OLE2, sehingga `mimes:xlsx,xls` yang
-  di-port dari Laravel juga menolak `.xls`, dengan pesan rule, bukan
-  pesan exception.
+  termasuk yang diganti namanya menjadi `.xlsx`: tipenya `xls`, `doc`,
+  `ppt`, atau tidak ada (lihat [Upload file](validation.md#upload-file)).
+  `mimes:xlsx,xls` yang di-port dari Laravel meloloskan `.xls`, seperti
+  di Laravel, sampai ke exception di atas.
 - `extensions(['xlsx', 'csv', 'tsv', 'txt'])` membaca nama file dari
   client, dan menolak teks yang lolos `mimes` sebagai `txt` bila
   namanya menyebut jenis lain: `.md`, atau `.xls` yang berisi teks.

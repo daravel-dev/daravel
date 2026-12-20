@@ -1,4 +1,4 @@
-<!-- source: broadcasting.md sha256:55d83afa0008 -->
+<!-- source: broadcasting.md sha256:1d3549c0bf8a -->
 # Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
@@ -80,6 +80,249 @@ melalui coordinator, sehingga `APP_ISOLATES=4` berperilaku seperti satu
 server. Beberapa server (mesin, atau proses di belakang load balancer)
 berbagi semua itu melalui database, seperti Reverb berbagi melalui Redis;
 lihat [Beberapa server](#beberapa-server).
+
+### Tanpa langkah build (htmx, Alpine)
+
+Halaman yang dirender Daravel dengan htmx atau Alpine.js tidak punya bundler
+untuk meng-`import` Echo. Halaman seperti itu memuat build browser lewat tag
+script, dari CDN dengan versi yang dipatok atau disalin ke `public/`.
+Halaman itu mengotorisasi channel dengan cookie session dan token CSRF, lalu
+mengubah event menjadi request htmx.
+
+`/broadcasting/auth` secara default menjalankan `['auth']`, yaitu guard
+default (`AUTH_GUARD`, `token`), yang cocok untuk bearer token. Halaman yang
+login dengan [session](sessions.md) memerlukan session, pemeriksaan CSRF,
+dan guard session di sana, seperti yang diberikan `Broadcast::routes()`
+milik Laravel dengan middleware `web`-nya:
+
+```dart
+.withBroadcasting(
+  channels: channelRoutes,
+  authMiddleware: ['web', 'auth:web'],
+)
+```
+
+`auth:web` juga menjadikan `web` guard untuk request itu, sehingga callback
+channel dan `Auth.id()` melihat user dari session (`auth` biasa juga begitu
+dengan `AUTH_GUARD=web`).
+
+Layout ([Respons](responses.md#layout-dan-komponen)) menaruh key aplikasi,
+token CSRF, dan id user di tag meta, lalu memuat script secara berurutan:
+Pusher, Echo, `echo.js` milik halaman, lalu htmx dan Alpine. Hash
+`integrity` adalah milik versi yang disebut, dan berubah bersama versinya:
+
+<!-- include: packages/daravel_session/test/echo_no_build_test.dart#echo-layout -->
+```dart
+const String cdn = 'https://cdn.jsdelivr.net/npm';
+
+/// What `echo.js` reads: the public key of the application, the CSRF token
+/// of the session and the user's id. For the layout's `head`.
+Future<List<Object?>> echoMeta(Request request) async => [
+  meta(name: 'reverb-key', content: env('REVERB_APP_KEY')),
+  meta(name: 'csrf-token', content: request.session.token),
+  meta(name: 'user-id', content: '${await Auth.id()}'),
+];
+
+/// The scripts, after the page's content, in this order: Echo needs
+/// `window.Pusher`, `echo.js` needs both, and Alpine starts once
+/// `window.Echo` is there.
+List<Object?> echoScripts() => [
+  script(
+    src: '$cdn/pusher-js@8.6.0/dist/web/pusher.min.js',
+    integrity: 'sha384-yz6oLe92Sren05O3WPhu8DK05E9PEkh7kTQJ819acmwKwcCMwJXGu9Kta5wYhfaJ',
+    crossorigin: 'anonymous',
+  ),
+  script(
+    src: '$cdn/laravel-echo@2.6.3/dist/echo.iife.js',
+    integrity: 'sha384-vcnRnwaK69JM9Rnaqb99zix6y3Do2m7sQtvqCWlS1Ky6CukP9rmdEYMmhLhRHDvt',
+    crossorigin: 'anonymous',
+  ),
+  // public/js/echo.js, served by withStatic('public', prefix: '/assets').
+  script(src: asset('js/echo.js')),
+  script(
+    src: '$cdn/htmx.org@2.0.11/dist/htmx.min.js',
+    integrity: 'sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg',
+    crossorigin: 'anonymous',
+  ),
+  script(
+    src: '$cdn/alpinejs@3.17.6/dist/cdn.min.js',
+    defer: true,
+    integrity: 'sha384-xIMl+lkjsDN8G/RIDBscY4bn6EwDgUiYfxXAt02gtaARqjJCvekwd9j1fMnY6n5x',
+    crossorigin: 'anonymous',
+  ),
+];
+```
+<!-- /include -->
+
+`public/js/echo.js`, yang disajikan dengan
+`withStatic('public', prefix: '/assets')` ([File statis](responses.md#file-statis)),
+terhubung ke host yang menyajikan halaman itu:
+
+```js
+const meta = (name) => document.querySelector(`meta[name="${name}"]`).content;
+const secure = location.protocol === 'https:';
+
+// Build browser laravel-echo adalah objek modul: class-nya adalah default
+// export-nya.
+window.Echo = new Echo.default({
+  broadcaster: 'reverb',
+  key: meta('reverb-key'),
+  wsHost: location.hostname,
+  wsPort: Number(location.port) || 80,
+  wssPort: Number(location.port) || 443,
+  forceTLS: secure,
+  enabledTransports: ['ws', 'wss'],
+  // Cookie session ikut terkirim; token-nya lolos pemeriksaan CSRF.
+  authEndpoint: '/broadcasting/auth',
+  auth: { headers: { 'X-CSRF-TOKEN': meta('csrf-token') } },
+});
+
+// Echo menambahkan X-Socket-ID ke request axios, jQuery, dan Turbo, bukan
+// ke request htmx: toOthers() memerlukannya di request yang mem-broadcast.
+document.addEventListener('htmx:configRequest', (event) => {
+  event.detail.headers['X-Socket-ID'] = Echo.socketId();
+});
+
+// Channel private: saat ada event, htmx mengambil baris yang disebutnya,
+// dan respons menukar dirinya sendiri ke tempatnya (hx-swap-oob).
+Echo.private(`inbox.${meta('user-id')}`).listen('MessageReceived', (e) => {
+  htmx.ajax('GET', `/inbox/conversations/${e.conversationId}/row`, {
+    swap: 'none',
+  });
+});
+```
+
+`new Echo(...)` gagal di sini: `echo.iife.js` milik `laravel-echo` adalah
+objek modul, jadi class-nya adalah `Echo.default`. Echo menemukan Pusher
+sebagai `window.Pusher`. Echo menambahkan `X-Socket-ID` ke request axios,
+jQuery, dan Turbo, tetapi tidak ke request htmx, jadi listener
+`htmx:configRequest` yang menambahkannya, dan `toOthers()` lalu tidak
+menyertakan tab yang mengirim request. Channel presence cocok untuk Alpine,
+yang menyimpan anggotanya di state-nya:
+
+```html
+<ul x-data="{ users: [] }"
+    x-init="Echo.join('lobby')
+      .here((list) => users = list)
+      .joining((user) => users.push(user))
+      .leaving((user) => users = users.filter((u) => u.id !== user.id))">
+  <template x-for="user in users" :key="user.id">
+    <li x-text="user.name"></li>
+  </template>
+</ul>
+```
+
+Di server, channel mengotorisasi user dari session. Event hanya membawa id
+percakapan, dan barisnya diambil dari route tersendiri: query-nya memeriksa
+user seperti halaman lain, dan tidak ada HTML yang melewati socket, yang
+pesannya dibatasi Pusher sampai 10 KB. Karena `hx-swap-oob`, htmx mengganti
+elemen dengan id itu di mana pun ia berada di halaman, apa pun `target`
+request-nya:
+
+<!-- include: packages/daravel_session/test/echo_no_build_test.dart#echo-server -->
+```dart
+// routes/channels.dart: the user's own inbox, and a presence channel.
+void channelRoutes(ChannelRegistry channels) {
+  channels.channel(
+    'inbox.{userId}',
+    (user, params) => '${user.authIdentifier}' == params['userId'],
+  );
+  channels.channel(
+    'lobby',
+    (user, _) => user is User ? {'id': user.id, 'name': user.name} : false,
+  );
+}
+
+/// Broadcast when a message arrives: the id only, and the page asks for
+/// the row.
+final class MessageReceived with ShouldBroadcast {
+  MessageReceived(this.conversation);
+  final Conversation conversation;
+
+  @override
+  List<String> broadcastOn() => [
+    Channels.private('inbox.${conversation.userId}'),
+  ];
+
+  @override
+  Map<String, Object?> broadcastWith() => {'conversationId': conversation.id};
+}
+
+/// One row of the inbox. With [oob], htmx swaps it in wherever the row
+/// with its id is, whatever the request's target.
+Element conversationRow(Conversation conversation, {bool oob = false}) => tr(
+  id: 'conv-${conversation.id}',
+  attributes: {'hx-swap-oob': oob ? 'true' : null},
+  [
+    td([conversation.title]),
+    td(classes: 'last', [conversation.lastMessage ?? '']),
+  ],
+);
+
+/// The user's conversation [id], or a 404 for anyone else's.
+Future<Conversation> ownConversation(Request request) async =>
+    await Conversation.query()
+        .where('user_id', await Auth.id())
+        .where('id', request.param<int>('id'))
+        .first() ??
+    (throw const HttpException(404, 'Not Found'));
+
+void webRoutes(Router router) {
+  router.group((router) {
+    router.get('/inbox', (request) async {
+      final conversations = await Conversation.query()
+          .where('user_id', await Auth.id())
+          .orderBy('id')
+          .get();
+      return document(
+        title: 'Inbox',
+        head: await echoMeta(request),
+        // htmx sends the token with its own requests too.
+        bodyAttributes: {
+          'hx-headers': jsonEncode({'X-CSRF-TOKEN': request.session.token}),
+        },
+        [
+          table([
+            tbody(id: 'inbox', [
+              for (final conversation in conversations)
+                conversationRow(conversation),
+            ]),
+          ]),
+          // The presence list of the guide, the Alpine HTML above.
+          raw(presenceList),
+          ...echoScripts(),
+        ],
+      );
+    });
+
+    // What the event makes htmx fetch: the row, swapped in out of band.
+    router.get(
+      '/inbox/conversations/{id}/row',
+      (request) async =>
+          conversationRow(await ownConversation(request), oob: true),
+    );
+
+    // A new message: stored, then broadcast to the inbox of its user.
+    router.post('/inbox/conversations/{id}/messages', (request) async {
+      final conversation = await ownConversation(request);
+      await conversation.update({
+        'last_message': await request.input<String>('body'),
+      });
+      await Broadcast.event(MessageReceived(conversation).toOthers());
+      return Response.noContent();
+    });
+  }, middleware: ['auth:web']);
+}
+```
+<!-- /include -->
+
+`packages/daravel_session/test/echo_no_build_test.dart` menyajikan halaman
+ini, dengan `echo.js` di halaman bahasa Inggris persis seperti tertulis di
+sana. Halaman ini juga dijalankan di Chromium headless dengan versi yang
+disebut. Channel private diotorisasi lewat session dan token CSRF, dan
+channel milik user lain ditolak. Sebuah event menukar baris itu masuk. Pesan
+yang dikirim lewat htmx tidak kembali ke tab pengirimnya (`toOthers()`).
+Daftar presence mengikuti user kedua yang bergabung lalu keluar.
 
 ## Mem-broadcast event
 

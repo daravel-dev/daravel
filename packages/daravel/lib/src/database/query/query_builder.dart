@@ -5,12 +5,14 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 
 import '../../foundation/clock.dart';
+import '../../foundation/shared_result.dart';
 import '../../http/response.dart' show Response;
 import '../../http/http_exceptions.dart';
 import '../../http/response.dart' show jsonArrayBytes;
 import '../database_manager.dart';
 import '../column_rows.dart';
 import '../query_executor.dart';
+import 'group_limit.dart';
 import 'paginator.dart';
 import 'query_ast.dart';
 import 'query_grammar.dart';
@@ -70,6 +72,17 @@ final class QueryBuilder {
 
   /// The underlying AST (read-only use; mutate through the builder).
   QueryAst get ast => _ast;
+
+  /// The dialect of the connection the query runs on, read from its
+  /// configuration; null for a driver Daravel does not name.
+  @internal
+  SqlDialect? get dialect {
+    try {
+      return _db.dialectOf(_connection);
+    } on UnsupportedError {
+      return null;
+    }
+  }
 
   /// Independent copy of this builder.
   QueryBuilder clone() =>
@@ -1156,11 +1169,116 @@ final class QueryBuilder {
 
   Future<List<Map<String, Object?>>> _get({required bool positional}) async {
     final executor = await _db.executor(_connection);
+    // An eager load's limit per parent (ModelQuery.getPerParent).
+    final grouped = _ast.groupLimit != null;
+    if (grouped) {
+      await _requireWindowFunctions(executor);
+    }
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileSelect(_ast);
+    if (grouped) {
+      return [
+        for (final row in await executor.select(
+          compiled.sql,
+          compiled.bindings,
+        ))
+          {
+            for (final MapEntry(:key, :value) in row.entries)
+              if (!key.startsWith(GroupLimit.reservedPrefix)) key: value,
+          },
+      ];
+    }
     return positional
         ? ColumnSelect.run(executor, compiled.sql, compiled.bindings)
         : executor.select(compiled.sql, compiled.bindings);
+  }
+
+  static final RegExp _mariaDbPrefix = RegExp(r'^5\.5\.5-');
+
+  /// The server version of each driver, once read: it is not read again
+  /// for the driver's later connections (a failover behind the same driver
+  /// keeps the first answer).
+  static final Expando<String> _serverVersions = Expando('server version');
+
+  /// The version read running for each driver, shared by the queries that
+  /// need it meanwhile (a [SharedResult], so a failure reaches each of them
+  /// whatever its zone) and forgotten when it ends.
+  static final Expando<SharedResult<String>> _versionReads = Expando(
+    'server version read',
+  );
+
+  /// The version of the server [executor] reads from.
+  Future<String> _serverVersion(QueryExecutor executor) async {
+    final driver = await _db.connection(_connection);
+    if (_serverVersions[driver] case final version?) {
+      return version;
+    }
+    Future<String> read() async => _serverVersions[driver] =
+        '${(await executor.select(executor.dialect == .sqlite ? 'SELECT sqlite_version() AS v' : 'SELECT VERSION() AS v')).first['v']}';
+    if (_db.inTransactionOn(_connection)) {
+      // A read started outside the transaction may wait for the connection
+      // it holds: read on that connection instead.
+      return read();
+    }
+    final pending = _versionReads[driver] ??= SharedResult(read);
+    try {
+      return await pending.value;
+    } finally {
+      if (identical(_versionReads[driver], pending)) {
+        _versionReads[driver] = null;
+      }
+    }
+  }
+
+  /// Throws an [UnsupportedError] when the server of [executor] has no
+  /// window functions, which an eager load's limit per parent needs;
+  /// PostgreSQL always has them.
+  Future<void> _requireWindowFunctions(QueryExecutor executor) async {
+    final dialect = executor.dialect;
+    if (dialect == .postgres) {
+      return;
+    }
+    final version = await _serverVersion(executor);
+    final needed = _windowFunctionsNeed(dialect, version);
+    if (needed != null) {
+      throw UnsupportedError(
+        'A limit or offset in an eager-load constraint applies to each '
+        'parent through window functions, which this server ($version) '
+        'does not have: it needs $needed or later. Upgrade the server, or '
+        "eager load without the limit and keep the first models of each "
+        "parent's relation in Dart.",
+      );
+    }
+  }
+
+  /// The server a limit per parent needs (`MySQL 8.0.2`), when [version] (as
+  /// `VERSION()` or `sqlite_version()` gives it) of a [dialect] server has
+  /// no window functions; null when it has them or cannot be read.
+  static String? _windowFunctionsNeed(SqlDialect dialect, String version) {
+    final mariaDb =
+        dialect == .mariadb || version.toLowerCase().contains('mariadb');
+    // MariaDB once announced itself as `5.5.5-10.x` to old clients.
+    final text = mariaDb ? version.replaceFirst(_mariaDbPrefix, '') : version;
+    final match = RegExp(r'^(\d+)\.(\d+)(?:\.(\d+))?').firstMatch(text);
+    if (match == null) {
+      return null;
+    }
+    final (minimum, name) = switch (dialect) {
+      .sqlite => ((3, 25, 0), 'SQLite 3.25'),
+      _ when mariaDb => ((10, 2, 0), 'MariaDB 10.2'),
+      _ => ((8, 0, 2), 'MySQL 8.0.2'),
+    };
+    final (major, minor, patch) = (
+      int.parse(match[1]!),
+      int.parse(match[2]!),
+      int.parse(match[3] ?? '0'),
+    );
+    final older = major != minimum.$1
+        ? major < minimum.$1
+        : minor != minimum.$2
+        ? minor < minimum.$2
+        : patch < minimum.$3;
+    return older ? name : null;
   }
 
   /// The first row, or null.

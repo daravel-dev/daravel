@@ -375,6 +375,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->with(['posts'])` | `.with_(['posts'])` | `with` is a reserved word in Dart. |
 | `->with('posts.comments.author')` | `.with_([User.rels.posts.comments.author])` | Daravel-only, opt-in: dartisan model:sync writes a relation path getter per relation (<Model>RelationPath), checked at each step; the path is the string at run time, which stays accepted. |
 | `->with('user:id,name')` | `.with_('user:id,name')` | Keys the relation matches on are added when the selection leaves them out. |
+| `->with(['comments' => fn ($q) => $q->latest()->limit(5)])` | `.with_({'comments': (q) => q.latest().limit(5)})` | The limit and offset apply per parent, as in Laravel 11 (ROW_NUMBER() OVER (PARTITION BY ...)), also on BelongsTo and MorphTo, where Laravel applies them to the whole batch; needs window functions: PostgreSQL, MySQL 8.0.2, MariaDB 10.2, SQLite 3.25. |
 | `->withCount('posts')` | `.withCount('posts')` |  |
 | `->withSum('orders', 'total') / withAvg / withMin / withMax / withExists` | `.withSum('orders', 'total') / withAvg / withMin / withMax / withExists` |  |
 | `->whereHas('posts', fn)` | `.whereHas('posts', (q) {...})` |  |
@@ -562,6 +563,9 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Http::retry(3, 100, fn ($exception, $request) => ...)` | `Http.retry(3, when: (response, error) => ...)` | Every failed response is retried by default, as in Laravel; when: Http.retryOnConnectionOr5xx leaves other 4xx alone. |
 | `(none)` | `Http.retry(5, backoff: Http.exponentialBackoff(), jitter: 0.2, honorRetryAfter: true)` | Daravel-only: exponential waits, jitter and Retry-After on 429/503. |
 | `Http::fake([...]) / Http::assertSent(...)` | `Http.fake({...}).assertSent(...)` |  |
+| `Http::attach('file', fopen($path, 'r'), 'photo.jpg')->post($url, $data)` | `await Http.attach('file', File(path), filename: 'photo.jpg').post(url, form: data)` | **async**; Streamed: a File or Stream is read as the connection sends it; exact Content-Length when every length is known, else chunked. A request with a Stream part is not retried. |
+| `Http::assertSent(fn ($request) => $request->hasFile('file', $contents, $name))` | `http.assertSent((request) => request.hasFile('file', contents: contents, filename: name))` | The fake reads every part into request.parts (ClientPart). |
+| `Http::sink(storage_path('app/a.pdf'))->get($url)` | `await Http.sinkToFile(File(path)).get(url) / Http.sink(Storage.disk('s3'), path).get(url)` | **async**; Streamed through Disk.putStream or a temporary file, never held whole; only a 2xx body is written (Guzzle writes any), and the timeout and maxResponseSize (32 MiB by default) cover the download. response.bytesWritten gives the size. |
 | `php artisan down --secret / up` | `dartisan down --secret / up` | Same storage/framework/down file; bypass cookie daravel_maintenance. |
 | `APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis` | `APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis` | Laravel's payload under illuminate:foundation:down, after CACHE_PREFIX, with no expiry; servers read it at most once a second, in the background after the first read, keep the last state when the store cannot be read, and answer as down before their first read. |
 | `app()->maintenanceMode()->active()` | `await app.maintenanceMode.active()` | **async**; FileBasedMaintenanceMode or CacheBasedMaintenanceMode. |

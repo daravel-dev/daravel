@@ -559,6 +559,64 @@ void main() {
     }
   }, timeout: const Timeout(Duration(seconds: 120)));
 
+  // On Windows the end of the client's stream can be read before this
+  // side's close completed (the write's completion comes later than the
+  // read): the WebSocket's `done` comes after the TCP end, not before it
+  // as it mostly does elsewhere. Simulated here on any system: the
+  // upgraded WebSocket's `done` waits for its stream to end too.
+  for (final (name, cut) in [
+    ('half-close', false),
+    ('cut the connection', true),
+  ]) {
+    test('sessions ended by a violation whose clients $name before the '
+        "server's close completed leave no grace timer", () async {
+      ServerEngine.webSocketUpgradeOverride =
+          (
+            request, {
+            compression = CompressionOptions.compressionDefault,
+            maxPayloadLength,
+          }) async => _DoneAfterEnd(
+            await WebSocketTransformer.upgrade(
+              request,
+              compression: compression,
+            ),
+          );
+      addTearDown(() => ServerEngine.webSocketUpgradeOverride = null);
+      final (app, engine) = await serve();
+      try {
+        for (var i = 0; i < 20; i++) {
+          final client = await RawWsClient.connect(
+            engine.port!,
+            '/end?handler=reads&end=client-close',
+          );
+          client.socket.add(RawWsClient.frame(0x3, const []));
+          if (cut) {
+            await client.socket.flush();
+            client.socket.destroy();
+          } else {
+            // Its close frame unread, the connection kept for reading.
+            addTearDown(client.socket.destroy);
+            unawaited(
+              client.socket.close().then<void>((_) {}, onError: (_) {}),
+            );
+          }
+        }
+        final deadline = DateTime.now().add(const Duration(seconds: 10));
+        while (engine.openWebSockets > 0 && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(engine.openWebSockets, 0);
+        // The client's stream ended, then the session: nothing more can
+        // arrive, so nothing waits out the grace (1 s; this looks well
+        // before).
+        expect(await gracesWithin(const Duration(milliseconds: 300)), 0);
+      } finally {
+        await engine.stop();
+        await app.shutdown();
+      }
+    });
+  }
+
   test('a handler that resumes after the server closed gets none of what it '
       'had not read, and no close code', () async {
     final (app, engine) = await serve();
@@ -928,3 +986,74 @@ void main() {
 
 /// What a wait polled every 20 ms may run over its bound.
 const Duration _slack = Duration(milliseconds: 100);
+
+/// [_inner], whose [done] completes once its stream ended as well.
+final class _DoneAfterEnd extends Stream<dynamic> implements WebSocket {
+  _DoneAfterEnd(this._inner);
+
+  final WebSocket _inner;
+  final Completer<void> _ended = Completer<void>();
+
+  @override
+  StreamSubscription<dynamic> listen(
+    void Function(dynamic event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => _inner.listen(
+    onData,
+    onError: onError,
+    onDone: () {
+      if (!_ended.isCompleted) {
+        _ended.complete();
+      }
+      onDone?.call();
+    },
+    cancelOnError: cancelOnError,
+  );
+
+  @override
+  Future<dynamic> get done async {
+    final Object? value = await _inner.done;
+    await _ended.future;
+    return value;
+  }
+
+  @override
+  void add(dynamic data) => _inner.add(data);
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) =>
+      _inner.addError(error, stackTrace);
+
+  @override
+  Future<dynamic> addStream(Stream<dynamic> stream) => _inner.addStream(stream);
+
+  @override
+  void addUtf8Text(List<int> bytes) => _inner.addUtf8Text(bytes);
+
+  @override
+  Future<dynamic> close([int? code, String? reason]) =>
+      _inner.close(code, reason);
+
+  @override
+  int? get closeCode => _inner.closeCode;
+
+  @override
+  String? get closeReason => _inner.closeReason;
+
+  @override
+  String get extensions => _inner.extensions;
+
+  @override
+  String? get protocol => _inner.protocol;
+
+  @override
+  int get readyState => _inner.readyState;
+
+  @override
+  Duration? get pingInterval => _inner.pingInterval;
+
+  @override
+  set pingInterval(Duration? interval) => _inner.pingInterval = interval;
+}
