@@ -164,6 +164,72 @@ void main() {
     );
   });
 
+  test('with a receiver of its waits the pool says what it lends and who '
+      'waits, and reports each wait (#689)', () async {
+    final waits = <Duration>[];
+    final driver = PostgresDriver(
+      host: uri.host,
+      port: uri.hasPort ? uri.port : 5432,
+      database: uri.path.replaceFirst('/', ''),
+      username: userInfo.first,
+      password: userInfo.length > 1 ? userInfo[1] : null,
+      maxConnections: 1,
+      poolWaits: waits.add,
+    );
+    expect(driver.poolUsage(), isNull, reason: 'not connected');
+    await driver.connect();
+    addTearDown(driver.close);
+    final held = driver.transaction((tx) => tx.select('SELECT pg_sleep(0.3)'));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final queued = driver.select('SELECT 1 AS one');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    var usage = driver.poolUsage()!;
+    expect((usage.inUse, usage.waiting, usage.idle), (1, 1, null));
+    await Future.wait([held, queued]);
+    usage = driver.poolUsage()!;
+    expect((usage.inUse, usage.waiting), (0, 0));
+    // The transaction's wait, then the query's behind it.
+    expect(waits, hasLength(2));
+    expect(waits.first.inMilliseconds, lessThan(100));
+    expect(waits.last.inMilliseconds, greaterThan(100));
+    // Without one nothing is counted.
+    final plain = PostgresDriver(
+      host: uri.host,
+      port: uri.hasPort ? uri.port : 5432,
+      database: uri.path.replaceFirst('/', ''),
+      username: userInfo.first,
+      password: userInfo.length > 1 ? userInfo[1] : null,
+    );
+    await plain.connect();
+    addTearDown(plain.close);
+    expect(plain.poolUsage(), isNull);
+    // From the configuration, the application's while /metrics is on.
+    final reported = <String>[];
+    Container.setRoot(
+      Container()..instance<PoolWaitMetrics>(
+        PoolWaitMetrics(
+          (connection) =>
+              (_) => reported.add(connection),
+        ),
+      ),
+    );
+    addTearDown(() => Container.setRoot(null));
+    final configured = PostgresDriver.fromConfig(
+      'reporting',
+      ConnectionConfig(driver: 'pgsql', database: 'daravel_test'),
+    );
+    configured.poolWaits!(Duration.zero);
+    expect(reported, ['reporting']);
+    Container.setRoot(Container());
+    expect(
+      PostgresDriver.fromConfig(
+        'pgsql',
+        ConnectionConfig(driver: 'pgsql', database: 'daravel_test'),
+      ).poolWaits,
+      isNull,
+    );
+  });
+
   test('poolWait is the time a query waited for a connection', () async {
     final uri = Uri.parse(url);
     final user = uri.userInfo.split(':');

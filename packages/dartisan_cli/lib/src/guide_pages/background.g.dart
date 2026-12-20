@@ -54,6 +54,17 @@ misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
 stored or the lock timeout passes.
 
+Every store counts its reads that found a value or none, the keys written
+and the keys forgotten (`cache_operations_total{store,result}` on
+[`/metrics`](operations.md#what-to-watch), `hit`, `miss`, `write` and
+`forget`); a hit costs an increment and allocates nothing more. A read
+also dispatches Laravel's `CacheHit` (with its value) or `CacheMissed`,
+with the store's name, the key as you gave it and the tags, while one of
+them, or `CacheEvent`, is listened to (`Event.listen<CacheHit>(...)`, a
+stream or `Event.fake()`); a read nobody listens to dispatches nothing.
+Laravel's `KeyWritten` and `KeyForgotten` are not dispatched. The re-reads
+of `Cache.remember` under its lock are not counted.
+
 `Cache.flush()` and `dartisan cache:clear` remove the values but keep the
 locks, as Laravel's array and database stores do, so a clear in production
 does not hand a held lock to a second holder; `Cache.flushLocks()` and

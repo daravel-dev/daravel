@@ -40,6 +40,7 @@ import 'wire/mysql_dart.dart' as my;
 /// client package leaves unhandled would reach that zone's error handler.
 final class MySqlDriver
     implements
+        PoolReportingDriver,
         SessionTerminatingDriver,
         RetryableErrors,
         QueryErrors,
@@ -977,6 +978,31 @@ final class MySqlDriver
   int get inFlight => _inFlight;
   int _inFlight = 0;
 
+  /// Of [inFlight], those that have their connection.
+  int _lent = 0;
+
+  /// The pool's connections lent out and free, and the statements still
+  /// waiting for one; null without [metrics] or while not connected
+  /// (`db_pool_connections` and `db_pool_waiting`, #689).
+  @override
+  PoolUsage? poolUsage() {
+    final pool = _pool;
+    if (metrics == null || pool == null) {
+      return null;
+    }
+    return PoolUsage(
+      inUse: pool.activeConnectionsQty,
+      idle: pool.idleConnectionsQty,
+      waiting: _inFlight - _lent,
+    );
+  }
+
+  /// Where [_withConnection] observes each wait (`db_pool_wait_seconds`).
+  late final LabelledHistogram? _poolWait = switch (metrics) {
+    final registry? => AppMetrics.poolWait(registry, name),
+    null => null,
+  };
+
   /// How long [close] waits for in-flight statements before closing the
   /// pool under them: `mysql_dart`'s pool close never completes the
   /// callers still queued for a connection, so draining first keeps a
@@ -1049,12 +1075,18 @@ final class MySqlDriver
           }
           acquired = true;
           ended?.call(connected: true);
-          probe?.waited = watch.elapsed;
+          final waited = watch.elapsed;
+          probe?.waited = waited;
+          _poolWait?.observe(waited.inMicroseconds / 1e6);
+          _lent++;
+          final Future<T> done;
           if (metrics == null) {
-            return body(connection);
+            done = Future<T>.sync(() => body(connection));
+          } else {
+            done = Future<T>.sync(() => body(connection))
+                .whenComplete(() => _countStatements(connection));
           }
-          return body(connection)
-              .whenComplete(() => _countStatements(connection));
+          return done.whenComplete(() => _lent--);
         }),
       );
       unawaited(
