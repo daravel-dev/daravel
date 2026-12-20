@@ -2525,6 +2525,7 @@ ctor WorkerDrained.new(0) required int
 ctor WorkerFailed.new const generative
 ctor WorkerFailed.new(0) required int
 ctor WorkerFailed.new(1) required String
+ctor WorkerFailed.new(generation:) optional int?
 ctor WorkerOptions.new const generative
 ctor WorkerOptions.new(backoff:) optional List<Duration>?
 ctor WorkerOptions.new(connection:) optional String?
@@ -15159,6 +15160,7 @@ member WorkerAwareService.forgetWorker abstract method -> void
 member WorkerAwareService.forgetWorker(0) required String
 member WorkerDrained.index field final int
 member WorkerFailed.error field final String
+member WorkerFailed.generation field final int?
 member WorkerFailed.index field final int
 member WorkerOptions.backoff field final List<Duration>?
 member WorkerOptions.connection field final String?
