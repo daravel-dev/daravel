@@ -3,11 +3,14 @@ import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/file_system/file_system.dart';
 import 'package:daravel_lints/daravel_lints.dart';
+import 'package:path/path.dart' as p;
 
 /// The model index `string_column_name` needs for one file in the editor:
 /// the models the file refers to, as the analysis server resolved them,
-/// that are declared under `lib/app/models` of the file's package (the
-/// folder that holds its `pubspec.yaml`), as `dartisan lint` reads them.
+/// that are declared in a `models` folder under `lib/app` of the file's
+/// package (the folder that holds its `pubspec.yaml`; `lib/app/models`,
+/// its subfolders and a module's `lib/app/billing/models`, [inAppFolder]),
+/// as `dartisan lint` reads them.
 ///
 /// Only those model files are read, through the analysis server's
 /// resource provider (unsaved edits count), and each is parsed once per
@@ -32,11 +35,10 @@ final class ModelIndexCache {
       return ModelColumnIndex(const {});
     }
     final context = file.provider.pathContext;
-    final models = context.join(root.path, 'lib', 'app', 'models');
     final paths = <String>{};
     unit.accept(
       _References((path) {
-        if (context.isWithin(models, path)) {
+        if (_isModelFile(context, root, path)) {
           paths.add(path);
         }
       }),
@@ -47,7 +49,8 @@ final class ModelIndexCache {
   }
 
   /// The model classes [unit] (resolved, of [file]) names: classes declared
-  /// under `lib/app/models` of its package that have `Model` among their
+  /// in a `models` folder under `lib/app` of its package that have `Model`
+  /// among their
   /// supertypes, however indirectly (the resolved class answers it, so a
   /// base class elsewhere counts too). For `prefer_sql_identifier`, which
   /// judges `Region.where(sort)` at the caller (#322).
@@ -57,14 +60,13 @@ final class ModelIndexCache {
       return const {};
     }
     final context = file.provider.pathContext;
-    final models = context.join(root.path, 'lib', 'app', 'models');
     final classes = <String>{};
     unit.accept(
       _Classes((element) {
         final path = element.firstFragment.libraryFragment.source.fullName;
         final name = element.name;
         if (name != null &&
-            context.isWithin(models, path) &&
+            _isModelFile(context, root, path) &&
             element.allSupertypes.any((t) => t.element.name == 'Model')) {
           classes.add(name);
         }
@@ -72,6 +74,15 @@ final class ModelIndexCache {
     );
     return classes;
   }
+
+  /// Whether [path] is a file of a `models` folder under `lib/app` of
+  /// the package at [root].
+  static bool _isModelFile(p.Context context, Folder root, String path) =>
+      context.isWithin(root.path, path) &&
+      inAppFolder(
+        context.split(context.relative(path, from: root.path)).join('/'),
+        'models',
+      );
 
   /// The index of the model [files]: each parsed once per modification
   /// stamp; one that cannot be read counts as no model.

@@ -74,7 +74,7 @@ final class LintConfig {
 
   /// The file rules to run in the project at [root]: [rules], plus the
   /// enabled [projectRuleNames] built for that project
-  /// (`string_column_name` over its `lib/app/models`,
+  /// (`string_column_name` over the `models` folders under `lib/app`,
   /// [StringColumnName.forProject]), and `prefer_sql_identifier` given the
   /// project's model classes (`Region.where(sort)` is judged, #322). What
   /// went wrong reading the models (a folder that cannot be read) goes to

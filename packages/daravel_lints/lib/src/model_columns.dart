@@ -1,8 +1,7 @@
-import 'dart:io';
-
 import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
-import 'package:path/path.dart' as p;
+
+import 'app_folders.dart';
 
 /// The typed columns of a project's models, as `dartisan model:sync` wrote
 /// them into each model's `cols` record:
@@ -29,19 +28,11 @@ final class ModelColumnIndex {
        },
        _superclasses = Map.unmodifiable(superclasses);
 
-  /// Reads every `*.dart` file under `[root]/lib/app/models`.
+  /// Reads every `*.dart` file of the `models` folders under
+  /// `[root]/lib/app` ([appFolderFiles]: `lib/app/models`, its subfolders,
+  /// and a module's `lib/app/billing/models`).
   factory ModelColumnIndex.scan(String root) {
-    final directory = Directory(p.join(root, 'lib', 'app', 'models'));
-    if (!directory.existsSync()) {
-      return ModelColumnIndex(const {});
-    }
-    final files =
-        directory
-            .listSync(recursive: true)
-            .whereType<File>()
-            .where((f) => f.path.endsWith('.dart'))
-            .toList()
-          ..sort((a, b) => a.path.compareTo(b.path));
+    final files = appFolderFiles(root, 'models');
     return ModelColumnIndex.ofSources([
       for (final file in files) file.readAsStringSync(),
     ]);
