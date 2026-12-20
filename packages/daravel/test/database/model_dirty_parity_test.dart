@@ -82,6 +82,52 @@ final class WatchedObserver extends ModelObserver<Watched> {
   }
 }
 
+/// What `created`, `updated` and `saved` observers saw of an [Ordered]
+/// model, in order.
+final orderSaw = <Map<String, Object?>>[];
+
+final class OrderedObserver extends ModelObserver<Ordered> {
+  const OrderedObserver();
+
+  void _see(String event, Ordered model) => orderSaw.add({
+    'event': event,
+    'isDirty': model.isDirty(),
+    'original': Map.of(model.original),
+    'changes': Map.of(model.getChanges()),
+  });
+
+  @override
+  FutureOr<bool?> created(Ordered model) {
+    _see('created', model);
+    return null;
+  }
+
+  @override
+  FutureOr<bool?> updated(Ordered model) {
+    _see('updated', model);
+    return null;
+  }
+
+  @override
+  FutureOr<bool?> saved(Ordered model) {
+    _see('saved', model);
+    return null;
+  }
+}
+
+final class Ordered extends Model {
+  static final ModelDefinition<Ordered> definition = ModelDefinition<Ordered>(
+    table: 'probes',
+    factory: Ordered.new,
+    timestamps: false,
+    guarded: [],
+    observers: const [OrderedObserver()],
+  );
+
+  @override
+  ModelDefinition<Ordered> get modelDefinition => definition;
+}
+
 final class Watched extends Model {
   static final ModelDefinition<Watched> definition = ModelDefinition<Watched>(
     table: 'probes',
@@ -332,6 +378,57 @@ void main() {
   });
 
   group('save()', () {
+    test('the created, updated and saved observers run before the original '
+        'is synced, as in Laravel\'s finishSave', () async {
+      orderSaw.clear();
+      final model = await Ordered.definition.query(db: db).create({'hits': 1});
+      expect(orderSaw, [
+        {
+          'event': 'created',
+          'isDirty': true,
+          'original': <String, Object?>{},
+          'changes': <String, Object?>{},
+        },
+        {
+          'event': 'saved',
+          'isDirty': true,
+          'original': <String, Object?>{},
+          'changes': <String, Object?>{},
+        },
+      ]);
+      expect(model.isDirty(), isFalse);
+      expect(model.original, {'hits': 1, 'id': 1});
+
+      orderSaw.clear();
+      model.setAttr('hits', 2);
+      await model.save();
+      expect(orderSaw, [
+        {
+          'event': 'updated',
+          'isDirty': true,
+          'original': {'hits': 1, 'id': 1},
+          'changes': {'hits': 2},
+        },
+        {
+          'event': 'saved',
+          'isDirty': true,
+          'original': {'hits': 1, 'id': 1},
+          'changes': {'hits': 2},
+        },
+      ]);
+      expect(model.isDirty(), isFalse);
+      expect(model.original['hits'], 2);
+
+      // A save that writes nothing syncs the original all the same: the
+      // value set in another form is the original now.
+      orderSaw.clear();
+      model.setAttr('hits', '2');
+      await model.save();
+      expect(orderSaw.single['event'], 'saved');
+      expect(orderSaw.single['isDirty'], isFalse);
+      expect(model.original['hits'], '2');
+    });
+
     test('that inserts stamps a timestamp only when it was not set, as '
         'Laravel does: one set to null stays null', () async {
       final stamped = Stamped.definition.query(db: db);

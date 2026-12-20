@@ -524,10 +524,22 @@ void main() {
       final before = (await users().findOrFail(ana.id))
           .getAttr<DateTime?>('updated_at');
       await Future<void>.delayed(const Duration(milliseconds: 1100));
-      await posts().create({'user_id': ana.id, 'title': 'Touch'});
+      final post = await posts().create({'user_id': ana.id, 'title': 'Touch'});
       final after = (await users().findOrFail(ana.id))
           .getAttr<DateTime?>('updated_at');
       expect(after, isNot(before));
+      // A save that writes nothing touches nobody, as Laravel's finishSave
+      // touches only a model still dirty.
+      Future<Object?> stamp() async =>
+          (await db.table('users').where('id', ana.id).first())!['updated_at'];
+      await db.table('users').where('id', ana.id).update({
+        'updated_at': '2000-01-01 00:00:00',
+      });
+      await post.save();
+      expect(await stamp(), '2000-01-01 00:00:00');
+      post.setAttr('title', 'Touched');
+      await post.save();
+      expect(await stamp(), isNot('2000-01-01 00:00:00'));
     });
   });
 

@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:ea9cc71ff781 -->
+<!-- source: orm.md sha256:bac865ce6ed4 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -139,7 +139,12 @@ apa yang dibacanya, `Cast.integer` atas nilai tersimpan `5.5` sama dengan
 `getChanges()` dan `wasChanged()` melaporkan update terakhir: `save()`
 tanpa yang dirty mempertahankannya, dan insert membiarkannya kosong pada
 model baru, sehingga observer `created` membaca `attributes` (atau
-`wasRecentlyCreated`). `replicate()` menyalin atribut kecuali key dan
+`wasRecentlyCreated`). Seperti `finishSave()` Laravel, `save()` memicu
+`created` atau `updated`, lalu `saved`, lalu menyentuh pemilik `touches`
+bila ia menulis sesuatu, dan baru setelah itu menyelaraskan original:
+observer itu melihat `isDirty()` true untuk yang ditulis save dan
+`original` seperti sebelum save. Save yang tidak menulis apa pun juga
+menyelaraskan original. `replicate()` menyalin atribut kecuali key dan
 timestamp (dan `deleted_at` dengan soft delete), serta relasi yang sudah
 dimuat: model terkait yang sama, dalam map milik salinan sendiri.
 

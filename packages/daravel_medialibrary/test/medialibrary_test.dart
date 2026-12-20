@@ -553,14 +553,15 @@ void main() {
         await expectLater(ghost.delete(), throwsStateError, reason: '$id');
       }
       // The text of its own id is no change, as in Laravel (`"2"` and `2`
-      // are equivalent): the save writes nothing, and the row it is saved
-      // as, the one whose directory a delete removes, stays the integer.
+      // are equivalent): the save writes nothing, yet syncs the original,
+      // as Laravel's finishSave does, so the text is the key it is saved
+      // as, and it is refused before the row goes.
       final text = (await Media.query().where('id', second.id).first())!;
       text.setAttr('id', '${second.id}');
       expect(text.isDirty('id'), isFalse);
       await text.save();
-      expect(text.keyForSaveQuery, allOf(isA<int>(), second.id));
-      expect(savedMediaId(text), second.id);
+      expect(text.keyForSaveQuery, '${second.id}');
+      await expectLater(text.delete(), throwsStateError);
       expect(await Media.query().where('id', second.id).first(), isNotNull);
       expect(folder('${second.id}').existsSync(), isTrue);
       expect(folder('invoices').existsSync(), isTrue);

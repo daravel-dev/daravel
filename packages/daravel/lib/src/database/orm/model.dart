@@ -588,10 +588,11 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// observer sees changed. A `save()` with nothing dirty keeps them, and
   /// an insert leaves them as they were (none on a new model, so a
   /// `created` observer reads [attributes], or [wasRecentlyCreated]).
-  /// After `save()` [original] already matches [attributes] when the
-  /// observers run; after an increment it still holds the incremented
-  /// column's value from before, as in Laravel, and the `updated_at` the
-  /// call wrote.
+  /// When `created`, `updated` and `saved` observers of `save()` run,
+  /// [original] still holds the values before the save, as in Laravel; it
+  /// is synced after `saved`. After an increment it still holds the
+  /// incremented column's value from before, as in Laravel, and the
+  /// `updated_at` the call wrote.
   Map<String, Object?> getChanges() => Map.unmodifiable(_changes);
 
   /// Marks the current attributes as the persisted state.
@@ -626,23 +627,20 @@ abstract base class Model implements JsonSerializable, Responsable {
       return false;
     }
     if (exists) {
-      final dirty = getDirty();
-      if (dirty.isEmpty) {
-        // Nothing written: the changes stay those of the last write, as
-        // Laravel's save() keeps them.
-        return _fire(ModelEvent.saved);
+      // Nothing dirty: nothing written, and the changes stay those of the
+      // last write, as Laravel's save() keeps them.
+      if (getDirty().isNotEmpty) {
+        if (!await _fire(ModelEvent.updating)) {
+          return false;
+        }
+        if (modelDefinition.timestamps && !isDirty(modelDefinition.updatedAt)) {
+          setAttr(modelDefinition.updatedAt, _now());
+        }
+        final changes = getDirty();
+        await _query().whereKey(keyForSaveQuery).builder.update(changes);
+        _changes = changes;
+        await _fire(ModelEvent.updated);
       }
-      if (!await _fire(ModelEvent.updating)) {
-        return false;
-      }
-      if (modelDefinition.timestamps && !isDirty(modelDefinition.updatedAt)) {
-        setAttr(modelDefinition.updatedAt, _now());
-      }
-      final changes = getDirty();
-      await _query().whereKey(keyForSaveQuery).builder.update(changes);
-      _changes = changes;
-      syncOriginal();
-      await _fire(ModelEvent.updated);
     } else {
       if (!await _fire(ModelEvent.creating)) {
         return false;
@@ -693,11 +691,23 @@ abstract base class Model implements JsonSerializable, Responsable {
       // The changes stay as they were, as Laravel's insert leaves them
       // (none for a new model): getChanges() reports updates;
       // wasRecentlyCreated tells an insert.
-      syncOriginal();
       await _fire(ModelEvent.created);
     }
-    await _touchOwners();
-    return _fire(ModelEvent.saved);
+    return _finishSave();
+  }
+
+  /// Laravel's `finishSave()`: `saved`, then the owners touched when the
+  /// save wrote something, then the original synced. So `created`,
+  /// `updated` and `saved` observers still see the values before the save
+  /// in [original], and [isDirty] true for what it wrote; a save that
+  /// wrote nothing syncs the original too.
+  Future<bool> _finishSave() async {
+    final saved = await _fire(ModelEvent.saved);
+    if (isDirty()) {
+      await _touchOwners();
+    }
+    syncOriginal();
+    return saved;
   }
 
   /// Saves without firing events.

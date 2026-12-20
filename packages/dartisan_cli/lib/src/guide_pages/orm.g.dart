@@ -136,6 +136,11 @@ over a stored `5.5` equals `5`.
 `getChanges()` and `wasChanged()` report the last update: a `save()` with
 nothing dirty keeps them, and an insert leaves them empty on a new model,
 so a `created` observer reads `attributes` (or `wasRecentlyCreated`).
+As in Laravel's `finishSave()`, `save()` fires `created` or `updated`, then
+`saved`, then touches the `touches` owners if it wrote something, and only
+then syncs the original: those observers see `isDirty()` true for what the
+save wrote and `original` as it was before. A save that writes
+nothing syncs the original too.
 `replicate()` copies the attributes but the key and the timestamps (and
 `deleted_at` with soft deletes), and the loaded relations: the same
 related models, in a map of the copy's own.
