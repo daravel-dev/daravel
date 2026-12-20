@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/permissions.md`.
 const String pageIdPermissions =
-    r'''<!-- source: permissions.md sha256:71d5f94a6251 -->
+    r'''<!-- source: permissions.md sha256:a408cdd92a5f -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -271,7 +271,10 @@ barisnya).
   `assignRole`) bila role itu global atau milik team saat ini, dan nama
   yang sudah dipakai salah satunya tidak bisa dibuat lagi di team itu,
   seperti di Spatie. Nama role global tidak boleh sudah dipakai role global
-  lain; sebuah team boleh punya role sendiri dengan nama itu.
+  lain; sebuah team boleh punya role sendiri dengan nama itu. Tabelnya
+  tetap menjaga itu saat dua request membuat role yang sama bersamaan:
+  `Role.create` yang kedua melempar `RoleAlreadyExists`, dan
+  `findOrCreate` mengembalikan role yang dibuat request lain itu.
 - Bila team punya role sendiri dengan nama yang sama dengan role global,
   `findByName`, `findOrCreate`, dan nama yang diberikan ke `assignRole`
   mengambil role milik team; team lain mendapat role global. Spatie
@@ -321,8 +324,9 @@ Daftarkan hanya saat menyalakan teams: selama teams mati, migration itu
 melempar error sebelum mengubah apa pun, sehingga tidak tercatat sudah
 dijalankan dan tetap meng-upgrade tabel begitu teams menyala (milik Spatie
 kembali tanpa pesan, lalu tidak pernah dijalankan lagi). Migration itu
-tidak melakukan apa pun bila tabelnya sudah dalam bentuk teams (dibuat
-begitu, atau sudah di-upgrade oleh Laravel). Selain itu, role yang ada
+hanya menambahkan unique index nama role global yang dijelaskan di bawah,
+bila belum ada, saat tabelnya sudah dalam bentuk teams (dibuat begitu,
+atau sudah di-upgrade oleh Laravel). Selain itu, role yang ada
 menjadi global dan role serta permission yang sudah diberikan masuk ke
 team `1`, seperti migration Spatie: pindahkan dengan `UPDATE` bila team
 pertama Anda punya key lain. `model_has_roles` dan `model_has_permissions`
@@ -349,6 +353,24 @@ dibangun ulang tanpa constraint itu. Migration ini berjalan dalam
 transaksi hanya di PostgreSQL: MySQL dan MariaDB melakukan commit di
 setiap perubahan schema, dan pembangunan ulang itu tidak bisa berjalan di
 dalam transaksi.
+
+Unique key Spatie di `roles` yang memuat kolom team meloloskan dua role
+global bernama sama, karena SQL tidak menganggap dua null sama. Kedua
+migration menambahkan unique index untuk nama role global beserta
+guard-nya, `roles_global_name_guard_name_unique`, yang juga berlaku bagi
+aplikasi Laravel yang menulis ke tabel itu: partial index di PostgreSQL
+dan SQLite, ekspresi di dalam index di MySQL mulai 8.0.13, dan di MariaDB,
+serta MySQL sebelum 8.0.13, kolom generated `global_role` (1 untuk role
+global) yang dicakup index itu. MariaDB menyembunyikannya dari
+`SELECT *`; di MySQL lama itu, role memuatnya di antara atributnya. Untuk
+tabel team yang dibuat aplikasi Laravel, cantumkan juga
+`AddPermissionTeamFields` agar index itu ditambahkan. Bila `roles` sudah
+berisi role global yang sama dua kali, migration berhenti sebelum
+mengubah apa pun dan menyebut masing-masing beserta id-nya: tidak ada yang
+dihapus, karena masing-masing bisa sudah diberikan dan memberi
+permission. Pindahkan pemberian (`model_has_roles`) dan grant
+(`role_has_permissions`) ke role yang dipertahankan, hapus yang lain, lalu
+jalankan lagi.
 
 ## Konfigurasi
 

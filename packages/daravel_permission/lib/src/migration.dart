@@ -14,6 +14,94 @@ PermissionConfig _config() {
   }
 }
 
+/// The unique index that keeps a global role's name unique for its guard.
+const String _globalRoleUnique = 'roles_global_name_guard_name_unique';
+
+/// The column some servers keep [_globalRoleUnique] on: 1 for a global
+/// role, null for a team's.
+const String _globalRoleColumn = 'global_role';
+
+/// Makes the unique index of the global roles' names (with their guard)
+/// unless `roles` has it. The unique index with the team column cannot do
+/// it: SQL takes no two nulls for equal, so two global roles by one name
+/// pass it. A role of a team is not held to it.
+///
+/// PostgreSQL and SQLite index the global roles only (a partial index);
+/// MySQL from 8.0.13 a key part that is 1 for a global role and null for a
+/// team's; MariaDB, and MySQL before 8.0.13, a generated column of that
+/// value, invisible to `SELECT *` on MariaDB.
+Future<void> _globalRoleNamesUnique(SchemaBuilder schema, String team) async {
+  final g = schema.grammar;
+  final indexes = switch (g.dialect) {
+    .sqlite => [
+      for (final row in await DB.select(
+        'PRAGMA index_list(${g.wrap('roles')})',
+      ))
+        '${row['name']}',
+    ],
+    .postgres => [
+      for (final row in await DB.select(
+        'SELECT indexname AS name FROM pg_indexes WHERE tablename = ?',
+        ['roles'],
+      ))
+        '${row['name']}',
+    ],
+    .mysql || .mariadb => [
+      for (final row in await DB.select(
+        'SELECT INDEX_NAME AS name FROM information_schema.STATISTICS '
+        'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+        ['roles'],
+      ))
+        '${row['name']}',
+    ],
+  };
+  if (indexes.contains(_globalRoleUnique)) {
+    return;
+  }
+  final roles = g.wrap('roles');
+  final index = g.wrap(_globalRoleUnique);
+  final columns = '${g.wrap('name')}, ${g.wrap('guard_name')}';
+  final global = 'CASE WHEN ${g.wrap(team)} IS NULL THEN 1 END';
+  if (g.dialect == .sqlite || g.dialect == .postgres) {
+    await DB.statement(
+      'CREATE UNIQUE INDEX $index ON $roles ($columns) '
+      'WHERE ${g.wrap(team)} IS NULL',
+    );
+    return;
+  }
+  final version = '${(await DB.select('SELECT VERSION() AS v')).first['v']}';
+  final mariadb = version.toLowerCase().contains('mariadb');
+  final number = [
+    for (final part
+        in RegExp(r'^(\d+)\.(\d+)\.(\d+)')
+                .firstMatch(version)
+                ?.groups([1, 2, 3]) ??
+            ['0', '0', '0'])
+      int.parse(part!),
+  ];
+  bool atLeast(int major, int minor, int patch) => number[0] != major
+      ? number[0] > major
+      : number[1] != minor
+      ? number[1] > minor
+      : number[2] >= patch;
+  if (!mariadb && atLeast(8, 0, 13)) {
+    await DB.statement(
+      'CREATE UNIQUE INDEX $index ON $roles (($global), $columns)',
+    );
+    return;
+  }
+  final column = g.wrap(_globalRoleColumn);
+  if (!await schema.hasColumn('roles', _globalRoleColumn)) {
+    await DB.statement(
+      'ALTER TABLE $roles ADD COLUMN $column TINYINT AS ($global) VIRTUAL'
+      '${mariadb && atLeast(10, 3, 3) ? ' INVISIBLE' : ''}',
+    );
+  }
+  await DB.statement(
+    'CREATE UNIQUE INDEX $index ON $roles ($column, $columns)',
+  );
+}
+
 /// spatie/laravel-permission's five tables (v6), with its column, key and
 /// index names, so a Laravel application can share them. With
 /// `PERMISSION_TEAMS` on, in Spatie's teams shape: a nullable team column
@@ -58,6 +146,9 @@ final class CreatePermissionTables extends Migration {
       table.timestamps();
       table.unique([if (teams) team, 'name', 'guard_name']);
     });
+    if (teams) {
+      await _globalRoleNamesUnique(schema, team);
+    }
     await schema.create(
       'model_has_permissions',
       (table) => modelHasPermissions(table, team: teams ? team : null),
@@ -159,8 +250,9 @@ final class CreatePermissionTables extends Migration {
 /// pivots' column default, as Spatie's migration leaves them: move them
 /// with an `UPDATE` when the first team has another key.
 ///
-/// Each step is skipped when done already, so it does nothing on tables
-/// made in the teams shape or upgraded by Spatie's own migration, and a run
+/// Each step is skipped when done already, so on tables made in the teams
+/// shape or upgraded by Spatie's own migration it only adds the unique
+/// index of the global roles' names when they lack it, and a run
 /// that stopped part way (MySQL cannot roll schema changes back) is
 /// finished by the next: on `roles`, the column, its index, the unique
 /// index with the team and the drop of the old one (found by its columns,
@@ -225,6 +317,7 @@ final class AddPermissionTeamFields extends Migration {
     for (final pivot in ['model_has_permissions', 'model_has_roles']) {
       await _refuseUnsure(schema, pivot, team);
     }
+    await _refuseDuplicateGlobals(schema, team);
     await _upgradeRoles(schema, team);
     for (final (pivot, shape) in [
       ('model_has_permissions', CreatePermissionTables.modelHasPermissions),
@@ -263,6 +356,53 @@ final class AddPermissionTeamFields extends Migration {
       if (old.unique && _sameColumns(old.columns, ['name', 'guard_name'])) {
         await _dropUnique(schema, 'roles', old);
       }
+    }
+    // After the drop, which on SQLite may rebuild the table, and which on
+    // a second run takes the partial index of the global roles (on the
+    // same columns) for the old key: it is made again here.
+    await _globalRoleNamesUnique(schema, team);
+  }
+
+  /// Throws, naming them, when `roles` holds a global role (a null team)
+  /// twice by name and guard: the unique index of [_globalRoleNamesUnique]
+  /// cannot be made over them, and which of the two holds the grants that
+  /// should stay is not for the migration to guess. Nothing is deleted.
+  static Future<void> _refuseDuplicateGlobals(
+    SchemaBuilder schema,
+    String team,
+  ) async {
+    // Without the team column every role becomes global, and the unique
+    // index on the name and the guard has kept them apart.
+    if (!await schema.hasTable('roles') ||
+        !await schema.hasColumn('roles', team)) {
+      return;
+    }
+    final ids = <String, List<Object?>>{};
+    for (final row
+        in await DB
+            .table('roles')
+            .whereNull(team)
+            .orderBy('name')
+            .orderBy('guard_name')
+            .orderBy('id')
+            .select(['id', 'name', 'guard_name'])
+            .get()) {
+      (ids['${row['name']} (${row['guard_name']})'] ??= []).add(row['id']);
+    }
+    final twice = [
+      for (final MapEntry(:key, :value) in ids.entries)
+        if (value.length > 1) '$key: ids ${value.join(', ')}',
+    ];
+    if (twice.isNotEmpty) {
+      throw StateError(
+        'roles holds a global role more than once (two requests created it '
+        'at once, before global role names were kept unique): '
+        '${twice.join('; ')}. AddPermissionTeamFields deletes none of them, '
+        'since each may be given to models and grant permissions. Move the '
+        'assignments (model_has_roles) and the grants (role_has_permissions) '
+        'of each to the one that stays, delete the others, and run it '
+        'again. Nothing was changed.',
+      );
     }
   }
 
