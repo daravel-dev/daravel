@@ -29,16 +29,19 @@ import '../database/orm/model_registry.dart';
 import '../database/schema/migration.dart';
 import '../database/seeding/seeder.dart';
 import '../observability/health.dart';
+import '../observability/live_doctor.dart';
 import '../observability/metrics.dart';
 import '../support/brand.dart';
 import '../support/request_id.dart';
 import '../translation/translator.dart';
 import '../storage/storage.dart';
 import '../events/events.dart';
+import 'slashes.dart';
 import '../http/client.dart';
 import '../http/exception_handler.dart';
 import '../http/handler_concurrency.dart';
 import '../http/headers.dart';
+import '../http/http_exceptions.dart';
 import '../http/middleware/body_limits.dart';
 import '../http/proxy/shadow_parity.dart';
 import '../http/proxy/upstream_proxy.dart';
@@ -199,6 +202,7 @@ final class Application {
   }
 
   Timer? _metricsTimer;
+  LiveDoctor? _liveDoctor;
 
   /// Whether [boot] has completed.
   bool get booted => _booted;
@@ -610,7 +614,8 @@ final class Application {
       ..register(StorageConfig.fromEnv(env))
       ..register(MailConfig.fromEnv(env))
       ..register(BroadcastConfig.fromEnv(env))
-      ..register(MetricsConfig.fromEnv(env));
+      ..register(MetricsConfig.fromEnv(env))
+      ..register(LiveDoctorConfig.fromEnv(env));
     for (final register in _builder._configFactories) {
       register(env, config);
     }
@@ -676,6 +681,11 @@ final class Application {
       MetricsRegistry(maxSeries: config.section<MetricsConfig>().maxSeries),
       channel: channel,
     );
+    // dartisan doctor --live (#448): only when DOCTOR_LIVE_TOKEN is set.
+    if (config.section<LiveDoctorConfig>().enabled) {
+      final doctor = _liveDoctor = LiveDoctor(channel: channel);
+      logger.addHandler(doctor.errors);
+    }
     events
       ..listen<JobProcessed>((_) => metrics.jobs.inc({'status': 'processed'}))
       ..listen<JobExceptionOccurred>(
@@ -1467,6 +1477,9 @@ final class Application {
     if (metricsConfig.enabled) {
       target.get(metricsConfig.path, _metrics);
     }
+    if (_liveDoctor != null) {
+      target.get(LiveDoctorConfig.path, _liveDiagnosis);
+    }
   }
 
   void _registerRoutes() {
@@ -1484,6 +1497,9 @@ final class Application {
     final metricsConfig = config.section<MetricsConfig>();
     if (metricsConfig.enabled) {
       router.get(metricsConfig.path, _metrics);
+    }
+    if (_liveDoctor != null) {
+      router.get(LiveDoctorConfig.path, _liveDiagnosis);
     }
     // Live API reference (Laravel Scramble): local only unless API_DOCS.
     final appConfig = config.section<AppConfig>();
@@ -1915,6 +1931,165 @@ final class Application {
     ],
     ..._builder._healthChecks,
   ]);
+
+  /// Starts the measurements of `dartisan doctor --live` (event loop lag,
+  /// and publishing this isolate's report) when `DOCTOR_LIVE_TOKEN` is set;
+  /// the server calls it once it listens.
+  @internal
+  void startLiveDoctor() => _liveDoctor?.start();
+
+  /// `GET /_daravel/doctor` (`dartisan doctor --live`, #448): the state of
+  /// this server process, for a request from this machine with the token
+  /// ([liveDoctorAccess]).
+  Future<Object?> _liveDiagnosis(Request request) async {
+    final doctor = _liveDoctor!;
+    switch (liveDoctorAccess(
+      request,
+      config.section<LiveDoctorConfig>().token!,
+    )) {
+      case LiveDoctorAccess.hidden:
+        final path = trimSlashes(request.path);
+        throw NotFoundHttpException('The route $path could not be found.');
+      case LiveDoctorAccess.unauthenticated:
+        return Response.json(const <String, Object?>{
+          'message': 'Unauthenticated.',
+        }, status: 401);
+      case LiveDoctorAccess.granted:
+        break;
+    }
+    const limit = Duration(seconds: 5);
+    Future<T> bounded<T>(Future<T> work, T Function(Object error) failed) =>
+        work.timeout(limit).catchError((Object error) => failed(error));
+    String failure(Object error) =>
+        redactUrlInText(error is TimeoutException ? 'timed out' : '$error');
+    final queueNames = (request.uri.queryParameters['queues'] ?? '')
+        .split(',')
+        .map((name) => name.trim())
+        .where((name) => name.isNotEmpty)
+        .toSet();
+    final (workers, readiness, database, queues, metricsText) = await (
+      bounded(doctor.reports(), (error) => <String, Object?>{}),
+      bounded<Map<String, Object?>>(
+        _readiness().then((result) => _redactedReadiness(result.body)),
+        (error) => <String, Object?>{'error': failure(error)},
+      ),
+      bounded(
+        _livePool(),
+        (error) => <String, Object?>{'error': failure(error)},
+      ),
+      bounded(
+        _liveQueues(queueNames),
+        (error) => <String, Object?>{'error': failure(error)},
+      ),
+      bounded<String?>(container.make<AppMetrics>().render(), (error) => null),
+    ).wait;
+    final appConfig = config.section<AppConfig>();
+    return Response.json(
+      <String, Object?>{
+        'doctor': 1,
+        'answered_by': doctor.name,
+        'environment': appConfig.env,
+        'draining': _draining,
+        'process': <String, Object?>{
+          'pid': pid,
+          'rss_bytes': ProcessInfo.currentRss,
+          'max_rss_bytes': ProcessInfo.maxRss,
+          'memory_limit_bytes': ?usableMemory,
+          'processors': usableProcessors,
+        },
+        'isolates': <String, Object?>{
+          'configured': env.maybeString('APP_ISOLATES') ?? '1',
+          'workers': workers,
+        },
+        'readiness': readiness,
+        'database': database,
+        'queues': queues,
+        'metrics_enabled': config.section<MetricsConfig>().enabled,
+        'metrics': metricsText,
+      },
+      headers: const <String, String>{'cache-control': 'no-store'},
+    );
+  }
+
+  /// [body] of the readiness checks with the address or DSN an error
+  /// quotes redacted, as the warning about it is logged.
+  static Map<String, Object?> _redactedReadiness(
+    Map<String, Object?> body,
+  ) => <String, Object?>{
+    ...body,
+    'checks': <String, Object?>{
+      for (final MapEntry(:key, :value)
+          in ((body['checks'] as Map<String, Object?>?) ?? const {}).entries)
+        key: switch (value) {
+          {'error': final String error} => <String, Object?>{
+            ...value as Map<String, Object?>,
+            'error': redactUrlInText(error),
+          },
+          _ => value,
+        },
+    },
+  };
+
+  /// The default database connection: its pool, the time a `SELECT 1`
+  /// waited for a pooled connection and the time it took.
+  Future<Map<String, Object?>> _livePool() async {
+    final db = config.section<DatabaseConfig>();
+    final name = db.defaultConnection;
+    final connection = db.connections[name];
+    final probe = PoolWaitProbe();
+    final clock = Stopwatch()..start();
+    Object? error;
+    try {
+      await probe.run(
+        () => container.make<DatabaseManager>().select(
+          'SELECT 1',
+          const <Object?>[],
+          name,
+        ),
+      );
+    } on Object catch (caught) {
+      error = caught;
+    }
+    clock.stop();
+    int? pool;
+    try {
+      pool = DatabaseConfig.poolSizeOption(
+        connection?.options['pool'],
+        connection: name,
+      );
+    } on ConfigException {
+      pool = null;
+    }
+    return <String, Object?>{
+      'connection': name,
+      'driver': ?connection?.driver,
+      'pool_size': ?pool,
+      'select_ms': clock.elapsedMicroseconds / 1000,
+      if (probe.measured) 'pool_wait_ms': probe.waited.inMicroseconds / 1000,
+      if (error != null) 'error': redactUrlInText('$error'.split('\n').first),
+    };
+  }
+
+  /// The size of the default queue and of [names] on the default queue
+  /// connection.
+  Future<Map<String, Object?>> _liveQueues(Set<String> names) async {
+    final queue = config.section<QueueConfig>();
+    final driver = container.make<QueueManager>().connection();
+    final sizes = <String, Object?>{};
+    for (final name in {queue.defaultQueue, ...names}) {
+      try {
+        sizes[name] = await driver.size(name);
+      } on Object catch (error) {
+        sizes[name] = <String, Object?>{
+          'error': redactUrlInText('$error'.split('\n').first),
+        };
+      }
+    }
+    return <String, Object?>{
+      'connection': queue.defaultConnection,
+      'sizes': sizes,
+    };
+  }
 
   Future<Object?> _metrics(Request request) async {
     final token = config.section<MetricsConfig>().token;
@@ -2974,6 +3149,7 @@ final class Application {
   Future<void> _closeResources() async {
     _metricsTimer?.cancel();
     _metricsTimer = null;
+    _liveDoctor?.stop();
     // A worker's last bulk calls (its final reports, records, metrics)
     // reach the coordinator before it says it exited (K1b), bounded; first,
     // while the channel's timeout sweep (a detached task) still runs.

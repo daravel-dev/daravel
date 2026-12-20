@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,6 +12,7 @@ import 'package:path/path.dart' as p;
 import '../dartisan_cli.dart';
 import 'address_in_use.dart';
 import 'bundle_include.dart';
+import 'live_report.dart';
 import 'names_sync.dart';
 import 'region_format.dart';
 
@@ -302,6 +304,35 @@ final class DoctorCommand extends DaravelCommand {
             'Run `dart pub get` here when .dart_tool/package_config.json '
             'was resolved on another system (Windows host vs WSL or a '
             'container). In a project only, not in a build bundle.',
+      )
+      ..addFlag(
+        'live',
+        negatable: false,
+        help:
+            'Ask the server running on this machine to diagnose itself '
+            '(DOCTOR_LIVE_TOKEN must be set for it): memory, readiness, the '
+            'database pool, queues, each isolate and its recent errors.',
+      )
+      ..addOption(
+        'url',
+        help:
+            'With --live: the server, on this machine (default: '
+            'http://127.0.0.1:APP_PORT; every process of APP_PROCESSES).',
+      )
+      ..addOption(
+        'token',
+        help: 'With --live: the token (default: DOCTOR_LIVE_TOKEN).',
+      )
+      ..addOption(
+        'queues',
+        help:
+            'With --live: queues to size besides the default one, comma '
+            'separated.',
+      )
+      ..addFlag(
+        'json',
+        negatable: false,
+        help: 'With --live: print what the server answered, as JSON.',
       );
   }
 
@@ -320,6 +351,9 @@ final class DoctorCommand extends DaravelCommand {
 
   @override
   Future<int> run() async {
+    if (argResults!['live'] as bool) {
+      return _live();
+    }
     final strict = argResults!['production'] as bool;
     final checks = await diagnose(
       production: strict,
@@ -553,6 +587,162 @@ final class DoctorCommand extends DaravelCommand {
       await app.shutdown();
     }
     return checks;
+  }
+
+  /// `doctor --live` (#448): asks each process of the server running here
+  /// for `/_daravel/doctor` and prints its checks. 1 when a check fails or
+  /// a process cannot be asked.
+  Future<int> _live() async {
+    final results = argResults!;
+    // Booted for its environment and settings only, as the server reads
+    // them (.env included).
+    final app = createApp();
+    final Env env;
+    final String? configured;
+    try {
+      await app.boot();
+      env = app.env;
+      configured = app.config.section<LiveDoctorConfig>().token;
+    } on Object catch (error) {
+      stderr.writeln('The application does not boot: $error');
+      return 1;
+    } finally {
+      await app.shutdown();
+    }
+    final token = (results['token'] as String?) ?? configured;
+    if (token == null || token.isEmpty) {
+      stderr.writeln(
+        'DOCTOR_LIVE_TOKEN is not set, so the server serves no live '
+        'diagnosis. Set it (32 characters or more, for example `openssl '
+        'rand -hex 32`) in the environment the server starts with, restart '
+        'it, and run this where the same .env is read (or pass --token).',
+      );
+      return 1;
+    }
+    final List<Uri> targets;
+    final given = results['url'] as String?;
+    if (given != null) {
+      final uri = Uri.tryParse(given);
+      if (uri == null || !uri.hasScheme || !_loopbackUri(uri)) {
+        usageException(
+          '--url must be an http:// URL on this machine (localhost, '
+          '127.0.0.1 or [::1]): the server answers the live diagnosis '
+          'nowhere else, and the token is not sent elsewhere.',
+        );
+      }
+      targets = [
+        uri.path.isEmpty || uri.path == '/'
+            ? uri.replace(path: LiveDoctorConfig.path)
+            : uri,
+      ];
+    } else {
+      final (options, refused) = _serveOptionsOf(env);
+      if (options == null) {
+        stderr.writeln('The server settings cannot be read: $refused');
+        return 1;
+      }
+      final processes = env.integer('APP_PROCESSES', 1);
+      targets = [
+        for (var index = 0; index < (processes < 1 ? 1 : processes); index++)
+          Uri(
+            scheme: 'http',
+            host: '127.0.0.1',
+            port: options.port + index,
+            path: LiveDoctorConfig.path,
+          ),
+      ];
+    }
+    final queues = results['queues'] as String?;
+    final json = results['json'] as bool;
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 5)
+      ..findProxy = (_) => 'DIRECT';
+    var failed = 0;
+    final answers = <String, Object?>{};
+    try {
+      for (final base in targets) {
+        final target = queues == null || queues.trim().isEmpty
+            ? base
+            : base.replace(
+                queryParameters: {...base.queryParameters, 'queues': queues},
+              );
+        final shown = target.replace(query: '').toString();
+        final Map<String, Object?> body;
+        try {
+          final request = await client
+              .getUrl(target)
+              .timeout(const Duration(seconds: 5));
+          request.headers.set('authorization', 'Bearer $token');
+          final response = await request.close().timeout(
+            const Duration(seconds: 15),
+          );
+          final text = await response
+              .transform(utf8.decoder)
+              .join()
+              .timeout(const Duration(seconds: 15));
+          if (response.statusCode != 200) {
+            stderr.writeln(
+              '$shown answered ${response.statusCode}: ${switch (response.statusCode) {
+                401 => 'the token is not the server\'s DOCTOR_LIVE_TOKEN',
+                404 => 'the live diagnosis is off there (DOCTOR_LIVE_TOKEN unset when it started), or it is not a Daravel server',
+                _ => 'not a live diagnosis',
+              }}.',
+            );
+            failed++;
+            continue;
+          }
+          body = (jsonDecode(text) as Map).cast<String, Object?>();
+        } on Object catch (error) {
+          stderr.writeln(
+            'Cannot ask $shown: ${error is TimeoutException ? 'no answer in time' : error}',
+          );
+          failed++;
+          continue;
+        }
+        if (json) {
+          answers[shown] = body;
+          continue;
+        }
+        stdout.writeln(targets.length > 1 ? '$shown\n' : '');
+        final checks = LiveReport(body).checks();
+        for (final check in checks) {
+          stdout.writeln(
+            '${check.symbol} ${check.title}'
+            '${check.detail == null ? '' : '\n         ${check.detail}'}',
+          );
+        }
+        failed += checks.where((c) => c.status == .error).length;
+      }
+    } finally {
+      client.close(force: true);
+    }
+    if (json) {
+      stdout.writeln(
+        const JsonEncoder.withIndent('  ').convert(
+          targets.length == 1 && answers.length == 1
+              ? answers.values.single
+              : answers,
+        ),
+      );
+    } else {
+      stdout.writeln(
+        failed == 0
+            ? '\nAll checks passed.'
+            : '\n$failed check(s) need attention.',
+      );
+    }
+    return failed == 0 ? 0 : 1;
+  }
+
+  static bool _loopbackUri(Uri uri) {
+    if (uri.scheme != 'http' && uri.scheme != 'https') {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    if (host == 'localhost') {
+      return true;
+    }
+    return InternetAddress.tryParse(host)?.isLoopback ?? false;
   }
 
   /// Whether [a] and [b] are one directory, links resolved.

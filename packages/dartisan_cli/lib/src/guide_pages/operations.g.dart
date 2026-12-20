@@ -410,6 +410,56 @@ that state to Redis (`withRedis()`).
 Database connections are best watched on the database side
 (`pg_stat_activity` on PostgreSQL), against the formula above.
 
+### Asking a running server: `doctor --live`
+
+`dartisan doctor --live` asks the server running on this machine to
+diagnose itself and prints what it finds with what to do, one check per
+line, as `doctor` does. It exits with 1 when a check fails. Each answer covers:
+
+- memory: the process's RSS, against its memory limit (cgroup v2);
+- readiness: each check of `/up/ready`, its error included;
+- the default database connection: a `SELECT 1`, the time it waited for a
+  pooled connection and the pool size;
+- queues: the jobs waiting on the default queue of the default connection,
+  and on the queues of `--queues=emails,reports`;
+- isolates: each worker's event loop lag (the longest it was held in the
+  last minute or two), when it last reported, and its last errors (time,
+  message and error type, one line each, with addresses and DSNs redacted);
+- `/metrics`, read whether or not `METRICS_ENABLED` serves it: the
+  coordinator advice of `coordinator:stats`, requests shed, log lines and
+  label sets dropped, and a worker with three times the median of
+  requests in flight. Only `METRICS_ENABLED=true` counts the HTTP
+  requests.
+
+Most rows of the table above map to one of these checks.
+
+The endpoint is off unless `DOCTOR_LIVE_TOKEN` is set in the server's
+environment. The token must be at least 32 characters (`openssl rand -hex
+32`); a shorter one stops the boot. With it set, every isolate measures its
+event loop lag and keeps its last 20 errors. `GET /_daravel/doctor` answers
+only a request that comes straight from this machine:
+
+- the socket's own address is a loopback address. The client address a
+  trusted proxy reports is not read;
+- its `Host` is a loopback name (`localhost`, `127.0.0.1`, `[::1]`);
+- it went through no proxy: no `Forwarded`, `X-Forwarded-*`, `X-Real-IP`,
+  `CF-Connecting-IP` or similar header;
+- `Authorization: Bearer <DOCTOR_LIVE_TOKEN>`, compared in constant time.
+
+A request that fails one of the first three gets a 404, token or not. A
+direct request from this machine with a wrong token gets a 401. A proxy on
+the same machine also connects from a loopback address, so the token is
+what keeps out a request the proxy forwards. The other checks make sure
+that a leaked token alone is not enough from outside. Load shedding never
+refuses the endpoint, as with `/up`.
+
+The command reads `DOCTOR_LIVE_TOKEN` and `APP_PORT` from the same `.env`
+as the server. It asks every process of `APP_PROCESSES`, on its own port.
+`--url=http://127.0.0.1:8001` and `--token=...` override them, and `--json`
+prints the answers as they are. It refuses a `--url` that is not on this
+machine, so the token is never sent elsewhere. In a container, run it
+inside: `docker compose exec app bin/dartisan doctor --live`.
+
 ## Graceful shutdown
 
 On `SIGTERM` (or `SIGINT`) the server stops accepting connections, `/up`

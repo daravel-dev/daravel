@@ -1116,9 +1116,9 @@ final class ServerEngine {
   /// Completes once the server has stopped.
   Future<void> get done => _done.future;
 
-  /// The paths load shedding never refuses: the health probes, and
-  /// `/metrics` when it is served, so the refusals can still be scraped
-  /// while they happen.
+  /// The paths load shedding never refuses: the health probes, `/metrics`
+  /// when it is served, so the refusals can still be scraped while they
+  /// happen, and the live doctor's endpoint when it is on.
   Set<String> _healthPaths() {
     final health = app.healthPath;
     // MetricsConfig's projection: http does not import observability.
@@ -1126,9 +1126,15 @@ final class ServerEngine {
     final metrics = config.get<bool>('metrics.enabled', false)
         ? config.get<String>('metrics.path', '/metrics')
         : null;
+    // And the live doctor's (LiveDoctorConfig.path): it is asked when the
+    // server is in trouble.
+    final doctor = config.get<bool>('doctor_live.enabled', false)
+        ? config.get<String>('doctor_live.path', '/_daravel/doctor')
+        : null;
     return <String>{
       if (health != null) ...[health, '${health == '/' ? '' : health}/ready'],
       ?metrics,
+      ?doctor,
     };
   }
 
@@ -1479,6 +1485,8 @@ final class ServerEngine {
     server.defaultResponseHeaders.clear();
     kernel.defaultTimeout = options.requestTimeout;
     _server = server;
+    // dartisan doctor --live: measured while the server runs.
+    app.startLiveDoctor();
     final handlerGate = _gate;
     if (handlerGate != null) {
       onHandlerLimit?.call(handlerGate.limit);

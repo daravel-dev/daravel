@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:735a15c18e01 -->
+<!-- source: operations.md sha256:1fcee781b621 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -426,6 +426,60 @@ key cache process yang sering dibaca di setiap worker sebentar
 
 Koneksi database paling baik dipantau dari sisi database
 (`pg_stat_activity` di PostgreSQL), dibandingkan dengan rumus di atas.
+
+### Bertanya ke server yang berjalan: `doctor --live`
+
+`dartisan doctor --live` meminta server yang berjalan di mesin ini
+mendiagnosis dirinya sendiri, lalu mencetak temuannya beserta apa yang
+perlu dilakukan, satu pengecekan per baris, seperti `doctor`. Hasil
+keluarnya 1 bila ada pengecekan yang gagal. Setiap jawaban mencakup:
+
+- memori: RSS proses, dibandingkan dengan batas memorinya (cgroup v2);
+- readiness: setiap pengecekan `/up/ready`, termasuk error-nya;
+- koneksi database default: sebuah `SELECT 1`, waktu tunggunya untuk
+  koneksi dari pool, dan ukuran pool;
+- queue: job yang menunggu di queue default pada koneksi default, dan di
+  queue dari `--queues=emails,reports`;
+- isolate: lag event loop setiap worker (paling lama event loop itu
+  tertahan dalam satu atau dua menit terakhir), kapan worker itu terakhir
+  melapor, dan error terakhirnya (waktu, pesan, dan tipe error, masing-masing
+  satu baris, dengan alamat dan DSN disensor);
+- `/metrics`, dibaca baik `METRICS_ENABLED` menyajikannya atau tidak: saran
+  coordinator dari `coordinator:stats`, request yang ditolak load shedding,
+  baris log dan label set yang dibuang, dan worker dengan request in-flight
+  tiga kali median. Hanya `METRICS_ENABLED=true` yang menghitung request
+  HTTP.
+
+Sebagian besar baris tabel di atas sesuai dengan salah satu pengecekan ini.
+
+Endpoint ini mati kecuali `DOCTOR_LIVE_TOKEN` diset di environment server.
+Token itu minimal 32 karakter (`openssl rand -hex 32`); yang lebih pendek
+menghentikan boot. Bila token diset, setiap isolate mengukur lag event
+loop-nya dan menyimpan 20 error terakhirnya. `GET /_daravel/doctor` hanya
+menjawab request yang datang langsung dari mesin ini:
+
+- alamat socket itu sendiri adalah alamat loopback. Alamat client yang
+  dilaporkan trusted proxy tidak dibaca;
+- `Host`-nya nama loopback (`localhost`, `127.0.0.1`, `[::1]`);
+- request itu tidak melewati proxy: tidak ada header `Forwarded`,
+  `X-Forwarded-*`, `X-Real-IP`, `CF-Connecting-IP`, atau yang serupa;
+- `Authorization: Bearer <DOCTOR_LIVE_TOKEN>`, dibandingkan dalam waktu
+  konstan.
+
+Request yang gagal di salah satu dari tiga syarat pertama mendapat 404,
+dengan token atau tanpa token. Request langsung dari mesin ini dengan token
+yang salah mendapat 401. Proxy di mesin yang sama juga tersambung dari
+alamat loopback, jadi token itulah yang menahan request yang diteruskan
+proxy. Pengecekan lainnya memastikan token yang bocor saja tidak cukup dari
+luar. Load shedding tidak pernah menolak endpoint ini, sama seperti `/up`.
+
+Command ini membaca `DOCTOR_LIVE_TOKEN` dan `APP_PORT` dari `.env` yang
+sama dengan server. Command ini bertanya ke setiap proses `APP_PROCESSES`,
+di port masing-masing. `--url=http://127.0.0.1:8001` dan `--token=...`
+menggantikannya, dan `--json` mencetak jawabannya apa adanya. Command ini
+menolak `--url` yang tidak berada di mesin ini, jadi token tidak pernah
+dikirim ke tempat lain. Di dalam container, jalankan di dalamnya:
+`docker compose exec app bin/dartisan doctor --live`.
 
 ## Graceful shutdown
 
