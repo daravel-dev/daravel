@@ -56,6 +56,21 @@ void main() {
     );
   });
 
+  test('an empty name and a line break are refused; a quote and a % are '
+      'escaped', () {
+    expect(() => Response.pdf(pdf, filename: ''), throwsArgumentError);
+    expect(
+      () => Response.pdf(pdf, filename: 'a\r\nSet-Cookie: x=1.pdf'),
+      throwsArgumentError,
+    );
+    final quoted = Response.pdf(
+      pdf,
+      filename: 'say "hi" 100%.pdf',
+    ).headers.first('content-disposition')!;
+    expect(quoted, startsWith(r'inline; filename="say \"hi\" 100_.pdf"'));
+    expect(quoted, contains("filename*=UTF-8''say%20%22hi%22%20100%25.pdf"));
+  });
+
   test('status and headers are kept; a given disposition wins', () {
     final response = Response.pdf(
       pdf,

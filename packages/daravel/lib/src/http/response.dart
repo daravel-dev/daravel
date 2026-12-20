@@ -336,7 +336,8 @@ final class Response {
   /// [bytes] as `application/pdf`, shown by the browser, or downloaded
   /// when [inline] is false. [filename] names it in the
   /// `Content-Disposition` [contentDisposition] writes (a non-ASCII name
-  /// included; a name with a path throws an [ArgumentError]); without it,
+  /// included; an empty name, a path or a control character throws an
+  /// [ArgumentError]); without it,
   /// an inline PDF has no disposition and a download a bare `attachment`.
   /// A `content-disposition` in [headers] wins. [bytes] become the body as
   /// they are, without a copy, so the buffer `Concurrency.runBytes` moved

@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/pdf.md`.
-const String pageIdPdf = r'''<!-- source: pdf.md sha256:ad618b1ce058 -->
+const String pageIdPdf = r'''<!-- source: pdf.md sha256:62339fece2b2 -->
 # PDF
 
 Daravel tidak membuat PDF sendiri. Daravel menyajikan dan menyimpan byte
@@ -35,8 +35,9 @@ router.get('/sessions/{id}/minutes.pdf', (request) async {
 ```
 
 `inline: false` mengunduhnya. `filename` menjadi `Content-Disposition`
-dari `contentDisposition`, sehingga nama non-ASCII ikut terbawa dan nama
-yang berisi path melempar `ArgumentError`. Tanpa `filename`, PDF inline
+dari `contentDisposition`, sehingga nama non-ASCII ikut terbawa, dan nama
+kosong, nama yang berisi path, atau karakter kontrol (pindah baris)
+melempar `ArgumentError`. Tanpa `filename`, PDF inline
 tidak punya disposition, dan unduhan mendapat `attachment` saja.
 `content-disposition` di `headers` menang.
 
@@ -82,6 +83,8 @@ menerima data biasa (string, angka, list, dan map), bukan model atau
 koneksi, karena ia berjalan di isolate lain:
 
 ```dart
+import 'dart:typed_data';
+
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -119,13 +122,18 @@ TrueType (`pw.Font.ttf(...)`) dan berikan di text style.
 Chrome mencetak halaman HTML ke PDF seperti dialog cetaknya, termasuk CSS
 (flexbox, grid, web font). Render view dengan
 [HTML bertipe](responses.md#html) Daravel, tulis ke file sementara, lalu
-biarkan Chrome mencetaknya. Atur kertas dan margin dengan CSS `@page`:
+biarkan Chrome mencetaknya. Atur kertas dan margin dengan CSS `@page`.
+Baca [Keamanan](#keamanan) di bawah sebelum halaman membawa tulisan
+pengguna.
 
 ```dart
-import 'dart:io';
+import 'dart:io' hide Process; // package:daravel/process.dart punya sendiri
+import 'dart:typed_data';
 
+import 'package:daravel/daravel.dart';
 import 'package:daravel/html.dart';
 import 'package:daravel/process.dart';
+import 'package:pool/pool.dart';
 
 HtmlDocument minutesView(ExamSession session) => document(
   title: 'Minutes',
@@ -149,9 +157,14 @@ Future<Uint8List> printWithChrome(HtmlDocument view) async {
     await html.writeAsString(view.render());
     final pdf = '${dir.path}/page.pdf';
     final result = await Process.run([
+      // Environment kosong: rahasia aplikasi tidak ikut.
+      'env', '-i', 'PATH=/usr/bin:/bin', 'HOME=${dir.path}',
       env('CHROME_BIN', 'chromium')!,
       '--headless',
       '--disable-gpu',
+      '--disable-extensions',
+      // Profil sendiri: run yang bersamaan tidak berbagi atau mengunci profil.
+      '--user-data-dir=${dir.path}/profile',
       '--no-pdf-header-footer',
       '--print-to-pdf=$pdf',
       html.uri.toString(),
@@ -164,26 +177,67 @@ Future<Uint8List> printWithChrome(HtmlDocument view) async {
     await dir.delete(recursive: true);
   }
 }
+
+/// Paling banyak dua browser sekaligus di isolate ini, siapa pun yang meminta.
+final chromePool = Pool(2);
+
+Future<Uint8List> minutesPdf(ExamSession session) =>
+    chromePool.withResource(() => printWithChrome(minutesView(session)));
 ```
 
 - **Instalasi.** Browser di server: Chromium dari paket sistem, Google
   Chrome, atau `chrome-headless-shell` (mode headless lama Chrome sebagai
-  binary tersendiri, untuk Chrome 132 ke atas), sekitar 300 MB beserta
-  font yang dipakai dokumen Anda. Di image container, tambahkan browser
-  dan font-nya ke image.
-- **CPU dan memori.** Setiap panggilan menjalankan browser, yang butuh
-  sekitar satu detik dan beberapa ratus megabyte selama berjalan. Ia
+  binary tersendiri sejak Chrome 132), beserta font yang dipakai dokumen
+  Anda: ratusan megabyte, ukur milik Anda. Di image container, tambahkan
+  browser dan font-nya ke image.
+- **CPU dan memori.** Setiap panggilan menjalankan browser, yang memakai
+  waktu dan memorinya sendiri selama berjalan; ukur dokumen yang umum di
+  server Anda sebelum menentukan ukuran pool. Ia
   berjalan di proses lain, jadi isolate hanya menunggu; tetapi banyak
   panggilan sekaligus bisa menghabiskan sumber daya server. Buat di job
-  antrean, tempat jumlah worker membatasinya, atau batasi di request
-  dengan pool seperti [`package:pool`](https://pub.dev/packages/pool)
-  (BSD-3-Clause): `Pool(2).withResource(() => printWithChrome(view))`.
-- **Masukan.** Halaman memuat apa yang ditautkannya. Simpan CSS dan
-  gambarnya inline atau di file lokal: halaman yang disusun dari masukan
-  pengguna tidak boleh membuat browser server mengambil URL pilihan
-  pengguna.
+  antrean, tempat jumlah worker membatasinya, atau pakai satu pool
+  bersama, seperti `chromePool` di atas
+  ([`package:pool`](https://pub.dev/packages/pool), BSD-3-Clause, dari
+  tim Dart): `Pool` yang dibuat per panggilan tidak membatasi apa pun.
+  Dengan `serve --isolates=N`, setiap isolate punya pool sendiri.
+- **Timeout.** `timeout` dari `Process.run` mematikan proses utama
+  browser; renderer dan proses lain yang dijalankannya bisa tetap hidup.
+  Jalankan browser di tempat yang batasnya berlaku untuk semuanya:
+  container dengan batas memori dan CPU, atau cgroup (`systemd-run
+  --scope`), sehingga halaman yang macet atau membengkak tidak ikut
+  menjatuhkan server.
 - **Tes.** `Process.fake` menjawab panggilan tanpa browser
   ([Helper](helpers.md)).
+
+### Keamanan
+
+Browser yang mencetak halaman melakukan apa yang diperintahkan halaman
+itu. Bila ada bagian yang berasal dari pengguna (nama, catatan,
+deskripsi yang diunggah), perlakukan halaman itu sebagai tidak
+tepercaya:
+
+- **File lokal.** Halamannya adalah halaman `file://`, dan markup di
+  dalamnya bisa memuat file lokal lain: `iframe`, `img`, `link`, atau
+  `object` yang menunjuk `file:///etc/passwd` atau `.env` aplikasi akan
+  mencetaknya ke PDF.
+- **Request dari server.** Markup yang menyebut URL membuat server
+  mengambilnya: layanan metadata cloud (`http://169.254.169.254/`), panel
+  admin, atau database di jaringan internal, dan jawabannya bisa masuk ke
+  PDF (server-side request forgery).
+- **Escape setiap nilai pengguna.** Taruh teks pengguna hanya di children
+  dan atribut helper HTML bertipe, yang meng-escape-nya. Jangan pernah
+  memberikannya ke `raw()`, ke `style()` atau `script(content: ...)`,
+  dan jangan sebagai atribut URL (`src`, `href`, `data`) kecuali sudah
+  diperiksa terhadap skema dan host yang Anda izinkan.
+- **Isolasi browser.** Escape adalah satu lapisan; lapisan kedua adalah
+  browser yang tidak bisa menjangkau apa pun. Jalankan tanpa akses
+  jaringan (container dengan `--network none`, atau network namespace),
+  di tempat yang filenya hanya direktori sementaranya dan font-nya.
+  Jalankan sebagai user yang bukan root, dengan sandbox Chrome menyala
+  (jangan pernah `--no-sandbox`), dengan `--disable-extensions` dan
+  `--user-data-dir` di direktori sementara, seperti di atas. Jalankan
+  dengan environment kosong, seperti `env -i` di atas: proses anak
+  mewarisi environment aplikasi, termasuk rahasianya.
 
 ## View dicetak Gotenberg
 
@@ -199,6 +253,10 @@ Kirim view sebagai file bernama `index.html` di part `files` dari POST
 adalah PDF:
 
 ```dart
+import 'dart:typed_data';
+
+import 'package:daravel/daravel.dart';
+
 Future<Uint8List> printWithGotenberg(HtmlDocument view) async {
   final response = await Http.timeout(const Duration(seconds: 60))
       .attach('files', view.render(),
@@ -221,10 +279,27 @@ Future<Uint8List> printWithGotenberg(HtmlDocument view) async {
 ```
 
 Tidak ada yang dipasang di samping aplikasi, dan CPU-nya terpakai di
-container, yang bisa berjalan di mesin lain. Request-nya melintasi
-jaringan, jadi tempatkan Gotenberg di alamat privat. File CSS dan gambar
-ikut di request yang sama sebagai part `files` tambahan. `Http.fake`
-menjawabnya di tes ([HTTP client](http-client.md)).
+container, yang bisa berjalan di mesin lain. File CSS dan gambar ikut di
+request yang sama sebagai part `files` tambahan. `Http.fake` menjawabnya
+di tes ([HTTP client](http-client.md)).
+
+[Keamanan](#keamanan) resep Chrome berlaku juga di sini, karena
+Chromium milik Gotenberg-lah yang mencetak halamannya. Menempatkan
+Gotenberg di alamat privat melindungi Gotenberg, bukan apa yang diambil
+Chromium-nya. Untuk halaman yang membawa tulisan pengguna:
+
+- set `CHROMIUM_DENY_PRIVATE_IPS=true`, sehingga Chromium-nya menolak
+  alamat loopback, privat, dan link-local (`169.254.169.254`), atau
+  pakai allow list (`--chromium-allow-list`) berisi apa yang boleh
+  dimuat halaman;
+- jauhkan `file:`: deny list yang Anda set (`--chromium-deny-list`)
+  menggantikan default `^file:(?!//\/tmp/).*`, yang mencegah halaman
+  membaca file di luar direktori kerjanya, jadi pertahankan aturan itu
+  di dalamnya;
+- jalankan container di jaringan yang tidak punya rute ke host internal.
+
+Lihat dokumentasi Gotenberg tentang request keluar untuk rincian versi
+Anda.
 
 ## Hash dan dokumen yang stabil per byte
 

@@ -34,7 +34,8 @@ router.get('/sessions/{id}/minutes.pdf', (request) async {
 
 `inline: false` downloads it instead. `filename` becomes the
 `Content-Disposition` of `contentDisposition`, so a non-ASCII name is
-carried and a name with a path throws an `ArgumentError`. Without
+carried, and an empty name, a name with a path or a control character
+(a line break) throws an `ArgumentError`. Without
 `filename`, an inline PDF has no disposition and a download a bare
 `attachment`. A `content-disposition` in `headers` wins.
 
@@ -80,6 +81,8 @@ task gets plain data (strings, numbers, lists and maps), not models or
 connections, since it runs on another isolate:
 
 ```dart
+import 'dart:typed_data';
+
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -117,13 +120,17 @@ TrueType font (`pw.Font.ttf(...)`) and give it in the text style.
 Chrome prints an HTML page to PDF as its print dialog does, CSS included
 (flexbox, grid, web fonts). Render the view with Daravel's
 [typed HTML](responses.md#html), write it to a temporary file, and
-let Chrome print it. Set the paper and margins with CSS `@page`:
+let Chrome print it. Set the paper and margins with CSS `@page`. Read
+[Security](#security) below before a page carries what a user wrote.
 
 ```dart
-import 'dart:io';
+import 'dart:io' hide Process; // package:daravel/process.dart has its own
+import 'dart:typed_data';
 
+import 'package:daravel/daravel.dart';
 import 'package:daravel/html.dart';
 import 'package:daravel/process.dart';
+import 'package:pool/pool.dart';
 
 HtmlDocument minutesView(ExamSession session) => document(
   title: 'Minutes',
@@ -147,9 +154,14 @@ Future<Uint8List> printWithChrome(HtmlDocument view) async {
     await html.writeAsString(view.render());
     final pdf = '${dir.path}/page.pdf';
     final result = await Process.run([
+      // An empty environment: the application's secrets stay out of it.
+      'env', '-i', 'PATH=/usr/bin:/bin', 'HOME=${dir.path}',
       env('CHROME_BIN', 'chromium')!,
       '--headless',
       '--disable-gpu',
+      '--disable-extensions',
+      // A profile of its own: runs at once neither share nor lock one.
+      '--user-data-dir=${dir.path}/profile',
       '--no-pdf-header-footer',
       '--print-to-pdf=$pdf',
       html.uri.toString(),
@@ -162,25 +174,64 @@ Future<Uint8List> printWithChrome(HtmlDocument view) async {
     await dir.delete(recursive: true);
   }
 }
+
+/// At most two browsers at once in this isolate, whoever asks.
+final chromePool = Pool(2);
+
+Future<Uint8List> minutesPdf(ExamSession session) =>
+    chromePool.withResource(() => printWithChrome(minutesView(session)));
 ```
 
 - **Install.** A browser on the server: Chromium from the system's
   packages, Google Chrome, or `chrome-headless-shell` (Chrome's old
-  headless mode as a binary of its own, for Chrome 132 and later), about
-  300 MB with the fonts your documents use. In a container image, add it
-  and the fonts to the image.
-- **CPU and memory.** Each call starts a browser, which takes about a
-  second and a few hundred megabytes while it runs. It runs in another
+  headless mode as a binary of its own since Chrome 132), with the fonts
+  your documents use: hundreds of megabytes, measure yours. In a
+  container image, add it and the fonts to the image.
+- **CPU and memory.** Each call starts a browser, which takes time and
+  memory of its own while it runs; measure a typical document on your
+  server before sizing the pool. It runs in another
   process, so the isolate only waits; but many at once can exhaust the
   server. Make them in a queued job, where the number of workers caps
-  them, or cap them in the request with a pool such as
-  [`package:pool`](https://pub.dev/packages/pool) (BSD-3-Clause):
-  `Pool(2).withResource(() => printWithChrome(view))`.
-- **Input.** The page loads what it links to. Keep its CSS and images
-  inline or in local files: a page built from user input must not make
-  the server's browser fetch URLs the user chose.
+  them, or share one pool, as `chromePool` above
+  ([`package:pool`](https://pub.dev/packages/pool), BSD-3-Clause, from
+  the Dart team): a `Pool` made per call caps nothing. With
+  `serve --isolates=N`, each isolate has its own pool.
+- **Timeouts.** `Process.run`'s `timeout` kills the browser's main
+  process; the renderer and other processes it started may outlive it.
+  Run the browser where a limit holds them all: a container with memory
+  and CPU limits, or a cgroup (`systemd-run --scope`), so a page that
+  hangs or grows cannot take the server with it.
 - **Tests.** `Process.fake` answers the call without a browser
   ([Helpers](helpers.md)).
+
+### Security
+
+A browser printing a page does what the page says. When any part of it
+comes from a user (a name, a note, an uploaded description), treat the
+page as untrusted:
+
+- **Local files.** The page is a `file://` page, and markup on it can
+  load other local files: an `iframe`, `img`, `link` or `object` pointing
+  at `file:///etc/passwd` or the application's `.env` prints them into
+  the PDF.
+- **Requests from the server.** Markup that names a URL makes the server
+  fetch it: a cloud's metadata service (`http://169.254.169.254/`), an
+  admin panel or a database on the internal network, and the answer can
+  end up in the PDF (server-side request forgery).
+- **Escape every user value.** Put user text only in the children and
+  attributes of the typed HTML helpers, which escape it. Never pass it
+  to `raw()`, never into `style()` or `script(content: ...)`, and never
+  as a URL attribute (`src`, `href`, `data`) unless checked against the
+  schemes and hosts you allow.
+- **Isolate the browser.** Escaping is one layer; the second is a
+  browser that has nothing to reach. Run it without network access (a
+  container with `--network none`, or a network namespace), where the
+  only files are its temporary directory and its fonts. Run it as a user
+  that is not root, with Chrome's sandbox on (never `--no-sandbox`), with
+  `--disable-extensions` and a `--user-data-dir` in the temporary
+  directory, as above. Start it with an empty environment, as `env -i`
+  does above: a child process inherits the application's, secrets
+  included.
 
 ## A view printed by Gotenberg
 
@@ -196,6 +247,10 @@ Send the view as a file named `index.html` in the `files` part of a
 is the PDF:
 
 ```dart
+import 'dart:typed_data';
+
+import 'package:daravel/daravel.dart';
+
 Future<Uint8List> printWithGotenberg(HtmlDocument view) async {
   final response = await Http.timeout(const Duration(seconds: 60))
       .attach('files', view.render(),
@@ -218,10 +273,25 @@ Future<Uint8List> printWithGotenberg(HtmlDocument view) async {
 ```
 
 Nothing is installed beside the application, and the CPU is spent in the
-container, which can run on another machine. The request crosses the
-network, so keep Gotenberg on a private address. CSS files and images go
-in the same request as more `files` parts. `Http.fake` answers it in
-tests ([HTTP client](http-client.md)).
+container, which can run on another machine. CSS files and images go in
+the same request as more `files` parts. `Http.fake` answers it in tests
+([HTTP client](http-client.md)).
+
+The [Security](#security) of the Chrome recipe holds here too, since
+Gotenberg's Chromium prints the page. Keeping Gotenberg on a private
+address protects Gotenberg, not what its Chromium fetches. For a page
+that carries what a user wrote:
+
+- set `CHROMIUM_DENY_PRIVATE_IPS=true`, so its Chromium refuses
+  loopback, private and link-local addresses (`169.254.169.254`), or an
+  allow list (`--chromium-allow-list`) of what pages may load;
+- keep `file:` out: a deny list you set (`--chromium-deny-list`)
+  replaces the default `^file:(?!//\/tmp/).*`, which keeps pages from
+  reading files outside its working directory, so keep that rule in it;
+- run the container on a network that has no route to internal hosts.
+
+See Gotenberg's documentation on outbound requests for the details of
+your version.
 
 ## Hashes and byte-stable documents
 
