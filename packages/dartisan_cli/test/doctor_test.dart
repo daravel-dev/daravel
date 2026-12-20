@@ -412,6 +412,25 @@ void main() {
     );
   });
 
+  test('the pool formula counts each embedded queue worker (#493)', () async {
+    final checks = await diagnose({
+      'DB_CONNECTION': 'pgsql',
+      'DB_HOST': '127.0.0.1',
+      'DB_PORT': '1',
+      'DB_POOL_SIZE': '5',
+      'APP_ISOLATES': '3',
+      'SERVER_EMBED_QUEUE': 'true',
+      'SERVER_EMBED_QUEUE_WORKERS': 'default;media*2',
+    });
+    expect(
+      notices(checks),
+      contains(
+        'Connection pool: 5 × (3 isolates + 3 embedded) = 30 per instance '
+        '(max_connections check skipped)',
+      ),
+    );
+  });
+
   test('the pool check covers MySQL and MariaDB too', () async {
     for (final driver in ['mysql', 'mariadb']) {
       final checks = await diagnose({

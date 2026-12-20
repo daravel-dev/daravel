@@ -923,6 +923,9 @@ started again on its own like the one worker, and all of them stop within
 the same `SHUTDOWN_TIMEOUT` when the server drains. They count in the
 isolate budget the server sizes itself with: each takes a share of the cores
 that `APP_ISOLATES=auto` and the default hashing concurrency leave to HTTP.
+Each also opens a database pool of its own: N workers take N × `DB_POOL_SIZE`
+of the database's `max_connections`, and `dartisan doctor` counts them in its
+connection pool line.
 A group without a queue, or a count outside 1 to 64, keeps `serve` from
 starting with the variable named. `dartisan doctor` reads the groups too,
 and suggests one more group for a queue whose jobs nobody takes.

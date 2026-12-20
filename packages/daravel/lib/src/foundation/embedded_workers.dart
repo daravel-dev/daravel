@@ -399,8 +399,10 @@ final class EmbeddedWorkers {
       left(),
       onTimeout: () {
         _late = true;
-        for (final embedded in _running.values) {
-          logger.warning('Embedded isolate did not stop in time; killing it.');
+        for (final MapEntry(key: name, value: embedded) in _running.entries) {
+          logger.warning(
+            'Embedded $name isolate did not stop in time; killing it.',
+          );
           embedded.isolate.kill(priority: Isolate.immediate);
         }
         return const <void>[];

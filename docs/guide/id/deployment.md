@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:1eb4eb4a9e5e -->
+<!-- source: deployment.md sha256:29e11445c99a -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -986,6 +986,9 @@ dalam `SHUTDOWN_TIMEOUT` yang sama saat server melakukan drain.
 Worker-worker itu ikut dihitung dalam anggaran isolate yang dipakai server
 untuk menentukan ukurannya: masing-masing mengambil bagian core yang
 disisakan `APP_ISOLATES=auto` dan konkurensi hashing default untuk HTTP.
+Masing-masing juga membuka pool database sendiri: N worker memakai N ×
+`DB_POOL_SIZE` dari `max_connections` database, dan `dartisan doctor`
+menghitungnya di baris pool koneksinya.
 Grup tanpa queue, atau jumlah di luar 1 sampai 64, membuat `serve` tidak
 mau berjalan dengan menyebut variabelnya. `dartisan doctor` juga membaca
 grup-grup itu, dan menyarankan satu grup tambahan untuk queue yang job-nya

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
@@ -77,6 +78,29 @@ final class Hold extends Job {
   }
 }
 
+/// Marks `crash` and ends its worker's isolate with no word to the server:
+/// a crash.
+final class Crash extends Job {
+  const Crash(this.onQueue);
+
+  final String onQueue;
+
+  @override
+  String get jobName => 'crash';
+
+  @override
+  String? get queue => onQueue;
+
+  @override
+  Map<String, Object?> toJson() => {'queue': onQueue};
+
+  @override
+  Future<void> handle(JobContext ctx) async {
+    await DB.table('marks').insert({'label': 'crash'});
+    Isolate.exit();
+  }
+}
+
 /// Top-level, so it can be sent to the embedded isolates.
 Application queueApp() =>
     Application.configure(basePath: Directory.systemTemp.path)
@@ -96,6 +120,7 @@ Application queueApp() =>
             'hold',
             (json) => Hold(json['label']! as String, json['queue']! as String),
           ),
+          JobDefinition('crash', (json) => Crash(json['queue']! as String)),
         ])
         .create();
 
@@ -175,6 +200,11 @@ void main() {
         'media*65',
         'media*two',
         'media*',
+        'media*+2',
+        'media*0x10',
+        'media*1e1',
+        'media*-1',
+        'media*2.0',
         'a*b*2',
       ]) {
         expect(
@@ -260,6 +290,17 @@ void main() {
   });
 
   group('workers', () {
+    void deleteDatabase() {
+      for (final suffix in ['', '-wal', '-shm']) {
+        final file = File('${databasePath()}$suffix');
+        if (file.existsSync()) {
+          file.deleteSync();
+        }
+      }
+    }
+
+    tearDownAll(deleteDatabase);
+
     setUp(() async {
       for (final suffix in ['', '-wal', '-shm']) {
         final file = File('${databasePath()}$suffix');
@@ -317,6 +358,108 @@ void main() {
     );
 
     test(
+      'a worker that crashes comes back alone, on its own queues; the '
+      'others run on',
+      timeout: const Timeout(Duration(minutes: 2)),
+      () async {
+        final log = MemoryHandler();
+        final embedded = EmbeddedWorkers(
+          queueApp,
+          roles: const [EmbeddedRole.queue],
+          queueWorkers: EmbeddedQueueWorkers.parse('fast;crashy,spare;slow'),
+          logger: Logger(handlers: [log]),
+          crashDelay: (_) => Duration.zero,
+        );
+        await embedded.start();
+        addTearDown(() => embedded.stop(timeout: const Duration(seconds: 20)));
+        List<String> started(String name) => [
+          for (final record in log.matching(
+            LogLevel.info,
+            'Embedded $name isolate started',
+          ))
+            record.message,
+        ];
+        expect(started('queue:2'), [
+          'Embedded queue:2 isolate started (queues: crashy,spare).',
+        ]);
+
+        // A sibling busy with a long job the whole time.
+        await dispatch(const [Hold('slow', 'slow')]);
+        await waitFor((marks) => marks.contains('slow:started'));
+        await dispatch(const [Crash('crashy')]);
+        await waitFor((marks) => marks.contains('crash'));
+        final deadline = DateTime.now().add(const Duration(seconds: 30));
+        while (started('queue:2').length < 2) {
+          if (DateTime.now().isAfter(deadline)) {
+            fail('queue:2 did not come back: ${log.records}');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        expect(log.matching(LogLevel.error, 'crashed').map((r) => r.message), [
+          'Embedded queue:2 isolate crashed; starting it again in 0s.',
+        ]);
+        // Back with the same queues; the others were never started again.
+        expect(started('queue:2'), [
+          'Embedded queue:2 isolate started (queues: crashy,spare).',
+          'Embedded queue:2 isolate started (queues: crashy,spare).',
+        ]);
+        expect(started('queue:1'), hasLength(1));
+        expect(started('queue:3'), hasLength(1));
+        await dispatch(const [Mark('spare', 'spare'), Mark('fast', 'fast')]);
+        await waitFor(
+          (marks) => marks.contains('spare') && marks.contains('fast'),
+        );
+        // The sibling's long job was never cut short.
+        expect(await labels(), isNot(contains('slow:done')));
+        await withApp(() => DB.table('marks').insert({'label': 'release'}));
+        await waitFor((marks) => marks.contains('slow:done'));
+      },
+    );
+
+    test(
+      'stop has one budget for every worker: two stuck in long jobs are '
+      'killed when it runs out, not one budget after the other',
+      timeout: const Timeout(Duration(minutes: 2)),
+      () async {
+        final log = MemoryHandler();
+        final embedded = EmbeddedWorkers(
+          queueApp,
+          roles: const [EmbeddedRole.queue],
+          queueWorkers: EmbeddedQueueWorkers.parse('a;b;c'),
+          logger: Logger(handlers: [log]),
+        );
+        await embedded.start();
+        await dispatch(const [Hold('a', 'a'), Hold('b', 'b')]);
+        await waitFor(
+          (marks) => marks.contains('a:started') && marks.contains('b:started'),
+        );
+        final stopwatch = Stopwatch()..start();
+        await embedded.stop(timeout: const Duration(seconds: 3));
+        final elapsed = stopwatch.elapsed;
+        expect(
+          elapsed,
+          greaterThanOrEqualTo(const Duration(milliseconds: 2900)),
+        );
+        expect(elapsed, lessThan(const Duration(milliseconds: 5000)));
+        final killed = [
+          for (final record in log.matching(
+            LogLevel.warning,
+            'did not stop in time',
+          ))
+            record.message,
+        ]..sort();
+        expect(killed, [
+          'Embedded queue:1 isolate did not stop in time; killing it.',
+          'Embedded queue:2 isolate did not stop in time; killing it.',
+        ]);
+        // Neither job finished: both were cut off by the kill.
+        final marks = await labels();
+        expect(marks, isNot(contains('a:done')));
+        expect(marks, isNot(contains('b:done')));
+      },
+    );
+
+    test(
       'with one worker, the long job holds back every queue (what '
       'SERVER_EMBED_QUEUE_WORKERS is for)',
       timeout: const Timeout(Duration(minutes: 2)),
@@ -349,6 +492,18 @@ void main() {
           port: 0,
           embedQueue: true,
         );
+        // A failure below still stops the server and its workers, so no
+        // isolate outlives the test or holds the database file open.
+        var stopped = false;
+        addTearDown(() async {
+          if (!stopped) {
+            await servedProbe?.shutdown();
+            await served.timeout(
+              const Duration(seconds: 30),
+              onTimeout: () => -1,
+            );
+          }
+        });
         final deadline = DateTime.now().add(const Duration(seconds: 30));
         while (servedProbe?.engine?.port == null) {
           if (DateTime.now().isAfter(deadline)) {
@@ -363,6 +518,7 @@ void main() {
         await withApp(() => DB.table('marks').insert({'label': 'release'}));
         await waitFor((marks) => marks.contains('slow:done'));
         await servedProbe!.shutdown();
+        stopped = true;
         expect(await served, 0);
       },
     );

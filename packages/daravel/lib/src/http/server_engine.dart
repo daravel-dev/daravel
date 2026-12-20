@@ -61,7 +61,7 @@ final class EmbeddedQueueWorkers {
 
   /// Reads `SERVER_EMBED_QUEUE_WORKERS`: groups separated by `;`, each the
   /// queues of its workers separated by `,`, in the order they are worked,
-  /// and `*N` after them for N workers: `webhooks,messages;media*2` is one
+  /// and `*N` after them for N workers (N in digits): `webhooks,messages;media*2` is one
   /// worker on `webhooks` then `messages`, and two on `media`. Spaces
   /// around the names are dropped; an empty value is no group. A group
   /// without a queue, or a count that is not a number from 1 to
@@ -77,7 +77,11 @@ final class EmbeddedQueueWorkers {
       var processes = 1;
       final star = group.lastIndexOf('*');
       if (star >= 0) {
-        final count = int.tryParse(group.substring(star + 1).trim());
+        // Digits only: int.parse would take `+2` and `0x10`.
+        final digits = group.substring(star + 1).trim();
+        final count = RegExp(r'^[0-9]{1,3}$').hasMatch(digits)
+            ? int.parse(digits)
+            : null;
         if (count == null || count < 1 || count > maxProcesses) {
           refuse(
             'the number after * in "$group" must be from 1 to $maxProcesses',
