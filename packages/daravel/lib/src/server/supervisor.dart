@@ -610,6 +610,11 @@ final class Supervisor {
   @visibleForTesting
   void debugMessage(Object? message) => _onMessage(message);
 
+  /// The spawn count of worker [index] ([WorkerFailed.generation]), so a
+  /// test can name an earlier spawn.
+  @visibleForTesting
+  int debugGeneration(int index) => _workers[index].generation;
+
   Future<RollingRestart> _roll(Duration readyTimeout) async {
     final watch = Stopwatch()..start();
     final outcomes = <WorkerRestartOutcome>[];

@@ -99,8 +99,17 @@ void main() {
       log.records
           .where((r) => r.level == LogLevel.warning)
           .map((r) => r.message),
-      contains(
-        'Worker 0 failed after it was ready: Bad state: the drain failed',
+      // Its WorkerFailed and its exit come on two ports, in either order:
+      // before the exit it is a failure after ready, after it (the
+      // replacement spawned) one of an earlier isolate.
+      anyElement(
+        anyOf(
+          'Worker 0 failed after it was ready: Bad state: the drain failed',
+          allOf(
+            startsWith('Worker 0 failed in an earlier isolate (spawn '),
+            endsWith('): Bad state: the drain failed'),
+          ),
+        ),
       ),
     );
   }, timeout: const Timeout(Duration(minutes: 1)));
@@ -112,14 +121,16 @@ void main() {
     // Worker 0 boots (its first spawn); a failure of a spawn before it
     // comes in late, across ports.
     await Future<void>.delayed(const Duration(milliseconds: 500));
+    final earlier = supervisor.debugGeneration(0) - 1;
     supervisor.debugMessage(
-      const WorkerFailed(0, 'an earlier isolate', generation: 0),
+      WorkerFailed(0, 'an earlier isolate', generation: earlier),
     );
     await started;
     expect(
       log.records.map((r) => r.message),
       contains(
-        'Worker 0 failed in an earlier isolate (spawn 0): an earlier isolate',
+        'Worker 0 failed in an earlier isolate (spawn $earlier): an earlier '
+        'isolate',
       ),
     );
   }, timeout: const Timeout(Duration(minutes: 1)));
