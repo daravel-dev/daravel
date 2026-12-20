@@ -52,8 +52,6 @@ member CreatePulseTables.up(0) required SchemaBuilder
 member CreatePulseTables.withinTransaction getter -> bool
 member DatabasePulseStorage.connection field final String?
 member DatabasePulseStorage.db field final DatabaseManager
-member DatabasePulseStorage.endedTransaction static method -> bool
-member DatabasePulseStorage.endedTransaction(0) required Object
 member DatabasePulseStorage.maxEntriesPerKind field static const int
 member DatabasePulseStorage.maxGroupBytes field static const int
 member DatabasePulseStorage.reports method -> Future<List<Map<String, Object?>>>

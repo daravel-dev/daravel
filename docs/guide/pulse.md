@@ -171,16 +171,17 @@ nothing, whatever the clock does, and its data goes out with the next
 write. A server dies with what it recorded since its last write, a few
 seconds at most. A write is never part of a transaction of the
 application: one asked for by a dashboard request inside a transaction
-runs on a connection of its own, and the dashboard's reads are a
-savepoint of that transaction, so one that fails (the tables not made
-yet) does not end it on PostgreSQL. Those reads are not cut off after
+runs on a connection of its own, and the dashboard's reads (of the
+storage, whatever storage the application binds, and of the queue sizes
+and failed jobs) are a savepoint of that transaction, so one that fails
+(the tables not made yet) does not end it on PostgreSQL. Those reads are not cut off after
 five seconds: they wait as the application's own queries do, so the
 savepoint is over before the dashboard answers. A read whose error ended
 the transaction all the same (MySQL rolls a whole transaction back on a
 deadlock, and on a lock wait timeout with `innodb_rollback_on_timeout`)
 is thrown to the application instead of shown as the dashboard's
-fallback, so its commit does not seem to succeed. What a write left out or failed to
-store is tried again by its timer a few seconds later, with nothing new
+fallback, even when a storage wrapper swallowed it, so its commit does
+not seem to succeed. What a write left out or failed to store is tried again by its timer a few seconds later, with nothing new
 recorded. On MySQL the first writes of many servers at once insert
 without locking gaps, and a write that still meets a deadlock is tried
 again (five attempts). Nothing is written once the application has

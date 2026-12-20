@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/pulse.md`.
-const String pageIdPulse = r'''<!-- source: pulse.md sha256:e3739c45c795 -->
+const String pageIdPulse = r'''<!-- source: pulse.md sha256:542506f6e46b -->
 # Pulse
 
 `daravel_pulse` menyajikan sebuah dashboard, dari aplikasi Anda, tentang apa
@@ -182,15 +182,16 @@ dan datanya ikut di tulisan berikutnya. Server yang mati membawa apa yang
 dicatatnya sejak tulisan terakhirnya, paling lama beberapa detik. Tulisan
 tidak pernah menjadi bagian dari transaksi aplikasi: tulisan yang diminta
 request dashboard di dalam transaksi berjalan di koneksinya sendiri, dan
-bacaan dashboard menjadi savepoint transaksi itu, sehingga bacaan yang
-gagal (tabelnya belum dibuat) tidak mengakhirinya di PostgreSQL. Bacaan
+bacaan dashboard (dari storage, storage apa pun yang di-bind aplikasi,
+serta ukuran antrean dan job yang gagal) menjadi savepoint transaksi itu,
+sehingga bacaan yang gagal (tabelnya belum dibuat) tidak mengakhirinya di PostgreSQL. Bacaan
 itu tidak diputus setelah lima detik: ia menunggu seperti query aplikasi
 sendiri, sehingga savepoint-nya sudah selesai sebelum dashboard
 menjawab. Bacaan yang error-nya tetap mengakhiri transaksi itu (MySQL
 me-rollback seluruh transaksi saat deadlock, dan saat lock wait timeout
 dengan `innodb_rollback_on_timeout`) dilempar ke aplikasi, bukan
-ditampilkan sebagai fallback dashboard, sehingga commit-nya tidak tampak
-berhasil. Apa yang
+ditampilkan sebagai fallback dashboard, walaupun pembungkus storage
+menelannya, sehingga commit-nya tidak tampak berhasil. Apa yang
 ditinggalkan atau gagal disimpan sebuah tulisan dicoba lagi oleh timer-nya
 beberapa detik kemudian, walau tidak ada catatan baru. Di MySQL, tulisan
 pertama banyak server sekaligus menyisipkan tanpa mengunci gap, dan

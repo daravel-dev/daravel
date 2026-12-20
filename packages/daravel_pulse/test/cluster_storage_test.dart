@@ -964,46 +964,53 @@ void storageTests({String? databaseUrl}) {
     await App.make<Migrator>().run();
   });
 
-  test('a read inside a transaction of the application waits for its '
-      "savepoint to end: a read that fails after the dashboard's 5 s does "
-      "not take the application's writes with it", () async {
-    if (!(databaseUrl ?? '').startsWith('postgres')) {
-      markTestSkipped('PostgreSQL ends a transaction on a failed statement');
-      return;
-    }
-    final app = await server(fresh: true);
-    addTearDown(() => remake(app));
-    await app.run(() async {
-      final schema = await Schema.builder();
-      await schema.dropIfExists('pulse_orders');
-      await schema.create('pulse_orders', (table) => table.id());
-      addTearDown(() => app.run(() => schema.dropIfExists('pulse_orders')));
-      await whileLocked(
-        app,
-        ['LOCK TABLE daravel_pulse_workers IN ACCESS EXCLUSIVE MODE'],
-        hold: const Duration(seconds: 7),
-        // The read waiting on it then fails.
-        last: ['DROP TABLE daravel_pulse_workers'],
-        () => DB.transaction(() async {
-          await DB.table('pulse_orders').insert({'id': 1});
-          // The last thing the transaction does: when the read returned
-          // before its savepoint ended, the transaction ends meanwhile.
-          final reports = await Pulse.reports(app.container);
-          expect(reports, hasLength(1), reason: "this isolate's own");
-        }),
-      );
-      expect(await DB.table('pulse_orders').count(), 1, reason: 'committed');
-    });
-  }, timeout: const Timeout(Duration(seconds: 60)));
+  /// The storages a transaction of the application must be safe with:
+  /// the database's own, and wrappers around it, one that forwards and one
+  /// that swallows the errors of the reads.
+  final storages = <String, PulseStorage Function(Container)?>{
+    'the database storage': null,
+    'a forwarding wrapper': (c) =>
+        _Counting(DatabasePulseStorage(c.make<DatabaseManager>())),
+    'a wrapper that swallows read errors': (c) =>
+        _Swallowing(DatabasePulseStorage(c.make<DatabaseManager>())),
+  };
 
-  test('a read whose error ended the transaction of the application (MySQL '
-      'with innodb_rollback_on_timeout) reaches the application: its '
-      'commit does not pretend to succeed', () async {
-    if (!(databaseUrl ?? '').startsWith('mysql')) {
-      markTestSkipped('MySQL rolls back a whole transaction on a lock wait');
-      return;
-    }
-    final app = await server(fresh: true);
+  for (final MapEntry(key: label, value: storage) in storages.entries) {
+    test('a read inside a transaction of the application waits for its '
+        "savepoint to end: a read that fails after the dashboard's 5 s does "
+        "not take the application's writes with it ($label)", () async {
+      if (!(databaseUrl ?? '').startsWith('postgres')) {
+        markTestSkipped('PostgreSQL ends a transaction on a failed statement');
+        return;
+      }
+      final app = await server(fresh: true, storage: storage);
+      addTearDown(() => remake(app));
+      await app.run(() async {
+        final schema = await Schema.builder();
+        await schema.dropIfExists('pulse_orders');
+        await schema.create('pulse_orders', (table) => table.id());
+        addTearDown(() => app.run(() => schema.dropIfExists('pulse_orders')));
+        await whileLocked(
+          app,
+          ['LOCK TABLE daravel_pulse_workers IN ACCESS EXCLUSIVE MODE'],
+          hold: const Duration(seconds: 7),
+          // The read waiting on it then fails.
+          last: ['DROP TABLE daravel_pulse_workers'],
+          () => DB.transaction(() async {
+            await DB.table('pulse_orders').insert({'id': 1});
+            // The last thing the transaction does: when the read returned
+            // before its savepoint ended, the transaction ends meanwhile.
+            await Pulse.reports(app.container);
+          }),
+        );
+        expect(await DB.table('pulse_orders').count(), 1, reason: 'committed');
+      });
+    }, timeout: const Timeout(Duration(seconds: 60)));
+  }
+
+  /// Whether the MySQL server rolls a whole transaction back on a lock
+  /// wait timeout and reads with locks; skips the test otherwise.
+  Future<bool> rollsBackOnTimeout(Application app) async {
     final settings = (await app.run(
       () => DB.select(
         'SELECT @@global.innodb_rollback_on_timeout AS rollback_on_timeout, '
@@ -1016,35 +1023,145 @@ void storageTests({String? databaseUrl}) {
         'needs a server started with --innodb-rollback-on-timeout=ON '
         '--transaction-isolation=SERIALIZABLE',
       );
+      return false;
+    }
+    return true;
+  }
+
+  for (final MapEntry(key: label, value: storage) in storages.entries) {
+    test('a read whose error ended the transaction of the application (MySQL '
+        'with innodb_rollback_on_timeout) reaches the application: its '
+        'commit does not pretend to succeed ($label)', () async {
+      if (!(databaseUrl ?? '').startsWith('mysql')) {
+        markTestSkipped('MySQL rolls back a whole transaction on a lock wait');
+        return;
+      }
+      final app = await server(fresh: true, storage: storage);
+      if (!await rollsBackOnTimeout(app)) {
+        return;
+      }
+      // A row of this server for the lock to hold.
+      expect(await get(app, '/api/users/1'), 200);
+      await Pulse.reports(app.container);
+      await app.run(() async {
+        final schema = await Schema.builder();
+        await schema.dropIfExists('pulse_orders');
+        await schema.create('pulse_orders', (table) => table.id());
+        addTearDown(() => app.run(() => schema.dropIfExists('pulse_orders')));
+        var committed = false;
+        await whileLocked(
+          app,
+          ['UPDATE daravel_pulse_workers SET in_flight = in_flight'],
+          hold: const Duration(seconds: 4),
+          () => expectLater(
+            DB.transaction(() async {
+              await DB.statement('SET SESSION innodb_lock_wait_timeout = 1');
+              await DB.table('pulse_orders').insert({'id': 1});
+              await Pulse.reports(app.container);
+              await DB.manager.afterCommit(() => committed = true);
+            }),
+            throwsA(anything),
+          ),
+        );
+        expect(committed, isFalse, reason: 'no after-commit callback');
+        expect(await DB.table('pulse_orders').count(), 0);
+      });
+    }, timeout: const Timeout(Duration(seconds: 60)));
+  }
+
+  test("the dashboard's queue reads inside a transaction of the "
+      'application, without the queue tables, leave that transaction '
+      'usable (PostgreSQL)', () async {
+    if (!(databaseUrl ?? '').startsWith('postgres')) {
+      markTestSkipped('PostgreSQL ends a transaction on a failed statement');
       return;
     }
-    // A row of this server for the lock to hold.
-    expect(await get(app, '/api/users/1'), 200);
-    await Pulse.reports(app.container);
+    final app = await server(
+      fresh: true,
+      env: {'QUEUE_CONNECTION': 'database'},
+    );
     await app.run(() async {
       final schema = await Schema.builder();
-      await schema.dropIfExists('pulse_orders');
+      for (final table in ['pulse_orders', 'jobs', 'failed_jobs']) {
+        await schema.dropIfExists(table);
+      }
       await schema.create('pulse_orders', (table) => table.id());
       addTearDown(() => app.run(() => schema.dropIfExists('pulse_orders')));
-      var committed = false;
-      await whileLocked(
-        app,
-        ['UPDATE daravel_pulse_workers SET in_flight = in_flight'],
-        hold: const Duration(seconds: 4),
-        () => expectLater(
-          DB.transaction(() async {
-            await DB.statement('SET SESSION innodb_lock_wait_timeout = 1');
-            await DB.table('pulse_orders').insert({'id': 1});
-            await Pulse.reports(app.container);
-            await DB.manager.afterCommit(() => committed = true);
-          }),
-          throwsA(anything),
-        ),
-      );
-      expect(committed, isFalse, reason: 'no after-commit callback');
-      expect(await DB.table('pulse_orders').count(), 0);
+      await DB.transaction(() async {
+        await DB.table('pulse_orders').insert({'id': 1});
+        final data = await stats(app);
+        expect((data['queues']! as List).single, containsPair('size', null));
+        await DB.table('pulse_orders').insert({'id': 2});
+      });
+      expect(await DB.table('pulse_orders').count(), 2, reason: 'committed');
     });
-  }, timeout: const Timeout(Duration(seconds: 60)));
+  });
+
+  test(
+    "a queue read whose error ended the application's transaction "
+    '(MySQL with innodb_rollback_on_timeout) reaches the application',
+    () async {
+      if (!(databaseUrl ?? '').startsWith('mysql')) {
+        markTestSkipped('MySQL rolls back a whole transaction on a lock wait');
+        return;
+      }
+      final app = await server(
+        fresh: true,
+        env: {'QUEUE_CONNECTION': 'database'},
+      );
+      if (!await rollsBackOnTimeout(app)) {
+        return;
+      }
+      await app.run(() async {
+        final schema = await Schema.builder();
+        for (final table in [
+          'pulse_orders',
+          'jobs',
+          'job_batches',
+          'failed_jobs',
+        ]) {
+          await schema.dropIfExists(table);
+        }
+        await const CreateJobsTable().up(schema);
+        await schema.create('pulse_orders', (table) => table.id());
+        addTearDown(
+          () => app.run(() async {
+            for (final table in [
+              'pulse_orders',
+              'jobs',
+              'job_batches',
+              'failed_jobs',
+            ]) {
+              await schema.dropIfExists(table);
+            }
+          }),
+        );
+        await DB.table('jobs').insert({
+          'queue': 'default',
+          'payload': '{}',
+          'attempts': 0,
+          'available_at': 0,
+          'created_at': 0,
+        });
+        await whileLocked(
+          app,
+          // Locks the rows in the queue index too, which the count reads.
+          ['DELETE FROM jobs'],
+          hold: const Duration(seconds: 4),
+          () => expectLater(
+            DB.transaction(() async {
+              await DB.statement('SET SESSION innodb_lock_wait_timeout = 1');
+              await DB.table('pulse_orders').insert({'id': 1});
+              await stats(app);
+            }),
+            throwsA(anything),
+          ),
+        );
+        expect(await DB.table('pulse_orders').count(), 0);
+      });
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
 
   test('a dashboard read inside a transaction of the application, without '
       'the Pulse tables, leaves that transaction usable', () async {
@@ -1566,6 +1683,25 @@ final class _Counting implements PulseStorage {
   @override
   Future<List<Map<String, Object?>>> reports({required DateTime from}) =>
       inner.reports(from: from);
+}
+
+/// A wrapper that answers a read that failed with nothing.
+final class _Swallowing implements PulseStorage {
+  _Swallowing(this.inner);
+
+  final PulseStorage inner;
+
+  @override
+  Future<bool> store(Map<String, Object?> changes) => inner.store(changes);
+
+  @override
+  Future<List<Map<String, Object?>>> reports({required DateTime from}) async {
+    try {
+      return await inner.reports(from: from);
+    } on Object {
+      return const [];
+    }
+  }
 }
 
 /// A storage whose writes never end, and whose reads answer.

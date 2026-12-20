@@ -428,34 +428,22 @@ abstract final class Pulse {
         recorder,
         storage,
       ).timeout(_dashboardWrite, onTimeout: () {});
-      // Inside a transaction of the application the read is a savepoint
-      // of it, and is not timed out: one given up on would still run, and
-      // fail once that transaction committed, taking its writes with it.
-      // It waits as the application's own queries do.
-      final inTransaction =
-          storage is DatabasePulseStorage &&
-          storage.db.inTransactionOn(storage.connection);
-      try {
-        final reading = storage.reports(
+      return _guarded(
+        container,
+        () => storage.reports(
           from: Clock.now()
               .subtract(window ?? PulseRecorder.retention)
               .subtract(_skew),
-        );
-        return await (inTransaction
-            ? reading
-            : reading.timeout(_dashboardRead));
-      } on Object catch (error) {
-        if (DatabasePulseStorage.endedTransaction(error)) {
-          // The application's transaction ended with it: its commit must
-          // not seem to succeed.
-          rethrow;
-        }
-        // The dashboard still answers, with this isolate alone.
-        container.tryMake<Logger>()?.warning(
-          _failure(error).replaceFirst('write to', 'read'),
-        );
-        return [recorder.report()];
-      }
+        ),
+        timeout: _dashboardRead,
+        (error) {
+          // The dashboard still answers, with this isolate alone.
+          container.tryMake<Logger>()?.warning(
+            _failure(error).replaceFirst('write to', 'read'),
+          );
+          return [recorder.report()];
+        },
+      );
     }
     final own = recorder.report();
     final channel = container.make<CoordinatorChannel>();
@@ -524,23 +512,22 @@ abstract final class Pulse {
         {
           'connection': connection,
           'queue': name,
-          'size': await _size(queue, connection, name),
+          'size': await _size(container, queue, connection, name),
         },
     ];
   }
 
   static Future<int?> _size(
+    Container container,
     QueueManager queue,
     String connection,
     String name,
-  ) async {
-    try {
-      return await queue.connection(connection).size(name);
-    } on Object {
-      // A missing jobs table or an unreachable Redis: shown as unknown.
-      return null;
-    }
-  }
+  ) => _guarded<int?>(
+    container,
+    () => queue.connection(connection).size(name),
+    // A missing jobs table or an unreachable Redis: shown as unknown.
+    (_) => null,
+  );
 
   /// `failed_jobs` rows of the window, newest first: they come from every
   /// worker process, not only from this server's isolates.
@@ -548,29 +535,94 @@ abstract final class Pulse {
     Container container,
     DateTime now,
     Duration window,
-  ) async {
-    try {
-      final from = now.subtract(window);
-      final failed = [
-        for (final job
-            in await container.make<QueueManager>().processor.failedJobs.all())
-          if (job.failedAt.isAfter(from)) job,
-      ]..sort((a, b) => b.failedAt.compareTo(a.failedAt));
-      return {
-        'count': failed.length,
-        'recent': [
-          for (final job in failed.take(5))
-            {
-              'job': _jobName(job.payload),
-              'queue': job.queue,
-              'failed_at': job.failedAt.millisecondsSinceEpoch,
-              'exception': job.exception.split('\n').first,
-            },
-        ],
-      };
-    } on Object {
-      return {'count': null, 'recent': const <Object?>[]};
+  ) => _guarded(container, () async {
+    final from = now.subtract(window);
+    final failed = [
+      for (final job
+          in await container.make<QueueManager>().processor.failedJobs.all())
+        if (job.failedAt.isAfter(from)) job,
+    ]..sort((a, b) => b.failedAt.compareTo(a.failedAt));
+    return {
+      'count': failed.length,
+      'recent': [
+        for (final job in failed.take(5))
+          {
+            'job': _jobName(job.payload),
+            'queue': job.queue,
+            'failed_at': job.failedAt.millisecondsSinceEpoch,
+            'exception': job.exception.split('\n').first,
+          },
+      ],
+    };
+  }, (_) => {'count': null, 'recent': const <Object?>[]});
+
+  /// Runs [read], a read of the dashboard, and answers [fallback] when it
+  /// fails, so that the dashboard still answers.
+  ///
+  /// Outside a transaction of the application, within [timeout]. Inside
+  /// one (on any connection), whatever the storage or driver reading: in a
+  /// savepoint of each such transaction, so that a statement that fails
+  /// (a table not made yet) does not end it on PostgreSQL; without a
+  /// timeout, since a read given up on would still run, and fail after
+  /// that transaction committed, taking its writes with it; and an error
+  /// that ended the transaction all the same (MySQL rolls a whole
+  /// transaction back on a deadlock, and on a lock wait timeout with
+  /// `innodb_rollback_on_timeout`) is thrown to the application, never
+  /// answered with [fallback], even when the read itself swallowed it.
+  static Future<T> _guarded<T>(
+    Container container,
+    Future<T> Function() read,
+    T Function(Object error) fallback, {
+    Duration? timeout,
+  }) async {
+    final db = container.tryMake<DatabaseManager>();
+    final open = db == null
+        ? const <String>[]
+        : [
+            for (final name in db.config.connections.keys)
+              if (db.inTransactionOn(name)) name,
+          ];
+    if (db == null || open.isEmpty) {
+      try {
+        final reading = read();
+        return await (timeout == null ? reading : reading.timeout(timeout));
+      } on Object catch (error) {
+        return fallback(error);
+      }
     }
+    var inSavepoints = read;
+    for (final name in open) {
+      final inner = inSavepoints;
+      inSavepoints = () => db.transaction(inner, connection: name);
+    }
+    try {
+      // A read that swallowed the error which ended a transaction still
+      // fails here: its savepoint is gone.
+      return await inSavepoints();
+    } on Object catch (error) {
+      if (!await _transactionsUsable(db, open)) {
+        // Its commit must not seem to succeed.
+        rethrow;
+      }
+      return fallback(error);
+    }
+  }
+
+  /// Whether the transactions of the application on [connections] still
+  /// run queries: not once a savepoint that could not be rolled back
+  /// closed them.
+  static Future<bool> _transactionsUsable(
+    DatabaseManager db,
+    List<String> connections,
+  ) async {
+    for (final name in connections) {
+      try {
+        await db.select('SELECT 1', const <Object?>[], name);
+      } on Object {
+        return false;
+      }
+    }
+    return true;
   }
 
   static String _jobName(String payload) {
