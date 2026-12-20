@@ -286,6 +286,8 @@ member TestResponse.assertJsonMissingValidationErrors(0) optional List<String>?
 member TestResponse.assertJsonPath method -> TestResponse
 member TestResponse.assertJsonPath(0) required String
 member TestResponse.assertJsonPath(1) required Object?
+member TestResponse.assertJsonPathExists method -> TestResponse
+member TestResponse.assertJsonPathExists(0) required String
 member TestResponse.assertJsonStructure method -> TestResponse
 member TestResponse.assertJsonStructure(0) required Object
 member TestResponse.assertJsonStructure(1) optional String?

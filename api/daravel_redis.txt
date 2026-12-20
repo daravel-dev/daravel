@@ -375,6 +375,7 @@ member RedisConnection.isClosed getter -> bool
 member RedisConnection.onMessage field final void Function(List<Object?>)?
 member RedisConnection.open static method -> Future<RedisConnection>
 member RedisConnection.open(0) required RedisConnectionConfig
+member RedisConnection.open(cancel:) optional Future<void>?
 member RedisConnection.open(connected:) optional void Function(RedisConnection)?
 member RedisConnection.open(onMessage:) optional void Function(List<Object?>)?
 member RedisConnection.send method -> Future<Object?>
