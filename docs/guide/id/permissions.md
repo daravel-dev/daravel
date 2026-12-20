@@ -1,4 +1,4 @@
-<!-- source: permissions.md sha256:b4a8df7822c8 -->
+<!-- source: permissions.md sha256:df15a68c4f05 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -81,9 +81,13 @@ yang tidak mungkin dimiliki siapa pun (salah ketik), sedangkan
 ## Guard
 
 Role dan permission dimiliki oleh sebuah guard (`guard_name`). Nilainya
-`web` kecuali `PERMISSION_GUARD` menentukan lain, karena itulah nama yang
-dipakai aplikasi Laravel, sehingga barisnya cocok; `dartisan pub:add
-permission` menulis `PERMISSION_GUARD=web` ke `.env.example`.
+`PERMISSION_GUARD` bila di-set. Selain itu `AUTH_GUARD` bila di-set,
+seperti Spatie memakai `auth.defaults.guard`, dan selain itu `web`, guard
+yang dipakai aplikasi Laravel default, sehingga barisnya cocok. Default
+auth milik Daravel sendiri, `token` bila `AUTH_GUARD` tidak di-set, tidak
+pernah dipakai: tidak ada tabel Laravel yang memakainya. Nilai kosong
+dianggap tidak di-set. `dartisan pub:add permission` menulis
+`PERMISSION_GUARD=web` ke `.env.example`.
 `Role.create` dan `Permission.create` menuliskannya, dan setiap pengecekan
 hanya membaca baris miliknya. Model dengan guard lain meng-override-nya:
 
@@ -104,11 +108,13 @@ bila ada; selain itu `auth.defaults.guard` bila guard itu salah satu guard
 yang provider-nya memakai model tersebut, atau guard pertama di antaranya;
 selain itu `auth.defaults.guard`. `Role::create` tanpa guard jatuh ke
 `auth.defaults.guard`. Di aplikasi Laravel default nilainya `web`; di
-aplikasi yang user-nya masuk dengan token bisa `api` atau `jwt`. Package
-spatie di Laravel memakai `auth.defaults.guard` sebagai default, sedangkan
-Daravel tetap memakai `web` di 1.x, apa pun isi `AUTH_GUARD`, jadi isi
+aplikasi yang user-nya masuk dengan token bisa `api` atau `jwt`. Daravel
+memakai `AUTH_GUARD` dengan cara yang sama bila `PERMISSION_GUARD` tidak
+di-set, jadi aplikasi yang menyamakan `AUTH_GUARD=jwt` dengan aplikasi
+Laravel membaca baris `jwt`-nya. Bila guard-nya berbeda, isi
 `PERMISSION_GUARD` agar cocok: Daravel hanya membaca baris dari guard-nya
-sendiri. Lihat barisnya:
+sendiri. Guard yang salah hanya pernah menolak: role atau permission dari
+guard lain tidak pernah cocok. Lihat barisnya:
 
 ```sql
 SELECT guard_name, count(*) FROM roles GROUP BY guard_name;
@@ -225,7 +231,7 @@ Perubahan yang dibuat aplikasi Laravel terlihat dalam
 
 | Variabel | Default | |
 | :-- | :-- | :-- |
-| `PERMISSION_GUARD` | `web` | `guard_name` role dan permission; kosong juga berarti `web` |
+| `PERMISSION_GUARD` | `AUTH_GUARD` bila di-set, selain itu `web` | `guard_name` role dan permission; kosong dianggap tidak di-set |
 | `PERMISSION_GUARD_CHECK` | `true`, `false` bila `APP_ENV` adalah `testing` | Warning di [Berbagi role dengan aplikasi Laravel](#berbagi-role-dengan-aplikasi-laravel) |
 | `PERMISSION_CACHE_TTL` | `5m` | Berapa lama perubahan dari aplikasi Laravel sampai terlihat |
 | `PERMISSION_WILDCARD` | `false` | `enable_wildcard_permission` di Spatie |

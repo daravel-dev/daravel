@@ -318,29 +318,47 @@ void permissionTests({String? databaseUrl}) {
   });
 
   group('the default guard (#727)', () {
-    test('an unset or empty PERMISSION_GUARD is web, whatever AUTH_GUARD '
-        'is', () async {
+    test('an unset or empty PERMISSION_GUARD is AUTH_GUARD, as spatie '
+        'takes auth.defaults.guard', () async {
       for (final env in [
         {'AUTH_GUARD': 'jwt'},
         {'AUTH_GUARD': 'jwt', 'PERMISSION_GUARD': ''},
       ]) {
         final app = await migrated(env);
         await app.run(() async {
-          expect(PermissionRegistrar.current.config.guard, 'web');
-          expect((await Role.create('writer')).guardName, 'web');
-          await Role.create('jwt-only', guard: 'jwt');
+          expect(PermissionRegistrar.current.config.guard, 'jwt');
+          expect((await Role.create('writer')).guardName, 'jwt');
+          await Role.create('web-only', guard: 'web');
           final ana = await user('Ana');
-          expect(ana.guardName, 'web');
+          expect(ana.guardName, 'jwt');
           await ana.assignRole('writer');
           expect(await ana.hasRole('writer'), isTrue);
           await expectLater(
-            ana.assignRole('jwt-only'),
+            ana.assignRole('web-only'),
             throwsA(isA<RoleDoesNotExist>()),
           );
         });
         await discard(app);
       }
-      expect(PermissionConfig.fromEnv(Env.fromMap(const {})).guard, 'web');
+    });
+
+    test('with neither set it is web, not the auth default token', () async {
+      for (final env in [
+        <String, String>{},
+        {'AUTH_GUARD': ''},
+        {'PERMISSION_GUARD': '', 'AUTH_GUARD': ''},
+      ]) {
+        expect(
+          PermissionConfig.fromEnv(Env.fromMap(env)).guard,
+          'web',
+          reason: '$env',
+        );
+      }
+      final app = await migrated();
+      await app.run(() async {
+        expect(PermissionRegistrar.current.config.guard, 'web');
+        expect((await Role.create('writer')).guardName, 'web');
+      });
     });
 
     test('an explicit PERMISSION_GUARD wins', () async {
@@ -348,6 +366,100 @@ void permissionTests({String? databaseUrl}) {
       await app.run(() async {
         expect(PermissionRegistrar.current.config.guard, 'jwt');
         expect((await Role.create('writer')).guardName, 'jwt');
+      });
+      expect(
+        PermissionConfig.fromEnv(
+          Env.fromMap(const {'PERMISSION_GUARD': 'web', 'AUTH_GUARD': 'jwt'}),
+        ).guard,
+        'web',
+      );
+    });
+
+    test(
+      'roles and permissions a user holds under web are not granted '
+      'once AUTH_GUARD makes the guard jwt: the change only denies',
+      () async {
+        final app = await migrated({'AUTH_GUARD': 'jwt'});
+        await app.run(() async {
+          final ana = await user('Ana');
+          // Ana's model_type, as the pivot rows carry it.
+          await Role.create('probe');
+          await ana.assignRole('probe');
+          final type = (await DB
+              .table('model_has_roles')
+              .first())!['model_type'];
+          // What an application on the old default (web) gave her.
+          final admin = await Role.create('admin', guard: 'web');
+          final edit = await Permission.create('posts.edit', guard: 'web');
+          final publish = await Permission.create(
+            'posts.publish',
+            guard: 'web',
+          );
+          await DB.table('role_has_permissions').insert({
+            'permission_id': edit.id,
+            'role_id': admin.id,
+          });
+          await DB.table('model_has_roles').insert({
+            'role_id': admin.id,
+            'model_type': type,
+            'model_id': ana.id,
+          });
+          await DB.table('model_has_permissions').insert({
+            'permission_id': publish.id,
+            'model_type': type,
+            'model_id': ana.id,
+          });
+          await PermissionRegistrar.current.forgetCachedPermissions();
+          expect(await ana.hasRole('probe'), isTrue, reason: 'jwt still works');
+          expect(await ana.hasRole('admin'), isFalse);
+          expect(await ana.hasRole(admin), isFalse);
+          expect(await ana.hasAnyRole(['admin', 'nobody']), isFalse);
+          // Spatie's hasPermissionTo throws for a permission no row of the
+          // guard names; checkPermissionTo answers false.
+          await expectLater(
+            ana.hasPermissionTo('posts.edit'),
+            throwsA(isA<PermissionDoesNotExist>()),
+          );
+          expect(await ana.checkPermissionTo('posts.edit'), isFalse);
+          expect(await ana.hasDirectPermission('posts.publish'), isFalse);
+          expect(
+            await ana.hasAnyPermission(['posts.edit', 'posts.publish']),
+            isFalse,
+          );
+          // Named under web, they are still hers: nothing was taken away.
+          expect(await ana.hasRole('admin', guard: 'web'), isTrue);
+        });
+      },
+    );
+
+    test('AUTH_GUARD over roles kept under web (an upgrade): the guard '
+        'check names both', () async {
+      final app = await migrated({
+        'AUTH_GUARD': 'jwt',
+        'PERMISSION_GUARD_CHECK': 'true',
+      });
+      await app.run(() async {
+        final spy = Log.spy();
+        await Role.create('admin', guard: 'web');
+        final ana = await user('Ana');
+        expect(await ana.hasRole('admin'), isFalse);
+        for (var i = 0; i < 200; i++) {
+          if (spy.matching(LogLevel.warning, 'Permission:').isNotEmpty) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(
+          [
+            for (final r in spy.matching(LogLevel.warning, 'Permission:'))
+              r.message,
+          ],
+          [
+            "Permission: 1 role exists, none for guard 'jwt' (found: 'web'). "
+                'Set PERMISSION_GUARD to the guard_name your roles use, or '
+                'every role check of this guard fails.',
+          ],
+        );
       });
     });
   });

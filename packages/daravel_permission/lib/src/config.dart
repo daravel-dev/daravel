@@ -13,13 +13,16 @@ final class PermissionConfig implements ConfigSection {
     this.guardCheck = true,
   });
 
-  /// The settings in `PERMISSION_*`; an empty `PERMISSION_GUARD` is
-  /// `web`, as an unset one is.
+  /// The settings in `PERMISSION_*`. The guard is `PERMISSION_GUARD`, else
+  /// `AUTH_GUARD`, else `web`; an empty one counts as unset.
   factory PermissionConfig.fromEnv(Env env) {
     final superAdmin = env.maybeString('PERMISSION_SUPER_ADMIN_ROLE');
-    final guard = env.maybeString('PERMISSION_GUARD');
+    String? set(String key) => switch (env.maybeString(key)) {
+      final String value when value.isNotEmpty => value,
+      _ => null,
+    };
     return PermissionConfig(
-      guard: guard == null || guard.isEmpty ? 'web' : guard,
+      guard: set('PERMISSION_GUARD') ?? set('AUTH_GUARD') ?? 'web',
       cacheTtl: env.duration(
         'PERMISSION_CACHE_TTL',
         const Duration(minutes: 5),
@@ -44,12 +47,13 @@ final class PermissionConfig implements ConfigSection {
   }
 
   /// The `guard_name` of roles and permissions a model gets when it does not
-  /// say ([HasRoles.guardName]): `web`, Laravel's default guard, so rows
-  /// written by a Laravel application match (`PERMISSION_GUARD`).
-  /// spatie/laravel-permission falls back to `auth.defaults.guard`
-  /// instead; Daravel keeps `web` in 1.x, so an application sharing the
-  /// tables with one whose guard is another sets `PERMISSION_GUARD` to it
-  /// ([PermissionRegistrar.checkGuard] warns when no row is of this one).
+  /// say ([HasRoles.guardName]): `PERMISSION_GUARD`, else the auth default
+  /// guard when `AUTH_GUARD` sets it, as spatie/laravel-permission takes
+  /// `auth.defaults.guard`, else `web`, Laravel's default guard, so rows
+  /// written by a Laravel application match. Daravel's own auth default
+  /// (`token`, when `AUTH_GUARD` is unset) is not taken: no Laravel table
+  /// uses it. [PermissionRegistrar.checkGuard] warns when no row is of
+  /// this guard.
   final String guard;
 
   /// How long a model's roles and permissions are kept in memory
