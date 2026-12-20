@@ -10,7 +10,15 @@ import 'package:test/test.dart';
 void main() {
   late Directory root;
 
-  setUp(() => root = Directory.systemTemp.createTempSync('mcp_install_'));
+  // Resolved, as the launcher sees it: on macOS the temporary directory
+  // is under /var, a link to /private/var.
+  setUp(
+    () => root = Directory(
+      Directory.systemTemp
+          .createTempSync('mcp_install_')
+          .resolveSymbolicLinksSync(),
+    ),
+  );
   tearDown(() => root.deleteSync(recursive: true));
 
   File file(String name) => File(p.join(root.path, name));
@@ -90,7 +98,9 @@ void main() {
       );
       file('analysis_options.yaml').writeAsStringSync(
         'analyzer:\n  language:\n    strict-casts: true\n'
-        '    strict-inference: true\n    strict-raw-types: true\n',
+        '    strict-inference: true\n    strict-raw-types: true\n'
+        // Not something the formatter wraps in comments.
+        'linter:\n  rules:\n    - lines_longer_than_80_chars\n',
       );
       installMcp(root.path);
       final format = await Process.run(Platform.resolvedExecutable, [
@@ -656,6 +666,55 @@ void main(List<String> args) {
         reason: 'not stale',
       );
       expect(run.stderr, cannotScan(top));
+    },
+  );
+
+  test(
+    'a folder that can be listed but whose files cannot be looked at is '
+    'named once, not once per file',
+    timeout: const Timeout(Duration(minutes: 2)),
+    skip: Platform.isWindows ? 'the fake build is a shell script' : false,
+    () async {
+      file('pubspec.yaml').writeAsStringSync('name: launcher_scan\n');
+      installMcp(root.path);
+      final builds = p.join(root.path, '.dart_tool', 'dartisan_mcp');
+      final build = fakeBuild(
+        builds,
+        'build-0000000000000001-0000000001',
+        started: DateTime.now().add(const Duration(minutes: 1)),
+      );
+      final binary = p.join(build.path, 'bundle', 'bin', 'dartisan');
+      File(binary).writeAsStringSync('#!/bin/sh\necho "served \$1"\n');
+      expect((await Process.run('chmod', ['+x', binary])).exitCode, 0);
+      // Readable but not searchable: listed, its files not looked at.
+      final locked = p.join(root.path, 'lib', 'locked');
+      for (final name in ['a.dart', 'b.dart']) {
+        File(p.join(locked, name)).createSync(recursive: true);
+      }
+      final mode = await Process.run('chmod', ['444', locked]);
+      addTearDown(() => Process.runSync('chmod', ['755', locked]));
+      try {
+        File(p.join(locked, 'a.dart')).lastModifiedSync();
+        markTestSkipped('this user can look at any file');
+        return;
+      } on FileSystemException {
+        expect(mode.exitCode, 0);
+      }
+      final run = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+      ], workingDirectory: root.path);
+      expect(run.exitCode, 0, reason: '${run.stderr}');
+      expect(run.stdout, 'served mcp:serve\n');
+      final lines = '${run.stderr}'
+          .split('\n')
+          .where((line) => line.contains('cannot scan'))
+          .toList();
+      expect(lines, [
+        allOf(
+          startsWith('[dartisan_mcp] cannot scan $locked: '),
+          endsWith('; changes there do not trigger a rebuild'),
+        ),
+      ], reason: '${run.stderr}');
     },
   );
 

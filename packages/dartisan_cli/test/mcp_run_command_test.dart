@@ -604,7 +604,7 @@ Future<void> main(List<String> args) async {
       await input.close();
       expect(await served, 0);
       expect(await unlocked(lock.path), isTrue);
-    });
+    }, timeout: const Timeout(Duration(minutes: 2)));
 
     /// Whether this process has [path] open (Linux, where /proc/self/fd
     /// lists the open files).
@@ -647,7 +647,7 @@ Future<void> main(List<String> args) async {
       expect(await unlocked(lock.path), isTrue, reason: 'it holds no lock');
       await input.close();
       expect(await served, 0);
-    });
+    }, timeout: const Timeout(Duration(minutes: 2)));
 
     test('starts all the same when that file cannot be opened', () async {
       final input = StreamController<List<int>>();

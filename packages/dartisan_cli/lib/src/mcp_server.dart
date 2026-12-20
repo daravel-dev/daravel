@@ -2113,8 +2113,12 @@ File executableIn(String output) =>
 /// Whether pubspec.yaml, pubspec.lock or a Dart file of [sources] changed
 /// since a build that started at [started]: a file saved while it ran
 /// counts too. Each directory is listed on its own, and all of them are,
-/// so that every one that cannot be read (or that goes while it is
-/// scanned) is named on stderr ([unscanned]), and the others still count.
+/// even once a change is found, so that one that cannot be listed is
+/// named on stderr ([unscanned]) and the others still count. Until a
+/// change is found, the Dart files of each are looked at as well, and a
+/// directory with one that cannot be is named once, not each file. A
+/// directory gone by its turn is skipped, as one the project does not
+/// have.
 bool isStale(String root, DateTime started) {
   var stale = false;
   bool changed(File file) => !file.lastModifiedSync().isBefore(started);
@@ -2141,6 +2145,7 @@ bool isStale(String root, DateTime started) {
       unscanned(dir.path, error);
       continue;
     }
+    FileSystemException? unread;
     for (final entry in entries) {
       if (entry is Directory) {
         pending.add(entry);
@@ -2150,9 +2155,12 @@ bool isStale(String root, DateTime started) {
             stale = true;
           }
         } on FileSystemException catch (error) {
-          unscanned(entry.path, error);
+          unread ??= error;
         }
       }
+    }
+    if (unread != null) {
+      unscanned(dir.path, unread);
     }
   }
   return stale;
@@ -2160,7 +2168,8 @@ bool isStale(String root, DateTime started) {
 
 /// Says on stderr that [path] could not be looked at for changes.
 void unscanned(String path, FileSystemException error) {
-  final reason = error.osError?.message ?? error.message;
+  // Trimmed: on Windows the system's message ends in a line break.
+  final reason = (error.osError?.message ?? error.message).trim();
   stderr.writeln(
     '[dartisan_mcp] cannot scan $path: $reason; '
     'changes there do not trigger a rebuild',
@@ -2255,8 +2264,8 @@ void removeOlder(Directory builds, String own, DateTime started) {
 
 /// Removes the complete build [dir] when an exclusive lock on its
 /// [lockName] file can be taken, that is when no launcher or server holds
-/// it; throws a [FileSystemException] otherwise. Its marker goes first, so no launcher
-/// picks it while the rest is removed.
+/// it; throws a [FileSystemException] otherwise. Its marker goes first,
+/// so no launcher picks it while the rest is removed.
 void removeUnused(Directory dir) {
   final lock = File('${dir.path}/$lockName').openSync(mode: FileMode.append);
   try {
