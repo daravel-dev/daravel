@@ -95,7 +95,16 @@ void main() {
   /// A client that is slow to read but there: its response, stalled for
   /// longer than the check of a stalled write, is written whole.
   Future<void> readSlowly({required bool halfClose}) async {
-    const size = 8 << 20;
+    const size = 32 << 20;
+    // Set once the last chunk was taken: the write is then nearly done.
+    var allTaken = false;
+    Stream<List<int>> body() async* {
+      for (var i = 0; i < 128; i++) {
+        yield Uint8List(size ~/ 128);
+      }
+      allTaken = true;
+    }
+
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withRouting(
@@ -103,9 +112,7 @@ void main() {
             r.get(
               '/big',
               (_) => Response.stream(
-                Stream<List<int>>.fromIterable([
-                  for (var i = 0; i < 64; i++) Uint8List(size ~/ 64),
-                ]),
+                body(),
                 contentType: 'application/octet-stream',
               ),
             );
@@ -145,6 +152,9 @@ void main() {
       RequestFramingSocket.defaultStallCheck * 2 +
           const Duration(milliseconds: 500),
     );
+    // Far more than the socket buffers hold: the write is still under way
+    // after two checks.
+    expect(allTaken, isFalse, reason: 'the write stalled');
     reading.resume();
     await done.future.timeout(const Duration(seconds: 10));
     await reading.cancel();

@@ -12,7 +12,11 @@ final class StallingSocket extends Stream<Uint8List> implements Socket {
   var streams = <Completer<void>>[];
   var peerAsks = 0;
   var destroyed = 0;
-  var closedUnder = false;
+
+  /// What asking for the peer throws once the socket has closed under its
+  /// writes: a SocketException once `dart:io` marked it closing, an
+  /// OSError (ENOTCONN) from the system before.
+  Exception? closedUnder;
 
   @override
   Future<void> flush() => (Completer<void>()..let(flushes.add)).future;
@@ -24,11 +28,17 @@ final class StallingSocket extends Stream<Uint8List> implements Socket {
   @override
   InternetAddress get remoteAddress {
     peerAsks++;
-    if (closedUnder) {
-      throw const SocketException('closed');
+    if (closedUnder case final error?) {
+      throw error;
     }
     return InternetAddress.loopbackIPv4;
   }
+
+  @override
+  int get remotePort => 50123;
+
+  @override
+  int get port => 8080;
 
   @override
   void destroy() => destroyed++;
@@ -54,7 +64,7 @@ const Duration check = Duration(milliseconds: 40);
 Future<void> after(int checks) =>
     Future<void>.delayed(check * checks + const Duration(milliseconds: 20));
 
-/// The checks started, each a periodic timer.
+/// The checks armed, each a timer.
 final List<Timer> checks = <Timer>[];
 
 /// A test whose checks are kept in [checks].
@@ -63,6 +73,13 @@ void tracked(String name, Future<void> Function() body) => test(
   () => runZoned(
     body,
     zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, duration, callback) {
+        final timer = parent.createTimer(zone, duration, callback);
+        if (duration == check) {
+          checks.add(timer);
+        }
+        return timer;
+      },
       createPeriodicTimer: (self, parent, zone, period, callback) {
         final timer = parent.createPeriodicTimer(zone, period, callback);
         checks.add(timer);
@@ -77,8 +94,15 @@ void main() {
   // ignore: close_sinks
   late StallingSocket inner;
   late RequestFramingSocket socket;
+  late int baseline;
 
-  tearDown(() {
+  /// The times the socket was asked for its peer since it was accepted
+  /// (which asks once).
+  int asked() => inner.peerAsks - baseline;
+
+  tearDown(() async {
+    // A check armed by a write that ended lapses when it fires.
+    await after(2);
     final started = checks.length;
     final running = checks.where((check) => check.isActive).length;
     // Stopped here too, so that a leak fails only its own test.
@@ -86,13 +110,14 @@ void main() {
       check.cancel();
     }
     checks.clear();
-    expect(started, isNonZero, reason: 'a check per write');
-    expect(running, 0, reason: 'every check stops with its write');
+    expect(started, isNonZero, reason: 'a write arms a check');
+    expect(running, 0, reason: 'no check outlives the writes');
   });
 
   setUp(() {
     inner = StallingSocket();
     socket = RequestFramingSocket(inner, stallCheck: check);
+    baseline = inner.peerAsks;
   });
 
   tracked('a write that ends in time never asks the socket', () async {
@@ -100,7 +125,7 @@ void main() {
     inner.flushes.single.complete();
     await flushed;
     await after(4);
-    expect(inner.peerAsks, 0);
+    expect(asked(), 0);
     expect(inner.destroyed, 0);
   });
 
@@ -110,14 +135,14 @@ void main() {
       var ended = false;
       final flushed = socket.flush().then((_) => ended = true);
       await after(3);
-      expect(inner.peerAsks, inInclusiveRange(2, 4));
+      expect(asked(), isNonZero);
       expect(ended, isFalse);
       inner.flushes.single.complete();
       await flushed;
       expect(ended, isTrue);
-      final asked = inner.peerAsks;
+      final before = asked();
       await after(3);
-      expect(inner.peerAsks, asked, reason: 'no more checks once it ended');
+      expect(asked(), before, reason: 'no more checks once it ended');
       expect(inner.destroyed, 0);
     },
   );
@@ -137,22 +162,56 @@ void main() {
     );
   });
 
-  for (final (name, write) in [
-    ('a flush', (Socket s) => s.flush()),
-    ('a stream', (Socket s) => s.addStream(const Stream<List<int>>.empty())),
+  tracked('writes that end in time arm one check, not one each', () async {
+    for (var i = 0; i < 50; i++) {
+      final flushed = socket.flush();
+      inner.flushes.last.complete();
+      await flushed;
+    }
+    expect(checks, hasLength(1));
+    await after(2);
+    expect(asked(), 0);
+  });
+
+  for (final (name, write, closed) in [
+    (
+      'a flush',
+      (Socket s) => s.flush(),
+      const SocketException('closed') as Exception,
+    ),
+    (
+      'a stream',
+      (Socket s) => s.addStream(const Stream<List<int>>.empty()),
+      const SocketException('closed'),
+    ),
+    (
+      'a flush, the system telling first (OSError),',
+      (Socket s) => s.flush(),
+      const OSError('Transport endpoint is not connected', 107),
+    ),
   ]) {
     tracked('$name under way when the socket closes under it fails', () async {
       final written = write(socket);
       final failed = expectLater(written, throwsA(isA<SocketException>()));
       await after(1);
-      inner.closedUnder = true;
+      inner.closedUnder = closed;
       await failed.timeout(check * 4);
       expect(inner.destroyed, 1);
-      final asked = inner.peerAsks;
+      final before = asked();
       await after(3);
-      expect(inner.peerAsks, asked, reason: 'no more checks once it failed');
+      expect(asked(), before, reason: 'no more checks once it failed');
     });
   }
+
+  tracked('the check asks the socket, not the peer read at accept', () async {
+    final written = socket.flush();
+    final failed = expectLater(written, throwsA(isA<SocketException>()));
+    inner.closedUnder = const SocketException('closed');
+    // The wrapper still answers what it read at accept.
+    expect(socket.remoteAddress, InternetAddress.loopbackIPv4);
+    await failed.timeout(check * 4);
+    expect(inner.destroyed, 1);
+  });
 
   tracked(
     'destroying the socket fails every write under way at once',
@@ -164,11 +223,16 @@ void main() {
         expectLater(second, throwsA(isA<SocketException>())),
       ]);
       socket.destroy();
+      expect(
+        checks.where((check) => check.isActive),
+        isEmpty,
+        reason: 'the check stops with the socket',
+      );
       await both.timeout(check ~/ 2);
       expect(inner.destroyed, 1);
-      expect(inner.peerAsks, 0);
+      expect(asked(), 0);
       await after(3);
-      expect(inner.peerAsks, 0, reason: 'no checks for writes that failed');
+      expect(asked(), 0, reason: 'no checks for writes that failed');
     },
   );
 }
