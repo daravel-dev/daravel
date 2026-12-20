@@ -1972,7 +1972,19 @@ final class DatabaseStore
           q.where('owner', owner).orWhere('expiration', '<=', _now);
         })
         .update(<String, Object?>{'owner': owner, 'expiration': expiration});
-    return updated > 0;
+    if (updated > 0) {
+      return true;
+    }
+    // MySQL and MariaDB count the rows an UPDATE changed, not those it
+    // found: the owner taking its lock again within the same second writes
+    // the owner and the end the row already has, and changes none (#881).
+    // The UPDATE matches any row of this owner, so one that is there now
+    // already held the values it wrote: the lock is this owner's.
+    return db
+        .table(lockTable, connection: connection)
+        .where('key', name)
+        .where('owner', owner)
+        .exists();
   }
 
   @override

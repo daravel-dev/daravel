@@ -134,16 +134,22 @@ final class WorkerSessions {
   final List<String> sqliteFiles;
 }
 
-/// Sent by a worker that failed to boot or bind.
+/// Sent by a worker that failed to boot or bind, or whose serving or
+/// drain failed after it was ready.
 final class WorkerFailed {
-  /// Worker [index] could not start: [error].
-  const WorkerFailed(this.index, this.error);
+  /// Worker [index] (its spawn [generation]) failed: [error].
+  const WorkerFailed(this.index, this.error, {this.generation});
 
   /// The worker's index.
   final int index;
 
   /// Why it failed.
   final String error;
+
+  /// Which spawn of worker [index] failed, counted from 1. A failure of an
+  /// earlier spawn, which can come in after its replacement was spawned,
+  /// does not fail the replacement. Null counts as the current spawn.
+  final int? generation;
 }
 
 /// Sent by a worker after draining.
@@ -204,7 +210,10 @@ final class _Worker {
   /// what it still held (a request in a transaction) stays open.
   bool killed = false;
 
-  /// Counts its spawns ([WorkerSessions.generation]).
+  /// Counts its spawns, from 1: each message a spawn sends carries its
+  /// count ([WorkerFailed.generation], [WorkerSessions.generation]), so
+  /// one of an earlier isolate, come in after the respawn, is told apart.
+  /// Incremented once per spawn, in [Supervisor._spawn].
   int generation = 0;
 
   /// Its last report of the sessions and SQLite files it holds.
@@ -521,12 +530,33 @@ final class Supervisor {
         worker.replaced = null;
         logger.debug('Worker ${message.index} ready on port ${message.port}');
       case WorkerFailed():
-        _ready
-            .remove(message.index)
-            ?.completeError(
-              StateError('Worker ${message.index} failed: ${message.error}'),
-            );
         final failed = workerAt(message.index);
+        final generation = message.generation;
+        if (failed != null &&
+            generation != null &&
+            generation != failed.generation) {
+          // An earlier isolate's, come in after the respawn: the spawn
+          // waiting to be ready is not the one that failed.
+          logger.warning(
+            'Worker ${message.index} failed in an earlier isolate (spawn '
+            '$generation): ${message.error}',
+          );
+          return;
+        }
+        final ready = _ready.remove(message.index);
+        if (ready == null) {
+          // It was ready: its serving or its drain failed (a rolling
+          // restart's). Its exit is what counts; the replacement, spawned
+          // after it, has not failed.
+          logger.warning(
+            'Worker ${message.index} failed after it was ready: '
+            '${message.error}',
+          );
+          return;
+        }
+        ready.completeError(
+          StateError('Worker ${message.index} failed: ${message.error}'),
+        );
         failed?.replaced?.complete(false);
         failed?.replaced = null;
       case WorkerDrained():
@@ -675,6 +705,16 @@ final class Supervisor {
   /// restart: a test throws here to check that a round never fails.
   @visibleForTesting
   void Function(int index)? debugBeforeDrain;
+
+  /// Handles [message] as one from a worker: a test sends one whose
+  /// arrival order it cannot otherwise bring about.
+  @visibleForTesting
+  void debugMessage(Object? message) => _onMessage(message);
+
+  /// The spawn count of worker [index] ([WorkerFailed.generation]), so a
+  /// test can name an earlier spawn.
+  @visibleForTesting
+  int debugGeneration(int index) => _workers[index].generation;
 
   Future<RollingRestart> _roll(Duration readyTimeout) async {
     final watch = Stopwatch()..start();
@@ -987,7 +1027,9 @@ final class Supervisor {
       await app.boot();
     } catch (error) {
       reporting?.cancel();
-      spawn.supervisor.send(WorkerFailed(spawn.index, '$error'));
+      spawn.supervisor.send(
+        WorkerFailed(spawn.index, '$error', generation: spawn.generation),
+      );
       control.close();
       return;
     }
@@ -1032,7 +1074,9 @@ final class Supervisor {
         spawn.supervisor.send(WorkerRestarting(spawn.index));
       }
     } catch (error) {
-      spawn.supervisor.send(WorkerFailed(spawn.index, '$error'));
+      spawn.supervisor.send(
+        WorkerFailed(spawn.index, '$error', generation: spawn.generation),
+      );
     } finally {
       reporting.cancel();
       spawn.supervisor.send(WorkerDrained(spawn.index));

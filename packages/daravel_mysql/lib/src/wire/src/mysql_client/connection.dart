@@ -145,6 +145,10 @@ class MySQLConnection {
   Uint8List? _authSeed;
   bool _awaitingServerPublicKey = false;
   Completer<void>? _readyCompleter;
+
+  /// Whether [connect] is running, the charset statement included: [close]
+  /// then closes the socket.
+  bool _connectRunning = false;
   final List<Completer<void>> _connectionEstablishedWaiters = [];
 
   MySQLConnection._({
@@ -315,6 +319,7 @@ class MySQLConnection {
 
     _timeoutMs = timeoutMs;
     _lastError = null;
+    _connectRunning = true;
     _state = _MySQLConnectionState.waitInitialHandshake;
     _readyCompleter = Completer<void>();
     _listenToSocket();
@@ -346,6 +351,8 @@ class MySQLConnection {
       _lastError = error;
       _forceClose();
       rethrow;
+    } finally {
+      _connectRunning = false;
     }
   }
 
@@ -2352,6 +2359,10 @@ class MySQLConnection {
 
   /// Close this connection gracefully
   ///
+  /// Before [connect] has finished, closes the socket: a [connect] under
+  /// way, even in a TLS handshake or a statement the server never answers,
+  /// fails with `Connection closed`.
+  ///
   /// This is an error to use this connection after connection has been closed
   Future<void> close() async {
     final packet = MySQLPacket(
@@ -2362,6 +2373,14 @@ class MySQLConnection {
 
     if (_state == _MySQLConnectionState.closed) {
       // Already closed by the driver (cancelled stream, broken connection).
+      return;
+    }
+
+    if (_state == _MySQLConnectionState.fresh || _connectRunning) {
+      // Not connected yet, or busy with the charset statement: no QUIT to
+      // send. During the TLS upgrade _socket is the plain adapter, whose
+      // destroy() ends the handshake.
+      _forceClose();
       return;
     }
 
