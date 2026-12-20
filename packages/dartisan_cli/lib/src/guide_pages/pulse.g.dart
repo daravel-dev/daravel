@@ -175,17 +175,30 @@ nothing, whatever the clock does, and its data goes out with the next
 write. A server dies with what it recorded since its last write, a few
 seconds at most. A write is never part of a transaction of the
 application: one asked for by a dashboard request inside a transaction
-runs on a connection of its own, and the dashboard's reads (of the
-storage, whatever storage the application binds, and of the queue sizes
+runs on a connection of its own. Called directly inside such a
+transaction, or inside a transaction on another connection that itself
+runs inside one on the storage's connection, the database storage's
+`store` writes nothing and answers `false` rather than wait for that
+transaction (on SQLite, for ever); the next write has the data. The
+dashboard's reads that use the transaction's connection (the database
+storage, any storage the application binds, the database queue's sizes
 and failed jobs) are a savepoint of that transaction, so one that fails
-(the tables not made yet) does not end it on PostgreSQL. Those reads are not cut off after
-five seconds: they wait as the application's own queries do, so the
-savepoint is over before the dashboard answers. A read whose error ended
-the transaction all the same (MySQL rolls a whole transaction back on a
-deadlock, and on a lock wait timeout with `innodb_rollback_on_timeout`)
-is thrown to the application instead of shown as the dashboard's
-fallback, even when a storage wrapper swallowed it, so its commit does
-not seem to succeed. What a write left out or failed to store is tried again by its timer a few seconds later, with nothing new
+(the tables not made yet) does not end it on PostgreSQL. Those reads are
+not cut off after five seconds: they wait as the application's own
+queries do, so the savepoint is over before the dashboard answers. On
+MySQL and MariaDB the driver's client deadline is off inside a
+transaction too, so such a read has no deadline but the server's lock
+wait timeout. A read that uses no such connection (a Redis queue, failed
+jobs kept elsewhere, a database storage on another connection) keeps the
+five seconds. A read whose error ended the transaction all the same
+(MySQL rolls a whole transaction back on a deadlock, and on a lock wait
+timeout with `innodb_rollback_on_timeout`) is thrown to the application
+as a `PulseTransactionEndedException` (its `connections`, and the read's
+error as its `cause`) instead of shown as the dashboard's fallback, even
+when a storage wrapper swallowed it, so its commit does not seem to
+succeed. Whether the transaction ended is asked of the transaction
+itself (`DB.manager.transactionUsableOn`), never of another query, so
+the application's query listeners do not see it. What a write left out or failed to store is tried again by its timer a few seconds later, with nothing new
 recorded. On MySQL the first writes of many servers at once insert
 without locking gaps, and a write that still meets a deadlock is tried
 again (five attempts). Nothing is written once the application has
@@ -195,8 +208,9 @@ the stop run out never starts. A group too long for a `TEXT` column
 digest of what they have in common (the whole SQL, say), so the texts
 shown can be cut (SQL at 1,000 characters) without merging two groups
 or splitting one. The dashboard waits two seconds at most for its
-isolate's write, then reads what is stored (five seconds at most, else it
-shows its own server), at most 5,000 entries of a card, those of the
+isolate's write, then reads what is stored (five seconds at most outside
+a transaction on the storage's connection, as above, else it shows its
+own server), at most 5,000 entries of a card, those of the
 newest buckets: past them, the card leaves the oldest out. Rows older than
 a day are removed outside the writes, a few hundred at a time, by one
 isolate of the cluster at a time, which stops when another took its lease

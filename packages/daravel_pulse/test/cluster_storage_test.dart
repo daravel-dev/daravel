@@ -993,7 +993,10 @@ void storageTests({String? databaseUrl}) {
         await whileLocked(
           app,
           ['LOCK TABLE daravel_pulse_workers IN ACCESS EXCLUSIVE MODE'],
-          hold: const Duration(seconds: 7),
+          // Past the dashboard's 2 s wait for its write and its 5 s read
+          // deadline, with room to spare: a read given that deadline here
+          // would have given up before the lock goes.
+          hold: const Duration(seconds: 10),
           // The read waiting on it then fails.
           last: ['DROP TABLE daravel_pulse_workers'],
           () => DB.transaction(() async {
@@ -1060,7 +1063,7 @@ void storageTests({String? databaseUrl}) {
               await Pulse.reports(app.container);
               await DB.manager.afterCommit(() => committed = true);
             }),
-            throwsA(anything),
+            throwsA(isA<PulseTransactionEndedException>()),
           ),
         );
         expect(committed, isFalse, reason: 'no after-commit callback');
@@ -1143,20 +1146,33 @@ void storageTests({String? databaseUrl}) {
           'available_at': 0,
           'created_at': 0,
         });
+        final reported = <Object>[];
+        app.container.make<ExceptionHandler>().report<Object>(
+          (error, stack, _) => reported.add(error),
+        );
+        int? status;
         await whileLocked(
           app,
           // Locks the rows in the queue index too, which the count reads.
           ['DELETE FROM jobs'],
           hold: const Duration(seconds: 4),
-          () => expectLater(
-            DB.transaction(() async {
-              await DB.statement('SET SESSION innodb_lock_wait_timeout = 1');
-              await DB.table('pulse_orders').insert({'id': 1});
-              await stats(app);
-            }),
-            throwsA(anything),
-          ),
+          () async {
+            try {
+              await DB.transaction(() async {
+                await DB.statement('SET SESSION innodb_lock_wait_timeout = 1');
+                await DB.table('pulse_orders').insert({'id': 1});
+                status = (await app.handle(
+                  Request.fake(path: '/pulse/api/stats?period=1h'),
+                )).status;
+              });
+            } on Object {
+              // Whether the commit then fails is the application's.
+            }
+          },
         );
+        // The dashboard did not answer with its fallback.
+        expect(status, 500);
+        expect(reported, contains(isA<PulseTransactionEndedException>()));
         expect(await DB.table('pulse_orders').count(), 0);
       });
     },
@@ -1184,6 +1200,94 @@ void storageTests({String? databaseUrl}) {
       await schema.drop('pulse_probe');
     });
   });
+
+  test('whether a read left the transaction usable is asked of the '
+      "transaction, not of a query: a query listener that throws does not "
+      "end the application's transaction", () async {
+    final app = await server();
+    await app.run(() async {
+      final schema = await Schema.builder();
+      for (final table in CreatePulseTables.tables) {
+        await schema.dropIfExists(table);
+      }
+      await schema.dropIfExists('pulse_probe');
+      await schema.create('pulse_probe', (table) => table.id());
+      addTearDown(() => app.run(() => schema.dropIfExists('pulse_probe')));
+      expect(await get(app, '/api/users/1'), 200);
+      final probes = <String>[];
+      DB.manager.listen((query) {
+        if (query.sql.trim().toUpperCase() == 'SELECT 1') {
+          probes.add(query.sql);
+          throw StateError('a listener of the application failed');
+        }
+      });
+      await DB.transaction(() async {
+        // Fails: the Pulse tables are gone; the dashboard shows this
+        // isolate alone, and the transaction goes on.
+        expect(await Pulse.reports(app.container), hasLength(1));
+        await DB.table('pulse_probe').insert({'id': 1});
+      });
+      expect(await DB.table('pulse_probe').count(), 1, reason: 'committed');
+      expect(probes, isEmpty);
+    });
+  });
+
+  for (final swallow in [false, true]) {
+    test(
+      'a read that ended the transaction of the application throws '
+      'PulseTransactionEndedException, with what ended it '
+      '(${swallow ? 'a storage that swallows the error' : 'its error'})',
+      () async {
+        final app = await server(
+          storage: (c) => _EndsTransaction(swallow: swallow),
+        );
+        expect(await get(app, '/api/users/1'), 200);
+        await app.run(() async {
+          final schema = await Schema.builder();
+          await schema.dropIfExists('pulse_probe');
+          await schema.create('pulse_probe', (table) => table.id());
+          addTearDown(() => app.run(() => schema.dropIfExists('pulse_probe')));
+          var committed = false;
+          await expectLater(
+            DB.transaction(() async {
+              await DB.table('pulse_probe').insert({'id': 1});
+              await Pulse.reports(app.container);
+              await DB.manager.afterCommit(() => committed = true);
+            }),
+            throwsA(
+              isA<PulseTransactionEndedException>()
+                  .having((e) => e.connections, 'connections', [
+                    DB.manager.config.defaultConnection,
+                  ])
+                  .having((e) => e.cause, 'cause', isNotNull),
+            ),
+          );
+          expect(committed, isFalse);
+          expect(await DB.table('pulse_probe').count(), 0);
+        });
+      },
+    );
+  }
+
+  test("a queue read that does not use the transaction's connection keeps "
+      "the dashboard's deadline, inside a transaction too", () async {
+    final app = await server(env: {'QUEUE_CONNECTION': 'hung'});
+    app.container.make<QueueManager>().extend('hung', _HungQueue.new);
+    expect(await get(app, '/api/users/1'), 200);
+    await app.run(() async {
+      for (final inTransaction in [false, true]) {
+        final watch = Stopwatch()..start();
+        Future<Map<String, Object?>> read() => stats(app);
+        final data = inTransaction ? await DB.transaction(read) : await read();
+        expect(
+          (data['queues']! as List).single,
+          containsPair('size', null),
+          reason: 'in a transaction: $inTransaction',
+        );
+        expect(watch.elapsed, lessThan(const Duration(seconds: 12)));
+      }
+    });
+  }, timeout: const Timeout(Duration(seconds: 60)));
 
   test('a write queued behind a running one does not start after the '
       "stop's deadline, and starts within it", () async {
@@ -1716,4 +1820,40 @@ final class _HungWrite implements PulseStorage {
   @override
   Future<List<Map<String, Object?>>> reports({required DateTime from}) =>
       inner.reports(from: from);
+}
+
+/// A storage whose read ends the application's transaction (as MySQL does
+/// on a deadlock), then fails or, with [swallow], answers nothing.
+final class _EndsTransaction implements PulseStorage {
+  _EndsTransaction({required this.swallow});
+
+  final bool swallow;
+
+  @override
+  Future<bool> store(Map<String, Object?> changes) async => true;
+
+  @override
+  Future<List<Map<String, Object?>>> reports({required DateTime from}) async {
+    await DB.statement('ROLLBACK');
+    if (swallow) {
+      return const [];
+    }
+    throw StateError('deadlock: the server rolled the transaction back');
+  }
+}
+
+/// A queue whose size never answers (an unreachable Redis).
+final class _HungQueue implements QueueDriver {
+  @override
+  String get name => 'hung';
+
+  @override
+  StateScope get scope => StateScope.process;
+
+  @override
+  Future<int> size(String queue) => Completer<int>().future;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('$invocation');
 }

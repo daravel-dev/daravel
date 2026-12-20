@@ -6541,6 +6541,8 @@ member DatabaseManager.forgetListeners method -> void
 member DatabaseManager.grammarFor method -> QueryGrammar
 member DatabaseManager.grammarFor(0) optional String?
 member DatabaseManager.hasOpenConnections getter -> bool
+member DatabaseManager.holdsTransactionOn method -> bool
+member DatabaseManager.holdsTransactionOn(0) optional String?
 member DatabaseManager.inTransaction getter -> bool
 member DatabaseManager.inTransactionOn method -> bool
 member DatabaseManager.inTransactionOn(0) optional String?
@@ -6605,6 +6607,8 @@ member DatabaseManager.transaction(connection:) optional String?
 member DatabaseManager.transaction(timeout:) optional Duration?
 member DatabaseManager.transactionDepth getter -> int
 member DatabaseManager.transactionKey field static const Symbol
+member DatabaseManager.transactionUsableOn method -> bool
+member DatabaseManager.transactionUsableOn(0) optional String?
 member DatabaseManager.unprepared method -> Future<void>
 member DatabaseManager.unprepared(0) required String
 member DatabaseManager.unprepared(1) optional String?

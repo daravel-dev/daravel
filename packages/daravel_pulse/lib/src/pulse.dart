@@ -435,7 +435,9 @@ abstract final class Pulse {
               .subtract(window ?? PulseRecorder.retention)
               .subtract(_skew),
         ),
-        timeout: _dashboardRead,
+        // Another storage, a wrapper of the database's say, may read any
+        // connection.
+        uses: storage is DatabasePulseStorage ? [storage.connection] : null,
         (error) {
           // The dashboard still answers, with this isolate alone.
           container.tryMake<Logger>()?.warning(
@@ -525,9 +527,26 @@ abstract final class Pulse {
   ) => _guarded<int?>(
     container,
     () => queue.connection(connection).size(name),
+    uses: _connectionOf(() => queue.connection(connection)),
     // A missing jobs table or an unreachable Redis: shown as unknown.
     (_) => null,
   );
+
+  /// The database connection [driver] reads: the database queue's and
+  /// failed-job store's, none for the others (Redis, memory, a file).
+  static List<String?> _connectionOf(Object? Function() driver) {
+    try {
+      return switch (driver()) {
+        final DatabaseQueue queue => [queue.connection],
+        final DatabaseFailedJobProvider failed => [failed.connection],
+        _ => const [],
+      };
+    } on Object {
+      // Not configured: the read fails the same, and is answered by its
+      // fallback.
+      return const [];
+    }
+  }
 
   /// `failed_jobs` rows of the window, newest first: they come from every
   /// worker process, not only from this server's isolates.
@@ -535,57 +554,73 @@ abstract final class Pulse {
     Container container,
     DateTime now,
     Duration window,
-  ) => _guarded(container, () async {
-    final from = now.subtract(window);
-    final failed = [
-      for (final job
-          in await container.make<QueueManager>().processor.failedJobs.all())
-        if (job.failedAt.isAfter(from)) job,
-    ]..sort((a, b) => b.failedAt.compareTo(a.failedAt));
-    return {
-      'count': failed.length,
-      'recent': [
-        for (final job in failed.take(5))
-          {
-            'job': _jobName(job.payload),
-            'queue': job.queue,
-            'failed_at': job.failedAt.millisecondsSinceEpoch,
-            'exception': job.exception.split('\n').first,
-          },
-      ],
-    };
-  }, (_) => {'count': null, 'recent': const <Object?>[]});
+  ) => _guarded(
+    container,
+    () async {
+      final from = now.subtract(window);
+      final failed = [
+        for (final job in await _failedJobStore(container).all())
+          if (job.failedAt.isAfter(from)) job,
+      ]..sort((a, b) => b.failedAt.compareTo(a.failedAt));
+      return {
+        'count': failed.length,
+        'recent': [
+          for (final job in failed.take(5))
+            {
+              'job': _jobName(job.payload),
+              'queue': job.queue,
+              'failed_at': job.failedAt.millisecondsSinceEpoch,
+              'exception': job.exception.split('\n').first,
+            },
+        ],
+      };
+    },
+    uses: _connectionOf(() => _failedJobStore(container)),
+    (_) => {'count': null, 'recent': const <Object?>[]},
+  );
+
+  static FailedJobProvider _failedJobStore(Container container) =>
+      container.make<QueueManager>().processor.failedJobs;
 
   /// Runs [read], a read of the dashboard, and answers [fallback] when it
   /// fails, so that the dashboard still answers.
   ///
-  /// Outside a transaction of the application, within [timeout]. Inside
-  /// one (on any connection), whatever the storage or driver reading: in a
-  /// savepoint of each such transaction, so that a statement that fails
-  /// (a table not made yet) does not end it on PostgreSQL; without a
-  /// timeout, since a read given up on would still run, and fail after
-  /// that transaction committed, taking its writes with it; and an error
-  /// that ended the transaction all the same (MySQL rolls a whole
-  /// transaction back on a deadlock, and on a lock wait timeout with
-  /// `innodb_rollback_on_timeout`) is thrown to the application, never
+  /// [uses] lists the database connections the read queries (null for the
+  /// default connection); null when they are not known (a storage the
+  /// application binds), and then any of them may be.
+  ///
+  /// When the read uses no connection that has a transaction of the
+  /// application open in this zone (a Redis queue, a store in a file),
+  /// within [_dashboardRead]. Otherwise in a savepoint of each such
+  /// transaction, so that a statement that fails (a table not made yet)
+  /// does not end it on PostgreSQL; without a timeout, since a read given
+  /// up on would still run, and fail after that transaction committed,
+  /// taking its writes with it; and an error that ended the transaction
+  /// all the same (MySQL rolls a whole transaction back on a deadlock, and
+  /// on a lock wait timeout with `innodb_rollback_on_timeout`) is thrown
+  /// to the application as a [PulseTransactionEndedException], never
   /// answered with [fallback], even when the read itself swallowed it.
   static Future<T> _guarded<T>(
     Container container,
     Future<T> Function() read,
     T Function(Object error) fallback, {
-    Duration? timeout,
+    required List<String?>? uses,
   }) async {
     final db = container.tryMake<DatabaseManager>();
     final open = db == null
         ? const <String>[]
         : [
             for (final name in db.config.connections.keys)
-              if (db.inTransactionOn(name)) name,
+              if (db.inTransactionOn(name) &&
+                  (uses == null ||
+                      uses.any(
+                        (used) => (used ?? db.config.defaultConnection) == name,
+                      )))
+                name,
           ];
     if (db == null || open.isEmpty) {
       try {
-        final reading = read();
-        return await (timeout == null ? reading : reading.timeout(timeout));
+        return await read().timeout(_dashboardRead);
       } on Object catch (error) {
         return fallback(error);
       }
@@ -599,30 +634,22 @@ abstract final class Pulse {
       // A read that swallowed the error which ended a transaction still
       // fails here: its savepoint is gone.
       return await inSavepoints();
-    } on Object catch (error) {
-      if (!await _transactionsUsable(db, open)) {
+    } on Object catch (error, stack) {
+      // Asked of the transactions, not of a query, which the
+      // application's query listeners would see (and could fail).
+      final ended = [
+        for (final name in open)
+          if (!db.transactionUsableOn(name)) name,
+      ];
+      if (ended.isNotEmpty) {
         // Its commit must not seem to succeed.
-        rethrow;
+        Error.throwWithStackTrace(
+          PulseTransactionEndedException(ended, error),
+          stack,
+        );
       }
       return fallback(error);
     }
-  }
-
-  /// Whether the transactions of the application on [connections] still
-  /// run queries: not once a savepoint that could not be rolled back
-  /// closed them.
-  static Future<bool> _transactionsUsable(
-    DatabaseManager db,
-    List<String> connections,
-  ) async {
-    for (final name in connections) {
-      try {
-        await db.select('SELECT 1', const <Object?>[], name);
-      } on Object {
-        return false;
-      }
-    }
-    return true;
   }
 
   static String _jobName(String payload) {
@@ -844,4 +871,26 @@ final class _Writer {
     }
     return _running = write().whenComplete(() => _running = null);
   }
+}
+
+/// Thrown into the application's transaction by a read of the Pulse
+/// dashboard that ran inside it, when the read's error ended that
+/// transaction (MySQL rolls a whole transaction back on a deadlock): its
+/// later queries fail, and its commit must not seem to succeed.
+final class PulseTransactionEndedException implements Exception {
+  /// The transactions on [connections] ended under a dashboard read that
+  /// failed with [cause].
+  PulseTransactionEndedException(List<String> connections, this.cause)
+    : connections = List.unmodifiable(connections);
+
+  /// The connections whose transaction of the application ended.
+  final List<String> connections;
+
+  /// The error of the read, or of the savepoint it ran in.
+  final Object cause;
+
+  @override
+  String toString() =>
+      'PulseTransactionEndedException: the transaction on '
+      '${connections.join(', ')} ended under a Pulse dashboard read: $cause';
 }

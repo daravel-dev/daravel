@@ -61,10 +61,13 @@ final class DatabasePulseStorage implements PulseStorage {
   /// Inside a transaction of the application on [connection], nothing is
   /// written and the result is false: Pulse's write would be a savepoint
   /// of it, gone if it rolls back after the recorder forgot the changes.
-  /// The next write, from the publish timer, has them.
+  /// So too inside a transaction on another connection that itself runs
+  /// inside one on [connection]: the write would wait for that one, which
+  /// waits for this zone (for ever on SQLite). The next write, from the
+  /// publish timer, has them.
   @override
   Future<bool> store(Map<String, Object?> changes) async {
-    if (db.inTransactionOn(connection)) {
+    if (db.holdsTransactionOn(connection)) {
       return false;
     }
     return runZoned(() async {

@@ -322,6 +322,35 @@ final class DatabaseManager {
   bool inTransactionOn([String? connection]) =>
       _activeScope(connection) != null;
 
+  /// Whether the transaction of the current zone on [connection] (the
+  /// default connection when `null`) can still run queries: false outside
+  /// one, and once it ended under the zone (a savepoint that could not be
+  /// rolled back took it with it, its timeout passed, or its body
+  /// returned). It runs no query, so no query listener sees it.
+  bool transactionUsableOn([String? connection]) {
+    final scope = _activeScope(connection);
+    return scope != null && !scope.isClosed;
+  }
+
+  /// Whether the current zone runs inside a transaction of this manager on
+  /// [connection] (the default connection when `null`): the innermost one,
+  /// as [inTransactionOn] sees, or one around a transaction on another
+  /// connection. A new transaction on such a connection would wait for the
+  /// one around it, which waits for this zone: on SQLite, for ever.
+  bool holdsTransactionOn([String? connection]) {
+    final name = connection ?? config.defaultConnection;
+    var scope = Zone.current[_scopeKey] as _TransactionScope?;
+    while (scope != null) {
+      if (identical(scope.owner, this) &&
+          scope.connectionName == name &&
+          !scope.isClosed) {
+        return true;
+      }
+      scope = scope._parent ?? scope.enclosing;
+    }
+    return false;
+  }
+
   /// The transaction of the current zone when it runs on [name] (the
   /// default connection when `null`) of this manager.
   _TransactionScope? _activeScope(String? name) {
@@ -492,6 +521,8 @@ final class DatabaseManager {
       return _savepoint(body, timeout);
     }
     final connectionName = connection ?? config.defaultConnection;
+    // A transaction on another connection this one runs inside.
+    final enclosing = Zone.current[_scopeKey] as _TransactionScope?;
     final driver = await this.connection(connection);
     var wait = retryBaseDelay;
     for (var attempt = 1; ; attempt++) {
@@ -515,7 +546,8 @@ final class DatabaseManager {
           );
           watch.start();
         }
-        final scope = _TransactionScope(tx, this, connectionName);
+        final scope = _TransactionScope(tx, this, connectionName)
+          ..enclosing = enclosing;
         return _bounded(
           runZoned<Future<T>>(
             _unlessCancelled(body),
@@ -810,12 +842,14 @@ final class DatabaseManager {
       throw StateError('rollbackAfter cannot be nested inside a transaction.');
     }
     final connectionName = connection ?? config.defaultConnection;
+    final enclosing = Zone.current[_scopeKey] as _TransactionScope?;
     final driver = await this.connection(connection);
     final baseline = <FutureOr<void> Function()>[];
     late T result;
     try {
       await driver.transaction<void>((tx) {
-        final scope = _TransactionScope(tx, this, connectionName);
+        final scope = _TransactionScope(tx, this, connectionName)
+          ..enclosing = enclosing;
         return runZoned<Future<void>>(
           () async {
             result = await body();
@@ -1065,6 +1099,10 @@ final class _TransactionScope {
   final DatabaseManager owner;
   final String connectionName;
   final _TransactionScope? _parent;
+
+  /// For a transaction (not a savepoint): the one of the zone it began in,
+  /// on another connection or manager, if any.
+  _TransactionScope? enclosing;
   late final QueryExecutor executor;
   bool _closed = false;
   Object? _closedBy;
