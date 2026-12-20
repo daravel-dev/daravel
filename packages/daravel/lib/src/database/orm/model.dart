@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show jsonDecode;
 import 'dart:typed_data';
 
 import '../../foundation/clock.dart';
@@ -395,14 +396,12 @@ abstract base class Model implements JsonSerializable, Responsable {
     return this;
   }
 
-  /// Whether [key] (or any attribute) differs from the database.
+  /// Whether [key] (or any attribute) differs from the database, compared
+  /// as Laravel's `originalIsEquivalent` compares (see [getDirty]).
   bool isDirty([String? key]) {
     if (key != null) {
-      return !const DeepCollectionEquality().equals(
-            _attributes[key],
-            _original[key],
-          ) ||
-          (_attributes.containsKey(key) != _original.containsKey(key));
+      // Laravel's array_key_exists($key, getDirty()).
+      return _attributes.containsKey(key) && !_originalIsEquivalent(key);
     }
     return getDirty().isNotEmpty;
   }
@@ -411,16 +410,171 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// was loaded or saved.
   bool isClean([String? key]) => !isDirty(key);
 
-  /// Attributes that changed since the last sync.
+  /// Attributes that changed since the last sync, compared as Laravel's
+  /// `originalIsEquivalent` compares a value with the one read:
+  ///
+  /// - a date (a date cast, the timestamps, `deleted_at` with soft
+  ///   deletes) as the column stores it, so `2026-01-02T03:04:05Z` read
+  ///   and the same instant set are equal, within the second;
+  /// - a [Cast.json] value decoded, as PHP arrays: keys in the same order,
+  ///   numbers of the same kind (`1.0` is not `1`);
+  /// - a [Cast.decimal] value within 4 `PHP_FLOAT_EPSILON` of the other;
+  /// - another cast's value as the cast reads it (`1` and `true` for a
+  ///   boolean, `1.5` and `"1.50"` at a [Cast.decimalString]'s scale);
+  /// - other values as they are, or numbers by their PHP text (`5` and
+  ///   `"5"` are equal, `"05"` is not).
   Map<String, Object?> getDirty() => {
     for (final entry in _attributes.entries)
-      if (!_original.containsKey(entry.key) ||
-          !const DeepCollectionEquality().equals(
-            entry.value,
-            _original[entry.key],
-          ))
-        entry.key: entry.value,
+      if (!_originalIsEquivalent(entry.key)) entry.key: entry.value,
   };
+
+  /// Laravel's `originalIsEquivalent($key)` (12.x), for an attribute the
+  /// model holds.
+  bool _originalIsEquivalent(String key) {
+    if (!_original.containsKey(key)) {
+      return false;
+    }
+    final attribute = _attributes[key];
+    final original = _original[key];
+    if (const DeepCollectionEquality().equals(attribute, original)) {
+      return true;
+    }
+    if (attribute == null) {
+      return false;
+    }
+    final definition = modelDefinition;
+    final cast = definition.casts[key];
+    try {
+      if (_isDateCast(cast) ||
+          (cast == null &&
+              ((definition.timestamps &&
+                      (key == definition.createdAt ||
+                          key == definition.updatedAt)) ||
+                  (definition.softDeletes && key == definition.deletedAt)))) {
+        // fromDateTime(): both as the column stores them.
+        final storage = cast ?? Cast.dateTime;
+        return storage.set(storage.get(attribute)) ==
+            storage.set(storage.get(original));
+      }
+      switch (cast) {
+        case JsonCast():
+          return _phpIdentical(_decodedJson(attribute), _decodedJson(original));
+        case DoubleCast():
+          // A null original reads as no number: a change, as in Laravel.
+          final (a, b) = (cast.get(attribute), cast.get(original));
+          // HasAttributes::originalIsEquivalent: `abs($a - $b) <
+          // PHP_FLOAT_EPSILON * 4`, PHP_FLOAT_EPSILON being 2^-52.
+          return a is num && b is num && (a - b).abs() < _phpFloatEpsilon * 4;
+        case IntCast() ||
+            BoolCast() ||
+            StringCast() ||
+            DecimalStringCast() ||
+            VectorCast():
+          // A primitive cast: castAttribute() of both, compared with ===.
+          return _phpIdentical(cast!.get(attribute), cast.get(original));
+        default:
+          break;
+      }
+    } on FormatException {
+      return false;
+    } on ArgumentError {
+      return false;
+    }
+    // is_numeric() of both, and strcmp() of their text.
+    final a = _phpNumericText(attribute);
+    return a != null && a == _phpNumericText(original);
+  }
+
+  /// PHP's `PHP_FLOAT_EPSILON`: 2.220446049250313E-16.
+  static const double _phpFloatEpsilon = 2.220446049250313e-16;
+
+  static bool _isDateCast(Cast? cast) =>
+      cast is DateTimeCast ||
+      cast is DateCast ||
+      cast is DateTimeFormatCast ||
+      cast is ZonedDateTimeCast ||
+      cast is ZonedDateCast;
+
+  /// A JSON attribute's value, decoded when it is JSON text.
+  static Object? _decodedJson(Object? value) =>
+      value is String ? jsonDecode(value) : value;
+
+  /// PHP's `===` on decoded values: maps (PHP arrays) with the same keys in
+  /// the same order, lists alike, and numbers of the same kind.
+  static bool _phpIdentical(Object? a, Object? b) {
+    if (a is Map && b is Map) {
+      if (a.length != b.length) {
+        return false;
+      }
+      final aKeys = a.keys.toList();
+      final bKeys = b.keys.toList();
+      for (var i = 0; i < aKeys.length; i++) {
+        if (aKeys[i] != bKeys[i] || !_phpIdentical(a[aKeys[i]], b[bKeys[i]])) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (a is List && b is List) {
+      if (a.length != b.length) {
+        return false;
+      }
+      for (var i = 0; i < a.length; i++) {
+        if (!_phpIdentical(a[i], b[i])) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (a is num && b is num) {
+      return (a is int) == (b is int) && a == b;
+    }
+    return a == b;
+  }
+
+  /// [value]'s text when PHP's `is_numeric()` takes it, as `(string)`
+  /// writes it; null otherwise. A string is its own text; a float is
+  /// written as PHP 8 writes it (`5.0` as `5`, `1e15` as `1.0E+15`).
+  static String? _phpNumericText(Object? value) => switch (value) {
+    int() => '$value',
+    double() => _phpFloatText(value),
+    String() when _numericText.hasMatch(_phpTrim(value)) => value,
+    _ => null,
+  };
+
+  /// A float as PHP 8's `(string)` writes it: the shortest digits that
+  /// read back as it (serialize_precision -1), in fixed notation from
+  /// 1e-4 up to 1e15 without a `.0`, otherwise as `d.dE+x`.
+  static String _phpFloatText(double value) {
+    if (value.isNaN) {
+      return 'NAN';
+    }
+    if (value.isInfinite) {
+      return value.isNegative ? '-INF' : 'INF';
+    }
+    if (value == 0) {
+      return value.isNegative ? '-0' : '0';
+    }
+    // `d.ddde+x`: the shortest round-trip digits and the exponent.
+    final exponential = value.abs().toStringAsExponential();
+    final e = exponential.indexOf('e');
+    final digits = exponential.substring(0, e).replaceAll('.', '');
+    final exponent = int.parse(exponential.substring(e + 1));
+    final sign = value.isNegative ? '-' : '';
+    if (exponent < -4 || exponent >= 15) {
+      final fraction = digits.length > 1 ? digits.substring(1) : '0';
+      return '$sign${digits[0]}.${fraction}E'
+          '${exponent < 0 ? '-' : '+'}${exponent.abs()}';
+    }
+    if (exponent < 0) {
+      return '${sign}0.${'0' * (-exponent - 1)}$digits';
+    }
+    if (digits.length <= exponent + 1) {
+      return '$sign${digits.padRight(exponent + 1, '0')}';
+    }
+    return '$sign${digits.substring(0, exponent + 1)}.'
+        '${digits.substring(exponent + 1)}';
+  }
 
   Map<String, Object?> _changes = const {};
 

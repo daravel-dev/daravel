@@ -106,6 +106,32 @@ maps that stay as they were when returned, like the PHP array Laravel's
 `getAttributes()` returns. Reading them copies nothing: the model shares
 its map with them and copies it at its next write.
 
+### Dirty state
+
+`isDirty()`, `getDirty()` and `isClean()` compare an attribute with the
+value read as Laravel's `originalIsEquivalent` does, so a value read in
+another form is not a change:
+
+- A date (a date cast, `created_at`, `updated_at`, and `deleted_at` with
+  soft deletes) is compared as the column stores it: `2026-01-02T03:04:05Z`
+  read and the same instant set are equal, within the second.
+- `Cast.json` is compared decoded, as PHP arrays: `{"a": 1}` read and
+  `{'a': 1}` set are equal, but keys in another order or `1.0` for `1` are
+  a change, as in Laravel.
+- `Cast.decimal` is compared within `4 * PHP_FLOAT_EPSILON`, and
+  `Cast.decimalString` at its scale (`1.5` read, `"1.50"` set).
+- `Cast.integer`, `boolean`, `string` and `vector` compare what the cast
+  reads (`1` read, `true` set).
+- Without a cast, numbers compare by their PHP text: `5` and `"5"` are
+  equal, `"05"`, `" 5"` and `"5.0"` are not.
+
+`getChanges()` and `wasChanged()` report the last update: a `save()` with
+nothing dirty keeps them, and an insert leaves them empty on a new model,
+so a `created` observer reads `attributes` (or `wasRecentlyCreated`).
+`replicate()` copies the attributes but the key and the timestamps (and
+`deleted_at` with soft deletes), and the loaded relations: the same
+related models, in a map of the copy's own.
+
 ### Serialization
 
 `hidden:` and `visible:` decide what `toJson` writes, as `$hidden` and

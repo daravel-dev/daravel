@@ -45,6 +45,27 @@ final class SoftProbe extends Model {
   ModelDefinition<SoftProbe> get modelDefinition => definition;
 }
 
+final class Typed extends Model {
+  static final ModelDefinition<Typed> definition = ModelDefinition<Typed>(
+    table: 'typed',
+    factory: Typed.new,
+    softDeletes: true,
+    guarded: [],
+    casts: {
+      'count': Cast.integer,
+      'price': Cast.decimal,
+      'amount': Cast.decimalString(2),
+      'flag': Cast.boolean,
+      'meta': Cast.json,
+      'seen_at': Cast.dateTime,
+      'day': Cast.date,
+    },
+  );
+
+  @override
+  ModelDefinition<Typed> get modelDefinition => definition;
+}
+
 /// What a `created` observer saw of a [Watched] model.
 final createdSaw = <Object>[];
 
@@ -411,6 +432,154 @@ void main() {
       expect(identical(copy.related<List<Probe>>('posts'), posts), isTrue);
       copy.setRelation('owner', null);
       expect(identical(probe.related<Probe>('owner'), owner), isTrue);
+    });
+  });
+
+  group("isDirty() compares as Laravel's originalIsEquivalent", () {
+    // Each case: the value read, the value set, whether it is dirty, as
+    // Laravel 12 answers (the conformance fixtures hold the same).
+    void expectDirty(String key, Object? read, Object? set, bool dirty) {
+      final model = Typed.definition.hydrate({'id': 1, key: read});
+      model.setAttr(key, set);
+      expect(
+        model.isDirty(key),
+        dirty,
+        reason:
+            '$key read as ${jsonEncode('$read')} '
+            '(${read.runtimeType}), set to $set (${set.runtimeType})',
+      );
+      expect(model.getDirty().containsKey(key), dirty, reason: 'getDirty');
+      expect(model.isDirty(), dirty, reason: 'isDirty()');
+    }
+
+    test('without a cast, numbers compare by their PHP text', () {
+      expectDirty('hits', 5, '5', false);
+      expectDirty('hits', 5, 5.0, false);
+      expectDirty('hits', 5, '5.0', true);
+      expectDirty('hits', 5, ' 5', true);
+      expectDirty('hits', 5, '05', true);
+      expectDirty('hits', 1.5, '1.5', false);
+      expectDirty('hits', 1.5, '1.50', true);
+      // PHP writes a float from 1e15 on, or under 1e-4, with an exponent.
+      expectDirty('hits', 1e15, '1.0E+15', false);
+      expectDirty('hits', 1e15, '1000000000000000', true);
+      expectDirty('hits', 0.00001, '1.0E-5', false);
+      expectDirty('hits', 0.0001, '0.0001', false);
+      expectDirty('hits', 1e14, '100000000000000', false);
+      // INF and NAN are floats to PHP, but not numeric text.
+      expectDirty('hits', double.infinity, 'INF', true);
+      // Text that is not a number compares as it is.
+      expectDirty('hits', 'abc', 'abc', false);
+      expectDirty('hits', 'abc', 'abc ', true);
+      expectDirty('hits', true, '1', true);
+      expectDirty('hits', 5, null, true);
+      expectDirty('hits', null, null, false);
+      expectDirty('hits', null, 0, true);
+    });
+
+    test('an integer cast compares the integers', () {
+      expectDirty('count', '5', 5, false);
+      expectDirty('count', '5', '5', false);
+      expectDirty('count', '5', 6, true);
+    });
+
+    test('a float cast compares within 4 PHP_FLOAT_EPSILON', () {
+      expectDirty('price', 1.5, '1.5', false);
+      expectDirty('price', 1.5, 1.5000000000000002, false);
+      expectDirty('price', 0.1 + 0.2, 0.3, false);
+      expectDirty('price', 1.5, 1.6, true);
+      expectDirty('price', 1.0, 1.000000000000001, true);
+      expectDirty('price', '1.50', 1.5, false);
+      expectDirty('price', null, 0, true);
+      expectDirty('price', null, null, false);
+    });
+
+    test('a decimal cast compares at its scale', () {
+      expectDirty('amount', 1.5, '1.50', false);
+      expectDirty('amount', '1.5', 1.5, false);
+      // Past the scale is not a change: both are "1.50" at 2 places.
+      expectDirty('amount', 1.5, '1.501', false);
+      expectDirty('amount', 1.5, '1.51', true);
+    });
+
+    test('a boolean cast compares the booleans', () {
+      expectDirty('flag', 1, true, false);
+      expectDirty('flag', 1, '1', false);
+      expectDirty('flag', 1, false, true);
+      expectDirty('flag', 0, false, false);
+      expectDirty('flag', 0, '', false);
+      expectDirty('flag', 't', true, false);
+    });
+
+    test('a json cast compares decoded, keys in order, as PHP arrays', () {
+      expectDirty('meta', '{"a": 1, "b": 2}', {'a': 1, 'b': 2}, false);
+      // PHP's === wants the same order: another order is a change.
+      expectDirty('meta', '{"a":1,"b":2}', {'b': 2, 'a': 1}, true);
+      expectDirty('meta', '{"a":{"x":1,"y":2}}', {
+        'a': {'y': 2, 'x': 1},
+      }, true);
+      // And the same kind of number: 1.0 is not 1.
+      expectDirty('meta', '{"a":1.0}', {'a': 1}, true);
+      expectDirty('meta', '[1, 2]', [1, 2], false);
+      expectDirty('meta', '[1,2]', [2, 1], true);
+      expectDirty('meta', 'null', null, true);
+    });
+
+    test('a date compares as the column stores it', () {
+      expectDirty(
+        'seen_at',
+        '2026-01-02 03:04:05.000000',
+        DateTime.utc(2026, 1, 2, 3, 4, 5),
+        false,
+      );
+      expectDirty(
+        'seen_at',
+        '2026-01-02T03:04:05Z',
+        DateTime.utc(2026, 1, 2, 3, 4, 5),
+        false,
+      );
+      // Within the second the column keeps, as Laravel's Y-m-d H:i:s.
+      expectDirty(
+        'seen_at',
+        '2026-01-02 03:04:05',
+        DateTime.utc(2026, 1, 2, 3, 4, 5, 123),
+        false,
+      );
+      expectDirty(
+        'seen_at',
+        '2026-01-02 03:04:05',
+        DateTime.utc(2026, 1, 2, 3, 4, 6),
+        true,
+      );
+      expectDirty(
+        'day',
+        '2026-01-02 00:00:00',
+        DateTime.utc(2026, 1, 2),
+        false,
+      );
+      // The timestamps and deleted_at are dates without a cast.
+      for (final key in ['created_at', 'updated_at', 'deleted_at']) {
+        expectDirty(
+          key,
+          '2026-01-02 03:04:05.000000',
+          DateTime.utc(2026, 1, 2, 3, 4, 5),
+          false,
+        );
+        expectDirty(
+          key,
+          '2026-01-02 03:04:05',
+          DateTime.utc(2026, 1, 2, 3, 4, 6),
+          true,
+        );
+      }
+      // Text that is no date is a change, not an error.
+      expectDirty('seen_at', 'soon', DateTime.utc(2026), true);
+    });
+
+    test('an attribute the original does not hold is dirty', () {
+      final model = Typed.definition.hydrate({'id': 1});
+      model.setAttr('hits', null);
+      expect(model.isDirty('hits'), isTrue);
     });
   });
 }

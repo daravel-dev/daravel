@@ -92,12 +92,6 @@ const _fields = [
 ];
 
 // Why Daravel answers differently, one reason per kind of difference.
-const _rawCompare =
-    'Daravel compares an attribute with its original as stored (deep '
-    'equality); Laravel\'s originalIsEquivalent compares numeric values by '
-    'their text, a cast attribute through its cast (a float within an '
-    'epsilon, a boolean as a boolean, a decimal at its scale), a date by its '
-    'instant and JSON decoded, so a value read in another form is not dirty';
 const _castOnSet =
     'Daravel stores what the cast gives when the value is set; Laravel '
     'stores a value as given (dates and JSON aside) and casts it to read '
@@ -130,11 +124,11 @@ const _incrementNotSaved =
 const _stampHeld =
     'Daravel holds the DateTime it stamps on created_at, updated_at and '
     'deleted_at, and a DateTime set on a column without a date cast, until '
-    'the row is read again; Laravel holds the text Y-m-d H:i:s. The same '
-    'instant set in the other form is then dirty in Daravel and not in '
-    'Laravel, and a dirty updated_at is not stamped by the next save '
-    '(timestamps-same-instant). The DateTime also shows in '
-    'increment-timestamps and timestamps-insert-null-created-at';
+    'the row is read again; Laravel holds the text Y-m-d H:i:s. Both '
+    'compare a date as the column stores it, so the same instant in the '
+    'other form is clean in both (timestamps-same-instant). The DateTime '
+    'also shows in increment-timestamps and '
+    'timestamps-insert-null-created-at';
 const _castSaved =
     'Daravel writes what the cast gives to the row (the integer 7, the '
     'decimal "1.50", a date cast as Y-m-d); Laravel writes the value as '
@@ -163,29 +157,20 @@ const _dirtiness = ['dirty', 'isDirty', 'dirtyKeys'];
 /// for each. Issue #851 sorts these into what Daravel should align with
 /// Laravel and what it keeps by design.
 final knownDifferences = <String, String>{
-  ..._differ('uncast-numeric-string', _rawCompare, _dirtiness, [0]),
-  ..._differ('uncast-float-original', _rawCompare, _dirtiness, [0]),
   ..._differ('int-cast', _castOnSet, ['attributes'], [0, 1, 2, 3]),
   ..._differ('int-cast', _castOnSet, ['dirty'], [3]),
-  ..._differ('int-cast-string-original', _rawCompare, _dirtiness, [1, 2]),
   ..._differ('int-cast-string-original', _castOnSet, ['attributes'], [2]),
   ..._differ('float-cast', _castOnSet, ['attributes'], [0]),
-  ..._differ('float-cast', _rawCompare, _dirtiness, [1]),
   ..._differ(
     'float-cast-null-original',
     _castOnSet,
     ['attributes', 'dirty'],
     [0],
   ),
-  ..._differ('float-cast-string-original', _rawCompare, _dirtiness, [1]),
   ..._differ('decimal-cast', _castOnSet, ['attributes'], [0, 1, 2]),
-  ..._differ('decimal-cast-float-original', _rawCompare, _dirtiness, [1]),
-  ..._differ('boolean-cast', _rawCompare, ['dirty'], [0, 1, 2, 4]),
-  ..._differ('boolean-cast', _rawCompare, ['isDirty', 'dirtyKeys'], [0, 1, 2]),
   ..._differ('boolean-cast', _castOnSet, ['attributes'], [1, 2, 4]),
-  ..._differ('boolean-cast-zero', _rawCompare, _dirtiness, [0, 1, 2]),
+  ..._differ('boolean-cast', _castOnSet, ['dirty'], [4]),
   ..._differ('boolean-cast-zero', _castOnSet, ['attributes'], [1, 2]),
-  ..._differ('array-cast-spacing', _rawCompare, _dirtiness, [1]),
   ..._differ(
     'array-cast-number-kind',
     _jsonZeroFraction,
@@ -194,8 +179,6 @@ final knownDifferences = <String, String>{
   ),
   ..._differ('json-cast-list', _jsonString, ['attributes', ..._dirtiness], [1]),
   ..._differ('datetime-cast', _dateOffset, ['attributes', ..._dirtiness], [3]),
-  ..._differ('datetime-cast-fraction-original', _rawCompare, _dirtiness, [1]),
-  ..._differ('datetime-cast-iso-original', _rawCompare, _dirtiness, [0]),
   ..._differ('date-cast', _dateStorage, ['attributes'], [0, 1, 2, 3]),
   ..._differ('date-cast', _dateStorage, ['dirty'], [3]),
   ..._differ('increment', _incrementChanges, ['changes'], [0]),
@@ -252,9 +235,7 @@ final knownDifferences = <String, String>{
   ),
   ..._differ('timestamps-same-instant', _stampHeld, ['attributes'], [1, 2]),
   ..._differ('timestamps-same-instant', _stampHeld, ['original'], [0, 2]),
-  ..._differ('timestamps-same-instant', _stampHeld, _dirtiness, [0, 1]),
   ..._differ('timestamps-same-instant', _stampHeld, ['changes'], [0, 1, 2]),
-  ..._differ('timestamps-same-instant', _stampHeld, ['rows'], [2]),
 };
 
 /// Eloquent's dirty and original state against Daravel's: each scenario

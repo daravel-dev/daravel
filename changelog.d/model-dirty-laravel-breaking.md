@@ -5,6 +5,7 @@
 - `Model.save()` that inserts leaves `getChanges()` and `wasChanged()` as they were, as Laravel does: empty on a new model, in a `created` observer too. They held every inserted attribute before (#851).
 - `Model.save()` that inserts stamps `created_at` and `updated_at` only when the model did not set them, as Laravel does; one set to `null` stays `null`. It stamped a null one before (#851).
 - `Model.replicate()` copies the loaded relations (the same related models, in a map of the copy's own), copies `deleted_at` on a model without soft deletes, and leaves out the `laravel_through_key` alias of a has-many-through read, as Laravel does (#851).
+- `Model.isDirty()`, `getDirty()` and `isClean()` compare an attribute with the value read as Laravel's `originalIsEquivalent` does: dates as the column stores them, `Cast.json` decoded (keys in order), `Cast.decimal` within `4 * PHP_FLOAT_EPSILON`, other casts as they read, and numbers without a cast by their PHP text. A value read in another form (`5` and `"5"`, `1` and `true` on a boolean, `1.5` and `"1.50"` on a decimal) is no longer a change; it was compared as stored before (#851).
 
 ### Upgrade notes
 
@@ -13,3 +14,4 @@
 - Breaking: after an insert, `getChanges()` is empty and `wasChanged()` is false, also inside a `created` observer. Code that read the inserted values from them should read `attributes` (or `getAttr`), and code that told an insert by them should use `wasRecentlyCreated`.
 - Breaking: an insert keeps a `created_at` or `updated_at` the model set to `null`, so the row holds `NULL` there. Leave the attribute unset to have it stamped, or set the time yourself (`Clock.now()`).
 - Breaking: `replicate()` now gives the copy the source's loaded relations, so it serializes them too and shares the related models with the source. On a model without soft deletes it also copies `deleted_at`. Pass `except: ['deleted_at']` to leave that column out; there is no switch for the relations, so load the copy's relations again (`fresh()` after saving) when they must be its own.
+- Breaking: `isDirty()`, `getDirty()` and `isClean()` no longer report a value that only differs in form from the one read (`5` and `"5"`, `1` and `true` on a boolean cast, the same instant as text and as `DateTime`), so `save()` skips it and `updated_at` is stamped on such a save. A `Cast.json` map set with its keys in another order is still a change, as in Laravel. To force a write, set a different value or use the query builder's `update()`.

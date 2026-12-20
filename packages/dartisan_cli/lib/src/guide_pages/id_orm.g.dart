@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:c20c6f0021a3 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:a3a9028302dc -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -114,6 +114,33 @@ hanya-baca yang tetap seperti saat dikembalikan, seperti array PHP yang
 dikembalikan `getAttributes()` Laravel. Membacanya tidak menyalin apa pun:
 model berbagi map-nya dengan map tersebut dan baru menyalinnya saat penulisan
 berikutnya.
+
+### Status dirty
+
+`isDirty()`, `getDirty()`, dan `isClean()` membandingkan atribut dengan
+nilai yang dibaca seperti `originalIsEquivalent` milik Laravel, sehingga
+nilai yang dibaca dalam bentuk lain bukan perubahan:
+
+- Tanggal (cast tanggal, `created_at`, `updated_at`, dan `deleted_at`
+  dengan soft delete) dibandingkan seperti kolom menyimpannya:
+  `2026-01-02T03:04:05Z` yang dibaca dan instan yang sama yang di-set
+  sama, dalam detik yang sama.
+- `Cast.json` dibandingkan setelah di-decode, seperti array PHP:
+  `{"a": 1}` yang dibaca dan `{'a': 1}` yang di-set sama, tetapi key dalam
+  urutan lain atau `1.0` untuk `1` adalah perubahan, seperti di Laravel.
+- `Cast.decimal` dibandingkan dalam `4 * PHP_FLOAT_EPSILON`, dan
+  `Cast.decimalString` pada skalanya (`1.5` dibaca, `"1.50"` di-set).
+- `Cast.integer`, `boolean`, `string`, dan `vector` membandingkan apa yang
+  dibaca cast (`1` dibaca, `true` di-set).
+- Tanpa cast, angka dibandingkan lewat teks PHP-nya: `5` dan `"5"` sama,
+  `"05"`, `" 5"`, dan `"5.0"` tidak.
+
+`getChanges()` dan `wasChanged()` melaporkan update terakhir: `save()`
+tanpa yang dirty mempertahankannya, dan insert membiarkannya kosong pada
+model baru, sehingga observer `created` membaca `attributes` (atau
+`wasRecentlyCreated`). `replicate()` menyalin atribut kecuali key dan
+timestamp (dan `deleted_at` dengan soft delete), serta relasi yang sudah
+dimuat: model terkait yang sama, dalam map milik salinan sendiri.
 
 ### Serialisasi
 
