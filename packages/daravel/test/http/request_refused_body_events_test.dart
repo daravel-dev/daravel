@@ -104,6 +104,13 @@ void main() {
     return latin1.decode(read.takeBytes());
   }
 
+  /// What a client that ended its side midway through the body reads back:
+  /// the 413, or nothing. `dart:io` ends the connection at the end of the
+  /// client's stream, the request it was reading left incomplete, whether
+  /// the answer went out before or not: an answer slower than that end
+  /// (as on a loaded macOS runner) never reaches the client.
+  final eofAnswer = anyOf(isEmpty, startsWith('HTTP/1.1 413'));
+
   Future<void> expectSettled() async {
     final deadline = DateTime.now().add(const Duration(seconds: 3));
     while (engine.inFlight > 0 && DateTime.now().isBefore(deadline)) {
@@ -144,21 +151,21 @@ void main() {
       'body', () async {
     await serve(answer: 'stream');
     final answer = await send('eof');
-    expect(answer, startsWith('HTTP/1.1 413'));
+    expect(answer, eofAnswer);
     await expectSettled();
   });
 
   test('two refused bodies at once, each in a request zone of its own: '
       'neither zone gets an error from its rest, both settle', () async {
     await serve(answer: 'stream');
-    final answers = await Future.wait([
-      send('eof'),
-      send('silent'),
-      send('eof'),
-      send('silent'),
-    ]);
-    for (final answer in answers) {
-      expect(answer, startsWith('HTTP/1.1 413'));
+    const ends = ['eof', 'silent', 'eof', 'silent'];
+    final answers = await Future.wait([for (final end in ends) send(end)]);
+    for (var i = 0; i < ends.length; i++) {
+      expect(
+        answers[i],
+        ends[i] == 'eof' ? eofAnswer : startsWith('HTTP/1.1 413'),
+        reason: '${ends[i]} #$i',
+      );
     }
     await expectSettled();
   });
