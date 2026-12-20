@@ -98,6 +98,8 @@ final bytes = await Excel.raw(StudentsExport(1), ExcelType.csv);
 | `WithMultipleSheets` | one sheet per export in `sheets()` |
 | `WithColumnFormatting` | number formats by column, `'D'` or `'B:D'` (`NumberFormat`) |
 | `WithColumnWidths` | widths by column |
+| `WithStyles` | cell styles by row, column, cell or range ([below](#styles-and-merged-cells)) |
+| `WithMergeCells` | merged ranges |
 | `WithCustomCsvSettings` | delimiter, enclosure, line ending, byte order mark |
 
 Without `WithMapping`, a model is written as its JSON values, a map as its
@@ -119,6 +121,61 @@ back. XLSX needs none of this: its text cells are never formulas.
 Unlike Laravel Excel there is no `ShouldAutoSize`: a column's widest
 value is only known once every row is written, and the file is streamed.
 Use `WithColumnWidths`.
+
+### Styles and merged cells
+
+`WithStyles` styles XLSX cells, as Laravel Excel's `WithStyles`: a
+`CellStyle` per key takes what its style arrays hold most often (bold,
+italic, underline, font size, name and colour, a solid fill, a border on
+all sides, alignment, wrapping, a number format). `WithMergeCells` merges
+ranges, where Laravel Excel calls `$sheet->mergeCells()`:
+
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-styles -->
+```dart
+final class ReportCardExport
+    implements FromCollection, WithStyles, WithMergeCells, WithColumnWidths {
+  @override
+  List<Object?> collection() => [
+    ['Report card, term 1'],
+    ['Subject', 'Score', 'Grade'],
+    ['Mathematics', 91, 'A'],
+    ['Physics', 78, 'B'],
+  ];
+
+  @override
+  Map<Object, CellStyle> styles() => {
+    1: const CellStyle(
+      bold: true,
+      fontSize: 14,
+      horizontal: HorizontalAlignment.center,
+    ),
+    2: const CellStyle(bold: true, fill: 'DDEBF7'),
+    'A2:C4': const CellStyle(border: BorderStyle.thin),
+    'B': const CellStyle(horizontal: HorizontalAlignment.right),
+  };
+
+  @override
+  List<String> mergeCells() => ['A1:C1'];
+
+  @override
+  Map<String, double> columnWidths() => {'A': 24, 'B:C': 10};
+}
+```
+<!-- /include -->
+
+A key is a row (`1`, `'1:3'`), a column (`'B'`, `'B:D'`), a cell (`'B2'`)
+or a range (`'A1:C3'`). Keys apply in order, and a later key's properties
+win over an earlier one's where both set them: above, row 2 is bold and
+filled, and its cells also get the range's border. A row key styles that
+row from column A to its last cell, as Laravel Excel does; a column key
+also styles cells added to the column later; a cell or range key styles
+its empty cells too. A column's `WithColumnFormatting` format stays unless
+the style sets its own `numberFormat`, and a date keeps its date format.
+
+The file is streamed, so only the rows the export writes are styled: a
+range below the last row styles nothing there. Merged ranges may not
+overlap. A key, colour or range that is not valid throws before the first
+byte is written. CSV ignores styles and merges.
 
 ## Imports
 

@@ -1,4 +1,5 @@
 import 'cells.dart';
+import 'styles.dart';
 import 'zip.dart';
 
 const String _main =
@@ -19,13 +20,17 @@ final class XlsxWriter {
   final ZipStreamWriter _zip = ZipStreamWriter.buffered();
   final List<String> _titles = [];
 
-  /// Number format codes by style index (index 0 is the default style).
-  final List<String?> _styleFormats = [null];
-  final Map<String, int> _styleOf = {};
+  /// Cell formats by index (index 0 is the default, no style).
+  final List<CellStyle?> _xfs = [null];
+  final Map<String, int> _xfOf = {};
 
   ZipEntrySink? _sheet;
   int _row = 0;
+  Map<int, String> _formats = const {};
   Map<int, int> _columnStyles = const {};
+  List<StyleRule> _rules = const [];
+  List<String> _merges = const [];
+  final Map<String, int> _cellXfs = {};
   final StringBuffer _buffer = StringBuffer();
 
   /// Bytes written since the last call.
@@ -35,35 +40,78 @@ final class XlsxWriter {
   }
 
   /// Starts a sheet named [title] (made valid and unique). [formats] are
-  /// number format codes by zero-based column, [widths] column widths.
+  /// number format codes by zero-based column, [widths] column widths,
+  /// [styles] cell styles by key and [merges] ranges of merged cells, as
+  /// `WithStyles` and `WithMergeCells` take them; a bad key, colour or
+  /// range throws before anything is written.
   void startSheet(
     String title, {
     Map<int, String> formats = const {},
     Map<int, double> widths = const {},
+    Map<Object, CellStyle> styles = const {},
+    List<String> merges = const [],
   }) {
+    final rules = parseStyles(styles);
+    final ranges = parseMerges(merges);
     if (_sheet != null) {
       endSheet();
     }
     _titles.add(_uniqueTitle(title));
     _sheet = _zip.entry('xl/worksheets/sheet${_titles.length}.xml');
     _row = 0;
+    _formats = formats;
+    _rules = rules;
+    _merges = ranges;
+    _cellXfs.clear();
     _columnStyles = {
-      for (final MapEntry(:key, :value) in formats.entries) key: _style(value),
+      for (final MapEntry(:key, :value) in formats.entries)
+        key: _xf(CellStyle(numberFormat: value)),
     };
     _buffer
       ..write(_xmlHead)
       ..write('<worksheet xmlns="$_main" xmlns:r="$_rel">');
-    if (widths.isNotEmpty) {
-      _buffer.write('<cols>');
-      for (final column in widths.keys.toList()..sort()) {
-        final n = column + 1;
-        _buffer.write(
-          '<col min="$n" max="$n" width="${widths[column]}" customWidth="1"/>',
-        );
-      }
-      _buffer.write('</cols>');
-    }
+    _cols(widths);
     _buffer.write('<sheetData>');
+  }
+
+  /// Widths and column styles, one `<col>` per run of equal columns.
+  void _cols(Map<int, double> widths) {
+    final styled = <int, CellStyle>{};
+    for (final rule in _rules) {
+      if (rule.firstRow != null) continue;
+      for (var c = rule.firstColumn!; c <= rule.lastColumn!; c++) {
+        styled[c] = (styled[c] ?? const CellStyle()).merge(rule.style);
+      }
+    }
+    final columns = {...widths.keys, ...styled.keys}.toList()..sort();
+    if (columns.isEmpty) {
+      return;
+    }
+    String attributes(int column) {
+      final width = widths[column];
+      final style = styled[column];
+      return [
+        if (width != null) ' width="$width" customWidth="1"',
+        // Excel's own width for a column given only a style.
+        if (width == null) ' width="9.140625"',
+        if (style != null) ' style="${_xf(style)}"',
+      ].join();
+    }
+
+    _buffer.write('<cols>');
+    for (var i = 0; i < columns.length;) {
+      final first = columns[i];
+      final text = attributes(first);
+      var last = first;
+      while (i + 1 < columns.length &&
+          columns[i + 1] == last + 1 &&
+          attributes(columns[i + 1]) == text) {
+        last = columns[++i];
+      }
+      i++;
+      _buffer.write('<col min="${first + 1}" max="${last + 1}"$text/>');
+    }
+    _buffer.write('</cols>');
   }
 
   /// Appends a row: numbers, booleans, dates (as Excel dates), strings;
@@ -74,8 +122,12 @@ final class XlsxWriter {
     }
     _row++;
     _buffer.write('<row r="$_row">');
-    for (var i = 0; i < cells.length; i++) {
-      _cell(i, cells[i]);
+    if (_rules.isEmpty) {
+      for (var i = 0; i < cells.length; i++) {
+        _cell(i, cells[i], _columnStyles[i] ?? 0, null);
+      }
+    } else {
+      _styledRow(cells);
     }
     _buffer.write('</row>');
     if (_buffer.length > 64 * 1024) {
@@ -83,12 +135,70 @@ final class XlsxWriter {
     }
   }
 
-  void _cell(int column, Object? value) {
+  /// A row under [_rules]: each cell gets the column's format and the
+  /// rules that cover it, in order. A row key covers the cells from A to
+  /// the row's last one, a cell or range key its own; the empty cells they
+  /// cover are written, styled.
+  void _styledRow(List<Object?> cells) {
+    var lastCell = cells.length - 1;
+    while (lastCell >= 0 && cells[lastCell] == null) {
+      lastCell--;
+    }
+    final rules = [
+      for (var r = 0; r < _rules.length; r++)
+        if (_rules[r].hasRow(_row)) r,
+    ];
+    var end = cells.length - 1;
+    for (final r in rules) {
+      final rule = _rules[r];
+      if (rule.firstRow != null) {
+        final last = rule.lastColumn ?? lastCell;
+        if (last > end) end = last;
+      }
+    }
+    final covering = <int>[];
+    for (var i = 0; i <= end; i++) {
+      final value = i < cells.length ? cells[i] : null;
+      covering.clear();
+      var writesEmpty = false;
+      for (final r in rules) {
+        final rule = _rules[r];
+        if (rule.hasColumn(i) && (rule.firstColumn != null || i <= lastCell)) {
+          covering.add(r);
+          writesEmpty = writesEmpty || rule.firstRow != null;
+        }
+      }
+      if (covering.isEmpty) {
+        _cell(i, value, _columnStyles[i] ?? 0, null);
+        continue;
+      }
+      final key = '$i:${covering.join(',')}';
+      if (value == null) {
+        if (writesEmpty) {
+          final style = _cellXfs[key] ??= _xf(_styleOf(i, covering));
+          _buffer.write('<c r="${columnLetter(i)}$_row"${_s(style)}/>');
+        }
+        continue;
+      }
+      _cell(i, value, _cellXfs[key] ??= _xf(_styleOf(i, covering)), key);
+    }
+  }
+
+  CellStyle _styleOf(int column, List<int> rules) {
+    var style = CellStyle(numberFormat: _formats[column]);
+    for (final r in rules) {
+      style = style.merge(_rules[r].style);
+    }
+    return style;
+  }
+
+  /// Writes [value] with the cell format [style]; [key] names its rules,
+  /// for the date format a date without one gets.
+  void _cell(int column, Object? value, int style, String? key) {
     if (value == null) {
       return;
     }
     final ref = '${columnLetter(column)}$_row';
-    var style = _columnStyles[column] ?? 0;
     switch (value) {
       case bool():
         _buffer.write(
@@ -99,15 +209,23 @@ final class XlsxWriter {
       case num():
         return;
       case DateTime():
-        if (style == 0) {
+        final base = _xfs[style];
+        if (base?.numberFormat == null) {
           final midnight =
               value.hour == 0 &&
               value.minute == 0 &&
               value.second == 0 &&
               value.millisecond == 0;
-          style = _style(
-            midnight ? NumberFormat.dateYyyymmdd : NumberFormat.dateDatetime,
-          );
+          final format = midnight
+              ? NumberFormat.dateYyyymmdd
+              : NumberFormat.dateDatetime;
+          style = key == null
+              ? _xf(CellStyle(numberFormat: format))
+              : _cellXfs['$key:$format'] ??= _xf(
+                  (base ?? const CellStyle()).merge(
+                    CellStyle(numberFormat: format),
+                  ),
+                );
         }
         _buffer.write(
           '<c r="$ref"${_s(style)}><v>${_number(ExcelDate.fromDateTime(value))}</v></c>',
@@ -134,10 +252,83 @@ final class XlsxWriter {
     return value.toString();
   }
 
-  int _style(String format) => _styleOf.putIfAbsent(format, () {
-    _styleFormats.add(format);
-    return _styleFormats.length - 1;
-  });
+  /// The index of the cell format [style], added the first time.
+  int _xf(CellStyle style) {
+    final key = _styleKey(style);
+    if (key.isEmpty) {
+      return 0;
+    }
+    return _xfOf.putIfAbsent(key, () {
+      _xfs.add(style);
+      return _xfs.length - 1;
+    });
+  }
+
+  static String _styleKey(CellStyle s) {
+    final parts = [
+      _formatKey(s),
+      _fontKey(s),
+      _fillKey(s),
+      _borderKey(s),
+      _alignmentKey(s),
+    ];
+    return parts.every((p) => p.isEmpty) ? '' : parts.join('\u0000');
+  }
+
+  static String _formatKey(CellStyle s) => s.numberFormat ?? '';
+
+  static String _fontKey(CellStyle s) =>
+      s.bold == true ||
+          s.italic == true ||
+          s.underline == true ||
+          s.fontSize != null ||
+          s.fontName != null ||
+          s.fontColor != null
+      ? _font(s)
+      : '';
+
+  static String _fillKey(CellStyle s) => s.fill == null ? '' : _fill(s);
+
+  static String _borderKey(CellStyle s) => s.border == null ? '' : _border(s);
+
+  static String _alignmentKey(CellStyle s) => _alignment(s);
+
+  static String _font(CellStyle s) {
+    final name = s.fontName;
+    return [
+      '<font>',
+      if (s.bold == true) '<b/>',
+      if (s.italic == true) '<i/>',
+      if (s.underline == true) '<u/>',
+      '<sz val="${_number(s.fontSize ?? 11)}"/>',
+      if (s.fontColor != null) '<color rgb="${argb(s.fontColor!)}"/>',
+      if (name == null) '<name val="Calibri"/><family val="2"/>',
+      if (name != null) '<name val="${escapeXml(name)}"/>',
+      '</font>',
+    ].join();
+  }
+
+  static String _fill(CellStyle s) =>
+      '<fill><patternFill patternType="solid"><fgColor rgb="${argb(s.fill!)}"/>'
+      '<bgColor indexed="64"/></patternFill></fill>';
+
+  static String _border(CellStyle s) {
+    final color = s.borderColor == null
+        ? ''
+        : '<color rgb="${argb(s.borderColor!)}"/>';
+    final side = 'style="${s.border!.name}">$color';
+    return '<border><left $side</left><right $side</right><top $side</top>'
+        '<bottom $side</bottom><diagonal/></border>';
+  }
+
+  static String _alignment(CellStyle s) {
+    final attributes = [
+      if (s.horizontal != null) ' horizontal="${s.horizontal!.name}"',
+      if (s.vertical != null) ' vertical="${s.vertical!.name}"',
+      if (s.wrapText == true) ' wrapText="1"',
+    ].join();
+    return attributes.isEmpty ? '' : '<alignment$attributes/>';
+  }
 
   /// Finishes the current sheet.
   void endSheet() {
@@ -145,7 +336,15 @@ final class XlsxWriter {
     if (sheet == null) {
       return;
     }
-    _buffer.write('</sheetData></worksheet>');
+    _buffer.write('</sheetData>');
+    if (_merges.isNotEmpty) {
+      _buffer.write('<mergeCells count="${_merges.length}">');
+      for (final range in _merges) {
+        _buffer.write('<mergeCell ref="$range"/>');
+      }
+      _buffer.write('</mergeCells>');
+    }
+    _buffer.write('</worksheet>');
     _flush();
     sheet.close();
     _sheet = null;
@@ -210,11 +409,30 @@ final class XlsxWriter {
     int formatId(String code) =>
         _builtinFormats[code] ??
         custom.putIfAbsent(code, () => 164 + custom.length);
+    const defaultFont =
+        '<font><sz val="11"/><name val="Calibri"/><family val="2"/></font>';
+    final fonts = <String, int>{defaultFont: 0};
+    final fills = <String, int>{
+      '<fill><patternFill patternType="none"/></fill>': 0,
+      '<fill><patternFill patternType="gray125"/></fill>': 1,
+    };
+    final borders = <String, int>{
+      '<border><left/><right/><top/><bottom/><diagonal/></border>': 0,
+    };
+    int id(Map<String, int> list, String xml) =>
+        xml.isEmpty ? 0 : list.putIfAbsent(xml, () => list.length);
     final xfs = [
-      for (final format in _styleFormats)
-        format == null
-            ? '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
-            : '<xf numFmtId="${formatId(format)}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>',
+      for (final style in _xfs)
+        if (style == null)
+          '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        else
+          _xfXml(
+            style.numberFormat == null ? 0 : formatId(style.numberFormat!),
+            id(fonts, _fontKey(style)),
+            id(fills, _fillKey(style)),
+            id(borders, _borderKey(style)),
+            _alignmentKey(style),
+          ),
     ];
     return [
       _xmlHead,
@@ -225,9 +443,15 @@ final class XlsxWriter {
           '<numFmt numFmtId="$value" formatCode="${escapeXml(key)}"/>',
         '</numFmts>',
       ],
-      '<fonts count="1"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>',
-      '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>',
-      '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>',
+      '<fonts count="${fonts.length}">',
+      ...fonts.keys,
+      '</fonts>',
+      '<fills count="${fills.length}">',
+      ...fills.keys,
+      '</fills>',
+      '<borders count="${borders.length}">',
+      ...borders.keys,
+      '</borders>',
       '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>',
       '<cellXfs count="${xfs.length}">',
       ...xfs,
@@ -235,6 +459,26 @@ final class XlsxWriter {
       '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>',
       '</styleSheet>',
     ];
+  }
+
+  static String _xfXml(
+    int format,
+    int font,
+    int fill,
+    int border,
+    String alignment,
+  ) {
+    final applied = [
+      if (format != 0) ' applyNumberFormat="1"',
+      if (font != 0) ' applyFont="1"',
+      if (fill != 0) ' applyFill="1"',
+      if (border != 0) ' applyBorder="1"',
+      if (alignment.isNotEmpty) ' applyAlignment="1"',
+    ].join();
+    final head =
+        '<xf numFmtId="$format" fontId="$font" fillId="$fill" '
+        'borderId="$border" xfId="0"$applied';
+    return alignment.isEmpty ? '$head/>' : '$head>$alignment</xf>';
   }
 
   void _part(String name, List<String> content) {

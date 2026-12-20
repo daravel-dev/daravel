@@ -188,6 +188,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | Laravel | Daravel | Notes |
 | :-- | :-- | :-- |
 | `class UsersExport implements FromQuery, WithHeadings, WithMapping` | `final class UsersExport implements FromQuery, WithHeadings, WithMapping` | Laravel Excel 3.1's concerns; a query is read a chunk at a time and the file streamed. |
+| `public function styles(Worksheet $sheet) { return [1 => ['font' => ['bold' => true]]]; } (WithStyles)` | `Map<Object, CellStyle> styles() => {1: const CellStyle(bold: true)}` | A typed CellStyle in place of PhpSpreadsheet's style array: font, solid fill, a border on all sides, alignment, wrap, number format. The file is streamed, so only the rows the export writes are styled. |
+| `$sheet->mergeCells('A1:C1')` | `List<String> mergeCells() => ['A1:C1'] (WithMergeCells)` | A concern, since a streamed sheet has no Worksheet object; overlapping ranges are refused. |
 | `return Excel::download(new UsersExport, 'users.xlsx')` | `return Excel.download(UsersExport(), 'users.xlsx')` |  |
 | `Excel::store(new UsersExport, 'users.xlsx', 's3')` | `await Excel.store(UsersExport(), 'users.xlsx', disk: 's3')` | **async** |
 | `Excel::import(new UsersImport, $request->file('file'))` | `await Excel.import(UsersImport(), (await request.file('file'))!)` | **async**; In one transaction; failures carry the sheet row. Reads .xlsx, .csv and .tsv: a .xls (BIFF8), which Laravel Excel reads, throws UnsupportedSpreadsheetFormatException. |

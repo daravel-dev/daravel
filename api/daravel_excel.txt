@@ -1,3 +1,17 @@
+ctor CellStyle.new const generative
+ctor CellStyle.new(bold:) optional bool?
+ctor CellStyle.new(border:) optional BorderStyle?
+ctor CellStyle.new(borderColor:) optional String?
+ctor CellStyle.new(fill:) optional String?
+ctor CellStyle.new(fontColor:) optional String?
+ctor CellStyle.new(fontName:) optional String?
+ctor CellStyle.new(fontSize:) optional double?
+ctor CellStyle.new(horizontal:) optional HorizontalAlignment?
+ctor CellStyle.new(italic:) optional bool?
+ctor CellStyle.new(numberFormat:) optional String?
+ctor CellStyle.new(underline:) optional bool?
+ctor CellStyle.new(vertical:) optional VerticalAlignment?
+ctor CellStyle.new(wrapText:) optional bool?
 ctor CsvSettings.new const generative
 ctor CsvSettings.new(delimiter:) optional String?
 ctor CsvSettings.new(enclosure:) optional String = '"'
@@ -54,10 +68,12 @@ ctor WithHeadingRow.new generative
 ctor WithHeadings.new generative
 ctor WithLimit.new generative
 ctor WithMapping.new generative
+ctor WithMergeCells.new generative
 ctor WithMultipleSheetImports.new generative
 ctor WithMultipleSheets.new generative
 ctor WithSheetSelection.new generative
 ctor WithStartRow.new generative
+ctor WithStyles.new generative
 ctor WithTitle.new generative
 ctor WithValidation.new generative
 ctor XlsxWriter.new generative
@@ -66,6 +82,8 @@ ctor ZipFormatException.new(0) required String
 lib commands.dart MakeExportCommand
 lib commands.dart MakeImportCommand
 lib commands.dart excelCommands
+lib daravel_excel.dart BorderStyle
+lib daravel_excel.dart CellStyle
 lib daravel_excel.dart CsvSettings
 lib daravel_excel.dart Excel
 lib daravel_excel.dart ExcelDate
@@ -76,6 +94,7 @@ lib daravel_excel.dart Failure
 lib daravel_excel.dart FromCollection
 lib daravel_excel.dart FromGenerator
 lib daravel_excel.dart FromQuery
+lib daravel_excel.dart HorizontalAlignment
 lib daravel_excel.dart NumberFormat
 lib daravel_excel.dart OnEachRow
 lib daravel_excel.dart RandomAccessSource
@@ -87,6 +106,7 @@ lib daravel_excel.dart SkipsOnFailure
 lib daravel_excel.dart ToCollection
 lib daravel_excel.dart ToModel
 lib daravel_excel.dart UnsupportedSpreadsheetFormatException
+lib daravel_excel.dart VerticalAlignment
 lib daravel_excel.dart WithBatchInserts
 lib daravel_excel.dart WithChunkReading
 lib daravel_excel.dart WithColumnFormatting
@@ -99,10 +119,12 @@ lib daravel_excel.dart WithHeadingRow
 lib daravel_excel.dart WithHeadings
 lib daravel_excel.dart WithLimit
 lib daravel_excel.dart WithMapping
+lib daravel_excel.dart WithMergeCells
 lib daravel_excel.dart WithMultipleSheetImports
 lib daravel_excel.dart WithMultipleSheets
 lib daravel_excel.dart WithSheetSelection
 lib daravel_excel.dart WithStartRow
+lib daravel_excel.dart WithStyles
 lib daravel_excel.dart WithTitle
 lib daravel_excel.dart WithValidation
 lib daravel_excel.dart XlsxReader
@@ -112,6 +134,26 @@ lib daravel_excel.dart columnIndex
 lib daravel_excel.dart columnLetter
 lib daravel_excel.dart escapeCsvFormula
 lib daravel_excel.dart maxColumns
+member BorderStyle.dashed value
+member BorderStyle.dotted value
+member BorderStyle.medium value
+member BorderStyle.thick value
+member BorderStyle.thin value
+member CellStyle.bold field final bool?
+member CellStyle.border field final BorderStyle?
+member CellStyle.borderColor field final String?
+member CellStyle.fill field final String?
+member CellStyle.fontColor field final String?
+member CellStyle.fontName field final String?
+member CellStyle.fontSize field final double?
+member CellStyle.horizontal field final HorizontalAlignment?
+member CellStyle.italic field final bool?
+member CellStyle.merge method -> CellStyle
+member CellStyle.merge(0) required CellStyle
+member CellStyle.numberFormat field final String?
+member CellStyle.underline field final bool?
+member CellStyle.vertical field final VerticalAlignment?
+member CellStyle.wrapText field final bool?
 member CsvSettings.delimiter field final String?
 member CsvSettings.enclosure field final String
 member CsvSettings.escapeFormulas field final bool
@@ -171,6 +213,11 @@ member Failure.values field final Map<String, Object?>
 member FromCollection.collection abstract method -> FutureOr<Iterable<Object?>>
 member FromGenerator.generator abstract method -> Stream<Object?>
 member FromQuery.query abstract method -> Object
+member HorizontalAlignment.center value
+member HorizontalAlignment.general value
+member HorizontalAlignment.justify value
+member HorizontalAlignment.left value
+member HorizontalAlignment.right value
 member MakeExportCommand.description getter -> String
 member MakeExportCommand.folder getter -> String
 member MakeExportCommand.name getter -> String
@@ -230,6 +277,9 @@ member UnsupportedSpreadsheetFormatException.message getter -> String
 member UnsupportedSpreadsheetFormatException.readableFormats field static const String
 member UnsupportedSpreadsheetFormatException.resaveAdvice field static const String
 member UnsupportedSpreadsheetFormatException.toString method -> String
+member VerticalAlignment.bottom value
+member VerticalAlignment.center value
+member VerticalAlignment.top value
 member WithBatchInserts.batchSize abstract getter -> int
 member WithChunkReading.chunkSize abstract getter -> int
 member WithColumnFormatting.columnFormats abstract method -> Map<String, String>
@@ -243,10 +293,12 @@ member WithHeadings.headings abstract method -> List<Object?>
 member WithLimit.limit abstract method -> int
 member WithMapping.map abstract method -> FutureOr<List<Object?>>
 member WithMapping.map(0) required Object?
+member WithMergeCells.mergeCells abstract method -> List<String>
 member WithMultipleSheetImports.sheets abstract method -> Map<Object, Object>
 member WithMultipleSheets.sheets abstract method -> List<Object>
 member WithSheetSelection.sheet abstract getter -> Object
 member WithStartRow.startRow abstract method -> int
+member WithStyles.styles abstract method -> Map<Object, CellStyle>
 member WithTitle.title abstract method -> String
 member WithValidation.rules abstract method -> Map<String, Object>
 member XlsxReader.close method -> Future<void>
@@ -263,6 +315,8 @@ member XlsxWriter.finish method -> void
 member XlsxWriter.startSheet method -> void
 member XlsxWriter.startSheet(0) required String
 member XlsxWriter.startSheet(formats:) optional Map<int, String> = const {}
+member XlsxWriter.startSheet(merges:) optional List<String> = const []
+member XlsxWriter.startSheet(styles:) optional Map<Object, CellStyle> = const {}
 member XlsxWriter.startSheet(widths:) optional Map<int, double> = const {}
 member XlsxWriter.take method -> List<List<int>>
 member ZipFormatException.message field final String
@@ -275,6 +329,8 @@ top escapeCsvFormula function -> String
 top escapeCsvFormula(0) required String
 top excelCommands const List<Command<int> Function(Application Function())>
 top maxColumns const int
+type BorderStyle enum
+type CellStyle final class
 type CsvSettings final class
 type Excel abstract final class
 type ExcelDate abstract final class
@@ -285,6 +341,7 @@ type Failure final class
 type FromCollection abstract interface class
 type FromGenerator abstract interface class
 type FromQuery abstract interface class
+type HorizontalAlignment enum
 type MakeExportCommand final class extends Command<int>
 type MakeImportCommand final class extends Command<int>
 type NumberFormat abstract final class
@@ -298,6 +355,7 @@ type SkipsOnFailure abstract interface class
 type ToCollection abstract interface class
 type ToModel abstract interface class
 type UnsupportedSpreadsheetFormatException final class implements Exception
+type VerticalAlignment enum
 type WithBatchInserts abstract interface class
 type WithChunkReading abstract interface class
 type WithColumnFormatting abstract interface class
@@ -310,10 +368,12 @@ type WithHeadingRow abstract mixin class
 type WithHeadings abstract interface class
 type WithLimit abstract interface class
 type WithMapping abstract interface class
+type WithMergeCells abstract interface class
 type WithMultipleSheetImports abstract interface class
 type WithMultipleSheets abstract interface class
 type WithSheetSelection abstract interface class
 type WithStartRow abstract interface class
+type WithStyles abstract interface class
 type WithTitle abstract interface class
 type WithValidation abstract interface class
 type XlsxReader final class
