@@ -244,6 +244,38 @@ nested load reads (`posts.id` above), and the foreign keys a root
 `BelongsToMany` and the intermediate key of a `HasManyThrough` stay
 selected, and their columns are qualified, so `id` is never ambiguous.
 
+### A limit per parent
+
+A `limit` or `offset` inside an eager-load constraint applies to each
+parent, as in Laravel 11: the example above loads the five latest comments
+of every post, not five comments in total. The related rows of each parent
+are numbered with `ROW_NUMBER() OVER (PARTITION BY ...)` in the
+constraint's order, ties going by the related model's primary key in the
+direction of the last order (ascending without one), and each parent keeps
+the rows past its offset up to its limit. The number never reaches the
+models: not their attributes, `toJson()` or dirty state.
+
+```dart
+// The second and third latest comments of every post.
+await Post.query().with_({
+  'comments': (q) => q.latest().offset(1).limit(2),
+}).get();
+```
+
+This holds for every relation that loads many parents at once: `HasMany`,
+`HasOne` (with `ofMany` too), `BelongsToMany` with its pivot,
+`HasManyThrough`, `HasOneThrough`, `MorphMany`, `MorphOne`, `MorphToMany`,
+`MorphedByMany`, and also `BelongsTo` and `MorphTo`, whose parents have at
+most one model each (`offset(1)` leaves them empty). A query that is not
+an eager load, such as `post.relatedQuery('comments').limit(5)`, keeps its
+plain `LIMIT`.
+
+It needs window functions: PostgreSQL, MySQL 8.0, MariaDB 10.2 or SQLite
+3.25 and later. On an older server the eager load throws an
+`UnsupportedError` before the query runs, instead of returning some of
+the rows. `QueryBuilder.groupLimit(5, 'post_id')` applies a limit per value
+of a column to any query, as Laravel's `groupLimit` does.
+
 ### Nested existence queries
 
 `whereHas`, `orWhereHas`, `has`, `whereDoesntHave`, `orWhereDoesntHave`,

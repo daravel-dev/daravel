@@ -1066,6 +1066,21 @@ final class QueryBuilder {
   /// Laravel's alias of [offset].
   QueryBuilder skip(int value) => offset(value);
 
+  /// At most [value] rows for each value of [column], after the query's
+  /// [offset] skipped for each of them, in the query's order (Laravel's
+  /// `groupLimit`; eager loads apply a constraint's limit this way). A
+  /// negative [value] removes the limit.
+  ///
+  /// The rows are numbered with `ROW_NUMBER() OVER (PARTITION BY column
+  /// ORDER BY ...)` in a subquery, so the database needs window functions:
+  /// PostgreSQL, MySQL 8.0, MariaDB 10.2 or SQLite 3.25 and later. Running
+  /// it on an older server throws an [UnsupportedError] before the query
+  /// is sent. The number is dropped from the rows read.
+  QueryBuilder groupLimit(int value, String column) {
+    _ast.groupLimit = GroupLimit(column);
+    return limit(value);
+  }
+
   /// The rows of page [page] (from 1) of [perPage] rows. The offset is
   /// bounded by [Pagination.maxOffset]; [perPage] is taken as it is, as in
   /// Laravel (0 is `LIMIT 0`, a negative one no limit).
@@ -1156,11 +1171,93 @@ final class QueryBuilder {
 
   Future<List<Map<String, Object?>>> _get({required bool positional}) async {
     final executor = await _db.executor(_connection);
+    final grouped =
+        _ast.groupLimit != null && (_ast.limit != null || _ast.offset != null);
+    if (grouped) {
+      await _requireWindowFunctions(executor);
+    }
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileSelect(_ast);
+    if (grouped) {
+      return [
+        for (final row in await executor.select(
+          compiled.sql,
+          compiled.bindings,
+        ))
+          {
+            for (final MapEntry(:key, :value) in row.entries)
+              if (key != GroupLimit.rowNumberColumn) key: value,
+          },
+      ];
+    }
     return positional
         ? ColumnSelect.run(executor, compiled.sql, compiled.bindings)
         : executor.select(compiled.sql, compiled.bindings);
+  }
+
+  static final RegExp _mariaDbPrefix = RegExp(r'^5\.5\.5-');
+
+  /// The server version of each connection, read once by
+  /// [_requireWindowFunctions].
+  static final Expando<String> _serverVersions = Expando('server version');
+
+  /// Throws an [UnsupportedError] when the server of [executor] has no
+  /// window functions, which a [groupLimit] needs; PostgreSQL always has.
+  Future<void> _requireWindowFunctions(QueryExecutor executor) async {
+    final dialect = executor.dialect;
+    if (dialect == .postgres) {
+      return;
+    }
+    final driver = await _db.connection(_connection);
+    var version = _serverVersions[driver];
+    if (version == null) {
+      final rows = await executor.select(
+        dialect == .sqlite
+            ? 'SELECT sqlite_version() AS v'
+            : 'SELECT VERSION() AS v',
+      );
+      version = _serverVersions[driver] = '${rows.first['v']}';
+    }
+    final needed = _windowFunctionsNeed(dialect, version);
+    if (needed != null) {
+      throw UnsupportedError(
+        'A limit or offset per group (groupLimit, or a limit or offset in '
+        'an eager-load constraint, applied per parent) needs window '
+        'functions, which this server ($version) does not have: $needed or '
+        'later. Upgrade the server, or eager load without the limit and '
+        "keep the first models of each parent's relation in Dart.",
+      );
+    }
+  }
+
+  /// The server a [groupLimit] needs (`MySQL 8.0.2`), when [version] (as
+  /// `VERSION()` or `sqlite_version()` gives it) of a [dialect] server has
+  /// no window functions; null when it has them or cannot be read.
+  static String? _windowFunctionsNeed(SqlDialect dialect, String version) {
+    final mariaDb =
+        dialect == .mariadb || version.toLowerCase().contains('mariadb');
+    // MariaDB once announced itself as `5.5.5-10.x` to old clients.
+    final text = mariaDb ? version.replaceFirst(_mariaDbPrefix, '') : version;
+    final match = RegExp(r'^(\d+)\.(\d+)(?:\.(\d+))?').firstMatch(text);
+    if (match == null) {
+      return null;
+    }
+    final (minimum, name) = switch (dialect) {
+      .sqlite => ((3, 25, 0), 'SQLite 3.25'),
+      _ when mariaDb => ((10, 2, 0), 'MariaDB 10.2'),
+      _ => ((8, 0, 2), 'MySQL 8.0.2'),
+    };
+    final (major, minor, patch) = (
+      int.parse(match[1]!),
+      int.parse(match[2]!),
+      int.parse(match[3] ?? '0'),
+    );
+    final older = major != minimum.$1
+        ? major < minimum.$1
+        : minor != minimum.$2
+        ? minor < minimum.$2
+        : patch < minimum.$3;
+    return older ? name : null;
   }
 
   /// The first row, or null.

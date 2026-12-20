@@ -238,6 +238,9 @@ abstract class QueryGrammar {
   }
 
   String _select(QueryAst query, Compilation c) {
+    final group = query.limit != null || query.offset != null
+        ? query.groupLimit
+        : null;
     final buffer = StringBuffer('SELECT ');
     if (query.distinct) {
       buffer.write('DISTINCT ');
@@ -267,6 +270,9 @@ abstract class QueryGrammar {
             .join(', '),
       );
     }
+    if (group != null) {
+      buffer.write(', ${_rowNumber(group, query.orders, c)}');
+    }
     buffer.write(' FROM ${_from(query, c)}');
     for (final join in query.joins) {
       buffer.write(_join(join, c));
@@ -294,6 +300,10 @@ abstract class QueryGrammar {
         );
       }
     }
+    if (group != null) {
+      buffer.write(lockClause(query.lock));
+      return _groupLimited(buffer.toString(), query.limit, query.offset, c);
+    }
     if (query.orders.isNotEmpty && query.aggregate == null) {
       buffer.write(
         ' ORDER BY ${query.orders.map((o) => _order(o, c)).join(', ')}',
@@ -302,6 +312,29 @@ abstract class QueryGrammar {
     buffer.write(compileLimitOffset(query.limit, query.offset, c));
     buffer.write(lockClause(query.lock));
     return buffer.toString();
+  }
+
+  /// The row number of a [GroupLimit]: numbered per value of its column, in
+  /// the query's [orders].
+  String _rowNumber(GroupLimit group, List<OrderClause> orders, Compilation c) {
+    final order = orders.isEmpty
+        ? ''
+        : ' ORDER BY ${orders.map((o) => _order(o, c)).join(', ')}';
+    return 'ROW_NUMBER() OVER (PARTITION BY ${wrap(group.column)}$order) '
+        'AS ${_quote(GroupLimit.rowNumberColumn)}';
+  }
+
+  /// [inner], numbered by [_rowNumber], keeping the rows numbered past
+  /// [offset] and up to [offset] + [limit], in the order of their number
+  /// (Laravel's `compileGroupLimit`).
+  String _groupLimited(String inner, int? limit, int? offset, Compilation c) {
+    final row = _quote(GroupLimit.rowNumberColumn);
+    final bounds = [
+      if (offset != null) '$row > ${c.bind(offset)}',
+      if (limit != null) '$row <= ${c.bind((offset ?? 0) + limit)}',
+    ];
+    return 'SELECT * FROM ($inner) AS ${_quote(GroupLimit.tableAlias)} '
+        'WHERE ${bounds.join(' AND ')} ORDER BY $row';
   }
 
   String _from(QueryAst query, Compilation c) {

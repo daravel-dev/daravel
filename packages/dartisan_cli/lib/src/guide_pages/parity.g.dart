@@ -373,6 +373,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->with(['posts'])` | `.with_(['posts'])` | `with` is a reserved word in Dart. |
 | `->with('posts.comments.author')` | `.with_([User.rels.posts.comments.author])` | Daravel-only, opt-in: dartisan model:sync writes a relation path getter per relation (<Model>RelationPath), checked at each step; the path is the string at run time, which stays accepted. |
 | `->with('user:id,name')` | `.with_('user:id,name')` | Keys the relation matches on are added when the selection leaves them out. |
+| `->with(['comments' => fn ($q) => $q->latest()->limit(5)])` | `.with_({'comments': (q) => q.latest().limit(5)})` | The limit and offset apply per parent, as in Laravel 11 (ROW_NUMBER() OVER (PARTITION BY ...)); needs window functions: PostgreSQL, MySQL 8.0, MariaDB 10.2, SQLite 3.25. |
 | `->withCount('posts')` | `.withCount('posts')` |  |
 | `->withSum('orders', 'total') / withAvg / withMin / withMax / withExists` | `.withSum('orders', 'total') / withAvg / withMin / withMax / withExists` |  |
 | `->whereHas('posts', fn)` | `.whereHas('posts', (q) {...})` |  |
@@ -432,6 +433,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->lazy(500) / ->cursor()` | `.lazy(500)` | A stream of rows read a page at a time; order the query. |
 | `response()->streamJson(['data' => $query->cursor()])` | `Response.stream(query.streamJson(), contentType: 'application/json')` | The rows as the bytes of one JSON array, a page at a time, without building models; or `Response.streamJson(query.lazy(), wrap: 'data')`. |
 | `->toSql() / toRawSql()` | `.toSql() / .toRawSql()` |  |
+| `->groupLimit(5, 'post_id')` | `.groupLimit(5, 'post_id')` | With the query's offset, per value of the column; an older server without window functions is refused before the query runs (Laravel falls back to MySQL variables there). |
 | `->selectSub($query, 'alias')` | `.selectSub(query, 'alias')` |  |
 | `->whereNested(fn ($q) => ..., 'or')` | `.whereNested((q) => ..., 'or')` | where(closure) builds the same group, as in Laravel; the typed callback needs no parameter type under strict-inference. A group without a condition adds nothing. |
 

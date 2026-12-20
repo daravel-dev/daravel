@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:6b982e62cd84 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:625768a27382 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -255,6 +255,40 @@ Daravel menambahkannya: owner key dari `BelongsTo`, foreign key dari
 `select([...])` di query root. Kolom pivot dari `BelongsToMany` dan key
 perantara dari `HasManyThrough` tetap dipilih, dan kolom-kolomnya diberi
 nama tabel, sehingga `id` tidak pernah ambigu.
+
+### Limit per parent
+
+`limit` atau `offset` di dalam constraint eager load berlaku untuk setiap
+parent, seperti di Laravel 11: contoh di atas memuat lima komentar terbaru
+dari setiap post, bukan lima komentar secara total. Baris relasi setiap
+parent diberi nomor dengan `ROW_NUMBER() OVER (PARTITION BY ...)` menurut
+urutan constraint, baris yang seri diurutkan menurut primary key model
+relasinya dengan arah urutan terakhir (naik bila tidak ada urutan), dan
+setiap parent menyimpan baris setelah offset-nya sampai limit-nya. Nomor
+itu tidak pernah sampai ke model: tidak ke atributnya, `toJson()`, atau
+status dirty-nya.
+
+```dart
+// The second and third latest comments of every post.
+await Post.query().with_({
+  'comments': (q) => q.latest().offset(1).limit(2),
+}).get();
+```
+
+Ini berlaku untuk setiap relasi yang memuat banyak parent sekaligus:
+`HasMany`, `HasOne` (juga dengan `ofMany`), `BelongsToMany` beserta
+pivot-nya, `HasManyThrough`, `HasOneThrough`, `MorphMany`, `MorphOne`,
+`MorphToMany`, `MorphedByMany`, serta `BelongsTo` dan `MorphTo`, yang
+setiap parent-nya punya paling banyak satu model (`offset(1)` membuatnya
+kosong). Query yang bukan eager load, seperti
+`post.relatedQuery('comments').limit(5)`, tetap memakai `LIMIT` biasa.
+
+Fitur ini butuh window function: PostgreSQL, MySQL 8.0, MariaDB 10.2, atau
+SQLite 3.25 ke atas. Di server yang lebih lama, eager load melempar
+`UnsupportedError` sebelum query dijalankan, alih-alih mengembalikan
+sebagian baris saja. `QueryBuilder.groupLimit(5, 'post_id')` menerapkan
+limit per nilai sebuah kolom pada query apa pun, seperti `groupLimit` di
+Laravel.
 
 ### Query keberadaan bersarang
 

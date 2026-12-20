@@ -338,6 +338,7 @@ sections:
       - { php: "->with(['posts'])", dart: ".with_(['posts'])", symbol: ModelQuery.with_, note: "`with` is a reserved word in Dart." }
       - { php: "->with('posts.comments.author')", dart: ".with_([User.rels.posts.comments.author])", symbol: relationTokenMembers, note: "Daravel-only, opt-in: dartisan model:sync writes a relation path getter per relation (<Model>RelationPath), checked at each step; the path is the string at run time, which stays accepted." }
       - { php: "->with('user:id,name')", dart: ".with_('user:id,name')", symbol: ModelQuery.parseWith, note: "Keys the relation matches on are added when the selection leaves them out." }
+      - { php: "->with(['comments' => fn ($q) => $q->latest()->limit(5)])", dart: ".with_({'comments': (q) => q.latest().limit(5)})", symbol: ModelQuery.with_, note: "The limit and offset apply per parent, as in Laravel 11 (ROW_NUMBER() OVER (PARTITION BY ...)); needs window functions: PostgreSQL, MySQL 8.0, MariaDB 10.2, SQLite 3.25." }
       - { php: "->withCount('posts')", dart: ".withCount('posts')", symbol: ModelQuery.withCount }
       - { php: "->withSum('orders', 'total') / withAvg / withMin / withMax / withExists", dart: ".withSum('orders', 'total') / withAvg / withMin / withMax / withExists", symbol: ModelQuery.withExists }
       - { php: "->whereHas('posts', fn)", dart: ".whereHas('posts', (q) {...})", symbol: ModelQuery.whereHas }
@@ -395,6 +396,7 @@ sections:
       - { php: "->lazy(500) / ->cursor()", dart: ".lazy(500)", symbol: QueryBuilder.lazy, note: "A stream of rows read a page at a time; order the query." }
       - { php: "response()->streamJson(['data' => $query->cursor()])", dart: "Response.stream(query.streamJson(), contentType: 'application/json')", symbol: QueryBuilder.streamJson, note: "The rows as the bytes of one JSON array, a page at a time, without building models; or `Response.streamJson(query.lazy(), wrap: 'data')`." }
       - { php: "->toSql() / toRawSql()", dart: ".toSql() / .toRawSql()", symbol: QueryBuilder.toRawSql }
+      - { php: "->groupLimit(5, 'post_id')", dart: ".groupLimit(5, 'post_id')", symbol: QueryBuilder.groupLimit, note: "With the query's offset, per value of the column; an older server without window functions is refused before the query runs (Laravel falls back to MySQL variables there)." }
       - { php: "->selectSub($query, 'alias')", dart: ".selectSub(query, 'alias')", symbol: QueryBuilder.selectSub }
       - { php: "->whereNested(fn ($q) => ..., 'or')", dart: ".whereNested((q) => ..., 'or')", symbol: QueryBuilder.whereNested, note: "where(closure) builds the same group, as in Laravel; the typed callback needs no parameter type under strict-inference. A group without a condition adds nothing." }
 

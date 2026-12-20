@@ -106,6 +106,29 @@ abstract class Relation<R extends Model> {
 
   static final RegExp _bare = RegExp(r'^\w+$');
 
+  /// Applies the limit and offset an eager-load constraint set on [query]
+  /// to each parent instead of the whole batch, as Laravel 11+ does: a
+  /// [GroupLimit] on [partition] (the column holding the parent's key),
+  /// ties in the constraint's order broken by [key] in the direction of
+  /// its last order (ascending without one), so each parent always gets
+  /// the same rows. A query without a limit or offset is left alone.
+  static void _limitPerParent(
+    QueryBuilder query,
+    String partition,
+    String key,
+  ) {
+    final ast = query.ast;
+    if (ast.limit == null && ast.offset == null) {
+      return;
+    }
+    final last = ast.orders.lastOrNull;
+    query.orderBy(
+      key,
+      last == null || last.raw != null ? 'asc' : last.direction,
+    );
+    ast.groupLimit = GroupLimit(partition);
+  }
+
   /// [correlated] against the parent table as [parentTable] names it (an
   /// alias inside a self-relation subquery). The built-in relations alias
   /// their own table when it has the parent's name (`categories` whose
@@ -283,6 +306,11 @@ class HasMany<R extends Model> extends Relation<R> {
       final query = related.query(db: db).whereIn(foreignKey, batch);
       constraint?.call(query as ModelQuery<Model>);
       Relation.keepColumns(query.builder, query.tableName, matchColumns);
+      Relation._limitPerParent(
+        query.builder,
+        '${query.tableName}.$foreignKey',
+        '${query.tableName}.${related.primaryKey}',
+      );
       for (final model in await query.get()) {
         grouped
             .putIfAbsent(model.attributes[foreignKey], () => <R>[])
@@ -480,6 +508,11 @@ final class BelongsTo<R extends Model> extends Relation<R> {
       final query = related.query(db: db).whereIn(ownerKey, batch);
       constraint?.call(query as ModelQuery<Model>);
       Relation.keepColumns(query.builder, query.tableName, matchColumns);
+      Relation._limitPerParent(
+        query.builder,
+        '${query.tableName}.$ownerKey',
+        '${query.tableName}.${related.primaryKey}',
+      );
       for (final model in await query.get()) {
         byKey[model.attributes[ownerKey]] = model;
       }
@@ -619,6 +652,11 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
       // As Laravel's shouldSelect: the pivot columns whatever was selected.
       Relation.qualifySelect(query.builder, related.table);
       Relation.keepColumns(query.builder, related.table, _pivotSelect);
+      Relation._limitPerParent(
+        query.builder,
+        '$pivotTable.$foreignPivotKey',
+        '${related.table}.${related.primaryKey}',
+      );
       for (final model in await query.get()) {
         grouped
             .putIfAbsent(model.pivot?[foreignPivotKey], () => <R>[])
@@ -850,6 +888,11 @@ class HasManyThrough<R extends Model> extends Relation<R> {
       Relation.keepColumns(query.builder, related.table, [
         '$throughTable.$firstKey as $throughKeyAlias',
       ]);
+      Relation._limitPerParent(
+        query.builder,
+        '$throughTable.$firstKey',
+        '${related.table}.${related.primaryKey}',
+      );
       for (final model in await query.get()) {
         grouped
             .putIfAbsent(model.attributes[throughKeyAlias], () => <R>[])
@@ -1137,6 +1180,11 @@ final class MorphTo extends Relation<Model> {
         final query = definition.query(db: db).whereIn(key, batch);
         constraint?.call(query);
         Relation.keepColumns(query.builder, query.tableName, [key]);
+        Relation._limitPerParent(
+          query.builder,
+          '${query.tableName}.$key',
+          '${query.tableName}.${definition.primaryKey}',
+        );
         for (final model in await query.get()) {
           byKey['${model.attributes[key]}'] = model;
         }
