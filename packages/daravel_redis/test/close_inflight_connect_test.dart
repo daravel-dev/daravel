@@ -128,8 +128,14 @@ final class _Server {
     final probe = await Socket.connect(InternetAddress.loopbackIPv4, port);
     int? at() {
       for (var i = 0; i < sockets.length; i++) {
-        if (sockets[i].$1.remotePort == probe.port) {
-          return i;
+        // A connection the client closed before its accept was handled
+        // has no remote port left to read; the probe stays open here.
+        try {
+          if (sockets[i].$1.remotePort == probe.port) {
+            return i;
+          }
+        } on SocketException {
+          continue;
         }
       }
       return null;
@@ -534,7 +540,9 @@ void main() {
         ),
         throwsStateError,
       );
-      expect(server.sockets, hasLength(1));
+      // open() fails once the client closed its socket, which may be
+      // before this server has handled the accept: wait for it.
+      expect(await server.connectionsBefore(), 1);
       await server.allClosed('the socket outlived the failed open()');
     });
 
@@ -555,6 +563,7 @@ void main() {
           ),
         ),
       );
+      expect(await server.connectionsBefore(), 1);
       await server.allClosed('the closed connection kept its socket');
     });
   });
@@ -586,7 +595,11 @@ void main() {
 
     await failure;
     await slow.allClosed('the slow seed kept its connection');
-    expect(fast.sockets, isEmpty, reason: 'no node connected after close()');
+    expect(
+      await fast.connectionsBefore(),
+      0,
+      reason: 'no node connected after close()',
+    );
   });
 
   for (final mode in [RedisMode.standalone, RedisMode.cluster]) {
@@ -606,7 +619,7 @@ void main() {
       await client.close();
 
       expect(() => client.subscribe(['news']), throwsA(_clientClosed));
-      expect(server.sockets, isEmpty);
+      expect(await server.connectionsBefore(), 0);
     });
   }
 
@@ -764,6 +777,10 @@ void main() {
     await listener.cancel();
     await seed.allClosed('the seed kept a connection');
     await dropped.allClosed('the dropped node kept a connection');
-    expect(added.sockets, isEmpty, reason: 'no node connected after close()');
+    expect(
+      await added.connectionsBefore(),
+      0,
+      reason: 'no node connected after close()',
+    );
   });
 }
