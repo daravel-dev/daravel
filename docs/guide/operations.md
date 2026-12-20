@@ -385,7 +385,7 @@ of every worker are merged.
 | `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | above about 25 ms: messages wait that long in the coordinator's event loop (synchronous services such as rate limits and locks included, which `coordinator_in_flight` does not count), and rate limits, which wait 50 ms, start to fail open |
 | `coordinator_expired_total` | any steady rate: the coordinator dropped rate-limit attempts and lock acquisitions whose callers had already timed out, instead of counting or granting them for nobody |
 | `coordinator_health{state}` | `lagging` or `saturated` for more than a moment: see [How much the coordinator carries](#how-much-the-coordinator-carries) |
-| `coordinator_deferred`, `coordinator_shed_total{service}` | calls put off while the coordinator lags, and calls refused while it is saturated (broadcasts, metrics publishes, worker reports) |
+| `coordinator_deferred`, `coordinator_shed_total{service}` | calls the coordinator holds back now (cache and presence calls while it is saturated, broadcasts, metrics publishes and worker reports while it lags), and calls refused while it is saturated |
 
 Every metric keeps at most `METRICS_MAX_SERIES` label sets per worker
 (10 000 by default, `0` for no limit). Updates for a new label set beyond
@@ -416,8 +416,8 @@ metrics and reports. What it can answer is fixed by that one event loop,
 not by the number of isolates: `APP_ISOLATES` multiplies the messages
 that reach it, not its capacity, and `APP_ISOLATES=auto` starts more
 isolates on a larger machine. With `CACHE_STORE=process` every cache call
-of every isolate is one more message; a server that keeps its cache there
-by default sends more through the coordinator than one on `memory` did.
+of every isolate is one more message; moving the cache from `memory` to
+`process` sends more through the coordinator.
 Leases take most of the load of larger rate limits off it (a worker counts
 a batch of attempts itself), and `CACHE_PROCESS_L1_TTL` the reads of hot
 cache keys; small limits and writes still go to it one by one.
@@ -426,20 +426,28 @@ When it falls behind, it says so and serves the urgent calls first. It
 measures its own event-loop lag every 100 ms
 (`coordinator_queue_lag_seconds`): from `COORDINATOR_LAG_WARN_MS` (5 ms)
 three times in a row it is `lagging`, and from `COORDINATOR_LAG_SHED_MS`
-(50 ms), or with 10 000 calls put off, it is `saturated`
-(`coordinator_health{state}`). Locks, rate limits, the revoked token ids
-and the scrape of `/metrics` are answered at once in every state; reads
-and writes of the `process` cache and presence channels are put off while
-it is saturated; broadcasts, metrics publishes and worker reports are put
-off while it lags (`coordinator_deferred`) and refused while it is
-saturated (`coordinator_shed_total{service}`), and the workers, told of
-the state, fail those at once instead of waiting. A rate-limit attempt or
-lock acquisition that reaches it after its caller gave up is dropped
-(`coordinator_expired_total`). Past that point rate limits are not
-counted: an attempt goes through, with a warning
-(`Rate limiter could not count an attempt`), unless its limit fails
-closed. `dartisan coordinator:stats` shows all of this for a running
-server, with advice.
+(50 ms), or with 10 000 calls held back, it is `saturated`
+(`coordinator_health{state}`); the two settings apply to a server of
+more than one isolate. Locks, rate limits, the revoked token ids and the
+scrape of `/metrics` are answered at once in every state. Reads and
+writes of the `process` cache and presence channels are held back while
+it is saturated, and broadcasts, metrics publishes and worker reports
+while it lags; `coordinator_deferred` counts the calls held back now, of
+both kinds, and the 10 000 are their sum. While it is saturated those
+broadcasts, publishes and reports are refused
+(`coordinator_shed_total{service}`), and the workers, told of the state,
+fail them at once instead of sending them
+(`coordinator_short_circuit_total{service}`), so a long saturation shows
+there more than in `coordinator_shed_total`. A rate-limit attempt or lock
+acquisition that reaches it after its caller gave up is dropped
+(`coordinator_expired_total`). A rate-limit call the coordinator does not
+answer within 50 ms is not counted: the attempt goes through, with a
+warning (`Rate limiter could not count an attempt`, at most one a
+second), unless its limit fails closed. `dartisan coordinator:stats`
+shows the queue lag, the expired and rejected calls and the round trips
+of each service for a running server, with advice; read
+`coordinator_health`, `coordinator_deferred` and `coordinator_shed_total`
+on `/metrics`.
 
 So when the coordinator lags or is saturated for more than a moment, or
 `coordinator_expired_total` and `coordinator_shed_total` grow steadily,
