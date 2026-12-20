@@ -1,4 +1,4 @@
-<!-- source: releases.md sha256:4cf75f94b2d0 -->
+<!-- source: releases.md sha256:5ea11a3af764 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -82,8 +82,15 @@ dan di halaman [rilis GitHub](https://github.com/daravel-dev/daravel/releases).
 
 ## Versioning
 
-- API Dart mengikuti SemVer: rilis `1.x` menambah fitur dan memperbaiki bug
-  tanpa merusak kode yang ada; perubahan yang merusak menunggu `2.0`.
+- Daravel tetap di `1.x`; tidak ada rencana `2.0`. Rilis patch (`1.29.1`)
+  hanya memperbaiki bug dan tidak pernah merusak kode yang ada. Perubahan
+  yang merusak API Dart hanya dirilis di rilis minor (`1.30.0`), tidak
+  pernah di patch, dan disertai catatan `Breaking:` di bawah "Upgrading can
+  change what an application sees" pada entri changelog rilis itu,
+  `dart fix` (`fix_data.yaml`) bila perubahannya mekanis, serta deprecation
+  paling sedikit satu rilis minor lebih dulu bila API lama murah untuk
+  dipertahankan. Aplikasi yang baru mengambil rilis minor setelah membaca
+  catatannya dapat memakai `>=1.29.0 <1.30.0` alih-alih `^1.29.0`.
 - Format yang berhadapan dengan Laravel (JSON error dan paginasi, token
   Sanctum, hash bcrypt, payload `Crypt`, tabel bersama) dikunci suite
   konformansi. Format itu hanya berubah agar lebih sesuai dengan Laravel, dan

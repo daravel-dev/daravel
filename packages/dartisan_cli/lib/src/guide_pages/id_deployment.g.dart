@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:36ef5e0f8199 -->
+    r'''<!-- source: deployment.md sha256:08ff42b3115b -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -91,7 +91,7 @@ dart run bin/dartisan.dart doctor --production
 dart run bin/dartisan.dart env:encrypt --env=production
 ```
 
-`dartisan doctor --production` mewajibkan `APP_ENV=production` dan memeriksa keterjangkauan database, kunci aplikasi (`APP_KEY`), hashing password (`HASH_VERIFY`, `BCRYPT_ROUNDS`), proteksi route `/metrics`, dan memastikan driver queue bukan `sync`; lihat [Konfigurasi](configuration.md). Dengan `withSession()` dan `APP_URL` `https`, cookie sesi yang tidak Secure (`SESSION_SECURE_COOKIE` bukan `true`, yang ditulis `dartisan install session` sebagai `false`) adalah peringatan, jadi `doctor --production` gagal sampai `SESSION_SECURE_COOKIE=true`.
+`dartisan doctor --production` mewajibkan `APP_ENV=production` dan memeriksa keterjangkauan database, kunci aplikasi (`APP_KEY`), hashing password (`HASH_VERIFY`, `BCRYPT_ROUNDS`), proteksi route `/metrics`, dan memastikan driver queue bukan `sync`; lihat [Konfigurasi](configuration.md). Dengan `withSession()` dan `APP_URL` `https`, cookie sesi yang tidak Secure (`SESSION_SECURE_COOKIE` bukan `true`, yang ditulis `dartisan install session` sebagai `false`) adalah peringatan, jadi `doctor --production` gagal sampai `SESSION_SECURE_COOKIE=true`. Job yang masih menunggu di queue database hanya catatan, bukan kegagalan, sehingga antrean tidak pernah menghalangi deploy yang akan menghabiskannya.
 
 ---
 
@@ -914,8 +914,14 @@ waktu, dari queue yang disebut `SERVER_EMBED_QUEUES`
 `QUEUE_DEFAULT` bila variabel itu tidak disetel. Pada queue yang menyimpan
 job (`database`, `redis`), job yang dikirim ke queue di luar daftar itu
 (`.onQueue('reports')`) menunggu sampai ada worker yang mengambil job dari
-queue itu, tanpa peringatan apa pun: sebut setiap queue yang dipakai
-aplikasi. Untuk menjalankan beberapa job sekaligus, atau satu worker per
+queue itu: sebut setiap queue yang dipakai aplikasi. Dengan queue database,
+`dartisan doctor` mencatat setiap queue yang job-nya sudah menunggu lebih
+dari lima menit dan menyebut kemungkinan penyebabnya
+(`SERVER_EMBED_QUEUES=default,reports` yang perlu disetel, queue yang
+di-pause, job milik runtime lain, atau worker yang tertinggal); dengan
+`redis` tidak ada catatan. Catatan tidak pernah menggagalkan `doctor
+--production`: deploy atau restart yang dijaganya justru yang menghabiskan
+antrean itu. Untuk menjalankan beberapa job sekaligus, atau satu worker per
 queue, tanamkan Horizon (`serve --embed-worker=horizon`) dengan plan
 supervisor yang menyebut queue-queue itu dan mengizinkan lebih dari satu
 worker secara keseluruhan (`maxProcesses` menentukan jumlah maksimum worker
@@ -1016,7 +1022,8 @@ bundle di samping executable-nya, tetapi memberi peringatan: aplikasi
 membaca `.env`, `storage/`, dan `public/` dari working directory, jadi
 `bin/server` dan `bin/dartisan` harus dijalankan di direktori bundle (unit
 di bawah mengatur `WorkingDirectory`). Dengan `--production`, peringatan itu
-menggagalkan gate.
+menggagalkan gate. Job yang menunggu di queue (`api-queue` berhenti, atau
+tertinggal) hanya catatan di sana: restart sesudahnya tetap berjalan.
 
 `/etc/systemd/system/api.service`:
 
