@@ -13,13 +13,17 @@ match Laravel more closely.
 
 ## Unreleased
 
-A patch: fixes only, and no new public name. `TrustProxiesMiddleware` with every proxy trusted (`trustAll: true`) now takes the client from the `X-Forwarded-For` hop nearest the peer, as Laravel does for `*`; behind more than one proxy, list their addresses or ranges in `proxies` instead to get the client's address. An IPv4 peer that a dual-stack socket shows as `::ffff:10.0.0.1` now matches IPv4 ranges.
-
 ### Added
 
 ### Changed
 
 **Upgrading can change what an application sees:**
+
+### Fixed
+
+## 1.29.2
+
+A patch: fixes only, and no new public name. `TrustProxiesMiddleware` with every proxy trusted (`trustAll: true`) now takes the client from the `X-Forwarded-For` hop nearest the peer, as Laravel does for `*`; behind more than one proxy, list their addresses or ranges in `proxies` instead to get the client's address. An IPv4 peer that a dual-stack socket shows as `::ffff:10.0.0.1` now matches IPv4 ranges.
 
 ### Fixed
 

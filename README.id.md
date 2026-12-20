@@ -91,7 +91,7 @@ dipasang.
 | **Berdampingan dengan Laravel** | Asli | **Paritas wire dan database yang terkunci (Sanctum, `$2y$`, `Crypt`, tabel queue)** | Ditulis ulang sendiri |
 
 > **Status.** Daravel stabil sejak `1.0.0`; rilis saat ini adalah
-> `<!-- release -->1.29.1<!-- /release -->`, dipublikasikan di
+> `<!-- release -->1.29.2<!-- /release -->`, dipublikasikan di
 > [pub.dev](https://pub.dev/packages/daravel) oleh publisher terverifikasi
 > `framework.daravel.dev`. API Dart mengikuti SemVer di lini `1.x`; format yang berhadapan
 > dengan Laravel dikunci oleh suite konformansi.
@@ -745,7 +745,7 @@ created lib/app/http/resources/post_resource.dart
 | Tahap | Cakupan | Status |
 | :-- | :-- | :-- |
 | **0 & 1** | Fondasi inti, pengerasan HTTP, router radix, validasi, query builder & ORM SQLite/PostgreSQL/MySQL, migrasi/factory, auth Sanctum/JWT/Gate, supervisor multi-isolate & coordinator, event/queue/scheduler, OpenAPI 3.1, generator CLI, suite konformansi & keamanan → **1.0.0** | ✅ selesai |
-| **1.x** | Lokalisasi, feature flag, SSE & WebSocket, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (full-text search), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.29.1<!-- /release -->** | ✅ selesai |
+| **1.x** | Lokalisasi, feature flag, SSE & WebSocket, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (full-text search), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.29.2<!-- /release -->** | ✅ selesai |
 | **1.28** | Dirilis di `1.28.0`: kolom, relasi, dan request bertipe (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` dan `request:sync`, `Mw.*`, `Routes.*` dan `names:sync`), vector rerank SIMD di Scout, `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor queue berbasis isolate & dashboard), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & client Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung) | ✅ selesai |
 | **1.29** | Dirilis di `1.29.0`: load shedding aktif secara default di produksi dan `HTTP_MAX_CONCURRENCY`, graceful shutdown yang menunggu request yang sedang berjalan, group middleware `api` yang terdaftar di setiap route API dan group `web` di setiap route web kecuali ada route web yang sudah menjalankan salah satu middleware-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 dan temporary URL di media library, client MySQL dan MariaDB disertakan di dalam `daravel_mysql`, Zstandard di `daravel_teobiefy`, EdDSA lewat `libcrypto` sistem di Linux, dan JSON yang ditulis langsung sebagai byte UTF-8 (`paginateJson`, `streamJson`) | ✅ selesai |
 | **DX & Tooling** | Codegen `part` bebas boilerplate (`*.daravel.dart`) agar file model/request tetap bersih, *primary constructors* di stub, migrasi otomatis `fix_data.yaml`, serta `dartisan` & launcher MCP ber-cache yang menyala di bawah satu detik | direncanakan |

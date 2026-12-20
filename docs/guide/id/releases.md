@@ -1,4 +1,4 @@
-<!-- source: releases.md sha256:4cf75f94b2d0 -->
+<!-- source: releases.md sha256:f56660b4ab92 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -10,6 +10,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.29.2` | TrustProxiesMiddleware dengan trustAll mengambil klien dari hop terdekat ke peer; peer IPv4-mapped cocok dengan rentang IPv4 |
 | `1.29.1` | Timer provider yang melempar error setelah boot tidak lagi mengakhiri worker; paket yang di-pin ke versi eksak tetap di-pin oleh dartisan upgrade; catatan panduan tentang queue yang diambil embedded queue worker dan mcp:serve di Windows |
 | `1.29.0` | Daravel 1.29.0. Load shedding aktif secara default di produksi, stop yang menunggu request yang sedang berjalan dan menghentikan embedded worker dalam satu SHUTDOWN_TIMEOUT, batas handler per worker saat pool database sibuk, group middleware api dan web di route file-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 di media library, dan EdDSA lewat libcrypto di Linux |
 | `1.29.0-rc.4` | Kandidat rilis keempat 1.29.0. Route web yang menjalankan middleware grup web sendiri kembali memilih per grup route, embedded worker berhenti dalam satu SHUTDOWN_TIMEOUT, sinyal stop saat start tidak menyisakan server yang melayani, dartisan upgrade mengatur semua paket Daravel dan menyebut apa yang perlu dicek |
