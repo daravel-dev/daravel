@@ -474,8 +474,9 @@ void main() {
 
   // A client that sends on after this side closed, or after it was closed
   // as a slow client: what is read from then on is bounded (4 MiB, about
-  // what can be in flight), then the socket is destroyed, instead of being
-  // read and parsed at the client's rate for the whole grace.
+  // what can be in flight), then reading stops until the grace ends the
+  // socket, instead of it being read and parsed at the client's rate for
+  // the whole grace.
   for (final (name, path, drains) in [
     ('the server closed', '/close-on-first', true),
     ('it was closed as a slow client', '/overflow-on-first', false),
@@ -648,10 +649,11 @@ void main() {
         'closing x past the bound ($name): the client gets what was '
         'queued and the close, as on main; reading stops, no reset',
         () async {
-          // A grace longer than the wait below: the connection stays until
-          // the guard was seen to stop at the bound.
+          // A grace longer than the client's pause below: the connection
+          // stays until it reads again (and the guard was seen to stop at
+          // the bound).
           final (app, engine) = await serve(
-            closeGrace: waitFirst ? longGrace : null,
+            closeGrace: paused ? longGrace : null,
           );
           try {
             final client = await RawWsClient.connect(
@@ -661,35 +663,65 @@ void main() {
             if (paused) {
               client.pauseReading();
             }
+            var reading = !paused;
+            void read() {
+              if (!reading) {
+                reading = true;
+                client.resumeReading();
+              }
+            }
+
             final before = readSinceDone();
             client.send(0x1, utf8.encode('go'));
+            // What the server queued waits for a client that does not read
+            // only within the graces (the guard's, long here, and the 5 s a
+            // close gives queued frames): halfway the client reads again,
+            // whatever it is still sending (on a loaded runner the 5 MiB
+            // below can take seconds, and the queue was dropped).
+            final readBy = Timer(const Duration(milliseconds: 2500), read);
             if (waitFirst) {
               await Future<void>.delayed(const Duration(milliseconds: 200));
             }
             // 5 MiB in fragments, under the message limit: past the bound.
-            await sendFragmented(client, 80);
-            if (paused) {
-              client.resumeReading();
-            }
-            final (bytes, close) = await drain(client);
-            expect(bytes, 12 * (64 << 10), reason: 'everything queued');
-            expect(close, 1000);
+            final sent = await sendFragmented(client, 80);
             if (waitFirst) {
               // Sent once the close is queued, all of it is counted: the
               // server reads on (the session's end does not stop it, only
               // the grace does) to the bound, and no further.
               await untilRead(before, bound);
               expect(readSinceDone() - before, bound);
-              await Future<void>.delayed(const Duration(milliseconds: 300));
+              // Still sending once the server stopped there (with smaller
+              // buffers than Linux's what is past the bound is still in
+              // flight then, the last flush given up), the client reads
+              // only after: what was queued, and the close, still reach
+              // it; nothing past the bound resets the connection while
+              // they wait in the server's send buffer.
+              for (var i = 0; sent == 80 && i < 2; i++) {
+                try {
+                  client.send(0x2, Uint8List(1 << 10));
+                  await client.socket.flush().timeout(
+                    const Duration(milliseconds: 500),
+                  );
+                } on Object {
+                  break; // Held back: what was sent stays in flight.
+                }
+                await Future<void>.delayed(const Duration(milliseconds: 150));
+              }
               expect(readSinceDone() - before, bound);
-            } else {
+            }
+            read();
+            readBy.cancel();
+            final (bytes, close) = await drain(client);
+            expect(bytes, 12 * (64 << 10), reason: 'everything queued');
+            expect(close, 1000);
+            if (!waitFirst) {
               // Sent at once with `go`, the first read (4 MiB at once on
               // Linux) may hold most of it before the server starts
               // closing, not counted: only the upper bound holds.
               expect(readSinceDone() - before, lessThanOrEqualTo(bound));
             }
             client.socket.destroy();
-            if (waitFirst) {
+            if (paused) {
               expect(await longGraceLeft(), 0);
             }
           } finally {

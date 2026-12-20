@@ -1300,7 +1300,11 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
   /// frame included, still goes out; the socket then ends with the graces,
   /// at most 11 seconds after the server's close (the WebSocket's close
   /// gives up after 10 seconds, then the guard's 1 second). Once the
-  /// session ended, nothing is left to send: the socket is destroyed.
+  /// session ended reading stops as well, not destroying the socket: the
+  /// close frame handed to the system may not have reached a client that
+  /// reads slowly, and a socket destroyed with unread bytes is reset,
+  /// which drops what it still had to send. The grace the end of the
+  /// session started destroys it.
   int _readSinceDone = 0;
 
   /// Reading was stopped at the bound ([_overBound]).
@@ -1343,14 +1347,11 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
     }
   }
 
-  /// Past the bound of [_readSinceDone]: once the session ended the socket
-  /// is destroyed; before (closing, a violation) reading stops, a pause of
-  /// its own which no resume from the WebSocket undoes.
+  /// Past the bound of [_readSinceDone]: reading stops, a pause of its own
+  /// which no resume from the WebSocket undoes, whether this side closes,
+  /// the client broke the protocol or the session ended; the grace ends
+  /// the socket.
   void _overBound() {
-    if (_sessionOver) {
-      destroy();
-      return;
-    }
     if (!_stoppedAtBound) {
       _stoppedAtBound = true;
       _reading?.pause();
@@ -1561,8 +1562,8 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
   bool _readerGone = false;
 
   /// The session ended ([_sessionEnded]): what arrives is read and
-  /// dropped until the client goes or closes, then the socket is
-  /// destroyed.
+  /// dropped (within the bound of [_readSinceDone]) until the client goes
+  /// or closes, then the socket is destroyed.
   bool _sessionOver = false;
 
   /// The session ended (its WebSocket's `done`): nothing reads what
