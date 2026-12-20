@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:a78bbdf9fcb2 -->
+<!-- source: orm.md sha256:d2ccad755e5e -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -61,7 +61,12 @@ dibulatkan half up tanpa melewati double. `Cast.decimal` membaca `double`.
 `Cast.json` menyimpan map atau list sebagai JSON, membiarkan string yang
 berupa teks JSON apa adanya (`'[1,2]'`), dan menyimpan string lain sebagai
 string JSON (`'hello'` menjadi `"hello"`, seperti Laravel menyimpan setiap
-string), sehingga terbaca kembali. `accessors:` dan `mutators:` menggantikan method atribut dari Laravel, dan
+string), sehingga terbaca kembali. Laravel meng-encode setiap string,
+teks JSON juga; Daravel membiarkan teks JSON agar kolom yang dibaca mentah
+bisa di-set kembali. Karena itu teks yang berupa JSON dibaca sebagai JSON,
+skalar juga: `'123'`, `'true'`, `'null'`, dan `'"x"'` terbaca kembali
+sebagai `123`, `true`, `null`, dan `x`. String dari pengguna yang harus
+tetap string di-encode dulu: `jsonEncode(value)`. `accessors:` dan `mutators:` menggantikan method atribut dari Laravel, dan
 `dartisan model:sync` menulis getter dan setter bertipe dari tabel, sehingga
 `user.email` adalah `String` yang dicek compiler. Tipenya mengikuti database:
 di PostgreSQL kolom `timestamp` adalah `DateTime`, sedangkan di SQLite dan
@@ -588,9 +593,13 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   nama tabel model, atau sebagai path JSON ke dalamnya), melempar error;
   SQL lain yang mencapainya, seperti `rowid` di SQLite, tidak terlihat.
   Model menambahkan jumlahnya ke nilai yang dipegangnya seperti PHP: angka,
-  atau teks yang berupa angka (`"5"` menjadi `6`, dan `Cast.decimalString`
-  seperti `"1.50"` juga ditambah); teks lain, termasuk heksadesimal dan
-  `NaN`, melempar `ArgumentError` sebelum apa pun ditulis.
+  atau teks yang berupa angka, dengan hanya spasi putih PHP di sekitarnya
+  (`"5"` menjadi `6`, `" 1e3"` menjadi `1001.0`). Nilai `Cast.decimalString`
+  ditambah secara tepat, tanpa double, lalu dibulatkan half up pada jumlah
+  digit cast (`"1.50"` ditambah `0.005` menjadi `"1.51"`). Teks lain
+  melempar `ArgumentError` sebelum apa pun ditulis: heksadesimal, `NaN`,
+  `1_000`, spasi no-break di sekitar digit, dan teks yang hanya diawali
+  angka (`"5abc"`, yang di PHP ditambah dengan peringatan).
 
 ## Padanan Laravel
 

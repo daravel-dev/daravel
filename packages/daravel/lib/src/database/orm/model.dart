@@ -782,19 +782,11 @@ abstract base class Model implements JsonSerializable, Responsable {
     try {
       // Read before the map is made writable: a cast or accessor that
       // reads [attributes] must not see it change afterwards.
-      final current = _attributes.containsKey(column)
-          ? _incrementable(column)
-          : null;
-      if (current == null) {
+      final next = _incremented(column, amount);
+      if (next == null) {
         // Nothing held to convert: the model takes the amount as is.
         _writableAttributes[column] = amount;
       } else {
-        // An int stays an int when the sum is whole (a double sum stays a
-        // double: int + double is a double in Dart).
-        var next = current + amount;
-        if (current is int && next is double && next == next.truncate()) {
-          next = next.toInt();
-        }
         setAttr(column, next);
       }
       given.forEach(setAttr);
@@ -856,33 +848,128 @@ abstract base class Model implements JsonSerializable, Responsable {
     return affected;
   }
 
-  /// [column] as [increment] adds to it: a number, or text PHP takes for
-  /// one (`"5"`, `" 1.5 "`, the `"1.50"` of a [Cast.decimalString]), as
-  /// `$model->hits + 1` does in Laravel.
-  num? _incrementable(String column) {
+  /// [column] once [increment] added [amount], or null when the model
+  /// holds no value for it (the model then takes [amount] as it is).
+  ///
+  /// The value is a number, or text PHP takes for one, as
+  /// `$model->hits + 1` adds to it in Laravel: digits with an optional
+  /// sign, fraction and exponent, with only PHP's white space (space, tab,
+  /// line breaks, vertical tab, form feed) around them; `"5"` gives the
+  /// integer 6. Other text throws an [ArgumentError], also text that only
+  /// starts as a number (`"5abc"`, which PHP adds to with a warning), and
+  /// hexadecimal, `NaN` and `Infinity`, which Dart's parsers would take.
+  /// A [Cast.decimalString] value is added to exactly, digit for digit,
+  /// and rounded at the cast's places as the cast rounds what is set.
+  Object? _incremented(String column, num amount) {
+    if (!_attributes.containsKey(column)) {
+      return null;
+    }
     final value = getAttr<Object?>(column);
-    if (value == null || value is num) {
-      return value as num?;
+    if (value == null) {
+      return null;
     }
-    if (value is String) {
-      final text = value.trim();
-      if (_numericText.hasMatch(text)) {
-        return int.tryParse(text) ?? double.parse(text);
-      }
+    final String? text = switch (value) {
+      num() => null,
+      final String raw => _phpTrim(raw),
+      _ => throw _notANumber(column, value),
+    };
+    if (text != null && !_numericText.hasMatch(text)) {
+      throw _notANumber(column, value);
     }
-    throw ArgumentError.value(
-      value,
-      column,
-      'increment() of a value that is not a number',
-    );
+    final cast = modelDefinition.casts[column];
+    if (cast is DecimalStringCast && text != null) {
+      return cast.set(_decimalSum(text, amount));
+    }
+    final current = text == null
+        ? value as num
+        : int.tryParse(text) ?? double.parse(text);
+    // An int stays an int when the sum is whole (a double sum stays a
+    // double: int + double is a double in Dart).
+    final next = current + amount;
+    return current is int && next is double && next == next.truncate()
+        ? next.toInt()
+        : next;
   }
 
+  static ArgumentError _notANumber(String column, Object value) =>
+      ArgumentError.value(
+        value,
+        column,
+        'increment() of a value that is not a number',
+      );
+
   /// PHP's numeric string, without the white space around it: digits with
-  /// an optional sign, fraction and exponent (not hexadecimal, `NaN` or
-  /// `Infinity`, which Dart's parsers would take).
+  /// an optional sign, fraction and exponent.
   static final RegExp _numericText = RegExp(
     r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$',
   );
+
+  /// [text] without the white space PHP allows around a numeric string:
+  /// " \t\n\r\v\f", and no other (not a no-break space, which Dart's
+  /// `trim()` removes).
+  static String _phpTrim(String text) {
+    bool space(int unit) => unit == 0x20 || (unit >= 0x09 && unit <= 0x0D);
+    var start = 0;
+    var end = text.length;
+    while (start < end && space(text.codeUnitAt(start))) {
+      start++;
+    }
+    while (end > start && space(text.codeUnitAt(end - 1))) {
+      end--;
+    }
+    return text.substring(start, end);
+  }
+
+  /// [text] (PHP's numeric string) plus [amount], as exact decimal text.
+  static String _decimalSum(String text, num amount) {
+    final (a, aScale) = _scaled(text);
+    final (b, bScale) = _scaled(_plainDecimal(amount));
+    final scale = aScale > bScale ? aScale : bScale;
+    final ten = BigInt.from(10);
+    final sum = a * ten.pow(scale - aScale) + b * ten.pow(scale - bScale);
+    final digits = sum.abs().toString().padLeft(scale + 1, '0');
+    final sign = sum.isNegative ? '-' : '';
+    return scale == 0
+        ? '$sign$digits'
+        : '$sign${digits.substring(0, digits.length - scale)}.'
+              '${digits.substring(digits.length - scale)}';
+  }
+
+  /// Decimal text (with an optional exponent) as an integer and the
+  /// number of its digits after the point.
+  static (BigInt, int) _scaled(String text) {
+    final match = _decimalText.firstMatch(text)!;
+    var whole = match[2]!;
+    var fraction = match[3] ?? '';
+    var exponent = int.parse(match[4] ?? '0');
+    // Moves the point by the exponent.
+    while (exponent > 0) {
+      whole += fraction.isEmpty ? '0' : fraction[0];
+      fraction = fraction.isEmpty ? '' : fraction.substring(1);
+      exponent--;
+    }
+    while (exponent < 0) {
+      fraction = (whole.isEmpty ? '0' : whole[whole.length - 1]) + fraction;
+      whole = whole.isEmpty ? '' : whole.substring(0, whole.length - 1);
+      exponent++;
+    }
+    final digits = '$whole$fraction';
+    final value = BigInt.parse(digits.isEmpty ? '0' : digits);
+    return (match[1] == '-' ? -value : value, fraction.length);
+  }
+
+  static final RegExp _decimalText = RegExp(
+    r'^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$',
+  );
+
+  /// [amount] as decimal text: the shortest text that reads back as it,
+  /// an exponent included (`1e-7`), which [_scaled] reads.
+  static String _plainDecimal(num amount) {
+    if (!amount.isFinite) {
+      throw ArgumentError.value(amount, 'amount', 'not a finite number');
+    }
+    return '$amount';
+  }
 
   /// [increment] on a model that does not exist: by its current key, with
   /// no event, and the model takes the values.
@@ -894,6 +981,8 @@ abstract base class Model implements JsonSerializable, Responsable {
     // As given: what the caller's map holds once the write is awaited may
     // differ from what was written.
     final given = Map<String, Object?>.of(extra);
+    // Read before the write: a value that is not a number writes nothing.
+    final next = _incremented(column, amount) ?? amount;
     final affected = await _query().whereKey(key).builder.increment(
       column,
       amount,
@@ -908,8 +997,7 @@ abstract base class Model implements JsonSerializable, Responsable {
               },
       },
     );
-    final current = getAttr<num?>(column) ?? 0;
-    _writableAttributes[column] = current + amount;
+    _writableAttributes[column] = next;
     given.forEach(setAttr);
     syncOriginal();
     return affected;
