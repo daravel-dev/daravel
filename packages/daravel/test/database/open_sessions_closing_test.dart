@@ -2,6 +2,7 @@
 // connection closeAll is still closing (a pool waits for a connection in a
 // transaction): killed then, the worker's sessions must still be known.
 import 'dart:async';
+import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -9,7 +10,7 @@ import 'package:test/test.dart';
 /// A connection with server session [id] from [connect] to the end of
 /// [close], which waits for [release].
 final class _Driver implements SessionTerminatingDriver {
-  _Driver(this.name, this.id);
+  _Driver(this.name, this.id, [this.dialect = SqlDialect.postgres]);
 
   @override
   final String name;
@@ -22,7 +23,7 @@ final class _Driver implements SessionTerminatingDriver {
   bool get isConnected => _open;
 
   @override
-  SqlDialect get dialect => SqlDialect.postgres;
+  final SqlDialect dialect;
 
   @override
   Future<void> connect() async => _open = true;
@@ -76,9 +77,14 @@ void main() {
           'a': ConnectionConfig(driver: 'fake', database: 'app'),
           'b': ConnectionConfig(driver: 'fake', database: 'app'),
           'lite': ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+          'slowlite': ConnectionConfig(driver: 'slowlite', database: 'a.db'),
         },
       ),
-      drivers: {'fake': (name, _) => drivers[name] = _Driver(name, 'id-$name')},
+      drivers: {
+        'fake': (name, _) => drivers[name] = _Driver(name, 'id-$name'),
+        'slowlite': (name, _) =>
+            drivers[name] = _Driver(name, 'id-$name', SqlDialect.sqlite),
+      },
     );
   });
 
@@ -132,6 +138,52 @@ void main() {
       'name', () async {
     expect(await db.terminateSession('b', '42'), isTrue);
     expect(drivers['b']!.terminated, ['42']);
+  });
+
+  test('openSqliteFiles lists the open SQLite connections on a file, '
+      'not those in memory nor those not opened', () async {
+    final file =
+        '${Directory.systemTemp.path}${Platform.pathSeparator}'
+        'daravel_open_sqlite_$pid.sqlite';
+    final files = DatabaseManager(
+      DatabaseConfig(
+        defaultConnection: 'file',
+        connections: {
+          'file': ConnectionConfig(driver: 'sqlite', database: file),
+          'other': ConnectionConfig(driver: 'sqlite', database: file),
+          'memory': ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+        },
+      ),
+    );
+    addTearDown(() async {
+      await files.closeAll();
+      for (final suffix in ['', '-wal', '-shm']) {
+        final leftover = File('$file$suffix');
+        if (leftover.existsSync()) {
+          leftover.deleteSync();
+        }
+      }
+    });
+    expect(files.openSqliteFiles(), isEmpty);
+    await files.connection('file');
+    await files.connection('memory');
+    expect(files.openSqliteFiles(), ['file']);
+    await files.closeAll();
+    expect(files.openSqliteFiles(), isEmpty);
+  });
+
+  test('a SQLite file connection closeAll is still closing stays in '
+      'openSqliteFiles', () async {
+    await db.connection('slowlite');
+    await db.connection('a');
+    drivers['a']!.release.complete();
+    expect(db.openSqliteFiles(), ['slowlite'], reason: 'a is not SQLite');
+    final closing = db.closeAll(timeout: const Duration(seconds: 5));
+    await Future<void>.delayed(Duration.zero);
+    expect(db.openSqliteFiles(), ['slowlite']);
+    drivers['slowlite']!.release.complete();
+    await closing;
+    expect(db.openSqliteFiles(), isEmpty);
   });
 
   test(

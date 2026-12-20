@@ -113,6 +113,22 @@ final class DatabaseManager {
     return sessions;
   }
 
+  /// The names of the open connections on a SQLite file (not `:memory:`),
+  /// also one [closeAll] is still closing. Nothing can end them from
+  /// elsewhere: a worker isolate killed while it holds one keeps the
+  /// file's lock until the process exits (#207).
+  List<String> openSqliteFiles() {
+    bool onFile(String name, DatabaseDriver driver) =>
+        driver.dialect == SqlDialect.sqlite &&
+        config.connections[name]?.database != ':memory:';
+    return <String>{
+      for (final MapEntry(key: name, value: driver) in _connections.entries)
+        if (onFile(name, driver)) name,
+      for (final driver in _closing)
+        if (onFile(driver.name, driver)) driver.name,
+    }.toList();
+  }
+
   /// The drivers [closeAll] is closing, or left behind (their close timed
   /// out or failed): their sessions may still be open ([openSessions]).
   final Set<DatabaseDriver> _closing = <DatabaseDriver>{};

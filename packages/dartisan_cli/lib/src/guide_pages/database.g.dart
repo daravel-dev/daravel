@@ -1364,8 +1364,9 @@ restart or at the stop ran past `SHUTDOWN_TIMEOUT`) or a worker crashes, the
 main isolate ends those sessions from a connection of its own, opened then
 from the application's configuration. A connection opened less than a
 report before the kill is not known, and a SQLite file's lock is released
-only by a restart of the process, so `DB_IDLE_TRANSACTION_TIMEOUT` stays
-useful as a safety net. A `Supervisor` you build yourself does this when
+only by a restart of the process (the supervisor logs a warning naming the
+connection), so `DB_IDLE_TRANSACTION_TIMEOUT` stays useful as a safety
+net. A `Supervisor` you build yourself does this when
 given `terminateSession` (`DatabaseManager.terminateSession`); without it,
 it logs a warning.
 

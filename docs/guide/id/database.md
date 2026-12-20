@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:a42652b488a6 -->
+<!-- source: database.md sha256:ef362b400c60 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -1418,8 +1418,9 @@ rolling restart atau saat berhenti melewati `SHUTDOWN_TIMEOUT`) atau worker
 crash, isolate utama mengakhiri sesi-sesi itu dari koneksinya sendiri, yang
 dibuka saat itu dari konfigurasi aplikasi. Koneksi yang dibuka kurang dari
 satu laporan sebelum worker dibunuh tidak diketahui, dan lock file SQLite
-hanya lepas saat proses di-restart, jadi `DB_IDLE_TRANSACTION_TIMEOUT` tetap
-berguna sebagai jaring pengaman. `Supervisor` yang Anda buat sendiri
+hanya lepas saat proses di-restart (supervisor mencatat peringatan yang
+menyebut koneksinya), jadi `DB_IDLE_TRANSACTION_TIMEOUT` tetap berguna
+sebagai jaring pengaman. `Supervisor` yang Anda buat sendiri
 melakukannya jika diberi `terminateSession`
 (`DatabaseManager.terminateSession`); tanpanya, ia mencatat peringatan.
 

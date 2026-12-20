@@ -108,8 +108,14 @@ final class WorkerReady {
 /// stay open, and its sessions keep their transactions and locks, for as
 /// long as the process lives (#207).
 final class WorkerSessions {
-  /// Worker [index], spawned as [generation], holds [sessions].
-  const WorkerSessions(this.index, this.generation, this.sessions);
+  /// Worker [index], spawned as [generation], holds [sessions] and the
+  /// SQLite files of the connections [sqliteFiles].
+  const WorkerSessions(
+    this.index,
+    this.generation,
+    this.sessions, {
+    this.sqliteFiles = const [],
+  });
 
   /// The worker's index.
   final int index;
@@ -120,6 +126,11 @@ final class WorkerSessions {
 
   /// Session ids by connection name.
   final Map<String, List<String>> sessions;
+
+  /// The connections open on a SQLite file
+  /// ([DatabaseManager.openSqliteFiles]): nothing ends them, so a kill
+  /// leaves their lock until the process exits, with a warning.
+  final List<String> sqliteFiles;
 }
 
 /// Sent by a worker that failed to boot or bind.
@@ -195,8 +206,8 @@ final class _Worker {
   /// Counts its spawns ([WorkerSessions.generation]).
   int generation = 0;
 
-  /// The server sessions it last reported ([WorkerSessions]).
-  Map<String, List<String>> sessions = const {};
+  /// Its last report of the sessions and SQLite files it holds.
+  WorkerSessions? report;
   bool restarting = false;
 
   /// Completes when the isolate exits ([Supervisor.rollingRestart]).
@@ -365,7 +376,7 @@ final class Supervisor {
     _ready[worker.index] = ready;
     worker.drained = false;
     worker.restarting = false;
-    worker.sessions = const {};
+    worker.report = null;
     worker.killed = false;
     final generation = ++worker.generation;
     final exitPort = ReceivePort();
@@ -508,7 +519,7 @@ final class Supervisor {
       case WorkerSessions():
         final worker = workerAt(message.index);
         if (worker != null && worker.generation == message.generation) {
-          worker.sessions = message.sessions;
+          worker.report = message;
         }
       case WorkerRestarting():
         workerAt(message.index)?.restarting = true;
@@ -798,8 +809,19 @@ final class Supervisor {
   /// Ends the sessions [worker] last reported ([terminateSession]), once:
   /// it is dead or killed ([why]), and its sockets stay open.
   Future<void> _endSessions(_Worker worker, String why) async {
-    final sessions = worker.sessions;
-    worker.sessions = const {};
+    final report = worker.report;
+    worker.report = null;
+    if (report == null) {
+      return;
+    }
+    final WorkerSessions(:sessions, :sqliteFiles) = report;
+    if (sqliteFiles.isNotEmpty) {
+      logger.warning(
+        'Worker ${worker.index} $why with the SQLite file of connection '
+        '${sqliteFiles.join(', ')} open: its lock is released only by a '
+        'restart of the process.',
+      );
+    }
     if (sessions.isEmpty) {
       return;
     }
@@ -963,22 +985,32 @@ final class Supervisor {
   /// from its boot on ([WorkerSessions]); the database manager is read
   /// once made, never made for this.
   static Timer _reportSessions(Application app, _WorkerSpawn spawn) {
-    var last = const <String, List<String>>{};
+    var lastSessions = const <String, List<String>>{};
+    var lastFiles = const <String>[];
     return Timer.periodic(sessionReportInterval, (_) {
       final Map<String, List<String>> sessions;
+      final List<String> sqliteFiles;
       try {
-        sessions =
-            app.container.resolved<DatabaseManager>()?.openSessions() ??
-            const {};
+        final db = app.container.resolved<DatabaseManager>();
+        sessions = db?.openSessions() ?? const {};
+        sqliteFiles = db?.openSqliteFiles() ?? const [];
       } on Object {
         return;
       }
-      if (const DeepCollectionEquality().equals(sessions, last)) {
+      const equality = DeepCollectionEquality();
+      if (equality.equals(sessions, lastSessions) &&
+          equality.equals(sqliteFiles, lastFiles)) {
         return;
       }
-      last = sessions;
+      lastSessions = sessions;
+      lastFiles = sqliteFiles;
       spawn.supervisor.send(
-        WorkerSessions(spawn.index, spawn.generation, sessions),
+        WorkerSessions(
+          spawn.index,
+          spawn.generation,
+          sessions,
+          sqliteFiles: sqliteFiles,
+        ),
       );
     });
   }

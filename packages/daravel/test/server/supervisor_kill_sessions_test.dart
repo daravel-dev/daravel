@@ -95,9 +95,18 @@ final class _HeldDriver implements SessionTerminatingDriver {
       body(this);
 }
 
+/// A SQLite file: only a restart of the process releases its lock.
+final String liteFile =
+    '${Directory.systemTemp.path}${Platform.pathSeparator}'
+    'daravel_kill_sessions_$pid.sqlite';
+
 DatabaseConfig _databases(Env _) => DatabaseConfig(
   defaultConnection: 'held',
-  connections: {'held': ConnectionConfig(driver: 'held', database: 'app')},
+  connections: {
+    'held': ConnectionConfig(driver: 'held', database: 'app'),
+    'lite': ConnectionConfig(driver: 'sqlite', database: liteFile),
+    'memory': ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+  },
 );
 
 /// Opens the connection while it boots, then never finishes booting.
@@ -131,6 +140,18 @@ ApplicationBuilder _base() =>
               await Completer<void>().future;
               return 'never';
             })
+            // Opens the SQLite file and an in-memory database, and never
+            // answers.
+            ..get('/lite', (_) async {
+              final db = App.make<DatabaseManager>();
+              await db.connection('lite');
+              await db.connection('memory');
+              // Held, so the drain times out and the worker is killed.
+              await db.connection();
+              _HeldDriver.current!.hold();
+              await Completer<void>().future;
+              return 'never';
+            })
             // The isolate dies, holding nothing.
             ..get('/die', (_) async {
               Isolate.current.kill(priority: Isolate.immediate);
@@ -158,6 +179,18 @@ Application servedApp() => _base()
       return null;
     })
     .create();
+
+/// Opens the SQLite file while it boots, then never finishes booting.
+final class _HangingLiteBoot extends ServiceProvider {
+  @override
+  Future<void> boot(Container container) async {
+    await container.make<DatabaseManager>().connection('lite');
+    await Completer<void>().future;
+  }
+}
+
+Application hangingLiteApp() =>
+    _base().withProviders([_HangingLiteBoot()]).create();
 
 Application hangingApp() => _base().withProviders([_HangingBoot()]).create();
 
@@ -258,6 +291,11 @@ void main() {
         'Worker 0 killed after its drain timed out: ended 1 of its 1 '
         'database session(s).',
       ),
+    );
+    expect(
+      log.records.map((r) => r.message),
+      isNot(contains(contains('SQLite'))),
+      reason: 'no SQLite connection was open',
     );
 
     // Its replacement drains in time and ends on its own: what it still
@@ -372,6 +410,67 @@ void main() {
         ),
       ),
     );
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a worker killed with a SQLite file open is named in a warning: '
+      'only a restart releases the file lock', () async {
+    addTearDown(() {
+      for (final suffix in ['', '-wal', '-shm']) {
+        final file = File('$liteFile$suffix');
+        if (file.existsSync()) {
+          file.deleteSync();
+        }
+      }
+    });
+    final supervisor = makeSupervisor();
+    await supervisor.start();
+    request('/lite');
+    await reported();
+    await supervisor.rollingRestart();
+    await until(
+      () => log.records.any((r) => r.message.contains('SQLite')),
+      'the warning',
+    );
+    expect(
+      log.records
+          .where((r) => r.level == LogLevel.warning)
+          .map((r) => r.message),
+      contains(
+        'Worker 0 killed after its drain timed out with the SQLite file of '
+        'connection lite open: its lock is released only by a restart of '
+        'the process.',
+      ),
+    );
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a worker killed before it was ready with only a SQLite file open '
+      'is named in a warning', () async {
+    addTearDown(() {
+      for (final suffix in ['', '-wal', '-shm']) {
+        final file = File('$liteFile$suffix');
+        if (file.existsSync()) {
+          file.deleteSync();
+        }
+      }
+    });
+    final supervisor = makeSupervisor(
+      factory: hangingLiteApp,
+      readyTimeout: const Duration(seconds: 3),
+    );
+    await expectLater(supervisor.start(), throwsA(anything));
+    await until(
+      () => log.records.any((r) => r.message.contains('SQLite')),
+      'the warning',
+    );
+    expect(
+      log.records.map((r) => r.message),
+      contains(
+        'Worker 0 killed before it was ready with the SQLite file of '
+        'connection lite open: its lock is released only by a restart of '
+        'the process.',
+      ),
+    );
+    expect(ended, isEmpty);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
   test('without terminateSession a killed worker\'s sessions are named in a '
