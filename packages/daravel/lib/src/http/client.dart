@@ -545,14 +545,37 @@ final class HttpClientFactory {
     StreamSubscription<List<int>>? subscription;
     late final StreamController<List<int>> body;
     final failed = Completer<Never>();
+    var closed = false;
+
+    // Stops reading the body and closes the connection. Once the response
+    // has come, aborting the request no longer does: a body being read is
+    // cancelled, and one never read (a sink that failed or stalled before
+    // reading) has its socket closed under the client.
+    void closeConnection() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      final listened = subscription;
+      if (listened == null) {
+        unawaited(
+          incoming.detachSocket().then<void>(
+            (socket) => socket.destroy(),
+            onError: (Object _) {},
+          ),
+        );
+      } else {
+        unawaited(listened.cancel().catchError((Object _) {}));
+      }
+      outgoing.abort();
+    }
 
     void fail(Object error) {
       if (fromNetwork != null || body.isClosed) {
         return;
       }
       fromNetwork = error;
-      unawaited(subscription?.cancel().catchError((Object _) {}));
-      outgoing.abort();
+      closeConnection();
       body
         ..addError(error)
         ..close();
@@ -599,6 +622,7 @@ final class HttpClientFactory {
             .timeout(_sinkCleanup, onTimeout: () {});
         Error.throwWithStackTrace(fromNetwork!, stackTrace);
       }
+      closeConnection();
       throw _SinkError(error, stackTrace);
     } finally {
       timer.cancel();

@@ -1,4 +1,4 @@
-<!-- source: http-client.md sha256:3272e59c013e -->
+<!-- source: http-client.md sha256:96e4928017e1 -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
@@ -128,16 +128,17 @@ response.header('content-type');
 ```
 
 - `body` response kosong dan `bytesWritten` adalah ukuran yang ditulis.
-- Hanya body 2xx yang ditulis. Response yang gagal dibaca seperti biasa dan
-  tetap punya `body`, untuk `throwIfFailed` atau pesan error, dan file yang
-  sudah ada di path itu tetap disimpan.
+- Setiap body 2xx ditulis, jadi `204` atau request `HEAD` menulis file
+  kosong. Hanya body 2xx yang ditulis: response yang gagal dibaca seperti
+  biasa dan tetap punya `body`, untuk `throwIfFailed` atau pesan error, dan
+  file yang sudah ada di path itu tetap disimpan.
 - `timeout` dan `maxResponseSize` mencakup unduhan. Naikkan
   `maxResponseSize` (default 32 MiB) atau beri `null` untuk file yang lebih
   besar. Bila salah satunya habis, koneksi ditutup dan tidak ada yang
   disimpan: `sinkToFile` menulis ke file sementara di samping target lalu
   mengganti namanya setelah selesai, dan disk local melakukan hal yang sama.
 - Error dari disk atau file, misalnya `FileSystemException`, dilempar apa
-  adanya, bukan sebagai `ConnectionException`.
+  adanya, bukan sebagai `ConnectionException`, dan koneksi ditutup.
 - Dengan `retry`, hanya percobaan yang berhasil yang ditulis.
 
 ## Testing

@@ -126,16 +126,17 @@ response.header('content-type');
 ```
 
 - The response's `body` is empty and `bytesWritten` is the size written.
-- Only a 2xx body is written. A failed response is read as usual and keeps
-  its `body`, for `throwIfFailed` or an error message, and a file already
-  at the path is kept.
+- Any 2xx body is written, so a `204` or a `HEAD` request writes an empty
+  file. Only a 2xx body is written: a failed response is read as usual and
+  keeps its `body`, for `throwIfFailed` or an error message, and a file
+  already at the path is kept.
 - The `timeout` and `maxResponseSize` cover the download. Raise
   `maxResponseSize` (32 MiB by default) or pass `null` for larger files.
   When either runs out, the connection is closed and nothing is kept:
   `sinkToFile` writes to a temporary file beside the target and renames it
   when complete, and the local disk does the same.
 - An error of the disk or file, such as a `FileSystemException`, is thrown
-  as it is, not as a `ConnectionException`.
+  as it is, not as a `ConnectionException`, and the connection is closed.
 - With `retry`, only the try that succeeds is written.
 
 ## Testing

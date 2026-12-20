@@ -235,30 +235,135 @@ void main() {
       expect(leftIn(temp), isEmpty);
     });
 
-    test('a disk that stops reading still times out', () async {
+    test('the socket is not read while the sink lags behind', () async {
+      const chunk = 64 * 1024;
+      var sent = 0;
       answer = (response) async {
-        response.add(Uint8List(1024));
-        await response.flush();
-        await Future<void>.delayed(const Duration(seconds: 10));
+        for (var i = 0; i < 1024; i++) {
+          response.add(Uint8List(chunk));
+          // Waits while the socket is full.
+          await response.flush();
+          sent += chunk;
+        }
         await response.close();
       };
-      final clock = Stopwatch()..start();
-      await expectLater(
-        HttpClientFactory()
-            .request()
-            .timeout(const Duration(milliseconds: 300))
-            .sink(_StalledDisk(), 'x.bin')
-            .get(url()),
-        throwsA(
-          isA<ConnectionException>().having(
-            (e) => e.isTimeout,
-            'isTimeout',
-            isTrue,
-          ),
-        ),
+      final disk = _SlowDisk();
+      final download = HttpClientFactory()
+          .request()
+          .timeout(const Duration(minutes: 1))
+          .maxResponseSize(null)
+          .sink(disk, 'slow.bin')
+          .get(url());
+      await Future<void>.delayed(const Duration(seconds: 1));
+      // About 20 chunks written in a second; socket buffers hold some
+      // megabytes more, not the 64 MiB the server would send.
+      expect(disk.written, lessThan(4 * 1024 * 1024));
+      expect(sent, lessThan(32 * 1024 * 1024));
+      disk.slow = false;
+      final response = await download;
+      expect(response.bytesWritten, 1024 * chunk);
+      expect(disk.written, 1024 * chunk);
+    });
+
+    group('a sink that fails or stalls closes the connection', () {
+      late ServerSocket upstream;
+      late Completer<void> closed;
+
+      // Answers 200 with a chunked body that never ends, and completes
+      // [closed] when the client closes or resets the connection.
+      setUp(() async {
+        closed = Completer<void>();
+        upstream = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        upstream.listen((socket) {
+          socket.done.ignore();
+          Timer? writer;
+          var answered = false;
+          void end() {
+            writer?.cancel();
+            if (!closed.isCompleted) {
+              closed.complete();
+            }
+          }
+
+          socket.listen(
+            (data) {
+              if (!answered && latin1.decode(data).contains('\r\n\r\n')) {
+                answered = true;
+                socket.write(
+                  'HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n',
+                );
+                final chunk = '4000\r\n${'y' * 0x4000}\r\n';
+                writer = Timer.periodic(const Duration(milliseconds: 1), (_) {
+                  try {
+                    socket.write(chunk);
+                  } on Object {
+                    end();
+                  }
+                });
+              }
+            },
+            onDone: end,
+            onError: (Object _) => end(),
+            cancelOnError: true,
+          );
+        });
+      });
+      tearDown(() => upstream.close());
+
+      Future<ClientResponse> download(Disk disk, {Duration? timeout}) =>
+          HttpClientFactory()
+              .request()
+              .timeout(timeout ?? const Duration(seconds: 30))
+              .maxResponseSize(null)
+              .sink(disk, 'f.bin')
+              .get('http://127.0.0.1:${upstream.port}/f');
+
+      Matcher fileSystem(String message) => throwsA(
+        isA<FileSystemException>().having((e) => e.message, 'message', message),
       );
-      // The deadline, and the wait for the disk to clean up, no more.
-      expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+
+      test('a disk that fails mid-body: raw error, no temp file', () async {
+        final root = Directory('${temp.path}/disk');
+        await expectLater(
+          download(_FailingDisk(LocalDisk('t', root.path), 1 << 20)),
+          fileSystem('No space left on device'),
+        );
+        await closed.future.timeout(const Duration(seconds: 5));
+        expect(leftIn(temp), isEmpty);
+      });
+
+      test('a disk that fails before reading', () async {
+        await expectLater(download(_RefusingDisk()), fileSystem('denied'));
+        await closed.future.timeout(const Duration(seconds: 5));
+      });
+
+      test('a disk that reads only after the deadline gets it', () async {
+        final disk = _LateDisk();
+        await expectLater(
+          download(disk, timeout: const Duration(milliseconds: 200)),
+          throwsA(isA<ConnectionException>()),
+        );
+        await closed.future.timeout(const Duration(seconds: 5));
+        // It read the timeout, not the body.
+        expect(await disk.error.future, isA<TimeoutException>());
+      });
+
+      test('a disk that never reads still times out', () async {
+        final clock = Stopwatch()..start();
+        await expectLater(
+          download(_StalledDisk(), timeout: const Duration(milliseconds: 300)),
+          throwsA(
+            isA<ConnectionException>().having(
+              (e) => e.isTimeout,
+              'isTimeout',
+              isTrue,
+            ),
+          ),
+        );
+        // The deadline, and the wait for the disk to clean up, no more.
+        expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+        await closed.future.timeout(const Duration(seconds: 5));
+      });
     });
 
     test('a write that fails is its own error, not a connection one', () async {
@@ -316,6 +421,82 @@ final class _StalledDisk implements Disk {
   @override
   Future<void> putStream(String path, Stream<List<int>> stream) =>
       Completer<void>().future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// [inner], whose writes fail with a full disk after [after] bytes.
+final class _FailingDisk implements Disk {
+  _FailingDisk(this.inner, this.after);
+
+  final Disk inner;
+  final int after;
+
+  @override
+  Future<void> putStream(String path, Stream<List<int>> stream) {
+    var count = 0;
+    return inner.putStream(
+      path,
+      stream.map((chunk) {
+        count += chunk.length;
+        if (count > after) {
+          throw const FileSystemException('No space left on device');
+        }
+        return chunk;
+      }),
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A disk that starts reading 500 ms late, and keeps the error it reads.
+final class _LateDisk implements Disk {
+  final Completer<Object> error = Completer<Object>();
+
+  @override
+  Future<void> putStream(String path, Stream<List<int>> stream) async {
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    try {
+      await stream.drain<void>();
+    } on Object catch (e) {
+      error.complete(e);
+      rethrow;
+    }
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A disk whose writes fail before they read their stream.
+final class _RefusingDisk implements Disk {
+  @override
+  Future<void> putStream(String path, Stream<List<int>> stream) async {
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    throw const FileSystemException('denied');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A disk that counts what it is given, 50 ms a chunk while [slow].
+final class _SlowDisk implements Disk {
+  bool slow = true;
+  int written = 0;
+
+  @override
+  Future<void> putStream(String path, Stream<List<int>> stream) async {
+    await for (final chunk in stream) {
+      if (slow) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      written += chunk.length;
+    }
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
