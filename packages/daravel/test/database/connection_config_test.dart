@@ -262,6 +262,63 @@ void main() {
     });
   });
 
+  group('DB_INIT_COMMANDS (#709)', () {
+    DatabaseConfig config(Map<String, String> env) =>
+        DatabaseConfig.fromEnv(Env.fromMap(env), basePath: '/srv');
+    const commands =
+        'SET SESSION group_concat_max_len = 1000000; '
+        'SET SESSION sql_safe_updates = 1';
+
+    test('reaches the mysql and mariadb connections as init_commands; unset '
+        'stays null', () {
+      final set = config(const {'DB_INIT_COMMANDS': commands});
+      for (final name in ['mysql', 'mariadb']) {
+        expect(
+          set.connections[name]!.options['init_commands'],
+          commands,
+          reason: name,
+        );
+      }
+      expect(
+        set.connections['pgsql']!.options.containsKey('init_commands'),
+        isFalse,
+        reason: 'only MySQL and MariaDB read it',
+      );
+      expect(
+        config(const {}).connections['mysql']!.options['init_commands'],
+        isNull,
+      );
+    });
+
+    test('init_commands in DB_URL reaches the connection', () {
+      const url =
+          'mysql://u@h/db?init_commands='
+          'SET%20SESSION%20group_concat_max_len%20%3D%201000000%3B'
+          'SET+SESSION+sql_safe_updates+%3D+1';
+      const decoded =
+          'SET SESSION group_concat_max_len = 1000000;'
+          'SET SESSION sql_safe_updates = 1';
+      expect(ConnectionConfig.fromUrl(url).options['init_commands'], decoded);
+      expect(
+        ConnectionConfig.fromUrl('mysql://u@h/db').options,
+        isNot(contains('init_commands')),
+      );
+      expect(
+        config(const {'DB_URL': url})
+            .connections['mysql']!
+            .options['init_commands'],
+        decoded,
+      );
+      // DB_URL's query adds to what DB_INIT_COMMANDS gave, and wins.
+      expect(
+        config(const {'DB_URL': url, 'DB_INIT_COMMANDS': 'SET @a = 1'})
+            .connections['mariadb']!
+            .options['init_commands'],
+        decoded,
+      );
+    });
+  });
+
   test('sharesSqliteFile: a SQLite file under several isolates only', () {
     DatabaseConfig config(Map<String, String> env) =>
         DatabaseConfig.fromEnv(Env.fromMap(env), basePath: '/srv');
