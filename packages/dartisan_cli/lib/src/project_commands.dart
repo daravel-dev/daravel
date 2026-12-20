@@ -1901,22 +1901,47 @@ Future<List<DoctorCheck>> waitingJobsChecks(
   } catch (_) {
     // No registry: only the shape of a payload decides.
   }
-  // Per queue: a payload another runtime (Laravel) pushed, which only its
-  // own workers take, and a queue paused with `queue:pause`.
-  final waitingRows = <(String, Object, bool, bool)>[];
+  // Per queue, the oldest waiting jobs (at most [_payloadSample]) by whose
+  // payloads they are: this application's, another runtime's (Laravel),
+  // which only its own workers take, or ones that cannot be decoded, which
+  // no worker runs. And whether `queue:pause` paused the queue.
+  final waitingRows = <_WaitingQueue>[];
   for (final row in rows) {
     if (row case {'queue': final String name, 'waiting': final Object count}) {
-      var foreign = false;
+      var (checked, ours, foreign, broken) = (0, 0, 0, 0);
       try {
         final sample = await waitingOn()
             .select(['payload'])
             .where('queue', name)
-            .first();
-        if (sample?['payload'] case final String payload) {
-          foreign = DatabaseQueue.isForeignPayload(payload, isKnownJob: known);
+            .orderBy('available_at')
+            .orderBy('id')
+            .limit(_payloadSample)
+            .get();
+        for (final job in sample) {
+          checked++;
+          final payload = job['payload'];
+          Object? decoded;
+          if (payload is String) {
+            try {
+              decoded = jsonDecode(payload);
+            } on FormatException {
+              // Counted below as not decoded.
+            }
+          }
+          if (decoded is! Map<String, Object?>) {
+            broken++;
+          } else if (DatabaseQueue.isForeignPayload(
+            payload as String,
+            isKnownJob: known,
+          )) {
+            foreign++;
+          } else {
+            ours++;
+          }
         }
       } catch (_) {
-        // Unreadable payload: treated as this application's.
+        // The payloads cannot be read: the queue is taken as this
+        // application's (checked stays 0).
       }
       var paused = false;
       try {
@@ -1924,7 +1949,15 @@ Future<List<DoctorCheck>> waitingJobsChecks(
       } catch (_) {
         // The signal store cannot be read: workers then work the queue.
       }
-      waitingRows.add((name, count, foreign, paused));
+      waitingRows.add((
+        name: name,
+        count: count,
+        checked: checked,
+        ours: ours > 0 || checked == 0,
+        foreign: foreign,
+        broken: broken,
+        paused: paused,
+      ));
     }
   }
   final serve = _serveOptionsOf(app.env).$1;
@@ -1934,8 +1967,8 @@ Future<List<DoctorCheck>> waitingJobsChecks(
   // One SERVER_EMBED_QUEUES value for every queue it misses, so a single
   // change settles them all.
   final unlisted = [
-    for (final (name, _, foreign, paused) in waitingRows)
-      if (!foreign && !paused && !listed.contains(name)) name,
+    for (final row in waitingRows)
+      if (row.ours && !row.paused && !listed.contains(row.name)) row.name,
   ];
   final suggested =
       '`SERVER_EMBED_QUEUES=${[...listed, ...unlisted].join(',')}`';
@@ -1943,17 +1976,24 @@ Future<List<DoctorCheck>> waitingJobsChecks(
   // the queues of their own configuration, which doctor does not read.
   final others = serve?.embedWorkers ?? const <String>[];
   return [
-    for (final (name, count, foreign, paused) in waitingRows)
+    for (final (:name, :count, :checked, :ours, :foreign, :broken, :paused)
+        in waitingRows)
       DoctorCheck(
         CheckStatus.notice,
         '$count job(s) on queue [$name] waiting over ${_spanOf(waiting)}',
         [
-          if (foreign)
+          if (!ours && foreign > 0)
             'They were pushed by another runtime (Laravel?), whose own '
                 'workers take them: those workers are behind or not running.'
+          else if (!ours)
+            'Their payloads cannot be decoded ($broken of $checked checked), '
+                'so no worker runs them: remove them, or fix the payload.'
           else if (paused)
+            // queue:continue reads up to the first colon as the connection.
             'Queue [$name] is paused: workers skip it until '
-                '`dartisan queue:continue $name`.'
+                '`dartisan queue:continue '
+                '${name.contains(':') ? '${queue.defaultConnection}:' : ''}'
+                '$name`.'
           else if (embedded.contains(name))
             'The embedded worker consumes [$name] but is behind or not '
                 'running: check the server log, or add a '
@@ -1968,17 +2008,41 @@ Future<List<DoctorCheck>> waitingJobsChecks(
                 'runs, start `dartisan queue:work --queue=$name`, or `serve` '
                 'with SERVER_EMBED_QUEUE=true'
                 '${listed.contains(name) ? '' : ' and $suggested'}.',
-          if (others.isNotEmpty &&
-              !foreign &&
-              !paused &&
-              !embedded.contains(name))
+          if (others.isNotEmpty && ours && !paused && !embedded.contains(name))
             'SERVER_EMBED_WORKERS=${others.join(',')} runs beside serve as '
                 'well: if one of them should take [$name], check that its '
                 'queues list it.',
+          // Beside this application's jobs: the others the sample found.
+          if (ours && foreign > 0)
+            'Of the $checked oldest checked, $foreign '
+                '${foreign == 1 ? 'was' : 'were'} pushed by another runtime '
+                '(Laravel?), whose own workers take '
+                '${foreign == 1 ? 'it' : 'them'}.',
+          if (broken > 0 && (ours || foreign > 0))
+            'Of the $checked oldest checked, $broken cannot be decoded, so no '
+                'worker runs ${broken == 1 ? 'it' : 'them'}.',
         ].join(' '),
       ),
   ];
 }
+
+/// How many of the oldest waiting jobs of a queue `waitingJobsChecks`
+/// reads the payload of.
+const int _payloadSample = 50;
+
+/// A queue with jobs waiting, as `waitingJobsChecks` reports it: of the
+/// [checked] oldest, [foreign] were pushed by another runtime and [broken]
+/// cannot be decoded; [ours] when one is this application's or none could
+/// be read.
+typedef _WaitingQueue = ({
+  String name,
+  Object count,
+  int checked,
+  bool ours,
+  int foreign,
+  int broken,
+  bool paused,
+});
 
 /// [directory], normalized, when it is a `dartisan build` bundle; otherwise
 /// `null`.

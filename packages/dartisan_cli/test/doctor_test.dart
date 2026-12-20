@@ -1316,7 +1316,7 @@ void main() {
     /// `lifecycle`) and, never counted, one on `fresh` (just now), one on
     /// `reserved` (taken by a worker) and one on `delayed` (dispatched ten
     /// minutes ago with a delay that has not run out).
-    Future<void> fillJobs({Map<String, String> extra = const {}}) async {
+    Future<void> fillJobs({List<(String, String)> extra = const []}) async {
       final now = Clock.now().millisecondsSinceEpoch ~/ 1000;
       final old = now - 600;
       Map<String, Object?> job(
@@ -1344,7 +1344,7 @@ void main() {
       await DB.table('jobs').insert(job('fresh', now));
       await DB.table('jobs').insert(job('reserved', old, reserved: now));
       await DB.table('jobs').insert(job('delayed', now + 600, created: old));
-      for (final MapEntry(key: queue, value: payload) in extra.entries) {
+      for (final (queue, payload) in extra) {
         await DB.table('jobs').insert(job(queue, old, payload: payload));
       }
     }
@@ -1355,7 +1355,7 @@ void main() {
     Future<List<DoctorCheck>> checksWith(
       Map<String, String> env, {
       Duration waiting = const Duration(minutes: 5),
-      Map<String, String> extra = const {},
+      List<(String, String)> extra = const [],
       Future<void> Function(Application app)? before,
     }) async {
       final app = appWith({'QUEUE_CONNECTION': 'database', ...env})();
@@ -1431,7 +1431,7 @@ void main() {
     test('several queues it misses get one value', () async {
       final checks = await checksWith(
         {'SERVER_EMBED_QUEUE': 'true'},
-        extra: {'reports': daravelJob},
+        extra: [('reports', daravelJob)],
       );
       expect(checks.map((c) => c.title), hasLength(3));
       for (final check in checks.skip(1)) {
@@ -1515,7 +1515,7 @@ void main() {
     test("another runtime's jobs get no SERVER_EMBED_QUEUES advice", () async {
       final checks = await checksWith(
         {'SERVER_EMBED_QUEUE': 'true', 'SERVER_EMBED_WORKERS': 'horizon'},
-        extra: {'laravel': laravelJob},
+        extra: [('laravel', laravelJob)],
       );
       expect(checks.map((c) => c.title), [
         '1 job(s) on queue [default] waiting over 5 minutes',
@@ -1532,6 +1532,140 @@ void main() {
         checks.last.detail,
         contains('`SERVER_EMBED_QUEUES=default,lifecycle`'),
       );
+    });
+
+    for (final foreignFirst in [true, false]) {
+      test('a queue with Daravel jobs keeps its advice, also with a foreign '
+          'one ${foreignFirst ? 'first' : 'last'}', () async {
+        final foreign = [('mixed', laravelJob)];
+        final checks = await checksWith(
+          {'SERVER_EMBED_QUEUE': 'true'},
+          extra: [
+            if (foreignFirst) ...foreign,
+            for (var i = 0; i < 100; i++) ('mixed', daravelJob),
+            if (!foreignFirst) ...foreign,
+          ],
+        );
+        final mixed = checks.singleWhere(
+          (c) =>
+              c.title == '101 job(s) on queue [mixed] waiting over 5 minutes',
+        );
+        expect(
+          mixed.detail,
+          startsWith(
+            'The embedded worker consumes default only: set '
+            '`SERVER_EMBED_QUEUES=default,lifecycle,mixed`',
+          ),
+        );
+        // The oldest 50 are read: the foreign job is among them only when
+        // it came first.
+        expect(
+          mixed.detail,
+          foreignFirst
+              ? contains(
+                  'Of the 50 oldest checked, 1 was pushed by another runtime',
+                )
+              : isNot(contains('another runtime')),
+        );
+      });
+    }
+
+    test('the oldest waiting jobs are the ones checked', () async {
+      // Inserted last, but the oldest: read first only through ORDER BY.
+      final checks = await checksWith(
+        {'SERVER_EMBED_QUEUE': 'true'},
+        extra: [for (var i = 0; i < 60; i++) ('mixed', daravelJob)],
+        before: (_) => DB.table('jobs').insert({
+          'queue': 'mixed',
+          'payload': laravelJob,
+          'attempts': 0,
+          'reserved_at': null,
+          'available_at': Clock.now().millisecondsSinceEpoch ~/ 1000 - 3600,
+          'created_at': Clock.now().millisecondsSinceEpoch ~/ 1000 - 3600,
+        }),
+      );
+      expect(
+        checks.singleWhere((c) => c.title.contains('[mixed]')).detail,
+        contains('Of the 50 oldest checked, 1 was pushed by another runtime'),
+      );
+    });
+
+    test('an undecodable payload beside Daravel jobs is counted', () async {
+      final checks = await checksWith(
+        {'SERVER_EMBED_QUEUE': 'true'},
+        extra: [('lifecycle', '{')],
+      );
+      expect(
+        checks.last.detail,
+        allOf(
+          startsWith('The embedded worker consumes default only'),
+          endsWith(
+            'Of the 3 oldest checked, 1 cannot be decoded, so no worker '
+            'runs it.',
+          ),
+        ),
+      );
+    });
+
+    test('payloads that cannot be read: the queue is taken as ours', () async {
+      // A jobs table without `id`: the count reads, the sample does not.
+      final checks = await checksWith(
+        {'QUEUE_TABLE': 'legacy_jobs'},
+        before: (_) async {
+          await DB.manager.statement(
+            'CREATE TABLE legacy_jobs (queue TEXT, payload TEXT, '
+            'reserved_at INTEGER, available_at INTEGER)',
+          );
+          await DB.table('legacy_jobs').insert({
+            'queue': 'reports',
+            'payload': laravelJob,
+            'reserved_at': null,
+            'available_at': 0,
+          });
+        },
+      );
+      expect(checks.single.title, contains('[reports]'));
+      expect(checks.single.detail, startsWith('Doctor sees no worker'));
+    });
+
+    test('a payload that cannot be decoded is not foreign', () async {
+      final checks = await checksWith(
+        {'SERVER_EMBED_QUEUE': 'true'},
+        extra: [('broken', '{'), ('broken', '[1]')],
+      );
+      final broken = checks.singleWhere((c) => c.title.contains('[broken]'));
+      expect(
+        broken.detail,
+        'Their payloads cannot be decoded (2 of 2 checked), so no worker runs '
+        'them: remove them, or fix the payload.',
+      );
+      // Nor is it in the value suggested for the other queues.
+      expect(
+        checks.last.detail,
+        contains('`SERVER_EMBED_QUEUES=default,lifecycle`'),
+      );
+    });
+
+    test('a paused queue whose name holds a colon', () async {
+      final checks = await checksWith(
+        {'SERVER_EMBED_QUEUE': 'true', 'QUEUE_SIGNAL_STORE': 'array'},
+        extra: [('emails:priority', daravelJob)],
+        before: (app) =>
+            app.container.make<QueueManager>().pause('emails:priority'),
+      );
+      final paused = checks.singleWhere(
+        (c) => c.title.contains('[emails:priority]'),
+      );
+      // queue:continue reads up to the first colon as the connection.
+      expect(
+        paused.detail,
+        'Queue [emails:priority] is paused: workers skip it until '
+        '`dartisan queue:continue database:emails:priority`.',
+      );
+      expect(parseQueueTarget('database:emails:priority'), (
+        'database',
+        'emails:priority',
+      ));
     });
 
     test('a longer waiting: leaves younger jobs out', () async {
