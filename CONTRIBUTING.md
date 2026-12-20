@@ -178,10 +178,11 @@ Daravel follows Laravel's branch model, one branch per major version:
   the notes of that version from CHANGELOG.md (`release.yml`; of notes
   over 100,000 bytes, a line with a link to CHANGELOG.md at the tag and
   then their beginning).
-- Breaking changes ship only in a minor release, never in a patch, each
-  with a `- Breaking:` note under `### Upgrade notes` of its fragment.
-  `tool/release.dart` (and its preview) refuses a patch release while a
-  fragment in `changelog.d/` holds one, naming the file and line.
+- A breaking change never ships in a patch release. Its upgrade note
+  starts with `- Breaking: ` (under `### Upgrade notes` of its fragment),
+  and `tool/release.dart` (and its preview) refuses a patch release while
+  a fragment in `changelog.d/` or a note under `## Unreleased` of
+  CHANGELOG.md holds one, naming the file and line.
 - Never publish a package by hand before the versions it depends on are on
   pub.dev: pub.dev analyses a package as soon as it is published, and one
   whose dependencies cannot be resolved keeps a 50/160 score until its next

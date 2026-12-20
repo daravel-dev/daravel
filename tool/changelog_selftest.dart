@@ -1552,6 +1552,66 @@ void _hidingNoteChecks(void Function(String, Object?, Object?) check) {
     ], <String>[]);
   }
 
+  // A breaking note is written `- Breaking: ` exactly (#857), so that a
+  // patch release can refuse it; any other spelling is refused here, in
+  // the pull request, rather than slip into a patch.
+  const breakingExactly =
+      'a breaking note starts with exactly "- Breaking: " (a capital B, '
+      'the colon, one space, no emphasis, no "change") and then its text, '
+      'so that a patch release can refuse it; a note about a name that '
+      'reads so puts the name in backticks.';
+  for (final note in [
+    '- Breaking change: `Old` is removed.',
+    '- Breaking changes: `Old` is removed.',
+    '- **Breaking change:** `Old` is removed.',
+    '- BREAKING CHANGE: `Old` is removed.',
+    '- **BREAKING** `Old` is removed.',
+    '- BREAKING `Old` is removed.',
+    '- [Breaking] `Old` is removed.',
+    '- (Breaking) `Old` is removed.',
+    '- Breaking — `Old` is removed.',
+    '- Breaking – `Old` is removed.',
+    '- Breaking - `Old` is removed.',
+    '- Breaking : `Old` is removed.',
+    '- breaking: `Old` is removed.',
+    '- BREAKING: `Old` is removed.',
+    '- **Breaking:** `Old` is removed.',
+    '- **Breaking**: `Old` is removed.',
+    '- _Breaking:_ `Old` is removed.',
+    '- Breaking:`Old` is removed.',
+    '- Breaking:  `Old` is removed.',
+    '- Breaking::of() is new.',
+    '-  Breaking: `Old` is removed.',
+    '- Breaking:',
+    '- Breaking: ',
+  ]) {
+    check(
+      '"$note" by hand: refused, naming the line',
+      _validate(_withOlder('## Unreleased\n\n$top### Fixed\n\n$note\n\n'))
+          .problems,
+      ['CHANGELOG.md:13: "$note": $breakingExactly'],
+    );
+    check(
+      '"$note" in a fragment: refused, naming the line',
+      fragmentProblems('bad.md', '### Upgrade notes\n\n- A note.\n$note\n'),
+      ['changelog.d/bad.md:4: "$note": $breakingExactly'],
+    );
+  }
+  for (final note in [
+    '- Breaking: `Old` is removed; use `New`.',
+    '- Not breaking: the old name still works.',
+    '- Non-breaking: the default stays.',
+    '- Breaking out of a loop: `break` inside `each` stops it.',
+    '- Breaking changes in 1.31 are listed in the upgrade guide.',
+    '- `Breaking:` is the prefix of a breaking note.',
+    '- A note on breaking: none here.',
+  ]) {
+    check('"$note" is an ordinary note', [
+      ..._validate(fixed(note)).problems,
+      ...fragmentProblems('ok.md', '### Upgrade notes\n\n$note\n'),
+    ], <String>[]);
+  }
+
   // Among the upgrade notes a security note would stay: refused.
   const stays = 'a "- Security: " note among the upgrade notes would stay';
   check(
@@ -3206,54 +3266,135 @@ void _releaseChecks(void Function(String, Object?, Object?) check) {
   );
 
   // Breaking changes ship in a minor release, never in a patch (#857): a
-  // patch, or a pre-release of one, is refused while a fragment holds a
-  // `- Breaking:` note, naming each such line. A minor takes it.
+  // patch, or a pre-release of one, is refused while a fragment or a note
+  // by hand under `## Unreleased` holds a `- Breaking: ` note, naming each
+  // such line. A minor takes them.
   const breaking =
       '### Changed\n\n- `Old` behaves anew [R5].\n\n'
       '### Upgrade notes\n\n- Breaking: `old()` is removed; use `fresh()` '
       '[R6].\n- Breaking: `Gone` is removed [R7].\n';
+  const byHandNote = '- Breaking: `Older` is removed [R10].';
+  String withByHand(String changelog) => changelog.replaceFirst(
+    '$upgradeLabel\n\n',
+    '$upgradeLabel\n\n$byHandNote\n\n',
+  );
+  String refusal(
+    String where,
+    String note,
+    String version,
+    String minor,
+    String what,
+  ) =>
+      '$where: "$note" is a breaking change, and $version is a patch '
+      'release: breaking changes ship only in a minor release ($minor) with '
+      'their "- Breaking:" upgrade note, never in a patch. Release $minor '
+      'instead, or keep this $what out of the patch.';
   for (final version in ['1.0.1', '1.0.1-rc.1']) {
     refusedUntouched(
-      'a breaking note in a patch ($version)',
+      'a breaking note of a fragment in a patch ($version)',
       (root) =>
           file(root, 'changelog.d/c-break.md').writeAsStringSync(breaking),
-      'changelog.d/c-break.md:7: "- Breaking: `old()` is removed; use '
-          '`fresh()` [R6]." is a breaking change, and $version is a patch '
-          'release: breaking changes ship only in a minor release (1.1.0) '
-          'with their "- Breaking:" upgrade note, never in a patch.',
+      refusal(
+        'changelog.d/c-break.md:7',
+        '- Breaking: `old()` is removed; use `fresh()` [R6].',
+        version,
+        '1.1.0',
+        'fragment',
+      ),
+      version: version,
+    );
+    refusedUntouched(
+      'a breaking note by hand in a patch ($version)',
+      (root) => file(root, 'CHANGELOG.md').writeAsStringSync(
+        withByHand(file(root, 'CHANGELOG.md').readAsStringSync()),
+      ),
+      refusal('CHANGELOG.md:11', byHandNote, version, '1.1.0', 'note'),
       version: version,
     );
   }
   refusedUntouched(
     'a breaking note in a patch, its second line named too',
     (root) => file(root, 'changelog.d/c-break.md').writeAsStringSync(breaking),
-    'changelog.d/c-break.md:8: "- Breaking: `Gone` is removed [R7]." is a '
-        'breaking change',
+    refusal(
+      'changelog.d/c-break.md:8',
+      '- Breaking: `Gone` is removed [R7].',
+      '1.0.1',
+      '1.1.0',
+      'fragment',
+    ),
   );
-  check(
-    'a patch with breaking notes: one problem per line, nothing else',
-    breakingNoteProblems('1.0.1', {
+  final both = _validate(
+    withByHand(_withOlder(unreleasedTemplate)),
+    fragments: {
       'a-fix.md': '### Fixed\n\n- Not breaking: a fix [R2].\n',
       'c-break.md': breaking,
-      'd-break.md':
-          '### Upgrade notes\r\n\r\n- Breaking: `X` [R8].\r\n'
-          '- **breaking:** `Y` [R9].\r\n',
-    }).map((p) => p.split(' is a breaking').first).toList(),
+      'd-break.md': '### Upgrade notes\r\n\r\n- Breaking: `X` [R8].\r\n',
+    },
+  );
+  check(
+    'a patch with breaking notes: valid input, one problem per line',
+    [both.problems, breakingNoteProblems('1.0.1', both)],
     [
-      'changelog.d/c-break.md:7: "- Breaking: `old()` is removed; use '
-          '`fresh()` [R6]."',
-      'changelog.d/c-break.md:8: "- Breaking: `Gone` is removed [R7]."',
-      'changelog.d/d-break.md:3: "- Breaking: `X` [R8]."',
-      'changelog.d/d-break.md:4: "- **breaking:** `Y` [R9]."',
+      <String>[],
+      [
+        refusal('CHANGELOG.md:11', byHandNote, '1.0.1', '1.1.0', 'note'),
+        refusal(
+          'changelog.d/c-break.md:7',
+          '- Breaking: `old()` is removed; use `fresh()` [R6].',
+          '1.0.1',
+          '1.1.0',
+          'fragment',
+        ),
+        refusal(
+          'changelog.d/c-break.md:8',
+          '- Breaking: `Gone` is removed [R7].',
+          '1.0.1',
+          '1.1.0',
+          'fragment',
+        ),
+        refusal(
+          'changelog.d/d-break.md:3',
+          '- Breaking: `X` [R8].',
+          '1.0.1',
+          '1.1.0',
+          'fragment',
+        ),
+      ],
     ],
   );
   check(
-    'a minor with breaking notes has no such problem',
-    breakingNoteProblems('1.1.0', {'c-break.md': breaking}),
-    <String>[],
+    'a minor or major release with breaking notes has no such problem',
+    [
+      breakingNoteProblems('1.1.0', both),
+      breakingNoteProblems('1.1.0-rc.1', both),
+      breakingNoteProblems('2.0.0', both),
+    ],
+    [<String>[], <String>[], <String>[]],
+  );
+  check(
+    'a patch after a pre-release of a minor suggests that minor',
+    breakingNoteProblems(
+      '1.28.1',
+      _validate(
+        _withOlder(unreleasedTemplate),
+        fragments: {'c-break.md': breaking},
+        current: '1.28.0-rc.1',
+      ),
+    ).first,
+    refusal(
+      'changelog.d/c-break.md:7',
+      '- Breaking: `old()` is removed; use `fresh()` [R6].',
+      '1.28.1',
+      '1.28.0',
+      'fragment',
+    ),
   );
   final minorRoot = _workspace(replace: {'changelog.d/c-break.md': breaking});
   try {
+    File('${minorRoot.path}/CHANGELOG.md').writeAsStringSync(
+      withByHand(File('${minorRoot.path}/CHANGELOG.md').readAsStringSync()),
+    );
+    _commit(minorRoot, 'A breaking note by hand');
     final errors = StringBuffer();
     final code = release(
       minorRoot.path,
@@ -3263,18 +3404,18 @@ void _releaseChecks(void Function(String, Object?, Object?) check) {
       out: StringBuffer(),
       err: errors,
     );
+    final written = File('${minorRoot.path}/CHANGELOG.md').readAsStringSync();
     check(
-      'release: a minor release takes a breaking note',
+      'release: a minor release takes breaking notes',
       [
         '$code $errors',
-        File('${minorRoot.path}/CHANGELOG.md')
-            .readAsStringSync()
-            .contains('- Breaking: `Gone` is removed [R7].\n'),
+        written.contains('- Breaking: `Gone` is removed [R7].\n'),
+        written.contains('$byHandNote\n'),
       ],
-      ['0 ', true],
+      ['0 ', true, true],
     );
   } on Object catch (e) {
-    check('release: a minor release takes a breaking note', 'threw $e', '0');
+    check('release: a minor release takes breaking notes', 'threw $e', '0');
   } finally {
     _delete(minorRoot);
   }
