@@ -183,6 +183,7 @@ final class ConnectionConfig {
             null => null,
             final text => int.tryParse(text) ?? text,
           },
+          'init_commands': ?query['init_commands'],
         },
       },
     );
@@ -428,6 +429,9 @@ final class DatabaseConfig implements ConfigSection {
             // Prepared statements each pooled connection keeps; the
             // driver's default (32) applies when unset.
             'statement_cache_size': env.maybeString('DB_STATEMENT_CACHE_SIZE'),
+            // Laravel's PDO::MYSQL_ATTR_INIT_COMMAND: statements, separated
+            // by `;`, run on every new connection.
+            'init_commands': env.maybeString('DB_INIT_COMMANDS'),
           },
         ),
     };
