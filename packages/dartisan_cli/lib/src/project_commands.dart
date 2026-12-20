@@ -1828,8 +1828,14 @@ void removeBundledSqlite(String bundle) {
 
 /// Whether [error], from binding a server socket, says the address is
 /// already in use (`EADDRINUSE`): errno 98 on Linux and Android, 48 on
-/// macOS and iOS, 10048 (`WSAEADDRINUSE`) on Windows; without an errno,
-/// by its message.
+/// macOS and iOS, 10048 (`WSAEADDRINUSE`) on Windows.
+///
+/// Without an errno, its message decides, as a last resort: a bind the
+/// kernel refuses always carries one, so this is for an error raised
+/// without it. Known limit: only the English messages match, not a
+/// localized one, which then counts as another bind error (a warning).
+///
+/// Not exported by `package:dartisan_cli/dartisan_cli.dart`.
 bool addressInUse(SocketException error) {
   final os = error.osError;
   if (os != null && os.errorCode > 0) {
