@@ -77,10 +77,13 @@ given (`GuardDoesNotMatch`); the messages are Spatie's.
 
 ## Guards
 
-Roles and permissions belong to a guard (`guard_name`). It is `web` unless
-`PERMISSION_GUARD` says otherwise, since that is the name a Laravel
-application uses, so the rows match; `dartisan pub:add permission` writes
-`PERMISSION_GUARD=web` into `.env.example`. `Role.create` and
+Roles and permissions belong to a guard (`guard_name`). It is
+`PERMISSION_GUARD` when set. Otherwise it is `AUTH_GUARD` when that is
+set, as Spatie takes `auth.defaults.guard`, and else `web`, the guard a
+default Laravel application uses, so the rows match. Daravel's own auth
+default, `token` when `AUTH_GUARD` is unset, is never taken: no Laravel
+table uses it. An empty value counts as unset. `dartisan pub:add
+permission` writes `PERMISSION_GUARD=web` into `.env.example`. `Role.create` and
 `Permission.create` write it, and every check reads only its rows. A model
 of another guard overrides it:
 
@@ -101,10 +104,13 @@ one; else `auth.defaults.guard` when that is one of the guards whose
 provider uses the model, or the first of those; else
 `auth.defaults.guard`. `Role::create` without a guard falls back to
 `auth.defaults.guard`. In a default Laravel application that is `web`; in
-one whose users sign in with tokens it may be `api` or `jwt`. Laravel's
-spatie package defaults to `auth.defaults.guard`, while Daravel keeps
-`web` in 1.x, whatever `AUTH_GUARD` is, so set `PERMISSION_GUARD` to
-match: Daravel reads only the rows of its own guard. Look at the rows:
+one whose users sign in with tokens it may be `api` or `jwt`. Daravel
+takes `AUTH_GUARD` the same way when `PERMISSION_GUARD` is unset, so an
+application that mirrors the Laravel application's `AUTH_GUARD=jwt` reads
+its `jwt` rows. When the guards differ, set `PERMISSION_GUARD` to match:
+Daravel reads only the rows of its own guard. A wrong guard only ever
+denies: a role or permission of another guard is never matched. Look at
+the rows:
 
 ```sql
 SELECT guard_name, count(*) FROM roles GROUP BY guard_name;
@@ -215,7 +221,7 @@ Laravel application shows within `PERMISSION_CACHE_TTL` (5 minutes).
 
 | Variable | Default | |
 | :-- | :-- | :-- |
-| `PERMISSION_GUARD` | `web` | The `guard_name` of roles and permissions; empty is `web` too |
+| `PERMISSION_GUARD` | `AUTH_GUARD` when set, else `web` | The `guard_name` of roles and permissions; empty counts as unset |
 | `PERMISSION_GUARD_CHECK` | `true`, `false` when `APP_ENV` is `testing` | The warning of [Sharing roles with a Laravel app](#sharing-roles-with-a-laravel-app) |
 | `PERMISSION_CACHE_TTL` | `5m` | How long a change made by a Laravel application takes to show |
 | `PERMISSION_WILDCARD` | `false` | Spatie's `enable_wildcard_permission` |
