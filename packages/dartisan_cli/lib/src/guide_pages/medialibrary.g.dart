@@ -541,9 +541,10 @@ values took 1.5 GiB, an animated WebP of 1 MB with an ICC profile of 1 MiB
 - the directories of a TIFF and the values of their tags come to more than
   16 MiB, a rational value counted as 64 bytes (the objects it is read
   to), and so does a WebP's EXIF;
-- the directories of a TIFF, or of the EXIF of a JPEG or WebP, and their
-  values come to more than the bytes that hold them, 64 KiB aside: they
-  share their values;
+- the directories of a TIFF, or of the EXIF of a JPEG (in each APP1
+  segment the decoder reads, in a file or in the JPEG tiles of a TIFF) or
+  WebP, and their values come to more than the bytes that hold them,
+  64 KiB aside: they share their values;
 - its directories hold more than 65 536 entries, those of a WebP's EXIF
   counted once for each frame;
 - a TIFF has more pages than `MEDIA_MAX_IMAGE_FRAMES`, counted before any
@@ -600,13 +601,21 @@ an interval whatever the size of the frame, so each scan counts its MCUs
 rounded up to whole intervals; a real file overhangs by less than one. A
 baseline JPEG that the decoder decodes twice (a second scan after a first
 of every component) counts its first scan once more and its frame as three
-scans. The segments are read as the decoder reads them, so what they carry
-(an EXIF thumbnail, a comment) is passed over, up to the end of image:
+scans. An AC scan of a progressive JPEG whose spectral range runs past the
+63 coefficients of a block (the decoder's table goes up to the 79th)
+counts its blocks that many times over 63: one from the 1st to the 79th,
+79/63 times. The segments are read once, in order, as the decoder reads
+them, so what they carry (an EXIF thumbnail, a comment) is passed over;
+after a marker the decoder does not know, the walk steps back three bytes
+where the decoder does (when the segment ends in what reads as a marker)
+and ends where the decoder would fail, and it ends at the end of image:
 what follows it (the video of a motion photo, a second image) is not
 counted. A Huffman table whose values run past its segment, which the
 decoder would read from the bytes after it (2 MB of such tables took about
 6 seconds), fails the conversion as a damaged file
-(`ImageConversionException`) before it is decoded. The progressive JPEGs
+(`ImageConversionException`) before it is decoded. Checking a file takes
+time in proportion to its size: a megabyte of segments made to be slow to
+walk took well under a second in our measurements. The progressive JPEGs
 of cameras and encoders have 5 to 12 scans. A JPEG-compressed TIFF holds a
 JPEG stream in each of its tiles or strips, which `package:image` decodes
 with up to 100 scans each: their scans are counted the same way, each on
@@ -676,10 +685,16 @@ no limit and 0 is a limit that lets no turn wait. A waiting `convertImage`
 call counts against the limit, since it holds its image in memory as a
 waiting media holds its original, but it is never refused itself: it has
 no setting of its own, and was not refused in 1.28.
-`MEDIA_CONVERSION_TIMEOUT` (in seconds; 0, the default, for no limit)
+`MEDIA_CONVERSION_TIMEOUT` (in seconds; 120 by default, 0 for no limit)
 bounds the conversions of one media from the moment they ask for a turn,
 the wait for it and for a worker included: past it they fail with a
-`TimeoutException`, and a worker still converting is stopped.
+`TimeoutException`, and a worker still converting is stopped (its isolate
+is killed, and a new one takes its place). It is a backstop for a file
+whose decoding takes long in a way the checks above do not foresee. Two
+minutes is twice the minute the last of 64 waiting media waits with the
+default two turns; raise it with the queue, or set 0 for no limit, as in
+1.29. In code the limit is `MediaLibraryConfig(conversionTimeout:)`, where
+null sets no limit. A `convertImage` call has no limit.
 
 A late conversion fails as any failing conversion does: the original stays
 stored, a `nonQueued()` conversion makes `toMediaCollection` throw, and a
@@ -724,7 +739,7 @@ waits about a minute; each waiting media holds its original in memory.
 | `MEDIA_MAX_IMAGE_FRAMES` | `1000` | The most frames an image may hold for its conversions |
 | `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Media an isolate converts at once ([Limits](#limits)) |
 | `MEDIA_CONVERSION_MAX_QUEUE` | `64` | Conversion turns that may wait in an isolate; `none` for no limit |
-| `MEDIA_CONVERSION_TIMEOUT` | `0` | Seconds the conversions of one media may take, waiting included; 0 for no limit |
+| `MEDIA_CONVERSION_TIMEOUT` | `120` | Seconds the conversions of one media may take, waiting included; 0 for no limit |
 | `MEDIA_QUEUE` | the default queue | The queue of conversion jobs |
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Queue conversions that do not say `nonQueued()` |
 | `MEDIA_PREFIX` | none | A directory in front of every media directory |

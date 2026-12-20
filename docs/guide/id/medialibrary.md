@@ -1,4 +1,4 @@
-<!-- source: medialibrary.md sha256:bd2daa515f2d -->
+<!-- source: medialibrary.md sha256:cab0a4c53388 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -560,9 +560,10 @@ profil ICC 1 MiB memakan 2,0 GiB. Karena itu gambar tidak dikonversi bila:
 - direktori TIFF dan nilai tag-nya berjumlah lebih dari 16 MiB, dengan
   setiap nilai rasional dihitung 64 byte (objek hasil bacaannya), begitu
   pula EXIF WebP;
-- direktori TIFF, atau EXIF di JPEG atau WebP, beserta nilainya berjumlah
-  lebih dari byte yang memuatnya, dengan kelonggaran 64 KiB: direktori
-  itu berbagi nilai;
+- direktori TIFF, atau EXIF di JPEG (di setiap segmen APP1 yang dibaca
+  decoder, di file maupun di tile JPEG sebuah TIFF) atau WebP, beserta
+  nilainya berjumlah lebih dari byte yang memuatnya, dengan kelonggaran
+  64 KiB: direktori itu berbagi nilai;
 - direktorinya memuat lebih dari 65 536 entri, entri EXIF WebP dihitung
   sekali untuk setiap frame;
 - TIFF punya halaman lebih banyak dari `MEDIA_MAX_IMAGE_FRAMES`, dihitung
@@ -622,13 +623,22 @@ pun ukuran frame-nya, sehingga setiap scan menghitung MCU-nya dibulatkan
 ke atas ke interval utuh; pada file sungguhan kelebihannya kurang dari
 satu interval. JPEG baseline yang di-decode dua kali oleh decoder (scan
 kedua setelah scan pertama atas semua komponen) menghitung scan pertamanya
-sekali lagi dan frame-nya sebagai tiga scan. Segmen-segmen dibaca seperti
-decoder membacanya, sehingga isinya (thumbnail EXIF, komentar) dilewati,
-sampai akhir gambar: yang mengikutinya (video dari motion photo, gambar
-kedua) tidak dihitung. Tabel Huffman yang nilainya melewati akhir
-segmennya, yang akan dibaca decoder dari byte sesudahnya (2 MB tabel
-semacam itu memakan sekitar 6 detik), menggagalkan konversi sebagai file
-rusak (`ImageConversionException`) sebelum di-decode. JPEG progresif dari
+sekali lagi dan frame-nya sebagai tiga scan. Scan AC JPEG progresif yang
+rentang spektralnya melewati 63 koefisien sebuah blok (tabel decoder
+sampai koefisien ke-79) menghitung bloknya sebanyak itu dibagi 63: scan
+dari koefisien ke-1 sampai ke-79 dihitung 79/63 kali. Segmen-segmen
+dibaca sekali, berurutan, seperti decoder membacanya, sehingga isinya
+(thumbnail EXIF, komentar) dilewati; setelah marker yang tidak dikenal
+decoder, pembacaan mundur tiga byte di tempat decoder mundur (bila segmen
+itu berakhir dengan sesuatu yang terbaca sebagai marker) dan berhenti di
+tempat decoder akan gagal, dan berhenti di akhir gambar: yang
+mengikutinya (video dari motion photo, gambar kedua) tidak dihitung.
+Tabel Huffman yang nilainya melewati akhir segmennya, yang akan dibaca
+decoder dari byte sesudahnya (2 MB tabel semacam itu memakan sekitar 6
+detik), menggagalkan konversi sebagai file rusak
+(`ImageConversionException`) sebelum di-decode. Waktu pemeriksaan sebuah
+file sebanding dengan ukurannya: satu megabyte segmen yang dibuat agar
+lambat dibaca memakan jauh di bawah satu detik dalam pengukuran kami. JPEG progresif dari
 kamera dan encoder memiliki 5 sampai 12 scan. TIFF berkompresi JPEG
 menyimpan satu stream JPEG di setiap tile atau strip-nya, yang di-decode
 `package:image` dengan paling banyak 100 scan masing-masing: scan-nya
@@ -708,10 +718,17 @@ Panggilan `convertImage` yang menunggu ikut dihitung, karena gambarnya
 tersimpan di memori seperti file asli media yang menunggu, tetapi
 panggilan itu sendiri tidak pernah ditolak: ia tidak punya pengaturan
 sendiri, dan di 1.28 juga tidak ditolak. `MEDIA_CONVERSION_TIMEOUT` (dalam
-detik; 0, default-nya, untuk tanpa batas) membatasi konversi satu media
-sejak konversi itu meminta giliran, termasuk menunggu giliran dan worker:
-lewat dari itu konversi gagal dengan `TimeoutException`, dan worker yang
-masih mengonversi dihentikan.
+detik; default-nya 120, 0 untuk tanpa batas) membatasi konversi satu
+media sejak konversi itu meminta giliran, termasuk menunggu giliran dan
+worker: lewat dari itu konversi gagal dengan `TimeoutException`, dan
+worker yang masih mengonversi dihentikan (isolate-nya di-kill, dan
+isolate baru menggantikannya). Batas ini adalah pengaman untuk file yang
+decode-nya lama dengan cara yang tidak terduga oleh pemeriksaan di atas.
+Dua menit adalah dua kali satu menit yang ditunggu media terakhir dari 64
+media yang menunggu dengan dua giliran default; naikkan bersama antrean,
+atau pakai 0 untuk tanpa batas, seperti di 1.29. Di kode, batasnya adalah
+`MediaLibraryConfig(conversionTimeout:)`, dengan null untuk tanpa batas.
+Panggilan `convertImage` tidak punya batas waktu.
 
 Konversi yang terlambat gagal seperti konversi lain yang gagal: file asli
 tetap tersimpan, konversi `nonQueued()` membuat `toMediaCollection`
@@ -759,7 +776,7 @@ setiap media yang menunggu menyimpan file aslinya di memori.
 | `MEDIA_MAX_IMAGE_FRAMES` | `1000` | Jumlah frame terbanyak yang boleh dimiliki gambar untuk konversinya |
 | `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Media yang dikonversi satu isolate sekaligus ([Batas](#batas)) |
 | `MEDIA_CONVERSION_MAX_QUEUE` | `64` | Giliran konversi yang boleh menunggu di satu isolate; `none` untuk tanpa batas |
-| `MEDIA_CONVERSION_TIMEOUT` | `0` | Detik yang boleh dipakai konversi satu media, termasuk menunggu; 0 untuk tanpa batas |
+| `MEDIA_CONVERSION_TIMEOUT` | `120` | Detik yang boleh dipakai konversi satu media, termasuk menunggu; 0 untuk tanpa batas |
 | `MEDIA_QUEUE` | queue default | Queue untuk job konversi |
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Konversi tanpa `nonQueued()` dijalankan di queue |
 | `MEDIA_PREFIX` | tidak ada | Direktori di depan setiap direktori media |

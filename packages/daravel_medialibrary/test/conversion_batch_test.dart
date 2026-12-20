@@ -373,9 +373,16 @@ void main() {
       'and MEDIA_CONVERSION_TIMEOUT', () {
     final defaults = MediaLibraryConfig.fromEnv(Env.fromMap(const {}));
     expect(defaults.maxQueuedConversions, 64);
-    expect(defaults.conversionTimeout, isNull);
+    expect(defaults.conversionTimeout, const Duration(minutes: 2));
     expect(const MediaLibraryConfig().maxQueuedConversions, 64);
-    expect(const MediaLibraryConfig().conversionTimeout, isNull);
+    expect(
+      const MediaLibraryConfig().conversionTimeout,
+      const Duration(minutes: 2),
+    );
+    expect(
+      const MediaLibraryConfig(conversionTimeout: null).conversionTimeout,
+      isNull,
+    );
     final set = MediaLibraryConfig.fromEnv(
       Env.fromMap(const {
         'MEDIA_CONVERSION_MAX_QUEUE': '3',
@@ -401,7 +408,7 @@ void main() {
       const MediaLibraryConfig(maxQueuedConversions: null).maxQueuedConversions,
       isNull,
     );
-    expect(defaults.toMap()['conversion_timeout'], 0);
+    expect(defaults.toMap()['conversion_timeout'], 120);
     expect(
       MediaLibraryConfig.fromEnv(
         Env.fromMap(const {'MEDIA_CONVERSION_TIMEOUT': '0'}),

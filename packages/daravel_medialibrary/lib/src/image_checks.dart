@@ -72,10 +72,10 @@ img.Decoder checkedImageDecoder(
       _checkPng(bytes, metadataBudget);
     case img.ImageFormat.webp:
       _checkWebP(bytes, metadataBudget, metadataEntries);
-    case img.ImageFormat.jpg:
-      _checkJpeg(bytes);
     default:
-    // GIF keeps no metadata for its frames, and BMP has none.
+    // GIF keeps no metadata for its frames, and BMP has none. A JPEG's
+    // EXIF is checked in the walk of its scans (_checkJpegScans), which
+    // follows the decoder's reading; the probe below reads no EXIF.
   }
   // The formats canConvert names, each with a probe for its header and the
   // decoder that decodes it. In package:image 4.13.1 these probes'
@@ -601,85 +601,27 @@ void _checkWebP(Uint8List bytes, int budget, int maxEntries) {
   _checkEntries(entries, math.max(1, frames), maxEntries);
 }
 
-/// Refuses a JPEG with an EXIF segment whose directories share their
-/// values. A JPEG has one frame, and its segments are at most 64 KB, too
-/// few bytes for more entries than [imageMetadataEntries];
-/// `package:image` keeps the EXIF of the last.
-void _checkJpeg(Uint8List bytes) {
-  var offset = 2;
-  while (offset + 4 <= bytes.length) {
-    if (bytes[offset] != 0xff) {
-      offset++;
-      continue;
-    }
-    final marker = bytes[offset + 1];
-    if (marker == 0xff) {
-      offset++;
-      continue;
-    }
-    if (marker == 0x00 ||
-        marker == 0x01 ||
-        marker == 0xd8 ||
-        (marker >= 0xd0 && marker <= 0xd7)) {
-      offset += 2;
-      continue;
-    }
-    if (marker == 0xd9) {
-      return;
-    }
-    final length = (bytes[offset + 2] << 8) | bytes[offset + 3];
-    final end = math.min(bytes.length, offset + 2 + length);
-    if (length < 2) {
-      return;
-    }
-    // APP1 "Exif\0\0": a TIFF structure follows.
-    if (marker == 0xe1 &&
-        end - offset >= 10 &&
-        bytes[offset + 4] == 0x45 &&
-        bytes[offset + 5] == 0x78 &&
-        bytes[offset + 6] == 0x69 &&
-        bytes[offset + 7] == 0x66 &&
-        bytes[offset + 8] == 0 &&
-        bytes[offset + 9] == 0) {
-      _checkExif(bytes, offset + 10, end);
-    }
-    offset = end;
-    if (marker == 0xda) {
-      // The entropy-coded data of a scan runs to the next marker.
-      while (offset + 1 < bytes.length &&
-          !(bytes[offset] == 0xff &&
-              bytes[offset + 1] != 0 &&
-              (bytes[offset + 1] < 0xd0 || bytes[offset + 1] > 0xd7))) {
-        offset++;
-      }
-    }
-  }
-}
-
 /// For a JPEG, refuses one with more scans than its size allows, before
 /// it is decoded. Each scan is a pass over the frame, so a small file of
 /// many scans takes a long time to decode; the pixel limit does not bound
 /// it.
 ///
-/// - The segments are walked by their markers and lengths as the decoder
-///   reads them ([jpegScanBound], [jpegSegments]), from the start of image
-///   to the end of image, so what APPn and COM carry (an EXIF thumbnail
-///   included) is passed over, and what follows the end of image (the
-///   video of a motion photo, a second image) is not read.
-/// - Anything the walk does not follow (an unknown marker, another frame
-///   type, a second frame header, a length below 2, no start of image)
-///   makes every `FF DA` of the whole file count, from its first byte to
-///   its last, on its frame header candidates (the largest of them, when
-///   there are more), each with its MCUs plus the largest restart interval
-///   any `FF DD` defines (at least what rounding them up to any interval
-///   up to it gives): counting more can only refuse.
-/// - A Huffman table (`FF C4`, every one in the walk, every candidate when
-///   all `FF DA` count) whose 17 bytes and values run past its segment
-///   fails the conversion as a damaged file: `package:image` would read
-///   its values from the bytes after it, up to the end of the file, and
-///   build a table of up to 4 080 codes from a segment of 21 bytes (100 000
-///   of them took about 6 s to decode, measured, indicative only). No real
-///   file has one.
+/// - The segments are walked as the decoder reads them ([jpegScanBound]):
+///   by their markers and lengths, stepping back three bytes after an
+///   unknown marker where the decoder does, from the start of image to the
+///   end of image or to where the decoder throws. What APPn and COM carry
+///   (an EXIF thumbnail included) is passed over, and what follows the end
+///   of image (the video of a motion photo, a second image) is not read.
+///   The walk is linear in the file.
+/// - Each APP1 the decoder parses as EXIF is checked as the EXIF of other
+///   formats is: directories that share their values are refused
+///   ([_checkExif]).
+/// - A Huffman table (`FF C4`) whose 17 bytes and values run past its
+///   segment fails the conversion as a damaged file: `package:image` would
+///   read its values from the bytes after it, up to the end of the file,
+///   and build a table of up to 4 080 codes from a segment of 21 bytes
+///   (100 000 of them took about 6 s to decode, measured, indicative only).
+///   No real file has one.
 /// - Each scan counts the pixels of the 8 x 8 blocks it goes over: those
 ///   of the components its header names, as many times as it names each,
 ///   padded to whole MCUs as `package:image` lays them out, rounded up to
@@ -700,7 +642,13 @@ void _checkJpeg(Uint8List bytes) {
 ///   scans naming a component four times took less. Real progressive JPEGs
 ///   (5 to 12 `FF DA`) stayed under a third of it.
 void _checkJpegScans(Uint8List bytes, int width, int height, int maxPixels) {
-  final counted = jpegScanBound(bytes, width, height, maxPixels);
+  final counted = jpegScanBound(
+    bytes,
+    width,
+    height,
+    maxPixels,
+    onExif: (start, end) => _checkExif(bytes, start, end),
+  );
   if (counted.table >= 0) {
     throw ImageConversionException(
       'A Huffman table of the JPEG runs past its segment (at byte '
@@ -732,7 +680,8 @@ const int framePassScans = 3;
 /// scanned pixels as a JPEG file ([_checkJpegScans]). Each stream counts
 /// as [jpegScanBound] counts a JPEG file, on its own frame: at least the
 /// tile's size, and the frame headers of at most the tile's pixels, the
-/// limit its decoder holds a frame to. Each stream's frame counts
+/// limit its decoder holds a frame to; its EXIF and Huffman tables are
+/// checked as a JPEG file's. Each stream's frame counts
 /// [framePassScans] scans more: decoding lays out, transforms and
 /// writes all of its blocks once, whatever its scans (twice for a stream
 /// decoded again, `JpegScans.decodes`). A JPEG file has one
@@ -786,11 +735,13 @@ void _checkTiffJpegScans(
           'converted.',
         );
       }
+      final stream = Uint8List.sublistView(bytes, start, start + count);
       final counted = jpegScanBound(
-        Uint8List.sublistView(bytes, start, start + count),
+        stream,
         page.tileWidth,
         page.tileHeight,
         page.tileWidth * page.tileHeight,
+        onExif: (start, end) => _checkExif(stream, start, end),
       );
       if (counted.table >= 0) {
         throw ImageConversionException(
