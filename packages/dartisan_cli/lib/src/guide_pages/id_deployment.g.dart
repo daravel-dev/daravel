@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:d787906ed441 -->
+    r'''<!-- source: deployment.md sha256:cf23c1180226 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -118,23 +118,27 @@ dart run bin/dartisan.dart build --with-cli \
   --include public --include database/migrations --include redis/lua
 ```
 
-Path diperiksa sebelum kompilasi. Yang berikut ditolak, dan path yang tidak
-ada menggagalkan build:
+Path diperiksa sebelum kompilasi, dan sekali lagi terhadap bundle yang sudah
+di-build sebelum penyalinan. Yang berikut ditolak, dan path yang tidak ada
+menggagalkan build:
 
 - path absolut, path drive seperti `C:public`, dan path di luar proyek,
   termasuk lewat symbolic link;
-- `bin/` dan `lib/`, milik bundle (huruf besar-kecil tidak berpengaruh:
-  `LIB` adalah `lib` di Windows dan macOS);
+- `bin/` dan `lib/`, milik bundle, dengan nama apa pun yang dibuka file
+  system sebagai keduanya (`LIB` di Windows dan macOS), juga link ke
+  keduanya;
 - file `.env`, termasuk lewat symbolic link;
 - path yang memuat output build atau berada di dalamnya, seperti `build`.
 
 Di dalam direktori yang disertakan, file `.env` dilewati (letakkan `.env` di
 server) dan symbolic link tidak disalin: build menyebutkannya. Sertakan
 target link itu sendiri, atau buat link-nya di server, seperti yang
-dilakukan `storage:link` untuk `public/storage`. Apa yang ditaruh build
-sebelumnya di path yang disertakan diganti, jadi aset yang sudah dihapus
-tidak tertinggal. Proyek yang punya direktori `public/` tetapi tidak
-menyertakannya mendapat pengingat.
+dilakukan `storage:link` untuk `public/storage`. Setiap path lebih dulu
+disalin ke tempat sementara di dalam bundle, lalu menggantikan apa yang
+ditaruh build sebelumnya, jadi aset yang sudah dihapus tidak tertinggal,
+dan salinan yang gagal (disk penuh) mempertahankan salinan sebelumnya dan
+menggagalkan build. Direktori kosong tetap ada. Proyek yang punya direktori
+`public/` tetapi tidak menyertakannya mendapat pengingat.
 
 Aplikasi di PostgreSQL atau MySQL tidak membutuhkan library SQLite di
 bundle-nya:

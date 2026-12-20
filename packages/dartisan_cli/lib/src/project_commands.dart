@@ -8,6 +8,7 @@ import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
+import 'bundle_include.dart';
 import 'names_sync.dart';
 import 'region_format.dart';
 
@@ -1490,8 +1491,10 @@ final class BuildCommand extends Command<int> {
         help:
             'Copy a file or directory the server reads at run time (public, '
             'database, ...) into the bundle at the same relative path. '
-            'Repeatable; .env files and symbolic links inside a directory '
-            'are not copied.',
+            'Repeatable. Refused: absolute and drive paths, paths outside '
+            'the project (also through a symbolic link), bin/ and lib/, '
+            '.env files, the build output. Inside a directory .env files '
+            'and symbolic links are not copied.',
       );
   }
 
@@ -1547,14 +1550,15 @@ final class BuildCommand extends Command<int> {
     final targetArch = r['target-arch'] as String?;
     final withSqlite = r['sqlite'] as bool;
     final includes = r['include'] as List<String>;
+    final includeOutputs = [
+      output,
+      if (r['with-cli'] as bool) p.join(p.dirname(output), 'dartisan'),
+    ];
     // Checked before the build: a wrong path should not cost a compile.
     final includeErrors = bundleIncludeErrors(
       paths.root,
       includes,
-      outputs: [
-        output,
-        if (r['with-cli'] as bool) p.join(p.dirname(output), 'dartisan'),
-      ],
+      outputs: includeOutputs,
     );
     if (includeErrors.isNotEmpty) {
       includeErrors.forEach(stderr.writeln);
@@ -1611,15 +1615,24 @@ final class BuildCommand extends Command<int> {
     }
     final bundle = Directory(p.join(paths.root, output, 'bundle'));
     if (includes.isNotEmpty) {
-      final copy = copyBundleIncludes(paths.root, bundle.path, includes);
-      stdout.writeln('Included ${includes.join(', ')} (${copy.files} files).');
-      if (copy.skippedLinks.isNotEmpty) {
+      // Checked again against the built bundle, then copied.
+      final copy = copyBundleIncludes(
+        paths.root,
+        bundle.path,
+        includes,
+        outputs: includeOutputs,
+      );
+      if (copy.skipped.isNotEmpty) {
         stdout.writeln(
-          'Symbolic links are not copied: ${copy.skippedLinks.join(', ')} '
-          '(include their target, or create them on the server, e.g. '
-          'storage:link).',
+          'Not copied (symbolic links): ${copy.skipped.join(', ')}. Include '
+          'their target, or create them on the server (storage:link).',
         );
       }
+      if (copy.errors.isNotEmpty) {
+        copy.errors.forEach(stderr.writeln);
+        return 1;
+      }
+      stdout.writeln('Included ${includes.join(', ')} (${copy.files} files).');
     }
     final hint = bundleIncludeHint(paths.root, includes);
     if (hint != null) {
@@ -1801,175 +1814,6 @@ void Function() useSystemSqlite(String root) {
   }
   pubspec.writeAsStringSync('${original.trimRight()}\n\n$systemSqliteHooks');
   return () => pubspec.writeAsStringSync(original);
-}
-
-/// Top-level bundle directories `--include` may not write into: they hold
-/// the executables and their libraries.
-const Set<String> _bundleOwnDirectories = {'bin', 'lib'};
-
-/// [name] as a file system that ignores case (Windows, macOS) and drops
-/// trailing dots and spaces (Windows) sees it: `LIB.` is `lib` there.
-String _nameKey(String name) =>
-    name.toLowerCase().replaceFirst(RegExp(r'[. ]+$'), '');
-
-/// Whether [name] is an environment file (`.env`, `.env.production`, ...),
-/// which holds secrets and never goes into a bundle.
-bool _isEnvFile(String name) {
-  final key = _nameKey(name);
-  return key == '.env' || key.startsWith('.env.');
-}
-
-/// Why the `dartisan build --include` paths [includes] cannot be copied
-/// from the project at [root]; empty when all of them can.
-///
-/// [outputs] are the directories the build writes (`--output`, relative to
-/// [root] or absolute): a path that holds one or lies in one is refused. A
-/// symbolic link on the way is followed, and refused when it leads outside
-/// the project or to a `.env` file.
-List<String> bundleIncludeErrors(
-  String root,
-  List<String> includes, {
-  List<String> outputs = const [],
-}) {
-  final errors = <String>[];
-  final realRoot = _realPath(root);
-  bool overlaps(String a, String b) =>
-      p.equals(a, b) || p.isWithin(a, b) || p.isWithin(b, a);
-  for (final include in includes) {
-    final relative = p.normalize(include);
-    final segments = p.split(relative);
-    final source = p.normalize(p.absolute(root, relative));
-    // C:public is relative to the current directory of drive C, not to
-    // the project; p.isAbsolute says no to it on Windows too.
-    if (p.isAbsolute(include) || RegExp(r'^[A-Za-z]:').hasMatch(include)) {
-      errors.add('--include $include: use a path relative to the project.');
-    } else if (relative == '.' || segments.first == '..') {
-      errors.add('--include $include: only paths inside the project.');
-    } else if (_bundleOwnDirectories.contains(_nameKey(segments.first))) {
-      errors.add(
-        '--include $include: bin/ and lib/ belong to the built bundle.',
-      );
-    } else if (segments.any(_isEnvFile)) {
-      errors.add(
-        '--include $include: .env files hold secrets; put them on the '
-        'server, not in the bundle.',
-      );
-    } else if (FileSystemEntity.typeSync(source) ==
-        FileSystemEntityType.notFound) {
-      errors.add('--include $include: not found in the project.');
-    } else {
-      final real = File(source).resolveSymbolicLinksSync();
-      final within = p.relative(real, from: realRoot);
-      if (p.equals(realRoot, real)) {
-        errors.add('--include $include: only paths inside the project.');
-      } else if (!p.isWithin(realRoot, real)) {
-        errors.add(
-          '--include $include: a symbolic link leads outside the project '
-          '($real).',
-        );
-      } else if (p.split(within).any(_isEnvFile)) {
-        errors.add(
-          '--include $include: .env files hold secrets; put them on the '
-          'server, not in the bundle.',
-        );
-      } else if (outputs.any((output) {
-        final built = p.normalize(p.absolute(root, output));
-        return overlaps(source, built) || overlaps(real, _realPath(built));
-      })) {
-        errors.add(
-          '--include $include: holds or lies in the build output '
-          '(${outputs.join(', ')}).',
-        );
-      }
-    }
-  }
-  return errors;
-}
-
-/// [path] with the symbolic links of its longest existing part resolved:
-/// the build output may not exist yet.
-String _realPath(String path) {
-  final absolute = p.normalize(p.absolute(path));
-  var existing = absolute;
-  while (FileSystemEntity.typeSync(existing) == FileSystemEntityType.notFound) {
-    final parent = p.dirname(existing);
-    if (parent == existing) {
-      return absolute;
-    }
-    existing = parent;
-  }
-  return p.normalize(
-    p.join(
-      File(existing).resolveSymbolicLinksSync(),
-      p.relative(absolute, from: existing),
-    ),
-  );
-}
-
-/// Copies each of [includes] (checked by [bundleIncludeErrors]) from the
-/// project at [root] into [bundle] at the same relative path; the number of
-/// files copied, and the symbolic links left out, relative to [root].
-///
-/// What an earlier build put at a path is replaced, so a file deleted from
-/// the project does not linger in the bundle. Inside an included directory
-/// `.env` files are skipped and symbolic links are not copied: a link may
-/// lead out of the project, and `public/storage` from `storage:link` is
-/// created on the server.
-({int files, List<String> skippedLinks}) copyBundleIncludes(
-  String root,
-  String bundle,
-  List<String> includes,
-) {
-  var files = 0;
-  final skippedLinks = <String>[];
-  for (final include in includes) {
-    final relative = p.normalize(include);
-    final source = p.join(root, relative);
-    final target = p.join(bundle, relative);
-    switch (FileSystemEntity.typeSync(target, followLinks: false)) {
-      case FileSystemEntityType.directory:
-        Directory(target).deleteSync(recursive: true);
-      case FileSystemEntityType.notFound:
-        break;
-      default:
-        File(target).deleteSync();
-    }
-    if (!FileSystemEntity.isDirectorySync(source)) {
-      File(target).parent.createSync(recursive: true);
-      File(source).copySync(target);
-      files++;
-      continue;
-    }
-    final entries = Directory(source)
-        .listSync(recursive: true, followLinks: false);
-    for (final entry in entries) {
-      final name = p.relative(entry.path, from: source);
-      if (entry is Link) {
-        skippedLinks.add(p.join(relative, name));
-      } else if (entry is File && !p.split(name).any(_isEnvFile)) {
-        final destination = File(p.join(target, name));
-        destination.parent.createSync(recursive: true);
-        entry.copySync(destination.path);
-        files++;
-      }
-    }
-  }
-  return (files: files, skippedLinks: skippedLinks);
-}
-
-/// A reminder when the project has a `public/` directory that [includes]
-/// leaves out: the bundled server would answer 404 for its files.
-String? bundleIncludeHint(String root, List<String> includes) {
-  if (!Directory(p.join(root, 'public')).existsSync()) {
-    return null;
-  }
-  final covered = includes.any(
-    (include) => p.split(p.normalize(include)).first == 'public',
-  );
-  return covered
-      ? null
-      : 'public/ is not in the bundle; add --include public if the server '
-            'serves its files.';
 }
 
 /// Puts dartisan, built by `dart build cli` into [cliBundle], into the
