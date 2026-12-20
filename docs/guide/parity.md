@@ -634,6 +634,9 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->assertJsonPath('data.id', 1)` | `.assertJsonPath('data.id', 1)` |  |
 | `use RefreshDatabase;` | `refreshDatabase(() => app)` |  |
 | `$this->freezeTime() / travel(5)->minutes()` | `freezeTime() / travel(5.minutes)` |  |
+| `$this->artisan('stock:report', ['--next' => true])->assertExitCode(0)` | `(await db.dartisan(commands, ['stock:report', '--next'])).assertExitCode(0)` | **async**; In the test's application and transaction; dartisan(app, commands, args) without refreshDatabase. |
+| `->expectsQuestion($q, $a) / expectsConfirmation / expectsChoice` | `.expectsQuestion(q, a) / expectsConfirmation / expectsChoice` | Before the await, in the order the command asks. |
+| `->expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful` | `.expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful` | After the await; stderr has its own (expectsErrorOutput). |
 
 ## Middleware aliases
 

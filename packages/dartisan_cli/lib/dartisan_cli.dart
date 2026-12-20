@@ -23,6 +23,7 @@ import 'src/cache_commands.dart';
 import 'src/console/brand.dart';
 import 'src/console/console.dart';
 import 'src/console/nudges.dart';
+import 'src/console/prompts.dart';
 import 'src/console/runner_console.dart';
 import 'src/security_audit_command.dart';
 import 'src/adopt_command.dart';
@@ -82,6 +83,7 @@ export 'src/upgrade_command.dart';
 export 'src/console/brand.dart' show sponsorUrl;
 export 'src/console/console.dart';
 export 'src/console/nudges.dart';
+export 'src/console/prompts.dart';
 export 'src/console/runner_console.dart' show DartisanConsole;
 export 'src/console/sponsor.dart';
 
@@ -337,7 +339,7 @@ void addForceFlag(ArgParser parser) => parser.addFlag(
 );
 
 /// Base class for commands that need the project application.
-abstract class DaravelCommand extends Command<int> {
+abstract class DaravelCommand extends Command<int> with ConsolePrompts {
   /// A command that boots the application [createApp] builds.
   DaravelCommand(this.createApp);
 
@@ -346,8 +348,16 @@ abstract class DaravelCommand extends Command<int> {
 
   /// Boots the application, runs [body] inside a `command` scope and shuts
   /// the application down afterwards.
+  ///
+  /// An application [createApp] returns already booted is used as it is
+  /// and left running: its owner shuts it down. So a test runs a command
+  /// in the test's application (`dartisan` of `package:daravel_test`),
+  /// with its database transaction, fakes and clock.
   Future<int> withApp(FutureOr<int> Function(Application app) body) async {
     final app = createApp();
+    if (app.booted) {
+      return app.run<int>(() => body(app));
+    }
     try {
       await app.boot();
       return await app.run<int>(() => body(app));
@@ -364,11 +374,17 @@ abstract class DaravelCommand extends Command<int> {
   ///
   /// [hint] follows the reason of a failed boot (`run dartisan names:sync
   /// --boot`).
+  ///
+  /// An application [createApp] returns already booted is used as it is
+  /// and left running, as in [withApp].
   Future<int> withAppForInspection(
     FutureOr<int> Function(Application app) body, {
     String? hint,
   }) async {
     final app = createApp();
+    if (app.booted) {
+      return app.run<int>(() => body(app));
+    }
     try {
       try {
         await app.bootForInspection();

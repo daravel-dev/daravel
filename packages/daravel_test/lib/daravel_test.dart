@@ -17,6 +17,7 @@ import 'package:test/test.dart';
 import 'src/cookie_jar.dart';
 
 export 'src/architecture.dart';
+export 'src/command.dart';
 export 'src/cookie_jar.dart';
 export 'src/database.dart';
 export 'src/dns.dart';
