@@ -1,0 +1,230 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+
+import '../dartisan_cli.dart';
+
+/// `dartisan route:explain <METHOD> <path>`: why a request matches a
+/// route, misses (`404`, `405`) or runs the middleware it runs, from the
+/// application's own router and kernel (`HttpKernel.explain`), without
+/// starting a server, running a middleware or querying the database.
+final class RouteExplainCommand extends DaravelCommand {
+  /// The `dartisan route:explain` command.
+  RouteExplainCommand(super.createApp) {
+    argParser
+      ..addOption(
+        'host',
+        help:
+            'The request host, for domain routes (default: the host of '
+            'the URL given, else of APP_URL).',
+      )
+      ..addFlag('json', negatable: false, help: 'Output JSON.');
+  }
+
+  @override
+  String get name => 'route:explain';
+
+  @override
+  String get description =>
+      'Explain how a request is routed: the route, its parameters, '
+      'bindings and middleware, or why it misses.';
+
+  @override
+  String get invocation => 'dartisan route:explain <METHOD> <path> [options]';
+
+  @override
+  Future<int> run() async {
+    final r = argResults!;
+    if (r.rest.length != 2) {
+      usageException('Give a method and a path: route:explain GET /posts/1.');
+    }
+    final method = r.rest[0].toUpperCase();
+    final target = r.rest[1];
+    final uri = Uri.tryParse(target.startsWith('/') ? target : '/$target');
+    final url = Uri.tryParse(target);
+    final isUrl = url != null && url.hasScheme && url.host.isNotEmpty;
+    final path = isUrl ? (url.path.isEmpty ? '/' : url.path) : uri?.path;
+    if (path == null) {
+      usageException('Not a path: $target.');
+    }
+    return withAppForInspection((app) {
+      final host =
+          r['host'] as String? ??
+          (isUrl ? url.host : Uri.tryParse(app.router.baseUrl)?.host);
+      final explained = app.kernel.explain(
+        method,
+        path,
+        host: host == null || host.isEmpty ? null : host,
+      );
+      if (r['json'] as bool) {
+        stdout.writeln(
+          const JsonEncoder.withIndent('  ').convert(explained.toJson()),
+        );
+      } else {
+        stdout.write(renderRouteExplanation(explained));
+      }
+      return explained.isMatch ? 0 : 1;
+    });
+  }
+}
+
+/// [explained] as `dartisan route:explain` prints it.
+String renderRouteExplanation(RouteExplanation explained) {
+  final out = StringBuffer()
+    ..writeln(
+      '${explained.method} ${explained.path}'
+      '${explained.host == null ? '' : ' (host ${explained.host})'}',
+    );
+  final route = explained.route;
+  switch (explained.outcome) {
+    case RouteOutcome.matched:
+      out.writeln('Matched ${route!.routeName ?? 'an unnamed route'}.');
+    case RouteOutcome.fallback:
+      out.writeln('No route matches: the fallback route answers.');
+    case RouteOutcome.automaticOptions:
+      out.writeln(
+        '200: no OPTIONS route; the kernel answers with '
+        'Allow: ${explained.allowedMethods.join(', ')}.',
+      );
+    case RouteOutcome.methodNotAllowed:
+      out.writeln(
+        '405 Method Not Allowed: the path answers '
+        '${explained.allowedMethods.join(', ')}.',
+      );
+    case RouteOutcome.notFound:
+      out.writeln('404 Not Found: no route answers the path.');
+    case RouteOutcome.upstream:
+      out.writeln(
+        'No route matches: withUpstream forwards the request to the '
+        'upstream application.',
+      );
+  }
+  if (route != null) {
+    out
+      ..writeln()
+      ..writeln('Route')
+      ..writeln('  Name     ${route.routeName ?? '(none)'}')
+      ..writeln('  Methods  ${route.methods.join('|')}')
+      ..writeln('  URI      ${route.path}')
+      ..writeln('  Action   ${RouteExplanation.actionOf(route)}')
+      ..writeln('  Domain   ${route.domainPattern?.source ?? '(any)'}');
+  }
+  if (explained.parameterDetails.isNotEmpty) {
+    out
+      ..writeln()
+      ..writeln('Parameters');
+    for (final p in explained.parameterDetails) {
+      final from = switch (p.source) {
+        RouteParameterSource.path => '',
+        RouteParameterSource.host => ', from the host',
+        RouteParameterSource.defaultValue => ', the default value',
+      };
+      final constraint = p.constraint == null
+          ? 'no constraint'
+          : 'matches ${p.constraint}'
+                '${p.constraintFromPattern ? ' (Router.pattern)' : ''}';
+      out.writeln('  ${p.name} = ${p.value}  ($constraint$from)');
+    }
+  }
+  if (explained.bindings.isNotEmpty) {
+    out
+      ..writeln()
+      ..writeln('Bindings (not resolved here: no query is made)');
+    for (final b in explained.bindings) {
+      final model = b.model;
+      if (model == null) {
+        out.writeln(
+          '  ${b.parameter} = ${b.value}  -> Router.bind resolver'
+          '${b.orFail ? ', 404 when it returns null' : ''}',
+        );
+        continue;
+      }
+      out.writeln(
+        '  ${b.parameter} = ${b.value}  -> ${model.morphClass} by ${b.column}'
+        '${b.scoped ? ', scoped to the model before it' : ''}'
+        '${b.withTrashed ? ', soft deleted included' : ''}'
+        '${b.refused ? ': not a valid key, 404 without a query' : ''}',
+      );
+    }
+  }
+  final running = [
+    for (final m in explained.middleware)
+      if (m.status == MiddlewareStatus.runs) m,
+  ];
+  final left = [
+    for (final m in explained.middleware)
+      if (m.status != MiddlewareStatus.runs) m,
+  ];
+  out
+    ..writeln()
+    ..writeln('Middleware, in the order they run');
+  if (running.isEmpty) {
+    out.writeln('  (none)');
+  }
+  final width = explained.middleware.fold(
+    0,
+    (width, m) => m.label.length > width ? m.label.length : width,
+  );
+  for (final (i, m) in running.indexed) {
+    out.writeln(
+      '  ${'${i + 1}.'.padRight(4)}${m.label.padRight(width)}  ${_origin(m)}',
+    );
+  }
+  if (left.isNotEmpty) {
+    out
+      ..writeln()
+      ..writeln('Named but not run');
+    for (final m in left) {
+      final why = m.status == MiddlewareStatus.excluded
+          ? 'left out by withoutMiddleware'
+          : 'runs once, already above';
+      out.writeln('  - ${m.label.padRight(width)}  ${_origin(m)}, $why');
+    }
+  }
+  if (explained.candidates.isNotEmpty) {
+    out
+      ..writeln()
+      ..writeln('Routes of this path that did not answer');
+    for (final c in explained.candidates) {
+      final candidate = c.route;
+      final reason = switch (c.rejection) {
+        RouteRejection.method =>
+          'answers ${candidate.methods.join(', ')}, not ${explained.method}',
+        RouteRejection.constraint =>
+          '${c.parameter} = "${c.value}" does not match ${c.pattern}',
+        RouteRejection.domain =>
+          'domain ${candidate.domainPattern!.source} does not match '
+              '${explained.host == null ? 'a request without a host' : 'the host ${explained.host}'}',
+      };
+      out.writeln(
+        '  ${candidate.methods.join('|')} ${candidate.path}'
+        '${candidate.routeName == null ? '' : ' (${candidate.routeName})'}: '
+        '$reason',
+      );
+    }
+  }
+  if (!explained.isMatch) {
+    out
+      ..writeln()
+      ..writeln(switch ((
+        explained.fallbackRegistered,
+        explained.outcome == RouteOutcome.fallback,
+      )) {
+        (false, _) => 'No fallback route.',
+        (true, true) => 'The fallback route answers it.',
+        (true, false) => 'The fallback route answers GET and HEAD only.',
+      });
+  }
+  return out.toString();
+}
+
+String _origin(MiddlewareExplanation m) {
+  final group = m.group == null ? '' : " (middleware group '${m.group}')";
+  return switch (m.origin) {
+    MiddlewareOrigin.global => 'global',
+    MiddlewareOrigin.group => 'router group$group',
+    MiddlewareOrigin.route => 'route$group',
+    MiddlewareOrigin.bindings => 'route model bindings',
+  };
+}

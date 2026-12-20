@@ -5,6 +5,7 @@ import '../foundation/config.dart';
 import '../foundation/container.dart';
 import '../logging/logger.dart';
 import '../routing/route_entry.dart';
+import '../routing/route_explanation.dart';
 import '../routing/router.dart';
 import '../validation/form_request.dart';
 import 'body_limit_refusal.dart';
@@ -221,35 +222,26 @@ final class HttpKernel {
         final allowed = router.allowedMethods(request.path, host: request.host);
         // Laravel 8 threw both without the route (`{"message": ""}`).
         final legacy = currentLaravelCompat() <= 8;
-        if (allowed.isEmpty) {
-          throw NotFoundHttpException(
-            legacy ? '' : 'The route ${_label(request)} could not be found.',
-          );
+        switch (_missOutcome(request.method, allowed)) {
+          case RouteOutcome.automaticOptions:
+            return Response(
+              headers: Headers(<String, Object>{'allow': allowed.join(', ')}),
+            );
+          case RouteOutcome.methodNotAllowed:
+            throw MethodNotAllowedHttpException(
+              allowed,
+              'The ${request.methodText} method is not supported for '
+              '${legacy ? 'this route' : 'route ${_label(request)}'}. '
+              'Supported methods: ${allowed.join(', ')}.',
+            );
+          case _:
+            throw NotFoundHttpException(
+              legacy ? '' : 'The route ${_label(request)} could not be found.',
+            );
         }
-        if (request.method == 'OPTIONS') {
-          return Response(
-            headers: Headers(<String, Object>{'allow': allowed.join(', ')}),
-          );
-        }
-        throw MethodNotAllowedHttpException(
-          allowed,
-          'The ${request.methodText} method is not supported for '
-          '${legacy ? 'this route' : 'route ${_label(request)}'}. '
-          'Supported methods: ${allowed.join(', ')}.',
-        );
       }
       final route = match.value;
-      final defaults = route.defaultValues;
-      request.bindRoute(
-        route,
-        defaults.isEmpty
-            ? match.params
-            : <String, String>{
-                for (final entry in defaults.entries)
-                  if (entry.value != null) entry.key: '${entry.value}',
-                ...match.params,
-              },
-      );
+      request.bindRoute(route, _boundParameters(route, match.params));
       final limit = route.bodyLimitBytes;
       if (limit != null) {
         request.maxBodyBytes = limit;
@@ -266,7 +258,7 @@ final class HttpKernel {
       // route's too.
       request.enforceLimitOnBodyRead();
       Future<Response> run() => MiddlewarePipeline.run(
-        _routeMiddleware(route, request),
+        _routeMiddleware(route, request.routeParams),
         request,
         (req) async {
           if (route.formRequest != null || route.declaredRules != null) {
@@ -291,17 +283,185 @@ final class HttpKernel {
     }
   }
 
-  List<Middleware> _routeMiddleware(RouteEntry route, Request request) {
+  /// The route middleware of [route] for a request bound with [params]:
+  /// with the bindings in their place when there are any to resolve.
+  List<Middleware> _routeMiddleware(
+    RouteEntry route,
+    Map<String, String> params,
+  ) {
     if (!router.hasBindings) {
       return route.resolvedMiddleware;
     }
     final layers = route.middlewareWithBindings(_bindings);
     // An earlier middleware may supply parameters before binding runs.
     // Skip the layer only when it would run first with nothing to bind.
-    if (request.routeParams.isEmpty && identical(layers.first, _bindings)) {
+    if (params.isEmpty && identical(layers.first, _bindings)) {
       return route.resolvedMiddleware;
     }
     return layers;
+  }
+
+  /// The parameters a request matched to [route] is bound with: the
+  /// captured [params] over the route's non-null default values.
+  static Map<String, String> _boundParameters(
+    RouteEntry route,
+    Map<String, String> params,
+  ) {
+    final defaults = route.defaultValues;
+    return defaults.isEmpty
+        ? params
+        : <String, String>{
+            for (final entry in defaults.entries)
+              if (entry.value != null) entry.key: '${entry.value}',
+            ...params,
+          };
+  }
+
+  /// What the kernel answers a request no route matches, of [method]
+  /// (upper-cased, as `Request.method` is), when routes answer the path
+  /// with [allowed] (and no upstream takes it).
+  static RouteOutcome _missOutcome(String method, List<String> allowed) {
+    if (allowed.isEmpty) {
+      return RouteOutcome.notFound;
+    }
+    return method == 'OPTIONS'
+        ? RouteOutcome.automaticOptions
+        : RouteOutcome.methodNotAllowed;
+  }
+
+  /// What [handle] would do with a [method] request for [path] (without
+  /// its query) on [host] (as `Request.host` gives it; `null` matches no
+  /// domain route), worked out by the same router lookup and middleware
+  /// resolution, without running a middleware, a binding or a handler:
+  /// the route that answers, the parameters it gets and their
+  /// constraints, the model bindings that would resolve, every middleware
+  /// in the order it runs and where it comes from; for a miss, the `405`
+  /// or `404`, the allowed methods, the routes of the path's shape and why
+  /// each was rejected, and whether the fallback route or the upstream
+  /// (`withUpstream`) answers. `dartisan route:explain` prints it.
+  ///
+  /// The global middleware runs before routing and may change the request
+  /// (a form's `_method`, a trusted proxy's host): pass the method and host
+  /// as they are after it.
+  RouteExplanation explain(String method, String path, {String? host}) {
+    final upper = method.toUpperCase();
+    final explained = <MiddlewareExplanation>[
+      for (final layer in middleware.orderedGlobal)
+        MiddlewareExplanation(
+          label: '${layer.runtimeType}',
+          middleware: layer,
+          origin: MiddlewareOrigin.global,
+          status: MiddlewareStatus.runs,
+        ),
+    ];
+    final match = router.lookup(upper, path, host: host);
+    final allowed = router.allowedMethods(path, host: host);
+    final candidates = match == null || match.value.isFallback
+        ? router.candidates(upper, path, host: host)
+        : const <RouteCandidate>[];
+    final fallbackRegistered = router.fallbackRoute != null;
+    if (match == null) {
+      return RouteExplanation(
+        method: upper,
+        path: path,
+        host: host,
+        outcome: unmatched != null
+            ? RouteOutcome.upstream
+            : _missOutcome(upper, allowed),
+        route: null,
+        parameters: const <String, String>{},
+        parameterDetails: const <RouteParameterExplanation>[],
+        bindings: const <RouteBindingExplanation>[],
+        middleware: explained,
+        allowedMethods: allowed,
+        candidates: candidates,
+        fallbackRegistered: fallbackRegistered,
+      );
+    }
+    final route = match.value;
+    final params = _boundParameters(route, match.params);
+    final sources = route.middlewareSources;
+    String label(Object entry) =>
+        entry is String ? entry : '${entry.runtimeType}';
+    for (final layer in _routeMiddleware(route, params)) {
+      if (identical(layer, _bindings)) {
+        explained.add(
+          MiddlewareExplanation(
+            label: 'SubstituteBindings',
+            middleware: layer,
+            origin: MiddlewareOrigin.bindings,
+            status: MiddlewareStatus.runs,
+          ),
+        );
+        continue;
+      }
+      final source = sources
+          .where(
+            (source) =>
+                source.status == MiddlewareStatus.runs &&
+                identical(source.middleware, layer),
+          )
+          .firstOrNull;
+      explained.add(
+        MiddlewareExplanation(
+          label: label(source?.entry ?? layer),
+          middleware: layer,
+          origin: source != null && source.fromGroup
+              ? MiddlewareOrigin.group
+              : MiddlewareOrigin.route,
+          group: source?.group,
+          status: MiddlewareStatus.runs,
+        ),
+      );
+    }
+    for (final source in sources) {
+      if (source.status != MiddlewareStatus.runs) {
+        explained.add(
+          MiddlewareExplanation(
+            label: label(source.entry),
+            middleware: source.middleware,
+            origin: source.fromGroup
+                ? MiddlewareOrigin.group
+                : MiddlewareOrigin.route,
+            group: source.group,
+            status: source.status,
+          ),
+        );
+      }
+    }
+    final patterns = router.patterns;
+    final constraints = route.constraints;
+    final hostNames = route.domainPattern?.names ?? const <String>[];
+    return RouteExplanation(
+      method: upper,
+      path: path,
+      host: host,
+      outcome: route.isFallback ? RouteOutcome.fallback : RouteOutcome.matched,
+      route: route,
+      parameters: params,
+      parameterDetails: [
+        for (final MapEntry(:key, :value) in params.entries)
+          RouteParameterExplanation(
+            name: key,
+            value: value,
+            source: !match.params.containsKey(key)
+                ? RouteParameterSource.defaultValue
+                : hostNames.contains(key)
+                ? RouteParameterSource.host
+                : RouteParameterSource.path,
+            constraint: (constraints[key] ?? patterns[key])?.pattern,
+            constraintFromPattern:
+                !constraints.containsKey(key) && patterns.containsKey(key),
+          ),
+      ],
+      bindings: router.hasBindings
+          ? router.explainBindings(route, params)
+          : const <RouteBindingExplanation>[],
+      middleware: explained,
+      allowedMethods: allowed,
+      candidates: candidates,
+      fallbackRegistered: fallbackRegistered,
+    );
   }
 
   /// Runs the validation declared with `.validates()` / `.rules()` and keeps

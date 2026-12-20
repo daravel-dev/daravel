@@ -36,6 +36,7 @@ import 'src/db_install.dart';
 import 'src/db_transfer.dart';
 import 'src/replication_commands.dart';
 import 'src/route_diff.dart';
+import 'src/route_explain.dart';
 import 'src/stress.dart';
 import 'src/e2e.dart';
 import 'src/mcp_server.dart';
@@ -117,6 +118,7 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     addCommand(AboutCommand(createApp));
     addCommand(ServeCommand(createApp));
     addCommand(RouteListCommand(createApp));
+    addCommand(RouteExplainCommand(createApp));
     addCommand(RouteDiffCommand(createApp));
     addCommand(MigrateCommand(createApp));
     addCommand(MigrateStatusCommand(createApp));

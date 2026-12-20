@@ -33,6 +33,7 @@ const Set<String> mcpOfferedCommands = {
   'list',
   'help',
   'route:list',
+  'route:explain',
   'route:diff',
   'model:show',
   'db:show',
@@ -198,6 +199,8 @@ const Map<String, Map<String, McpArgumentUse>> mcpArgumentUses = {
     'channels': .value,
     mcpPositional: .value,
   },
+  // A method and a path (or URL), not a file; a host name.
+  'route:explain': {'host': .value, 'json': .value, mcpPositional: .value},
   'route:diff': {
     'laravel': .refused,
     'laravel-json': .readsPath,

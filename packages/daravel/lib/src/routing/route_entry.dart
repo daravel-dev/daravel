@@ -8,6 +8,7 @@ import '../validation/form_request.dart';
 import '../validation/validated_data.dart';
 import 'domain_pattern.dart';
 import 'radix_tree.dart';
+import 'route_explanation.dart';
 
 /// A route handler. May return a `Response`, a `Responsable`, a JSON-able
 /// value (`Map`, `List`, `num`, `bool`, `JsonSerializable`), a `String`
@@ -56,6 +57,7 @@ final class RouteEntry {
     this._scopeBindings,
     String? domain,
   }) : _middleware = List<Object>.of(middleware),
+       _inherited = middleware.length,
        _wheres = Map<String, RegExp>.of(wheres),
        _domain = domain == null ? null : DomainPattern(domain),
        _pathFields = _bindingFieldsOf(path);
@@ -146,6 +148,11 @@ final class RouteEntry {
   final Handler handler;
 
   final List<Object> _middleware;
+
+  /// How many entries of [_middleware], from the start, a group around
+  /// the route brought in ([mountIn] too); the rest are the route's own.
+  int _inherited;
+  List<RouteMiddlewareSource> _sources = const <RouteMiddlewareSource>[];
   final List<Object> _excluded = <Object>[];
   final String _namePrefix;
   final Map<String, RegExp> _wheres;
@@ -230,6 +237,16 @@ final class RouteEntry {
   /// Middleware resolved at compile time.
   List<Middleware> get resolvedMiddleware => _resolved;
 
+  /// Every middleware the route names, one entry each, in the order they
+  /// were registered (a group's before the route's own), with where it
+  /// comes from and whether it runs: what [withoutMiddleware] leaves out
+  /// and what an earlier entry already runs are here too. `Router.compile`
+  /// records it while it resolves the middleware, so reading it calls no
+  /// middleware factory; empty before the routes compile. Global
+  /// middleware and the bindings the kernel adds are not included
+  /// (`HttpKernel.explain` adds them).
+  List<RouteMiddlewareSource> get middlewareSources => _sources;
+
   /// Parameter constraints (`where`).
   Map<String, RegExp> get constraints => Map.unmodifiable(_wheres);
 
@@ -293,6 +310,7 @@ final class RouteEntry {
         ? candidate.members
         : null;
     _middleware.insertAll(0, entries);
+    _inherited += entries.length;
     _expanded?.insertAll(0, [
       if (known != null) known else for (final _ in entries) null,
     ]);
@@ -539,14 +557,23 @@ final class RouteEntry {
   bool matchesConstraints(
     Map<String, String> params, [
     Map<String, RegExp> globalPatterns = const <String, RegExp>{},
+  ]) => failedConstraint(params, globalPatterns) == null;
+
+  /// The first captured parameter that does not satisfy this route's
+  /// constraint (or the router-wide [globalPatterns] for an unconstrained
+  /// parameter), with its value and that constraint; `null` when every one
+  /// does ([matchesConstraints]).
+  ({String parameter, String value, RegExp pattern})? failedConstraint(
+    Map<String, String> params, [
+    Map<String, RegExp> globalPatterns = const <String, RegExp>{},
   ]) {
     for (final entry in params.entries) {
       final pattern = _wheres[entry.key] ?? globalPatterns[entry.key];
       if (pattern != null && !pattern.hasMatch(entry.value)) {
-        return false;
+        return (parameter: entry.key, value: entry.value, pattern: pattern);
       }
     }
-    return true;
+    return null;
   }
 
   /// Resolves aliases into instances, without what [withoutMiddleware]
@@ -592,7 +619,24 @@ final class RouteEntry {
     final excluded = _expandExcluded(registry);
     final expanded = _expand(registry);
     final resolved = _resolve(expanded, _Excluded(_excluded, excluded));
-    for (final (:declared, :members, :kept) in resolved) {
+    final sources = <RouteMiddlewareSource>[];
+    for (final (i, (:declared, :members, :kept, :statuses))
+        in resolved.indexed) {
+      final group = declared is String && registry.groups.contains(declared)
+          ? declared
+          : null;
+      for (final (j, member) in members.indexed) {
+        sources.add(
+          RouteMiddlewareSource(
+            entry: member.entry,
+            middleware: member.middleware,
+            declared: declared,
+            fromGroup: i < _inherited,
+            group: group,
+            status: statuses[j],
+          ),
+        );
+      }
       running.addAll(kept.map((member) => member.middleware));
       leaves.addAll(kept.map((member) => member.entry));
       // A group that loses an entry is written out as the ones it keeps.
@@ -611,6 +655,7 @@ final class RouteEntry {
     );
     _active = List.unmodifiable(entries);
     _running = List.unmodifiable(leaves);
+    _sources = List.unmodifiable(sources);
     _withBindings = null;
   }
 
@@ -689,15 +734,26 @@ final class RouteEntry {
           final declared = _middleware[i];
           final members = expanded[i];
           final kept = <_Member>[];
+          final statuses = <MiddlewareStatus>[];
           for (final member in members) {
-            if (without.names(member.middleware, member.parameters) ||
-                seen.any((earlier) => _sameMiddleware(earlier, member))) {
+            if (without.names(member.middleware, member.parameters)) {
+              statuses.add(MiddlewareStatus.excluded);
+              continue;
+            }
+            if (seen.any((earlier) => _sameMiddleware(earlier, member))) {
+              statuses.add(MiddlewareStatus.duplicate);
               continue;
             }
             seen.add(member);
             kept.add(member);
+            statuses.add(MiddlewareStatus.runs);
           }
-          return (declared: declared, members: members, kept: kept);
+          return (
+            declared: declared,
+            members: members,
+            kept: kept,
+            statuses: statuses,
+          );
         }(),
     ];
   }
@@ -744,7 +800,7 @@ final class RouteEntry {
     _expanded = List<List<_Member>?>.of(expanded);
     _candidate = candidate;
     _priorityAtTurn = registry.priorityOrder;
-    for (final (:declared, members: _, :kept) in resolved) {
+    for (final (:declared, members: _, :kept, statuses: _) in resolved) {
       if (kept.any(
         (member) => members.any((other) => _sameMiddleware(member, other)),
       )) {
@@ -798,11 +854,13 @@ final class RouteEntry {
 }
 
 /// One middleware a route's entry stands for ([MiddlewareRegistry.expand]).
-/// An entry a route names, the members it stands for, and those it runs.
+/// An entry a route names, the members it stands for, those it runs, and
+/// what became of each member (in the order of the members).
 typedef _Resolved = ({
   Object declared,
   List<_Member> members,
   List<_Member> kept,
+  List<MiddlewareStatus> statuses,
 });
 
 typedef _Member = ({Object entry, Middleware middleware, String? parameters});

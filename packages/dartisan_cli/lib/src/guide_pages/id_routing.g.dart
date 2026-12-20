@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/routing.md`.
-const String pageIdRouting = r'''<!-- source: routing.md sha256:568b1cd372ed -->
+const String pageIdRouting = r'''<!-- source: routing.md sha256:a97508102441 -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -95,7 +95,10 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
 - `router.url('posts.show', params: {'post': 1})` membangun URL dari nama
   route; URL bertanda tangan (signed URL) tersedia untuk middleware
   `signed`.
-- `dart run bin/dartisan.dart route:list` mencetak tabelnya.
+- `dart run bin/dartisan.dart route:list` mencetak tabelnya, dan
+  `route:explain GET /posts/42` mengapa satu request cocok, meleset, atau
+  menjalankan middleware-nya
+  ([Menjelaskan sebuah request](#menjelaskan-sebuah-request)).
 - `dart run bin/dartisan.dart names:sync` menulis `lib/app/names.dart`: satu
   pembangun URL per route bernama (`Routes.postsShow(post: 1)`; parameter
   yang terlewat tidak bisa dikompilasi) serta `RouteNames`, `Abilities`,
@@ -520,6 +523,53 @@ menemukan 7), dan kolom desimal menerima desimal polos. Nilai lain menjadi
 MySQL mengikat baris hasil koersi nilai itu (`abc` menjadi 0). Kolom uuid,
 tanggal, atau boolean yang diberi nilai berbentuk lain juga menjadi 404, begitu
 pula primary key uuid.
+
+## Menjelaskan sebuah request
+
+`route:explain` menjawab mengapa satu request sampai ke sebuah route,
+meleset darinya, atau menjalankan middleware yang dijalankannya, tanpa
+menyalakan server:
+
+```bash
+dart run bin/dartisan.dart route:explain GET /posts/42
+dart run bin/dartisan.dart route:explain POST /webhooks/stripe --json
+dart run bin/dartisan.dart route:explain GET /dashboard --host=admin.example.com
+dart run bin/dartisan.dart route:explain GET https://acme.example.com/exams/7
+```
+
+Untuk request yang cocok, perintah ini mencetak route-nya (nama, method,
+URI, action, domain), parameter beserta constraint yang dipenuhi
+masing-masing (`where` milik route atau `pattern` untuk seluruh router),
+model binding yang akan di-resolve (modelnya, kolomnya, apakah di-scope
+atau ikut menemukan model yang di-soft delete, dan nilai yang tidak mungkin
+menjadi key integer, yang menjadi 404 sebelum ada query), serta setiap
+middleware sesuai urutan jalannya: global, dari grup di sekitar route
+(beserta grup middleware yang memuatnya, misalnya `web`), milik route
+sendiri, dan binding; lalu apa yang ditinggalkan `withoutMiddleware` dan apa
+yang hanya berjalan sekali karena disebut dua kali. Untuk request yang
+meleset, perintah ini mencetak `405` beserta method yang diizinkan, atau
+`404`, dan route dengan bentuk path yang sama beserta alasan masing-masing
+tidak menjawab: method lain, parameter dan nilai yang gagal memenuhi
+constraint, atau domain yang tidak cocok dengan host. Perintah ini juga
+menyebutkan apakah route fallback menjawab (hanya untuk `GET` dan `HEAD`)
+dan apakah `withUpstream` meneruskan request itu.
+
+Exit code-nya 0 bila sebuah route menjawab dan 1 bila tidak (route
+fallback, jawaban `OPTIONS` otomatis, `404` atau `405`, upstream), sehingga
+skrip atau langkah CI bisa memeriksa sebuah route. `--json` mencetak isi
+yang sama sebagai JSON, untuk tool; `run_command` milik `mcp:serve`
+menawarkan perintah ini. Tanpa `--host`, yang dipakai adalah host dari URL
+yang diberikan sebagai path, atau host dari `APP_URL`; query string
+diabaikan.
+
+Aplikasi di-boot untuk inspeksi, seperti untuk `names:sync`: tanpa koneksi
+database, dan tidak ada yang dijalankan (tidak ada middleware, binding,
+atau handler). Jawabannya berasal dari lookup router itu sendiri dan
+resolusi middleware milik kernel itu sendiri,
+`HttpKernel.explain(method, path, host:)`, yang juga bisa dipanggil dari
+kode. Middleware global berjalan sebelum routing dan bisa mengubah request
+(field `_method` dari sebuah form, host yang diteruskan proxy tepercaya):
+berikan method dan host seperti setelah middleware itu berjalan.
 
 ## Padanan Laravel
 

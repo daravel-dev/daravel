@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:3b396a020c4e -->
+    r'''<!-- source: dartisan.md sha256:417dde1e0500 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -103,6 +103,7 @@ sebelum pindah ke versi minor baru.
 | `test [--conformance] [--security] [--coverage]` | Menjalankan test |
 | `build [--with-cli] [--docker [--distroless]] [--no-sqlite] [--target-os] [--target-arch]` | Bundle native di `build/server/bundle`, opsional `Dockerfile` (`--distroless`: tanpa shell, non-root, lihat [Deployment](deployment.md#docker)); `--no-sqlite` tidak menyertakan library SQLite (aplikasi PostgreSQL/MySQL); `--target-os=linux` (dan `--target-arch=x64` atau `arm64`) mem-build untuk mesin lain, lihat [Deployment](deployment.md#build-di-satu-os-jalankan-di-os-lain) |
 | `route:list` | Tabel route |
+| `route:explain <METHOD> <path> [--host] [--json]` | Mengapa sebuah request cocok dengan sebuah route, meleset (`404`, `405`) atau menjalankan middleware yang dijalankannya, tanpa server ([Routing](routing.md#menjelaskan-sebuah-request)) |
 | `openapi:generate [--output]` | OpenAPI 3.1 dari route dan metadata yang dideklarasikan |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | Paket client Dart/Flutter bertipe dari route, dengan rule validasi milik server ([Client Flutter](flutter-client.md)) |
 
@@ -171,11 +172,11 @@ dengan itu, `run_command` hanya menawarkan daftar tetap, dibaca dengan cara
 dartisan sendiri membaca baris perintah (termasuk flag global, `--` dan
 alias):
 
-- selalu: `about`, `doctor`, `list`, `help`, `route:list`, `route:diff`,
-  `model:show`, `db:show`, `db:table`, `migrate:status`, `schedule:list`,
-  `queue:failed`, `security:audit`, semua `make:*`, `model:sync`,
-  `request:sync`, `names:sync`, `openapi:generate`, `stub:publish`, `lint`,
-  dan `migrate` (tanpa `--seed` bila `APP_ENV=production`);
+- selalu: `about`, `doctor`, `list`, `help`, `route:list`,
+  `route:explain`, `route:diff`, `model:show`, `db:show`, `db:table`,
+  `migrate:status`, `schedule:list`, `queue:failed`, `security:audit`,
+  semua `make:*`, `model:sync`, `request:sync`, `names:sync`,
+  `openapi:generate`, `stub:publish`, `lint`, dan `migrate` (tanpa `--seed` bila `APP_ENV=production`);
 - di luar production: `test` (test memakai database yang dipilih setup-nya),
   `migrate:fresh`, `migrate:reset`, `migrate:rollback`, `db:seed`,
   `cache:clear`, `storage:link`, `queue:retry`, `queue:forget`.

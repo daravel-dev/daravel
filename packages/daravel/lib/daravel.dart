@@ -82,6 +82,7 @@ export 'src/translation/set_locale_middleware.dart';
 export 'src/translation/translator.dart';
 export 'src/routing/domain_pattern.dart';
 export 'src/routing/route_entry.dart';
+export 'src/routing/route_explanation.dart';
 export 'src/routing/router.dart';
 export 'src/support/notification_facade.dart';
 export 'src/support/broadcast_facade.dart';

@@ -92,7 +92,9 @@ outside a request.
   `photos.index` and so on, exactly like Laravel.
 - `router.url('posts.show', params: {'post': 1})` builds URLs from names;
   signed URLs are available for the `signed` middleware.
-- `dart run bin/dartisan.dart route:list` prints the table.
+- `dart run bin/dartisan.dart route:list` prints the table, and
+  `route:explain GET /posts/42` why one request matches, misses or runs its
+  middleware ([Explaining a request](#explaining-a-request)).
 - `dart run bin/dartisan.dart names:sync` writes `lib/app/names.dart`: a URL
   builder per named route (`Routes.postsShow(post: 1)`, a missing parameter
   does not compile) and `RouteNames`, `Abilities`, `RateLimiters`, `Guards`,
@@ -488,6 +490,48 @@ a decimal column takes a plain decimal. Anything else is a 404, on every
 database. Laravel answers those with a 500 on PostgreSQL, and on MySQL it
 binds the row the value coerces to (`abc` as 0). A uuid, date or boolean
 column given a value of another shape is a 404 too, and so is a uuid primary key.
+
+## Explaining a request
+
+`route:explain` answers why one request reaches a route, misses it or runs
+the middleware it runs, without starting the server:
+
+```bash
+dart run bin/dartisan.dart route:explain GET /posts/42
+dart run bin/dartisan.dart route:explain POST /webhooks/stripe --json
+dart run bin/dartisan.dart route:explain GET /dashboard --host=admin.example.com
+dart run bin/dartisan.dart route:explain GET https://acme.example.com/exams/7
+```
+
+For a match it prints the route (name, methods, URI, action, domain), the
+parameters with the constraint each one matched (the route's `where` or a
+router-wide `pattern`), the model bindings that would resolve (the model,
+the column, whether they are scoped or include soft deleted models, and a
+value that cannot be an integer key, which is a 404 before any query) and
+every middleware in the order it runs: global, from a group around the
+route (with the middleware group that holds it, such as `web`), the route's
+own, and the bindings; then what `withoutMiddleware` leaves out and what
+runs once because it was named twice. For a miss it prints the `405` with
+the allowed methods, or the `404`, and the routes of the same path shape
+with the reason each did not answer: another method, the parameter and
+value that failed a constraint, or a domain that does not match the host.
+It says whether the fallback route answers (it answers `GET` and `HEAD`
+only) and whether `withUpstream` forwards the request instead.
+
+The exit code is 0 when a route answers and 1 otherwise (the fallback
+route, the automatic `OPTIONS` answer, a `404` or `405`, the upstream), so a
+script or CI step can check a route. `--json` prints the same as JSON, for
+tools; `run_command` of `mcp:serve` offers the command. Without `--host`,
+the host of a URL given as the path counts, else the host of `APP_URL`; a
+query string is ignored.
+
+The application boots for inspection, as for `names:sync`: no database
+connection, and nothing runs (no middleware, binding or handler). The
+answer comes from the router's own lookup and the kernel's own middleware
+resolution, `HttpKernel.explain(method, path, host:)`, which code can call
+too. The global middleware runs before routing and can change the request
+(the `_method` field of a form, the host a trusted proxy forwards): give
+the method and host as they are after it.
 
 ## Laravel equivalents
 
