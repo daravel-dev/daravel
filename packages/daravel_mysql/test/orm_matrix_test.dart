@@ -17,6 +17,8 @@ import '../../daravel/test/database/cache_lock_insert_test.dart'
     show cacheLockInsertTests;
 import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
+import '../../daravel/test/database/expression_defaults_test.dart'
+    show expressionDefaultTests;
 import '../../daravel/test/database/generated_columns_test.dart'
     show generatedColumnTests;
 import '../../daravel/test/database/or_where_variants_test.dart'
@@ -94,6 +96,7 @@ void main() {
   group('cursor values', () => cursorValueTests(open));
   group('whereLike (#740)', () => whereLikeTests(open));
   group('generated columns (#541)', () => generatedColumnTests(open));
+  group('expression defaults (#540)', () => expressionDefaultTests(open));
   group(
     'broadcast scaling',
     () => scalingTests(
