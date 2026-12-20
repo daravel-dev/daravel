@@ -319,9 +319,11 @@ sections:
       - { php: "class User extends Model", dart: "final class User extends Model", symbol: Model }
       - { php: "protected $table / $fillable / $hidden / $casts", dart: "ModelDefinition<User>(table:, fillable:, hidden:, casts:)", symbol: ModelDefinition }
       - { php: "protected $attributes = ['status' => 'draft']", dart: "ModelDefinition<Exam>(attributes: {'status': 'draft'})", symbol: ModelDefinition.attributes, note: "Stored values, before casts; a new model starts with them." }
+      - { php: "protected $dateFormat = 'Y-m-d H:i:s.v'", dart: "ModelDefinition<Job>(dateFormat: 'Y-m-d H:i:s.v')", symbol: ModelDefinition.dateFormat, note: "Applies to the date casts and the timestamps the model and its queries write; pivot timestamps stay in seconds." }
       - { php: "(none)", dart: "dartisan model:sync --typed-ids; ModelDefinition<Post>(idType: IdType.integer(PostId.new))", symbol: ModelDefinition.idType, note: "Daravel-only, opt-in: an extension type per primary key (TypedId<T> for generic code), so a wrong-typed id is caught at compile time; erased to the plain key at runtime." }
       - { php: "$table->vector('embedding', dimensions: 1536)", dart: "table.vector('embedding', dimensions: 1536)", symbol: Blueprint.vector }
       - { php: "$table->vectorIndex('embedding')", dart: "table.vectorIndex('embedding')", symbol: Blueprint.vectorIndex }
+      - { php: "$table->timestamp('next_run_at', precision: 3) / timestamps(precision: 3) / softDeletes('deleted_at', 3)", dart: "table.timestamp('next_run_at', precision: 3) / timestamps(precision: 3) / softDeletes('deleted_at', 3)", symbol: Blueprint.timestamp, note: "Also dateTime and time. softDeletes takes the precision as its second positional argument; SQLite ignores it." }
       - { php: "->whereVectorSimilarTo('embedding', $vector, 0.7)", dart: ".whereVectorSimilarTo('embedding', vector, minSimilarity: 0.7)", symbol: QueryBuilder.whereVectorSimilarTo }
       - { php: "'embedding' => AsVector::class (casts)", dart: "casts: {'embedding': Cast.vector}", symbol: Cast.vector }
       - { php: "'published_at' => 'datetime:Y-m-d H:i' (casts)", dart: "casts: {'published_at': Cast.dateTimeFormat('Y-m-d H:i')}", symbol: Cast.dateTimeFormat, note: "PHP date() tokens, formatted in UTC as Laravel 8 to 13 do; formatPhpDate() for other values." }

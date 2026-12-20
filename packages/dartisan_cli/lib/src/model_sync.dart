@@ -20,6 +20,7 @@ final class ModelSource {
     this.relations = const <ModelRelation>[],
     this.fillable = const <String>[],
     this.guarded = const <String>['*'],
+    this.dateFormat,
   });
 
   /// Parses `final class X extends Model`, `table: '...'`, the casts map
@@ -58,6 +59,9 @@ final class ModelSource {
       ],
       fillable: _stringList(source, 'fillable') ?? const <String>[],
       guarded: _stringList(source, 'guarded') ?? const <String>['*'],
+      dateFormat: RegExp(r"dateFormat:\s*'([^']*)'")
+          .firstMatch(source)
+          ?.group(1),
     );
   }
 
@@ -98,6 +102,9 @@ final class ModelSource {
 
   /// Its `guarded:` list (`['*']` when not declared).
   final List<String> guarded;
+
+  /// Its `dateFormat:` (null when not declared).
+  final String? dateFormat;
 
   /// Whether [column] may be mass assigned, as `ModelDefinition.isFillable`
   /// decides (`test/model_sync_fillable_test.dart` keeps the two equal).
@@ -368,27 +375,48 @@ _Stored _declaredStored(String name) {
 }
 
 /// What the PostgreSQL driver returns for a column of [dataType]
-/// (`information_schema.columns.data_type`); `Object` for the types without
-/// a plain Dart value (`time`, `interval`, arrays, enums).
-String _postgresType(String dataType) => switch (dataType) {
-  'boolean' => 'bool',
-  'smallint' || 'integer' || 'bigint' => 'int',
-  'real' || 'double precision' => 'double',
-  'numeric' => 'String',
-  'date' ||
-  'timestamp without time zone' ||
-  'timestamp with time zone' => 'DateTime',
-  'character varying' ||
-  'character' ||
-  'text' ||
-  'uuid' ||
-  'inet' ||
-  'cidr' ||
-  'macaddr' => 'String',
-  'macaddr8' => 'String',
-  'bytea' => 'List<int>',
-  _ => 'Object',
-};
+/// (`information_schema.columns.data_type`, or `format_type` with a
+/// precision for a time or timestamp column: `timestamp(3) without time
+/// zone`); `Object` for the types without a plain Dart value (`time`,
+/// `interval`, arrays, enums).
+String _postgresType(String dataType) =>
+    switch (dataType.replaceFirst(_timePrecision, '')) {
+      'boolean' => 'bool',
+      'smallint' || 'integer' || 'bigint' => 'int',
+      'real' || 'double precision' => 'double',
+      'numeric' => 'String',
+      'date' ||
+      'timestamp without time zone' ||
+      'timestamp with time zone' => 'DateTime',
+      'character varying' ||
+      'character' ||
+      'text' ||
+      'uuid' ||
+      'inet' ||
+      'cidr' ||
+      'macaddr' => 'String',
+      'macaddr8' => 'String',
+      'bytea' => 'List<int>',
+      _ => 'Object',
+    };
+
+/// The precision of a PostgreSQL `time(p)` or `timestamp(p)` type.
+final RegExp _timePrecision = RegExp(r'(?<=^time(?:stamp)?)\(\d\)');
+
+/// The digits of a second a MySQL, MariaDB or PostgreSQL date and time
+/// column keeps (`datetime(3)`, `timestamp(6) with time zone`), or null
+/// for none or another type.
+int? _fractionDigits(String type) {
+  final match = RegExp(r'^(?:datetime|timestamp)\((\d)\)')
+      .firstMatch(type.trim().toLowerCase());
+  final digits = match == null ? 0 : int.parse(match.group(1)!);
+  return digits == 0 ? null : digits;
+}
+
+/// The model's `dateFormat` keeps a fraction of a second: a `v` or `u`
+/// that no backslash escapes.
+bool _keepsFraction(String? format) =>
+    format != null && RegExp(r'(?<!\\)[vu]').hasMatch(format);
 
 /// The members of `Object`, which a record field may not be named after.
 const Set<String> _objectMembers = <String>{
@@ -540,6 +568,14 @@ AccessorPlan planAccessors(
   final warnings = <String>[];
   const readOnly = {'created_at', 'updated_at', 'deleted_at'};
   for (final (:column, :getter, :field) in names) {
+    if (_fractionDigits(column.type) case final digits?
+        when !_keepsFraction(model.dateFormat)) {
+      warnings.add(
+        'Column [${column.name}] keeps fractions of a second '
+        '(${column.type}), which the model writes in whole seconds: give it '
+        "ModelDefinition(dateFormat: 'Y-m-d H:i:s.${digits > 3 ? 'u' : 'v'}').",
+      );
+    }
     if (getter == null) {
       final camel = Naming.camel(column.name);
       warnings.add(

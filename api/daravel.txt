@@ -1375,6 +1375,7 @@ ctor ModelDefinition.new(attributes:) optional Map<String, Object?> = const <Str
 ctor ModelDefinition.new(casts:) optional Map<String, Cast> = const <String, Cast>{}
 ctor ModelDefinition.new(connection:) optional String?
 ctor ModelDefinition.new(createdAt:) optional String = 'created_at'
+ctor ModelDefinition.new(dateFormat:) optional String?
 ctor ModelDefinition.new(deletedAt:) optional String = 'deleted_at'
 ctor ModelDefinition.new(factory:) required T Function()
 ctor ModelDefinition.new(fillable:) optional List<String> = const <String>[]
@@ -4866,6 +4867,7 @@ member Blueprint.date method -> ColumnDefinition
 member Blueprint.date(0) required String
 member Blueprint.dateTime method -> ColumnDefinition
 member Blueprint.dateTime(0) required String
+member Blueprint.dateTime(precision:) optional int? = 0
 member Blueprint.decimal method -> ColumnDefinition
 member Blueprint.decimal(0) required String
 member Blueprint.decimal(precision:) optional int = 8
@@ -4940,6 +4942,7 @@ member Blueprint.smallInteger method -> ColumnDefinition
 member Blueprint.smallInteger(0) required String
 member Blueprint.softDeletes method -> ColumnDefinition
 member Blueprint.softDeletes(0) optional String = 'deleted_at'
+member Blueprint.softDeletes(1) optional int? = 0
 member Blueprint.string method -> ColumnDefinition
 member Blueprint.string(0) required String
 member Blueprint.string(length:) optional int = 255
@@ -4948,9 +4951,12 @@ member Blueprint.text method -> ColumnDefinition
 member Blueprint.text(0) required String
 member Blueprint.time method -> ColumnDefinition
 member Blueprint.time(0) required String
+member Blueprint.time(precision:) optional int? = 0
 member Blueprint.timestamp method -> ColumnDefinition
 member Blueprint.timestamp(0) required String
+member Blueprint.timestamp(precision:) optional int? = 0
 member Blueprint.timestamps method -> void
+member Blueprint.timestamps(precision:) optional int? = 0
 member Blueprint.tinyInteger method -> ColumnDefinition
 member Blueprint.tinyInteger(0) required String
 member Blueprint.tsvector method -> ColumnDefinition
@@ -9362,6 +9368,7 @@ member ModelDefinition.attributes field final Map<String, Object?>
 member ModelDefinition.casts field final Map<String, Cast>
 member ModelDefinition.connection field final String?
 member ModelDefinition.createdAt field final String
+member ModelDefinition.dateFormat field final String?
 member ModelDefinition.deletedAt field final String
 member ModelDefinition.eagerLoad method -> Future<void>
 member ModelDefinition.eagerLoad(0) required List<Model>
@@ -10111,6 +10118,8 @@ member MySqlSchemaGrammar.compileVectorIndex(0) required String
 member MySqlSchemaGrammar.compileVectorIndex(1) required IndexDefinition
 member MySqlSchemaGrammar.compileViewExists method -> String
 member MySqlSchemaGrammar.createSuffix getter -> String
+member MySqlSchemaGrammar.defaultClause method -> String
+member MySqlSchemaGrammar.defaultClause(0) required ColumnDefinition
 member MySqlSchemaGrammar.dialect field final SqlDialect
 member MySqlSchemaGrammar.enumAsCheck getter -> bool
 member MySqlSchemaGrammar.foreignKeyBindings method -> List<Object?>

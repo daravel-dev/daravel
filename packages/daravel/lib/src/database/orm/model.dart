@@ -354,14 +354,19 @@ abstract base class Model implements JsonSerializable, Responsable {
     final mutator = modelDefinition.mutators[key];
     final mutated = mutator == null ? value : mutator(this, value);
     final cast = modelDefinition.casts[key];
+    final dateFormat = modelDefinition.dateFormat;
     // The value first: a cast that reads [attributes] gets a map this
     // write then leaves alone.
     final stored = switch (cast) {
+      null
+          when dateFormat != null && mutated is DateTime && _isTimestamp(key) =>
+        formatPhpDate(mutated, dateFormat),
       null => mutated,
       final VectorCast vector => vector.setFor(
         mutated,
         database.dialectOf(modelDefinition.connection),
       ),
+      _ when dateFormat != null => setWithDateFormat(cast, mutated, dateFormat),
       _ => cast.set(mutated),
     };
     _writableAttributes[key] = stored;
@@ -872,12 +877,20 @@ abstract base class Model implements JsonSerializable, Responsable {
       {
         ...given,
         if (modelDefinition.timestamps)
-          modelDefinition.updatedAt:
-              switch (modelDefinition.casts[modelDefinition.updatedAt]) {
-                // As setAttr writes it when the model is saved.
-                final ZonedDateTimeCast cast => cast.set(_now()),
-                _ => _now(),
-              },
+          modelDefinition.updatedAt: switch ((
+            modelDefinition.casts[modelDefinition.updatedAt],
+            modelDefinition.dateFormat,
+          )) {
+            // As setAttr writes it when the model is saved.
+            (final ZonedDateTimeCast cast, null) => cast.set(_now()),
+            (final ZonedDateTimeCast cast, final format?) => setWithDateFormat(
+              cast,
+              _now(),
+              format,
+            ),
+            (_, final format?) => formatPhpDate(_now(), format),
+            _ => _now(),
+          },
       },
     );
     final current = getAttr<num?>(column) ?? 0;
