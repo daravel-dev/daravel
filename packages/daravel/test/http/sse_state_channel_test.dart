@@ -1,0 +1,373 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+// #region sse-state-channel
+final session = SseStateChannel(
+  throttle: {'leaderboard': const Duration(seconds: 10)},
+);
+
+// The game loop, every tick: the whole state.
+void tick(String leaderboardHtml, String phase) => session.publish([
+  SseEvent(leaderboardHtml, event: 'leaderboard'),
+  SseEvent({'phase': phase}, event: 'state'),
+]);
+
+void sessionRoutes(Router router) {
+  router.get(
+    '/sessions/42/events',
+    (request) => Response.sse(session.subscribe(), endStreamWith: null),
+  );
+}
+// #endregion sse-state-channel
+
+/// State channels (#457): a late subscriber gets the last frame of each
+/// event name at once, then only what changed, with a per-event throttle.
+void main() {
+  tearDown(Clock.restore);
+
+  /// The data of each event [stream] gives until now, as `name=data`.
+  List<String> collect(Stream<SseEvent> stream) {
+    final seen = <String>[];
+    stream.listen((event) => seen.add('${event.event}=${event.data}'));
+    return seen;
+  }
+
+  test('a late subscriber gets the last frame of each name, in the order '
+      'the names came, then only the changes', () async {
+    final channel = SseStateChannel();
+    addTearDown(channel.close);
+    channel.publish([
+      const SseEvent('a1', event: 'leaderboard'),
+      const SseEvent('s1', event: 'state'),
+    ]);
+    channel.publish([
+      const SseEvent('a2', event: 'leaderboard'),
+      const SseEvent('s1', event: 'state'),
+    ]);
+    final early = collect(channel.subscribe());
+    // The snapshot comes in the next microtask, before anything published
+    // after it.
+    await pumpEventQueue();
+    expect(early, ['leaderboard=a2', 'state=s1']);
+
+    channel.publish([
+      const SseEvent('a2', event: 'leaderboard'),
+      const SseEvent('s2', event: 'state'),
+      const SseEvent('p1', event: 'players'),
+    ]);
+    expect(early, ['leaderboard=a2', 'state=s1', 'state=s2', 'players=p1']);
+
+    final late = collect(channel.subscribe());
+    await pumpEventQueue();
+    expect(late, ['leaderboard=a2', 'state=s2', 'players=p1']);
+    expect(channel.subscribers, 2);
+    expect(channel.snapshot.map((e) => e.data), ['a2', 's2', 'p1']);
+
+    // Unchanged: nothing goes out.
+    channel.publish([
+      const SseEvent('a2', event: 'leaderboard'),
+      const SseEvent('s2', event: 'state'),
+    ]);
+    expect(early, hasLength(4));
+    expect(late, hasLength(3));
+  });
+
+  test('a name given twice in one publish keeps the last', () {
+    final channel = SseStateChannel();
+    addTearDown(channel.close);
+    final seen = collect(channel.subscribe());
+    channel.publish([
+      const SseEvent('x', event: 'state'),
+      const SseEvent('y', event: 'state'),
+    ]);
+    expect(seen.last, 'state=y');
+    expect(channel.snapshot.single.data, 'y');
+  });
+
+  test('changeKey decides what is a change, so a volatile field is not '
+      'one', () {
+    final channel = SseStateChannel(
+      changeKey: (event) => switch (event.data) {
+        {'phase': final Object? phase} => (event.event, phase),
+        final other => other,
+      },
+    );
+    addTearDown(channel.close);
+    final seen = collect(channel.subscribe());
+    channel.publish([
+      const SseEvent({'phase': 'lobby', 'at': 1}, event: 'state'),
+    ]);
+    channel.publish([
+      const SseEvent({'phase': 'lobby', 'at': 2}, event: 'state'),
+    ]);
+    expect(seen, ['state={phase: lobby, at: 1}']);
+    channel.publish([
+      const SseEvent({'phase': 'play', 'at': 3}, event: 'state'),
+    ]);
+    expect(seen, hasLength(2));
+    expect(seen.last, 'state={phase: play, at: 3}');
+  });
+
+  test('by default an event is a change when its frame differs: its id '
+      'counts', () {
+    final channel = SseStateChannel();
+    addTearDown(channel.close);
+    final seen = collect(channel.subscribe());
+    channel.publish([const SseEvent('same', event: 'state', id: '1')]);
+    channel.publish([const SseEvent('same', event: 'state', id: '1')]);
+    channel.publish([const SseEvent('same', event: 'state', id: '2')]);
+    expect(seen, hasLength(2));
+  });
+
+  group('throttle', () {
+    test('a throttled name goes out at most once per period, the latest '
+        'change at the end of it, read from Clock', () async {
+      Clock.fake(DateTime.utc(2026, 12, 21));
+      final channel = SseStateChannel(
+        throttle: {'leaderboard': const Duration(seconds: 10)},
+      );
+      addTearDown(channel.close);
+      final seen = collect(channel.subscribe());
+      channel.publish([
+        const SseEvent('top-1', event: 'leaderboard'),
+        const SseEvent('s1', event: 'state'),
+      ]);
+      expect(seen, ['leaderboard=top-1', 'state=s1']);
+
+      Clock.travel(const Duration(seconds: 3));
+      channel.publish([
+        const SseEvent('top-2', event: 'leaderboard'),
+        const SseEvent('s2', event: 'state'),
+      ]);
+      // The cheap event at once; the throttled one waits.
+      expect(seen, ['leaderboard=top-1', 'state=s1', 'state=s2']);
+      Clock.travel(const Duration(seconds: 3));
+      channel.publish([const SseEvent('top-3', event: 'leaderboard')]);
+      expect(seen, hasLength(3));
+      // A new subscriber gets what the others have.
+      final late = collect(channel.subscribe());
+      await pumpEventQueue();
+      expect(late, ['leaderboard=top-1', 'state=s2']);
+
+      Clock.travel(const Duration(seconds: 4));
+      channel.publish([const SseEvent('top-4', event: 'leaderboard')]);
+      expect(seen.last, 'leaderboard=top-4', reason: 'top-2 and 3 skipped');
+      expect(seen.where((e) => e.startsWith('leaderboard')), hasLength(2));
+    });
+
+    test('what waits goes out at the end of the period without another '
+        'publish', () async {
+      final channel = SseStateChannel(
+        throttle: {'leaderboard': const Duration(milliseconds: 80)},
+      );
+      addTearDown(channel.close);
+      final seen = collect(channel.subscribe());
+      channel.publish([const SseEvent('v1', event: 'leaderboard')]);
+      channel.publish([const SseEvent('v2', event: 'leaderboard')]);
+      channel.publish([const SseEvent('v3', event: 'leaderboard')]);
+      expect(seen, ['leaderboard=v1']);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(seen, ['leaderboard=v1', 'leaderboard=v3']);
+    });
+
+    test('a change that goes back to what was sent before the period ends '
+        'is not sent', () async {
+      final channel = SseStateChannel(
+        throttle: {'leaderboard': const Duration(milliseconds: 80)},
+      );
+      addTearDown(channel.close);
+      final seen = collect(channel.subscribe());
+      channel.publish([const SseEvent('v1', event: 'leaderboard')]);
+      channel.publish([const SseEvent('v2', event: 'leaderboard')]);
+      channel.publish([const SseEvent('v1', event: 'leaderboard')]);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(seen, ['leaderboard=v1']);
+    });
+
+    test('without subscribers nothing is throttled, and the throttle starts '
+        'afresh when the last subscriber leaves', () async {
+      Clock.fake(DateTime.utc(2026, 12, 21));
+      final channel = SseStateChannel(
+        throttle: {'leaderboard': const Duration(seconds: 10)},
+      );
+      addTearDown(channel.close);
+      channel.publish([const SseEvent('v1', event: 'leaderboard')]);
+      channel.publish([const SseEvent('v2', event: 'leaderboard')]);
+      expect(channel.snapshot.single.data, 'v2');
+
+      final first = channel.subscribe().listen((_) {});
+      channel.publish([const SseEvent('v3', event: 'leaderboard')]);
+      channel.publish([const SseEvent('v4', event: 'leaderboard')]);
+      expect(channel.snapshot.single.data, 'v3', reason: 'v4 waits');
+      await first.cancel();
+      expect(channel.subscribers, 0);
+      // What waited is the state now, at once.
+      expect(channel.snapshot.single.data, 'v4');
+      final seen = collect(channel.subscribe());
+      channel.publish([const SseEvent('v5', event: 'leaderboard')]);
+      await pumpEventQueue();
+      expect(seen, ['leaderboard=v4', 'leaderboard=v5']);
+    });
+  });
+
+  test('a comment is refused, publish after close throws, and close ends '
+      'every stream', () async {
+    final channel = SseStateChannel();
+    expect(
+      () => channel.publish([const SseEvent.comment('hi')]),
+      throwsArgumentError,
+    );
+    final done = Completer<void>();
+    channel.subscribe().listen((_) {}, onDone: done.complete);
+    await channel.close();
+    await done.future;
+    expect(channel.subscribers, 0);
+    expect(
+      () => channel.publish([const SseEvent('x', event: 'state')]),
+      throwsStateError,
+    );
+    expect(await channel.subscribe().toList(), isEmpty);
+  });
+
+  group('as Response.sse', () {
+    test('every subscriber gets the same frames, encoded once', () async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      channel.publish([
+        const SseEvent({'score': 3}, event: 'state'),
+      ]);
+      final chunks = [<List<int>>[], <List<int>>[]];
+      final subscriptions = [
+        for (final into in chunks)
+          sseStream(
+            channel.subscribe(),
+            heartbeat: null,
+            endStreamWith: null,
+          ).listen(into.add),
+      ];
+      await pumpEventQueue();
+      channel.publish([const SseEvent('line one\nline two', event: 'news')]);
+      await pumpEventQueue();
+      String text(List<List<int>> into) => into.map(utf8.decode).join();
+      for (final into in chunks) {
+        expect(
+          text(into),
+          ':\n\n'
+          'event: state\ndata: {"score":3}\n\n'
+          'event: news\ndata: line one\ndata: line two\n\n',
+        );
+      }
+      // One buffer per frame, shared by every stream.
+      expect(identical(chunks[0][1], chunks[1][1]), isTrue);
+      expect(identical(chunks[0][2], chunks[1][2]), isTrue);
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+      expect(channel.subscribers, 0);
+    });
+
+    test('a slow client leaves the channel, also when the snapshot alone is '
+        'past its limit', () async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      channel.publish([SseEvent('x' * 2000, event: 'big')]);
+      // Paused: nothing is taken, so the snapshot is queued.
+      final early = sseStream(
+        channel.subscribe(),
+        heartbeat: null,
+        maxBufferedBytes: 1000,
+      ).listen((_) {})..pause();
+      await pumpEventQueue();
+      expect(channel.subscribers, 0);
+      await early.cancel();
+
+      final reading = sseStream(
+        channel.subscribe(),
+        heartbeat: null,
+        maxBufferedBytes: 3000,
+      ).listen((_) {})..pause();
+      await pumpEventQueue();
+      expect(channel.subscribers, 1);
+      channel.publish([SseEvent('y' * 2000, event: 'big')]);
+      await pumpEventQueue();
+      expect(channel.subscribers, 0);
+      await reading.cancel();
+    });
+  });
+
+  test('over a real socket, the guide\'s route: a late client gets the '
+      'state at once, then only what changed', () async {
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        // api: no session or CSRF in the way; the path gains /api.
+        .withRouting(api: sessionRoutes)
+        .create();
+    await app.boot();
+    final engine = ServerEngine(
+      app,
+      const ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
+      kernel: app.kernel,
+      logger: Logger(minimumLevel: LogLevel.critical),
+    );
+    await engine.start();
+    final client = HttpClient();
+    addTearDown(() async {
+      await session.close();
+      client.close(force: true);
+      await engine.stop();
+      await app.shutdown();
+    });
+
+    Future<StreamIterator<String>> open() async {
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${engine.port}/api/sessions/42/events'),
+      );
+      final response = await request.close();
+      expect(response.headers.contentType?.mimeType, 'text/event-stream');
+      return StreamIterator(response.transform(utf8.decoder));
+    }
+
+    Future<String> readUntil(StreamIterator<String> chunks, String end) async {
+      final text = StringBuffer();
+      while (!text.toString().endsWith(end) && await chunks.moveNext()) {
+        text.write(chunks.current);
+      }
+      return '$text';
+    }
+
+    tick('<ol><li>ana</li></ol>', 'lobby');
+    final early = await open();
+    expect(
+      await readUntil(early, '{"phase":"lobby"}\n\n'),
+      ':\n\n'
+      'event: leaderboard\ndata: <ol><li>ana</li></ol>\n\n'
+      'event: state\ndata: {"phase":"lobby"}\n\n',
+    );
+    // The first change of the leaderboard since someone subscribed goes
+    // out at once and starts its throttle.
+    tick('<ol><li>budi</li></ol>', 'play');
+    expect(
+      await readUntil(early, '{"phase":"play"}\n\n'),
+      'event: leaderboard\ndata: <ol><li>budi</li></ol>\n\n'
+      'event: state\ndata: {"phase":"play"}\n\n',
+    );
+    // Within its 10 seconds the leaderboard waits; the phase goes out.
+    tick('<ol><li>cici</li></ol>', 'end');
+    expect(
+      await readUntil(early, '{"phase":"end"}\n\n'),
+      'event: state\ndata: {"phase":"end"}\n\n',
+    );
+    final late = await open();
+    expect(
+      await readUntil(late, '{"phase":"end"}\n\n'),
+      ':\n\n'
+      'event: leaderboard\ndata: <ol><li>budi</li></ol>\n\n'
+      'event: state\ndata: {"phase":"end"}\n\n',
+    );
+    expect(session.subscribers, 2);
+  });
+}

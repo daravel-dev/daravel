@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/responses.md`.
 const String pageIdResponses =
-    r'''<!-- source: responses.md sha256:f4926ef4da53 -->
+    r'''<!-- source: responses.md sha256:4a055c19d409 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -587,6 +587,73 @@ atau queue.
 Untuk client Laravel Echo, event dikirim melalui protokol Pusher
 ([Broadcasting](broadcasting.md)), yang berjalan di atas channel-channel
 ini.
+
+### State channel
+
+Tampilan live (leaderboard, dashboard, sesi permainan) punya state yang
+berubah sebagian demi sebagian. Menerbitkan seluruhnya ke setiap stream
+yang terbuka di setiap tick mengirim ulang event yang tidak berubah ke
+setiap client, dan client yang tersambung di tengah sesi tidak melihat apa
+pun sampai perubahan berikutnya. `SseStateChannel` berada di antara state
+dan stream-streamnya:
+
+<!-- include: packages/daravel/test/http/sse_state_channel_test.dart#sse-state-channel -->
+```dart
+final session = SseStateChannel(
+  throttle: {'leaderboard': const Duration(seconds: 10)},
+);
+
+// The game loop, every tick: the whole state.
+void tick(String leaderboardHtml, String phase) => session.publish([
+  SseEvent(leaderboardHtml, event: 'leaderboard'),
+  SseEvent({'phase': phase}, event: 'state'),
+]);
+
+void sessionRoutes(Router router) {
+  router.get(
+    '/sessions/42/events',
+    (request) => Response.sse(session.subscribe(), endStreamWith: null),
+  );
+}
+```
+<!-- /include -->
+
+- Subscriber menerima frame terakhir dari setiap nama event lebih dulu,
+  sesuai urutan nama itu pertama kali muncul, lalu hanya event yang
+  frame-nya berubah.
+- `publish` menerima seluruh state sesering state itu dihitung. Event yang
+  sama dengan event terakhir yang dikirim dengan namanya tidak dikirim ke
+  mana pun. Berikan `changeKey:` untuk membandingkan hal lain, misalnya data
+  tanpa field yang selalu berubah: `changeKey: (event) => (event.event,
+  phaseOf(event))`. Kunci itu dibandingkan dengan `==`, jadi kembalikan
+  string atau record, bukan map.
+- Event yang namanya ada di `throttle:` dikirim paling banyak sekali per
+  periodenya selama ada subscriber. Perubahan di dalam periode itu menunggu,
+  dan hanya yang terakhir dikirim di akhir periode. Event lain langsung
+  dikirim. Saat subscriber terakhir pergi, yang menunggu menjadi state dan
+  throttle dimulai dari awal. Throttle membaca `Clock.now()`, jadi test bisa
+  memakai `Clock.travel()`.
+- Setiap frame di-encode sekali, dan byte yang sama ditulis ke setiap
+  stream. Dengan 1.800 stream dan state empat event yang diterbitkan setiap
+  detik, satu tick memakan sekitar 0,55 ms, bukan 24 ms, di satu core, dan
+  0,39 MB frame, bukan 2,5 MB (`dart run bin/sse_fanout.dart` di `bench/`).
+
+Pertahankan `maxBufferedBytes` bawaan `Response.sse`: client yang berhenti
+membaca lalu diputus dan keluar dari channel, sedangkan dengan `null`
+frame dari channel menumpuk untuknya.
+
+Sebuah channel hidup di satu isolate, dan dengan beberapa isolate setiap
+isolate memegang client-nya sendiri. Beri setiap isolate channel-nya dan
+state yang sama: hitung state itu di setiap isolate, atau terbitkan lewat
+`Broadcast` (di atas) dan isi channel setiap isolate dari satu
+subscription. Channel hanya menerima apa yang diterbitkan setelah
+subscription itu, jadi terbitkan seluruh state di setiap tick, bukan hanya
+yang berubah: channel tetap hanya mengirim perubahannya.
+
+Jangan kompres event stream di proxy (`encode` milik Caddy, `gzip` milik
+nginx). Kompresor menyimpan state untuk setiap koneksi yang terbuka, yang
+dalam satu uji beban memakan sekitar 550 KB memori per stream di proxy.
+Yang menekan jumlah byte adalah hanya mengirim yang berubah.
 
 ## File
 

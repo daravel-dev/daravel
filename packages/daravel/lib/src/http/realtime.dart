@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/drain.dart';
 import 'request.dart';
@@ -73,6 +74,205 @@ final class SseEvent {
   }
 }
 
+/// The latest state of a live view, for its server-sent event streams
+/// (#457): a leaderboard, a dashboard, a game session.
+///
+/// Publish the whole state as often as it is computed; each subscriber
+/// gets, at once, the last frame of each event name, then only the events
+/// whose frame changed:
+///
+/// ```dart
+/// final session = SseStateChannel(
+///   throttle: {'leaderboard': const Duration(seconds: 10)},
+/// );
+///
+/// // Every tick, the whole state:
+/// session.publish([
+///   SseEvent(leaderboardHtml, event: 'leaderboard'),
+///   SseEvent({'phase': phase}, event: 'state'),
+/// ]);
+///
+/// router.get('/sessions/42/events', (request) =>
+///     Response.sse(session.subscribe(), endStreamWith: null));
+/// ```
+///
+/// An event is a change when its frame differs from the last one sent
+/// under its name, or, with [changeKey], when that key does (compared with
+/// `==`: a string or a record, not a map). Each frame is encoded once, for
+/// every subscriber. An event named in [throttle] goes out at most once per
+/// its period while anyone subscribes: a change within the period waits
+/// for its end, and only the latest one is sent. Time is read from
+/// [Clock.now]. When the last subscriber leaves, what waits is kept as the
+/// state and the throttle starts afresh.
+///
+/// A channel lives in one isolate. With several isolates, publish the state
+/// through `Broadcast` and keep one channel per isolate fed from one
+/// subscription (the guide's "State channels").
+final class SseStateChannel {
+  /// A channel that sends the events named in [throttle] at most once per
+  /// their period, and compares events by [changeKey] if given, by their
+  /// frame otherwise.
+  SseStateChannel({
+    Map<String, Duration> throttle = const <String, Duration>{},
+    this._changeKey,
+  }) : _throttle = Map<String, Duration>.of(throttle);
+
+  final Map<String, Duration> _throttle;
+  final Object? Function(SseEvent event)? _changeKey;
+
+  /// The last frame sent per event name, in the order the names first
+  /// came: what a new subscriber gets first.
+  final Map<String, _EncodedSseEvent> _sent = <String, _EncodedSseEvent>{};
+  final Map<String, Object?> _sentKeys = <String, Object?>{};
+  final Map<String, DateTime> _sentAt = <String, DateTime>{};
+  final Map<String, SseEvent> _waiting = <String, SseEvent>{};
+  final Map<String, Timer> _timers = <String, Timer>{};
+  final Set<StreamController<SseEvent>> _subscribers =
+      <StreamController<SseEvent>>{};
+  bool _closed = false;
+
+  /// How many streams from [subscribe] are being listened to.
+  int get subscribers => _subscribers.length;
+
+  /// The state a new subscriber gets first: the last event sent under each
+  /// name.
+  List<SseEvent> get snapshot => List<SseEvent>.unmodifiable(_sent.values);
+
+  /// Takes [events] as the current state: each one that changed goes to
+  /// every subscriber, now or, if its name is throttled, at the end of its
+  /// period. Events have a name (`SseEvent.comment` is refused); a name
+  /// given twice keeps the last.
+  void publish(Iterable<SseEvent> events) {
+    if (_closed) {
+      throw StateError('The state channel is closed.');
+    }
+    for (final event in events) {
+      final name = event.event;
+      if (name == null) {
+        throw ArgumentError.value(
+          event,
+          'events',
+          'A state event needs a name, not a comment',
+        );
+      }
+      final key = _keyOf(event);
+      if (_sent.containsKey(name) && _sentKeys[name] == key) {
+        // Back to what subscribers have: a waiting change is void.
+        _waiting.remove(name);
+        _timers.remove(name)?.cancel();
+        continue;
+      }
+      final period = _throttle[name];
+      // Set only while someone subscribes: nothing is throttled otherwise.
+      final last = _sentAt[name];
+      if (period != null && last != null) {
+        final elapsed = Clock.now().difference(last);
+        if (elapsed < period) {
+          _waiting[name] = event;
+          _timers[name] ??= Timer(period - elapsed, () => _sendWaiting(name));
+          continue;
+        }
+      }
+      _send(name, event, key);
+    }
+  }
+
+  /// The events of this channel: the last frame of each name at once, then
+  /// each change. Cancelling it (the client went away) leaves the channel.
+  Stream<SseEvent> subscribe() {
+    late final StreamController<SseEvent> controller;
+    controller = StreamController<SseEvent>(
+      // Synchronous: publish hands every frame on without a task per
+      // subscriber, and the snapshot comes before any later change.
+      sync: true,
+      onListen: () {
+        if (_closed) {
+          unawaited(controller.close());
+          return;
+        }
+        _subscribers.add(controller);
+        _sent.values.forEach(controller.add);
+      },
+      onCancel: () => _leave(controller),
+    );
+    return controller.stream;
+  }
+
+  /// Ends every subscriber's stream and stops the throttle; [publish]
+  /// throws after.
+  Future<void> close() async {
+    _closed = true;
+    for (final timer in _timers.values) {
+      timer.cancel();
+    }
+    _timers.clear();
+    final subscribers = [..._subscribers];
+    _subscribers.clear();
+    await Future.wait([for (final s in subscribers) s.close()]);
+  }
+
+  Object? _keyOf(SseEvent event) {
+    final changeKey = _changeKey;
+    return changeKey == null ? event.encode() : changeKey(event);
+  }
+
+  void _send(String name, SseEvent event, Object? key) {
+    _waiting.remove(name);
+    _timers.remove(name)?.cancel();
+    final text = key is String && _changeKey == null ? key : event.encode();
+    final frame = _EncodedSseEvent(event, utf8.encode(text));
+    _sent[name] = frame;
+    _sentKeys[name] = key;
+    if (_subscribers.isEmpty) {
+      return;
+    }
+    if (_throttle.containsKey(name)) {
+      _sentAt[name] = Clock.now();
+    }
+    // A copy: a subscriber cut off as a slow client leaves during the loop.
+    for (final subscriber in [..._subscribers]) {
+      subscriber.add(frame);
+    }
+  }
+
+  void _sendWaiting(String name) {
+    _timers.remove(name);
+    final event = _waiting.remove(name);
+    if (event != null && !_closed) {
+      _send(name, event, _keyOf(event));
+    }
+  }
+
+  void _leave(StreamController<SseEvent> subscriber) {
+    if (!_subscribers.remove(subscriber) || _subscribers.isNotEmpty) {
+      return;
+    }
+    // Nobody listens: what waited is the state, and the throttle restarts.
+    for (final timer in _timers.values) {
+      timer.cancel();
+    }
+    _timers.clear();
+    _sentAt.clear();
+    for (final entry in _waiting.entries.toList()) {
+      _send(entry.key, entry.value, _keyOf(entry.value));
+    }
+  }
+}
+
+/// An event of a [SseStateChannel] with its frame encoded once, which
+/// `sseStream` writes as it is.
+final class _EncodedSseEvent extends SseEvent {
+  _EncodedSseEvent(SseEvent source, this.bytes)
+    : super(
+        source.data,
+        event: source.event,
+        id: source.id,
+        retry: source.retry,
+      );
+
+  final List<int> bytes;
+}
+
 /// Counts realtime clients the server disconnected for reading too slowly
 /// (`realtime_slow_clients_total`, by transport): WebSockets with more than
 /// their route's `maxBufferedBytes` waiting to be sent, and server-sent
@@ -136,11 +336,12 @@ Stream<List<int>> sseStream(
     stopDraining = null;
   }
 
-  void write(String frame) {
-    final bytes = utf8.encode(frame);
+  void writeBytes(List<int> bytes) {
     queued += bytes.length;
     controller.add(bytes);
   }
+
+  void write(String frame) => writeBytes(utf8.encode(frame));
 
   void slowClient() {
     stopListening();
@@ -161,7 +362,12 @@ Stream<List<int>> sseStream(
     if (closed) {
       return;
     }
-    write(event.encode());
+    if (event is _EncodedSseEvent) {
+      // A state channel's frame, encoded once for every subscriber.
+      writeBytes(event.bytes);
+    } else {
+      write(event.encode());
+    }
     final limit = maxBufferedBytes;
     if (limit != null && queued > limit) {
       slowClient();
