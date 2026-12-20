@@ -154,6 +154,14 @@ void main() {
               '/reset/{token}/{page}',
               (Request request) => throw StateError('in a reset'),
             );
+            router.get(
+              '/pair/{id}-{token}',
+              (Request request) => throw StateError('in a pair'),
+            );
+            router.get(
+              '/tree/{token*}',
+              (Request request) => throw StateError('in a tree'),
+            );
             router.get('/unbound', (Request request) {
               App.make<_Unbound>();
               return 'unreachable';
@@ -354,6 +362,11 @@ void main() {
       expect(policy, contains("form-action 'none'"));
       expect(policy, contains("frame-ancestors 'none'"));
       expect(policy, startsWith("default-src 'none'"));
+      expect(
+        script,
+        contains('.catch(fallback)'),
+        reason: 'a refused clipboard selects the text instead',
+      );
     });
 
     test(
@@ -377,6 +390,21 @@ void main() {
         expect(reset, isNot(contains('tok-secret-441')));
         expect(reset, contains('***'));
         expect(reset, contains('&quot;page&quot;:&quot;3&quot;'));
+
+        // Part of a segment, encoded otherwise, or across segments.
+        for (final (path, secret) in [
+          ('/pair/7-pair-secret-441', 'pair-secret-441'),
+          ('/reset/%74ok-secret-441/3', 'tok-secret-441'),
+          ('/reset/tok%3Fsecret-441/3', 'tok?secret-441'),
+          ('/tree/a-secret/b-secret-441', 'a-secret/b-secret-441'),
+        ]) {
+          final page = await html(application, path);
+          expect(page.status, 500, reason: path);
+          expect(page.body, isNot(contains(secret)), reason: path);
+          expect(page.body, isNot(contains('secret-441')), reason: path);
+          expect(page.body, isNot(contains('%74ok')), reason: path);
+          expect(page.body, contains('***'), reason: path);
+        }
 
         final self = (await html(application, '/self')).body;
         expect(self, contains('javascript:alert(441)'));

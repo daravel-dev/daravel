@@ -321,13 +321,16 @@ document.getElementById('copy').addEventListener('click', function () {
   var text = document.getElementById('markdown');
   var button = this;
   function done() { button.textContent = 'Copied'; }
-  if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(text.value).then(done);
-  } else {
+  function fallback() {
     text.parentElement.open = true;
     text.select();
     document.execCommand('copy');
     done();
+  }
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text.value).then(done).catch(fallback);
+  } else {
+    fallback();
   }
 });
 ''';

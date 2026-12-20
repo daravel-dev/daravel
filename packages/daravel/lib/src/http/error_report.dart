@@ -407,27 +407,34 @@ final class ErrorReport {
   static Map<String, Object?> _request(Request request) {
     final route = request.route;
     // The values of route parameters named like a secret
-    // (`/reset/{token}`): masked in the path too.
+    // (`/reset/{token}`): masked wherever they show in the path and URL,
+    // raw and percent-encoded, longest first (a wildcard's value holds
+    // `/`).
     final secrets = <String>{
       for (final MapEntry(:key, :value) in request.routeParams.entries)
         if (isSensitiveKeyName(key) && value.isNotEmpty) ...[
           value,
           Uri.encodeComponent(value),
+          Uri.encodeFull(value),
         ],
-    };
-    String mask(String path) => secrets.isEmpty
-        ? path
-        : [
-            for (final segment in path.split('/'))
-              secrets.contains(segment) ? '***' : segment,
-          ].join('/');
+    }.toList()..sort((a, b) => b.length.compareTo(a.length));
+    String mask(String text) {
+      var masked = text;
+      for (final secret in secrets) {
+        masked = masked.replaceAll(secret, '***');
+      }
+      return masked;
+    }
+
     return <String, Object?>{
       'method': request.methodText,
       // With the query string, its secrets masked (`?token=***`).
-      'url': redactUrl(
-        request.uri.hasQuery
-            ? '${mask(request.url)}?${request.uri.query}'
-            : mask(request.url),
+      'url': mask(
+        redactUrl(
+          request.uri.hasQuery
+              ? '${request.url}?${request.uri.query}'
+              : request.url,
+        ),
       ),
       'path': mask(request.path),
       'id': request.id,
