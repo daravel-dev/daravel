@@ -184,7 +184,7 @@ final class {{ class }} extends Seeder {
 
 const String _factory = r'''
 import 'package:daravel/daravel.dart';
-import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
+import '{{ modelImport }}';
 
 /// Factory for [{{ model }}].
 ModelFactory<{{ model }}> {{ function }}({Faker? faker}) => ModelFactory(
@@ -233,7 +233,7 @@ final class {{ class }} implements ResourceController {
 
 const String _controllerModelApi = r'''
 import 'package:daravel/daravel.dart';
-import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
+import '{{ modelImport }}';
 
 /// Register with `router.apiResource('{{ resource }}', {{ class }}())`.
 final class {{ class }} implements ResourceController {
@@ -418,7 +418,7 @@ final class {{ class }} extends Policy<Object> {
 const String _queryFilter = r'''
 import 'package:daravel/daravel.dart';
 import 'package:daravel_teorion/daravel_teorion.dart';
-import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
+import '{{ modelImport }}';
 
 /// What clients may filter, load and sort {{ model }} by
 /// (`{{ model }}.definition.query().filterAndPaginate(request)`).
@@ -438,7 +438,7 @@ final class {{ class }} extends QueryFilter<{{ model }}> {
 
 const String _policyModel = r'''
 import 'package:daravel/daravel.dart';
-import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
+import '{{ modelImport }}';
 
 final class {{ class }} extends Policy<{{ model }}> {
   const {{ class }}();
@@ -503,7 +503,7 @@ final class {{ class }} extends JsonResource<Map<String, Object?>> {
 
 const String _resourceModel = r'''
 import 'package:daravel/daravel.dart';
-import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
+import '{{ modelImport }}';
 
 final class {{ class }} extends JsonResource<{{ model }}> {
   {{ class }}(super.resource);
@@ -584,7 +584,7 @@ final class {{ class }} extends Notification {
 
 const String _observer = r'''
 import 'package:daravel/daravel.dart';
-import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
+import '{{ modelImport }}';
 
 /// Attach with `observers: [const {{ class }}()]` in {{ model }}.definition.
 final class {{ class }} extends ModelObserver<{{ model }}> {

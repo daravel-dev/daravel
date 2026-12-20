@@ -169,6 +169,10 @@ const Map<String, McpArgumentUse> _makeArguments = {
   'all': .value,
   'policy': .value,
   'soft-deletes': .value,
+  // make:model --path: a folder, checked as a path read is (inside the
+  // project, links resolved, passed on resolved); the generator then
+  // takes only a models folder under lib/app (#480).
+  'path': .readsPath,
   'unit': .value,
   mcpPositional: .value,
 };

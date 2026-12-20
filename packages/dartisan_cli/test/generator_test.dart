@@ -240,6 +240,167 @@ export 'user.dart';
     );
   });
 
+  group('models in folders (#480)', () {
+    const registry = '''
+import 'package:daravel/daravel.dart';
+// <dartisan:imports>
+// </dartisan:imports>
+
+final List<ModelDefinition<Model>> models = <ModelDefinition<Model>>[
+  // <dartisan:entries>
+  // </dartisan:entries>
+];
+''';
+    const barrel = '''
+/// Every model.
+library;
+
+// <dartisan:exports>
+export 'user.dart';
+
+// </dartisan:exports>
+''';
+    setUp(() {
+      File(paths.modelsRegistry).writeAsStringSync(registry);
+      Directory(paths.models).createSync(recursive: true);
+      File(paths.modelsBarrel).writeAsStringSync(barrel);
+    });
+
+    String read(String path) =>
+        File(p.join(root.path, path)).readAsStringSync();
+
+    test('a name with folders goes under lib/app/models, as in Laravel', () {
+      final file = Generator(paths).model('Billing/Invoice');
+      expect(
+        p.relative(file.path, from: root.path).replaceAll(r'\', '/'),
+        'lib/app/models/billing/invoice.dart',
+      );
+      expect(
+        read('lib/app/models/billing/invoice.dart'),
+        contains('final class Invoice extends Model'),
+      );
+      expect(
+        read('bootstrap/models.dart'),
+        allOf(
+          contains(
+            "import 'package:demo_app/app/models/billing/invoice.dart';",
+          ),
+          contains('  Invoice.definition,'),
+        ),
+      );
+      expect(
+        read('lib/app/models/models.dart'),
+        contains("export 'billing/invoice.dart';\nexport 'user.dart';"),
+      );
+      // A folder name goes through the naming: no way out of the folder.
+      final escaped = Generator(paths).model('../../../Evil/Thing');
+      expect(
+        p.relative(escaped.path, from: root.path).replaceAll(r'\', '/'),
+        'lib/app/models/evil/thing.dart',
+      );
+      // Laravel's spelling, and a snake_case folder.
+      Generator(paths).model(r'BillingRuns\RunItem');
+      expect(
+        File(p.join(paths.models, 'billing_runs', 'run_item.dart'))
+            .existsSync(),
+        isTrue,
+      );
+    });
+
+    test('--path writes into a module models folder, which the registry '
+        'and the barrel import', () {
+      final gen = Generator(paths);
+      final file = gen.model('Payment', path: 'lib/app/billing/models');
+      expect(
+        p.relative(file.path, from: root.path).replaceAll(r'\', '/'),
+        'lib/app/billing/models/payment.dart',
+      );
+      expect(
+        read('bootstrap/models.dart'),
+        contains("import 'package:demo_app/app/billing/models/payment.dart';"),
+      );
+      expect(
+        read('lib/app/models/models.dart'),
+        contains("export '../billing/models/payment.dart';"),
+      );
+      // A folder under --path, and an absolute --path.
+      gen.model(
+        'Refunds/Refund',
+        path: p.join(root.path, 'lib/app/billing/models'),
+      );
+      expect(
+        File(p.join(root.path, 'lib/app/billing/models/refunds/refund.dart'))
+            .existsSync(),
+        isTrue,
+      );
+    });
+
+    test('--path outside a models folder under lib/app is refused', () {
+      for (final path in [
+        'lib/app/billing',
+        'lib/models',
+        'test/app/models',
+        'lib/app/billing/models/../services',
+      ]) {
+        expect(
+          () => Generator(paths).model('Payment', path: path),
+          throwsArgumentError,
+          reason: path,
+        );
+      }
+      expect(
+        File(p.join(root.path, 'lib/app/billing/payment.dart')).existsSync(),
+        isFalse,
+      );
+    });
+
+    test('a generator that imports a model finds it in its folder', () {
+      Generator(paths).model('Payment', path: 'lib/app/billing/models');
+      final gen = Generator(paths);
+      gen.policy('PaymentPolicy', model: 'Payment');
+      gen.factory('Payment', model: 'Billing/Payment');
+      gen.resource('PaymentResource');
+      gen.observer('PaymentObserver', model: 'Payment');
+      gen.controller('PaymentController', api: true, model: 'Payment');
+      const import =
+          "import 'package:demo_app/app/billing/models/payment.dart';";
+      for (final path in [
+        'lib/app/policies/payment_policy.dart',
+        'database/factories/payment_factory.dart',
+        'lib/app/http/resources/payment_resource.dart',
+        'lib/app/observers/payment_observer.dart',
+        'lib/app/http/controllers/payment_controller.dart',
+        'bootstrap/policies.dart',
+      ]) {
+        expect(read(path), contains(import), reason: path);
+      }
+      // A model written in the same run, in a dry run too.
+      final dry = Generator(paths, dryRun: true)
+        ..model('Billing/Credit')
+        ..policy('CreditPolicy', model: 'Credit');
+      expect(dry.modelPath('Credit'), 'app/models/billing/credit.dart');
+      // Not found anywhere: lib/app/models, as before.
+      expect(Generator(paths).modelPath('Ghost'), 'app/models/ghost.dart');
+    });
+
+    test('make:job --model imports a model of a module', () {
+      Generator(paths).model('Payment', path: 'lib/app/billing/models');
+      Generator(paths).job(
+        'SettlePayment',
+        models: [JobModelField.tryParse('Billing/Payment')!],
+      );
+      expect(
+        read('lib/app/jobs/settle_payment.dart'),
+        allOf(
+          contains(
+            "import 'package:demo_app/app/billing/models/payment.dart';",
+          ),
+          contains('ModelRef<Payment> payment'),
+        ),
+      );
+    });
+  });
+
   test('ModelsBarrel.add keeps the exports sorted and once each', () {
     const empty = 'library;\n\n// <dartisan:exports>\n// </dartisan:exports>\n';
     final one = ModelsBarrel.add(empty, 'user.dart')!;

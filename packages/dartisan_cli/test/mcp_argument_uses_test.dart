@@ -67,6 +67,8 @@ void main() {
         'security:audit output',
       ]);
       expect(of(McpArgumentUse.readsPath), [
+        // make:model --path, a folder inside the project (#480).
+        'make:* path',
         'route:diff laravel-json',
         'test $mcpPositional',
       ]);

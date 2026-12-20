@@ -965,6 +965,8 @@ member Generator.event(0) required String
 member Generator.factory method -> GeneratedFile
 member Generator.factory(0) required String
 member Generator.factory(model:) optional String?
+member Generator.findModel method -> String?
+member Generator.findModel(0) required String
 member Generator.force field final bool
 member Generator.hints field final List<String>
 member Generator.job method -> GeneratedFile
@@ -984,8 +986,11 @@ member Generator.migration(create:) optional String?
 member Generator.migration(table:) optional String?
 member Generator.model method -> GeneratedFile
 member Generator.model(0) required String
+member Generator.model(path:) optional String?
 member Generator.model(softDeletes:) optional bool = false
 member Generator.model(table:) optional String?
+member Generator.modelPath method -> String
+member Generator.modelPath(0) required String
 member Generator.notification method -> GeneratedFile
 member Generator.notification(0) required String
 member Generator.observer method -> GeneratedFile
@@ -1155,6 +1160,8 @@ member NamesSyncCommand.name getter -> String
 member NamesSyncCommand.readNames static method -> ({List<String> abilities, List<String> connections, List<String> disks, List<String> guards, bool policies, List<String> rateLimiters, List<({List<String> methods, String name, String path})> routes})
 member NamesSyncCommand.readNames(0) required Application
 member NamesSyncCommand.run method -> Future<int>
+member Naming.baseName static method -> String
+member Naming.baseName(0) required String
 member Naming.camel static method -> String
 member Naming.camel(0) required String
 member Naming.kebab static method -> String
@@ -1228,6 +1235,7 @@ member ProjectPaths.mail getter -> String
 member ProjectPaths.middleware getter -> String
 member ProjectPaths.migrations getter -> String
 member ProjectPaths.migrationsRegistry getter -> String
+member ProjectPaths.modelFiles method -> List<File>
 member ProjectPaths.models getter -> String
 member ProjectPaths.modelsBarrel getter -> String
 member ProjectPaths.modelsRegistry getter -> String
@@ -1561,6 +1569,7 @@ top addModelImports function -> ({List<String> added, String source})
 top addModelImports(0) required String
 top addModelImports(1) required Map<String, String>
 top addModelImports(barrel:) optional String?
+top addModelImports(from:) optional String = 'model.dart'
 top addPackageEnv function -> String
 top addPackageEnv(0) required String
 top addPackageEnv(1) required PackageManifest
@@ -1906,6 +1915,7 @@ top reservedAccessors const Set<String>
 top resetModelRegions function -> List<String>
 top resetModelRegions(0) required Directory
 top resetModelRegions(dryRun:) optional bool = false
+top resetModelRegions(files:) optional Iterable<File>?
 top resetModelRegions(only:) optional String?
 top resettableRegions const List<String>
 top resolvePackages function -> List<PackageManifest>

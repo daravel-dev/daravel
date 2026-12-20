@@ -60,10 +60,12 @@ lib daravel_lints.dart PreferSqlIdentifier
 lib daravel_lints.dart StringColumnName
 lib daravel_lints.dart StringValidationRule
 lib daravel_lints.dart UnawaitedInDbTransaction
+lib daravel_lints.dart appFolderFiles
 lib daravel_lints.dart checkRegistries
 lib daravel_lints.dart daravelName
 lib daravel_lints.dart defaultRules
 lib daravel_lints.dart fixSource
+lib daravel_lints.dart inAppFolder
 lib daravel_lints.dart leaveConstantContext
 lib daravel_lints.dart lintConfig
 lib daravel_lints.dart lintDirectories
@@ -244,6 +246,9 @@ member UnawaitedInDbTransaction.isQuery static method -> bool
 member UnawaitedInDbTransaction.isQuery(0) required Expression
 member UnawaitedInDbTransaction.name getter -> String
 member UnawaitedInDbTransaction.queryMethods field static const Set<String>
+top appFolderFiles function -> List<File>
+top appFolderFiles(0) required String
+top appFolderFiles(1) required String
 top checkRegistries function -> List<LintIssue>
 top checkRegistries(0) required String
 top checkRegistries(calledThrough:) optional Set<String> = const {'database/seeders'}
@@ -258,6 +263,9 @@ top fixSource(0) required String
 top fixSource(1) required String
 top fixSource(passes:) optional int = 5
 top fixSource(rules:) optional List<LintRule> = defaultRules
+top inAppFolder function -> bool
+top inAppFolder(0) required String
+top inAppFolder(1) required String
 top leaveConstantContext function -> List<LintEdit>?
 top leaveConstantContext(0) required Expression
 top lintConfig function -> LintConfig
