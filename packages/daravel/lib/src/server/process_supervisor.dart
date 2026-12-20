@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:meta/meta.dart';
 
@@ -53,6 +54,9 @@ final class ProcessSupervisor {
     this.nextExecutable,
     this.onSwap,
     @visibleForTesting
+    Stream<ProcessSignal> Function(ProcessSignal signal)? watchSignal,
+    @visibleForTesting bool Function()? hasTerminal,
+    @visibleForTesting
     Future<Process> Function(
       String executable,
       List<String> arguments, {
@@ -61,7 +65,34 @@ final class ProcessSupervisor {
     startProcess,
   }) : environment = Map.unmodifiable(environment),
        _executable = executable,
+       _watchSignal = watchSignal ?? ((signal) => signal.watch()),
+       _hasTerminal = hasTerminal ?? (() => stdin.hasTerminal),
        _startProcess = startProcess ?? Process.start;
+
+  final Stream<ProcessSignal> Function(ProcessSignal signal) _watchSignal;
+  final bool Function() _hasTerminal;
+
+  /// The executable a [swap] should start: [launchedAs]
+  /// (`Platform.executable`) made absolute when it is a path, through its
+  /// symlinks, so that a symlink moved to a new release starts that
+  /// release. Found on the `PATH`, there is no path to follow: [resolved]
+  /// again, with a warning on [logger].
+  static String launcherPath({
+    required String launchedAs,
+    required String resolved,
+    required Logger logger,
+  }) {
+    if (launchedAs.contains(Platform.pathSeparator) ||
+        (Platform.isWindows && launchedAs.contains('/'))) {
+      return File(launchedAs).absolute.path;
+    }
+    logger.warning(
+      'The server was started from the PATH ($launchedAs): a swap (SIGHUP) '
+      'starts $resolved again. Start it by its path (/srv/app/current/'
+      'bin/server) to swap to the release a symlink points to.',
+    );
+    return resolved;
+  }
 
   /// The program run.
   final String executable;
@@ -86,7 +117,9 @@ final class ProcessSupervisor {
   final int maxCrashesPerMinute;
 
   /// Whether `SIGINT` and `SIGTERM` stop the processes, and `SIGHUP`
-  /// starts a [swap] (not on Windows).
+  /// starts a [swap] (not on Windows). With a terminal on stdin, `SIGHUP`
+  /// is the terminal's hangup (an ssh session closed, the children got it
+  /// too) and stops the processes instead.
   final bool handleSignals;
 
   /// The path a new generation must answer with 200 before it takes over
@@ -123,6 +156,19 @@ final class ProcessSupervisor {
   /// Completed with the reason when a child of the incoming generation
   /// exits before the swap is over.
   Completer<String>? _incomingFailed;
+
+  static final Random _random = Random.secure();
+
+  /// A child of a generation answers its readiness with this generation's
+  /// token (`DARAVEL_PROCESS_TOKEN`), so that another server on its port
+  /// is not taken for it.
+  static String _newToken() =>
+      [for (var i = 0; i < 16; i++) _random.nextInt(256).toRadixString(16)]
+          .map((byte) => byte.padLeft(2, '0'))
+          .join();
+
+  /// The token of the current generation, which a restarted child gets.
+  String _token = _newToken();
 
   int _generation = 0;
   bool _swapping = false;
@@ -209,7 +255,9 @@ final class ProcessSupervisor {
   String upstreamBlock() {
     final buffer = StringBuffer('upstream daravel {\n');
     for (final port in allPorts) {
-      buffer.writeln('    server ${options.host}:$port;');
+      // max_fails=0: a refused connect to the idle bank does not mark it
+      // down for fail_timeout, which would hold a new generation back.
+      buffer.writeln('    server ${options.host}:$port max_fails=0;');
     }
     buffer
       ..writeln('    keepalive 64;')
@@ -219,7 +267,7 @@ final class ProcessSupervisor {
 
   Future<void> _spawn(int index) async {
     final generation = _generation;
-    final process = await _launch(index, generation, _executable);
+    final process = await _launch(index, generation, _executable, _token);
     if (generation != _generation) {
       // A swap took over while it started: drained with the generation
       // it belongs to.
@@ -246,7 +294,12 @@ final class ProcessSupervisor {
 
   /// Starts child [index] of [generation] from [executable], on that
   /// generation's bank.
-  Future<Process> _launch(int index, int generation, String executable) async {
+  Future<Process> _launch(
+    int index,
+    int generation,
+    String executable,
+    String token,
+  ) async {
     _starting++;
     final port = portOf(index, bank: generation % 2);
     final Process process;
@@ -262,6 +315,7 @@ final class ProcessSupervisor {
           'DARAVEL_PROCESS_INDEX': '$index',
           'DARAVEL_PROCESS_COUNT': '$processes',
           'DARAVEL_PROCESS_GENERATION': '$generation',
+          'DARAVEL_PROCESS_TOKEN': token,
           // The child exits when its stdin closes, which the operating system
           // does when this process dies, even when it is killed outright
           // (no signal reaches it on Windows): no orphan keeps the port.
@@ -391,8 +445,9 @@ final class ProcessSupervisor {
     }
     _stopping = true;
     // Before the first await: a start that returns during it signals its
-    // own child, which this loop must not signal again.
-    for (final child in [..._children.values, ..._outgoing]) {
+    // own child, which this loop must not signal again. The generation a
+    // swap replaced is already draining.
+    for (final child in _children.values) {
       child.kill(
         Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
       );
@@ -410,7 +465,11 @@ final class ProcessSupervisor {
     await done.timeout(
       options.shutdownTimeout + const Duration(seconds: 2),
       onTimeout: () {
-        for (final child in [..._children.values, ..._outgoing]) {
+        for (final child in [
+          ..._children.values,
+          ..._outgoing,
+          ..._incoming.values,
+        ]) {
           logger.warning('Process ${child.pid} did not stop in time; killing.');
           child.kill(ProcessSignal.sigkill);
         }
@@ -423,15 +482,24 @@ final class ProcessSupervisor {
 
   void _installSignalHandlers() {
     _signals.add(
-      ProcessSignal.sigint.watch().listen((_) => _onSignal('SIGINT')),
+      _watchSignal(ProcessSignal.sigint).listen((_) => _onSignal('SIGINT')),
     );
     if (!Platform.isWindows) {
+      final swapOnHangup = !_hasTerminal();
       _signals
-        ..add(ProcessSignal.sigterm.watch().listen((_) => _onSignal('SIGTERM')))
         ..add(
-          ProcessSignal.sighup.watch().listen((_) {
+          _watchSignal(ProcessSignal.sigterm)
+              .listen((_) => _onSignal('SIGTERM')),
+        )
+        ..add(
+          _watchSignal(ProcessSignal.sighup).listen((_) {
+            if (!swapOnHangup) {
+              // The terminal hung up: a foreground run ends, as before.
+              _onSignal('SIGHUP');
+              return;
+            }
             logger.info('Received SIGHUP, swapping to a new generation...');
-            unawaited(swap());
+            swap().ignore();
           }),
         );
     }
@@ -444,19 +512,27 @@ final class ProcessSupervisor {
   /// When a new child exits or is not ready in time, the new generation is
   /// killed and the old one serves on ([SwapRolledBack]). A swap asked
   /// for while one runs, or during a stop, is refused, not queued.
+  ///
+  /// A refused swap is logged as a warning and not given to [onSwap]:
+  /// nothing was tried.
   Future<SwapOutcome> swap() async {
-    final SwapOutcome outcome;
-    if (_stopping) {
-      outcome = const SwapRolledBack('the server is stopping');
-    } else if (_swapping) {
-      outcome = const SwapRolledBack('a swap is already running');
-    } else {
-      _swapping = true;
-      try {
-        outcome = await _swap();
-      } finally {
-        _swapping = false;
-      }
+    final refused = _stopping
+        ? 'the server is stopping'
+        : _swapping
+        ? 'a swap is already running'
+        : null;
+    if (refused != null) {
+      logger.warning('Swap refused: $refused.');
+      return SwapRolledBack(refused);
+    }
+    SwapOutcome outcome;
+    _swapping = true;
+    try {
+      outcome = await _swap();
+    } on Object catch (error) {
+      outcome = SwapRolledBack('$error');
+    } finally {
+      _swapping = false;
     }
     switch (outcome) {
       case Swapped(:final generation, :final elapsed):
@@ -478,14 +554,30 @@ final class ProcessSupervisor {
     final bank = generation % 2;
     final String executable;
     try {
-      executable = nextExecutable?.call() ?? _executable;
+      final next = nextExecutable?.call() ?? _executable;
+      // The release the path leads to now: this generation's restarts
+      // stay on it when a symlink moves on.
+      executable =
+          await FileSystemEntity.type(next) == FileSystemEntityType.notFound
+          ? next
+          : await File(next).resolveSymbolicLinks();
     } on Object catch (error) {
       return SwapRolledBack('no executable to start: $error');
     }
+    // A port of the bank taken (another application on APP_PORT + N):
+    // the new children could not bind it, and what answers there is not
+    // them.
+    for (var i = 0; i < processes; i++) {
+      final at = portOf(i, bank: bank);
+      if (await _accepts(at)) {
+        return SwapRolledBack('port $at of bank $bank is in use');
+      }
+    }
+    final token = _newToken();
     final failed = _incomingFailed = Completer<String>();
     try {
       for (var i = 0; i < processes; i++) {
-        final process = await _launch(i, generation, executable);
+        final process = await _launch(i, generation, executable, token);
         _incoming[i] = process;
         unawaited(process.exitCode.then((code) => _onExit(i, process, code)));
         if (_stopping) {
@@ -497,7 +589,7 @@ final class ProcessSupervisor {
       }
       final ready = Future.wait([
         for (var i = 0; i < processes; i++)
-          _waitAnswering(portOf(i, bank: bank), i),
+          _waitAnswering(portOf(i, bank: bank), i, token),
       ]);
       // A new child that exits, or a stop, completes [failed]: the waits
       // end at their next try.
@@ -528,6 +620,7 @@ final class ProcessSupervisor {
     _incoming.clear();
     _generation = generation;
     _executable = executable;
+    _token = token;
     _crashes.clear();
     _outgoing.addAll(old);
     for (final child in old) {
@@ -548,11 +641,30 @@ final class ProcessSupervisor {
     return Swapped(generation, watch.elapsed);
   }
 
-  /// Waits until [port] answers [readinessPath] with 200 (or accepts a
-  /// connection, without one), within [ServeOptions.readyTimeout].
-  Future<void> _waitAnswering(int port, int index) async {
+  /// Whether something accepts a connection on [port].
+  Future<bool> _accepts(int port) async {
+    try {
+      final socket = await Socket.connect(
+        options.host,
+        port,
+        timeout: const Duration(seconds: 1),
+      );
+      final selfConnected = socket.port == socket.remotePort;
+      socket.destroy();
+      return !selfConnected;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Waits until [port] answers [readinessPath] with 200 and the
+  /// generation's [token] (or accepts a connection, without a path),
+  /// within [ServeOptions.readyTimeout]. The timeout names what it last
+  /// answered.
+  Future<void> _waitAnswering(int port, int index, String token) async {
     final deadline = DateTime.now().add(options.readyTimeout);
     final path = readinessPath;
+    String? last;
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 1)
       ..idleTimeout = Duration.zero;
@@ -574,22 +686,32 @@ final class ProcessSupervisor {
             final request = await client
                 .get(options.host, port, path)
                 .timeout(const Duration(seconds: 2));
+            request.headers.set(_tokenHeader, token);
             final response = await request.close().timeout(
               const Duration(seconds: 5),
             );
             await response.drain<void>();
-            if (response.statusCode == HttpStatus.ok) {
+            final status = response.statusCode;
+            if (response.headers.value(_tokenHeader) != token) {
+              last =
+                  'answered $status without its token: another server '
+                  'on the port?';
+            } else if (status == HttpStatus.ok) {
               return;
+            } else {
+              last = 'answered $status';
             }
           }
-        } on Object {
+        } on Object catch (error) {
           // Not listening, or not answering yet.
+          last = '$error';
         }
         if (DateTime.now().isAfter(deadline)) {
           throw TimeoutException(
             'process $index on port $port was not ready'
             '${path == null ? '' : ' ($path)'} within '
-            '${options.readyTimeout.inSeconds}s',
+            '${options.readyTimeout.inMilliseconds / 1000}s'
+            '${last == null ? '' : '; last: $last'}',
           );
         }
         await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -598,6 +720,10 @@ final class ProcessSupervisor {
       client.close(force: true);
     }
   }
+
+  /// The header a child's readiness answers with its generation's token,
+  /// when asked with it.
+  static const String _tokenHeader = 'x-daravel-process-token';
 
   void _onSignal(String name) {
     logger.info('Received $name, stopping ${_children.length} processes...');

@@ -12,10 +12,12 @@ import 'package:test/test.dart';
 /// #447: a server of two processes (fixtures/swap_server.dart) swapped to
 /// new code with `SIGHUP` while clients keep sending requests through a
 /// proxy that balances over both banks of ports, checking `/up/ready` as
-/// Caddy's active health checks do, and trying the next server on a
-/// refused or cut connection. Not one request fails: the new generation takes
-/// requests once it is ready, the old one drains. A swap to code that
-/// never gets ready rolls back, and the clients see nothing of it.
+/// Caddy's active health checks do, and trying the next server only when
+/// the connection is refused (a dial error, as Caddy and nginx retry).
+/// Not one request fails, slow ones in flight during the drain included:
+/// the new generation takes requests once it is ready, the old one
+/// drains. A swap to code that never gets ready rolls back, and the
+/// clients see nothing of it.
 void main() {
   final script = p.join('test', 'server', 'fixtures', 'swap_server.dart');
 
@@ -71,7 +73,6 @@ void main() {
           server.kill(ProcessSignal.sigkill);
           await server.exitCode.timeout(const Duration(seconds: 20));
         }
-        await Future<void>.delayed(const Duration(seconds: 1));
         await directory.delete(recursive: true);
       });
 
@@ -101,6 +102,10 @@ void main() {
       final load = _Load(proxy.port);
       final running = load.run(clients: 4);
       await load.until((seen) => seen.contains('1'));
+      // Slow requests, some in flight while the old generation drains.
+      final slow = _Load(proxy.port, path: '/slow');
+      final slowRunning = slow.run(clients: 2);
+      await slow.until((seen) => seen.contains('1'));
 
       // New code at the launcher's path, then SIGHUP.
       version.writeAsStringSync('2');
@@ -110,11 +115,16 @@ void main() {
         const Duration(minutes: 4),
       );
       expect(swapped, contains('generation 1'));
+      await slow.until((seen) => seen.contains('2'));
+      slow.stop();
+      await slowRunning;
       load.seen.clear();
       await load.until((seen) => seen.contains('2'));
-      await Future<void>.delayed(const Duration(seconds: 2));
+      // The proxy's next checks see the old bank down: from then on only
+      // the new generation answers.
+      await load.answered(40);
       load.seen.clear();
-      await Future<void>.delayed(const Duration(seconds: 1));
+      await load.answered(40);
       expect(load.seen, {'2'}, reason: 'only the new generation answers');
       // The old bank is closed.
       for (final old in [port, port + 1]) {
@@ -136,17 +146,22 @@ void main() {
         matches(RegExp('port ($port|${port + 1}) was not ready')),
       );
       load.seen.clear();
-      await Future<void>.delayed(const Duration(seconds: 1));
+      await load.answered(40);
       expect(load.seen, {'2'});
 
       load.stop();
       await running;
-      expect(
-        load.failures,
-        isEmpty,
-        reason: '${load.failures.length} of ${load.requests} failed',
-      );
+      for (final clients in [load, slow]) {
+        expect(
+          clients.failures,
+          isEmpty,
+          reason:
+              '${clients.path}: ${clients.failures.length} of '
+              '${clients.requests} failed',
+        );
+      }
       expect(load.requests, greaterThan(100));
+      expect(slow.requests, greaterThan(4));
 
       server.kill(ProcessSignal.sigterm);
       expect(await server.exitCode.timeout(const Duration(seconds: 30)), 0);
@@ -157,9 +172,10 @@ void main() {
 /// A balancer over [upstreams] as Caddy's `reverse_proxy` with
 /// `health_uri /up/ready` and `lb_try_duration`: requests go to the
 /// upstreams whose readiness answered 200 at the last check (every
-/// 200 ms), and a request whose connection is refused or cut before the
-/// response is tried on the next one. A server that answers is never
-/// retried.
+/// 200 ms), and a request whose connection is refused is tried on the
+/// next one, as Caddy and nginx retry a dial error. Each request has a
+/// connection of its own; one cut after it was sent is a 502, which the
+/// clients count as a failure.
 final class _Proxy {
   _Proxy._(this._server, this.upstreams);
 
@@ -231,12 +247,16 @@ final class _Proxy {
         continue;
       }
       final upstream = candidates[_next++ % candidates.length];
+      final HttpClientRequest forward;
       try {
-        final forward = await _client.get(
-          '127.0.0.1',
-          upstream,
-          request.uri.path,
-        );
+        forward = await _client.get('127.0.0.1', upstream, request.uri.path);
+      } on SocketException {
+        // Not connected (refused): the next server.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        continue;
+      }
+      forward.persistentConnection = false;
+      try {
         final response = await forward.close();
         final body = await response.fold<List<int>>(
           <int>[],
@@ -247,9 +267,13 @@ final class _Proxy {
           ..add(body);
         await request.response.close();
         return;
-      } on IOException {
-        // Refused or cut before the response: the next server.
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+      } on IOException catch (error) {
+        // Cut after it was sent: a proxy does not send it again.
+        request.response
+          ..statusCode = HttpStatus.badGateway
+          ..write('cut by $upstream: $error');
+        await request.response.close();
+        return;
       }
     }
     request.response.statusCode = HttpStatus.badGateway;
@@ -264,11 +288,15 @@ final class _Proxy {
   }
 }
 
-/// Clients sending `GET /version` one after the other until [stop].
+/// Clients sending `GET` [path] one after the other until [stop].
 final class _Load {
-  _Load(this.port);
+  _Load(this.port, {this.path = '/version'});
 
   final int port;
+  final String path;
+
+  /// The requests answered with 200.
+  int answers = 0;
   final Set<String> seen = <String>{};
   final List<String> failures = <String>[];
   int requests = 0;
@@ -285,7 +313,7 @@ final class _Load {
       while (!_stopped) {
         requests++;
         try {
-          final request = await client.get('127.0.0.1', port, '/version');
+          final request = await client.get('127.0.0.1', port, path);
           final response = await request.close();
           final body = await response.transform(utf8.decoder).join();
           if (response.statusCode != 200) {
@@ -293,6 +321,7 @@ final class _Load {
             continue;
           }
           seen.add('${(jsonDecode(body) as Map<String, Object?>)['version']}');
+          answers++;
         } on Object catch (error) {
           failures.add('$error');
         }
@@ -300,6 +329,12 @@ final class _Load {
     } finally {
       client.close(force: true);
     }
+  }
+
+  /// Waits for [count] more answers.
+  Future<void> answered(int count) {
+    final target = answers + count;
+    return until((_) => answers >= target);
   }
 
   Future<void> until(bool Function(Set<String> seen) done) async {

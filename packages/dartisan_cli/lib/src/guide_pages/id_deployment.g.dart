@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:dcbf8bdbd943 -->
+    r'''<!-- source: deployment.md sha256:a8bc96a0c4d5 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -438,14 +438,35 @@ prosesnya dengan proses baru tanpa satu request pun ditolak:
 
 Bila proses baru mati, atau tidak siap tepat waktu, generasi baru
 dimatikan dan generasi lama tetap melayani: log mencatat
-`Swap rolled back: <alasan>`. `SIGHUP` selama swap berjalan ditolak, tidak
-diantrekan.
+`Swap rolled back: <alasan>`, beserta jawaban terakhir dari readiness-nya.
+Port bank lain yang sudah dipakai (aplikasi lain di `APP_PORT + N`)
+menolak swap sebelum apa pun dijalankan, dan proses baru baru dianggap
+siap bila menjawab dengan token generasinya, sehingga server lain di
+port-nya tidak pernah dikira proses itu. `SIGHUP` selama swap berjalan
+ditolak dengan peringatan, tidak diantrekan. Dijalankan di terminal,
+`SIGHUP` adalah hangup terminal (sesi ssh ditutup) dan menghentikan
+server seperti `SIGTERM`; swap ditujukan untuk server yang berjalan tanpa
+terminal (systemd, container, `nohup`).
+
+`/up/ready` harus menjawab supervisor tanpa autentikasi dari `127.0.0.1`
+(`APP_HOST`): di balik middleware autentikasi, `401`, `403`, `404`, atau
+redirect membuat setiap swap di-rollback setelah timeout.
+
+Selama drain kedua generasi berjalan: apa yang dijalankan
+`SERVER_EMBED_SCHEDULER` dan `SERVER_EMBED_QUEUE` (scheduler, worker
+queue) berjalan di proses lama dan baru sampai `SHUTDOWN_TIMEOUT`. Beri
+task terjadwal yang harus berjalan sekali `onOneServer()` atau
+`withoutOverlapping()`, di cache store bersama.
 
 Proxy harus mengirim request hanya ke proses yang sudah siap: Caddy dengan
 `health_uri /up/ready` (dan `lb_try_duration`), HAProxy dengan
 `option httpchk GET /up/ready`. nginx tanpa health check aktif mengirim
 request ke proses baru begitu proses itu listen, sebelum siap, jadi di
-sana kesiapannya hanya menentukan apakah swap dilanjutkan.
+sana kesiapannya hanya menentukan apakah swap dilanjutkan. Blok yang
+dicetak memberi setiap server `max_fails=0`: tanpa itu koneksi yang
+ditolak ke bank yang menganggur menandainya mati selama `fail_timeout`
+(10 detik), dan nginx tidak akan mengirim request ke generasi baru selama
+itu.
 
 ```
 reverse_proxy 127.0.0.1:8000 127.0.0.1:8001 127.0.0.1:8002 127.0.0.1:8003 {
@@ -454,6 +475,12 @@ reverse_proxy 127.0.0.1:8000 127.0.0.1:8001 127.0.0.1:8002 127.0.0.1:8003 {
     lb_try_duration 5s
 }
 ```
+
+Isi `SHUTDOWN_DRAIN_DELAY` dengan interval pemeriksaan proxy (`1s` di
+sini): proses lama lalu tetap membuka port-nya selama itu, dengan
+`/up/ready` menjawab `503`, sebelum menutupnya. Tanpanya, request yang
+dikirim proxy tepat saat port ditutup akan di-reset: nginx dan Caddy
+mencoba ulang `GET`, bukan `POST`.
 
 Swap menjalankan executable yang sama dengan argumen yang sama, jadi
 cocok untuk binary AOT di balik symlink (`/srv/app/current/server`): build

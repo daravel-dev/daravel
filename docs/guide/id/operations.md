@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:735a15c18e01 -->
+<!-- source: operations.md sha256:54b0db336c79 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -453,6 +453,16 @@ tambah dua detik:
 - Cloud Run menghentikan container 10 detik setelah `SIGTERM`, jadi pakai
   `SHUTDOWN_TIMEOUT=8s` di sana.
 - Dengan systemd, jaga `TimeoutStopSec` tetap di atasnya.
+
+Proxy atau load balancer yang memeriksa `/up/ready` baru menyadari `503`
+pada pemeriksaan berikutnya, dan sementara itu masih membuka koneksi;
+koneksi yang menunggu di backlog port saat port ditutup akan di-reset,
+yang dicoba ulang oleh nginx dan Caddy untuk `GET` tetapi tidak untuk
+`POST`. `SHUTDOWN_DRAIN_DELAY` (default tidak ada) membuat port tetap
+menerima koneksi selama itu lebih dulu, dengan readiness gagal dan setiap
+respons memakai `Connection: close`: isi dengan interval pemeriksaannya
+(swap pada [Beberapa proses](deployment.md#berganti-ke-rilis-baru),
+readiness probe Kubernetes). Waktunya termasuk dalam `SHUTDOWN_TIMEOUT`.
 
 Embedded worker (`serve --embed-queue`, `--embed-scheduler`,
 `--embed-worker`) diminta berhenti begitu server mulai drain (saat sinyal

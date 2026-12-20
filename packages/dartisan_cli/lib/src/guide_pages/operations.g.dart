@@ -434,6 +434,15 @@ supervisor two seconds on top:
   `SHUTDOWN_TIMEOUT=8s` there.
 - With systemd, keep `TimeoutStopSec` above it.
 
+A proxy or load balancer that checks `/up/ready` notices the `503` only
+at its next check, and meanwhile still opens connections; one that waits
+in the port's backlog when the port closes is reset, which nginx and Caddy
+retry for a `GET` but not for a `POST`. `SHUTDOWN_DRAIN_DELAY` (none by
+default) keeps the port accepting that long first, readiness failing and
+each response with `Connection: close`: set it to the check interval (the
+swap of [Several processes](deployment.md#swapping-to-a-new-release), a
+Kubernetes readiness probe). It counts within `SHUTDOWN_TIMEOUT`.
+
 Embedded workers (`serve --embed-queue`, `--embed-scheduler`,
 `--embed-worker`) are asked to stop when the server starts draining (on
 the signal, on a stop the application asks for, or when a supervisor

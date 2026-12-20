@@ -10,7 +10,7 @@ import 'package:daravel/daravel.dart';
 /// the environment's `SERVED_DIRECTORY` when it starts, so a swap starts
 /// "new code": `GET /version` answers it. The version `unready` never
 /// answers `/up/ready` with 200 (a readiness check that fails), so a swap
-/// to it rolls back.
+/// to it rolls back. `GET /slow` answers the version after 700 ms.
 Application createApp() {
   final directory = Platform.environment['SERVED_DIRECTORY']!;
   final version = File('$directory${Platform.pathSeparator}version')
@@ -25,7 +25,12 @@ Application createApp() {
         'DB_DATABASE': '$directory${Platform.pathSeparator}db.sqlite',
         'LOG_CHANNEL': 'console',
         'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+        // Two isolates in each process: their drains take the options too.
+        'APP_ISOLATES': '2',
         'SHUTDOWN_TIMEOUT': '10s',
+        // Past the proxy's checks (every 200 ms): a process that drains is
+        // out of its rotation before its port closes.
+        'SHUTDOWN_DRAIN_DELAY': '600ms',
       })
       .withHealthChecks([
         if (version == 'unready')
@@ -36,8 +41,13 @@ Application createApp() {
       ])
       .withRouting(
         apiPrefix: '',
-        api: (router) =>
-            router.get('/version', (_) => {'version': version, 'pid': pid}),
+        api: (router) => router
+          ..get('/version', (_) => {'version': version, 'pid': pid})
+          // A request in flight while its process drains.
+          ..get('/slow', (_) async {
+            await Future<void>.delayed(const Duration(milliseconds: 700));
+            return {'version': version, 'pid': pid};
+          }),
       )
       .create();
 }

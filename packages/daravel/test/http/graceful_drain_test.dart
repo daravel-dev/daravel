@@ -236,6 +236,8 @@ void main() {
   group('ServerEngine.stop', () {
     Future<(Application, ServerEngine)> serving({
       Duration drainGrace = const Duration(milliseconds: 250),
+      Duration drainDelay = Duration.zero,
+      Duration shutdownTimeout = const Duration(seconds: 5),
     }) async {
       final app = drainApp();
       await app.boot();
@@ -246,8 +248,9 @@ void main() {
           host: '127.0.0.1',
           port: 0,
           handleSignals: false,
-          shutdownTimeout: const Duration(seconds: 5),
+          shutdownTimeout: shutdownTimeout,
           drainGrace: drainGrace,
+          drainDelay: drainDelay,
         ),
         kernel: app.kernel,
         logger: Logger(minimumLevel: LogLevel.critical),
@@ -255,6 +258,64 @@ void main() {
       await engine.start();
       return (app, engine);
     }
+
+    test('with a drain delay, a connection made after the stop began is '
+        'answered, readiness failing, until the port closes', () async {
+      final (_, engine) = await serving(
+        drainDelay: const Duration(milliseconds: 800),
+      );
+      final port = engine.port!;
+      final watch = Stopwatch()..start();
+      final stopping = engine.stop();
+      // Made after the stop: a proxy that has not seen the 503 yet.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      final late = await requestWhen(port, Future.value(), path: '/ping');
+      expect(late, contains('200 OK'));
+      expect(late.toLowerCase(), contains('connection: close'));
+      final ready = await requestWhen(port, Future.value(), path: '/up/ready');
+      expect(ready, contains('503'));
+      await stopping;
+      expect(
+        watch.elapsed,
+        greaterThanOrEqualTo(const Duration(milliseconds: 800)),
+      );
+      await expectLater(
+        Socket.connect(InternetAddress.loopbackIPv4, port),
+        throwsA(isA<SocketException>()),
+      );
+    });
+
+    test('SHUTDOWN_DRAIN_DELAY sets the delay; none by default', () {
+      expect(ServeOptions.fromEnv(Env.fromMap({})).drainDelay, Duration.zero);
+      expect(
+        ServeOptions.fromEnv(Env.fromMap({'SHUTDOWN_DRAIN_DELAY': '1500ms'}))
+            .drainDelay,
+        const Duration(milliseconds: 1500),
+      );
+    });
+
+    test('a drain delay longer than the shutdown timeout ends within it, and '
+        'a forced stop ends it at once', () async {
+      final (_, engine) = await serving(
+        drainDelay: const Duration(seconds: 30),
+        // The grace after it, too, stays within the timeout.
+        drainGrace: const Duration(seconds: 2),
+        shutdownTimeout: const Duration(seconds: 1),
+      );
+      final watch = Stopwatch()..start();
+      await engine.stop();
+      expect(watch.elapsed, lessThan(const Duration(milliseconds: 1800)));
+      final (_, other) = await serving(
+        drainDelay: const Duration(seconds: 30),
+        shutdownTimeout: const Duration(seconds: 30),
+      );
+      watch.reset();
+      final stopping = other.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await other.stop(force: true);
+      await stopping;
+      expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+    });
 
     test('connections accepted before the drain are answered, with '
         'Connection: close, and stop ends within its timeout', () async {
