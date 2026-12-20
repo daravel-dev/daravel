@@ -915,6 +915,11 @@ final class MySqlDriver
       // the TCP connect, TLS and authentication with timeoutMs, and this
       // stays as a second guard until the 4.x follow-up review.
       await pool.execute('SELECT 1').timeout(connectTimeout + probeGrace);
+      if (!identical(_opening, pool)) {
+        // close() came while the probe ran: the pool it closed is not to be
+        // kept.
+        throw MySQLClientException('Connection closed');
+      }
     } catch (_) {
       await pool.close();
       rethrow;

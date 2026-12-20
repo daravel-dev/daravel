@@ -49,9 +49,18 @@ final class _StalledPostgres {
 
   int get port => _server.port;
 
-  /// Completes once the client closed every connection it opened.
-  Future<void> allClosed(String reason) =>
-      Future.wait(_ended).timeout(_bound, onTimeout: () => fail(reason));
+  /// Completes once [connections] connections were accepted and the
+  /// client closed every connection it opened.
+  Future<void> allClosed(String reason, {int connections = 1}) async {
+    final deadline = DateTime.now().add(_bound);
+    while (_sockets.length < connections) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('$reason: ${_sockets.length} of $connections accepted');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    await Future.wait(_ended).timeout(_bound, onTimeout: () => fail(reason));
+  }
 
   Future<void> close() async {
     for (final socket in _sockets) {
