@@ -93,8 +93,11 @@ final class MySqlDriver
   /// `DB_SSLMODE` is reported once, at boot, through [onWarning] (standard
   /// error by default). `statement_cache_size` (`DB_STATEMENT_CACHE_SIZE`)
   /// sets [statementCacheSize]; a value that is not a whole number of at
-  /// least 1 throws a [ConfigException]. The counters go to the
-  /// application's metrics ([metrics]) when an application is running.
+  /// least 1 throws a [ConfigException]. `init_commands`
+  /// (`DB_INIT_COMMANDS`, Laravel's `PDO::MYSQL_ATTR_INIT_COMMAND`) sets
+  /// [initCommands]: a list of statements, or a string of statements
+  /// separated by `;`. The counters go to the application's metrics
+  /// ([metrics]) when an application is running.
   factory MySqlDriver.fromConfig(
     String name,
     ConnectionConfig connection, {
@@ -156,6 +159,19 @@ final class MySqlDriver
         _ => null,
       },
       isolationLevel: connection.options['isolation_level'] as String?,
+      initCommands: switch (connection.options['init_commands']) {
+        null => const [],
+        // A list as given, so that a statement may hold a `;`.
+        final List<Object?> list => [
+          for (final command in list)
+            if ('${command ?? ''}'.trim() case final sql when sql.isNotEmpty)
+              sql,
+        ],
+        final Object text => [
+          for (final command in '$text'.split(';'))
+            if (command.trim() case final sql when sql.isNotEmpty) sql,
+        ],
+      },
       idleTransactionTimeout: PostgresDriver.idleTransactionTimeoutOption(
         connection.options['idle_transaction_timeout'],
       ),
@@ -540,7 +556,11 @@ final class MySqlDriver
   /// MySQL connection ids of the pool's open connections, for [sessionIds].
   final Map<my.MySQLConnection, int> _sessions = <my.MySQLConnection, int>{};
 
-  /// Statements run on every new connection, after the session settings.
+  /// Statements run on every new connection, after the session settings
+  /// (time zone, lock wait, isolation level, `sql_mode`,
+  /// [idleTransactionTimeout]) and before the server-side statement
+  /// timeout of [queryTimeout] and [onConnectionOpen]
+  /// (`init_commands`, `DB_INIT_COMMANDS`).
   final List<String> initCommands;
 
   /// Runs on every new connection of the pool, last.
