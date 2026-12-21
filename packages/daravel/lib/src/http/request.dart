@@ -16,6 +16,7 @@ import '../foundation/locale.dart';
 import '../logging/logger.dart';
 import '../routing/domain_pattern.dart';
 import '../routing/route_entry.dart';
+import '../support/php_query.dart';
 import '../support/request_id.dart';
 import '../support/trace_context.dart';
 import '../validation/validated_data.dart';
@@ -580,6 +581,97 @@ final class Request {
     final authority = port == defaultPort ? name : '$name:$port';
     final base = '$scheme://$authority${uri.path}';
     return trimTrailingSlashes(base);
+  }
+
+  /// [url] with the query string in the order the client sent it
+  /// (Laravel's `$request->fullUrl()`), e.g.
+  /// `https://shop.test/posts?page=2`; at the root,
+  /// `https://shop.test/?page=2`. Without a query, [url]. Laravel sorts
+  /// the query by key and encodes it again; here the order is kept, with
+  /// the escapes of characters that need none decoded, as [Uri] reads the
+  /// request (`%7e` is `~`).
+  String get fullUrl {
+    final query = uri.query;
+    return query.isEmpty ? url : '$url$_question$query';
+  }
+
+  /// [url] with the query merged with [query] (Laravel's
+  /// `fullUrlWithQuery()`): a key given replaces the one sent, a `null`
+  /// value leaves the key out, and the query is encoded as PHP's
+  /// `http_build_query` does (`tags%5B0%5D=a`).
+  String fullUrlWithQuery(Map<String, Object?> query) =>
+      _withQuery({...queryInput, ...query});
+
+  /// [url] with the query without [keys] (Laravel's
+  /// `fullUrlWithoutQuery()`): a key, or a list of them; dots reach into
+  /// the query (`filter.status`), as `Arr::except`.
+  String fullUrlWithoutQuery(Object keys) {
+    final names = switch (keys) {
+      final String key => [key],
+      final List<String> list => list,
+      _ => throw ArgumentError.value(keys, 'keys', 'A String or List<String>'),
+    };
+    final query = _copyQuery(queryInput) as Map<String, Object?>;
+    for (final name in names) {
+      // As Arr::forget: a top-level key that is the name, dots and all,
+      // before the dots are a path.
+      if (query.containsKey(name)) {
+        query.remove(name);
+      } else {
+        _without(query, name.split('.'));
+      }
+    }
+    return _withQuery(query);
+  }
+
+  /// `/?` at the root (where [url] has no path), as Laravel.
+  String get _question => uri.path == '/' || uri.path.isEmpty ? '/?' : '?';
+
+  String _withQuery(Map<String, Object?> query) {
+    final encoded = encodePhpQuery(query);
+    return encoded.isEmpty ? url : '$url$_question$encoded';
+  }
+
+  /// A copy of [value] whose maps and lists can be changed.
+  static Object? _copyQuery(Object? value) => switch (value) {
+    final Map<String, Object?> map => <String, Object?>{
+      for (final MapEntry(:key, :value) in map.entries) key: _copyQuery(value),
+    },
+    final List<Object?> list => <Object?>[
+      for (final item in list) _copyQuery(item),
+    ],
+    _ => value,
+  };
+
+  static final RegExp _index = RegExp(r'^(0|[1-9][0-9]*)$');
+
+  /// [node] without what [path] names, as `Arr::forget`: a key of a map,
+  /// or an index of a list. A list that loses an element becomes a map of
+  /// the indices left, so the others keep theirs, as PHP's arrays do
+  /// (`users[1]` stays `users[1]`).
+  static Object? _without(Object? node, List<String> path) {
+    final step = path.first;
+    switch (node) {
+      case final Map<String, Object?> map when map.containsKey(step):
+        if (path.length == 1) {
+          map.remove(step);
+        } else {
+          map[step] = _without(map[step], path.sublist(1));
+        }
+      case final List<Object?> list when _index.hasMatch(step):
+        final index = int.tryParse(step);
+        if (index == null || index >= list.length) {
+          return node;
+        }
+        if (path.length == 1) {
+          return <String, Object?>{
+            for (var i = 0; i < list.length; i++)
+              if (i != index) '$i': list[i],
+          };
+        }
+        list[index] = _without(list[index], path.sublist(1));
+    }
+    return node;
   }
 
   /// Whether a trusted proxy's forwarding headers were applied to this

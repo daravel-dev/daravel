@@ -9296,6 +9296,11 @@ member MiddlewareRegistry.resolve method -> List<Middleware>
 member MiddlewareRegistry.resolve(0) required Object
 member MiddlewareRegistry.resolveAll method -> List<Middleware>
 member MiddlewareRegistry.resolveAll(0) required List<Object>
+member MiddlewareRegistry.trustProxies method -> void
+member MiddlewareRegistry.trustProxies(at:) optional Object?
+member MiddlewareRegistry.trustProxies(headers:) optional Set<ForwardedHeader>?
+member MiddlewareRegistry.trustedHeaders getter -> Set<ForwardedHeader>?
+member MiddlewareRegistry.trustedProxies getter -> List<String>?
 member MiddlewareRegistry.use method -> void
 member MiddlewareRegistry.use(0) required List<Middleware>
 member MiddlewareToken.value field final String
@@ -12269,6 +12274,11 @@ member Request.file(0) required String
 member Request.float method -> Future<double>
 member Request.float(0) required String
 member Request.float(1) optional double = 0
+member Request.fullUrl getter -> String
+member Request.fullUrlWithQuery method -> String
+member Request.fullUrlWithQuery(0) required Map<String, Object?>
+member Request.fullUrlWithoutQuery method -> String
+member Request.fullUrlWithoutQuery(0) required Object
 member Request.has method -> Future<bool>
 member Request.has(0) required String
 member Request.hasCookie method -> bool
@@ -14953,12 +14963,20 @@ member TrimStringsMiddleware.except field final Set<String>
 member TrimStringsMiddleware.handle method -> Future<Response>
 member TrimStringsMiddleware.handle(0) required Request
 member TrimStringsMiddleware.handle(1) required Future<Response> Function(Request)
+member TrustProxiesMiddleware.allHeaders field static const Set<ForwardedHeader>
+member TrustProxiesMiddleware.awsElbHeaders field static const Set<ForwardedHeader>
+member TrustProxiesMiddleware.fromConfig static method -> TrustProxiesMiddleware?
+member TrustProxiesMiddleware.fromConfig(0) required Env
+member TrustProxiesMiddleware.fromConfig(at:) optional List<String>?
+member TrustProxiesMiddleware.fromConfig(headers:) optional Set<ForwardedHeader>?
 member TrustProxiesMiddleware.handle method -> Future<Response>
 member TrustProxiesMiddleware.handle(0) required Request
 member TrustProxiesMiddleware.handle(1) required Future<Response> Function(Request)
 member TrustProxiesMiddleware.headers field final Set<ForwardedHeader>
 member TrustProxiesMiddleware.isTrusted method -> bool
 member TrustProxiesMiddleware.isTrusted(0) required String
+member TrustProxiesMiddleware.parseProxies static method -> List<String>
+member TrustProxiesMiddleware.parseProxies(0) required Object
 member TrustProxiesMiddleware.trustAll field final bool
 member TypedCoordinatorChannel.callTyped abstract method -> Future<Object?>
 member TypedCoordinatorChannel.callTyped(0) required String
