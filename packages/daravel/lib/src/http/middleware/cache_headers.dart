@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:meta/meta.dart';
 
 import '../../concurrency/concurrency.dart';
+import '../../foundation/cancellation.dart';
 import '../file_response.dart';
 import '../headers.dart';
 import '../middleware.dart';
@@ -293,6 +294,11 @@ final class CompressResponseMiddleware implements Middleware {
       final task = _gzipTask(bytes, level);
       return await (debugOffload?.call(task) ??
           Concurrency.runBytes([task]).then((results) => results.single));
+    } on OperationCancelledException {
+      // The request was given up: compressing here would do the work the
+      // cancellation stopped, on the event loop every other request waits
+      // for.
+      rethrow;
     } on Object {
       // The pool refused it (saturated), was shut down, or lost the
       // worker: the task is pure, so it is done here instead of failing

@@ -145,4 +145,30 @@ void main() {
       expect(gzip.decode(gzipped), large, reason: '$failure');
     }
   });
+
+  test('a cancelled request is not compressed here instead: the '
+      'cancellation reaches the caller', () async {
+    addTearDown(() => CompressResponseMiddleware.debugOffload = null);
+    var handedOver = 0;
+    CompressResponseMiddleware.debugOffload = (task) {
+      handedOver++;
+      throw OperationCancelledException('client gone');
+    };
+    await expectLater(
+      compress(const CompressResponseMiddleware(), body(1 << 20)),
+      throwsA(isA<OperationCancelledException>()),
+    );
+    expect(handedOver, 1);
+  });
+
+  test('a request whose token is cancelled before the pool takes the '
+      'task fails with the cancellation, on the real pool', () async {
+    final token = CancellationToken()..cancel('client gone');
+    await expectLater(
+      token.run(
+        () => compress(const CompressResponseMiddleware(), body(1 << 20)),
+      ),
+      throwsA(isA<OperationCancelledException>()),
+    );
+  });
 }
