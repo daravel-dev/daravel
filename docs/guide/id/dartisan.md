@@ -17,12 +17,13 @@ Di dalam proyek, `dartisan` global menjalankan CLI milik proyek itu,
 sebuah command.
 
 ## Proyek
-<!-- sha256:f142cad83336 -->
+<!-- sha256:b0dabdaaebce -->
 
 | Command | Fungsinya |
 | :-- | :-- |
 | `about` | Versi, environment, driver, dan path |
 | `doctor [--production]` | Mengecek konfigurasi, database, storage, dan port, di proyek atau di build bundle: jalankan di direktori bundle; di sana hanya pengecekan source tree (`package_config.json`) yang dilewati, lihat [Deployment](deployment.md#vps-dengan-systemd-dan-caddy) |
+| `doctor --live [--url] [--token] [--queues] [--json]` | Meminta server yang berjalan di mesin ini mendiagnosis dirinya sendiri (`DOCTOR_LIVE_TOKEN`): memori, readiness, pool database, queue, lag event loop dan error terakhir setiap isolate, lihat [Operasional](operations.md#bertanya-ke-server-yang-berjalan-doctor---live) |
 | `key:generate [--show] [--force]` | Menulis `APP_KEY` baru |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | File `.env` terenkripsi, lihat [Konfigurasi](configuration.md) |
 | `adopt <laravel-path> [--check]` | Berbagi database dan kunci dengan aplikasi Laravel, lihat [Migrasi dari Laravel](migrating-from-laravel.md) |
@@ -173,7 +174,7 @@ meng-import model dengan `import '{{ modelImport }}';`; stub dengan
 milik sebuah modul.
 
 ## Agen AI coding (MCP)
-<!-- sha256:c414bfaab17a -->
+<!-- sha256:afc268d1b426 -->
 
 `dartisan mcp:serve` adalah server [Model Context
 Protocol](https://modelcontextprotocol.io) lewat stdio, padanan Laravel
@@ -208,7 +209,9 @@ alias):
 
 Option yang membawa command yang ditawarkan keluar dari proyek ditolak:
 `route:diff --laravel` (menjalankan `php`; pakai `--laravel-json`) dan
-`security:audit --target` (yang diaudit adalah `APP_URL`). Path yang dibaca
+`security:audit --target` (yang diaudit adalah `APP_URL`). `doctor --token`
+juga ditolak: rahasia yang diberikan dalam tool call berakhir di transkrip,
+dan `doctor --live` membaca `DOCTOR_LIVE_TOKEN` dari `.env`. Path yang dibaca
 atau ditulis command yang ditawarkan (`openapi:generate --output`,
 `security:audit --output`, `route:diff --laravel-json`, berkas yang
 diberikan ke `test`) diselesaikan, termasuk link, dan harus tetap di dalam
