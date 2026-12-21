@@ -76,7 +76,14 @@ final class _Page {
     String? fence;
     for (final match in _line.allMatches(text)) {
       final raw = match[0]!;
-      final line = raw.replaceFirst(_ending, '');
+      // An include block is one entry, but what Markdown sees on its line
+      // (a heading, a list marker) is its first line, as on the English
+      // side, where the block is reduced to that line.
+      final line = raw
+          .replaceFirst(_ending, '')
+          .split('\n')
+          .first
+          .replaceFirst(RegExp(r'\r$'), '');
       final index = lines.length;
       lines.add(raw);
       final delimiter = _fence.firstMatch(line);

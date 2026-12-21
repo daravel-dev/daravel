@@ -332,6 +332,8 @@ void _checks(Directory guide, File source, File target) {
     '# T\n\n<div>\n## Contoh\n### Anak\n[Catatan]: Penting\n</div>\n',
     '# T\n\n## Induk\n### Anak\nIsi\n',
     listInclude,
+    '# T\n\n## Demo <!-- include: a.dart#one -->\n```dart\n## Code\n```\n'
+        '<!-- /include -->\nBody\n',
   ]) {
     final stamped = stampedTranslation('example.md', text, text);
     check(
