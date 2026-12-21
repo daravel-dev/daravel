@@ -1,4 +1,5 @@
-<!-- source: mail.md sha256:ef6f1ba11003 -->
+<!-- source: mail.md -->
+<!-- sha256:25c0e156754b -->
 # Mail dan notifikasi
 
 `Mail` mengirim email lewat SMTP (atau transport lain) dan `Notifications`
@@ -8,6 +9,7 @@ yang disimpan memakai tabel `notifications` dari Laravel, sehingga aplikasi
 Laravel di database yang sama juga bisa menampilkannya.
 
 ## Konfigurasi
+<!-- sha256:081e9515d04e -->
 
 Key-nya sama dengan `config/mail.php` di Laravel 12:
 
@@ -45,6 +47,7 @@ saat aplikasi berhenti. Pesannya berisi penerima dan bagian-bagiannya, dan
 `mime` adalah teks RFC 5322 yang sudah dirender.
 
 ## Mailable
+<!-- sha256:5b6830a312ed -->
 
 <!-- dartisan make:mail OrderShipped -->
 ```dart
@@ -99,6 +102,7 @@ yang mengandung pemisah baris ditolak dengan `ArgumentError`, karena tanpa
 itu input user di sebuah header bisa dipakai untuk menambahkan penerima.
 
 ### Markdown mail dan tema
+<!-- sha256:d453a0da2ba1 -->
 
 `MailContent(markdown: ...)` adalah mailable markdown ala Laravel: markdown
 menjadi bagian HTML di dalam tema mail (header dengan `APP_NAME`, kartu
@@ -148,6 +152,7 @@ Escape nilai yang Anda masukkan ke markdown dengan `escapeHtml`, seperti
 Laravel.
 
 ## Notifikasi
+<!-- sha256:4f31f2c6b923 -->
 
 <!-- dartisan make:notification InvoicePaid -->
 ```dart
@@ -208,6 +213,7 @@ final class User extends Model implements RoutesNotifications {
 ```
 
 ### Tabel notifications
+<!-- sha256:dcc07d882c9d -->
 
 Tambahkan `CreateNotificationsTable()` ke `bootstrap/migrations.dart`. Ini
 tabel yang dibuat `make:notifications-table` di Laravel (`id` UUID, `type`,
@@ -229,6 +235,7 @@ final count = await Notifications.unreadCount(user);
 ```
 
 ### Broadcast
+<!-- sha256:496d3c0c82f8 -->
 
 Channel `broadcast` mengirim event `BroadcastNotificationCreated` dari
 Laravel melalui `BROADCAST_CONNECTION` ([Broadcasting](broadcasting.md)):
@@ -254,6 +261,7 @@ event, dan type-nya; `Notifications.route('broadcast', 'channel')` mengirim
 ke sebuah channel tanpa model.
 
 ## Queue
+<!-- sha256:4c5cc3290efc -->
 
 Mengirim lewat SMTP butuh bolak-balik ke server lain. Masukkan pesan ke
 queue agar request tidak perlu menunggunya:
@@ -300,6 +308,7 @@ biasanya memang diinginkan, dan worker tidak butuh apa pun selain pengaturan
 mail.
 
 ## Testing
+<!-- sha256:249260815a94 -->
 
 ```dart
 final mail = Mail.fake();
@@ -325,6 +334,7 @@ fake pun test tidak mengirim apa-apa: `APP_ENV=testing` memakai transport
 `array`, yang `messages`-nya menyimpan apa yang dikirim.
 
 ## Padanan Laravel
+<!-- sha256:cfd10e74e2db -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

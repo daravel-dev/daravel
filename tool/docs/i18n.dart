@@ -1,29 +1,41 @@
+/// Indonesian guide pages and READMEs name their English source on line 1.
+/// Line 2 records the hash of the opening (including the title). Each
+/// heading from ## to ###### has its own stamp immediately below it.
+///
+/// ```markdown
+/// <!-- source: routing.md -->
+/// <!-- sha256:3f2a9c1b7d4e -->
+/// # Routing
+///
+/// ## Parameter
+/// <!-- sha256:34abcd561234 -->
+/// ```
+///
+/// `--check` names each stale English section. After updating the translation,
+/// run `dart run tool/docs/generate.dart --stamp=id/routing.md`. Independent
+/// section edits then update independent lines, as long as a heading is not
+/// written directly under the previous one: keep a blank line between them
+/// (a stamp and the heading below it would otherwise be adjacent lines, one
+/// conflict for git). Stamping never adds or moves any other line.
+/// Headings are ATX (`## Title`); setext headings are not supported.
+library;
+
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
-/// Translations of the guide (`docs/guide/id/`) and the English pages they
-/// follow (Blueprint #24).
-///
-/// Each translation starts with the hash of the English page it was made
-/// from:
-///
-/// ```markdown
-/// <!-- source: routing.md sha256:3f2a9c1b7d4e -->
-/// ```
-///
-/// When the English page changes, the hash no longer matches and the
-/// translation is stale: `--check` fails until it is updated and stamped
-/// again (`dart run tool/docs/generate.dart --stamp=id/routing.md`). Pages
-/// without a translation are only reported; the site shows them in English
-/// with a notice.
-
 final RegExp _marker = RegExp(
-  r'^<!-- source: ([\w./-]+\.md) sha256:([0-9a-f]{12}) -->\r?\n',
+  r'^<!-- source: ([\w./-]+\.md)( sha256:[0-9a-f]{12})? -->(?:\r?\n|$)',
 );
+// Only this exact line is a stamp: anything else that looks like one (an
+// indented code line, a comment followed by text) is the translation's own
+// text and is kept.
+final RegExp _stamp = RegExp(r'^<!-- sha256:([0-9a-f]{12}) -->$');
+// The grammar `includes.dart` expands, so a block the generator leaves
+// alone is hashed like any other text.
 final RegExp _include = RegExp(
-  r'(<!-- include: [^\n]+ -->)\n.*?<!-- /include -->',
+  r'(<!-- include: [^#\s]+#[\w-]+ -->)\r?\n.*?<!-- /include -->',
   dotAll: true,
 );
 
@@ -31,44 +43,139 @@ final RegExp _include = RegExp(
 /// number, written by `generate.dart` from `daravelVersion`.
 final RegExp releaseMarker = RegExp(r'<!-- release -->[^<]*<!-- /release -->');
 
-/// The hash of an English page as a translator sees it: generated code
-/// samples (`<!-- include: ... -->` blocks) and the release number are left
-/// out, so a new sample or release does not make the translations stale.
-String sourceHash(String english) {
-  final text = english
-      .replaceAll('\r\n', '\n')
-      .replaceAllMapped(_include, (m) => m[1]!)
-      .replaceAll(releaseMarker, '<!-- release --><!-- /release -->');
-  return sha256.convert(utf8.encode(text)).toString().substring(0, 12);
+String _normalize(String markdown) => markdown
+    .replaceAll('\r\n', '\n')
+    .replaceAllMapped(_include, (m) => m[1]!)
+    .replaceAll(releaseMarker, '<!-- release --><!-- /release -->');
+
+String _hash(String section) =>
+    sha256.convert(utf8.encode(section)).toString().substring(0, 12);
+
+String _sourceMarker(String page) => '<!-- source: $page -->';
+
+// Keep line endings and treat a generated include as one opaque line so
+// writing a translation preserves its samples and all other text verbatim.
+// An include may start anywhere on its line (indented, after a list
+// marker), as the generator allows.
+final RegExp _line = RegExp(
+  r'[^\n]*?' + _include.pattern + r'[^\n]*\n?|[^\n]*\n|[^\n]+$',
+  dotAll: true,
+);
+final RegExp _ending = RegExp(r'\r?\n$');
+// ATX headings as CommonMark reads them: up to three spaces of indent, an
+// empty heading, closing `#`s. Setext headings (a line of `---` or `===`
+// under the text) are not supported: the guide does not use them.
+final RegExp _heading = RegExp(
+  r'^ {0,3}(#{2,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$',
+);
+final RegExp _fence = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
+// The opening and closing lines git writes around a conflict. They are
+// looked for in the whole text, code blocks and includes too: the fence
+// parser does not know every Markdown container (a fence in a list item),
+// and a conflict must not hide behind one. The guide shows no such lines.
+final RegExp _conflictStart = RegExp(r'^<{7}(?: |\r?$)', multiLine: true);
+final RegExp _conflictEnd = RegExp(r'^>{7}(?: |\r?$)', multiLine: true);
+
+/// Why [text] cannot be stamped or trusted yet: a merge conflict left in
+/// it, named by the line of its first `<<<<<<<`.
+String? _unresolved(String name, String text) {
+  final start = _conflictStart.firstMatch(text);
+  if (start == null || !_conflictEnd.hasMatch(text.substring(start.end))) {
+    return null;
+  }
+  final line = 1 + '\n'.allMatches(text.substring(0, start.start)).length;
+  return '$name has an unresolved merge conflict (from line $line)';
 }
 
-/// The marker line for a translation of [page] (`routing.md`).
-String sourceMarker(String page, String english) =>
-    '<!-- source: $page sha256:${sourceHash(english)} -->\n';
-
-/// Headings (`##` and deeper) and code fences of a page, which a
-/// translation keeps: the structure, not the words.
-({List<int> headings, int fences}) structure(String markdown) {
-  final headings = <int>[];
-  var fences = 0;
-  var inFence = false;
-  for (final line in LineSplitter.split(
-    markdown.replaceAllMapped(_include, (m) => m[1]!),
-  )) {
-    if (line.startsWith('```')) {
-      fences++;
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) {
-      continue;
-    }
-    final heading = RegExp(r'^(#{2,6}) ').firstMatch(line);
-    if (heading != null) {
-      headings.add(heading[1]!.length);
+/// Section boundaries and metadata in a page without its source marker.
+final class _Page {
+  _Page(String text) {
+    String? fence;
+    for (final match in _line.allMatches(text)) {
+      final raw = match[0]!;
+      // An include block is one entry, but what Markdown sees on its line
+      // (a heading, a list marker) is its first line, as on the English
+      // side, where the block is reduced to that line.
+      final line = raw
+          .replaceFirst(_ending, '')
+          .split('\n')
+          .first
+          .replaceFirst(RegExp(r'\r$'), '');
+      final index = lines.length;
+      lines.add(raw);
+      final delimiter = _fence.firstMatch(line);
+      if (fence != null) {
+        if (delimiter != null &&
+            delimiter[1]!.startsWith(fence) &&
+            delimiter[2]!.trim().isEmpty) {
+          fences++;
+          fence = null;
+        }
+        continue;
+      }
+      // A backtick fence's info string has no backtick: "```code```" on a
+      // line of its own is inline code, not a fence.
+      if (delimiter != null &&
+          !(delimiter[1]!.startsWith('`') && delimiter[2]!.contains('`'))) {
+        fences++;
+        fence = delimiter[1]!;
+        continue;
+      }
+      final heading = _heading.firstMatch(line);
+      final stamp = _stamp.firstMatch(line);
+      if (heading != null) {
+        sections.add((
+          line: index,
+          level: heading[1]!.length,
+          title: heading[2] ?? '',
+        ));
+      } else if (stamp != null) {
+        stamps[index] = stamp[1]!;
+      }
     }
   }
-  return (headings: headings, fences: fences);
+
+  final lines = <String>[];
+  final sections = <({int line, int level, String title})>[
+    (line: -1, level: 0, title: 'the opening'),
+  ];
+  final stamps = <int, String>{};
+  int fences = 0;
+
+  String hash(int i) {
+    final start = i == 0 ? 0 : sections[i].line;
+    final end = i + 1 < sections.length ? sections[i + 1].line : lines.length;
+    return _hash(lines.sublist(start, end).join());
+  }
+
+  String? difference(_Page source, String page) {
+    final message = 'headings or code blocks differ from $page';
+    if (sections.length != source.sections.length) {
+      return '$message (expected ${source.sections.length - 1} headings, '
+          'found ${sections.length - 1})';
+    }
+    for (final (i, section) in sections.indexed) {
+      final expected = source.sections[i];
+      if (section.level != expected.level) {
+        return '$message (expected level ${expected.level} for '
+            '"${expected.title}", found level ${section.level})';
+      }
+    }
+    if (fences != source.fences) {
+      return '$message (expected ${source.fences} fences, found $fences)';
+    }
+    return null;
+  }
+}
+
+/// Removes translation metadata before publishing, including the old page
+/// marker on versions built from an earlier branch.
+String stripTranslationMarkers(String text) {
+  final page = _Page(text.replaceFirst(_marker, ''));
+  return [
+    for (final (i, line) in page.lines.indexed)
+      if (!page.stamps.containsKey(i)) line,
+  ].join();
 }
 
 /// A problem with the translations: [stale] ones fail the check.
@@ -133,34 +240,131 @@ void _checkPair(
     return;
   }
   final text = translation.readAsStringSync();
-  final english = source.readAsStringSync();
-  final marker = _marker.firstMatch(text);
-  if (marker == null) {
+  // A conflict on the marker line is a conflict, not a missing marker.
+  if (_marker.firstMatch(text) == null && _unresolved('', text) == null) {
     report.unstamped.add(label);
     return;
   }
+  const command = 'dart run tool/docs/generate.dart';
+  for (final (:message, :restamp) in translationProblems(
+    page,
+    source.readAsStringSync(),
+    text,
+  )) {
+    report.stale.add(
+      restamp
+          ? '$label: $message; run `$command --stamp=$label`'
+          : '$label: $message',
+    );
+  }
+}
+
+/// What keeps [text], a translation of the English page [page] whose text
+/// is [english], from being current: nothing when it is. [restamp] tells
+/// whether `--stamp` (after updating the words) is the remedy; a structure
+/// that differs has to be fixed by hand first.
+List<({String message, bool restamp})> translationProblems(
+  String page,
+  String english,
+  String text,
+) {
+  final problems = <({String message, bool restamp})>[];
+  void problem(String message) =>
+      problems.add((message: message, restamp: true));
+
+  // A merge left half done: neither the stamps nor the words can be
+  // trusted until it is resolved by hand.
+  final unresolved =
+      _unresolved('The English page', english) ??
+      _unresolved('The translation', text);
+  if (unresolved != null) {
+    problems.add((message: unresolved, restamp: false));
+    return problems;
+  }
+  final marker = _marker.firstMatch(text);
+  if (marker == null) {
+    problem('no source marker');
+    return problems;
+  }
+  if (marker[2] != null) {
+    problem('old marker');
+    return problems;
+  }
   if (marker[1] != page) {
-    report.stale.add('$label: its marker names ${marker[1]}');
-    return;
+    problem('its marker names ${marker[1]} instead of $page');
+    return problems;
   }
-  if (marker[2] != sourceHash(english)) {
-    report.stale.add(
-      '$label: ${source.path.replaceAll(r'\', '/')} changed since it was '
-      'translated; update it, then run '
-      '`dart run tool/docs/generate.dart --stamp=$label`',
-    );
-    return;
+  final source = _Page(_normalize(english));
+  final translated = _Page(text.substring(marker.end));
+  final difference = translated.difference(source, page);
+  if (difference != null) {
+    problems.add((message: difference, restamp: false));
+    return problems;
   }
-  final want = structure(english);
-  final got = structure(text.substring(marker.end));
-  if (want.headings.join(',') != got.headings.join(',') ||
-      want.fences != got.fences) {
-    report.stale.add(
-      '$label: headings or code blocks differ from $page '
-      '(${want.headings.length} headings and ${want.fences ~/ 2} code '
-      'blocks there, ${got.headings.length} and ${got.fences ~/ 2} here)',
-    );
+  final stamps = {...translated.stamps};
+  for (final (i, section) in translated.sections.indexed) {
+    final line = section.line + 1;
+    final title = source.sections[i].title;
+    final name = title.isEmpty ? 'heading ${'#' * section.level}' : title;
+    final hash = stamps.remove(line);
+    if (hash == null) {
+      problem('missing stamp for $name');
+    } else if (hash != source.hash(i)) {
+      problem('stale translation of $name. Update it');
+    }
   }
+  for (final line in stamps.keys) {
+    // A generated include occupies one entry but can span many lines.
+    final preceding = translated.lines.take(line).join();
+    final number = 2 + '\n'.allMatches(preceding).length;
+    problem('extra or misplaced stamp on line $number');
+  }
+  return problems;
+}
+
+/// Refreshes every section stamp using the corresponding English section.
+/// A release can validate and stamp its planned pages before writing files.
+String stampedTranslation(String page, String english, String text) {
+  final unresolved =
+      _unresolved('The English page', english) ??
+      _unresolved('The translation', text);
+  if (unresolved != null) {
+    throw StateError('Cannot stamp translation: $unresolved');
+  }
+  final source = _Page(_normalize(english));
+  final marker = _marker.firstMatch(text);
+  final body = _Page(text.substring(marker?.end ?? 0));
+  final difference = body.difference(source, page);
+  if (difference != null) {
+    throw StateError('Cannot stamp translation: $difference');
+  }
+  // Reuse existing line endings, including on a page with mixed LF and CRLF.
+  final newline = RegExp(r'\r?\n').firstMatch(text)?[0] ?? '\n';
+  final out = StringBuffer('${_sourceMarker(page)}$newline');
+  void stamp(int i) {
+    final line = body.sections[i].line + 1;
+    final stamped = body.stamps.containsKey(line);
+    final ending = stamped
+        ? _ending.firstMatch(body.lines[line])?.group(0) ?? ''
+        : newline;
+    out.write('<!-- sha256:${source.hash(i)} -->$ending');
+  }
+
+  stamp(0);
+  var next = 1;
+  for (final (index, line) in body.lines.indexed) {
+    if (body.stamps.containsKey(index)) {
+      continue;
+    }
+    out.write(line);
+    if (next < body.sections.length && index == body.sections[next].line) {
+      if (!line.endsWith('\n')) {
+        out.write(newline);
+      }
+      stamp(next++);
+    }
+  }
+  return out.toString();
 }
 
 /// Writes (or refreshes) the source marker of a translation and returns
@@ -182,9 +386,11 @@ String stampTranslation(Directory guide, String path) {
     throw ArgumentError('No ${translation.path} or ${source.path}.');
   }
   final page = source.uri.pathSegments.last;
-  final marker = sourceMarker(page, source.readAsStringSync());
-  final text = translation.readAsStringSync();
-  final body = text.replaceFirst(_marker, '');
-  translation.writeAsStringSync('$marker$body');
-  return marker.trim();
+  final stamped = stampedTranslation(
+    page,
+    source.readAsStringSync(),
+    translation.readAsStringSync(),
+  );
+  translation.writeAsStringSync(stamped);
+  return _sourceMarker(page);
 }

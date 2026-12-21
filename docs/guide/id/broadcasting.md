@@ -1,4 +1,5 @@
-<!-- source: broadcasting.md sha256:9c6c6d64ec9d -->
+<!-- source: broadcasting.md -->
+<!-- sha256:13389ee7fc0d -->
 # Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
@@ -8,6 +9,7 @@ lewat Reverb (atau Pusher Channels). Satu `.env` dipakai kedua framework:
 key-nya sama dengan Laravel.
 
 ## Melayani Echo
+<!-- sha256:6f73afaf451f -->
 
 ```dotenv
 REVERB_APP_ID=my-app
@@ -82,6 +84,7 @@ berbagi semua itu melalui database, seperti Reverb berbagi melalui Redis;
 lihat [Beberapa server](#beberapa-server).
 
 ### Tanpa langkah build (htmx, Alpine)
+<!-- sha256:e78bf98bfee3 -->
 
 Halaman yang dirender Daravel dengan htmx atau Alpine.js tidak punya bundler
 untuk meng-`import` Echo. Halaman seperti itu memuat build browser lewat tag
@@ -325,6 +328,7 @@ yang dikirim lewat htmx tidak kembali ke tab pengirimnya (`toOthers()`).
 Daftar presence mengikuti user kedua yang bergabung lalu keluar.
 
 ## Mem-broadcast event
+<!-- sha256:484c4c7260ab -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-event -->
 ```dart
@@ -373,6 +377,7 @@ await Broadcast.send('price.updated', ['prices'], {'sku': 'A1', 'price': 12});
   `.notification()` di Echo ([Mail dan notifikasi](mail.md#broadcast)).
 
 ## Tujuan event
+<!-- sha256:3245db67c19c -->
 
 `BROADCAST_CONNECTION` memilih tujuannya:
 
@@ -412,6 +417,7 @@ meleset lebih dari sepuluh menit, sehingga request yang tersadap tidak bisa
 diputar ulang (Reverb tidak mengecek waktunya).
 
 ## Channel cache dan channel terenkripsi
+<!-- sha256:d19adc07e737 -->
 
 Channel yang namanya diawali `cache-` (atau `private-cache-`,
 `presence-cache-`) menyimpan event terakhirnya selama 30 menit, seperti
@@ -456,6 +462,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
+<!-- sha256:d5fa7c094726 -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true
@@ -493,6 +500,7 @@ proses tidak cukup membedakannya. Load balancer tidak perlu sticky session:
 client tetap di server yang dijangkau WebSocket-nya.
 
 ## Origin dan batas
+<!-- sha256:7b553a94bb7e -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -541,6 +549,7 @@ Relay yang gagal dijalankan (Redis mati) dijalankan lagi oleh client
 berikutnya.
 
 ## Beberapa aplikasi
+<!-- sha256:0def244d4433 -->
 
 Satu server dapat melayani beberapa aplikasi Pusher, seperti
 `reverb.apps.apps` di Reverb: masing-masing punya key, secret, origin yang
@@ -610,6 +619,7 @@ penolakan: klien ditutup dengan `1011` dan panggilan dijawab `500`, dan
 panggilan berikutnya membaca tabel lagi.
 
 ## Server WebSocket tersendiri
+<!-- sha256:5251370736b8 -->
 
 `withBroadcasting()` melayani Echo di port HTTP, dan itu cukup untuk
 kebanyakan aplikasi. Untuk tier WebSocket tersendiri, seperti
@@ -654,6 +664,7 @@ bila queue tidak punya signal store sama sekali. `reverb:stats` membaca
 `/metrics` server (`METRICS_ENABLED=true`; `--url`, `--token`, `--json`).
 
 ## Dashboard Reverb
+<!-- sha256:d64e47100260 -->
 
 `withReverb()` menyajikan dashboard di `/reverb` dari aplikasi HTTP (bukan
 dari `reverb:start`):
@@ -699,6 +710,7 @@ ditukar ke halaman lain, style-nya, yang ada di head, hilang (htmx 1.x dan
 berjalan.
 
 ## Mendeskripsikan channel
+<!-- sha256:81d297b1dfd4 -->
 
 `channels.channel()` menerima `type` channel (`private`, `presence`, atau
 `encrypted`) dan `events` yang dibawanya, masing-masing dengan JSON Schema
@@ -731,6 +743,7 @@ sama dengan `ChannelRegistry.describe()`), dan
 sendiri.
 
 ## Menguji broadcast
+<!-- sha256:6a4588ae44ab -->
 
 `Broadcast.fake()` merekam broadcast alih-alih mengirimnya, dengan aturan
 transaksi tetap berlaku: broadcast yang dibuat di dalam transaksi yang
@@ -756,6 +769,7 @@ kebalikannya; `broadcasts.broadcasts` berisi setiap `BroadcastRecord`
 (event, channel, data, koneksi yang dikecualikan, objek event).
 
 ## Memantau server
+<!-- sha256:26893354f3ae -->
 
 `/metrics` memuat, per aplikasi: `reverb_connections` (juga per worker
 isolate), `reverb_channels` (subscription per tipe channel),
@@ -768,6 +782,7 @@ ditampilkan Pulse sebagai kartu *Reverb*. `PusherServer(observer:)`
 menerima `PusherObserver` buatan Anda sendiri.
 
 ## Kapasitas
+<!-- sha256:5acc0c18ddae -->
 
 `bench/interop/connections.sh` membuka koneksi Echo idle ke build AOT,
 semuanya berlangganan satu channel, lalu mengukur waktu satu event sampai
@@ -787,6 +802,7 @@ permessage-deflate, seperti di Reverb: mengompresi setiap frame untuk
 setiap koneksi membuat event yang sama butuh 7,9 s.
 
 ## Diverifikasi dengan client sungguhan
+<!-- sha256:c96fbe790b42 -->
 
 `bench/interop/run.sh` (Linux dan Docker) mengecek semua ini terhadap
 perangkat lunak yang harus didukungnya: `laravel-echo` dan `pusher-js` dari
@@ -797,12 +813,14 @@ lewat Laravel Reverb, dengan satu atau empat worker isolate
 (`ISOLATES=4`).
 
 ## Tingkat bawah: channel milik Daravel sendiri
+<!-- sha256:dedec98faf34 -->
 
 `Broadcast.publish`, `subscribe`, dan `pipe` memindahkan pesan antar-worker
 isolate tanpa protokol Pusher, untuk route WebSocket atau SSE Anda sendiri
 ([Respons](responses.md#broadcast-ke-semua-isolate)).
 
 ## Padanan Laravel
+<!-- sha256:cd0447bf4498 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

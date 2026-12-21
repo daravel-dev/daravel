@@ -1,4 +1,5 @@
-<!-- source: excel.md sha256:633ecf3770c4 -->
+<!-- source: excel.md -->
+<!-- sha256:6fbb8df25e91 -->
 # Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari
@@ -17,6 +18,7 @@ dartisan pub:add excel
 setup lain: `Excel` memakai database, storage, dan validasi aplikasi.
 
 ## Ekspor
+<!-- sha256:789ec9fb8f5d -->
 
 Impor `package:daravel_excel/daravel_excel.dart`, lalu:
 
@@ -121,6 +123,7 @@ sebuah kolom baru diketahui setelah semua baris ditulis, padahal file
 di-stream. Gunakan `WithColumnWidths`.
 
 ### Gaya dan sel gabungan
+<!-- sha256:a106889ad74e -->
 
 `WithStyles` memberi gaya pada sel XLSX, seperti `WithStyles` di Laravel
 Excel: satu `CellStyle` per key memuat isi array gaya yang paling sering
@@ -180,6 +183,7 @@ valid melempar error sebelum byte pertama ditulis. CSV mengabaikan gaya dan
 sel gabungan.
 
 ## Impor
+<!-- sha256:92500b9932b3 -->
 
 <!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-import -->
 ```dart
@@ -308,6 +312,7 @@ pembacaan gagal dengan `FormatException`, bukan mengisi baris sampai ke
 sana.
 
 ### Format
+<!-- sha256:76c387a1889f -->
 
 | File | Dibaca sebagai | Dipilih dari |
 | :-- | :-- | :-- |
@@ -390,6 +395,7 @@ melempar
 `ValidationException.withMessages({'spreadsheet': [e.message]})`.
 
 ## Command
+<!-- sha256:878deb1f246e -->
 
 ```dart
 // bootstrap/commands.dart
@@ -404,6 +410,7 @@ dartisan make:import StudentsImport --model=Student   # lib/app/imports/
 ```
 
 ## Queue
+<!-- sha256:51a6d44a1174 -->
 
 Export adalah class di aplikasi Anda, jadi ekspor lewat queue adalah job
 Anda sendiri yang memanggil `Excel.store` (didaftarkan di
@@ -438,6 +445,7 @@ final class ExportStudents extends Job {
 <!-- /include -->
 
 ## Memori
+<!-- sha256:35e4c15e6e08 -->
 
 `bench/bin/excel_memory.dart` menulis sepuluh kolom bertipe campuran (build
 AOT, Windows 11, Dart 3.13.4):
@@ -456,12 +464,14 @@ sekali per workbook) disimpan di memori selama workbook dibaca. `.xls`
 tidak di-stream: lihat [Format](#format).
 
 ## File Laravel Excel
+<!-- sha256:0f54ee3acf03 -->
 
 `bench/interop/excel.sh` menjalankan Laravel 12 dengan maatwebsite/excel
 3.1 dan Daravel: masing-masing membaca file XLSX dan CSV yang ditulis pihak
 lain, lengkap dengan teks, angka, boolean, sel kosong, dan tanggal.
 
 ## Padanan Laravel
+<!-- sha256:ba32e933b82a -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

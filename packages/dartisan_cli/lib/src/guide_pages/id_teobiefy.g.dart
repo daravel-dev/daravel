@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/teobiefy.md`.
-const String pageIdTeobiefy =
-    r'''<!-- source: teobiefy.md sha256:ef70788f98f4 -->
-# Teobiefy
+const String pageIdTeobiefy = r'''# Teobiefy
 
 `daravel_teobiefy` berbicara dengan protokol payload terenkripsi teobiefy
 (v1) seperti yang diimplementasikan sebuah API Laravel, sehingga client web

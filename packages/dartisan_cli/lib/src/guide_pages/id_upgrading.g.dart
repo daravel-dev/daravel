@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/upgrading.md`.
-const String pageIdUpgrading =
-    r'''<!-- source: upgrading.md sha256:09166d7afa19 -->
-# Upgrade ke 1.29
+const String pageIdUpgrading = r'''# Upgrade ke 1.29
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.28.x dan akan pindah
 ke 1.29. Isinya perubahan yang paling mungkin menghentikan aplikasi seperti

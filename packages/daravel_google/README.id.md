@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:64e91775224a -->
+<!-- source: README.md -->
+<!-- sha256:cdac7c71a3b1 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_google
@@ -72,6 +73,7 @@ meeting.meetUrl = event.meetUrl;
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/google.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:63cab1d75554 -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart", "Google",
 "Google Calendar", dan "Google Meet" adalah merek dagang Google LLC. Daravel

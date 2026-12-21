@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:fa2e9829b11b -->
+<!-- source: README.md -->
+<!-- sha256:8c5804c2efa0 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_pulse
@@ -46,6 +47,7 @@ Application createApp() => Application.configure(basePath: '.')
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/pulse.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:cd62a2e9463b -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC. Daravel adalah proyek independen, tidak

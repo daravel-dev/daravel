@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:eefc864daaf0 -->
+<!-- source: README.md -->
+<!-- sha256:7dbd0fa48e0e -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_log_viewer
@@ -43,6 +44,7 @@ Application createApp() => Application.configure(basePath: '.')
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/log-viewer.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:cd62a2e9463b -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC. Daravel adalah proyek independen, tidak

@@ -1,4 +1,5 @@
-<!-- source: permissions.md sha256:a24a8be1bce9 -->
+<!-- source: permissions.md -->
+<!-- sha256:2c70ba7b0908 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -28,6 +29,7 @@ ada, sehingga database yang sudah menjalankan migration Spatie tetap
 memakainya.
 
 ## Model
+<!-- sha256:80b254a58cbd -->
 
 ```dart
 final class User extends Model with AuthenticatableModel, HasRoles {
@@ -79,6 +81,7 @@ yang tidak mungkin dimiliki siapa pun (salah ketik), sedangkan
 (`GuardDoesNotMatch`); pesannya sama dengan pesan Spatie.
 
 ## Guard
+<!-- sha256:ea1de93f943d -->
 
 Role dan permission dimiliki oleh sebuah guard (`guard_name`). Nilainya
 `web` kecuali `PERMISSION_GUARD` menentukan lain, karena itulah nama yang
@@ -97,6 +100,7 @@ await Role.create('admin', guard: 'admin');
 ```
 
 ## Berbagi role dengan aplikasi Laravel
+<!-- sha256:4970d0266f9b -->
 
 Aplikasi Laravel menulis setiap baris dengan guard yang ditentukan Spatie
 untuk modelnya: property `$guard_name` atau method `guardName()` model itu
@@ -153,6 +157,7 @@ sehingga ia macet sampai busy timeout (default 5 detik) lalu menyerah
 dengan `SQLITE_BUSY`, dicatat di level debug, tanpa warning.
 
 ## Gate dan middleware
+<!-- sha256:c46a8f7ec6b1 -->
 
 `withPermissions()` menambahkan hook gate, seperti `Gate::before` milik
 Spatie: permission yang dimiliki user membuat `Gate.allows('posts.edit')`,
@@ -198,6 +203,7 @@ pesan.
 pengecekan gate, pola yang didokumentasikan Spatie; secara default mati.
 
 ## Wildcard
+<!-- sha256:11e2d43563ce -->
 
 Dengan `PERMISSION_WILDCARD=true` (`enable_wildcard_permission` dari
 Spatie), permission dicocokkan per bagian:
@@ -209,6 +215,7 @@ Spatie), permission dicocokkan per bagian:
 | `posts.*.own` | `posts.edit.own`, bukan `posts.edit.all` |
 
 ## Cache
+<!-- sha256:e3dfaffe6f14 -->
 
 Role dan permission sebuah model disimpan di memori setelah pengecekan
 pertama, sehingga pengecekan cukup berupa lookup set, bukan tiga query.
@@ -222,6 +229,7 @@ Perubahan yang dibuat aplikasi Laravel terlihat dalam
 `PERMISSION_CACHE_TTL` (5 menit).
 
 ## Teams
+<!-- sha256:0105d6b9c7a2 -->
 
 Dengan `PERMISSION_TEAMS=true` (`permission.teams` di Spatie), role dan
 pemberiannya menjadi milik team, untuk aplikasi tempat seorang user menjadi
@@ -381,6 +389,7 @@ permission. Pindahkan pemberian (`model_has_roles`) dan grant
 jalankan lagi.
 
 ## Konfigurasi
+<!-- sha256:7217751fc49d -->
 
 | Variabel | Default | |
 | :-- | :-- | :-- |
@@ -395,6 +404,7 @@ jalankan lagi.
 | `PERMISSION_TEAM_FOREIGN_KEY` | `team_id` | Kolom team |
 
 ## Perintah
+<!-- sha256:ddc54d5a7f65 -->
 
 Tambahkan ke `bootstrap/commands.dart`, dari library tersendiri sehingga
 server tidak ikut mengompilasi CLI:
@@ -414,6 +424,7 @@ final List<CommandFactory> commands = [...permissionCommands];
 | `permission:cache-reset` | Melupakan role dan permission yang di-cache |
 
 ## Bersama Laravel
+<!-- sha256:7a1f178ae6db -->
 
 `bench/interop/permission.sh` menjalankan Laravel 12 dengan
 spatie/laravel-permission 6 dan Daravel di satu database: Laravel
@@ -425,6 +436,7 @@ role global dengan team null), sehingga aplikasi Laravel dengan
 varian itu. Key model UUID belum didukung.
 
 ## Padanan Laravel
+<!-- sha256:929f62c732f7 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

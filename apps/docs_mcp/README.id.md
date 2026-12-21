@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:b79cf69cab5a -->
+<!-- source: README.md -->
+<!-- sha256:45278c95e187 -->
 # MCP dokumentasi Daravel
 
 [English](README.md) · Bahasa Indonesia
@@ -23,6 +24,7 @@ Client lain menerima endpoint dalam JSON:
 ```
 
 ## Yang ditawarkan
+<!-- sha256:af5b5a2d407b -->
 
 Server `daravel-docs` di `/mcp` bersifat stateless (Streamable HTTP,
 `stateless: true`) dan read-only. Setiap tool diberi anotasi read-only dan
@@ -74,6 +76,7 @@ JavaScript semuanya berfungsi kecuali kotak pencarian dan tombol salin.
 `/up` dan `/up/ready` adalah health check dari framework.
 
 ## Menjalankan
+<!-- sha256:51a6b2c12b74 -->
 
 ```bash
 cp .env.example .env
@@ -92,6 +95,7 @@ dibangkitkan. Panduan ini juga berjalan lewat stdio:
 `dart run bin/dartisan.dart mcp:app daravel-docs`.
 
 ## Perlindungan
+<!-- sha256:b8b0049d070b -->
 
 - Paling banyak `DOCS_MCP_RATE_LIMIT` request per menit (120) per client
   di `/mcp` (`throttle:docs`), sesudahnya 429. Client IPv4 dihitung per
@@ -110,6 +114,7 @@ dibangkitkan. Panduan ini juga berjalan lewat stdio:
   (channel `json` dari framework).
 
 ## Docker
+<!-- sha256:a2faf0ad158a -->
 
 Aplikasi ini bagian dari pub workspace Daravel, jadi image dibangun dari
 root repositori. Image berisi server dan `dartisan` yang dikompilasi AOT

@@ -1,4 +1,5 @@
-<!-- source: google.md sha256:e4f0f5a0db70 -->
+<!-- source: google.md -->
+<!-- sha256:4b144456e905 -->
 # Google
 
 `daravel_google` menghubungkan aplikasi dengan Google: user masuk ke akun
@@ -40,6 +41,7 @@ boot muncul warning bila `GOOGLE_APPLICATION_CREDENTIALS` menunjuk file yang
 tidak ada.
 
 ## Kalender user
+<!-- sha256:66d87e3957f5 -->
 
 User memberi akses ke aplikasi sekali saja, di halaman persetujuan Google:
 
@@ -116,6 +118,7 @@ token yang sudah dicabut user gagal dengan `GoogleException` yang `reason`-nya
 memutus koneksi.
 
 ## Service account
+<!-- sha256:9f7674a6e4e6 -->
 
 Service account adalah identitas Google aplikasi itu sendiri: tidak ada
 user yang masuk. Service account menulis ke kalender yang dibagikan ke alamat
@@ -137,6 +140,7 @@ mengambil tokennya sendiri, seperti cache APCu pada worker PHP-FPM.
 `GoogleServiceAccount.fromFile(path)` bisa dipakai tanpa facade.
 
 ## Event
+<!-- sha256:bd4826cf0ea6 -->
 
 <!-- include: packages/daravel_google/test/guide_examples_test.dart#google-event -->
 ```dart
@@ -176,6 +180,7 @@ Error berupa `GoogleException` dengan `status` dan `reason` dari Google
 (`notFound`, `insufficientPermissions`, `rateLimitExceeded`, ...).
 
 ## Bersama Laravel
+<!-- sha256:bc32f1311a66 -->
 
 - **Token.** Array `getAccessToken()` dari google/apiclient dan
   `GoogleToken.toJson()` adalah JSON yang sama, sehingga kolom `google_cred`

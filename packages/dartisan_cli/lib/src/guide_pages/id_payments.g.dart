@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/payments.md`.
-const String pageIdPayments =
-    r'''<!-- source: payments.md sha256:661b4311ee17 -->
-# Pembayaran
+const String pageIdPayments = r'''# Pembayaran
 
 `daravel_payments` menerima pembayaran lewat Midtrans, Xendit, atau Stripe
 di balik satu API, dan menerapkan notifikasinya tepat sekali: hanya dari

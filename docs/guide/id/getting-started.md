@@ -1,4 +1,5 @@
-<!-- source: getting-started.md sha256:1cd0a9ef1b5e -->
+<!-- source: getting-started.md -->
+<!-- sha256:00bf1c7bdb36 -->
 # Memulai
 
 > [!TIP]
@@ -17,6 +18,7 @@
 > padanan lokalnya yang juga mengenal proyek itu sendiri.
 
 ## Kebutuhan
+<!-- sha256:489bb339d8b0 -->
 
 - Dart SDK `^3.14` (sudah termasuk di Flutter 3.50 atau lebih baru).
 - Tidak ada yang lain untuk SQLite: `package:sqlite3` mengunduh build SQLite
@@ -31,6 +33,7 @@
   ```
 
 ## Membuat proyek
+<!-- sha256:abc0e4d32166 -->
 
 ```bash
 dart pub global activate dartisan_cli     # dari pub.dev
@@ -69,6 +72,7 @@ commit-nya sendiri; `--path-deps` ditolak di sana, karena `dart pub cache
 clean` menghapus pub cache.
 
 ## Struktur proyek
+<!-- sha256:80beca35cc2e -->
 
 Tata letaknya mengikuti Laravel 12:
 
@@ -88,6 +92,7 @@ ditemukan Laravel secara otomatis dicantumkan secara eksplisit di
 dan `dartisan lint` melaporkan file yang belum masuk ke registry.
 
 ## Generator
+<!-- sha256:e50b1a585a76 -->
 
 ```bash
 dartisan make:model Post --migration --factory
@@ -100,6 +105,7 @@ Template-nya ada di `dartisan_cli`; `stub:publish` menyalinnya ke `stubs/`
 agar bisa Anda ubah.
 
 ## String atau bertipe
+<!-- sha256:2c0ecc198858 -->
 
 Daravel menerima string yang Anda kenal dari Laravel: alias middleware, nama
 kolom dan relasi, string aturan validasi. Sebagian besar juga punya bentuk
@@ -258,6 +264,7 @@ Beberapa API untuk sekarang hanya menerima string:
   ([Input bertipe](validation.md#input-bertipe)).
 
 ## Memeriksa aplikasi
+<!-- sha256:c2d34677e368 -->
 
 ```bash
 dartisan db:show                      # tabel beserta jumlah kolom dan baris
@@ -272,6 +279,7 @@ mengompilasi program kecil dan mem-boot aplikasi lagi; sekali jalan, bukan
 REPL.
 
 ## Build dan menjalankan
+<!-- sha256:49313cd3d879 -->
 
 ```bash
 dartisan build           # dart build cli → build/server/bundle

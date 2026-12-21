@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/security.md`.
-const String pageIdSecurity =
-    r'''<!-- source: security.md sha256:b54d7ada241f -->
-# Keamanan Sistem (Security Guide)
+const String pageIdSecurity = r'''# Keamanan Sistem (Security Guide)
 
 Pelaporan kerentanan keamanan secara privat dijelaskan pada berkas
 [SECURITY.md](https://github.com/daravel-dev/daravel/blob/main/SECURITY.md).

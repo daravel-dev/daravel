@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/http-client.md`.
-const String pageIdHttpClient =
-    r'''<!-- source: http-client.md sha256:96e4928017e1 -->
-# HTTP client
+const String pageIdHttpClient = r'''# HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
 lain, dengan API `Http::` dari Laravel. `Http` memakai satu client `dart:io`
