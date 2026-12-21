@@ -41,8 +41,8 @@ void webRoutes(Router router) {
     final data = await request.validate({
       'spreadsheet': Rules.required()
           .file()
-          .mimes(['xlsx', 'csv', 'txt'])
-          .extensions(['xlsx', 'csv', 'tsv', 'txt']),
+          .mimes(['xlsx', 'xls', 'csv', 'txt'])
+          .extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt']),
     });
     await Excel.import(StudentsImport(1), data.file('spreadsheet'));
     return Response.noContent();

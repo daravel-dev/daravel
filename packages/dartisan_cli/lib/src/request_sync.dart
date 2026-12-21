@@ -5,15 +5,24 @@ library;
 
 import 'dart:io';
 
+import 'package:analyzer/dart/analysis/utilities.dart';
+import 'package:analyzer/dart/ast/ast.dart';
+import 'package:analyzer/dart/ast/token.dart';
 import 'package:args/command_runner.dart';
 import 'package:path/path.dart' as p;
 
 import 'generator.dart';
 import 'region_format.dart';
+import 'source_text.dart';
 
 /// One `Field` of a request: its constant [name], its value [type] and its
 /// input [key].
 typedef RequestField = ({String name, String type, String key});
+
+/// A `Field` of a request that `request:sync` writes no getter for: its
+/// constant [name] and the [reason], said to the user (`--check` fails
+/// while there is one).
+typedef SkippedField = ({String name, String reason});
 
 /// A form request file as `request:sync` reads it.
 final class RequestSource {
@@ -22,32 +31,146 @@ final class RequestSource {
     required this.className,
     required this.inputType,
     required this.fields,
+    this.skipped = const [],
   });
 
-  /// `final class X extends FormRequest<XInput>` and its `Field` constants
-  /// (regex-based; the layout `make:request` writes is assumed); null when
-  /// the file has no typed form request.
+  /// The first `class X extends FormRequest<XInput>` of [source] and the
+  /// `Field` constants it declares, read from the parsed declarations
+  /// (however they are wrapped, commented or annotated); null when the
+  /// file has no typed form request.
   static RequestSource? parse(String source) {
-    final head = RegExp(r'class\s+(\w+)\s+extends\s+FormRequest<(\w+)>')
-        .firstMatch(source);
-    if (head == null) {
-      return null;
+    final unit = parseString(content: source, throwIfDiagnostics: false).unit;
+    for (final declaration in unit.declarations) {
+      if (declaration is! ClassDeclaration) {
+        continue;
+      }
+      final superclass = declaration.extendsClause?.superclass;
+      final arguments = superclass?.typeArguments?.arguments;
+      if (superclass?.name.lexeme != 'FormRequest' ||
+          superclass?.importPrefix != null ||
+          arguments?.length != 1) {
+        continue;
+      }
+      final input = arguments!.single;
+      if (input is! NamedType ||
+          input.importPrefix != null ||
+          input.typeArguments != null ||
+          input.question != null) {
+        continue;
+      }
+      final fields = <RequestField>[];
+      final skipped = <SkippedField>[];
+      for (final member in declaration.body.members) {
+        if (member is! FieldDeclaration) {
+          continue;
+        }
+        for (final variable in member.fields.variables) {
+          switch (_field(member, variable)) {
+            case (field: final field?, reason: _):
+              fields.add(field);
+            case (field: null, reason: final reason?):
+              skipped.add((name: variable.name.lexeme, reason: reason));
+            case _:
+          }
+        }
+      }
+      return RequestSource(
+        className: declaration.namePart.typeName.lexeme,
+        inputType: input.name.lexeme,
+        fields: fields,
+        skipped: skipped,
+      );
     }
-    return RequestSource(
-      className: head.group(1)!,
-      inputType: head.group(2)!,
-      fields: [
-        for (final m in _field.allMatches(source))
-          (name: m.group(1)!, type: m.group(2)!.trim(), key: m.group(3)!),
-      ],
+    return null;
+  }
+
+  /// [variable] of [member] as a field, or why it gets no getter; null
+  /// when it is no `Field` at all.
+  static ({RequestField? field, String? reason})? _field(
+    FieldDeclaration member,
+    VariableDeclaration variable,
+  ) {
+    final (:typeArguments, :arguments) = switch (variable.initializer) {
+      MethodInvocation(
+        target: null || SimpleIdentifier(),
+        operator: null || Token(lexeme: '.'),
+        methodName: SimpleIdentifier(name: 'Field'),
+        :final typeArguments,
+        :final argumentList,
+      ) =>
+        (typeArguments: typeArguments, arguments: argumentList),
+      InstanceCreationExpression(
+        constructorName: ConstructorName(
+          type: NamedType(name: Token(lexeme: 'Field'), :final typeArguments),
+          name: null,
+        ),
+        :final argumentList,
+      ) =>
+        (typeArguments: typeArguments, arguments: argumentList),
+      _ => (typeArguments: null, arguments: null),
+    };
+    final declared = switch (member.fields.type) {
+      NamedType(name: Token(lexeme: 'Field'), :final typeArguments) =>
+        typeArguments,
+      _ => null,
+    };
+    if (arguments == null) {
+      return declared == null
+          ? null
+          : (field: null, reason: 'its value is not a `Field<T>(...)` call');
+    }
+    if (!member.isStatic || !(member.fields.isConst || member.fields.isFinal)) {
+      return (field: null, reason: 'it is not a `static const` of the class');
+    }
+    final type = (typeArguments ?? declared)?.arguments;
+    if (type == null || type.length != 1) {
+      return (
+        field: null,
+        reason: 'it has no type: write `Field<T>(...)` with its value type',
+      );
+    }
+    final key = arguments.arguments.length == 1
+        ? _key(arguments.arguments.single)
+        : null;
+    if (key == null) {
+      return (
+        field: null,
+        reason:
+            'its key is not one string literal: write '
+            "`Field<T>('key')`",
+      );
+    }
+    return (
+      field: (
+        name: variable.name.lexeme,
+        type: type.single.toSource(),
+        key: key,
+      ),
+      reason: null,
     );
   }
 
-  static final RegExp _field = RegExp(
-    // The key as written: a single-quoted literal on one line, escapes
-    // included (it is copied as it is, being Dart source already).
-    r"static\s+const\s+(\w+)\s*=\s*Field<(.+?)>\(\s*'((?:[^'\\\r\n]|\\.)+)'\s*\)",
-  );
+  /// [argument]'s value as the body of a single-quoted Dart literal: as
+  /// written for a single-quoted one (it is Dart source already, escapes
+  /// included), escaped for a double-quoted, raw or multi-line one; null
+  /// for anything else (a name, an interpolation, adjacent strings, a
+  /// literal left open).
+  static String? _key(Argument argument) {
+    if (argument is NamedArgument ||
+        argument.argumentExpression is! SimpleStringLiteral) {
+      return null;
+    }
+    final literal = argument.argumentExpression as SimpleStringLiteral;
+    // Synthetic: the parser closed a literal left open.
+    if (literal.isSynthetic) {
+      return null;
+    }
+    if (literal.isSingleQuoted && !literal.isRaw && !literal.isMultiline) {
+      final text = literal.literal.lexeme;
+      return text.substring(1, text.length - 1);
+    }
+    return dartStringBody(literal.value);
+  }
 
   /// The request class.
   final String className;
@@ -57,6 +180,10 @@ final class RequestSource {
 
   /// The `Field` constants, in source order.
   final List<RequestField> fields;
+
+  /// The `Field` declarations of the class that get no getter, in source
+  /// order: `request:sync` names them and `--check` fails on them.
+  final List<SkippedField> skipped;
 }
 
 const String _inputStart = '// <dartisan:input>';
@@ -145,14 +272,17 @@ RequestSync syncRequestSource(String source, {RegionFormatter? formatter}) {
 /// `request:sync [Request] [--check]`: writes the typed input of each form
 /// request in `lib/app/http/requests` from its `Field` constants. With
 /// `--check` nothing is written, and the exit code is 1 when a region is
-/// out of date (for CI).
+/// out of date (for CI). Either way the exit code is 1 when a `Field` of
+/// a request gets no getter (each is named, with the reason).
 final class RequestSyncCommand extends Command<int> {
   /// The `dartisan request:sync` command.
   RequestSyncCommand() {
     argParser.addFlag(
       'check',
       negatable: false,
-      help: 'Write nothing; exit 1 when an input type is out of date.',
+      help:
+          'Write nothing; exit 1 when an input type is out of date or a '
+          'Field has no getter.',
     );
   }
 
@@ -186,6 +316,7 @@ the schema through a connection from the environment.)''';
     // The project's language version and page width, as dart format.
     final formatter = RegionFormatter.forProject(paths.root);
     var stale = 0;
+    var incomplete = 0;
     for (final file in dir.listSync().whereType<File>().where(
       (f) => f.path.endsWith('.dart'),
     )) {
@@ -214,7 +345,18 @@ the schema through a connection from the environment.)''';
       if (sync.note != null) {
         stdout.writeln('$name: ${sync.note}.');
       }
+      // A Field with no getter: the input type does not cover the request,
+      // whatever the region says.
+      final skipped = RequestSource.parse(source)?.skipped ?? const [];
+      for (final field in skipped) {
+        stdout.writeln(
+          '$name: `${field.name}` has no getter: ${field.reason}.',
+        );
+      }
+      if (skipped.isNotEmpty) {
+        incomplete++;
+      }
     }
-    return stale == 0 ? 0 : 1;
+    return stale + incomplete == 0 ? 0 : 1;
   }
 }
