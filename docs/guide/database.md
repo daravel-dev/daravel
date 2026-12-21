@@ -905,26 +905,34 @@ await DB.transaction(() async {
 ```
 <!-- /include -->
 
-Transactions follow the zone: nested calls become savepoints, and
-after-commit callbacks (`App.make<DatabaseManager>().afterCommit(...)`, used
+Transactions follow the zone. Each connection keeps its own transaction
+levels. Nesting a transaction on the same connection creates a savepoint,
+even if you opened a transaction on another connection in between.
+After-commit callbacks (`App.make<DatabaseManager>().afterCommit(...)`, used
 by queued jobs and `Event.dispatchAfterCommit`) run only when the outer
 transaction commits.
 
-`DB.transactionLevel()` says how many levels are open (Laravel's
-`DB::transactionLevel()`: 0 outside, 1 in a transaction, one more per
-savepoint). As in Laravel, it counts the transaction `refreshDatabase` runs
-each test in, and so does `DB.inTransaction`.
-`DB.applicationTransactionLevel()` and `DB.inApplicationTransaction` leave
-that transaction out: 0 and false in a test body, as in production. Code
-that must own its transaction, and not become a savepoint of a caller's
-(where `attempts:` does not retry), can guard on them and be tested both
-ways:
+`DB.transactionLevel()` counts open levels like Laravel's
+`DB::transactionLevel()`. It returns 0 outside a transaction, 1 inside,
+and one more for each savepoint. Like `DB.inTransaction`, it counts the
+transaction that `refreshDatabase` opens for each test.
+`DB.applicationTransactionLevel()` and `DB.inApplicationTransaction`
+exclude that wrapper, so they return 0 and false in the test body.
+
+If `reserve` needs its own transaction for `attempts:` to retry, check
+the connection it will use. This guard checks only the default connection.
 
 ```dart
 if (DB.inApplicationTransaction) {
   throw StateError('reserve must not run inside a transaction');
 }
 ```
+
+For `DB.transaction(..., connection: name)`, use
+`DB.applicationTransactionLevel(connection: name) > 0` as the condition.
+Both level methods accept `connection:`. The getter
+`DB.inApplicationTransaction` stays false when only a named connection
+has an open application transaction and the default connection is idle.
 
 Dart can run several things at once inside one transaction, which PHP
 cannot, so two rules keep it safe:

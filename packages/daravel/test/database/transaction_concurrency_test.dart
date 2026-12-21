@@ -93,24 +93,27 @@ void transactionConcurrencyTests(DatabaseOpener open) {
   });
 
   test('a query that outlives its transaction fails loudly', () async {
-    final late = Completer<Object?>();
+    final resume = Completer<void>();
+    late Future<void> lateWrite;
     await db.transaction(() async {
       await insert('kept');
-      // The missing `await`: runs after the transaction has finished.
-      unawaited(
-        Future<void>.delayed(
-          const Duration(milliseconds: 20),
-          () => db.table('tx_items').insert({'name': 'escaped'}),
-        ).then((_) => late.complete(null), onError: late.complete),
-      );
+      // Resume in the original zone only once the transaction has committed.
+      lateWrite = resume.future.then((_) async {
+        expect(db.transactionLevel(), 0);
+        expect(db.applicationTransactionLevel(), 0);
+        expect(db.inApplicationTransaction, isFalse);
+        await db.table('tx_items').insert({'name': 'escaped'});
+      });
     });
-    final error = await late.future;
-    expect(
-      error,
-      isA<StateError>().having(
-        (e) => e.message,
-        'message',
-        contains('after its transaction finished'),
+    resume.complete();
+    await expectLater(
+      lateWrite,
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('after its transaction finished'),
+        ),
       ),
     );
     expect(await names(), ['kept']);

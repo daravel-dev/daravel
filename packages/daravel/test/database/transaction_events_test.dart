@@ -61,6 +61,22 @@ void main() {
     expect(last.depth, 1);
   });
 
+  test('beginning listeners see the new transaction or savepoint', () async {
+    final levels = <(int, int, int)>[];
+    db.listenTransactions((event) {
+      if (event is DbTransactionBeginning) {
+        levels.add((
+          event.depth,
+          db.transactionLevel(connection: event.connectionName),
+          db.applicationTransactionLevel(),
+        ));
+      }
+    });
+    await db.transaction(() => db.transaction(() async {}));
+    await db.rollbackAfter(() => db.transaction(() async {}));
+    expect(levels, [(1, 1, 1), (2, 2, 2), (2, 2, 1)]);
+  });
+
   test('savepoints count their depth', () async {
     await db.transaction(() async {
       await db.transaction(() => db.table('t').insert({'a': 1}));

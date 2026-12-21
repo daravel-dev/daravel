@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:8bb50deb9b1b -->
+    r"""<!-- source: database.md sha256:491b58513214 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -944,27 +944,36 @@ await DB.transaction(() async {
 ```
 <!-- /include -->
 
-Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
-callback after-commit (`App.make<DatabaseManager>().afterCommit(...)`, yang
+Transaksi mengikuti zone. Setiap koneksi memiliki level transaksi sendiri.
+Transaksi bersarang pada koneksi yang sama membuat savepoint, meskipun
+Anda sempat membuka transaksi pada koneksi lain di antaranya.
+Callback after-commit (`App.make<DatabaseManager>().afterCommit(...)`, yang
 dipakai job di queue dan `Event.dispatchAfterCommit`) hanya berjalan saat
 transaksi terluar di-commit.
 
-`DB.transactionLevel()` menyebutkan berapa level yang sedang terbuka
-(`DB::transactionLevel()` dari Laravel: 0 di luar, 1 di dalam transaksi,
-bertambah satu untuk setiap savepoint). Seperti di Laravel, transaksi
-tempat `refreshDatabase` menjalankan setiap test ikut dihitung, begitu pula
-oleh `DB.inTransaction`. `DB.applicationTransactionLevel()` dan
-`DB.inApplicationTransaction` tidak menghitung transaksi itu: 0 dan false
-di dalam body test, sama seperti di production. Kode yang harus memiliki
-transaksinya sendiri, dan tidak boleh menjadi savepoint dari transaksi
-pemanggilnya (tempat `attempts:` tidak mengulang), bisa memeriksanya dan
-diuji dari kedua sisi:
+`DB.transactionLevel()` menghitung level yang terbuka seperti
+`DB::transactionLevel()` di Laravel. Nilainya 0 di luar transaksi, 1 di
+dalam transaksi, dan bertambah satu untuk setiap savepoint. Seperti
+`DB.inTransaction`, metode ini menghitung transaksi yang dibuka oleh
+`refreshDatabase` untuk setiap test. `DB.applicationTransactionLevel()`
+dan `DB.inApplicationTransaction` mengabaikan transaksi pembungkus itu,
+sehingga nilainya 0 dan false di dalam body test.
+
+Jika `reserve` memerlukan transaksi sendiri agar `attempts:` bisa mengulang
+operasi, periksa koneksi yang akan dipakai. Pemeriksaan berikut hanya
+berlaku untuk koneksi default.
 
 ```dart
 if (DB.inApplicationTransaction) {
   throw StateError('reserve must not run inside a transaction');
 }
 ```
+
+Untuk `DB.transaction(..., connection: name)`, gunakan
+`DB.applicationTransactionLevel(connection: name) > 0` sebagai kondisi.
+Kedua metode pengukur level menerima `connection:`. Getter
+`DB.inApplicationTransaction` tetap bernilai false jika transaksi aplikasi
+hanya terbuka pada koneksi lain dan koneksi default sedang tidak dipakai.
 
 Dart bisa menjalankan beberapa hal sekaligus di dalam satu transaksi, hal
 yang tidak bisa dilakukan PHP, jadi dua aturan menjaganya tetap aman:

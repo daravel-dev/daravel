@@ -152,6 +152,9 @@ void transactionTimeoutTests(DatabaseOpener open) {
       db.transaction(() async {
         await resume.future;
         try {
+          expect(db.transactionLevel(), 0);
+          expect(db.applicationTransactionLevel(), 0);
+          expect(db.inApplicationTransaction, isFalse);
           await db.transaction(
             () => db.table('tt_items').insert({'name': 'escaped'}),
           );
@@ -213,6 +216,8 @@ void transactionTimeoutTests(DatabaseOpener open) {
         db.transaction(() async {
           await resume.future;
           try {
+            expect(db.transactionLevel(), 0);
+            expect(db.applicationTransactionLevel(), 0);
             await db.transaction(
               () => db.table('tt_items').insert({'name': 'escaped'}),
             );

@@ -101,8 +101,8 @@ final class SqliteDriver
   Database? _db;
   Future<void> _transactionQueue = Future<void>.value();
 
-  /// Zone key holding the token of the transaction a zone runs in.
-  static final Object _zoneKey = Object();
+  /// Each driver needs its own key so nested connections retain both tokens.
+  final Object _zoneKey = Object();
 
   /// Token and completion of the open transaction, if any.
   Object? _activeToken;

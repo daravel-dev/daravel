@@ -205,8 +205,8 @@ abstract final class DB {
   static int applicationTransactionLevel({String? connection}) =>
       manager.applicationTransactionLevel(connection: connection);
 
-  /// Whether a transaction of the application is open: [inTransaction]
-  /// without refreshDatabase's ([DatabaseManager.inApplicationTransaction]).
+  /// Whether an application transaction is open on the default connection.
+  /// For a named connection use `applicationTransactionLevel(connection: name) > 0`.
   static bool get inApplicationTransaction => manager.inApplicationTransaction;
 
   /// Runs [callback] if the active transaction level rolls back
