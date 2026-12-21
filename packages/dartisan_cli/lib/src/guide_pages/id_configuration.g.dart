@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/configuration.md`.
 const String pageIdConfiguration =
-    r'''<!-- source: configuration.md sha256:c7f67e65bceb -->
+    r'''<!-- source: configuration.md sha256:9f6d98027a01 -->
 # Konfigurasi
 
 ## File environment
@@ -189,6 +189,7 @@ setelah boot.
 | `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` di production, mati di tempat lain (`0` atau `off` mematikannya), mati | [Load shedding](deployment.md#load-shedding): `503` selama event loop worker terlambat sebanyak ini atau query-nya terus menunggu selama ini untuk koneksi database dari pool, atau di atas sekian request sekaligus |
 | `HTTP_MAX_CONCURRENCY` | `auto` | [Konkurensi handler](deployment.md#konkurensi-handler): jumlah request terbanyak yang handler-nya dijalankan satu worker sekaligus; sisanya menunggu giliran. Dengan `auto` tiap worker menentukannya sendiri, dan batas pilihannya tidak lagi menghitung handler yang sudah diberi 100 koneksi (batas atasnya tetap menghitungnya); sebuah angka menetapkannya, `0` atau `off` mematikannya |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker dan scheduler di dalam proses server |
+| `SERVER_EMBED_QUEUE_WORKERS` | tidak ada (satu worker pada `SERVER_EMBED_QUEUES`) | [Queue worker tertanam](deployment.md#satu-proses-queue-dan-scheduler-tertanam) per grup queue: `webhooks,messages;media*2` |
 
 `dartisan doctor` mengecek konfigurasi dan koneksi database;
 `doctor --production` memperlakukan peringatan sebagai kegagalan dan

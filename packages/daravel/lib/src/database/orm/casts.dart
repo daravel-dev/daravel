@@ -1038,12 +1038,26 @@ final class JsonCast extends Cast {
     String() => raw.isEmpty ? null : jsonDecode(raw),
     _ => raw,
   };
+
+  /// A string is kept when it is JSON text (`'[1,2]'`) and encoded as a
+  /// JSON string otherwise (`'hello'` is stored as `"hello"`, as Laravel
+  /// stores every string), so what is stored always reads back. The empty
+  /// string stays empty, which reads as null.
   @override
   Object? set(Object? value) => switch (value) {
     null => null,
-    String() => value,
+    String() => value.isEmpty || _isJson(value) ? value : jsonEncode(value),
     _ => jsonEncode(value),
   };
+
+  static bool _isJson(String text) {
+    try {
+      jsonDecode(text);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
 }
 
 /// A Dart enum stored by its `name`: `EnumCast(Status.values)`. An unknown

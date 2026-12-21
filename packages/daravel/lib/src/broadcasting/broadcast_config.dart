@@ -32,6 +32,9 @@ final class BroadcastConfig implements ConfigSection {
     this.maxBufferedBytes = defaultMaxBufferedBytes,
     this.maxChannelsPerConnection = 100,
     this.clientEventsPerSecond = 10,
+    this.maxPresenceMembers = 0,
+    this.maxPresenceUserIdLength = 0,
+    this.maxPresenceUserInfoBytes = 0,
     this.validateChannelNames = true,
     this.maxConnections = 0,
     this.rateLimiting = false,
@@ -81,6 +84,15 @@ final class BroadcastConfig implements ConfigSection {
       clientEventsPerSecond: env.integer(
         'REVERB_APP_CLIENT_EVENTS_PER_SECOND',
         10,
+      ),
+      maxPresenceMembers: env.integer('REVERB_APP_MAX_PRESENCE_MEMBERS', 0),
+      maxPresenceUserIdLength: env.integer(
+        'REVERB_APP_MAX_PRESENCE_USER_ID_LENGTH',
+        0,
+      ),
+      maxPresenceUserInfoBytes: env.integer(
+        'REVERB_APP_MAX_PRESENCE_USER_INFO_BYTES',
+        0,
       ),
       validateChannelNames: env.boolean(
         'REVERB_APP_VALIDATE_CHANNEL_NAMES',
@@ -176,6 +188,29 @@ final class BroadcastConfig implements ConfigSection {
   /// Pusher Channels; 0 for no limit). Past it an event is dropped and the
   /// sender gets `pusher:error` 4301, as from Pusher.
   final int clientEventsPerSecond;
+
+  /// How many users one presence channel may hold
+  /// (`REVERB_APP_MAX_PRESENCE_MEMBERS`; 0, the default, for no limit, as
+  /// Laravel Reverb; Pusher Channels allows 100). A new user past it is refused with `pusher:error` 4300 and
+  /// the connection stays open; another connection of a member always
+  /// joins. Every member's info goes to every member, so a channel costs
+  /// the square of its size. Across several servers
+  /// (`REVERB_SCALING_ENABLED`) two users joining at the same moment may
+  /// both get the last place.
+  final int maxPresenceMembers;
+
+  /// The longest `user_id` of a presence member, in characters
+  /// (`REVERB_APP_MAX_PRESENCE_USER_ID_LENGTH`; 0, the default, for no
+  /// limit; Pusher Channels allows 128). A longer one is refused with
+  /// `pusher:error` 4300 and the connection stays open.
+  final int maxPresenceUserIdLength;
+
+  /// The largest `user_info` of a presence member, in bytes of its JSON
+  /// (`REVERB_APP_MAX_PRESENCE_USER_INFO_BYTES`; 0, the default, for no
+  /// limit; Pusher Channels allows 1 KB). A larger one is refused with
+  /// `pusher:error` 4300 and the connection stays open: every member's
+  /// info goes to every member.
+  final int maxPresenceUserInfoBytes;
 
   /// Whether channel names must follow Pusher's rules
   /// (`REVERB_APP_VALIDATE_CHANNEL_NAMES`, true): at most 164 characters
@@ -295,6 +330,9 @@ final class BroadcastConfig implements ConfigSection {
     'max_buffered_bytes': maxBufferedBytes,
     'max_channels_per_connection': maxChannelsPerConnection,
     'client_events_per_second': clientEventsPerSecond,
+    'max_presence_members': maxPresenceMembers,
+    'max_presence_user_id_length': maxPresenceUserIdLength,
+    'max_presence_user_info_bytes': maxPresenceUserInfoBytes,
     'validate_channel_names': validateChannelNames,
     'max_connections': maxConnections,
     'rate_limiting': {

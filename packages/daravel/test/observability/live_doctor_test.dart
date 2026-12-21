@@ -18,11 +18,16 @@ void main() {
       Map<String, String> env, {
       List<HealthCheck> checks = const [],
       CoordinatorChannel? coordinator,
+      DatabaseDriverFactory? sqlite,
     }) async {
-      app = Application.configure(basePath: Directory.systemTemp.path)
+      var builder = Application.configure(basePath: Directory.systemTemp.path)
           .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:', ...env})
           .withLogLevel(LogLevel.error)
-          .withHealthChecks(checks)
+          .withHealthChecks(checks);
+      if (sqlite != null) {
+        builder = builder.withDatabaseDriver('sqlite', sqlite);
+      }
+      app = builder
           .withRouting(
             apiPrefix: '',
             api: (router) {
@@ -188,16 +193,72 @@ void main() {
       expect((isolates['workers'] as Map).keys, [body['answered_by']]);
     });
 
-    test('a password alone in the user info is redacted too', () async {
+    for (final separator in ['', ':']) {
+      test(
+        'readiness masks a password-only Redis DSN (redis://$separator…@)',
+        () async {
+          await boot(
+            {'DOCTOR_LIVE_TOKEN': token},
+            checks: [
+              _Failing('redis://${separator}s3cret@cache.internal:6379/0'),
+            ],
+          );
+          final body = jsonDecode(await (await ask()).bodyText()) as Map;
+          final check =
+              ((body['readiness'] as Map)['checks'] as Map)['upstream'] as Map;
+          expect(
+            check['error'],
+            contains('redis://$separator***@cache.internal:6379/0'),
+          );
+          expect(check['error'], isNot(contains('s3cret')));
+        },
+      );
+    }
+
+    test('readiness, pool and queue errors are one line of 300 characters '
+        'at most, redacted before the cut', () async {
+      // `Bad state: cannot reach ` and 255 characters leave the password
+      // across the cut at 300, and a second line after it.
+      final long =
+          '${'x' * 255} redis://app:${'p' * 40}@cache.internal:6379\n'
+          'second line';
+      void expectCut(Object? error, String where) {
+        expect(error, isA<String>(), reason: where);
+        final text = error! as String;
+        expect(text, isNot(contains('\n')), reason: where);
+        expect(text, isNot(contains('second line')), reason: where);
+        expect(text, contains('redis://app:***@'), reason: where);
+        expect(text, isNot(contains('pppp')), reason: where);
+        expect(text, endsWith('…'), reason: where);
+        expect(text.length, 300, reason: where);
+      }
+
       await boot(
         {'DOCTOR_LIVE_TOKEN': token},
-        checks: [const _Failing('redis://:s3cret@cache.internal:6379/0')],
+        checks: [_Failing(long)],
+        sqlite: (_, _) => throw StateError('cannot reach $long'),
       );
-      final body = jsonDecode(await (await ask()).bodyText()) as Map;
-      final check =
-          ((body['readiness'] as Map)['checks'] as Map)['upstream'] as Map;
-      expect(check['error'], contains('cache.internal'));
-      expect(check['error'], isNot(contains('s3cret')));
+      final queues = app.container.make<QueueManager>();
+      queues.extend(
+        app.config.section<QueueConfig>().defaultConnection,
+        () => _BrokenQueue('cannot reach $long'),
+      );
+      var body = jsonDecode(await (await ask()).bodyText()) as Map;
+      final readiness = (body['readiness'] as Map)['checks'] as Map;
+      expectCut((readiness['upstream'] as Map)['error'], 'readiness');
+      expectCut((body['database'] as Map)['error'], 'pool');
+      final sizes = (body['queues'] as Map)['sizes'] as Map;
+      expectCut((sizes['default'] as Map)['error'], 'queue size');
+      await app.shutdown();
+
+      // A queue connection that cannot be made at all.
+      await boot({'DOCTOR_LIVE_TOKEN': token});
+      app.container.make<QueueManager>().extend(
+        app.config.section<QueueConfig>().defaultConnection,
+        () => throw StateError('cannot reach $long'),
+      );
+      body = jsonDecode(await (await ask()).bodyText()) as Map;
+      expectCut((body['queues'] as Map)['error'], 'queue connection');
     });
 
     test('a wrong or missing token gets a 401 from this machine', () async {
@@ -314,7 +375,8 @@ void main() {
     );
     final cut = long.records.single['detail']! as String;
     expect(cut, isNot(contains('pppp')));
-    expect(cut.length, lessThanOrEqualTo(301));
+    expect(cut, contains('redis://app:***@'));
+    expect(cut.length, 300);
     // A password alone in the user info is masked too.
     final alone = RecentErrors();
     Logger(handlers: [alone]).error(
@@ -322,6 +384,38 @@ void main() {
       error: StateError('cannot reach redis://:s3cret@cache.internal:6379'),
     );
     expect(alone.records.single['detail'], isNot(contains('s3cret')));
+  });
+
+  String recentMessage(String message) {
+    final errors = RecentErrors();
+    Logger(handlers: [errors]).error(message);
+    return errors.records.single['message']! as String;
+  }
+
+  test('a password-only Redis DSN across the cut is masked first', () {
+    final prefix = '${'x' * 280} redis://';
+    final line = recentMessage('$prefix${'p' * 40}@cache:6379');
+    expect(line, isNot(contains('pppp')));
+    expect(line, startsWith('$prefix***@cache'));
+    expect(line.length, 300);
+  });
+
+  test('a query token across the cut is masked before truncation', () {
+    final prefix = '${'x' * 270} https://h/?token=';
+    final line = recentMessage('$prefix${'q' * 40}&page=2');
+    expect(line, isNot(contains('qqqq')));
+    expect(line, '$prefix***&page=2');
+  });
+
+  test('LF, CRLF and CR end a diagnosis line', () {
+    for (final end in ['\n', '\r\n', '\r']) {
+      expect(recentMessage('failure${end}private'), 'failure');
+    }
+  });
+
+  test('the 300-character limit includes the ellipsis', () {
+    expect(recentMessage('x' * 300), 'x' * 300);
+    expect(recentMessage('x' * 301), '${'x' * 299}…');
   });
 
   test('EventLoopLag sees a handler that holds the event loop', () async {
@@ -406,6 +500,22 @@ final class _Failing implements HealthCheck {
 
   @override
   Future<HealthResult> check() async => throw StateError('cannot reach $dsn');
+}
+
+/// A queue whose size cannot be read.
+final class _BrokenQueue implements QueueDriver {
+  _BrokenQueue(this.message);
+
+  final String message;
+
+  @override
+  String get name => 'broken';
+
+  @override
+  Future<int> size(String queue) async => throw StateError(message);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 bool expected404((int, String, String) answer) => answer.$1 == 404;

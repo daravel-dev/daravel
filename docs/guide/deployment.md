@@ -1005,7 +1005,7 @@ them (`serve` refuses it, as it does with `APP_ISOLATES` above 1). For
 several instances, keep one embedded scheduler (or run `schedule:work`
 separately) and scale queue workers on their own.
 
-The embedded queue worker is one worker: it runs one job at a time, from
+By default the embedded queue worker is one worker: it runs one job at a time, from
 the queues `SERVER_EMBED_QUEUES` lists (`high,default,emails`), first queue
 first, or from `QUEUE_DEFAULT` alone when it is not set. On a queue that
 holds jobs (`database`, `redis`), a job sent to a queue outside that list
@@ -1016,11 +1016,40 @@ minutes and names the likely cause (`SERVER_EMBED_QUEUES=default,reports`
 to set, a paused queue, another runtime's jobs, or a worker that is
 behind); with `redis` nothing does. A note never fails `doctor
 --production`: the deploy or restart it gates is what drains a backlog.
-For several jobs at once, or a worker per queue, embed Horizon
-(`serve --embed-worker=horizon`) with supervisor plans that name those
-queues and allow more than one worker in all (`maxProcesses` caps a plan's
-worker count and defaults to 1, see [Horizon](horizon.md)), or run worker
-processes of their own (`queue:work --queue=reports`).
+
+One worker means one long job (a video, a large export) holds back every
+queue behind it. `SERVER_EMBED_QUEUE_WORKERS` runs several workers
+instead, as Supervisor programs of `queue:work --queue=...` would: groups
+separated by `;`, each the queues of its workers in the order they are
+worked, and `*N` for N workers on them.
+
+```bash
+SERVER_EMBED_QUEUE=true
+SERVER_EMBED_QUEUE_WORKERS="webhooks,messages;media*2"
+```
+
+This runs three queue isolates, `queue:1` on `webhooks` then `messages`,
+and `queue:2` and `queue:3` on `media`: a long `media` job no longer delays
+a webhook, and two `media` jobs run at once (the queue driver hands each
+job to one worker). It replaces `SERVER_EMBED_QUEUES`, which it ignores
+while it names a group, and runs only with `SERVER_EMBED_QUEUE=true` (the
+server logs a warning otherwise). Each worker is an isolate of its own,
+started again on its own like the one worker, and all of them stop within
+the same `SHUTDOWN_TIMEOUT` when the server drains. They count in the
+isolate budget the server sizes itself with: each takes a share of the cores
+that `APP_ISOLATES=auto` and the default hashing concurrency leave to HTTP.
+Each also opens a database pool of its own: N workers take N × `DB_POOL_SIZE`
+of the database's `max_connections`, and `dartisan doctor` counts them in its
+connection pool line.
+A group without a queue, or a count outside 1 to 64, keeps `serve` from
+starting with the variable named. `dartisan doctor` reads the groups too,
+and suggests one more group for a queue whose jobs nobody takes.
+
+For a worker count that follows the backlog, or per-queue balancing,
+embed Horizon (`serve --embed-worker=horizon`) with supervisor plans that
+name those queues and allow more than one worker in all (`maxProcesses`
+caps a plan's worker count and defaults to 1, see [Horizon](horizon.md)),
+or run worker processes of their own (`queue:work --queue=reports`).
 
 ## Google Cloud Run
 
