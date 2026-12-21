@@ -797,6 +797,68 @@ Register custom renderers with `withExceptions((e) => e.render<MyError>((error,
 request) => Response.json({...}, status: 409)))`. A renderer may be
 `async`: it can write an audit row or read a translation before it answers.
 
+### The debug error page
+
+With `APP_DEBUG=true` (never in production: the boot refuses it with
+`APP_ENV=production`), an exception that is not an HTTP one gets an error
+page, as Laravel's Ignition. A browser (`Accept: text/html`, not a JSON
+request) sees:
+
+- the exception and its message, and the frames of the stack trace, the
+  application's apart from the framework's, each with the 15 lines of
+  source around its line (the first application frame opened);
+- the request: method, URL, headers and route (name, path, action,
+  parameters); `authorization`, `cookie`, `x-api-key` and every other
+  sensitive name are shown as `***`, and so are sensitive values in the
+  query string and route parameters named like a secret (`{token}`): in
+  the path and URL, a segment or query value that is one is masked
+  whole, and a part of one only when the secret has 6 characters or
+  more, so a short one does not hide an id, the port or `api`;
+- the queries the request ran (the first 100), with the type and size of
+  each binding (`string(12)`, `int`), never its value, since a password
+  or a token could be one; their time and connection;
+- the application: `APP_NAME`, `APP_ENV`, the Daravel, Dart and system
+  versions (no other setting, and no environment value);
+- the solutions (below);
+- **Copy as Markdown**: the same report as Markdown, for an issue or an
+  assistant.
+
+A JSON client keeps the keys it had (`message` is still `Server Error`,
+with `exception`, `error` and `trace`) and gets `file` and `line` (of the
+first application frame) and `frames`, each a place (`file`, `line`,
+`column`, `member`, `application`) without its source. The source, the
+request, the queries and the solutions are the page's only, as with
+Laravel, since a JSON body often ends up in an API client's logs; nothing
+is read for it. HTTP errors (404, 403, 422, ...) keep
+their own responses. The page is at most 256 KiB: a larger report is cut
+down. It is sent with `cache-control: no-store` and a Content-Security-Policy
+that runs only its own script (named by its hash) and allows no `<base>`,
+form posts or framing; a solution's `docs` link is a link only when it is
+`http:` or `https:`. A compiled executable (`dart compile exe`) usually has no sources to
+read, so its frames come without excerpts.
+
+Solutions are fixes shown on the page: an exception can name its own
+(`implements ProvidesSolution`), a provider registered for a type adds
+more, and two are built in, for a missing container binding (where to bind
+it) and a missing table (`dartisan migrate`):
+
+```dart
+.withExceptions((e) => e.solution<PaymentDeclined>(
+  (error, request) => [
+    Solution(
+      'Use a test card',
+      description: 'The sandbox declines real card numbers.',
+      docs: Uri.parse('https://example.com/testing-cards'),
+    ),
+  ],
+))
+```
+
+`e.sourceLocator` reads the sources (`PackageSourceLocator`, the files and
+the packages of the running program). Without `APP_DEBUG` none of this is
+built: the body is `{"message": "Server Error"}`, no source is read and
+no query is kept.
+
 ## Laravel equivalents
 
 More of Laravel that this works with, and the API to look up on pub.dev.

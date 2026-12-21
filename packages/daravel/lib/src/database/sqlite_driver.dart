@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -453,6 +455,11 @@ final class SqliteDriver
         // write too: SQLite compares dates as text, so one format only.
         DateTime() => formatDateTime(value),
         Enum() => value.name,
+        // JSON, as on MySQL and MariaDB (#531): package:sqlite3 refuses a
+        // map and bound a List<int> as a BLOB that json_extract and the
+        // json cast cannot read. Bytes go in as a Uint8List.
+        Map<Object?, Object?>() ||
+        List<Object?>() => value is Uint8List ? value : jsonEncode(value),
         _ => value,
       },
   ];

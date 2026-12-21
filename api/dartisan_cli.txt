@@ -298,14 +298,24 @@ ctor RouteListCommand.new generative
 ctor RouteListCommand.new(0) required Application Function()
 ctor ScheduleClearCacheCommand.new generative
 ctor ScheduleClearCacheCommand.new(0) required Application Function()
+ctor ScheduleInterruptCommand.new generative
+ctor ScheduleInterruptCommand.new(0) required Application Function()
 ctor ScheduleListCommand.new generative
 ctor ScheduleListCommand.new(0) required Application Function()
 ctor ScheduleRunCommand.new generative
 ctor ScheduleRunCommand.new(0) required Application Function()
 ctor ScheduleRunCommand.new(1) required DartisanRunner
+ctor ScheduleRunCommand.new(cleanup:) optional Duration = scheduleCleanup
+ctor ScheduleRunCommand.new(drain:) optional Duration = Scheduler.defaultDrain
+ctor ScheduleRunCommand.new(exitProcess:) optional void Function(int) = exit
+ctor ScheduleRunCommand.new(watchSignals:) optional Future<void> Function() Function(void Function()) = watchStopSignals
 ctor ScheduleWorkCommand.new generative
 ctor ScheduleWorkCommand.new(0) required Application Function()
 ctor ScheduleWorkCommand.new(1) required DartisanRunner
+ctor ScheduleWorkCommand.new(cleanup:) optional Duration = scheduleCleanup
+ctor ScheduleWorkCommand.new(drain:) optional Duration = Scheduler.defaultDrain
+ctor ScheduleWorkCommand.new(exitProcess:) optional void Function(int) = exit
+ctor ScheduleWorkCommand.new(watchSignals:) optional Future<void> Function() Function(void Function()) = watchStopSignals
 ctor SchemaDiff.new generative
 ctor SchemaDiff.new(cleanupTimeout:) optional Duration = const Duration(seconds: 30)
 ctor SchemaDiff.new(migrate:) optional Future<void> Function()?
@@ -519,6 +529,7 @@ lib dartisan_cli.dart RouteDiffCommand
 lib dartisan_cli.dart RouteKey
 lib dartisan_cli.dart RouteListCommand
 lib dartisan_cli.dart ScheduleClearCacheCommand
+lib dartisan_cli.dart ScheduleInterruptCommand
 lib dartisan_cli.dart ScheduleListCommand
 lib dartisan_cli.dart ScheduleRunCommand
 lib dartisan_cli.dart ScheduleWorkCommand
@@ -714,6 +725,7 @@ lib dartisan_cli.dart runDart
 lib dartisan_cli.dart runModelSyncEntry
 lib dartisan_cli.dart runStressRound
 lib dartisan_cli.dart sameDatabase
+lib dartisan_cli.dart scheduleCleanup
 lib dartisan_cli.dart searchGuide
 lib dartisan_cli.dart searchPackages
 lib dartisan_cli.dart searchPubDev
@@ -890,6 +902,8 @@ member DartisanConsole.setUpConsole(console:) optional Console?
 member DartisanConsole.setUpConsole(nudges:) optional Nudges Function(Console)?
 member DartisanConsole.setUpConsole(project:) optional Set<String> = const {}
 member DartisanConsole.usage getter -> String
+member DartisanRunner.addCommand method -> void
+member DartisanRunner.addCommand(0) required Command<int>
 member DartisanRunner.execute method -> Future<int>
 member DartisanRunner.execute(0) required List<String>
 member DartisanRunner.runCommand method -> Future<int?>
@@ -1436,17 +1450,28 @@ member RouteListCommand.run method -> Future<int>
 member ScheduleClearCacheCommand.description getter -> String
 member ScheduleClearCacheCommand.name getter -> String
 member ScheduleClearCacheCommand.run method -> Future<int>
+member ScheduleInterruptCommand.description getter -> String
+member ScheduleInterruptCommand.name getter -> String
+member ScheduleInterruptCommand.run method -> Future<int>
 member ScheduleListCommand.description getter -> String
 member ScheduleListCommand.name getter -> String
 member ScheduleListCommand.run method -> Future<int>
+member ScheduleRunCommand.cleanup field final Duration
 member ScheduleRunCommand.dartisan field final DartisanRunner
 member ScheduleRunCommand.description getter -> String
+member ScheduleRunCommand.drain field final Duration
+member ScheduleRunCommand.exitProcess field final void Function(int)
 member ScheduleRunCommand.name getter -> String
 member ScheduleRunCommand.run method -> Future<int>
+member ScheduleRunCommand.watchSignals field final Future<void> Function() Function(void Function())
+member ScheduleWorkCommand.cleanup field final Duration
 member ScheduleWorkCommand.dartisan field final DartisanRunner
 member ScheduleWorkCommand.description getter -> String
+member ScheduleWorkCommand.drain field final Duration
+member ScheduleWorkCommand.exitProcess field final void Function(int)
 member ScheduleWorkCommand.name getter -> String
 member ScheduleWorkCommand.run method -> Future<int>
+member ScheduleWorkCommand.watchSignals field final Future<void> Function() Function(void Function())
 member SchemaDiff.cleanupTimeout field final Duration
 member SchemaDiff.migrate field final Future<void> Function()?
 member SchemaDiff.migrations field final List<Migration>
@@ -2063,6 +2088,7 @@ top runStressRound(requests:) required int
 top sameDatabase function -> bool
 top sameDatabase(0) required ConnectionConfig
 top sameDatabase(1) required ConnectionConfig
+top scheduleCleanup const Duration
 top searchGuide function -> List<Map<String, Object?>>
 top searchGuide(0) required String
 top searchGuide(limit:) optional int = 5
@@ -2281,6 +2307,7 @@ type RouteDiffCommand final class extends DaravelCommand
 type RouteKey typedef ({String method, String uri})
 type RouteListCommand final class extends DaravelCommand
 type ScheduleClearCacheCommand final class extends DaravelCommand
+type ScheduleInterruptCommand final class extends DaravelCommand
 type ScheduleListCommand final class extends DaravelCommand
 type ScheduleRunCommand final class extends DaravelCommand
 type ScheduleWorkCommand final class extends DaravelCommand
