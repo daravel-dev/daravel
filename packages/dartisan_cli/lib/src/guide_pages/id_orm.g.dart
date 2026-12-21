@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:de24a13a90fa -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:16d5b116363f -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -653,6 +653,44 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   (dengan namanya, huruf besar atau kecil kecuali di PostgreSQL, dengan
   nama tabel model, atau sebagai path JSON ke dalamnya), melempar error;
   SQL lain yang mencapainya, seperti `rowid` di SQLite, tidak terlihat.
+- Global scope membatasi baris mana yang disentuh penulisan massal dari
+  query model (`update`, `increment`, `decrement`, `delete`,
+  `forceDelete`, `restore`), bukan apa yang ditulisnya, dan penulisan
+  massal tidak memicu event model, sama seperti Laravel:
+  `Post.query().where('id', id).update({'tenant_id': other})` akan
+  memindahkan baris yang terlihat oleh tenant ke tenant lain.
+  `bulkWriteGuards:` pada definisi melihat setiap penulisan massal lebih
+  dulu (`write.kind`, `write.values` yang hanya-baca beserta `updated_at`
+  yang ditambahkan model, `write.query`) dan menolaknya dengan melempar
+  error, sehingga tidak ada yang ditulis:
+
+  ```dart
+  bulkWriteGuards: [
+    (write) {
+      if (write.writes('tenant_id')) {
+        throw StateError('tenant_id cannot be changed in bulk');
+      }
+    },
+  ],
+  ```
+
+  `write.kind` bernilai `delete` untuk soft delete (nilainya adalah
+  timestamp) maupun hard delete (tanpa nilai). `write.query` adalah query
+  sebagaimana dipanggil: `forceDelete` juga mencapai baris yang di-soft
+  delete dan `restore` hanya baris itu, apa pun filter trash-nya.
+  `write.writes(column)` membaca key seperti database membacanya:
+  dipangkas spasinya, dengan atau tanpa nama tabel, tanpa membedakan huruf
+  besar-kecil (di PostgreSQL juga, tempat `Tenant_ID` yang dikutip adalah
+  kolom lain, sehingga guard menolaknya alih-alih melewatkannya), dan path
+  JSON menunjuk kolom tempat ia berada (`meta->a.tenant_id` menulis
+  `meta`). Guard berjalan di dalam transaksi pemanggil, dan guard yang
+  melempar error di sana ikut membatalkannya. `withoutGlobalScopes()`
+  tidak mematikan guard, dan query relasi
+  (`user.relatedQuery<Post>('posts')`) juga menjalankannya. Penulisan
+  instance model (`save`, `update`, `model.increment`) adalah urusan
+  observer, sedangkan `DB.table(...)` dan query builder di bawah query
+  model (`query.builder.update(...)`) bukan query model: semuanya tidak
+  menjalankan guard. Laravel tidak punya padanannya.
 
 ## Padanan Laravel
 

@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_excel/daravel_excel.dart';
+import 'package:daravel_excel/src/zip.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
@@ -164,6 +165,37 @@ void reportRoutes(Router router) {
   );
 }
 // #endregion excel-download
+
+// #region excel-styles
+final class ReportCardExport
+    implements FromCollection, WithStyles, WithMergeCells, WithColumnWidths {
+  @override
+  List<Object?> collection() => [
+    ['Report card, term 1'],
+    ['Subject', 'Score', 'Grade'],
+    ['Mathematics', 91, 'A'],
+    ['Physics', 78, 'B'],
+  ];
+
+  @override
+  Map<Object, CellStyle> styles() => {
+    1: const CellStyle(
+      bold: true,
+      fontSize: 14,
+      horizontal: HorizontalAlignment.center,
+    ),
+    2: const CellStyle(bold: true, fill: 'DDEBF7'),
+    'A2:C4': const CellStyle(border: BorderStyle.thin),
+    'B': const CellStyle(horizontal: HorizontalAlignment.right),
+  };
+
+  @override
+  List<String> mergeCells() => ['A1:C1'];
+
+  @override
+  Map<String, double> columnWidths() => {'A': 24, 'B:C': 10};
+}
+// #endregion excel-styles
 
 Future<Uint8List> storeAndRead() async {
   // #region excel-store
@@ -398,6 +430,25 @@ void main() {
         registered.minute,
       ),
     );
+  });
+
+  test('the report card is styled and merged', () async {
+    final bytes = await Excel.raw(ReportCardExport(), ExcelType.xlsx);
+    final zip = await ZipReader.open(RandomAccessSource.bytes(bytes));
+    final sheet = await utf8.decodeStream(zip.read('xl/worksheets/sheet1.xml'));
+    final styles = await utf8.decodeStream(zip.read('xl/styles.xml'));
+    await zip.close();
+    expect(sheet, contains('<mergeCell ref="A1:C1"/>'));
+    expect(
+      sheet,
+      contains('<col min="1" max="1" width="24.0" customWidth="1"/>'),
+    );
+    expect(styles, contains('<b/><sz val="14"/>'));
+    expect(styles, contains('<fgColor rgb="FFDDEBF7"/>'));
+    expect(styles, contains('<left style="thin">'));
+    final rows = (await Excel.toArray(bytes, type: ExcelType.xlsx)).single;
+    expect(rows[2]['0'], 'Mathematics');
+    expect(rows[2]['1'], 91);
   });
 
   test('store writes to a disk and raw returns the bytes', () async {

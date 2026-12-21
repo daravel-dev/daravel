@@ -608,6 +608,11 @@ writes the stream as it is produced: a client that goes away cancels it, so an
 `async*` producer stops at its next `yield`, and a `HEAD` request gets the
 headers without starting it.
 
+`Response.pdf(bytes, filename: 'minutes.pdf')` serves a PDF made for the
+request as `application/pdf`, shown by the browser (`inline: false`
+downloads it). Daravel does not make the PDF itself: [PDF](pdf.md) shows
+the ways to, and how to keep a document whose hash is recorded.
+
 ## Static files
 
 Laravel leaves `public/` to the web server. A Daravel application is the web

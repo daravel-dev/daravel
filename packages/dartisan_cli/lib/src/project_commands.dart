@@ -1261,7 +1261,7 @@ final class DoctorCommand extends DaravelCommand {
           CheckStatus.notice,
           'APP_URL is https; the server itself speaks plain HTTP',
           'TLS ends at a proxy in front of it. Requests see https and the '
-              'public host only from a proxy TrustProxiesMiddleware trusts '
+              'public host only from a proxy TRUSTED_PROXIES trusts '
               '(X-Forwarded-Proto and -Host from anyone else are ignored).',
         ),
       );
