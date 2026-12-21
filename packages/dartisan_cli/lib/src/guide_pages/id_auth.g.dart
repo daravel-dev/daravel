@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:324e16a9665d -->
+const String pageIdAuth = r'''<!-- source: auth.md sha256:898131a8aa54 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -19,7 +19,10 @@ Guard didaftarkan di `bootstrap/app.dart`:
 Model memakai mixin `AuthenticatableModel`. `Auth.user()`, `Auth.id()`,
 `Auth.check()`, dan `Auth.guard('jwt')` bekerja di mana saja di dalam
 request, job, atau command; middleware `auth` (atau `auth:jwt`) menjawab 401
-dengan `{"message": "Unauthenticated."}`.
+dengan `{"message": "Unauthenticated."}`. Request yang tidak mengharapkan
+JSON (browser) dikirim ke halaman login bila ada: route bernama `login`,
+atau `middleware.redirectGuestsTo('/login')`, sama seperti Laravel (lihat
+[Session](sessions.md)).
 
 ## Personal access token (Sanctum)
 
