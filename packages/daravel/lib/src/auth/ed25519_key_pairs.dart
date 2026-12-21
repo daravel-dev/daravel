@@ -31,17 +31,40 @@ final class _Derived {
   /// Whether [pair] is the key pair of [other]: the same bytes, each
   /// element read as `Uint8List.fromList` reads it (its low eight bits),
   /// which is what the pair was derived from.
-  bool isOf(List<int> other) {
-    final mine = seed;
-    if (mine == null || mine.length != other.length) {
-      return false;
-    }
-    var difference = 0;
-    for (var i = 0; i < mine.length; i++) {
-      difference |= (mine[i] ^ other[i]) & 0xff;
-    }
-    return difference == 0;
+  bool isOf(List<int> other) => _sameBytes(seed, other);
+}
+
+/// The native key of each signing key, kept beside the key as [_derived]
+/// keeps the Dart key pair, and gone with it: the key is freed when it is
+/// collected.
+final Expando<_Native> _natives = Expando<_Native>('Ed25519 native key');
+
+/// The native key of one signing key, and the seed bytes it came from.
+final class _Native {
+  /// A copy of the seed [key] was built from.
+  Uint8List? seed;
+
+  /// The native key of [seed].
+  NativeEd25519Key? key;
+
+  /// Native keys built for the key.
+  int builds = 0;
+
+  /// Whether [key] is the key of [other], read as [_Derived.isOf] reads it.
+  bool isOf(List<int> other) => _sameBytes(seed, other);
+}
+
+/// Whether [other] holds the bytes of [mine], each element read as its low
+/// eight bits; false without [mine]. In constant time for one length.
+bool _sameBytes(Uint8List? mine, List<int> other) {
+  if (mine == null || mine.length != other.length) {
+    return false;
   }
+  var difference = 0;
+  for (var i = 0; i < mine.length; i++) {
+    difference |= (mine[i] ^ other[i]) & 0xff;
+  }
+  return difference == 0;
 }
 
 /// The Ed25519 signature of [message] by [seed], the private seed of
@@ -49,9 +72,12 @@ final class _Derived {
 ///
 /// Where [NativeEd25519] is available it signs, from the 32 bytes [seed]
 /// holds when the signature is asked for (each element read as its low
-/// eight bits): no key pair is kept then. The signature is the same as
-/// the Dart implementation's, Ed25519 being deterministic. A seed that is
-/// not 32 bytes, a message it will not take and any failure the library
+/// eight bits). Its key is built at the first signature of [key] and kept
+/// beside [key] for the later ones, as the Dart key pair is below: used
+/// again only while [seed] holds the bytes it was built from, freed when
+/// it is replaced or [key] is collected. The signature is the same as the
+/// Dart implementation's, Ed25519 being deterministic. A seed that is not
+/// 32 bytes, a message it will not take and any failure the library
 /// reports go to the Dart implementation, which the rest describes.
 ///
 /// Deriving the key pair from the seed is a scalar multiplication of its
@@ -78,15 +104,7 @@ Future<List<int>> signEd25519(
   List<int> message,
 ) async {
   if (ed25519UseNative && NativeEd25519.available && seed.length == 32) {
-    // A copy, so that the caller's list is never touched; it is zeroed
-    // once the library has read it.
-    final bytes = Uint8List.fromList(seed);
-    final Uint8List? signature;
-    try {
-      signature = NativeEd25519.sign(bytes, message);
-    } finally {
-      bytes.fillRange(0, bytes.length, 0);
-    }
+    final signature = _signNatively(key, seed, message);
     if (signature != null) {
       return signature;
     }
@@ -125,6 +143,33 @@ Future<bool> verifyEd25519(
   );
 }
 
+/// The signature of [message] by [seed] with the native key kept for
+/// [key], built first when there is none or [seed] no longer holds the
+/// bytes it was built from (the key it replaces is freed). Null where the
+/// library cannot sign: the Dart implementation does then.
+Uint8List? _signNatively(Object key, List<int> seed, List<int> message) {
+  final native = _natives[key] ??= _Native();
+  var signing = native.key;
+  if (signing == null || !native.isOf(seed)) {
+    // A copy, so that the caller's list is never touched: what the key is
+    // built from and compared with.
+    final bytes = Uint8List.fromList(seed);
+    final built = NativeEd25519.signingKey(bytes);
+    if (built == null) {
+      bytes.fillRange(0, bytes.length, 0);
+      return null;
+    }
+    native.key?.free();
+    native.seed?.fillRange(0, native.seed!.length, 0);
+    native
+      ..seed = bytes
+      ..key = built
+      ..builds += 1;
+    signing = built;
+  }
+  return NativeEd25519.signWith(signing, message);
+}
+
 Future<cg.SimpleKeyPair> _keyPair(Object key, List<int> seed) async {
   final derived = _derived[key] ??= _Derived();
   final known = derived.pair;
@@ -148,3 +193,11 @@ Future<cg.SimpleKeyPair> _keyPair(Object key, List<int> seed) async {
 /// none.
 @visibleForTesting
 int ed25519DerivationsOf(Object key) => _derived[key]?.derivations ?? 0;
+
+/// How many native keys were built for [key], the replaced ones included.
+@visibleForTesting
+int ed25519NativeKeysOf(Object key) => _natives[key]?.builds ?? 0;
+
+/// The native key kept for [key], if one was built.
+@visibleForTesting
+NativeEd25519Key? ed25519NativeKeyOf(Object key) => _natives[key]?.key;

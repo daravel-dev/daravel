@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import 'coordinator.dart';
+import 'coordinator_ops.dart';
 
 /// The latest report of every worker isolate, by topic: a worker
 /// publishes what it measured on its own ([WorkerReports.publish]) and any
@@ -27,7 +28,7 @@ final class WorkerReportService
   CoordinatorPriority get priority => CoordinatorPriority.normal;
 
   @override
-  Set<String> get bulkOperations => const {'publish'};
+  Set<String> get bulkOperations => const {PublishReport.op};
 
   /// The coordinator service name.
   static const String serviceName = 'worker_reports';
@@ -39,18 +40,18 @@ final class WorkerReportService
 
   @override
   Object? handle(String op, Map<String, Object?> args) {
-    final topic = args['topic']! as String;
-    switch (op) {
-      case 'publish':
-        (_topics[topic] ??= {})[args['worker']! as String] = args['report'];
+    final call =
+        WorkerReportOp.decode(op, args) ??
+        (throw CoordinatorException('Unknown worker_reports op [$op].'));
+    switch (call) {
+      case PublishReport(:final topic, :final worker, :final report):
+        (_topics[topic] ??= {})[worker] = report;
         return null;
-      case 'collect':
+      case CollectReports(:final topic):
         return Map<String, Object?>.of(_topics[topic] ?? const {});
-      case 'forget':
-        _topics[topic]?.remove(args['worker']! as String);
+      case ForgetReport(:final topic, :final worker):
+        _topics[topic]?.remove(worker);
         return null;
-      default:
-        throw CoordinatorException('Unknown worker_reports op [$op].');
     }
   }
 
@@ -104,10 +105,11 @@ final class WorkerReports {
 
   /// Replaces this worker's report on [topic].
   Future<void> publish(String topic, Object? report) async {
+    final call = PublishReport(topic, worker, _encode(report));
     await channel.callBulk(
       WorkerReportService.serviceName,
-      'publish',
-      {'topic': topic, 'worker': worker, 'report': _encode(report)},
+      call.name,
+      call.toArgs(),
       // The next report supersedes it.
       overflow: BulkOverflow.dropOldest,
     );
@@ -115,10 +117,11 @@ final class WorkerReports {
 
   /// Every worker's latest report on [topic], by worker name.
   Future<Map<String, Object?>> collect(String topic) async {
+    final call = CollectReports(topic);
     final result = await channel.call(
       WorkerReportService.serviceName,
-      'collect',
-      {'topic': topic},
+      call.name,
+      call.toArgs(),
     );
     return <String, Object?>{
       for (final MapEntry(:key, :value)
@@ -129,9 +132,11 @@ final class WorkerReports {
 
   /// Drops this worker's report on [topic] (on shutdown).
   Future<void> forget(String topic) async {
-    await channel.call(WorkerReportService.serviceName, 'forget', {
-      'topic': topic,
-      'worker': worker,
-    });
+    final call = ForgetReport(topic, worker);
+    await channel.call(
+      WorkerReportService.serviceName,
+      call.name,
+      call.toArgs(),
+    );
   }
 }
