@@ -339,12 +339,7 @@ void _checks(Directory guide, File source, File target) {
     check(
       stripTranslationMarkers(stamped) == text &&
           stampedTranslation('example.md', text, stamped) == stamped &&
-          // Only the layout advice for adjacent headings may remain.
-          translationProblems(
-            'example.md',
-            text,
-            stamped,
-          ).every((p) => p.message.startsWith('put a blank line')),
+          translationProblems('example.md', text, stamped).isEmpty,
       'Stamping changed the text: $stamped',
     );
   }
@@ -358,21 +353,38 @@ void _checks(Directory guide, File source, File target) {
     'An include after a list marker was not one block',
   );
 
-  // A merge left half done, in the translation (also on its marker line)
-  // or in the English page: the check says so and stamping refuses. A
-  // conflict marker shown in a code block is text.
+  // A merge left half done, in the translation (also on its marker line,
+  // after a fence in a list item, between a sample and the end of its
+  // include, with CRLF) or in the English page: the check says so and
+  // stamping refuses.
   const page2 = '# T\n\n## S\nBody\n';
   final fresh2 = stampedTranslation('example.md', page2, page2);
+  const conflict = '<<<<<<< HEAD\nBody\n=======\nIsi\n>>>>>>> main';
+  const listFence = '# T\n\n- ```text\n  x\n  ```\n\n## S\nBody\n';
+  const include =
+      '# T\n\n## S\n<!-- include: a.dart#one -->\n```dart\nx\n```\n'
+      '<!-- /include -->\nBody\n';
   for (final (english, text) in [
+    (page2, fresh2.replaceFirst('Body', conflict)),
     (
       page2,
-      fresh2.replaceFirst(
-        'Body',
-        '<<<<<<< HEAD\nBody\n=======\nIsi\n>>>>>>> main',
-      ),
+      '<<<<<<< HEAD\n${fresh2.replaceFirst('# T', '=======\n>>>>>>> main\n# T')}',
     ),
-    (page2, '<<<<<<< HEAD\n$fresh2'),
-    (page2.replaceFirst('Body', '<<<<<<< HEAD\nBody\n>>>>>>> main'), fresh2),
+    (page2.replaceFirst('Body', conflict), fresh2),
+    (
+      listFence,
+      stampedTranslation(
+        'example.md',
+        listFence,
+        listFence,
+      ).replaceFirst('Body', conflict),
+    ),
+    (
+      include,
+      stampedTranslation('example.md', include, include)
+          .replaceFirst('```\n<!--', '```\n$conflict\n<!--')
+          .replaceAll('\n', '\r\n'),
+    ),
   ]) {
     check(
       translationProblems('example.md', english, text).any(
@@ -387,35 +399,16 @@ void _checks(Directory guide, File source, File target) {
       check(error.message.contains('unresolved merge conflict'), error.message);
     }
   }
-  const shown = '# T\n\n```text\n<<<<<<< HEAD\n>>>>>>> main\n```\n';
+  // A deeply nested blockquote is not a conflict: git always writes both
+  // the opening and the closing line.
+  const quote = '# T\n\n>>>>>>> Kutipan\n';
   check(
     translationProblems(
       'example.md',
-      shown,
-      stampedTranslation('example.md', shown, shown),
+      quote,
+      stampedTranslation('example.md', quote, quote),
     ).isEmpty,
-    'A conflict marker in a code block was taken for a conflict',
-  );
-
-  // Two headings with no line between them: the check asks for one.
-  const tight = '# T\n\n## Induk\n### Anak\nIsi\n';
-  final tightStamped = stampedTranslation('example.md', tight, tight);
-  check(
-    translationProblems(
-      'example.md',
-      tight,
-      tightStamped,
-    ).any((p) => p.message.contains('blank line above "Anak"') && !p.restamp),
-    'Adjacent headings went unnoticed',
-  );
-  final spaced = tight.replaceFirst('## Induk\n', '## Induk\n\n');
-  check(
-    translationProblems(
-      'example.md',
-      spaced,
-      stampedTranslation('example.md', spaced, spaced),
-    ).isEmpty,
-    'A blank line between the headings should satisfy the check',
+    'A blockquote was taken for a conflict',
   );
 }
 

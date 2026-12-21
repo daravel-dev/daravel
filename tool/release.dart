@@ -420,14 +420,17 @@ ReleasePlan _plan(
   final englishNow = File('$root/$_releases');
   final translationNow = File('$root/$_releasesId');
   if (englishNow.existsSync() && translationNow.existsSync()) {
-    for (final (:message, restamp: _) in translationProblems(
+    for (final (:message, :restamp) in translationProblems(
       'releases.md',
       englishNow.readAsStringSync(),
       translationNow.readAsStringSync(),
     )) {
       problems.add(
-        '$_releasesId is not current ($message): update it and run '
-        '`dart run tool/docs/generate.dart --stamp=id/releases.md` first.',
+        restamp
+            ? '$_releasesId is not current ($message): update it and run '
+                  '`dart run tool/docs/generate.dart --stamp=id/releases.md` '
+                  'first.'
+            : '$_releasesId: $message. Fix it by hand first.',
       );
     }
   }

@@ -186,9 +186,9 @@ out of the history comes second.
   heading and its body up to the next heading. Write headings as `## Title`
   (setext headings are not supported), with a blank line between a heading
   and a heading right under it: then edits to two different sections touch
-  lines git merges independently (`--check` asks for the line when it is
-  missing). `--check` also refuses a page left with conflict markers, and
-  `--stamp` refuses to stamp one.
+  lines git merges independently. `--check` reports a page, English or
+  Indonesian, left with a merge conflict, and `--stamp` refuses to stamp
+  one.
   `dart run tool/docs/generate.dart --check` names the sections to update.
   Keep the heading levels and code blocks in sync. Once you have translated
   all changes, run `dart run tool/docs/generate.dart --stamp=id/routing.md`
