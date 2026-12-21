@@ -3,7 +3,7 @@ library;
 
 import 'dart:io';
 
-import 'package:daravel/daravel.dart' show NulInSqlException;
+import 'package:daravel/daravel.dart' show NulInSqlException, SqlDialect;
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
@@ -38,6 +38,21 @@ void main() {
       maxConnections: 1,
     );
   }
+
+  // MariaDB or MySQL, from the server's VERSION(): the branches below
+  // differ, and a MariaDB reached through DARAVEL_TEST_MYSQL alone must
+  // not be tested as MySQL.
+  late final bool mariadb;
+  setUpAll(() async {
+    final probe = driver();
+    await probe.connect();
+    try {
+      final version = (await probe.select('SELECT VERSION() AS v')).single['v'];
+      mariadb = MySqlDriver.isMariaDb('$version', SqlDialect.mysql);
+    } finally {
+      await probe.close();
+    }
+  });
 
   late MySqlDriver db;
   setUp(() async {
@@ -129,8 +144,8 @@ void main() {
   test(
     'MariaDB: a mode changed inside a /*M! executable comment is noticed',
     () async {
-      if ((Platform.environment['DARAVEL_TEST_MARIADB'] ?? '').isEmpty) {
-        markTestSkipped('MariaDB only (DARAVEL_TEST_MARIADB)');
+      if (!mariadb) {
+        markTestSkipped('MariaDB only');
         return;
       }
       await db.execute('DROP TABLE IF EXISTS db1_victim');
@@ -269,8 +284,8 @@ void main() {
 
   test('MariaDB: a compound statement outside a routine checks the texts '
       'again (a SET NAMES inside one stays)', () async {
-    if ((Platform.environment['DARAVEL_TEST_MARIADB'] ?? '').isEmpty) {
-      markTestSkipped('MariaDB only (DARAVEL_TEST_MARIADB)');
+    if (!mariadb) {
+      markTestSkipped('MariaDB only');
       return;
     }
     addTearDown(() => db.unprepared('SET NAMES utf8mb4'));
@@ -290,9 +305,6 @@ void main() {
   });
 
   group('a conditional comment the server skips', () {
-    final mariadb =
-        (Platform.environment['DARAVEL_TEST_MARIADB'] ?? '').isNotEmpty;
-
     test('hides no SET from the check: the stack a text becomes is '
         'refused', () async {
       await db.execute('DROP TABLE IF EXISTS db1_victim');
@@ -355,7 +367,7 @@ void main() {
 
     test('MariaDB: between BEGIN and NOT ATOMIC', () async {
       if (!mariadb) {
-        markTestSkipped('MariaDB only (DARAVEL_TEST_MARIADB)');
+        markTestSkipped('MariaDB only');
         return;
       }
       addTearDown(() => db.unprepared('SET NAMES utf8mb4'));

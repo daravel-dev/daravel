@@ -90,10 +90,10 @@ final class PermissionRegistrar {
   /// `role:` and `permission:` middleware. Without
   /// [PermissionConfig.teams] it changes nothing.
   ///
-  /// A key is an integer, as the team columns are (unsigned big integers,
-  /// as Spatie's): a text of decimal digits is read as one, and any other
-  /// value throws [ArgumentError] rather than reach the database, which
-  /// may cut `7-west` to `7`.
+  /// A key is a whole number of 0 or more, as the team columns hold
+  /// (unsigned big integers, as Spatie's): a text of decimal digits is read
+  /// as one, and any other value throws [ArgumentError] rather than reach
+  /// the database, which may cut `7-west` to `7`, or write -1 as 0.
   void setPermissionsTeamId(Object? id) {
     final team = teamKey(id);
     final scope = Container.currentOrNull?.currentScope;
@@ -114,13 +114,15 @@ final class PermissionRegistrar {
     return scope == null ? _isolateTeam : scope.get<_ScopedTeam>()?.id;
   }
 
-  /// [key] as a team key: null, an integer, or a text of decimal digits
-  /// read as one, or a team [Model], whose key is taken; anything else
-  /// throws [ArgumentError]. Every team a check, lookup or new role is
-  /// given goes through it, as [setPermissionsTeamId]'s does.
+  /// [key] as a team key: null, a whole number of 0 or more, or a text of
+  /// decimal digits read as one, or a team [Model], whose key is taken;
+  /// anything else throws [ArgumentError]. Every team a check, lookup or
+  /// new role is given goes through it, as [setPermissionsTeamId]'s does.
+  /// A negative key is refused: the team columns are unsigned, and MySQL's
+  /// `INSERT IGNORE` writes -1 as 0, strict mode or not.
   static int? teamKey(Object? key) => switch (key) {
     null => null,
-    final int id => id,
+    final int id when id >= 0 => id,
     final Model team => teamKey(team.key),
     final String text when RegExp(r'^[0-9]{1,18}$').hasMatch(text) => int.parse(
       text,
@@ -128,7 +130,7 @@ final class PermissionRegistrar {
     _ => throw ArgumentError.value(
       key,
       'team',
-      'A team key is an integer, as the team columns are',
+      'A team key is a non-negative integer, as the team columns hold',
     ),
   };
 
@@ -549,9 +551,9 @@ final class PermissionRegistrar {
     return names;
   }
 
-  /// Runs between the query of a model's roles and that of the
-  /// permissions its roles give, in tests: another transaction committing
-  /// there must not mix the two.
+  /// Runs right before the statement that reads a model's roles and
+  /// permissions, in tests: another transaction committed there is seen
+  /// whole or not at all, as that statement reads everything at once.
   @visibleForTesting
   static Future<void> Function()? debugBetweenQueries;
 
@@ -561,13 +563,28 @@ final class PermissionRegistrar {
     String guard,
     Object? team,
   ) async {
+    // The roles, the permissions given directly and those the roles give,
+    // in one statement (UNION ALL), so that all three are read at one
+    // moment. Role names and permission names are in columns of their own
+    // (null in the other's rows): a Laravel application's tables may give
+    // them different collations, which MySQL refuses to mix in one UNION
+    // column (1271). separately, a transaction committed in between (a permission
+    // taken from the model and another given to its role, a role taken
+    // away and then given a permission) would combine permissions the
+    // model never held together. A writer that bumps no cache version, as
+    // Laravel's own does not, cannot be told from here.
     final roleQuery = DB
         .table('model_has_roles')
         .join('roles', 'roles.id', '=', 'model_has_roles.role_id')
         .where('model_has_roles.model_type', type)
         .where('model_has_roles.model_id', id)
         .where('roles.guard_name', guard)
-        .select(['roles.id', 'roles.name']);
+        .select([
+          DB.raw("'r' AS kind"),
+          'roles.id',
+          'roles.name as role_name',
+          DB.raw('NULL AS permission_name'),
+        ]);
     final directQuery = DB
         .table('model_has_permissions')
         .join(
@@ -579,25 +596,12 @@ final class PermissionRegistrar {
         .where('model_has_permissions.model_type', type)
         .where('model_has_permissions.model_id', id)
         .where('permissions.guard_name', guard)
-        .select(['permissions.name']);
-    if (teams) {
-      // As Spatie's relations: given in this team, and a role of this team
-      // or a global one. No team: none (every pivot row has one).
-      roleQuery
-        ..where('model_has_roles.$teamsKey', team)
-        ..whereNested(
-          (q) =>
-              q.whereNull('roles.$teamsKey').orWhere('roles.$teamsKey', team),
-        );
-      directQuery.where('model_has_permissions.$teamsKey', team);
-    }
-    final roles = await roleQuery.get();
-    final direct = await directQuery.get();
-    await debugBetweenQueries?.call();
-    // What the roles give, in one statement with the assignment and its
-    // team: from the role ids read above, a transaction committed in
-    // between (the role taken away, then given a permission) would give a
-    // permission the model never held with that role.
+        .select([
+          DB.raw("'p' AS kind"),
+          DB.raw('NULL AS id'),
+          DB.raw('NULL AS role_name'),
+          'permissions.name as permission_name',
+        ]);
     final viaRolesQuery = DB
         .table('role_has_permissions')
         .join(
@@ -617,28 +621,47 @@ final class PermissionRegistrar {
         .where('model_has_roles.model_id', id)
         .where('roles.guard_name', guard)
         .where('permissions.guard_name', guard)
-        .select(['permissions.name']);
+        .select([
+          DB.raw("'p' AS kind"),
+          DB.raw('NULL AS id'),
+          DB.raw('NULL AS role_name'),
+          'permissions.name as permission_name',
+        ]);
     if (teams) {
-      viaRolesQuery
-        ..where('model_has_roles.$teamsKey', team)
-        ..whereNested(
-          (q) =>
-              q.whereNull('roles.$teamsKey').orWhere('roles.$teamsKey', team),
-        );
+      // As Spatie's relations: given in this team, and a role of this team
+      // or a global one. No team: none (every pivot row has one).
+      for (final query in [roleQuery, viaRolesQuery]) {
+        query
+          ..where('model_has_roles.$teamsKey', team)
+          ..whereNested(
+            (q) =>
+                q.whereNull('roles.$teamsKey').orWhere('roles.$teamsKey', team),
+          );
+      }
+      directQuery.where('model_has_permissions.$teamsKey', team);
     }
-    final viaRoles = roles.isEmpty
-        ? const <Map<String, Object?>>[]
-        : await viaRolesQuery.get();
+    await debugBetweenQueries?.call();
+    final rows = await roleQuery
+        .unionAll(directQuery)
+        .unionAll(viaRolesQuery)
+        .get();
+    final roles = [
+      for (final row in rows)
+        if (row['kind'] == 'r') row,
+    ];
     return (
       access: (
-        roles: Set.unmodifiable({for (final row in roles) '${row['name']}'}),
+        roles: Set.unmodifiable({
+          for (final row in roles) '${row['role_name']}',
+        }),
         permissions: Set.unmodifiable({
-          for (final row in [...direct, ...viaRoles]) '${row['name']}',
+          for (final row in rows)
+            if (row['kind'] != 'r') '${row['permission_name']}',
         }),
       ),
       roles: List<HeldRole>.unmodifiable([
         for (final row in roles)
-          (id: int.parse('${row['id']}'), name: '${row['name']}'),
+          (id: int.parse('${row['id']}'), name: '${row['role_name']}'),
       ]),
     );
   }

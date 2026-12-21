@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:daravel_permission/commands.dart';
 import 'package:daravel_permission/daravel_permission.dart';
+import 'package:daravel_permission/src/gate_team.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
@@ -711,6 +712,108 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     )).status;
     expect(await status('7'), 200);
     expect(await status('8'), 403);
+  });
+
+  test('the permission middleware decide in the team they were entered '
+      'in: a team set while the user is resolved or the gate asked '
+      'changes nothing', () async {
+    final app =
+        builder(
+              const {'PERMISSION_TEAMS': 'true'},
+              const [CreatePermissionTables()],
+            )
+            .withAuth((auth) {
+              auth.register(
+                'token',
+                ClosureGuard<Member>(
+                  name: 'token',
+                  resolver: (request) async {
+                    final user = await Member.definition.query().find(
+                      int.parse(request.bearerToken()!),
+                    );
+                    // Something else in the request switches the team
+                    // while the user is resolved.
+                    if (request.header('x-switch') == 'auth') {
+                      setPermissionsTeamId(8);
+                    }
+                    return user;
+                  },
+                ),
+              );
+            })
+            .withPolicies(
+              (gate) => gate.define('switch', (user, args) {
+                setPermissionsTeamId(8);
+                return false;
+              }),
+            )
+            .withRouting(
+              apiPrefix: '',
+              api: (router) {
+                FunctionalMiddleware team() =>
+                    FunctionalMiddleware((request, next) {
+                      setPermissionsTeamId(
+                        int.parse(request.header('x-team') ?? '0'),
+                      );
+                      return next(request);
+                    });
+                router.get('/role', (_) => {'ok': true}).middleware([
+                  team(),
+                  'role:agent',
+                ]);
+                router.get('/permission', (_) => {'ok': true}).middleware([
+                  team(),
+                  'permission:inbox.read',
+                ]);
+                router.get('/either', (_) => {'ok': true}).middleware([
+                  team(),
+                  'role_or_permission:switch|agent',
+                ]);
+                // Decided by the gate alone: no role has that name.
+                router.get('/either-gate', (_) => {'ok': true}).middleware([
+                  team(),
+                  'role_or_permission:inbox.read',
+                ]);
+              },
+            )
+            .create();
+    await app.boot();
+    apps.add(app);
+    await migrate(app);
+    final id = await app.run(() async {
+      await Permission.create('inbox.read');
+      setPermissionsTeamId(8);
+      final agent = await Role.create('agent');
+      await agent.givePermissionTo('inbox.read');
+      final ana = await member('Ana');
+      await ana.assignRole(agent);
+      return ana.key;
+    });
+    Future<int> status(String path, String team, [String? switching]) async =>
+        (await app.handle(
+          Request.fake(
+            path: path,
+            headers: {
+              'authorization': 'Bearer $id',
+              'x-team': team,
+              'x-switch': ?switching,
+            },
+          ),
+        )).status;
+    for (final path in ['/role', '/permission', '/either', '/either-gate']) {
+      expect(await status(path, '8'), 200, reason: '$path in team 8');
+      expect(await status(path, '7'), 403, reason: '$path in team 7');
+      expect(
+        await status(path, '7', 'auth'),
+        403,
+        reason: '$path: entered in team 7, switched to 8 during auth',
+      );
+    }
+    expect(
+      await status('/either', '7', 'gate'),
+      403,
+      reason: 'entered in team 7, switched to 8 by the gate',
+    );
   });
 
   test('the add-teams migration moves existing tables to teams: roles '
@@ -1614,6 +1717,209 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
       },
     );
   }
+
+  test('a team model whose key changes during a check is read once: '
+      'hasAllPermissions combines no two teams', () async {
+    final app = await migrated();
+    addTearDown(() => PermissionRegistrar.debugBetweenQueries = null);
+    await app.run(() async {
+      await Permission.create('a');
+      await Permission.create('b');
+      final ana = await member('Ana');
+      final one = await Team.definition.query().create({'name': 'One'});
+      final two = await Team.definition.query().create({'name': 'Two'});
+      setPermissionsTeamId(one);
+      await ana.givePermissionTo('a');
+      setPermissionsTeamId(two);
+      await ana.givePermissionTo('b');
+      setPermissionsTeamId(null);
+      final team = (await Team.definition.query().find(one.key!))!;
+      // The model's key changes while the first permission is looked up.
+      PermissionRegistrar.debugBetweenQueries = () async {
+        PermissionRegistrar.debugBetweenQueries = null;
+        team['id'] = two.key;
+      };
+      expect(
+        await ana.hasAllPermissions(['a', 'b'], team: team),
+        isFalse,
+        reason: 'Ana holds a only in One and b only in Two',
+      );
+      expect(
+        PermissionRegistrar.debugBetweenQueries,
+        isNull,
+        reason: 'the interleaving ran',
+      );
+    });
+  });
+
+  test('direct permissions and those of roles are read together: a '
+      'change committed between them combines nothing', () async {
+    final app = await migrated();
+    addTearDown(() => PermissionRegistrar.debugBetweenQueries = null);
+    await app.run(() async {
+      await Permission.create('a');
+      await Permission.create('b');
+      final ana = await member('Ana');
+      setPermissionsTeamId(1);
+      final editor = await Role.create('editor');
+      await ana.assignRole(editor);
+      await ana.givePermissionTo('a');
+      // Another transaction, committed after the direct permissions were
+      // read and before what the roles give was: a taken, b given.
+      PermissionRegistrar.debugBetweenQueries = () async {
+        PermissionRegistrar.debugBetweenQueries = null;
+        await DB.transaction(() async {
+          await ana.revokePermissionTo('a');
+          await editor.givePermissionTo('b');
+        });
+      };
+      expect(
+        await ana.hasAllPermissions(['a', 'b']),
+        isFalse,
+        reason: 'Ana never held a and b at once',
+      );
+      expect(
+        PermissionRegistrar.debugBetweenQueries,
+        isNull,
+        reason: 'the interleaving ran',
+      );
+      expect(await ana.hasAllPermissions(['b']), isTrue);
+      // A cold load reads the roles and both kinds of permission in one
+      // statement: nothing can commit between two.
+      await PermissionRegistrar.current.forgetCachedPermissions();
+      final statements = <String>[];
+      final stop = DB.listen((query) => statements.add(query.sql));
+      try {
+        await PermissionRegistrar.current.accessOf(
+          r'App\Models\User',
+          ana.key!,
+          'web',
+        );
+      } finally {
+        stop();
+      }
+      expect(statements, hasLength(1), reason: '$statements');
+      expect(statements.single, contains('model_has_'));
+    });
+  });
+
+  test('a negative team key is refused, from a model too: MySQL would '
+      'write it into team 0', () async {
+    final app = await migrated();
+    await app.run(() async {
+      expect(() => setPermissionsTeamId(-1), throwsArgumentError);
+      expect(
+        () => PermissionRegistrar.teamKey(-1),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            contains('non-negative integer'),
+          ),
+        ),
+      );
+      final team = await Team.definition.query().create({'name': 'Acme'});
+      team['id'] = -1;
+      expect(() => setPermissionsTeamId(team), throwsArgumentError);
+      final ana = await member('Ana');
+      await expectLater(ana.hasRole('agent', team: team), throwsArgumentError);
+      await expectLater(
+        ana.hasAllPermissions(['a'], team: -1),
+        throwsArgumentError,
+      );
+      await expectLater(Role.create('agent', team: -1), throwsArgumentError);
+      expect(await DB.table('roles').get(), isEmpty);
+      expect(await DB.table('model_has_roles').get(), isEmpty);
+    });
+  });
+
+  test('the team pinned for the gate is not seen in a scope opened inside '
+      "it: there the scope's own team decides", () async {
+    final app = await migrated();
+    final container = app.container;
+    await app.run(() async {
+      await Permission.create('read');
+      final ana = await member('Ana');
+      setPermissionsTeamId(7);
+      await ana.givePermissionTo('read');
+      final gate = App.make<AuthorizationGate>().forUser(ana);
+      final nested = await withGateTeam(
+        7,
+        () => container.runScoped('job', (_) async {
+          setPermissionsTeamId(8);
+          return (
+            gate: await gate.allows('read'),
+            check: await ana.checkPermissionTo('read'),
+          );
+        }),
+      );
+      expect(nested, (gate: false, check: false), reason: 'team 8 decides');
+      // Where it was pinned, the pinned team decides.
+      final pinned = await withGateTeam(7, () async {
+        setPermissionsTeamId(8);
+        return gate.allows('read');
+      });
+      expect(pinned, isTrue);
+    });
+  });
+
+  test('the team pinned for the gate ends with withGateTeam: a check '
+      'resumed after it reads the team of then', () async {
+    final app = await migrated();
+    await app.run(() async {
+      await Permission.create('read');
+      final ana = await member('Ana');
+      setPermissionsTeamId(7);
+      await ana.givePermissionTo('read');
+      final gate = App.make<AuthorizationGate>().forUser(ana);
+      final later = Completer<void>();
+      late final Future<({bool gate, bool check})> resumed;
+      await withGateTeam(7, () async {
+        // Left behind by the check: it runs in the check's zone, later.
+        resumed = later.future.then(
+          (_) async => (
+            gate: await gate.allows('read'),
+            check: await ana.checkPermissionTo('read'),
+          ),
+        );
+        return true;
+      });
+      setPermissionsTeamId(8);
+      later.complete();
+      expect(await resumed, (
+        gate: false,
+        check: false,
+      ), reason: 'team 8 decides once the check has ended');
+    });
+  });
+
+  test('roles and permissions whose names have other collations are read '
+      "together (a Laravel application's tables on MySQL)", () async {
+    final app = await migrated();
+    await app.run(() async {
+      final dialect = (await Schema.builder()).grammar.dialect;
+      if (dialect == SqlDialect.sqlite || dialect == SqlDialect.postgres) {
+        markTestSkipped('MySQL and MariaDB collations');
+        return;
+      }
+      await DB.statement(
+        'ALTER TABLE `roles` MODIFY `name` VARCHAR(255) '
+        'CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL',
+      );
+      await DB.statement(
+        'ALTER TABLE `permissions` MODIFY `name` VARCHAR(255) '
+        'CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL',
+      );
+      await Permission.create('read');
+      final ana = await member('Ana');
+      setPermissionsTeamId(1);
+      final editor = await Role.create('editor');
+      await editor.givePermissionTo('read');
+      await ana.assignRole(editor);
+      expect(await ana.hasRole('editor'), isTrue);
+      expect(await ana.checkPermissionTo('read'), isTrue);
+    });
+  });
 
   test('a global role created by another request between the check and '
       'the insert is not made twice: create says it exists, findOrCreate '

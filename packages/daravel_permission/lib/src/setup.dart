@@ -1,6 +1,7 @@
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
+import 'gate_team.dart';
 import 'has_roles.dart';
 import 'middleware.dart';
 import 'registrar.dart';
@@ -45,7 +46,7 @@ extension PermissionApplicationBuilder on ApplicationBuilder {
           // the user before its hooks run, and a team set meanwhile must
           // not decide it.
           .withPolicies(
-            (gate) => gate.beforeWith<_CallTeam?>(
+            (gate) => gate.beforeWith<CallTeam?>(
               _callTeam,
               (user, ability, args, team) =>
                   _permissionCheck(user, ability, team),
@@ -83,12 +84,13 @@ Future<Object?> permissionGateHook(
   List<Object?> args,
 ) => _permissionCheck(user, ability, _callTeam());
 
-/// The team of a check, read once: none without teams.
-typedef _CallTeam = ({Object? team});
-
 /// The team now; null when no application is current to say (a gate used
-/// outside one), and the check reads it itself.
-_CallTeam? _callTeam() {
+/// outside one), and the check reads it itself. Inside [withGateTeam], the
+/// team given there.
+CallTeam? _callTeam() {
+  if (gateTeam() case final pinned?) {
+    return pinned;
+  }
   final PermissionRegistrar registrar;
   try {
     registrar = PermissionRegistrar.current;
@@ -101,7 +103,7 @@ _CallTeam? _callTeam() {
 Future<Object?> _permissionCheck(
   Authenticatable? user,
   String ability,
-  _CallTeam? call,
+  CallTeam? call,
 ) async {
   if (user case final HasRoles model) {
     final registrar = PermissionRegistrar.current;

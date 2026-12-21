@@ -233,10 +233,11 @@ concurrent requests never see each other's; a queued job sets its own, as
 in Laravel. A request, job or command that set none has none (no team's
 roles), even when the isolate has one: the isolate's team, set outside any
 of them (in a test, say), is never seen inside one. `Permission.setTeamId`
-and `Permission.teamId` are the same. A team key is an integer, as the
-team columns are: a text of digits (`'12'`, from a route) is read as one,
-and any other text throws an `ArgumentError` rather than reach the
-database, which could cut `'7-west'` to `7`. The same holds for a team
+and `Permission.teamId` are the same. A team key is a whole number of 0 or
+more, as the team columns hold: a text of digits (`'12'`, from a route) is
+read as one, and any other text, or a negative key, throws an
+`ArgumentError` rather than reach the database, which could cut `'7-west'`
+to `7` (and MySQL writes `-1` as `0`). The same holds for a team
 given as `team:` to a check, a lookup or `Role.create`, and `--team` of
 the commands takes decimal digits only (not `0x7` or `+7`).
 
@@ -267,7 +268,12 @@ reaches a query. Map each tenant to an integer key (its row id) for now.
   current when it is called, for all it reads: a team set while it runs
   changes none of it. For the gate that is when `Gate.allows` (or
   `denies`, `inspect`, `authorize`, `any`) is called, before it resolves
-  the user. `team:` checks in another team.
+  the user. `team:` checks in another team; a team model given there is
+  read for its key once, when the check is called. The `role:`,
+  `permission:` and `role_or_permission:` middleware decide in the team
+  current as they are entered, for the user's roles and the gate alike; a
+  scope opened inside the gate's check (a job a policy runs) reads its own
+  team.
 - A `Role` (or an id) given to `hasRole` and its siblings is matched by
   its id: another team's `editor`, or a global `editor` that the team's
   own role of that name shadows, is not the one held. A name is matched

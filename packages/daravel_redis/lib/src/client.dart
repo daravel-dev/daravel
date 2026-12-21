@@ -195,7 +195,7 @@ abstract base class RedisClient {
 
   /// Closes every connection of this client, one still in its handshake
   /// (`AUTH`, `SELECT`, `ROLE`) too, and dials no server afterwards; a
-  /// socket that was still connecting is closed as soon as it connects.
+  /// TCP connect or TLS handshake still under way ends at once.
   /// The commands waiting for them fail with [RedisConnectionException]
   /// (`Client closed.`).
   Future<void> close();
@@ -282,6 +282,11 @@ final class RedisNodeClient extends RedisClient {
   /// ends them all, a handshake still waiting for its reply too.
   final Set<RedisConnection> _connections = {};
 
+  /// One for each connect under way, completed by close() to end its TCP
+  /// connect or TLS handshake (its socket is not open yet). One for each:
+  /// a listener on a future of the client's life would stay for ever.
+  final Set<Completer<void>> _cancels = {};
+
   /// The Sentinels, the last one that answered first.
   final List<RedisNode> _sentinels;
   int _connects = 0;
@@ -321,8 +326,8 @@ final class RedisNodeClient extends RedisClient {
     }
   }
 
-  /// Opens a connection to [target], which close() ends from the moment
-  /// its socket is open.
+  /// Opens a connection to [target], which close() ends at once, while it
+  /// connects too.
   Future<RedisConnection> _dial(
     RedisConnectionConfig target, {
     void Function(List<Object?> message)? onMessage,
@@ -331,11 +336,18 @@ final class RedisNodeClient extends RedisClient {
       // No connection more: neither the next Sentinel nor the master.
       throw const RedisConnectionException('Client closed.');
     }
-    return RedisConnection.open(
-      target,
-      onMessage: onMessage,
-      connected: _track,
-    );
+    final cancel = Completer<void>();
+    _cancels.add(cancel);
+    try {
+      return await RedisConnection.open(
+        target,
+        onMessage: onMessage,
+        connected: _track,
+        cancel: cancel.future,
+      );
+    } finally {
+      _cancels.remove(cancel);
+    }
   }
 
   void _track(RedisConnection connection) {
@@ -597,6 +609,11 @@ final class RedisNodeClient extends RedisClient {
   @override
   Future<void> close() async {
     _closed = true;
+    for (final cancel in [..._cancels]) {
+      if (!cancel.isCompleted) {
+        cancel.complete();
+      }
+    }
     for (final subscription in [..._subscriptions]) {
       await subscription.cancel();
     }

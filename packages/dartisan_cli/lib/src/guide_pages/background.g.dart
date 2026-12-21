@@ -39,6 +39,11 @@ give each its own `CACHE_PREFIX` on a shared table.
 On the `process` store, a lock the coordinator granted after its answer
 timed out is released at once rather than held until its TTL, and
 `lock.block` counts such a try as not acquired and tries again.
+Under a cancelled `CancellationToken` (a queued job past its `timeout`, for
+one), `lock.block` stops waiting within about 10 ms with
+`OperationCancelledException` instead of at its own timeout, and does not
+take the lock: one acquired as the token was cancelled is released again.
+A callback the lock already runs is left to finish.
 `Cache.tags(['people', 'artists']).put(...)` tags entries and
 `Cache.tags(['people']).flush()` forgets them, on the `memory` and
 `process` stores and with [Redis](redis.md#cache-tags), where the keys are
@@ -53,6 +58,53 @@ over, the value is computed inline and its error reaches the caller.
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
 stored or the lock timeout passes.
+
+Every store counts its reads that found a value or none, the keys written
+and the keys forgotten (`cache_operations_total{store,result}` on
+[`/metrics`](operations.md#what-to-watch), `hit`, `miss`, `write` and
+`forget`); a hit costs an increment and allocates nothing more. A read
+also dispatches Laravel's `CacheHit` (with its value) or `CacheMissed`,
+with the store's name, the key as you gave it and the tags, while one of
+them, or `CacheEvent`, is listened to (`Event.listen<CacheHit>(...)`, a
+stream or `Event.fake()`); a read nobody listens to dispatches nothing.
+Laravel's `KeyWritten` and `KeyForgotten` are not dispatched. The re-reads
+of `Cache.remember` under its lock are not counted.
+
+`lock.refresh()` lets the owner of a lock make it last its `ttl` again
+from now (`refresh(ttl)` for another time), so work with no firm upper
+bound can hold a short lock and renew it while it runs instead of taking
+a long one that stays after a crash:
+
+```dart
+final lock = Cache.lock('import:${file.id}', ttl: const Duration(seconds: 15));
+if (!await lock.acquire()) {
+  return;
+}
+try {
+  for (final chunk in chunks) {
+    await importChunk(chunk);
+    if (!await lock.refresh()) {
+      // It expired or another worker took it: stop.
+      return;
+    }
+  }
+} finally {
+  await lock.release();
+}
+```
+
+The owner check and the new end are one step in every store (Redis: a
+script beside the release; `database`: one `UPDATE` of the row of this
+owner that has not expired; `process`: in the coordinator; `file`: under
+the lock file's mutex, both layers), so `refresh` answers `false`, and
+extends nothing, when the lock expired, was released, or another owner
+holds it. The new end is set, not added: a shorter time ends the lock
+sooner. A time of zero or less is an `ArgumentError` and leaves the lock
+as it was, since a refresh never frees a lock (`release` does); `acquire`
+with such a `ttl` is not refused, but takes a lock that is free at once
+(1 ms on Redis). Laravel's locks have no such call. A store of another package
+gets it by implementing `LockRefreshingCacheStore`; without it, `refresh`
+throws an `UnsupportedError`.
 
 `Cache.flush()` and `dartisan cache:clear` remove the values but keep the
 locks, as Laravel's array and database stores do, so a clear in production
@@ -363,6 +415,10 @@ The timeout starts when a task is handed to the pool, so it also bounds the
 wait for a worker that other callers keep busy. `Concurrency.maxQueue` (no
 limit by default) caps the tasks waiting for a worker; past it a task fails at
 once with a `StateError` instead of queueing.
+Under a cancelled `CancellationToken` (a queued job past its `timeout`, for
+one), a task not yet taken by a worker fails with
+`OperationCancelledException` and never starts; one already running is
+left to finish, and the run reports the first failure as above.
 
 A task runs in another isolate, and this is where it differs from Laravel, whose
 tasks boot the application:
