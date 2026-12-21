@@ -45,6 +45,23 @@ final class CreateDiffPosts extends Migration {
   Future<void> down(SchemaBuilder schema) => schema.dropIfExists('diff_posts');
 }
 
+/// A migration that only runs [action]: a change on disk while schema:diff
+/// migrates the scratch database.
+final class RunDuringMigration extends Migration {
+  RunDuringMigration(this.action);
+
+  final void Function() action;
+
+  @override
+  String get name => '2026_01_01_000009_run_during_migration';
+
+  @override
+  Future<void> up(SchemaBuilder schema) async => action();
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {}
+}
+
 /// A migration that writes through the `DB` facade, as a data migration
 /// does.
 final class CreateViaFacade extends Migration {
@@ -1018,6 +1035,80 @@ void main() {
         );
       },
     );
+
+    test('a scratch path through a link that moves during the run: the '
+        'file reserved is the one used and removed, never the one the link '
+        'leads to afterwards', () async {
+      await onApp((db) async => Migrator(db, migrations).run());
+      final first = Directory(p.join(root.path, 'release_a'))..createSync();
+      final second = Directory(p.join(root.path, 'release_b'))..createSync();
+      final other = File(p.join(second.path, 'work.db'))
+        ..writeAsStringSync('keep');
+      final current = Link(p.join(root.path, 'current'))
+        ..createSync(first.path);
+      appMigrations = [
+        ...migrations,
+        RunDuringMigration(() => current.updateSync(second.path)),
+      ];
+      final (code, _, err) = await run([
+        'schema:diff',
+        '--scratch=sqlite:${p.join(current.path, 'work.db')}',
+      ]);
+      expect(code, 0, reason: err);
+      expect(other.readAsStringSync(), 'keep');
+      expect(second.listSync(), hasLength(1));
+      expect(first.listSync(), isEmpty);
+    });
+
+    test('a sidecar that cannot be removed is named and fails the run; '
+        'the scratch file is removed all the same', () async {
+      await onApp((db) async => Migrator(db, migrations).run());
+      final scratch = p.join(root.path, 'work.db');
+      // The scratch database is in WAL mode: no journal is written there.
+      final journal = Directory('$scratch-journal');
+      addTearDown(() {
+        if (journal.existsSync()) {
+          journal.deleteSync(recursive: true);
+        }
+      });
+      appMigrations = [
+        ...migrations,
+        RunDuringMigration(() {
+          journal.createSync();
+          File(p.join(journal.path, 'inside')).writeAsStringSync('x');
+        }),
+      ];
+      final (code, _, err) = await run([
+        'schema:diff',
+        '--scratch=sqlite:$scratch',
+      ]);
+      expect(code, 2);
+      expect(err, contains(journal.path));
+      expect(File(scratch).existsSync(), isFalse);
+      expect(File('$scratch-wal').existsSync(), isFalse);
+      expect(File('$scratch-shm').existsSync(), isFalse);
+    });
+
+    test('a database compared with a collation of the application is '
+        'snapshotted page by page, without the collation', () async {
+      await onApp((db) async => Migrator(db, migrations).run());
+      final live = raw.sqlite3.open(p.join(root.path, 'database.sqlite'));
+      live.createCollation(
+        name: 'special',
+        function: (a, b) => (a ?? '').compareTo(b ?? ''),
+      );
+      live.execute(
+        'CREATE TABLE special_names (name TEXT UNIQUE COLLATE special)',
+      );
+      live.execute("INSERT INTO special_names VALUES ('a')");
+      live.close();
+      final (code, out, err) = await run([
+        'schema:diff',
+        '--tables=diff_users,diff_posts',
+      ]);
+      expect(code, 0, reason: err);
+      expect(out, contains("matches the migrations' schema"));
+    });
 
     test(
       'a snapshot directory left behind fails a matching comparison',

@@ -486,11 +486,15 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 
 - **`--connection`** is the database compared, by connection name or URL.
   It defaults to the default connection. The command only reads it. A
-  SQLite file is opened read-only, so SQLite never writes to it (a
-  read-only connection neither rolls back a journal nor checkpoints the
-  write-ahead log), and `VACUUM INTO` takes a consistent snapshot of it
-  under SQLite's own locks, the write-ahead log and a linked file
-  included, into a temporary directory that only its owner reads. The
+  SQLite file is opened read-only, so SQLite never writes to the database
+  file (a read-only connection neither rolls back a journal nor
+  checkpoints the write-ahead log; on a database in WAL mode it may make
+  or update the `-wal` and `-shm` files through which its readers
+  coordinate). SQLite's online backup copies its pages within one read
+  transaction, a consistent snapshot under SQLite's own locks, the
+  write-ahead log and a linked file included, into a temporary directory
+  that only its owner reads. A page copy needs none of the application's
+  collations or functions. The
   command reads the snapshot and removes it at the end, also on Ctrl-C or
   `SIGTERM`; when it cannot be removed, the command exits 2 and names the
   directory. A database that stays locked by a writer for more than 5
@@ -509,7 +513,10 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   is a new file the command makes, and removes at the end: a path where
   something exists (a file, a link, a `-wal`, `-journal` or `-shm` file)
   is refused, and the file is created only where nothing is, so that it
-  cannot be the database compared under another name. On MySQL and
+  cannot be the database compared under another name. The command uses
+  and removes that file by its own path, also when a link on the way to
+  it changes during the run; a file it cannot remove is named, and the
+  command exits 2. On MySQL and
   MariaDB the database a connection is in is compared to its name as the
   server compares names (`lower_case_table_names`). It runs the
   migrations there and drops every table again afterwards, also when a
@@ -607,7 +614,10 @@ databases.
   the next insert does not collide; on an empty table at the sequence's
   own start (`START WITH 1000`), and a descending sequence below the
   lowest id. Ids before the sequence's range (an explicit id below its
-  `MINVALUE`) leave it at its start too.
+  `MINVALUE`) leave it at its start too. The sequences move with
+  `ALTER SEQUENCE ... RESTART`, which a failed transfer rolls back with
+  the rows. Copied ids that reach the end of a sequence (its `MAXVALUE`)
+  leave it no next id: the transfer stops and changes nothing.
 - **Safety.** A target table that already has rows stops the transfer
   unless `--truncate` replaces them. With `APP_ENV=production` it needs
   `--force`. Rows are read in chunks of `--chunk` (500), paged by

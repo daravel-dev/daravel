@@ -742,7 +742,8 @@ final class SchemaDiffCommand extends DaravelCommand {
     }
     final db = app.container.make<DatabaseManager>();
     // SQLite opens the target read-only and never writes it. The driver
-    // reads the VACUUM INTO snapshot in a private directory (0700).
+    // reads its snapshot (SQLite's online backup) in a private directory
+    // (0700).
     Directory? snapshot;
     DatabaseManager? target;
     DatabaseManager? scratch;
@@ -820,7 +821,7 @@ final class SchemaDiffCommand extends DaravelCommand {
           );
           read = ConnectionConfig(
             driver: to.driver,
-            database: _snapshot(to.database, dir),
+            database: await _snapshot(to.database, dir),
             options: to.options,
           );
         } on Object catch (error) {
@@ -831,11 +832,21 @@ final class SchemaDiffCommand extends DaravelCommand {
       final compared = target = db.forConnection('target', read);
       final ConnectionConfig scratchConfig;
       if (given != null) {
-        scratchConfig = given;
-        if (given.driver == 'sqlite') {
+        if (given.driver != 'sqlite') {
+          scratchConfig = given;
+        } else {
           try {
-            drop = _reserveScratch(given.database);
-            temporaryName = given.database;
+            final (path, remove) = _reserveScratch(given.database);
+            drop = remove;
+            temporaryName = path;
+            // The file reserved, by its own path: a link on the way that
+            // changes during the run leads neither the connection nor the
+            // cleanup to another file.
+            scratchConfig = ConnectionConfig(
+              driver: given.driver,
+              database: path,
+              options: given.options,
+            );
           } on FileSystemException catch (error) {
             stderr.writeln(
               'The scratch database ${given.database} already exists or '
@@ -938,40 +949,76 @@ final class SchemaDiffCommand extends DaravelCommand {
     return dropped && snapshotRemoved ? code : 2;
   }
 
-  /// Reserves a new SQLite file and returns what removes it after use.
-  static Future<void> Function() _reserveScratch(String path) {
-    final sidecars = [
-      for (final suffix in ['-wal', '-journal', '-shm']) File('$path$suffix'),
-    ];
-    for (final file in sidecars) {
-      if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+  /// The files SQLite keeps beside a database.
+  static const List<String> _sidecars = ['-wal', '-journal', '-shm'];
+
+  /// Reserves a new SQLite file at [path]. Returns its resolved path, which
+  /// the scratch connection opens, and what removes it and its sidecars
+  /// after use.
+  static (String, Future<void> Function()) _reserveScratch(String path) {
+    for (final suffix in _sidecars) {
+      if (FileSystemEntity.typeSync('$path$suffix', followLinks: false) !=
           FileSystemEntityType.notFound) {
-        throw FileSystemException('Existing SQLite sidecar', file.path);
+        throw FileSystemException('Existing SQLite sidecar', '$path$suffix');
       }
     }
     // A link could lead back to the target. Refuse it at creation.
-    final main = File(path)..createSync(exclusive: true);
-    return () async {
-      for (final file in [...sidecars, main]) {
-        try {
-          file.deleteSync();
-        } on PathNotFoundException {
-          // SQLite normally removes its sidecars on close.
+    final resolved = (File(
+      path,
+    )..createSync(exclusive: true)).resolveSymbolicLinksSync();
+    return (
+      resolved,
+      () async {
+        // Each file on its own: one that cannot be removed leaves the
+        // others removed, and all of them are named.
+        final failures = <String>[];
+        for (final file in [
+          for (final suffix in _sidecars) File('$resolved$suffix'),
+          File(resolved),
+        ]) {
+          try {
+            file.deleteSync();
+          } on PathNotFoundException {
+            // SQLite normally removes its sidecars on close.
+          } on FileSystemException catch (error) {
+            failures.add('${file.path} (${error.message})');
+          }
         }
-      }
-    };
+        if (failures.isNotEmpty) {
+          throw FileSystemException(
+            'could not remove ${failures.join(', ')}',
+            resolved,
+          );
+        }
+      },
+    );
   }
 
-  /// Takes a consistent snapshot under SQLite's own locks.
-  static String _snapshot(String path, Directory dir) {
+  /// Copies the SQLite database [path] into [dir] with SQLite's online
+  /// backup and returns the copy's path. The pages are copied as they
+  /// are, within one read transaction: a consistent snapshot under
+  /// SQLite's own locks, which needs none of the collations or functions
+  /// of the application (`VACUUM INTO` would rebuild the schema with
+  /// them).
+  static Future<String> _snapshot(String path, Directory dir) async {
     final copy = p.join(dir.path, 'target.sqlite');
-    final db = sqlite3.open(path, mode: OpenMode.readOnly);
+    final source = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
-      db.execute('PRAGMA busy_timeout = 5000');
-      db.execute('VACUUM INTO ?', [copy]);
+      source.execute('PRAGMA busy_timeout = 5000');
+      // Reads the schema, so a file that is no database fails here, and
+      // holds the snapshot the backup copies.
+      source.execute('BEGIN');
+      source.select('SELECT count(*) FROM sqlite_master');
+      final target = sqlite3.open(copy);
+      try {
+        await source.backup(target, nPage: -1).drain<void>();
+      } finally {
+        target.close();
+      }
+      source.execute('COMMIT');
       return copy;
     } finally {
-      db.close();
+      source.close();
     }
   }
 

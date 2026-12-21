@@ -307,6 +307,10 @@ final class DatabaseTransfer {
   /// Continues each PostgreSQL sequence (of a serial or an identity column)
   /// after the copied ids. An empty table or ids entirely before the
   /// sequence's range leave the next insert at its configured start.
+  ///
+  /// `ALTER SEQUENCE ... RESTART` and not `setval`: it is rolled back with
+  /// the transaction, so a transfer that fails on a later table leaves
+  /// every sequence as it was.
   Future<void> _resetSequences(
     QueryExecutor executor,
     String table,
@@ -323,22 +327,37 @@ final class DatabaseTransfer {
         continue;
       }
       final own = rows.single;
-      final (aggregate, comparison, bound) = (own['seqincrement']! as num) < 0
-          ? ('MIN', '<=', own['seqmax'])
-          : ('MAX', '>=', own['seqmin']);
+      final sequence = own['seq']! as String;
+      final step = _bigint(own['seqincrement']);
+      final min = _bigint(own['seqmin']);
+      final max = _bigint(own['seqmax']);
+      final descending = step < BigInt.zero;
       final id = _pgQuote(column.name);
-      // Exclude only ids before the range. An id beyond the other end
-      // still fails setval. With no id, the first nextval returns seqstart.
-      await executor.select(
-        'SELECT setval(\$1::regclass, COALESCE(last_id, \$2::bigint), '
-        'last_id IS NOT NULL) FROM ('
-        'SELECT $aggregate($id) AS last_id '
-        'FROM ${_pgQuote(table)} WHERE $id $comparison \$3::bigint'
-        ') AS copied',
-        [own['seq'], own['seqstart'], bound],
-      );
+      // Ids before the range are left out: they cannot collide with what
+      // the sequence gives.
+      final last = (await executor.select(
+        'SELECT ${descending ? 'MIN' : 'MAX'}($id)::text AS last_id '
+        'FROM ${_pgQuote(table)} '
+        'WHERE $id ${descending ? '<=' : '>='} \$1::bigint',
+        [descending ? own['seqmax'] : own['seqmin']],
+      )).single['last_id'];
+      final next = last == null
+          ? _bigint(own['seqstart'])
+          : BigInt.parse('$last') + step;
+      if (next < min || next > max) {
+        throw StateError(
+          'The ids copied into $table reach the end of its sequence '
+          '$sequence (${descending ? 'MINVALUE $min' : 'MAXVALUE $max'}): '
+          'no next id is left. Nothing was changed.',
+        );
+      }
+      // A sequence name and a number, both from the database: the name as
+      // regclass writes it, quoted where it needs to be.
+      await executor.execute('ALTER SEQUENCE $sequence RESTART WITH $next');
     }
   }
+
+  static BigInt _bigint(Object? value) => BigInt.parse('$value');
 
   /// Makes the non-deferrable foreign keys of [tables] deferred for this
   /// transaction; returns them (table, constraint) to restore.
