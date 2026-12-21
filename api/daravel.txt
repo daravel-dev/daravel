@@ -3562,6 +3562,7 @@ lib daravel.dart formatDate
 lib daravel.dart formatDateTime
 lib daravel.dart formatMailDate
 lib daravel.dart formatPhpDate
+lib daravel.dart guestRedirectFor
 lib daravel.dart inject
 lib daravel.dart isEmptyValue
 lib daravel.dart isSensitiveKeyName
@@ -4108,6 +4109,7 @@ lib http.dart contentDisposition
 lib http.dart defaultIsolateRunBudget
 lib http.dart detectMimeType
 lib http.dart extensionForMimeType
+lib http.dart guestRedirectFor
 lib http.dart isWebSocketUpgrade
 lib http.dart isolateBudgetAdvice
 lib http.dart isolateRunBudget
@@ -4828,6 +4830,8 @@ member AuthenticateMiddleware.handle(1) required Future<Response> Function(Reque
 member AuthenticationException.guards field final List<String>
 member AuthenticationException.prettyJson getter -> bool
 member AuthenticationException.redirectTo field final String?
+member AuthenticationException.render method -> Response?
+member AuthenticationException.render(0) required Request
 member AuthorizationException.code field final Object?
 member AuthorizationGate.abilities getter -> Iterable<String>
 member AuthorizationGate.after method -> void
@@ -4843,6 +4847,9 @@ member AuthorizationGate.authorize(0) required String
 member AuthorizationGate.authorize(1) optional List<Object?> = const []
 member AuthorizationGate.before method -> void
 member AuthorizationGate.before(0) required FutureOr<Object?> Function(Authenticatable?, String, List<Object?>)
+member AuthorizationGate.beforeWith method <T> -> void
+member AuthorizationGate.beforeWith(0) required T Function()
+member AuthorizationGate.beforeWith(1) required FutureOr<Object?> Function(Authenticatable?, String, List<Object?>, T)
 member AuthorizationGate.check method -> Future<bool>
 member AuthorizationGate.check(0) required Iterable<String>
 member AuthorizationGate.check(1) optional List<Object?> = const []
@@ -8045,6 +8052,8 @@ member HttpClientFactory.request method -> PendingRequest
 member HttpClientFactory.restore method -> void
 member HttpException.headers field final Map<String, String>
 member HttpException.prettyJson getter -> bool
+member HttpException.render method -> Response?
+member HttpException.render(0) required Request
 member HttpException.status field final int
 member HttpFake.assertNotSent method -> void
 member HttpFake.assertNotSent(0) required bool Function(ClientRequest)
@@ -9413,6 +9422,8 @@ member MiddlewareRegistry.group(1) required List<Object>
 member MiddlewareRegistry.groupEntries method -> List<Object>
 member MiddlewareRegistry.groupEntries(0) required String
 member MiddlewareRegistry.groups getter -> Iterable<String>
+member MiddlewareRegistry.guestRedirect method -> String?
+member MiddlewareRegistry.guestRedirect(0) required Request
 member MiddlewareRegistry.insertAfter method <T extends Middleware> -> void
 member MiddlewareRegistry.insertAfter(0) required Middleware
 member MiddlewareRegistry.methodOverride field var bool
@@ -9421,6 +9432,9 @@ member MiddlewareRegistry.prepend method -> void
 member MiddlewareRegistry.prepend(0) required Middleware
 member MiddlewareRegistry.priority method -> void
 member MiddlewareRegistry.priority(0) required List<Type>
+member MiddlewareRegistry.redirectGuestsTo method -> void
+member MiddlewareRegistry.redirectGuestsTo(0) required Object
+member MiddlewareRegistry.redirectsGuests getter -> bool
 member MiddlewareRegistry.remove method <T extends Middleware> -> void
 member MiddlewareRegistry.resolve method -> List<Middleware>
 member MiddlewareRegistry.resolve(0) required Object
@@ -12448,6 +12462,8 @@ member Request.ip getter -> String
 member Request.ips getter -> List<String>
 member Request.isFromTrustedProxy getter -> bool
 member Request.isJson getter -> bool
+member Request.isSameOrigin method -> bool
+member Request.isSameOrigin(0) required String
 member Request.isSecure getter -> bool
 member Request.jsonMaxDepth field var int?
 member Request.jsonMaxDepthFromEnv static method -> int?
@@ -12502,6 +12518,7 @@ member Request.requestIdTrustHeader field var String?
 member Request.route getter -> RouteEntry?
 member Request.routeParams getter -> Map<String, String>
 member Request.scheme getter -> String
+member Request.schemeAndHttpHost getter -> String
 member Request.setBinding method -> void
 member Request.setBinding(0) required String
 member Request.setBinding(1) required Object?
@@ -15666,6 +15683,9 @@ top formatPhpDate(0) required DateTime
 top formatPhpDate(1) required String
 top fragment function -> Fragment
 top fragment(0) required List<Object?>
+top guestRedirectFor function -> String?
+top guestRedirectFor(0) required Request
+top guestRedirectFor(redirectTo:) optional String?
 top h1 function -> Element
 top h1(0) required List<Object?>
 top h1(attributes:) optional Map<String, Object?> = const {}

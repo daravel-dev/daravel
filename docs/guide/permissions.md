@@ -211,6 +211,127 @@ cache store shared between servers (`CACHE_STORE=database` or `redis`),
 on every server. A change made by a
 Laravel application shows within `PERMISSION_CACHE_TTL` (5 minutes).
 
+## Teams
+
+With `PERMISSION_TEAMS=true` (Spatie's `permission.teams`), roles and their
+assignments belong to teams, for an application where one user is an
+admin in one tenant and an agent in another. Off by default: without it
+nothing below applies, and the tables keep their shape.
+
+Set the current team once the tenant is known, in a middleware before the
+`role:` and `permission:` middleware:
+
+```dart
+setPermissionsTeamId(tenant.id); // or the team model; Laravel's helper
+await user.assignRole('agent'); // given in this team
+await user.hasRole('agent'); // true in this team only
+getPermissionsTeamId(); // the current team
+```
+
+The team belongs to the request, job or command that set it, so
+concurrent requests never see each other's; a queued job sets its own, as
+in Laravel. A request, job or command that set none has none (no team's
+roles), even when the isolate has one: the isolate's team, set outside any
+of them (in a test, say), is never seen inside one. `Permission.setTeamId`
+and `Permission.teamId` are the same. A team key is a whole number of 0 or
+more, as the team columns hold: a text of digits (`'12'`, from a route) is
+read as one, and any other text, or a negative key, throws an
+`ArgumentError` rather than reach the database, which could cut `'7-west'`
+to `7` (and MySQL writes `-1` as `0`). The same holds for a team
+given as `team:` to a check, a lookup or `Role.create`, and `--team` of
+the commands takes decimal digits only (not `0x7` or `+7`).
+
+Teams keyed by UUIDs (or any other text) are not supported yet: the team
+columns are `unsignedBigInteger`, and changing the migration's column type
+is not enough, since every team key is read as an integer before it
+reaches a query. Map each tenant to an integer key (its row id) for now.
+
+- `Role.create('agent')` makes a role of the current team;
+  `Role.create('admin', global: true)` a global one (a null team), which
+  can be given in every team; `team:` names another team. A role is found
+  (`findByName`, `findById`, a name given to `assignRole`) only when it is
+  global or of the current team, and a name taken by either cannot be
+  created in the team again, as in Spatie. A global role's name must not
+  be taken by another global role; a team may keep a role of its own by
+  that name.
+- When the team has a role of its own by the name of a global one,
+  `findByName`, `findOrCreate` and a name given to `assignRole` take the
+  team's; other teams get the global one. Spatie takes whichever of the
+  two the database returns first.
+- `assignRole`, `givePermissionTo` and their removals and syncs change the
+  current team's assignments only, the team they found when called;
+  without a team set they throw, and checks hold nothing. So does
+  `Role.findOrCreate`.
+- A check (`hasRole`, `hasAllPermissions`, the gate) looks in the team
+  current when it is called, for all it reads: a team set while it runs
+  changes none of it. For the gate that is when `Gate.allows` (or
+  `denies`, `inspect`, `authorize`, `any`) is called, before it resolves
+  the user. `team:` checks in another team; a team model given there is
+  read for its key once, when the check is called. The `role:`,
+  `permission:` and `role_or_permission:` middleware decide in the team
+  current as they are entered, for the user's roles and the gate alike; a
+  scope opened inside the gate's check (a job a policy runs) reads its own
+  team.
+- A `Role` (or an id) given to `hasRole` and its siblings is matched by
+  its id: another team's `editor`, or a global `editor` that the team's
+  own role of that name shadows, is not the one held. A name is matched
+  among the current team's roles and the global ones.
+- What a role grants (`role_has_permissions`) is the same in every team.
+- The cache keeps each model's roles per team. Inside a transaction,
+  checks read the database and skip the cache, and a change tells the
+  other isolates once the transaction commits: a grant rolled back is
+  never cached.
+- `permission:create-role`, `permission:assign` and `permission:revoke`
+  take `--team=<key>`. `create-role --team` finds or creates that team's
+  own role only, and fails without changing anything when the name is a
+  global role's; `assign` and `revoke` fail without a team. `revoke`
+  fails, saying so, when the role was not assigned: a role named by a
+  team role's name is that team role, and `--id` names a role by its id
+  (a global role the team role shadows).
+  `permission:show` names the team of each team role (`editor (team 2)`).
+
+The tables need the team column, `team_id` unless
+`PERMISSION_TEAM_FOREIGN_KEY` names another. `CreatePermissionTables`
+makes them in Spatie's teams shape while teams are on. For tables made
+without teams, add `AddPermissionTeamFields` after it, Spatie's
+`add_teams_fields` migration:
+
+```dart
+.withMigrations([
+  ...migrations,
+  const CreatePermissionTables(),
+  const AddPermissionTeamFields(),
+])
+```
+
+List it only when turning teams on: while teams are off it throws before
+changing anything, so it is not recorded as run and still upgrades the
+tables once teams are on (Spatie's returns without a word, and is then
+never run again). It does nothing when the tables are in the teams shape
+already (made so, or upgraded by Laravel). Otherwise the roles become
+global and the roles and permissions already given go to team `1`, as
+with Spatie's migration: move them with an `UPDATE` when your first team
+has another key. Each of `model_has_roles` and `model_has_permissions` is
+copied into a new table, since a primary key cannot be changed in place
+on every database; their team column keeps the default of `1` that
+Spatie's migration gives it. Each step is skipped when done already, so a
+run that stopped part way (MySQL cannot roll a schema change back) is
+finished by the next; the old unique index of `roles` is found by its
+columns, whatever its name, and a new pivot left without its indexes or
+foreign key gets them. A pivot's rows are copied, and the old table
+emptied, in one transaction, so the new table is never dropped. When the
+old table still holds rows and the new one was written to (the
+application ran between the two steps), the migration stops without
+changing anything: merging could give back an assignment taken away
+since. Move the rows that should stay by hand, empty the old table, and
+run it again. Both pivots are checked before any table is changed, so the
+refusal never comes after a schema change MySQL has already committed. A row whose role or permission was deleted since is not
+copied, with a warning that counts them. On SQLite a unique constraint
+written inline in `CREATE TABLE roles` cannot be dropped as an index, so
+the table is rebuilt without it. The migration runs in a transaction on
+PostgreSQL only: MySQL and MariaDB commit at each schema change, and that
+rebuild cannot run in one.
+
 ## Configuration
 
 | Variable | Default | |
@@ -222,6 +343,8 @@ Laravel application shows within `PERMISSION_CACHE_TTL` (5 minutes).
 | `PERMISSION_SUPER_ADMIN_ROLE` | none | A role that passes every gate check |
 | `PERMISSION_DISPLAY_ROLE_IN_EXCEPTION` | `false` | Spatie's `display_role_in_exception` |
 | `PERMISSION_DISPLAY_PERMISSION_IN_EXCEPTION` | `false` | Spatie's `display_permission_in_exception` |
+| `PERMISSION_TEAMS` | `false` | Roles and their assignments belong to teams ([Teams](#teams)) |
+| `PERMISSION_TEAM_FOREIGN_KEY` | `team_id` | The team column |
 
 ## Commands
 
@@ -236,9 +359,9 @@ final List<CommandFactory> commands = [...permissionCommands];
 
 | Command | What it does |
 | :-- | :-- |
-| `permission:create-role <name> [--guard] [--permissions=a,b]` | Creates a role, and gives it permissions |
+| `permission:create-role <name> [--guard] [--permissions=a,b] [--team]` | Creates a role, and gives it permissions |
 | `permission:create-permission <name> [--guard]` | Creates a permission |
-| `permission:assign <id> <role> [--model] [--guard]`, `permission:revoke ...` | Gives or takes a role (`--model` is the stored type, `App\Models\User` by default) |
+| `permission:assign <id> <role> [--model] [--guard] [--team]`, `permission:revoke ...` | Gives or takes a role (`--model` is the stored type, `App\Models\User` by default) |
 | `permission:show [--guard]` | Roles against permissions |
 | `permission:cache-reset` | Forgets the cached roles and permissions |
 
@@ -246,8 +369,11 @@ final List<CommandFactory> commands = [...permissionCommands];
 
 `bench/interop/permission.sh` runs Laravel 12 with spatie/laravel-permission
 6 and Daravel on one database: Laravel migrates and assigns, Daravel reads
-it, Daravel assigns, Laravel reads it (`hasRole`, `can`). Teams
-(`permission.teams`) and UUID model keys are not supported yet.
+it, Daravel assigns, Laravel reads it (`hasRole`, `can`), on tables
+without teams. The teams tables are Spatie's shape and its rules (a role
+given in one team, global roles with a null team), so a Laravel
+application with `'teams' => true` shares them; the script does not run
+that variant yet. UUID model keys are not supported yet.
 
 ## Laravel equivalents
 

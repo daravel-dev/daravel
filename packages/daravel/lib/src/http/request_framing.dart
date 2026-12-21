@@ -731,9 +731,103 @@ enum _Header { transferEncoding, contentLength, connection, other }
 /// [RequestFraming]; everything else is the socket's.
 final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   /// [inner], read through [RequestFraming].
-  RequestFramingSocket(this._inner) : _peer = _peerOf(_inner);
+  RequestFramingSocket(this._inner, {this.stallCheck = defaultStallCheck})
+    : _peer = _peerOf(_inner);
 
   final Socket _inner;
+
+  /// The writes under way, failed by [_failPending].
+  final Set<Completer<void>> _pending = <Completer<void>>{};
+
+  /// Armed while a write is under way: [_onCheck] asks the socket about
+  /// the writes still under way when it fires.
+  Timer? _check;
+
+  /// How long a write may be under way before the socket is checked, and
+  /// how often it is checked from then on.
+  final Duration stallCheck;
+
+  /// [stallCheck] of the engine's connections.
+  static const Duration defaultStallCheck = Duration(seconds: 1);
+
+  /// [write] (a flush, a stream added), failed once the connection has
+  /// closed under it (#958). `dart:io` reads a connection only between its
+  /// requests: a client that resets it while a request is handled closes
+  /// the socket, whose writes then neither complete nor fail, not even
+  /// once it is destroyed, and the response with its slot waited for the
+  /// whole drain.
+  ///
+  /// One timer per socket, armed by a write when none is: when it fires
+  /// with a write still under way, the socket is asked for its peer, which
+  /// a closed socket cannot tell, and the timer is armed again; with none,
+  /// it lapses. A write that ends before it fires asks nothing. A
+  /// connection that is always writing (a WebSocket, a server-sent event
+  /// stream) is asked once per [stallCheck]: one system call a second per
+  /// such connection.
+  Future<void> _settled(Future<void> write) {
+    final settled = Completer<void>();
+    _pending.add(settled);
+    _check ??= Timer(stallCheck, _onCheck);
+    write.then(
+      (_) {
+        // Still under way unless failed by [_failPending].
+        if (_pending.remove(settled)) {
+          settled.complete();
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (_pending.remove(settled)) {
+          settled.completeError(error, stackTrace);
+        }
+      },
+    );
+    return settled.future;
+  }
+
+  void _onCheck() {
+    _check = null;
+    if (_pending.isEmpty) {
+      return;
+    }
+    if (_closedUnderWrite) {
+      _inner.destroy();
+      _failPending();
+      return;
+    }
+    _check = Timer(stallCheck, _onCheck);
+  }
+
+  /// Whether the socket has closed while `dart:io` still holds it: it can
+  /// no longer tell its peer. It asks [_inner], never [remoteAddress],
+  /// which answers from what was read at accept, whatever the socket has
+  /// become. The address, not the port: a Unix domain socket tells its
+  /// port (0) without looking. A socket that `dart:io` has not marked as
+  /// closing yet asks the system, which fails (`ENOTCONN`) once the reset
+  /// came: an [OSError].
+  bool get _closedUnderWrite {
+    try {
+      _inner.remoteAddress;
+      return false;
+    } on SocketException {
+      return true;
+    } on OSError {
+      return true;
+    }
+  }
+
+  /// Fails every write under way, and stops the check: its socket is
+  /// gone.
+  void _failPending() {
+    _check?.cancel();
+    _check = null;
+    final pending = _pending.toList();
+    _pending.clear();
+    for (final write in pending) {
+      write.completeError(
+        const SocketException('The connection was closed during a write.'),
+      );
+    }
+  }
 
   /// The peer's address and port and the local port, read once as the
   /// connection is accepted: `dart:io` asks the socket for all three each
@@ -803,19 +897,23 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
       _inner.addError(error, stackTrace);
 
   @override
-  Future<void> addStream(Stream<List<int>> stream) => _inner.addStream(stream);
+  Future<void> addStream(Stream<List<int>> stream) =>
+      _settled(_inner.addStream(stream));
 
   @override
   Future<void> close() => _inner.close();
 
   @override
-  void destroy() => _inner.destroy();
+  void destroy() {
+    _inner.destroy();
+    _failPending();
+  }
 
   @override
   Future<void> get done => _inner.done;
 
   @override
-  Future<void> flush() => _inner.flush();
+  Future<void> flush() => _settled(_inner.flush());
 
   @override
   void write(Object? object) => _inner.write(object);

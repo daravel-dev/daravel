@@ -4,6 +4,7 @@ import 'package:args/command_runner.dart' show UsageException;
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 
+import 'exceptions.dart';
 import 'models.dart';
 import 'registrar.dart';
 
@@ -24,8 +25,30 @@ const List<CommandFactory> permissionCommands = [
 String? _guard(DaravelCommand command) =>
     command.argResults?['guard'] as String?;
 
-/// `permission:create-role <name> [--guard] [--permissions=a,b]`
-/// (Spatie's `permission:create-role`).
+const String _teamHelp =
+    'The team, with PERMISSION_TEAMS on (its key, in decimal digits).';
+
+/// Sets the team `--team` names for the rest of the command: a key in
+/// decimal digits, as the team columns hold (not `0x7`, `+7` or `7-west`,
+/// which a database might read as another team).
+void _team(DaravelCommand command) {
+  final team = command.argResults?['team'] as String?;
+  if (team != null) {
+    if (!RegExp(r'^[0-9]{1,18}$').hasMatch(team)) {
+      command.usageException(
+        '--team takes a team key in decimal digits; got "$team".',
+      );
+    }
+    PermissionRegistrar.current.setPermissionsTeamId(int.parse(team));
+  }
+}
+
+/// `permission:create-role <name> [--guard] [--permissions=a,b] [--team]`
+/// (Spatie's `permission:create-role`). With `PERMISSION_TEAMS` on, the
+/// role belongs to `--team`, or is global without it. With `--team` it
+/// finds or creates that team's own role only: a global role of that name
+/// is never the one given the permissions, and since a team cannot take a
+/// global role's name, the command then fails without changing anything.
 final class PermissionCreateRoleCommand extends DaravelCommand {
   /// The `dartisan permission:create-role` command.
   PermissionCreateRoleCommand(super.createApp) {
@@ -34,7 +57,8 @@ final class PermissionCreateRoleCommand extends DaravelCommand {
       ..addOption(
         'permissions',
         help: 'Comma-separated permissions to give it (created if missing).',
-      );
+      )
+      ..addOption('team', help: _teamHelp);
   }
 
   @override
@@ -50,7 +74,34 @@ final class PermissionCreateRoleCommand extends DaravelCommand {
       stderr.writeln('Usage: dartisan permission:create-role <name>');
       return 64;
     }
-    final role = await Role.findOrCreate(name, guard: _guard(this));
+    _team(this);
+    final registrar = PermissionRegistrar.current;
+    final guard = _guard(this) ?? registrar.config.guard;
+    final Role role;
+    if (registrar.teams && argResults!['team'] != null) {
+      final team = registrar.getPermissionsTeamId();
+      final own = await Role.query()
+          .where('name', name)
+          .where('guard_name', guard)
+          .where(registrar.teamsKey, team)
+          .first();
+      if (own != null) {
+        role = own;
+      } else {
+        try {
+          role = await Role.create(name, guard: guard, team: team);
+        } on RoleAlreadyExists {
+          stderr.writeln(
+            'Role `$name` (guard `$guard`) is a global role, and team $team '
+            'has none of its own: a team cannot take the name of a global '
+            'role. Nothing was changed.',
+          );
+          return 1;
+        }
+      }
+    } else {
+      role = await Role.findOrCreate(name, guard: guard);
+    }
     final permissions = [
       for (final permission
           in (argResults!['permissions'] as String? ?? '').split(','))
@@ -107,25 +158,63 @@ abstract base class _AssignmentCommand extends DaravelCommand {
         'model',
         defaultsTo: r'App\Models\User',
         help: 'The model type stored in model_has_roles.',
+      )
+      ..addOption('team', help: _teamHelp)
+      ..addFlag(
+        'id',
+        negatable: false,
+        help:
+            'Read <role> as the role\'s id: a global role that a team role '
+            'of its name shadows is then named too.',
       );
   }
 
-  Future<void> apply(String type, Object id, Role role);
+  /// Applies the change; how many assignments it added or removed.
+  Future<int> apply(String type, Object id, Role role);
+
+  /// What to say when [apply] changed nothing; null when that is fine.
+  String? unchanged(String type, Object id, Role role) => null;
 
   @override
   Future<int> run() => withApp((app) async {
     final [id, roleName] = argResults!.rest.length == 2
         ? argResults!.rest
         : (throw UsageException('Expected <model-id> <role>.', usage));
-    final role = await Role.findByName(roleName, guard: _guard(this));
-    await apply(argResults!['model'] as String, int.tryParse(id) ?? id, role);
+    _team(this);
+    final registrar = PermissionRegistrar.current;
+    if (registrar.teams && registrar.getPermissionsTeamId() == null) {
+      stderr.writeln(
+        'PERMISSION_TEAMS is on: give the team with --team. Nothing was '
+        'changed.',
+      );
+      return 1;
+    }
+    final Role role;
+    if (argResults!['id'] == true) {
+      final roleId =
+          int.tryParse(roleName) ??
+          (throw UsageException('--id needs a role id, not $roleName.', usage));
+      role = await Role.findById(roleId, guard: _guard(this));
+    } else {
+      role = await Role.findByName(roleName, guard: _guard(this));
+    }
+    final type = argResults!['model'] as String;
+    final model = int.tryParse(id) ?? id;
+    final changed = await apply(type, model, role);
     await PermissionRegistrar.current.forgetCachedPermissions();
+    if (changed == 0) {
+      if (unchanged(type, model, role) case final message?) {
+        stderr.writeln(message);
+        return 1;
+      }
+    }
     stdout.writeln('Done.');
     return 0;
   });
 }
 
-/// `permission:assign <model-id> <role> [--model] [--guard]`.
+/// `permission:assign <model-id> <role> [--model] [--guard] [--team]`; with
+/// `PERMISSION_TEAMS` on, in `--team`, which it needs.
 final class PermissionAssignCommand extends _AssignmentCommand {
   /// The `dartisan permission:assign` command.
   PermissionAssignCommand(super.createApp);
@@ -137,12 +226,19 @@ final class PermissionAssignCommand extends _AssignmentCommand {
   String get description => 'Gives a role to a model (a user by default).';
 
   @override
-  Future<void> apply(String type, Object id, Role role) => DB
-      .table('model_has_roles')
-      .insertOrIgnore({'role_id': role.id, 'model_type': type, 'model_id': id});
+  Future<int> apply(String type, Object id, Role role) {
+    final registrar = PermissionRegistrar.current;
+    return DB.table('model_has_roles').insertOrIgnore({
+      'role_id': role.id,
+      'model_type': type,
+      'model_id': id,
+      if (registrar.teams) registrar.teamsKey: registrar.assignmentTeam(),
+    });
+  }
 }
 
-/// `permission:revoke <model-id> <role> [--model] [--guard]`.
+/// `permission:revoke <model-id> <role> [--model] [--guard] [--team]`; with
+/// `PERMISSION_TEAMS` on, in `--team` only, which it needs.
 final class PermissionRevokeCommand extends _AssignmentCommand {
   /// The `dartisan permission:revoke` command.
   PermissionRevokeCommand(super.createApp);
@@ -154,15 +250,34 @@ final class PermissionRevokeCommand extends _AssignmentCommand {
   String get description => 'Takes a role away from a model.';
 
   @override
-  Future<void> apply(String type, Object id, Role role) => DB
-      .table('model_has_roles')
-      .where('role_id', role.id)
-      .where('model_type', type)
-      .where('model_id', id)
-      .delete();
+  String? unchanged(String type, Object id, Role role) {
+    final registrar = PermissionRegistrar.current;
+    final scope = role.teamId == null
+        ? 'global role'
+        : 'role of team ${role.teamId}';
+    return 'Role `${role.name}` (id ${role.id}, $scope) is not assigned to '
+        '$type $id${registrar.teams ? ' in team ${registrar.getPermissionsTeamId()}' : ''}. '
+        'Nothing was removed; name a role by its id with --id.';
+  }
+
+  @override
+  Future<int> apply(String type, Object id, Role role) {
+    final registrar = PermissionRegistrar.current;
+    final query = DB
+        .table('model_has_roles')
+        .where('role_id', role.id)
+        .where('model_type', type)
+        .where('model_id', id);
+    if (registrar.teams) {
+      query.where(registrar.teamsKey, registrar.assignmentTeam());
+    }
+    return query.delete();
+  }
 }
 
 /// `permission:show [--guard]`: roles against permissions, as Spatie's.
+/// With `PERMISSION_TEAMS` on, a team's role is shown with its team
+/// (`editor (team 2)`), so that two teams' roles of one name stay apart.
 final class PermissionShowCommand extends DaravelCommand {
   /// The `dartisan permission:show` command.
   PermissionShowCommand(super.createApp) {
@@ -194,7 +309,12 @@ final class PermissionShowCommand extends DaravelCommand {
       final roles = await Role.query()
           .where('guard_name', name)
           .orderBy('name')
+          .orderBy('id')
           .get();
+      String label(Role role) => switch (role.teamId) {
+        null => role.name,
+        final team => '${role.name} (team $team)',
+      };
       final permissions = [
         for (final row
             in await DB
@@ -207,7 +327,7 @@ final class PermissionShowCommand extends DaravelCommand {
       ];
       final granted = {
         for (final role in roles)
-          role.name: (await role.permissionNames()).toSet(),
+          role.id: (await role.permissionNames()).toSet(),
       };
       stdout.writeln('Guard: $name');
       final width = [
@@ -215,13 +335,13 @@ final class PermissionShowCommand extends DaravelCommand {
         ...permissions.map((p) => p.length),
       ].reduce((a, b) => a > b ? a : b);
       stdout.writeln(
-        '${'Permission'.padRight(width)}  ${roles.map((r) => r.name).join('  ')}',
+        '${'Permission'.padRight(width)}  ${roles.map(label).join('  ')}',
       );
       for (final permission in permissions) {
         final marks = [
           for (final role in roles)
-            (granted[role.name]!.contains(permission) ? '✔' : '·').padRight(
-              role.name.length,
+            (granted[role.id]!.contains(permission) ? '✔' : '·').padRight(
+              label(role).length,
             ),
         ];
         stdout.writeln('${permission.padRight(width)}  ${marks.join('  ')}');
