@@ -6,6 +6,8 @@ import 'package:analyzer_testing/analysis_rule/analysis_rule.dart';
 import 'package:daravel_lints_plugin/daravel_lints_plugin.dart';
 import 'package:test_reflective_loader/test_reflective_loader.dart';
 
+import 'support/daravel_package.dart';
+
 /// `prefer_sql_identifier` in the editor accepts the name of a typed
 /// column (`Post.cols.userId.name`, #707) and, knowing the resolved types,
 /// only when the column is a `ModelColumn`.
@@ -20,24 +22,14 @@ class PreferSqlIdentifierColumnNameTest extends AnalysisRuleTest {
   @override
   void setUp() {
     rule = DaravelAnalysisRule.preferSqlIdentifier(ModelIndexCache());
+    daravelPackage.forEach(newPackage('daravel').addFile);
     super.setUp();
-    newFile('$testPackageRootPath/lib/src/model.dart', '''
-class Query {
-  Query whereIn(String column, List<Object?> values) => this;
-  Query whereNull(String column) => this;
-}
-abstract class Model {}
-extension type const ModelColumn<M extends Model, V>._(String name)
-    implements Object {
-  const ModelColumn(String name) : this._(name);
-}
-''');
   }
 
   String get _postFile => '$testPackageRootPath/lib/app/models/post.dart';
 
   static const _post = '''
-import '../../src/model.dart';
+import 'package:daravel/daravel.dart';
 final class Post extends Model {
   static const cols = (
     userId: ModelColumn<Post, int>('user_id'),

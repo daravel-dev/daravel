@@ -19,11 +19,30 @@ final class Headers implements Loggable {
   }
 
   /// Copies the headers of a `dart:io` request/response.
+  ///
+  /// dart:io's parser has lower-cased and checked every name already, so
+  /// a name that is a lower-case token is taken as it is (one pass over
+  /// its code units, nothing allocated); any other is checked and
+  /// lower-cased as [add] does, for headers that come from elsewhere. The
+  /// values are copied a list per name and checked for CR, LF and NUL;
+  /// a name with no value is left out, so [has] stays false for it.
   factory Headers.fromHttpHeaders(HttpHeaders headers) {
     final result = Headers();
-    headers.forEach((name, values) {
-      for (final value in values) {
-        result.add(name, value);
+    final values = result._values;
+    headers.forEach((name, list) {
+      if (list.isEmpty) {
+        return; // A name without a value is absent, as in dart:io.
+      }
+      final key = _isLowerToken(name) ? name : _checkName(name);
+      final copy = List<String>.of(list);
+      for (var i = 0; i < copy.length; i++) {
+        _checkValue(key, copy[i]);
+      }
+      final existing = values[key];
+      if (existing == null) {
+        values[key] = copy;
+      } else {
+        existing.addAll(copy);
       }
     });
     return result;
@@ -88,6 +107,24 @@ final class Headers implements Loggable {
     return true;
   }
 
+  /// Whether [name] is a token with no upper-case letter: a name dart:io
+  /// has lower-cased.
+  static bool _isLowerToken(String name) {
+    if (name.isEmpty) {
+      return false;
+    }
+    final chars = _tokenChars;
+    for (var i = 0; i < name.length; i++) {
+      final unit = name.codeUnitAt(i);
+      if (unit >= chars.length ||
+          chars[unit] == 0 ||
+          (unit >= 0x41 && unit <= 0x5A)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   static String _checkName(String name) {
     if (!_isToken(name)) {
       throw ArgumentError.value(name, 'name', 'Invalid HTTP header name.');
@@ -96,7 +133,8 @@ final class Headers implements Loggable {
   }
 
   static String _checkValue(String name, String value) {
-    for (final unit in value.codeUnits) {
+    for (var i = 0; i < value.length; i++) {
+      final unit = value.codeUnitAt(i);
       if (unit == 0x0D || unit == 0x0A || unit == 0x00) {
         throw ArgumentError.value(
           value,

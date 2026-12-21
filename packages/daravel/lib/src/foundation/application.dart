@@ -30,6 +30,7 @@ import '../database/schema/migration.dart';
 import '../database/seeding/seeder.dart';
 import '../observability/health.dart';
 import '../observability/metrics.dart';
+import '../support/cache_facade.dart';
 import '../support/brand.dart';
 import '../support/request_id.dart';
 import '../translation/translator.dart';
@@ -49,6 +50,7 @@ import '../http/kernel.dart';
 import '../http/realtime.dart';
 import '../features/feature.dart';
 import '../http/middleware.dart';
+import '../http/middleware/trust_proxies.dart';
 import '../http/multipart.dart';
 import '../http/middleware/cache_headers.dart';
 import '../http/rate_limiter.dart';
@@ -676,6 +678,16 @@ final class Application {
       MetricsRegistry(maxSeries: config.section<MetricsConfig>().maxSeries),
       channel: channel,
     );
+    // The pools' waits cost a measure of each query on PostgreSQL: taken
+    // only while /metrics shows them, from the first connection on.
+    if (config.section<MetricsConfig>().enabled) {
+      container.instance<PoolWaitMetrics>(
+        PoolWaitMetrics((connection) {
+          final series = AppMetrics.poolWait(metrics.registry, connection);
+          return (waited) => series.observe(waited.inMicroseconds / 1e6);
+        }),
+      );
+    }
     events
       ..listen<JobProcessed>((_) => metrics.jobs.inc({'status': 'processed'}))
       ..listen<JobExceptionOccurred>(
@@ -969,6 +981,7 @@ final class Application {
                 database: () => c.make<DatabaseManager>(),
                 channel: channel,
               )
+              ..events = EventDispatcherCacheSink(events)
               ..onRefreshError = (key, error, stack) => logger.error(
                 'Cache: the background refresh of [$key] failed; the stale value '
                 'is served until it succeeds.',
@@ -1034,6 +1047,25 @@ final class Application {
         },
       ),
     );
+    // Trusted proxies (TRUSTED_PROXIES, or middleware.trustProxies) come
+    // before maintenance mode and the application's own middleware, as in
+    // Laravel; one the application mounts itself is not doubled, and one a
+    // service provider mounts while booting, after this, is the only one
+    // that applies (the automatic one steps aside at the first request).
+    final trustProxies = TrustProxiesMiddleware.fromConfig(
+      env,
+      at: middleware.trustedProxies,
+      headers: middleware.trustedHeaders,
+    );
+    if (trustProxies != null &&
+        !middleware.global.any((m) => m is TrustProxiesMiddleware)) {
+      middleware.prepend(
+        TrustProxiesMiddleware.automatic(
+          trustProxies,
+          () => middleware.orderedGlobal,
+        ),
+      );
+    }
     final metricsConfig = config.section<MetricsConfig>();
     if (metricsConfig.enabled) {
       middleware.prepend(MetricsMiddleware(metrics));
@@ -1236,9 +1268,16 @@ final class Application {
       }
     }
 
+    // Read at render time, from the managers this isolate has made: a
+    // manager not made yet has nothing to show and is not made for it.
+    container.make<AppMetrics>().watchResources(
+      pools: () => container.resolved<DatabaseManager>()?.poolUsage() ?? {},
+      caches: () => container.resolved<CacheManager>()?.statistics ?? {},
+    );
+
     _checkMaintenanceStore(appConfig);
     config.freeze();
-    Container.setRoot(container);
+    Container.pushRoot(container);
     _booted = true;
   }
 
@@ -2200,7 +2239,8 @@ final class Application {
         .._ensureProcessesShareState(processCount)
         // Replicas of this supervisor, too: the file store, which its
         // processes share, is not shared with them.
-        .._ensureClusterSharesState();
+        .._ensureClusterSharesState()
+        .._warnOfLocalDisks();
       final logger = probe.logger;
       await probe.shutdown();
       return await ProcessSupervisor(
@@ -2219,7 +2259,9 @@ final class Application {
     }
     if (!child) {
       // A child of APP_PROCESSES leaves it to its parent, which checked.
-      probe._ensureClusterSharesState();
+      probe
+        .._ensureClusterSharesState()
+        .._warnOfLocalDisks();
     }
     final options = ServeOptions.fromEnv(
       probe.env,
@@ -2838,6 +2880,87 @@ final class Application {
     );
   }
 
+  /// The disks of [ApplicationBuilder.withSharedDisk] that keep their files
+  /// on one machine (a `LocalDisk`, or the `MemoryDisk` of
+  /// `Storage.fake()`) where several instances may serve (#735), as
+  /// `SETTING=disk` with what to do. With `APP_CLUSTERED=true` in every
+  /// environment; unset, in production, as the warning of the stores; with
+  /// `APP_CLUSTERED=false`, a value that is not a boolean (which serving
+  /// refuses) or `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, never. A disk
+  /// named in `FILESYSTEM_SHARED_DISKS` (a volume every instance mounts),
+  /// one not defined and one this cannot place (object storage, a disk of
+  /// your own) are left out. `APP_PROCESSES` alone counts for nothing: its
+  /// processes share the machine, and its disks. Advice, not a refusal: a
+  /// server logs each as a warning when it starts, and `dartisan doctor`
+  /// notes it.
+  List<({String setting, String advice})> localDisksAcrossInstances() {
+    final raw = env.maybeString('APP_CLUSTERED')?.trim() ?? '';
+    final bool? clustered;
+    try {
+      clustered = raw.isEmpty ? null : env.boolean('APP_CLUSTERED');
+    } on EnvException {
+      return const [];
+    }
+    if (clustered == false ||
+        (clustered == null && !config.section<AppConfig>().isProduction) ||
+        _allowsUnsharedState(strict: false)) {
+      return const [];
+    }
+    final storage = container.make<StorageManager>();
+    final shared = config.section<StorageConfig>().sharedDisks;
+    final named = <String>{};
+    final kept = <({String setting, String advice})>[];
+    for (final use in _builder._sharedDisks) {
+      // Advice only: a setting or a disk that cannot be read or built is
+      // for its own check, or its first use, to report, not for this to
+      // stop a server over.
+      final String name;
+      try {
+        name = use.disk(config);
+      } on Object {
+        continue;
+      }
+      if (shared.contains(name) || !named.add('${use.setting}=$name')) {
+        continue;
+      }
+      final Disk disk;
+      try {
+        disk = storage.disk(name);
+      } on Object {
+        continue;
+      }
+      if (disk is! LocalDisk && disk is! MemoryDisk) {
+        continue;
+      }
+      final setting = '${use.setting}=$name';
+      kept.add((
+        setting: setting,
+        advice: clustered == true
+            ? 'APP_CLUSTERED=true with $setting, a disk on this machine: '
+                  '${use.holds} written by one instance are not on the others '
+                  '(a link another instance serves answers 404, and the files '
+                  'go with the instance). Use a disk every instance shares '
+                  '(s3), or name it in FILESYSTEM_SHARED_DISKS if its '
+                  'directory is a volume they all mount.'
+            : 'APP_ENV=production with $setting, a disk on this machine: if '
+                  'this app runs as several replicas, ${use.holds} written by '
+                  'one are not on the others. Use a disk they share (s3) and '
+                  'set APP_CLUSTERED=true, name it in FILESYSTEM_SHARED_DISKS '
+                  'if they all mount its directory, or set '
+                  'APP_CLUSTERED=false if it is a single instance.',
+      ));
+    }
+    return kept;
+  }
+
+  /// Logs [localDisksAcrossInstances] as warnings: once per server, where
+  /// [_ensureClusterSharesState] runs.
+  void _warnOfLocalDisks() {
+    for (final kept in localDisksAcrossInstances()) {
+      logger.warning(kept.advice);
+    }
+  }
+
   /// `APP_PROCESSES_ALLOW_UNSHARED_STATE`. Not [strict], a value that is
   /// not a boolean reads as unset: only the warning reads it then, where
   /// 1.28 read nothing, so it must not stop a server that started there.
@@ -2998,9 +3121,7 @@ final class Application {
     if (db != null) {
       await db.closeAll();
     }
-    if (Container.rootOrNull == container) {
-      Container.setRoot(null);
-    }
+    Container.removeRoot(container);
     if (_hasLogger) {
       await logger.close();
     }
@@ -3049,6 +3170,14 @@ final class ApplicationBuilder {
   final List<Migration> _migrations = <Migration>[];
   final Map<String, DatabaseDriverFactory> _databaseDrivers = {};
   final Map<String, CacheStore Function(Container c)> _cacheStores = {};
+  final List<
+    ({
+      String setting,
+      String Function(ConfigRepository config) disk,
+      String holds,
+    })
+  >
+  _sharedDisks = [];
   final Map<String, QueueDriver Function(Container c)> _queueDrivers = {};
   final Map<
     String,
@@ -3500,6 +3629,32 @@ final class ApplicationBuilder {
     CacheStore Function(Container c) factory,
   ) {
     _cacheStores[name] = factory;
+    return this;
+  }
+
+  /// Declares that the disk [setting] names (as [disk] reads it from the
+  /// configuration) [holds] files that every instance of a clustered
+  /// application must see: media files, exports a link serves later,
+  /// uploads. A server warns, and `dartisan doctor` notes, when that disk
+  /// keeps its files on one machine
+  /// ([Application.localDisksAcrossInstances], #735). The default disk is
+  /// not counted on its own, since every project starts with
+  /// `FILESYSTEM_DISK=local`; an application that keeps such files there
+  /// declares it:
+  ///
+  /// ```dart
+  /// .withSharedDisk(
+  ///   'FILESYSTEM_DISK',
+  ///   (config) => config.section<StorageConfig>().defaultDisk,
+  ///   holds: 'uploads',
+  /// )
+  /// ```
+  ApplicationBuilder withSharedDisk(
+    String setting,
+    String Function(ConfigRepository config) disk, {
+    required String holds,
+  }) {
+    _sharedDisks.add((setting: setting, disk: disk, holds: holds));
     return this;
   }
 

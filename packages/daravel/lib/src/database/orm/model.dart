@@ -15,6 +15,7 @@ import '../query_executor.dart';
 import 'casts.dart';
 import 'keys.dart';
 import 'model_collection.dart';
+import 'column_names.dart';
 import 'model_definition.dart';
 import 'model_query.dart';
 import 'observer.dart';
@@ -354,6 +355,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     final mutator = modelDefinition.mutators[key];
     final mutated = mutator == null ? value : mutator(this, value);
     final cast = modelDefinition.casts[key];
+    final dateFormat = modelDefinition.dateFormat;
     // The value first: a cast that reads [attributes] gets a map this
     // write then leaves alone.
     final stored = switch (cast) {
@@ -362,6 +364,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         mutated,
         database.dialectOf(modelDefinition.connection),
       ),
+      _ when dateFormat != null => setWithDateFormat(cast, mutated, dateFormat),
       _ => cast.set(mutated),
     };
     _writableAttributes[key] = stored;
@@ -481,7 +484,10 @@ abstract base class Model implements JsonSerializable, Responsable {
         setAttr(modelDefinition.updatedAt, _now());
       }
       final changes = getDirty();
-      await _query().whereKey(keyForSaveQuery).builder.update(changes);
+      await _query()
+          .whereKey(keyForSaveQuery)
+          .builder
+          .update(_forWrite(changes));
       _changes = changes;
       syncOriginal();
       await _fire(ModelEvent.updated);
@@ -521,14 +527,14 @@ abstract base class Model implements JsonSerializable, Responsable {
       final values = Map<String, Object?>.of(_attributes);
       if (modelDefinition.keyType == .autoInt) {
         final id = await _query().builder.insertGetId(
-          values,
+          _forWrite(values),
           idColumn: modelDefinition.primaryKey,
         );
         if (id != null) {
           _writableAttributes[modelDefinition.primaryKey] = id;
         }
       } else {
-        await _query().builder.insert(values);
+        await _query().builder.insert(_forWrite(values));
       }
       exists = true;
       wasRecentlyCreated = true;
@@ -583,7 +589,7 @@ abstract base class Model implements JsonSerializable, Responsable {
           .withTrashed()
           .whereKey(keyForSaveQuery)
           .builder
-          .update(written);
+          .update(_forWrite(written));
       _original = {..._original, ...written};
     } else {
       await _query().whereKey(keyForSaveQuery).builder.delete();
@@ -718,12 +724,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         ? a == b
         : a.toLowerCase() == b.toLowerCase();
     bool namesKey(String name) {
-      var target = name.trim();
-      final arrow = target.indexOf('->');
-      if (arrow >= 0) {
-        target = target.substring(0, arrow).trim();
-      }
-      final parts = [for (final part in target.split('.')) part.trim()];
+      final parts = columnNameParts(name);
       final table = [
         for (final part in definition.table.split('.')) part.trim(),
       ];
@@ -822,11 +823,17 @@ abstract base class Model implements JsonSerializable, Responsable {
         }
         stamped = true;
       }
-      affected = await _query().whereKey(key).builder.increment(
-        column,
-        amount,
-        {...extraValues, if (stamped) definition.updatedAt: stamp},
-      );
+      affected = await _query()
+          .whereKey(key)
+          .builder
+          .increment(
+            column,
+            amount,
+            _forWrite({
+              ...extraValues,
+              if (stamped) definition.updatedAt: stamp,
+            }),
+          );
     } on Object {
       _attributes = before;
       _attributesShared = false;
@@ -872,12 +879,20 @@ abstract base class Model implements JsonSerializable, Responsable {
       {
         ...given,
         if (modelDefinition.timestamps)
-          modelDefinition.updatedAt:
-              switch (modelDefinition.casts[modelDefinition.updatedAt]) {
-                // As setAttr writes it when the model is saved.
-                final ZonedDateTimeCast cast => cast.set(_now()),
-                _ => _now(),
-              },
+          modelDefinition.updatedAt: switch ((
+            modelDefinition.casts[modelDefinition.updatedAt],
+            modelDefinition.dateFormat,
+          )) {
+            // As setAttr writes it when the model is saved.
+            (final ZonedDateTimeCast cast, null) => cast.set(_now()),
+            (final ZonedDateTimeCast cast, final format?) => setWithDateFormat(
+              cast,
+              _now(),
+              format,
+            ),
+            (_, final format?) => formatPhpDate(_now(), format),
+            _ => _now(),
+          },
       },
     );
     final current = getAttr<num?>(column) ?? 0;
@@ -1344,6 +1359,26 @@ abstract base class Model implements JsonSerializable, Responsable {
   String toString() => '$runtimeType(${modelDefinition.primaryKey}: $key)';
 
   static DateTime _now() => Clock.now().toUtc();
+
+  /// [values] as written to the row: under the model's `dateFormat`, an
+  /// uncast timestamp ([ModelDefinition.createdAt], `updatedAt`,
+  /// `deletedAt`) holding a [DateTime] is written in that format, while the
+  /// model keeps the [DateTime], as a fresh read gives it.
+  Map<String, Object?> _forWrite(Map<String, Object?> values) {
+    final format = modelDefinition.dateFormat;
+    if (format == null) {
+      return values;
+    }
+    return {
+      for (final MapEntry(:key, :value) in values.entries)
+        key:
+            value is DateTime &&
+                modelDefinition.casts[key] == null &&
+                _isTimestamp(key)
+            ? formatPhpDate(value, format)
+            : value,
+    };
+  }
 }
 
 /// Base for "not found" model errors (kept separate from HTTP so it can be
