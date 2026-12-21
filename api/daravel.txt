@@ -2378,6 +2378,7 @@ ctor TransactionCommitted.new(elapsed:) optional Duration = Duration.zero
 ctor TransactionEvent.new const generative
 ctor TransactionEvent.new(0) required String
 ctor TransactionEvent.new(1) required int
+ctor TransactionFailure.new generative
 ctor TransactionRolledBack.new const generative
 ctor TransactionRolledBack.new(0) required String
 ctor TransactionRolledBack.new(depth:) optional int = 1
@@ -3373,6 +3374,7 @@ lib daravel.dart TraceContext
 lib daravel.dart TransactionBeginning
 lib daravel.dart TransactionCommitted
 lib daravel.dart TransactionEvent
+lib daravel.dart TransactionFailure
 lib daravel.dart TransactionRolledBack
 lib daravel.dart TransactionTimeoutException
 lib daravel.dart TranslationLines
@@ -3700,6 +3702,7 @@ lib database.dart StringCast
 lib database.dart SubSelect
 lib database.dart TextColumnConditions
 lib database.dart TransactionEvent
+lib database.dart TransactionFailure
 lib database.dart TransactionTimeoutException
 lib database.dart UnionClause
 lib database.dart UniqueConstraintViolationException
@@ -14750,6 +14753,7 @@ member TransactionCommitted.depth field final int
 member TransactionCommitted.elapsed field final Duration
 member TransactionEvent.connectionName field final String
 member TransactionEvent.depth field final int
+member TransactionFailure.cause abstract getter -> Object
 member TransactionRolledBack.connection field final String
 member TransactionRolledBack.depth field final int
 member TransactionRolledBack.elapsed field final Duration
@@ -16503,6 +16507,7 @@ type TraceContext final class
 type TransactionBeginning final class
 type TransactionCommitted final class
 type TransactionEvent sealed class
+type TransactionFailure abstract interface class implements Exception
 type TransactionRolledBack final class
 type TransactionTimeoutException final class extends TimeoutException
 type TranslationLines abstract interface class

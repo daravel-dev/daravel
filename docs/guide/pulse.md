@@ -188,15 +188,23 @@ wait timeout. A read that uses no such connection (a Redis, memory or
 sync queue, failed jobs kept in memory, a database storage on another
 connection) keeps the five seconds. A queue driver of the application
 (`QueueManager.extend`) is read as one that may use the transaction's
-connection, unless it implements `NonDatabaseQueueDriver`. A read whose error ended the transaction all the same
-(MySQL rolls a whole transaction back on a deadlock, and on a lock wait
-timeout with `innodb_rollback_on_timeout`) is thrown to the application
-as a `PulseTransactionEndedException` (its `connections`, and the read's
-error as its `cause`) instead of shown as the dashboard's fallback, even
-when a storage wrapper swallowed it, so its commit does not seem to
-succeed. Whether the transaction ended is asked of the transaction
-itself (`DB.manager.transactionUsableOn`), never of another query, so
-the application's query listeners do not see it. What a write left out or failed to store is tried again by its timer a few seconds later, with nothing new
+connection, unless it implements `NonDatabaseQueueDriver`. Pulse resolves
+the driver once per size read. If the factory throws, the size is unknown.
+For database storage, queues and failed jobs, Pulse checks the transaction
+on the implementation's own `DatabaseManager` and connection.
+
+If the read ends the transaction (a MySQL deadlock, or a lock wait timeout
+with `innodb_rollback_on_timeout`), Pulse throws
+`PulseTransactionEndedException` even if a storage wrapper swallowed the
+error. The same applies when PostgreSQL refuses the savepoint because an
+earlier statement already aborted the transaction. Pulse checks
+`transactionUsableOn` without issuing a query that listeners would see.
+The exception identifies the affected `connections` and carries the read
+or savepoint error as its `cause`. Let it reach `DB.transaction(attempts: n)`
+to retry a deadlock. If you catch it and return normally, the affected
+level still fails and its `afterCommit` callbacks never run.
+
+What a write left out or failed to store is tried again by its timer a few seconds later, with nothing new
 recorded. On MySQL the first writes of many servers at once insert
 without locking gaps, and a write that still meets a deadlock is tried
 again (five attempts). Nothing is written once the application has

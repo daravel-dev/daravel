@@ -1151,25 +1151,25 @@ void storageTests({String? databaseUrl}) {
           (error, stack, _) => reported.add(error),
         );
         int? status;
+        var committed = false;
         await whileLocked(
           app,
           // Locks the rows in the queue index too, which the count reads.
           ['DELETE FROM jobs'],
           hold: const Duration(seconds: 4),
-          () async {
-            try {
-              await DB.transaction(() async {
-                await DB.statement('SET SESSION innodb_lock_wait_timeout = 1');
-                await DB.table('pulse_orders').insert({'id': 1});
-                status = (await app.handle(
-                  Request.fake(path: '/pulse/api/stats?period=1h'),
-                )).status;
-              });
-            } on Object {
-              // Whether the commit then fails is the application's.
-            }
-          },
+          () => expectLater(
+            DB.transaction(() async {
+              await DB.statement('SET SESSION innodb_lock_wait_timeout = 1');
+              await DB.table('pulse_orders').insert({'id': 1});
+              await DB.manager.afterCommit(() => committed = true);
+              status = (await app.handle(
+                Request.fake(path: '/pulse/api/stats?period=1h'),
+              )).status;
+            }),
+            throwsStateError,
+          ),
         );
+        expect(committed, isFalse);
         // The dashboard did not answer with its fallback.
         expect(status, 500);
         expect(reported, contains(isA<PulseTransactionEndedException>()));
@@ -1232,15 +1232,66 @@ void storageTests({String? databaseUrl}) {
     });
   });
 
+  if ((databaseUrl ?? '').startsWith('postgres')) {
+    test('an already aborted transaction cannot establish the dashboard '
+        'savepoint', () async {
+      final app = await server(fresh: true);
+      await app.run(() async {
+        var committed = false;
+        await expectLater(
+          DB.transaction(() async {
+            await DB.manager.afterCommit(() => committed = true);
+            await expectLater(
+              DB.select('SELECT 1 / 0'),
+              throwsA(isA<QueryException>()),
+            );
+            await expectLater(
+              Pulse.reports(app.container),
+              throwsA(isA<PulseTransactionEndedException>()),
+            );
+          }),
+          throwsStateError,
+        );
+        expect(committed, isFalse);
+      });
+    });
+  }
+
+  if ((databaseUrl ?? '').startsWith('mysql')) {
+    test('a dashboard deadlock retries the whole transaction', () async {
+      final deadlock = QueryException(
+        'mysql',
+        'SELECT ...',
+        const [],
+        const MySQLServerException('Deadlock', 1213),
+      );
+      final app = await server(
+        storage: (_) => _EndsTransaction(swallow: false, failure: deadlock),
+      );
+      await app.run(() async {
+        var attempts = 0;
+        final callbacks = <String>[];
+        await DB.transaction(() async {
+          final attempt = ++attempts;
+          await DB.manager.afterCommit(() => callbacks.add('commit $attempt'));
+          DB.afterRollback(() => callbacks.add('rollback $attempt'));
+          if (attempt == 1) {
+            await Pulse.reports(app.container);
+          }
+        }, attempts: 2);
+        expect(callbacks, ['rollback 1', 'commit 2']);
+      });
+    });
+  }
+
   for (final swallow in [false, true]) {
     test(
       'a read that ended the transaction of the application throws '
       'PulseTransactionEndedException, with what ended it '
       '(${swallow ? 'a storage that swallows the error' : 'its error'})',
       () async {
-        final app = await server(
-          storage: (c) => _EndsTransaction(swallow: swallow),
-        );
+        final storage = _EndsTransaction(swallow: swallow);
+        final app = await server(storage: (_) => storage);
         expect(await get(app, '/api/users/1'), 200);
         await app.run(() async {
           final schema = await Schema.builder();
@@ -1248,26 +1299,43 @@ void storageTests({String? databaseUrl}) {
           await schema.create('pulse_probe', (table) => table.id());
           addTearDown(() => app.run(() => schema.dropIfExists('pulse_probe')));
           var committed = false;
-          await expectLater(
-            DB.transaction(() async {
+          try {
+            await DB.transaction(() async {
               await DB.table('pulse_probe').insert({'id': 1});
-              await Pulse.reports(app.container);
               await DB.manager.afterCommit(() => committed = true);
-            }),
-            throwsA(
-              isA<PulseTransactionEndedException>()
-                  .having((e) => e.connections, 'connections', [
-                    DB.manager.config.defaultConnection,
-                  ])
-                  .having((e) => e.cause, 'cause', isNotNull),
-            ),
-          );
+              await Pulse.reports(app.container);
+            });
+            fail('the read should have ended the transaction');
+          } on PulseTransactionEndedException catch (error, stack) {
+            expect(error.connections, [DB.manager.config.defaultConnection]);
+            if (!swallow) {
+              expect(error.cause, same(storage.failure));
+              expect(stack.toString(), contains('_EndsTransaction.reports'));
+            }
+          }
           expect(committed, isFalse);
           expect(await DB.table('pulse_probe').count(), 0);
         });
       },
     );
   }
+
+  test('a failing queue factory is resolved only once per size read', () async {
+    final app = await server(env: {'QUEUE_CONNECTION': 'flaky'});
+    final queues = app.container.make<QueueManager>();
+    var calls = 0;
+    queues.extend('flaky', () {
+      if (++calls == 1) {
+        throw StateError('unavailable');
+      }
+      return DatabaseQueue(app.container.make<DatabaseManager>());
+    });
+    await app.run(() async {
+      final data = await DB.transaction(() => stats(app));
+      expect((data['queues']! as List).single, containsPair('size', null));
+      expect(calls, 1);
+    });
+  });
 
   test("a queue read that does not use the transaction's connection keeps "
       "the dashboard's deadline, inside a transaction too", () async {
@@ -1859,7 +1927,12 @@ final class _HungWrite implements PulseStorage {
 /// A storage whose read ends the application's transaction (as MySQL does
 /// on a deadlock), then fails or, with [swallow], answers nothing.
 final class _EndsTransaction implements PulseStorage {
-  _EndsTransaction({required this.swallow});
+  _EndsTransaction({required this.swallow, Object? failure})
+    : failure =
+          failure ??
+          StateError('deadlock: the server rolled the transaction back');
+
+  final Object failure;
 
   final bool swallow;
 
@@ -1872,7 +1945,7 @@ final class _EndsTransaction implements PulseStorage {
     if (swallow) {
       return const [];
     }
-    throw StateError('deadlock: the server rolled the transaction back');
+    throw failure;
   }
 }
 

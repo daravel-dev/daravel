@@ -1,4 +1,4 @@
-<!-- source: pulse.md sha256:f2bee1ca27bc -->
+<!-- source: pulse.md sha256:b2473a9e0c23 -->
 # Pulse
 
 `daravel_pulse` menyajikan sebuah dashboard, dari aplikasi Anda, tentang apa
@@ -195,15 +195,26 @@ tidak memakai koneksi seperti itu (antrean Redis, memory, atau sync, job
 gagal yang disimpan di memory, storage database di koneksi lain) tetap
 mendapat lima detik. Driver antrean milik aplikasi (`QueueManager.extend`)
 dibaca sebagai driver yang mungkin memakai koneksi transaksi itu, kecuali
-ia mengimplementasikan `NonDatabaseQueueDriver`. Bacaan yang error-nya tetap mengakhiri transaksi itu (MySQL
-me-rollback seluruh transaksi saat deadlock, dan saat lock wait timeout
-dengan `innodb_rollback_on_timeout`) dilempar ke aplikasi sebagai
-`PulseTransactionEndedException` (dengan `connections`-nya, dan error
-bacaan sebagai `cause`-nya), bukan ditampilkan sebagai fallback dashboard,
-walaupun pembungkus storage menelannya, sehingga commit-nya tidak tampak
-berhasil. Apakah transaksi sudah berakhir ditanyakan ke transaksi itu
-sendiri (`DB.manager.transactionUsableOn`), tidak pernah lewat query
-lain, sehingga listener query aplikasi tidak melihatnya. Apa yang
+ia mengimplementasikan `NonDatabaseQueueDriver`. Pulse me-resolve driver
+sekali setiap kali membaca ukuran antrean. Jika factory melempar exception,
+ukuran antrean tidak diketahui. Untuk storage database, antrean database,
+dan job gagal yang tersimpan di database, Pulse memeriksa transaksi pada
+`DatabaseManager` dan koneksi milik masing-masing implementasi.
+
+Jika bacaan mengakhiri transaksi (deadlock di MySQL atau lock wait timeout
+dengan `innodb_rollback_on_timeout`), Pulse melempar
+`PulseTransactionEndedException` sekalipun pembungkus storage menelan
+error tersebut. Hal yang sama berlaku saat PostgreSQL menolak savepoint
+karena statement sebelumnya sudah membatalkan transaksi. Pulse memeriksa
+`transactionUsableOn` tanpa menjalankan query yang terlihat oleh listener.
+Exception ini menyebutkan koneksi yang terdampak dalam `connections` dan
+menyimpan error bacaan atau savepoint dalam `cause`. Biarkan exception
+mencapai `DB.transaction(attempts: n)` agar transaksi dapat diulang saat
+terjadi deadlock. Jika Anda menangkapnya lalu kembali secara normal,
+level yang terdampak tetap gagal dan callback `afterCommit`-nya tidak
+pernah berjalan.
+
+Apa yang
 ditinggalkan atau gagal disimpan sebuah tulisan dicoba lagi oleh timer-nya
 beberapa detik kemudian, walau tidak ada catatan baru. Di MySQL, tulisan
 pertama banyak server sekaligus menyisipkan tanpa mengunci gap, dan

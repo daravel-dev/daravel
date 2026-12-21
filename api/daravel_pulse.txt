@@ -187,5 +187,5 @@ type PulseMiddleware final class implements Middleware
 type PulseRecorder final class
 type PulseSnapshot abstract final class
 type PulseStorage abstract interface class
-type PulseTransactionEndedException final class implements Exception
+type PulseTransactionEndedException final class implements TransactionFailure
 type QueryTally final class

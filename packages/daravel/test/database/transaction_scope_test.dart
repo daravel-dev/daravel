@@ -109,6 +109,82 @@ void main() {
     expect((await db.table('items').get()).map((r) => r['name']), ['kept']);
   });
 
+  for (final nested in [false, true]) {
+    test('a closed ${nested ? 'savepoint' : 'transaction'} rolls back even '
+        'when its body catches the child error', () async {
+      final callbacks = <String>[];
+      var attempts = 0;
+      final child = nested ? 'daravel_sp_3' : 'daravel_sp_2';
+      final busy = SqliteException(extendedResultCode: 5, message: 'busy');
+
+      Future<void> level() async {
+        attempts++;
+        await db.table('items').insert({'name': 'discard'});
+        await db.afterCommit(() => callbacks.add('commit'));
+        db.afterRollback(() => callbacks.add('rollback'));
+        await expectLater(
+          db.transaction(() async {
+            // Lose only the child. SQLite would still accept a RELEASE
+            // or COMMIT for the level that caught its error.
+            await db.statement('RELEASE SAVEPOINT $child');
+            throw busy;
+          }),
+          throwsA(same(busy)),
+        );
+        expect(db.transactionUsableOn(), isFalse);
+      }
+
+      Future<void> check() => expectLater(
+        db.transaction(level, attempts: 2),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'failed rollback',
+            contains(child),
+          ),
+        ),
+      );
+
+      if (nested) {
+        await db.transaction(() async {
+          await db.table('items').insert({'name': 'keep'});
+          await check();
+          expect(db.transactionUsableOn(), isTrue);
+        });
+      } else {
+        await check();
+      }
+      expect(attempts, 1, reason: 'the retryable child error was caught');
+      expect(callbacks, ['rollback']);
+      expect((await db.table('items').get()).map((row) => row['name']), [
+        if (nested) 'keep',
+      ]);
+    });
+  }
+
+  test('a refused PostgreSQL SAVEPOINT leaves no usable parent', () async {
+    final driver = _AbortedTransaction();
+    final pg = DatabaseManager(
+      db.config,
+      drivers: {'sqlite': (_, _) => driver},
+    );
+    addTearDown(pg.closeAll);
+    final callbacks = <String>[];
+    await expectLater(
+      pg.transaction(() async {
+        await pg.afterCommit(() => callbacks.add('commit'));
+        pg.afterRollback(() => callbacks.add('rollback'));
+        await expectLater(
+          pg.transaction(() async => fail('savepoint was never established')),
+          throwsA(same(driver.failure)),
+        );
+        expect(pg.transactionUsableOn(), isFalse);
+      }),
+      throwsStateError,
+    );
+    expect(callbacks, ['rollback']);
+  });
+
   group('transactionUsableOn', () {
     test('is false outside a transaction and true inside one, on its own '
         'connection only', () async {
@@ -149,8 +225,7 @@ void main() {
           after = db.transactionUsableOn();
           queried = List.of(seen);
         }),
-        // The commit finds no transaction: the database ended it.
-        throwsA(isA<SqliteException>()),
+        throwsStateError,
       );
       expect(before, isTrue);
       expect(after, isFalse);
@@ -202,4 +277,31 @@ void main() {
       });
     });
   });
+}
+
+/// PostgreSQL refuses even SAVEPOINT after a statement failed.
+final class _AbortedTransaction implements DatabaseDriver {
+  final failure = StateError('transaction aborted');
+
+  @override
+  SqlDialect get dialect => SqlDialect.postgres;
+  @override
+  String get name => 'main';
+  @override
+  bool get isConnected => true;
+  @override
+  Future<void> connect() async {}
+  @override
+  Future<void> close() async {}
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      body(this);
+  @override
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) async {
+    expect(sql, startsWith('SAVEPOINT '));
+    throw failure;
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

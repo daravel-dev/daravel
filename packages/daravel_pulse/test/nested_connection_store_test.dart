@@ -4,10 +4,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_pulse/daravel_pulse.dart';
 import 'package:test/test.dart';
 
-/// A write of the database storage on a connection whose transaction is
-/// around one on another connection would wait behind it for ever (SQLite
-/// queues a second transaction of its connection): it is refused instead,
-/// as inside a transaction on that connection itself.
+/// Pulse reads and writes with nested transactions and separate managers.
 void main() {
   late Directory dir;
   late DatabaseManager db;
@@ -31,6 +28,62 @@ void main() {
   tearDown(() async {
     await db.closeAll();
     await dir.delete(recursive: true);
+  });
+
+  test('a retryable query wrapped by Pulse retries the transaction', () async {
+    final second = db.forConnection(
+      'main',
+      ConnectionConfig(
+        driver: 'sqlite',
+        database: db.config.connections['main']!.database,
+        options: {'busy_timeout': 0},
+      ),
+    );
+    addTearDown(second.closeAll);
+    await second.connection();
+    var attempts = 0;
+    await db.transaction(() async {
+      if (++attempts == 1) {
+        await db.transaction(() async {
+          // The first connection holds SQLite's write lock. Use the
+          // second to get a real retryable error, then lose the savepoint
+          // as on a MySQL deadlock.
+          try {
+            await second.statement('CREATE TABLE busy (id INTEGER)');
+            fail('expected SQLITE_BUSY');
+          } on QueryException catch (error) {
+            await db.statement('ROLLBACK');
+            throw PulseTransactionEndedException(['main'], error);
+          }
+        });
+      }
+    }, attempts: 2);
+    expect(attempts, 2);
+  });
+
+  test('a storage on a separate manager waits for its transaction past '
+      'the dashboard deadline', () async {
+    final own = db.forConnection('main', db.config.connections['main']!);
+    addTearDown(own.closeAll);
+    final container = Container()
+      ..instance(db)
+      ..instance(PulseRecorder(worker: 'test'))
+      ..instance<PulseStorage>(DatabasePulseStorage(own));
+    await own.transaction(() async {
+      var released = false;
+      // The dashboard waits up to two seconds for its write. Keep its
+      // read queued behind a sibling past the next five seconds too.
+      final sibling = own.transaction(() async {
+        await Future<void>.delayed(const Duration(seconds: 8));
+        released = true;
+      });
+      await Pulse.reports(container);
+      final waited = released;
+      await sibling;
+      expect(waited, isTrue);
+    });
+    // The detached write can finish now.
+    await own.transaction(() async {});
   });
 
   test('a store on A inside a transaction on B, itself inside one on A, '

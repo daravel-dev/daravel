@@ -919,7 +919,12 @@ cannot, so two rules keep it safe:
 
 - Nested transactions started together (`Future.wait([DB.transaction(...),
   DB.transaction(...)])`) run one after the other, because savepoints on a
-  connection form a stack. One failing rolls back only its own work.
+  connection form a stack. A failed callback normally rolls back only
+  its own work. If the rollback to its savepoint fails, or PostgreSQL
+  refuses to create the savepoint, the enclosing level also fails.
+  Even if you catch the error and return normally, that level attempts
+  rollback, runs its rollback callbacks, skips `afterCommit` and throws
+  a `StateError`.
 - A query that runs after its transaction has finished (a missing `await`)
   throws a `StateError` instead of running outside the transaction.
   `await` every query inside `DB.transaction`; `dartisan lint`
@@ -1330,7 +1335,8 @@ await DB.transaction(() async {
 ```
 
 Deadlocks and serialization failures (and SQLite's busy and locked
-errors) run the whole callback again. Between
+errors) run the whole callback again. When an exception implements
+`TransactionFailure`, Daravel checks its `cause` for these errors. Between
 attempts it waits a random 2 to 250 ms, holding no connection, so isolates that
 collided do not collide again. A frozen test clock retries at once.
 

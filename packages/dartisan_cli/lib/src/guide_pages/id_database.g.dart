@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:6dac368b43ea -->
+    r"""<!-- source: database.md sha256:a4f5fc5844be -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -954,7 +954,12 @@ yang tidak bisa dilakukan PHP, jadi dua aturan menjaganya tetap aman:
 
 - Transaksi bersarang yang dimulai bersamaan (`Future.wait([DB.transaction(...),
   DB.transaction(...)])`) berjalan satu per satu, karena savepoint di sebuah
-  koneksi membentuk stack. Yang gagal hanya me-rollback pekerjaannya sendiri.
+  koneksi membentuk stack. Biasanya, jika callback gagal, hanya pekerjaannya
+  sendiri yang di-rollback. Jika rollback ke savepoint gagal atau PostgreSQL
+  menolak pembuatan savepoint, level yang membungkusnya juga gagal.
+  Sekalipun Anda menangkap error lalu kembali secara normal, level itu
+  mencoba melakukan rollback, menjalankan callback rollback, melewati
+  `afterCommit`, dan melempar `StateError`.
 - Query yang berjalan setelah transaksinya selesai (`await` yang
   terlupakan) melempar `StateError` alih-alih berjalan di luar transaksi.
   `await` setiap query di dalam `DB.transaction`; `dartisan lint`
@@ -1380,7 +1385,9 @@ await DB.transaction(() async {
 ```
 
 Deadlock dan kegagalan serialisasi (juga error busy dan locked di SQLite)
-menjalankan seluruh callback lagi. Di antara
+menjalankan seluruh callback lagi. Jika exception mengimplementasikan
+`TransactionFailure`, Daravel memeriksa apakah `cause`-nya termasuk salah
+satu error tersebut. Di antara
 percobaan ada jeda acak 2 sampai 250 ms tanpa memegang koneksi, sehingga isolate
 yang bertabrakan tidak bertabrakan lagi. Clock test yang dibekukan langsung
 mengulang.
