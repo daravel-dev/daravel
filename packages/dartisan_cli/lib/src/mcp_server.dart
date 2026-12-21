@@ -29,7 +29,8 @@ const List<String> mcpProtocolVersions = [
 /// `security:audit --target` (it audits `APP_URL`), `doctor --token` (a
 /// secret: the command reads `DOCTOR_LIVE_TOKEN` from `.env`), and an
 /// `--output` of
-/// `openapi:generate` or `security:audit`, or `route:diff --laravel-json`,
+/// `openapi:generate`, `route:explain` or `security:audit`, or
+/// `route:diff --laravel-json`,
 /// outside the project directory.
 const Set<String> mcpOfferedCommands = {
   'about',
@@ -37,6 +38,7 @@ const Set<String> mcpOfferedCommands = {
   'list',
   'help',
   'route:list',
+  'route:explain',
   'route:diff',
   'model:show',
   'db:show',
@@ -207,6 +209,14 @@ const Map<String, Map<String, McpArgumentUse>> mcpArgumentUses = {
     'name': .value,
     'json': .value,
     'channels': .value,
+    mcpPositional: .value,
+  },
+  // A method and a path (or URL), not a file; a host name.
+  'route:explain': {
+    'host': .value,
+    'json': .value,
+    // The report, written instead of printed.
+    'output': .writesPath,
     mcpPositional: .value,
   },
   'route:diff': {
