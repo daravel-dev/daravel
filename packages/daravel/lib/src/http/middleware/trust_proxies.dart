@@ -365,7 +365,10 @@ final class TrustProxiesMiddleware implements Middleware {
         var hidden = false;
         for (final hop in [...forwarded, peer]) {
           final ip = _withoutPort(hop);
-          if (InternetAddress.tryParse(ip) == null) {
+          // A zone (`fe80::1%eth0`) is not an address to PHP's
+          // FILTER_VALIDATE_IP, whereas dart:io takes one when this host
+          // has that interface: refused whatever the host has.
+          if (ip.contains('%') || InternetAddress.tryParse(ip) == null) {
             if (ip.isNotEmpty) {
               hidden = true;
               firstTrusted = null;

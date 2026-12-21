@@ -100,6 +100,10 @@ void main() {
         '1.2.3.4:80:90',
         '.1.2.3.4:80',
         'fe80::1%eth0',
+        // Zones of interfaces every host has: dart:io parses those.
+        'fe80::1%lo',
+        'fe80::1%lo0',
+        'fe80::1%1',
         '01.2.3.4',
         '1.2.3.4 :80',
       ]) {
