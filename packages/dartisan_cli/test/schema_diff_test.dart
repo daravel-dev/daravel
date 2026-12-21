@@ -1676,6 +1676,14 @@ void main() {
       (await readSchema(admin, tables: {'diff_grants'}))['diff_grants'],
       hasLength(3),
     );
+    // Any table name, also one that is no plain identifier.
+    await admin.statement('DROP TABLE IF EXISTS "diff-grants"');
+    await admin.statement('CREATE TABLE "diff-grants" (id integer)');
+    addTearDown(() => admin.statement('DROP TABLE IF EXISTS "diff-grants"'));
+    expect(
+      (await readSchema(admin, tables: {'diff-grants'}))['diff-grants'],
+      hasLength(1),
+    );
     await expectLater(
       readSchema(limited, tables: {'diff_grants'}),
       throwsA(

@@ -112,10 +112,14 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
     // granted: a column it cannot see would never differ. pg_attribute
     // lists them all to every role.
     for (final MapEntry(key: table, value: seen) in columns.entries) {
+      // By its name in the schema information_schema read, any name.
       final rows = await db.select(
-        'SELECT count(*) AS n FROM pg_attribute WHERE attrelid = '
-        '?::regclass AND attnum > 0 AND NOT attisdropped',
-        [schema.grammar.wrap(table)],
+        'SELECT count(*) AS n FROM pg_attribute a '
+        'JOIN pg_class c ON c.oid = a.attrelid '
+        'JOIN pg_namespace n ON n.oid = c.relnamespace '
+        'WHERE n.nspname = current_schema() AND c.relname = ? '
+        'AND a.attnum > 0 AND NOT a.attisdropped',
+        [table],
       );
       final all = int.parse('${rows.single['n']}');
       if (all != seen.length) {
