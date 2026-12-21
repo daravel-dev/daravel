@@ -414,6 +414,20 @@ ReleasePlan _plan(
       '| `$target` | $text |\n',
     );
   }
+  // Refuse mismatched sections before removing any fragments or writing files.
+  final english = writes[_releases];
+  final translation = writes[_releasesId];
+  if (english != null && translation != null) {
+    try {
+      writes[_releasesId] = stampedTranslation(
+        'releases.md',
+        english,
+        translation,
+      );
+    } on StateError catch (error) {
+      problems.add('$_releasesId: ${error.message}');
+    }
+  }
   return plan(
     current: current,
     target: target,
@@ -569,8 +583,6 @@ int release(
       written.add(path);
       File('$root/$path').writeAsStringSync(text);
     }
-    // The table is in both languages, so the translation is current again.
-    stampTranslation(Directory('$root/docs/guide'), 'id/releases.md');
   } on Object catch (e) {
     errors.writeln(
       'The release stopped half-way: $e\n'

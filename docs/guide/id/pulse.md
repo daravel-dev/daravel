@@ -1,4 +1,5 @@
-<!-- source: pulse.md sha256:542506f6e46b -->
+<!-- source: pulse.md -->
+<!-- sha256:faf723c41c8a -->
 # Pulse
 
 `daravel_pulse` menyajikan sebuah dashboard, dari aplikasi Anda, tentang apa
@@ -32,6 +33,7 @@ Dashboard ada di `/pulse` (`PULSE_PATH`, atau `withPulse(path:
 1 jam, 6 jam, atau 24 jam terakhir.
 
 ## Siapa yang boleh melihat
+<!-- sha256:17d8d67b5e31 -->
 
 Seperti di Laravel Pulse, dashboard hanya terbuka di `APP_ENV=local`. Di
 tempat lain (termasuk `testing`), gate `viewPulse` yang memutuskan, untuk
@@ -69,6 +71,7 @@ tak satu kartu pun terisi. Karena itu request htmx untuk halaman ini
 utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 
 ## Yang ditampilkan
+<!-- sha256:8cb778f6632b -->
 
 - **Request.** Jumlah, server error (5xx), request lambat, dan waktu
   rata-rata, dengan grafik sepanjang periode. Polling dashboard sendiri
@@ -103,6 +106,7 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
   fan-out. Disembunyikan bila tidak ada isolate yang melayani client Pusher.
 
 ## Pengaturan
+<!-- sha256:36d97e5bca33 -->
 
 | Key | Default | Arti |
 |---|---|---|
@@ -124,6 +128,7 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 Key threshold sama dengan Laravel Pulse, jadi satu `.env` melayani keduanya.
 
 ## Cara kerjanya
+<!-- sha256:78bd8bb72d70 -->
 
 Setiap isolate menyimpan sebuah `PulseRecorder`: jumlah request per menit,
 serta request lambat, query lambat, exception, dan job dalam bucket sepuluh
@@ -140,6 +145,7 @@ dan dua server di belakang load balancer masing-masing menampilkan datanya
 sendiri.
 
 ### Semua server, lintas restart
+<!-- sha256:c1c8571a2e3c -->
 
 Dengan `PULSE_STORAGE_DRIVER=database` data disimpan di database, sehingga
 dashboard server mana pun menampilkan semua server dan restart tetap

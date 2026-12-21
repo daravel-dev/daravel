@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/background.md`.
-const String pageIdBackground =
-    r'''<!-- source: background.md sha256:f760c32d7e09 -->
-# Cache, event, queue, dan penjadwalan
+const String pageIdBackground = r'''# Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
 ```dart

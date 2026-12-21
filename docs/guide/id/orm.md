@@ -1,4 +1,5 @@
-<!-- source: orm.md sha256:2e035770534f -->
+<!-- source: orm.md -->
+<!-- sha256:2258e83b4400 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -7,6 +8,7 @@ relasinya; [Database](database.md) menunjukkan model lengkap dan query
 builder-nya.
 
 ## Definisi
+<!-- sha256:13218ce84e62 -->
 
 ```dart
 final class User extends Model {
@@ -48,6 +50,7 @@ Laravel yang disimpan di kolom polimorfik, `App\Models\User` secara
 default).
 
 ### Kolom generated
+<!-- sha256:82db49d89d2f -->
 
 `generated:` menyebut kolom yang dihitung database (`virtualAs` dan
 `storedAs` di migration, lihat
@@ -85,6 +88,7 @@ ditulis, juga bila ditulis dengan tabelnya (`people.full_name`) atau path
 JSON (`meta->x`). Query builder (`DB.table`) tidak mengenal daftar ini.
 
 ## Atribut
+<!-- sha256:801c63306f32 -->
 
 Cast: `Cast.integer`, `decimal`, `boolean`, `string`, `dateTime`, `date`,
 `json`, `Cast.enumeration(MyEnum.values)`, dan `Cast.custom(...)`.
@@ -139,6 +143,7 @@ model berbagi map-nya dengan map tersebut dan baru menyalinnya saat penulisan
 berikutnya.
 
 ### Serialisasi
+<!-- sha256:77b0c8fe51e9 -->
 
 `hidden:` dan `visible:` menentukan apa yang ditulis `toJson`, seperti
 `$hidden` dan `$visible`, dan `appends:` menambahkan accessor ke dalamnya.
@@ -169,6 +174,7 @@ masuk ke JSON sebagai teks PDO (`2024-01-02 10:20:30`); `created_at`,
 `updated_at`, `deleted_at`, dan kolom yang di-cast memakai ISO-8601.
 
 ## Registry model
+<!-- sha256:4da0d9781962 -->
 
 `bootstrap/models.dart` mencantumkan model aplikasi, seperti registry lain
 mencantumkan migrasi dan job (Daravel tidak menemukan apa pun lewat
@@ -196,6 +202,7 @@ Proyek yang dibuat sebelum 1.3 bisa menambahkan file ini secara manual
 `.withModels(models)`; sampai saat itu, semua hal lain tetap berjalan.
 
 ## Relasi
+<!-- sha256:8632d6f550df -->
 
 `HasOne`, `HasMany`, `BelongsTo`, `BelongsToMany` (dengan `withPivot` dan
 `withTimestamps`), `HasManyThrough`, `HasOneThrough`, serta relasi
@@ -267,6 +274,7 @@ for (final post in posts) {
 menjalankan query, jadi `preventLazyLoading` berlaku seperti sebelumnya.
 
 ### Eager loading kolom tertentu
+<!-- sha256:08eaa4e1a379 -->
 
 Seperti di Laravel, `relation:column,column` hanya membaca kolom-kolom itu
 dari sebuah relasi, di kedalaman berapa pun, dan juga sebagai key map di
@@ -290,6 +298,7 @@ perantara dari `HasManyThrough` tetap dipilih, dan kolom-kolomnya diberi
 nama tabel, sehingga `id` tidak pernah ambigu.
 
 ### Limit per parent
+<!-- sha256:496688191650 -->
 
 `limit` atau `offset` di dalam constraint eager load berlaku untuk setiap
 parent, seperti limit di Laravel 11: contoh di atas memuat lima komentar
@@ -355,6 +364,7 @@ diperiksa ulang; eager load di dalam transaksi membacanya lewat koneksi
 transaksi itu.
 
 ### Query keberadaan bersarang
+<!-- sha256:c56804b21d36 -->
 
 `whereHas`, `orWhereHas`, `has`, `whereDoesntHave`, `orWhereDoesntHave`,
 `doesntHave`, dan `withWhereHas` menerima relasi bersarang, sedalam apa pun.
@@ -402,6 +412,7 @@ yang mengikuti user) juga bisa: tabel di dalamnya mendapat alias, seperti
 membandingkan child dengan parent di luarnya, bukan dengan dirinya sendiri.
 
 ### Jalur relasi bertipe
+<!-- sha256:14a31c1779e9 -->
 
 `dartisan model:sync` menulis record `rels` ke setiap model
 (`User.rels.posts`, sebuah `RelationToken<User, Post>`) dan, sesudah kelasnya,
@@ -450,6 +461,7 @@ jalur yang disusun saat runtime.
   tipe nilainya: `where(User.cols.age, 'abc')` tetap lolos kompilasi.
 
 ### Agregat relasi
+<!-- sha256:e17df274f0f2 -->
 
 `withCount`, `withSum`, `withAvg`, `withMin`, `withMax`, dan `withExists`
 menambahkan satu kolom per relasi, dengan nama seperti di Laravel
@@ -475,6 +487,7 @@ adanya dari driver: angka di SQLite, string untuk hasil `DECIMAL`/`numeric`
 di MySQL dan PostgreSQL, sama seperti PDO di Laravel.
 
 ### Tambahan untuk relasi
+<!-- sha256:b78000a5390d -->
 
 ```dart
 BelongsTo<User>(() => User.definition, foreignKey: 'user_id').withDefault();
@@ -510,6 +523,7 @@ primary key.
 baris yang tidak satu pun kolomnya cocok.
 
 ## Relasi polimorfik
+<!-- sha256:3b9678ec66c2 -->
 
 Relasi polimorfik memungkinkan satu tabel dimiliki beberapa model: komentar
 pada post dan video, gambar dari user dan produk, tag yang dipakai bersama
@@ -587,6 +601,7 @@ harus dicantumkan di `types:` atau di morph map. Karena alasan yang sama,
 Laravel membaca tipe yang berbeda-beda dari tabelnya.
 
 ## Scope, soft delete, dan event
+<!-- sha256:3bc151aa2afc -->
 
 - Local scope (`scopes:`) dipanggil dengan `query.scope('published')`;
   `globalScopes:` dan `namedGlobalScopes:` berlaku untuk setiap query.
@@ -726,6 +741,7 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   menjalankan guard. Laravel tidak punya padanannya.
 
 ## Padanan Laravel
+<!-- sha256:80a6eabff9ff -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

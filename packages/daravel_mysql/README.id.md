@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:b91799e46cca -->
+<!-- source: README.md -->
+<!-- sha256:4089201b0cc3 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_mysql
@@ -53,6 +54,7 @@ DB_TIMEZONE=               # zona waktu session: kosong berarti UTC (+00:00), SY
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/database.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:25b3598db3ce -->
 
 MIT. Client wire di `lib/src/wire/` berasal dari mysql_dart (MIT) dan
 zim32/mysql.dart (BSD): lihat

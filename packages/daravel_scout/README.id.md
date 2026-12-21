@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:6306a30b972f -->
+<!-- source: README.md -->
+<!-- sha256:ea42c2a34029 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_scout
@@ -23,6 +24,7 @@ final posts = await Scout.search(Post.definition, 'laravel').take(10).get();
 Lihat [panduannya](https://daravel.dev/id/scout.html).
 
 ## Rerank
+<!-- sha256:eb8a16659cfd -->
 
 `hybrid(rerank: true)` mengurutkan 1 000 model hasil fusion pertama berdasarkan
 cosine similarity terhadap vector query, dihitung di Dart dengan `Float32x4`

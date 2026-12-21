@@ -1,4 +1,5 @@
-<!-- source: background.md sha256:f760c32d7e09 -->
+<!-- source: background.md -->
+<!-- sha256:c5bf5cb3fd47 -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -15,6 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
+<!-- sha256:1f622333243c -->
 
 Store: `memory` (per isolate, LRU), `process` (dibagi semua isolate server
 melalui coordinator), `file`, dan `database` (tabel `cache` dari Laravel).
@@ -123,12 +125,14 @@ id token yang dicabut) dihapus oleh `dartisan cache:prune-expired [store]`
 file store paling sering sekali per jam.
 
 ## Event
+<!-- sha256:602a793b9738 -->
 
 `Event.listen<OrderShipped>((event) async {...})` atau kelas listener di
 `bootstrap/listeners.dart`. `Event.dispatchAfterCommit` menunggu transaksi
 yang sedang berjalan. Listener yang di-queue berjalan melalui queue.
 
 ## Queue
+<!-- sha256:8ad7962f93e8 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#job -->
 ```dart
@@ -165,6 +169,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
+<!-- sha256:5c3af321f643 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -378,6 +383,7 @@ Horizon):
   burst yang panjang, dan job tidak bisa debounced sekaligus unique.
 
 ### Memangkas job gagal dan batch
+<!-- sha256:3a9d378141a4 -->
 
 `failed_jobs` dan `job_batches` milik Laravel terus bertambah sampai ada
 yang menghapus baris lamanya. Seperti di Laravel, dua command melakukannya,
@@ -420,6 +426,7 @@ tabel yang besar tidak terkunci selama seluruh proses. Dari kode:
 `App.make<QueueManager>().processor.failedJobs.prune(const Duration(hours: 24))`.
 
 ## Concurrency
+<!-- sha256:d2d408151fb5 -->
 
 `Concurrency.run` menjalankan beberapa task sekaligus di pool worker isolate yang
 sudah hangat, lalu mengembalikan hasilnya sesuai urutan. Ini adalah facade
@@ -471,6 +478,7 @@ dan `Concurrency.fake((fake) async { … })` juga menghitungnya dengan
 `assertRanCount` dan `assertDeferredCount`.
 
 ### Hasil biner
+<!-- sha256:23b4a79128d5 -->
 
 `Concurrency.runBytes` adalah `run` untuk task yang mengembalikan `Uint8List`:
 PDF, CSV, gambar, atau body terkompresi. Hasil berukuran 32 KB atau lebih kembali
@@ -492,6 +500,7 @@ hanya bisa diterima sekali, jadi pesan yang dikirim ke banyak port tetap berupa
 `String`.
 
 ## Context
+<!-- sha256:9a30c6a4e5d3 -->
 
 `Context` dari Laravel 11 menyimpan data tentang request, job, atau command
 yang sedang berjalan. Entri yang terlihat ditambahkan ke setiap record log,
@@ -514,6 +523,7 @@ disimpan di payload job (tabel `jobs`), jadi jangan taruh secret sungguhan
 di sana.
 
 ## Penjadwalan
+<!-- sha256:15d1bd4491eb -->
 
 `routes/console.dart` mendeklarasikan jadwal:
 
@@ -583,6 +593,7 @@ melempar exception saat boot, dan `dartisan lint` melaporkannya
 (`invalid_timezone`).
 
 ## Padanan Laravel
+<!-- sha256:741e10d4283f -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

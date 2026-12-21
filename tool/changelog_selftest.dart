@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'changelog.dart';
 import 'changelog_check.dart';
+import 'docs/i18n.dart';
 import 'release.dart';
 
 /// Tests of tool/changelog.dart and tool/release.dart, run in CI:
@@ -3238,6 +3239,14 @@ void _releaseChecks(void Function(String, Object?, Object?) check) {
     'docs/guide/releases.md has no release table',
   );
   refusedUntouched(
+    'a release translation with a different structure',
+    (root) => file(
+      root,
+      'docs/guide/id/releases.md',
+    ).writeAsStringSync('## Extra heading\n', mode: FileMode.append),
+    'headings or code blocks differ from releases.md',
+  );
+  refusedUntouched(
     'a bug report template without the version',
     (root) => file(
       root,
@@ -3553,9 +3562,18 @@ void _releaseChecks(void Function(String, Object?, Object?) check) {
         read('docs/guide/releases.md').contains('| `1.0.1` | A patch |\n'),
         read('docs/guide/id/releases.md')
             .contains('| `1.0.1` | Sebuah patch |\n'),
-        read('docs/guide/id/releases.md').contains('sha256:000000000000'),
       ],
-      [true, true, true, true, true, true, true, true, true, false],
+      [true, true, true, true, true, true, true, true, true],
+    );
+    final translated = read('docs/guide/id/releases.md');
+    check(
+      'release: the Indonesian page is stamped for the new table',
+      translated,
+      stampedTranslation(
+        'releases.md',
+        read('docs/guide/releases.md'),
+        translated,
+      ),
     );
     final status = _git(root, ['status', '--porcelain', '--', 'changelog.d']);
     check(
@@ -3768,7 +3786,7 @@ Directory _workspace({Map<String, String> replace = const {}}) {
         '# Releases\n\n| Version | Summary |\n| --- | --- |\n'
         '| `1.0.0` | First |\n',
     'docs/guide/id/releases.md':
-        '<!-- source: releases.md sha256:000000000000 -->\n# Rilis\n\n'
+        '<!-- source: releases.md -->\n<!-- sha256:000000000000 -->\n# Rilis\n\n'
         '| Versi | Ringkasan |\n| --- | --- |\n| `1.0.0` | Pertama |\n',
   };
   for (final MapEntry(key: path, value: text) in {

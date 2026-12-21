@@ -1,7 +1,9 @@
-<!-- source: configuration.md sha256:c7f67e65bceb -->
+<!-- source: configuration.md -->
+<!-- sha256:463a8fcb3ab3 -->
 # Konfigurasi
 
 ## File environment
+<!-- sha256:a6b4338b8157 -->
 
 Konfigurasi berasal dari environment, dibaca dengan urutan ini (yang
 belakangan menang):
@@ -25,6 +27,7 @@ berjalan dan mencatat peringatan, dan `key:generate` tidak pernah
 mem-boot aplikasi.
 
 ## File environment terenkripsi
+<!-- sha256:be901498c420 -->
 
 `dartisan env:encrypt` menulis `.env.encrypted` dalam format
 `php artisan env:encrypt`; set `DARAVEL_ENV_ENCRYPTION_KEY` (atau
@@ -32,6 +35,7 @@ mem-boot aplikasi.
 boot. Lihat [Deployment](deployment.md#secret-file-environment-terenkripsi).
 
 ## Konfigurasi bertipe
+<!-- sha256:9d364dd5d9b0 -->
 
 Setiap modul membaca variabelnya ke dalam section bertipe (`AppConfig`,
 `DatabaseConfig`, `CacheConfig`, `QueueConfig`, ...), yang divalidasi saat
@@ -113,6 +117,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
+<!-- sha256:5d5f092bd83f -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |

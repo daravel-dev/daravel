@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/broadcasting.md`.
-const String pageIdBroadcasting =
-    r'''<!-- source: broadcasting.md sha256:1d3549c0bf8a -->
-# Broadcasting
+const String pageIdBroadcasting = r'''# Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
 yang sama dengan HTTP-nya. Laravel Echo terhubung ke sana tanpa perubahan,

@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/sqlite-replication.md`.
-const String pageIdSqliteReplication =
-    r'''<!-- source: sqlite-replication.md sha256:7ffd7d888d73 -->
-# Replikasi SQLite
+const String pageIdSqliteReplication = r'''# Replikasi SQLite
 
 Container di Cloud Run, Fargate, atau Fly.io kehilangan disk-nya setiap
 kali redeploy, begitu juga database SQLite di dalamnya. `dartisan

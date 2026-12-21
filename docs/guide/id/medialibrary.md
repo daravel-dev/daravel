@@ -1,4 +1,5 @@
-<!-- source: medialibrary.md sha256:b621b4e50755 -->
+<!-- source: medialibrary.md -->
+<!-- sha256:9654fcaebd2d -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -23,6 +24,7 @@ dartisan storage:link   # menyajikan disk public di /storage
 ```
 
 ## Model
+<!-- sha256:5511ab177df0 -->
 
 Model yang memiliki media memakai mixin `InteractsWithMedia` dan mendaftarkan
 `MediaObserver`, yang menghapus media beserta file-nya bersama model
@@ -74,6 +76,7 @@ Model yang memakai soft delete menyimpan media-nya sampai di-force delete.
 `post.deletePreservingMedia()` menghapus model dan mempertahankan media-nya.
 
 ## Menambahkan file
+<!-- sha256:982af81a8295 -->
 
 <!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-add -->
 ```dart
@@ -145,6 +148,7 @@ Nama file dibersihkan seperti Spatie: karakter kontrol dibuang, spasi serta
 `#`, `/`, `\` diganti `-`.
 
 ### Nama dan tipe konten
+<!-- sha256:b98e2f61925a -->
 
 Tipe di `mime_type` dibaca dari isinya. Di tempat file disajikan,
 `Content-Type`-nya berasal dari salah satu dari keduanya:
@@ -215,6 +219,7 @@ sebagai lampiran (`Storage.download`, temporary URL dengan
 `responseContentDisposition`).
 
 ### Dari URL
+<!-- sha256:a839b70220bc -->
 
 ```dart
 final media = await (await post.addMediaFromUrl(
@@ -295,6 +300,7 @@ nama](#nama-dan-tipe-konten): beri `fileName`. Nama yang kosong, `.`, atau
 `..` setelah dibersihkan ditolak, seperti untuk file mana pun.
 
 ### Langsung ke S3
+<!-- sha256:b4a089dbc2a2 -->
 
 File besar tidak perlu melewati server: client meng-upload-nya ke bucket
 dengan form presigned, lalu mengembalikan sebuah token, dan aplikasi
@@ -404,6 +410,7 @@ tidak terikat pada user atau model; otorisasi kedua route seperti upload
 lainnya.
 
 ## Membaca dan menghapus
+<!-- sha256:74d61131a26d -->
 
 <!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-read -->
 ```dart
@@ -470,6 +477,7 @@ seperti Spatie dengan model yang di-fresh, sehingga batasnya tetap
 terjaga apa pun yang sudah dimuat.
 
 ## Konversi
+<!-- sha256:6b64add6bb83 -->
 
 Konversi adalah JPEG yang dibuat dari sebuah gambar, bernama
 `<nama file>-<konversi>.jpg` di direktori `conversions` media tersebut,
@@ -510,6 +518,7 @@ rentangnya saling tumpang-tindih, dan penyebab puncak yang lebih tinggi
 belum dipisahkan.
 
 ### Batas
+<!-- sha256:10817cedf684 -->
 
 File berukuran satu megabyte bisa menyatakan 16 000 x 16 000 piksel:
 men-decode-nya memakan waktu 2 detik dan memori 2 GiB. Karena itu ukuran
@@ -782,6 +791,7 @@ tiga konversi yang menunggu, media terakhir menunggu sekitar satu menit;
 setiap media yang menunggu menyimpan file aslinya di memori.
 
 ## Command
+<!-- sha256:b5567aecbe3f -->
 
 | Command | Fungsinya |
 | :-- | :-- |
@@ -789,6 +799,7 @@ setiap media yang menunggu menyimpan file aslinya di memori.
 | `media:clean [--disk] [--dry-run] [--force]` | Menghapus konversi yang tidak lagi didefinisikan model dan direktori media tanpa baris |
 
 ## Pengaturan
+<!-- sha256:d8f91d277e36 -->
 
 | Variabel | Default | |
 | :-- | :-- | :-- |
@@ -810,6 +821,7 @@ setiap media yang menunggu menyimpan file aslinya di memori.
 | `MEDIA_CHECK_NAME_MATCHES_CONTENT` | `true` | Menolak file yang nama dan isinya tidak sepakat bila salah satunya halaman atau XML ([Nama dan tipe konten](#nama-dan-tipe-konten)) |
 
 ## Media Laravel
+<!-- sha256:e712bf47ea7f -->
 
 `bench/interop/medialibrary.sh` menjalankan Laravel 12 dengan
 spatie/laravel-medialibrary 11.23 dan Daravel di satu database SQLite dan
@@ -821,6 +833,7 @@ default, atau alias `Relation.morphMap()`), sama seperti yang disimpan
 Laravel.
 
 ## Padanan Laravel
+<!-- sha256:a5abb66a7a44 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

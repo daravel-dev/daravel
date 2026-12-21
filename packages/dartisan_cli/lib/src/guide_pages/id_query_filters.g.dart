@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/query-filters.md`.
-const String pageIdQueryFilters =
-    r'''<!-- source: query-filters.md sha256:a3a403e31ec6 -->
-# Query filter
+const String pageIdQueryFilters = r'''# Query filter
 
 `daravel_teorion` mengubah query string sebuah listing menjadi filter, eager
 load, count, sort, dan pagination, dalam whitelist yang Anda deklarasikan

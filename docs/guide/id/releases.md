@@ -1,4 +1,5 @@
-<!-- source: releases.md sha256:214024615951 -->
+<!-- source: releases.md -->
+<!-- sha256:6618869a9743 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -82,6 +83,7 @@ Catatan lengkapnya ada di
 dan di halaman [rilis GitHub](https://github.com/daravel-dev/daravel/releases).
 
 ## Versioning
+<!-- sha256:aa132558cdde -->
 
 - Daravel tetap di `1.x`; tidak ada rencana `2.0`. Rilis patch (`1.29.1`)
   hanya memperbaiki bug dan tidak pernah merusak kode yang ada. Perubahan
@@ -112,6 +114,7 @@ dan di halaman [rilis GitHub](https://github.com/daravel-dev/daravel/releases).
   ```
 
 ## Branch
+<!-- sha256:e154970e2a35 -->
 
 Seperti Laravel, Daravel menyimpan satu branch per versi mayor. `main` adalah
 tempat pengembangan; `1.x` mengikuti rilis `1.x` terbaru. Dokumentasi ini

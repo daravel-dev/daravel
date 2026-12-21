@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:2e035770534f -->
-# ORM
+const String pageIdOrm = r'''# ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
 model punya `ModelDefinition` statis yang menjelaskan tabel, atribut, dan

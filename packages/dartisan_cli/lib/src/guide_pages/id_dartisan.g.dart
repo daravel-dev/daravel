@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/dartisan.md`.
-const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:71df005ad9b5 -->
-# dartisan
+const String pageIdDartisan = r'''# dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
 mana pun:

@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:63ba8ffcf0a3 -->
+<!-- source: README.md -->
+<!-- sha256:63ba8ffcf0a3 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_mcp

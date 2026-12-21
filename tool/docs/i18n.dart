@@ -1,29 +1,32 @@
+/// Indonesian guide pages and READMEs name their English source on line 1.
+/// Line 2 records the hash of the opening (including the title). Each
+/// heading from ## to ###### has its own stamp immediately below it.
+///
+/// ```markdown
+/// <!-- source: routing.md -->
+/// <!-- sha256:3f2a9c1b7d4e -->
+/// # Routing
+///
+/// ## Parameter
+/// <!-- sha256:34abcd561234 -->
+/// ```
+///
+/// `--check` names each stale English section. After updating the translation,
+/// run `dart run tool/docs/generate.dart --stamp=id/routing.md`. Independent
+/// section edits then update independent lines.
+library;
+
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
-/// Translations of the guide (`docs/guide/id/`) and the English pages they
-/// follow (Blueprint #24).
-///
-/// Each translation starts with the hash of the English page it was made
-/// from:
-///
-/// ```markdown
-/// <!-- source: routing.md sha256:3f2a9c1b7d4e -->
-/// ```
-///
-/// When the English page changes, the hash no longer matches and the
-/// translation is stale: `--check` fails until it is updated and stamped
-/// again (`dart run tool/docs/generate.dart --stamp=id/routing.md`). Pages
-/// without a translation are only reported; the site shows them in English
-/// with a notice.
-
 final RegExp _marker = RegExp(
-  r'^<!-- source: ([\w./-]+\.md) sha256:([0-9a-f]{12}) -->\r?\n',
+  r'^<!-- source: ([\w./-]+\.md)( sha256:[0-9a-f]{12})? -->(?:\r?\n|$)',
 );
+final RegExp _stamp = RegExp(r'^<!-- sha256:([0-9a-f]{12}) -->$');
 final RegExp _include = RegExp(
-  r'(<!-- include: [^\n]+ -->)\n.*?<!-- /include -->',
+  r'(<!-- include: [^\n]+ -->)\r?\n.*?<!-- /include -->',
   dotAll: true,
 );
 
@@ -31,44 +34,105 @@ final RegExp _include = RegExp(
 /// number, written by `generate.dart` from `daravelVersion`.
 final RegExp releaseMarker = RegExp(r'<!-- release -->[^<]*<!-- /release -->');
 
-/// The hash of an English page as a translator sees it: generated code
-/// samples (`<!-- include: ... -->` blocks) and the release number are left
-/// out, so a new sample or release does not make the translations stale.
-String sourceHash(String english) {
-  final text = english
-      .replaceAll('\r\n', '\n')
-      .replaceAllMapped(_include, (m) => m[1]!)
-      .replaceAll(releaseMarker, '<!-- release --><!-- /release -->');
-  return sha256.convert(utf8.encode(text)).toString().substring(0, 12);
-}
+String _normalize(String markdown) => markdown
+    .replaceAll('\r\n', '\n')
+    .replaceAllMapped(_include, (m) => m[1]!)
+    .replaceAll(releaseMarker, '<!-- release --><!-- /release -->');
 
-/// The marker line for a translation of [page] (`routing.md`).
-String sourceMarker(String page, String english) =>
-    '<!-- source: $page sha256:${sourceHash(english)} -->\n';
+String _hash(String section) =>
+    sha256.convert(utf8.encode(section)).toString().substring(0, 12);
 
-/// Headings (`##` and deeper) and code fences of a page, which a
-/// translation keeps: the structure, not the words.
-({List<int> headings, int fences}) structure(String markdown) {
-  final headings = <int>[];
-  var fences = 0;
-  var inFence = false;
-  for (final line in LineSplitter.split(
-    markdown.replaceAllMapped(_include, (m) => m[1]!),
-  )) {
-    if (line.startsWith('```')) {
-      fences++;
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) {
-      continue;
-    }
-    final heading = RegExp(r'^(#{2,6}) ').firstMatch(line);
-    if (heading != null) {
-      headings.add(heading[1]!.length);
+String _sourceMarker(String page) => '<!-- source: $page -->';
+
+// Keep line endings and treat a generated include as one opaque line so
+// writing a translation preserves its samples and all other text verbatim.
+final RegExp _line = RegExp(
+  _include.pattern + r'[^\n]*\n?|[^\n]*\n|[^\n]+$',
+  dotAll: true,
+);
+final RegExp _ending = RegExp(r'\r?\n$');
+final RegExp _heading = RegExp(r'^(#{2,6})[ \t]+(.*)$');
+final RegExp _fence = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
+
+/// Section boundaries and metadata in a page without its source marker.
+final class _Page {
+  _Page(String text) {
+    String? fence;
+    for (final match in _line.allMatches(text)) {
+      final raw = match[0]!;
+      final line = raw.replaceFirst(_ending, '');
+      final index = lines.length;
+      lines.add(raw);
+      final delimiter = _fence.firstMatch(line);
+      if (fence != null) {
+        if (delimiter != null &&
+            delimiter[1]!.startsWith(fence) &&
+            delimiter[2]!.trim().isEmpty) {
+          fences++;
+          fence = null;
+        }
+        continue;
+      }
+      if (delimiter != null) {
+        fences++;
+        fence = delimiter[1]!;
+        continue;
+      }
+      final heading = _heading.firstMatch(line);
+      if (heading != null) {
+        sections.add((
+          line: index,
+          level: heading[1]!.length,
+          title: heading[2]!,
+        ));
+      } else if (line.trimLeft().startsWith('<!-- sha256:') &&
+          line.trimRight().endsWith('-->')) {
+        stamps[index] = _stamp.firstMatch(line)?[1];
+      }
     }
   }
-  return (headings: headings, fences: fences);
+
+  final lines = <String>[];
+  final sections = <({int line, int level, String title})>[
+    (line: -1, level: 0, title: 'the opening'),
+  ];
+  final stamps = <int, String?>{};
+  int fences = 0;
+
+  String hash(int i) {
+    final start = i == 0 ? 0 : sections[i].line;
+    final end = i + 1 < sections.length ? sections[i + 1].line : lines.length;
+    return _hash(lines.sublist(start, end).join());
+  }
+
+  String? difference(_Page source, String page) {
+    final message = 'headings or code blocks differ from $page';
+    if (sections.length != source.sections.length) {
+      return '$message (expected ${source.sections.length - 1} headings, '
+          'found ${sections.length - 1})';
+    }
+    for (final (i, section) in sections.indexed) {
+      final expected = source.sections[i];
+      if (section.level != expected.level) {
+        return '$message (expected level ${expected.level} for '
+            '"${expected.title}", found level ${section.level})';
+      }
+    }
+    if (fences != source.fences) {
+      return '$message (expected ${source.fences} fences, found $fences)';
+    }
+    return null;
+  }
+}
+
+/// Removes translation metadata before publishing, including the old page
+/// marker on versions built from an earlier branch.
+String stripTranslationMarkers(String text) {
+  final page = _Page(text.replaceFirst(_marker, ''));
+  return [
+    for (final (i, line) in page.lines.indexed)
+      if (!page.stamps.containsKey(i)) line,
+  ].join();
 }
 
 /// A problem with the translations: [stale] ones fail the check.
@@ -133,34 +197,89 @@ void _checkPair(
     return;
   }
   final text = translation.readAsStringSync();
-  final english = source.readAsStringSync();
   final marker = _marker.firstMatch(text);
+  const command = 'dart run tool/docs/generate.dart';
+  void problem(String message) =>
+      report.stale.add('$label: $message; run `$command --stamp=$label`');
+
   if (marker == null) {
     report.unstamped.add(label);
     return;
   }
+  if (marker[2] != null) {
+    problem('old marker');
+    return;
+  }
   if (marker[1] != page) {
-    report.stale.add('$label: its marker names ${marker[1]}');
+    problem('its marker names ${marker[1]} instead of $page');
     return;
   }
-  if (marker[2] != sourceHash(english)) {
-    report.stale.add(
-      '$label: ${source.path.replaceAll(r'\', '/')} changed since it was '
-      'translated; update it, then run '
-      '`dart run tool/docs/generate.dart --stamp=$label`',
-    );
+  final english = _Page(_normalize(source.readAsStringSync()));
+  final translated = _Page(text.substring(marker.end));
+  final difference = translated.difference(english, page);
+  if (difference != null) {
+    report.stale.add('$label: $difference');
     return;
   }
-  final want = structure(english);
-  final got = structure(text.substring(marker.end));
-  if (want.headings.join(',') != got.headings.join(',') ||
-      want.fences != got.fences) {
-    report.stale.add(
-      '$label: headings or code blocks differ from $page '
-      '(${want.headings.length} headings and ${want.fences ~/ 2} code '
-      'blocks there, ${got.headings.length} and ${got.fences ~/ 2} here)',
-    );
+  final stamps = translated.stamps;
+  for (final (i, section) in translated.sections.indexed) {
+    final line = section.line + 1;
+    final name = english.sections[i].title;
+    if (!stamps.containsKey(line)) {
+      problem('missing stamp for $name');
+      continue;
+    }
+    final hash = stamps.remove(line);
+    if (hash == null) {
+      problem('invalid stamp for $name');
+    } else if (hash != english.hash(i)) {
+      problem('stale translation of $name. Update it');
+    }
   }
+  for (final line in stamps.keys) {
+    // A generated include occupies one entry but can span many lines.
+    final preceding = translated.lines.take(line).join();
+    final number = 2 + '\n'.allMatches(preceding).length;
+    problem('extra or misplaced stamp on line $number');
+  }
+}
+
+/// Refreshes every section stamp using the corresponding English section.
+/// A release can validate and stamp its planned pages before writing files.
+String stampedTranslation(String page, String english, String text) {
+  final source = _Page(_normalize(english));
+  final marker = _marker.firstMatch(text);
+  final body = _Page(text.substring(marker?.end ?? 0));
+  final difference = body.difference(source, page);
+  if (difference != null) {
+    throw StateError('Cannot stamp translation: $difference');
+  }
+  // Reuse existing line endings, including on a page with mixed LF and CRLF.
+  final newline = RegExp(r'\r?\n').firstMatch(text)?[0] ?? '\n';
+  final out = StringBuffer('${_sourceMarker(page)}$newline');
+  void stamp(int i) {
+    final line = body.sections[i].line + 1;
+    final ending = body.stamps.containsKey(line)
+        ? _ending.firstMatch(body.lines[line])?.group(0) ?? ''
+        : newline;
+    out.write('<!-- sha256:${source.hash(i)} -->$ending');
+  }
+
+  stamp(0);
+  var next = 1;
+  for (final (index, line) in body.lines.indexed) {
+    if (body.stamps.containsKey(index)) {
+      continue;
+    }
+    out.write(line);
+    if (next < body.sections.length && index == body.sections[next].line) {
+      if (!line.endsWith('\n')) {
+        out.write(newline);
+      }
+      stamp(next++);
+    }
+  }
+  return out.toString();
 }
 
 /// Writes (or refreshes) the source marker of a translation and returns
@@ -182,9 +301,11 @@ String stampTranslation(Directory guide, String path) {
     throw ArgumentError('No ${translation.path} or ${source.path}.');
   }
   final page = source.uri.pathSegments.last;
-  final marker = sourceMarker(page, source.readAsStringSync());
-  final text = translation.readAsStringSync();
-  final body = text.replaceFirst(_marker, '');
-  translation.writeAsStringSync('$marker$body');
-  return marker.trim();
+  final stamped = stampedTranslation(
+    page,
+    source.readAsStringSync(),
+    translation.readAsStringSync(),
+  );
+  translation.writeAsStringSync(stamped);
+  return _sourceMarker(page);
 }

@@ -179,16 +179,19 @@ out of the history comes second.
   daravel.dev) follow [docs/contributing/examples.md](docs/contributing/examples.md):
   Laravel's names, Daravel's typed APIs, code that compiles. That page also
   says which test each kind of example comes from.
-- **Translations** (`docs/guide/id/`) start with the hash of the English
-  page they follow (`<!-- source: routing.md sha256:... -->`). When you change
-  an English page that has a translation, `generate.dart --check` fails until
-  the translation is updated (same headings and code blocks) and stamped
-  again with `dart run tool/docs/generate.dart --stamp=id/routing.md`. If you
-  cannot write the Indonesian text, say so in the pull request. Changes to
-  generated code samples do not count. Pages without a translation are only
-  listed, and the site shows them in English with a notice. `README.id.md`
-  files (the repository's and each package's) follow their `README.md`
-  the same way: `--stamp=packages/daravel/README.id.md`.
+- **Translations** (`docs/guide/id/`) name their English page on line 1
+  (`<!-- source: routing.md -->`). Line 2 holds a stamp for the opening
+  text, including the title. Each heading from `##` to `######` has a stamp
+  directly below it (`<!-- sha256:3f2a9c1b7d4e -->`) covering that English
+  heading and its body up to the next heading.
+  `dart run tool/docs/generate.dart --check` names the sections to update.
+  Keep the heading levels and code blocks in sync. Once you have translated
+  all changes, run `dart run tool/docs/generate.dart --stamp=id/routing.md`
+  and regenerate the guide. If you cannot write the Indonesian text, say so
+  in the pull request. Generated samples and the release number are ignored.
+  Pages without a translation are only listed, and the site shows them in
+  English with a notice. The repository, package and app READMEs follow the
+  same process, for example `--stamp=packages/daravel/README.id.md`.
 - **Domain time** reads `Clock.now()` so tests can freeze it.
 - **Security fixes** get a regression test in
   `packages/daravel/test/security`; report vulnerabilities privately as

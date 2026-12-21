@@ -1,4 +1,5 @@
-<!-- source: laravel-coexistence.md sha256:1515bf51777c -->
+<!-- source: laravel-coexistence.md -->
+<!-- sha256:e96a28d61abe -->
 # Koeksistensi dengan Laravel
 
 Tujuan produk Daravel adalah aplikasi Laravel dan aplikasi Daravel bisa
@@ -18,6 +19,7 @@ menguncinya:
   `package:daravel_test/conformance.dart`.
 
 ## Pengaturan untuk database bersama
+<!-- sha256:a4731936c68c -->
 
 ```dotenv
 APP_KEY=base64:...        # kunci yang sama dengan aplikasi Laravel
@@ -29,6 +31,7 @@ Hanya itu: default Daravel sama dengan Laravel, yaitu
 mengubahnya, samakan nilainya.
 
 ### Versi Laravel yang lebih lama
+<!-- sha256:44e89157271f -->
 
 Laravel 10, 11, 12 dan 13 mengirim pesan validasi, ringkasan 422, dan pesan
 404/405 yang sama, sehingga tidak perlu pengaturan tambahan. Untuk aplikasi
@@ -65,6 +68,7 @@ tersebut dalam UTC, seperti Laravel menulis `created_at` yang diformat
 ISO-8601 UTC (`Carbon::toJSON()`).
 
 ## Apa yang dibagi, dan bagaimana
+<!-- sha256:02ecae3ed688 -->
 
 | Area | Kontrak |
 | :-- | :-- |
@@ -86,6 +90,7 @@ ISO-8601 UTC (`Carbon::toJSON()`).
 | Signed URL | yang relatif (`absolute: false`, `signed:relative`): HMAC-SHA256 dari path dan query dengan kunci `APP_KEY` apa adanya; `APP_PREVIOUS_KEYS` ikut memverifikasi ([Routing](routing.md#signed-url)) |
 
 ## Perbedaan yang disengaja
+<!-- sha256:8db4abf52040 -->
 
 | Laravel | Daravel | Alasannya |
 | :-- | :-- | :-- |
@@ -104,6 +109,7 @@ dalam pesan dipotong pada 255 karakter, dan placeholder hanya dibaca dari
 template (lihat [Validasi](validation.md#perbedaan-daravel-dari-laravel)).
 
 ## Di mana Dart sengaja berbeda dari PHP
+<!-- sha256:86bf992359a5 -->
 
 Beberapa idiom Laravel tidak mungkin ada di bahasa yang dikompilasi AOT dan
 bertipe statis. Daravel mempertahankan tujuannya dan mengubah mekanismenya:
@@ -119,6 +125,7 @@ bertipe statis. Daravel mempertahankan tujuannya dan mengubah mekanismenya:
 | UI reflektif yang dikendalikan server (Livewire, Filament, Nova) | Bergantung pada hydration property secara reflektif | Flutter (web, mobile, desktop) atau SPA di atas API JSON |
 
 ## Yang belum dibagi
+<!-- sha256:b0ce38105132 -->
 
 **Nilai cache.** Kedua framework bisa memakai satu tabel `cache`, tetapi Laravel
 menyimpan teks `serialize()` dan Daravel menyimpan JSON. Nilai tulisan pihak lain

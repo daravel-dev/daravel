@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:965255554703 -->
+<!-- source: README.md -->
+<!-- sha256:be64b663a860 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_teobiefy
@@ -77,6 +78,7 @@ router.post('/admin/v1/user/login', AuthController.login)
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/teobiefy.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:c4d2d4971ded -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC. Daravel adalah proyek independen, tidak berafiliasi

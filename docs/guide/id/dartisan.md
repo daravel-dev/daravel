@@ -1,4 +1,5 @@
-<!-- source: dartisan.md sha256:71df005ad9b5 -->
+<!-- source: dartisan.md -->
+<!-- sha256:c15d673451db -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -16,6 +17,7 @@ Di dalam proyek, `dartisan` global menjalankan CLI milik proyek itu,
 sebuah command.
 
 ## Proyek
+<!-- sha256:f142cad83336 -->
 
 | Command | Fungsinya |
 | :-- | :-- |
@@ -34,6 +36,7 @@ sebuah command.
 | `--version` (`-V`) | Versi CLI atau, di dalam proyek, versi framework-nya |
 
 ### Paket
+<!-- sha256:2955f026c11e -->
 
 `dartisan pub:add` (alias `install`) memasang paket first-party dan
 menyambungkannya: dependency di `pubspec.yaml`, pemanggilan `.with*()` di
@@ -57,6 +60,7 @@ atau `--path`) mengambil paket dari checkout yang sama, termasuk paket
 database dan Redis (`db:install`, `redis:install`).
 
 ### Upgrade
+<!-- sha256:fe4a7bbdda9f -->
 
 `dartisan upgrade` memindahkan proyek ke rilis terbaru di pub.dev: semua
 paket Daravel di `pubspec.yaml` (`daravel`, `dartisan_cli`, `daravel_test`,
@@ -91,6 +95,7 @@ di proyek yang CLI-nya lebih tua dari command ini. Baca
 sebelum pindah ke versi minor baru.
 
 ## Serve, test, dan build
+<!-- sha256:a2d6a942abbb -->
 
 | Command | Fungsinya |
 | :-- | :-- |
@@ -102,6 +107,7 @@ sebelum pindah ke versi minor baru.
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | Paket client Dart/Flutter bertipe dari route, dengan rule validasi milik server ([Client Flutter](flutter-client.md)) |
 
 ## Database
+<!-- sha256:9f4c01a3cf78 -->
 
 | Command | Fungsinya |
 | :-- | :-- |
@@ -121,6 +127,7 @@ sebelum pindah ke versi minor baru.
 | `model:show <Model> [--json]` | Tabel, atribut (tipe, cast, fillable, hidden), dan relasi sebuah model, dari `bootstrap/models.dart` |
 
 ## Queue dan penjadwalan
+<!-- sha256:e75eb58bdea6 -->
 
 | Command | Fungsinya |
 | :-- | :-- |
@@ -132,6 +139,7 @@ sebelum pindah ke versi minor baru.
 | `cache:clear [--locks]`, `cache:prune-expired [store]`, `storage:link`, `static:hash`, `coordinator:stats [--url] [--token] [--json]` | Cache (lock tetap ada kecuali dengan `--locks`; entri kedaluwarsa dari store `database` dan `file`, lihat [Cache](background.md#cache)), link storage publik, versi file statis ([Respons](responses.md#file-statis)), coordinator server yang sedang berjalan beserta saran ([Operasional](operations.md#yang-dipantau)) |
 
 ## Generator
+<!-- sha256:d84753dc3da5 -->
 
 `make:model [-m -f -s -c -p -r --api --all --path]`, `make:migration`,
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
@@ -165,6 +173,7 @@ meng-import model dengan `import '{{ modelImport }}';`; stub dengan
 milik sebuah modul.
 
 ## Agen AI coding (MCP)
+<!-- sha256:c414bfaab17a -->
 
 `dartisan mcp:serve` adalah server [Model Context
 Protocol](https://modelcontextprotocol.io) lewat stdio, padanan Laravel
@@ -327,6 +336,7 @@ dengan script Dart yang tidak dimiliki proyek. `dartisan mcp:install
 tooling mesin yang mengerjakan proyek, bukan tooling server.
 
 ### DDEV
+<!-- sha256:c53bdb3f6d02 -->
 
 Di proyek [DDEV](https://ddev.com) (yang punya `.ddev/config.yaml`), paket
 di-resolve di dalam web container, jadi `dart` di host tidak bisa
@@ -354,6 +364,7 @@ lagi `ddev dartisan mcp:install`. `dartisan new --mcp` berjalan sebelum DDEV
 dikonfigurasi, jadi yang ditulis adalah entri untuk host.
 
 ## Tampilan dan sponsor
+<!-- sha256:fa1f767a8a0f -->
 
 Di terminal, `dartisan` tanpa command menampilkan word-mark singkat beserta
 versi Daravel, Dart, dan OS, lalu command yang dikelompokkan menurut bagian
@@ -393,6 +404,7 @@ Matikan selamanya dengan `dartisan sponsor --hide` (disimpan di
 memberitahukan statusnya) atau dengan `DARTISAN_NO_NUDGE=1`.
 
 ## Command buatan sendiri
+<!-- sha256:93e65cc44a30 -->
 
 ```dart
 final class SendReports extends DaravelCommand {
@@ -441,6 +453,7 @@ Test menjawabnya dengan `expectsQuestion` dan kawan-kawannya
 ([Testing](testing.md#command-dartisan)).
 
 ### Berhenti dengan rapi
+<!-- sha256:9dec443bfa6c -->
 
 Command yang menjalankan pekerjaan di latar belakang (sinkronisasi
 berkala, worker paralel, request yang masih berjalan setelah kode yang
