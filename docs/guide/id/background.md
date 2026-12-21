@@ -1,4 +1,4 @@
-<!-- source: background.md sha256:e875e8c499c2 -->
+<!-- source: background.md sha256:7dd03feafa92 -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -37,6 +37,11 @@ bersama.
 Di store `process`, lock yang diberikan coordinator setelah jawabannya
 timeout langsung dilepas alih-alih tertahan sampai TTL-nya habis, dan
 `lock.block` menganggap percobaan itu tidak berhasil lalu mencoba lagi.
+Di bawah `CancellationToken` yang dibatalkan (misalnya job antrean yang
+melewati `timeout`-nya), `lock.block` berhenti menunggu dalam sekitar 10 ms
+dengan `OperationCancelledException`, bukan pada timeout-nya sendiri, dan
+tidak mengambil lock: lock yang didapat saat token dibatalkan dilepas lagi.
+Callback yang sudah dijalankan lock dibiarkan selesai.
 `Cache.tags(['people', 'artists']).put(...)` memberi tag pada entri dan
 `Cache.tags(['people']).flush()` melupakannya, di store `memory` dan
 `process` serta dengan [Redis](redis.md#cache-tags), dengan key yang sama
@@ -53,6 +58,18 @@ menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya
 (awalnya setiap 10 ms, hingga setiap 100 ms) sampai nilai itu tersimpan
 atau batas waktu lock habis.
+
+Setiap store menghitung pembacaan yang menemukan nilai atau tidak, key
+yang ditulis, dan key yang dilupakan (`cache_operations_total{store,result}`
+di [`/metrics`](operations.md#yang-dipantau), `hit`, `miss`, `write`, dan
+`forget`); sebuah hit hanya berharga satu penambahan dan tidak
+mengalokasikan apa pun lagi. Pembacaan juga mengirim `CacheHit` Laravel
+(dengan nilainya) atau `CacheMissed`, dengan nama store, key seperti yang
+Anda berikan, dan tag-nya, selama salah satunya, atau `CacheEvent`,
+didengarkan (`Event.listen<CacheHit>(...)`, stream, atau `Event.fake()`);
+pembacaan yang tidak didengarkan siapa pun tidak mengirim apa-apa.
+`KeyWritten` dan `KeyForgotten` Laravel tidak dikirim. Pembacaan ulang
+`Cache.remember` di bawah lock-nya tidak dihitung.
 
 `lock.refresh()` membuat pemilik sebuah lock bisa memperpanjangnya
 sepanjang `ttl`-nya lagi terhitung dari sekarang (`refresh(ttl)` untuk
@@ -182,6 +199,14 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
+- Kode yang menunggu bisa berhenti begitu token dibatalkan, tanpa menunggu
+  timeout-nya sendiri. `token.whenCancelled` adalah future yang selesai
+  saat `cancel()` dipanggil, atau langsung bila token sudah dibatalkan.
+  `token.onCancel(callback)` memanggil callback sekali, di zone tempat ia
+  ditambahkan, dan mengembalikan listener yang bisa di-`remove()` bila
+  penantiannya selesai lebih dulu. Pakai ini untuk penantian yang berulang
+  sepanjang umur token, karena token menyimpan apa pun yang menunggu
+  `whenCancelled` sampai token dibatalkan.
 - Dart tidak bisa menghentikan future yang sedang berjalan, sehingga handler
   yang melewati `timeout`-nya tetap berjalan. `ctx.cancelled`-nya di-set, dan
   handler itu berjalan dengan `ctx.cancellation` sebagai
@@ -426,6 +451,11 @@ waktu menunggu worker yang sedang dipakai pemanggil lain.
 `Concurrency.maxQueue` (default tanpa batas) membatasi jumlah task yang
 menunggu worker; lewat dari itu task langsung gagal dengan `StateError`
 alih-alih mengantre.
+Di bawah `CancellationToken` yang dibatalkan (misalnya job antrean yang
+melewati `timeout`-nya), task yang belum diambil worker gagal dengan
+`OperationCancelledException` dan tidak pernah mulai; task yang sudah
+berjalan dibiarkan selesai, dan run melaporkan kegagalan pertama seperti di
+atas.
 
 Task berjalan di isolate lain, dan di sinilah bedanya dengan Laravel, yang
 mem-boot aplikasi untuk setiap task:

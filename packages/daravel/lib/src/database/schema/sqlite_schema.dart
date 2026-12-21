@@ -10,6 +10,14 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
   @override
   SqlDialect get dialect => SqlDialect.sqlite;
 
+  /// In parentheses unless it is a literal, a bare word or already in
+  /// them: SQLite takes an expression default only so (#540).
+  @override
+  String defaultExpression(String expression) =>
+      SchemaGrammar.needsDefaultParentheses(expression)
+      ? '($expression)'
+      : expression;
+
   @override
   bool get skipsVectorIndex => true;
 
@@ -47,7 +55,9 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
 
   @override
   String compileListTables() =>
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'";
+      // `_` escaped: a wildcard would leave `sqlitedata` out as well.
+      "SELECT name FROM sqlite_master WHERE type = 'table' "
+      r"AND name NOT LIKE 'sqlite\_%' ESCAPE '\'";
 
   /// The columns of a table, generated ones included (`hidden` 2 virtual,
   /// 3 stored) as in Laravel's `SQLiteGrammar::compileColumns`; the hidden
@@ -70,12 +80,40 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
       'order by id desc, seq) '
       'group by id, "table", on_update, on_delete';
 
+  static final RegExp _doubleQuoted = RegExp(r'^"(?:[^"]|"")*"$');
+
+  /// A bare word, a string to SQLite (`DEFAULT draft`), but for the
+  /// current time, date and timestamp.
+  static final RegExp _bareWord = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
+
+  static final RegExp _currentTime = RegExp(
+    r'^current_(?:time|date|timestamp)$',
+    caseSensitive: false,
+  );
+
+  /// A hexadecimal integer (`0x10`).
+  static final RegExp _hexNumber = RegExp(r'^[+-]?0[xX][0-9A-Fa-f]+$');
+
+  static bool _literal(String dflt) {
+    final text = dflt.trim();
+    return SchemaGrammar.isLiteralDefault(text) ||
+        _doubleQuoted.hasMatch(text) ||
+        _hexNumber.hasMatch(text) ||
+        (_bareWord.hasMatch(text) && !_currentTime.hasMatch(text));
+  }
+
   @override
   ColumnInfo columnInfo(Map<String, Object?> row) => ColumnInfo(
     name: row['name'] as String,
     type: row['type'] as String,
     nullable: row['notnull'] == 0,
     defaultValue: row['dflt_value'] as String?,
+    defaultIsExpression: switch (row['dflt_value']) {
+      // A double-quoted string is a literal to SQLite (a legacy schema's),
+      // and so is a bare word or a hexadecimal number.
+      final String dflt => !_literal(dflt),
+      _ => false,
+    },
     primary: row['pk'] != 0,
     autoIncrement: row['autoincrement'] == true,
     generation: switch (row['hidden']) {
@@ -259,7 +297,7 @@ final class SqliteTableRebuilder {
   /// as SQLite cannot alter most columns in place.
   Future<void> rebuild(Blueprint blueprint) async {
     final table = blueprint.table;
-    final columns = await _columns(table);
+    final columns = await _columns(table, dropping: blueprint.dropColumns);
     final indexes = await _indexes(table);
     final foreignKeys = await _foreignKeys(table);
     final selectSources = <String, String>{
@@ -472,8 +510,9 @@ final class SqliteTableRebuilder {
     final name = table.toLowerCase();
     final result = <({String child, List<Map<String, Object?>> key})>[];
     final tables = await _executor.select(
+      // `_` escaped, as in [compileListTables]: `sqlitex` is a table too.
       "SELECT name FROM sqlite_master WHERE type = 'table' "
-      "AND name NOT LIKE 'sqlite_%'",
+      r"AND name NOT LIKE 'sqlite\_%' ESCAPE '\'",
     );
     for (final row in tables) {
       final child = row['name'] as String;
@@ -639,8 +678,10 @@ final class SqliteTableRebuilder {
     if (column.notNull) {
       buffer.write(' NOT NULL');
     }
-    if (column.defaultSql != null) {
-      buffer.write(' DEFAULT ${column.defaultSql}');
+    if (column.defaultSql case final defaultSql?) {
+      // PRAGMA table_info reports an expression default without the
+      // parentheses SQLite needs around it (#540).
+      buffer.write(' DEFAULT ${grammar.defaultExpression(defaultSql)}');
     }
     return buffer.toString();
   }
@@ -648,9 +689,13 @@ final class SqliteTableRebuilder {
   /// The columns of [table], generated ones included (`table_xinfo`, as
   /// `Schema.getColumns` reads them) with their expression from the
   /// `CREATE TABLE` SQL, so the rebuilt table defines them again. One whose
-  /// expression cannot be read is left out of the rebuilt table, as every
-  /// generated column was before `table_xinfo` was read.
-  Future<List<_ExistingColumn>> _columns(String table) async {
+  /// expression cannot be read throws a [StateError] before anything is
+  /// written: the rebuilt table would lose it. One the blueprint is
+  /// [dropping] is left out instead.
+  Future<List<_ExistingColumn>> _columns(
+    String table, {
+    List<String> dropping = const [],
+  }) async {
     final rows = await sqliteTableColumns(_executor, grammar.wrap(table));
     if (rows.isEmpty) {
       throw StateError('Table [$table] does not exist.');
@@ -670,7 +715,14 @@ final class SqliteTableRebuilder {
       if (hidden == 2 || hidden == 3) {
         final expression = expressions[name];
         if (expression == null) {
-          continue;
+          if (dropping.contains(name)) {
+            continue;
+          }
+          throw StateError(
+            'Column [$name] of [$table] is generated, but its expression '
+            'could not be read from the CREATE TABLE statement: rebuilding '
+            'the table would drop it.',
+          );
         }
         generated = ColumnGeneration(
           type: hidden == 3

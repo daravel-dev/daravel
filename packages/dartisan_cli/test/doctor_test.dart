@@ -412,6 +412,25 @@ void main() {
     );
   });
 
+  test('the pool formula counts each embedded queue worker (#493)', () async {
+    final checks = await diagnose({
+      'DB_CONNECTION': 'pgsql',
+      'DB_HOST': '127.0.0.1',
+      'DB_PORT': '1',
+      'DB_POOL_SIZE': '5',
+      'APP_ISOLATES': '3',
+      'SERVER_EMBED_QUEUE': 'true',
+      'SERVER_EMBED_QUEUE_WORKERS': 'default;media*2',
+    });
+    expect(
+      notices(checks),
+      contains(
+        'Connection pool: 5 × (3 isolates + 3 embedded) = 30 per instance '
+        '(max_connections check skipped)',
+      ),
+    );
+  });
+
   test('the pool check covers MySQL and MariaDB too', () async {
     for (final driver in ['mysql', 'mariadb']) {
       final checks = await diagnose({
@@ -1465,6 +1484,94 @@ Future<void> main() async {
     expect(idleTransactionTimeoutCheck(of('sqlite', '15')), isNull);
   });
 
+  group('the MCP server in .mcp.json', () {
+    void mcpJson(Object? daravel) => File(p.join(root.path, '.mcp.json'))
+        .writeAsStringSync(
+          jsonEncode({
+            'mcpServers': {
+              'other': {'command': 'powershell'},
+              'daravel': ?daravel,
+            },
+          }),
+        );
+
+    test('nothing to say without one, or with what mcp:install writes', () {
+      expect(mcpConfigCheck(root.path), isNull, reason: 'no .mcp.json');
+      mcpJson(null);
+      expect(mcpConfigCheck(root.path), isNull, reason: 'no daravel server');
+      installMcp(root.path);
+      expect(mcpConfigCheck(root.path), isNull);
+      mcpJson(mcpDdevServerEntry);
+      expect(mcpConfigCheck(root.path), isNull, reason: 'DDEV');
+    });
+
+    test('a shell of one operating system', () {
+      for (final shell in [
+        'powershell',
+        'pwsh',
+        r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe',
+        'cmd.exe',
+        'bash',
+        '/bin/sh',
+        'zsh',
+      ]) {
+        mcpJson({
+          'command': shell,
+          'args': ['-File', 'scripts/mcp-serve.ps1'],
+        });
+        final check = mcpConfigCheck(root.path);
+        expect(check?.status, CheckStatus.warning, reason: shell);
+        expect(check?.title, contains('one operating system'));
+        expect(check?.detail, contains('dartisan mcp:install --force'));
+        expect(check?.detail, contains('dart tool/dartisan_mcp.dart'));
+      }
+    });
+
+    test('dart run, which compiles on every start', () {
+      mcpJson(mcpDartRunServerEntry);
+      final check = mcpConfigCheck(root.path);
+      expect(check?.status, CheckStatus.warning);
+      expect(check?.title, contains('dart run'));
+      expect(check?.detail, contains('dartisan mcp:install'));
+      // dart.exe too, and with its arguments in another form.
+      mcpJson({
+        'command': 'dart.exe',
+        'args': ['run', 'bin/dartisan.dart', 'mcp:serve', '--allow-write'],
+      });
+      expect(mcpConfigCheck(root.path)?.title, contains('dart run'));
+    });
+
+    test('a script the project does not have', () {
+      mcpJson(mcpServerEntry);
+      final check = mcpConfigCheck(root.path);
+      expect(check?.status, CheckStatus.warning);
+      expect(check?.title, contains('tool/dartisan_mcp.dart'));
+      expect(check?.detail, contains('dartisan mcp:install'));
+    });
+
+    test('a file that is not JSON', () {
+      File(p.join(root.path, '.mcp.json')).writeAsStringSync('{ not json');
+      expect(mcpConfigCheck(root.path)?.status, CheckStatus.warning);
+    });
+
+    test('doctor runs it, but not for --production', () async {
+      mcpJson({
+        'command': 'powershell',
+        'args': ['-File', 'scripts/mcp-serve.ps1'],
+      });
+      bool warns(List<DoctorCheck> checks) => checks.any(
+        (c) =>
+            c.status == CheckStatus.warning &&
+            c.title.contains('one operating system'),
+      );
+      expect(warns(await diagnose({})), isTrue);
+      final production = await inProject(
+        () => DoctorCommand(appWith({})).diagnose(production: true),
+      );
+      expect(warns(production), isFalse);
+    });
+  });
+
   test("package_config.json resolved on another system", () {
     final dir = Directory(p.join(root.path, ".dart_tool"))..createSync();
     final config = File(p.join(dir.path, "package_config.json"));
@@ -1666,6 +1773,34 @@ Future<void> main() async {
           contains('`SERVER_EMBED_QUEUES=default,lifecycle,reports`'),
         );
       }
+    });
+
+    test('SERVER_EMBED_QUEUE_WORKERS: its queues, and one more group for '
+        'a queue they miss (#493)', () async {
+      final checks = await checksWith({
+        'SERVER_EMBED_QUEUE': 'true',
+        'SERVER_EMBED_QUEUES': 'default,lifecycle',
+        'SERVER_EMBED_QUEUE_WORKERS': 'default;media*2',
+      });
+      expect(checks.first.detail, contains('behind or not running'));
+      expect(
+        checks.last.detail,
+        allOf(
+          contains('The embedded workers consume default,media only'),
+          contains('`SERVER_EMBED_QUEUE_WORKERS=default;media*2;lifecycle`'),
+        ),
+      );
+      final app = appWith({
+        'SERVER_EMBED_QUEUE': 'true',
+        'SERVER_EMBED_QUEUE_WORKERS': 'a,b;b,c*2',
+      })();
+      await app.boot();
+      addTearDown(app.shutdown);
+      expect(embeddedQueueNames(app.env, app.config.section<QueueConfig>()), [
+        'a',
+        'b',
+        'c',
+      ]);
     });
 
     test('no embedded worker', () async {

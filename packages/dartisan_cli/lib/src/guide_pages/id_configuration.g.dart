@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/configuration.md`.
 const String pageIdConfiguration =
-    r'''<!-- source: configuration.md sha256:4068eaa48033 -->
+    r'''<!-- source: configuration.md sha256:9f6d98027a01 -->
 # Konfigurasi
 
 ## File environment
@@ -168,6 +168,8 @@ setelah boot.
 | `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | sisa dari isolate yang dijalankan VM pada saat yang sama, paling banyak bagian prosesor setiap isolate HTTP (2 bila ada beberapa, bagian itu lebih kecil, dan prosesor serta VM memungkinkan) ([Deployment](deployment.md#isolate-yang-berjalan-pada-saat-yang-sama)), `1024`, `30s` | Hash yang berjalan bersamaan (di isolate hangat), hash yang menunggu, dan berapa lama satu hash menunggu sebelum `503` ([Hashing](auth.md#hashing)) |
 | `LOG_LEVEL`, `LOG_STACK` | `debug` | Level log dan channel (`json` untuk produksi) |
 | `HTTP_ACCESS_LOG` | `true` | Satu baris `info` per request (method, path, status, waktu); `false` bila proxy di depan sudah mencatat request. Output log console, JSON, dan file harian tidak pernah memblokir worker: lewat dari 8 MiB yang menunggu, baris dibuang dan dihitung (`log_lines_dropped_total`) |
+| `TRUSTED_PROXIES` | tidak diisi (tidak ada) | Proxy yang header `X-Forwarded-*`-nya dipercaya: alamat dan rentang CIDR, dipisah koma, atau `*` untuk semua peer; memasang `TrustProxiesMiddleware`; nilai yang salah menghentikan boot, sejak 1.30.0 ([Deployment](deployment.md#di-belakang-load-balancer)) |
+| `TRUSTED_HEADERS` | semua | Header forwarded yang diambil dari proxy tepercaya: `for`, `proto`, `host`, `port`, atau `aws-elb` (`for,proto,port`), sejak 1.30.0 |
 | `REQUEST_ID_TRUST_HEADER` | tidak diisi (mati) | Header tempat proxy tepercaya mengirim request id-nya (`X-Request-Id`), yang lalu menjadi id request: hanya dari peer yang dipercaya `TrustProxiesMiddleware`, hanya 8 sampai 128 karakter `A-Za-z0-9._-`, sejak 1.29.0 ([Operasional](operations.md#request-id-dan-trace-context)) |
 | `SHUTDOWN_TIMEOUT`, `HTTP_REQUEST_TIMEOUT` | `30s`, `30s` | Graceful shutdown dan timeout handler |
 | `HTTP_IDLE_TIMEOUT` | `60s` | Koneksi keep-alive yang menganggur selama ini di antara request ditutup oleh server. Di dalam request, body yang tidak dibaca aplikasi tidak ditunggu: server langsung menjawab (setelah paling lama 1 detik untuk body sampai 256 KiB, agar koneksi tetap terbuka) dan menutup koneksi jika body belum tiba |
@@ -187,6 +189,7 @@ setelah boot.
 | `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` di production, mati di tempat lain (`0` atau `off` mematikannya), mati | [Load shedding](deployment.md#load-shedding): `503` selama event loop worker terlambat sebanyak ini atau query-nya terus menunggu selama ini untuk koneksi database dari pool, atau di atas sekian request sekaligus |
 | `HTTP_MAX_CONCURRENCY` | `auto` | [Konkurensi handler](deployment.md#konkurensi-handler): jumlah request terbanyak yang handler-nya dijalankan satu worker sekaligus; sisanya menunggu giliran. Dengan `auto` tiap worker menentukannya sendiri, dan batas pilihannya tidak lagi menghitung handler yang sudah diberi 100 koneksi (batas atasnya tetap menghitungnya); sebuah angka menetapkannya, `0` atau `off` mematikannya |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker dan scheduler di dalam proses server |
+| `SERVER_EMBED_QUEUE_WORKERS` | tidak ada (satu worker pada `SERVER_EMBED_QUEUES`) | [Queue worker tertanam](deployment.md#satu-proses-queue-dan-scheduler-tertanam) per grup queue: `webhooks,messages;media*2` |
 
 `dartisan doctor` mengecek konfigurasi dan koneksi database;
 `doctor --production` memperlakukan peringatan sebagai kegagalan dan

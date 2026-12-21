@@ -12,6 +12,7 @@ import '../foundation/env.dart';
 import '../foundation/processors.dart';
 import '../foundation/shared_result.dart';
 import '../logging/logger.dart';
+import 'direct_local_request.dart';
 import '../support/request_id.dart';
 import 'buffered_web_socket.dart';
 import 'concurrency_controller.dart';
@@ -26,6 +27,93 @@ import 'request_framing.dart';
 import 'realtime.dart';
 import 'response.dart';
 import 'websocket_guard.dart';
+
+/// A group of embedded queue workers (`SERVER_EMBED_QUEUE_WORKERS`):
+/// [processes] isolates beside the HTTP server, each a `queue:work` on
+/// [queues] in that order, as one program of Supervisor
+/// (`queue:work --queue=media`, `numprocs=2`) or one supervisor of a
+/// Horizon environment runs them (#493).
+///
+/// One serial worker lets a long job hold back every queue: a group of its
+/// own for the slow queue keeps the others moving, and more than one
+/// process on a queue runs its jobs side by side, each reserved by one
+/// worker (the queue driver reserves a job atomically).
+final class EmbeddedQueueWorkers {
+  /// [processes] workers on [queues].
+  EmbeddedQueueWorkers(Iterable<String> queues, {this.processes = 1})
+    : queues = List.unmodifiable(queues) {
+    if (this.queues.isEmpty) {
+      throw ArgumentError.value(queues, 'queues', 'names no queue');
+    }
+    if (processes < 1 || processes > maxProcesses) {
+      throw ArgumentError.value(
+        processes,
+        'processes',
+        'must be from 1 to $maxProcesses',
+      );
+    }
+  }
+
+  /// The environment variable [parse] reads.
+  static const String variable = 'SERVER_EMBED_QUEUE_WORKERS';
+
+  /// The most processes of one group: a typo (`*200`) rather than a plan.
+  static const int maxProcesses = 64;
+
+  /// Reads `SERVER_EMBED_QUEUE_WORKERS`: groups separated by `;`, each the
+  /// queues of its workers separated by `,`, in the order they are worked,
+  /// and `*N` after them for N workers (N in digits): `webhooks,messages;media*2` is one
+  /// worker on `webhooks` then `messages`, and two on `media`. Spaces
+  /// around the names are dropped; an empty value is no group. A group
+  /// without a queue, or a count that is not a number from 1 to
+  /// [maxProcesses], is an [ArgumentError] naming the variable.
+  static List<EmbeddedQueueWorkers> parse(String value) {
+    Never refuse(String why) => throw ArgumentError.value(value, variable, why);
+    final groups = <EmbeddedQueueWorkers>[];
+    for (final raw in value.split(';')) {
+      var group = raw.trim();
+      if (group.isEmpty) {
+        continue;
+      }
+      var processes = 1;
+      final star = group.lastIndexOf('*');
+      if (star >= 0) {
+        // Digits only: int.parse would take `+2` and `0x10`.
+        final digits = group.substring(star + 1).trim();
+        final count = RegExp(r'^[0-9]{1,3}$').hasMatch(digits)
+            ? int.parse(digits)
+            : null;
+        if (count == null || count < 1 || count > maxProcesses) {
+          refuse(
+            'the number after * in "$group" must be from 1 to $maxProcesses',
+          );
+        }
+        processes = count;
+        group = group.substring(0, star);
+      }
+      final queues = [
+        for (final name in group.split(','))
+          if (name.trim().isNotEmpty) name.trim(),
+      ];
+      if (queues.isEmpty || queues.any((name) => name.contains('*'))) {
+        refuse('"$raw" names no queue');
+      }
+      groups.add(EmbeddedQueueWorkers(queues, processes: processes));
+    }
+    return List.unmodifiable(groups);
+  }
+
+  /// The queues each worker works, in that order.
+  final List<String> queues;
+
+  /// How many workers, each in its own isolate.
+  final int processes;
+
+  /// As [parse] reads it: `media*2`, `webhooks,messages`.
+  @override
+  String toString() =>
+      '${queues.join(',')}${processes == 1 ? '' : '*$processes'}';
+}
 
 /// Options for [Application.serve].
 final class ServeOptions {
@@ -44,6 +132,7 @@ final class ServeOptions {
     this.embedQueue = false,
     this.embedScheduler = false,
     this.embedWorkers = const <String>[],
+    this.embedQueueWorkers = const <EmbeddedQueueWorkers>[],
     this.maxInFlight,
     this.maxQueueDelay,
     this.maxConcurrency,
@@ -94,6 +183,7 @@ final class ServeOptions {
     bool? embedQueue,
     bool? embedScheduler,
     List<String>? embedWorkers,
+    List<EmbeddedQueueWorkers>? embedQueueWorkers,
     int? maxInFlight,
     Duration? maxQueueDelay,
     int? maxConcurrency,
@@ -138,6 +228,11 @@ final class ServeOptions {
                 env.list('SERVER_EMBED_WORKERS', const <String>[]))
           if (name.trim().isNotEmpty) name.trim(),
       ],
+      embedQueueWorkers:
+          embedQueueWorkers ??
+          EmbeddedQueueWorkers.parse(
+            env.maybeString(EmbeddedQueueWorkers.variable) ?? '',
+          ),
       maxInFlight: maxInFlight == null
           ? _maxInFlightFromEnv(env)
           : maxInFlight == 0
@@ -338,11 +433,24 @@ final class ServeOptions {
   /// `SERVER_EMBED_WORKERS=a,b`).
   final List<String> embedWorkers;
 
-  /// How many isolates run beside the HTTP server: one for the queue
-  /// worker ([embedQueue]), one for the scheduler ([embedScheduler]) and
-  /// one for each of [embedWorkers].
+  /// The queue workers [embedQueue] runs, each in its own isolate
+  /// (`SERVER_EMBED_QUEUE_WORKERS=webhooks,messages;media*2`): empty for
+  /// the one worker on `SERVER_EMBED_QUEUES` (#493).
+  final List<EmbeddedQueueWorkers> embedQueueWorkers;
+
+  /// The isolates of the embedded queue worker when it runs: one per
+  /// worker of [embedQueueWorkers], else 1.
+  int get embeddedQueueIsolates => embedQueueWorkers.isEmpty
+      ? 1
+      : embedQueueWorkers.fold(0, (sum, group) => sum + group.processes);
+
+  /// How many isolates run beside the HTTP server: the queue workers
+  /// ([embedQueue], [embeddedQueueIsolates]), one for the scheduler
+  /// ([embedScheduler]) and one for each of [embedWorkers].
   int get embeddedIsolates =>
-      (embedQueue ? 1 : 0) + (embedScheduler ? 1 : 0) + embedWorkers.length;
+      (embedQueue ? embeddedQueueIsolates : 0) +
+      (embedScheduler ? 1 : 0) +
+      embedWorkers.length;
 
   /// Load shedding (`HTTP_MAX_IN_FLIGHT`, `serve --max-in-flight`): the
   /// most requests one worker isolate handles at once. Beyond it a request
@@ -742,7 +850,8 @@ final class ServerEngine {
       'A request from ${request.remoteAddress} carried X-Forwarded-Proto or '
       'X-Forwarded-Host, and no trusted proxy applied them: its scheme and '
       'host come from the request line, the Host header and the listener. '
-      'Behind a proxy, trust it with TrustProxiesMiddleware(proxies: [...]). '
+      'Behind a proxy, trust it with TRUSTED_PROXIES (or '
+      'middleware.trustProxies(at: [...])). '
       'Said once per server.',
     );
   }
@@ -1116,9 +1225,10 @@ final class ServerEngine {
   /// Completes once the server has stopped.
   Future<void> get done => _done.future;
 
-  /// The paths load shedding never refuses: the health probes, and
+  /// The paths load shedding never refuses: the health probes and
   /// `/metrics` when it is served, so the refusals can still be scraped
-  /// while they happen.
+  /// while they happen. The live doctor's endpoint is not one of them: see
+  /// [_doctorAsked].
   Set<String> _healthPaths() {
     final health = app.healthPath;
     // MetricsConfig's projection: http does not import observability.
@@ -1132,6 +1242,35 @@ final class ServerEngine {
     };
   }
 
+  /// The live doctor's endpoint (LiveDoctorConfig's projection), or null
+  /// when it is off.
+  late final String? _doctorPath =
+      app.config.get<bool>('doctor_live.enabled', false)
+      ? app.config.get<String>('doctor_live.path', '/_daravel/doctor')
+      : null;
+
+  /// Whether [httpRequest] asks the live doctor's endpoint as the endpoint
+  /// answers it: straight from this machine, for this machine, through no
+  /// proxy (isDirectLocalRequest). Only such a request skips load shedding
+  /// and the concurrency gate, as it is asked when the server is in
+  /// trouble; any other request for the path is shed like the rest, so an
+  /// overloaded server does not tell from elsewhere that the doctor is on.
+  bool _doctorAsked(HttpRequest httpRequest) {
+    final path = _doctorPath;
+    if (path == null || httpRequest.uri.path != path) {
+      return false;
+    }
+    final names = <String>[];
+    httpRequest.headers.forEach((name, _) => names.add(name));
+    // dart:io keeps one Host per request; anything else is no Host.
+    final hosts = httpRequest.headers['host'];
+    return isDirectLocalRequest(
+      httpRequest.connectionInfo?.remoteAddress.address ?? '',
+      hosts != null && hosts.length == 1 ? hosts.single : null,
+      names,
+    );
+  }
+
   /// Whether [httpRequest] must be refused: the limit is reached and the
   /// path is not a health probe (a liveness probe that fails under load
   /// would get the worker restarted, which is the opposite of help) or
@@ -1143,7 +1282,10 @@ final class ServerEngine {
         (limit != null && _inFlight >= limit) ||
         (delay != null && _queueDelayUs() > delay.inMicroseconds);
     final path = httpRequest.uri.path;
-    return overloaded && !_neverShed.contains(path) && !_isPublish(path);
+    return overloaded &&
+        !_neverShed.contains(path) &&
+        !_isPublish(path) &&
+        !_doctorAsked(httpRequest);
   }
 
   /// A broadcast another server is publishing through this one
@@ -1479,6 +1621,8 @@ final class ServerEngine {
     server.defaultResponseHeaders.clear();
     kernel.defaultTimeout = options.requestTimeout;
     _server = server;
+    // dartisan doctor --live: measured while the server runs.
+    app.startLiveDoctor();
     final handlerGate = _gate;
     if (handlerGate != null) {
       onHandlerLimit?.call(handlerGate.limit);
@@ -2197,7 +2341,12 @@ final class ServerEngine {
     // The health probes, `/metrics` and a broadcast being published never
     // wait for a handler, as they are never refused.
     final path = httpRequest.uri.path;
-    final gate = _neverShed.contains(path) || _isPublish(path) ? null : _gate;
+    final gate =
+        _neverShed.contains(path) ||
+            _isPublish(path) ||
+            _doctorAsked(httpRequest)
+        ? null
+        : _gate;
     // The closure below lives as long as a WebSocket does: it lets go of
     // the HTTP request once the socket has taken over.
     HttpRequest? raw = httpRequest;

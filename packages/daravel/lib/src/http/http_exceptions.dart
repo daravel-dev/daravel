@@ -1,4 +1,6 @@
 import '../foundation/exceptions.dart';
+import 'request.dart';
+import 'response.dart';
 
 /// An exception that maps directly to an HTTP response (ADR-009).
 class HttpException extends DaravelException {
@@ -21,6 +23,12 @@ class HttpException extends DaravelException {
   /// (`JSON_PRETTY_PRINT`). `AuthenticationException` overrides it: Laravel
   /// answers that one with a plain `response()->json`.
   bool get prettyJson => true;
+
+  /// The response for [request] when this exception makes its own (as a
+  /// Laravel exception with a `render` method does), or `null` for the
+  /// default JSON body. The default renderer asks it after the renderers
+  /// registered with `ExceptionHandler.render`.
+  Response? render(Request request) => null;
 }
 
 /// A 400 Bad Request.

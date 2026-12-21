@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart' show internal;
 
+import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
 import '../foundation/processors.dart';
 import '../http/request.dart';
@@ -95,7 +96,10 @@ abstract final class Concurrency {
   /// stack trace. A task past [timeout] fails with a `TimeoutException`; the
   /// timeout starts when the task is handed to the pool, so it includes the
   /// wait for a worker other callers keep busy. Without [concurrency] a call
-  /// hands the pool at most [maxWorkers] tasks at a time.
+  /// hands the pool at most [maxWorkers] tasks at a time. Under a
+  /// `CancellationToken` that is cancelled, a task no worker has taken yet
+  /// fails with `OperationCancelledException` and never starts; a running
+  /// one is left to finish.
   static Future<List<T>> run<T>(
     List<FutureOr<T> Function()> tasks, {
     int? concurrency,
@@ -103,7 +107,7 @@ abstract final class Concurrency {
   }) => _runAll(
     tasks,
     concurrency,
-    (task) => _pool.run<T>(task, timeout: timeout),
+    (task, token) => _pool.run<T>(task, timeout: timeout, token: token),
   );
 
   /// [run] for tasks whose result is binary: a PDF, a CSV, an image, a
@@ -126,21 +130,30 @@ abstract final class Concurrency {
   }) => _runAll(
     tasks,
     concurrency,
-    (task) => _pool.runBytes(task, timeout: timeout),
+    (task, token) => _pool.runBytes(task, timeout: timeout, token: token),
   );
 
   static Future<List<T>> _runAll<T>(
     List<FutureOr<T> Function()> tasks,
     int? concurrency,
-    Future<T> Function(FutureOr<T> Function() task) runOne,
+    Future<T> Function(FutureOr<T> Function() task, CancellationToken? token)
+    runOne,
   ) async {
     if (concurrency != null && concurrency < 1) {
       throw RangeError.range(concurrency, 1, null, 'concurrency');
     }
+    // The caller's token: a task not started when it is cancelled never
+    // starts, here as on the workers.
+    final token = CancellationToken.current;
     final fake = _fake;
     if (fake != null) {
       fake.ran += tasks.length;
-      return [for (final task in tasks) await task()];
+      final results = <T>[];
+      for (final task in tasks) {
+        token?.throwIfCancelled();
+        results.add(await task());
+      }
+      return results;
     }
     final results = List<Object?>.filled(tasks.length, null);
     final failures = <int, (Object, StackTrace)>{};
@@ -150,7 +163,7 @@ abstract final class Concurrency {
       while (next < tasks.length) {
         final index = next++;
         try {
-          results[index] = await runOne(tasks[index]);
+          results[index] = await runOne(tasks[index], token);
         } catch (error, stackTrace) {
           failures[index] = (error, stackTrace);
         }

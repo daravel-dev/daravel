@@ -79,6 +79,251 @@ server. Several servers (machines, or processes behind a load balancer)
 share them through the database, as Reverb shares them through Redis; see
 [Several servers](#several-servers).
 
+### Without a build step (htmx, Alpine)
+
+A page that Daravel renders with htmx or Alpine.js has no bundler to
+`import` Echo. It loads the browser builds with script tags instead, from a
+CDN at a pinned version or copied into `public/`. It authorizes channels
+with the session cookie and the CSRF token, and turns an event into an htmx
+request.
+
+`/broadcasting/auth` runs `['auth']` by default, the default guard
+(`AUTH_GUARD`, `token`), which suits bearer tokens. A page logged in with a
+[session](sessions.md) needs the session, the CSRF check and the session
+guard there, as Laravel's `Broadcast::routes()` gives them with its `web`
+middleware:
+
+```dart
+.withBroadcasting(
+  channels: channelRoutes,
+  authMiddleware: ['web', 'auth:web'],
+)
+```
+
+`auth:web` also makes `web` the guard of the request, so the channel
+callbacks and `Auth.id()` see the session's user (plain `auth` does with
+`AUTH_GUARD=web`).
+
+The layout ([Responses](responses.md#layouts-and-components)) puts the
+application key, the CSRF token and the user's id in meta tags, and loads
+the scripts in order: Pusher, Echo, the page's own `echo.js`, then htmx and
+Alpine. The `integrity` hashes are those of the versions named, and change
+with them:
+
+<!-- include: packages/daravel_session/test/echo_no_build_test.dart#echo-layout -->
+```dart
+const String cdn = 'https://cdn.jsdelivr.net/npm';
+
+/// What `echo.js` reads: the public key of the application, the CSRF token
+/// of the session and the user's id. For the layout's `head`.
+Future<List<Object?>> echoMeta(Request request) async => [
+  meta(name: 'reverb-key', content: env('REVERB_APP_KEY')),
+  meta(name: 'csrf-token', content: request.session.token),
+  meta(name: 'user-id', content: '${await Auth.id()}'),
+];
+
+/// The scripts, after the page's content, in this order: Echo needs
+/// `window.Pusher`, `echo.js` needs both, and Alpine starts once
+/// `window.Echo` is there.
+List<Object?> echoScripts() => [
+  script(
+    src: '$cdn/pusher-js@8.6.0/dist/web/pusher.min.js',
+    integrity: 'sha384-yz6oLe92Sren05O3WPhu8DK05E9PEkh7kTQJ819acmwKwcCMwJXGu9Kta5wYhfaJ',
+    crossorigin: 'anonymous',
+  ),
+  script(
+    src: '$cdn/laravel-echo@2.6.3/dist/echo.iife.js',
+    integrity: 'sha384-vcnRnwaK69JM9Rnaqb99zix6y3Do2m7sQtvqCWlS1Ky6CukP9rmdEYMmhLhRHDvt',
+    crossorigin: 'anonymous',
+  ),
+  // public/js/echo.js, served by withStatic('public', prefix: '/assets').
+  script(src: asset('js/echo.js')),
+  script(
+    src: '$cdn/htmx.org@2.0.11/dist/htmx.min.js',
+    integrity: 'sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg',
+    crossorigin: 'anonymous',
+  ),
+  script(
+    src: '$cdn/alpinejs@3.17.6/dist/cdn.min.js',
+    defer: true,
+    integrity: 'sha384-xIMl+lkjsDN8G/RIDBscY4bn6EwDgUiYfxXAt02gtaARqjJCvekwd9j1fMnY6n5x',
+    crossorigin: 'anonymous',
+  ),
+];
+```
+<!-- /include -->
+
+`public/js/echo.js`, served with `withStatic('public', prefix: '/assets')`
+([Static files](responses.md#static-files)), connects to the host that
+served the page:
+
+<!-- echo-no-build-js -->
+```js
+const meta = (name) => document.querySelector(`meta[name="${name}"]`).content;
+const secure = location.protocol === 'https:';
+
+// The browser build of laravel-echo is a module object: the class is its
+// default export.
+window.Echo = new Echo.default({
+  broadcaster: 'reverb',
+  key: meta('reverb-key'),
+  wsHost: location.hostname,
+  wsPort: Number(location.port) || 80,
+  wssPort: Number(location.port) || 443,
+  forceTLS: secure,
+  enabledTransports: ['ws', 'wss'],
+  // The session cookie goes along; the token passes the CSRF check.
+  authEndpoint: '/broadcasting/auth',
+  auth: { headers: { 'X-CSRF-TOKEN': meta('csrf-token') } },
+});
+
+// Echo adds X-Socket-ID to axios, jQuery and Turbo requests, not htmx's:
+// toOthers() needs it on the requests that broadcast.
+document.addEventListener('htmx:configRequest', (event) => {
+  event.detail.headers['X-Socket-ID'] = Echo.socketId();
+});
+
+// A private channel: on an event, htmx fetches the row it names, and the
+// response swaps itself in (hx-swap-oob).
+Echo.private(`inbox.${meta('user-id')}`).listen('MessageReceived', (e) => {
+  htmx.ajax('GET', `/inbox/conversations/${e.conversationId}/row`, {
+    swap: 'none',
+  });
+});
+```
+<!-- /echo-no-build-js -->
+
+`new Echo(...)` throws here: `laravel-echo`'s `echo.iife.js` is a module
+object, so the class is `Echo.default`. Echo finds Pusher as `window.Pusher`.
+It adds `X-Socket-ID` to the requests of axios, jQuery and Turbo but not of
+htmx, so the `htmx:configRequest` listener adds it, and `toOthers()` then
+leaves out the tab that sent the request. A presence channel suits Alpine,
+which keeps the members in its state:
+
+```html
+<ul x-data="{ users: [] }"
+    x-init="Echo.join('lobby')
+      .here((list) => users = list)
+      .joining((user) => users.push(user))
+      .leaving((user) => users = users.filter((u) => u.id !== user.id))">
+  <template x-for="user in users" :key="user.id">
+    <li x-text="user.name"></li>
+  </template>
+</ul>
+```
+
+On the server, the channels authorize the user of the session. The event
+carries only the conversation's id, and the row comes from a route of its
+own: its query checks the user as any page does, and no HTML crosses the
+socket, whose messages Pusher caps at 10 KB. Because of `hx-swap-oob`, htmx
+replaces the element with that id wherever it is on the page, whatever
+`target` the request had:
+
+<!-- include: packages/daravel_session/test/echo_no_build_test.dart#echo-server -->
+```dart
+// routes/channels.dart: the user's own inbox, and a presence channel.
+void channelRoutes(ChannelRegistry channels) {
+  channels.channel(
+    'inbox.{userId}',
+    (user, params) => '${user.authIdentifier}' == params['userId'],
+  );
+  channels.channel(
+    'lobby',
+    (user, _) => user is User ? {'id': user.id, 'name': user.name} : false,
+  );
+}
+
+/// Broadcast when a message arrives: the id only, and the page asks for
+/// the row.
+final class MessageReceived with ShouldBroadcast {
+  MessageReceived(this.conversation);
+  final Conversation conversation;
+
+  @override
+  List<String> broadcastOn() => [
+    Channels.private('inbox.${conversation.userId}'),
+  ];
+
+  @override
+  Map<String, Object?> broadcastWith() => {'conversationId': conversation.id};
+}
+
+/// One row of the inbox. With [oob], htmx swaps it in wherever the row
+/// with its id is, whatever the request's target.
+Element conversationRow(Conversation conversation, {bool oob = false}) => tr(
+  id: 'conv-${conversation.id}',
+  attributes: {'hx-swap-oob': oob ? 'true' : null},
+  [
+    td([conversation.title]),
+    td(classes: 'last', [conversation.lastMessage ?? '']),
+  ],
+);
+
+/// The user's conversation [id], or a 404 for anyone else's.
+Future<Conversation> ownConversation(Request request) async =>
+    await Conversation.query()
+        .where('user_id', await Auth.id())
+        .where('id', request.param<int>('id'))
+        .first() ??
+    (throw const HttpException(404, 'Not Found'));
+
+void webRoutes(Router router) {
+  router.group((router) {
+    router.get('/inbox', (request) async {
+      final conversations = await Conversation.query()
+          .where('user_id', await Auth.id())
+          .orderBy('id')
+          .get();
+      return document(
+        title: 'Inbox',
+        head: await echoMeta(request),
+        // htmx sends the token with its own requests too.
+        bodyAttributes: {
+          'hx-headers': jsonEncode({'X-CSRF-TOKEN': request.session.token}),
+        },
+        [
+          table([
+            tbody(id: 'inbox', [
+              for (final conversation in conversations)
+                conversationRow(conversation),
+            ]),
+          ]),
+          // The presence list of the guide, the Alpine HTML above.
+          raw(presenceList),
+          ...echoScripts(),
+        ],
+      );
+    });
+
+    // What the event makes htmx fetch: the row, swapped in out of band.
+    router.get(
+      '/inbox/conversations/{id}/row',
+      (request) async =>
+          conversationRow(await ownConversation(request), oob: true),
+    );
+
+    // A new message: stored, then broadcast to the inbox of its user.
+    router.post('/inbox/conversations/{id}/messages', (request) async {
+      final conversation = await ownConversation(request);
+      await conversation.update({
+        'last_message': await request.input<String>('body'),
+      });
+      await Broadcast.event(MessageReceived(conversation).toOthers());
+      return Response.noContent();
+    });
+  }, middleware: ['auth:web']);
+}
+```
+<!-- /include -->
+
+`packages/daravel_session/test/echo_no_build_test.dart` serves this page,
+with the `echo.js` above as it is written here. It was also run in headless
+Chromium with the versions named. The private channel was authorized
+through the session and the CSRF token, and another user's was refused. An
+event swapped the row in. A message sent through htmx did not come back to
+the tab that sent it (`toOthers()`). The presence list followed a second
+user who joined and left.
+
 ## Broadcasting events
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-event -->
@@ -250,6 +495,9 @@ client stays on the server its WebSocket reached.
 | `REVERB_MAX_BUFFERED_BYTES` | `1048576` | How much may wait to be sent to one client; past it the client is closed with `4100` (over capacity) and reconnects after a backoff |
 | `REVERB_APP_MAX_CHANNELS_PER_CONNECTION` | `100` | Channels one connection may be subscribed to at once (`0`: no limit); past it `pusher:error` `4300`, the connection stays open |
 | `REVERB_APP_CLIENT_EVENTS_PER_SECOND` | `10` | Client events one connection may send per second, as Pusher Channels (`0`: no limit); past it the event is dropped with `pusher:error` `4301` |
+| `REVERB_APP_MAX_PRESENCE_MEMBERS` | none | Users one presence channel may hold (Reverb has no limit; `100`, as Pusher Channels documents, is advised for a public application); a new user past it gets `pusher:error` `4300` "Presence channel is full", the connection stays open, and another connection of a member still joins. The count holds across servers and isolates: the Redis state counts and joins in one script, the database state under a lock on the channel (advisory on PostgreSQL, row locks on MySQL and MariaDB, the write lock on SQLite) |
+| `REVERB_APP_MAX_PRESENCE_USER_ID_LENGTH` | none | The longest `user_id` of a presence member, in characters (`128` as Pusher Channels is advised); a longer one gets `pusher:error` `4300` |
+| `REVERB_APP_MAX_PRESENCE_USER_INFO_BYTES` | none | The largest `user_info` of a presence member, in bytes of JSON (`1024` as Pusher Channels is advised; each member's info goes to every member); a larger one gets `pusher:error` `4300` |
 | `REVERB_APP_VALIDATE_CHANNEL_NAMES` | `true` | Channel names follow Pusher's rule: at most 164 characters of `A-Z a-z 0-9 _ - = @ , . ;`; others get `pusher:error` `4300` |
 | `REVERB_APP_MAX_CONNECTIONS` | none | Connections the application may have open on this server, every worker isolate counted (Reverb's `max_connections`); past it `pusher:error` `4004` "Application is over connection quota" and the connection is closed before `connection_established` |
 | `REVERB_APP_RATE_LIMITING_ENABLED` | `false` | Rate limits each connection's messages, as Reverb's `rate_limiting`: every message counts, `pusher:ping` included; past the limit `pusher:error` `4301` |

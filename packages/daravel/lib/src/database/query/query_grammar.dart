@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:meta/meta.dart';
 
 import '../query_executor.dart';
+import 'group_limit.dart';
 import 'query_ast.dart';
 import 'sql_tokens.dart';
 
@@ -238,6 +239,20 @@ abstract class QueryGrammar {
   }
 
   String _select(QueryAst query, Compilation c) {
+    final group = query.groupLimit;
+    return group == null
+        ? _plainSelect(query, c)
+        : _groupLimited(query, group, c);
+  }
+
+  /// The `SELECT` of [query]; without its orders, limit and offset unless
+  /// [ordered], and with the columns [extra] gives after the selected ones.
+  String _plainSelect(
+    QueryAst query,
+    Compilation c, {
+    bool ordered = true,
+    String Function()? extra,
+  }) {
     final buffer = StringBuffer('SELECT ');
     if (query.distinct) {
       buffer.write('DISTINCT ');
@@ -253,19 +268,10 @@ abstract class QueryGrammar {
     } else if (query.columns.isEmpty) {
       buffer.write('*');
     } else {
-      buffer.write(
-        query.columns
-            .map(
-              (col) => switch (col) {
-                RawExpression() => c.raw(col),
-                SubSelect(:final query, :final alias, :final exists) =>
-                  '${exists ? 'EXISTS' : ''}(${_select(query, c)}) '
-                      'AS ${_quote(alias)}',
-                _ => wrap(col),
-              },
-            )
-            .join(', '),
-      );
+      buffer.write(query.columns.map((col) => _column(col, c)).join(', '));
+    }
+    if (extra != null) {
+      buffer.write(', ${extra()}');
     }
     buffer.write(' FROM ${_from(query, c)}');
     for (final join in query.joins) {
@@ -294,6 +300,9 @@ abstract class QueryGrammar {
         );
       }
     }
+    if (!ordered) {
+      return buffer.toString();
+    }
     if (query.orders.isNotEmpty && query.aggregate == null) {
       buffer.write(
         ' ORDER BY ${query.orders.map((o) => _order(o, c)).join(', ')}',
@@ -302,6 +311,193 @@ abstract class QueryGrammar {
     buffer.write(compileLimitOffset(query.limit, query.offset, c));
     buffer.write(lockClause(query.lock));
     return buffer.toString();
+  }
+
+  /// One entry of a select list.
+  String _column(Object column, Compilation c) => switch (column) {
+    RawExpression() => c.raw(column),
+    SubSelect(:final query, :final alias, :final exists) =>
+      '${_subSelect(query, exists, c)} AS ${_quote(alias)}',
+    _ => wrap(column),
+  };
+
+  String _subSelect(QueryAst query, bool exists, Compilation c) =>
+      '${exists ? 'EXISTS' : ''}(${_select(query, c)})';
+
+  /// [query] with the bounds of [group] for each parent: its rows, as
+  /// written, numbered per parent by the names they have, those of each
+  /// parent numbered past the group's offset and up to its offset + limit
+  /// kept, in the order of their number (Laravel's `compileGroupLimit`).
+  /// The query's own limit and offset are the group's (`getPerParent`
+  /// moves them there), so it has none of its own left.
+  ///
+  /// Numbered over the rows rather than beside the selection: a window
+  /// cannot read the select list's aliases, and writing an alias's
+  /// expression again would evaluate it again (`random()`), nest a window
+  /// function, or bind a parameter a grouped query does not recognise as
+  /// the one it groups by. A `DISTINCT` query is made distinct first: a
+  /// row number would make every row distinct.
+  String _groupLimited(QueryAst query, GroupLimit group, Compilation c) {
+    final projection = Projection(query.columns, group.table, dialect: dialect);
+    for (final name in projection.outputs) {
+      if (name.startsWith(GroupLimit.reservedPrefix)) {
+        throw UnsupportedError(
+          'An eager-load constraint with a limit or offset cannot select '
+          '[$name]: names starting with ${GroupLimit.reservedPrefix} are '
+          'reserved for the columns it adds.',
+        );
+      }
+    }
+    // Orders the rows do not hold, selected under a reserved name.
+    final hidden = <Object>[];
+    String hide(Object expression, String what) {
+      if (query.distinct) {
+        throw UnsupportedError(
+          'A DISTINCT eager-load constraint with a limit or offset orders by '
+          'what it selects, made distinct first; it does not select $what.',
+        );
+      }
+      hidden.add(expression);
+      return GroupLimit.orderColumn(hidden.length - 1);
+    }
+
+    final orders = <String>[];
+    for (final order in query.orders) {
+      if (order.raw case final raw?) {
+        for (final (expression, direction) in _rawOrders(raw)) {
+          final sql = projection.folded(expression.sql.trim());
+          // A name of the rows on its own: ranked by it, as the database
+          // reads an output name in an `ORDER BY`.
+          final name =
+              projection.outputOf(sql) ??
+              hide(
+                _withoutAliases(expression, sql, projection, raw.sql),
+                'the raw order (${raw.sql})',
+              );
+          orders.add('${_numbered(name)} $direction');
+        }
+        continue;
+      }
+      final column = order.column;
+      final name = switch (column) {
+        final String name =>
+          projection.outputOf(name) ??
+              hide(
+                _bareName.hasMatch(name) ? '${group.table}.$name' : name,
+                '[$name]',
+              ),
+        _ => hide(column, '[$column]'),
+      };
+      orders.add('${_numbered(name)} ${order.direction}');
+    }
+    if (query.groups.isEmpty) {
+      final key =
+          projection.outputOf(group.key) ??
+          (query.distinct ? null : hide(group.key, '[${group.key}]'));
+      if (key != null) {
+        orders.add('${_numbered(key)} ${_tieDirection(query.orders)}');
+      }
+    }
+    final rows = _plainSelect(
+      query,
+      c,
+      ordered: false,
+      extra: hidden.isEmpty
+          ? null
+          : () => [
+              for (final (i, expression) in hidden.indexed)
+                '${expression is RawExpression ? c.raw(expression) : wrap(expression)} '
+                    'AS ${_quote(GroupLimit.orderColumn(i))}',
+            ].join(', '),
+    );
+    final source = _quote(GroupLimit.sourceAlias);
+    final row = _quote(GroupLimit.rowNumberColumn);
+    final order = orders.isEmpty ? '' : ' ORDER BY ${orders.join(', ')}';
+    final numbered =
+        'SELECT $source.*, ROW_NUMBER() OVER (PARTITION BY '
+        '${_numbered(group.partition)}$order) AS $row FROM '
+        '($rows$_computedOnce) AS $source';
+    final GroupLimit(:limit, :offset) = group;
+    final bounds = [
+      if (offset != null) '$row > ${c.bind(offset)}',
+      if (limit != null) '$row <= ${c.bind((offset ?? 0) + limit)}',
+    ];
+    return 'SELECT * FROM ($numbered) AS ${_quote(GroupLimit.tableAlias)} '
+        'WHERE ${bounds.join(' AND ')} ORDER BY $row';
+  }
+
+  /// Ends the rows a group limit numbers so the database computes them
+  /// once: merged into the numbering query, an alias's expression would be
+  /// evaluated again where it is read (SQLite does, with `random()`). A
+  /// derived table with an offset (MySQL: a limit) is not merged.
+  String get _computedOnce => switch (dialect) {
+    .sqlite => ' LIMIT -1 OFFSET 0',
+    .postgres => ' OFFSET 0',
+    .mysql || .mariadb => ' LIMIT 18446744073709551615',
+  };
+
+  /// [expression], a part of the raw order [sql] ([folded] as the database
+  /// reads it), when it uses no alias of [projection]: it is selected
+  /// beside the aliases, which the select list cannot read (PostgreSQL and
+  /// MySQL refuse it).
+  static RawExpression _withoutAliases(
+    RawExpression expression,
+    String folded,
+    Projection projection,
+    String sql,
+  ) {
+    for (final name in Projection.namesIn(folded)) {
+      if (projection.aliases.contains(name)) {
+        throw UnsupportedError(
+          'An eager-load constraint with a limit or offset cannot order by '
+          'the raw expression ($sql), which uses the alias [$name] of its '
+          'selection: order by the alias on its own, or repeat what it '
+          'selects.',
+        );
+      }
+    }
+    return expression;
+  }
+
+  /// The column [name] of the rows a group limit numbers.
+  String _numbered(String name) => wrap('${GroupLimit.sourceAlias}.$name');
+
+  static final RegExp _bareName = RegExp(r'^\w+$');
+
+  static final RegExp _rawDirection = RegExp(
+    r'^(.*?)(?:\s+(asc|desc))?(?:\s+nulls\s+(first|last))?\s*$',
+    caseSensitive: false,
+    dotAll: true,
+  );
+
+  /// The expressions of a raw order, each with its direction (ascending
+  /// when it has none) and its share of the bindings.
+  static List<(RawExpression, String)> _rawOrders(RawExpression raw) {
+    final orders = <(RawExpression, String)>[];
+    var bound = 0;
+    for (final part in Projection.parts(raw.sql)) {
+      final match = _rawDirection.firstMatch(part.trim())!;
+      final sql = match[1]!;
+      final count = '?'.allMatches(sql).length;
+      final end = bound + count > raw.bindings.length
+          ? raw.bindings.length
+          : bound + count;
+      final nulls = match[3];
+      orders.add((
+        RawExpression(sql, raw.bindings.sublist(bound, end)),
+        '${(match[2] ?? 'ASC').toUpperCase()}'
+            '${nulls == null ? '' : ' NULLS ${nulls.toUpperCase()}'}',
+      ));
+      bound = end;
+    }
+    return orders;
+  }
+
+  /// The direction of the tiebreak on [GroupLimit.key]: the last order's,
+  /// ascending after a raw one or without any.
+  static String _tieDirection(List<OrderClause> orders) {
+    final last = orders.lastOrNull;
+    return last == null || last.raw != null ? 'ASC' : last.direction;
   }
 
   String _from(QueryAst query, Compilation c) {

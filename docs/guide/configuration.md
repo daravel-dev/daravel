@@ -156,6 +156,8 @@ frozen after boot.
 | `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | what the isolates the VM runs at a time leave, at most each HTTP isolate's share of the processors (2 with several, when that is less and the processors and the VM allow it) ([Deployment](deployment.md#isolates-that-run-at-the-same-time)), `1024`, `30s` | Hashes run at once (in warm isolates), hashes waiting, and how long one waits before a `503` ([Hashing](auth.md#hashing)) |
 | `LOG_LEVEL`, `LOG_STACK` | `debug` | Logging level and channels (`json` for production) |
 | `HTTP_ACCESS_LOG` | `true` | One `info` line per request (method, path, status, time); `false` when a proxy in front already logs requests. Console, JSON and daily file output never blocks a worker: past 8 MiB waiting, lines are dropped and counted (`log_lines_dropped_total`) |
+| `TRUSTED_PROXIES` | unset (none) | The proxies whose `X-Forwarded-*` headers are trusted: addresses and CIDR ranges, comma-separated, or `*` for every peer; mounts `TrustProxiesMiddleware`; a bad value stops the boot, since 1.30.0 ([Deployment](deployment.md#behind-a-load-balancer)) |
+| `TRUSTED_HEADERS` | all | The forwarded headers taken from a trusted proxy: `for`, `proto`, `host`, `port`, or `aws-elb` (`for,proto,port`), since 1.30.0 |
 | `REQUEST_ID_TRUST_HEADER` | unset (off) | The header a trusted proxy sends its request id in (`X-Request-Id`), which then becomes the request's id: only from a peer `TrustProxiesMiddleware` trusts, only 8 to 128 of `A-Za-z0-9._-`, since 1.29.0 ([Operations](operations.md#request-ids-and-trace-context)) |
 | `SHUTDOWN_TIMEOUT`, `HTTP_REQUEST_TIMEOUT` | `30s`, `30s` | Graceful shutdown and handler timeouts |
 | `HTTP_IDLE_TIMEOUT` | `60s` | A keep-alive connection idle this long between requests is closed by the server. Within a request, a body the application does not read is not waited for: the server answers at once (after up to 1 s for a body of at most 256 KiB, to keep the connection) and closes the connection if the body has not arrived |
@@ -175,6 +177,7 @@ frozen after boot.
 | `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` in production, off elsewhere (`0` or `off` turns it off), off | [Load shedding](deployment.md#load-shedding): `503` while a worker's event loop is this late or its queries keep waiting this long for a pooled database connection, or above this many requests at once |
 | `HTTP_MAX_CONCURRENCY` | `auto` | [Handler concurrency](deployment.md#handler-concurrency): the most requests whose handler one worker runs at once; the others wait their turn. `auto` lets each worker set it, and the limit it sets no longer counts a handler that was given 100 connections (its upper bound still does); a number fixes it, `0` or `off` turns it off |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker and scheduler in the server process |
+| `SERVER_EMBED_QUEUE_WORKERS` | none (one worker on `SERVER_EMBED_QUEUES`) | [Embedded queue workers](deployment.md#one-process-embedded-queue-and-scheduler) per group of queues: `webhooks,messages;media*2` |
 
 `dartisan doctor` checks the configuration and the database connection;
 `doctor --production` treats warnings as failures and requires

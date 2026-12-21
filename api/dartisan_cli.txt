@@ -201,8 +201,11 @@ ctor ModelSource.new const generative
 ctor ModelSource.new(authenticatable:) required bool
 ctor ModelSource.new(casts:) required Map<String, String>
 ctor ModelSource.new(className:) required String
+ctor ModelSource.new(dateFormat:) optional String?
 ctor ModelSource.new(defaults:) optional Set<String> = const <String>{}
 ctor ModelSource.new(fillable:) optional List<String> = const <String>[]
+ctor ModelSource.new(generated:) optional List<String>?
+ctor ModelSource.new(generatedFromStatic:) optional bool = false
 ctor ModelSource.new(guarded:) optional List<String> = const <String>['*']
 ctor ModelSource.new(primaryKey:) required String
 ctor ModelSource.new(relations:) optional List<({String kind, String name, String? related})> = const <ModelRelation>[]
@@ -284,6 +287,7 @@ ctor RequestSource.new const generative
 ctor RequestSource.new(className:) required String
 ctor RequestSource.new(fields:) required List<({String key, String name, String type})>
 ctor RequestSource.new(inputType:) required String
+ctor RequestSource.new(skipped:) optional List<({String name, String reason})> = const []
 ctor RequestSyncCommand.new generative
 ctor RouteDiff.compute factory
 ctor RouteDiff.compute(0) required Iterable<({String method, String uri})>
@@ -304,6 +308,26 @@ ctor ScheduleRunCommand.new(1) required DartisanRunner
 ctor ScheduleWorkCommand.new generative
 ctor ScheduleWorkCommand.new(0) required Application Function()
 ctor ScheduleWorkCommand.new(1) required DartisanRunner
+ctor SchemaDiff.new generative
+ctor SchemaDiff.new(cleanupTimeout:) optional Duration = const Duration(seconds: 30)
+ctor SchemaDiff.new(migrate:) optional Future<void> Function()?
+ctor SchemaDiff.new(migrations:) required List<Migration>
+ctor SchemaDiff.new(report:) optional void Function(String)?
+ctor SchemaDiff.new(scratch:) required DatabaseManager
+ctor SchemaDiff.new(tables:) optional Set<String>?
+ctor SchemaDiff.new(target:) required DatabaseManager
+ctor SchemaDiffCommand.new generative
+ctor SchemaDiffCommand.new(0) required Application Function()
+ctor SchemaDiffCommand.new(createTemporary:) optional Future<(ConnectionConfig, Future<void> Function())> Function(DatabaseManager, ConnectionConfig) = temporaryDatabase
+ctor SchemaDiffCommand.new(exitProcess:) optional void Function(int) = exit
+ctor SchemaDiffCommand.new(removeSnapshot:) optional void Function(Directory)?
+ctor SchemaDiffCommand.new(watchSignals:) optional Future<void> Function() Function(void Function(ProcessSignal))?
+ctor SchemaDifference.new const generative
+ctor SchemaDifference.new(0) required String
+ctor SchemaDifference.new(1) required String?
+ctor SchemaDifference.new(2) required SchemaDifferenceKind
+ctor SchemaDifference.new(actual:) optional String = ''
+ctor SchemaDifference.new(expected:) optional String = ''
 ctor SecurityAudit.new generative
 ctor SecurityAudit.new(0) required Uri
 ctor SecurityAudit.new(jsonPath:) optional String?
@@ -323,6 +347,8 @@ ctor ServiceCalls.new(buckets:) required Map<double, double>
 ctor ServiceCalls.new(count:) required int
 ctor ServiceCalls.new(sumSeconds:) required double
 ctor ServiceCalls.new(timeouts:) required int
+ctor ShutdownScope.new generative
+ctor ShutdownScope.new(onError:) optional void Function(Object, StackTrace)?
 ctor SponsorCommand.new generative
 ctor SponsorCommand.new(config:) optional DartisanUserConfig?
 ctor SponsorCommand.new(console:) optional Console Function()?
@@ -369,6 +395,7 @@ lib dartisan_cli.dart AccessorPlan
 lib dartisan_cli.dart AdoptCommand
 lib dartisan_cli.dart Ansi
 lib dartisan_cli.dart AppFactory
+lib dartisan_cli.dart ApplicationShutdownScope
 lib dartisan_cli.dart AuditCheck
 lib dartisan_cli.dart AuditFinding
 lib dartisan_cli.dart AuditResult
@@ -382,6 +409,7 @@ lib dartisan_cli.dart ClientWatcher
 lib dartisan_cli.dart ColumnNames
 lib dartisan_cli.dart CommandFactory
 lib dartisan_cli.dart Console
+lib dartisan_cli.dart ConsolePrompts
 lib dartisan_cli.dart ConstraintRewrite
 lib dartisan_cli.dart CoordinatorReport
 lib dartisan_cli.dart CoordinatorStatsCommand
@@ -497,6 +525,10 @@ lib dartisan_cli.dart ScheduleInterruptCommand
 lib dartisan_cli.dart ScheduleListCommand
 lib dartisan_cli.dart ScheduleRunCommand
 lib dartisan_cli.dart ScheduleWorkCommand
+lib dartisan_cli.dart SchemaDiff
+lib dartisan_cli.dart SchemaDiffCommand
+lib dartisan_cli.dart SchemaDifference
+lib dartisan_cli.dart SchemaDifferenceKind
 lib dartisan_cli.dart SecurityAudit
 lib dartisan_cli.dart SecurityAuditCommand
 lib dartisan_cli.dart SelectorKey
@@ -504,6 +536,8 @@ lib dartisan_cli.dart SelectorState
 lib dartisan_cli.dart SelfUpdateCommand
 lib dartisan_cli.dart ServeCommand
 lib dartisan_cli.dart ServiceCalls
+lib dartisan_cli.dart ShutdownScope
+lib dartisan_cli.dart SkippedField
 lib dartisan_cli.dart Spinner
 lib dartisan_cli.dart SponsorCommand
 lib dartisan_cli.dart StaticHashCommand
@@ -552,6 +586,7 @@ lib dartisan_cli.dart builtInStubs
 lib dartisan_cli.dart bundleExecutableName
 lib dartisan_cli.dart canonical
 lib dartisan_cli.dart ciVariables
+lib dartisan_cli.dart cleanImportPaths
 lib dartisan_cli.dart clientStates
 lib dartisan_cli.dart colsLines
 lib dartisan_cli.dart columnNames
@@ -570,12 +605,12 @@ lib dartisan_cli.dart daravelPath
 lib dartisan_cli.dart dartExecutable
 lib dartisan_cli.dart dartTypeFor
 lib dartisan_cli.dart dartisanCheckout
-lib dartisan_cli.dart dartisanMcpLauncher
 lib dartisan_cli.dart ddevDartisanCommand
 lib dartisan_cli.dart describeConnection
 lib dartisan_cli.dart describeDatabase
 lib dartisan_cli.dart describeRules
 lib dartisan_cli.dart describeTable
+lib dartisan_cli.dart diffSchemas
 lib dartisan_cli.dart discoverScenarios
 lib dartisan_cli.dart dockerfileTemplate
 lib dartisan_cli.dart dockerignoreTemplate
@@ -583,13 +618,13 @@ lib dartisan_cli.dart driverPackages
 lib dartisan_cli.dart e2eDirectory
 lib dartisan_cli.dart e2eSpec
 lib dartisan_cli.dart e2eTemplates
-lib dartisan_cli.dart embeddedQueueNames
 lib dartisan_cli.dart errorsInGeneratedRegions
 lib dartisan_cli.dart extraMakeCommands
 lib dartisan_cli.dart fillStatics
 lib dartisan_cli.dart foreignIdTypes
 lib dartisan_cli.dart formatLintIssue
 lib dartisan_cli.dart generateClient
+lib dartisan_cli.dart generatedPlan
 lib dartisan_cli.dart guidePages
 lib dartisan_cli.dart hasRelationPath
 lib dartisan_cli.dart hasTypedIds
@@ -614,10 +649,8 @@ lib dartisan_cli.dart lockedVersion
 lib dartisan_cli.dart machineFields
 lib dartisan_cli.dart mcpArgumentUses
 lib dartisan_cli.dart mcpArgumentUsesOf
-lib dartisan_cli.dart mcpBuildLockVariable
-lib dartisan_cli.dart mcpDartRunServerEntry
+lib dartisan_cli.dart mcpConfigCheck
 lib dartisan_cli.dart mcpDdevServerEntry
-lib dartisan_cli.dart mcpLauncherPath
 lib dartisan_cli.dart mcpNeverOffered
 lib dartisan_cli.dart mcpOfferedCommands
 lib dartisan_cli.dart mcpOfferedOutsideProduction
@@ -658,6 +691,7 @@ lib dartisan_cli.dart pubDevLatest
 lib dartisan_cli.dart publicStressReport
 lib dartisan_cli.dart readLogRecords
 lib dartisan_cli.dart readOnlySelect
+lib dartisan_cli.dart readSchema
 lib dartisan_cli.dart refuseInProduction
 lib dartisan_cli.dart registerDriver
 lib dartisan_cli.dart registerDriverEntries
@@ -682,6 +716,7 @@ lib dartisan_cli.dart routesUnder
 lib dartisan_cli.dart runDart
 lib dartisan_cli.dart runModelSyncEntry
 lib dartisan_cli.dart runStressRound
+lib dartisan_cli.dart sameDatabase
 lib dartisan_cli.dart scheduleCleanup
 lib dartisan_cli.dart searchGuide
 lib dartisan_cli.dart searchPackages
@@ -697,6 +732,8 @@ lib dartisan_cli.dart syncModelSource
 lib dartisan_cli.dart syncRequestSource
 lib dartisan_cli.dart systemSqliteConfigured
 lib dartisan_cli.dart systemSqliteHooks
+lib dartisan_cli.dart temporaryDatabase
+lib dartisan_cli.dart tinkerImports
 lib dartisan_cli.dart typeStatics
 lib dartisan_cli.dart typedIdRepresentation
 lib dartisan_cli.dart typedWriteLines
@@ -705,7 +742,6 @@ lib dartisan_cli.dart unreadRelations
 lib dartisan_cli.dart untypeStatics
 lib dartisan_cli.dart upgradeNotes
 lib dartisan_cli.dart useSystemSqlite
-lib dartisan_cli.dart waitingJobsChecks
 lib dartisan_cli.dart watchStopSignals
 lib dartisan_cli.dart whereStaticLines
 lib dartisan_cli.dart whereStaticWarning
@@ -727,6 +763,7 @@ member Ansi.gray value
 member Ansi.green value
 member Ansi.red value
 member Ansi.yellow value
+member ApplicationShutdownScope.shutdownScope getter -> ShutdownScope
 member AuditCheck.id field final String
 member AuditCheck.name field final String
 member AuditCheck.remedy field final String
@@ -808,6 +845,18 @@ member Console.warn(0) required String
 member Console.width field final int
 member Console.writeln method -> void
 member Console.writeln(0) optional String = ''
+member ConsolePrompts.ask method -> String
+member ConsolePrompts.ask(0) required String
+member ConsolePrompts.ask(defaultValue:) optional String?
+member ConsolePrompts.choice method -> String
+member ConsolePrompts.choice(0) required String
+member ConsolePrompts.choice(1) required List<String>
+member ConsolePrompts.choice(defaultValue:) optional String?
+member ConsolePrompts.confirm method -> bool
+member ConsolePrompts.confirm(0) required String
+member ConsolePrompts.confirm(defaultValue:) optional bool = false
+member ConsolePrompts.secret method -> String
+member ConsolePrompts.secret(0) required String
 member CoordinatorReport.advice method -> List<String>
 member CoordinatorReport.calls field final Map<String, ServiceCalls>
 member CoordinatorReport.expired field final int
@@ -830,6 +879,7 @@ member DaragicExportCommand.run method -> Future<int>
 member DaravelCommand.createApp field final Application Function()
 member DaravelCommand.withApp method -> Future<int>
 member DaravelCommand.withApp(0) required FutureOr<int> Function(Application)
+member DaravelCommand.withApp(trapStopSignals:) optional bool = false
 member DaravelCommand.withAppForInspection method -> Future<int>
 member DaravelCommand.withAppForInspection(0) required FutureOr<int> Function(Application)
 member DaravelCommand.withAppForInspection(hint:) optional String?
@@ -846,7 +896,6 @@ member DartisanConsole.setUpConsole(project:) optional Set<String> = const {}
 member DartisanConsole.usage getter -> String
 member DartisanRunner.addCommand method -> void
 member DartisanRunner.addCommand(0) required Command<int>
-member DartisanRunner.environment getter -> Map<String, String>
 member DartisanRunner.execute method -> Future<int>
 member DartisanRunner.execute(0) required List<String>
 member DartisanRunner.runCommand method -> Future<int?>
@@ -978,6 +1027,8 @@ member Generator.event(0) required String
 member Generator.factory method -> GeneratedFile
 member Generator.factory(0) required String
 member Generator.factory(model:) optional String?
+member Generator.findModel method -> String?
+member Generator.findModel(0) required String
 member Generator.force field final bool
 member Generator.hints field final List<String>
 member Generator.job method -> GeneratedFile
@@ -997,8 +1048,11 @@ member Generator.migration(create:) optional String?
 member Generator.migration(table:) optional String?
 member Generator.model method -> GeneratedFile
 member Generator.model(0) required String
+member Generator.model(path:) optional String?
 member Generator.model(softDeletes:) optional bool = false
 member Generator.model(table:) optional String?
+member Generator.modelPath method -> String
+member Generator.modelPath(0) required String
 member Generator.notification method -> GeneratedFile
 member Generator.notification(0) required String
 member Generator.observer method -> GeneratedFile
@@ -1144,8 +1198,11 @@ member ModelShowCommand.run method -> Future<int>
 member ModelSource.authenticatable field final bool
 member ModelSource.casts field final Map<String, String>
 member ModelSource.className field final String
+member ModelSource.dateFormat field final String?
 member ModelSource.defaults field final Set<String>
 member ModelSource.fillable field final List<String>
+member ModelSource.generated field final List<String>?
+member ModelSource.generatedFromStatic field final bool
 member ModelSource.guarded field final List<String>
 member ModelSource.isFillable method -> bool
 member ModelSource.isFillable(0) required String
@@ -1168,6 +1225,8 @@ member NamesSyncCommand.name getter -> String
 member NamesSyncCommand.readNames static method -> ({List<String> abilities, List<String> connections, List<String> disks, List<String> guards, bool policies, List<String> rateLimiters, List<({List<String> methods, String name, String path})> routes})
 member NamesSyncCommand.readNames(0) required Application
 member NamesSyncCommand.run method -> Future<int>
+member Naming.baseName static method -> String
+member Naming.baseName(0) required String
 member Naming.camel static method -> String
 member Naming.camel(0) required String
 member Naming.kebab static method -> String
@@ -1241,6 +1300,7 @@ member ProjectPaths.mail getter -> String
 member ProjectPaths.middleware getter -> String
 member ProjectPaths.migrations getter -> String
 member ProjectPaths.migrationsRegistry getter -> String
+member ProjectPaths.modelFiles method -> List<File>
 member ProjectPaths.models getter -> String
 member ProjectPaths.modelsBarrel getter -> String
 member ProjectPaths.modelsRegistry getter -> String
@@ -1356,6 +1416,7 @@ member RequestSource.fields field final List<({String key, String name, String t
 member RequestSource.inputType field final String
 member RequestSource.parse static method -> RequestSource?
 member RequestSource.parse(0) required String
+member RequestSource.skipped field final List<({String name, String reason})>
 member RequestSyncCommand.description getter -> String
 member RequestSyncCommand.name getter -> String
 member RequestSyncCommand.run method -> Future<int>
@@ -1395,6 +1456,40 @@ member ScheduleWorkCommand.dartisan field final DartisanRunner
 member ScheduleWorkCommand.description getter -> String
 member ScheduleWorkCommand.name getter -> String
 member ScheduleWorkCommand.run method -> Future<int>
+member SchemaDiff.cleanupTimeout field final Duration
+member SchemaDiff.migrate field final Future<void> Function()?
+member SchemaDiff.migrations field final List<Migration>
+member SchemaDiff.report field final void Function(String)?
+member SchemaDiff.run method -> Future<List<SchemaDifference>>
+member SchemaDiff.scratch field final DatabaseManager
+member SchemaDiff.tables field final Set<String>?
+member SchemaDiff.target field final DatabaseManager
+member SchemaDiffCommand.createTemporary field final Future<(ConnectionConfig, Future<void> Function())> Function(DatabaseManager, ConnectionConfig)
+member SchemaDiffCommand.description getter -> String
+member SchemaDiffCommand.exitProcess field final void Function(int)
+member SchemaDiffCommand.name getter -> String
+member SchemaDiffCommand.removeSnapshot field final void Function(Directory)
+member SchemaDiffCommand.run method -> Future<int>
+member SchemaDiffCommand.watchSignals field final Future<void> Function() Function(void Function(ProcessSignal))
+member SchemaDifference.== operator -> bool
+member SchemaDifference.==(0) required Object
+member SchemaDifference.actual field final String
+member SchemaDifference.column field final String?
+member SchemaDifference.expected field final String
+member SchemaDifference.hashCode getter -> int
+member SchemaDifference.kind field final SchemaDifferenceKind
+member SchemaDifference.table field final String
+member SchemaDifference.toString method -> String
+member SchemaDifferenceKind.autoIncrement value
+member SchemaDifferenceKind.defaultValue value
+member SchemaDifferenceKind.extraColumn value
+member SchemaDifferenceKind.extraTable value
+member SchemaDifferenceKind.generation value
+member SchemaDifferenceKind.label field final String
+member SchemaDifferenceKind.missingColumn value
+member SchemaDifferenceKind.missingTable value
+member SchemaDifferenceKind.nullable value
+member SchemaDifferenceKind.type value
 member SecurityAudit.all field static const List<AuditCheck>
 member SecurityAudit.cookieFlags field static const AuditCheck
 member SecurityAudit.cors field static const AuditCheck
@@ -1454,6 +1549,19 @@ member ServiceCalls.quantile method -> double?
 member ServiceCalls.quantile(0) required double
 member ServiceCalls.sumSeconds field final double
 member ServiceCalls.timeouts field final int
+member ShutdownScope.abandon method -> void
+member ShutdownScope.drain method -> Future<bool>
+member ShutdownScope.drain(timeout:) required Duration
+member ShutdownScope.onError field final void Function(Object, StackTrace)?
+member ShutdownScope.pending getter -> int
+member ShutdownScope.periodic method -> void
+member ShutdownScope.periodic(0) required Duration
+member ShutdownScope.periodic(1) required FutureOr<void> Function()
+member ShutdownScope.stop method -> void
+member ShutdownScope.stopped getter -> Future<void>
+member ShutdownScope.stopping getter -> bool
+member ShutdownScope.track method -> void
+member ShutdownScope.track(0) required Future<Object?>
 member Spinner.stop method -> void
 member Spinner.stop(message:) optional String?
 member Spinner.stop(success:) optional bool = true
@@ -1577,6 +1685,7 @@ top addModelImports function -> ({List<String> added, String source})
 top addModelImports(0) required String
 top addModelImports(1) required Map<String, String>
 top addModelImports(barrel:) optional String?
+top addModelImports(from:) optional String = 'model.dart'
 top addPackageEnv function -> String
 top addPackageEnv(0) required String
 top addPackageEnv(1) required PackageManifest
@@ -1628,6 +1737,8 @@ top bundleExecutableName(1) required String?
 top canonical function -> Object?
 top canonical(0) required Object?
 top ciVariables const List<String>
+top cleanImportPaths function -> String
+top cleanImportPaths(0) required String
 top clientStates const List<String>
 top colsLines function -> List<String>
 top colsLines(0) required ModelSource
@@ -1671,7 +1782,6 @@ top dartTypeFor(0) required ColumnInfo
 top dartTypeFor(1) required String?
 top dartTypeFor(dialect:) optional SqlDialect = SqlDialect.sqlite
 top dartisanCheckout function -> String?
-top dartisanMcpLauncher const String
 top ddevDartisanCommand const String
 top describeConnection function -> String
 top describeConnection(0) required ConnectionConfig
@@ -1682,6 +1792,11 @@ top describeRules(0) required Object
 top describeTable function -> Future<List<List<String>>?>
 top describeTable(0) required DatabaseManager
 top describeTable(1) required String
+top diffSchemas function -> List<SchemaDifference>
+top diffSchemas(0) required Map<String, List<ColumnInfo>>
+top diffSchemas(1) required Map<String, List<ColumnInfo>>
+top diffSchemas(exactLiteralDefaults:) optional bool = false
+top diffSchemas(ignoreTypeCase:) optional bool = false
 top discoverScenarios function -> Future<(List<StressScenario>, List<String>)>
 top discoverScenarios(0) required Uri
 top discoverScenarios(now:) optional DateTime?
@@ -1697,9 +1812,6 @@ top e2eSpec(0) required String
 top e2eSpec(api:) required bool
 top e2eTemplates function -> Map<String, String>
 top e2eTemplates(auth:) optional bool = true
-top embeddedQueueNames function -> List<String>
-top embeddedQueueNames(0) required Env
-top embeddedQueueNames(1) required QueueConfig
 top errorsInGeneratedRegions function -> List<String>
 top errorsInGeneratedRegions(0) required String
 top errorsInGeneratedRegions(1) required String
@@ -1723,6 +1835,9 @@ top generateClient(locale:) optional String = 'en'
 top generateClient(packageName:) required String
 top generateClient(states:) optional Set<String> = const <String>{}
 top generateClient(title:) optional String = 'Daravel'
+top generatedPlan function -> AccessorPlan
+top generatedPlan(0) required ModelSource
+top generatedPlan(1) required List<ColumnInfo>
 top guidePages const Map<String, String>
 top hasRelationPath function -> bool
 top hasRelationPath(0) required String
@@ -1781,10 +1896,9 @@ top machineFields(0) required String
 top mcpArgumentUses const Map<String, Map<String, McpArgumentUse>>
 top mcpArgumentUsesOf function -> Map<String, McpArgumentUse>?
 top mcpArgumentUsesOf(0) required String
-top mcpBuildLockVariable const String
-top mcpDartRunServerEntry const Map<String, Object?>
+top mcpConfigCheck function -> DoctorCheck?
+top mcpConfigCheck(0) required String
 top mcpDdevServerEntry const Map<String, Object?>
-top mcpLauncherPath const String
 top mcpNeverOffered const Set<String>
 top mcpOfferedCommands const Set<String>
 top mcpOfferedOutsideProduction const Set<String>
@@ -1882,6 +1996,9 @@ top readOnlySelect(1) required String
 top readOnlySelect(bindings:) optional List<Object?> = const []
 top readOnlySelect(limit:) optional int = 100
 top readOnlySelect(timeout:) optional Duration = const Duration(seconds: 10)
+top readSchema function -> Future<Map<String, List<ColumnInfo>>>
+top readSchema(0) required DatabaseManager
+top readSchema(tables:) optional Set<String>?
 top refuseInProduction function -> bool
 top refuseInProduction(0) required Application
 top refuseInProduction(1) required ArgResults
@@ -1929,6 +2046,7 @@ top reservedAccessors const Set<String>
 top resetModelRegions function -> List<String>
 top resetModelRegions(0) required Directory
 top resetModelRegions(dryRun:) optional bool = false
+top resetModelRegions(files:) optional Iterable<File>?
 top resetModelRegions(only:) optional String?
 top resettableRegions const List<String>
 top resolvePackages function -> List<PackageManifest>
@@ -1951,6 +2069,9 @@ top runStressRound(1) required StressScenario
 top runStressRound(concurrency:) required int
 top runStressRound(isolates:) optional int = 1
 top runStressRound(requests:) required int
+top sameDatabase function -> bool
+top sameDatabase(0) required ConnectionConfig
+top sameDatabase(1) required ConnectionConfig
 top scheduleCleanup const Duration
 top searchGuide function -> List<Map<String, Object?>>
 top searchGuide(0) required String
@@ -1992,6 +2113,11 @@ top syncRequestSource(formatter:) optional RegionFormatter?
 top systemSqliteConfigured function -> bool
 top systemSqliteConfigured(0) required String
 top systemSqliteHooks const String
+top temporaryDatabase function -> Future<(ConnectionConfig, Future<void> Function())>
+top temporaryDatabase(0) required DatabaseManager
+top temporaryDatabase(1) required ConnectionConfig
+top tinkerImports function -> List<String>
+top tinkerImports(0) required ProjectPaths
 top typeStatics function -> String
 top typeStatics(0) required String
 top typeStatics(1) required String
@@ -2021,10 +2147,6 @@ top upgradeNotes(from:) optional String?
 top upgradeNotes(to:) required String
 top useSystemSqlite function -> void Function()
 top useSystemSqlite(0) required String
-top waitingJobsChecks function -> Future<List<DoctorCheck>>
-top waitingJobsChecks(0) required Application
-top waitingJobsChecks(reachable:) optional bool = true
-top waitingJobsChecks(waiting:) optional Duration = const Duration(minutes: 5)
 top watchStopSignals function -> Future<void> Function()
 top watchStopSignals(0) required void Function()
 top whereStaticLines function -> List<String>
@@ -2043,6 +2165,7 @@ type AccessorPlan final class
 type AdoptCommand final class extends Command<int>
 type Ansi enum
 type AppFactory typedef Application Function()
+type ApplicationShutdownScope extension on Application
 type AuditCheck final class
 type AuditFinding final class
 type AuditResult final class
@@ -2056,11 +2179,12 @@ type ClientWatcher final class
 type ColumnNames typedef ({ColumnInfo column, String field, String? getter})
 type CommandFactory typedef Command<int> Function(Application Function())
 type Console final class
+type ConsolePrompts mixin
 type ConstraintRewrite typedef ({List<String> local, String pubspec, List<String> updated})
 type CoordinatorReport final class
 type CoordinatorStatsCommand final class extends DaravelCommand
 type DaragicExportCommand final class extends DaravelCommand [deprecated]
-type DaravelCommand abstract class extends Command<int>
+type DaravelCommand abstract class extends Command<int> with ConsolePrompts
 type DartRunner typedef Future<int> Function(List<String>, {String? workingDirectory})
 type DartisanConsole mixin on CommandRunner<int>
 type DartisanRunner final class extends CommandRunner<int> with DartisanConsole
@@ -2171,6 +2295,10 @@ type ScheduleInterruptCommand final class extends DaravelCommand
 type ScheduleListCommand final class extends DaravelCommand
 type ScheduleRunCommand final class extends DaravelCommand
 type ScheduleWorkCommand final class extends DaravelCommand
+type SchemaDiff final class
+type SchemaDiffCommand final class extends DaravelCommand
+type SchemaDifference final class
+type SchemaDifferenceKind enum
 type SecurityAudit final class
 type SecurityAuditCommand final class extends DaravelCommand
 type SelectorKey enum
@@ -2178,6 +2306,8 @@ type SelectorState final class
 type SelfUpdateCommand final class extends Command<int>
 type ServeCommand final class extends DaravelCommand
 type ServiceCalls final class
+type ShutdownScope final class
+type SkippedField typedef ({String name, String reason})
 type Spinner final class
 type SponsorCommand final class extends Command<int>
 type StaticHashCommand final class extends DaravelCommand
