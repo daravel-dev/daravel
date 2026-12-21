@@ -1,4 +1,4 @@
-<!-- source: migrating-from-laravel.md sha256:0b464909504d -->
+<!-- source: migrating-from-laravel.md sha256:ee64857af8c2 -->
 # Migrasi dari Laravel, route demi route
 
 Anda tidak harus menulis ulang aplikasi Laravel sekaligus. Karena Daravel
@@ -173,10 +173,13 @@ server {
 ```
 
 Percayai proxy di Daravel agar IP client (rate limit, log) dan scheme
-diambil dari `X-Forwarded-*`:
+diambil dari `X-Forwarded-*`, untuk header yang diisinya: nginx di atas
+mengisi `X-Forwarded-For` dan `-Proto` serta meneruskan `-Host` dan `-Port`
+milik klien (Caddy mengisi `-Host` juga: `for,proto,host`):
 
-```dart
-TrustProxiesMiddleware(proxies: ['127.0.0.1/32'])
+```bash
+TRUSTED_PROXIES=127.0.0.1
+TRUSTED_HEADERS=for,proto
 ```
 
 Arahkan berdasarkan segmen path yang persis, bukan string prefix:

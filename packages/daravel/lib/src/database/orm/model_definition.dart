@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import '../../foundation/ids.dart';
 import '../database_manager.dart';
 import 'casts.dart';
+import 'column_names.dart';
 import 'keys.dart';
 import 'model.dart';
 import 'model_query.dart';
@@ -15,6 +18,71 @@ typedef ScopeFn<T extends Model> = void Function(
 
 /// Global scope applied to every query unless `withoutGlobalScopes()`.
 typedef GlobalScopeFn<T extends Model> = void Function(ModelQuery<T> query);
+
+/// What a bulk write of a [ModelQuery] does (see [BulkWrite]).
+enum BulkWriteKind {
+  /// `update(values)`.
+  update,
+
+  /// `increment(column, amount)`.
+  increment,
+
+  /// `decrement(column, amount)`.
+  decrement,
+
+  /// `delete()`, soft or hard: for a model that soft deletes it writes the
+  /// timestamps (`deleted_at`, `updated_at`), otherwise its values are
+  /// empty.
+  delete,
+
+  /// `forceDelete()`.
+  forceDelete,
+
+  /// `restore()`.
+  restore,
+}
+
+/// A bulk write of a [ModelQuery] about to run, as a [BulkWriteGuard] sees
+/// it.
+final class BulkWrite<T extends Model> {
+  /// A write of [kind] with [values], by [query].
+  BulkWrite(this.kind, Map<String, Object?> values, this.query)
+    : values = Map.unmodifiable(values);
+
+  /// What the write does.
+  final BulkWriteKind kind;
+
+  /// The columns written and their values, read-only: for an update the
+  /// values given and the `updated_at` the model adds; for an increment or
+  /// a decrement the column and the amount; for a soft delete or a restore
+  /// the timestamps they set; empty for a hard delete.
+  final Map<String, Object?> values;
+
+  /// The query as it was called: its global scopes are applied to the
+  /// rows it touches, unless it took them off. Its trash filter is not the
+  /// one that writes for [BulkWriteKind.forceDelete] (soft deleted rows
+  /// too) and [BulkWriteKind.restore] (soft deleted rows only).
+  final ModelQuery<T> query;
+
+  /// Whether the write sets [column], as the database reads the keys of
+  /// [values]: trimmed, with or without a table (`posts.tenant_id`), a
+  /// JSON path into it naming the column it is in (`settings->tenant`
+  /// writes `settings`; `meta->a.tenant_id` writes `meta`), and without
+  /// case. Case is ignored on PostgreSQL too, where a quoted `Tenant_ID`
+  /// is another column: a guard that refuses a column also refuses its
+  /// other spellings. Only the column part of [column] is compared.
+  bool writes(String column) {
+    String normal(String name) => columnNameParts(name).last.toLowerCase();
+    final target = normal(column);
+    return values.keys.any((key) => normal(key) == target);
+  }
+}
+
+/// Checks a bulk write before it reaches the database: throw to refuse it
+/// (see [ModelDefinition.bulkWriteGuards]).
+typedef BulkWriteGuard<T extends Model> = FutureOr<void> Function(
+  BulkWrite<T> write,
+);
 
 /// Computed attribute: `accessors: {'full_name': (u) => '${u.first} ${u.last}'}`.
 typedef AccessorFn<T extends Model> = Object? Function(T model);
@@ -55,6 +123,7 @@ final class ModelDefinition<T extends Model> {
     this.connection,
     this.fillable = const <String>[],
     this.guarded = const <String>['*'],
+    this.generated = const <String>[],
     this.casts = const <String, Cast>{},
     this.attributes = const <String, Object?>{},
     this.hidden = const <String>[],
@@ -65,10 +134,12 @@ final class ModelDefinition<T extends Model> {
     this.updatedAt = 'updated_at',
     this.softDeletes = false,
     this.deletedAt = 'deleted_at',
+    this.dateFormat,
     Map<String, RelationFactory> relations = const <String, RelationFactory>{},
     Map<String, ScopeFn<T>> scopes = const {},
     List<GlobalScopeFn<T>> globalScopes = const [],
     Map<String, GlobalScopeFn<T>> namedGlobalScopes = const {},
+    List<BulkWriteGuard<T>> bulkWriteGuards = const [],
     Map<String, AccessorFn<T>> accessors = const {},
     Map<String, MutatorFn<T>> mutators = const {},
     this.observers = const [],
@@ -87,6 +158,16 @@ final class ModelDefinition<T extends Model> {
        globalScopes = [
          for (final scope in globalScopes)
            (ModelQuery<Model> query) => scope(query as ModelQuery<T>),
+       ],
+       bulkWriteGuards = [
+         for (final guard in bulkWriteGuards)
+           (BulkWrite<Model> write) => guard(
+             BulkWrite<T>(
+               write.kind,
+               write.values,
+               write.query as ModelQuery<T>,
+             ),
+           ),
        ],
        namedGlobalScopes = {
          for (final MapEntry(:key, :value) in namedGlobalScopes.entries)
@@ -155,6 +236,34 @@ final class ModelDefinition<T extends Model> {
   /// Attributes refused by mass assignment (`$guarded`).
   final List<String> guarded;
 
+  /// The generated columns, which the database computes
+  /// (`virtualAs`/`storedAs`) and refuses a value for. A model still reads
+  /// them. Names compare in any letter case, as the database compares
+  /// column names. These paths know them:
+  ///
+  /// - `save()` (and what saves through it: `create()`, `update()`,
+  ///   `touch()`, `firstOrCreate()`, `saveQuietly()`, ...) leaves them out
+  ///   of the insert and the update, and drops a value set on the model
+  ///   for one (with `setAttr()`, `forceFill()` or by an observer): the
+  ///   model keeps the value it read from the row, or none after an
+  ///   insert; `refresh()` reads them.
+  /// - Mass assignment (`fill()` and what fills through it) ignores them,
+  ///   whatever [fillable] and [guarded] say.
+  /// - `isDirty()`, `getDirty()`, `getChanges()` and `wasChanged()` never
+  ///   name them; `replicate()` leaves them out.
+  /// - The model's `increment()` and `decrement()`, as the column or in
+  ///   `extra`, and the bulk `update()`, `increment()` and `decrement()` of
+  ///   a model query throw an [ArgumentError] before anything is written,
+  ///   however the column is written: trimmed, with a JSON path
+  ///   (`meta->x`), with the model's table or schema
+  ///   (`people.full_name`), in any letter case.
+  ///
+  /// `setAttr()` and `forceFill()` still set them on the model, and the
+  /// query builder (`DB.table()`, `query().builder`) does not know them.
+  /// `model:sync` writes the list of a table as `generatedColumns`:
+  /// `generated: User.generatedColumns`.
+  final List<String> generated;
+
   /// Attribute casts (`$casts`), by attribute name.
   final Map<String, Cast> casts;
 
@@ -169,6 +278,16 @@ final class ModelDefinition<T extends Model> {
 
   /// Whether `created_at` and `updated_at` are maintained (`$timestamps`).
   final bool timestamps;
+
+  /// The PHP `date()` format the model writes its dates in (Laravel's
+  /// `$dateFormat`), or null for `Y-m-d H:i:s`: `'Y-m-d H:i:s.v'` keeps
+  /// milliseconds, `'Y-m-d H:i:s.u'` microseconds, for a column made with
+  /// `precision: 3` or `6`. It applies to the attributes cast with
+  /// [Cast.dateTime], [Cast.dateTimeFormat] and [Cast.dateTimeIn] (on the
+  /// wall clock of their zone), and to the timestamps the model and its
+  /// queries write ([createdAt], [updatedAt], [deletedAt]), always in UTC
+  /// but for a zoned cast. Reads take any fraction already.
+  final String? dateFormat;
 
   /// The created at column (`CREATED_AT`).
   final String createdAt;
@@ -191,6 +310,30 @@ final class ModelDefinition<T extends Model> {
   /// Global scopes a query can take off one at a time, with
   /// `withoutGlobalScope('active')`.
   final Map<String, GlobalScopeFn<Model>> namedGlobalScopes;
+
+  /// Checks run before each bulk write of a [ModelQuery] (`update`,
+  /// `increment`, `decrement`, `delete`, `forceDelete`, `restore`), in
+  /// order; one that throws stops the write, and nothing is written.
+  ///
+  /// A global scope limits the rows a bulk write touches, not what it
+  /// writes, and a bulk write fires no model events, so an observer does
+  /// not see it either (as in Laravel). A guard closes that gap, for a
+  /// column such as a tenant's that no query may change:
+  ///
+  /// ```dart
+  /// bulkWriteGuards: [
+  ///   (write) {
+  ///     if (write.writes('tenant_id')) {
+  ///       throw StateError('tenant_id cannot be changed in bulk');
+  ///     }
+  ///   },
+  /// ],
+  /// ```
+  ///
+  /// `withoutGlobalScopes()` does not turn the guards off. Writes of a
+  /// model instance (`save`, `update`, `increment`) are for observers, and
+  /// `DB.table(...)` is not a model query: neither runs the guards.
+  final List<BulkWriteGuard<Model>> bulkWriteGuards;
 
   /// Accessors (wrapped to `Model`-typed functions).
   final Map<String, AccessorFn<Model>> accessors;
@@ -253,7 +396,12 @@ final class ModelDefinition<T extends Model> {
   /// write the guarded column `role` or `meta`. Laravel refuses those as
   /// keys that are not columns of the table; without the table's columns
   /// at hand, Daravel refuses every key that is not a plain identifier.
+  ///
+  /// A [generated] column is never fillable.
   bool isFillable(String key) {
+    if (isGenerated(key)) {
+      return false;
+    }
     if (fillable.contains(key)) {
       return true;
     }
@@ -271,6 +419,15 @@ final class ModelDefinition<T extends Model> {
     }
     final lower = key.toLowerCase();
     return !guarded.any((column) => column.toLowerCase() == lower);
+  }
+
+  /// Whether [key] is one of the [generated] columns, in any letter case.
+  bool isGenerated(String key) {
+    if (generated.isEmpty) {
+      return false;
+    }
+    final lower = key.toLowerCase();
+    return generated.any((column) => column.toLowerCase() == lower);
   }
 
   static final RegExp _plainIdentifier = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');

@@ -193,6 +193,11 @@ const List<_Row> _postgres = [
   ('date', 'DateTime', null),
   ('timestamp without time zone', 'DateTime', null),
   ('timestamp with time zone', 'DateTime', null),
+  // Schema.getColumns gives a date column its precision (#839).
+  ('timestamp(3) without time zone', 'DateTime', null),
+  ('timestamp(0) without time zone', 'DateTime', null),
+  ('timestamp(6) with time zone', 'DateTime', null),
+  ('time(3) without time zone', 'Object', null),
   ('character varying', 'String', null),
   ('character', 'String', null),
   ('text', 'String', null),

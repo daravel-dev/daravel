@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:dartisan_cli/src/runner_environment.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -225,8 +226,9 @@ void main() {
     () async {
       final local = await server(
         env: 'local',
-        allowed: {'probe', 'tinker', 'db:restore'},
+        allowed: {'probe', 'tinker', 'db:restore', 'schema:diff'},
       );
+      expect(await refused(local, 'schema:diff'), isFalse);
       expect(await refused(local, 'probe', ['--loud']), isFalse);
       expect(await refused(local, 'probe-alias'), isFalse);
       expect(await refused(local, 'db:restore'), isFalse);
@@ -239,8 +241,11 @@ void main() {
           'migrate:fresh',
           'queue:prune-batches',
           'queue:prune-failed',
+          // It creates a database on the server it compares with.
+          'schema:diff',
         },
       );
+      expect(await refused(prod, 'schema:diff'), isTrue);
       expect(await refused(prod, 'probe'), isFalse);
       expect(await refused(prod, 'db:restore', ['--force']), isTrue);
       expect(await refused(prod, 'migrate:fresh', ['--force']), isTrue);
@@ -482,13 +487,24 @@ void main() {
 
     test('the runner offers the environment it was given, read-only', () {
       final given = {mcpRunCommandVariable: '1'};
-      final environment = DartisanRunner(
-        () => project(),
-        environment: given,
-      ).environment;
+      final environment = runnerEnvironment(
+        DartisanRunner(() => project(), environment: given),
+      );
       expect(environment, given);
       expect(() => environment['X'] = 'y', throwsUnsupportedError);
       expect(given, {mcpRunCommandVariable: '1'});
+    });
+
+    test('without an environment given, the runner reads the process\'s', () {
+      expect(
+        runnerEnvironment(DartisanRunner(() => project())),
+        same(Platform.environment),
+      );
+      expect(
+        runnerEnvironment(CommandRunner<int>('x', 'y')),
+        same(Platform.environment),
+      );
+      expect(runnerEnvironment(null), same(Platform.environment));
     });
   });
 
