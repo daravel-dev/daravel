@@ -471,10 +471,18 @@ final class SseStateChannel {
     _queuedBy.clear();
     final subscribers = [..._subscribers];
     _subscribers.clear();
-    _closeDone!.complete(
-      Future.wait([
-        for (final s in subscribers) (s..handOnHeld()).controller.close(),
-      ]).then((_) {}),
+    // Completed with no error, never with one: every caller of [close]
+    // awaits it, each in its own zone, where an error of another zone
+    // would never arrive. A stream that fails to close is reported here.
+    final done = _closeDone!;
+    Future.wait([
+      for (final s in subscribers) (s..handOnHeld()).controller.close(),
+    ]).then(
+      (_) => done.complete(),
+      onError: (Object error, StackTrace stack) {
+        done.complete();
+        Zone.current.handleUncaughtError(error, stack);
+      },
     );
   }
 
