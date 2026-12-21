@@ -374,6 +374,9 @@ of every worker are merged.
 | `http_handler_limit{worker}` | the limit each worker applies. With `HTTP_MAX_CONCURRENCY=auto` it is 65536 (or the upper bound you gave) while nothing is held back, and lower while handlers queue for the connections of a busy pool: near the size of that pool, plus the handlers that wait for something else. One that stays down means the database is at its limit, or the pool is too small |
 | `http_requests_total{status}` | the share of `5xx` |
 | `process_resident_memory_bytes` | steady growth over hours or days |
+| `db_pool_waiting{connection,worker}`, `db_pool_wait_seconds{connection}` | a number that stays above zero, or a p99 wait that climbs: queries wait for one of the worker's `DB_POOL_SIZE` connections. Next to `db_pool_connections{state="in_use"}` near the pool's size, the pool is too small for the load or the database too slow; see [Database connections](#database-connections) before raising it |
+| `db_pool_connections{connection,state,worker}` | `in_use` against `DB_POOL_SIZE`; `idle` (MySQL and MariaDB only: PostgreSQL's pool does not say how many it holds open) that stays high on every worker: a pool larger than it needs to be |
+| `cache_operations_total{store,result}` | the share of misses (`rate(...{result="miss"}[5m]) / rate(...{result=~"hit\|miss"}[5m])`) climbing: keys expire too soon or are flushed, and the work behind them runs again |
 | `db_statement_cache_misses_total{connection}` | on MySQL and MariaDB, a steady rate: a hot path uses more statements than a connection keeps (`DB_STATEMENT_CACHE_SIZE`); see [Database](database.md#prepared-statements-on-mysql-and-mariadb) before raising it |
 | `log_lines_dropped_total` | any increase: stdout, stderr or the log file fell behind or failed (an undrained pipe, a full disk), so log lines were dropped rather than blocking a worker or filling its memory |
 | `shadow_replays_dropped_total`, `shadow_replays_failed_total` | with `withUpstream` shadow replays: a steady rate of skipped replays (raise `UPSTREAM_SHADOW_MAX_CONCURRENCY` or lower the sample rate) or of replays Laravel did not answer |
@@ -404,6 +407,21 @@ these from a running server and says what to do: back the rate limiter
 with the cache store (`CACHE_LIMITER=database`), keep hot process cache
 keys in each worker for a moment (`CACHE_PROCESS_L1_TTL=1s`), or move
 that state to Redis (`withRedis()`).
+
+The pool series cover each worker's own pools: `db_pool_connections` and
+`db_pool_waiting` carry the worker (`sum without (worker) (...)` is the
+process, and what it holds of the server's `max_connections`), while
+`db_pool_wait_seconds` and `cache_operations_total` are summed over the
+workers. On PostgreSQL they count while `/metrics` is enabled, when every
+query asks the pool for its connection itself to see the wait (a request
+handler already does under `HTTP_MAX_CONCURRENCY=auto`). A statement
+behaves the same either way: one that leaves a transaction open, such as
+`DB.unprepared('BEGIN')`, fails with the pool's error and its connection
+is closed, rolling the transaction back; use `DB.transaction`. MySQL and
+MariaDB count them always. A pool not opened yet, and SQLite, which has
+none, show no series. The connections every instance and every
+other client opens are still best watched on the database side
+(`pg_stat_activity` on PostgreSQL), against the formula above.
 
 ### How much the coordinator carries
 
@@ -456,9 +474,6 @@ move the state off it rather than adding isolates: `CACHE_LIMITER` and
 reaches on its own. Several processes (`APP_PROCESSES`) each have a
 coordinator, but they need those stores anyway, as do
 [several replicas](deployment.md#several-replicas).
-
-Database connections are best watched on the database side
-(`pg_stat_activity` on PostgreSQL), against the formula above.
 
 ## Graceful shutdown
 

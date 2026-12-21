@@ -134,24 +134,30 @@ const List<String> resettableRegions = ['accessors', 'relation-path'];
 /// Empties the [resettableRegions] of the model files in [dir] ([only], one
 /// file name without extension, or all), so an application whose generated
 /// code no longer compiles compiles again. Writes nothing with [dryRun].
-/// Returns what was (or would be) emptied, one line per region.
+/// Returns what was (or would be) emptied, one line per region, each file
+/// named by its path from [dir].
+///
+/// [files], when given, are the model files instead of those directly in
+/// [dir]: `model:sync` gives every models folder under `lib/app` (#480).
 List<String> resetModelRegions(
   Directory dir, {
   String? only,
   bool dryRun = false,
+  Iterable<File>? files,
 }) {
   final emptied = <String>[];
-  if (!dir.existsSync()) {
+  if (files == null && !dir.existsSync()) {
     return emptied;
   }
-  final files =
-      dir
-          .listSync()
-          .whereType<File>()
-          .where((f) => f.path.endsWith('.dart'))
-          .toList()
+  final models =
+      (files?.toList() ??
+            dir
+                .listSync()
+                .whereType<File>()
+                .where((f) => f.path.endsWith('.dart'))
+                .toList())
         ..sort((a, b) => a.path.compareTo(b.path));
-  for (final file in files) {
+  for (final file in models) {
     if (only != null && p.basenameWithoutExtension(file.path) != only) {
       continue;
     }
@@ -175,7 +181,10 @@ List<String> resetModelRegions(
       source =
           '${source.substring(0, from + start.length)}\n$indent'
           '${source.substring(to)}';
-      emptied.add('${p.basename(file.path)}: the $region region');
+      emptied.add(
+        '${p.relative(file.path, from: dir.path).replaceAll(r'\', '/')}: '
+        'the $region region',
+      );
     }
     if (source != before && !dryRun) {
       file.writeAsStringSync(source);

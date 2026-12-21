@@ -4,10 +4,15 @@ import 'dart:io' as io;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart';
+import 'package:mime/mime.dart';
+import 'package:path/path.dart' as p;
+
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/glob.dart';
 import '../foundation/url_redaction.dart';
+import '../storage/storage.dart' show Disk;
 import 'headers.dart';
 
 /// Outgoing HTTP requests, like Laravel's `Http` facade:
@@ -54,6 +59,24 @@ abstract final class Http {
 
   /// A request sending its body as a form (`application/x-www-form-urlencoded`).
   static PendingRequest asForm() => request().asForm();
+
+  /// A `multipart/form-data` request carrying [contents] as the part
+  /// [name] (see [PendingRequest.attach]).
+  static PendingRequest attach(
+    String name,
+    Object contents, {
+    String? filename,
+    String? contentType,
+    int? length,
+    Map<String, String> headers = const {},
+  }) => request().attach(
+    name,
+    contents,
+    filename: filename,
+    contentType: contentType,
+    length: length,
+    headers: headers,
+  );
 
   /// A request that fails after [timeout].
   static PendingRequest timeout(Duration timeout) => request().timeout(timeout);
@@ -185,7 +208,17 @@ abstract final class Http {
   static HttpFake fake([Map<String, Object> stubs = const {}]) =>
       factory.fake(stubs);
 
-  /// A stubbed response: maps and lists become JSON.
+  /// A request whose successful response body is streamed to [path] on
+  /// [disk] (see [PendingRequest.sink]).
+  static PendingRequest sink(Disk disk, String path) =>
+      request().sink(disk, path);
+
+  /// A request whose successful response body is streamed to [file] (see
+  /// [PendingRequest.sinkToFile]).
+  static PendingRequest sinkToFile(io.File file) => request().sinkToFile(file);
+
+  /// A stubbed response: maps and lists become JSON, and a
+  /// `Stream<List<int>>` is the body as it comes, read once.
   static ClientResponse response([
     Object? body,
     int status = 200,
@@ -272,12 +305,26 @@ final class HttpClientFactory {
   Future<ClientResponse> _send(
     ClientRequest request,
     Duration timeout,
-    int? maxBytes,
-  ) async {
+    int? maxBytes, [
+    _Sink? sink,
+  ]) async {
     final fake = _fake;
+    final multipart = request._multipart;
     if (fake != null) {
-      return fake._answer(request, preventStray: _preventStray);
+      // The fake records every part read, so tests can assert on them.
+      final recorded = multipart == null
+          ? request
+          : await multipart.recorded(request);
+      return _fakeBody(
+        fake._answer(recorded, preventStray: _preventStray),
+        request.url,
+        maxBytes,
+        sink,
+      );
     }
+    // File lengths first: a file that cannot be read fails before a
+    // connection opens.
+    final bodyLength = await multipart?.length();
     final client = _client ??= _clientFactory()
       ..idleTimeout = const Duration(seconds: 5)
       ..connectionTimeout = connectTimeout
@@ -309,13 +356,40 @@ final class HttpClientFactory {
           outgoing.headers.add(key, item);
         }
       }
-      if (request.body.isNotEmpty) {
+      if (multipart != null) {
+        // Streamed part by part: addStream waits for the socket, so a file
+        // is never held in memory. Without every length, chunked.
+        outgoing.contentLength = bodyLength ?? -1;
+        await outgoing.addStream(multipart.body()).timeout(left());
+      } else if (request.body.isNotEmpty) {
         final bytes = utf8.encode(request.body);
         outgoing
           ..contentLength = bytes.length
           ..add(bytes);
       }
       final incoming = await outgoing.close().timeout(left());
+      final headers = Headers();
+      incoming.headers.forEach((name, values) {
+        for (final value in values) {
+          headers.add(name, value);
+        }
+      });
+      if (sink != null && incoming.statusCode ~/ 100 == 2) {
+        final written = await _sinkBody(
+          incoming,
+          left(),
+          maxBytes,
+          request.url,
+          outgoing,
+          sink,
+        );
+        return ClientResponse(
+          incoming.statusCode,
+          '',
+          headers: headers,
+          bytesWritten: written,
+        );
+      }
       final bytes = await _readBody(
         incoming,
         left(),
@@ -323,18 +397,21 @@ final class HttpClientFactory {
         request.url,
         outgoing,
       );
-      final headers = Headers();
-      incoming.headers.forEach((name, values) {
-        for (final value in values) {
-          headers.add(name, value);
-        }
-      });
       return ClientResponse(
         incoming.statusCode,
         utf8.decode(bytes, allowMalformed: true),
         headers: headers,
         bodyBytes: bytes,
       );
+    } on _BodyError catch (error) {
+      // An attachment failed to read (or gave another length than it
+      // said): its own error, not a connection one.
+      outgoing?.abort();
+      Error.throwWithStackTrace(error.error, error.stackTrace);
+    } on _SinkError catch (error) {
+      // The disk or file failed: its own error, not a connection one.
+      outgoing?.abort();
+      Error.throwWithStackTrace(error.error, error.stackTrace);
     } on TimeoutException {
       // Stop the exchange: the server sees the connection close, and no
       // more of the body is read into memory.
@@ -382,16 +459,7 @@ final class HttpClientFactory {
     Uri url,
     io.HttpClientRequest outgoing,
   ) {
-    if (maxBytes != null && incoming.contentLength > maxBytes) {
-      // Not a byte of it is read: the socket is closed under the client.
-      unawaited(
-        incoming.detachSocket().then<void>(
-          (socket) => socket.destroy(),
-          onError: (Object _) {},
-        ),
-      );
-      throw ResponseTooLargeException(url, maxBytes);
-    }
+    _refuseDeclared(incoming, maxBytes, url);
     final done = Completer<Uint8List>();
     final body = BytesBuilder(copy: false);
     late final StreamSubscription<List<int>> subscription;
@@ -435,6 +503,173 @@ final class HttpClientFactory {
     return done.future;
   }
 
+  /// How long a failed download waits for its sink to remove what it
+  /// wrote.
+  static const Duration _sinkCleanup = Duration(seconds: 2);
+
+  /// Throws when [incoming] says it is longer than [maxBytes]; not a byte
+  /// of it is read: the socket is closed under the client.
+  static void _refuseDeclared(
+    io.HttpClientResponse incoming,
+    int? maxBytes,
+    Uri url,
+  ) {
+    if (maxBytes != null && incoming.contentLength > maxBytes) {
+      unawaited(
+        incoming.detachSocket().then<void>(
+          (socket) => socket.destroy(),
+          onError: (Object _) {},
+        ),
+      );
+      throw ResponseTooLargeException(url, maxBytes);
+    }
+  }
+
+  /// Streams [incoming] into [sink] within [timeout], refusing more than
+  /// [maxBytes], and returns the bytes written. The sink takes the body as
+  /// fast as it writes it (the socket waits for it), so the body is never
+  /// held whole. On the deadline or the limit the request is aborted and
+  /// the sink sees an error, so it keeps no partial file. An error of the
+  /// sink itself comes out as a [_SinkError].
+  static Future<int> _sinkBody(
+    io.HttpClientResponse incoming,
+    Duration timeout,
+    int? maxBytes,
+    Uri url,
+    io.HttpClientRequest outgoing,
+    _Sink sink,
+  ) async {
+    _refuseDeclared(incoming, maxBytes, url);
+    var written = 0;
+    Object? fromNetwork;
+    StreamSubscription<List<int>>? subscription;
+    late final StreamController<List<int>> body;
+    final failed = Completer<Never>();
+    var closed = false;
+
+    // Stops reading the body and closes the connection. Once the response
+    // has come, aborting the request no longer does: a body being read is
+    // cancelled, and one never read (a sink that failed or stalled before
+    // reading) has its socket closed under the client.
+    void closeConnection() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      final listened = subscription;
+      if (listened == null) {
+        unawaited(
+          incoming.detachSocket().then<void>(
+            (socket) => socket.destroy(),
+            onError: (Object _) {},
+          ),
+        );
+      } else {
+        unawaited(listened.cancel().catchError((Object _) {}));
+      }
+      outgoing.abort();
+    }
+
+    void fail(Object error) {
+      if (fromNetwork != null || body.isClosed) {
+        return;
+      }
+      fromNetwork = error;
+      closeConnection();
+      body
+        ..addError(error)
+        ..close();
+      // A sink that has stopped reading (a stalled disk) does not see the
+      // error: the wait ends on it anyway.
+      failed.completeError(error);
+    }
+
+    body = StreamController<List<int>>(
+      onListen: () => subscription = incoming.listen(
+        (chunk) {
+          written += chunk.length;
+          if (maxBytes != null && written > maxBytes) {
+            fail(ResponseTooLargeException(url, maxBytes));
+          } else {
+            body.add(chunk);
+          }
+        },
+        onError: fail,
+        onDone: () {
+          if (!body.isClosed) {
+            body.close();
+          }
+        },
+        cancelOnError: true,
+      ),
+      onPause: () => subscription?.pause(),
+      onResume: () => subscription?.resume(),
+      onCancel: () => subscription?.cancel(),
+    );
+    final timer = Timer(
+      timeout,
+      () => fail(TimeoutException('The response body was too slow.', timeout)),
+    );
+    final writing = sink.write(body.stream);
+    try {
+      await Future.any([writing, failed.future]);
+    } on Object catch (error, stackTrace) {
+      if (fromNetwork != null) {
+        // The sink sees the error too: let it remove what it wrote, unless
+        // it has stalled.
+        await writing
+            .then<void>((_) {}, onError: (Object _) {})
+            .timeout(_sinkCleanup, onTimeout: () {});
+        Error.throwWithStackTrace(fromNetwork!, stackTrace);
+      }
+      closeConnection();
+      throw _SinkError(error, stackTrace);
+    } finally {
+      timer.cancel();
+    }
+    return written;
+  }
+
+  /// [answer] of a fake, with a streamed body read (refusing more than
+  /// [maxBytes]) or, when successful, written to [sink].
+  static Future<ClientResponse> _fakeBody(
+    ClientResponse answer,
+    Uri url,
+    int? maxBytes,
+    _Sink? sink,
+  ) async {
+    final stream = answer._stream;
+    if (sink == null && stream == null) {
+      return answer;
+    }
+    var count = 0;
+    final source = (stream ?? Stream.value(answer.bodyBytes)).map((chunk) {
+      count += chunk.length;
+      if (maxBytes != null && count > maxBytes) {
+        throw ResponseTooLargeException(url, maxBytes);
+      }
+      return chunk;
+    });
+    if (sink != null && answer.successful) {
+      await sink.write(source);
+      return ClientResponse(
+        answer.status,
+        '',
+        headers: answer.headers,
+        bytesWritten: count,
+      );
+    }
+    final bytes = BytesBuilder(copy: false);
+    await source.forEach(bytes.add);
+    final all = bytes.takeBytes();
+    return ClientResponse(
+      answer.status,
+      utf8.decode(all, allowMalformed: true),
+      headers: answer.headers,
+      bodyBytes: all,
+    );
+  }
+
   /// Closes pooled connections (called when the application shuts down).
   void close() {
     _client?.close(force: true);
@@ -458,6 +693,119 @@ final class PendingRequest {
   bool _honorRetryAfter = false;
   Duration _maxRetryAfter = const Duration(seconds: 10);
   bool _asForm = false;
+  _Sink? _sink;
+
+  /// Streams the body of a successful (2xx) response to [path] on [disk],
+  /// as Laravel's `sink()`, through [Disk.putStream]: it is written as it
+  /// arrives, never held whole in memory, and the response's `body` is
+  /// empty, its [ClientResponse.bytesWritten] the bytes written.
+  ///
+  /// A failed response is read as usual and not written, so its body
+  /// stays readable and a file already at [path] is kept. The timeout and
+  /// [maxResponseSize] (32 MiB by default; raise it, or `null`, for larger
+  /// downloads) cover the download: past either it is aborted, and a disk
+  /// that writes through a temporary file (the local disk) keeps no part
+  /// of it. An error of the disk is thrown as it is, not as a
+  /// [ConnectionException].
+  PendingRequest sink(Disk disk, String path) {
+    _sink = _DiskSink(disk, path);
+    return this;
+  }
+
+  /// Streams the body of a successful response to [file], as [sink] does:
+  /// through a temporary file beside it, renamed over [file] once complete,
+  /// so a failed download leaves [file] as it was. Missing directories are
+  /// created.
+  PendingRequest sinkToFile(io.File file) {
+    _sink = _FileSink(file);
+    return this;
+  }
+
+  final List<_Attachment> _attachments = [];
+
+  static final RegExp _token = RegExp(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$");
+
+  /// Sends the request as `multipart/form-data` with [contents] as the
+  /// part [name], as Laravel's `attach()`: a `String` (UTF-8), bytes, a
+  /// `Stream<List<int>>` or a `File`. `form:` fields, or the entries of a
+  /// `json:` map, become text parts before the attachments (a nested map
+  /// or list as its JSON).
+  ///
+  /// The body is streamed: a file or stream is read as the connection
+  /// takes it, never held in memory. With every length known (a file's
+  /// own, a stream's [length]) the request has an exact `Content-Length`;
+  /// otherwise it is sent chunked. A stream that gives another length than
+  /// [length] fails with a [StateError]. A stream can be read once, so a
+  /// request with one is not retried; a file is read again on each try.
+  ///
+  /// [filename] defaults to a file's name; [contentType] to the type its
+  /// extension names (`application/octet-stream` when none does), and to
+  /// none for a part without a file name. [headers] are added to the
+  /// part. A header that would break the part (a line break, a bad name)
+  /// or that the part sets itself (`Content-Disposition`, `Content-Type`)
+  /// is an [ArgumentError]. In the part's headers only `"`, CR and LF of
+  /// [name] and [filename] are percent-encoded, as browsers do; the rest
+  /// goes as UTF-8.
+  PendingRequest attach(
+    String name,
+    Object contents, {
+    String? filename,
+    String? contentType,
+    int? length,
+    Map<String, String> headers = const {},
+  }) {
+    if (contents is! String &&
+        contents is! List<int> &&
+        contents is! Stream<List<int>> &&
+        contents is! io.File) {
+      throw ArgumentError.value(
+        contents,
+        'contents',
+        'A String, List<int>, Stream<List<int>> or File',
+      );
+    }
+    if (length != null && length < 0) {
+      throw RangeError.range(length, 0, null, 'length');
+    }
+    _checkHeaderValue(contentType, 'contentType');
+    for (final MapEntry(:key, :value) in headers.entries) {
+      if (!_token.hasMatch(key)) {
+        throw ArgumentError.value(key, 'headers', 'Not a header name');
+      }
+      final lower = key.toLowerCase();
+      if (lower == 'content-disposition' || lower == 'content-type') {
+        throw ArgumentError.value(
+          key,
+          'headers',
+          'Set by name, filename and contentType',
+        );
+      }
+      _checkHeaderValue(value, 'headers');
+    }
+    _attachments.add(
+      _Attachment(
+        name,
+        contents,
+        filename:
+            filename ??
+            (contents is io.File ? p.basename(contents.path) : null),
+        contentType: contentType,
+        length: length,
+        headers: Map.of(headers),
+      ),
+    );
+    return this;
+  }
+
+  static void _checkHeaderValue(String? value, String name) {
+    if (value != null && (value.contains('\r') || value.contains('\n'))) {
+      throw ArgumentError.value(
+        value,
+        name,
+        'A header value has no line break',
+      );
+    }
+  }
 
   /// Resolves relative URLs against [url].
   PendingRequest baseUrl(String url) {
@@ -663,6 +1011,7 @@ final class PendingRequest {
           request,
           _timeout,
           _maxResponseBytesSet ? _maxResponseBytes : _factory.maxResponseBytes,
+          _sink,
         );
       } on ConnectionException catch (e, s) {
         error = e;
@@ -671,7 +1020,9 @@ final class PendingRequest {
       final retryable =
           _retryWhen?.call(response, error) ??
           (error != null || response!.failed);
-      if (attempt >= _tries || !retryable) {
+      // A stream attachment was read by this try: it cannot be sent again.
+      final once = request._multipart?.oneShot ?? false;
+      if (attempt >= _tries || !retryable || once) {
         if (error != null) {
           Error.throwWithStackTrace(error, stackTrace!);
         }
@@ -716,6 +1067,45 @@ final class PendingRequest {
         headers.add(key, item);
       }
     }
+    if (_attachments.isNotEmpty) {
+      if (body != null) {
+        throw ArgumentError.value(
+          body,
+          'body',
+          'A request with attachments sends a multipart body: give its '
+              'fields in form: or a json: map',
+        );
+      }
+      if (json != null && json is! Map) {
+        throw ArgumentError.value(
+          json,
+          'json',
+          'A request with attachments takes a json: map, whose entries '
+              'become text parts',
+        );
+      }
+      final fields = <String, String>{
+        ...?form,
+        if (json is Map)
+          for (final MapEntry(:key, :value) in json.entries)
+            if (value != null)
+              '$key': value is Map || value is List
+                  ? jsonEncode(value)
+                  : '$value',
+      };
+      final boundary = _Multipart.newBoundary();
+      headers.set('content-type', 'multipart/form-data; boundary=$boundary');
+      return ClientRequest._multipart(
+        method.toUpperCase(),
+        uri,
+        headers,
+        _Multipart(boundary, [
+          for (final MapEntry(:key, :value) in fields.entries)
+            _Attachment(key, value),
+          ..._attachments,
+        ]),
+      );
+    }
     var payload = body ?? '';
     final formData =
         form ??
@@ -735,8 +1125,53 @@ final class PendingRequest {
 
 /// An outgoing request, as sent (and as recorded by [HttpFake]).
 final class ClientRequest {
-  /// A request of [method] to [url], as a fake sees it.
-  ClientRequest(this.method, this.url, this.headers, this.body);
+  /// A request of [method] to [url], as a fake sees it; a multipart one
+  /// with its [parts].
+  ClientRequest(
+    this.method,
+    this.url,
+    this.headers,
+    this.body, {
+    List<ClientPart> parts = const [],
+  }) : parts = List.unmodifiable(parts),
+       _multipart = null;
+
+  ClientRequest._multipart(
+    this.method,
+    this.url,
+    this.headers,
+    _Multipart multipart,
+  ) : body = '',
+      parts = const [],
+      _multipart = multipart;
+
+  /// The parts of a multipart request as [HttpFake] records them, in the
+  /// order sent: the text fields, then the attachments. Empty otherwise.
+  final List<ClientPart> parts;
+
+  /// The body to send of a multipart request; null otherwise.
+  final _Multipart? _multipart;
+
+  /// Whether the request is `multipart/form-data` ([PendingRequest.attach]).
+  bool get isMultipart =>
+      (headers.first('content-type') ?? '').startsWith('multipart/form-data');
+
+  /// Whether a part [name] was sent (Laravel's `hasFile`), holding
+  /// [contents] (a `String`, or bytes) and named [filename] when given.
+  bool hasFile(String name, {Object? contents, String? filename}) => parts.any(
+    (part) =>
+        part.name == name &&
+        (filename == null || part.filename == filename) &&
+        switch (contents) {
+          null => true,
+          final String text => part.text == text,
+          final List<int> bytes => const ListEquality<int>().equals(
+            part.bytes,
+            bytes,
+          ),
+          _ => false,
+        },
+  );
 
   /// The HTTP method, upper case.
   final String method;
@@ -758,7 +1193,14 @@ final class ClientRequest {
       (headers.first('content-type') ?? '').contains('application/json');
 
   /// The decoded JSON or form body as a map (empty when there is none).
+  /// Of a multipart request: each text part's value, and each file part
+  /// as its [ClientPart].
   Map<String, Object?> data() {
+    if (parts.isNotEmpty) {
+      return {
+        for (final part in parts) part.name: part.isFile ? part : part.text,
+      };
+    }
     if (body.isEmpty) {
       return const {};
     }
@@ -779,19 +1221,265 @@ final class ClientRequest {
   String toString() => '$method $url';
 }
 
+/// One part of a multipart request, as [HttpFake] records it
+/// ([ClientRequest.parts]): a text field or an attachment.
+final class ClientPart {
+  /// The part [name] holding [bytes].
+  const ClientPart(
+    this.name,
+    this.bytes, {
+    this.filename,
+    this.contentType,
+    this.headers = const {},
+  });
+
+  /// The field name.
+  final String name;
+
+  /// The contents, read.
+  final List<int> bytes;
+
+  /// The file name, or null for a part sent without one.
+  final String? filename;
+
+  /// The part's `Content-Type`, or null without one.
+  final String? contentType;
+
+  /// The part's other headers.
+  final Map<String, String> headers;
+
+  /// Whether the part has a file name.
+  bool get isFile => filename != null;
+
+  /// The contents as UTF-8 text.
+  String get text => utf8.decode(bytes, allowMalformed: true);
+
+  @override
+  String toString() =>
+      'ClientPart($name${filename == null ? '' : ', $filename'}, '
+      '${bytes.length} bytes)';
+}
+
+/// An attached part, before it is sent: its contents are read only then.
+final class _Attachment {
+  _Attachment(
+    this.name,
+    this.contents, {
+    this.filename,
+    this.contentType,
+    this.length,
+    this.headers = const {},
+  });
+
+  final String name;
+
+  /// A `String`, a `List<int>`, a `Stream<List<int>>` or an `io.File`.
+  final Object contents;
+  final String? filename;
+  final String? contentType;
+
+  /// The length a stream gives, when known.
+  final int? length;
+  final Map<String, String> headers;
+
+  String? get type =>
+      contentType ??
+      (filename == null
+          ? null
+          : lookupMimeType(filename!) ?? 'application/octet-stream');
+
+  /// The length of the contents, or null for a stream without one.
+  Future<int?> size() async => switch (contents) {
+    final String text => utf8.encode(text).length,
+    final List<int> bytes => bytes.length,
+    final io.File file => await file.length(),
+    _ => length,
+  };
+
+  /// The contents, read as they are sent.
+  Stream<List<int>> read() async* {
+    switch (contents) {
+      case final String text:
+        yield utf8.encode(text);
+      case final List<int> bytes:
+        yield bytes;
+      case final io.File file:
+        yield* file.openRead();
+      case final Stream<List<int>> stream:
+        final expected = length;
+        var count = 0;
+        await for (final chunk in stream) {
+          count += chunk.length;
+          if (expected != null && count > expected) {
+            throw StateError(_mismatch(count, expected));
+          }
+          yield chunk;
+        }
+        if (expected != null && count != expected) {
+          throw StateError(_mismatch(count, expected));
+        }
+    }
+  }
+
+  String _mismatch(int count, int expected) =>
+      'Attachment [$name] gave ${count > expected ? 'more than ' : ''}'
+      '$count bytes where its length is $expected.';
+}
+
+/// An error of an attachment while the body was sent, told apart from the
+/// connection's own errors.
+final class _BodyError {
+  _BodyError(this.error, this.stackTrace);
+
+  final Object error;
+  final StackTrace stackTrace;
+}
+
+/// A `multipart/form-data` body (RFC 7578), written part by part.
+final class _Multipart {
+  _Multipart(this.boundary, this.parts);
+
+  final String boundary;
+  final List<_Attachment> parts;
+
+  static final math.Random _random = math.Random.secure();
+  static const String _chars =
+      'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+
+  /// A boundary no part is expected to contain: 32 random characters.
+  static String newBoundary() =>
+      'daravel-${String.fromCharCodes([for (var i = 0; i < 32; i++) _chars.codeUnitAt(_random.nextInt(_chars.length))])}';
+
+  /// Whether a part is a stream, which can be read once.
+  bool get oneShot => parts.any((part) => part.contents is Stream);
+
+  static const List<int> _crlf = [13, 10];
+
+  /// [value] in a quoted header parameter: `"`, CR and LF percent-encoded,
+  /// as the HTML standard writes form data, so a name cannot add headers.
+  static String _quote(String value) => value
+      .replaceAll('"', '%22')
+      .replaceAll('\r', '%0D')
+      .replaceAll('\n', '%0A');
+
+  List<int> _head(_Attachment part) {
+    final head = StringBuffer('--$boundary\r\n')
+      ..write('content-disposition: form-data; name="${_quote(part.name)}"');
+    if (part.filename case final filename?) {
+      head.write('; filename="${_quote(filename)}"');
+    }
+    head.write('\r\n');
+    if (part.type case final type?) {
+      head.write('content-type: $type\r\n');
+    }
+    for (final MapEntry(:key, :value) in part.headers.entries) {
+      head.write('$key: $value\r\n');
+    }
+    head.write('\r\n');
+    return utf8.encode(head.toString());
+  }
+
+  List<int> get _tail => utf8.encode('--$boundary--\r\n');
+
+  /// The length of the whole body, or null when a stream's is unknown.
+  /// Reads the length of each file, so a missing one throws here.
+  Future<int?> length() async {
+    var total = _tail.length;
+    var known = true;
+    for (final part in parts) {
+      final size = await part.size();
+      if (size == null) {
+        known = false;
+      } else {
+        total += _head(part).length + size + _crlf.length;
+      }
+    }
+    return known ? total : null;
+  }
+
+  /// The body, each file and stream read as it is sent. An error of a
+  /// part comes out as a [_BodyError].
+  Stream<List<int>> body() async* {
+    for (final part in parts) {
+      yield _head(part);
+      // yield* passes a part's errors on as they are: wrap them.
+      yield* part.read().transform(_wrapErrors);
+      yield _crlf;
+    }
+    yield _tail;
+  }
+
+  static final StreamTransformer<List<int>, List<int>> _wrapErrors =
+      StreamTransformer.fromHandlers(
+        handleError: (error, stackTrace, sink) =>
+            sink.addError(_BodyError(error, stackTrace), stackTrace),
+      );
+
+  /// [request] as [HttpFake] records it: every part read into memory.
+  Future<ClientRequest> recorded(ClientRequest request) async {
+    final all = BytesBuilder(copy: false);
+    final read = <ClientPart>[];
+    for (final part in parts) {
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in part.read()) {
+        bytes.add(chunk);
+      }
+      final contents = bytes.takeBytes();
+      read.add(
+        ClientPart(
+          part.name,
+          contents,
+          filename: part.filename,
+          contentType: part.type,
+          headers: part.headers,
+        ),
+      );
+      all
+        ..add(_head(part))
+        ..add(contents)
+        ..add(_crlf);
+    }
+    all.add(_tail);
+    return ClientRequest(
+      request.method,
+      request.url,
+      request.headers,
+      utf8.decode(all.takeBytes(), allowMalformed: true),
+      parts: read,
+    );
+  }
+}
+
 /// A response to an outgoing request (Laravel's `Http\Client\Response`).
 final class ClientResponse {
   /// A response with [status] and [body]; tests build them for fakes.
-  ClientResponse(this.status, this.body, {Headers? headers, this._bodyBytes})
-    : headers = headers ?? Headers();
+  ClientResponse(
+    this.status,
+    this.body, {
+    Headers? headers,
+    this._bodyBytes,
+    this.bytesWritten,
+  }) : headers = headers ?? Headers(),
+       _stream = null;
 
-  /// A stubbed response: maps and lists become JSON.
+  ClientResponse._streamed(this.status, this.headers, Stream<List<int>> body)
+    : body = '',
+      _bodyBytes = null,
+      bytesWritten = null,
+      _stream = body;
+
+  /// A stubbed response: maps and lists become JSON, and a
+  /// `Stream<List<int>>` is the body as it comes (read once: a stub that
+  /// answers more than one request returns it from a function).
   factory ClientResponse.fake(
     Object? body, {
     int status = 200,
     Map<String, String> headers = const {},
   }) {
     final all = Headers(headers);
+    if (body is Stream<List<int>>) {
+      return ClientResponse._streamed(status, all, body);
+    }
     final String text;
     if (body is String) {
       text = body;
@@ -813,6 +1501,14 @@ final class ClientResponse {
   final String body;
 
   final Uint8List? _bodyBytes;
+
+  /// The body of a fake that streams it, read by the client.
+  final Stream<List<int>>? _stream;
+
+  /// The bytes written to the disk or file of [PendingRequest.sink] or
+  /// [PendingRequest.sinkToFile]; null when the body was not written there
+  /// (no sink, or a failed response).
+  final int? bytesWritten;
 
   /// The body as received, for binary responses (an image, a PDF); for a
   /// response built from text, its UTF-8 encoding.
@@ -1015,6 +1711,63 @@ final class ResponseTooLargeException extends DaravelException {
 
   /// The limit it went past.
   final int maxBytes;
+}
+
+/// Where [PendingRequest.sink] writes a response body.
+sealed class _Sink {
+  /// Writes [body] as it comes; nothing is kept when it fails.
+  Future<void> write(Stream<List<int>> body);
+}
+
+final class _DiskSink implements _Sink {
+  _DiskSink(this.disk, this.path);
+
+  final Disk disk;
+  final String path;
+
+  @override
+  Future<void> write(Stream<List<int>> body) => disk.putStream(path, body);
+}
+
+final class _FileSink implements _Sink {
+  _FileSink(this.file);
+
+  final io.File file;
+
+  static final math.Random _random = math.Random();
+
+  @override
+  Future<void> write(Stream<List<int>> body) async {
+    await file.parent.create(recursive: true);
+    final temp = io.File(
+      '${file.path}.${_random.nextInt(1 << 32).toRadixString(36)}.part',
+    );
+    final out = temp.openWrite();
+    try {
+      await out.addStream(body);
+      await out.close();
+      await temp.rename(file.path);
+    } on Object {
+      try {
+        await out.close();
+      } on Object {
+        // Already closed by the failure.
+      }
+      if (await temp.exists()) {
+        await temp.delete();
+      }
+      rethrow;
+    }
+  }
+}
+
+/// An error of a sink while the body was written, told apart from the
+/// connection's own errors.
+final class _SinkError {
+  _SinkError(this.error, this.stackTrace);
+
+  final Object error;
+  final StackTrace stackTrace;
 }
 
 /// A 4xx or 5xx response, thrown by [ClientResponse.throwIfFailed].

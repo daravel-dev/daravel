@@ -70,6 +70,75 @@ Future<Object?> createCharge(String apiKey) async {
   responses), and `throwIfFailed` / `throwIfClientError` /
   `throwIfServerError`.
 
+## Uploads
+
+`attach(name, contents)` sends the request as `multipart/form-data`, as
+Laravel's `Http::attach()`. The contents can be a `File`, bytes, a `String`
+or a `Stream<List<int>>`. `form:` fields, or the entries of a `json:` map
+(a nested map or list as its JSON), are sent as text parts before the
+files:
+
+```dart
+await Http.withToken(token)
+    .attach('document', File('storage/app/report.pdf'))
+    .attach('thumbnail', pngBytes, filename: 'thumb.png')
+    .post('https://api.example.com/v1/media', form: {'folder': 'reports'});
+```
+
+- The body is streamed. A file or stream is read only as fast as the
+  connection sends it, so a large upload is not held in memory. The
+  `timeout` covers the whole upload.
+- `filename` defaults to the file's name. `contentType` defaults to the type
+  of the file's extension (`application/octet-stream` when there is none);
+  a part without a file name gets no content type. `headers:` adds headers
+  to the part, except `Content-Disposition` and `Content-Type`, which the
+  part sets itself (`ArgumentError`).
+- When every length is known (files, bytes, text, and streams given
+  `length:`), the request has an exact `Content-Length`. Otherwise it is
+  sent chunked. A stream that gives a different number of bytes than its
+  `length:` throws `StateError`.
+- A file that cannot be read throws its `FileSystemException` before
+  connecting. An error from a stream while sending is thrown as it is, not
+  as a `ConnectionException`.
+- `retry` reads a file again on each try. A stream can be read only once,
+  so a request with a stream part is sent once.
+- Only `"`, CR and LF in a part's name or file name are percent-encoded,
+  as browsers do; everything else, such as `résumé.pdf`, is sent as UTF-8.
+  A line break in a header value throws
+  `ArgumentError`. A raw `body:`, or a `json:` value that is not a map,
+  cannot be sent with attachments and throws `ArgumentError`.
+
+## Downloads
+
+`sink(disk, path)` streams the body of a successful response to a
+`Storage` disk, as Laravel's `sink()`; `sinkToFile(file)` streams it to a
+file. The body is written as it arrives, so a large download is never held
+in memory:
+
+```dart
+final response = await Http.withToken(token)
+    .timeout(2.minutes)
+    .maxResponseSize(200 * 1024 * 1024)
+    .sink(Storage.disk('s3'), 'media/2026/11/abc.pdf')
+    .get(url);
+response.bytesWritten; // the bytes written
+response.header('content-type');
+```
+
+- The response's `body` is empty and `bytesWritten` is the size written.
+- Any 2xx body is written, so a `204` or a `HEAD` request writes an empty
+  file. Only a 2xx body is written: a failed response is read as usual and
+  keeps its `body`, for `throwIfFailed` or an error message, and a file
+  already at the path is kept.
+- The `timeout` and `maxResponseSize` cover the download. Raise
+  `maxResponseSize` (32 MiB by default) or pass `null` for larger files.
+  When either runs out, the connection is closed and nothing is kept:
+  `sinkToFile` writes to a temporary file beside the target and renames it
+  when complete, and the local disk does the same.
+- An error of the disk or file, such as a `FileSystemException`, is thrown
+  as it is, not as a `ConnectionException`, and the connection is closed.
+- With `retry`, only the try that succeeds is written.
+
 ## Testing
 
 `Http.fake` answers requests without the network and records them:
@@ -100,3 +169,28 @@ http.assertNotSent((request) => request.method == 'DELETE');
 Patterns match like Laravel's: `*` is a wildcard and a missing scheme is
 allowed, so `example.com/*` also matches `https://shop.example.com/x`.
 Without stubs, every request answers an empty 200.
+
+`Http.fake` reads every part of a multipart request into
+`request.parts` (`ClientPart`: `name`, `filename`, `contentType`,
+`bytes`, `text`). `request.hasFile(name, contents:, filename:)` works like
+Laravel's `hasFile`, and `request.data()` gives each text field's value:
+
+```dart
+http.assertSent(
+  (request) =>
+      request.hasFile('document', filename: 'report.pdf') &&
+      request.data()['folder'] == 'reports',
+);
+```
+
+A stub body is written to the sink of a request that has one.
+`Http.response(stream)` answers with a `Stream<List<int>>`, read once, to
+test a download chunk by chunk; return it from a function to answer more
+than one request:
+
+```dart
+Http.fake({
+  'cdn.example.com/*': (ClientRequest request) =>
+      Http.response(File('test/fixtures/report.pdf').openRead()),
+});
+```

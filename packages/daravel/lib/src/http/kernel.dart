@@ -240,7 +240,7 @@ final class HttpKernel {
       }
       final route = match.value;
       final defaults = route.defaultValues;
-      request.bindRoute(
+      request.bindMatchedRoute(
         route,
         defaults.isEmpty
             ? match.params

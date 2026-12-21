@@ -448,6 +448,12 @@ sealed class _Transport {
 final class _SocketTransport implements _Transport {
   _SocketTransport(this._socket) {
     _socket.setOption(SocketOption.tcpNoDelay, true);
+    // Once the socket has written, a reset or a failed write completes its
+    // `done` with the error, while the listener is told of it too (or of
+    // the end of the socket that failed to write): what waited fails
+    // there. Unheard, `done` would carry the error out of the zone as an
+    // uncaught one (#893).
+    unawaited(_socket.done.then<void>((_) {}, onError: (Object _) {}));
   }
 
   final Socket _socket;

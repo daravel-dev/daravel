@@ -65,6 +65,7 @@ final class ModelDefinition<T extends Model> {
     this.updatedAt = 'updated_at',
     this.softDeletes = false,
     this.deletedAt = 'deleted_at',
+    this.dateFormat,
     Map<String, RelationFactory> relations = const <String, RelationFactory>{},
     Map<String, ScopeFn<T>> scopes = const {},
     List<GlobalScopeFn<T>> globalScopes = const [],
@@ -169,6 +170,16 @@ final class ModelDefinition<T extends Model> {
 
   /// Whether `created_at` and `updated_at` are maintained (`$timestamps`).
   final bool timestamps;
+
+  /// The PHP `date()` format the model writes its dates in (Laravel's
+  /// `$dateFormat`), or null for `Y-m-d H:i:s`: `'Y-m-d H:i:s.v'` keeps
+  /// milliseconds, `'Y-m-d H:i:s.u'` microseconds, for a column made with
+  /// `precision: 3` or `6`. It applies to the attributes cast with
+  /// [Cast.dateTime], [Cast.dateTimeFormat] and [Cast.dateTimeIn] (on the
+  /// wall clock of their zone), and to the timestamps the model and its
+  /// queries write ([createdAt], [updatedAt], [deletedAt]), always in UTC
+  /// but for a zoned cast. Reads take any fraction already.
+  final String? dateFormat;
 
   /// The created at column (`CREATED_AT`).
   final String createdAt;
