@@ -526,9 +526,11 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Schedule::command('reports:send')->daily()` | `schedule.command('reports:send').daily()` |  |
 | `->everyFiveMinutes() / dailyAt('13:00')` | `.everyFiveMinutes() / .dailyAt('13:00')` |  |
 | `->withoutOverlapping() / onOneServer()` | `.withoutOverlapping() / .onOneServer()` |  |
+| `->everyTenSeconds() / everySecond()` | `.everyTenSeconds() / .everySecond()` | Ticks on fixed seconds of the minute; a tick still running is skipped. |
 | `->timezone('America/New_York')` | `.timezone('America/New_York')` |  |
 | `config('app.schedule_timezone')` | `SCHEDULE_TIMEZONE` | No fallback to APP_TIMEZONE in 1.x (doctor warns). |
 | `php artisan schedule:clear-cache` | `dartisan schedule:clear-cache` |  |
+| `php artisan schedule:interrupt` | `dartisan schedule:interrupt` | Needs a CACHE_STORE the scheduler shares. |
 
 ## Resources, storage, logging, config
 
