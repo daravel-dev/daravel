@@ -184,9 +184,9 @@ out of the history comes second.
   text, including the title. Each heading from `##` to `######` has a stamp
   directly below it (`<!-- sha256:3f2a9c1b7d4e -->`) covering that English
   heading and its body up to the next heading. Write headings as `## Title`
-  (setext headings are not supported); when a heading follows another
-  directly, `--stamp` puts a blank line under the stamp, so edits to the two
-  sections still merge cleanly.
+  (setext headings are not supported), with a blank line between a heading
+  and a heading right under it: then edits to two different sections touch
+  lines git merges independently.
   `dart run tool/docs/generate.dart --check` names the sections to update.
   Keep the heading levels and code blocks in sync. Once you have translated
   all changes, run `dart run tool/docs/generate.dart --stamp=id/routing.md`

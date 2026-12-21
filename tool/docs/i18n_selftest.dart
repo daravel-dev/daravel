@@ -321,21 +321,41 @@ void _checks(Directory guide, File source, File target) {
     'Indented or empty heading missed: $atxStamped',
   );
 
-  // A heading right below a stamp gets a blank line between them, once.
-  const adjacent = '# T\n\n## Induk\n### Anak\nIsi\n';
-  final separated = stampedTranslation('example.md', adjacent, adjacent);
+  // Stamping adds stamps and nothing else, whatever the Markdown around a
+  // heading: a fenced example in a list item, a raw HTML block, headings
+  // with no line between them, an include after a list marker.
+  const listInclude =
+      '# T\n\n- <!-- include: a.dart#one -->\n  ```dart\n  ## Code\n  ```\n'
+      '  <!-- /include -->\n\n## S\nBody\n';
+  for (final text in [
+    '# T\n\n- ```markdown\n  ## Contoh\n  ### Anak\n  ```\n',
+    '# T\n\n<div>\n## Contoh\n### Anak\n[Catatan]: Penting\n</div>\n',
+    '# T\n\n## Induk\n### Anak\nIsi\n',
+    listInclude,
+  ]) {
+    final stamped = stampedTranslation('example.md', text, text);
+    check(
+      stripTranslationMarkers(stamped) == text &&
+          stampedTranslation('example.md', text, stamped) == stamped &&
+          translationProblems('example.md', text, stamped).isEmpty,
+      'Stamping changed the text: $stamped',
+    );
+  }
   check(
-    separated.contains('## Induk\n<!-- sha256:') &&
-        RegExp(r'## Induk\n<!-- sha256:[0-9a-f]{12} -->\n\n### Anak\n')
-            .hasMatch(separated) &&
-        stampedTranslation('example.md', adjacent, separated) == separated,
-    'Expected a blank line between a stamp and the heading below it',
+    '<!-- sha256:'
+            .allMatches(
+              stampedTranslation('example.md', listInclude, listInclude),
+            )
+            .length ==
+        2,
+    'An include after a list marker was not one block',
   );
 }
 
-/// Two sections with no body between their headings: one pull request
-/// changes the parent's English (its stamp only), the other renames the
-/// child in both languages. The merge must be clean.
+/// A section with no body, its heading and the next one a blank line apart
+/// as CONTRIBUTING.md asks: one pull request changes the parent's English
+/// (its stamp only), the other renames the child in both languages. The
+/// merge must be clean.
 void _adjacentMerge(Directory root) {
   final repo = Directory('${root.path}/adjacent')..createSync();
   String git(List<String> args, {int expected = 0}) {
@@ -370,7 +390,7 @@ void _adjacentMerge(Directory root) {
   }
 
   const en = '# E\n\n## Parent\n\n### Child\nBody\n';
-  const id = '# I\n\n## Induk\n### Anak\nIsi\n';
+  const id = '# I\n\n## Induk\n\n### Anak\nIsi\n';
   git(['init', '-b', 'base']);
   commit(en, id, 'Original');
   final base = target.readAsStringSync();

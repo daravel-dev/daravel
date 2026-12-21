@@ -13,10 +13,11 @@
 ///
 /// `--check` names each stale English section. After updating the translation,
 /// run `dart run tool/docs/generate.dart --stamp=id/routing.md`. Independent
-/// section edits then update independent lines; `--stamp` puts a blank line
-/// between a stamp and a heading right below it, so that holds for a
-/// section with no body too. Headings are ATX (`## Title`); setext headings
-/// are not supported.
+/// section edits then update independent lines, as long as a heading is not
+/// written directly under the previous one: keep a blank line between them
+/// (a stamp and the heading below it would otherwise be adjacent lines, one
+/// conflict for git). Stamping never adds or moves any other line.
+/// Headings are ATX (`## Title`); setext headings are not supported.
 library;
 
 import 'dart:convert';
@@ -54,9 +55,10 @@ String _sourceMarker(String page) => '<!-- source: $page -->';
 
 // Keep line endings and treat a generated include as one opaque line so
 // writing a translation preserves its samples and all other text verbatim.
-// An include may be indented (in a list item), as the generator allows.
+// An include may start anywhere on its line (indented, after a list
+// marker), as the generator allows.
 final RegExp _line = RegExp(
-  r'[ \t]*' + _include.pattern + r'[^\n]*\n?|[^\n]*\n|[^\n]+$',
+  r'[^\n]*?' + _include.pattern + r'[^\n]*\n?|[^\n]*\n|[^\n]+$',
   dotAll: true,
 );
 final RegExp _ending = RegExp(r'\r?\n$');
@@ -268,7 +270,8 @@ List<({String message, bool restamp})> translationProblems(
   final stamps = {...translated.stamps};
   for (final (i, section) in translated.sections.indexed) {
     final line = section.line + 1;
-    final name = source.sections[i].title;
+    final title = source.sections[i].title;
+    final name = title.isEmpty ? 'heading ${'#' * section.level}' : title;
     final hash = stamps.remove(line);
     if (hash == null) {
       problem('missing stamp for $name');
@@ -305,14 +308,6 @@ String stampedTranslation(String page, String english, String text) {
         ? _ending.firstMatch(body.lines[line])?.group(0) ?? ''
         : newline;
     out.write('<!-- sha256:${source.hash(i)} -->$ending');
-    // A heading right below the stamp would put two independent edits (this
-    // stamp, that heading) on adjacent lines, which git reports as one
-    // conflict: a blank line keeps them apart.
-    final following = stamped ? line + 1 : line;
-    if (i + 1 < body.sections.length &&
-        body.sections[i + 1].line == following) {
-      out.write(newline);
-    }
   }
 
   stamp(0);
