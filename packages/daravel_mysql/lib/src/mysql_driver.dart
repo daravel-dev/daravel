@@ -1,11 +1,10 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
 import 'dart:io' show SecurityContext, stderr;
-import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 
+import 'bindings.dart';
 import 'wire/exception.dart';
 import 'wire/mysql_dart.dart' as my;
 
@@ -1272,22 +1271,6 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   @override
   final SqlDialect dialect;
 
-  /// Prepared-statement parameters in the form MySQL stores what Laravel
-  /// writes.
-  static List<Object?>? _normalize(List<Object?> bindings) => bindings.isEmpty
-      ? null
-      : [
-          for (final value in bindings)
-            switch (value) {
-              bool() => value ? 1 : 0,
-              DateTime() => formatDateTime(value),
-              Enum() => value.name,
-              Map<Object?, Object?>() ||
-              List<Object?>() => value is Uint8List ? value : jsonEncode(value),
-              _ => value,
-            },
-        ];
-
   /// SQL texts of this connection a `prepare` accepted as one statement,
   /// most recently used last. Kept per connection, since `sql_mode`
   /// (`ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`) and the connection's character
@@ -1644,9 +1627,14 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     }
     final timeout = _queryTimeout;
     if (!serverSide || timeout == null) {
-      return _connection.execute(sql, _normalize(bindings), false, timeout);
+      return _connection.execute(sql, mysqlBindings(bindings), false, timeout);
     }
-    var running = _connection.execute(sql, _normalize(bindings), false, null);
+    var running = _connection.execute(
+      sql,
+      mysqlBindings(bindings),
+      false,
+      null,
+    );
     if (!inTransaction) {
       final limit = timeout + MySqlDriver.backstopGrace;
       running = running.timeout(
