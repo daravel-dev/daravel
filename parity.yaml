@@ -59,6 +59,8 @@ sections:
       - { php: "$request->bearerToken()", dart: "request.bearerToken()", symbol: Request.bearerToken }
       - { php: "$request->ip()", dart: "request.ip", symbol: Request.ip }
       - { php: "$request->url()", dart: "request.url", symbol: Request.url }
+      - { php: "$request->fullUrl() / fullUrlWithQuery([...]) / fullUrlWithoutQuery([...])", dart: "request.fullUrl / fullUrlWithQuery({...}) / fullUrlWithoutQuery([...])", symbol: Request.fullUrl, note: "fullUrl keeps the query string in the order the client sent it (escapes of characters that need none decoded, as Dart's Uri reads it), where Laravel sorts it by key and encodes it again; the other two encode it as http_build_query." }
+      - { php: "$middleware->trustProxies(at: '*', headers: Request::HEADER_X_FORWARDED_AWS_ELB)", dart: "middleware.trustProxies(at: '*', headers: TrustProxiesMiddleware.awsElbHeaders)", symbol: MiddlewareRegistry.trustProxies, note: "Or TRUSTED_PROXIES / TRUSTED_HEADERS; X-Forwarded-Prefix and the Forwarded header are not read." }
       - { php: "$request->route('id')", dart: "request.param<int>('id')", symbol: Request.param }
       - { php: "(none)", dart: "request.param<PostId>('post', parse: PostId.parse); .withIds((ids) => ids.register<PostId>('post', PostId.parse))", symbol: IdParsers.register, note: "Daravel-only, opt-in: typed id parsers by route parameter name (bootstrap/ids.dart); a parser that throws answers 404." }
       - { php: "$request->expectsJson()", dart: "request.expectsJson", symbol: Request.expectsJson }
@@ -177,6 +179,8 @@ sections:
   - name: Excel and CSV (daravel_excel)
     symbols:
       - { php: "class UsersExport implements FromQuery, WithHeadings, WithMapping", dart: "final class UsersExport implements FromQuery, WithHeadings, WithMapping", symbol: FromQuery, note: "Laravel Excel 3.1's concerns; a query is read a chunk at a time and the file streamed." }
+      - { php: "public function styles(Worksheet $sheet) { return [1 => ['font' => ['bold' => true]]]; } (WithStyles)", dart: "Map<Object, CellStyle> styles() => {1: const CellStyle(bold: true)}", symbol: WithStyles, note: "A typed CellStyle in place of PhpSpreadsheet's style array: font, solid fill, a border on all sides, alignment, wrap, number format. The file is streamed, so only the rows the export writes are styled." }
+      - { php: "$sheet->mergeCells('A1:C1')", dart: "List<String> mergeCells() => ['A1:C1'] (WithMergeCells)", symbol: WithMergeCells, note: "A concern, since a streamed sheet has no Worksheet object; overlapping ranges are refused." }
       - { php: "return Excel::download(new UsersExport, 'users.xlsx')", dart: "return Excel.download(UsersExport(), 'users.xlsx')", symbol: Excel.download }
       - { php: "Excel::store(new UsersExport, 'users.xlsx', 's3')", dart: "await Excel.store(UsersExport(), 'users.xlsx', disk: 's3')", symbol: Excel.store, async: true }
       - { php: "Excel::import(new UsersImport, $request->file('file'))", dart: "await Excel.import(UsersImport(), (await request.file('file'))!)", symbol: Excel.import, async: true, note: "In one transaction; failures carry the sheet row. Reads .xlsx, .csv and .tsv: a .xls (BIFF8), which Laravel Excel reads, throws UnsupportedSpreadsheetFormatException." }
