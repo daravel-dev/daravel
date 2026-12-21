@@ -507,6 +507,41 @@ void main() {
       expect(redactUrlInText('redis://se://PASS@h'), 'redis://se:***@h');
     });
 
+    for (final name in ['password', 'token', 'api_key']) {
+      test('a nested URL leaves the following $name pair to be masked', () {
+        for (final separator in ['&', ';']) {
+          final prefix = 'https://a/?next=https://b$separator$name=';
+          final masked = redactUrlInText('${prefix}user@$secret&page=2');
+          expect(masked, isNot(contains(secret)));
+          expect(masked, '$prefix***&page=2');
+        }
+      });
+    }
+
+    test('a nested DSN and the following query value are both masked', () {
+      expect(
+        redactUrlInText(
+          'https://a/?next=redis://$secret@cache:6379&token=u@$secret',
+        ),
+        'https://a/?next=redis://***@cache:6379&token=***',
+      );
+      expect(
+        redactUrlInText('https://a/#next=https://b:443;token%3Du@$secret'),
+        'https://a/#next=https://b:443;token=***',
+      );
+    });
+
+    test('punctuation alone does not end a password-only DSN', () {
+      for (final password in ['$secret==', 'pa&$secret', 'pa;$secret']) {
+        expect(
+          redactUrlInText(
+            'https://a/?next=redis://$password@cache:6379&page=2',
+          ),
+          'https://a/?next=redis://***@cache:6379&page=2',
+        );
+      }
+    });
+
     test("`'`, `(` and `)` do not end a URL in text", () {
       // RFC 3986 allows them raw in user info, paths and query values.
       for (final (text, expected) in [

@@ -548,35 +548,50 @@ http_requests_in_flight{worker="c"} 0
       expect(asked, 1);
     });
 
-    test(
-      'a stalled TLS handshake closes the connection at the deadline',
-      () async {
-        final listener = await ServerSocket.bind(
-          InternetAddress.loopbackIPv4,
-          0,
-        );
-        addTearDown(listener.close);
-        final closed = Completer<void>();
-        int? firstByte;
-        listener.listen((socket) {
-          addTearDown(socket.destroy);
-          socket.listen(
-            (bytes) => firstByte ??= bytes.first,
-            onDone: closed.complete,
-          );
-        });
-        addTearDown(() => DoctorCommand.lookup = InternetAddress.lookup);
-        DoctorCommand.lookup = (_) async => [InternetAddress.loopbackIPv4];
-        final (code, _, err) = await run([
-          '--live',
-          '--url=https://localhost:${listener.port}',
-          '--token=$token',
-        ]).timeout(const Duration(seconds: 7));
-        expect(firstByte, 0x16, reason: 'a TLS handshake record');
-        expect(code, 1, reason: err);
-        await closed.future.timeout(const Duration(seconds: 2));
-      },
-    );
+    for (final (host, address) in [
+      ('localhost', InternetAddress.loopbackIPv4),
+      ('127.0.0.1', InternetAddress.loopbackIPv4),
+      ('[::1]', InternetAddress.loopbackIPv6),
+    ]) {
+      test(
+        'a stalled TLS handshake closes the connection at the deadline for $host',
+        () async {
+          if (address == InternetAddress.loopbackIPv6) {
+            final interfaces = await NetworkInterface.list(
+              includeLoopback: true,
+              type: InternetAddressType.IPv6,
+            );
+            if (!interfaces.any((i) => i.addresses.contains(address))) {
+              markTestSkipped('No IPv6 loopback address on this host');
+              return;
+            }
+          }
+          final listener = await ServerSocket.bind(address, 0);
+          addTearDown(listener.close);
+          final closed = Completer<void>();
+          int? firstByte;
+          listener.listen((socket) {
+            addTearDown(socket.destroy);
+            socket.listen(
+              (bytes) => firstByte ??= bytes.first,
+              onDone: closed.complete,
+            );
+          });
+          if (host == 'localhost') {
+            addTearDown(() => DoctorCommand.lookup = InternetAddress.lookup);
+            DoctorCommand.lookup = (_) async => [address];
+          }
+          final (code, _, err) = await run([
+            '--live',
+            '--url=https://$host:${listener.port}',
+            '--token=$token',
+          ]).timeout(const Duration(seconds: 7));
+          expect(firstByte, 0x16, reason: 'a TLS handshake record');
+          expect(code, 1, reason: err);
+          await closed.future.timeout(const Duration(seconds: 2));
+        },
+      );
+    }
 
     test('https to localhost is pinned too, and the TLS handshake names '
         'localhost', () async {

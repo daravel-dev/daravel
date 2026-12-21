@@ -733,8 +733,8 @@ final class DoctorCommand extends DaravelCommand {
       return 1;
     }
     final List<Uri> targets;
-    // The addresses `localhost` was checked to resolve to: the client
-    // connects to them, not to what a second lookup would give.
+    // Pin the checked localhost addresses. Literal HTTPS targets also
+    // need the connection factory so a stalled handshake can be closed.
     List<InternetAddress>? pinned;
     final given = results['url'] as String?;
     if (given != null) {
@@ -746,14 +746,18 @@ final class DoctorCommand extends DaravelCommand {
           'nowhere else, and the token is not sent elsewhere.',
         );
       }
-      if (uri.host.toLowerCase() == 'localhost' &&
-          (pinned = await _localhostLoopback()) == null) {
-        stderr.writeln(
-          'localhost does not resolve to loopback addresses only here, so '
-          'the token could leave this machine: use --url with 127.0.0.1 or '
-          '[::1].',
-        );
-        return 1;
+      if (uri.host.toLowerCase() == 'localhost') {
+        pinned = await _localhostLoopback();
+        if (pinned == null) {
+          stderr.writeln(
+            'localhost does not resolve to loopback addresses only here, so '
+            'the token could leave this machine: use --url with 127.0.0.1 or '
+            '[::1].',
+          );
+          return 1;
+        }
+      } else if (uri.isScheme('https')) {
+        pinned = [InternetAddress(uri.host)];
       }
       targets = [
         uri.path.isEmpty || uri.path == '/'
@@ -912,17 +916,37 @@ final class DoctorCommand extends DaravelCommand {
     List<InternetAddress> addresses,
   ) async {
     var cancelled = false;
+    void Function()? cancelTcp;
     RawSocket? handshaking;
-    Future<T> connect<T>(Future<T> Function(InternetAddress) open) async {
+
+    void cancel() {
+      if (cancelled) {
+        return;
+      }
+      cancelled = true;
+      cancelTcp?.call();
+      handshaking?.close().ignore();
+    }
+
+    Future<T> connect<T>(
+      Future<ConnectionTask<T>> Function(InternetAddress, int) open,
+    ) async {
       SocketException? failure;
       for (final address in addresses) {
         if (cancelled) {
           break;
         }
         try {
-          return await open(address);
+          final task = await open(address, uri.port);
+          cancelTcp = task.cancel;
+          if (cancelled) {
+            task.cancel();
+          }
+          return await task.socket;
         } on SocketException catch (error) {
           failure = error;
+        } finally {
+          cancelTcp = null;
         }
       }
       throw failure ?? const SocketException('Connection cancelled');
@@ -930,10 +954,7 @@ final class DoctorCommand extends DaravelCommand {
 
     Future<Socket> start() async {
       if (!uri.isScheme('https')) {
-        final socket = await connect(
-          (address) =>
-              Socket.connect(address, uri.port, timeout: _connectTimeout),
-        );
+        final socket = await connect(Socket.startConnect);
         if (cancelled) {
           socket.destroy();
           throw const SocketException('Connection cancelled');
@@ -943,20 +964,13 @@ final class DoctorCommand extends DaravelCommand {
 
       // SecureSocket.secure detaches the transport. Keep the raw socket
       // reachable until TLS finishes so cancellation can close it.
-      final clock = Stopwatch()..start();
-      final raw = await connect(
-        (address) =>
-            RawSocket.connect(address, uri.port, timeout: _connectTimeout),
-      );
+      final raw = await connect(RawSocket.startConnect);
       handshaking = raw;
       try {
         if (cancelled) {
           throw const SocketException('Connection cancelled');
         }
-        final secure = await RawSecureSocket.secure(
-          raw,
-          host: uri.host,
-        ).timeout(_connectTimeout - clock.elapsed);
+        final secure = await RawSecureSocket.secure(raw, host: uri.host);
         if (cancelled) {
           secure.close().ignore();
           throw const SocketException('Connection cancelled');
@@ -970,10 +984,15 @@ final class DoctorCommand extends DaravelCommand {
       }
     }
 
-    return ConnectionTask.fromSocket(start(), () {
-      cancelled = true;
-      handshaking?.close().ignore();
-    });
+    // One deadline covers all TCP attempts and the TLS handshake.
+    final socket = start().timeout(
+      _connectTimeout,
+      onTimeout: () {
+        cancel();
+        throw TimeoutException('Connection timed out', _connectTimeout);
+      },
+    );
+    return ConnectionTask.fromSocket(socket, cancel);
   }
 
   /// What went wrong asking a server, without the exception's text.
