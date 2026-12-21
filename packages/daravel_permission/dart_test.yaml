@@ -1,3 +1,8 @@
+# Test files share one database, and each file drops and creates the
+# permission tables: run them one at a time so no file loses its tables
+# to another.
+concurrency: 1
+
 tags:
   # Needs PostgreSQL (DARAVEL_TEST_PG) or MySQL (DARAVEL_TEST_MYSQL).
   integration:

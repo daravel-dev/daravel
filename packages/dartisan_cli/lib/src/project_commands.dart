@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,8 +12,11 @@ import 'package:path/path.dart' as p;
 import '../dartisan_cli.dart';
 import 'address_in_use.dart';
 import 'bundle_include.dart';
+import 'live_report.dart';
 import 'names_sync.dart';
+import 'pinned_socket.dart';
 import 'region_format.dart';
+import 'runner_environment.dart' show mcpBuildLockVariable;
 
 /// Sets `KEY=value` in a `.env` file body (replacing or appending).
 String setEnvValue(String content, String key, String value) {
@@ -179,6 +183,91 @@ DoctorCheck? packageConfigCheck(String root, {required bool windows}) {
   return null;
 }
 
+/// The `daravel` server of [root]`/.mcp.json`, which a team commits and
+/// every machine of it starts: a warning when it starts in a way that
+/// fails, or is too slow for an MCP client, on some of them. `null` when
+/// there is no such server, or it starts as `mcp:install` writes it.
+DoctorCheck? mcpConfigCheck(String root) {
+  final file = File(p.join(root, '.mcp.json'));
+  if (!file.existsSync()) {
+    return null;
+  }
+  final Object? json;
+  try {
+    json = jsonDecode(file.readAsStringSync());
+  } on FormatException catch (error) {
+    return DoctorCheck(
+      CheckStatus.warning,
+      '.mcp.json is not JSON',
+      '${error.message}: MCP clients cannot start the daravel server from '
+          'it.',
+    );
+  }
+  final entry = switch (json) {
+    {'mcpServers': {'daravel': final Map<Object?, Object?> entry}} => entry,
+    _ => null,
+  };
+  final command = entry?['command'];
+  if (command is! String) {
+    return null;
+  }
+  final args = [
+    if (entry?['args'] case final List<Object?> list)
+      for (final arg in list) '$arg',
+  ];
+  final name = p.posix
+      .basename(command.replaceAll(r'\', '/'))
+      .toLowerCase()
+      .replaceFirst(RegExp(r'\.exe$'), '');
+  // The entry mcp:install writes: `dart <launcher>`.
+  final launcher = [
+    mcpServerEntry['command'],
+    ...mcpServerEntry['args']! as List<Object?>,
+  ].join(' ');
+  final fix =
+      'Run `dartisan mcp:install --force` to register '
+      '`$launcher`, which starts a compiled server in about a '
+      'second on Windows, Linux and macOS alike.';
+  if (const {
+    'powershell',
+    'pwsh',
+    'cmd',
+    'bash',
+    'sh',
+    'zsh',
+    'fish',
+  }.contains(name)) {
+    return DoctorCheck(
+      CheckStatus.warning,
+      'The MCP server "daravel" starts with `$command`, a shell of one '
+          'operating system',
+      'A machine without it cannot start the server from the committed '
+          '.mcp.json. $fix',
+    );
+  }
+  if (name == 'dart' && args.firstOrNull == 'run') {
+    return DoctorCheck(
+      CheckStatus.warning,
+      'The MCP server "daravel" starts with `dart run`',
+      '`dart run` compiles the whole CLI on every start: minutes on '
+          'Windows, past an MCP client\'s connect timeout. $fix',
+    );
+  }
+  final script = args.firstOrNull;
+  if (name == 'dart' &&
+      script != null &&
+      script.endsWith('.dart') &&
+      !File(p.join(root, script)).existsSync()) {
+    return DoctorCheck(
+      CheckStatus.warning,
+      'The MCP server "daravel" starts $script, which the project does not '
+          'have',
+      'Run `dartisan mcp:install` to write it.',
+    );
+  }
+  return null;
+}
+
 /// `DB_IDLE_TRANSACTION_TIMEOUT` of the default [connection]: what the
 /// server does with it, or a notice that MySQL ignores it. `null` when it
 /// is not set.
@@ -302,6 +391,35 @@ final class DoctorCommand extends DaravelCommand {
             'Run `dart pub get` here when .dart_tool/package_config.json '
             'was resolved on another system (Windows host vs WSL or a '
             'container). In a project only, not in a build bundle.',
+      )
+      ..addFlag(
+        'live',
+        negatable: false,
+        help:
+            'Ask the server running on this machine to diagnose itself '
+            '(DOCTOR_LIVE_TOKEN must be set for it): memory, readiness, the '
+            'database pool, queues, each isolate and its recent errors.',
+      )
+      ..addOption(
+        'url',
+        help:
+            'With --live: the server, on this machine (default: '
+            'http://127.0.0.1:APP_PORT; every process of APP_PROCESSES).',
+      )
+      ..addOption(
+        'token',
+        help: 'With --live: the token (default: DOCTOR_LIVE_TOKEN).',
+      )
+      ..addOption(
+        'queues',
+        help:
+            'With --live: queues to size besides the default one, comma '
+            'separated.',
+      )
+      ..addFlag(
+        'json',
+        negatable: false,
+        help: 'With --live: print what the server answered, as JSON.',
       );
   }
 
@@ -320,6 +438,9 @@ final class DoctorCommand extends DaravelCommand {
 
   @override
   Future<int> run() async {
+    if (argResults!['live'] as bool) {
+      return _live();
+    }
     final strict = argResults!['production'] as bool;
     final checks = await diagnose(
       production: strict,
@@ -459,6 +580,13 @@ final class DoctorCommand extends DaravelCommand {
       if (tooling != null) {
         checks.add(tooling);
       }
+      // Tooling of the machines that work on the project, not of the
+      // server: --production does not look at it.
+      if (!production) {
+        if (mcpConfigCheck(paths.root) case final mcp?) {
+          checks.add(mcp);
+        }
+      }
     }
     if (root != null) {
       final env = File(p.join(root, '.env'));
@@ -562,6 +690,331 @@ final class DoctorCommand extends DaravelCommand {
       }
     }
     return checks;
+  }
+
+  /// `doctor --live` (#448): asks each process of the server running here
+  /// for `/_daravel/doctor` and prints its checks. 1 when a check fails or
+  /// a process cannot be asked.
+  Future<int> _live() async {
+    final results = argResults!;
+    // Booted for its environment and settings only, as the server reads
+    // them (.env included).
+    final app = createApp();
+    final Env env;
+    final String? configured;
+    try {
+      await app.boot();
+      env = app.env;
+      configured = app.config.section<LiveDoctorConfig>().token;
+    } on Object catch (error) {
+      stderr.writeln('The application does not boot: $error');
+      return 1;
+    } finally {
+      await app.shutdown();
+    }
+    // Trimmed, as the server trims DOCTOR_LIVE_TOKEN.
+    final token = ((results['token'] as String?) ?? configured)?.trim();
+    if (token != null && token.isNotEmpty && !_headerSafe(token)) {
+      // Never shown: it is the server's secret.
+      stderr.writeln(
+        'The token holds a character an HTTP header cannot carry (a line '
+        'break, another control character or a non-ASCII one), so it is not '
+        "the server's DOCTOR_LIVE_TOKEN: check the value given.",
+      );
+      return 1;
+    }
+    if (token == null || token.isEmpty) {
+      stderr.writeln(
+        'DOCTOR_LIVE_TOKEN is not set, so the server serves no live '
+        'diagnosis. Set it (32 characters or more, for example `openssl '
+        'rand -hex 32`) in the environment the server starts with, restart '
+        'it, and run this where the same .env is read (or pass --token).',
+      );
+      return 1;
+    }
+    final List<Uri> targets;
+    // Pin the checked localhost addresses. Literal HTTPS targets also
+    // need the connection factory so a stalled handshake can be closed.
+    List<InternetAddress>? pinned;
+    final given = results['url'] as String?;
+    if (given != null) {
+      final uri = Uri.tryParse(given);
+      if (uri == null || !uri.hasScheme || !_loopbackUri(uri)) {
+        usageException(
+          '--url must be an http:// or https:// URL on this machine (localhost, '
+          '127.0.0.1 or [::1]): the server answers the live diagnosis '
+          'nowhere else, and the token is not sent elsewhere.',
+        );
+      }
+      if (uri.host.toLowerCase() == 'localhost') {
+        pinned = await _localhostLoopback();
+        if (pinned == null) {
+          stderr.writeln(
+            'localhost does not resolve to loopback addresses only here, so '
+            'the token could leave this machine: use --url with 127.0.0.1 or '
+            '[::1].',
+          );
+          return 1;
+        }
+      } else if (uri.isScheme('https')) {
+        pinned = [InternetAddress(uri.host)];
+      }
+      targets = [
+        uri.path.isEmpty || uri.path == '/'
+            ? uri.replace(path: LiveDoctorConfig.path)
+            : uri,
+      ];
+    } else {
+      final (options, refused) = _serveOptionsOf(env);
+      if (options == null) {
+        stderr.writeln('The server settings cannot be read: $refused');
+        return 1;
+      }
+      final processes = env.integer('APP_PROCESSES', 1);
+      targets = [
+        for (var index = 0; index < (processes < 1 ? 1 : processes); index++)
+          Uri(
+            scheme: 'http',
+            host: '127.0.0.1',
+            port: options.port + index,
+            path: LiveDoctorConfig.path,
+          ),
+      ];
+    }
+    final queues = results['queues'] as String?;
+    final json = results['json'] as bool;
+    final client = HttpClient()
+      ..connectionTimeout = _connectTimeout
+      ..findProxy = (_) => 'DIRECT';
+    if (pinned case final addresses?) {
+      client.connectionFactory = (uri, _, _) =>
+          _pinnedConnection(uri, addresses);
+    }
+    var failed = 0;
+    var incomplete = false;
+    final answers = <String, Object?>{};
+    try {
+      for (final base in targets) {
+        final target = queues == null || queues.trim().isEmpty
+            ? base
+            : base.replace(
+                queryParameters: {...base.queryParameters, 'queues': queues},
+              );
+        // Without user info or query: either may hold a secret.
+        final shown = Uri(
+          scheme: target.scheme,
+          host: target.host,
+          port: target.port,
+          path: target.path,
+        ).toString();
+        final Map<String, Object?> body;
+        try {
+          final request = await client.getUrl(target).timeout(_connectTimeout);
+          // A redirect is never followed: the token would go along.
+          request
+            ..followRedirects = false
+            ..headers.set('authorization', 'Bearer $token');
+          final response = await request.close().timeout(
+            const Duration(seconds: 15),
+          );
+          final text = await response
+              .transform(utf8.decoder)
+              .join()
+              .timeout(const Duration(seconds: 15));
+          if (response.statusCode != 200) {
+            stderr.writeln(
+              '$shown answered ${response.statusCode}: ${switch (response.statusCode) {
+                401 => 'the token is not the server\'s DOCTOR_LIVE_TOKEN',
+                >= 300 && < 400 => 'a redirect (to ${redactUrlInText(response.headers.value('location') ?? 'nowhere')}), not followed: ask the server itself with --url',
+                404 => 'the live diagnosis is off there (DOCTOR_LIVE_TOKEN unset when it started), or it is not a Daravel server',
+                _ => 'not a live diagnosis',
+              }}.',
+            );
+            failed++;
+            continue;
+          }
+          body = (jsonDecode(text) as Map).cast<String, Object?>();
+        } on Object catch (error) {
+          // The kind of failure only: an exception's text may quote a
+          // header, the token's included.
+          stderr.writeln('Cannot ask $shown: ${_askFailure(error)}');
+          failed++;
+          continue;
+        }
+        // Evaluated whatever the output: --json exits 1 on a failed check
+        // too.
+        final report = LiveReport(body);
+        final checks = report.checks();
+        failed += checks.where((c) => c.status == .error).length;
+        incomplete = incomplete || !report.complete;
+        if (json) {
+          answers[shown] = body;
+          continue;
+        }
+        stdout.writeln(targets.length > 1 ? '$shown\n' : '');
+        for (final check in checks) {
+          stdout.writeln(
+            '${check.symbol} ${check.title}'
+            '${check.detail == null ? '' : '\n         ${check.detail}'}',
+          );
+        }
+      }
+    } finally {
+      client.close(force: true);
+    }
+    if (json) {
+      stdout.writeln(
+        const JsonEncoder.withIndent('  ').convert(
+          targets.length == 1 && answers.length == 1
+              ? answers.values.single
+              : answers,
+        ),
+      );
+    } else {
+      stdout.writeln(
+        failed > 0
+            ? '\n$failed check(s) need attention.'
+            : incomplete
+            ? '\nNo check failed, but the answer is incomplete: not every '
+                  'isolate reported (see above).'
+            : '\nAll checks passed.',
+      );
+    }
+    return failed == 0 ? 0 : 1;
+  }
+
+  /// Whether [token] can go in a header as it is: printable ASCII only.
+  static bool _headerSafe(String token) =>
+      token.codeUnits.every((c) => c >= 0x20 && c < 0x7F);
+
+  /// How `--url` resolves `localhost`, for tests.
+  @visibleForTesting
+  static Future<List<InternetAddress>> Function(String host) lookup =
+      InternetAddress.lookup;
+
+  /// The addresses `localhost` resolves to here, or null unless there is
+  /// one and every one is a loopback address.
+  static Future<List<InternetAddress>?> _localhostLoopback() async {
+    try {
+      final addresses = await lookup('localhost');
+      return addresses.isNotEmpty && addresses.every((a) => a.isLoopback)
+          ? addresses
+          : null;
+    } on SocketException {
+      return null;
+    }
+  }
+
+  static const _connectTimeout = Duration(seconds: 5);
+
+  /// A connection to [uri]'s port at the first of [addresses] that takes
+  /// it, with TLS over it for https (the certificate checked against
+  /// [uri]'s host): `localhost` is not looked up again, so the token goes
+  /// only to an address that was checked.
+  static Future<ConnectionTask<Socket>> _pinnedConnection(
+    Uri uri,
+    List<InternetAddress> addresses,
+  ) async {
+    var cancelled = false;
+    void Function()? cancelTcp;
+    RawSocket? handshaking;
+
+    void cancel() {
+      if (cancelled) {
+        return;
+      }
+      cancelled = true;
+      cancelTcp?.call();
+      handshaking?.close().ignore();
+    }
+
+    Future<T> connect<T>(
+      Future<ConnectionTask<T>> Function(InternetAddress, int) open,
+    ) async {
+      SocketException? failure;
+      for (final address in addresses) {
+        if (cancelled) {
+          break;
+        }
+        try {
+          final task = await open(address, uri.port);
+          cancelTcp = task.cancel;
+          if (cancelled) {
+            task.cancel();
+          }
+          return await task.socket;
+        } on SocketException catch (error) {
+          failure = error;
+        } finally {
+          cancelTcp = null;
+        }
+      }
+      throw failure ?? const SocketException('Connection cancelled');
+    }
+
+    Future<Socket> start() async {
+      if (!uri.isScheme('https')) {
+        final socket = await connect(Socket.startConnect);
+        if (cancelled) {
+          socket.destroy();
+          throw const SocketException('Connection cancelled');
+        }
+        return socket;
+      }
+
+      // SecureSocket.secure detaches the transport. Keep the raw socket
+      // reachable until TLS finishes so cancellation can close it.
+      final raw = await connect(RawSocket.startConnect);
+      handshaking = raw;
+      try {
+        if (cancelled) {
+          throw const SocketException('Connection cancelled');
+        }
+        final secure = await RawSecureSocket.secure(raw, host: uri.host);
+        if (cancelled) {
+          secure.close().ignore();
+          throw const SocketException('Connection cancelled');
+        }
+        return PinnedSecureSocket(secure);
+      } on Object {
+        raw.close().ignore();
+        rethrow;
+      } finally {
+        handshaking = null;
+      }
+    }
+
+    // One deadline covers all TCP attempts and the TLS handshake.
+    final socket = start().timeout(
+      _connectTimeout,
+      onTimeout: () {
+        cancel();
+        throw TimeoutException('Connection timed out', _connectTimeout);
+      },
+    );
+    return ConnectionTask.fromSocket(socket, cancel);
+  }
+
+  /// What went wrong asking a server, without the exception's text.
+  static String _askFailure(Object error) => switch (error) {
+    TimeoutException() => 'no answer in time',
+    SocketException(:final osError?) => 'cannot connect (${osError.message})',
+    SocketException() => 'cannot connect',
+    HandshakeException() => 'the TLS handshake failed',
+    FormatException() || TypeError() => 'the answer is not a live diagnosis',
+    HttpException() => 'the HTTP exchange failed',
+    _ => 'it failed (${error.runtimeType})',
+  };
+
+  static bool _loopbackUri(Uri uri) {
+    if (uri.scheme != 'http' && uri.scheme != 'https') {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    if (host == 'localhost') {
+      return true;
+    }
+    return InternetAddress.tryParse(host)?.isLoopback ?? false;
   }
 
   /// Whether [a] and [b] are one directory, links resolved.
@@ -1260,7 +1713,7 @@ final class DoctorCommand extends DaravelCommand {
           CheckStatus.notice,
           'APP_URL is https; the server itself speaks plain HTTP',
           'TLS ends at a proxy in front of it. Requests see https and the '
-              'public host only from a proxy TrustProxiesMiddleware trusts '
+              'public host only from a proxy TRUSTED_PROXIES trusts '
               '(X-Forwarded-Proto and -Host from anyone else are ignored).',
         ),
       );
@@ -1942,6 +2395,7 @@ void removeBundledSqlite(String bundle) {
 /// reads them; empty without `SERVER_EMBED_QUEUE`, and when `serve`
 /// refuses its settings (it does not start, so nothing is embedded; doctor
 /// reports the refusal itself).
+@visibleForTesting
 List<String> embeddedQueueNames(Env env, QueueConfig queue) =>
     (_serveOptionsOf(env).$1?.embedQueue ?? false)
     ? _embedQueueList(env, queue)
@@ -1982,6 +2436,7 @@ String _spanOf(Duration duration) {
 /// Empty for other drivers. With [reachable] false (doctor could not reach
 /// the database) or a jobs table that cannot be read, one notice says the
 /// check was skipped.
+@visibleForTesting
 Future<List<DoctorCheck>> waitingJobsChecks(
   Application app, {
   Duration waiting = const Duration(minutes: 5),
@@ -2450,8 +2905,11 @@ regions.''';
       final dryRun = args['dry-run'] as bool;
       final emptied = resetModelRegions(
         Directory(paths.models),
-        only: args.rest.isEmpty ? null : Naming.snake(args.rest.first),
+        only: args.rest.isEmpty
+            ? null
+            : Naming.snake(Naming.baseName(args.rest.first)),
         dryRun: dryRun,
+        files: paths.modelFiles(),
       );
       for (final line in emptied) {
         stdout.writeln('${dryRun ? 'Would empty' : 'Emptied'} $line.');
@@ -2496,12 +2954,35 @@ regions.''';
   Future<int> _sync(Application app) async {
     final paths = ProjectPaths.locate(app.basePath);
     // `model:sync Attempt AttemptItem`: these models only.
-    final only = {for (final name in argResults!.rest) Naming.snake(name)};
-    final dir = Directory(paths.models);
-    if (!dir.existsSync()) {
-      stdout.writeln('No models found in lib/app/models.');
+    final only = {
+      for (final name in argResults!.rest) Naming.snake(Naming.baseName(name)),
+    };
+    // Every models folder under lib/app: lib/app/models, its subfolders,
+    // a module's lib/app/billing/models (#480).
+    final modelFiles = paths.modelFiles();
+    if (modelFiles.isEmpty) {
+      stdout.writeln('No models found in the models folders under lib/app.');
       return 0;
     }
+    // One class in two model files (two modules with an Invoice): the
+    // registry and the barrel do not compile, and a foreign key typed by
+    // that model would not say which (#480).
+    final duplicates = duplicateModelClasses(modelFiles);
+    if (duplicates.isNotEmpty) {
+      for (final MapEntry(key: className, value: files) in duplicates.entries) {
+        stderr.writeln(
+          'The model $className is declared by ${files.length} files: '
+          '${files.map((f) => p.relative(f.path, from: paths.root).replaceAll(r'\', '/')).join(', ')}. '
+          'The model registry and the models barrel import both, so the '
+          'project does not compile: rename one of them.',
+        );
+      }
+      return 1;
+    }
+    // A model file as a path from lib/app/models (`user.dart`,
+    // `../billing/models/invoice.dart`): how model files import each other.
+    String fromModels(File file) =>
+        p.relative(file.path, from: paths.models).replaceAll(r'\', '/');
     final dryRun = argResults!['dry-run'] as bool;
     final check = argResults!['check'] as bool;
     final typedIds = argResults!['typed-ids'] as bool;
@@ -2519,14 +3000,7 @@ regions.''';
             bool typed,
           })
         >[];
-    final files =
-        dir
-            .listSync()
-            .whereType<File>()
-            .where((f) => f.path.endsWith('.dart'))
-            .toList()
-          ..sort((a, b) => a.path.compareTo(b.path));
-    for (final file in files) {
+    for (final file in modelFiles) {
       final source = file.readAsStringSync();
       final model = ModelSource.parse(source);
       if (model == null) {
@@ -2561,7 +3035,7 @@ regions.''';
         table: model.table,
         primaryKey: model.primaryKey,
         idType: representation == null ? null : idTypeName(model.className),
-        file: p.basename(file.path),
+        file: fromModels(file),
       ));
     }
     // Foreign keys are typed, and their notes printed, only in a project
@@ -2597,7 +3071,7 @@ regions.''';
         try {
           foreign = foreignIdTypes(
             model,
-            p.basename(file.path),
+            fromModels(file),
             await Schema.getForeignKeys(model.table),
             byTable,
           );
@@ -2625,6 +3099,7 @@ regions.''';
           updated,
           foreign.files,
           barrel: barrel,
+          from: fromModels(file),
         );
         updated = imported.source;
         for (final added in imported.added) {
@@ -2669,7 +3144,7 @@ regions.''';
     if (unmodelled > 0) {
       stdout.writeln(
         '$unmodelled foreign key(s) reference a table without a model in '
-        'lib/app/models: left untyped.',
+        'the models folders: left untyped.',
       );
     }
     if (withPaths > 0 && !File(paths.modelsBarrel).existsSync()) {

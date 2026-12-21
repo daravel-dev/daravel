@@ -157,4 +157,64 @@ void main() {
       expect(resolved, 1);
     },
   );
+
+  group('beforeWith reads its value when the check is asked for', () {
+    late AuthorizationGate gate;
+    var current = 'one';
+
+    setUp(() {
+      current = 'one';
+      // The user is resolved first, after a wait: what the caller changes
+      // meanwhile must not reach the hook.
+      gate =
+          AuthorizationGate(
+            userResolver: () async {
+              await Future<void>.delayed(Duration.zero);
+              return const FakeUser(1);
+            },
+          )..beforeWith(
+            () => current,
+            (user, ability, args, seen) =>
+                seen == 'one' && ability != 'nope' ? true : null,
+          );
+    });
+
+    Future<void> asked(Future<Object?> Function() check, Object? one) async {
+      current = 'one';
+      final result = check();
+      current = 'two';
+      expect(await result, one);
+    }
+
+    test('allows, denies, inspect and authorize', () async {
+      await asked(() => gate.allows('x'), true);
+      await asked(() => gate.denies('x'), false);
+      await asked(() async => (await gate.inspect('x')).allowed, true);
+      await asked(() async => (await gate.authorize('x')).allowed, true);
+      await asked(() => gate.forUser(const FakeUser(2)).allows('x'), true);
+    });
+
+    test('check, any and none read it once, when they are called', () async {
+      await asked(() => gate.check(['x', 'y']), true);
+      await asked(() => gate.any(['x', 'y']), true);
+      // The second ability is checked after the first was awaited.
+      await asked(() => gate.any(['nope', 'x']), true);
+      await asked(() => gate.check(['x', 'y']), true);
+      await asked(() => gate.none(['x', 'y']), false);
+    });
+
+    test(
+      'a plain before hook still runs, and a later call reads anew',
+      () async {
+        final seen = <String>[];
+        gate.before((user, ability, args) {
+          seen.add(ability);
+          return null;
+        });
+        current = 'two';
+        expect(await gate.allows('y'), isFalse);
+        expect(seen, ['y']);
+      },
+    );
+  });
 }

@@ -26,8 +26,9 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     .doublePrecision => 'DOUBLE PRECISION',
     .boolean => 'BOOLEAN',
     .date => 'DATE',
-    .dateTime || .timestamp => 'TIMESTAMP(0) WITHOUT TIME ZONE',
-    .time => 'TIME(0) WITHOUT TIME ZONE',
+    .dateTime ||
+    .timestamp => 'TIMESTAMP${_fraction(column)} WITHOUT TIME ZONE',
+    .time => 'TIME${_fraction(column)} WITHOUT TIME ZONE',
     .json => 'JSONB',
     .uuid => 'UUID',
     .binary => 'BYTEA',
@@ -35,6 +36,11 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     .vector => column.length == null ? 'vector' : 'vector(${column.length})',
     .tsvector => 'tsvector',
   };
+
+  /// `(p)` for a precision of [column], as Laravel's `PostgresGrammar`
+  /// writes it: none for a null precision, which keeps PostgreSQL's 6.
+  static String _fraction(ColumnDefinition column) =>
+      column.precision == null ? '' : '(${column.precision})';
 
   @override
   String compileVectorIndex(String table, IndexDefinition index) =>
@@ -72,17 +78,31 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
 
   @override
   String compileListTables() =>
-      "SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema() AND tablename NOT LIKE 'pg_%'";
+      // The system's are told by their schema, not their name: `pg_` is
+      // reserved for schemas, and a table `pg_orders` is the application's.
+      'SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema() '
+      "AND schemaname NOT IN ('pg_catalog', 'information_schema') "
+      "AND left(schemaname, 3) <> 'pg_'";
 
   /// The columns of a table from `information_schema.columns`, with
   /// `is_generated` and `generation_expression` (null on a column that is
   /// not generated, whose `column_default` is null in turn when it is).
   /// Virtual or stored is in [compileGeneratedColumns].
+  ///
+  /// The type is `data_type`, but for a time or timestamp column, whose
+  /// type is `format_type` of `pg_attribute` as in Laravel's
+  /// `PostgresGrammar::compileColumns`, with its precision:
+  /// `timestamp(3) without time zone`.
   @override
   String compileColumns() =>
-      'SELECT column_name AS name, data_type AS type, is_nullable AS nullable, column_default AS dflt, '
-      'is_generated AS generated, generation_expression AS expression '
-      r'FROM information_schema.columns WHERE table_schema = COALESCE($1::text, current_schema()) AND table_name = $2::text ORDER BY ordinal_position';
+      'SELECT c.column_name AS name, '
+      "CASE WHEN c.data_type LIKE 'time%' THEN (SELECT format_type(a.atttypid, a.atttypmod) "
+      "FROM pg_attribute a WHERE a.attrelid = format('%I.%I', c.table_schema, c.table_name)::regclass "
+      'AND a.attname = c.column_name) ELSE c.data_type END AS type, '
+      'c.is_nullable AS nullable, c.column_default AS dflt, '
+      'c.is_generated AS generated, c.generation_expression AS expression, '
+      'c.is_identity AS identity '
+      r'FROM information_schema.columns c WHERE c.table_schema = COALESCE($1::text, current_schema()) AND c.table_name = $2::text ORDER BY c.ordinal_position';
 
   /// The generated columns of a table and their `pg_attribute.attgenerated`
   /// as `kind`: `s` stored, `v` virtual (PostgreSQL 18), as Laravel's
@@ -131,6 +151,20 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     _ => null,
   };
 
+  /// A quoted string or `NULL` with its casts, as PostgreSQL reports a
+  /// literal default: `'draft'::character varying`, `'-1'::integer`,
+  /// `'{}'::text[]`, `NULL::character varying`.
+  static final RegExp _castLiteral = RegExp(
+    r"^(?:'(?:[^']|'')*'|null)"
+    r'(?:::(?:"[^"]+"|[A-Za-z_][\w .]*)(?:\(\d+(?:,\s*\d+)?\))?(?:\[\])*)+$',
+    caseSensitive: false,
+  );
+
+  /// A negative number, as PostgreSQL reports one in parentheses: `(-1)`.
+  static final RegExp _negativeNumber = RegExp(
+    r'^\(\s*-\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*\)$',
+  );
+
   @override
   ColumnInfo columnInfo(Map<String, Object?> row) {
     final dflt = row['dflt'] as String?;
@@ -139,7 +173,15 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
       type: row['type'] as String,
       nullable: row['nullable'] == 'YES',
       defaultValue: dflt,
-      autoIncrement: dflt != null && dflt.startsWith('nextval('),
+      defaultIsExpression:
+          dflt != null &&
+          !SchemaGrammar.isLiteralDefault(dflt) &&
+          !_castLiteral.hasMatch(dflt.trim()) &&
+          !_negativeNumber.hasMatch(dflt.trim()),
+      // A serial column (nextval) or an identity one.
+      autoIncrement:
+          (dflt != null && dflt.startsWith('nextval(')) ||
+          row['identity'] == 'YES',
       // Laravel's `PostgresProcessor::processColumns`: `v` virtual, `s`
       // stored; before PostgreSQL 18 every generated column is stored.
       generation: row['generated'] == 'ALWAYS'
@@ -201,6 +243,16 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
 
   @override
   final SqlDialect dialect;
+
+  /// On MySQL, in parentheses when it needs them (8.0.13 takes an
+  /// expression default only so); MariaDB takes it either way and gets it
+  /// as given (#540).
+  @override
+  String defaultExpression(String expression) =>
+      dialect == SqlDialect.mysql &&
+          SchemaGrammar.needsDefaultParentheses(expression, mysql: true)
+      ? '($expression)'
+      : expression;
 
   @override
   String compileVectorIndex(String table, IndexDefinition index) =>
@@ -276,9 +328,9 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
     .doublePrecision => 'DOUBLE',
     .boolean => 'TINYINT(1)',
     .date => 'DATE',
-    .dateTime => 'DATETIME',
-    .time => 'TIME',
-    .timestamp => 'TIMESTAMP',
+    .dateTime => 'DATETIME${_fraction(column)}',
+    .time => 'TIME${_fraction(column)}',
+    .timestamp => 'TIMESTAMP${_fraction(column)}',
     .json => 'JSON',
     .uuid => 'CHAR(36)',
     .binary => 'BLOB',
@@ -286,6 +338,25 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
     .vector => column.length == null ? 'vector' : 'vector(${column.length})',
     .tsvector => throw UnsupportedError('tsvector needs PostgreSQL.'),
   };
+
+  /// `(p)` for a precision of [column] above 0, as Laravel's
+  /// `MySqlGrammar` writes it: `DATETIME` for 0 or null.
+  static String _fraction(ColumnDefinition column) =>
+      switch (column.precision) {
+        final p? when p > 0 => '($p)',
+        _ => '',
+      };
+
+  /// `CURRENT_TIMESTAMP(p)` for [ColumnDefinition.useCurrent] on a date
+  /// column with a precision: MySQL and MariaDB refuse a default of another
+  /// precision than the column's.
+  @override
+  String defaultClause(ColumnDefinition column) =>
+      column.usesCurrent &&
+          (column.type == .dateTime || column.type == .timestamp) &&
+          _fraction(column).isNotEmpty
+      ? ' DEFAULT CURRENT_TIMESTAMP${_fraction(column)}'
+      : super.defaultClause(column);
 
   @override
   String compileTableExists() =>
@@ -307,7 +378,9 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
       // upper case (EXTRA), MariaDB in lower case.
       'SELECT column_name AS name, column_type AS type, is_nullable AS nullable, '
       'column_default AS dflt, extra AS extra, column_key AS ckey, '
-      'generation_expression AS expression '
+      // VERSION(): a mysql connection may reach MariaDB, which reports
+      // defaults its own way (ColumnInfo.defaultIsExpression).
+      'generation_expression AS expression, VERSION() AS server '
       'FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position';
 
   /// Laravel 13's `MySqlGrammar::compileForeignKeys`, in the current
@@ -336,10 +409,27 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
     type: row['type'] as String,
     nullable: row['nullable'] == 'YES',
     defaultValue: row['dflt'] as String?,
+    defaultIsExpression: _defaultIsExpression(row),
     autoIncrement: '${row['extra']}'.contains('auto_increment'),
     primary: row['ckey'] == 'PRI',
     generation: _generation(row),
   );
+
+  /// MySQL marks an expression default `DEFAULT_GENERATED` in `extra` and
+  /// reports a literal string bare; MariaDB marks nothing, and quotes a
+  /// literal string where an expression stays bare. MariaDB is a `mariadb`
+  /// connection's server, or one whose version says so.
+  bool _defaultIsExpression(Map<String, Object?> row) {
+    final dflt = row['dflt'] as String?;
+    if (dflt == null) {
+      return false;
+    }
+    if (dialect == .mariadb ||
+        '${row['server']}'.toLowerCase().contains('mariadb')) {
+      return !SchemaGrammar.isLiteralDefault(dflt);
+    }
+    return '${row['extra']}'.toUpperCase().contains('DEFAULT_GENERATED');
+  }
 
   /// Laravel's `MySqlProcessor::processColumns`: a column with a
   /// `generation_expression` is generated, `STORED GENERATED` in `extra`

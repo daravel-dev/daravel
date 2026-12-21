@@ -36,6 +36,13 @@ final class _Server {
     _server.listen((socket) {
       final ended = Completer<void>();
       sockets.add((socket, ended.future));
+      // A reply written after the client closed its end (an AUTH released
+      // once close() returned) is answered with a reset: the listener below
+      // sees it as an error, and the socket's `done` fails with it too
+      // (ECONNRESET, or EPIPE on Linux, when the reset comes before this
+      // side has read the client's FIN, as it can on macOS). The client
+      // having gone is what the tests wait for, not a failure (#893).
+      unawaited(socket.done.then<void>((_) {}, onError: (Object _) {}));
       _accepted();
       final decoder = RespDecoder((command) => _answer(socket, command));
       socket.listen(

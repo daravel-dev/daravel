@@ -153,6 +153,10 @@ final class ExceptionHandler {
       return Response.json(error.toJson(), status: 422);
     }
     if (error is HttpException) {
+      // Laravel's renderable exceptions: one that renders itself.
+      if (error.render(request) case final response?) {
+        return response;
+      }
       final body = <String, Object?>{'message': error.message};
       // Laravel answers `AuthenticationException` with a plain
       // response()->json (Handler::unauthenticated); every other HTTP
