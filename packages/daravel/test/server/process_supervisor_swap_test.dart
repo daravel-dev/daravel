@@ -10,6 +10,12 @@ import 'package:test/test.dart';
 /// takes over once every new child answers its readiness path with 200,
 /// and is killed, the old one serving on, when it does not. The children
 /// are fakes; the test answers their readiness itself, on their ports.
+/// What a stop sends a child: Windows has no SIGTERM to send, so the
+/// supervisor kills it there.
+final ProcessSignal _stopSignal = Platform.isWindows
+    ? ProcessSignal.sigkill
+    : ProcessSignal.sigterm;
+
 void main() {
   /// Four free consecutive ports below the ephemeral ranges: two banks of
   /// two children.
@@ -233,8 +239,8 @@ void main() {
     final result = await outcome;
     expect(result, isA<Swapped>());
     expect((result as Swapped).generation, 1);
-    expect(children[0].signals, [ProcessSignal.sigterm]);
-    expect(children[1].signals, [ProcessSignal.sigterm]);
+    expect(children[0].signals, [_stopSignal]);
+    expect(children[1].signals, [_stopSignal]);
     expect(fresh.map((c) => c.signals), everyElement(isEmpty));
     expect(manager.generation, 1);
     expect(manager.ports, [port + 2, port + 3]);
@@ -361,7 +367,7 @@ void main() {
     hold.complete();
     await pumpUntil(() => children.length == 5);
     expect(children[4].environment['DARAVEL_PROCESS_GENERATION'], '0');
-    expect(children[4].signals, [ProcessSignal.sigterm]);
+    expect(children[4].signals, [_stopSignal]);
     expect(children.sublist(2, 4).map((c) => c.signals), everyElement(isEmpty));
     // The new child at that index is still the one restarted on a crash.
     children[2].exit(1);
@@ -424,50 +430,56 @@ void main() {
     expect(manager.generation, 0);
   });
 
-  test('SIGHUP swaps when stdin is not a terminal, and a SIGHUP during the '
-      'swap is a warning; from a terminal it stops', () async {
-    final hangup = StreamController<ProcessSignal>.broadcast();
-    final log = MemoryHandler();
-    final outcomes = <SwapOutcome>[];
-    Stream<ProcessSignal> watch(ProcessSignal signal) =>
-        signal == ProcessSignal.sighup
-        ? hangup.stream
-        : const Stream<ProcessSignal>.empty();
-    final manager = await started(
-      watchSignal: watch,
-      logger: Logger(handlers: [log]),
-      onSwap: outcomes.add,
-    );
-    ready[port + 2] = 503;
-    hangup.add(ProcessSignal.sighup);
-    await pumpUntil(() => children.length == 4);
-    hangup.add(ProcessSignal.sighup);
-    await pumpUntil(() => log.hasLogged(LogLevel.warning, 'already'));
-    ready[port + 2] = 200;
-    await pumpUntil(() => outcomes.isNotEmpty);
-    expect(outcomes, [isA<Swapped>()]);
-    await manager.stop();
+  test(
+    'SIGHUP swaps when stdin is not a terminal, and a SIGHUP during the '
+    'swap is a warning; from a terminal it stops',
+    () async {
+      final hangup = StreamController<ProcessSignal>.broadcast();
+      final log = MemoryHandler();
+      final outcomes = <SwapOutcome>[];
+      Stream<ProcessSignal> watch(ProcessSignal signal) =>
+          signal == ProcessSignal.sighup
+          ? hangup.stream
+          : const Stream<ProcessSignal>.empty();
+      final manager = await started(
+        watchSignal: watch,
+        logger: Logger(handlers: [log]),
+        onSwap: outcomes.add,
+      );
+      ready[port + 2] = 503;
+      hangup.add(ProcessSignal.sighup);
+      await pumpUntil(() => children.length == 4);
+      hangup.add(ProcessSignal.sighup);
+      await pumpUntil(() => log.hasLogged(LogLevel.warning, 'already'));
+      ready[port + 2] = 200;
+      await pumpUntil(() => outcomes.isNotEmpty);
+      expect(outcomes, [isA<Swapped>()]);
+      await manager.stop();
 
-    final tty = await started(watchSignal: watch, terminal: true);
-    hangup.add(ProcessSignal.sighup);
-    await tty.done.timeout(const Duration(seconds: 5));
-    expect(children.sublist(4).map((c) => c.signals), [
-      [ProcessSignal.sigterm],
-      [ProcessSignal.sigterm],
-    ]);
+      final tty = await started(watchSignal: watch, terminal: true);
+      hangup.add(ProcessSignal.sighup);
+      await tty.done.timeout(const Duration(seconds: 5));
+      expect(children.sublist(4).map((c) => c.signals), [
+        [ProcessSignal.sigterm],
+        [ProcessSignal.sigterm],
+      ]);
 
-    // stdin that cannot say whether it is a terminal: none, a swap.
-    final unknown = await started(
-      watchSignal: watch,
-      hasTerminal: () => throw const StdinException('no stdin'),
-      onSwap: outcomes.add,
-    );
-    hangup.add(ProcessSignal.sighup);
-    await pumpUntil(() => outcomes.length == 2, timeout: 5);
-    expect(outcomes.last, isA<Swapped>());
-    expect(unknown.generation, 1);
-    await hangup.close();
-  });
+      // stdin that cannot say whether it is a terminal: none, a swap.
+      final unknown = await started(
+        watchSignal: watch,
+        hasTerminal: () => throw const StdinException('no stdin'),
+        onSwap: outcomes.add,
+      );
+      hangup.add(ProcessSignal.sighup);
+      await pumpUntil(() => outcomes.length == 2, timeout: 5);
+      expect(outcomes.last, isA<Swapped>());
+      expect(unknown.generation, 1);
+      await hangup.close();
+    },
+    skip: Platform.isWindows
+        ? 'the supervisor watches no SIGHUP on Windows'
+        : false,
+  );
 
   test(
     'a stop that times out kills the generation a swap is starting',
@@ -495,7 +507,10 @@ void main() {
     await pumpUntil(() => children[0].signals.isNotEmpty);
     await manager.stop();
     for (final child in children.take(2)) {
-      expect(child.signals, [ProcessSignal.sigterm, ProcessSignal.sigkill]);
+      expect(child.signals, [
+        if (!Platform.isWindows) ProcessSignal.sigterm,
+        ProcessSignal.sigkill,
+      ]);
     }
     await outcome;
   }, timeout: const Timeout(Duration(seconds: 30)));
