@@ -102,6 +102,8 @@ void main() {
           'SERVER_EMBED_SCHEDULER, set in the worker '
           'environment',
       'embedWorkers': 'SERVER_EMBED_WORKERS, set in the worker environment',
+      'embedQueueWorkers':
+          'SERVER_EMBED_QUEUE_WORKERS, set in the worker environment',
     };
     final engine = File('lib/src/http/server_engine.dart').readAsStringSync();
     final constructor = RegExp(

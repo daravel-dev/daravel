@@ -1404,6 +1404,20 @@ as an invalid column is. An update keeps the other keys and the JSON type of the
 value, also on a `NULL` column. A nested path needs its parent on PostgreSQL and
 MySQL, as in Laravel; SQLite creates it.
 
+A whole column takes a `Map` as JSON on every driver, in `insert`, `update`,
+`upsert` and bindings, so the same line stores the same thing on SQLite in
+tests and on MySQL in production:
+
+```dart
+await DB.table('widgets').insert({'name': 'a', 'meta': {'k': 1}});
+```
+
+A `List` is a JSON array on SQLite, MySQL and MariaDB. PostgreSQL has array
+columns, so a `List` there is an array: give a JSON column `jsonEncode(list)`
+or a model with `Cast.json`. Bytes go in as a `Uint8List` on every driver.
+Laravel's builder binds neither (PDO takes no arrays), so Laravel code passes
+`json_encode(...)` or uses a cast; both store the same here.
+
 ## Binary columns
 
 A binary column holds bytes and reads as a `Uint8List`, as Laravel's PDO returns
