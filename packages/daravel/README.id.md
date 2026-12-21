@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:ef243e3e11ea -->
+<!-- source: README.md -->
+<!-- sha256:58433fd6ee17 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -38,6 +39,7 @@
 ---
 
 ## Tentang Daravel
+<!-- sha256:7b6bc6387d85 -->
 
 **Daravel** menghadirkan pengalaman developer (*DX*) dari **Laravel** ke ekosistem Dart dan Flutter. Daravel memadukan sintaks elegan dan konvensi *batteries-included* dengan keunggulan teknis runtime Dart: **kompilasi AOT ke bundle native yang mandiri**, *type-safety* dari rute hingga database, serta **konkurensi multi-isolate** di seluruh core CPU pada satu port.
 
@@ -54,6 +56,7 @@ Daravel dirancang untuk **berjalan berdampingan dengan Laravel di database yang 
 ---
 
 ## Mengapa Daravel?
+<!-- sha256:90693f7d9a4b -->
 
 <p align="center"><img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/svg/daravel-runtime.svg" alt="Graf node runtime Daravel. Client mencapai reverse proxy lewat HTTPS; proxy meneruskan HTTP ke port 8000, yang di-bind oleh setiap worker isolate dengan shared: true, sehingga sistem operasi memberikan setiap koneksi ke satu worker. Setiap worker menjalankan router, middleware, dan handler, memberi setiap request scope Zone untuk facade Auth, DB, Cache, dan Log serta DB.transaction, dan membuka koneksi database sendiri. Di main isolate, supervisor menjalankan, menjalankan ulang, menuntaskan, dan me-restart worker, dan coordinator menjaga rate limit fixed-window, nilai dan lock cache store process, denylist JWT, metrik gabungan, fan-out broadcast, dan anggota presence untuk semua worker. Redis atau database bersifat opsional, untuk beberapa server atau --processes." width="100%"></p>
 
@@ -109,6 +112,7 @@ berbagi mesin yang sama).
 ---
 
 ## Laravel ↔ Daravel Sekilas
+<!-- sha256:397284a8f1c4 -->
 
 Daravel mempertahankan konvensi, semantik, dan pola desain Laravel, hanya menyesuaikan sintaks ke Dart modern yang ekspresif:
 
@@ -129,10 +133,12 @@ Daravel mempertahankan konvensi, semantik, dan pola desain Laravel, hanya menyes
 ---
 
 ## Fitur Lengkap Bawaan
+<!-- sha256:131bf1ac6300 -->
 
 Test suite Daravel mengompilasi dan menjalankan kode di bawah ini (`test/docs/package_readme_examples_test.dart`).
 
 ### 1. Routing Deklaratif, Validasi Otomatis & OpenAPI
+<!-- sha256:60d8963046e0 -->
 
 <!-- include: packages/daravel/test/docs/package_readme_examples_test.dart#readme-routes -->
 ```dart
@@ -152,6 +158,7 @@ router
 <!-- /include -->
 
 ### 2. ORM Ala Eloquent, Savepoint & Job Setelah Commit
+<!-- sha256:da550075ffc2 -->
 
 `StoreAssessmentInput` adalah input bertipe dari `StoreAssessmentRequest`. `dartisan request:sync` menulisnya dari konstanta `Field` request tersebut, satu getter untuk masing-masing (`data.title`, `data.score`, `data.email`).
 
@@ -183,6 +190,7 @@ Future<Object?> store(Request request, StoreAssessmentInput data) async {
 <!-- /include -->
 
 ### 3. Background Queue & Worker Asinkron
+<!-- sha256:7ca733740a16 -->
 
 <!-- include: packages/daravel/test/docs/package_readme_examples_test.dart#readme-job -->
 ```dart
@@ -215,6 +223,7 @@ final class SendAssessmentReport extends Job {
 <!-- /include -->
 
 ### 4. Broadcasting Real-Time lewat Server-Sent Events (SSE)
+<!-- sha256:1b44518c6bd2 -->
 
 <!-- include: packages/daravel/test/docs/package_readme_examples_test.dart#readme-sse -->
 ```dart
@@ -230,8 +239,10 @@ router.get('/live-scores', (request) async {
 ---
 
 ## Mulai Cepat
+<!-- sha256:572fa8ee1300 -->
 
 ### Opsi A: Menggunakan Dartisan CLI (Direkomendasikan)
+<!-- sha256:f28a5cf04e5d -->
 
 ```bash
 # 1. Install Dartisan secara global
@@ -249,6 +260,7 @@ dartisan serve --watch
 ```
 
 ### Opsi B: Tambahkan ke Proyek Dart yang Ada
+<!-- sha256:7dd8ddc0bb3a -->
 
 ```bash
 dart pub add daravel
@@ -291,6 +303,7 @@ dart run bin/server.dart
 ---
 
 ## Ekosistem Daravel
+<!-- sha256:bb3d8ac7a5d8 -->
 
 Daravel dirancang modular dengan pustaka-pustaka resmi yang terpadu:
 
@@ -311,6 +324,7 @@ Daravel dirancang modular dengan pustaka-pustaka resmi yang terpadu:
 ---
 
 ## Dokumentasi & Komunitas
+<!-- sha256:2a067d623efb -->
 
 Dokumentasi lengkap dan panduan interaktif tersedia di situs resmi:
 👉 **[https://daravel.dev](https://daravel.dev)**
@@ -324,6 +338,7 @@ Dokumentasi lengkap dan panduan interaktif tersedia di situs resmi:
 - [Migrasi dari Laravel (Strangler Fig)](https://daravel.dev/docs/1.x/id/migrating-from-laravel.html)
 
 ## Lisensi & Trademark
+<!-- sha256:37248ff37d47 -->
 
 - **Lisensi:** Perangkat lunak open-source berlisensi [MIT License](https://github.com/daravel-dev/daravel/blob/main/LICENSE).
 - **Trademark:** "Laravel" adalah merek dagang dari Laravel Holdings Inc. "Dart" dan "Flutter" adalah merek dagang dari Google LLC. Daravel adalah proyek open-source independen dan tidak terafiliasi dengan Laravel Holdings Inc. maupun Google LLC.

@@ -53,7 +53,12 @@ void main(List<String> args) {
   // English page again.
   final stamp = option('stamp');
   if (stamp != null) {
-    stdout.writeln(stampTranslation(guide, stamp));
+    try {
+      stdout.writeln(stampTranslation(guide, stamp));
+    } on StateError catch (error) {
+      stderr.writeln('$stamp: ${error.message}');
+      exitCode = 1;
+    }
     return;
   }
   final changed = <String>[];

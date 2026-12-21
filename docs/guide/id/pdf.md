@@ -1,4 +1,5 @@
-<!-- source: pdf.md sha256:cc1e5e3dea4c -->
+<!-- source: pdf.md -->
+<!-- sha256:64f6a7118d3b -->
 # PDF
 
 Daravel tidak membuat PDF sendiri. Daravel menyajikan dan menyimpan byte
@@ -18,6 +19,7 @@ dan lainnya). Cara kedua dan ketiga di sini adalah cara
 `spatie/laravel-pdf`.
 
 ## Menyajikan, menyimpan, dan mengirim PDF
+<!-- sha256:b6bec060c028 -->
 
 Apa pun cara pembuatannya, `Response.pdf` menyajikan byte-nya sebagai
 `application/pdf`, yang ditampilkan browser:
@@ -65,6 +67,7 @@ menyimpan file lalu mengirim path-nya lewat email menjaga payload antrean
 tetap kecil, alih-alih membawa byte-nya.
 
 ## PDF dari Dart: `package:pdf`
+<!-- sha256:383afde77ae9 -->
 
 [`package:pdf`](https://pub.dev/packages/pdf) (Apache-2.0) menyusun PDF
 dari widget tata letak di Dart: teks, tabel, gambar, dan font TrueType.
@@ -114,6 +117,7 @@ Font PDF standar hanya mencakup Latin-1. Untuk karakter lain, muat font
 TrueType (`pw.Font.ttf(...)`) dan berikan di text style.
 
 ## View dicetak Chrome headless
+<!-- sha256:a1246779fa81 -->
 
 Chrome mencetak halaman HTML ke PDF seperti dialog cetaknya, termasuk CSS
 (flexbox, grid, web font). Render view dengan
@@ -218,6 +222,7 @@ Future<Uint8List> minutesPdf(ExamSession session) =>
   ([Helper](helpers.md)).
 
 ### Keamanan
+<!-- sha256:e15138fd893d -->
 
 Browser yang mencetak halaman melakukan apa yang diperintahkan halaman
 itu. Bila ada bagian yang berasal dari pengguna (nama, catatan,
@@ -250,6 +255,7 @@ tepercaya:
   mewarisi environment aplikasi, termasuk rahasianya.
 
 ## View dicetak Gotenberg
+<!-- sha256:55be60d93674 -->
 
 [Gotenberg](https://gotenberg.dev) (MIT) adalah Chromium (dan LibreOffice
 untuk file office) di balik API HTTP, dalam container:
@@ -312,6 +318,7 @@ Lihat dokumentasi Gotenberg tentang request keluar untuk rincian versi
 Anda.
 
 ## Hash dan dokumen yang stabil per byte
+<!-- sha256:35ddd22be168 -->
 
 Tidak satu pun dari ketiga cara itu menghasilkan byte yang sama dua kali
 dari masukan yang sama: `package:pdf` menulis waktu dokumen dibuat
@@ -331,6 +338,7 @@ ditandatangani:
   bisa diperiksa terhadap sumbernya, walaupun byte-nya berbeda.
 
 ## Memilih
+<!-- sha256:3f25d3892899 -->
 
 Mulailah dengan Gotenberg atau Chrome bila dokumennya sudah ada sebagai
 view atau butuh tata letak CSS. Pakai `package:pdf` bila dokumen itu hanya

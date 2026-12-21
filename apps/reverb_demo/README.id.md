@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:6f3b78eac300 -->
+<!-- source: README.md -->
+<!-- sha256:6f3b78eac300 -->
 # Demo Reverb
 
 [English](README.md) · Bahasa Indonesia

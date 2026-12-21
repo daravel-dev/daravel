@@ -1,4 +1,5 @@
-<!-- source: log-viewer.md sha256:04a9a750ccd2 -->
+<!-- source: log-viewer.md -->
+<!-- sha256:bed960bbf19e -->
 # Log viewer
 
 `daravel_log_viewer` menyajikan sebuah halaman, dari aplikasi Anda, yang
@@ -37,6 +38,7 @@ LOG_STACK=console,daily
 ```
 
 ## Siapa yang boleh melihat
+<!-- sha256:cd156a0695db -->
 
 Log mengungkap banyak hal tentang sebuah aplikasi. Viewer hanya terbuka di
 `APP_ENV=local`. Di tempat lain (termasuk `testing` dan staging), setiap
@@ -59,6 +61,7 @@ aplikasi punya session.
 `LOG_VIEWER_ENABLED=false` mematikannya (404) di mana pun.
 
 ## Yang ditampilkan
+<!-- sha256:074cbf731484 -->
 
 - **File.** Semua file `.log` di folder tersebut, terbaru lebih dulu,
   beserta ukurannya; file `daravel-YYYY-MM-DD.log` dari Daravel dan
@@ -82,6 +85,7 @@ Keduanya terbaca. Baris yang bukan kedua format itu ditampilkan apa
 adanya.
 
 ## Data rahasia
+<!-- sha256:ba6606097821 -->
 
 Logger sudah mengganti nilai key `LOG_REDACT` saat entri ditulis. Viewer
 juga menyembunyikan, sebelum entri keluar dari server, nilai key
@@ -104,6 +108,7 @@ berada di folder tersebut: path, `..`, file tersembunyi, dan link yang
 keluar dari folder dijawab 404.
 
 ## Pengaturan
+<!-- sha256:d5962ca57f21 -->
 
 | Variabel | Default | |
 | :-- | :-- | :-- |
@@ -117,6 +122,7 @@ keluar dari folder dijawab 404.
 | `LOG_VIEWER_MAX_SCAN_MB` | `64` | seberapa banyak isi file yang dibaca satu halaman terfilter sebelum menawarkan untuk lanjut |
 
 ## API
+<!-- sha256:1f6c663f2408 -->
 
 Halaman ini memakai endpoint JSON di bawah path-nya, yang juga bisa
 dipakai tool lain (di balik middleware yang sama):
@@ -130,6 +136,7 @@ dipakai tool lain (di balik middleware yang sama):
 | `DELETE /log-viewer/api/files?file=` | menghapus file (bila diizinkan) |
 
 ## File besar
+<!-- sha256:2af5bbc1dc78 -->
 
 `bench/bin/log_viewer_bench.dart` (build AOT, Windows 11, Dart 3.13.4):
 

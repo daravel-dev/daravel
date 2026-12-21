@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:22ad27d3faac -->
+<!-- source: README.md -->
+<!-- sha256:ad3d4ccd9957 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_reverb
@@ -37,6 +38,7 @@ final List<CommandFactory> commands = [...reverbCommands];
 `dartisan pub:add reverb` menuliskan keduanya.
 
 ## Perintah
+<!-- sha256:1383134cf9a6 -->
 
 | Perintah | |
 | :-- | :-- |
@@ -45,6 +47,7 @@ final List<CommandFactory> commands = [...reverbCommands];
 | `reverb:stats [--url] [--token] [--json]` | Koneksi per isolate, channel dan pesan per aplikasi, dibaca dari `/metrics` server (`METRICS_ENABLED=true`). |
 
 ## Konfigurasi
+<!-- sha256:bf875680374e -->
 
 | Variabel | Default | |
 | :-- | :-- | :-- |
@@ -65,6 +68,7 @@ serta memperingatkan secret di bawah 32 byte. `toMap()` (dan
 `config:show`) tidak pernah memuat secret.
 
 ## Dashboard
+<!-- sha256:92ced689c517 -->
 
 `/reverb` (`withReverb(dashboard: '/reverb')`) menampilkan koneksi
 per aplikasi dan isolate, channel, pesan per detik, fan-out p50/p95,
@@ -78,6 +82,7 @@ menjawab 403 kecuali gate `viewReverb` mengizinkan request itu
 (`withReverb(middleware: [...])`) hanya berjalan sebelum keputusan itu.
 
 ## Beberapa aplikasi
+<!-- sha256:3d5a94d69f47 -->
 
 Channel setiap aplikasi terpisah: klien satu aplikasi tidak pernah menerima
 event aplikasi lain, dan signature yang dibuat dengan secret satu aplikasi
@@ -89,5 +94,6 @@ server, aplikasi selain aplikasi `REVERB_APP_*` dipisahkan dengan id-nya.
 ```
 
 ## Lisensi
+<!-- sha256:f20ebe6476df -->
 
 MIT.

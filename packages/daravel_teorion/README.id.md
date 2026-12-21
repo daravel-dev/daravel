@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:2346011e9e97 -->
+<!-- source: README.md -->
+<!-- sha256:5ca5205eec39 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_teorion
@@ -46,6 +47,7 @@ GET /posts?q=dart&withs[]=author&sort=-created_at&is_paginate=1&per_page=20
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/query-filters.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:cd62a2e9463b -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC. Daravel adalah proyek independen, tidak berafiliasi

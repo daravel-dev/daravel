@@ -1,4 +1,5 @@
-<!-- source: routing.md sha256:568b1cd372ed -->
+<!-- source: routing.md -->
+<!-- sha256:9c04d879d33a -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -57,6 +58,7 @@ request sebelum action dan memberikan input yang sudah divalidasi kepadanya;
 resource dari model yang baru saja dibuat menjawab `201`.
 
 ### Route di luar `/api`
+<!-- sha256:786c0ea8f643 -->
 
 Route `api:` dipasang di bawah `apiPrefix` (`/api`). Aplikasi yang API-nya
 berada di tempat lain, atau di beberapa root, memasangnya sendiri dengan
@@ -79,6 +81,7 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
 `request()` di Laravel; nilainya `null` di luar request.
 
 ## Fitur route
+<!-- sha256:7f4330d0138d -->
 
 - Verb: `get`, `post`, `put`, `patch`, `delete`, `options`, `any`,
   `match([...])`, `redirect`, `permanentRedirect`, `fallback`.
@@ -125,6 +128,7 @@ be found."}`. Path yang dikenal dengan verb yang salah menjawab `405` dengan
 header `Allow` dan pesan dari Laravel.
 
 ## Validasi dan respons yang dideklarasikan
+<!-- sha256:08568b34bff7 -->
 
 Sebuah route bisa mendeklarasikan input dan output-nya, sehingga kernel
 memvalidasi sebelum handler berjalan dan `dartisan openapi:generate`
@@ -155,6 +159,7 @@ mendokumentasikan keduanya:
   (`x-daravel-action` di OpenAPI).
 
 ### Referensi API langsung
+<!-- sha256:dcf3605936cd -->
 
 Secara lokal (`APP_ENV=local`), `GET /docs/api` menyajikan referensi
 interaktif untuk setiap route (Scalar, seperti Laravel Scramble atau `/docs`
@@ -172,6 +177,7 @@ menambahkan `null`, dan `min`/`max`/`between`/`size` dipetakan ke batas
 yang sesuai dengan tipenya.
 
 ## Membaca input
+<!-- sha256:9244074d2954 -->
 
 Query string sudah ada di memori sejak awal, jadi pembaca bertipenya tidak
 butuh `await`; body dibaca sekali secara asinkron, lalu input yang sudah
@@ -208,6 +214,7 @@ melihat input transformer seperti `TrimStrings`, sebagaimana query bag
 Laravel.
 
 ## Middleware
+<!-- sha256:14a490ff98b8 -->
 
 Middleware global dikonfigurasi di `bootstrap/app.dart`
 (`withMiddleware((m) => m.use([...]))`), grup dengan `m.group('api', [...])`,
@@ -336,6 +343,7 @@ didaftarkan paket (`role`, `permission`, `session`, `csrf`, `teobiefy`, ...)
 ditulis sebagai string: paket-paket itu belum punya token.
 
 ## Rate limiting
+<!-- sha256:5eecd60760f0 -->
 
 Limiter bernama didefinisikan di `withRateLimits` dan diterapkan dengan
 `Mw.throttle('<name>')` (`throttle:<name>`):
@@ -410,6 +418,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Subdomain
+<!-- sha256:8d6c057a9c96 -->
 
 Group atau route bisa dibatasi untuk satu host:
 
@@ -433,6 +442,7 @@ dengan skema dari base URL. Di belakang proxy, `TrustProxies` menentukan host
 yang dipakai.
 
 ## Signed URL
+<!-- sha256:8d03c5b3a03d -->
 
 ```dart
 router.get('/unsubscribe/{user}', unsubscribe)
@@ -485,6 +495,7 @@ lolos, penerimaan itu hanya akan dihapus di rilis minor, dengan catatan
 upgrade breaking, tidak pernah di rilis patch.
 
 ## Route model binding
+<!-- sha256:068180d8f286 -->
 
 Ikat parameter ke model secara eksplisit, karena handler Dart tidak punya tipe
 parameter yang membedakan model dari id:
@@ -518,6 +529,7 @@ tanggal, atau boolean yang diberi nilai berbentuk lain juga menjadi 404, begitu
 pula primary key uuid.
 
 ## Padanan Laravel
+<!-- sha256:b47a20cd245b -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 
