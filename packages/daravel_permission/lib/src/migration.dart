@@ -27,13 +27,151 @@ const String _globalRoleColumn = 'global_role';
 /// name, and they commit each schema change, so a refusal once the tables
 /// are under way would leave them half made.
 void _refuseTeamNamedGlobalRole(String team) {
-  if (team == _globalRoleColumn) {
+  // MySQL and MariaDB compare column names without case.
+  if (team.toLowerCase() == _globalRoleColumn) {
     throw StateError(
       'PERMISSION_TEAM_FOREIGN_KEY is $_globalRoleColumn, the name of the '
       'column some databases keep the unique index of the global role names '
       'on: choose another name for the team column. Nothing was changed.',
     );
   }
+}
+
+/// The value of a global role in the global role names index, with
+/// `{team}` for the team column, in each form a server writes it back:
+/// MySQL 5.7 turns `x IS NULL` into `isnull(x)`.
+const List<String> _globalValue = [
+  'case when {team} is null then 1 end',
+  'case when isnull({team}) then 1 end',
+];
+
+/// [text], SQL as a server writes it back, without case, spaces and
+/// parentheses outside the names quoted with [quote]. A quoted name keeps
+/// its spaces (`team_ id` is not `team_id`), and its case unless
+/// [foldQuoted] (MySQL, MariaDB and SQLite names compare without case;
+/// PostgreSQL's quoted ones with it).
+String _bareSql(String text, String quote, {required bool foldQuoted}) {
+  final out = StringBuffer();
+  var quoted = false;
+  for (final char in text.split('')) {
+    if (char == quote) {
+      quoted = !quoted;
+      out.write(char);
+    } else if (quoted) {
+      out.write(foldQuoted ? char.toLowerCase() : char);
+    } else if (!RegExp(r'[()\s]').hasMatch(char)) {
+      out.write(char.toLowerCase());
+    }
+  }
+  return '$out';
+}
+
+/// Whether [actual], an expression as a server writes it back, is one of
+/// [templates] for the team column [team]. Where [actual] quotes names
+/// with [quote], the team column is compared quoted: a server that shows
+/// a name unquoted cannot hide a space in it.
+bool _sameSql(
+  String actual,
+  String team,
+  List<String> templates,
+  String quote, {
+  required bool foldQuoted,
+}) {
+  final name = actual.contains(quote)
+      ? '$quote${team.replaceAll(quote, '$quote$quote')}$quote'
+      : team;
+  final bare = _bareSql(actual, quote, foldQuoted: foldQuoted);
+  return templates.any(
+    (template) =>
+        _bareSql(
+          template.replaceAll('{team}', name),
+          quote,
+          foldQuoted: foldQuoted,
+        ) ==
+        bare,
+  );
+}
+
+/// Whether `roles` has a column [_globalRoleColumn] in any case, as MySQL
+/// and MariaDB match column names.
+Future<bool> _hasGlobalRoleColumn() async => (await DB.select(
+  'SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS '
+  'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? '
+  'AND LOWER(COLUMN_NAME) = ?',
+  ['roles', _globalRoleColumn],
+)).isNotEmpty;
+
+/// Whether `roles`' column [_globalRoleColumn] is the generated one
+/// [_globalRoleNamesUnique] makes: 1 for a global role, null for a team's.
+Future<bool> _isGlobalRoleColumn(String team) async {
+  final rows = await DB.select(
+    'SELECT GENERATION_EXPRESSION AS expression '
+    'FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() '
+    'AND TABLE_NAME = ? AND LOWER(COLUMN_NAME) = ?',
+    ['roles', _globalRoleColumn],
+  );
+  // Only a generated column has an expression. MySQL keeps
+  // `(case when (`team_id` is null) then 1 end)`, MariaDB
+  // `case when `team_id` is null then 1 end`.
+  return rows.length == 1 &&
+      _sameSql(
+        '${rows.single['expression'] ?? ''}',
+        team,
+        _globalValue,
+        '`',
+        foldQuoted: true,
+      );
+}
+
+/// Whether [index] of `roles` is the global role names index
+/// [_globalRoleNamesUnique] makes, whatever its name: unique on the name
+/// and the guard of the global roles only. An index of that name made
+/// otherwise (another predicate, expression or column) is not.
+Future<bool> _isGlobalRoleUnique(
+  SchemaBuilder schema,
+  String team,
+  _Index index,
+) async {
+  const names = ['name', 'guard_name'];
+  if (!index.unique) {
+    return false;
+  }
+  final dialect = schema.grammar.dialect;
+  if (dialect == .sqlite || dialect == .postgres) {
+    return index.partial &&
+        AddPermissionTeamFields._sameColumns(index.columns, names) &&
+        _sameSql(
+          index.predicate ?? '',
+          team,
+          const ['{team} is null'],
+          '"',
+          foldQuoted: dialect == .sqlite,
+        );
+  }
+  final columns = [for (final column in index.columns) column.toLowerCase()];
+  if ((await _serverKeys()).expressionKey) {
+    final parts = await DB.select(
+      'SELECT EXPRESSION AS expression, COLUMN_NAME AS name '
+      'FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() '
+      'AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX',
+      ['roles', index.name],
+    );
+    return parts.length == 3 &&
+        parts[0]['name'] == null &&
+        _sameSql(
+          '${parts[0]['expression'] ?? ''}',
+          team,
+          _globalValue,
+          '`',
+          foldQuoted: true,
+        ) &&
+        AddPermissionTeamFields._sameColumns(columns.sublist(1), names);
+  }
+  return AddPermissionTeamFields._sameColumns(columns, [
+        _globalRoleColumn,
+        ...names,
+      ]) &&
+      await _isGlobalRoleColumn(team);
 }
 
 /// Whether this MySQL or MariaDB server takes an expression as a key part
@@ -76,8 +214,16 @@ Future<void> _globalRoleNamesUnique(SchemaBuilder schema, String team) async {
   // path finds, by its oid): another schema's index of that name is not
   // this table's.
   final indexes = await AddPermissionTeamFields._indexes(schema, 'roles');
-  if (indexes.any((index) => index.name == _globalRoleUnique)) {
-    return;
+  for (final existing in indexes) {
+    if (existing.name != _globalRoleUnique) {
+      continue;
+    }
+    if (await _isGlobalRoleUnique(schema, team, existing)) {
+      return;
+    }
+    // Made otherwise under this name (another predicate, expression or
+    // column), it keeps no global role name unique: made again.
+    await AddPermissionTeamFields._dropUnique(schema, 'roles', existing);
   }
   final roles = g.wrap('roles');
   final index = g.wrap(_globalRoleUnique);
@@ -98,7 +244,7 @@ Future<void> _globalRoleNamesUnique(SchemaBuilder schema, String team) async {
     return;
   }
   final column = g.wrap(_globalRoleColumn);
-  if (await schema.hasColumn('roles', _globalRoleColumn)) {
+  if (await _hasGlobalRoleColumn()) {
     await _refuseOtherGlobalRoleColumn(team);
   } else {
     await DB.statement(
@@ -117,40 +263,7 @@ Future<void> _globalRoleNamesUnique(SchemaBuilder schema, String team) async {
 /// The unique index over it would let any number of global roles share a
 /// name.
 Future<void> _refuseOtherGlobalRoleColumn(String team) async {
-  final rows = await DB.select(
-    'SELECT GENERATION_EXPRESSION AS expression '
-    'FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() '
-    'AND TABLE_NAME = ? AND COLUMN_NAME = ?',
-    ['roles', _globalRoleColumn],
-  );
-  // Only a generated column has an expression. MySQL keeps
-  // `(case when (`team_id` is null) then 1 end)`, MariaDB
-  // `case when `team_id` is null then 1 end`. Spaces and parentheses are
-  // dropped outside the quoted names only: a name may hold a space
-  // (`team_ id` is another column than `team_id`). Names compare without
-  // case, as MySQL's column names do.
-  String bare(String text) {
-    final out = StringBuffer();
-    var quoted = false;
-    for (final char in text.toLowerCase().split('')) {
-      if (char == '`') {
-        quoted = !quoted;
-      }
-      if (quoted || char == '`' || !RegExp(r'[()\s]').hasMatch(char)) {
-        out.write(char);
-      }
-    }
-    return '$out';
-  }
-
-  final expression = '${rows.singleOrNull?['expression'] ?? ''}';
-  // A server that shows the names unquoted cannot hide a space in one.
-  final name = expression.contains('`')
-      ? '`${team.replaceAll('`', '``')}`'
-      : team;
-  final generated =
-      rows.length == 1 &&
-      bare(expression) == bare('case when $name is null then 1 end');
+  final generated = await _isGlobalRoleColumn(team);
   if (!generated) {
     throw StateError(
       'roles has a column $_globalRoleColumn that is not the one this '
@@ -403,7 +516,7 @@ final class AddPermissionTeamFields extends Migration {
     final dialect = schema.grammar.dialect;
     if ((dialect == .mysql || dialect == .mariadb) &&
         await schema.hasTable('roles') &&
-        await schema.hasColumn('roles', _globalRoleColumn) &&
+        await _hasGlobalRoleColumn() &&
         !(await _serverKeys()).expressionKey) {
       await _refuseOtherGlobalRoleColumn(team);
     }
@@ -435,13 +548,15 @@ final class AddPermissionTeamFields extends Migration {
       });
     }
     for (final old in indexes) {
-      // The partial index of the global roles, on the same columns, is not
-      // the old one: dropped and made again it would leave a moment in
-      // which nothing keeps their names unique. A full one is the old one,
-      // whatever its name: kept, no two teams could share a role name.
+      // The global role names index, on the same columns, is not the old
+      // one: dropped and made again it would leave a moment in which
+      // nothing keeps their names unique. Any other is the old one,
+      // whatever its name: a full one kept, no two teams could share a
+      // role name; a partial one of another predicate keeps no global
+      // name unique.
       if (old.unique &&
-          !old.partial &&
-          _sameColumns(old.columns, ['name', 'guard_name'])) {
+          _sameColumns(old.columns, ['name', 'guard_name']) &&
+          !await _isGlobalRoleUnique(schema, team, old)) {
         await _dropUnique(schema, 'roles', old);
       }
     }
@@ -524,6 +639,7 @@ final class AddPermissionTeamFields extends Migration {
           'PRAGMA index_list(${g.wrap(table)})',
         )) {
           final name = '${index['name']}';
+          final partial = '${index['partial']}' == '1';
           final columns = await DB.select('PRAGMA index_info(${g.wrap(name)})');
           columns.sort(
             (a, b) => (a['seqno']! as num).compareTo(b['seqno']! as num),
@@ -533,7 +649,8 @@ final class AddPermissionTeamFields extends Migration {
               name,
               unique: '${index['unique']}' == '1',
               constraint: '${index['origin']}' != 'c',
-              partial: '${index['partial']}' == '1',
+              partial: partial,
+              predicate: partial ? await _sqlitePredicate(name) : null,
               columns: [for (final column in columns) '${column['name']}'],
             ),
           );
@@ -543,7 +660,9 @@ final class AddPermissionTeamFields extends Migration {
         rows = await DB.select(
           'SELECT i.relname AS name, x.indisunique AS is_unique, '
           'c.conname IS NOT NULL AS is_constraint, '
-          'x.indpred IS NOT NULL AS is_partial, a.attname AS column_name '
+          'x.indpred IS NOT NULL AS is_partial, '
+          'pg_get_expr(x.indpred, x.indrelid) AS predicate, '
+          'a.attname AS column_name '
           'FROM pg_index x '
           'JOIN pg_class i ON i.oid = x.indexrelid '
           'LEFT JOIN pg_constraint c ON c.conindid = x.indexrelid '
@@ -571,11 +690,29 @@ final class AddPermissionTeamFields extends Migration {
         unique: _true(row['is_unique']),
         constraint: _true(row['is_constraint']),
         partial: _true(row['is_partial']),
+        predicate: switch (row['predicate']) {
+          final String predicate => predicate,
+          _ => null,
+        },
         columns: [],
       );
       index.columns.add('${row['column_name']}');
     }
     return [...byName.values];
+  }
+
+  /// The `WHERE` of the SQLite index [name], as its `CREATE INDEX` was
+  /// written.
+  static Future<String?> _sqlitePredicate(String name) async {
+    final rows = await DB.select(
+      "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
+      [name],
+    );
+    return RegExp(
+      r'\)\s*where\s+(.*)$',
+      caseSensitive: false,
+      dotAll: true,
+    ).firstMatch('${rows.firstOrNull?['sql'] ?? ''}')?.group(1);
   }
 
   static bool _true(Object? value) =>
@@ -802,6 +939,7 @@ final class _Index {
     required this.unique,
     required this.constraint,
     this.partial = false,
+    this.predicate,
     required this.columns,
   });
 
@@ -814,5 +952,8 @@ final class _Index {
 
   /// Over some rows only (a `WHERE`: PostgreSQL, SQLite).
   final bool partial;
+
+  /// The `WHERE` of a partial index, as the database writes it back.
+  final String? predicate;
   final List<String> columns;
 }

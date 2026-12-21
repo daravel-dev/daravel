@@ -1660,6 +1660,23 @@ void teamTests({String? databaseUrl}) {
     );
   }
 
+  /// Whether the server [version] takes an expression as a key part: MySQL
+  /// from 8.0.13 (MariaDB and older MySQL index a generated column).
+  bool expressionKeys(String version) {
+    if (version.contains('mariadb')) {
+      return false;
+    }
+    final parts = [
+      for (final part
+          in RegExp(r'^(\d+)\.(\d+)\.(\d+)')
+                  .firstMatch(version)
+                  ?.groups([1, 2, 3]) ??
+              ['0', '0', '0'])
+        int.parse(part!),
+    ];
+    return parts[0] > 8 || parts[0] == 8 && (parts[1] > 0 || parts[2] >= 13);
+  }
+
   Future<String> serverVersion() async =>
       '${(await DB.select('SELECT VERSION() AS v')).first['v']}'.toLowerCase();
 
@@ -1875,7 +1892,37 @@ void teamTests({String? databaseUrl}) {
       );
     });
 
-    test('on tables without teams, before anything is changed', () async {
+    test('the generated column written with ISNULL, as MySQL 5.7 writes it '
+        'back, is taken', () async {
+      if (!await mariadb()) {
+        markTestSkipped('the generated column is made on MariaDB');
+        return;
+      }
+      final after = await upgradeAfter(() async {
+        await dropGlobalUnique();
+        await DB.statement(
+          'ALTER TABLE `roles` ADD COLUMN `global_role` TINYINT AS '
+          '(CASE WHEN ISNULL(`team_id`) THEN 1 END) VIRTUAL',
+        );
+      });
+      await after.run(() async {
+        final rows = await DB.select(
+          'SELECT GENERATION_EXPRESSION AS e FROM information_schema.COLUMNS '
+          "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'roles' "
+          "AND COLUMN_NAME = 'global_role'",
+        );
+        printOnFailure('written back: ${rows.single['e']}');
+        await App.make<Migrator>().run();
+        await insertRole('admin');
+        await expectLater(
+          insertRole('admin'),
+          throwsA(isA<UniqueConstraintViolationException>()),
+        );
+      });
+    });
+
+    test('on tables without teams, before anything is changed, in any '
+        'case', () async {
       if (!await mariadb()) {
         markTestSkipped('the generated column is made on MariaDB');
         return;
@@ -1884,7 +1931,7 @@ void teamTests({String? databaseUrl}) {
       await migrate(before);
       await before.run(
         () => DB.statement(
-          'ALTER TABLE `roles` ADD COLUMN `global_role` TINYINT NULL',
+          'ALTER TABLE `roles` ADD COLUMN `Global_Role` TINYINT NULL',
         ),
       );
       await before.shutdown();
@@ -1909,28 +1956,65 @@ void teamTests({String? databaseUrl}) {
     });
   });
 
-  test('a team column named global_role is refused before any table is '
-      'made', () async {
-    final app = await boot(
-      env: const {
-        'PERMISSION_TEAMS': 'true',
-        'PERMISSION_TEAM_FOREIGN_KEY': 'global_role',
-      },
-    );
-    await expectLater(
-      migrate(app),
-      throwsA(
-        isA<StateError>().having(
-          (e) => e.message,
-          'message',
-          contains('PERMISSION_TEAM_FOREIGN_KEY'),
+  for (final team in ['global_role', 'GLOBAL_ROLE']) {
+    test('a team column named $team is refused before any table is '
+        'made', () async {
+      final app = await boot(
+        env: {'PERMISSION_TEAMS': 'true', 'PERMISSION_TEAM_FOREIGN_KEY': team},
+      );
+      await expectLater(
+        migrate(app),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('PERMISSION_TEAM_FOREIGN_KEY'),
+          ),
         ),
-      ),
-    );
-    await app.run(() async {
-      final schema = await Schema.builder();
-      expect(await schema.hasTable('permissions'), isFalse);
-      expect(await schema.hasTable('roles'), isFalse);
+      );
+      await app.run(() async {
+        final schema = await Schema.builder();
+        expect(await schema.hasTable('permissions'), isFalse);
+        expect(await schema.hasTable('roles'), isFalse);
+      });
+    });
+  }
+
+  test('an index under the global role names index\'s name made otherwise '
+      '(another predicate, expression or column) is made again', () async {
+    final after = await upgradeAfter(() async {
+      await dropGlobalUnique();
+      final dialect = (await Schema.builder()).grammar.dialect;
+      if (dialect == SqlDialect.sqlite || dialect == SqlDialect.postgres) {
+        await DB.statement(
+          'CREATE UNIQUE INDEX roles_global_name_guard_name_unique '
+          "ON roles (name, guard_name) WHERE team_id IS NULL AND guard_name = 'api'",
+        );
+      } else if (expressionKeys(await serverVersion())) {
+        await DB.statement(
+          'CREATE UNIQUE INDEX roles_global_name_guard_name_unique ON roles '
+          '((CASE WHEN team_id IS NOT NULL THEN 1 END), name, guard_name)',
+        );
+      } else {
+        await DB.statement(
+          'ALTER TABLE roles ADD COLUMN team_flag TINYINT AS '
+          '(CASE WHEN team_id IS NOT NULL THEN 1 END) VIRTUAL',
+        );
+        await DB.statement(
+          'CREATE UNIQUE INDEX roles_global_name_guard_name_unique '
+          'ON roles (team_flag, name, guard_name)',
+        );
+      }
+    });
+    await after.run(() => App.make<Migrator>().run());
+    await after.run(() async {
+      await insertRole('admin', team: 1);
+      await insertRole('admin', team: 2);
+      await insertRole('admin');
+      await expectLater(
+        insertRole('admin'),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
     });
   });
 

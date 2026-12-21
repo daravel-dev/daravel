@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/permissions.md`.
 const String pageIdPermissions =
-    r'''<!-- source: permissions.md sha256:3838640d75b4 -->
+    r'''<!-- source: permissions.md sha256:f5e78b094420 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -372,7 +372,8 @@ tabel team yang dibuat aplikasi Laravel, cantumkan juga
 berisi role global yang sama dua kali, menurut cara database membandingkan
 nama (dengan collation default MySQL, `Admin` dan `admin` sama), migration
 berhenti sebelum
-mengubah apa pun dan menyebut masing-masing beserta id-nya: tidak ada yang
+mengubah apa pun dan menyebut masing-masing beserta id-nya (20 nama pertama;
+sisanya disebut jumlahnya): tidak ada yang
 dihapus, karena masing-masing bisa sudah diberikan dan memberi
 permission. Pindahkan pemberian (`model_has_roles`) dan grant
 (`role_has_permissions`) ke role yang dipertahankan, hapus yang lain, lalu

@@ -349,7 +349,7 @@ table is made. For teams tables that a
 Laravel application made, list `AddPermissionTeamFields` too, to add it.
 When `roles` already holds a global role twice, as the database compares
 names (under MySQL's default collation `Admin` and `admin` are one), the
-migration stops before changing anything and names each with its ids: it deletes none,
+migration stops before changing anything and names each with its ids (the first 20 such names; a count of the others): it deletes none,
 since either may be given and grant permissions. Move the assignments
 (`model_has_roles`) and grants (`role_has_permissions`) to the one that
 stays, delete the others, and run it again.
