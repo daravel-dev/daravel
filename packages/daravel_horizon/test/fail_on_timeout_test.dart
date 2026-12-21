@@ -408,12 +408,33 @@ void main() {
     addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
     await m.start();
     // Attempt 2 starts about 3 s in (the 2 s timeout, the 1 s kill grace,
-    // a new worker). 60 s stays below QUEUE_RETRY_AFTER (90 s): a job left
-    // reserved fails this wait, with the master's log and its row (#617),
-    // instead of coming back through retry_after.
+    // a new worker). Waited for one step at a time, so a wait that times
+    // out names the step that did not come (#617), with the master's log
+    // and the job's row:
+    // 1. the kill, about 3 s in;
+    await until(
+      () => events.any((e) => e.$1 == 'WorkerKilled'),
+      'the kill past the timeout',
+      seconds: 30,
+    );
+    // 2. the killed isolate's exit: only then does the master record the
+    //    timeout (JobTimedOut), reclaim the job and start another worker;
+    await until(
+      () => timedOut().isNotEmpty,
+      'the killed worker gone (JobTimedOut)',
+      seconds: 30,
+    );
+    // 3. the release: a job left reserved fails here, at once, rather than
+    //    as an attempt 2 that waits for QUEUE_RETRY_AFTER (90 s);
+    expect(
+      timedOut().single['fate'],
+      'made available again',
+      reason: await describe(),
+    );
+    // 4. a new worker boots and reserves the job, which is available: only
+    //    the runner's speed is left to wait for.
     await until(() => logged().contains('start:retry:2'), 'attempt 2');
     await until(() async => await jobRows() == 0, 'attempt 2 done');
-    expect(timedOut().single['fate'], 'made available again');
     expect(await failedRows(), isEmpty);
     final uuid = '${timedOut().single['job']}';
     expect(
@@ -425,7 +446,8 @@ void main() {
       isNull,
     );
     await m.stop(timeout: const Duration(seconds: 20));
-    // Above its two 60 s waits and the 20 s stop, so a wait that times out
-    // prints its state rather than the test timing out first.
-  }, timeout: const Timeout(Duration(minutes: 3)));
+    // Above its waits (30, 30, 60 and 60 s) and the 20 s stop, so a wait
+    // that times out prints its state rather than the test timing out
+    // first.
+  }, timeout: const Timeout(Duration(minutes: 4)));
 }

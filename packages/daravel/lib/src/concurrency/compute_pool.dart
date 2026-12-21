@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../foundation/cancellation.dart';
 import 'isolate_payload.dart';
 
 /// Thrown by [ComputePool.run] when the pool cannot take the task: its wait
@@ -62,13 +63,18 @@ final class ComputePool {
   /// and a task already running costs the worker its isolate.
   /// [queueTimeout] bounds the wait alone and fails with
   /// [ComputePoolSaturatedError], like a full queue.
+  ///
+  /// When [token] is cancelled before a worker takes the task, the call
+  /// fails with [OperationCancelledException] and the task never starts;
+  /// a task already sent to its worker is left to finish.
   Future<T> run<T>(
     FutureOr<T> Function() task, {
     Duration? timeout,
     Duration? queueTimeout,
+    CancellationToken? token,
   }) async {
     final started = Stopwatch()..start();
-    final worker = await _acquire(timeout, queueTimeout);
+    final worker = await _acquireFor(timeout, queueTimeout, token);
     try {
       return await worker.run(task, _remaining(timeout, started)) as T;
     } finally {
@@ -79,14 +85,16 @@ final class ComputePool {
   /// [run] for a binary result (ADR-031): the worker sends it as an
   /// [IsolatePayload.bytes], so from [IsolatePayload.transferThreshold] on
   /// it moves here without a second copy. It is materialized in the reply
-  /// handler, once. Errors, [timeout] and [queueTimeout] behave as in [run].
+  /// handler, once. Errors, [timeout], [queueTimeout] and [token] behave as
+  /// in [run].
   Future<Uint8List> runBytes(
     FutureOr<Uint8List> Function() task, {
     Duration? timeout,
     Duration? queueTimeout,
+    CancellationToken? token,
   }) async {
     final started = Stopwatch()..start();
-    final worker = await _acquire(timeout, queueTimeout);
+    final worker = await _acquireFor(timeout, queueTimeout, token);
     try {
       return await worker.run(
         _sendsBytes(task),
@@ -106,6 +114,22 @@ final class ComputePool {
     }
     final left = timeout - started.elapsed;
     return left > Duration.zero ? left : const Duration(microseconds: 1);
+  }
+
+  /// [_acquire], refused before and after the wait when [token] is
+  /// cancelled; a worker taken for a cancelled task goes back.
+  Future<_Worker> _acquireFor(
+    Duration? timeout,
+    Duration? queueTimeout,
+    CancellationToken? token,
+  ) async {
+    token?.throwIfCancelled();
+    final worker = await _acquire(timeout, queueTimeout);
+    if (token != null && token.isCancelled) {
+      _release(worker);
+      token.throwIfCancelled();
+    }
+    return worker;
   }
 
   Future<_Worker> _acquire(Duration? timeout, Duration? queueTimeout) async {

@@ -1,4 +1,4 @@
-<!-- source: auth.md sha256:cd9740f98f7b -->
+<!-- source: auth.md sha256:898131a8aa54 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -15,7 +15,10 @@ Guard didaftarkan di `bootstrap/app.dart`:
 Model memakai mixin `AuthenticatableModel`. `Auth.user()`, `Auth.id()`,
 `Auth.check()`, dan `Auth.guard('jwt')` bekerja di mana saja di dalam
 request, job, atau command; middleware `auth` (atau `auth:jwt`) menjawab 401
-dengan `{"message": "Unauthenticated."}`.
+dengan `{"message": "Unauthenticated."}`. Request yang tidak mengharapkan
+JSON (browser) dikirim ke halaman login bila ada: route bernama `login`,
+atau `middleware.redirectGuestsTo('/login')`, sama seperti Laravel (lihat
+[Session](sessions.md)).
 
 ## Personal access token (Sanctum)
 
@@ -149,8 +152,8 @@ dari masa berlaku token dikali jumlah logout per detik, atau pakai
 
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
-puluh kali lebih cepat daripada implementasi Dart (sekitar 0,1 ms per token,
-bukan 2 ms). Jika library itu tidak ada (image container slim mungkin tidak
+puluh kali lebih cepat daripada implementasi Dart (sekitar 0,05 ms untuk
+menandatangani token dan 0,1 ms untuk memverifikasinya, bukan 2 ms). Jika library itu tidak ada (image container slim mungkin tidak
 menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`,
 implementasi Dart yang menandatangani dan memverifikasi.
 

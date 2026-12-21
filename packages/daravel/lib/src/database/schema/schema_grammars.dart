@@ -26,8 +26,9 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     .doublePrecision => 'DOUBLE PRECISION',
     .boolean => 'BOOLEAN',
     .date => 'DATE',
-    .dateTime || .timestamp => 'TIMESTAMP(0) WITHOUT TIME ZONE',
-    .time => 'TIME(0) WITHOUT TIME ZONE',
+    .dateTime ||
+    .timestamp => 'TIMESTAMP${_fraction(column)} WITHOUT TIME ZONE',
+    .time => 'TIME${_fraction(column)} WITHOUT TIME ZONE',
     .json => 'JSONB',
     .uuid => 'UUID',
     .binary => 'BYTEA',
@@ -35,6 +36,11 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     .vector => column.length == null ? 'vector' : 'vector(${column.length})',
     .tsvector => 'tsvector',
   };
+
+  /// `(p)` for a precision of [column], as Laravel's `PostgresGrammar`
+  /// writes it: none for a null precision, which keeps PostgreSQL's 6.
+  static String _fraction(ColumnDefinition column) =>
+      column.precision == null ? '' : '(${column.precision})';
 
   @override
   String compileVectorIndex(String table, IndexDefinition index) =>
@@ -78,11 +84,20 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
   /// `is_generated` and `generation_expression` (null on a column that is
   /// not generated, whose `column_default` is null in turn when it is).
   /// Virtual or stored is in [compileGeneratedColumns].
+  ///
+  /// The type is `data_type`, but for a time or timestamp column, whose
+  /// type is `format_type` of `pg_attribute` as in Laravel's
+  /// `PostgresGrammar::compileColumns`, with its precision:
+  /// `timestamp(3) without time zone`.
   @override
   String compileColumns() =>
-      'SELECT column_name AS name, data_type AS type, is_nullable AS nullable, column_default AS dflt, '
-      'is_generated AS generated, generation_expression AS expression '
-      r'FROM information_schema.columns WHERE table_schema = COALESCE($1::text, current_schema()) AND table_name = $2::text ORDER BY ordinal_position';
+      'SELECT c.column_name AS name, '
+      "CASE WHEN c.data_type LIKE 'time%' THEN (SELECT format_type(a.atttypid, a.atttypmod) "
+      "FROM pg_attribute a WHERE a.attrelid = format('%I.%I', c.table_schema, c.table_name)::regclass "
+      'AND a.attname = c.column_name) ELSE c.data_type END AS type, '
+      'c.is_nullable AS nullable, c.column_default AS dflt, '
+      'c.is_generated AS generated, c.generation_expression AS expression '
+      r'FROM information_schema.columns c WHERE c.table_schema = COALESCE($1::text, current_schema()) AND c.table_name = $2::text ORDER BY c.ordinal_position';
 
   /// The generated columns of a table and their `pg_attribute.attgenerated`
   /// as `kind`: `s` stored, `v` virtual (PostgreSQL 18), as Laravel's
@@ -202,6 +217,16 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
   @override
   final SqlDialect dialect;
 
+  /// On MySQL, in parentheses when it needs them (8.0.13 takes an
+  /// expression default only so); MariaDB takes it either way and gets it
+  /// as given (#540).
+  @override
+  String defaultExpression(String expression) =>
+      dialect == SqlDialect.mysql &&
+          SchemaGrammar.needsDefaultParentheses(expression, mysql: true)
+      ? '($expression)'
+      : expression;
+
   @override
   String compileVectorIndex(String table, IndexDefinition index) =>
       dialect == .mariadb
@@ -276,9 +301,9 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
     .doublePrecision => 'DOUBLE',
     .boolean => 'TINYINT(1)',
     .date => 'DATE',
-    .dateTime => 'DATETIME',
-    .time => 'TIME',
-    .timestamp => 'TIMESTAMP',
+    .dateTime => 'DATETIME${_fraction(column)}',
+    .time => 'TIME${_fraction(column)}',
+    .timestamp => 'TIMESTAMP${_fraction(column)}',
     .json => 'JSON',
     .uuid => 'CHAR(36)',
     .binary => 'BLOB',
@@ -286,6 +311,25 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
     .vector => column.length == null ? 'vector' : 'vector(${column.length})',
     .tsvector => throw UnsupportedError('tsvector needs PostgreSQL.'),
   };
+
+  /// `(p)` for a precision of [column] above 0, as Laravel's
+  /// `MySqlGrammar` writes it: `DATETIME` for 0 or null.
+  static String _fraction(ColumnDefinition column) =>
+      switch (column.precision) {
+        final p? when p > 0 => '($p)',
+        _ => '',
+      };
+
+  /// `CURRENT_TIMESTAMP(p)` for [ColumnDefinition.useCurrent] on a date
+  /// column with a precision: MySQL and MariaDB refuse a default of another
+  /// precision than the column's.
+  @override
+  String defaultClause(ColumnDefinition column) =>
+      column.usesCurrent &&
+          (column.type == .dateTime || column.type == .timestamp) &&
+          _fraction(column).isNotEmpty
+      ? ' DEFAULT CURRENT_TIMESTAMP${_fraction(column)}'
+      : super.defaultClause(column);
 
   @override
   String compileTableExists() =>
