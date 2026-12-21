@@ -89,6 +89,32 @@ void main() {
     },
   );
 
+  test(
+    'named savepoints use their own depth across the default connection',
+    () async {
+      final db = open();
+      await db.transaction(connection: 'other', () async {
+        expect(db.inTransaction, isFalse);
+        await db.transaction(() async {
+          await db.transaction(connection: 'other', () async {
+            expect(db.transactionLevel(), 1);
+            expect(db.transactionLevel(connection: 'other'), 2);
+            expect(db.applicationTransactionLevel(connection: 'other'), 2);
+            await db.transaction(() async {
+              expect(db.transactionLevel(), 2);
+              expect(db.applicationTransactionLevel(), 2);
+              expect(db.transactionLevel(connection: 'other'), 2);
+            });
+            expect(db.transactionLevel(), 1);
+          });
+          expect(db.transactionLevel(connection: 'other'), 1);
+        });
+        expect(db.transactionLevel(), 0);
+        expect(db.transactionLevel(connection: 'other'), 1);
+      });
+    },
+  );
+
   test('the outer connection owns its writes and rollback callbacks', () async {
     final db = open();
     await db.statement('CREATE TABLE items (id INTEGER)');

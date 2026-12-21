@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -71,6 +72,48 @@ void main() {
     });
     expect(await db.table('items').count(), 1);
     expect(await db.table('items', connection: 'other').count(), 0);
+  });
+
+  test('sibling savepoints can query the opposite connection', () async {
+    await db.transaction(() async {
+      await db.transaction(connection: 'other', () async {
+        await Future.wait([
+          db.transaction(() => db.table('items', connection: 'other').count()),
+          db.transaction(connection: 'other', () => db.table('items').count()),
+        ]).timeout(const Duration(seconds: 2));
+      });
+    });
+  });
+
+  test('a parent query waits only for children on its connection', () async {
+    await db.transaction(() async {
+      await db.transaction(connection: 'other', () async {
+        final open = Completer<void>();
+        final resume = Completer<void>();
+        final child = expectLater(
+          db.transaction(() async {
+            await db.table('items').insert({'name': 'undone'});
+            open.complete();
+            await resume.future;
+            throw StateError('rollback');
+          }),
+          throwsStateError,
+        );
+        await open.future;
+        final write = db.table('items').insert({'name': 'kept'});
+        try {
+          await db
+              .table('items', connection: 'other')
+              .count()
+              .timeout(const Duration(seconds: 2));
+        } finally {
+          resume.complete();
+          await child;
+          await write;
+        }
+      });
+    });
+    expect(await db.table('items').pluck('name'), ['kept']);
   });
 
   test('a second manager inside a transaction uses its own database', () async {

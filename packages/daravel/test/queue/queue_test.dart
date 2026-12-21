@@ -655,6 +655,31 @@ void main() {
     });
   });
 
+  test(
+    'a timed-out body cannot dispatch a broadcast or job after rollback',
+    () async {
+      await boot('memory');
+      await app!.run(() async {
+        final broadcasts = Broadcast.fake();
+        final resume = Completer<void>();
+        late Future<void> dispatch;
+        await expectLater(
+          DB.transaction(() {
+            dispatch = resume.future.then((_) async {
+              await Broadcast.send('late', ['orders'], {}, afterCommit: true);
+              await Queue.manager.push(const Greet('late'), afterCommit: true);
+            });
+            return dispatch;
+          }, timeout: const Duration(milliseconds: 50)),
+          throwsA(isA<TransactionTimeoutException>()),
+        );
+        resume.complete();
+        await dispatch;
+        expect((broadcasts.broadcasts.length, await Queue.size()), (0, 0));
+      });
+    },
+  );
+
   test('dispatch inside a transaction waits for the commit', () async {
     await boot('memory');
     await app!.run(() async {

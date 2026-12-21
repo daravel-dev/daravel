@@ -62,9 +62,11 @@ final class DatabaseManager {
   /// Zone key tracking the savepoint depth of the active transaction.
   static const Symbol depthKey = #daravel.txDepth;
 
-  // Each manager owns a distinct zone key per connection. Entering a
-  // transaction on B leaves A's scope visible, even across savepoints.
-  final _scopeKeys = <String, Object>{};
+  // Outside a transaction the executor needs only this zone lookup.
+  final _transactionZoneKey = Object();
+
+  _TransactionZone? get _transactionZone =>
+      Zone.current[_transactionZoneKey] as _TransactionZone?;
 
   /// The connections it manages.
   final DatabaseConfig config;
@@ -327,16 +329,15 @@ final class DatabaseManager {
   bool get inTransaction => inTransactionOn();
 
   /// Whether the current zone is inside a transaction on [connection] (the
-  /// default connection when `null`).
+  /// default connection when `null`). A body that resumes after rollback
+  /// still routes work through [afterCommit], where it is discarded.
   bool inTransactionOn([String? connection]) =>
-      transactionLevel(connection: connection) > 0;
+      _activeScope(connection) != null;
 
   // Keep a closed scope for executor and savepoint lookups. Late work
   // must fail through ensureOpen(), never fall through to the driver.
-  _TransactionScope? _activeScope(String? name) {
-    final key = _scopeKeys[name ?? config.defaultConnection];
-    return key == null ? null : Zone.current[key] as _TransactionScope?;
-  }
+  _TransactionScope? _activeScope(String? name) =>
+      _transactionZone?.scopes[name ?? config.defaultConnection];
 
   _TransactionScope? _openScope(String? name) {
     final scope = _activeScope(name);
@@ -344,7 +345,7 @@ final class DatabaseManager {
   }
 
   Map<Object, Object> _zoneValues(_TransactionScope scope) => {
-    _scopeKeys.putIfAbsent(scope.connectionName, Object.new): scope,
+    _transactionZoneKey: _TransactionZone(_transactionZone, scope),
     transactionKey: scope.executor,
     depthKey: scope.depth,
     afterCommitKey: scope.callbacks,
@@ -664,15 +665,15 @@ final class DatabaseManager {
     return _bounded(work, timeout, scope);
   }
 
-  /// A savepoint under the current level. Savepoints on one connection form
-  /// a stack, so siblings started together (`Future.wait`) run one after
-  /// another; each gets its own scope for its own children.
+  /// A savepoint under the current level. Siblings started together
+  /// (`Future.wait`) run one after another. Each body gets its own zone
+  /// so it can start nested savepoints without waiting for itself.
   Future<T> _savepoint<T>(
     _TransactionScope parent,
     Future<T> Function() body,
     Duration? timeout,
   ) {
-    return parent.runChild(() async {
+    return _transactionZone!.runChild(parent, () async {
       // The level this savepoint would live in has ended (timed out, or its
       // body returned without awaiting this call): a SAVEPOINT now would
       // run outside any transaction, or in the one around it, and commit.
@@ -754,6 +755,9 @@ final class DatabaseManager {
   /// commits; a rollback discards it. Outside a transaction it runs now.
   Future<void> afterCommit(FutureOr<void> Function() callback) async {
     final scope = _activeScope(null);
+    if (scope != null && scope.isClosed) {
+      return;
+    }
     if (scope == null || scope.isBaseline) {
       await callback();
       return;
@@ -1054,13 +1058,48 @@ final class _RollbackSignal implements Exception {
   const _RollbackSignal();
 }
 
+/// Entering a transaction replaces only that connection's scope.
+/// Schedule siblings before reserving a connection. Otherwise a savepoint
+/// on A querying B and one on B querying A each wait for the other to end.
+final class _TransactionZone {
+  _TransactionZone(_TransactionZone? outer, _TransactionScope scope)
+    : scopes = {...?outer?.scopes, scope.connectionName: scope};
+
+  final Map<String, _TransactionScope> scopes;
+  late final _siblings = _SavepointQueue();
+
+  Future<T> runChild<T>(_TransactionScope parent, Future<T> Function() body) {
+    // The parent's queue also protects it from children started in other
+    // zones. Only that queue delays queries on this connection.
+    if (scopes.length == 1) {
+      return parent._savepoints.run(body);
+    }
+    return _siblings.run(() => parent._savepoints.run(body));
+  }
+}
+
+final class _SavepointQueue {
+  Future<void> _children = Future<void>.value();
+
+  // A failed savepoint reports its error to its caller alone. Queries
+  // and later siblings wait only for the child to finish.
+  Future<void> get pending => _children;
+
+  Future<T> run<T>(Future<T> Function() body) {
+    final previous = _children;
+    final done = Completer<void>();
+    _children = done.future;
+    return previous.then((_) => body()).whenComplete(done.complete);
+  }
+}
+
 /// One transaction or savepoint level on a [connection].
 ///
 /// Its [executor] (what the zone hands to queries) stops working when the
 /// level ends, so a query that outlives it (a missing `await`) fails
 /// instead of running outside the transaction. Child savepoints run one at
-/// a time ([runChild]), and queries of this level wait while a child is
-/// open, so none lands inside a savepoint that is then rolled back.
+/// a time ([_TransactionZone.runChild]). Queries of this level wait while a
+/// child is open, so none lands inside a savepoint that is then rolled back.
 final class _TransactionScope {
   _TransactionScope(
     this.connection,
@@ -1088,7 +1127,7 @@ final class _TransactionScope {
   late final QueryExecutor executor;
   bool _closed = false;
   Object? _closedBy;
-  Future<void> _children = Future<void>.value();
+  final _savepoints = _SavepointQueue();
 
   /// Child savepoints still open: they end with this level.
   final Set<_TransactionScope> _open = <_TransactionScope>{};
@@ -1126,19 +1165,12 @@ final class _TransactionScope {
     }
   }
 
-  Future<T> runChild<T>(Future<T> Function() body) {
-    final previous = _children;
-    final done = Completer<void>();
-    _children = done.future;
-    return previous.then((_) => body()).whenComplete(done.complete);
-  }
-
   /// Checks that the level is open (failing at once when it has ended),
   /// waits for open child savepoints, then checks again: the level may
   /// have ended meanwhile.
   Future<void> _ready(String sql) async {
     ensureOpen(sql);
-    await _children;
+    await _savepoints.pending;
     ensureOpen(sql);
   }
 }
