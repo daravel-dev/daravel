@@ -86,6 +86,8 @@ const Set<String> mcpProductionOnlyInTerminal = {
   'db:restore',
   'db:transfer',
   'db:replicate',
+  // Creates a database on the server it compares with.
+  'schema:diff',
   'queue:flush',
   'queue:prune-batches',
   'queue:prune-failed',
