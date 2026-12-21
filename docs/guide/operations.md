@@ -487,7 +487,9 @@ after that is killed.
 The HTTP server stops when the last request in flight has been answered,
 and the process ends once the embedded workers (below) have stopped too.
 That can take all of `SHUTDOWN_TIMEOUT`, whatever `HTTP_REQUEST_TIMEOUT` says:
-one client that does not read its response is enough. Give the
+one client that does not read its response is enough. A client that has
+gone (its connection reset mid-request) does not hold it: about a second
+into the write, its response fails and the request no longer counts. Give the
 orchestrator's grace period more than `SHUTDOWN_TIMEOUT`, and under a
 supervisor two seconds on top:
 
