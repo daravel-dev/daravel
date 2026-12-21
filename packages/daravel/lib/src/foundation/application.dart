@@ -30,6 +30,7 @@ import '../database/schema/migration.dart';
 import '../database/seeding/seeder.dart';
 import '../observability/health.dart';
 import '../observability/metrics.dart';
+import '../support/cache_facade.dart';
 import '../support/brand.dart';
 import '../support/request_id.dart';
 import '../translation/translator.dart';
@@ -49,6 +50,7 @@ import '../http/kernel.dart';
 import '../http/realtime.dart';
 import '../features/feature.dart';
 import '../http/middleware.dart';
+import '../http/middleware/trust_proxies.dart';
 import '../http/multipart.dart';
 import '../http/middleware/cache_headers.dart';
 import '../http/rate_limiter.dart';
@@ -676,6 +678,16 @@ final class Application {
       MetricsRegistry(maxSeries: config.section<MetricsConfig>().maxSeries),
       channel: channel,
     );
+    // The pools' waits cost a measure of each query on PostgreSQL: taken
+    // only while /metrics shows them, from the first connection on.
+    if (config.section<MetricsConfig>().enabled) {
+      container.instance<PoolWaitMetrics>(
+        PoolWaitMetrics((connection) {
+          final series = AppMetrics.poolWait(metrics.registry, connection);
+          return (waited) => series.observe(waited.inMicroseconds / 1e6);
+        }),
+      );
+    }
     events
       ..listen<JobProcessed>((_) => metrics.jobs.inc({'status': 'processed'}))
       ..listen<JobExceptionOccurred>(
@@ -969,6 +981,7 @@ final class Application {
                 database: () => c.make<DatabaseManager>(),
                 channel: channel,
               )
+              ..events = EventDispatcherCacheSink(events)
               ..onRefreshError = (key, error, stack) => logger.error(
                 'Cache: the background refresh of [$key] failed; the stale value '
                 'is served until it succeeds.',
@@ -1034,6 +1047,25 @@ final class Application {
         },
       ),
     );
+    // Trusted proxies (TRUSTED_PROXIES, or middleware.trustProxies) come
+    // before maintenance mode and the application's own middleware, as in
+    // Laravel; one the application mounts itself is not doubled, and one a
+    // service provider mounts while booting, after this, is the only one
+    // that applies (the automatic one steps aside at the first request).
+    final trustProxies = TrustProxiesMiddleware.fromConfig(
+      env,
+      at: middleware.trustedProxies,
+      headers: middleware.trustedHeaders,
+    );
+    if (trustProxies != null &&
+        !middleware.global.any((m) => m is TrustProxiesMiddleware)) {
+      middleware.prepend(
+        TrustProxiesMiddleware.automatic(
+          trustProxies,
+          () => middleware.orderedGlobal,
+        ),
+      );
+    }
     final metricsConfig = config.section<MetricsConfig>();
     if (metricsConfig.enabled) {
       middleware.prepend(MetricsMiddleware(metrics));
@@ -1235,6 +1267,13 @@ final class Application {
           );
       }
     }
+
+    // Read at render time, from the managers this isolate has made: a
+    // manager not made yet has nothing to show and is not made for it.
+    container.make<AppMetrics>().watchResources(
+      pools: () => container.resolved<DatabaseManager>()?.poolUsage() ?? {},
+      caches: () => container.resolved<CacheManager>()?.statistics ?? {},
+    );
 
     _checkMaintenanceStore(appConfig);
     config.freeze();

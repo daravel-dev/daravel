@@ -115,7 +115,7 @@ before moving to a new minor version.
 | `db:backup [--output] [--keep=N]` | Hot backup of the SQLite database into `storage/backups` (see [Deployment](deployment.md#backups)) |
 | `tinker "<expression>"` | Evaluates a Dart expression in the booted application |
 | `model:sync [Model...] [--typed-ids] [--check] [--boot] [--reset-regions]` | Regenerates a model's typed accessors from its table, and fills an empty `<dartisan:statics>` region, without compiling the application (`--boot`: through it); `--typed-ids` opts the synced models in to a typed id, kept by later runs, and types foreign keys to them ([Database](database.md#typed-ids-opt-in)) |
-| `request:sync [Request] [--check]` | Rewrites the typed input (`<dartisan:input>` region) of form requests from their `Field` constants; `--check` exits 1 when one is out of date ([Validation](validation.md#typed-input)) |
+| `request:sync [Request] [--check]` | Rewrites the typed input (`<dartisan:input>` region) of form requests from their `Field` constants; `--check` exits 1 when one is out of date, and both exit 1 while a `Field` has no getter ([Validation](validation.md#typed-input)) |
 | `names:sync [--check] [--boot]` | Writes `lib/app/names.dart` (`Routes.*` URL builders, `RouteNames`, `Abilities`, `RateLimiters`, `Guards`, `Disks`, `Connections`) from an application booted for inspection, with no connection (`--boot`: a full boot) ([Routing](routing.md#route-features)) |
 | `model:show <Model> [--json]` | A model's table, attributes (type, cast, fillable, hidden) and relations, from `bootstrap/models.dart` |
 
@@ -132,13 +132,32 @@ before moving to a new minor version.
 
 ## Generators
 
-`make:model [-m -f -s -c -p -r --api --all]`, `make:migration`,
+`make:model [-m -f -s -c -p -r --api --all --path]`, `make:migration`,
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
 `make:notification`, `make:observer`, `make:query-filter` (daravel_teorion),
 `make:provider`, `make:command` and `make:test`. Each one writes the file
 from a template and adds it to the matching registry in `bootstrap/`.
+
+Models can live in folders. `make:model Billing/Invoice` writes
+`lib/app/models/billing/invoice.dart`, as Laravel writes
+`app/Models/Billing/Invoice.php`, and `make:model Payment
+--path=lib/app/billing/models` writes into the models folder of a module. Every
+`models` folder under `lib/app` counts: `model:sync` syncs the models of each
+and imports a typed id from another folder relative to the file, the registry
+check of `dartisan lint` wants each model in `bootstrap/models.dart` by its
+path, and `string_column_name` reads their columns. The other generators find a
+model wherever it is (`make:policy InvoicePolicy --model=Invoice`). A job in the
+`jobs` folder of a module (`lib/app/billing/jobs`) is checked against
+`bootstrap/jobs.dart` the same way. Folder names are matched as written, case
+included (`lib/app/Models` is not a models folder), and `--path` must stay inside
+the project: a `..` that leads out is refused. A class name is one model in the
+whole project, since the registry and the barrel import every model: `make:model`
+refuses a class another models folder declares, and `model:sync` and the
+registry check report two files that declare one. A project's own stubs import
+the model with `import '{{ modelImport }}';`; a stub with `{{ modelFile }}`
+after `app/models/` also gets a clean path to a model of a module.
 
 ## AI coding agents (MCP)
 

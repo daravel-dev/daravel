@@ -3,6 +3,8 @@
 /// where a project can customise them (project stubs win).
 library;
 
+import 'package:path/path.dart' as p;
+
 /// Renders [template], replacing every `{{ key }}` from [values].
 /// Unknown placeholders are left untouched so mistakes stay visible.
 String renderStub(String template, Map<String, String> values) =>
@@ -13,6 +15,26 @@ String renderStub(String template, Map<String, String> values) =>
         return values[key] ?? match.group(0)!;
       },
     );
+
+/// [source] with the `.` and `..` parts of its `import` and `export`
+/// paths resolved: a stub published before 1.30 writes
+/// `package:app/app/models/{{ modelFile }}.dart`, which for a model of a
+/// module (`../billing/models/invoice`) becomes
+/// `package:app/app/billing/models/invoice.dart` (#480).
+String cleanImportPaths(String source) => source.replaceAllMapped(
+  RegExp(r'''^((?:import|export)\s+)(['"])([^'"]*)\2''', multiLine: true),
+  (match) {
+    final uri = match[3]!;
+    if (!RegExp(r'(^|/)\.\.?/').hasMatch(uri)) {
+      return match[0]!;
+    }
+    final colon = uri.startsWith('package:') ? 'package:'.length : 0;
+    final path = uri.substring(colon);
+    // A relative path keeps the `..` that lead out of its folder.
+    final clean = p.posix.normalize(path);
+    return '${match[1]}${match[2]}${uri.substring(0, colon)}$clean${match[2]}';
+  },
+);
 
 /// Stub name → template.
 const Map<String, String> builtInStubs = <String, String>{
@@ -184,7 +206,7 @@ final class {{ class }} extends Seeder {
 
 const String _factory = r'''
 import 'package:daravel/daravel.dart';
-import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
+import '{{ modelImport }}';
 
 /// Factory for [{{ model }}].
 ModelFactory<{{ model }}> {{ function }}({Faker? faker}) => ModelFactory(
@@ -233,7 +255,7 @@ final class {{ class }} implements ResourceController {
 
 const String _controllerModelApi = r'''
 import 'package:daravel/daravel.dart';
-import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
+import '{{ modelImport }}';
 
 /// Register with `router.apiResource('{{ resource }}', {{ class }}())`.
 final class {{ class }} implements ResourceController {
@@ -418,7 +440,7 @@ final class {{ class }} extends Policy<Object> {
 const String _queryFilter = r'''
 import 'package:daravel/daravel.dart';
 import 'package:daravel_teorion/daravel_teorion.dart';
-import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
+import '{{ modelImport }}';
 
 /// What clients may filter, load and sort {{ model }} by
 /// (`{{ model }}.definition.query().filterAndPaginate(request)`).
@@ -438,7 +460,7 @@ final class {{ class }} extends QueryFilter<{{ model }}> {
 
 const String _policyModel = r'''
 import 'package:daravel/daravel.dart';
-import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
+import '{{ modelImport }}';
 
 final class {{ class }} extends Policy<{{ model }}> {
   const {{ class }}();
@@ -503,7 +525,7 @@ final class {{ class }} extends JsonResource<Map<String, Object?>> {
 
 const String _resourceModel = r'''
 import 'package:daravel/daravel.dart';
-import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
+import '{{ modelImport }}';
 
 final class {{ class }} extends JsonResource<{{ model }}> {
   {{ class }}(super.resource);
@@ -584,7 +606,7 @@ final class {{ class }} extends Notification {
 
 const String _observer = r'''
 import 'package:daravel/daravel.dart';
-import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
+import '{{ modelImport }}';
 
 /// Attach with `observers: [const {{ class }}()]` in {{ model }}.definition.
 final class {{ class }} extends ModelObserver<{{ model }}> {
