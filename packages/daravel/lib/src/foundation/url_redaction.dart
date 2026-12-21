@@ -410,79 +410,65 @@ List<(int, int)> _urlStarts(String text) {
 /// next one. A `scheme://` that starts exactly where a URL's authority
 /// starts (`redis://se://PASS@h`) is that URL's user info, not a URL of
 /// its own: the URL is read on past it. [_LoneUser.password] applies to
-/// the URL at [start] only. [_LoneUser.authority] applies to every URL in
-/// free-form text. One pass over [text].
+/// the URL at [start] only. [_LoneUser.authority] applies to every URL of
+/// free-form text before its first `?` or `#`. One pass over [text].
 String _maskPasswords(
   String text,
   int start,
   List<(int, int)> starts, {
   _LoneUser loneUser = .keep,
-}) => _applySpans(text, _allPasswordSpans(text, start, starts, loneUser));
-
-/// The spans [_maskPasswords] masks, in text order: each URL contributes
-/// its user info then its path.
-///
-/// With [cutAtPairs], a URL that starts after the first `?` or `#` (one
-/// nested in a query) is read only up to the first `&` or `;` after its
-/// authority starts, as if that began the next pair.
-List<(int, int)> _allPasswordSpans(
-  String text,
-  int start,
-  List<(int, int)> starts,
-  _LoneUser loneUser, {
-  bool cutAtPairs = false,
 }) {
-  final spans = <(int, int)>[];
-  final query = cutAtPairs ? _queryOrFragment(text, start) : -1;
-  var authority = start;
-  void maskUntil(int limit) {
-    var end = limit;
-    if (query >= 0 && authority > query) {
-      for (var i = authority; i < limit; i++) {
-        final c = text.codeUnitAt(i);
-        if (c == 0x26 || c == 0x3b) {
-          end = i;
-          break;
-        }
+  // The URLs: where each authority starts; each is read up to the scheme
+  // of the next one that does not start at its own authority.
+  var query = -1;
+  if (loneUser == .authority) {
+    for (var i = start; i < text.length; i++) {
+      final c = text.codeUnitAt(i);
+      if (c == 0x3f || c == 0x23) {
+        query = i;
+        break;
       }
     }
-    _passwordSpans(
-      text,
-      authority,
-      end,
-      spans,
-      loneUser: authority != start && loneUser == .password ? .keep : loneUser,
-    );
   }
-
-  for (final (schemeStart, next) in starts) {
-    if (next <= start || schemeStart == authority) {
+  final authorities = <int>[start];
+  final limits = <int>[];
+  for (final (schemeStart, authority) in starts) {
+    if (authority <= start) {
       continue;
     }
-    maskUntil(schemeStart);
-    authority = next;
+    if (schemeStart == authorities.last) {
+      continue; // user info of the URL before
+    }
+    limits.add(schemeStart);
+    authorities.add(authority);
   }
-  maskUntil(text.length);
-  return spans;
-}
-
-/// [text] with every span of [spans] (sorted by start; overlapping and
-/// adjacent ones merged) replaced by `***`.
-String _applySpans(String text, List<(int, int)> spans) =>
-    _replaceSpans(text, [for (final (from, to) in spans) (from, to, '***')]);
-
-/// [text] with each span of [spans] (sorted by start) replaced by its
-/// text; spans that overlap or touch are merged and take the text of the
-/// first of them.
-String _replaceSpans(String text, List<(int, int, String)> spans) {
+  limits.add(text.length);
+  final spans = <(int, int)>[];
+  for (var i = 0; i < authorities.length; i++) {
+    _passwordSpans(
+      text,
+      authorities[i],
+      limits[i],
+      spans,
+      loneUser: switch (loneUser) {
+        .password when i > 0 => .keep,
+        // A URL nested in a query or fragment keeps a lone user: there an
+        // `&` or `;` may end its user info or begin the next pair, and
+        // reading it either way has shown secrets (#997).
+        .authority when query >= 0 && authorities[i] > query => .keep,
+        _ => loneUser,
+      },
+    );
+  }
   if (spans.isEmpty) {
     return text;
   }
+  spans.sort((a, b) => a.$1.compareTo(b.$1));
   final out = StringBuffer();
   var copied = 0;
   var i = 0;
   while (i < spans.length) {
-    final (from, _, replacement) = spans[i];
+    final from = spans[i].$1;
     var to = spans[i].$2;
     for (i++; i < spans.length && spans[i].$1 <= to; i++) {
       if (spans[i].$2 > to) {
@@ -491,64 +477,24 @@ String _replaceSpans(String text, List<(int, int, String)> spans) {
     }
     out
       ..write(text.substring(copied, from))
-      ..write(replacement);
+      ..write('***');
     copied = to;
   }
   out.write(text.substring(copied));
   return out.toString();
 }
 
-/// The spans of [text] whose sensitive pair values [_maskPairs] masks,
-/// for the pairs after the first `?` or `#` from [from], with what
-/// replaces each: `***` for the value, or the decoded `name=***` for a
-/// pair whose `=` shows only decoded (`token%3Dvalue`).
-List<(int, int, String)> _pairSpans(String text, int from, List<String> names) {
-  final spans = <(int, int, String)>[];
-  final first = _queryOrFragment(text, from);
-  if (first < 0) {
-    return spans;
-  }
-  var pairStart = first + 1;
-  for (var i = first + 1; i <= text.length; i++) {
-    final c = i < text.length ? text.codeUnitAt(i) : -1;
-    if (c == -1 || c == 0x3f || c == 0x26 || c == 0x3b || c == 0x23) {
-      final pair = text.substring(pairStart, i);
-      final (masked, sensitive) = _maskPair(pair, names);
-      if (sensitive) {
-        // A sensitive value runs on to the next `&` or `#` ([_maskPairs]).
-        while (i < text.length &&
-            text.codeUnitAt(i) != 0x26 &&
-            text.codeUnitAt(i) != 0x23) {
-          i++;
-        }
-        final equals = pair.indexOf('=');
-        spans.add(
-          equals < 0
-              ? (pairStart, i, masked)
-              : (pairStart + equals + 1, i, '***'),
-        );
-      }
-      pairStart = i + 1;
-    }
-  }
-  return spans;
-}
-
-/// The first `?` or `#` from [start], or -1.
-int _queryOrFragment(String text, int start) {
-  for (var i = start; i < text.length; i++) {
-    final c = text.codeUnitAt(i);
-    if (c == 0x3f || c == 0x23) {
-      return i;
-    }
-  }
-  return -1;
-}
-
 /// [masked] with the value of every sensitive pair after its first `?` or
 /// `#` replaced by `***` ([redactUrl]).
 String _maskPairs(String masked, List<String> names) {
-  final first = _queryOrFragment(masked, 0);
+  var first = -1;
+  for (var i = 0; i < masked.length; i++) {
+    final c = masked.codeUnitAt(i);
+    if (c == 0x3f || c == 0x23) {
+      first = i;
+      break;
+    }
+  }
   if (first < 0) {
     return masked;
   }
@@ -582,6 +528,8 @@ String _maskPairs(String masked, List<String> names) {
 
 /// Masks every URL in free-form [text] as [redactUrl] does, also masking
 /// user info without a colon. It may be a password (`redis://secret@host`).
+/// A URL nested in a query or fragment keeps such user info, as
+/// [redactUrl] does: there an `&` or `;` may end it or begin the next pair.
 ///
 /// The text is cut into tokens at whitespace, `"`, braces and angle
 /// brackets. `'`, `(` and `)` are valid raw in user info and query values
@@ -590,10 +538,8 @@ String _maskPairs(String masked, List<String> names) {
 /// (`(…?token=***`). In a token, every `scheme://` starts a URL whatever
 /// comes before it (`a=pgsql://…;b=redis://…`, `…|…`, a URL nested in a
 /// query): its password is masked as [redactUrlPassword] does, within that
-/// URL, which ends at the next `scheme://`. The pairs of the token after
-/// its first `?` or `#` are masked as in [redactUrl], read in the token as
-/// written, so a user info that runs across a pair
-/// (`?next=https://b&password=u@s`) masks it without hiding its name. Text
+/// URL, which ends where the next `scheme://` starts. Then the pairs of the
+/// token after its first `?` or `#` are masked as in [redactUrl]. Text
 /// before the first URL stays, and so does every URL without credentials.
 /// One pass per token.
 /// Percent-encoded nested URLs, matrix parameters before a query, and text
@@ -620,25 +566,16 @@ String _redactTextToken(String token, List<String> names) {
   if (starts.isEmpty) {
     return token;
   }
-  // Text before the first URL stays; every span lies after it. A `&` or
-  // `;` in a URL nested in a query is either in its user info
-  // (`u:pa;ss@b`) or starts the next pair (`b&token=u@s`): the token is
-  // read both ways, and what either masks is masked, along with the
-  // sensitive pairs, all found in the token as written.
+  // Text before the first URL stays; every span lies after it.
   final first = starts.first.$1;
-  final spans = [
-    for (final cut in [false, true])
-      for (final (from, to) in _allPasswordSpans(
-        token,
-        starts.first.$2,
-        starts,
-        .authority,
-        cutAtPairs: cut,
-      ))
-        (from, to, '***'),
-    ..._pairSpans(token, first, names),
-  ]..sort((a, b) => a.$1.compareTo(b.$1));
-  return _replaceSpans(token, spans);
+  final masked = _maskPasswords(
+    token,
+    starts.first.$2,
+    starts,
+    loneUser: .authority,
+  );
+  return '${token.substring(0, first)}'
+      '${_maskPairs(masked.substring(first), names)}';
 }
 
 bool _isLetter(int c) => (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7a;
