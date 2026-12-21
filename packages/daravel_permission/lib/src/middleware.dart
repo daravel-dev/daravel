@@ -1,6 +1,7 @@
 import 'package:daravel/daravel.dart';
 
 import 'exceptions.dart';
+import 'gate_team.dart';
 import 'has_roles.dart';
 import 'registrar.dart';
 
@@ -14,6 +15,14 @@ import 'registrar.dart';
   ],
   guard: params.length > 1 && params[1].isNotEmpty ? params[1] : null,
 );
+
+/// The team as a middleware is entered: the whole decision is made in it,
+/// so a team set while the user is resolved, or while the gate is asked,
+/// changes none of it. Null without teams.
+Object? _entryTeam() {
+  final registrar = PermissionRegistrar.current;
+  return registrar.teams ? registrar.getPermissionsTeamId() : null;
+}
 
 Future<HasRoles> _user(String? guard) async {
   final user = await Auth.user<Authenticatable>(guard: guard);
@@ -36,8 +45,9 @@ final class RoleMiddleware implements Middleware {
 
   @override
   Future<Response> handle(Request request, Next next) async {
+    final team = _entryTeam();
     final user = await _user(_params.guard);
-    if (!await user.hasAnyRole(_params.names)) {
+    if (!await user.hasAnyRole(_params.names, team: team)) {
       throw UnauthorizedException.forRoles(
         _params.names,
         display: PermissionRegistrar.current.config.displayRoleInException,
@@ -58,9 +68,10 @@ final class PermissionMiddleware implements Middleware {
 
   @override
   Future<Response> handle(Request request, Next next) async {
+    final team = _entryTeam();
     final user = await _user(_params.guard);
     final gate = App.make<AuthorizationGate>().forUser(user as Authenticatable);
-    if (!await gate.any(_params.names)) {
+    if (!await withGateTeam(team, () => gate.any(_params.names))) {
       throw UnauthorizedException.forPermissions(
         _params.names,
         display:
@@ -81,10 +92,11 @@ final class RoleOrPermissionMiddleware implements Middleware {
 
   @override
   Future<Response> handle(Request request, Next next) async {
+    final team = _entryTeam();
     final user = await _user(_params.guard);
     final gate = App.make<AuthorizationGate>().forUser(user as Authenticatable);
-    if (!await gate.any(_params.names) &&
-        !await user.hasAnyRole(_params.names)) {
+    if (!await withGateTeam(team, () => gate.any(_params.names)) &&
+        !await user.hasAnyRole(_params.names, team: team)) {
       final config = PermissionRegistrar.current.config;
       throw UnauthorizedException.forRolesOrPermissions(
         _params.names,
