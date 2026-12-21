@@ -95,6 +95,39 @@ void main() {
     expect(rows.first['n'], 1, reason: 'the failed attempts rolled back');
   });
 
+  test(
+    'a retryable error in a commit listener never re-runs the body',
+    () async {
+      var runs = 0;
+      var rolledBack = 0;
+      var committed = 0;
+      var thrown = false;
+      final stop = db.listenTransactions((event) {
+        if (event is DbTransactionCommitted && !thrown) {
+          thrown = true;
+          throw StateError('deadlock');
+        }
+      });
+      addTearDown(stop);
+      await expectLater(
+        db.transaction(attempts: 3, () async {
+          runs++;
+          await db.statement("INSERT INTO items VALUES ('row')");
+          db.afterRollback(() => rolledBack++);
+          await db.afterCommit(() => committed++);
+        }),
+        throwsA(
+          isA<StateError>().having((e) => e.message, 'message', 'deadlock'),
+        ),
+      );
+      expect(runs, 1, reason: 'it committed; a retry would commit again');
+      final rows = await db.select('SELECT COUNT(*) AS n FROM items');
+      expect(rows.first['n'], 1);
+      expect(rolledBack, 0, reason: 'nothing rolled back');
+      expect(committed, 1, reason: 'the commit still runs its callbacks');
+    },
+  );
+
   test('a retryable error in a callback never re-runs the body', () async {
     var runs = 0;
     await expectLater(

@@ -30,6 +30,9 @@ ctor PulseRecorder.new(maxGroups:) optional int = 50
 ctor PulseRecorder.new(worker:) optional String?
 ctor PulseSnapshot.new generative
 ctor PulseStorage.new generative
+ctor PulseTransactionEndedException.new generative
+ctor PulseTransactionEndedException.new(0) required List<String>
+ctor PulseTransactionEndedException.new(1) required Object
 ctor QueryTally.new generative
 lib daravel_pulse.dart CreatePulseTables
 lib daravel_pulse.dart DatabasePulseStorage
@@ -40,6 +43,7 @@ lib daravel_pulse.dart PulseMiddleware
 lib daravel_pulse.dart PulseRecorder
 lib daravel_pulse.dart PulseSnapshot
 lib daravel_pulse.dart PulseStorage
+lib daravel_pulse.dart PulseTransactionEndedException
 lib daravel_pulse.dart QueryTally
 member CreatePulseTables.connection field final String?
 member CreatePulseTables.down method -> Future<void>
@@ -159,6 +163,9 @@ member PulseStorage.reports abstract method -> Future<List<Map<String, Object?>>
 member PulseStorage.reports(from:) required DateTime
 member PulseStorage.store abstract method -> Future<bool>
 member PulseStorage.store(0) required Map<String, Object?>
+member PulseTransactionEndedException.cause field final Object
+member PulseTransactionEndedException.connections field final List<String>
+member PulseTransactionEndedException.toString method -> String
 member QueryTally.add method -> void
 member QueryTally.add(0) required String
 member QueryTally.add(1) required Duration
@@ -180,4 +187,5 @@ type PulseMiddleware final class implements Middleware
 type PulseRecorder final class
 type PulseSnapshot abstract final class
 type PulseStorage abstract interface class
+type PulseTransactionEndedException final class implements TransactionFailure
 type QueryTally final class
