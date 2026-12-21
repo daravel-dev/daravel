@@ -524,6 +524,16 @@ harus bisa di-encode ke JSON, seperti data job, dan nilai tersembunyi
 disimpan di payload job (tabel `jobs`), jadi jangan taruh secret sungguhan
 di sana.
 
+Request, job yang di-queue, tugas terjadwal, dan command masing-masing
+punya context sendiri. Kode di luarnya (saat boot, tugas `runDetached`,
+timer yang dimulai saat boot) berbagi satu context untuk isolate itu:
+context ini tidak pernah dikosongkan, entri yang terlihat masuk ke setiap
+catatan log yang dibuat di luarnya, dan ikut terbawa oleh setiap job yang
+di-dispatch dari sana. Tambahkan ke dalamnya hanya hal yang menggambarkan
+seluruh proses, dan `forget` key yang Anda tambahkan untuk satu pekerjaan:
+loop yang menambahkan key baru setiap kali membuatnya terus membesar
+selama isolate hidup.
+
 ## Penjadwalan
 
 `routes/console.dart` mendeklarasikan jadwal:

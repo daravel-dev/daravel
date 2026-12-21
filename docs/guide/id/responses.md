@@ -324,7 +324,7 @@ void webRoutes(Router router) {
   `<body hx-headers='{"X-CSRF-TOKEN": "..."}'>`.
 
 ## Caching dan kompresi
-<!-- sha256:fe6d58eb48f2 -->
+<!-- sha256:ced5344579e1 -->
 
 Middleware `cache.headers` dari Laravel memasang `Cache-Control`, `ETag`,
 dan `Last-Modified` pada respons `GET`/`HEAD` yang sukses, dan menjawab
@@ -352,7 +352,16 @@ hanya dipakai tanpa header itu.
 `CompressResponseMiddleware` meng-gzip body minimal 1 KB bertipe teks, JSON,
 XML, SVG, atau JavaScript untuk client yang mengirim `Accept-Encoding: gzip`
 (JSON biasanya menyusut 70–90%), memasang `Vary: Accept-Encoding`, dan
-mengubah `ETag` kuat menjadi lemah. Stream dibiarkan. Di belakang proxy yang
+mengubah `ETag` kuat menjadi lemah. Stream dibiarkan. Body 1 MiB atau
+lebih (`offloadAbove`) dikompresi di isolate worker `Concurrency`, sehingga
+request lain di isolate itu tidak menunggunya (sekitar 6 ms per MB pada
+level default); `offloadAbove: null` membuat setiap body tetap di event
+loop. Saat pool tidak bisa menjalankannya (dimatikan, kehilangan worker,
+atau menolak karena `Concurrency.maxQueue` dibatasi), body dikompresi di
+event loop. Dengan antrean default yang tidak dibatasi, body besar
+menunggu worker yang kosong. Pool setiap isolate menjalankan sampai
+`Concurrency.maxWorkers` worker, sehingga `serve --isolates=N` bisa
+menjalankan N kali sebanyak itu. Di belakang proxy yang
 sudah mengompresi (`encode` di Caddy, `gzip` di nginx), jangan pakai
 middleware ini.
 

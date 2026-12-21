@@ -1451,8 +1451,15 @@ untuk masing-masing pada tabel bersama.
   worker menjalankan pengecekan readiness paling banyak satu kali pada saat
   yang sama dan menjawab probe
   dalam satu detik berikutnya dari hasil itu, sehingga probe yang sering
-  hanya memakan satu kali pengecekan per detik, bukan satu per probe. Tanpa
-  `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
+  hanya memakan satu kali pengecekan per detik, bukan satu per probe.
+  Pengecekan yang melewati timeout 2 detiknya gagal, tetapi tetap berjalan
+  (`SELECT 1` memegang koneksi pool-nya sampai timeout database itu
+  sendiri), dan tidak dimulai lagi sampai selesai, atau paling lama 30 kali
+  timeout dan sedikitnya satu menit (`HealthChecker.abandonAfter`):
+  database yang berhenti menjawab memegang satu koneksi di setiap worker,
+  bukan satu lagi per probe, dan pengecekan yang tidak pernah selesai
+  dimulai lagi setelah itu alih-alih membuat readiness gagal sampai server
+  di-restart. Tanpa `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
   yang gagal (host, connection string): itu masuk ke log.
 - Jalankan `queue:work` dan `schedule:work` sebagai proses terpisah.
 - Beberapa replika: `APP_CLUSTERED=true`, dengan `CACHE_STORE`,

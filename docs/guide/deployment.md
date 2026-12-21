@@ -1358,7 +1358,13 @@ request fails. Keep a different `CACHE_PREFIX` for each on a shared table.
 - Health endpoints: `/up` (liveness) and `/up/ready` (readiness). Each
   worker runs the readiness checks once at a time and answers the probes of
   the next second from that result, so frequent probes cost one run per
-  second, not one per probe. Without `APP_DEBUG` the `/up/ready` body leaves
+  second, not one per probe. A check that passes its 2 s timeout fails,
+  but goes on (a `SELECT 1` holds its pool connection until the database's
+  own timeout), and is not started again until it ends, or for at most 30
+  timeouts and at least a minute (`HealthChecker.abandonAfter`): a
+  database that stops answering holds one connection of each worker, not
+  one more per probe, and a check that never ends is started again then
+  instead of failing readiness until the server restarts. Without `APP_DEBUG` the `/up/ready` body leaves
   out what a failing check said (a host, a connection string): it goes to
   the log.
 - Run `queue:work` and `schedule:work` as separate processes.

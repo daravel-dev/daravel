@@ -1985,8 +1985,12 @@ final class Application {
         .whenComplete(() => _readinessRun = null);
   }
 
-  /// The configured readiness checks.
-  HealthChecker get healthChecker => HealthChecker(<HealthCheck>[
+  /// The configured readiness checks, one checker for the application's
+  /// life: it remembers a check that timed out and still runs, and does
+  /// not start it again until it ends (#165).
+  HealthChecker get healthChecker => _healthChecker;
+
+  late final HealthChecker _healthChecker = HealthChecker(<HealthCheck>[
     if (_builder._defaultHealthChecks) ...[
       DatabaseHealthCheck(() => container.make<DatabaseManager>()),
       CacheHealthCheck(() => container.make<CacheManager>()),

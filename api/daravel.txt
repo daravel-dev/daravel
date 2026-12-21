@@ -421,6 +421,7 @@ ctor CompiledQuery.new(1) required List<Object?>
 ctor CompressResponseMiddleware.new const generative
 ctor CompressResponseMiddleware.new(level:) optional int = 6
 ctor CompressResponseMiddleware.new(minLength:) optional int = 1024
+ctor CompressResponseMiddleware.new(offloadAbove:) optional int? = 1 << 20
 ctor Concurrency.new generative
 ctor ConditionalRule.new const generative
 ctor ConditionalRule.new(0) required String
@@ -929,6 +930,7 @@ ctor Headers.new(0) optional Map<String, Object>?
 ctor HealthCheck.new generative
 ctor HealthChecker.new generative
 ctor HealthChecker.new(0) required List<HealthCheck>
+ctor HealthChecker.new(abandonAfter:) optional Duration?
 ctor HealthChecker.new(timeout:) optional Duration = const Duration(seconds: 2)
 ctor HealthResult.failed const generative
 ctor HealthResult.failed(0) required String?
@@ -6001,6 +6003,7 @@ member CompressResponseMiddleware.handle(0) required Request
 member CompressResponseMiddleware.handle(1) required Future<Response> Function(Request)
 member CompressResponseMiddleware.level field final int
 member CompressResponseMiddleware.minLength field final int
+member CompressResponseMiddleware.offloadAbove field final int?
 member Concurrency.defer static method -> Future<void>
 member Concurrency.defer(0) required List<FutureOr<void> Function()>
 member Concurrency.fake static method <R> -> Future<R>
@@ -8028,7 +8031,10 @@ member Headers.toSingleValueMap method -> Map<String, String>
 member Headers.toString method -> String
 member HealthCheck.check abstract method -> Future<HealthResult>
 member HealthCheck.name abstract getter -> String
+member HealthChecker.abandonAfter field final Duration
 member HealthChecker.checks field final List<HealthCheck>
+member HealthChecker.defaultAbandonAfter static method -> Duration
+member HealthChecker.defaultAbandonAfter(0) required Duration
 member HealthChecker.run method -> Future<({Map<String, Object?> body, bool healthy})>
 member HealthChecker.timeout field final Duration
 member HealthResult.error field final String?
