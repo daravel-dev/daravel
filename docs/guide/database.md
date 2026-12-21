@@ -477,7 +477,7 @@ databases.
   the commit.
 - **Values.** `0`/`1` become booleans on PostgreSQL, JSON documents from
   PostgreSQL become text, and dates become Laravel's `Y-m-d H:i:s` on SQLite
-  and MySQL.
+  and MySQL, so a fraction of a second is not copied there.
 - **Generated columns.** The target computes its own generated columns,
   and the copy writes nothing into them; when the source's column of that
   name is a plain one, a note says it was not copied. A generated column
@@ -644,6 +644,51 @@ the child rows first, or write that test with `test` and
 `migrateFresh()` (Laravel's `DatabaseMigrations`), which wraps no
 transaction.
 
+### Generated columns
+
+`virtualAs` and `storedAs` make a column generated, as in Laravel: the
+database computes it from an expression, and refuses a value for it.
+
+```dart
+await schema.table('conversations', (table) {
+  table
+      .tinyInteger('active_flag')
+      .nullable()
+      .virtualAs("CASE WHEN status IN ('open', 'pending') THEN 1 END");
+  table.unique(['tenant_id', 'contact_id', 'active_flag']);
+});
+```
+
+| Database | `virtualAs` | `storedAs` |
+| --- | --- | --- |
+| MySQL, MariaDB | `GENERATED ALWAYS AS (...) VIRTUAL` | `GENERATED ALWAYS AS (...) STORED` |
+| PostgreSQL | Refused with an `UnsupportedError`, as Laravel has no virtual column there (PostgreSQL has them from version 18 only) | `GENERATED ALWAYS AS (...) STORED` |
+| SQLite | `GENERATED ALWAYS AS (...) VIRTUAL` | `GENERATED ALWAYS AS (...) STORED` |
+
+- The expression is SQL written into the statement as it is. Write it in
+  SQL that every database the migration runs on reads (MySQL's
+  `char_length` is `length` on SQLite), and never build it from input.
+- A generated column takes no default: `defaultTo`, `defaultRaw` and
+  `useCurrent` with it give an `ArgumentError`.
+- MariaDB refuses `NULL` and `NOT NULL` on a generated column. On MySQL
+  and MariaDB a nullable one gets no null clause, as Laravel writes it.
+  One that is not nullable is `NOT NULL` on MySQL, and Daravel refuses it
+  on MariaDB with an `UnsupportedError`: give it `nullable()`.
+- In `Schema.table`, SQLite adds a virtual column with `ALTER TABLE` and
+  rebuilds the table for a stored one, which `ALTER TABLE` cannot add to
+  a table with rows. With `change()`, MySQL and MariaDB write `MODIFY`,
+  SQLite rebuilds the table and computes the column again, and PostgreSQL
+  refuses it with an `UnsupportedError`: drop the column and add it
+  again.
+- A model does not know which columns are generated. `dartisan model:sync`
+  gives a generated column a getter only and leaves it out of
+  `createWith` and `fillWith`. A map that carries one, such as
+  `create(other.toMap())`, still writes it, and the database refuses the
+  write (MariaDB without a strict `sql_mode` ignores it with a warning).
+  Leave such columns out of the map.
+- `dartisan db:table` names a generated column in its `Key` column
+  (`virtual generated` or `stored generated`).
+
 ### Reading the schema
 
 `Schema.hasTable`, `Schema.hasColumn` and `Schema.getColumns` (and
@@ -675,8 +720,8 @@ rows are copied without it. A column renamed in the same change is renamed
 in the expressions too, as `ALTER TABLE ... RENAME COLUMN` does. Dropping
 a column that an expression uses fails, as `ALTER TABLE ... DROP COLUMN`
 does: drop the generated column in the same change, or first. A generated
-column changed with `change()` becomes a plain column and keeps the values
-it had. A generated column whose expression Daravel cannot read from the
+column changed with `change()` and no `virtualAs` or `storedAs` becomes a
+plain column and keeps the values it had. A generated column whose expression Daravel cannot read from the
 `CREATE TABLE` statement is left out of the rebuilt table, as every
 generated column was before 1.29.0.
 
@@ -1454,6 +1499,69 @@ rewrite them once per column:
 UPDATE attempts SET submitted_at = strftime('%Y-%m-%d %H:%M:%S', submitted_at)
 WHERE submitted_at LIKE '____-__-__T%';
 ```
+
+### Fractions of a second
+
+Date columns keep whole seconds unless asked, as in Laravel. `precision:`
+on `dateTime`, `timestamp` and `time`, and on `timestamps`, keeps up to six
+digits of a second. `softDeletes` takes it after the column name,
+`softDeletes('deleted_at', 3)`, since Dart has no named parameter after an
+optional positional one.
+
+```dart
+await schema.create('jobs', (table) {
+  table.id();
+  table.timestamp('next_run_at', precision: 3).nullable();
+  table.timestamps(precision: 3);
+});
+```
+
+| Database | `precision: 3` | With `useCurrent()` |
+| --- | --- | --- |
+| PostgreSQL | `TIMESTAMP(3) WITHOUT TIME ZONE`, `TIME(3) WITHOUT TIME ZONE` | `DEFAULT CURRENT_TIMESTAMP` |
+| MySQL, MariaDB | `DATETIME(3)`, `TIMESTAMP(3)`, `TIME(3)` | `DEFAULT CURRENT_TIMESTAMP(3)`: the default must have the column's precision |
+| SQLite | Ignored: `DATETIME` and `TIME` hold the text written | `DEFAULT CURRENT_TIMESTAMP` |
+
+The default stays `precision: 0`: `TIMESTAMP(0) WITHOUT TIME ZONE` on
+PostgreSQL, `TIMESTAMP` on MySQL. `precision: null` leaves the database's
+own default, 6 digits on PostgreSQL and 0 on MySQL. A precision outside 0
+to 6 is an `ArgumentError`.
+
+A model writes its dates in whole seconds. `dateFormat` (Laravel's
+`$dateFormat`), a PHP `date()` format, changes that:
+
+```dart
+static final ModelDefinition<Job> definition = ModelDefinition<Job>(
+  table: 'jobs',
+  factory: Job.new,
+  dateFormat: 'Y-m-d H:i:s.v', // .u for microseconds
+  casts: {'next_run_at': Cast.dateTime},
+);
+```
+
+- It applies to the attributes cast with `Cast.dateTime`,
+  `Cast.dateTimeFormat` and `Cast.dateTimeIn` (on the wall clock of the
+  zone), and to the timestamps the model and its queries write: saving,
+  `touch`, `increment`, a query's `update` and soft deletes. The pivot
+  timestamps of `belongsToMany` stay in whole seconds.
+- A timestamp the model does not cast is written in the format and stays
+  a `DateTime` on the model, as without `dateFormat`.
+- Reads take any fraction already.
+- Without `dateFormat` nothing changes, so a Laravel app that shares the
+  database keeps reading the format it writes.
+- The drivers bind a `DateTime` in whole seconds on MySQL, MariaDB and
+  SQLite, as above, and whole on PostgreSQL. To write a fraction through
+  the query builder on the first three, bind the text:
+  `formatPhpDate(value, 'Y-m-d H:i:s.v')`.
+
+`Schema.getColumns` reports the precision in `type`: `datetime(3)` on
+MySQL and MariaDB. On PostgreSQL, a time or timestamp column's `type` is
+`format_type` as Laravel reads it, `timestamp(3) without time zone`, where
+it was `timestamp without time zone` before 1.30.0; other types keep
+`data_type`. `dartisan db:table` shows it, and `dartisan model:sync` warns
+about a column that keeps a fraction while the model's `dateFormat` writes
+none (on PostgreSQL a time or timestamp without a precision keeps 6
+digits), and about a `time(p)` column, which no date cast writes.
 
 ## Pagination
 

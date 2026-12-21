@@ -143,8 +143,8 @@ Redis.
 
 On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
 (OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty
-times as fast as the Dart implementation (about 0.1 ms for a token instead
-of 2 ms). Where the library is missing (a slim container image may not have
+times as fast as the Dart implementation (about 0.05 ms to sign a token and
+0.1 ms to verify one, instead of 2 ms). Where the library is missing (a slim container image may not have
 it), on other systems, or with `DARAVEL_NATIVE_CRYPT=false`, the Dart
 implementation signs and verifies.
 

@@ -145,7 +145,8 @@ final class TieredStore
         TouchableCacheStore,
         WindowCounterStore,
         RateCounterStore,
-        TaggableCacheStore {
+        TaggableCacheStore,
+        LockRefreshingCacheStore {
   /// Redis behind a per-isolate copy invalidated through Redis.
   TieredStore(
     this.values, {
@@ -350,6 +351,10 @@ final class TieredStore
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) =>
       shared.acquireLock(name, owner, ttl);
+
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) =>
+      shared.refreshLock(name, owner, ttl);
 
   @override
   Future<bool> releaseLock(String name, String owner) =>

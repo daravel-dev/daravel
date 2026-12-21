@@ -234,6 +234,59 @@ final class Session {}
         "import 'assessment.dart';\n\nfinal class Session {}\n",
       );
     });
+    test('files in folders and modules: imported relative to the file, '
+        'seen through their package uri or the barrel too (#480)', () {
+      const invoice = {'../billing/models/invoice.dart': 'InvoiceId'};
+      // From lib/app/models/session.dart to a module's model.
+      expect(addModelImports('final class Session {}\n', invoice).added, [
+        '../billing/models/invoice.dart',
+      ]);
+      // From a module's model to lib/app/models/user.dart and to a model
+      // of the same module.
+      final fromPayment = addModelImports('final class Payment {}\n', {
+        'user.dart': 'UserId',
+        ...invoice,
+      }, from: '../billing/models/payment.dart');
+      expect(fromPayment.added, ['../../models/user.dart', 'invoice.dart']);
+      // From a subfolder of lib/app/models.
+      expect(
+        addModelImports(
+          'final class Line {}\n',
+          invoice,
+          from: 'billing/line.dart',
+        ).added,
+        ['../../billing/models/invoice.dart'],
+      );
+      for (final import in [
+        "import 'invoice.dart';",
+        "import './invoice.dart';",
+        "import '../models/invoice.dart';",
+        "import 'package:app/app/billing/models/invoice.dart';",
+        "import '../../models/models.dart';",
+        "import 'package:app/app/models/models.dart';",
+      ]) {
+        final source = "$import\n\nfinal class Payment {}\n";
+        expect(
+          addModelImports(
+            source,
+            invoice,
+            from: '../billing/models/payment.dart',
+            barrel: "export '../billing/models/invoice.dart';\n",
+          ).source,
+          source,
+          reason: import,
+        );
+      }
+      // The same file name in another module is another file.
+      expect(
+        addModelImports(
+          "import 'package:app/app/shop/models/invoice.dart';\n",
+          invoice,
+          from: '../billing/models/payment.dart',
+        ).added,
+        ['invoice.dart'],
+      );
+    });
   });
 
   test('untypeStatics: the generated finders take Object again', () {

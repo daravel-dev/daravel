@@ -244,6 +244,67 @@ nested load reads (`posts.id` above), and the foreign keys a root
 `BelongsToMany` and the intermediate key of a `HasManyThrough` stay
 selected, and their columns are qualified, so `id` is never ambiguous.
 
+### A limit per parent
+
+A `limit` or `offset` inside an eager-load constraint applies to each
+parent, as a limit does in Laravel 11: the example above loads the five
+latest comments of every post, not five comments in total. (Laravel applies
+an `offset` without a limit to the whole batch; Daravel applies it to each
+parent too.) The related rows of each parent
+are numbered with `ROW_NUMBER() OVER (PARTITION BY ...)` once the related
+model's global scopes are applied, in the constraint's order, and each
+parent keeps the rows past its offset up to its limit. Ties go by the
+related model's primary key in the direction of the last order, ascending
+when there is none or the last one is raw (`orderByRaw`); a grouped
+constraint (`groupBy`) has no tiebreak. The number never reaches the
+models: not their attributes, `toJson()` or dirty state.
+
+```dart
+// The second and third latest comments of every post.
+await Post.query().with_({
+  'comments': (q) => q.latest().offset(1).limit(2),
+}).get();
+```
+
+This holds for every relation that loads many parents at once: `HasMany`,
+`HasOne` (with `ofMany` too), `BelongsToMany` with its pivot,
+`HasManyThrough`, `HasOneThrough`, `MorphMany`, `MorphOne`, `MorphToMany`
+and `MorphedByMany`. Daravel also applies it to `BelongsTo` and `MorphTo`,
+where Laravel applies the limit to the whole batch: their parents have at
+most one model each, so `offset(1)` leaves them empty. A query that is not
+an eager load, such as `post.relatedQuery('comments').limit(5)`, keeps its
+plain `LIMIT`.
+
+The rows are numbered over what the constraint selects, so an order by an
+alias of the selection (`selectRaw('points * 10 AS weight')`, or
+`points * 10 weight` without `AS`, or a `withCount` column) ranks the value
+the model receives, computed once. A bare column name is read from the
+related table: order by a pivot or intermediate column by its qualified
+name (`role_user.created_at`). An order the selection does not hold (a
+column left out of it, `orderByRaw`) is selected too, under a name starting
+with `__daravel_`, and dropped from the rows. A raw order may name an alias
+on its own (`orderByRaw('score DESC')`), as PostgreSQL allows; one that uses
+an alias inside an expression (`score * 2`) is refused, since the alias
+cannot be read where the expression is selected. Daravel reserves that
+prefix: a constraint with a limit that selects such a name is refused.
+
+A `DISTINCT` constraint is made distinct first, so it orders only by what
+it selects, by column or by alias (`role_user.created_at` reads the
+`pivot_created_at` it selects); any other order, such as a raw
+expression, is refused. It breaks ties by the primary key only when it selects the key,
+under any alias: without it, tied rows of a parent come in no set order.
+The columns the relation matches its rows on (the parent key, the pivot and
+intermediate keys) are selected again after the related model's global
+scopes run, even when a scope replaces the selection. A union or a row lock
+in a constraint with a limit is refused with an `UnsupportedError`.
+
+It needs window functions: PostgreSQL, MySQL 8.0.2, MariaDB 10.2 or SQLite
+3.25 and later. On an older server the eager load throws an
+`UnsupportedError` before the query runs, instead of returning some of
+the rows. The server version is read once per database driver, so a
+failover to an older server behind the same driver is not checked again;
+a load inside a transaction reads it on the transaction's connection.
+
 ### Nested existence queries
 
 `whereHas`, `orWhereHas`, `has`, `whereDoesntHave`, `orWhereDoesntHave`,
@@ -557,6 +618,40 @@ listed types, where Laravel reads the distinct types from the table.
   its name, in any case except on PostgreSQL, with the model's table or as
   a JSON path into it), throws; other SQL that reaches it, such as
   SQLite's `rowid`, is not seen.
+- A global scope limits which rows a bulk write of a model query touches
+  (`update`, `increment`, `decrement`, `delete`, `forceDelete`, `restore`),
+  not what it writes, and a bulk write fires no model events, as in
+  Laravel: `Post.query().where('id', id).update({'tenant_id': other})`
+  would move a row the tenant sees to another tenant. `bulkWriteGuards:`
+  on the definition see each bulk write first (`write.kind`, the read-only
+  `write.values` with the `updated_at` the model adds, `write.query`) and
+  refuse it by throwing, in which case nothing is written:
+
+  ```dart
+  bulkWriteGuards: [
+    (write) {
+      if (write.writes('tenant_id')) {
+        throw StateError('tenant_id cannot be changed in bulk');
+      }
+    },
+  ],
+  ```
+
+  `write.kind` is `delete` for a soft delete (its values are the
+  timestamps) and for a hard one (no values). `write.query` is the query
+  as it was called: `forceDelete` also reaches soft deleted rows and
+  `restore` only those, whatever its trash filter says. `write.writes(column)`
+  reads a key as the database does: trimmed, with or without its table,
+  without case (on PostgreSQL too, where a quoted `Tenant_ID` is another
+  column, so the guard refuses rather than misses it), and a JSON path
+  names the column it is in (`meta->a.tenant_id` writes `meta`). A guard
+  runs in the caller's transaction, and one that throws there rolls it
+  back with the rest. `withoutGlobalScopes()` does not turn the guards
+  off, and a relation's query (`user.relatedQuery<Post>('posts')`) runs
+  them too. Writes of a model instance (`save`, `update`,
+  `model.increment`) are for observers, and `DB.table(...)` and the query
+  builder under a model query (`query.builder.update(...)`) are not model
+  queries: none of them runs the guards. Laravel has no equivalent.
 
 ## Laravel equivalents
 
