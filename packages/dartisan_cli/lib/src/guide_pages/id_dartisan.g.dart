@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:1405f0bf56f1 -->
+    r'''<!-- source: dartisan.md sha256:ccf3800b79c8 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -138,7 +138,7 @@ sebelum pindah ke versi minor baru.
 
 ## Generator
 
-`make:model [-m -f -s -c -p -r --api --all]`, `make:migration`,
+`make:model [-m -f -s -c -p -r --api --all --path]`, `make:migration`,
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
@@ -146,6 +146,28 @@ sebelum pindah ke versi minor baru.
 `make:provider`, `make:command`, dan
 `make:test`. Masing-masing menulis file dari template dan menambahkannya ke
 registry yang sesuai di `bootstrap/`.
+
+Model bisa disimpan di dalam folder. `make:model Billing/Invoice` menulis
+`lib/app/models/billing/invoice.dart`, seperti Laravel menulis
+`app/Models/Billing/Invoice.php`, dan `make:model Payment
+--path=lib/app/billing/models` menulis ke folder models milik sebuah modul.
+Setiap folder `models` di bawah `lib/app` ikut dihitung: `model:sync`
+menyinkronkan model di masing-masing folder dan meng-import typed id dari folder
+lain secara relatif terhadap file-nya, pemeriksaan registry `dartisan lint`
+meminta setiap model ada di `bootstrap/models.dart` berdasarkan path-nya, dan
+`string_column_name` membaca kolomnya. Generator lain menemukan model di mana
+pun letaknya (`make:policy InvoicePolicy --model=Invoice`). Job di folder `jobs`
+milik sebuah modul (`lib/app/billing/jobs`) diperiksa terhadap
+`bootstrap/jobs.dart` dengan cara yang sama. Nama folder dicocokkan persis
+seperti tertulis, termasuk huruf besar-kecilnya (`lib/app/Models` bukan folder
+models), dan `--path` harus tetap di dalam proyek: `..` yang mengarah ke luar
+ditolak. Satu nama class adalah satu model di seluruh proyek, karena registry
+dan barrel meng-import setiap model: `make:model` menolak class yang sudah
+dideklarasikan folder models lain, serta `model:sync` dan pemeriksaan registry
+melaporkan dua file yang mendeklarasikan class yang sama. Stub milik proyek
+meng-import model dengan `import '{{ modelImport }}';`; stub dengan
+`{{ modelFile }}` setelah `app/models/` juga mendapat path yang bersih ke model
+milik sebuah modul.
 
 ## Agen AI coding (MCP)
 

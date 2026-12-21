@@ -44,13 +44,7 @@ final class TinkerCommand extends Command<int> {
       );
     }
     final paths = ProjectPaths.locate(root);
-    final models = Directory(p.join(paths.root, 'lib', 'app', 'models'));
-    final imports = [
-      if (models.existsSync())
-        for (final file in models.listSync().whereType<File>())
-          if (file.path.endsWith('.dart'))
-            'package:${paths.packageName}/app/models/${p.basename(file.path)}',
-    ]..sort();
+    final imports = tinkerImports(paths);
     final script =
         File(p.join(paths.root, '.dart_tool', 'daravel', 'tinker.dart'))
           ..parent.createSync(recursive: true)
@@ -64,6 +58,14 @@ final class TinkerCommand extends Command<int> {
     return process.exitCode;
   }
 }
+
+/// The model files `tinker` imports: those of every models folder under
+/// `lib/app`, a module's too (#480), as `package:` URIs, sorted.
+List<String> tinkerImports(ProjectPaths paths) => [
+  for (final file in paths.modelFiles())
+    'package:${paths.packageName}/'
+        '${p.relative(file.path, from: p.join(paths.root, 'lib')).replaceAll(r'\', '/')}',
+]..sort();
 
 /// The program `tinker` runs for [expression], importing [imports].
 String renderTinkerScript(List<String> imports, String expression) {

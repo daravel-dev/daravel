@@ -5,7 +5,6 @@
 library;
 
 import 'dart:async';
-import 'dart:collection' show UnmodifiableMapView;
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
@@ -43,6 +42,7 @@ import 'src/mcp_server.dart';
 import 'src/pub_commands.dart';
 import 'src/redis_install.dart';
 import 'src/request_sync.dart';
+import 'src/runner_environment.dart';
 
 export 'src/database_commands.dart';
 export 'src/dev_server.dart';
@@ -113,6 +113,9 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
        _console = console,
        _nudges = nudges,
        super('dartisan', 'Daravel command-line interface.') {
+    if (_environment case final given?) {
+      giveRunnerEnvironment(this, given);
+    }
     argParser.addFlag(
       'version',
       abbr: 'V',
@@ -234,7 +237,7 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
       stdout.writeln('Daravel Framework $daravelVersion');
       return 0;
     }
-    if (environment[mcpRunCommandVariable] == '1') {
+    if (runnerEnvironment(this)[mcpRunCommandVariable] == '1') {
       final refusal = await _mcpRefusal(topLevelResults);
       if (refusal != null) {
         stderr.writeln(refusal);
@@ -249,15 +252,6 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   final List<CommandFactory> _commandFactories;
   final Console? _console;
   final Nudges Function(Console console)? _nudges;
-
-  /// Where the runner reads [mcpRunCommandVariable] and `DARAVEL_DEBUG`
-  /// ([execute]) and `mcp:serve` reads [mcpBuildLockVariable]: a read-only
-  /// view of the environment given to the constructor, else the process's
-  /// own. Other settings come from the process's environment.
-  Map<String, String> get environment => switch (_environment) {
-    final given? => UnmodifiableMapView(given),
-    null => Platform.environment,
-  };
 
   /// Started by `run_command`: why this command is refused under the
   /// configuration this process boots, or null. Only a command the server
@@ -360,7 +354,7 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
         error,
         stackTrace,
         args,
-        environment: environment,
+        environment: runnerEnvironment(this),
       );
       if (report == null) {
         rethrow;

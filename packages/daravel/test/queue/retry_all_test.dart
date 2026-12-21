@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../database/support/test_databases.dart';
+
 /// Always fails: retried on the `sync` queue, it fails again at once and
 /// gets a new `failed_jobs` row.
 final class Doomed extends Job {
@@ -152,6 +154,9 @@ void main() {
     group(name, () {
       late Application app;
       late Directory base;
+      // The job tables, held from setUp to the end of tearDown: other test
+      // files recreate them on the shared PostgreSQL database (#808).
+      Future<void> Function() release = () async {};
 
       setUp(() async {
         // A base path of its own: with the database queue the lock of a
@@ -172,6 +177,11 @@ void main() {
             .create();
         await app.boot();
         await app.run(() async {
+          release = await holdTables(DB.manager, const [
+            'jobs',
+            'job_batches',
+            'failed_jobs',
+          ]);
           final schema = await Schema.builder();
           for (final table in ['jobs', 'job_batches', 'failed_jobs']) {
             await schema.dropIfExists(table);
@@ -187,6 +197,8 @@ void main() {
             await schema.dropIfExists(table);
           }
         });
+        await release();
+        release = () async {};
         await app.shutdown();
         try {
           base.deleteSync(recursive: true);
