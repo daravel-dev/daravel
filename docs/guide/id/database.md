@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:25ece5d24664 -->
+<!-- source: database.md sha256:5b0f9cf078f9 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -1243,20 +1243,28 @@ MySQL, sama seperti Laravel; SQLite membuatnya.
 
 ## Kolom biner
 
+Kolom biner menyimpan byte dan dibaca sebagai `Uint8List`, sama seperti PDO di
+Laravel mengembalikannya: `binary()` (`BLOB`, `BYTEA`), dan di MySQL serta MariaDB
+juga `BINARY(n)` dan `VARBINARY(n)`, misalnya UUID yang disimpan dalam 16 byte.
 Bind byte sebagai `Uint8List`: ia menjadi `BLOB` atau `BYTEA` di semua driver.
 Di PostgreSQL itu berlaku di mana pun dalam query, juga di tempat yang tidak
-punya kolom untuk memberi tahu server tipenya, seperti `length(?)`. Kolom
-`binary` terbaca kembali sebagai `Uint8List`.
+punya kolom untuk memberi tahu server tipenya, seperti `length(?)`.
 
 ```dart
 final id = Uint8List.fromList(uuidBytes);
-await DB.table('devices').insert({'public_id': id});
-await DB.table('devices').where('public_id', id).first();
+await DB.table('devices').insert({'uuid': id});
+final row = await DB.table('devices').where('uuid', id).first();
+final bytes = row!['uuid']! as Uint8List;
 ```
 
-Jangan mengandalkan `List<int>` biasa sebagai byte. Di PostgreSQL ia menjadi
-array, sesuai kebutuhan kolom `int[]` atau `= ANY(?)`. Jika di-bind ke kolom
-`bytea`, yang tersimpan adalah teks `{1,2,200}`. Salin dulu byte dari list
+Ekspresi dalam character set biner MySQL juga dibaca sebagai byte
+(`UUID_TO_BIN()`, `UNHEX()`, `CAST(... AS BINARY)`); pilih teks sebagai gantinya
+dengan `BIN_TO_UUID(uuid)`, `HEX(uuid)` atau `CAST(col AS CHAR)`.
+
+Hanya `Uint8List` yang berupa byte. `List<int>` biasa adalah list: di MySQL dan
+MariaDB ia dikirim sebagai teks JSON, sama seperti list lain. Di PostgreSQL ia
+menjadi array, sesuai kebutuhan kolom `int[]` atau `= ANY(?)`; jika di-bind ke
+kolom `bytea`, yang tersimpan adalah teks `{1,2,200}`. Salin dulu byte dari list
 dengan `Uint8List.fromList`.
 
 ## Tabel tanpa sequence

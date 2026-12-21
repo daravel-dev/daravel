@@ -636,22 +636,33 @@ void main() {
       });
     }
 
-    test('binary and varbinary are decoded as UTF-8 text', () async {
-      // Documented behavior: BINARY/VARBINARY come back as String (UTF-8
-      // decoded); bytes that are not UTF-8 need a BLOB column or HEX().
+    test('binary and varbinary keep every byte value (#522)', () async {
+      // BINARY/VARBINARY come back as Uint8List, as BLOB does: upstream
+      // decoded them as UTF-8 and lost every byte that is not.
       final vb = await roundTrip('varbinary(20)',
           literals: ["'abc'", "'ção'"], params: ['xyz', utf8.encode('ü')]);
-      expectTyped(vb, ['abc', 'ção', 'xyz', 'ü']);
+      expectTyped(vb, [
+        utf8.encode('abc'),
+        utf8.encode('ção'),
+        utf8.encode('xyz'),
+        utf8.encode('ü'),
+      ]);
+      for (final r in vb) {
+        expect(r.textRaw, isA<Uint8List>());
+        expect(r.binaryRaw, isA<Uint8List>());
+      }
       final b = await roundTrip('binary(4)', literals: ["'ab'"]);
-      expectTyped(b, ['ab\u0000\u0000']);
+      expectTyped(b, [
+        [0x61, 0x62, 0, 0]
+      ]);
 
       await conn.execute('drop table if exists $_table');
       await conn.execute('create table $_table (id int, v varbinary(8))');
-      await conn.execute('insert into $_table values (1, ?)', [
-        Uint8List.fromList([0, 255, 128])
-      ]);
-      final hex = await conn.execute('select hex(v) as h from $_table');
-      expect(hex.rows.single.colAt(0), '00FF80');
+      final notUtf8 = Uint8List.fromList([0, 255, 128]);
+      await conn.execute('insert into $_table values (1, ?)', [notUtf8]);
+      final read = await conn.execute('select hex(v) as h, v from $_table');
+      expect(read.rows.single.colAt(0), '00FF80');
+      expect(read.rows.single.colAt(1), notUtf8);
     });
 
     test('large blob (4 MB)', () async {
