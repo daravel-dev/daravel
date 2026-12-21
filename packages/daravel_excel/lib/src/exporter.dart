@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'cells.dart';
 import 'concerns.dart';
 import 'csv.dart';
+import 'styles.dart';
 import 'xlsx_writer.dart';
 
 /// The file types Daravel Excel writes and reads.
@@ -74,9 +75,19 @@ Stream<List<int>> exportStream(Object export, ExcelType type) {
 Stream<List<int>> _produce(Object export, ExcelType type) async* {
   final sheets = export is WithMultipleSheets ? export.sheets() : [export];
   if (type == ExcelType.xlsx) {
+    // Every sheet's styles and merges are read and checked first, so a bad
+    // key fails before the first byte rather than in the middle of a file.
+    final layouts = [
+      for (final sheet in sheets)
+        (
+          parseStyles(sheet is WithStyles ? sheet.styles() : const {}),
+          parseMerges(sheet is WithMergeCells ? sheet.mergeCells() : const []),
+        ),
+    ];
     final writer = XlsxWriter();
-    for (final sheet in sheets) {
-      writer.startSheet(
+    for (final (i, sheet) in sheets.indexed) {
+      startParsedSheet(
+        writer,
         sheet is WithTitle ? sheet.title() : 'Worksheet',
         formats: sheet is WithColumnFormatting
             ? _byColumn(sheet.columnFormats())
@@ -84,6 +95,8 @@ Stream<List<int>> _produce(Object export, ExcelType type) async* {
         widths: sheet is WithColumnWidths
             ? _byColumn(sheet.columnWidths())
             : const {},
+        rules: layouts[i].$1,
+        merges: layouts[i].$2,
       );
       var n = 0;
       await for (final row in sheetRows(sheet)) {

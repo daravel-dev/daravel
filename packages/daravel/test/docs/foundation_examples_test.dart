@@ -132,6 +132,8 @@ void globalMiddleware(MiddlewareRegistry middleware) {
   middleware.use([
     TrustProxiesMiddleware(
       proxies: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+      // What nginx sets with the usual proxy_set_header lines.
+      headers: {ForwardedHeader.forwardedFor, ForwardedHeader.forwardedProto},
     ),
   ]);
   // #endregion security-trust-proxies

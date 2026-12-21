@@ -96,6 +96,63 @@ void main() {
       );
       expect(split.all('x-two'), ['1', '2']);
     });
+
+    test('a name with no value is left out, as dart:io leaves it', () {
+      final headers = Headers.fromHttpHeaders(
+        _FakeHeaders({
+          'access-control-request-method': [],
+          'X-Empty': [],
+          'x-kept': ['1'],
+        }),
+      );
+      expect(headers.has('access-control-request-method'), isFalse);
+      expect(headers.first('access-control-request-method'), isNull);
+      expect(headers.has('x-empty'), isFalse);
+      expect(headers.names, ['x-kept']);
+      // An empty entry beside one with values adds nothing.
+      final split = Headers.fromHttpHeaders(
+        _FakeHeaders({
+          'X-Two': [],
+          'x-two': ['2'],
+        }),
+      );
+      expect(split.all('x-two'), ['2']);
+    });
+  });
+
+  group('RadixTree.lookup with a predicate of its own', () {
+    test('the predicate gets a copy: one it keeps and clears later, or '
+        'changes, does not touch the match', () {
+      final tree = RadixTree<String>()
+        ..insert('/a/{x}', 'x')
+        ..insert('/a/{y}', 'y');
+      final kept = <Map<String, String>>[];
+      final match = tree.lookup(
+        '/a/1',
+        accept: (value, params) {
+          kept.add(params);
+          if (value == 'x') {
+            params['x'] = 'changed';
+            return false;
+          }
+          params['extra'] = 'added';
+          return true;
+        },
+      )!;
+      expect(match.value, 'y');
+      expect(match.params, {'y': '1'});
+      for (final params in kept) {
+        params.clear();
+      }
+      expect(match.params, {'y': '1'});
+      expect(kept, hasLength(2));
+      expect(identical(kept.first, kept.last), isFalse);
+    });
+
+    test('without a predicate the match is the same', () {
+      final tree = RadixTree<String>()..insert('/a/{x}', 'x');
+      expect(tree.lookup('/a/1')!.params, {'x': '1'});
+    });
   });
 
   group('route parameters', () {
