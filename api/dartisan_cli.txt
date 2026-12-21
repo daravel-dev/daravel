@@ -305,17 +305,9 @@ ctor ScheduleListCommand.new(0) required Application Function()
 ctor ScheduleRunCommand.new generative
 ctor ScheduleRunCommand.new(0) required Application Function()
 ctor ScheduleRunCommand.new(1) required DartisanRunner
-ctor ScheduleRunCommand.new(cleanup:) optional Duration = scheduleCleanup
-ctor ScheduleRunCommand.new(drain:) optional Duration = Scheduler.defaultDrain
-ctor ScheduleRunCommand.new(exitProcess:) optional void Function(int) = exit
-ctor ScheduleRunCommand.new(watchSignals:) optional Future<void> Function() Function(void Function()) = watchStopSignals
 ctor ScheduleWorkCommand.new generative
 ctor ScheduleWorkCommand.new(0) required Application Function()
 ctor ScheduleWorkCommand.new(1) required DartisanRunner
-ctor ScheduleWorkCommand.new(cleanup:) optional Duration = scheduleCleanup
-ctor ScheduleWorkCommand.new(drain:) optional Duration = Scheduler.defaultDrain
-ctor ScheduleWorkCommand.new(exitProcess:) optional void Function(int) = exit
-ctor ScheduleWorkCommand.new(watchSignals:) optional Future<void> Function() Function(void Function()) = watchStopSignals
 ctor SchemaDiff.new generative
 ctor SchemaDiff.new(cleanupTimeout:) optional Duration = const Duration(seconds: 30)
 ctor SchemaDiff.new(migrate:) optional Future<void> Function()?
@@ -1456,22 +1448,14 @@ member ScheduleInterruptCommand.run method -> Future<int>
 member ScheduleListCommand.description getter -> String
 member ScheduleListCommand.name getter -> String
 member ScheduleListCommand.run method -> Future<int>
-member ScheduleRunCommand.cleanup field final Duration
 member ScheduleRunCommand.dartisan field final DartisanRunner
 member ScheduleRunCommand.description getter -> String
-member ScheduleRunCommand.drain field final Duration
-member ScheduleRunCommand.exitProcess field final void Function(int)
 member ScheduleRunCommand.name getter -> String
 member ScheduleRunCommand.run method -> Future<int>
-member ScheduleRunCommand.watchSignals field final Future<void> Function() Function(void Function())
-member ScheduleWorkCommand.cleanup field final Duration
 member ScheduleWorkCommand.dartisan field final DartisanRunner
 member ScheduleWorkCommand.description getter -> String
-member ScheduleWorkCommand.drain field final Duration
-member ScheduleWorkCommand.exitProcess field final void Function(int)
 member ScheduleWorkCommand.name getter -> String
 member ScheduleWorkCommand.run method -> Future<int>
-member ScheduleWorkCommand.watchSignals field final Future<void> Function() Function(void Function())
 member SchemaDiff.cleanupTimeout field final Duration
 member SchemaDiff.migrate field final Future<void> Function()?
 member SchemaDiff.migrations field final List<Migration>

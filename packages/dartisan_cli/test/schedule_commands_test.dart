@@ -201,6 +201,7 @@ void main() {
     Future<int> scheduleRun(
       void Function(Schedule schedule) tasks, {
       void Function(ApplicationBuilder builder)? configure,
+      String command = 'schedule:run',
     }) {
       exited = Completer<int>();
       Application factory() {
@@ -215,28 +216,44 @@ void main() {
         return builder.create();
       }
 
+      Future<void> Function() watchSignals(void Function() stop) {
+        signal = stop;
+        return () async {};
+      }
+
+      void exitProcess(int code) {
+        if (!exited.isCompleted) {
+          exited.complete(code);
+        }
+      }
+
+      const drain = Duration(milliseconds: 50);
+      const cleanup = Duration(milliseconds: 200);
       final runner = CommandRunner<int>('dartisan', 'test')
         ..addCommand(
-          ScheduleRunCommand(
+          ScheduleRunCommand.withHooks(
             factory,
             DartisanRunner(factory),
-            watchSignals: (stop) {
-              signal = stop;
-              return () async {};
-            },
-            drain: const Duration(milliseconds: 50),
-            cleanup: const Duration(milliseconds: 200),
-            exitProcess: (code) {
-              if (!exited.isCompleted) {
-                exited.complete(code);
-              }
-            },
+            watchSignals: watchSignals,
+            drain: drain,
+            cleanup: cleanup,
+            exitProcess: exitProcess,
+          ),
+        )
+        ..addCommand(
+          ScheduleWorkCommand.withHooks(
+            factory,
+            DartisanRunner(factory),
+            watchSignals: watchSignals,
+            drain: drain,
+            cleanup: cleanup,
+            exitProcess: exitProcess,
           ),
         );
       // ignore: close_sinks (stdout of the zone, never opened)
       final out = _Capture();
       return IOOverrides.runZoned(
-        () async => await runner.run(['schedule:run']) ?? 0,
+        () async => await runner.run([command]) ?? 0,
         getCurrentDirectory: () => root,
         stdout: () => out,
         stderr: () => out,
@@ -274,6 +291,27 @@ void main() {
       expect(await exited.future.timeout(bound), 1);
     });
 
+    test('schedule:work: a foreground task that never returns', () async {
+      freezeClock();
+      final started = Completer<void>();
+      final code = scheduleRun(command: 'schedule:work', (schedule) {
+        schedule
+            .call(() {
+              if (!started.isCompleted) {
+                started.complete();
+              }
+              return Completer<void>().future;
+            })
+            .everySecond()
+            .withoutOverlapping()
+            .named('stalled');
+      });
+      await started.future.timeout(bound);
+      signal();
+      expect(await code.timeout(const Duration(seconds: 3)), 0);
+      expect(await exited.future.timeout(bound), 0);
+    });
+
     test('a filter that never answers', () async {
       freezeClock();
       final started = Completer<void>();
@@ -294,6 +332,36 @@ void main() {
       expect(await code.timeout(const Duration(seconds: 3)), 1);
       expect(await exited.future.timeout(bound), 1);
     });
+
+    test(
+      'schedule:work: a shutdown that never ends after the drain gave up',
+      () async {
+        freezeClock();
+        final started = Completer<void>();
+        unawaited(
+          scheduleRun(
+            command: 'schedule:work',
+            (schedule) {
+              schedule
+                  .call(() {
+                    if (!started.isCompleted) {
+                      started.complete();
+                    }
+                    return Completer<void>().future;
+                  })
+                  .everySecond()
+                  .withoutOverlapping()
+                  .named('stalled');
+            },
+            configure: (builder) =>
+                builder.withShutdown((_) => Completer<void>().future),
+          ),
+        );
+        await started.future.timeout(bound);
+        signal();
+        expect(await exited.future.timeout(const Duration(seconds: 3)), 0);
+      },
+    );
 
     test('a shutdown that never ends after the drain gave up', () async {
       final started = Completer<void>();
