@@ -173,15 +173,17 @@ bool _shouldDecodeLengthEncodedColumnAsText(
 ) {
   final colType = colDef.type.intVal;
   switch (colType) {
-    case mysqlColumnTypeString:
-    case mysqlColumnTypeVarString:
-    case mysqlColumnTypeVarChar:
     case mysqlColumnTypeEnum:
     case mysqlColumnTypeSet:
     case mysqlColumnTypeJson:
     case mysqlColumnTypeDecimal:
     case mysqlColumnTypeNewDecimal:
       return true;
+    // BINARY(n) and VARBINARY(n) are STRING and VAR_STRING in the binary
+    // character set: bytes, as BLOB (#522).
+    case mysqlColumnTypeString:
+    case mysqlColumnTypeVarString:
+    case mysqlColumnTypeVarChar:
     case mysqlColumnTypeLongBlob:
     case mysqlColumnTypeMediumBlob:
     case mysqlColumnTypeBlob:

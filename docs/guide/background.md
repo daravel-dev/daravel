@@ -406,6 +406,10 @@ The timeout starts when a task is handed to the pool, so it also bounds the
 wait for a worker that other callers keep busy. `Concurrency.maxQueue` (no
 limit by default) caps the tasks waiting for a worker; past it a task fails at
 once with a `StateError` instead of queueing.
+Under a cancelled `CancellationToken` (a queued job past its `timeout`, for
+one), a task not yet taken by a worker fails with
+`OperationCancelledException` and never starts; one already running is
+left to finish, and the run reports the first failure as above.
 
 A task runs in another isolate, and this is where it differs from Laravel, whose
 tasks boot the application:

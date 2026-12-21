@@ -15,6 +15,7 @@ import '../query_executor.dart';
 import 'casts.dart';
 import 'keys.dart';
 import 'model_collection.dart';
+import 'column_names.dart';
 import 'model_definition.dart';
 import 'model_query.dart';
 import 'observer.dart';
@@ -723,12 +724,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         ? a == b
         : a.toLowerCase() == b.toLowerCase();
     bool namesKey(String name) {
-      var target = name.trim();
-      final arrow = target.indexOf('->');
-      if (arrow >= 0) {
-        target = target.substring(0, arrow).trim();
-      }
-      final parts = [for (final part in target.split('.')) part.trim()];
+      final parts = columnNameParts(name);
       final table = [
         for (final part in definition.table.split('.')) part.trim(),
       ];
