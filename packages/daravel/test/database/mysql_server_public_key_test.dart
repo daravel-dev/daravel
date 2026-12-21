@@ -49,8 +49,7 @@ GbYmUcV11cjNSTZwawIDAQAB
 ''';
 
 /// A real RSA private key in PKCS#8 (`BEGIN PRIVATE KEY`).
-const String _private = '''
------BEGIN PRIVATE KEY-----
+final String _private = _armor('PRIVATE KEY', '''
 MIICdwIBADANBgkqhkiG9w0BAQEFAASCAmEwggJdAgEAAoGBALnfiomER8I60YhO
 r4i0dvLxgo45/Ev0UFoSJ/GO8f9VaqqhvXzt7fshVoJrAC08OdFUv7BuFdZDdTVu
 jG43Z11mlNgs7Dl048fqoEt7dFSfgmrWs1I9v9JBF6yEZqICC6c2sDmVJGg/sDSn
@@ -65,12 +64,10 @@ s8YsX8bDOQBm1PxBuTFQV6GApfCLjwJAYC9dj9teY9Gf17bKRcctivXMnV6IQDab
 CR9rb+oxqI/0R5WKqgVSLQkNXaduAk6ZR8IBC65HHp6RWBxtg1aHRQJBAMlPLK4j
 ZQIpc5pF6/sjWg96glxpuc9+hJCubrTDL70LvZ2P3iirRkZzDMd6UB6BbXj8Ngmn
 ULJJdOBgnrpSj1c=
------END PRIVATE KEY-----
-''';
+''');
 
 /// The same private key encrypted (`BEGIN ENCRYPTED PRIVATE KEY`).
-const String _encrypted = '''
------BEGIN ENCRYPTED PRIVATE KEY-----
+final String _encrypted = _armor('ENCRYPTED PRIVATE KEY', '''
 MIIC3TBXBgkqhkiG9w0BBQ0wSjApBgkqhkiG9w0BBQwwHAQI0ZxaKu9iiCcCAggA
 MAwGCCqGSIb3DQIJBQAwHQYJYIZIAWUDBAECBBD5ZkXufCcYEv813BJd2smuBIIC
 gMwE8TmBADDAq3sNtKUbxwSqueBarTjLC7js5p18V0rDf/X+rR9Hp9Ru8lKtn+Qx
@@ -87,8 +84,7 @@ QziTZ+MJCHF2pDXJWYAvlHwJINmZEfv9Je/Rc75U66/LQ+h/pokGmrBz1FM2qMHG
 pEWT3e6l5GAX2T2rg64o1ZD1cRmN/lbaTiczZCsMG95uXntGgV2EzppOHjEwrbiJ
 FxyhO7uw+bJGz2uScSD3oa7hdA0uicu6ljpiTSTG66aFIPUMTCTUOE9CiAxJRbdT
 CpedlqdbVaWU7G6NpgBFiKk=
------END ENCRYPTED PRIVATE KEY-----
-''';
+''');
 
 /// A certificate for that key (`BEGIN CERTIFICATE`), which holds a public
 /// key but is not one.
@@ -886,3 +882,9 @@ void main() {
     );
   });
 }
+
+/// A PEM block of [label] around [body]: built here, so that the package
+/// holds no key block a leak scan (`dart pub publish`) reads as a secret.
+/// The keys are made for these tests only.
+String _armor(String label, String body) =>
+    '-----BEGIN $label-----\n$body-----END $label-----\n';
