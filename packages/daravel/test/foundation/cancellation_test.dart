@@ -135,6 +135,47 @@ void main() {
       expect(calls, ['a', 'late']);
     });
 
+    test('a listener that removes itself, one called before it or one '
+        'after it while cancel runs: the others are called once, the one '
+        'after it is not', () {
+      final token = CancellationToken();
+      final calls = <String>[];
+      late final CancellationListener first;
+      late final CancellationListener self;
+      late final CancellationListener after;
+      first = token.onCancel(() => calls.add('first'));
+      self = token.onCancel(() {
+        calls.add('self');
+        self.remove();
+        first.remove();
+        after.remove();
+      });
+      after = token.onCancel(() => calls.add('after'));
+      token.onCancel(() => calls.add('last'));
+      token.cancel();
+      expect(calls, ['first', 'self', 'last']);
+      expect(token.listenerCount, 0);
+    });
+
+    test('a listener that cancels again: none is skipped, none is called '
+        'twice', () {
+      final token = CancellationToken();
+      final calls = <String>[];
+      var completions = 0;
+      unawaited(token.whenCancelled.then((_) => completions++));
+      token
+        ..onCancel(() => calls.add('a'))
+        ..onCancel(() {
+          calls.add('b');
+          token.cancel('again');
+        })
+        ..onCancel(() => calls.add('c'));
+      token.cancel('first');
+      expect(calls, ['a', 'b', 'c']);
+      expect(token.reason, 'first');
+      return pumpEventQueue().then((_) => expect(completions, 1));
+    });
+
     test('the reason is there for a listener', () {
       final token = CancellationToken();
       Object? reason;
