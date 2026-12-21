@@ -841,8 +841,13 @@ final class SchemaDiffCommand extends DaravelCommand {
     // Watch while a snapshot or a temporary database needs cleanup.
     // A signal during creation waits until the cleanup is registered.
     final created = Completer<void>();
+    // The code of a signal that arrived: the run stops before it opens the
+    // scratch database, which the cleanup then removes (Windows cannot
+    // remove an open file).
+    int? signalled;
     if (given == null || to.driver == 'sqlite') {
       unwatch = watchSignals((signal) async {
+        signalled ??= signal == ProcessSignal.sigterm ? 143 : 130;
         await created.future;
         await cleanUp();
         exitProcess(signal == ProcessSignal.sigterm ? 143 : 130);
@@ -916,6 +921,9 @@ final class SchemaDiffCommand extends DaravelCommand {
           return 2;
         }
       }
+      if (signalled case final exit?) {
+        return exit;
+      }
       final scratchDb = scratch = db.forConnection('scratch', scratchConfig);
       final only = (r['tables'] as List<String>).toSet();
       stdout.writeln(
@@ -988,15 +996,15 @@ final class SchemaDiffCommand extends DaravelCommand {
   /// The files SQLite keeps beside a database.
   static const List<String> _sidecars = ['-wal', '-journal', '-shm'];
 
-  /// Reserves a new SQLite file at [path]. Returns its resolved path, which
-  /// the scratch connection opens, and what removes it and its sidecars
-  /// after use.
   /// Called with the path a SQLite scratch file is reserved at, once its
   /// directory is resolved and before the file is made: a test moves a
   /// link there.
   @visibleForTesting
   static void Function(String path)? debugScratchResolved;
 
+  /// Reserves a new SQLite file at [path]. Returns its resolved path, which
+  /// the scratch connection opens, and what removes it and its sidecars
+  /// after use.
   static (String, Future<void> Function()) _reserveScratch(String path) {
     // The directory first: a link on the way that moves later (a release
     // switch) changes nothing, since every step after this one uses the
@@ -1006,11 +1014,13 @@ final class SchemaDiffCommand extends DaravelCommand {
       p.basename(path),
     );
     debugScratchResolved?.call(resolved);
-    for (final suffix in _sidecars) {
+    // The path itself too: on Windows an exclusive creation follows a
+    // dangling link and makes the file it points to.
+    for (final suffix in ['', ..._sidecars]) {
       if (FileSystemEntity.typeSync('$resolved$suffix', followLinks: false) !=
           FileSystemEntityType.notFound) {
         throw FileSystemException(
-          'Existing SQLite sidecar',
+          suffix.isEmpty ? 'Existing file' : 'Existing SQLite sidecar',
           '$resolved$suffix',
         );
       }
@@ -1054,7 +1064,12 @@ final class SchemaDiffCommand extends DaravelCommand {
   /// them).
   static Future<String> _snapshot(String path, Directory dir) async {
     final copy = p.join(dir.path, 'target.sqlite');
-    final source = sqlite3.open(path, mode: OpenMode.readOnly);
+    // By the file a link leads to: SQLite looks for the -wal next to the
+    // path it opens, and on Windows it does not follow the link itself.
+    final source = sqlite3.open(
+      File(path).resolveSymbolicLinksSync(),
+      mode: OpenMode.readOnly,
+    );
     try {
       source.execute('PRAGMA busy_timeout = 5000');
       // Reads the schema, so a file that is no database fails here, and

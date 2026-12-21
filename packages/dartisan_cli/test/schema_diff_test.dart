@@ -729,7 +729,14 @@ void main() {
     late Directory root;
 
     setUp(() {
-      root = Directory.systemTemp.createTempSync('dartisan_schema_diff_cmd');
+      // Resolved, as the command resolves a scratch file's directory: a
+      // Windows 8.3 name (RUNNER~1) or macOS's /var link would otherwise
+      // differ from the paths it reports.
+      root = Directory(
+        Directory.systemTemp
+            .createTempSync('dartisan_schema_diff_cmd')
+            .resolveSymbolicLinksSync(),
+      );
       File(p.join(root.path, 'pubspec.yaml')).writeAsStringSync('name: demo\n');
       Directory(p.join(root.path, 'bootstrap')).createSync();
     });
@@ -941,11 +948,10 @@ void main() {
         final linked = p.join(root.path, 'linked.sqlite');
         Link(linked).createSync(live);
         final hard = p.join(root.path, 'hard.sqlite');
-        expect(
-          (await Process.run('ln', [live, hard])).exitCode,
-          0,
-          reason: 'hard link',
-        );
+        final linking = Platform.isWindows
+            ? await Process.run('cmd', ['/c', 'mklink', '/H', hard, live])
+            : await Process.run('ln', [live, hard]);
+        expect(linking.exitCode, 0, reason: 'hard link: ${linking.stderr}');
         final dangling = p.join(root.path, 'dangling.sqlite');
         Link(dangling).createSync(p.join(root.path, 'nowhere.sqlite'));
         // A journal SQLite would take as the new file's.
@@ -1229,7 +1235,11 @@ void main() {
         );
         expect(await SignalledMigration.exited.future, 130);
         expect(goneAtExit, isTrue);
-        expect(mode, 0x1c0, reason: 'rwx------');
+        if (!Platform.isWindows) {
+          // Windows keeps the user's temporary directory private by its
+          // access list; there is no mode to read.
+          expect(mode, 0x1c0, reason: 'rwx------');
+        }
       },
     );
 
