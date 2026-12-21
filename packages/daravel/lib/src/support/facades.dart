@@ -195,6 +195,20 @@ abstract final class DB {
   /// Whether the current zone is inside a transaction.
   static bool get inTransaction => manager.inTransaction;
 
+  /// Open transaction levels on [connection], including savepoints and
+  /// refreshDatabase's wrapper ([DatabaseManager.transactionLevel]).
+  static int transactionLevel({String? connection}) =>
+      manager.transactionLevel(connection: connection);
+
+  /// [transactionLevel] without refreshDatabase's wrapper
+  /// ([DatabaseManager.applicationTransactionLevel]).
+  static int applicationTransactionLevel({String? connection}) =>
+      manager.applicationTransactionLevel(connection: connection);
+
+  /// Whether an application transaction is open on the default connection,
+  /// excluding refreshDatabase's wrapper.
+  static bool get inApplicationTransaction => manager.inApplicationTransaction;
+
   /// Runs [callback] if the active transaction level rolls back
   /// (`DB::afterRollBack`, [DatabaseManager.afterRollback]); nothing
   /// outside a transaction.

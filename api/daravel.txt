@@ -6339,8 +6339,11 @@ member CustomCast.set method -> Object?
 member CustomCast.set(0) required Object?
 member DB.afterRollback static method -> void
 member DB.afterRollback(0) required FutureOr<void> Function()
+member DB.applicationTransactionLevel static method -> int
+member DB.applicationTransactionLevel(connection:) optional String?
 member DB.connection static method -> Future<DatabaseDriver>
 member DB.connection(0) optional String?
+member DB.inApplicationTransaction static getter -> bool
 member DB.inTransaction static getter -> bool
 member DB.insertGetId static method -> Future<Object?>
 member DB.insertGetId(0) required String
@@ -6368,6 +6371,8 @@ member DB.transaction(0) required Future<T> Function()
 member DB.transaction(attempts:) optional int = 1
 member DB.transaction(connection:) optional String?
 member DB.transaction(timeout:) optional Duration?
+member DB.transactionLevel static method -> int
+member DB.transactionLevel(connection:) optional String?
 member DB.unprepared static method -> Future<bool>
 member DB.unprepared(0) required String
 member DB.whenQueryingForLongerThan static method -> void Function()
@@ -6718,6 +6723,8 @@ member DatabaseManager.afterCommitKey field static const Object
 member DatabaseManager.afterRollback method -> void
 member DatabaseManager.afterRollback(0) required FutureOr<void> Function()
 member DatabaseManager.afterRollbackKey field static const Object
+member DatabaseManager.applicationTransactionLevel method -> int
+member DatabaseManager.applicationTransactionLevel(connection:) optional String?
 member DatabaseManager.baselineKey field static const Object
 member DatabaseManager.captureQueries method <T> -> Future<(T, List<QueryExecuted>)>
 member DatabaseManager.captureQueries(0) required FutureOr<T> Function()
@@ -6739,6 +6746,7 @@ member DatabaseManager.forgetListeners method -> void
 member DatabaseManager.grammarFor method -> QueryGrammar
 member DatabaseManager.grammarFor(0) optional String?
 member DatabaseManager.hasOpenConnections getter -> bool
+member DatabaseManager.inApplicationTransaction getter -> bool
 member DatabaseManager.inTransaction getter -> bool
 member DatabaseManager.inTransactionOn method -> bool
 member DatabaseManager.inTransactionOn(0) optional String?
@@ -6804,6 +6812,8 @@ member DatabaseManager.transaction(connection:) optional String?
 member DatabaseManager.transaction(timeout:) optional Duration?
 member DatabaseManager.transactionDepth getter -> int
 member DatabaseManager.transactionKey field static const Symbol
+member DatabaseManager.transactionLevel method -> int
+member DatabaseManager.transactionLevel(connection:) optional String?
 member DatabaseManager.unprepared method -> Future<void>
 member DatabaseManager.unprepared(0) required String
 member DatabaseManager.unprepared(1) optional String?
