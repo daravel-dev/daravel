@@ -1,4 +1,4 @@
-<!-- source: background.md sha256:aeb2f3a22efd -->
+<!-- source: background.md sha256:7332f0ca1541 -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -438,6 +438,11 @@ waktu menunggu worker yang sedang dipakai pemanggil lain.
 `Concurrency.maxQueue` (default tanpa batas) membatasi jumlah task yang
 menunggu worker; lewat dari itu task langsung gagal dengan `StateError`
 alih-alih mengantre.
+Di bawah `CancellationToken` yang dibatalkan (misalnya job antrean yang
+melewati `timeout`-nya), task yang belum diambil worker gagal dengan
+`OperationCancelledException` dan tidak pernah mulai; task yang sudah
+berjalan dibiarkan selesai, dan run melaporkan kegagalan pertama seperti di
+atas.
 
 Task berjalan di isolate lain, dan di sinilah bedanya dengan Laravel, yang
 mem-boot aplikasi untuk setiap task:
