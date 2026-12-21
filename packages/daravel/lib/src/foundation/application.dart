@@ -40,6 +40,7 @@ import '../storage/storage.dart';
 import '../events/events.dart';
 import '../http/client.dart';
 import '../http/exception_handler.dart';
+import '../http/error_report.dart';
 import '../http/handler_concurrency.dart';
 import '../http/headers.dart';
 import '../http/middleware/body_limits.dart';
@@ -774,38 +775,44 @@ final class Application {
       ..instance<ExceptionHandler>(exceptions)
       ..singleton<DatabaseManager>((c) {
         final dispatcher = c.make<EventDispatcher>();
-        return DatabaseManager(
-          c.make<ConfigRepository>().section<DatabaseConfig>(),
-          logger: c.make<Logger>(),
-          drivers: _builder._databaseDrivers,
-        )..listenTransactions((event) {
-          // `database` may not import `events`, so this is where they meet.
-          final Future<void> sent = switch (event) {
-            DbTransactionBeginning() => dispatcher.dispatch(
-              TransactionBeginning(
-                event.connectionName,
-                depth: event.depth,
-                poolWait: event.poolWait,
-              ),
-            ),
-            DbTransactionCommitted() => dispatcher.dispatch(
-              TransactionCommitted(
-                event.connectionName,
-                depth: event.depth,
-                elapsed: event.elapsed,
-              ),
-            ),
-            DbTransactionRolledBack() => dispatcher.dispatch(
-              TransactionRolledBack(
-                event.connectionName,
-                depth: event.depth,
-                elapsed: event.elapsed,
-                error: event.error,
-              ),
-            ),
-          };
-          unawaited(sent);
-        });
+        final manager =
+            DatabaseManager(
+              c.make<ConfigRepository>().section<DatabaseConfig>(),
+              logger: c.make<Logger>(),
+              drivers: _builder._databaseDrivers,
+            )..listenTransactions((event) {
+              // `database` may not import `events`, so this is where they meet.
+              final Future<void> sent = switch (event) {
+                DbTransactionBeginning() => dispatcher.dispatch(
+                  TransactionBeginning(
+                    event.connectionName,
+                    depth: event.depth,
+                    poolWait: event.poolWait,
+                  ),
+                ),
+                DbTransactionCommitted() => dispatcher.dispatch(
+                  TransactionCommitted(
+                    event.connectionName,
+                    depth: event.depth,
+                    elapsed: event.elapsed,
+                  ),
+                ),
+                DbTransactionRolledBack() => dispatcher.dispatch(
+                  TransactionRolledBack(
+                    event.connectionName,
+                    depth: event.depth,
+                    elapsed: event.elapsed,
+                    error: event.error,
+                  ),
+                ),
+              };
+              unawaited(sent);
+            });
+        if (config.section<AppConfig>().debug) {
+          // The queries of each request, for the APP_DEBUG error page.
+          manager.listen(DebugQueryLog.record);
+        }
+        return manager;
       })
       ..singleton<Migrator>(
         (c) => Migrator(c.make<DatabaseManager>(), _builder._migrations),
