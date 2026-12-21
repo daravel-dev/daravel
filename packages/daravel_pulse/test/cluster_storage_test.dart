@@ -668,6 +668,9 @@ void storageTests({String? databaseUrl}) {
     // Nor before a dashboard read.
     await Pulse.reports(app.container);
     expect(counting.stores, atStop);
+    // That read opened the database again, after the stop: closed, or
+    // Windows keeps the file and the directory cannot be deleted.
+    await app.container.make<DatabaseManager>().closeAll();
   });
 
   test('a dashboard whose storage write hangs still answers', () async {
