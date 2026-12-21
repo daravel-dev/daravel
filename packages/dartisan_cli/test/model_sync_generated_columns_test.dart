@@ -97,6 +97,13 @@ void main() {
       contains('slug: ModelColumn<Label, String>'),
       reason: 'the cols record still names them for queries',
     );
+    expect(
+      source,
+      contains(
+        "static const List<String> generatedColumns = ['slug', 'size'];",
+      ),
+      reason: 'the list for ModelDefinition(generated:) (#904)',
+    );
     expect(await run(['model:sync', '--boot', '--check']), 0);
     expect(model.readAsStringSync(), source, reason: '--check writes nothing');
   });
@@ -133,5 +140,133 @@ void main() {
     );
     expect(warnings.where((w) => w.contains('[size]')), isEmpty);
     expect(warnings.where((w) => w.contains('[name]')), isEmpty);
+  });
+
+  group('the generatedColumns list (#904)', () {
+    const columns = [
+      ColumnInfo(name: 'id', type: 'INTEGER', nullable: false, primary: true),
+      ColumnInfo(name: 'name', type: 'TEXT', nullable: false),
+      ColumnInfo(
+        name: 'slug',
+        type: 'TEXT',
+        nullable: true,
+        generation: ColumnGeneration(type: ColumnGenerationType.virtual),
+      ),
+      ColumnInfo(
+        name: 'size',
+        type: 'INTEGER',
+        nullable: true,
+        generation: ColumnGeneration(type: ColumnGenerationType.stored),
+      ),
+    ];
+    const plain = [
+      ColumnInfo(name: 'id', type: 'INTEGER', nullable: false, primary: true),
+      ColumnInfo(name: 'name', type: 'TEXT', nullable: false),
+    ];
+    const listLine =
+        "  static const List<String> generatedColumns = ['slug', 'size'];";
+    ModelSource withArgument(String argument) => ModelSource.parse(
+      _model.replaceFirst('guarded: [],', 'guarded: [],\n    $argument,'),
+    )!;
+
+    test('a model that does not pass it is told to', () {
+      final plan = planAccessors(ModelSource.parse(_model)!, columns);
+      expect(plan.lines, contains(listLine));
+      expect(
+        plan.warnings,
+        contains(
+          'Columns [slug, size] are generated: pass '
+          '`generated: Label.generatedColumns` to the ModelDefinition of '
+          'Label, so saves leave them out.',
+        ),
+      );
+    });
+
+    test('the list written into the region does not count as passed', () {
+      final first = planAccessors(ModelSource.parse(_model)!, columns);
+      final synced = replaceAccessors(_model, first.lines)!;
+      final again = planAccessors(ModelSource.parse(synced)!, columns);
+      expect(
+        again.warnings.where((w) => w.contains('Label.generatedColumns')),
+        hasLength(1),
+        reason: 'the definition still passes nothing',
+      );
+    });
+
+    test('a model that passes it is not warned', () {
+      for (final argument in [
+        'generated: Label.generatedColumns',
+        'generated: generatedColumns',
+      ]) {
+        final plan = planAccessors(withArgument(argument), columns);
+        expect(plan.lines, contains(listLine));
+        expect(
+          plan.warnings.where((w) => w.contains('generatedColumns')),
+          isEmpty,
+          reason: argument,
+        );
+      }
+    });
+
+    test('a list of its own that differs is reported', () {
+      final plan = planAccessors(withArgument("generated: ['slug']"), columns);
+      expect(
+        plan.warnings,
+        contains(
+          'ModelDefinition(generated:) of Label lists [slug], but the '
+          'generated columns of labels are [slug, size]: pass '
+          '`generated: Label.generatedColumns`.',
+        ),
+      );
+      final same = planAccessors(
+        withArgument("generated: ['SIZE', 'slug']"),
+        columns,
+      );
+      expect(
+        same.warnings.where((w) => w.contains('generated')),
+        isEmpty,
+        reason: 'names compare in any case and order',
+      );
+      final stale = planAccessors(withArgument("generated: ['slug']"), plain);
+      expect(
+        stale.warnings,
+        contains(
+          'ModelDefinition(generated:) of Label lists [slug], but the '
+          'generated columns of labels are []: pass '
+          '`generated: Label.generatedColumns`.',
+        ),
+      );
+    });
+
+    test('without generated columns it is written only for a model that '
+        'uses it, empty', () {
+      expect(
+        planAccessors(
+          ModelSource.parse(_model)!,
+          plain,
+        ).lines.where((line) => line.contains('generatedColumns')),
+        isEmpty,
+      );
+      final used = planAccessors(
+        withArgument('generated: Label.generatedColumns'),
+        plain,
+      );
+      expect(
+        used.lines,
+        contains('  static const List<String> generatedColumns = [];'),
+      );
+      expect(used.warnings, isEmpty);
+    });
+
+    test('a column named like the list gets no accessor', () {
+      final plan = planAccessors(ModelSource.parse(_model)!, const [
+        ...plain,
+        ColumnInfo(name: 'generated_columns', type: 'TEXT', nullable: true),
+      ]);
+      expect(
+        plan.lines.where((line) => line.contains('get generatedColumns')),
+        isEmpty,
+      );
+    });
   });
 }

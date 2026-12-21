@@ -46,6 +46,53 @@ Future<Response?> _redirectInvalid(
   return Response.back(request, previous: session.previousUrl);
 }
 
+/// Laravel's `redirect()->guest()`: when a guest the `auth` middleware
+/// refused is sent to the login page ([guestRedirectFor]), the session
+/// keeps the URL to come back to ([Session.intendedUrl]), and the default
+/// renderer then answers with the redirect (this returns `null`).
+///
+/// The URL is the request's own for a `GET` page, the page htmx is on for
+/// an htmx request that is not a boosted navigation (`HX-Current-URL`),
+/// and otherwise (a `POST`, and `HEAD` as Laravel reads it) the page the
+/// request came from: the `Referer` when it is a URL of this site's origin
+/// ([Request.isSameOrigin]), else the session's previous URL, else `/`. A
+/// URL of another site is never kept, and
+/// [RequestSession.redirectIntended] checks again what it reads.
+Future<Response?> rememberIntendedUrl(
+  AuthenticationException error,
+  Request request,
+) async {
+  final session = Session.current;
+  if (session == null ||
+      guestRedirectFor(request, redirectTo: error.redirectTo) == null) {
+    return null;
+  }
+  session.intendedUrl = _intendedUrl(request, session);
+  return null;
+}
+
+String _intendedUrl(Request request, Session session) {
+  final headers = request.headers;
+  final htmx = headers.first('hx-request') == 'true';
+  final boosted = headers.first('hx-boosted') == 'true';
+  if (htmx && !boosted) {
+    if (_sameSite(request, headers.first('hx-current-url')) case final url?) {
+      return url;
+    }
+  } else if (request.method == 'GET' && request.route != null) {
+    final query = request.uri.query;
+    return query.isEmpty ? request.url : '${request.url}?$query';
+  }
+  return _sameSite(request, headers.first('referer')) ??
+      session.previousUrl ??
+      '/';
+}
+
+/// [url] when it is an absolute URL of [request]'s own origin
+/// ([Request.isSameOrigin]).
+String? _sameSite(Request request, String? url) =>
+    url != null && request.isSameOrigin(url) ? url : null;
+
 /// [input] without uploaded files, at any depth, as Laravel's
 /// `RedirectResponse::removeFilesFromInput`. A list that loses an element
 /// keeps the indices of the others, as a PHP array does after `unset`: it
@@ -135,9 +182,11 @@ extension SessionApplicationBuilder on ApplicationBuilder {
           ),
         );
         final keys = {...defaultDontFlash, ...dontFlash};
-        container.make<ExceptionHandler>().render<ValidationException>(
-          (error, request) => _redirectInvalid(error, request, keys),
-        );
+        container.make<ExceptionHandler>()
+          ..render<ValidationException>(
+            (error, request) => _redirectInvalid(error, request, keys),
+          )
+          ..render<AuthenticationException>(rememberIntendedUrl);
       })
       .withMiddleware(
         (middleware) => middleware

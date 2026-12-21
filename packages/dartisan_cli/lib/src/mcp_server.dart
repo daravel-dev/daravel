@@ -26,7 +26,9 @@ const List<String> mcpProtocolVersions = [
 ///
 /// Options that would take an offered command outside the project are
 /// refused: `route:diff --laravel` (runs `php` in another directory),
-/// `security:audit --target` (it audits `APP_URL`), and an `--output` of
+/// `security:audit --target` (it audits `APP_URL`), `doctor --token` (a
+/// secret: the command reads `DOCTOR_LIVE_TOKEN` from `.env`), and an
+/// `--output` of
 /// `openapi:generate` or `security:audit`, or `route:diff --laravel-json`,
 /// outside the project directory.
 const Set<String> mcpOfferedCommands = {
@@ -182,6 +184,15 @@ const Map<String, Map<String, McpArgumentUse>> mcpArgumentUses = {
     'production': .value,
     // Resolves the project's own packages again; no path given.
     'fix-tooling': .value,
+    // `--live` asks the server on this machine (#448); `--url` is refused
+    // by the command unless it is on this machine.
+    'live': .value,
+    'url': .value,
+    'queues': .value,
+    'json': .value,
+    // A secret in a tool call ends up in transcripts: the command reads
+    // DOCTOR_LIVE_TOKEN from .env instead.
+    'token': .refused,
     mcpPositional: .value,
   },
   'list': {'raw': .value, 'format': .value, mcpPositional: .value},
@@ -1006,6 +1017,9 @@ final class McpServer {
   static const Map<String, String> _refusedOptions = {
     'laravel': 'it runs php in another directory; pass --laravel-json',
     'target': 'it audits another server; run_command audits APP_URL',
+    'token':
+        'a secret in a tool call ends up in transcripts; the command '
+        'reads DOCTOR_LIVE_TOKEN from .env',
   };
 
   /// The arguments the offered command [name] is run with: rebuilt from
@@ -1872,9 +1886,11 @@ final class McpInstallCommand extends Command<int> {
 }
 
 /// `tool/dartisan_mcp.dart`, written by `mcp:install` ([mcpLauncherPath]):
-/// builds `bin/dartisan.dart` with `dart build cli` into
-/// `.dart_tool/dartisan_mcp/` when the code or `pubspec.lock` is newer than
-/// the last build, then starts `dartisan mcp:serve` from that binary. It
+/// starts `dartisan mcp:serve` from a binary `dart build cli` made of
+/// `bin/dartisan.dart` in `.dart_tool/dartisan_mcp/`. When the code or
+/// `pubspec.lock` is newer than that build, it serves the build at once
+/// and makes a new one in the background for the next start; only the
+/// first start waits for a build. It
 /// imports `dart:io` only, so `dart` starts it in about a second, where
 /// `dart run bin/dartisan.dart` takes minutes on Windows (#455).
 @visibleForTesting
@@ -1884,15 +1900,22 @@ const String dartisanMcpLauncher = r"""
 //
 // `dart run bin/dartisan.dart` compiles the whole CLI and runs the build
 // hooks on every start, which can take minutes (on Windows above all), past
-// an MCP client's connect timeout. This script builds bin/dartisan.dart with
-// `dart build cli` into .dart_tool/dartisan_mcp/ when pubspec.yaml,
-// pubspec.lock or a Dart file of the application changed since the last
-// build started, then starts that binary. It imports dart:io only, so `dart`
-// starts it in about a second. A path dependency outside the project is not
-// watched: after changing one, run `dart tool/dartisan_mcp.dart --build`.
+// an MCP client's connect timeout. This script starts a binary that
+// `dart build cli` made of bin/dartisan.dart in .dart_tool/dartisan_mcp/.
+// It imports dart:io only, so `dart` starts it in about a second, on every
+// operating system.
 //
-//   dart tool/dartisan_mcp.dart            serve (build first when stale)
-//   dart tool/dartisan_mcp.dart --build    build only
+// When pubspec.yaml, pubspec.lock or a Dart file of the application changed
+// since the last build started, that build still serves at once, since a
+// build takes longer than a client waits, and a new one is made in the
+// background (its output in .dart_tool/dartisan_mcp/build.log) for the next
+// start. Only the first start, with no build at all, waits for one. One
+// build runs at a time, however many clients start. A path dependency
+// outside the project is not watched: after changing one, run
+// `dart tool/dartisan_mcp.dart --build`.
+//
+//   dart tool/dartisan_mcp.dart            serve
+//   dart tool/dartisan_mcp.dart --build    build now, and wait for it
 //
 // stdout is the JSON-RPC channel: build output goes to stderr.
 import 'dart:io';
@@ -1924,32 +1947,53 @@ const String lockName = '.lock';
 /// signal on.
 const String lockVariable = 'DARTISAN_MCP_BUILD_LOCK';
 
+/// Locked exclusive in .dart_tool/dartisan_mcp/ while a build runs, so
+/// that one build runs at a time.
+const String buildingName = '.building';
+
+/// The output of the last build made in the background.
+const String logName = 'build.log';
+
+/// The flag of a build started in the background: it gives way to one
+/// already running, and builds only when the last build is stale.
+const String backgroundFlag = '--background';
+
 /// A complete build held by this launcher: its executable, when it
 /// started, and its [lockName] file, locked shared until it is closed (or
 /// the launcher ends).
 typedef Build = ({File binary, DateTime started, RandomAccessFile lock});
 
+/// Where the launcher's own lines and a build's output go: stderr, or
+/// [logName] for a build in the background, which has no stderr.
+IOSink messages = stderr;
+
 Future<void> main(List<String> args) async {
   final root = File.fromUri(Platform.script).parent.parent.path;
   final builds = Directory('$root/.dart_tool/dartisan_mcp');
-  final buildOnly = args.contains('--build');
-  var latest = latestBuild(builds);
-  if (buildOnly || latest == null || isStale(root, latest.started)) {
-    // Let go first: on POSIX a process does not conflict with its own
-    // locks, so this launcher's cleanup must not see it as held.
-    latest?.lock.closeSync();
-    latest = await build(root, builds);
-    if (buildOnly) {
-      exit(latest == null ? 1 : 0);
-    }
-    if (latest == null) {
-      latest = latestBuild(builds);
-      if (latest != null) {
-        stderr.writeln('[dartisan_mcp] build failed; serving the last build.');
-      }
-    }
+  if (args.contains('--build')) {
+    final code = await buildOnly(
+      root,
+      builds,
+      background: args.contains(backgroundFlag),
+    );
+    await messages.flush();
+    exit(code);
   }
-  final serveArgs = ['mcp:serve', ...args.where((a) => a != '--build')];
+  var latest = latestBuild(builds);
+  if (latest == null) {
+    // The first start: nothing to serve until a build is made.
+    latest = await firstBuild(root, builds);
+  } else if (isStale(root, latest.started)) {
+    // A build takes longer than an MCP client waits for its server: this
+    // one serves now, the next start the new one.
+    stderr.writeln(
+      '[dartisan_mcp] the code changed since this build; serving it while '
+      'a new one is built in the background '
+      '(.dart_tool/dartisan_mcp/$logName).',
+    );
+    await startBackgroundBuild(root);
+  }
+  final serveArgs = ['mcp:serve', ...args];
   if (latest == null) {
     exit(await serveWithDartRun(root, serveArgs));
   }
@@ -1964,6 +2008,97 @@ Future<void> main(List<String> args) async {
   final code = await process.exitCode;
   latest.lock.closeSync();
   exit(code);
+}
+
+/// `--build`: builds now and returns the exit code. A build asked for in
+/// the [background] gives way to one already running and builds only when
+/// the last build is stale; otherwise it waits for one already running,
+/// then builds.
+Future<int> buildOnly(
+  String root,
+  Directory builds, {
+  required bool background,
+}) async {
+  final guard = takeBuildGuard(builds, wait: !background);
+  if (guard == null && background) {
+    try {
+      // Appended: the build running may be writing the log.
+      File('${builds.path}/$logName').writeAsStringSync(
+        '[dartisan_mcp] a build is already running; '
+        'another was not needed.\n',
+        mode: FileMode.append,
+      );
+    } on FileSystemException {
+      // Nowhere to say it.
+    }
+    return 0;
+  }
+  try {
+    if (background) {
+      messages = File('${builds.path}/$logName').openWrite();
+      // Let go at once: on POSIX a process does not conflict with its own
+      // locks, so the cleanup of the build must not see it as held.
+      final latest = latestBuild(builds)?..lock.closeSync();
+      if (latest != null && !isStale(root, latest.started)) {
+        messages.writeln('[dartisan_mcp] the last build is up to date.');
+        return 0;
+      }
+    }
+    final built = await build(root, builds);
+    built?.lock.closeSync();
+    messages.writeln(
+      built == null ? '[dartisan_mcp] build failed.' : '[dartisan_mcp] built.',
+    );
+    return built == null ? 1 : 0;
+  } finally {
+    guard?.closeSync();
+  }
+}
+
+/// The first build, when there is none: one that another launcher is
+/// making is waited for rather than made again. Null when it fails.
+Future<Build?> firstBuild(String root, Directory builds) async {
+  final guard = takeBuildGuard(builds, wait: true);
+  try {
+    return latestBuild(builds) ?? await build(root, builds);
+  } finally {
+    guard?.closeSync();
+  }
+}
+
+/// The [buildingName] file of [builds], locked exclusive: waiting for a
+/// build running when [wait], else null when one runs. Null as well when
+/// it cannot be locked at all.
+RandomAccessFile? takeBuildGuard(Directory builds, {required bool wait}) {
+  RandomAccessFile? file;
+  try {
+    builds.createSync(recursive: true);
+    file = File('${builds.path}/$buildingName').openSync(mode: FileMode.append);
+    file.lockSync(wait ? FileLock.blockingExclusive : FileLock.exclusive);
+    return file;
+  } on FileSystemException {
+    try {
+      file?.closeSync();
+    } on FileSystemException {
+      // Closed anyway.
+    }
+    return null;
+  }
+}
+
+/// Starts `--build` in the background, detached: it goes on after this
+/// launcher and its server end.
+Future<void> startBackgroundBuild(String root) async {
+  try {
+    await Process.start(
+      Platform.resolvedExecutable,
+      [Platform.script.toFilePath(), '--build', backgroundFlag],
+      workingDirectory: root,
+      mode: ProcessStartMode.detached,
+    );
+  } on ProcessException catch (error) {
+    stderr.writeln('[dartisan_mcp] cannot start a build: ${error.message}');
+  }
 }
 
 /// Passes Ctrl+C (and on POSIX `SIGTERM`) on to the server; on Windows that
@@ -2173,7 +2308,7 @@ bool isStale(String root, DateTime started) {
 void unscanned(String path, FileSystemException error) {
   // Trimmed: on Windows the system's message ends in a line break.
   final reason = (error.osError?.message ?? error.message).trim();
-  stderr.writeln(
+  messages.writeln(
     '[dartisan_mcp] cannot scan $path: $reason; '
     'changes there do not trigger a rebuild',
   );
@@ -2189,7 +2324,7 @@ Future<Build?> build(String root, Directory builds) async {
   final time = started.millisecondsSinceEpoch.toString().padLeft(16, '0');
   final own = 'build-$time-${pid.toString().padLeft(10, '0')}';
   final output = '${builds.path}/$own';
-  stderr.writeln('[dartisan_mcp] dart build cli -t bin/dartisan.dart ...');
+  messages.writeln('[dartisan_mcp] dart build cli -t bin/dartisan.dart ...');
   final process = await Process.start(Platform.resolvedExecutable, [
     'build',
     'cli',
@@ -2199,8 +2334,8 @@ Future<Build?> build(String root, Directory builds) async {
     output,
   ], workingDirectory: root);
   await Future.wait([
-    process.stdout.forEach(stderr.add),
-    process.stderr.forEach(stderr.add),
+    process.stdout.forEach(messages.add),
+    process.stderr.forEach(messages.add),
   ]);
   final ok = await process.exitCode == 0 && executableIn(output).existsSync();
   final built = ok ? markComplete(output, started) : null;
@@ -2228,7 +2363,7 @@ Build? markComplete(String output, DateTime started) {
         .writeAsStringSync('${started.millisecondsSinceEpoch}');
     return (binary: executableIn(output), started: started, lock: lock);
   } on FileSystemException catch (error) {
-    stderr.writeln('[dartisan_mcp] $error');
+    messages.writeln('[dartisan_mcp] $error');
     lock?.closeSync();
     return null;
   }

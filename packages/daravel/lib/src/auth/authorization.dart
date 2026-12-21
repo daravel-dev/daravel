@@ -163,6 +163,20 @@ final class _PolicyEntry {
   final Policy<Object> policy;
 }
 
+/// A before hook, with what it reads when a check is asked for.
+final class _BeforeHook {
+  const _BeforeHook(this.capture, this.run);
+
+  final Object? Function()? capture;
+  final FutureOr<Object?> Function(
+    Authenticatable? user,
+    String ability,
+    List<Object?> args,
+    Object? captured,
+  )
+  run;
+}
+
 /// Ability registry and checker (Laravel `Gate`). One instance per
 /// application; [forUser] yields a view bound to a specific user.
 final class AuthorizationGate {
@@ -173,7 +187,7 @@ final class AuthorizationGate {
       _isBound = false,
       _abilities = <String, GateCallback>{},
       _policies = <_PolicyEntry>[],
-      _before = <GateBeforeHook>[],
+      _before = <_BeforeHook>[],
       _after = <GateAfterHook>[];
 
   AuthorizationGate._bound(AuthorizationGate parent, this._boundUser)
@@ -189,7 +203,7 @@ final class AuthorizationGate {
   final bool _isBound;
   final Map<String, GateCallback> _abilities;
   final List<_PolicyEntry> _policies;
-  final List<GateBeforeHook> _before;
+  final List<_BeforeHook> _before;
   final List<GateAfterHook> _after;
 
   /// Registers an ability.
@@ -204,7 +218,32 @@ final class AuthorizationGate {
 
   /// Runs [hook] before every check; a non-null result decides it
   /// (`Gate::before`).
-  void before(GateBeforeHook hook) => _before.add(hook);
+  void before(GateBeforeHook hook) => _before.add(
+    _BeforeHook(null, (user, ability, args, _) => hook(user, ability, args)),
+  );
+
+  /// Runs [hook] before every check, with what [capture] read when the
+  /// check was asked for: synchronously, in `allows`, `denies`, `inspect`
+  /// or `authorize` (once in `check`, `any` and `none`), before anything
+  /// is awaited. The gate resolves the user first, and a value read in the
+  /// hook would be whatever the caller set meanwhile (a permission team
+  /// switched right after the call).
+  void beforeWith<T>(
+    T Function() capture,
+    FutureOr<Object?> Function(
+      Authenticatable? user,
+      String ability,
+      List<Object?> args,
+      T captured,
+    )
+    hook,
+  ) => _before.add(
+    _BeforeHook(
+      capture,
+      (user, ability, args, captured) =>
+          hook(user, ability, args, captured as T),
+    ),
+  );
 
   /// Runs [hook] after every check.
   void after(GateAfterHook hook) => _after.add(hook);
@@ -229,6 +268,11 @@ final class AuthorizationGate {
   Future<bool> allows(String ability, [List<Object?> args = const []]) async =>
       (await inspect(ability, args)).allowed;
 
+  /// What each `beforeWith` hook reads, now ([beforeWith]).
+  List<Object?> _capture() => [
+    for (final hook in _before) hook.capture?.call(),
+  ];
+
   /// Whether the user may not do [ability].
   Future<bool> denies(String ability, [List<Object?> args = const []]) async =>
       !(await allows(ability, args));
@@ -238,8 +282,9 @@ final class AuthorizationGate {
     Iterable<String> abilities, [
     List<Object?> args = const [],
   ]) async {
+    final captured = _capture();
     for (final ability in abilities) {
-      if (!await allows(ability, args)) {
+      if (!(await _inspect(ability, args, captured)).allowed) {
         return false;
       }
     }
@@ -251,8 +296,9 @@ final class AuthorizationGate {
     Iterable<String> abilities, [
     List<Object?> args = const [],
   ]) async {
+    final captured = _capture();
     for (final ability in abilities) {
-      if (await allows(ability, args)) {
+      if ((await _inspect(ability, args, captured)).allowed) {
         return true;
       }
     }
@@ -279,9 +325,15 @@ final class AuthorizationGate {
   Future<AuthResponse> inspect(
     String ability, [
     List<Object?> args = const [],
-  ]) async {
+  ]) => _inspect(ability, args, _capture());
+
+  Future<AuthResponse> _inspect(
+    String ability,
+    List<Object?> args,
+    List<Object?> captured,
+  ) async {
     final user = await _resolveUser();
-    final result = AuthResponse.from(await _raw(user, ability, args));
+    final result = AuthResponse.from(await _raw(user, ability, args, captured));
     var response = result;
     for (final hook in _after) {
       final override = await hook(user, ability, response, args);
@@ -322,9 +374,13 @@ final class AuthorizationGate {
     Authenticatable? user,
     String ability,
     List<Object?> args,
+    List<Object?> captured,
   ) async {
-    for (final hook in _before) {
-      final result = await hook(user, ability, args);
+    for (var i = 0; i < _before.length; i++) {
+      // A hook added since the check was asked for reads now.
+      final hook = _before[i];
+      final value = i < captured.length ? captured[i] : hook.capture?.call();
+      final result = await hook.run(user, ability, args, value);
       if (result != null) {
         return result;
       }

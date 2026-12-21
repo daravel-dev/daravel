@@ -387,6 +387,8 @@ of every worker are merged.
 | `metrics_series_dropped_total{metric}` | anything above zero: a label of that metric takes unbounded values |
 | `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | above about 25 ms: messages wait that long in the coordinator's event loop (synchronous services such as rate limits and locks included, which `coordinator_in_flight` does not count), and rate limits, which wait 50 ms, start to fail open |
 | `coordinator_expired_total` | any steady rate: the coordinator dropped rate-limit attempts and lock acquisitions whose callers had already timed out, instead of counting or granting them for nobody |
+| `coordinator_health{state}` | `lagging` or `saturated` for more than a moment: see [How much the coordinator carries](#how-much-the-coordinator-carries) |
+| `coordinator_deferred`, `coordinator_shed_total{service}` | calls the coordinator holds back now (cache and presence calls while it is saturated, broadcasts, metrics publishes and worker reports while it lags), and calls refused while it is saturated |
 
 Every metric keeps at most `METRICS_MAX_SERIES` label sets per worker
 (10 000 by default, `0` for no limit). Updates for a new label set beyond
@@ -421,6 +423,131 @@ none, show no series. The connections every instance and every
 other client opens are still best watched on the database side
 (`pg_stat_activity` on PostgreSQL), against the formula above.
 
+### How much the coordinator carries
+
+One process has one coordinator, on the supervisor's event loop, and it
+answers every isolate of the process one message at a time: the rate
+limits it counts (`CACHE_LIMITER` unset), every read, write and lock of
+the `process` cache store, the revoked token ids of `auth.jwt` kept there,
+presence channels and broadcasts between isolates, and each worker's
+metrics and reports. What it can answer is fixed by that one event loop,
+not by the number of isolates: `APP_ISOLATES` multiplies the messages
+that reach it, not its capacity, and `APP_ISOLATES=auto` starts more
+isolates on a larger machine. With `CACHE_STORE=process` every cache call
+of every isolate is one more message; moving the cache from `memory` to
+`process` sends more through the coordinator.
+Leases take most of the load of larger rate limits off it (a worker counts
+a batch of attempts itself), and `CACHE_PROCESS_L1_TTL` the reads of hot
+cache keys; small limits and writes still go to it one by one.
+
+When it falls behind, it says so and serves the urgent calls first. It
+measures its own event-loop lag every 100 ms
+(`coordinator_queue_lag_seconds`): from `COORDINATOR_LAG_WARN_MS` (5 ms)
+three times in a row it is `lagging`, and from `COORDINATOR_LAG_SHED_MS`
+(50 ms), or with 10 000 calls held back, it is `saturated`
+(`coordinator_health{state}`); the two settings apply to a server of
+more than one isolate. Locks, rate limits, the revoked token ids and the
+scrape of `/metrics` are answered at once in every state. Reads and
+writes of the `process` cache and presence channels are held back while
+it is saturated, and broadcasts, metrics publishes and worker reports
+while it lags; `coordinator_deferred` counts the calls held back now, of
+both kinds, and the 10 000 are their sum. While it is saturated those
+broadcasts, publishes and reports are refused
+(`coordinator_shed_total{service}`), and the workers, told of the state,
+fail them at once instead of sending them
+(`coordinator_short_circuit_total{service}`), so a long saturation shows
+there more than in `coordinator_shed_total`. A rate-limit attempt or lock
+acquisition that reaches it after its caller gave up is dropped
+(`coordinator_expired_total`). A rate-limit call the coordinator does not
+answer within 50 ms is not counted: the attempt goes through, with a
+warning (`Rate limiter could not count an attempt`, at most one a
+second), unless its limit fails closed. `dartisan coordinator:stats`
+shows the queue lag, the expired and rejected calls and the round trips
+of each service for a running server, with advice; read
+`coordinator_health`, `coordinator_deferred` and `coordinator_shed_total`
+on `/metrics`.
+
+So when the coordinator lags or is saturated for more than a moment, or
+`coordinator_expired_total` and `coordinator_shed_total` grow steadily,
+move the state off it rather than adding isolates: `CACHE_LIMITER` and
+`CACHE_STORE` on Redis (or `database`), which every isolate and process
+reaches on its own. Several processes (`APP_PROCESSES`) each have a
+coordinator, but they need those stores anyway, as do
+[several replicas](deployment.md#several-replicas).
+
+### Asking a running server: `doctor --live`
+
+`dartisan doctor --live` asks the server running on this machine to
+diagnose itself and prints what it finds with what to do, one check per
+line, as `doctor` does. It exits with 1 when a check fails. Each answer covers:
+
+- memory: the process's RSS, against its memory limit (cgroup v2);
+- readiness: each check of `/up/ready`, its error included;
+- the default database connection: a `SELECT 1`, the time it waited for a
+  pooled connection and the pool size;
+- queues: the jobs waiting on the default queue of the default connection,
+  and on the queues of `--queues=emails,reports` (20 at most);
+- isolates: each worker's event loop lag (the longest it was held in the
+  last minute or two), when it last reported, and its last errors (time,
+  message and error type, one line each). URLs and DSNs in them are
+  redacted, but other text is not: an error message that quotes a secret
+  (a key, a token in a header it printed) shows it here. An answer that
+  misses isolates, because the coordinator did not answer or because fewer
+  isolates reported than the process runs, says so in a warning, and the
+  command then ends with "the answer is incomplete" instead of "All checks
+  passed";
+- `/metrics`, read whether or not `METRICS_ENABLED` serves it: the
+  coordinator advice of `coordinator:stats`, requests shed, log lines and
+  label sets dropped, and a worker with three times the median of
+  requests in flight. Only `METRICS_ENABLED=true` counts the HTTP
+  requests. With `METRICS_ENABLED=false` and several isolates, the numbers
+  are those of the isolate that answered only, as a warning says: the
+  others publish theirs only when metrics are on.
+
+Most rows of the table above map to one of these checks.
+
+The endpoint is off unless `DOCTOR_LIVE_TOKEN` is set in the server's
+environment. The token must be at least 32 characters (`openssl rand -hex
+32`); a shorter one stops the boot. With it set, every isolate measures its
+event loop lag and keeps its last 20 errors. `GET /_daravel/doctor` answers
+only a request that comes straight from this machine:
+
+- the socket's own address is a loopback address. The client address a
+  trusted proxy reports is not read;
+- its `Host` is a loopback name (`localhost`, `127.0.0.1`, `[::1]`). A
+  request without a `Host`, or with an empty one, is not answered;
+- it went through no proxy: no `Forwarded`, `X-Forwarded-*`, `X-Real-IP`,
+  `CF-Connecting-IP` or similar header;
+- `Authorization: Bearer <DOCTOR_LIVE_TOKEN>`, compared in constant time.
+
+A request that fails one of the first three gets what a request for a path
+nothing serves gets, token or not: the same 404, with any method, and no
+`405` or `Allow`. A direct request from this machine with a wrong token
+gets a 401. The endpoint is not a route: it answers ahead of routing and
+of the other middleware, and does not show in `route:list`. A proxy on
+the same machine also connects from a loopback address, so the token is
+what keeps out a request the proxy forwards. The other checks make sure
+that a leaked token alone is not enough from outside. Block the path at
+that proxy all the same: `respond /_daravel/* 404` in a Caddyfile,
+`location /_daravel/ { return 404; }` in nginx. Load shedding never
+refuses, and `HTTP_MAX_CONCURRENCY` never holds back, a request that comes
+straight from this machine as above, as with `/up`. Any other request for
+the path is refused or held back as the others are, so an overloaded
+server does not tell from outside whether the endpoint is on.
+
+The command reads `DOCTOR_LIVE_TOKEN` and `APP_PORT` from the same `.env`
+as the server. It asks every process of `APP_PROCESSES`, on its own port.
+`--url=http://127.0.0.1:8001` and `--token=...` override them, and `--json`
+prints the answers as they are, with the same exit code: 1 when a check
+fails. A token with a line break, another control character or a
+non-ASCII character is refused before anything is sent, and never
+printed. Prefer `DOCTOR_LIVE_TOKEN` in the
+environment to `--token`, which other users of the machine can see in the
+process list. The command refuses a `--url` that is not on this machine,
+and `localhost` unless every address it resolves to is a loopback one,
+and follows no redirect, so the token is never sent elsewhere. In a container, run it
+inside: `docker compose exec app bin/dartisan doctor --live`.
+
 ## Graceful shutdown
 
 On `SIGTERM` (or `SIGINT`) the server stops accepting connections, `/up`
@@ -433,7 +560,9 @@ after that is killed.
 The HTTP server stops when the last request in flight has been answered,
 and the process ends once the embedded workers (below) have stopped too.
 That can take all of `SHUTDOWN_TIMEOUT`, whatever `HTTP_REQUEST_TIMEOUT` says:
-one client that does not read its response is enough. Give the
+one client that does not read its response is enough. A client that has
+gone (its connection reset mid-request) does not hold it: about a second
+into the write, its response fails and the request no longer counts. Give the
 orchestrator's grace period more than `SHUTDOWN_TIMEOUT`, and under a
 supervisor two seconds on top:
 

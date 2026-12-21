@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:5b0f9cf078f9 -->
+<!-- source: database.md sha256:2cd7ff4b03ff -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -696,7 +696,8 @@ await schema.table('conversations', (table) {
   (`char_length` di MySQL adalah `length` di SQLite), dan jangan pernah
   menyusunnya dari input.
 - Kolom generated tidak menerima default: `defaultTo`, `defaultRaw`, dan
-  `useCurrent` padanya memberi `ArgumentError`.
+  `useCurrent` padanya memberi `ArgumentError`. Begitu juga key
+  auto-increment: `id().storedAs(...)`.
 - MariaDB menolak `NULL` dan `NOT NULL` pada kolom generated. Di MySQL dan
   MariaDB, kolom yang nullable tidak mendapat klausa null, seperti yang
   ditulis Laravel. Kolom yang tidak nullable menjadi `NOT NULL` di MySQL,
@@ -708,14 +709,68 @@ await schema.table('conversations', (table) {
   dan MariaDB menulis `MODIFY`, SQLite membangun ulang tabel dan
   menghitung kolomnya lagi, dan PostgreSQL menolaknya dengan
   `UnsupportedError`: hapus kolomnya lalu tambahkan lagi.
-- Model tidak tahu kolom mana yang generated. `dartisan model:sync`
-  memberi kolom generated getter saja dan tidak menyertakannya di
-  `createWith` dan `fillWith`. Map yang membawanya, seperti
-  `create(other.toMap())`, tetap menulisnya, dan database menolak
+- `ModelDefinition(generated: [...])` menyebut kolom generated sebuah
+  model: save tidak menyertakannya di insert dan update, dan mass
+  assignment mengabaikannya, sehingga `create(other.toMap())` berhasil.
+  Model tetap membacanya. `dartisan model:sync` menulis daftar kolom itu
+  dari tabel ke model sebagai `generatedColumns`, dan memberi peringatan
+  selama definisinya belum memberi `generated: User.generatedColumns`.
+  Ia juga memberi kolom generated getter saja dan tidak menyertakannya di
+  `createWith` dan `fillWith`. Lihat
+  [Kolom generated](orm.md#kolom-generated). Tanpa daftar itu, map yang
+  membawa kolom generated tetap menulisnya, dan database menolak
   penulisan itu (MariaDB tanpa `sql_mode` strict mengabaikannya dengan
-  warning). Keluarkan kolom seperti itu dari map.
+  warning).
 - `dartisan db:table` menyebut kolom generated di kolom `Key`-nya
   (`virtual generated` atau `stored generated`).
+
+### Default berupa ekspresi
+
+`defaultTo(value)` menulis nilai sebagai literal SQL. `defaultRaw(expression)`,
+yaitu `->default(DB::raw(...))` dari Laravel, menulis SQL apa adanya: jangan
+pernah menyusunnya dari input. Sebuah ekspresi jarang ditulis sama di setiap
+database, jadi `defaultRaw` juga menerima satu ekspresi per database.
+`sqlite:`, `postgres:`, `mysql:` (MySQL, dan MariaDB kecuali `mariadb:`
+diberikan) dan `mariadb:` menggantikan argumen pertama di database
+masing-masing:
+
+```dart
+table.integer('ts_created_at').nullable().defaultRaw(
+  'unix_timestamp()',
+  sqlite: "CAST(strftime('%s', 'now') AS INTEGER)",
+  postgres: 'extract(epoch from now())::integer',
+);
+```
+
+Dengan cara ini migrasi mereproduksi default yang sudah dimiliki tabel milik
+Laravel. Di sini default itu adalah `DEFAULT unix_timestamp()` di MariaDB,
+dan database SQLite untuk test tetap bisa dibangun. Tanpa default itu,
+database yang dibangun Daravel mengisi kolom dengan `NULL`, padahal database
+milik Laravel mengisinya dengan waktu saat itu, sehingga baris yang
+dimasukkan Daravel berbeda.
+
+SQLite dan MySQL (sejak 8.0.13) hanya menerima default berupa ekspresi di
+dalam tanda kurung, jadi Daravel menambahkannya di kedua database itu bila
+ekspresinya memerlukannya. Hasilnya `DEFAULT (unix_timestamp())` di MySQL dan
+`DEFAULT (CAST(...))` di SQLite. Literal (`0`, `'draft'`, `NULL`) dan
+ekspresi yang sudah di dalam tanda kurung ditulis apa adanya. Begitu pula,
+di SQLite, kata tunggal seperti `CURRENT_DATE` dan string berpetik ganda
+(`"abc"`) yang dibaca kembali dari skema lama. Di MySQL, kata tunggal yang
+ditulis apa adanya hanya `NULL`, `TRUE`, `FALSE`, dan waktu saat ini,
+dengan presisi dan `ON UPDATE` (`CURRENT_TIMESTAMP(6) ON UPDATE
+CURRENT_TIMESTAMP(6)`, `NOW()`, `LOCALTIME`). `CURRENT_DATE` dan
+`CURRENT_TIME` diberi tanda kurung di sana, sesuai syarat MySQL. PostgreSQL dan MariaDB menerima setiap
+ekspresi apa adanya. Tabel SQLite yang dibangun ulang untuk sebuah
+perubahan juga tetap menulis default berupa ekspresi di dalam tanda kurung.
+`PRAGMA table_info` melaporkan default itu tanpa tanda kurung, dan sebelum
+rilis ini tabel hasil rebuild gagal dibuat.
+
+Untuk memeriksa apakah migrasi cocok dengan tabel yang sedang dipakai,
+bandingkan apa yang dilaporkan `Schema.getColumns` untuk masing-masing
+(di bawah): `defaultValue` adalah default seperti yang ditulis kembali oleh
+setiap database, misalnya `unix_timestamp()` di MariaDB,
+`extract(epoch from now())::integer` di PostgreSQL, dan ekspresinya tanpa
+tanda kurung terluar di SQLite.
 
 ### Membaca skema
 
@@ -753,9 +808,10 @@ dilakukan `ALTER TABLE ... RENAME COLUMN`. Menghapus kolom yang dipakai
 sebuah ekspresi gagal, seperti `ALTER TABLE ... DROP COLUMN`: hapus kolom
 generated-nya dalam perubahan yang sama, atau lebih dulu. Kolom generated
 yang diubah dengan `change()` tanpa `virtualAs` atau `storedAs` menjadi
-kolom biasa dan mempertahankan nilainya. Kolom generated yang ekspresinya tidak bisa dibaca Daravel dari
-statement `CREATE TABLE` tidak disertakan di tabel hasil rebuild, seperti
-semua kolom generated sebelum 1.29.0.
+kolom biasa dan mempertahankan nilainya. Bila Daravel tidak bisa membaca
+ekspresi sebuah kolom generated dari statement `CREATE TABLE`, rebuild
+melempar `StateError` sebelum menulis apa pun, karena tabel hasil rebuild
+akan kehilangan kolom itu.
 
 ## Model
 

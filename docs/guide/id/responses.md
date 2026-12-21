@@ -1,4 +1,4 @@
-<!-- source: responses.md sha256:b495dc6ada64 -->
+<!-- source: responses.md sha256:b4101143a022 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -526,8 +526,12 @@ ditahan untuknya, dan koneksinya dihancurkan paling lambat satu detik
 sesudahnya. Sejak server mulai menutup (`close()`, client lambat, server
 berhenti), client dibaca paling banyak 4 MiB lagi, kira-kira yang bisa
 sedang di jalan. Sesudah itu server berhenti membacanya: yang menunggu
-dikirim dan frame close tetap keluar, dan koneksinya berakhir paling lambat
-11 detik sesudah close.
+dikirim dan frame close tetap keluar. Yang menunggu itu dibuang begitu
+client tidak mengambil satu frame pun darinya selama 5 detik, dan paling
+lambat 30 detik sesudah close, jadi client yang membaca terlambat tetapi
+terus-menerus tetap menerimanya. Koneksinya berakhir paling lambat 11 detik
+sesudah close atau sesudah frame terakhir yang diambil client, dan paling
+lambat 36 detik sesudah close.
 
 Apa yang menunggu dikirim di WebSocket dihitung. Client yang membaca lebih
 lambat daripada server menulis membuat `dart:io` mengantrekan setiap frame

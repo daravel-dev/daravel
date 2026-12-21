@@ -14,6 +14,7 @@ import '../query/query_grammar.dart';
 import '../query/sql_tokens.dart';
 import '../query_executor.dart';
 import 'casts.dart';
+import 'generated_columns.dart';
 import 'model.dart';
 import 'model_collection.dart';
 import 'model_definition.dart';
@@ -1732,7 +1733,11 @@ final class ModelQuery<T extends Model> {
 
   /// Bulk update (adds `updated_at`). The definition's
   /// [ModelDefinition.bulkWriteGuards] see the values first.
+  ///
+  /// A generated column ([ModelDefinition.generated]) in [values] is an
+  /// [ArgumentError], before the guards run and anything is sent.
   Future<int> update(Map<String, Object?> values) async {
+    refuseGeneratedColumns(definition, values.keys, 'update()', 'values');
     final written = {
       ...values,
       if (definition.timestamps && !values.containsKey(definition.updatedAt))
@@ -1782,21 +1787,30 @@ final class ModelQuery<T extends Model> {
   }
 
   /// Adds [amount] to [column] of the matching rows, after the definition's
-  /// [ModelDefinition.bulkWriteGuards].
+  /// [ModelDefinition.bulkWriteGuards]. A generated column
+  /// ([ModelDefinition.generated]) is an [ArgumentError], before the guards
+  /// run and anything is sent.
   Future<int> increment(Object column, [num amount = 1]) async {
+    _refuseGenerated(column, 'increment()');
     await _guard(BulkWriteKind.increment, {
       QueryBuilder.columnName(column, 'column'): amount,
     });
     return prepared().increment(column, amount);
   }
 
-  /// Subtracts [amount] from [column] of the matching rows, after the
-  /// definition's [ModelDefinition.bulkWriteGuards].
+  /// Subtracts [amount] from [column] of the matching rows, as [increment].
   Future<int> decrement(Object column, [num amount = 1]) async {
+    _refuseGenerated(column, 'decrement()');
     await _guard(BulkWriteKind.decrement, {
       QueryBuilder.columnName(column, 'column'): amount,
     });
     return prepared().decrement(column, amount);
+  }
+
+  void _refuseGenerated(Object column, String method) {
+    if (column is String) {
+      refuseGeneratedColumns(definition, [column], method, 'column');
+    }
   }
 
   ModelQuery<T> _copy() {

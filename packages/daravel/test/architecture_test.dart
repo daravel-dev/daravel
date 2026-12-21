@@ -470,6 +470,11 @@ const Map<String, (int, String)> _knownLongLived = {
     'the engine at start (lag sampler, sockets), and per connection',
   ),
   'mail/smtp.dart': (1, 'per SMTP connection, closed after the send'),
+  'observability/live_doctor.dart': (
+    2,
+    'the event loop lag sampler and the report publisher of doctor --live, '
+        'started once the server listens (Application.startLiveDoctor)',
+  ),
   'observability/metrics.dart': (1, 'the metrics publisher, at boot'),
   'queue/drivers.dart': (1, 'LISTEN of the worker loop that waits'),
   'queue/queue_manager.dart': (
@@ -518,6 +523,8 @@ const Map<String, String> _knownFutureFields = {
       'never fail, so stop() in another zone hears of them; each removed '
       'when its spawn ends',
   'foundation/drain.dart:_completer': 'completed with no error',
+  'foundation/cancellation.dart:_whenCancelled':
+      'completed with no error, never with one',
   'foundation/embedded_workers.dart:inbox': 'per worker, one owner',
   'foundation/embedded_workers.dart:done': 'per worker, one owner',
   'foundation/embedded_workers.dart:_stopping': 'per worker, one owner',
@@ -538,6 +545,8 @@ const Map<String, String> _knownFutureFields = {
   'http/middleware/maintenance_mode.dart:_reading':
       'shared read of the maintenance state, detached; never fails',
   'http/multipart.dart:_changed': 'per request body, one zone',
+  'http/request_framing.dart:_pending':
+      'per write, made in the zone of its writer, which alone awaits it',
   'http/server_engine.dart:_done': 'completed with no error',
   'http/server_engine.dart:_closed': 'completed with no error',
   'http/server_engine.dart:_idle':

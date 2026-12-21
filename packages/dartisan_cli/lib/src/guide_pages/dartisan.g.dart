@@ -24,6 +24,7 @@ options.
 | :-- | :-- |
 | `about` | Versions, environment, drivers and paths |
 | `doctor [--production]` | Checks configuration, database, storage and the port, in a project or in a build bundle: run it in the bundle directory, where only the checks of the source tree (`package_config.json`) are skipped, see [Deployment](deployment.md#vps-with-systemd-and-caddy) |
+| `doctor --live [--url] [--token] [--queues] [--json]` | Asks the server running on this machine to diagnose itself (`DOCTOR_LIVE_TOKEN`): memory, readiness, the database pool, queues, each isolate's event loop lag and recent errors, see [Operations](operations.md#asking-a-running-server-doctor---live) |
 | `key:generate [--show] [--force]` | Writes a new `APP_KEY` |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | Encrypted `.env` files, see [Configuration](configuration.md) |
 | `adopt <laravel-path> [--check]` | Shares the database and keys of a Laravel app, see [Migrating from Laravel](migrating-from-laravel.md) |
@@ -196,7 +197,9 @@ command line (global flags, `--` and aliases included):
 
 Options that would take an offered command outside the project are
 refused: `route:diff --laravel` (it runs `php`; pass `--laravel-json`) and
-`security:audit --target` (it audits `APP_URL`). The paths an offered
+`security:audit --target` (it audits `APP_URL`). `doctor --token` is
+refused too: a secret given in a tool call ends up in transcripts, and
+`doctor --live` reads `DOCTOR_LIVE_TOKEN` from `.env`. The paths an offered
 command reads or writes (`openapi:generate --output`,
 `security:audit --output`, `route:diff --laravel-json`, the files given to
 `test`) are resolved, links included, and must stay inside the project; a
@@ -248,24 +251,35 @@ file alone.
 The server starts through `tool/dartisan_mcp.dart`, a launcher that
 `mcp:install` writes. `dart run bin/dartisan.dart` compiles the whole CLI
 and runs the build hooks on every start, which can take minutes on Windows,
-past an MCP client's connect timeout. The launcher imports `dart:io` only.
-It builds `bin/dartisan.dart` with `dart build cli` into
-`.dart_tool/dartisan_mcp/` when `pubspec.yaml`, `pubspec.lock` or a Dart
-file under `bin`, `bootstrap`, `config`, `database`, `lib` or `routes`
-changed since the last build started, then starts `mcp:serve` from that
-binary: about a second when nothing changed. A path dependency outside the
-project is not watched: after changing one, run
-`dart tool/dartisan_mcp.dart --build`. A folder the launcher cannot read
-is named on stderr, and changes inside it do not trigger a build; the
-other folders still do. `mcp:install` compiles it once
-right away and exits with 1 when that build fails (`--no-build` leaves the
-build to the first start). A build counts only once it is complete; a
-failed one is removed, and the launcher serves from the last complete
-build, or with `dart run` when there is none (what `dart run` prints
-before the server answers then goes to stderr). Two clients that start at
-once each build into a folder of their own, and neither removes the build
-the other serves. An entry still at the earlier `dart run` default is
-replaced, and `--force` also rewrites an edited launcher.
+past an MCP client's connect timeout. The launcher imports `dart:io` only,
+so `dart tool/dartisan_mcp.dart` is the same command on Windows, Linux and
+macOS, and the committed `.mcp.json` works on every machine. It starts
+`mcp:serve` from a binary that `dart build cli` made of `bin/dartisan.dart`
+in `.dart_tool/dartisan_mcp/`: about a second.
+
+When `pubspec.yaml`, `pubspec.lock` or a Dart file under `bin`,
+`bootstrap`, `config`, `database`, `lib` or `routes` changed since the last
+build started, that build still serves at once, since a build (half a
+minute or more) takes longer than a client waits for its server. A new
+build starts in the background, with its output in
+`.dart_tool/dartisan_mcp/build.log`, and the next start serves it. Until
+then, the server reports the routes and models of the last build. Only the
+first start, with no build at all, waits for one. One build runs at a
+time, however many clients start: a client that starts during the first
+build waits for it, and a build in the background gives way to one
+already running. A path dependency outside the project is not watched:
+after changing one, run `dart tool/dartisan_mcp.dart --build`, which builds
+at once and waits for it. A folder the launcher cannot read is named on
+stderr, and changes inside it do not trigger a build; the other folders
+still do.
+
+`mcp:install` compiles it once right away and exits with 1 when that build
+fails (`--no-build` leaves the build to the first start). A build counts
+only once it is complete; a failed one is removed, and the launcher serves
+from the last complete build, or with `dart run` when there is none (what
+`dart run` prints before the server answers then goes to stderr). An entry
+still at the earlier `dart run` default is replaced, and `--force` also
+rewrites an edited launcher and replaces any `daravel` entry.
 
 Claude Code reads `.mcp.json` from the project; to register the server by
 hand instead:
@@ -297,6 +311,13 @@ The `.mcp.json` entry, which other MCP clients read too:
   }
 }
 ```
+
+`doctor` warns when this entry starts with a shell of one operating system
+(`powershell`, `pwsh`, `cmd`, `bash`, `sh`, `zsh`, `fish`), which another
+machine may not have, with `dart run`, or with a Dart script the project
+does not have. `dartisan mcp:install --force` writes the entry above.
+`doctor --production` leaves it out: it is tooling of the machines that
+work on the project, not of the server.
 
 ### DDEV
 
@@ -407,4 +428,49 @@ too, as Laravel does), and without a default the end
 of input is an error. A plain `Command<int>` gets them with `with
 ConsolePrompts`. A test answers them with `expectsQuestion` and its
 siblings ([Testing](testing.md#commands)).
+
+### Stopping cleanly
+
+A command that runs background work (a periodic sync, parallel workers,
+requests that go on after the code that started them) registers it with
+`app.shutdownScope`, so that the work ends before the application closes
+its Redis, database and broadcasting connections. With
+`trapStopSignals: true`, `SIGTERM` (sent by systemd, Docker and Kubernetes)
+and `SIGINT` (Ctrl+C) stop the scope instead of ending the process, as
+Laravel's `$this->trap()` does:
+
+```dart
+@override
+Future<int> run() => withApp((app) async {
+  final scope = app.shutdownScope;
+  scope.periodic(const Duration(seconds: 5), syncPrices);
+  scope.track(warmCache().timeout(const Duration(seconds: 10)));
+  await scope.stopped; // SIGTERM or SIGINT
+  return 0;
+}, trapStopSignals: true);
+```
+
+- `track(future)` lets that future finish first. Its error is logged and
+  goes no further.
+- `periodic(period, task)` runs `task` every `period`, one run at a time,
+  until the scope stops. The run going at that moment finishes.
+- `stopping` and `stopped` tell a loop to start no more work. `stop()`
+  stops the scope from the command's own code.
+
+When the command returns, or once a stop signal comes, the command and the
+work it tracked have `SHUTDOWN_TIMEOUT` (30s by default) to end. Then the
+application shuts down. Work still running at that point is abandoned and
+logged as a warning, along with the command's own error if it threw, and
+the command exits with 1. A later release may give a forced drain a code of
+its own, shared with the server's. A command with `trapStopSignals` then
+ends its process, since abandoned work can hold a timer or a socket that
+would keep it alive. It does not when the scheduler runs it in its own
+process (`schedule.command`, `DartisanRunner.runNamed`): there it returns 1.
+A second signal abandons the work at once. Set `SHUTDOWN_TIMEOUT` below the
+stop timeout of your service manager: Docker waits 10s by default,
+Kubernetes 30s and systemd 90s.
+
+A command that tracks nothing and does not trap the signals runs as before:
+it does not read `SHUTDOWN_TIMEOUT`, and the signals end the process at
+once.
 ''';
