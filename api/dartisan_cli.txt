@@ -201,6 +201,7 @@ ctor ModelSource.new const generative
 ctor ModelSource.new(authenticatable:) required bool
 ctor ModelSource.new(casts:) required Map<String, String>
 ctor ModelSource.new(className:) required String
+ctor ModelSource.new(dateFormat:) optional String?
 ctor ModelSource.new(defaults:) optional Set<String> = const <String>{}
 ctor ModelSource.new(fillable:) optional List<String> = const <String>[]
 ctor ModelSource.new(guarded:) optional List<String> = const <String>['*']
@@ -380,6 +381,7 @@ lib dartisan_cli.dart ClientWatcher
 lib dartisan_cli.dart ColumnNames
 lib dartisan_cli.dart CommandFactory
 lib dartisan_cli.dart Console
+lib dartisan_cli.dart ConsolePrompts
 lib dartisan_cli.dart ConstraintRewrite
 lib dartisan_cli.dart CoordinatorReport
 lib dartisan_cli.dart CoordinatorStatsCommand
@@ -568,7 +570,6 @@ lib dartisan_cli.dart daravelPath
 lib dartisan_cli.dart dartExecutable
 lib dartisan_cli.dart dartTypeFor
 lib dartisan_cli.dart dartisanCheckout
-lib dartisan_cli.dart dartisanMcpLauncher
 lib dartisan_cli.dart ddevDartisanCommand
 lib dartisan_cli.dart describeConnection
 lib dartisan_cli.dart describeDatabase
@@ -581,7 +582,6 @@ lib dartisan_cli.dart driverPackages
 lib dartisan_cli.dart e2eDirectory
 lib dartisan_cli.dart e2eSpec
 lib dartisan_cli.dart e2eTemplates
-lib dartisan_cli.dart embeddedQueueNames
 lib dartisan_cli.dart errorsInGeneratedRegions
 lib dartisan_cli.dart extraMakeCommands
 lib dartisan_cli.dart fillStatics
@@ -612,10 +612,7 @@ lib dartisan_cli.dart lockedVersion
 lib dartisan_cli.dart machineFields
 lib dartisan_cli.dart mcpArgumentUses
 lib dartisan_cli.dart mcpArgumentUsesOf
-lib dartisan_cli.dart mcpBuildLockVariable
-lib dartisan_cli.dart mcpDartRunServerEntry
 lib dartisan_cli.dart mcpDdevServerEntry
-lib dartisan_cli.dart mcpLauncherPath
 lib dartisan_cli.dart mcpNeverOffered
 lib dartisan_cli.dart mcpOfferedCommands
 lib dartisan_cli.dart mcpOfferedOutsideProduction
@@ -703,7 +700,6 @@ lib dartisan_cli.dart unreadRelations
 lib dartisan_cli.dart untypeStatics
 lib dartisan_cli.dart upgradeNotes
 lib dartisan_cli.dart useSystemSqlite
-lib dartisan_cli.dart waitingJobsChecks
 lib dartisan_cli.dart watchStopSignals
 lib dartisan_cli.dart whereStaticLines
 lib dartisan_cli.dart whereStaticWarning
@@ -806,6 +802,18 @@ member Console.warn(0) required String
 member Console.width field final int
 member Console.writeln method -> void
 member Console.writeln(0) optional String = ''
+member ConsolePrompts.ask method -> String
+member ConsolePrompts.ask(0) required String
+member ConsolePrompts.ask(defaultValue:) optional String?
+member ConsolePrompts.choice method -> String
+member ConsolePrompts.choice(0) required String
+member ConsolePrompts.choice(1) required List<String>
+member ConsolePrompts.choice(defaultValue:) optional String?
+member ConsolePrompts.confirm method -> bool
+member ConsolePrompts.confirm(0) required String
+member ConsolePrompts.confirm(defaultValue:) optional bool = false
+member ConsolePrompts.secret method -> String
+member ConsolePrompts.secret(0) required String
 member CoordinatorReport.advice method -> List<String>
 member CoordinatorReport.calls field final Map<String, ServiceCalls>
 member CoordinatorReport.expired field final int
@@ -842,7 +850,6 @@ member DartisanConsole.setUpConsole(console:) optional Console?
 member DartisanConsole.setUpConsole(nudges:) optional Nudges Function(Console)?
 member DartisanConsole.setUpConsole(project:) optional Set<String> = const {}
 member DartisanConsole.usage getter -> String
-member DartisanRunner.environment getter -> Map<String, String>
 member DartisanRunner.execute method -> Future<int>
 member DartisanRunner.execute(0) required List<String>
 member DartisanRunner.runCommand method -> Future<int?>
@@ -1145,6 +1152,7 @@ member ModelShowCommand.run method -> Future<int>
 member ModelSource.authenticatable field final bool
 member ModelSource.casts field final Map<String, String>
 member ModelSource.className field final String
+member ModelSource.dateFormat field final String?
 member ModelSource.defaults field final Set<String>
 member ModelSource.fillable field final List<String>
 member ModelSource.guarded field final List<String>
@@ -1675,7 +1683,6 @@ top dartTypeFor(0) required ColumnInfo
 top dartTypeFor(1) required String?
 top dartTypeFor(dialect:) optional SqlDialect = SqlDialect.sqlite
 top dartisanCheckout function -> String?
-top dartisanMcpLauncher const String
 top ddevDartisanCommand const String
 top describeConnection function -> String
 top describeConnection(0) required ConnectionConfig
@@ -1701,9 +1708,6 @@ top e2eSpec(0) required String
 top e2eSpec(api:) required bool
 top e2eTemplates function -> Map<String, String>
 top e2eTemplates(auth:) optional bool = true
-top embeddedQueueNames function -> List<String>
-top embeddedQueueNames(0) required Env
-top embeddedQueueNames(1) required QueueConfig
 top errorsInGeneratedRegions function -> List<String>
 top errorsInGeneratedRegions(0) required String
 top errorsInGeneratedRegions(1) required String
@@ -1785,10 +1789,7 @@ top machineFields(0) required String
 top mcpArgumentUses const Map<String, Map<String, McpArgumentUse>>
 top mcpArgumentUsesOf function -> Map<String, McpArgumentUse>?
 top mcpArgumentUsesOf(0) required String
-top mcpBuildLockVariable const String
-top mcpDartRunServerEntry const Map<String, Object?>
 top mcpDdevServerEntry const Map<String, Object?>
-top mcpLauncherPath const String
 top mcpNeverOffered const Set<String>
 top mcpOfferedCommands const Set<String>
 top mcpOfferedOutsideProduction const Set<String>
@@ -2027,10 +2028,6 @@ top upgradeNotes(from:) optional String?
 top upgradeNotes(to:) required String
 top useSystemSqlite function -> void Function()
 top useSystemSqlite(0) required String
-top waitingJobsChecks function -> Future<List<DoctorCheck>>
-top waitingJobsChecks(0) required Application
-top waitingJobsChecks(reachable:) optional bool = true
-top waitingJobsChecks(waiting:) optional Duration = const Duration(minutes: 5)
 top watchStopSignals function -> Future<void> Function()
 top watchStopSignals(0) required void Function()
 top whereStaticLines function -> List<String>
@@ -2062,11 +2059,12 @@ type ClientWatcher final class
 type ColumnNames typedef ({ColumnInfo column, String field, String? getter})
 type CommandFactory typedef Command<int> Function(Application Function())
 type Console final class
+type ConsolePrompts mixin
 type ConstraintRewrite typedef ({List<String> local, String pubspec, List<String> updated})
 type CoordinatorReport final class
 type CoordinatorStatsCommand final class extends DaravelCommand
 type DaragicExportCommand final class extends DaravelCommand [deprecated]
-type DaravelCommand abstract class extends Command<int>
+type DaravelCommand abstract class extends Command<int> with ConsolePrompts
 type DartRunner typedef Future<int> Function(List<String>, {String? workingDirectory})
 type DartisanConsole mixin on CommandRunner<int>
 type DartisanRunner final class extends CommandRunner<int> with DartisanConsole
