@@ -164,6 +164,7 @@ Map<String, Rule Function()> _sampleBuilders() => {
   'multipleOf': () => Rules.multipleOf(5),
   'minDigits': () => Rules.minDigits(2),
   'maxDigits': () => Rules.maxDigits(2),
+  'maxBytes': () => Rules.maxBytes(2),
   'dateEquals': () => Rules.dateEquals('today'),
   'timezone': Rules.timezone,
   'requiredWithAll': () => Rules.requiredWithAll(['b']),

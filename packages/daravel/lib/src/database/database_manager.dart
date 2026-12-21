@@ -163,6 +163,14 @@ final class DatabaseManager {
         await driver.terminateSession(id, proceed: proceed);
   }
 
+  /// How the pools of the open connections are used, by connection name,
+  /// for the drivers that say ([PoolReportingDriver]): what
+  /// `db_pool_connections` and `db_pool_waiting` show on /metrics.
+  Map<String, PoolUsage> poolUsage() => <String, PoolUsage>{
+    for (final MapEntry(:key, :value) in _connections.entries)
+      if (value case final PoolReportingDriver driver) key: ?driver.poolUsage(),
+  };
+
   /// A connection in logs: its name, then its driver (`[sqlite] (pgsql)`
   /// when `DB_URL` gives the connection named `sqlite` a PostgreSQL URL).
   String _described(String name) =>
