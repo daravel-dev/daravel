@@ -508,12 +508,13 @@ void main() {
     });
 
     for (final name in ['password', 'token', 'api_key']) {
-      test('a nested URL leaves the following $name pair to be masked', () {
+      test('a nested URL and the following $name pair show no secret', () {
         for (final separator in ['&', ';']) {
           final prefix = 'https://a/?next=https://b$separator$name=';
           final masked = redactUrlInText('${prefix}user@$secret&page=2');
           expect(masked, isNot(contains(secret)));
-          expect(masked, '$prefix***&page=2');
+          // Read across the pair, the nested user info masks it whole.
+          expect(masked, 'https://a/?next=https://***&page=2');
         }
       });
     }
@@ -523,11 +524,11 @@ void main() {
         redactUrlInText(
           'https://a/?next=redis://$secret@cache:6379&token=u@$secret',
         ),
-        'https://a/?next=redis://***@cache:6379&token=***',
+        'https://a/?next=redis://***@cache:***',
       );
       expect(
         redactUrlInText('https://a/#next=https://b:443;token%3Du@$secret'),
-        'https://a/#next=https://b:443;token=***',
+        'https://a/#next=https://b:***',
       );
     });
 
@@ -542,6 +543,22 @@ void main() {
           redactUrlInText('https://a/?next=https://u:pa&$secret@b$path'),
           'https://a/?next=https://u:***@b$path',
         );
+      }
+    });
+
+    test('no secret of a nested URL or of a pair after it is shown', () {
+      for (final input in [
+        'https://a/?next=https://b&user%5Bkey%5D=u@$secret',
+        'https://a/?next=https://b&api_key=u@$secret',
+        'https://a/?next=https://b:443/logo@2x.png&password=user@$secret',
+        'https://a/?next=https://[::1]:443/x@y;token%3Du@$secret',
+        'https://a/?next=https://u:pa&x=$secret@b/file=v1',
+        'https://a/?next=https://u:pa;x%3D$secret@b/file=v1',
+        'https://a/?next=https://u:pa;[x]=$secret@b/file=v1',
+        'https://a/?next=redis://pa&x=$secret@cache:6379',
+        'https://a/?next=https://u:a&token=$secret@h',
+      ]) {
+        expect(redactUrlInText(input), isNot(contains(secret)), reason: input);
       }
     });
 
