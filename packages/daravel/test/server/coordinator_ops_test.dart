@@ -86,6 +86,24 @@ void main() {
         'worker': 'w',
       },
     ),
+    for (final max in [0, 100])
+      (
+        JoinChannel(
+          channel: 'presence-a',
+          socket: '1.2',
+          userId: '7',
+          maxMembers: max,
+        ),
+        'join',
+        {
+          'channel': 'presence-a',
+          'socket': '1.2',
+          'user_id': '7',
+          'user_info': null,
+          'worker': null,
+          'max_members': max,
+        },
+      ),
     (
       const LeaveChannel(channel: 'a', socket: '1.2'),
       'leave',

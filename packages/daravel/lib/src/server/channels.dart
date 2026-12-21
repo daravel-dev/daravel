@@ -95,8 +95,16 @@ final class ChannelMembershipService
         :final userId,
         :final userInfo,
         :final worker,
+        :final maxMembers,
       ):
-        return _join(channel, socket, userId, userInfo, worker);
+        return _join(
+          channel,
+          socket,
+          userId,
+          userInfo,
+          worker,
+          maxMembers ?? 0,
+        );
       case LeaveChannel(:final channel, :final socket):
         return _leave(channel, socket);
       case DescribeChannel(:final channel):
@@ -154,7 +162,17 @@ final class ChannelMembershipService
     String? userId,
     Object? userInfo,
     String? worker,
+    int maxMembers,
   ) {
+    if (userId != null && maxMembers > 0) {
+      final users = _presence[channel];
+      if (users != null &&
+          !users.containsKey(userId) &&
+          users.length >= maxMembers) {
+        // A new user past the limit: refused, nothing changed.
+        return {'full': true, 'added': false, 'members': null};
+      }
+    }
     final sockets = _channels.putIfAbsent(channel, () => {});
     final previous = sockets[socket];
     sockets[socket] = (userId, userInfo, worker);
