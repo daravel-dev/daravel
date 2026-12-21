@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:c8c780631211 -->
+<!-- source: operations.md sha256:be8fd0089a18 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi

@@ -14,7 +14,10 @@ Guards are registered in `bootstrap/app.dart`:
 The model mixes in `AuthenticatableModel`. `Auth.user()`, `Auth.id()`,
 `Auth.check()` and `Auth.guard('jwt')` work anywhere inside a request, job or
 command; the `auth` (or `auth:jwt`) middleware answers 401 with
-`{"message": "Unauthenticated."}`.
+`{"message": "Unauthenticated."}`. A request that does not expect JSON (a
+browser) is sent to the login page instead when there is one: the route
+named `login`, or `middleware.redirectGuestsTo('/login')`, as in Laravel
+(see [Sessions](sessions.md)).
 
 ## Personal access tokens (Sanctum)
 
