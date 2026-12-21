@@ -200,6 +200,34 @@ void main() {
       expect(columns.firstWhere((c) => c.name == 'a').nullable, isFalse);
     });
 
+    test('a referencing table whose name starts like SQLite\'s own '
+        '(sqlitex) is seen too', () async {
+      await db.table('kids_cascade').delete();
+      await db.table('kids_null').delete();
+      await db.statement(
+        'CREATE TABLE sqlitex (id INTEGER PRIMARY KEY, parent_id INTEGER '
+        'REFERENCES parents (id) ON DELETE CASCADE)',
+      );
+      await db.table('sqlitex').insert({'id': 50, 'parent_id': 1});
+      await expectLater(
+        db.transaction(
+          () async =>
+              SchemaBuilder(await db.executor())
+                  .table('parents', rebuilds['change()']!),
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('sqlitex (parent_id) ON DELETE CASCADE'),
+          ),
+        ),
+      );
+      expect(await rows('sqlitex'), [
+        {'id': 50, 'parent_id': 1},
+      ]);
+    });
+
     test('without referencing rows it rebuilds', () async {
       await db.table('kids_cascade').delete();
       await db.table('kids_null').delete();

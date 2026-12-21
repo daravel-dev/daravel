@@ -60,6 +60,179 @@ void main() {
     }
   });
 
+  group('ColumnInfo.defaultIsExpression', () {
+    void expectKinds(
+      ColumnInfo Function(String? dflt) info,
+      Map<String?, bool> defaults,
+    ) {
+      for (final MapEntry(key: dflt, value: expression) in defaults.entries) {
+        expect(info(dflt).defaultIsExpression, expression, reason: '$dflt');
+      }
+    }
+
+    test('SQLite: a quoted string, a number, NULL, TRUE, FALSE or a blob '
+        'is a literal; anything else an expression', () {
+      expectKinds(
+        (dflt) => const SqliteSchemaGrammar().columnInfo({
+          'name': 'c',
+          'type': 'TEXT',
+          'notnull': 0,
+          'pk': 0,
+          'dflt_value': dflt,
+        }),
+        {
+          null: false,
+          "'x'": false,
+          "'it''s'": false,
+          "''": false,
+          '"dq"': false,
+          '0': false,
+          '-1': false,
+          '+3': false,
+          '1.5': false,
+          '1e3': false,
+          "x'00ff'": false,
+          'null': false,
+          'NULL': false,
+          'true': false,
+          'FALSE': false,
+          // A bare word is a string to SQLite, a hex number a number.
+          'draft': false,
+          '0x10': false,
+          '0XfF': false,
+          'CURRENT_TIMESTAMP': true,
+          'current_time': true,
+          'current_date': true,
+          "lower('X')": true,
+          '1+1': true,
+          "CAST(strftime('%s', 'now') AS INTEGER)": true,
+          "'a' || 'b'": true,
+          '"a" || "b"': true,
+        },
+      );
+    });
+
+    test('PostgreSQL: a quoted string with its casts, a number, a boolean '
+        'or NULL is a literal; anything else an expression', () {
+      expectKinds(
+        (dflt) => const PostgresSchemaGrammar().columnInfo({
+          'name': 'c',
+          'type': 'text',
+          'nullable': 'YES',
+          'dflt': dflt,
+          'generated': 'NEVER',
+        }),
+        {
+          null: false,
+          "'abc'::character varying": false,
+          "'it''s'::text": false,
+          "'-1'::integer": false,
+          "'{}'::jsonb": false,
+          "'{}'::text[]": false,
+          "'2024-01-01 00:00:00'::timestamp without time zone": false,
+          "'a'::character varying(10)": false,
+          '0': false,
+          '1.5': false,
+          '(-1)': false,
+          '(-1.5)': false,
+          'true': false,
+          'false': false,
+          'NULL::character varying': false,
+          "nextval('users_id_seq'::regclass)": true,
+          'now()': true,
+          'CURRENT_TIMESTAMP': true,
+          'CURRENT_DATE': true,
+          '(EXTRACT(epoch FROM now()))::integer': true,
+          "lower('ABC'::text)": true,
+          '(1 + 2)': true,
+          'gen_random_uuid()': true,
+          "('a'::text || 'b'::text)": true,
+          "'a'::text || 'b'::text": true,
+        },
+      );
+    });
+
+    test('MySQL: DEFAULT_GENERATED marks an expression, whatever the '
+        'default reads', () {
+      for (final (dflt, extra, expression) in [
+        (null, '', false),
+        ('abc', '', false),
+        ('0', '', false),
+        ('CURRENT_TIMESTAMP', 'DEFAULT_GENERATED', true),
+        (
+          'CURRENT_TIMESTAMP',
+          'DEFAULT_GENERATED on update CURRENT_TIMESTAMP',
+          true,
+        ),
+        ('unix_timestamp()', 'DEFAULT_GENERATED', true),
+        ('(1 + 2)', 'default_generated', true),
+        ('unix_timestamp()', '', false),
+      ]) {
+        final info = const MySqlSchemaGrammar().columnInfo({
+          'name': 'c',
+          'type': 'int',
+          'nullable': 'YES',
+          'dflt': dflt,
+          'extra': extra,
+          'ckey': '',
+        });
+        expect(info.defaultIsExpression, expression, reason: '$dflt $extra');
+      }
+    });
+
+    test('MariaDB behind a mysql connection: the server it reports '
+        'decides', () {
+      ColumnInfo info(String dflt, String server) =>
+          const MySqlSchemaGrammar().columnInfo({
+            'name': 'c',
+            'type': 'int(11)',
+            'nullable': 'YES',
+            'dflt': dflt,
+            'extra': '',
+            'ckey': '',
+            'server': server,
+          });
+      expect(
+        info('unix_timestamp()', '11.4.5-MariaDB').defaultIsExpression,
+        isTrue,
+      );
+      expect(info("'abc'", '11.4.5-MariaDB').defaultIsExpression, isFalse);
+      expect(info('unix_timestamp()', '8.4.3').defaultIsExpression, isFalse);
+    });
+
+    test('MariaDB: a quoted string, a number or NULL is a literal; a bare '
+        'default an expression', () {
+      expectKinds(
+        (dflt) => const MySqlSchemaGrammar(SqlDialect.mariadb).columnInfo({
+          'name': 'c',
+          'type': 'int(11)',
+          'nullable': 'YES',
+          'dflt': dflt,
+          'extra': '',
+          'ckey': '',
+        }),
+        {
+          null: false,
+          'NULL': false,
+          "'abc'": false,
+          "'it''s'": false,
+          "''": false,
+          '0': false,
+          '-1': false,
+          '1.5': false,
+          "b'1'": false,
+          "x'00'": false,
+          'unix_timestamp()': true,
+          'current_timestamp()': true,
+          'curdate()': true,
+          'uuid_short()': true,
+          '1 + 2': true,
+          "concat('a','b')": true,
+        },
+      );
+    });
+  });
+
   test('SQLite: a change() that rebuilds the table keeps an expression '
       'default, in parentheses', () async {
     final db = sqliteInMemory();
@@ -232,6 +405,68 @@ void expressionDefaultTests(DatabaseOpener open) {
     await db.closeAll();
   });
 
+  test('getTables lists a table whose name only looks like the system '
+      "tables' prefix", () async {
+    final postgres = db.config.connections.values.first.driver == 'pgsql';
+    final names = [
+      'pgpayments',
+      'sqlitedata',
+      // PostgreSQL reserves pg_ for schemas, not tables.
+      if (postgres) ...['sqlite_imports', 'pg_orders'],
+    ];
+    for (final name in names) {
+      await schema.dropIfExists(name);
+      await schema.create(name, (table) => table.id());
+    }
+    addTearDown(() async {
+      for (final name in names) {
+        await schema.dropIfExists(name);
+      }
+    });
+    final tables = await schema.getTables();
+    expect(tables, containsAll(names));
+    expect(
+      tables.where((t) => t.startsWith('sqlite_') && !postgres),
+      isEmpty,
+      reason: "SQLite's own (sqlite_sequence) stay out",
+    );
+  });
+
+  test('PostgreSQL: getTables does not depend on '
+      'standard_conforming_strings', () async {
+    if (db.config.connections.values.first.driver != 'pgsql') {
+      markTestSkipped('PostgreSQL only');
+      return;
+    }
+    await schema.dropIfExists('conforming_orders');
+    await schema.create('conforming_orders', (table) => table.id());
+    addTearDown(() => schema.dropIfExists('conforming_orders'));
+    final tables = await db.transaction(() async {
+      await db.statement('SET LOCAL standard_conforming_strings = off');
+      return SchemaBuilder(await db.executor()).getTables();
+    });
+    expect(tables, contains('conforming_orders'));
+  });
+
+  test('PostgreSQL: an identity column auto-increments', () async {
+    if (db.config.connections.values.first.driver != 'pgsql') {
+      markTestSkipped('PostgreSQL only');
+      return;
+    }
+    await schema.dropIfExists('identity_ids');
+    addTearDown(() => schema.dropIfExists('identity_ids'));
+    await db.statement(
+      'CREATE TABLE identity_ids (id integer GENERATED ALWAYS AS IDENTITY, '
+      'by_default bigint GENERATED BY DEFAULT AS IDENTITY, plain integer)',
+    );
+    final columns = {
+      for (final c in await schema.getColumns('identity_ids')) c.name: c,
+    };
+    expect(columns['id']!.autoIncrement, isTrue);
+    expect(columns['by_default']!.autoIncrement, isTrue);
+    expect(columns['plain']!.autoIncrement, isFalse);
+  });
+
   test('a row gets each database\'s expression default', () async {
     await schema.create('expression_defaults', (table) {
       table.id();
@@ -248,6 +483,8 @@ void expressionDefaultTests(DatabaseOpener open) {
       table.integer('total').defaultRaw('(1 + 2)');
       table.string('status').defaultRaw("'draft'");
       table.date('created_on').nullable().defaultRaw('CURRENT_DATE');
+      table.integer('visits').defaultTo(0);
+      table.string('note').nullable();
     });
     await db.table('expression_defaults').insert({'name': 'Ana'});
     final row = (await db.table('expression_defaults').first())!;
@@ -264,5 +501,24 @@ void expressionDefaultTests(DatabaseOpener open) {
     };
     expect(columns['ts_created_at']!.defaultValue, isNotNull);
     expect(columns['label']!.defaultValue, isNotNull);
+    // What defaultRaw wrote is an expression, what defaultTo wrote and no
+    // default at all are not.
+    expect(
+      {
+        for (final MapEntry(:key, :value) in columns.entries)
+          // PostgreSQL's id defaults to nextval(...), an expression.
+          if (key != 'id') key: value.defaultIsExpression,
+      },
+      {
+        'name': false,
+        'ts_created_at': true,
+        'label': true,
+        'total': true,
+        'status': false,
+        'created_on': true,
+        'visits': false,
+        'note': false,
+      },
+    );
   });
 }
