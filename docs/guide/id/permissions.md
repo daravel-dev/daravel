@@ -1,4 +1,4 @@
-<!-- source: permissions.md sha256:f5e78b094420 -->
+<!-- source: permissions.md sha256:ececb1caeaaa -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -352,7 +352,7 @@ dalam transaksi.
 Unique key Spatie di `roles` yang memuat kolom team meloloskan dua role
 global bernama sama, karena SQL tidak menganggap dua null sama. Kedua
 migration menambahkan unique index untuk nama role global beserta
-guard-nya, `roles_global_name_guard_name_unique`, yang juga berlaku bagi
+guard-nya, `roles_global_role_names_unique`, yang juga berlaku bagi
 aplikasi Laravel yang menulis ke tabel itu: partial index di PostgreSQL
 dan SQLite, ekspresi di dalam index di MySQL mulai 8.0.13, dan di MariaDB,
 serta MySQL sebelum 8.0.13, kolom generated `global_role` (1 untuk role

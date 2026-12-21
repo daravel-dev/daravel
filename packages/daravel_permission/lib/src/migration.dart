@@ -1,4 +1,5 @@
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import 'config.dart';
 
@@ -15,7 +16,7 @@ PermissionConfig _config() {
 }
 
 /// The unique index that keeps a global role's name unique for its guard.
-const String _globalRoleUnique = 'roles_global_name_guard_name_unique';
+const String _globalRoleUnique = 'roles_global_role_names_unique';
 
 /// The column some servers keep [_globalRoleUnique] on: 1 for a global
 /// role, null for a team's.
@@ -37,59 +38,73 @@ void _refuseTeamNamedGlobalRole(String team) {
   }
 }
 
-/// The value of a global role in the global role names index, with
-/// `{team}` for the team column, in each form a server writes it back:
-/// MySQL 5.7 turns `x IS NULL` into `isnull(x)`.
-const List<String> _globalValue = [
-  'case when {team} is null then 1 end',
-  'case when isnull({team}) then 1 end',
-];
-
-/// [text], SQL as a server writes it back, without case, spaces and
-/// parentheses outside the names quoted with [quote]. A quoted name keeps
-/// its spaces (`team_ id` is not `team_id`), and its case unless
-/// [foldQuoted] (MySQL, MariaDB and SQLite names compare without case;
-/// PostgreSQL's quoted ones with it).
-String _bareSql(String text, String quote, {required bool foldQuoted}) {
-  final out = StringBuffer();
-  var quoted = false;
-  for (final char in text.split('')) {
-    if (char == quote) {
-      quoted = !quoted;
-      out.write(char);
-    } else if (quoted) {
-      out.write(foldQuoted ? char.toLowerCase() : char);
-    } else if (!RegExp(r'[()\s]').hasMatch(char)) {
-      out.write(char.toLowerCase());
+bool _sameParts(List<String?> a, List<String?> b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) {
+      return false;
     }
   }
-  return '$out';
+  return true;
 }
 
-/// Whether [actual], an expression as a server writes it back, is one of
-/// [templates] for the team column [team]. Where [actual] quotes names
-/// with [quote], the team column is compared quoted: a server that shows
-/// a name unquoted cannot hide a space in it.
-bool _sameSql(
-  String actual,
-  String team,
-  List<String> templates,
-  String quote, {
-  required bool foldQuoted,
-}) {
-  final name = actual.contains(quote)
-      ? '$quote${team.replaceAll(quote, '$quote$quote')}$quote'
-      : team;
-  final bare = _bareSql(actual, quote, foldQuoted: foldQuoted);
-  return templates.any(
-    (template) =>
-        _bareSql(
-          template.replaceAll('{team}', name),
-          quote,
-          foldQuoted: foldQuoted,
-        ) ==
-        bare,
+/// The words, numbers and punctuation of a role index expression. Only
+/// PostgreSQL keeps the case of a quoted name.
+List<String> _sqlTokens(String sql, SqlDialect dialect) {
+  final quote = dialect.isMySqlFamily ? '`' : '"';
+  final pattern = RegExp(
+    '$quote(?:$quote$quote|[^$quote])*$quote|'
+    r'([a-zA-Z_][a-zA-Z_0-9$]*)|[0-9]+|\S',
   );
+  final tokens = <String>[];
+  for (final match in pattern.allMatches(sql)) {
+    final token = match[0]!;
+    if (token.startsWith(quote)) {
+      tokens.add(dialect == .postgres ? token : token.toLowerCase());
+    } else if (match[1] != null) {
+      tokens.add('$quote${token.toLowerCase()}$quote');
+    } else {
+      tokens.add(token);
+    }
+  }
+
+  // Strip a pair only when it encloses the whole expression.
+  var start = 0;
+  var end = tokens.length;
+  while (end - start >= 2 && tokens[start] == '(' && tokens[end - 1] == ')') {
+    var depth = 0;
+    for (var i = start; i < end - 1; i++) {
+      if (tokens[i] == '(') {
+        depth++;
+      } else if (tokens[i] == ')') {
+        depth--;
+      }
+      if (depth == 0) {
+        return tokens.sublist(start, end);
+      }
+    }
+    start++;
+    end--;
+  }
+  return tokens.sublist(start, end);
+}
+
+/// Whether [actual] is the predicate or key expression for [team] as
+/// the server writes it back. MySQL 5.7 writes `isnull(x)` for `x IS NULL`.
+@visibleForTesting
+bool matchesGlobalRoleSql(String actual, String team, SqlDialect dialect) {
+  final name = SchemaGrammar.forDialect(dialect).wrap(team);
+  final tokens = _sqlTokens(actual, dialect);
+  bool matches(String sql) => _sameParts(tokens, _sqlTokens(sql, dialect));
+  if (!dialect.isMySqlFamily) {
+    return matches('$name is null');
+  }
+  return matches('case when $name is null then 1 end') ||
+      matches('case when ($name is null) then 1 end') ||
+      matches('case when isnull($name) then 1 end') ||
+      matches('case when (isnull($name)) then 1 end');
 }
 
 /// Whether `roles` has a column [_globalRoleColumn] in any case, as MySQL
@@ -114,13 +129,7 @@ Future<bool> _isGlobalRoleColumn(String team) async {
   // `(case when (`team_id` is null) then 1 end)`, MariaDB
   // `case when `team_id` is null then 1 end`.
   return rows.length == 1 &&
-      _sameSql(
-        '${rows.single['expression'] ?? ''}',
-        team,
-        _globalValue,
-        '`',
-        foldQuoted: true,
-      );
+      matchesGlobalRoleSql('${rows.single['expression'] ?? ''}', team, .mysql);
 }
 
 /// Whether [index] of `roles` is the global role names index
@@ -139,38 +148,28 @@ Future<bool> _isGlobalRoleUnique(
   final dialect = schema.grammar.dialect;
   if (dialect == .sqlite || dialect == .postgres) {
     return index.partial &&
-        AddPermissionTeamFields._sameColumns(index.columns, names) &&
-        _sameSql(
-          index.predicate ?? '',
-          team,
-          const ['{team} is null'],
-          '"',
-          foldQuoted: dialect == .sqlite,
-        );
+        index.hasColumns(names) &&
+        matchesGlobalRoleSql(index.predicate ?? '', team, dialect);
   }
-  final columns = [for (final column in index.columns) column.toLowerCase()];
+  final columns = [for (final column in index.columns) column?.toLowerCase()];
   if ((await _serverKeys()).expressionKey) {
+    if (!_sameParts(columns, [null, ...names])) {
+      return false;
+    }
     final parts = await DB.select(
-      'SELECT EXPRESSION AS expression, COLUMN_NAME AS name '
-      'FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() '
-      'AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX',
+      'SELECT EXPRESSION AS expression FROM information_schema.STATISTICS '
+      'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? '
+      'AND SEQ_IN_INDEX = 1',
       ['roles', index.name],
     );
-    return parts.length == 3 &&
-        parts[0]['name'] == null &&
-        _sameSql(
-          '${parts[0]['expression'] ?? ''}',
+    return parts.length == 1 &&
+        matchesGlobalRoleSql(
+          '${parts.single['expression'] ?? ''}',
           team,
-          _globalValue,
-          '`',
-          foldQuoted: true,
-        ) &&
-        AddPermissionTeamFields._sameColumns(columns.sublist(1), names);
+          dialect,
+        );
   }
-  return AddPermissionTeamFields._sameColumns(columns, [
-        _globalRoleColumn,
-        ...names,
-      ]) &&
+  return _sameParts(columns, [_globalRoleColumn, ...names]) &&
       await _isGlobalRoleColumn(team);
 }
 
@@ -534,7 +533,10 @@ final class AddPermissionTeamFields extends Migration {
     final indexes = await _indexes(schema, 'roles');
     bool has(List<String> columns, {bool unique = false}) => indexes.any(
       (index) =>
-          (index.unique || !unique) && _sameColumns(index.columns, columns),
+          index.name != _globalRoleUnique &&
+          !index.partial &&
+          (index.unique || !unique) &&
+          index.hasColumns(columns),
     );
     if (!has([team])) {
       await schema.table('roles', (table) {
@@ -548,19 +550,15 @@ final class AddPermissionTeamFields extends Migration {
       });
     }
     for (final old in indexes) {
-      // The global role names index, on the same columns, is not the old
-      // one: dropped and made again it would leave a moment in which
-      // nothing keeps their names unique. Any other is the old one,
-      // whatever its name: a full one kept, no two teams could share a
-      // role name; a partial one of another predicate keeps no global
-      // name unique.
+      // Only the old full index prevents teams sharing a name. The
+      // application may have partial indexes of its own on these columns.
       if (old.unique &&
-          _sameColumns(old.columns, ['name', 'guard_name']) &&
-          !await _isGlobalRoleUnique(schema, team, old)) {
+          !old.partial &&
+          old.hasColumns(['name', 'guard_name'])) {
         await _dropUnique(schema, 'roles', old);
       }
     }
-    // After the drop, which on SQLite may rebuild the table and lose it.
+    // After the drop, which on SQLite may rebuild the table.
     await _globalRoleNamesUnique(schema, team);
   }
 
@@ -620,10 +618,6 @@ final class AddPermissionTeamFields extends Migration {
     }
   }
 
-  static bool _sameColumns(List<String> a, List<String> b) =>
-      a.length == b.length &&
-      [for (var i = 0; i < a.length; i++) a[i] == b[i]].every((same) => same);
-
   /// The indexes of [table], unique ones and those behind a unique or
   /// primary key constraint included, with their columns in order.
   static Future<List<_Index>> _indexes(
@@ -640,7 +634,9 @@ final class AddPermissionTeamFields extends Migration {
         )) {
           final name = '${index['name']}';
           final partial = '${index['partial']}' == '1';
-          final columns = await DB.select('PRAGMA index_info(${g.wrap(name)})');
+          final columns = await DB.select(
+            'PRAGMA index_xinfo(${g.wrap(name)})',
+          );
           columns.sort(
             (a, b) => (a['seqno']! as num).compareTo(b['seqno']! as num),
           );
@@ -651,7 +647,11 @@ final class AddPermissionTeamFields extends Migration {
               constraint: '${index['origin']}' != 'c',
               partial: partial,
               predicate: partial ? await _sqlitePredicate(name) : null,
-              columns: [for (final column in columns) '${column['name']}'],
+              // An expression (cid -2) has no name. Keep its place.
+              columns: [
+                for (final column in columns)
+                  if (_true(column['key'])) column['name'] as String?,
+              ],
             ),
           );
         }
@@ -661,6 +661,8 @@ final class AddPermissionTeamFields extends Migration {
           'SELECT i.relname AS name, x.indisunique AS is_unique, '
           'c.conname IS NOT NULL AS is_constraint, '
           'x.indpred IS NOT NULL AS is_partial, '
+          'x.indexprs IS NOT NULL AS has_expressions, '
+          'x.indnkeyatts AS key_count, x.indnatts AS attribute_count, '
           'pg_get_expr(x.indpred, x.indrelid) AS predicate, '
           'a.attname AS column_name '
           'FROM pg_index x '
@@ -668,7 +670,8 @@ final class AddPermissionTeamFields extends Migration {
           'LEFT JOIN pg_constraint c ON c.conindid = x.indexrelid '
           'AND c.conrelid = x.indrelid '
           'CROSS JOIN LATERAL unnest(x.indkey) WITH ORDINALITY AS k(num, pos) '
-          'JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.num '
+          'LEFT JOIN pg_attribute a ON a.attrelid = x.indrelid '
+          'AND a.attnum = k.num '
           'WHERE x.indrelid = ?::regclass ORDER BY i.relname, k.pos',
           [g.wrap(table)],
         );
@@ -690,13 +693,16 @@ final class AddPermissionTeamFields extends Migration {
         unique: _true(row['is_unique']),
         constraint: _true(row['is_constraint']),
         partial: _true(row['is_partial']),
+        plainColumns:
+            !_true(row['has_expressions']) &&
+            row['key_count'] == row['attribute_count'],
         predicate: switch (row['predicate']) {
           final String predicate => predicate,
           _ => null,
         },
         columns: [],
       );
-      index.columns.add('${row['column_name']}');
+      index.columns.add(row['column_name'] as String?);
     }
     return [...byName.values];
   }
@@ -709,7 +715,7 @@ final class AddPermissionTeamFields extends Migration {
       [name],
     );
     return RegExp(
-      r'\)\s*where\s+(.*)$',
+      r'\)\s*where\b(.*)$',
       caseSensitive: false,
       dotAll: true,
     ).firstMatch('${rows.firstOrNull?['sql'] ?? ''}')?.group(1);
@@ -729,10 +735,7 @@ final class AddPermissionTeamFields extends Migration {
   ) async {
     final g = schema.grammar;
     if (g is SqliteSchemaGrammar && index.constraint) {
-      await SqliteTableRebuilder(
-        await DB.connection(),
-        grammar: g,
-      ).rebuild(Blueprint(table, alter: true)..dropUnique(index.name));
+      await _dropInlineUnique(g, table, index.name);
       return;
     }
     if (g.dialect == .postgres && index.constraint) {
@@ -742,6 +745,73 @@ final class AddPermissionTeamFields extends Migration {
       return;
     }
     await schema.table(table, (blueprint) => blueprint.dropUnique(index.name));
+  }
+
+  /// The SQLite rebuilder recreates indexes from their columns alone.
+  /// Keep partial indexes by their original SQL in the same transaction.
+  static Future<void> _dropInlineUnique(
+    SqliteSchemaGrammar grammar,
+    String table,
+    String name,
+  ) async {
+    final db = await DB.connection();
+    final rebuilder = SqliteTableRebuilder(db, grammar: grammar);
+    final change = Blueprint(table, alter: true)..dropUnique(name);
+    final partial = await db.select(
+      'SELECT m.name, m.sql FROM sqlite_master m '
+      'JOIN pragma_index_list(?) i ON i.name = m.name '
+      "WHERE m.type = 'index' AND i.partial = 1",
+      [table],
+    );
+    if (partial.isEmpty) {
+      await rebuilder.rebuild(change);
+      return;
+    }
+
+    // As in the rebuilder, disable cascades before the transaction and
+    // check for new foreign key violations before committing it.
+    final setting = await db.select('PRAGMA foreign_keys');
+    final foreignKeys = _true(setting.single.values.single);
+    Future<Map<(String, String, int), int>> violations() async => {
+      if (foreignKeys)
+        for (final row in await db.select(
+          'SELECT "table" AS child, parent, fkid, COUNT(*) AS n '
+          'FROM pragma_foreign_key_check '
+          'WHERE "table" = ? COLLATE NOCASE OR parent = ? COLLATE NOCASE '
+          'GROUP BY "table", parent, fkid',
+          [table, table],
+        ))
+          (row['child'] as String, row['parent'] as String, row['fkid'] as int):
+              row['n'] as int,
+    };
+
+    if (foreignKeys) {
+      await db.execute('PRAGMA foreign_keys = OFF');
+    }
+    try {
+      await DB.transaction(() async {
+        final before = await violations();
+        for (final index in partial) {
+          await db.execute(
+            'DROP INDEX ${grammar.wrap(index['name'] as String)}',
+          );
+        }
+        await rebuilder.rebuild(change);
+        for (final index in partial) {
+          await db.execute(index['sql'] as String);
+        }
+        final after = await violations();
+        for (final MapEntry(:key, :value) in after.entries) {
+          if (value > (before[key] ?? 0)) {
+            throw StateError('Rebuilding $table would break foreign keys.');
+          }
+        }
+      });
+    } finally {
+      if (foreignKeys) {
+        await db.execute('PRAGMA foreign_keys = ON');
+      }
+    }
   }
 
   /// Throws when a stopped run left [pivot] in a state the migration will
@@ -939,6 +1009,7 @@ final class _Index {
     required this.unique,
     required this.constraint,
     this.partial = false,
+    this.plainColumns = true,
     this.predicate,
     required this.columns,
   });
@@ -955,5 +1026,13 @@ final class _Index {
 
   /// The `WHERE` of a partial index, as the database writes it back.
   final String? predicate;
-  final List<String> columns;
+
+  /// PostgreSQL also reports expressions and INCLUDE columns separately.
+  final bool plainColumns;
+
+  /// One entry per part, null for an expression.
+  final List<String?> columns;
+
+  bool hasColumns(List<String> names) =>
+      plainColumns && _sameParts(columns, names);
 }

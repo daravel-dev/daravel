@@ -336,7 +336,7 @@ rebuild cannot run in one.
 Spatie's unique key of `roles` with the team column lets two global roles
 by one name through, since SQL takes no two nulls for equal. Both
 migrations add a unique index of the global roles' names with their guard,
-`roles_global_name_guard_name_unique`, which a Laravel application writing
+`roles_global_role_names_unique`, which a Laravel application writing
 to the tables meets too: a partial index on PostgreSQL and SQLite, an
 expression in the index on MySQL from 8.0.13, and on MariaDB, and MySQL
 before 8.0.13, a generated column `global_role` (1 for a global role)
