@@ -1410,6 +1410,53 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   }, skip: databaseUrl == null ? null : 'an inline constraint: SQLite only');
 
+  test(
+    'the add-teams migration drops an inline UNIQUE beside an expression '
+    "index, with another table's foreign key that matches no unique key",
+    () async {
+      final before = await boot(env: const {});
+      await migrate(before);
+      await before.run(() async {
+        await DB.statement('PRAGMA foreign_keys = OFF');
+        await DB.statement('DROP TABLE roles');
+        await DB.statement(
+          'CREATE TABLE roles (id integer primary key autoincrement not '
+          'null, name varchar not null, guard_name varchar not null, '
+          'created_at datetime, updated_at datetime, '
+          'UNIQUE (name, guard_name))',
+        );
+        await DB.statement(
+          'CREATE INDEX roles_lower_name ON roles (lower(name))',
+        );
+        // Not unique: a check of the whole database fails on it.
+        await DB.statement('CREATE TABLE codes (code TEXT)');
+        await DB.statement(
+          'CREATE TABLE coded (code TEXT REFERENCES codes (code))',
+        );
+        await DB.statement('PRAGMA foreign_keys = ON');
+        await Role.create('writer');
+      });
+      await before.shutdown();
+      apps.remove(before);
+      final after = await boot(
+        tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+      );
+      await after.run(() async {
+        await App.make<Migrator>().run();
+        final sql = await DB.select(
+          "SELECT sql FROM sqlite_master WHERE name = 'roles_lower_name'",
+        );
+        expect('${sql.single['sql']}', contains('lower(name)'));
+        await insertGlobal('admin');
+        await expectLater(
+          insertGlobal('admin'),
+          throwsA(isA<UniqueConstraintViolationException>()),
+        );
+      });
+    },
+    skip: databaseUrl == null ? null : 'an inline constraint: SQLite only',
+  );
+
   test('permission:show keys the roles by id and names their team', () async {
     final app = await migrated();
     await app.run(() async {
@@ -2049,6 +2096,60 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
       throwsA(isA<UniqueConstraintViolationException>()),
     );
   });
+
+  if (databaseUrl == null) {
+    test('a global role names index whose predicate is IS "NULL" (a column '
+        'of that name) is made again', () async {
+      final after = await upgradeAfter(() async {
+        await dropGlobalUnique();
+        await DB.statement(
+          'ALTER TABLE roles ADD COLUMN "NULL" INTEGER DEFAULT 0',
+        );
+        await DB.statement(
+          'CREATE UNIQUE INDEX $globalIndex ON roles (name, guard_name) '
+          'WHERE team_id IS "NULL"',
+        );
+      });
+      await checkGlobalUpgrade(after);
+    });
+
+    test(
+      'the global role names index under its name in capitals is taken',
+      () async {
+        final after = await upgradeAfter(() async {
+          await dropGlobalUnique();
+          await DB.statement(
+            'CREATE UNIQUE INDEX ${globalIndex.toUpperCase()} ON roles '
+            '(name, guard_name) WHERE team_id IS NULL',
+          );
+        });
+        await checkGlobalUpgrade(after);
+      },
+    );
+  }
+
+  if (postgres) {
+    test('a global role names index that is not valid (a CREATE INDEX '
+        'CONCURRENTLY that stopped) is made again', () async {
+      var allowed = true;
+      final after = await upgradeAfter(() async {
+        try {
+          await DB.statement(
+            'UPDATE pg_index SET indisvalid = false, indisready = false '
+            "WHERE indexrelid = '$globalIndex'::regclass",
+          );
+        } on QueryException {
+          allowed = false; // Not a superuser.
+        }
+      });
+      if (!allowed) {
+        await after.shutdown();
+        markTestSkipped('pg_index needs a superuser to change');
+        return;
+      }
+      await checkGlobalUpgrade(after);
+    });
+  }
 
   if (databaseUrl == null || postgres) {
     test('upgrade keeps app_api_roles', () async {

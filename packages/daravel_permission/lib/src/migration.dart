@@ -18,6 +18,13 @@ PermissionConfig _config() {
 /// The unique index that keeps a global role's name unique for its guard.
 const String _globalRoleUnique = 'roles_global_role_names_unique';
 
+/// Whether [name] is [_globalRoleUnique] as [dialect] compares index
+/// names: SQLite, MySQL and MariaDB without case.
+bool _isGlobalRoleUniqueName(String name, SqlDialect dialect) =>
+    dialect == .postgres
+    ? name == _globalRoleUnique
+    : name.toLowerCase() == _globalRoleUnique;
+
 /// The column some servers keep [_globalRoleUnique] on: 1 for a global
 /// role, null for a team's.
 const String _globalRoleColumn = 'global_role';
@@ -50,6 +57,22 @@ bool _sameParts(List<String?> a, List<String?> b) {
   return true;
 }
 
+/// The words of SQL these expressions are made of. A keyword stays a
+/// keyword: `IS NULL` is not `IS "NULL"`, a column of that name.
+const Set<String> _sqlKeywords = {
+  'case',
+  'when',
+  'then',
+  'else',
+  'end',
+  'is',
+  'not',
+  'null',
+  'and',
+  'or',
+  'isnull',
+};
+
 /// The words, numbers and punctuation of a role index expression. Only
 /// PostgreSQL keeps the case of a quoted name.
 List<String> _sqlTokens(String sql, SqlDialect dialect) {
@@ -64,7 +87,8 @@ List<String> _sqlTokens(String sql, SqlDialect dialect) {
     if (token.startsWith(quote)) {
       tokens.add(dialect == .postgres ? token : token.toLowerCase());
     } else if (match[1] != null) {
-      tokens.add('$quote${token.toLowerCase()}$quote');
+      final word = token.toLowerCase();
+      tokens.add(_sqlKeywords.contains(word) ? word : '$quote$word$quote');
     } else {
       tokens.add(token);
     }
@@ -142,7 +166,7 @@ Future<bool> _isGlobalRoleUnique(
   _Index index,
 ) async {
   const names = ['name', 'guard_name'];
-  if (!index.unique) {
+  if (!index.unique || !index.usable) {
     return false;
   }
   final dialect = schema.grammar.dialect;
@@ -214,7 +238,7 @@ Future<void> _globalRoleNamesUnique(SchemaBuilder schema, String team) async {
   // this table's.
   final indexes = await AddPermissionTeamFields._indexes(schema, 'roles');
   for (final existing in indexes) {
-    if (existing.name != _globalRoleUnique) {
+    if (!_isGlobalRoleUniqueName(existing.name, g.dialect)) {
       continue;
     }
     if (await _isGlobalRoleUnique(schema, team, existing)) {
@@ -533,7 +557,7 @@ final class AddPermissionTeamFields extends Migration {
     final indexes = await _indexes(schema, 'roles');
     bool has(List<String> columns, {bool unique = false}) => indexes.any(
       (index) =>
-          index.name != _globalRoleUnique &&
+          !_isGlobalRoleUniqueName(index.name, schema.grammar.dialect) &&
           !index.partial &&
           (index.unique || !unique) &&
           index.hasColumns(columns),
@@ -661,6 +685,9 @@ final class AddPermissionTeamFields extends Migration {
           'SELECT i.relname AS name, x.indisunique AS is_unique, '
           'c.conname IS NOT NULL AS is_constraint, '
           'x.indpred IS NOT NULL AS is_partial, '
+          // Left by a CREATE INDEX CONCURRENTLY that stopped: inserts
+          // ignore it.
+          'x.indisvalid AND x.indisready AS is_usable, '
           'x.indexprs IS NOT NULL AS has_expressions, '
           'x.indnkeyatts AS key_count, x.indnatts AS attribute_count, '
           'pg_get_expr(x.indpred, x.indrelid) AS predicate, '
@@ -693,6 +720,7 @@ final class AddPermissionTeamFields extends Migration {
         unique: _true(row['is_unique']),
         constraint: _true(row['is_constraint']),
         partial: _true(row['is_partial']),
+        usable: row['is_usable'] == null || _true(row['is_usable']),
         plainColumns:
             !_true(row['has_expressions']) &&
             row['key_count'] == row['attribute_count'],
@@ -747,8 +775,10 @@ final class AddPermissionTeamFields extends Migration {
     await schema.table(table, (blueprint) => blueprint.dropUnique(index.name));
   }
 
-  /// The SQLite rebuilder recreates indexes from their columns alone.
-  /// Keep partial indexes by their original SQL in the same transaction.
+  /// The SQLite rebuilder makes indexes again from their columns alone: a
+  /// partial index would lose its `WHERE`, an expression index fails it
+  /// (#983). Every index made with `CREATE INDEX` is dropped and made
+  /// again from its own SQL, in the rebuild's transaction.
   static Future<void> _dropInlineUnique(
     SqliteSchemaGrammar grammar,
     String table,
@@ -757,13 +787,13 @@ final class AddPermissionTeamFields extends Migration {
     final db = await DB.connection();
     final rebuilder = SqliteTableRebuilder(db, grammar: grammar);
     final change = Blueprint(table, alter: true)..dropUnique(name);
-    final partial = await db.select(
-      'SELECT m.name, m.sql FROM sqlite_master m '
-      'JOIN pragma_index_list(?) i ON i.name = m.name '
-      "WHERE m.type = 'index' AND i.partial = 1",
+    final kept = await db.select(
+      'SELECT name, sql FROM sqlite_master '
+      "WHERE type = 'index' AND tbl_name = ? COLLATE NOCASE "
+      'AND sql IS NOT NULL',
       [table],
     );
-    if (partial.isEmpty) {
+    if (kept.isEmpty) {
       await rebuilder.rebuild(change);
       return;
     }
@@ -772,17 +802,28 @@ final class AddPermissionTeamFields extends Migration {
     // check for new foreign key violations before committing it.
     final setting = await db.select('PRAGMA foreign_keys');
     final foreignKeys = _true(setting.single.values.single);
+    // The table and those that reference it, each checked on its own:
+    // a check of the whole database fails on any other table's mismatch.
+    final checked = {
+      table,
+      for (final row in await db.select(
+        'SELECT m.name AS name FROM sqlite_master m, '
+        'pragma_foreign_key_list(m.name) f '
+        "WHERE m.type = 'table' AND f.\"table\" = ? COLLATE NOCASE",
+        [table],
+      ))
+        row['name']! as String,
+    };
     Future<Map<(String, String, int), int>> violations() async => {
       if (foreignKeys)
-        for (final row in await db.select(
-          'SELECT "table" AS child, parent, fkid, COUNT(*) AS n '
-          'FROM pragma_foreign_key_check '
-          'WHERE "table" = ? COLLATE NOCASE OR parent = ? COLLATE NOCASE '
-          'GROUP BY "table", parent, fkid',
-          [table, table],
-        ))
-          (row['child'] as String, row['parent'] as String, row['fkid'] as int):
-              row['n'] as int,
+        for (final child in checked)
+          for (final row in await db.select(
+            'SELECT parent, fkid, COUNT(*) AS n '
+            'FROM pragma_foreign_key_check(?) GROUP BY parent, fkid',
+            [child],
+          ))
+            (child, row['parent']! as String, row['fkid']! as int):
+                row['n']! as int,
     };
 
     if (foreignKeys) {
@@ -791,13 +832,13 @@ final class AddPermissionTeamFields extends Migration {
     try {
       await DB.transaction(() async {
         final before = await violations();
-        for (final index in partial) {
+        for (final index in kept) {
           await db.execute(
             'DROP INDEX ${grammar.wrap(index['name'] as String)}',
           );
         }
         await rebuilder.rebuild(change);
-        for (final index in partial) {
+        for (final index in kept) {
           await db.execute(index['sql'] as String);
         }
         final after = await violations();
@@ -1009,6 +1050,7 @@ final class _Index {
     required this.unique,
     required this.constraint,
     this.partial = false,
+    this.usable = true,
     this.plainColumns = true,
     this.predicate,
     required this.columns,
@@ -1026,6 +1068,9 @@ final class _Index {
 
   /// The `WHERE` of a partial index, as the database writes it back.
   final String? predicate;
+
+  /// Valid and ready (PostgreSQL): one that is not is no constraint.
+  final bool usable;
 
   /// PostgreSQL also reports expressions and INCLUDE columns separately.
   final bool plainColumns;
