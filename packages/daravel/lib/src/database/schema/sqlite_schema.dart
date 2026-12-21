@@ -10,6 +10,14 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
   @override
   SqlDialect get dialect => SqlDialect.sqlite;
 
+  /// In parentheses unless it is a literal, a bare word or already in
+  /// them: SQLite takes an expression default only so (#540).
+  @override
+  String defaultExpression(String expression) =>
+      SchemaGrammar.needsDefaultParentheses(expression)
+      ? '($expression)'
+      : expression;
+
   @override
   bool get skipsVectorIndex => true;
 
@@ -639,8 +647,10 @@ final class SqliteTableRebuilder {
     if (column.notNull) {
       buffer.write(' NOT NULL');
     }
-    if (column.defaultSql != null) {
-      buffer.write(' DEFAULT ${column.defaultSql}');
+    if (column.defaultSql case final defaultSql?) {
+      // PRAGMA table_info reports an expression default without the
+      // parentheses SQLite needs around it (#540).
+      buffer.write(' DEFAULT ${grammar.defaultExpression(defaultSql)}');
     }
     return buffer.toString();
   }
