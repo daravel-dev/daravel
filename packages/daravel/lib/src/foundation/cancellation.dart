@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import 'exceptions.dart';
 
 /// Cooperative cancellation of a unit of work, such as one attempt of a
@@ -13,7 +15,9 @@ import 'exceptions.dart';
 /// cannot write after the job was released or recorded as failed.
 ///
 /// [run] makes a token [current] for everything its body starts, across
-/// `await`s and timers.
+/// `await`s and timers. Work that waits (a lock, a queue) can give up as
+/// soon as the token is cancelled, rather than at its own timeout: through
+/// [whenCancelled], or [onCancel] when the wait may end first.
 final class CancellationToken {
   /// A token that is not cancelled yet.
   CancellationToken();
@@ -26,6 +30,13 @@ final class CancellationToken {
 
   bool _cancelled = false;
   Object? _reason;
+
+  /// Made for the first caller of [whenCancelled]: nothing for a token
+  /// nobody waits on.
+  Completer<void>? _whenCancelled;
+
+  /// Made for the first listener of [onCancel], let go by [cancel].
+  Set<CancellationListener>? _listeners;
 
   /// Whether [cancel] was called.
   bool get isCancelled => _cancelled;
@@ -40,7 +51,54 @@ final class CancellationToken {
     }
     _cancelled = true;
     _reason = reason;
+    _whenCancelled?.complete();
+    final listeners = _listeners;
+    _listeners = null;
+    if (listeners != null) {
+      for (final listener in listeners) {
+        listener._call();
+      }
+    }
   }
+
+  /// Completes once [cancel] is called, at once for a token that already
+  /// is; the same future for every caller.
+  ///
+  /// What waits on it is held by the token until it is cancelled, or no
+  /// longer used. A wait that may end first, many times over the life of a
+  /// token (a loop that takes a lock), uses [onCancel] and removes its
+  /// listener when it ends.
+  Future<void> get whenCancelled {
+    final completer = _whenCancelled ??= Completer<void>();
+    if (_cancelled && !completer.isCompleted) {
+      completer.complete();
+    }
+    return completer.future;
+  }
+
+  /// Calls [callback] once when [cancel] is called, until the listener is
+  /// removed.
+  ///
+  /// [cancel] calls the listeners in the order they came, each in the zone
+  /// it was added in: one that throws has its error go to that zone, and
+  /// the others are still called. It then lets them go. On a token already
+  /// cancelled, [callback] is called in a microtask, not inside [onCancel].
+  CancellationListener onCancel(void Function() callback) {
+    final listener = CancellationListener._(
+      this,
+      Zone.current.bindCallbackGuarded(callback),
+    );
+    if (_cancelled) {
+      scheduleMicrotask(listener._call);
+    } else {
+      (_listeners ??= <CancellationListener>{}).add(listener);
+    }
+    return listener;
+  }
+
+  /// How many listeners of [onCancel] the token holds.
+  @visibleForTesting
+  int get listenerCount => _listeners?.length ?? 0;
 
   /// Throws [OperationCancelledException] once [cancel] was called.
   void throwIfCancelled() {
@@ -52,6 +110,28 @@ final class CancellationToken {
   /// Runs [body] with this token as [current].
   R run<R>(R Function() body) =>
       runZoned(body, zoneValues: <Object?, Object?>{_key: this});
+}
+
+/// A callback of [CancellationToken.onCancel].
+final class CancellationListener {
+  CancellationListener._(this._token, this._callback);
+
+  final CancellationToken _token;
+  void Function()? _callback;
+
+  /// Stops the callback from being called, and lets the token forget it:
+  /// for a wait that ended before the token was cancelled. Removing it
+  /// again, or once called, does nothing.
+  void remove() {
+    _callback = null;
+    _token._listeners?.remove(this);
+  }
+
+  void _call() {
+    final callback = _callback;
+    _callback = null;
+    callback?.call();
+  }
 }
 
 /// Thrown by [CancellationToken.throwIfCancelled]: the work was given up,

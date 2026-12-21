@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -513,14 +514,34 @@ final class DateTimeCast extends Cast {
   @override
   Object? get(Object? raw) => parseDateTime(raw);
   @override
-  Object? set(Object? value) => switch (value) {
-    null => null,
-    DateTime() => formatDateTime(value),
-    String() => switch (_dateOfString(value)) {
-      null => value,
-      final date => formatDateTime(date),
-    },
-    _ => value,
+  Object? set(Object? value) => _setDateTime(value, formatDateTime);
+}
+
+/// [value] as [DateTimeCast] writes it, with [write] in place of
+/// [formatDateTime].
+Object? _setDateTime(Object? value, String Function(DateTime) write) =>
+    switch (value) {
+      null => null,
+      DateTime() => write(value),
+      String() => switch (_dateOfString(value)) {
+        null => value,
+        final date => write(date),
+      },
+      _ => value,
+    };
+
+/// What [cast] writes for [value] under a model's `dateFormat` (Laravel's
+/// `$dateFormat`), the PHP `date()` [format] taking the place of
+/// `Y-m-d H:i:s`: [Cast.dateTime], [Cast.dateTimeFormat] and
+/// [Cast.dateTimeIn] write [value] in [format], in UTC or on the wall clock
+/// of their zone; any other cast writes what [Cast.set] writes.
+@internal
+Object? setWithDateFormat(Cast cast, Object? value, String format) {
+  String write(DateTime date) => formatPhpDate(date, format);
+  return switch (cast) {
+    DateTimeCast() || DateTimeFormatCast() => _setDateTime(value, write),
+    final ZonedDateTimeCast zoned => zoned._setWith(value, write),
+    _ => cast.set(value),
   };
 }
 
@@ -686,12 +707,15 @@ final class ZonedDateTimeCast extends Cast {
   Object? get(Object? raw) => _readInZone(raw, _location);
 
   @override
-  Object? set(Object? value) => switch (value) {
-    null => null,
-    DateTime() => _writeInZone(value, _location, formatDateTime),
-    String() => _writeStringInZone(value, _location, formatDateTime),
-    _ => value,
-  };
+  Object? set(Object? value) => _setWith(value, formatDateTime);
+
+  Object? _setWith(Object? value, String Function(DateTime) write) =>
+      switch (value) {
+        null => null,
+        DateTime() => _writeInZone(value, _location, write),
+        String() => _writeStringInZone(value, _location, write),
+        _ => value,
+      };
 
   /// [value] in [format], on the wall clock of [zone]: what `toJson`
   /// writes. Null without a [format].

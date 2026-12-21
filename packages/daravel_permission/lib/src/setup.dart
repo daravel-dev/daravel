@@ -1,6 +1,7 @@
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
+import 'gate_team.dart';
 import 'has_roles.dart';
 import 'middleware.dart';
 import 'registrar.dart';
@@ -41,7 +42,16 @@ extension PermissionApplicationBuilder on ApplicationBuilder {
                 RoleOrPermissionMiddleware.new,
               ),
           )
-          .withPolicies((gate) => gate.before(permissionGateHook))
+          // The team is read when the check is asked for: the gate awaits
+          // the user before its hooks run, and a team set meanwhile must
+          // not decide it.
+          .withPolicies(
+            (gate) => gate.beforeWith<CallTeam?>(
+              _callTeam,
+              (user, ability, args, team) =>
+                  _permissionCheck(user, ability, team),
+            ),
+          )
           .withProviders([const _InvalidationRelay()])
           .withShutdown(
             (container) async =>
@@ -64,17 +74,47 @@ final class _InvalidationRelay extends ServiceProvider {
 /// Spatie's `Gate::before`: a permission the user has answers `true`; any
 /// other ability goes on to the gate's definitions and policies (`null`).
 /// `PERMISSION_SUPER_ADMIN_ROLE` passes everything.
+///
+/// Called directly, it reads the team when called. The gate that
+/// [withPermissions] sets up reads it when the check is asked for
+/// (`Gate.forUser(user).allows(...)`), before awaiting the user.
 Future<Object?> permissionGateHook(
   Authenticatable? user,
   String ability,
   List<Object?> args,
+) => _permissionCheck(user, ability, _callTeam());
+
+/// The team now; null when no application is current to say (a gate used
+/// outside one), and the check reads it itself. Inside [withGateTeam], the
+/// team given there.
+CallTeam? _callTeam() {
+  if (gateTeam() case final pinned?) {
+    return pinned;
+  }
+  final PermissionRegistrar registrar;
+  try {
+    registrar = PermissionRegistrar.current;
+  } on StateError {
+    return null;
+  }
+  return (team: registrar.teams ? registrar.getPermissionsTeamId() : null);
+}
+
+Future<Object?> _permissionCheck(
+  Authenticatable? user,
+  String ability,
+  CallTeam? call,
 ) async {
   if (user case final HasRoles model) {
-    final superAdmin = PermissionRegistrar.current.config.superAdminRole;
-    if (superAdmin != null && await model.hasRole(superAdmin)) {
+    final registrar = PermissionRegistrar.current;
+    // Both checks in the team of the call, read once.
+    // Read now when it could not be when the check was asked for.
+    final team = (call ?? _callTeam()!).team;
+    final superAdmin = registrar.config.superAdminRole;
+    if (superAdmin != null && await model.hasRole(superAdmin, team: team)) {
       return true;
     }
-    return await model.checkPermissionTo(ability) ? true : null;
+    return await model.checkPermissionTo(ability, team: team) ? true : null;
   }
   return null;
 }

@@ -1,4 +1,4 @@
-<!-- source: permissions.md sha256:b4a8df7822c8 -->
+<!-- source: permissions.md sha256:f74b7033b782 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -221,6 +221,136 @@ server.
 Perubahan yang dibuat aplikasi Laravel terlihat dalam
 `PERMISSION_CACHE_TTL` (5 menit).
 
+## Teams
+
+Dengan `PERMISSION_TEAMS=true` (`permission.teams` di Spatie), role dan
+pemberiannya menjadi milik team, untuk aplikasi tempat seorang user menjadi
+admin di satu tenant dan agent di tenant lain. Secara default mati: tanpa
+setelan itu tidak ada yang berlaku dari bagian ini, dan bentuk tabel tetap
+sama.
+
+Tetapkan team saat ini begitu tenant diketahui, di sebuah middleware
+sebelum middleware `role:` dan `permission:`:
+
+```dart
+setPermissionsTeamId(tenant.id); // atau model team-nya; helper dari Laravel
+await user.assignRole('agent'); // diberikan di team ini
+await user.hasRole('agent'); // true hanya di team ini
+getPermissionsTeamId(); // team saat ini
+```
+
+Team itu milik request, job, atau perintah yang menetapkannya, sehingga
+request yang berjalan bersamaan tidak pernah melihat team satu sama lain;
+job di queue menetapkan team-nya sendiri, seperti di Laravel. Request, job,
+atau perintah yang tidak menetapkan team tidak punya team (tidak ada role
+team), meski isolate-nya punya: team milik isolate, yang ditetapkan di luar
+semua itu (misalnya di test), tidak pernah terlihat di dalamnya.
+`Permission.setTeamId` dan `Permission.teamId` sama saja. Key team adalah
+bilangan bulat 0 atau lebih, sesuai isi kolom team-nya: teks berisi angka
+(`'12'`, dari route) dibaca sebagai bilangan, dan teks lain, atau key
+negatif, melempar `ArgumentError` alih-alih sampai ke database, yang bisa
+memotong `'7-west'` menjadi `7` (dan MySQL menulis `-1` sebagai `0`).
+Hal yang sama berlaku untuk team yang diberikan sebagai `team:` ke
+pengecekan, pencarian, atau `Role.create`, dan `--team` pada perintah
+hanya menerima angka desimal (bukan `0x7` atau `+7`).
+
+Team dengan key UUID (atau teks lain) belum didukung: kolom team bertipe
+`unsignedBigInteger`, dan mengganti tipe kolom di migration saja tidak
+cukup, karena setiap key team dibaca sebagai bilangan bulat sebelum sampai
+ke query. Untuk sekarang, petakan setiap tenant ke key bilangan bulat (id
+barisnya).
+
+- `Role.create('agent')` membuat role milik team saat ini;
+  `Role.create('admin', global: true)` membuat role global (team null),
+  yang bisa diberikan di setiap team; `team:` menyebut team lain. Sebuah
+  role hanya ditemukan (`findByName`, `findById`, nama yang diberikan ke
+  `assignRole`) bila role itu global atau milik team saat ini, dan nama
+  yang sudah dipakai salah satunya tidak bisa dibuat lagi di team itu,
+  seperti di Spatie. Nama role global tidak boleh sudah dipakai role global
+  lain; sebuah team boleh punya role sendiri dengan nama itu.
+- Bila team punya role sendiri dengan nama yang sama dengan role global,
+  `findByName`, `findOrCreate`, dan nama yang diberikan ke `assignRole`
+  mengambil role milik team; team lain mendapat role global. Spatie
+  mengambil mana pun dari keduanya yang lebih dulu dikembalikan database.
+- `assignRole`, `givePermissionTo`, beserta pencabutan dan sync-nya hanya
+  mengubah pemberian di team saat ini, yaitu team yang berlaku saat
+  dipanggil; tanpa team yang ditetapkan, semuanya melempar error, dan
+  pengecekan tidak menemukan apa pun. Begitu pula `Role.findOrCreate`.
+- Sebuah pengecekan (`hasRole`, `hasAllPermissions`, gate) melihat di team
+  yang berlaku saat dipanggil, untuk semua yang dibacanya: team yang
+  ditetapkan selagi berjalan tidak mengubahnya. Untuk gate, itu saat
+  `Gate.allows` (atau `denies`, `inspect`, `authorize`, `any`) dipanggil,
+  sebelum gate mencari user-nya. `team:` mengecek di team lain; model team
+  yang diberikan di sana dibaca key-nya sekali, saat pengecekan dipanggil.
+  Middleware `role:`, `permission:`, dan `role_or_permission:` memutuskan
+  di team yang berlaku saat middleware itu dimasuki, baik untuk role user
+  maupun gate; scope yang dibuka di dalam pengecekan gate (job yang
+  dijalankan sebuah policy) membaca team-nya sendiri.
+- `Role` (atau id) yang diberikan ke `hasRole` dan kerabatnya dicocokkan
+  dari id-nya: `editor` milik team lain, atau `editor` global yang
+  tertutup oleh role team bernama sama, bukan role yang dimiliki. Nama
+  dicocokkan di antara role team saat ini dan role global.
+- Isi sebuah role (`role_has_permissions`) sama di setiap team.
+- Cache menyimpan role setiap model per team. Di dalam transaksi,
+  pengecekan membaca database tanpa cache, dan perubahan diberitahukan ke
+  isolate lain setelah transaksi di-commit: pemberian yang di-rollback
+  tidak pernah tersimpan di cache.
+- `permission:create-role`, `permission:assign`, dan `permission:revoke`
+  menerima `--team=<key>`. `create-role --team` hanya mencari atau membuat
+  role milik team itu sendiri, dan gagal tanpa mengubah apa pun bila
+  namanya milik role global; `assign` dan `revoke` gagal tanpa team.
+  `revoke` gagal, dengan pesan, bila role itu tidak diberikan: nama role
+  team berarti role team itu, dan `--id` menyebut role dari id-nya (role
+  global yang tertutup oleh role team).
+  `permission:show` menyebut team setiap role team (`editor (team 2)`).
+
+Tabelnya memerlukan kolom team, `team_id` kecuali
+`PERMISSION_TEAM_FOREIGN_KEY` menyebut nama lain. `CreatePermissionTables`
+membuatnya dalam bentuk teams dari Spatie selama teams aktif. Untuk tabel
+yang dibuat tanpa teams, tambahkan `AddPermissionTeamFields` setelahnya,
+migration `add_teams_fields` dari Spatie:
+
+```dart
+.withMigrations([
+  ...migrations,
+  const CreatePermissionTables(),
+  const AddPermissionTeamFields(),
+])
+```
+
+Daftarkan hanya saat menyalakan teams: selama teams mati, migration itu
+melempar error sebelum mengubah apa pun, sehingga tidak tercatat sudah
+dijalankan dan tetap meng-upgrade tabel begitu teams menyala (milik Spatie
+kembali tanpa pesan, lalu tidak pernah dijalankan lagi). Migration itu
+tidak melakukan apa pun bila tabelnya sudah dalam bentuk teams (dibuat
+begitu, atau sudah di-upgrade oleh Laravel). Selain itu, role yang ada
+menjadi global dan role serta permission yang sudah diberikan masuk ke
+team `1`, seperti migration Spatie: pindahkan dengan `UPDATE` bila team
+pertama Anda punya key lain. `model_has_roles` dan `model_has_permissions`
+masing-masing disalin ke tabel baru, karena primary key tidak bisa diubah
+di tempat pada semua database; kolom team-nya tetap ber-default `1`, seperti
+yang diberikan migration Spatie. Setiap langkah dilewati bila sudah
+selesai, sehingga run yang berhenti di tengah (MySQL tidak bisa
+membatalkan perubahan schema) diselesaikan oleh run berikutnya; unique
+index lama di `roles` dicari dari kolomnya, apa pun namanya, dan pivot
+baru yang tertinggal tanpa index atau foreign key-nya mendapatkannya.
+Baris sebuah pivot disalin, dan tabel lamanya dikosongkan, dalam satu
+transaksi, sehingga tabel baru tidak pernah di-drop. Bila tabel lama masih
+berisi baris dan tabel baru sudah ditulisi (aplikasi berjalan di antara
+dua langkah itu), migration berhenti tanpa mengubah apa pun: menggabungkan
+keduanya bisa mengembalikan pemberian yang sudah dicabut. Pindahkan baris
+yang harus tetap secara manual, kosongkan tabel lama, lalu jalankan lagi.
+Kedua pivot diperiksa sebelum tabel mana pun diubah, sehingga penolakan
+itu tidak pernah datang setelah perubahan schema yang sudah di-commit
+MySQL.
+Baris yang role atau permission-nya sudah dihapus tidak disalin, dengan
+peringatan yang menyebut jumlahnya. Di SQLite, unique constraint yang ditulis inline di
+`CREATE TABLE roles` tidak bisa di-drop sebagai index, jadi tabelnya
+dibangun ulang tanpa constraint itu. Migration ini berjalan dalam
+transaksi hanya di PostgreSQL: MySQL dan MariaDB melakukan commit di
+setiap perubahan schema, dan pembangunan ulang itu tidak bisa berjalan di
+dalam transaksi.
+
 ## Konfigurasi
 
 | Variabel | Default | |
@@ -232,6 +362,8 @@ Perubahan yang dibuat aplikasi Laravel terlihat dalam
 | `PERMISSION_SUPER_ADMIN_ROLE` | tidak ada | Role yang lolos setiap pengecekan gate |
 | `PERMISSION_DISPLAY_ROLE_IN_EXCEPTION` | `false` | `display_role_in_exception` di Spatie |
 | `PERMISSION_DISPLAY_PERMISSION_IN_EXCEPTION` | `false` | `display_permission_in_exception` di Spatie |
+| `PERMISSION_TEAMS` | `false` | Role dan pemberiannya menjadi milik team ([Teams](#teams)) |
+| `PERMISSION_TEAM_FOREIGN_KEY` | `team_id` | Kolom team |
 
 ## Perintah
 
@@ -246,9 +378,9 @@ final List<CommandFactory> commands = [...permissionCommands];
 
 | Perintah | Kegunaan |
 | :-- | :-- |
-| `permission:create-role <name> [--guard] [--permissions=a,b]` | Membuat role, dan memberinya permission |
+| `permission:create-role <name> [--guard] [--permissions=a,b] [--team]` | Membuat role, dan memberinya permission |
 | `permission:create-permission <name> [--guard]` | Membuat permission |
-| `permission:assign <id> <role> [--model] [--guard]`, `permission:revoke ...` | Memberi atau mencabut role (`--model` adalah tipe yang disimpan, default `App\Models\User`) |
+| `permission:assign <id> <role> [--model] [--guard] [--team]`, `permission:revoke ...` | Memberi atau mencabut role (`--model` adalah tipe yang disimpan, default `App\Models\User`) |
 | `permission:show [--guard]` | Role terhadap permission |
 | `permission:cache-reset` | Melupakan role dan permission yang di-cache |
 
@@ -257,8 +389,11 @@ final List<CommandFactory> commands = [...permissionCommands];
 `bench/interop/permission.sh` menjalankan Laravel 12 dengan
 spatie/laravel-permission 6 dan Daravel di satu database: Laravel
 menjalankan migration dan memberi role, Daravel membacanya, Daravel memberi
-role, lalu Laravel membacanya (`hasRole`, `can`). Teams
-(`permission.teams`) dan key model UUID belum didukung.
+role, lalu Laravel membacanya (`hasRole`, `can`), pada tabel tanpa teams.
+Tabel teams memakai bentuk dan aturan Spatie (role diberikan di satu team,
+role global dengan team null), sehingga aplikasi Laravel dengan
+`'teams' => true` bisa berbagi tabel itu; script tersebut belum menjalankan
+varian itu. Key model UUID belum didukung.
 
 ## Padanan Laravel
 

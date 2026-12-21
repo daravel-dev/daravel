@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../../foundation/clock.dart';
 
 import '../../foundation/container.dart';
 import '../database_manager.dart';
+import '../query/group_limit.dart';
 import '../query/paginator.dart';
 import '../query/query_ast.dart';
 import '../query/query_builder.dart';
@@ -11,6 +14,7 @@ import '../query/query_grammar.dart';
 import '../query/sql_tokens.dart';
 import '../query_executor.dart';
 import 'casts.dart';
+import 'generated_columns.dart';
 import 'model.dart';
 import 'model_collection.dart';
 import 'model_definition.dart';
@@ -1358,6 +1362,86 @@ final class ModelQuery<T extends Model> {
     return scoped._hydrateAll(await scoped._compiled().get());
   }
 
+  /// [get] for an eager-load batch of many parents. [keep] adds the
+  /// columns the relation matches its rows on to the query once its global
+  /// scopes are applied, which may have replaced the selection. A limit or
+  /// offset the query has then holds for each value of the column named
+  /// [partition] in the rows (holding the parent's key) instead of the
+  /// whole batch, as in Laravel 11; ties in the query's order go by [key],
+  /// the related key, qualified, in the direction of its last order. A
+  /// union or a row lock with a limit is refused before the query runs.
+  @internal
+  Future<ModelCollection<T>> getPerParent({
+    required String partition,
+    required String key,
+    required void Function(QueryBuilder query) keep,
+  }) async {
+    final scoped = _applyScopes();
+    keep(scoped.builder);
+    final query = scoped._compiled();
+    final ast = query.ast;
+    if (ast.limit != null || ast.offset != null) {
+      if (ast.unions.isNotEmpty || ast.lock != LockMode.none) {
+        throw UnsupportedError(
+          'An eager-load constraint of [${definition.table}] with a limit or '
+          'offset, which applies to each parent, cannot also use '
+          '${ast.unions.isNotEmpty ? 'a union' : 'a row lock'}.',
+        );
+      }
+      _selectTableOnce(ast);
+      ast.groupLimit = GroupLimit(
+        partition: partition,
+        table: tableName,
+        key: key,
+        limit: ast.limit,
+        offset: ast.offset,
+      );
+      ast
+        ..limit = null
+        ..offset = null;
+    }
+    return scoped._hydrateAll(await query.get());
+  }
+
+  /// Selects every column of the table at most once in [ast], ahead of a
+  /// limit per parent: the rows become a derived table, which refuses two
+  /// columns of one name (MySQL, MariaDB), and PostgreSQL finds an order by
+  /// such a name ambiguous. `*` and `table.*`, raw or not, after the first
+  /// are dropped; the relation selects `table.*` itself and a constraint
+  /// may select it again (`selectRaw('*')` adds). With a join, `*` would
+  /// select the joined tables' columns too: it becomes `table.*`.
+  void _selectTableOnce(QueryAst ast) {
+    final columns = ast.columns;
+    final joined = ast.joins.isNotEmpty;
+    if (columns.isEmpty) {
+      if (joined) {
+        columns.add('$tableName.*');
+      }
+      return;
+    }
+    final all = '$tableName.*';
+    var seen = false;
+    for (var i = 0; i < columns.length; i++) {
+      final column = columns[i];
+      final text = column is String
+          ? column
+          : column is RawExpression && column.bindings.isEmpty
+          ? column.sql.trim()
+          : null;
+      if (text != '*' && text != all) {
+        continue;
+      }
+      if (seen) {
+        columns.removeAt(i--);
+      } else {
+        seen = true;
+        if (joined) {
+          columns[i] = all;
+        }
+      }
+    }
+  }
+
   /// The first model, or null.
   Future<T?> first() async {
     final scoped = _applyScopes();
@@ -1634,22 +1718,48 @@ final class ModelQuery<T extends Model> {
     return model;
   }
 
-  /// Bulk update (adds `updated_at`).
-  Future<int> update(Map<String, Object?> values) => prepared().update({
-    ...values,
-    if (definition.timestamps && !values.containsKey(definition.updatedAt))
-      definition.updatedAt: _stamp(definition.updatedAt),
-  });
+  /// Runs the definition's [ModelDefinition.bulkWriteGuards] for a bulk
+  /// write of [kind] with [values]; one that throws stops the write.
+  Future<void> _guard(BulkWriteKind kind, Map<String, Object?> values) async {
+    final guards = definition.bulkWriteGuards;
+    if (guards.isEmpty) {
+      return;
+    }
+    final write = BulkWrite<Model>(kind, values, this);
+    for (final guard in guards) {
+      await guard(write);
+    }
+  }
 
-  /// Bulk delete (soft delete when configured).
-  Future<int> delete() {
+  /// Bulk update (adds `updated_at`). The definition's
+  /// [ModelDefinition.bulkWriteGuards] see the values first.
+  ///
+  /// A generated column ([ModelDefinition.generated]) in [values] is an
+  /// [ArgumentError], before the guards run and anything is sent.
+  Future<int> update(Map<String, Object?> values) async {
+    refuseGeneratedColumns(definition, values.keys, 'update()', 'values');
+    final written = {
+      ...values,
+      if (definition.timestamps && !values.containsKey(definition.updatedAt))
+        definition.updatedAt: _stamp(definition.updatedAt),
+    };
+    await _guard(BulkWriteKind.update, written);
+    return prepared().update(written);
+  }
+
+  /// Bulk delete (soft delete when configured), after the definition's
+  /// [ModelDefinition.bulkWriteGuards].
+  Future<int> delete() async {
     if (definition.softDeletes) {
-      return prepared().update({
+      final written = {
         definition.deletedAt: _stamp(definition.deletedAt),
         if (definition.timestamps)
           definition.updatedAt: _stamp(definition.updatedAt),
-      });
+      };
+      await _guard(BulkWriteKind.delete, written);
+      return prepared().update(written);
     }
+    await _guard(BulkWriteKind.delete, const {});
     return prepared().delete();
   }
 
@@ -1657,27 +1767,51 @@ final class ModelQuery<T extends Model> {
   /// [onlyTrashed] only those, after [withoutTrashed] only the others, as
   /// in Laravel. The global scopes still apply (Laravel's builder
   /// `forceDelete` leaves them out). The query itself is left as it is.
-  Future<int> forceDelete() =>
-      ModelQuery<T>._copyOf(this).withTrashed().prepared().delete();
+  Future<int> forceDelete() async {
+    await _guard(BulkWriteKind.forceDelete, const {});
+    return ModelQuery<T>._copyOf(this).withTrashed().prepared().delete();
+  }
 
   /// Restores the matching soft deleted models: only rows that are soft
   /// deleted are written, whatever [withTrashed] or [withoutGlobalScopes]
   /// say (Laravel's `restore` writes every matching row). The query itself
   /// is left as it is.
-  Future<int> restore() =>
-      ModelQuery<T>._copyOf(this).onlyTrashed().prepared().update({
-        definition.deletedAt: null,
-        if (definition.timestamps)
-          definition.updatedAt: _stamp(definition.updatedAt),
-      });
+  Future<int> restore() async {
+    final written = {
+      definition.deletedAt: null,
+      if (definition.timestamps)
+        definition.updatedAt: _stamp(definition.updatedAt),
+    };
+    await _guard(BulkWriteKind.restore, written);
+    return ModelQuery<T>._copyOf(this).onlyTrashed().prepared().update(written);
+  }
 
-  /// Adds [amount] to [column] of the matching rows.
-  Future<int> increment(Object column, [num amount = 1]) =>
-      prepared().increment(column, amount);
+  /// Adds [amount] to [column] of the matching rows, after the definition's
+  /// [ModelDefinition.bulkWriteGuards]. A generated column
+  /// ([ModelDefinition.generated]) is an [ArgumentError], before the guards
+  /// run and anything is sent.
+  Future<int> increment(Object column, [num amount = 1]) async {
+    _refuseGenerated(column, 'increment()');
+    await _guard(BulkWriteKind.increment, {
+      QueryBuilder.columnName(column, 'column'): amount,
+    });
+    return prepared().increment(column, amount);
+  }
 
-  /// Subtracts [amount] from [column] of the matching rows.
-  Future<int> decrement(Object column, [num amount = 1]) =>
-      prepared().decrement(column, amount);
+  /// Subtracts [amount] from [column] of the matching rows, as [increment].
+  Future<int> decrement(Object column, [num amount = 1]) async {
+    _refuseGenerated(column, 'decrement()');
+    await _guard(BulkWriteKind.decrement, {
+      QueryBuilder.columnName(column, 'column'): amount,
+    });
+    return prepared().decrement(column, amount);
+  }
+
+  void _refuseGenerated(Object column, String method) {
+    if (column is String) {
+      refuseGeneratedColumns(definition, [column], method, 'column');
+    }
+  }
 
   ModelQuery<T> _copy() {
     final copy = ModelQuery<T>(definition, db: _db)
@@ -1701,10 +1835,18 @@ final class ModelQuery<T extends Model> {
   /// The current time for the timestamp [column]: on the wall clock of
   /// its zone when the model casts it with [Cast.dateTimeIn], as saving a
   /// model writes it, otherwise in UTC.
-  Object? _stamp(String column) => switch (definition.casts[column]) {
-    final ZonedDateTimeCast cast => cast.set(Clock.now()),
-    _ => _timestamp(),
-  };
+  /// With the model's `dateFormat`, in that format.
+  Object? _stamp(String column) =>
+      switch ((definition.casts[column], definition.dateFormat)) {
+        (final ZonedDateTimeCast cast, null) => cast.set(Clock.now()),
+        (final ZonedDateTimeCast cast, final format?) => setWithDateFormat(
+          cast,
+          Clock.now(),
+          format,
+        ),
+        (_, final format?) => formatPhpDate(Clock.now(), format),
+        _ => _timestamp(),
+      };
 
   static String _timestamp() {
     final now = Clock.now().toUtc();
