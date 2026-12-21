@@ -1,4 +1,5 @@
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import 'exceptions.dart';
 import 'registrar.dart';
@@ -35,6 +36,11 @@ final class Role extends Model {
   /// A query on roles.
   static ModelQuery<Role> query() => definition.query();
 
+  /// Runs between [create]'s check that the name is free and its insert,
+  /// in tests: another request creating the role there must not leave two.
+  @visibleForTesting
+  static Future<void> Function()? debugBeforeInsert;
+
   /// Creates a role; throws [RoleAlreadyExists] when [guard] has one by
   /// that name.
   ///
@@ -62,12 +68,21 @@ final class Role extends Model {
     if (await _find(name, guardName, owner: _Owner(owner)) != null) {
       throw RoleAlreadyExists(name, guardName);
     }
+    await debugBeforeInsert?.call();
     final role = query().make({'name': name, 'guard_name': guardName});
     if (registrar.teams) {
       // The team column is named by the configuration, not fillable.
       role.forceFill({registrar.teamsKey: owner});
     }
-    await role.save();
+    try {
+      // In a savepoint inside a transaction: PostgreSQL ends a transaction
+      // at an error, and findOrCreate reads again after this one.
+      await DB.transaction(role.save);
+    } on UniqueConstraintViolationException {
+      // Made by another request since the check above, which the unique
+      // indexes of the names stop (a partial or generated one for global roles, made by the migrations).
+      throw RoleAlreadyExists(name, guardName);
+    }
     await registrar.forgetCachedPermissions();
     return role;
   }
@@ -156,13 +171,25 @@ final class Role extends Model {
     final registrar = PermissionRegistrar.current;
     final guardName = guard ?? registrar.config.guard;
     final team = registrar.teams ? registrar.getPermissionsTeamId() : null;
-    return await _find(name, guardName, owner: _Owner(team)) ??
-        await create(
-          name,
-          guard: guardName,
-          team: team,
-          global: registrar.teams && team == null,
-        );
+    final found = await _find(name, guardName, owner: _Owner(team));
+    if (found != null) {
+      return found;
+    }
+    try {
+      return await create(
+        name,
+        guard: guardName,
+        team: team,
+        global: registrar.teams && team == null,
+      );
+    } on RoleAlreadyExists {
+      // Another request made it since the read above: that one.
+      final made = await _find(name, guardName, owner: _Owner(team));
+      if (made != null) {
+        return made;
+      }
+      rethrow;
+    }
   }
 
   /// The permission names this role grants.

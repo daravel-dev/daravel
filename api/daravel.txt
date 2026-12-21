@@ -392,6 +392,7 @@ ctor ColumnGeneration.new(expression:) optional String?
 ctor ColumnGeneration.new(type:) required ColumnGenerationType
 ctor ColumnInfo.new const generative
 ctor ColumnInfo.new(autoIncrement:) optional bool = false
+ctor ColumnInfo.new(defaultIsExpression:) optional bool = false
 ctor ColumnInfo.new(defaultValue:) optional String?
 ctor ColumnInfo.new(generation:) optional ColumnGeneration?
 ctor ColumnInfo.new(name:) required String
@@ -2320,6 +2321,9 @@ ctor SseEvent.new(0) required Object?
 ctor SseEvent.new(event:) optional String? = 'update'
 ctor SseEvent.new(id:) optional String?
 ctor SseEvent.new(retry:) optional Duration?
+ctor SseStateChannel.new generative
+ctor SseStateChannel.new(changeKey:) optional Object? Function(SseEvent)?
+ctor SseStateChannel.new(throttle:) optional Map<String, Duration> = const <String, Duration>{}
 ctor StartsWithRule.new const generative
 ctor StartsWithRule.new(0) required List<String>
 ctor StatefulGuard.new generative
@@ -3414,6 +3418,7 @@ lib daravel.dart SqliteSchemaGrammar
 lib daravel.dart SqliteTableRebuilder
 lib daravel.dart SqliteVersion
 lib daravel.dart SseEvent
+lib daravel.dart SseStateChannel
 lib daravel.dart StartsWithRule
 lib daravel.dart StateScope
 lib daravel.dart StatefulGuard
@@ -4076,6 +4081,7 @@ lib http.dart ShadowParityDrift
 lib http.dart ShadowParityRunner
 lib http.dart SlowClients
 lib http.dart SseEvent
+lib http.dart SseStateChannel
 lib http.dart StaticAssets
 lib http.dart StaticFile
 lib http.dart StaticFiles
@@ -5819,6 +5825,7 @@ member ColumnGeneration.type field final ColumnGenerationType
 member ColumnGenerationType.stored value
 member ColumnGenerationType.virtual value
 member ColumnInfo.autoIncrement field final bool
+member ColumnInfo.defaultIsExpression field final bool
 member ColumnInfo.defaultValue field final String?
 member ColumnInfo.generation field final ColumnGeneration?
 member ColumnInfo.name field final String
@@ -14164,6 +14171,8 @@ member SchemaGrammar.generatedClause method -> String
 member SchemaGrammar.generatedClause(0) required ColumnDefinition
 member SchemaGrammar.generatedClause(1) required ColumnGeneration
 member SchemaGrammar.inlineUnique getter -> bool
+member SchemaGrammar.isLiteralDefault static method -> bool
+member SchemaGrammar.isLiteralDefault(0) required String
 member SchemaGrammar.literal method -> String
 member SchemaGrammar.literal(0) required Object?
 member SchemaGrammar.needsDefaultParentheses static method -> bool
@@ -14619,6 +14628,12 @@ member SseEvent.encode method -> String
 member SseEvent.event field final String?
 member SseEvent.id field final String?
 member SseEvent.retry field final Duration?
+member SseStateChannel.close method -> Future<void>
+member SseStateChannel.publish method -> void
+member SseStateChannel.publish(0) required Iterable<SseEvent>
+member SseStateChannel.snapshot getter -> List<SseEvent>
+member SseStateChannel.subscribe method -> Stream<SseEvent>
+member SseStateChannel.subscribers getter -> int
 member StartsWithRule.name getter -> String
 member StartsWithRule.parameters getter -> Map<String, Object?>
 member StartsWithRule.passes method -> String?
@@ -16830,6 +16845,7 @@ type SqliteSchemaGrammar final class extends SchemaGrammar
 type SqliteTableRebuilder final class
 type SqliteVersion final class
 type SseEvent final class
+type SseStateChannel final class
 type StartsWithRule final class extends Rule
 type StateScope enum
 type StatefulGuard <T extends Authenticatable> abstract interface class implements Guard<T>

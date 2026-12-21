@@ -565,6 +565,99 @@ something they share, such as a database table or a queue.
 For Laravel Echo clients, events go through the Pusher protocol instead
 ([Broadcasting](broadcasting.md)), which runs on top of these channels.
 
+### State channels
+
+A live view (a leaderboard, a dashboard, a game session) has a state that
+changes in parts. Publishing all of it to every open stream on each tick
+sends unchanged events again to every client, and a client that connects
+mid-session sees nothing until the next change. `SseStateChannel` sits
+between the state and its streams:
+
+<!-- include: packages/daravel/test/http/sse_state_channel_test.dart#sse-state-channel -->
+```dart
+final session = SseStateChannel(
+  throttle: {'leaderboard': const Duration(seconds: 10)},
+);
+
+// The game loop, every tick: the whole state.
+void tick(String leaderboardHtml, String phase) => session.publish([
+  SseEvent(leaderboardHtml, event: 'leaderboard'),
+  SseEvent({'phase': phase}, event: 'state'),
+]);
+
+void sessionRoutes(Router router) {
+  router.get(
+    '/sessions/42/events',
+    (request) => Response.sse(session.subscribe(), endStreamWith: null),
+  );
+}
+```
+<!-- /include -->
+
+- A subscriber gets the last frame of each event name first, in the order
+  the names first came, then only the events whose frame changed.
+- `publish` takes the whole state as often as it is computed. An event that
+  is the same as the last one sent under its name goes nowhere. Pass
+  `changeKey:` to compare something else, such as the data without a
+  volatile field: `changeKey: (event) => (event.event, phaseOf(event))`.
+  The key is compared with `==`, so return a string or a record, not a map.
+  A name given twice in one `publish` keeps the last. The whole list is
+  checked and encoded before anything changes, so a `publish` that throws
+  (an event without a name, data that cannot be encoded) leaves the state
+  as it was. Data changed after `publish` does not change what is sent.
+- What subscribers and `snapshot` get is the data as it was published: a
+  string or a number as it is, anything else as its JSON, decoded and
+  unmodifiable (an object with `toJson()` comes as its map).
+- A `publish` from inside a subscriber's listener goes out after the
+  current one has reached every subscriber, so all of them see the same
+  order. It is still checked and encoded at once, and throws to the
+  listener that called it. After 1,000 publishes in a row (a listener that
+  always publishes again), the rest go out in a later event-loop turn, so
+  other work can run. A publish of a name that already waits joins what
+  waits from there on into one batch, the latest change of each name.
+  Subscribers may skip states in between, but never see one that was not,
+  and at most a batch per name waits, however long a listener goes on. A
+  listener may also `close()` the channel: the publish under way still
+  reaches every subscriber.
+- `close()` loses no `publish` that has returned: what still waits goes
+  out first, in order, as the latest of each name, and any `publish` from
+  outside after `close()` throws (one from a listener is dropped). A
+  change waiting for its throttle period is dropped. A batch is the
+  state whole or not at all: when one of its events throws, none of them
+  is recorded or sent.
+- An event named in `throttle:` goes out at most once per its period while
+  anyone subscribes. A change within the period waits, and only the latest
+  one is sent at its end. Other events go out at once. When the last
+  subscriber leaves, what waited becomes the state and the throttle starts
+  afresh. The throttle reads `Clock.now()`, so tests can `Clock.travel()`.
+- Each frame is encoded once and the same bytes are written to every
+  stream. With 1,800 streams and a four-event state published every
+  second, a tick costs about 0.55 ms instead of 24 ms on one core, and
+  0.39 MB of frames instead of 2.5 MB (`dart run bin/sse_fanout.dart` in
+  `bench/`).
+
+A client that stops reading costs one frame per event name. With
+`Response.sse`'s default `maxBufferedBytes`, it is cut off past 1 MiB and
+leaves the channel. With `maxBufferedBytes: null`, the channel holds the
+latest frame of each name for it, and it gets the current state when it
+reads on, not every change it missed. No heartbeat is added behind it
+while it is paused; one that fell due then goes out when it reads on, so
+a proxy's idle timeout does not cut it. `close()` hands what is held on
+before the stream ends. Each frame's bytes are shared by
+every stream and cannot be modified.
+
+A channel lives in one isolate, and with several isolates each holds its
+own clients. Give each isolate its channel and the same state: compute the
+state in every isolate, or publish it through `Broadcast` (above) and feed
+each isolate's channel from one subscription. A channel receives only what
+is published after that subscription, so publish the whole state on every
+tick, not only what changed: the channel sends only the changes anyway.
+
+Do not compress an event stream at the proxy (Caddy's `encode`, nginx's
+`gzip`). A compressor keeps its state for each open connection, which cost
+about 550 KB of memory per stream in the proxy in one load test. Sending
+only what changed is what keeps the bytes down.
+
 ## Files
 
 ```dart
