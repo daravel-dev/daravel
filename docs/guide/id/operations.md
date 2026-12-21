@@ -511,7 +511,7 @@ masing-masing punya coordinator, tetapi tetap membutuhkan store itu,
 begitu pula [beberapa replika](deployment.md#beberapa-replika).
 
 ### Bertanya ke server yang berjalan: `doctor --live`
-<!-- sha256:2a63d34851df -->
+<!-- sha256:ac7388434084 -->
 
 `dartisan doctor --live` meminta server yang berjalan di mesin ini
 mendiagnosis dirinya sendiri, lalu mencetak temuannya beserta apa yang
@@ -519,7 +519,9 @@ perlu dilakukan, satu pengecekan per baris, seperti `doctor`. Hasil
 keluarnya 1 bila ada pengecekan yang gagal. Setiap jawaban mencakup:
 
 - memori: RSS proses, dibandingkan dengan batas memorinya (cgroup v2);
-- readiness: setiap pengecekan `/up/ready`, termasuk error-nya;
+- readiness: setiap pengecekan `/up/ready`, termasuk error-nya. Untuk setiap
+  error di jawaban ini, server mengambil baris pertama, menyensor URL
+  dan DSN, lalu membatasi hasilnya hingga 300 karakter termasuk elipsis;
 - koneksi database default: sebuah `SELECT 1`, waktu tunggunya untuk
   koneksi dari pool, dan ukuran pool;
 - queue: job yang menunggu di queue default pada koneksi default, dan di
@@ -585,8 +587,11 @@ sebelum apa pun dikirim, dan tidak pernah dicetak. Utamakan
 `DOCTOR_LIVE_TOKEN` di environment daripada `--token`, yang bisa dilihat
 pengguna lain di mesin ini dalam daftar proses. Command ini menolak `--url`
 yang tidak berada di mesin ini, dan `localhost` kecuali setiap alamat
-hasil resolve-nya adalah alamat loopback, serta tidak mengikuti redirect,
-jadi token tidak pernah dikirim ke tempat lain. Di dalam container, jalankan di dalamnya:
+hasil resolve-nya adalah alamat loopback. Setelah itu command ini
+terhubung ke alamat-alamat tersebut, juga lewat https, tanpa me-resolve
+nama itu lagi. Command ini tidak mengikuti redirect, jadi token tidak
+pernah dikirim ke tempat lain, dan mencetak URL tanpa user info maupun
+query-nya. Di dalam container, jalankan di dalamnya:
 `docker compose exec app bin/dartisan doctor --live`.
 
 ## Graceful shutdown
