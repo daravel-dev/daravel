@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../foundation/exceptions.dart';
 import '../queue/job.dart';
 
@@ -166,9 +168,11 @@ final class EventDispatcher {
   /// a fake comes or goes, and at no other time: code that dispatches an
   /// event on a hot path (a cache hit) asks [hasListeners] again only when
   /// it changed, and otherwise skips the event for one comparison.
+  @internal
   int get revision => _revision;
 
   /// Whether [fake] records the dispatches instead of running listeners.
+  @internal
   bool get isFaking => _fake != null;
 
   /// Defers until commit when inside a transaction (set by the application).

@@ -9,7 +9,7 @@ export 'src/database/connection_waits.dart';
 export 'src/database/database_config.dart';
 export 'src/database/database_manager.dart';
 export 'src/database/legacy_key.dart';
-export 'src/database/query_executor.dart';
+export 'src/database/query_executor.dart' hide PoolWaitMetrics;
 export 'src/database/schema/blueprint.dart';
 export 'src/database/schema/migration.dart';
 export 'src/database/schema/schema_builder.dart';

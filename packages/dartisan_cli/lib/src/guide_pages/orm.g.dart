@@ -50,6 +50,43 @@ Other options: `primaryKey`, `keyType` (auto-increment, UUID, ULID, string or `m
 `withRelations` (Eloquent's `$with`) and `morphClass` (the Laravel class
 name stored in polymorphic columns, `App\Models\User` by default).
 
+### Generated columns
+
+`generated:` lists the columns the database computes (`virtualAs` and
+`storedAs` in a migration, see
+[Generated columns](database.md#generated-columns)). The database refuses
+a value for them, so saves leave them out of the insert and the update,
+and `fill` (with `create` and `update`) ignores them, whatever `fillable`
+and `guarded` say, without a `MassAssignmentException`. The model still
+reads them from its rows, and a map of another model can be given whole:
+
+```dart
+static final ModelDefinition<Person> definition = ModelDefinition<Person>(
+  table: 'people',
+  factory: Person.new,
+  fillable: ['first', 'last'],
+  generated: Person.generatedColumns,
+);
+
+final copy = await Person.create(ada.toMap()..remove('id'));
+```
+
+`dartisan model:sync` writes `static const List<String> generatedColumns`
+into the model from the table, and warns when the definition passes
+another list or none. Names compare in any letter case.
+
+A generated column is never dirty: `isDirty`, `getDirty`, `getChanges` and
+`wasChanged` do not name it, and `replicate()` leaves it out. A value set
+on the model for one (`setAttr`, `forceFill`) is not written, and the save
+drops it: the model keeps the value it read from the row, or none after an
+insert. `refresh()` reads what the database computed. The model's
+`increment` and `decrement` (as the column or in `extra`) and a model
+query's bulk `update`, `increment` and `decrement` throw an
+`ArgumentError` naming a generated column before anything is written,
+also when it is written with the table (`people.full_name`) or a JSON path
+(`meta->x`). The
+query builder (`DB.table`) does not know the list.
+
 ## Attributes
 
 Casts: `Cast.integer`, `decimal`, `boolean`, `string`, `dateTime`, `date`,

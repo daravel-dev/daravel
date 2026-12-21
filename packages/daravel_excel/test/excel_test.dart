@@ -8,6 +8,8 @@ import 'package:daravel_excel/src/csv.dart';
 import 'package:daravel_excel/src/zip.dart';
 import 'package:test/test.dart';
 
+import 'support/xls_builder.dart';
+
 final class Student extends Model {
   static final ModelDefinition<Student> definition = ModelDefinition<Student>(
     table: 'students',
@@ -539,6 +541,40 @@ void main() {
         expect(all.last.getAttr<Object?>('score'), 75.5);
       });
     });
+
+    test(
+      'an .xls upload is imported as an .xlsx one, by its content',
+      () async {
+        final xls = xlsFile([
+          (
+            'Siswa',
+            0,
+            [
+              label(0, 0, 'NISN'),
+              label(0, 1, 'Nama Lengkap'),
+              label(0, 2, 'Email'),
+              label(0, 3, 'Nilai'),
+              label(1, 0, '111'),
+              label(1, 1, 'Ana'),
+              number(1, 3, 90),
+              label(2, 0, '222'),
+              label(2, 1, 'Bo'),
+              number(2, 3, 75.5),
+            ],
+          ),
+        ]);
+        await app.run(() async {
+          await Excel.import(
+            StudentsImport(),
+            // A name that says otherwise: the content decides.
+            UploadedFile.fromBytes(xls, name: 'students.xlsx'),
+          );
+          final all = await Student.definition.query().orderBy('nisn').get();
+          expect([for (final s in all) s.name], ['Ana', 'Bo']);
+          expect(all.last.getAttr<Object?>('score'), 75.5);
+        });
+      },
+    );
 
     test('failures name the sheet row; nothing is saved', () async {
       final file = sheet([

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:be8fd0089a18 -->
+    r'''<!-- source: operations.md sha256:e41a972e09d4 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -411,6 +411,8 @@ setiap worker digabungkan.
 | `metrics_series_dropped_total{metric}` | nilai apa pun di atas nol: sebuah label dari metrik itu menerima nilai yang tidak terbatas |
 | `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | di atas sekitar 25 ms: pesan menunggu selama itu di event loop coordinator (termasuk service sinkron seperti rate limit dan lock, yang tidak dihitung `coordinator_in_flight`), dan rate limit, yang menunggu 50 ms, mulai fail-open |
 | `coordinator_expired_total` | laju yang terus-menerus: coordinator membuang percobaan rate limit dan pengambilan lock yang pemanggilnya sudah timeout, alih-alih menghitung atau memberikannya padahal tidak ada lagi yang menunggu |
+| `coordinator_health{state}` | `lagging` atau `saturated` lebih dari sesaat: lihat [Seberapa banyak yang dipikul coordinator](#seberapa-banyak-yang-dipikul-coordinator) |
+| `coordinator_deferred`, `coordinator_shed_total{service}` | panggilan yang sedang ditahan coordinator (panggilan cache dan presence selama ia jenuh; broadcast, publish metrik, dan laporan worker selama ia tertinggal), dan panggilan yang ditolak selama ia jenuh |
 
 Setiap metrik menyimpan paling banyak `METRICS_MAX_SERIES` set label per
 worker (10 000 secara default, `0` berarti tanpa batas). Update untuk set
@@ -448,6 +450,138 @@ yang belum dibuka, dan SQLite yang tidak punya pool, tidak menampilkan
 seri. Koneksi yang dibuka setiap instance dan setiap klien lain tetap
 paling baik dipantau dari sisi database (`pg_stat_activity` di
 PostgreSQL), dibandingkan dengan rumus di atas.
+
+### Seberapa banyak yang dipikul coordinator
+
+Satu proses punya satu coordinator, di event loop supervisor, dan
+coordinator itu menjawab setiap isolate proses tersebut satu pesan demi
+satu pesan: rate limit yang dihitungnya (`CACHE_LIMITER` tidak di-set),
+setiap pembacaan, penulisan, dan lock dari cache store `process`, id token
+`auth.jwt` yang dicabut dan disimpan di sana, presence channel dan
+broadcast antar-isolate, serta metrik dan laporan setiap worker. Yang
+sanggup dijawabnya ditentukan oleh satu event loop itu, bukan oleh jumlah
+isolate: `APP_ISOLATES` melipatgandakan pesan yang sampai kepadanya, bukan
+kapasitasnya, dan `APP_ISOLATES=auto` menjalankan lebih banyak isolate di
+mesin yang lebih besar. Dengan `CACHE_STORE=process`, setiap panggilan
+cache dari setiap isolate menjadi satu pesan lagi; memindahkan cache dari
+`memory` ke `process` mengirim lebih banyak lewat coordinator. Lease mengambil sebagian besar
+beban rate limit yang lebih besar darinya (worker menghitung sekumpulan
+percobaan sendiri), dan `CACHE_PROCESS_L1_TTL` mengambil pembacaan key
+cache yang sering dibaca; limit kecil dan penulisan tetap sampai kepadanya
+satu per satu.
+
+Saat tertinggal, coordinator memberitahukannya dan melayani panggilan yang
+mendesak lebih dulu. Ia mengukur lag event loop-nya sendiri setiap 100 ms
+(`coordinator_queue_lag_seconds`): mulai `COORDINATOR_LAG_WARN_MS` (5 ms)
+tiga kali berturut-turut ia `lagging`, dan mulai `COORDINATOR_LAG_SHED_MS`
+(50 ms), atau dengan 10 000 panggilan yang ditahan, ia `saturated`
+(`coordinator_health{state}`); kedua pengaturan itu berlaku untuk server
+dengan lebih dari satu isolate. Lock, rate limit, id token yang dicabut,
+dan scrape `/metrics` dijawab seketika di setiap keadaan. Pembacaan dan
+penulisan cache `process` serta presence channel ditahan selama ia jenuh,
+dan broadcast, publish metrik, serta laporan worker selama ia tertinggal;
+`coordinator_deferred` menghitung panggilan yang sedang ditahan, dari
+kedua jenis itu, dan angka 10 000 adalah jumlah keduanya. Selama ia jenuh,
+broadcast, publish, dan laporan itu ditolak
+(`coordinator_shed_total{service}`), dan worker, yang diberi tahu
+keadaannya, langsung menggagalkannya alih-alih mengirimnya
+(`coordinator_short_circuit_total{service}`), sehingga kejenuhan yang lama
+lebih terlihat di sana daripada di `coordinator_shed_total`. Percobaan
+rate limit atau pengambilan lock yang sampai setelah pemanggilnya menyerah
+dibuang (`coordinator_expired_total`). Panggilan rate limit yang tidak
+dijawab coordinator dalam 50 ms tidak dihitung: percobaan diloloskan,
+dengan warning (`Rate limiter could not count an attempt`, paling banyak
+satu per detik), kecuali limit-nya fail closed. `dartisan
+coordinator:stats` menampilkan lag antrean, panggilan yang kedaluwarsa dan
+ditolak, serta round trip setiap service untuk server yang sedang
+berjalan, beserta sarannya; baca `coordinator_health`,
+`coordinator_deferred`, dan `coordinator_shed_total` di `/metrics`.
+
+Jadi, saat coordinator tertinggal atau jenuh lebih dari sesaat, atau
+`coordinator_expired_total` dan `coordinator_shed_total` terus naik,
+pindahkan state itu darinya alih-alih menambah isolate: `CACHE_LIMITER`
+dan `CACHE_STORE` di Redis (atau `database`), yang dijangkau setiap
+isolate dan proses sendiri-sendiri. Beberapa proses (`APP_PROCESSES`)
+masing-masing punya coordinator, tetapi tetap membutuhkan store itu,
+begitu pula [beberapa replika](deployment.md#beberapa-replika).
+
+### Bertanya ke server yang berjalan: `doctor --live`
+
+`dartisan doctor --live` meminta server yang berjalan di mesin ini
+mendiagnosis dirinya sendiri, lalu mencetak temuannya beserta apa yang
+perlu dilakukan, satu pengecekan per baris, seperti `doctor`. Hasil
+keluarnya 1 bila ada pengecekan yang gagal. Setiap jawaban mencakup:
+
+- memori: RSS proses, dibandingkan dengan batas memorinya (cgroup v2);
+- readiness: setiap pengecekan `/up/ready`, termasuk error-nya;
+- koneksi database default: sebuah `SELECT 1`, waktu tunggunya untuk
+  koneksi dari pool, dan ukuran pool;
+- queue: job yang menunggu di queue default pada koneksi default, dan di
+  queue dari `--queues=emails,reports` (paling banyak 20);
+- isolate: lag event loop setiap worker (paling lama event loop itu
+  tertahan dalam satu atau dua menit terakhir), kapan worker itu terakhir
+  melapor, dan error terakhirnya (waktu, pesan, dan tipe error, masing-masing
+  satu baris). URL dan DSN di dalamnya disensor, tetapi teks lain tidak:
+  pesan error yang mengutip rahasia (sebuah key, token di header yang
+  dicetaknya) menampilkannya di sini. Jawaban yang tidak memuat semua
+  isolate, karena coordinator tidak menjawab atau karena isolate yang
+  melapor lebih sedikit daripada yang dijalankan proses, menyebutkannya
+  dalam peringatan, dan command lalu ditutup dengan "the answer is
+  incomplete", bukan "All checks passed";
+- `/metrics`, dibaca baik `METRICS_ENABLED` menyajikannya atau tidak: saran
+  coordinator dari `coordinator:stats`, request yang ditolak load shedding,
+  baris log dan label set yang dibuang, dan worker dengan request in-flight
+  tiga kali median. Hanya `METRICS_ENABLED=true` yang menghitung request
+  HTTP. Dengan `METRICS_ENABLED=false` dan beberapa isolate, angkanya
+  hanya milik isolate yang menjawab, seperti disebutkan sebuah peringatan:
+  isolate lain hanya menerbitkan angkanya saat metrics menyala.
+
+Sebagian besar baris tabel di atas sesuai dengan salah satu pengecekan ini.
+
+Endpoint ini mati kecuali `DOCTOR_LIVE_TOKEN` diset di environment server.
+Token itu minimal 32 karakter (`openssl rand -hex 32`); yang lebih pendek
+menghentikan boot. Bila token diset, setiap isolate mengukur lag event
+loop-nya dan menyimpan 20 error terakhirnya. `GET /_daravel/doctor` hanya
+menjawab request yang datang langsung dari mesin ini:
+
+- alamat socket itu sendiri adalah alamat loopback. Alamat client yang
+  dilaporkan trusted proxy tidak dibaca;
+- `Host`-nya nama loopback (`localhost`, `127.0.0.1`, `[::1]`). Request
+  tanpa `Host`, atau dengan `Host` kosong, tidak dijawab;
+- request itu tidak melewati proxy: tidak ada header `Forwarded`,
+  `X-Forwarded-*`, `X-Real-IP`, `CF-Connecting-IP`, atau yang serupa;
+- `Authorization: Bearer <DOCTOR_LIVE_TOKEN>`, dibandingkan dalam waktu
+  konstan.
+
+Request yang gagal di salah satu dari tiga syarat pertama mendapat jawaban
+yang sama dengan request untuk path yang tidak dilayani apa pun, dengan
+token atau tanpa token: 404 yang sama, dengan method apa pun, tanpa `405`
+atau `Allow`. Request langsung dari mesin ini dengan token yang salah
+mendapat 401. Endpoint ini bukan route: ia menjawab sebelum routing dan
+middleware lain, dan tidak muncul di `route:list`. Proxy di mesin yang sama juga tersambung dari
+alamat loopback, jadi token itulah yang menahan request yang diteruskan
+proxy. Pengecekan lainnya memastikan token yang bocor saja tidak cukup dari
+luar. Tetap blokir path ini di proxy tersebut: `respond /_daravel/* 404` di
+Caddyfile, `location /_daravel/ { return 404; }` di nginx. Load shedding
+tidak pernah menolak, dan `HTTP_MAX_CONCURRENCY` tidak pernah menahan,
+request yang datang langsung dari mesin ini seperti di atas, sama seperti
+`/up`. Request lain untuk path ini ditolak atau ditahan seperti request
+lainnya, jadi server yang kelebihan beban tidak memberi tahu dari luar
+apakah endpoint ini menyala.
+
+Command ini membaca `DOCTOR_LIVE_TOKEN` dan `APP_PORT` dari `.env` yang
+sama dengan server. Command ini bertanya ke setiap proses `APP_PROCESSES`,
+di port masing-masing. `--url=http://127.0.0.1:8001` dan `--token=...`
+menggantikannya, dan `--json` mencetak jawabannya apa adanya, dengan kode
+keluar yang sama: 1 bila ada pengecekan yang gagal. Token yang berisi
+baris baru, karakter kontrol lain, atau karakter non-ASCII ditolak
+sebelum apa pun dikirim, dan tidak pernah dicetak. Utamakan
+`DOCTOR_LIVE_TOKEN` di environment daripada `--token`, yang bisa dilihat
+pengguna lain di mesin ini dalam daftar proses. Command ini menolak `--url`
+yang tidak berada di mesin ini, dan `localhost` kecuali setiap alamat
+hasil resolve-nya adalah alamat loopback, serta tidak mengikuti redirect,
+jadi token tidak pernah dikirim ke tempat lain. Di dalam container, jalankan di dalamnya:
+`docker compose exec app bin/dartisan doctor --live`.
 
 ## Graceful shutdown
 

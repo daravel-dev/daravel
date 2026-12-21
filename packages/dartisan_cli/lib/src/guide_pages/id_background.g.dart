@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/background.md`.
 const String pageIdBackground =
-    r'''<!-- source: background.md sha256:624223036ca4 -->
+    r'''<!-- source: background.md sha256:0bf262554b1d -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -42,6 +42,11 @@ bersama.
 Di store `process`, lock yang diberikan coordinator setelah jawabannya
 timeout langsung dilepas alih-alih tertahan sampai TTL-nya habis, dan
 `lock.block` menganggap percobaan itu tidak berhasil lalu mencoba lagi.
+Di bawah `CancellationToken` yang dibatalkan (misalnya job antrean yang
+melewati `timeout`-nya), `lock.block` berhenti menunggu dalam sekitar 10 ms
+dengan `OperationCancelledException`, bukan pada timeout-nya sendiri, dan
+tidak mengambil lock: lock yang didapat saat token dibatalkan dilepas lagi.
+Callback yang sudah dijalankan lock dibiarkan selesai.
 `Cache.tags(['people', 'artists']).put(...)` memberi tag pada entri dan
 `Cache.tags(['people']).flush()` melupakannya, di store `memory` dan
 `process` serta dengan [Redis](redis.md#cache-tags), dengan key yang sama
@@ -199,6 +204,14 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
+- Kode yang menunggu bisa berhenti begitu token dibatalkan, tanpa menunggu
+  timeout-nya sendiri. `token.whenCancelled` adalah future yang selesai
+  saat `cancel()` dipanggil, atau langsung bila token sudah dibatalkan.
+  `token.onCancel(callback)` memanggil callback sekali, di zone tempat ia
+  ditambahkan, dan mengembalikan listener yang bisa di-`remove()` bila
+  penantiannya selesai lebih dulu. Pakai ini untuk penantian yang berulang
+  sepanjang umur token, karena token menyimpan apa pun yang menunggu
+  `whenCancelled` sampai token dibatalkan.
 - Dart tidak bisa menghentikan future yang sedang berjalan, sehingga handler
   yang melewati `timeout`-nya tetap berjalan. `ctx.cancelled`-nya di-set, dan
   handler itu berjalan dengan `ctx.cancellation` sebagai
