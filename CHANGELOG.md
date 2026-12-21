@@ -21,6 +21,15 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ### Fixed
 
+## 1.29.2
+
+A patch: fixes only, and no new public name. `TrustProxiesMiddleware` with every proxy trusted (`trustAll: true`) now takes the client from the `X-Forwarded-For` hop nearest the peer, as Laravel does for `*`; behind more than one proxy, list their addresses or ranges in `proxies` instead to get the client's address. An IPv4 peer that a dual-stack socket shows as `::ffff:10.0.0.1` now matches IPv4 ranges.
+
+### Fixed
+
+- `TrustProxiesMiddleware` with every proxy trusted (`trustAll`) takes the client from the hop nearest the peer, as Laravel does: only the peer itself counts as a trusted hop of `X-Forwarded-For`, so `request.ip` is the rightmost address there that is not the peer, and the leftmost only when every hop is the peer.
+- `Cidr` and `TrustProxiesMiddleware`: an IPv4-mapped IPv6 peer or hop (`::ffff:10.0.0.1`, how a dual-stack socket shows an IPv4 client) matches IPv4 ranges, and a `::ffff:0:0/96` range holds IPv4 addresses; other IPv6 ranges, `::/0` too, still hold none.
+
 ## 1.29.1
 
 A patch: fixes only, and no new public name. Upgrade an application whose service providers start a timer or a stream subscription while the server boots it (`dartisan serve`, `bin/server`, `Application.serve` or `serveWith`): an uncaught error from one ended the worker isolate that served, or the server itself with a single isolate, with its requests in flight, and under a supervisor (`APP_ISOLATES` above 1, `APP_PROCESSES`) counted against the crash limit; it is now logged and counted in `http_server_uncaught_errors_total`, and the worker goes on serving. An error while boot still runs still fails the start, and an application that calls `boot()` itself before `serve()` keeps its own boot as before. `dartisan upgrade` now keeps an exact pin exact (`daravel: 1.28.2` becomes `daravel: 1.29.1`, not `^1.29.1`); every earlier `dartisan upgrade` wrote a caret, so check `pubspec.yaml` of a project that pins exactly and was upgraded with it. The deployment guide says which queues the embedded queue worker takes, and the dartisan guide how to serve `mcp:serve` on Windows without the slow start of `dart run`.

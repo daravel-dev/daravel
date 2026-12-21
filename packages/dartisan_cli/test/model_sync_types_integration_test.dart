@@ -17,13 +17,11 @@ final class SyncedType extends Model {
 }
 
 /// Columns whose accessor type does not hold what the driver returns, as
-/// measured on MySQL 8.4.13 and MariaDB 11.8.10: `binary(n)` and
-/// `varbinary(n)` arrive as a `String` (the driver decodes them as text),
-/// while `model:sync` types them `List<int>`, as it does `blob`, which does
-/// arrive as bytes. The accessor type is what the column holds; the driver
-/// is what has to change, in a change of its own. This test fails when the
-/// set changes, in either direction.
-const Set<String> _driverReturnsText = {'a_binary', 'a_varbinary'};
+/// measured on MySQL 8.4 and MariaDB 11.8: none. `binary(n)` and
+/// `varbinary(n)` arrived as a `String` (the driver decoded them as text)
+/// while `model:sync` types them `List<int>`, as it does `blob`; they
+/// arrive as bytes since #522. This test fails when the set changes.
+const Set<String> _unfit = {};
 
 /// One column for each kind of value a MySQL or MariaDB column holds: its
 /// name, the type it is declared with and the SQL of the value to store.
@@ -169,11 +167,11 @@ void main() {
         print(table.join('\n'));
         expect(
           unfitColumns,
-          _driverReturnsText,
+          _unfit,
           reason:
               '$_mark ${unfit.length} accessor type(s) do not hold the value '
               'read from $server (${dialect.name}); expected exactly '
-              '$_driverReturnsText:\n'
+              '$_unfit:\n'
               '${table.first}\n${unfit.join('\n')}',
         );
       });

@@ -443,7 +443,7 @@ const Map<String, (int, String)> _knownLongLived = {
     'per WebSocket connection: the TCP socket read, and what the '
         'WebSocket reads and writes through the guard',
   ),
-  'http/client.dart': (1, 'per response body'),
+  'http/client.dart': (2, 'per response body, read or written to a sink'),
   'http/graceful_server_socket.dart': (1, 'the server socket, at start'),
   'http/multipart.dart': (2, 'per request body'),
   'http/request_framing.dart': (
@@ -538,6 +538,8 @@ const Map<String, String> _knownFutureFields = {
   'http/middleware/maintenance_mode.dart:_reading':
       'shared read of the maintenance state, detached; never fails',
   'http/multipart.dart:_changed': 'per request body, one zone',
+  'http/request_framing.dart:_pending':
+      'per write, made in the zone of its writer, which alone awaits it',
   'http/server_engine.dart:_done': 'completed with no error',
   'http/server_engine.dart:_closed': 'completed with no error',
   'http/server_engine.dart:_idle':

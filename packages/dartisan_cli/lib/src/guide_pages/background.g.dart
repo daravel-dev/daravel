@@ -54,6 +54,17 @@ misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
 stored or the lock timeout passes.
 
+Every store counts its reads that found a value or none, the keys written
+and the keys forgotten (`cache_operations_total{store,result}` on
+[`/metrics`](operations.md#what-to-watch), `hit`, `miss`, `write` and
+`forget`); a hit costs an increment and allocates nothing more. A read
+also dispatches Laravel's `CacheHit` (with its value) or `CacheMissed`,
+with the store's name, the key as you gave it and the tags, while one of
+them, or `CacheEvent`, is listened to (`Event.listen<CacheHit>(...)`, a
+stream or `Event.fake()`); a read nobody listens to dispatches nothing.
+Laravel's `KeyWritten` and `KeyForgotten` are not dispatched. The re-reads
+of `Cache.remember` under its lock are not counted.
+
 `lock.refresh()` lets the owner of a lock make it last its `ttl` again
 from now (`refresh(ttl)` for another time), so work with no firm upper
 bound can hold a short lock and renew it while it runs instead of taking
@@ -399,6 +410,10 @@ The timeout starts when a task is handed to the pool, so it also bounds the
 wait for a worker that other callers keep busy. `Concurrency.maxQueue` (no
 limit by default) caps the tasks waiting for a worker; past it a task fails at
 once with a `StateError` instead of queueing.
+Under a cancelled `CancellationToken` (a queued job past its `timeout`, for
+one), a task not yet taken by a worker fails with
+`OperationCancelledException` and never starts; one already running is
+left to finish, and the run reports the first failure as above.
 
 A task runs in another isolate, and this is where it differs from Laravel, whose
 tasks boot the application:

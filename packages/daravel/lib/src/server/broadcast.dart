@@ -6,6 +6,10 @@ import 'dart:isolate';
 import '../foundation/detached.dart';
 import '../foundation/shared_result.dart';
 import 'coordinator.dart';
+import 'coordinator_ops.dart';
+
+/// The name [BroadcastService] is registered under.
+const String _service = 'broadcast';
 
 /// Coordinator side of [Broadcaster]: which isolates listen to which
 /// channel, and the fan-out of each message to them.
@@ -36,7 +40,7 @@ final class BroadcastService
   int _delivered = 0;
 
   @override
-  String get name => 'broadcast';
+  String get name => _service;
 
   @override
   void forgetWorker(String worker) {
@@ -54,36 +58,36 @@ final class BroadcastService
 
   @override
   Object? handle(String op, Map<String, Object?> args) {
-    final channel = args['channel']! as String;
-    switch (op) {
-      case 'subscribe':
-        final port = args['port']! as SendPort;
+    final call =
+        BroadcastOp.decode(op, args) ??
+        (throw CoordinatorException('Unknown broadcast operation [$op].'));
+    switch (call) {
+      case Subscribe(:final channel, :final port, :final worker):
         _channels.putIfAbsent(channel, () => <SendPort>{}).add(port);
-        if (args['worker'] case final String worker) {
+        if (worker != null) {
           _byWorker.putIfAbsent(worker, () => <SendPort>{}).add(port);
         }
         return null;
-      case 'unsubscribe':
+      case Unsubscribe(:final channel, :final port):
         final ports = _channels[channel];
-        ports?.remove(args['port']! as SendPort);
+        ports?.remove(port);
         if (ports != null && ports.isEmpty) {
           _channels.remove(channel);
         }
         return null;
-      case 'publish':
+      case Publish(:final channel, :final message):
         _published++;
         final ports = _channels[channel];
         if (ports == null) {
           return 0;
         }
-        final message = [channel, args['message']! as String];
+        final sent = [channel, message];
         for (final port in ports) {
-          port.send(message);
+          port.send(sent);
         }
         _delivered += ports.length;
         return ports.length;
     }
-    throw CoordinatorException('Unknown broadcast operation [$op].');
   }
 
   @override
@@ -160,10 +164,12 @@ final class Broadcaster {
   /// is, anything else as JSON. Returns how many isolates received it.
   Future<int> publish(String channel, Object? message) async {
     final text = message is String ? message : jsonEncode(message);
-    final receivers = await _coordinator.callBulk('broadcast', 'publish', {
-      'channel': channel,
-      'message': text,
-    });
+    final call = Publish(channel, text);
+    final receivers = await _coordinator.callBulk(
+      _service,
+      call.name,
+      call.toArgs(),
+    );
     return receivers! as int;
   }
 
@@ -225,11 +231,12 @@ final class Broadcaster {
     if (leaving != null) {
       await leaving;
     }
-    await _coordinator.call('broadcast', 'subscribe', {
-      'channel': channel,
-      'port': _sendPort,
-      'worker': Isolate.current.debugName,
-    });
+    final call = Subscribe(
+      channel,
+      _sendPort,
+      worker: Isolate.current.debugName,
+    );
+    await _coordinator.call(_service, call.name, call.toArgs());
   }
 
   /// Forwards the messages of [channels] to [socket] until it closes, then
@@ -322,10 +329,8 @@ final class Broadcaster {
       return;
     }
     try {
-      await _coordinator.call('broadcast', 'unsubscribe', {
-        'channel': channel,
-        'port': port.sendPort,
-      });
+      final call = Unsubscribe(channel, port.sendPort);
+      await _coordinator.call(_service, call.name, call.toArgs());
     } on Object {
       // Left registered: messages for it are dropped here, and the first
       // one unsubscribes again.
@@ -345,10 +350,11 @@ final class Broadcaster {
     }
     unawaited(
       _coordinator
-          .call('broadcast', 'unsubscribe', {
-            'channel': channel,
-            'port': port.sendPort,
-          })
+          .call(
+            _service,
+            Unsubscribe.op,
+            Unsubscribe(channel, port.sendPort).toArgs(),
+          )
           .then<void>((_) {}, onError: (Object _) {})
           .whenComplete(() => _straying.remove(channel)),
     );
