@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../cache/cache.dart';
 import '../events/events.dart';
 import '../foundation/container.dart';
@@ -109,6 +111,7 @@ abstract final class Cache {
 /// The cache events of [dispatcher] ([CacheEventSink]): heard by a listener
 /// or a stream of [CacheHit], [CacheMissed] or [CacheEvent], and recorded
 /// by a fake. The application gives its own to its cache stores.
+@internal
 final class EventDispatcherCacheSink implements CacheEventSink {
   /// The sink of [dispatcher].
   const EventDispatcherCacheSink(this.dispatcher);

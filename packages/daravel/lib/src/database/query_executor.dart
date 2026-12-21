@@ -221,7 +221,8 @@ final class PoolUsage {
 /// Bound by the application while /metrics is enabled: the function a
 /// pooled driver of a connection reports each wait for a connection to
 /// (`db_pool_wait_seconds`, #689). `PostgresDriver.fromConfig` takes it
-/// from the container.
+/// from the container. The framework's own wiring, not public API.
+@internal
 final class PoolWaitMetrics {
   /// Waits reported through [forConnection].
   const PoolWaitMetrics(this.forConnection);
