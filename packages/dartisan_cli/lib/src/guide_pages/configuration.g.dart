@@ -182,6 +182,7 @@ frozen after boot.
 | `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` in production, off elsewhere (`0` or `off` turns it off), off | [Load shedding](deployment.md#load-shedding): `503` while a worker's event loop is this late or its queries keep waiting this long for a pooled database connection, or above this many requests at once |
 | `HTTP_MAX_CONCURRENCY` | `auto` | [Handler concurrency](deployment.md#handler-concurrency): the most requests whose handler one worker runs at once; the others wait their turn. `auto` lets each worker set it, and the limit it sets no longer counts a handler that was given 100 connections (its upper bound still does); a number fixes it, `0` or `off` turns it off |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker and scheduler in the server process |
+| `SERVER_EMBED_QUEUE_WORKERS` | none (one worker on `SERVER_EMBED_QUEUES`) | [Embedded queue workers](deployment.md#one-process-embedded-queue-and-scheduler) per group of queues: `webhooks,messages;media*2` |
 
 `dartisan doctor` checks the configuration and the database connection;
 `doctor --production` treats warnings as failures and requires
