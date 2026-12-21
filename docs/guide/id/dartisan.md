@@ -1,4 +1,4 @@
-<!-- source: dartisan.md sha256:da94b94f8392 -->
+<!-- source: dartisan.md sha256:f539a70a6b6a -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -21,6 +21,7 @@ sebuah command.
 | :-- | :-- |
 | `about` | Versi, environment, driver, dan path |
 | `doctor [--production]` | Mengecek konfigurasi, database, storage, dan port, di proyek atau di build bundle: jalankan di direktori bundle; di sana hanya pengecekan source tree (`package_config.json`) yang dilewati, lihat [Deployment](deployment.md#vps-dengan-systemd-dan-caddy) |
+| `doctor --live [--url] [--token] [--queues] [--json]` | Meminta server yang berjalan di mesin ini mendiagnosis dirinya sendiri (`DOCTOR_LIVE_TOKEN`): memori, readiness, pool database, queue, lag event loop dan error terakhir setiap isolate, lihat [Operasional](operations.md#bertanya-ke-server-yang-berjalan-doctor---live) |
 | `key:generate [--show] [--force]` | Menulis `APP_KEY` baru |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | File `.env` terenkripsi, lihat [Konfigurasi](configuration.md) |
 | `adopt <laravel-path> [--check]` | Berbagi database dan kunci dengan aplikasi Laravel, lihat [Migrasi dari Laravel](migrating-from-laravel.md) |
@@ -200,7 +201,9 @@ alias):
 
 Option yang membawa command yang ditawarkan keluar dari proyek ditolak:
 `route:diff --laravel` (menjalankan `php`; pakai `--laravel-json`) dan
-`security:audit --target` (yang diaudit adalah `APP_URL`). Path yang dibaca
+`security:audit --target` (yang diaudit adalah `APP_URL`). `doctor --token`
+juga ditolak: rahasia yang diberikan dalam tool call berakhir di transkrip,
+dan `doctor --live` membaca `DOCTOR_LIVE_TOKEN` dari `.env`. Path yang dibaca
 atau ditulis command yang ditawarkan (`openapi:generate --output`,
 `security:audit --output`, `route:diff --laravel-json`, berkas yang
 diberikan ke `test`) diselesaikan, termasuk link, dan harus tetap di dalam
