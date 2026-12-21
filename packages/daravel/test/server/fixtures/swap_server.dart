@@ -32,13 +32,18 @@ Application createApp() {
         // out of its rotation before its port closes.
         'SHUTDOWN_DRAIN_DELAY': '600ms',
       })
+      // Only the release decides readiness here. A concurrent `dart run`
+      // can leave the workspace's native_assets.yaml pointing at its
+      // deleted SQLite library, failing the default database check on
+      // every probe in both children.
       .withHealthChecks([
-        if (version == 'unready')
-          CallbackHealthCheck(
-            'deploy',
-            () async => const HealthResult.failed('not ready on purpose'),
-          ),
-      ])
+        CallbackHealthCheck(
+          'deploy',
+          () => version == 'unready'
+              ? const HealthResult.failed('not ready on purpose')
+              : const HealthResult.ok(),
+        ),
+      ], defaults: false)
       .withRouting(
         apiPrefix: '',
         api: (router) => router
