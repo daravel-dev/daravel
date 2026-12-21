@@ -13,6 +13,7 @@ import 'address_in_use.dart';
 import 'bundle_include.dart';
 import 'names_sync.dart';
 import 'region_format.dart';
+import 'runner_environment.dart' show mcpBuildLockVariable;
 
 /// Sets `KEY=value` in a `.env` file body (replacing or appending).
 String setEnvValue(String content, String key, String value) {
@@ -215,9 +216,14 @@ DoctorCheck? mcpConfigCheck(String root) {
       .basename(command.replaceAll(r'\', '/'))
       .toLowerCase()
       .replaceFirst(RegExp(r'\.exe$'), '');
-  const fix =
+  // The entry mcp:install writes: `dart <launcher>`.
+  final launcher = [
+    mcpServerEntry['command'],
+    ...mcpServerEntry['args']! as List<Object?>,
+  ].join(' ');
+  final fix =
       'Run `dartisan mcp:install --force` to register '
-      '`dart $mcpLauncherPath`, which starts a compiled server in about a '
+      '`$launcher`, which starts a compiled server in about a '
       'second on Windows, Linux and macOS alike.';
   if (const {
     'powershell',
@@ -237,7 +243,7 @@ DoctorCheck? mcpConfigCheck(String root) {
     );
   }
   if (name == 'dart' && args.firstOrNull == 'run') {
-    return const DoctorCheck(
+    return DoctorCheck(
       CheckStatus.warning,
       'The MCP server "daravel" starts with `dart run`',
       '`dart run` compiles the whole CLI on every start: minutes on '
@@ -2029,6 +2035,7 @@ void removeBundledSqlite(String bundle) {
 /// reads them; empty without `SERVER_EMBED_QUEUE`, and when `serve`
 /// refuses its settings (it does not start, so nothing is embedded; doctor
 /// reports the refusal itself).
+@visibleForTesting
 List<String> embeddedQueueNames(Env env, QueueConfig queue) =>
     (_serveOptionsOf(env).$1?.embedQueue ?? false)
     ? _embedQueueList(env, queue)
@@ -2069,6 +2076,7 @@ String _spanOf(Duration duration) {
 /// Empty for other drivers. With [reachable] false (doctor could not reach
 /// the database) or a jobs table that cannot be read, one notice says the
 /// check was skipped.
+@visibleForTesting
 Future<List<DoctorCheck>> waitingJobsChecks(
   Application app, {
   Duration waiting = const Duration(minutes: 5),

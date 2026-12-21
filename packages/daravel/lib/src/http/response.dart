@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 
 import '../foundation/clock.dart';
 import '../foundation/php.dart';
+import '../foundation/php_json_writer.dart';
 import '../foundation/php_serialize.dart';
 import '../foundation/shared_result.dart';
 import 'cookies.dart';
@@ -155,7 +156,7 @@ final class Response {
     headers: _headersWithType('application/json', headers),
     body: BytesBody(
       phpCompatible
-          ? utf8.encode(encodePhpJson(data))
+          ? encodePhpJsonUtf8(data, _phpEncoder)
           : encodeJsonUtf8(data, _toEncodable),
     ),
   );
@@ -785,11 +786,9 @@ final class Response {
         continue;
       }
       // Replace, never append: a value list inherited from the server's
-      // default headers is shared with every other response.
-      out.headers.removeAll(entry.key);
-      for (final value in entry.value) {
-        out.headers.add(entry.key, value);
-      }
+      // default headers is shared with every other response. One `set`
+      // validates the name once and replaces that list with the values.
+      out.headers.set(entry.key, entry.value);
     }
   }
 
