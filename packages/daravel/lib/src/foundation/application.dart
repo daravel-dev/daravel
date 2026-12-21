@@ -28,6 +28,7 @@ import '../database/orm/model_definition.dart';
 import '../database/orm/model_registry.dart';
 import '../database/schema/migration.dart';
 import '../database/seeding/seeder.dart';
+import '../observability/diagnosis_line.dart';
 import '../observability/health.dart';
 import '../observability/live_doctor.dart';
 import '../observability/metrics.dart';

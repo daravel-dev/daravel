@@ -486,9 +486,9 @@ diagnose itself and prints what it finds with what to do, one check per
 line, as `doctor` does. It exits with 1 when a check fails. Each answer covers:
 
 - memory: the process's RSS, against its memory limit (cgroup v2);
-- readiness: each check of `/up/ready`, its error included. Each error
-  in the answer, here and below, is its first line, a URL or DSN in it
-  redacted, cut to 300 characters;
+- readiness: each check of `/up/ready`, its error included. For each error
+  in the answer, the server takes the first line, redacts URLs and DSNs,
+  then limits the result to 300 characters including the ellipsis;
 - the default database connection: a `SELECT 1`, the time it waited for a
   pooled connection and the pool size;
 - queues: the jobs waiting on the default queue of the default connection,

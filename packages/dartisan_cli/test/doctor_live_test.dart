@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:dartisan_cli/src/live_report.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'fixtures/doctor_tls.dart';
 
 /// `dartisan doctor --live` (#448): the checks read from a server's
 /// `/_daravel/doctor`, and the command against a real server.
@@ -545,6 +548,36 @@ http_requests_in_flight{worker="c"} 0
       expect(asked, 1);
     });
 
+    test(
+      'a stalled TLS handshake closes the connection at the deadline',
+      () async {
+        final listener = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(listener.close);
+        final closed = Completer<void>();
+        int? firstByte;
+        listener.listen((socket) {
+          addTearDown(socket.destroy);
+          socket.listen(
+            (bytes) => firstByte ??= bytes.first,
+            onDone: closed.complete,
+          );
+        });
+        addTearDown(() => DoctorCommand.lookup = InternetAddress.lookup);
+        DoctorCommand.lookup = (_) async => [InternetAddress.loopbackIPv4];
+        final (code, _, err) = await run([
+          '--live',
+          '--url=https://localhost:${listener.port}',
+          '--token=$token',
+        ]).timeout(const Duration(seconds: 7));
+        expect(firstByte, 0x16, reason: 'a TLS handshake record');
+        expect(code, 1, reason: err);
+        await closed.future.timeout(const Duration(seconds: 2));
+      },
+    );
+
     test('https to localhost is pinned too, and the TLS handshake names '
         'localhost', () async {
       final socket = await elsewhereOnLoopback();
@@ -576,6 +609,57 @@ http_requests_in_flight{worker="c"} 0
       expect(latin1.decode(first), contains('localhost'));
       expect(latin1.decode(first), isNot(contains(token)));
       expect(err, contains('the TLS handshake failed'));
+    });
+
+    group('https certificate verification for localhost', () {
+      late Directory certificates;
+
+      setUpAll(() async {
+        certificates = Directory.systemTemp.createTempSync('doctor_tls_');
+        addTearDown(() => certificates.deleteSync(recursive: true));
+        await makeDoctorCertificates(certificates);
+      });
+
+      for (final (name, description) in [
+        ('matching', 'accepts a trusted certificate for localhost'),
+        ('mismatch', 'rejects a trusted certificate for another host'),
+        ('untrusted', 'rejects an untrusted certificate for localhost'),
+      ]) {
+        test(description, () async {
+          final context = SecurityContext()
+            ..useCertificateChain(p.join(certificates.path, '$name.crt'))
+            ..usePrivateKey(p.join(certificates.path, '$name.key'));
+          final https = await HttpServer.bindSecure(
+            InternetAddress.loopbackIPv4,
+            0,
+            context,
+          );
+          addTearDown(() => https.close(force: true));
+          final requests = <String?>[];
+          https.listen((request) {
+            requests.add(request.headers.value('authorization'));
+            request.response
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode(answer()))
+              ..close();
+          });
+          addTearDown(() => DoctorCommand.lookup = InternetAddress.lookup);
+          DoctorCommand.lookup = (_) async => [InternetAddress.loopbackIPv4];
+          final (code, out, err) = await run([
+            '--live',
+            '--url=https://localhost:${https.port}',
+            '--token=$token',
+          ]);
+          if (name == 'matching') {
+            expect(code, 0, reason: '$out$err');
+            expect(requests, ['Bearer $token']);
+          } else {
+            expect(code, 1);
+            expect(err, contains('the TLS handshake failed'));
+            expect(requests, isEmpty);
+          }
+        });
+      }
     });
 
     test('the URL is shown without its user info and query', () async {

@@ -67,7 +67,7 @@ String redactUrlPassword(String url, {bool loneUserIsPassword = false}) {
     url,
     start,
     const [],
-    loneUserIsPassword: loneUserIsPassword,
+    loneUser: loneUserIsPassword ? .password : .keep,
   );
 }
 
@@ -94,6 +94,10 @@ int _userInfoEnd(String url, int at, int limit) {
   return last;
 }
 
+// Free-form text masks lone users only in the authority. A known
+// password-only DSN also admits an unescaped delimiter before the @.
+enum _LoneUser { keep, authority, password }
+
 /// The spans of [url] that [redactUrlPassword] masks for the URL whose
 /// authority starts at [start] and which ends at [limit] (where the next
 /// URL of a text starts), added to [spans]: the user info a row of
@@ -106,20 +110,14 @@ void _passwordSpans(
   int start,
   int limit,
   List<(int, int)> spans, {
-  bool loneUserIsPassword = false,
+  required _LoneUser loneUser,
 }) {
   // The authority runs to the first `/`, `?` or `#` (RFC 3986 §3.2).
   var end = start;
   while (end < limit && !_endsAuthority(url.codeUnitAt(end))) {
     end++;
   }
-  final user = _userInfoSpan(
-    url,
-    start,
-    end,
-    limit,
-    loneUserIsPassword: loneUserIsPassword,
-  );
+  final user = _userInfoSpan(url, start, end, limit, loneUser: loneUser);
   var path = end;
   if (user != null) {
     spans.add(user);
@@ -142,7 +140,7 @@ void _passwordSpans(
   int start,
   int end,
   int limit, {
-  bool loneUserIsPassword = false,
+  required _LoneUser loneUser,
 }) {
   // Row 1: user info in the authority, up to its last `@`.
   final at = _lastIn(url, 0x40, start, end);
@@ -151,7 +149,7 @@ void _passwordSpans(
     if (colon >= 0) {
       return (colon + 1, at);
     }
-    return loneUserIsPassword && at > start ? (start, at) : null;
+    return loneUser != _LoneUser.keep && at > start ? (start, at) : null;
   }
   final colon = _authorityColon(url, start, end);
   if (colon >= 0) {
@@ -184,7 +182,7 @@ void _passwordSpans(
     // An IPv6 literal, matched or not, is a host, never a lone user.
     return null;
   }
-  if (loneUserIsPassword) {
+  if (loneUser == _LoneUser.password) {
     final first = _firstIn(url, 0x40, end, limit);
     return first < 0 ? null : (start, _userInfoEnd(url, first, limit));
   }
@@ -378,7 +376,7 @@ String redactUrl(
     url,
     start,
     _urlStarts(url),
-    loneUserIsPassword: loneUserIsPassword,
+    loneUser: loneUserIsPassword ? .password : .keep,
   );
   return _maskPairs(masked, names);
 }
@@ -411,13 +409,14 @@ List<(int, int)> _urlStarts(String text) {
 /// [start] and of every URL in [starts] after it, each read up to the
 /// next one. A `scheme://` that starts exactly where a URL's authority
 /// starts (`redis://se://PASS@h`) is that URL's user info, not a URL of
-/// its own: the URL is read on past it. [loneUserIsPassword] applies to
-/// the URL at [start] only. One pass over [text].
+/// its own: the URL is read on past it. [_LoneUser.password] applies to
+/// the URL at [start] only. [_LoneUser.authority] applies to every URL in
+/// free-form text. One pass over [text].
 String _maskPasswords(
   String text,
   int start,
   List<(int, int)> starts, {
-  bool loneUserIsPassword = false,
+  _LoneUser loneUser = .keep,
 }) {
   // The URLs: where each authority starts; each is read up to the scheme
   // of the next one that does not start at its own authority.
@@ -441,7 +440,7 @@ String _maskPasswords(
       authorities[i],
       limits[i],
       spans,
-      loneUserIsPassword: i == 0 && loneUserIsPassword,
+      loneUser: i > 0 && loneUser == .password ? .keep : loneUser,
     );
   }
   if (spans.isEmpty) {
@@ -510,7 +509,8 @@ String _maskPairs(String masked, List<String> names) {
   return out.toString();
 }
 
-/// Masks every URL in free-form [text], as [redactUrl] does.
+/// Masks every URL in free-form [text] as [redactUrl] does, also masking
+/// user info without a colon. It may be a password (`redis://secret@host`).
 ///
 /// The text is cut into tokens at whitespace, `"`, braces and angle
 /// brackets. `'`, `(` and `)` are valid raw in user info and query values
@@ -549,7 +549,12 @@ String _redactTextToken(String token, List<String> names) {
   }
   // Text before the first URL stays; every span lies after it.
   final first = starts.first.$1;
-  final masked = _maskPasswords(token, starts.first.$2, starts);
+  final masked = _maskPasswords(
+    token,
+    starts.first.$2,
+    starts,
+    loneUser: .authority,
+  );
   return '${token.substring(0, first)}'
       '${_maskPairs(masked.substring(first), names)}';
 }

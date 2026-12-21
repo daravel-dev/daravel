@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:1bd1be1c406d -->
+    r'''<!-- source: operations.md sha256:baa1e3f9141b -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -513,10 +513,9 @@ perlu dilakukan, satu pengecekan per baris, seperti `doctor`. Hasil
 keluarnya 1 bila ada pengecekan yang gagal. Setiap jawaban mencakup:
 
 - memori: RSS proses, dibandingkan dengan batas memorinya (cgroup v2);
-- readiness: setiap pengecekan `/up/ready`, termasuk error-nya. Setiap
-  error di jawaban ini, di sini dan di bawah, berupa baris pertamanya,
-  dengan URL atau DSN di dalamnya disensor, lalu dipotong menjadi 300
-  karakter;
+- readiness: setiap pengecekan `/up/ready`, termasuk error-nya. Untuk setiap
+  error di jawaban ini, server mengambil baris pertama, menyensor URL
+  dan DSN, lalu membatasi hasilnya hingga 300 karakter termasuk elipsis;
 - koneksi database default: sebuah `SELECT 1`, waktu tunggunya untuk
   koneksi dari pool, dan ukuran pool;
 - queue: job yang menunggu di queue default pada koneksi default, dan di

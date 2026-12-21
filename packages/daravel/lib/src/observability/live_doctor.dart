@@ -1,18 +1,16 @@
 import 'dart:async';
 import 'dart:isolate';
 
-import 'package:meta/meta.dart' show internal;
-
 import '../auth/hashing.dart' show constantTimeEquals;
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
-import '../foundation/url_redaction.dart';
+import '../http/direct_local_request.dart';
 import '../http/request.dart';
 import '../logging/logger.dart';
 import '../server/coordinator.dart';
 import '../server/worker_reports.dart';
-import '../http/direct_local_request.dart';
+import 'diagnosis_line.dart';
 
 /// `DOCTOR_LIVE_*`: the endpoint `dartisan doctor --live` asks a running
 /// server to diagnose itself on (#448). Off unless `DOCTOR_LIVE_TOKEN` is
@@ -144,22 +142,6 @@ final class RecentErrors implements LogHandler {
 
   @override
   Future<void> close() async {}
-}
-
-/// [value] as the live diagnosis shows an error: its first line, an
-/// address or DSN in it redacted, then cut to 300 characters.
-@internal
-String diagnosisLine(Object value) {
-  String text;
-  try {
-    text = '$value';
-  } on Object {
-    text = '[unprintable ${value.runtimeType}]';
-  }
-  // Redacted whole, then cut: a cut inside a DSN's password would leave
-  // the URL unrecognised and the start of the password shown.
-  final line = redactUrlInText(text.split('\n').first);
-  return line.length > 300 ? '${line.substring(0, 300)}…' : line;
 }
 
 /// Measures how late this isolate's event loop runs a timer: a handler

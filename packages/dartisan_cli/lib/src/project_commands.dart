@@ -14,6 +14,7 @@ import 'address_in_use.dart';
 import 'bundle_include.dart';
 import 'live_report.dart';
 import 'names_sync.dart';
+import 'pinned_socket.dart';
 import 'region_format.dart';
 import 'runner_environment.dart' show mcpBuildLockVariable;
 
@@ -779,7 +780,7 @@ final class DoctorCommand extends DaravelCommand {
     final queues = results['queues'] as String?;
     final json = results['json'] as bool;
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 5)
+      ..connectionTimeout = _connectTimeout
       ..findProxy = (_) => 'DIRECT';
     if (pinned case final addresses?) {
       client.connectionFactory = (uri, _, _) =>
@@ -804,9 +805,7 @@ final class DoctorCommand extends DaravelCommand {
         ).toString();
         final Map<String, Object?> body;
         try {
-          final request = await client
-              .getUrl(target)
-              .timeout(const Duration(seconds: 5));
+          final request = await client.getUrl(target).timeout(_connectTimeout);
           // A redirect is never followed: the token would go along.
           request
             ..followRedirects = false
@@ -902,6 +901,8 @@ final class DoctorCommand extends DaravelCommand {
     }
   }
 
+  static const _connectTimeout = Duration(seconds: 5);
+
   /// A connection to [uri]'s port at the first of [addresses] that takes
   /// it, with TLS over it for https (the certificate checked against
   /// [uri]'s host): `localhost` is not looked up again, so the token goes
@@ -911,40 +912,68 @@ final class DoctorCommand extends DaravelCommand {
     List<InternetAddress> addresses,
   ) async {
     var cancelled = false;
-    Future<Socket> connect() async {
-      Socket? socket;
+    RawSocket? handshaking;
+    Future<T> connect<T>(Future<T> Function(InternetAddress) open) async {
       SocketException? failure;
       for (final address in addresses) {
         if (cancelled) {
           break;
         }
         try {
-          socket = await Socket.connect(
-            address,
-            uri.port,
-            timeout: const Duration(seconds: 5),
-          );
-          break;
+          return await open(address);
         } on SocketException catch (error) {
           failure = error;
         }
       }
-      if (socket == null || cancelled) {
-        socket?.destroy();
-        throw failure ?? const SocketException('Connection cancelled');
-      }
-      if (uri.scheme != 'https') {
+      throw failure ?? const SocketException('Connection cancelled');
+    }
+
+    Future<Socket> start() async {
+      if (!uri.isScheme('https')) {
+        final socket = await connect(
+          (address) =>
+              Socket.connect(address, uri.port, timeout: _connectTimeout),
+        );
+        if (cancelled) {
+          socket.destroy();
+          throw const SocketException('Connection cancelled');
+        }
         return socket;
       }
+
+      // SecureSocket.secure detaches the transport. Keep the raw socket
+      // reachable until TLS finishes so cancellation can close it.
+      final clock = Stopwatch()..start();
+      final raw = await connect(
+        (address) =>
+            RawSocket.connect(address, uri.port, timeout: _connectTimeout),
+      );
+      handshaking = raw;
       try {
-        return await SecureSocket.secure(socket, host: uri.host);
+        if (cancelled) {
+          throw const SocketException('Connection cancelled');
+        }
+        final secure = await RawSecureSocket.secure(
+          raw,
+          host: uri.host,
+        ).timeout(_connectTimeout - clock.elapsed);
+        if (cancelled) {
+          secure.close().ignore();
+          throw const SocketException('Connection cancelled');
+        }
+        return PinnedSecureSocket(secure);
       } on Object {
-        socket.destroy();
+        raw.close().ignore();
         rethrow;
+      } finally {
+        handshaking = null;
       }
     }
 
-    return ConnectionTask.fromSocket(connect(), () => cancelled = true);
+    return ConnectionTask.fromSocket(start(), () {
+      cancelled = true;
+      handshaking?.close().ignore();
+    });
   }
 
   /// What went wrong asking a server, without the exception's text.

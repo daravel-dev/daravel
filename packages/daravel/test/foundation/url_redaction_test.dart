@@ -500,6 +500,10 @@ void main() {
         redactUrlInText('pgsql://u:PASS@h,redis://u:OTHER@h'),
         'pgsql://u:***@h,redis://u:***@h',
       );
+      expect(
+        redactUrlInText('failed redis://PASS@h,redis://OTHER@h2'),
+        'failed redis://***@h,redis://***@h2',
+      );
       expect(redactUrlInText('redis://se://PASS@h'), 'redis://se:***@h');
     });
 
