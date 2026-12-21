@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:meta/meta.dart';
+
 import '../cache/cache.dart';
 import '../database/query_executor.dart';
 import '../foundation/config.dart';
@@ -1108,7 +1110,7 @@ final class AppMetrics {
 
   /// The series of `db_pool_wait_seconds` that a pooled driver of
   /// [connection] observes each wait for a connection in (#689), as the
-  /// application's [PoolWaitMetrics] does.
+  /// application's `PoolWaitMetrics` does.
   static LabelledHistogram poolWait(
     MetricsRegistry registry,
     String connection,
@@ -1128,6 +1130,7 @@ final class AppMetrics {
   /// `cache_operations_total{store,result}` (`hit`, `miss`, `write`,
   /// `forget`). The pool gauges carry the worker isolate, since each one
   /// has its own pool; the cache counts are summed over the isolates.
+  @internal
   void watchResources({
     required Map<String, PoolUsage> Function() pools,
     required Map<String, CacheStats> Function() caches,

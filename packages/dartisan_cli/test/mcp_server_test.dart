@@ -378,9 +378,12 @@ void main() {
     );
     expect(await pages('makeHidden'), contains('orm.md'));
     expect((await pages('hidden toJson')).first, 'orm.md');
-    // The schema guide; parity.md is found by virtualAs below (the
-    // permissions guide names a generated column too, and ranks above it).
-    expect(await pages('generated column'), contains('database.md'));
+    // The schema guide and the models' generated: list (#904); parity.md
+    // is found by virtualAs below.
+    expect(
+      await pages('generated column'),
+      containsAll(['database.md', 'orm.md']),
+    );
     expect(await pages('virtualAs'), contains('parity.md'));
     expect(await pages('makeVisible', 'id'), contains('id/orm.md'));
   });

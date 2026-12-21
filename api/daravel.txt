@@ -275,7 +275,6 @@ ctor CacheEvent.new const generative
 ctor CacheEvent.new(0) required String?
 ctor CacheEvent.new(1) required String
 ctor CacheEvent.new(tags:) optional List<String> = const []
-ctor CacheEventSink.new generative
 ctor CacheHeadersMiddleware.fromParams factory
 ctor CacheHeadersMiddleware.fromParams(0) required List<String>
 ctor CacheHeadersMiddleware.new const generative
@@ -311,7 +310,6 @@ ctor CacheRateLimitStore.new(onError:) optional void Function(Object)?
 ctor CacheRateLimitStore.new(prefix:) optional String = 'rate_limiter:'
 ctor CacheRepository.new generative
 ctor CacheRepository.new(0) required CacheStore
-ctor CacheRepository.new(events:) optional CacheEventSink?
 ctor CacheRepository.new(lockPrefix:) optional String?
 ctor CacheRepository.new(lockStore:) optional CacheStore?
 ctor CacheRepository.new(name:) optional String?
@@ -319,7 +317,6 @@ ctor CacheRepository.new(onRefreshError:) optional void Function(String, Object,
 ctor CacheRepository.new(prefix:) optional String = ''
 ctor CacheRepository.new(refreshBackoff:) optional Duration = const Duration(seconds: 5)
 ctor CacheRepository.new(stats:) optional CacheStats?
-ctor CacheRepository.new(tagNames:) optional List<String> = const []
 ctor CacheStats.new generative
 ctor CacheStore.new generative
 ctor CallQueuedListener.new const generative
@@ -763,8 +760,6 @@ ctor EnvironmentEncrypter.new(0) required String
 ctor EnvironmentEncrypter.new(cipher:) optional EncryptionCipher = .aes256cbc
 ctor Event.new generative
 ctor EventDispatcher.new generative
-ctor EventDispatcherCacheSink.new const generative
-ctor EventDispatcherCacheSink.new(0) required EventDispatcher
 ctor EventFake.new generative
 ctor EventSubscriber.new generative
 ctor ExceptionHandler.new generative
@@ -1420,6 +1415,7 @@ ctor ModelDefinition.new(dateFormat:) optional String?
 ctor ModelDefinition.new(deletedAt:) optional String = 'deleted_at'
 ctor ModelDefinition.new(factory:) required T Function()
 ctor ModelDefinition.new(fillable:) optional List<String> = const <String>[]
+ctor ModelDefinition.new(generated:) optional List<String> = const <String>[]
 ctor ModelDefinition.new(globalScopes:) optional List<void Function(ModelQuery<T>)> = const []
 ctor ModelDefinition.new(guarded:) optional List<String> = const <String>['*']
 ctor ModelDefinition.new(hidden:) optional List<String> = const <String>[]
@@ -1617,8 +1613,6 @@ ctor PoolUsage.new const generative
 ctor PoolUsage.new(idle:) optional int?
 ctor PoolUsage.new(inUse:) required int
 ctor PoolUsage.new(waiting:) required int
-ctor PoolWaitMetrics.new const generative
-ctor PoolWaitMetrics.new(0) required void Function(Duration) Function(String)
 ctor PoolWaitProbe.new generative
 ctor PostgresDriver.fromConfig factory
 ctor PostgresDriver.fromConfig(0) required String
@@ -1633,7 +1627,6 @@ ctor PostgresDriver.new(idleTransactionTimeout:) optional Duration?
 ctor PostgresDriver.new(maxConnections:) optional int = 10
 ctor PostgresDriver.new(name:) optional String = 'pgsql'
 ctor PostgresDriver.new(password:) optional String?
-ctor PostgresDriver.new(poolWaits:) optional void Function(Duration)?
 ctor PostgresDriver.new(port:) optional int = 5432
 ctor PostgresDriver.new(queryTimeout:) optional Duration = const Duration(seconds: 30)
 ctor PostgresDriver.new(searchPath:) optional List<String> = const <String>[]
@@ -2763,7 +2756,6 @@ lib daravel.dart Cache
 lib daravel.dart CacheBasedMaintenanceMode
 lib daravel.dart CacheConfig
 lib daravel.dart CacheEvent
-lib daravel.dart CacheEventSink
 lib daravel.dart CacheHeadersMiddleware
 lib daravel.dart CacheHealthCheck
 lib daravel.dart CacheHit
@@ -2779,6 +2771,7 @@ lib daravel.dart CallQueuedListener
 lib daravel.dart CallbackAction
 lib daravel.dart CallbackHealthCheck
 lib daravel.dart CanRule
+lib daravel.dart CancellationListener
 lib daravel.dart CancellationToken
 lib daravel.dart Cast
 lib daravel.dart ChannelAuthorizer
@@ -2949,7 +2942,6 @@ lib daravel.dart Envelope
 lib daravel.dart EnvironmentEncrypter
 lib daravel.dart Event
 lib daravel.dart EventDispatcher
-lib daravel.dart EventDispatcherCacheSink
 lib daravel.dart EventFake
 lib daravel.dart EventListener
 lib daravel.dart EventSubscriber
@@ -3220,7 +3212,6 @@ lib daravel.dart Policy
 lib daravel.dart PoolExhaustedException
 lib daravel.dart PoolReportingDriver
 lib daravel.dart PoolUsage
-lib daravel.dart PoolWaitMetrics
 lib daravel.dart PoolWaitProbe
 lib daravel.dart PostgresDriver
 lib daravel.dart PostgresQueryGrammar
@@ -3730,7 +3721,6 @@ lib database.dart Patch
 lib database.dart PoolExhaustedException
 lib database.dart PoolReportingDriver
 lib database.dart PoolUsage
-lib database.dart PoolWaitMetrics
 lib database.dart PoolWaitProbe
 lib database.dart PostgresDriver
 lib database.dart PostgresQueryGrammar
@@ -3805,6 +3795,7 @@ lib foundation.dart BindingKey
 lib foundation.dart BindingResolutionException
 lib foundation.dart CacheJwtDenylist
 lib foundation.dart CacheRateLimitStore
+lib foundation.dart CancellationListener
 lib foundation.dart CancellationToken
 lib foundation.dart CircularDependencyException
 lib foundation.dart Clock
@@ -4380,9 +4371,6 @@ member AppMetrics.startPublishing(every:) optional Duration = const Duration(sec
 member AppMetrics.startPublishing(heartbeat:) optional int = 15
 member AppMetrics.uncaughtErrors field late final Counter
 member AppMetrics.waiting field late final Gauge
-member AppMetrics.watchResources method -> void
-member AppMetrics.watchResources(caches:) required Map<String, CacheStats> Function()
-member AppMetrics.watchResources(pools:) required Map<String, PoolUsage> Function()
 member AppMetrics.writeFailures field late final Counter
 member Application.basePath field final String
 member Application.boot method -> Future<void>
@@ -5412,11 +5400,6 @@ member CacheConfig.toMap method -> Map<String, Object?>
 member CacheEvent.key field final String
 member CacheEvent.storeName field final String?
 member CacheEvent.tags field final List<String>
-member CacheEventSink.dispatch abstract method -> Future<void>
-member CacheEventSink.dispatch(0) required CacheEvent
-member CacheEventSink.hitsListened abstract getter -> bool
-member CacheEventSink.missesListened abstract getter -> bool
-member CacheEventSink.revision abstract getter -> int
 member CacheHeadersMiddleware.handle method -> Future<Response>
 member CacheHeadersMiddleware.handle(0) required Request
 member CacheHeadersMiddleware.handle(1) required Future<Response> Function(Request)
@@ -5436,7 +5419,6 @@ member CacheJwtDenylist.prefix field final String
 member CacheJwtDenylist.store getter -> CacheStore
 member CacheManager.arrayStore field static const String
 member CacheManager.config field final CacheConfig
-member CacheManager.events field var CacheEventSink?
 member CacheManager.extend method -> void
 member CacheManager.extend(0) required String
 member CacheManager.extend(1) required CacheStore Function()
@@ -5483,7 +5465,6 @@ member CacheRepository.add(ttl:) optional Duration?
 member CacheRepository.decrement method -> Future<int>
 member CacheRepository.decrement(0) required String
 member CacheRepository.decrement(1) optional int = 1
-member CacheRepository.events field final CacheEventSink?
 member CacheRepository.flexible method <T> -> Future<T>
 member CacheRepository.flexible(0) required String
 member CacheRepository.flexible(1) required (Duration, Duration)
@@ -5543,10 +5524,10 @@ member CacheRepository.tags(0) required List<String>
 member CacheRepository.touch method -> Future<bool>
 member CacheRepository.touch(0) required String
 member CacheRepository.touch(1) required Duration
-member CacheStats.forgets field var int
-member CacheStats.hits field var int
-member CacheStats.misses field var int
-member CacheStats.writes field var int
+member CacheStats.forgets getter -> int
+member CacheStats.hits getter -> int
+member CacheStats.misses getter -> int
+member CacheStats.writes getter -> int
 member CacheStore.acquireLock abstract method -> Future<bool>
 member CacheStore.acquireLock(0) required String
 member CacheStore.acquireLock(1) required String
@@ -5604,14 +5585,18 @@ member CanRule.arguments field final List<Object?>
 member CanRule.name getter -> String
 member CanRule.passes method -> Future<String?>
 member CanRule.passes(0) required ValidationContext
+member CancellationListener.remove method -> void
 member CancellationToken.cancel method -> void
 member CancellationToken.cancel(0) optional Object?
 member CancellationToken.current static getter -> CancellationToken?
 member CancellationToken.isCancelled getter -> bool
+member CancellationToken.onCancel method -> CancellationListener
+member CancellationToken.onCancel(0) required void Function()
 member CancellationToken.reason getter -> Object?
 member CancellationToken.run method <R> -> R
 member CancellationToken.run(0) required R Function()
 member CancellationToken.throwIfCancelled method -> void
+member CancellationToken.whenCancelled getter -> Future<void>
 member Cast.boolean field static const Cast
 member Cast.custom static method <T> -> Cast
 member Cast.custom(get:) required T? Function(Object?)
@@ -5763,6 +5748,10 @@ member ColumnDefinition.comment(0) required String
 member ColumnDefinition.commentText getter -> String?
 member ColumnDefinition.defaultRaw method -> ColumnDefinition
 member ColumnDefinition.defaultRaw(0) required String
+member ColumnDefinition.defaultRaw(mariadb:) optional String?
+member ColumnDefinition.defaultRaw(mysql:) optional String?
+member ColumnDefinition.defaultRaw(postgres:) optional String?
+member ColumnDefinition.defaultRaw(sqlite:) optional String?
 member ColumnDefinition.defaultTo method -> ColumnDefinition
 member ColumnDefinition.defaultTo(0) required Object?
 member ColumnDefinition.defaultValue getter -> Object?
@@ -5783,6 +5772,8 @@ member ColumnDefinition.nullable(0) optional bool = true
 member ColumnDefinition.precision field final int?
 member ColumnDefinition.primary method -> ColumnDefinition
 member ColumnDefinition.rawDefault getter -> String?
+member ColumnDefinition.rawDefaultFor method -> String?
+member ColumnDefinition.rawDefaultFor(0) required SqlDialect
 member ColumnDefinition.scale field final int?
 member ColumnDefinition.storedAs method -> ColumnDefinition
 member ColumnDefinition.storedAs(0) required String
@@ -7277,7 +7268,6 @@ member EventDispatcher.hasListeners method <E extends Object> -> bool
 member EventDispatcher.invokeQueued method -> Future<void>
 member EventDispatcher.invokeQueued(0) required String
 member EventDispatcher.invokeQueued(1) required Map<String, Object?>
-member EventDispatcher.isFaking getter -> bool
 member EventDispatcher.listen method <E extends Object> -> void
 member EventDispatcher.listen(0) required FutureOr<void> Function(E)
 member EventDispatcher.listen(once:) optional bool = false
@@ -7287,15 +7277,8 @@ member EventDispatcher.listenQueued(0) required QueuedListener<E>
 member EventDispatcher.on method <E extends Object> -> Stream<E>
 member EventDispatcher.queuePusher field var Future<Object?> Function(Job)?
 member EventDispatcher.restore method -> void
-member EventDispatcher.revision getter -> int
 member EventDispatcher.subscribe method -> void
 member EventDispatcher.subscribe(0) required EventSubscriber
-member EventDispatcherCacheSink.dispatch method -> Future<void>
-member EventDispatcherCacheSink.dispatch(0) required CacheEvent
-member EventDispatcherCacheSink.dispatcher field final EventDispatcher
-member EventDispatcherCacheSink.hitsListened getter -> bool
-member EventDispatcherCacheSink.missesListened getter -> bool
-member EventDispatcherCacheSink.revision getter -> int
 member EventFake.assertDispatched method <E extends Object> -> void
 member EventFake.assertDispatched(0) optional bool Function(E)?
 member EventFake.assertNotDispatched method <E extends Object> -> void
@@ -9610,6 +9593,7 @@ member ModelDefinition.eagerLoad(1) required Object
 member ModelDefinition.eagerLoad(db:) optional DatabaseManager?
 member ModelDefinition.factory field final T Function()
 member ModelDefinition.fillable field final List<String>
+member ModelDefinition.generated field final List<String>
 member ModelDefinition.globalScopes field final List<void Function(ModelQuery<Model>)>
 member ModelDefinition.guarded field final List<String>
 member ModelDefinition.hidden field final List<String>
@@ -9621,6 +9605,8 @@ member ModelDefinition.idOf(0) required Model
 member ModelDefinition.idType field final IdType<Object>?
 member ModelDefinition.isFillable method -> bool
 member ModelDefinition.isFillable(0) required String
+member ModelDefinition.isGenerated method -> bool
+member ModelDefinition.isGenerated(0) required String
 member ModelDefinition.keyType field final KeyType
 member ModelDefinition.morphClass field final String
 member ModelDefinition.mutators field final Map<String, Object? Function(Model, Object?)>
@@ -10354,6 +10340,8 @@ member MySqlSchemaGrammar.compileViewExists method -> String
 member MySqlSchemaGrammar.createSuffix getter -> String
 member MySqlSchemaGrammar.defaultClause method -> String
 member MySqlSchemaGrammar.defaultClause(0) required ColumnDefinition
+member MySqlSchemaGrammar.defaultExpression method -> String
+member MySqlSchemaGrammar.defaultExpression(0) required String
 member MySqlSchemaGrammar.dialect field final SqlDialect
 member MySqlSchemaGrammar.enumAsCheck getter -> bool
 member MySqlSchemaGrammar.foreignKeyBindings method -> List<Object?>
@@ -10742,7 +10730,6 @@ member PoolReportingDriver.poolUsage abstract method -> PoolUsage?
 member PoolUsage.idle field final int?
 member PoolUsage.inUse field final int
 member PoolUsage.waiting field final int
-member PoolWaitMetrics.forConnection field final void Function(Duration) Function(String)
 member PoolWaitProbe.current static getter -> PoolWaitProbe?
 member PoolWaitProbe.measured getter -> bool
 member PoolWaitProbe.run method <T> -> Future<T>
@@ -10788,7 +10775,6 @@ member PostgresDriver.parseSearchPath static method -> List<String>
 member PostgresDriver.parseSearchPath(0) required Object?
 member PostgresDriver.password field final String?
 member PostgresDriver.poolUsage method -> PoolUsage?
-member PostgresDriver.poolWaits field final void Function(Duration)?
 member PostgresDriver.port field final int
 member PostgresDriver.queryTimeout field final Duration
 member PostgresDriver.refusedValueCodes field static const Set<String>
@@ -14100,6 +14086,8 @@ member SchemaGrammar.compileViewExists abstract method -> String
 member SchemaGrammar.createSuffix getter -> String
 member SchemaGrammar.defaultClause method -> String
 member SchemaGrammar.defaultClause(0) required ColumnDefinition
+member SchemaGrammar.defaultExpression method -> String
+member SchemaGrammar.defaultExpression(0) required String
 member SchemaGrammar.dialect abstract getter -> SqlDialect
 member SchemaGrammar.enumAsCheck getter -> bool
 member SchemaGrammar.forDialect static method -> SchemaGrammar
@@ -14116,6 +14104,9 @@ member SchemaGrammar.generatedClause(1) required ColumnGeneration
 member SchemaGrammar.inlineUnique getter -> bool
 member SchemaGrammar.literal method -> String
 member SchemaGrammar.literal(0) required Object?
+member SchemaGrammar.needsDefaultParentheses static method -> bool
+member SchemaGrammar.needsDefaultParentheses(0) required String
+member SchemaGrammar.needsDefaultParentheses(mysql:) optional bool = false
 member SchemaGrammar.nullClause method -> String
 member SchemaGrammar.nullClause(0) required ColumnDefinition
 member SchemaGrammar.quoteClose getter -> String
@@ -14541,6 +14532,8 @@ member SqliteSchemaGrammar.compileForeignKeys method -> String
 member SqliteSchemaGrammar.compileListTables method -> String
 member SqliteSchemaGrammar.compileTableExists method -> String
 member SqliteSchemaGrammar.compileViewExists method -> String
+member SqliteSchemaGrammar.defaultExpression method -> String
+member SqliteSchemaGrammar.defaultExpression(0) required String
 member SqliteSchemaGrammar.dialect getter -> SqlDialect
 member SqliteSchemaGrammar.requiresRebuild method -> bool
 member SqliteSchemaGrammar.requiresRebuild(0) required Blueprint
@@ -16116,7 +16109,6 @@ type Cache abstract final class
 type CacheBasedMaintenanceMode final class implements MaintenanceModeDriver
 type CacheConfig final class implements ConfigSection
 type CacheEvent sealed class
-type CacheEventSink abstract interface class
 type CacheHeadersMiddleware final class implements Middleware
 type CacheHealthCheck final class implements HealthCheck
 type CacheHit final class extends CacheEvent
@@ -16132,6 +16124,7 @@ type CallQueuedListener final class extends Job
 type CallbackAction final class extends ScheduledAction
 type CallbackHealthCheck final class implements HealthCheck
 type CanRule final class extends Rule
+type CancellationListener final class
 type CancellationToken final class
 type Cast sealed class
 type ChannelAuthorizer typedef FutureOr<Object?> Function(Authenticatable, Map<String, String>)
@@ -16303,7 +16296,6 @@ type Envelope final class
 type EnvironmentEncrypter final class
 type Event abstract final class
 type EventDispatcher final class
-type EventDispatcherCacheSink final class implements CacheEventSink
 type EventFake final class
 type EventListener <E extends Object> typedef FutureOr<void> Function(E)
 type EventSubscriber abstract interface class
@@ -16578,7 +16570,6 @@ type Policy <T extends Object> abstract class
 type PoolExhaustedException final class extends QueryException
 type PoolReportingDriver abstract interface class implements DatabaseDriver
 type PoolUsage final class
-type PoolWaitMetrics final class
 type PoolWaitProbe final class
 type PostgresDriver final class implements NotifyingDriver, PoolReportingDriver, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor
 type PostgresQueryGrammar final class extends QueryGrammar
