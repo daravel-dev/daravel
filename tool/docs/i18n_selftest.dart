@@ -339,7 +339,12 @@ void _checks(Directory guide, File source, File target) {
     check(
       stripTranslationMarkers(stamped) == text &&
           stampedTranslation('example.md', text, stamped) == stamped &&
-          translationProblems('example.md', text, stamped).isEmpty,
+          // Only the layout advice for adjacent headings may remain.
+          translationProblems(
+            'example.md',
+            text,
+            stamped,
+          ).every((p) => p.message.startsWith('put a blank line')),
       'Stamping changed the text: $stamped',
     );
   }
@@ -351,6 +356,66 @@ void _checks(Directory guide, File source, File target) {
             .length ==
         2,
     'An include after a list marker was not one block',
+  );
+
+  // A merge left half done, in the translation (also on its marker line)
+  // or in the English page: the check says so and stamping refuses. A
+  // conflict marker shown in a code block is text.
+  const page2 = '# T\n\n## S\nBody\n';
+  final fresh2 = stampedTranslation('example.md', page2, page2);
+  for (final (english, text) in [
+    (
+      page2,
+      fresh2.replaceFirst(
+        'Body',
+        '<<<<<<< HEAD\nBody\n=======\nIsi\n>>>>>>> main',
+      ),
+    ),
+    (page2, '<<<<<<< HEAD\n$fresh2'),
+    (page2.replaceFirst('Body', '<<<<<<< HEAD\nBody\n>>>>>>> main'), fresh2),
+  ]) {
+    check(
+      translationProblems('example.md', english, text).any(
+        (p) => p.message.contains('unresolved merge conflict') && !p.restamp,
+      ),
+      'A conflict marker went unnoticed: $text',
+    );
+    try {
+      stampedTranslation('example.md', english, text);
+      throw StateError('Stamped a page with a conflict marker');
+    } on StateError catch (error) {
+      check(error.message.contains('unresolved merge conflict'), error.message);
+    }
+  }
+  const shown = '# T\n\n```text\n<<<<<<< HEAD\n>>>>>>> main\n```\n';
+  check(
+    translationProblems(
+      'example.md',
+      shown,
+      stampedTranslation('example.md', shown, shown),
+    ).isEmpty,
+    'A conflict marker in a code block was taken for a conflict',
+  );
+
+  // Two headings with no line between them: the check asks for one.
+  const tight = '# T\n\n## Induk\n### Anak\nIsi\n';
+  final tightStamped = stampedTranslation('example.md', tight, tight);
+  check(
+    translationProblems(
+      'example.md',
+      tight,
+      tightStamped,
+    ).any((p) => p.message.contains('blank line above "Anak"') && !p.restamp),
+    'Adjacent headings went unnoticed',
+  );
+  final spaced = tight.replaceFirst('## Induk\n', '## Induk\n\n');
+  check(
+    translationProblems(
+      'example.md',
+      spaced,
+      stampedTranslation('example.md', spaced, spaced),
+    ).isEmpty,
+    'A blank line between the headings should satisfy the check',
   );
 }
 

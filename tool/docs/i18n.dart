@@ -69,6 +69,9 @@ final RegExp _heading = RegExp(
   r'^ {0,3}(#{2,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$',
 );
 final RegExp _fence = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
+// The opening, base and closing lines git writes into a conflicted file;
+// `=======` alone is left out, as it is also a setext underline.
+final RegExp _conflict = RegExp(r'^(<{7}|\|{7}|>{7})( |$)');
 
 /// Section boundaries and metadata in a page without its source marker.
 final class _Page {
@@ -104,6 +107,9 @@ final class _Page {
         fence = delimiter[1]!;
         continue;
       }
+      if (_conflict.hasMatch(line)) {
+        conflicts.add(index);
+      }
       final heading = _heading.firstMatch(line);
       final stamp = _stamp.firstMatch(line);
       if (heading != null) {
@@ -123,7 +129,22 @@ final class _Page {
     (line: -1, level: 0, title: 'the opening'),
   ];
   final stamps = <int, String>{};
+  // Entries outside code blocks that start a git conflict marker.
+  final conflicts = <int>[];
   int fences = 0;
+
+  /// The line number of entry [index] in the text given to the
+  /// constructor, counted from 1 (an include block spans several lines).
+  int lineNumber(int index) =>
+      1 + '\n'.allMatches(lines.take(index).join()).length;
+
+  /// Why this page cannot be stamped or trusted yet: a conflict marker
+  /// left by a merge, the first one named by its line ([offset] lines
+  /// precede the text given to the constructor).
+  String? unresolved(String name, {int offset = 0}) => conflicts.isEmpty
+      ? null
+      : '$name has an unresolved merge conflict (a conflict marker on '
+            'line ${lineNumber(conflicts.first) + offset})';
 
   String hash(int i) {
     final start = i == 0 ? 0 : sections[i].line;
@@ -223,7 +244,8 @@ void _checkPair(
     return;
   }
   final text = translation.readAsStringSync();
-  if (_marker.firstMatch(text) == null) {
+  // A conflict on the marker line is a conflict, not a missing marker.
+  if (_marker.firstMatch(text) == null && _Page(text).conflicts.isEmpty) {
     report.unstamped.add(label);
     return;
   }
@@ -254,6 +276,15 @@ List<({String message, bool restamp})> translationProblems(
   void problem(String message) =>
       problems.add((message: message, restamp: true));
 
+  // A merge left half done: neither the stamps nor the words can be
+  // trusted until it is resolved by hand.
+  final unresolved =
+      _Page(english).unresolved('The English page') ??
+      _Page(text).unresolved('The translation');
+  if (unresolved != null) {
+    problems.add((message: unresolved, restamp: false));
+    return problems;
+  }
   final marker = _marker.firstMatch(text);
   if (marker == null) {
     problem('no source marker');
@@ -292,12 +323,36 @@ List<({String message, bool restamp})> translationProblems(
     final number = 2 + '\n'.allMatches(preceding).length;
     problem('extra or misplaced stamp on line $number');
   }
+  // A stamp with the next heading right under it: an edit of the first
+  // section (its stamp) and of the second (its heading) touch adjacent
+  // lines, which git reports as one conflict.
+  final sections = translated.sections;
+  for (var i = 0; i + 1 < sections.length; i++) {
+    final stamp = sections[i].line + 1;
+    if (translated.stamps.containsKey(stamp) &&
+        sections[i + 1].line == stamp + 1) {
+      final title = sections[i + 1].title;
+      problems.add((
+        message:
+            'put a blank line above "${title.isEmpty ? '#' * sections[i + 1].level : title}" '
+            '(line ${translated.lineNumber(stamp + 1) + 1}), so that edits '
+            'of it and of the section before it merge independently',
+        restamp: false,
+      ));
+    }
+  }
   return problems;
 }
 
 /// Refreshes every section stamp using the corresponding English section.
 /// A release can validate and stamp its planned pages before writing files.
 String stampedTranslation(String page, String english, String text) {
+  final unresolved =
+      _Page(english).unresolved('The English page') ??
+      _Page(text).unresolved('The translation');
+  if (unresolved != null) {
+    throw StateError('Cannot stamp translation: $unresolved');
+  }
   final source = _Page(_normalize(english));
   final marker = _marker.firstMatch(text);
   final body = _Page(text.substring(marker?.end ?? 0));
