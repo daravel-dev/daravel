@@ -682,7 +682,8 @@ final class AuthManager {
 }
 
 /// `auth` / `auth:token,jwt` — tries each guard in order and activates the
-/// first that authenticates; otherwise 401 `{"message":"Unauthenticated."}`.
+/// first that authenticates; otherwise 401 `{"message":"Unauthenticated."}`,
+/// or a redirect to the login page for a browser ([guestRedirectFor]).
 final class AuthenticateMiddleware implements RunsBeforeBindings {
   /// The `auth` middleware: 401 unless one of [guards] (the default one
   /// when empty) authenticates the request.
@@ -701,7 +702,10 @@ final class AuthenticateMiddleware implements RunsBeforeBindings {
         return next(request);
       }
     }
-    throw AuthenticationException(guards: names);
+    throw AuthenticationException(
+      guards: names,
+      redirectTo: guestRedirectFor(request),
+    );
   }
 }
 

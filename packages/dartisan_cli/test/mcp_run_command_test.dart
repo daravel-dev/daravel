@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:dartisan_cli/src/runner_environment.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -482,13 +483,24 @@ void main() {
 
     test('the runner offers the environment it was given, read-only', () {
       final given = {mcpRunCommandVariable: '1'};
-      final environment = DartisanRunner(
-        () => project(),
-        environment: given,
-      ).environment;
+      final environment = runnerEnvironment(
+        DartisanRunner(() => project(), environment: given),
+      );
       expect(environment, given);
       expect(() => environment['X'] = 'y', throwsUnsupportedError);
       expect(given, {mcpRunCommandVariable: '1'});
+    });
+
+    test('without an environment given, the runner reads the process\'s', () {
+      expect(
+        runnerEnvironment(DartisanRunner(() => project())),
+        same(Platform.environment),
+      );
+      expect(
+        runnerEnvironment(CommandRunner<int>('x', 'y')),
+        same(Platform.environment),
+      );
+      expect(runnerEnvironment(null), same(Platform.environment));
     });
   });
 

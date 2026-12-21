@@ -295,6 +295,141 @@ Future<void> f(Request request, Map<String, Object?> data) async {
     ]);
     expect(issues.first.message, contains('bootstrap/models.dart'));
   });
+  test('models and jobs in subfolders and module folders are checked by '
+      'their path (#480)', () async {
+    final root = await Directory.systemTemp.createTemp('daravel_lints_');
+    addTearDown(() => root.delete(recursive: true));
+    void write(String path, String content) {
+      final file = File(p.join(root.path, path));
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(content);
+    }
+
+    write('lib/app/models/user.dart', 'final class User {}\n');
+    write('lib/app/models/billing/invoice.dart', 'final class Invoice {}\n');
+    write('lib/app/billing/models/payment.dart', 'final class Payment {}\n');
+    // Same file name in another module: registered by its own path only.
+    write('lib/app/shop/models/payment.dart', 'final class ShopPayment {}\n');
+    write('lib/app/billing/models/refunds/refund.dart', 'class Refund {}\n');
+    write('lib/app/billing/jobs/charge.dart', 'class Charge {}\n');
+    write('lib/app/billing/jobs/orphan.dart', 'class Orphan {}\n');
+    // Not a models folder: never a model.
+    write('lib/app/billing/services/biller.dart', 'class Biller {}\n');
+    write(
+      'bootstrap/models.dart',
+      "import 'package:demo/app/models/user.dart';\n"
+          "import 'package:demo/app/models/billing/invoice.dart';\n"
+          'import "package:demo/app/billing/models/payment.dart";\n',
+    );
+    write(
+      'bootstrap/jobs.dart',
+      "import '../lib/app/billing/jobs/charge.dart';\n",
+    );
+    final issues = checkRegistries(root.path);
+    expect(issues.map((i) => i.path).toList()..sort(), [
+      'lib/app/billing/jobs/orphan.dart',
+      'lib/app/billing/models/refunds/refund.dart',
+      'lib/app/shop/models/payment.dart',
+    ]);
+    expect(
+      issues.map((i) => i.message),
+      contains(
+        'lib/app/shop/models/payment.dart is not imported by '
+        'bootstrap/models.dart; it will never run. Add it to the registry '
+        '(dartisan make:* does this).',
+      ),
+    );
+  });
+  test('inAppFolder and appFolderFiles find the models folders under '
+      'lib/app (#480)', () async {
+    expect(inAppFolder('lib/app/models/user.dart', 'models'), isTrue);
+    expect(inAppFolder(r'lib\app\billing\models\x.dart', 'models'), isTrue);
+    expect(inAppFolder('lib/app/billing/models/a/b.dart', 'models'), isTrue);
+    expect(inAppFolder('lib/app/models.dart', 'models'), isFalse);
+    expect(inAppFolder('lib/app/billing/models', 'models'), isFalse);
+    expect(inAppFolder('lib/models/user.dart', 'models'), isFalse);
+    expect(inAppFolder('lib/src/models/user.dart', 'models'), isFalse);
+    expect(inAppFolder('test/app/models/user.dart', 'models'), isFalse);
+    expect(inAppFolder('lib/app/models/notes.txt', 'models'), isFalse);
+    expect(inAppFolder('lib/app/billing/jobs/x.dart', 'models'), isFalse);
+    // No part that could lead out of lib/app, and names as written.
+    for (final path in [
+      'lib/app/../../../tmp/models/x.dart',
+      r'lib\app\..\..\tmp\models\x.dart',
+      'lib/app/models/../../../x/models/y.dart',
+      'lib/app/./models/x.dart',
+      'lib/app//models/x.dart',
+      'lib/app/Models/x.dart',
+    ]) {
+      expect(inAppFolder(path, 'models'), isFalse, reason: path);
+    }
+    final root = await Directory.systemTemp.createTemp('daravel_lints_');
+    addTearDown(() => root.delete(recursive: true));
+    for (final path in [
+      'lib/app/models/user.dart',
+      'lib/app/billing/models/payment.dart',
+      'lib/app/billing/services/biller.dart',
+    ]) {
+      File(p.join(root.path, path))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('class X {}\n');
+    }
+    expect(
+      [
+        for (final f in appFolderFiles(root.path, 'models'))
+          p.relative(f.path, from: root.path).replaceAll(r'\', '/'),
+      ],
+      ['lib/app/billing/models/payment.dart', 'lib/app/models/user.dart'],
+    );
+    expect(appFolderFiles(p.join(root.path, 'none'), 'models'), isEmpty);
+    // A link back up is not followed: the walk ends.
+    if (!Platform.isWindows) {
+      Link(p.join(root.path, 'lib/app/billing/models/loop'))
+          .createSync(p.join(root.path, 'lib'));
+      expect(appFolderFiles(root.path, 'models'), hasLength(2));
+    }
+  });
+  test('one model class in two model files is reported: the registry and '
+      'the barrel would not compile (#480)', () async {
+    final root = await Directory.systemTemp.createTemp('daravel_lints_');
+    addTearDown(() => root.delete(recursive: true));
+    void write(String path, String content) {
+      File(p.join(root.path, path))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(content);
+    }
+
+    write(
+      'lib/app/billing/models/invoice.dart',
+      'final class Invoice extends Model {}\n',
+    );
+    write(
+      'lib/app/sales/models/invoice.dart',
+      'final class Invoice extends Model {}\n',
+    );
+    // Another class of the name that is no model is not reported.
+    write('lib/app/models/helpers.dart', 'class Invoice2 {}\nclass X {}\n');
+    write(
+      'bootstrap/models.dart',
+      "import 'package:demo/app/billing/models/invoice.dart';\n"
+          "import 'package:demo/app/sales/models/invoice.dart';\n"
+          "import 'package:demo/app/models/helpers.dart';\n",
+    );
+    final issues = checkRegistries(root.path);
+    expect(issues, hasLength(1));
+    expect(issues.single.rule, 'registry_entry_missing');
+    expect(issues.single.path, 'lib/app/sales/models/invoice.dart');
+    expect(
+      issues.single.message,
+      allOf(
+        contains('declares the model Invoice'),
+        contains('lib/app/billing/models/invoice.dart'),
+      ),
+    );
+    expect(duplicateModelClasses(appFolderFiles(root.path, 'models')).keys, [
+      'Invoice',
+    ]);
+  });
   test('invalid_timezone checks scheduler zone names', () {
     const source = '''
 void consoleRoutes(Schedule schedule) {
@@ -837,6 +972,16 @@ Future<void> f(String column) async {
       expect(found.index.fieldOf('User', 'email'), 'email');
       final (empty, _) = StringColumnName.forProject('${root.path}/none');
       expect(empty.index.models, isEmpty);
+    });
+
+    test('forProject reads every models folder under lib/app (#480)', () {
+      final root = Directory.systemTemp.createTempSync('string_columns');
+      addTearDown(() => root.deleteSync(recursive: true));
+      File('${root.path}/lib/app/billing/models/user.dart')
+        ..createSync(recursive: true)
+        ..writeAsStringSync(model);
+      final (found, _) = StringColumnName.forProject(root.path);
+      expect(found.index.fieldOf('User', 'email'), 'email');
     });
   });
 }

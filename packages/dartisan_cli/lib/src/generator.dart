@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:daravel/daravel.dart' show Str;
+import 'package:daravel_lints/daravel_lints.dart'
+    show appFolderFiles, inAppFolder;
 import 'package:path/path.dart' as p;
 
 import 'region_format.dart';
@@ -51,6 +53,12 @@ final class ProjectPaths {
 
   /// `lib/app/models`.
   String get models => _app(['models']);
+
+  /// Every model file: the Dart files of each `models` folder under
+  /// `lib/app` (`lib/app/models`, its subfolders, a module's
+  /// `lib/app/billing/models`), in path order, the models barrel included
+  /// (#480).
+  List<File> modelFiles() => appFolderFiles(root, 'models');
 
   /// `lib/app/http/controllers`.
   String get controllers => _app(['http', 'controllers']);
@@ -152,16 +160,17 @@ final class JobModelField {
   const JobModelField(this.model, this.field);
 
   /// Reads `Model` or `Model:field` (the field defaults to the model's name
-  /// in camel case); null when either part is not an identifier.
+  /// in camel case); null when either part is not an identifier. A model
+  /// given with folders (`Billing/Payment`) is its class, `Payment`.
   static JobModelField? tryParse(String spec) {
     final parts = spec.split(':');
     if (parts.length > 2) {
       return null;
     }
-    final model = Naming.pascal(parts.first.trim());
+    final model = Naming.pascal(Naming.baseName(parts.first.trim()));
     final field = parts.length == 2
         ? parts[1].trim()
-        : Naming.camel(parts.first.trim());
+        : Naming.camel(Naming.baseName(parts.first.trim()));
     final identifier = RegExp(r'^[A-Za-z][A-Za-z0-9]*$');
     if (!identifier.hasMatch(model) ||
         !RegExp(r'^[a-z][A-Za-z0-9]*$').hasMatch(field)) {
@@ -185,6 +194,12 @@ abstract final class Naming {
       .where((s) => s.isNotEmpty)
       .map((s) => s[0].toUpperCase() + s.substring(1))
       .join();
+
+  /// The class part of a name given with folders: `Invoice` of
+  /// `Billing/Invoice` (or `Billing\Invoice`, Laravel's spelling).
+  static String baseName(String input) => input
+      .split(RegExp(r'[/\\]'))
+      .lastWhere((s) => s.isNotEmpty, orElse: () => input);
 
   /// `BlogPost` as `blog_post`.
   static String snake(String input) => input
@@ -702,24 +717,175 @@ final class Generator {
     String path,
     String stubName,
     Map<String, String> values,
-  ) => _write(path, renderStub(stub(stubName), values));
+  ) => _write(path, cleanImportPaths(renderStub(stub(stubName), values)));
 
   // ---------------------------------------------------------------------------
   // Generators
   // ---------------------------------------------------------------------------
 
-  /// A model, its migration and its registry entry (`make:model`).
-  GeneratedFile model(String name, {String? table, bool softDeletes = false}) {
-    final className = Naming.pascal(name);
-    final file = _render(
-      p.join(paths.models, '${Naming.snake(className)}.dart'),
-      'model',
-      {
-        'class': className,
-        'table': dartStringBody(table ?? Naming.table(className)),
-        'softDeletes': softDeletes ? '\n    softDeletes: true,' : '',
-      },
+  /// Where the models this run writes go, class → path from `lib/`.
+  final Map<String, String> _modelPaths = <String, String>{};
+
+  /// The model file declaring [className], as a path from `lib/`
+  /// (`app/billing/models/invoice.dart`): one this run writes, else the
+  /// first model file ([ProjectPaths.modelFiles]) that declares it, those
+  /// named after it first; null when there is none.
+  String? findModel(String className) {
+    if (_modelPaths[className] case final known?) {
+      return known;
+    }
+    final name = '${Naming.snake(className)}.dart';
+    final declares = RegExp(
+      '^(?:abstract\\s+|base\\s+|final\\s+|interface\\s+|sealed\\s+)*'
+      'class\\s+${RegExp.escape(className)}\\b',
+      multiLine: true,
     );
+    final files = paths.modelFiles();
+    for (final file in [
+      ...files.where((f) => p.basename(f.path) == name),
+      ...files.where((f) => p.basename(f.path) != name),
+    ]) {
+      if (declares.hasMatch(file.readAsStringSync())) {
+        return _fromLib(file.path);
+      }
+    }
+    return null;
+  }
+
+  /// The file, as a path from `lib/`, that declares [className] as a model
+  /// (`class Invoice extends Model`, as model:sync reads it), or null.
+  String? _modelFileOf(String className) {
+    if (_modelPaths[className] case final known?) {
+      return known;
+    }
+    final declares = RegExp(
+      'class\\s+${RegExp.escape(className)}\\s+extends\\s+Model\\b',
+    );
+    for (final file in paths.modelFiles()) {
+      if (declares.hasMatch(file.readAsStringSync())) {
+        return _fromLib(file.path);
+      }
+    }
+    return null;
+  }
+
+  /// The model file of [className] as a path from `lib/`: [findModel],
+  /// else `app/models/<name>.dart`.
+  String modelPath(String className) =>
+      findModel(className) ?? 'app/models/${Naming.snake(className)}.dart';
+
+  String _fromLib(String path) =>
+      p.relative(path, from: p.join(paths.root, 'lib')).replaceAll(r'\', '/');
+
+  /// [path] with the links of its deepest existing part resolved, the rest
+  /// appended as written (normalized first, so no `..` is left past it).
+  static String _realPath(String path) {
+    var existing = p.normalize(p.absolute(path));
+    final missing = <String>[];
+    while (FileSystemEntity.typeSync(existing) ==
+        FileSystemEntityType.notFound) {
+      final parent = p.dirname(existing);
+      if (parent == existing) {
+        break;
+      }
+      missing.insert(0, p.basename(existing));
+      existing = parent;
+    }
+    final real =
+        FileSystemEntity.typeSync(existing) == FileSystemEntityType.notFound
+        ? existing
+        : Directory(existing).resolveSymbolicLinksSync();
+    return p.joinAll([real, ...missing]);
+  }
+
+  /// The placeholders of a stub that imports the model [modelName]:
+  /// `model`, `modelImport` (`package:app/app/billing/models/invoice.dart`)
+  /// and `modelFile`, its path from `lib/app/models` without `.dart`,
+  /// which stubs of older projects put after `app/models/`.
+  Map<String, String> _modelValues(String modelName) {
+    final path = modelPath(modelName);
+    return {
+      'model': modelName,
+      'modelImport': 'package:$_package/$path',
+      'modelFile': p.posix.withoutExtension(
+        p.posix.relative(path, from: 'app/models'),
+      ),
+    };
+  }
+
+  /// A model, its migration and its registry entry (`make:model`). A
+  /// [name] with folders goes into those under `lib/app/models`, as in
+  /// Laravel (`Billing/Invoice`: `lib/app/models/billing/invoice.dart`);
+  /// [path] names the folder instead, a `models` folder under `lib/app`
+  /// (a module's `lib/app/billing/models`), where `model:sync` and the
+  /// registry check look (#480).
+  GeneratedFile model(
+    String name, {
+    String? table,
+    bool softDeletes = false,
+    String? path,
+  }) {
+    final parts = name
+        .split(RegExp(r'[/\\]'))
+        .where((s) => s.isNotEmpty)
+        .toList();
+    final className = Naming.pascal(parts.last);
+    // Folder names go through the naming too: `..` or `.` is no folder.
+    final folders = [
+      for (final part in parts.sublist(0, parts.length - 1))
+        if (Naming.snake(part) case final folder when folder.isNotEmpty) folder,
+    ];
+    var folder = paths.models;
+    if (path != null) {
+      Never refuse() => throw ArgumentError.value(
+        path,
+        'path',
+        'Not a models folder under lib/app (lib/app/billing/models), '
+            'where model:sync and the registry check look for models',
+      );
+      // `\` separates folders here on every system, before anything reads
+      // the parts: `lib\app\..\..\x` must not pass as one name.
+      final slashed = path.replaceAll(r'\', '/');
+      // Both sides with their links resolved: the MCP server passes a
+      // resolved path, and the project may sit behind a link (/tmp on
+      // macOS).
+      final root = _realPath(paths.root);
+      final target = _realPath(
+        p.isAbsolute(slashed) ? slashed : p.join(paths.root, slashed),
+      );
+      if (!p.isWithin(root, target)) {
+        refuse();
+      }
+      final relative = p.relative(target, from: root).replaceAll(r'\', '/');
+      if (!inAppFolder('$relative/model.dart', 'models')) {
+        refuse();
+      }
+      folder = p.join(paths.root, relative);
+    }
+    final target = p.joinAll([
+      folder,
+      ...folders,
+      '${Naming.snake(className)}.dart',
+    ]);
+    final fromLib = _fromLib(target);
+    // Another model file with this model class: the registry and the
+    // barrel would import both and not compile (#480). A class of the name
+    // that is not a model (a DTO beside the models) is neither (#925).
+    if (_modelFileOf(className) case final other? when other != fromLib) {
+      throw ArgumentError.value(
+        name,
+        'name',
+        'lib/$other already declares the model class $className; the model '
+            'registry and the models barrel import every model, so two '
+            'classes of one name do not compile. Pick another name',
+      );
+    }
+    _modelPaths[className] = fromLib;
+    final file = _render(target, 'model', {
+      'class': className,
+      'table': dartStringBody(table ?? Naming.table(className)),
+      'softDeletes': softDeletes ? '\n    softDeletes: true,' : '',
+    });
     // Only projects that keep a model registry (created by `dartisan new`
     // since 1.3): creating one here would leave older models unregistered.
     if (File(paths.modelsRegistry).existsSync()) {
@@ -727,7 +893,7 @@ final class Generator {
         file,
         paths.modelsRegistry,
         '',
-        "import 'package:$_package/app/models/${Naming.snake(className)}.dart';",
+        "import 'package:$_package/$fromLib';",
         '  $className.definition,',
       );
     }
@@ -737,7 +903,7 @@ final class Generator {
     if (updateRegistries && !file.skipped && barrel.existsSync()) {
       final patched = ModelsBarrel.add(
         barrel.readAsStringSync(),
-        '${Naming.snake(className)}.dart',
+        p.posix.relative(fromLib, from: 'app/models'),
       );
       if (patched != null) {
         if (!dryRun) {
@@ -807,14 +973,13 @@ final class Generator {
   /// A model factory (`make:factory`).
   GeneratedFile factory(String name, {String? model}) {
     final modelName = Naming.pascal(
-      model ?? name.replaceAll(RegExp(r'Factory$'), ''),
+      Naming.baseName(model ?? name.replaceAll(RegExp(r'Factory$'), '')),
     );
     return _render(
       p.join(paths.factories, '${Naming.snake(modelName)}_factory.dart'),
       'factory',
       {
-        'model': modelName,
-        'modelFile': Naming.snake(modelName),
+        ..._modelValues(modelName),
         'function': '${Naming.camel(modelName)}Factory',
         'package': _package,
       },
@@ -829,7 +994,9 @@ final class Generator {
     String? model,
   }) {
     final className = Naming.withSuffix(name, 'Controller');
-    final modelName = model == null ? null : Naming.pascal(model);
+    final modelName = model == null
+        ? null
+        : Naming.pascal(Naming.baseName(model));
     final stubName = modelName != null
         ? 'controller.model.api'
         : (api || resource)
@@ -840,8 +1007,9 @@ final class Generator {
       stubName,
       {
         'class': className,
-        'model': modelName ?? '',
-        'modelFile': modelName == null ? '' : Naming.snake(modelName),
+        ...modelName == null
+            ? const {'model': '', 'modelFile': '', 'modelImport': ''}
+            : _modelValues(modelName),
         'param': modelName == null ? '' : Naming.snake(modelName),
         'resource': modelName == null ? '' : Naming.table(modelName),
         'package': _package,
@@ -930,7 +1098,7 @@ final class Generator {
       "import 'package:daravel/daravel.dart';",
       if (horizon) "import 'package:daravel_horizon/daravel_horizon.dart';",
       for (final m in models)
-        "import 'package:$_package/app/models/${Naming.snake(m.model)}.dart';",
+        "import 'package:$_package/${modelPath(m.model)}';",
     }.toList()..sort();
     return {
       'imports': imports.join('\n'),
@@ -971,14 +1139,17 @@ final class Generator {
   /// A policy and its registry entry (`make:policy`).
   GeneratedFile policy(String name, {String? model}) {
     final className = Naming.withSuffix(name, 'Policy');
-    final modelName = model == null ? null : Naming.pascal(model);
+    final modelName = model == null
+        ? null
+        : Naming.pascal(Naming.baseName(model));
     final file = _render(
       p.join(paths.policies, '${Naming.snake(className)}.dart'),
       modelName == null ? 'policy' : 'policy.model',
       {
         'class': className,
-        'model': modelName ?? '',
-        'modelFile': modelName == null ? '' : Naming.snake(modelName),
+        ...modelName == null
+            ? const {'model': '', 'modelFile': '', 'modelImport': ''}
+            : _modelValues(modelName),
         'package': _package,
       },
     );
@@ -992,8 +1163,7 @@ final class Generator {
         ),
         "import 'package:$_package/app/policies/${Naming.snake(className)}.dart';",
         '  gate.policy<$modelName>(const $className());',
-        extraImport:
-            "import 'package:$_package/app/models/${Naming.snake(modelName)}.dart';",
+        extraImport: "import 'package:$_package/${modelPath(modelName)}';",
       );
     }
     return file;
@@ -1005,17 +1175,15 @@ final class Generator {
   GeneratedFile queryFilter(String name, {String? model}) {
     final className = Naming.withSuffix(name, 'QueryFilter');
     final modelName = Naming.pascal(
-      model ?? className.substring(0, className.length - 'QueryFilter'.length),
+      Naming.baseName(
+        model ??
+            className.substring(0, className.length - 'QueryFilter'.length),
+      ),
     );
     final file = _render(
       p.join(paths.queryFilters, '${Naming.snake(className)}.dart'),
       'query-filter',
-      {
-        'class': className,
-        'model': modelName,
-        'modelFile': Naming.snake(modelName),
-        'package': _package,
-      },
+      {'class': className, ..._modelValues(modelName), 'package': _package},
     );
     _register(
       file,
@@ -1032,8 +1200,7 @@ final class Generator {
       ),
       "import 'package:$_package/app/query_filters/${Naming.snake(className)}.dart';",
       '  $modelName: $className.new,',
-      extraImport:
-          "import 'package:$_package/app/models/${Naming.snake(modelName)}.dart';",
+      extraImport: "import 'package:$_package/${modelPath(modelName)}';",
     );
     return file;
   }
@@ -1083,21 +1250,15 @@ final class Generator {
   GeneratedFile resource(String name, {String? model}) {
     final className = Naming.withSuffix(name, 'Resource');
     final modelName = Naming.pascal(
-      model ?? className.substring(0, className.length - 'Resource'.length),
+      Naming.baseName(
+        model ?? className.substring(0, className.length - 'Resource'.length),
+      ),
     );
-    final hasModel =
-        model != null ||
-        File(p.join(paths.models, '${Naming.snake(modelName)}.dart'))
-            .existsSync();
+    final hasModel = model != null || findModel(modelName) != null;
     return _render(
       p.join(paths.resources, '${Naming.snake(className)}.dart'),
       hasModel ? 'resource.model' : 'resource',
-      {
-        'class': className,
-        'model': modelName,
-        'modelFile': Naming.snake(modelName),
-        'package': _package,
-      },
+      {'class': className, ..._modelValues(modelName), 'package': _package},
     );
   }
 
@@ -1143,7 +1304,7 @@ final class Generator {
   /// A model observer (`make:observer`).
   GeneratedFile observer(String name, {required String model}) {
     final className = Naming.withSuffix(name, 'Observer');
-    final modelName = Naming.pascal(model);
+    final modelName = Naming.pascal(Naming.baseName(model));
     hints.add(
       'Attach the observer: observers: [const $className()] in '
       '$modelName.definition.',
@@ -1151,12 +1312,7 @@ final class Generator {
     return _render(
       p.join(paths.observers, '${Naming.snake(className)}.dart'),
       'observer',
-      {
-        'class': className,
-        'model': modelName,
-        'modelFile': Naming.snake(modelName),
-        'package': _package,
-      },
+      {'class': className, ..._modelValues(modelName), 'package': _package},
     );
   }
 

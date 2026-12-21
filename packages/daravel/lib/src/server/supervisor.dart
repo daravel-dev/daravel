@@ -100,16 +100,22 @@ final class WorkerReady {
   final SendPort control;
 }
 
-/// Sent by a worker that failed to boot or bind.
+/// Sent by a worker that failed to boot or bind, or whose serving or
+/// drain failed after it was ready.
 final class WorkerFailed {
-  /// Worker [index] could not start: [error].
-  const WorkerFailed(this.index, this.error);
+  /// Worker [index] (its spawn [generation]) failed: [error].
+  const WorkerFailed(this.index, this.error, {this.generation});
 
   /// The worker's index.
   final int index;
 
   /// Why it failed.
   final String error;
+
+  /// Which spawn of worker [index] failed, counted from 1. A failure of an
+  /// earlier spawn, which can come in after its replacement was spawned,
+  /// does not fail the replacement. Null counts as the current spawn.
+  final int? generation;
 }
 
 /// Sent by a worker after draining.
@@ -141,9 +147,11 @@ final class _WorkerSpawn {
     required this.coordinator,
     required this.supervisor,
     required this.environment,
+    required this.generation,
   });
 
   final int index;
+  final int generation;
   final ApplicationFactory factory;
   final ServeOptions options;
   final SendPort coordinator;
@@ -164,6 +172,9 @@ final class _Worker {
   int? port;
   bool drained = false;
   bool restarting = false;
+
+  /// Counts its spawns ([WorkerFailed.generation]).
+  int generation = 0;
 
   /// Completes when the isolate exits ([Supervisor.rollingRestart]).
   Completer<void>? exited;
@@ -307,6 +318,7 @@ final class Supervisor {
     _ready[worker.index] = ready;
     worker.drained = false;
     worker.restarting = false;
+    final generation = ++worker.generation;
     final exitPort = ReceivePort();
     final errorPort = ReceivePort();
     worker.exitPort = exitPort;
@@ -325,6 +337,7 @@ final class Supervisor {
           coordinator: _coordinatorPort,
           supervisor: _inbox.sendPort,
           environment: environment,
+          generation: generation,
         ),
         debugName: 'daravel-worker-${worker.index}',
         onExit: exitPort.sendPort,
@@ -430,12 +443,33 @@ final class Supervisor {
         worker.replaced = null;
         logger.debug('Worker ${message.index} ready on port ${message.port}');
       case WorkerFailed():
-        _ready
-            .remove(message.index)
-            ?.completeError(
-              StateError('Worker ${message.index} failed: ${message.error}'),
-            );
         final failed = workerAt(message.index);
+        final generation = message.generation;
+        if (failed != null &&
+            generation != null &&
+            generation != failed.generation) {
+          // An earlier isolate's, come in after the respawn: the spawn
+          // waiting to be ready is not the one that failed.
+          logger.warning(
+            'Worker ${message.index} failed in an earlier isolate (spawn '
+            '$generation): ${message.error}',
+          );
+          return;
+        }
+        final ready = _ready.remove(message.index);
+        if (ready == null) {
+          // It was ready: its serving or its drain failed (a rolling
+          // restart's). Its exit is what counts; the replacement, spawned
+          // after it, has not failed.
+          logger.warning(
+            'Worker ${message.index} failed after it was ready: '
+            '${message.error}',
+          );
+          return;
+        }
+        ready.completeError(
+          StateError('Worker ${message.index} failed: ${message.error}'),
+        );
         failed?.replaced?.complete(false);
         failed?.replaced = null;
       case WorkerDrained():
@@ -570,6 +604,16 @@ final class Supervisor {
   /// restart: a test throws here to check that a round never fails.
   @visibleForTesting
   void Function(int index)? debugBeforeDrain;
+
+  /// Handles [message] as one from a worker: a test sends one whose
+  /// arrival order it cannot otherwise bring about.
+  @visibleForTesting
+  void debugMessage(Object? message) => _onMessage(message);
+
+  /// The spawn count of worker [index] ([WorkerFailed.generation]), so a
+  /// test can name an earlier spawn.
+  @visibleForTesting
+  int debugGeneration(int index) => _workers[index].generation;
 
   Future<RollingRestart> _roll(Duration readyTimeout) async {
     final watch = Stopwatch()..start();
@@ -773,7 +817,9 @@ final class Supervisor {
         });
       await app.boot();
     } catch (error) {
-      spawn.supervisor.send(WorkerFailed(spawn.index, '$error'));
+      spawn.supervisor.send(
+        WorkerFailed(spawn.index, '$error', generation: spawn.generation),
+      );
       control.close();
       return;
     }
@@ -818,7 +864,9 @@ final class Supervisor {
         spawn.supervisor.send(WorkerRestarting(spawn.index));
       }
     } catch (error) {
-      spawn.supervisor.send(WorkerFailed(spawn.index, '$error'));
+      spawn.supervisor.send(
+        WorkerFailed(spawn.index, '$error', generation: spawn.generation),
+      );
     } finally {
       spawn.supervisor.send(WorkerDrained(spawn.index));
       channel.close();
