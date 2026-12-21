@@ -1,11 +1,30 @@
 import 'package:daravel/daravel.dart';
 
-/// spatie/laravel-permission's five tables (v6, without teams), with its
-/// column, key and index names, so a Laravel application can share them.
+import 'config.dart';
+
+/// The permission settings of the running application, or the defaults
+/// (teams off) without one.
+PermissionConfig _config() {
+  try {
+    return Container.current
+        .make<ConfigRepository>()
+        .section<PermissionConfig>();
+  } on Object {
+    return const PermissionConfig();
+  }
+}
+
+/// spatie/laravel-permission's five tables (v6), with its column, key and
+/// index names, so a Laravel application can share them. With
+/// `PERMISSION_TEAMS` on, in Spatie's teams shape: a nullable team column
+/// on `roles` (null for a global role), unique with the name and the guard,
+/// and a team column in the primary keys of `model_has_roles` and
+/// `model_has_permissions` ([PermissionConfig.teamForeignKey]).
 ///
 /// It creates nothing when `permissions` exists already: a Laravel
 /// application that ran Spatie's own migration (under its own timestamped
-/// name) owns the tables.
+/// name) owns the tables. Tables made without teams get them from
+/// [AddPermissionTeamFields].
 final class CreatePermissionTables extends Migration {
   /// The migration creating the permission tables, as Spatie's.
   const CreatePermissionTables();
@@ -18,6 +37,9 @@ final class CreatePermissionTables extends Migration {
     if (await schema.hasTable('permissions')) {
       return;
     }
+    final config = _config();
+    final teams = config.teams;
+    final team = config.teamForeignKey;
     await schema.create('permissions', (table) {
       table.id();
       table.string('name');
@@ -27,45 +49,23 @@ final class CreatePermissionTables extends Migration {
     });
     await schema.create('roles', (table) {
       table.id();
+      if (teams) {
+        table.unsignedBigInteger(team).nullable();
+        table.index([team], name: 'roles_team_foreign_key_index');
+      }
       table.string('name');
       table.string('guard_name');
       table.timestamps();
-      table.unique(['name', 'guard_name']);
+      table.unique([if (teams) team, 'name', 'guard_name']);
     });
-    await schema.create('model_has_permissions', (table) {
-      table.unsignedBigInteger('permission_id');
-      table.string('model_type');
-      table.unsignedBigInteger('model_id');
-      table.index([
-        'model_id',
-        'model_type',
-      ], name: 'model_has_permissions_model_id_model_type_index');
-      table
-          .foreign(['permission_id'])
-          .references('id')
-          .on('permissions')
-          .cascadeOnDelete();
-      table.primary([
-        'permission_id',
-        'model_id',
-        'model_type',
-      ], name: 'model_has_permissions_permission_model_type_primary');
-    });
-    await schema.create('model_has_roles', (table) {
-      table.unsignedBigInteger('role_id');
-      table.string('model_type');
-      table.unsignedBigInteger('model_id');
-      table.index([
-        'model_id',
-        'model_type',
-      ], name: 'model_has_roles_model_id_model_type_index');
-      table.foreign(['role_id']).references('id').on('roles').cascadeOnDelete();
-      table.primary([
-        'role_id',
-        'model_id',
-        'model_type',
-      ], name: 'model_has_roles_role_model_type_primary');
-    });
+    await schema.create(
+      'model_has_permissions',
+      (table) => modelHasPermissions(table, team: teams ? team : null),
+    );
+    await schema.create(
+      'model_has_roles',
+      (table) => modelHasRoles(table, team: teams ? team : null),
+    );
     await schema.create('role_has_permissions', (table) {
       table.unsignedBigInteger('permission_id');
       table.unsignedBigInteger('role_id');
@@ -82,6 +82,62 @@ final class CreatePermissionTables extends Migration {
     });
   }
 
+  /// `model_has_permissions` as Spatie makes it, in the teams shape with
+  /// [team], the team column.
+  static void modelHasPermissions(
+    Blueprint table, {
+    String? team,
+    Object? teamDefault,
+  }) => _modelHas(
+    table,
+    pivot: 'permission_id',
+    parent: 'permissions',
+    primary: 'model_has_permissions_permission_model_type_primary',
+    team: team,
+    teamDefault: teamDefault,
+  );
+
+  /// `model_has_roles` as Spatie makes it, in the teams shape with [team].
+  static void modelHasRoles(
+    Blueprint table, {
+    String? team,
+    Object? teamDefault,
+  }) => _modelHas(
+    table,
+    pivot: 'role_id',
+    parent: 'roles',
+    primary: 'model_has_roles_role_model_type_primary',
+    team: team,
+    teamDefault: teamDefault,
+  );
+
+  static void _modelHas(
+    Blueprint table, {
+    required String pivot,
+    required String parent,
+    required String primary,
+    required String? team,
+    required Object? teamDefault,
+  }) {
+    final name = table.table;
+    table.unsignedBigInteger(pivot);
+    table.string('model_type');
+    table.unsignedBigInteger('model_id');
+    table.index([
+      'model_id',
+      'model_type',
+    ], name: '${name}_model_id_model_type_index');
+    table.foreign([pivot]).references('id').on(parent).cascadeOnDelete();
+    if (team != null) {
+      final column = table.unsignedBigInteger(team);
+      if (teamDefault != null) {
+        column.defaultTo(teamDefault);
+      }
+      table.index([team], name: '${name}_team_foreign_key_index');
+    }
+    table.primary([?team, pivot, 'model_id', 'model_type'], name: primary);
+  }
+
   @override
   Future<void> down(SchemaBuilder schema) async {
     for (final table in [
@@ -94,4 +150,423 @@ final class CreatePermissionTables extends Migration {
       await schema.dropIfExists(table);
     }
   }
+}
+
+/// Spatie's `add_teams_fields` migration (`php artisan
+/// permission:setup-teams`): gives tables made without teams the team
+/// column, while `PERMISSION_TEAMS` is on. Roles already made become global
+/// (a null team); roles and permissions already given go to team `1`, the
+/// pivots' column default, as Spatie's migration leaves them: move them
+/// with an `UPDATE` when the first team has another key.
+///
+/// Each step is skipped when done already, so it does nothing on tables
+/// made in the teams shape or upgraded by Spatie's own migration, and a run
+/// that stopped part way (MySQL cannot roll schema changes back) is
+/// finished by the next: on `roles`, the column, its index, the unique
+/// index with the team and the drop of the old one (found by its columns,
+/// whatever its name). The pivots keep Spatie's column default of `1`, as
+/// its migration leaves them.
+///
+/// While teams are off it throws, before changing anything, instead of
+/// being recorded as run without adding the columns: list it only when
+/// turning `PERMISSION_TEAMS` on (Spatie's migration returns without a
+/// word, so turning teams on later never upgrades the tables). A primary
+/// key cannot
+/// be changed in place on every database, so each pivot is copied into a
+/// new table of the teams shape, with Spatie's names: the old one is first
+/// renamed `<table>_before_teams` and dropped once its rows are copied.
+/// The rows are copied, and the old table emptied, in one transaction: a
+/// run stopped before its end copies them again, one stopped after finds
+/// nothing left to copy, and the new table, which may already hold
+/// assignments made since, is never dropped.
+final class AddPermissionTeamFields extends Migration {
+  /// The migration adding the team column, as Spatie's.
+  const AddPermissionTeamFields();
+
+  @override
+  String get name => '2026_12_20_000000_add_teams_fields';
+
+  /// In a transaction on PostgreSQL only. MySQL and MariaDB commit at
+  /// each schema change, so a transaction around the migration would end
+  /// at its first one (and the copy's own transaction below would start
+  /// outside it). On SQLite a `roles` table whose unique index on the name
+  /// and the guard is an inline constraint is rebuilt to drop it, and a
+  /// rebuild of a table that others reference with `ON DELETE CASCADE`
+  /// cannot run in a transaction (SQLite cannot turn foreign keys off in
+  /// one). Each step is resumable instead.
+  @override
+  bool get withinTransaction {
+    try {
+      final db = Container.current
+          .make<ConfigRepository>()
+          .section<DatabaseConfig>();
+      final driver = db.connections[db.defaultConnection]?.driver;
+      return !const {'sqlite', 'mysql', 'mariadb'}.contains(driver);
+    } on Object {
+      return true;
+    }
+  }
+
+  @override
+  Future<void> up(SchemaBuilder schema) async {
+    final config = _config();
+    if (!config.teams) {
+      throw StateError(
+        'AddPermissionTeamFields adds the team columns of PERMISSION_TEAMS, '
+        'and PERMISSION_TEAMS is off: list it in the migrations only when '
+        'turning teams on. Nothing was changed or recorded.',
+      );
+    }
+    final team = config.teamForeignKey;
+    // Both pivots are checked before anything is changed: MySQL commits
+    // each schema change, and a refusal for the second pivot after the
+    // first was copied (and roles given its column) would leave the
+    // tables half upgraded.
+    for (final pivot in ['model_has_permissions', 'model_has_roles']) {
+      await _refuseUnsure(schema, pivot, team);
+    }
+    await _upgradeRoles(schema, team);
+    for (final (pivot, shape) in [
+      ('model_has_permissions', CreatePermissionTables.modelHasPermissions),
+      ('model_has_roles', CreatePermissionTables.modelHasRoles),
+    ]) {
+      await _upgrade(schema, pivot, team, shape);
+    }
+  }
+
+  /// Gives `roles` the team column, its index and the unique index with
+  /// the team, then drops the unique index on the name and the guard alone;
+  /// each step on its own, skipped when done already.
+  static Future<void> _upgradeRoles(SchemaBuilder schema, String team) async {
+    if (!await schema.hasColumn('roles', team)) {
+      await schema.table('roles', (table) {
+        table.unsignedBigInteger(team).nullable();
+      });
+    }
+    final indexes = await _indexes(schema, 'roles');
+    bool has(List<String> columns, {bool unique = false}) => indexes.any(
+      (index) =>
+          (index.unique || !unique) && _sameColumns(index.columns, columns),
+    );
+    if (!has([team])) {
+      await schema.table('roles', (table) {
+        table.index([team], name: 'roles_team_foreign_key_index');
+      });
+    }
+    if (!has([team, 'name', 'guard_name'], unique: true)) {
+      // Made before the old one goes: the names stay unique throughout.
+      await schema.table('roles', (table) {
+        table.unique([team, 'name', 'guard_name']);
+      });
+    }
+    for (final old in indexes) {
+      if (old.unique && _sameColumns(old.columns, ['name', 'guard_name'])) {
+        await _dropUnique(schema, 'roles', old);
+      }
+    }
+  }
+
+  static bool _sameColumns(List<String> a, List<String> b) =>
+      a.length == b.length &&
+      [for (var i = 0; i < a.length; i++) a[i] == b[i]].every((same) => same);
+
+  /// The indexes of [table], unique ones and those behind a unique or
+  /// primary key constraint included, with their columns in order.
+  static Future<List<_Index>> _indexes(
+    SchemaBuilder schema,
+    String table,
+  ) async {
+    final g = schema.grammar;
+    final List<Map<String, Object?>> rows;
+    switch (g.dialect) {
+      case .sqlite:
+        final indexes = <_Index>[];
+        for (final index in await DB.select(
+          'PRAGMA index_list(${g.wrap(table)})',
+        )) {
+          final name = '${index['name']}';
+          final columns = await DB.select('PRAGMA index_info(${g.wrap(name)})');
+          columns.sort(
+            (a, b) => (a['seqno']! as num).compareTo(b['seqno']! as num),
+          );
+          indexes.add(
+            _Index(
+              name,
+              unique: '${index['unique']}' == '1',
+              constraint: '${index['origin']}' != 'c',
+              columns: [for (final column in columns) '${column['name']}'],
+            ),
+          );
+        }
+        return indexes;
+      case .postgres:
+        rows = await DB.select(
+          'SELECT i.relname AS name, x.indisunique AS is_unique, '
+          'c.conname IS NOT NULL AS is_constraint, a.attname AS column_name '
+          'FROM pg_index x '
+          'JOIN pg_class i ON i.oid = x.indexrelid '
+          'LEFT JOIN pg_constraint c ON c.conindid = x.indexrelid '
+          'AND c.conrelid = x.indrelid '
+          'CROSS JOIN LATERAL unnest(x.indkey) WITH ORDINALITY AS k(num, pos) '
+          'JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.num '
+          'WHERE x.indrelid = ?::regclass ORDER BY i.relname, k.pos',
+          [g.wrap(table)],
+        );
+      case .mysql || .mariadb:
+        rows = await DB.select(
+          'SELECT INDEX_NAME AS name, NON_UNIQUE = 0 AS is_unique, '
+          "INDEX_NAME = 'PRIMARY' AS is_constraint, "
+          'COLUMN_NAME AS column_name FROM information_schema.STATISTICS '
+          'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? '
+          'ORDER BY INDEX_NAME, SEQ_IN_INDEX',
+          [table],
+        );
+    }
+    final byName = <String, _Index>{};
+    for (final row in rows) {
+      final name = '${row['name']}';
+      final index = byName[name] ??= _Index(
+        name,
+        unique: _true(row['is_unique']),
+        constraint: _true(row['is_constraint']),
+        columns: [],
+      );
+      index.columns.add('${row['column_name']}');
+    }
+    return [...byName.values];
+  }
+
+  static bool _true(Object? value) =>
+      value == true || value == 1 || value == '1' || value == 't';
+
+  /// Drops the unique [index] of [table]: an index on SQLite and MySQL; a
+  /// constraint on PostgreSQL when it is one (Laravel's), else an index.
+  /// SQLite cannot drop an inline `UNIQUE` constraint: the table is
+  /// rebuilt without it.
+  static Future<void> _dropUnique(
+    SchemaBuilder schema,
+    String table,
+    _Index index,
+  ) async {
+    final g = schema.grammar;
+    if (g is SqliteSchemaGrammar && index.constraint) {
+      await SqliteTableRebuilder(
+        await DB.connection(),
+        grammar: g,
+      ).rebuild(Blueprint(table, alter: true)..dropUnique(index.name));
+      return;
+    }
+    if (g.dialect == .postgres && index.constraint) {
+      await DB.statement(
+        'ALTER TABLE ${g.wrap(table)} DROP CONSTRAINT ${g.wrap(index.name)}',
+      );
+      return;
+    }
+    await schema.table(table, (blueprint) => blueprint.dropUnique(index.name));
+  }
+
+  /// Throws when a stopped run left [pivot] in a state the migration will
+  /// not guess about: the renamed copy beside a pivot without the team
+  /// column, or the copy still holding rows while the new pivot was
+  /// written to.
+  static Future<void> _refuseUnsure(
+    SchemaBuilder schema,
+    String pivot,
+    String team,
+  ) async {
+    final before = '${pivot}_before_teams';
+    if (!await schema.hasTable(before) || !await schema.hasTable(pivot)) {
+      return;
+    }
+    if (!await schema.hasColumn(pivot, team)) {
+      throw StateError(
+        'Both $pivot and $before exist, and $pivot has no $team column: '
+        'AddPermissionTeamFields does not know which holds the '
+        'assignments. Keep the one that does, under the name $before, and '
+        'run it again. Nothing was changed.',
+      );
+    }
+    final left = await DB.table(before).count();
+    if (left > 0 && await DB.table(pivot).count() > 0) {
+      // The old rows were not copied (the copy empties the old table in
+      // the same transaction), yet the new table holds assignments: the
+      // application wrote to it since. Copying now could give back what
+      // it took away since; dropping either table loses assignments.
+      throw StateError(
+        '$before still holds $left assignment(s) to copy, and $pivot has '
+        'been written to since it was made: AddPermissionTeamFields does '
+        'not merge them, since an assignment taken away from $pivot since '
+        'would come back. Compare the two, move the rows of $before that '
+        'should stay into $pivot (with their team), empty $before, and run '
+        'it again. Nothing was changed.',
+      );
+    }
+  }
+
+  static Future<void> _upgrade(
+    SchemaBuilder schema,
+    String pivot,
+    String team,
+    void Function(Blueprint table, {String? team, Object? teamDefault}) shape,
+  ) async {
+    final before = '${pivot}_before_teams';
+    if (!await schema.hasTable(before)) {
+      if (await schema.hasColumn(pivot, team)) {
+        return;
+      }
+      await _freeNames(schema, pivot, before);
+    }
+    // Checked again here, for what was written since the check in [up].
+    await _refuseUnsure(schema, pivot, team);
+    if (!await schema.hasTable(pivot)) {
+      await schema.create(
+        pivot,
+        (table) => shape(table, team: team, teamDefault: 1),
+      );
+    }
+    await _ensureIndexes(schema, pivot, team);
+    final g = schema.grammar;
+    final key = pivot == 'model_has_roles' ? 'role_id' : 'permission_id';
+    final parent = pivot == 'model_has_roles' ? 'roles' : 'permissions';
+    // The rows are copied and the old table emptied in one transaction: a
+    // stop between them leaves both as they were. A row whose role or
+    // permission was deleted since (the foreign key was dropped with the
+    // rename on MySQL) is not copied.
+    final keys = [key, 'model_type', 'model_id'];
+    final columns = keys.map(g.wrap).join(', ');
+    final exists =
+        'EXISTS (SELECT 1 FROM ${g.wrap(parent)} x WHERE '
+        'x.${g.wrap('id')} = b.${g.wrap(key)})';
+    await DB.transaction(() async {
+      final orphans = (await DB.select(
+        'SELECT COUNT(*) AS n FROM ${g.wrap(before)} b WHERE NOT $exists',
+      )).first['n'];
+      if ('$orphans' != '0') {
+        Log.warning(
+          'AddPermissionTeamFields: $orphans row(s) of $before name a '
+          '$key that $parent no longer has; they are not copied.',
+        );
+      }
+      await DB.statement(
+        'INSERT INTO ${g.wrap(pivot)} ($columns) '
+        'SELECT ${keys.map((c) => 'b.${g.wrap(c)}').join(', ')} '
+        'FROM ${g.wrap(before)} b WHERE $exists',
+      );
+      await DB.table(before).delete();
+    });
+    await schema.drop(before);
+  }
+
+  /// Gives [pivot] the indexes and the foreign key of its teams shape
+  /// that it lacks: a run that stopped after the `CREATE TABLE` (MySQL adds
+  /// them in statements of their own) left it without them.
+  static Future<void> _ensureIndexes(
+    SchemaBuilder schema,
+    String pivot,
+    String team,
+  ) async {
+    final key = pivot == 'model_has_roles' ? 'role_id' : 'permission_id';
+    final parent = pivot == 'model_has_roles' ? 'roles' : 'permissions';
+    final names = {
+      for (final index in await _indexes(schema, pivot)) index.name,
+    };
+    final modelIndex = '${pivot}_model_id_model_type_index';
+    final teamIndex = '${pivot}_team_foreign_key_index';
+    // SQLite keeps the foreign keys in the CREATE TABLE itself.
+    final foreign =
+        schema.grammar.dialect != .sqlite &&
+        !(await schema.getForeignKeys(pivot))
+            .any((f) => f.columns.length == 1 && f.columns.single == key);
+    if (names.contains(modelIndex) && names.contains(teamIndex) && !foreign) {
+      return;
+    }
+    await schema.table(pivot, (table) {
+      if (!names.contains(modelIndex)) {
+        table.index(['model_id', 'model_type'], name: modelIndex);
+      }
+      if (!names.contains(teamIndex)) {
+        table.index([team], name: teamIndex);
+      }
+      if (foreign) {
+        table.foreign([key]).references('id').on(parent).cascadeOnDelete();
+      }
+    });
+  }
+
+  /// Renames [pivot] to [before], first freeing the names its copy takes
+  /// that the schema, not the table, holds: the index (PostgreSQL and
+  /// SQLite), the foreign key (MySQL and MariaDB) and the primary key
+  /// (PostgreSQL, whose constraint is renamed after the table).
+  static Future<void> _freeNames(
+    SchemaBuilder schema,
+    String pivot,
+    String before,
+  ) async {
+    final g = schema.grammar;
+    final mysql = g.dialect == .mysql || g.dialect == .mariadb;
+    // Each drop only when still there: on MySQL a run that stopped after
+    // a drop, before the rename, is finished by the next.
+    final index = '${pivot}_model_id_model_type_index';
+    final hasIndex = (await _indexes(
+      schema,
+      pivot,
+    )).any((i) => i.name == index);
+    final foreign = mysql
+        ? [
+            for (final row in await DB.select(
+              'SELECT CONSTRAINT_NAME AS name FROM '
+              'information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = '
+              'DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? AND '
+              'REFERENCED_TABLE_NAME IS NOT NULL',
+              [pivot, pivot == 'model_has_roles' ? 'role_id' : 'permission_id'],
+            ))
+              '${row['name']}',
+          ]
+        : const <String>[];
+    if (hasIndex || foreign.isNotEmpty) {
+      await schema.table(pivot, (table) {
+        if (hasIndex) {
+          table.dropIndex(index);
+        }
+        for (final name in foreign) {
+          table.dropForeign(name);
+        }
+      });
+    }
+    await schema.rename(pivot, before);
+    if (g.dialect == .postgres) {
+      final primary = await DB.select(
+        "SELECT conname FROM pg_constraint WHERE contype = 'p' "
+        'AND conrelid = ?::regclass',
+        [g.wrap(before)],
+      );
+      for (final row in primary) {
+        await DB.statement(
+          'ALTER TABLE ${g.wrap(before)} RENAME CONSTRAINT '
+          '${g.wrap('${row['conname']}')} TO ${g.wrap('${before}_pkey')}',
+        );
+      }
+    }
+  }
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {}
+}
+
+/// An index of a table, as [AddPermissionTeamFields] reads it.
+final class _Index {
+  _Index(
+    this.name, {
+    required this.unique,
+    required this.constraint,
+    required this.columns,
+  });
+
+  final String name;
+  final bool unique;
+
+  /// Behind a constraint (PostgreSQL, SQLite's inline ones): not dropped
+  /// as an index.
+  final bool constraint;
+  final List<String> columns;
 }

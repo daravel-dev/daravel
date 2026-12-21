@@ -10,6 +10,14 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
   @override
   SqlDialect get dialect => SqlDialect.sqlite;
 
+  /// In parentheses unless it is a literal, a bare word or already in
+  /// them: SQLite takes an expression default only so (#540).
+  @override
+  String defaultExpression(String expression) =>
+      SchemaGrammar.needsDefaultParentheses(expression)
+      ? '($expression)'
+      : expression;
+
   @override
   bool get skipsVectorIndex => true;
 
@@ -108,8 +116,13 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
         blueprint.dropForeignKeys.isNotEmpty) {
       return true;
     }
+    // ALTER TABLE adds no stored generated column to a table with rows.
     if (blueprint.addedColumns.any(
-      (c) => c.isUnique || c.isPrimary || c.isAutoIncrement,
+      (c) =>
+          c.isUnique ||
+          c.isPrimary ||
+          c.isAutoIncrement ||
+          c.generation?.type == ColumnGenerationType.stored,
     )) {
       return true;
     }
@@ -254,7 +267,7 @@ final class SqliteTableRebuilder {
   /// as SQLite cannot alter most columns in place.
   Future<void> rebuild(Blueprint blueprint) async {
     final table = blueprint.table;
-    final columns = await _columns(table);
+    final columns = await _columns(table, dropping: blueprint.dropColumns);
     final indexes = await _indexes(table);
     final foreignKeys = await _foreignKeys(table);
     final selectSources = <String, String>{
@@ -590,20 +603,24 @@ final class SqliteTableRebuilder {
     }
   }
 
-  _ExistingColumn _fromDefinition(ColumnDefinition column) => _ExistingColumn(
-    name: column.name,
-    type:
-        grammar.typeFor(column) +
-        (column.type == .enumeration
-            ? ' CHECK (${grammar.wrap(column.name)} IN (${column.allowed.map(grammar.literal).join(', ')}))'
-            : ''),
-    notNull: !column.isNullable && !column.isAutoIncrement,
-    defaultSql: column.hasDefault
-        ? grammar.defaultClause(column).replaceFirst(' DEFAULT ', '')
-        : null,
-    primaryKey: column.isPrimary || column.isAutoIncrement,
-    autoIncrement: column.isAutoIncrement,
-  );
+  _ExistingColumn _fromDefinition(ColumnDefinition column) {
+    grammar.checkGenerated(column);
+    return _ExistingColumn(
+      name: column.name,
+      type:
+          grammar.typeFor(column) +
+          (column.type == .enumeration
+              ? ' CHECK (${grammar.wrap(column.name)} IN (${column.allowed.map(grammar.literal).join(', ')}))'
+              : ''),
+      notNull: !column.isNullable && !column.isAutoIncrement,
+      defaultSql: column.hasDefault
+          ? grammar.defaultClause(column).replaceFirst(' DEFAULT ', '')
+          : null,
+      primaryKey: column.isPrimary || column.isAutoIncrement,
+      autoIncrement: column.isAutoIncrement,
+      generated: column.generation,
+    );
+  }
 
   String _compileExisting(_ExistingColumn column) {
     final buffer = StringBuffer()
@@ -630,8 +647,10 @@ final class SqliteTableRebuilder {
     if (column.notNull) {
       buffer.write(' NOT NULL');
     }
-    if (column.defaultSql != null) {
-      buffer.write(' DEFAULT ${column.defaultSql}');
+    if (column.defaultSql case final defaultSql?) {
+      // PRAGMA table_info reports an expression default without the
+      // parentheses SQLite needs around it (#540).
+      buffer.write(' DEFAULT ${grammar.defaultExpression(defaultSql)}');
     }
     return buffer.toString();
   }
@@ -639,9 +658,13 @@ final class SqliteTableRebuilder {
   /// The columns of [table], generated ones included (`table_xinfo`, as
   /// `Schema.getColumns` reads them) with their expression from the
   /// `CREATE TABLE` SQL, so the rebuilt table defines them again. One whose
-  /// expression cannot be read is left out of the rebuilt table, as every
-  /// generated column was before `table_xinfo` was read.
-  Future<List<_ExistingColumn>> _columns(String table) async {
+  /// expression cannot be read throws a [StateError] before anything is
+  /// written: the rebuilt table would lose it. One the blueprint is
+  /// [dropping] is left out instead.
+  Future<List<_ExistingColumn>> _columns(
+    String table, {
+    List<String> dropping = const [],
+  }) async {
     final rows = await sqliteTableColumns(_executor, grammar.wrap(table));
     if (rows.isEmpty) {
       throw StateError('Table [$table] does not exist.');
@@ -661,7 +684,14 @@ final class SqliteTableRebuilder {
       if (hidden == 2 || hidden == 3) {
         final expression = expressions[name];
         if (expression == null) {
-          continue;
+          if (dropping.contains(name)) {
+            continue;
+          }
+          throw StateError(
+            'Column [$name] of [$table] is generated, but its expression '
+            'could not be read from the CREATE TABLE statement: rebuilding '
+            'the table would drop it.',
+          );
         }
         generated = ColumnGeneration(
           type: hidden == 3

@@ -374,6 +374,9 @@ of every worker are merged.
 | `http_handler_limit{worker}` | the limit each worker applies. With `HTTP_MAX_CONCURRENCY=auto` it is 65536 (or the upper bound you gave) while nothing is held back, and lower while handlers queue for the connections of a busy pool: near the size of that pool, plus the handlers that wait for something else. One that stays down means the database is at its limit, or the pool is too small |
 | `http_requests_total{status}` | the share of `5xx` |
 | `process_resident_memory_bytes` | steady growth over hours or days |
+| `db_pool_waiting{connection,worker}`, `db_pool_wait_seconds{connection}` | a number that stays above zero, or a p99 wait that climbs: queries wait for one of the worker's `DB_POOL_SIZE` connections. Next to `db_pool_connections{state="in_use"}` near the pool's size, the pool is too small for the load or the database too slow; see [Database connections](#database-connections) before raising it |
+| `db_pool_connections{connection,state,worker}` | `in_use` against `DB_POOL_SIZE`; `idle` (MySQL and MariaDB only: PostgreSQL's pool does not say how many it holds open) that stays high on every worker: a pool larger than it needs to be |
+| `cache_operations_total{store,result}` | the share of misses (`rate(...{result="miss"}[5m]) / rate(...{result=~"hit\|miss"}[5m])`) climbing: keys expire too soon or are flushed, and the work behind them runs again |
 | `db_statement_cache_misses_total{connection}` | on MySQL and MariaDB, a steady rate: a hot path uses more statements than a connection keeps (`DB_STATEMENT_CACHE_SIZE`); see [Database](database.md#prepared-statements-on-mysql-and-mariadb) before raising it |
 | `log_lines_dropped_total` | any increase: stdout, stderr or the log file fell behind or failed (an undrained pipe, a full disk), so log lines were dropped rather than blocking a worker or filling its memory |
 | `shadow_replays_dropped_total`, `shadow_replays_failed_total` | with `withUpstream` shadow replays: a steady rate of skipped replays (raise `UPSTREAM_SHADOW_MAX_CONCURRENCY` or lower the sample rate) or of replays Laravel did not answer |
@@ -384,6 +387,8 @@ of every worker are merged.
 | `metrics_series_dropped_total{metric}` | anything above zero: a label of that metric takes unbounded values |
 | `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | above about 25 ms: messages wait that long in the coordinator's event loop (synchronous services such as rate limits and locks included, which `coordinator_in_flight` does not count), and rate limits, which wait 50 ms, start to fail open |
 | `coordinator_expired_total` | any steady rate: the coordinator dropped rate-limit attempts and lock acquisitions whose callers had already timed out, instead of counting or granting them for nobody |
+| `coordinator_health{state}` | `lagging` or `saturated` for more than a moment: see [How much the coordinator carries](#how-much-the-coordinator-carries) |
+| `coordinator_deferred`, `coordinator_shed_total{service}` | calls the coordinator holds back now (cache and presence calls while it is saturated, broadcasts, metrics publishes and worker reports while it lags), and calls refused while it is saturated |
 
 Every metric keeps at most `METRICS_MAX_SERIES` label sets per worker
 (10 000 by default, `0` for no limit). Updates for a new label set beyond
@@ -403,8 +408,72 @@ with the cache store (`CACHE_LIMITER=database`), keep hot process cache
 keys in each worker for a moment (`CACHE_PROCESS_L1_TTL=1s`), or move
 that state to Redis (`withRedis()`).
 
-Database connections are best watched on the database side
+The pool series cover each worker's own pools: `db_pool_connections` and
+`db_pool_waiting` carry the worker (`sum without (worker) (...)` is the
+process, and what it holds of the server's `max_connections`), while
+`db_pool_wait_seconds` and `cache_operations_total` are summed over the
+workers. On PostgreSQL they count while `/metrics` is enabled, when every
+query asks the pool for its connection itself to see the wait (a request
+handler already does under `HTTP_MAX_CONCURRENCY=auto`). A statement
+behaves the same either way: one that leaves a transaction open, such as
+`DB.unprepared('BEGIN')`, fails with the pool's error and its connection
+is closed, rolling the transaction back; use `DB.transaction`. MySQL and
+MariaDB count them always. A pool not opened yet, and SQLite, which has
+none, show no series. The connections every instance and every
+other client opens are still best watched on the database side
 (`pg_stat_activity` on PostgreSQL), against the formula above.
+
+### How much the coordinator carries
+
+One process has one coordinator, on the supervisor's event loop, and it
+answers every isolate of the process one message at a time: the rate
+limits it counts (`CACHE_LIMITER` unset), every read, write and lock of
+the `process` cache store, the revoked token ids of `auth.jwt` kept there,
+presence channels and broadcasts between isolates, and each worker's
+metrics and reports. What it can answer is fixed by that one event loop,
+not by the number of isolates: `APP_ISOLATES` multiplies the messages
+that reach it, not its capacity, and `APP_ISOLATES=auto` starts more
+isolates on a larger machine. With `CACHE_STORE=process` every cache call
+of every isolate is one more message; moving the cache from `memory` to
+`process` sends more through the coordinator.
+Leases take most of the load of larger rate limits off it (a worker counts
+a batch of attempts itself), and `CACHE_PROCESS_L1_TTL` the reads of hot
+cache keys; small limits and writes still go to it one by one.
+
+When it falls behind, it says so and serves the urgent calls first. It
+measures its own event-loop lag every 100 ms
+(`coordinator_queue_lag_seconds`): from `COORDINATOR_LAG_WARN_MS` (5 ms)
+three times in a row it is `lagging`, and from `COORDINATOR_LAG_SHED_MS`
+(50 ms), or with 10 000 calls held back, it is `saturated`
+(`coordinator_health{state}`); the two settings apply to a server of
+more than one isolate. Locks, rate limits, the revoked token ids and the
+scrape of `/metrics` are answered at once in every state. Reads and
+writes of the `process` cache and presence channels are held back while
+it is saturated, and broadcasts, metrics publishes and worker reports
+while it lags; `coordinator_deferred` counts the calls held back now, of
+both kinds, and the 10 000 are their sum. While it is saturated those
+broadcasts, publishes and reports are refused
+(`coordinator_shed_total{service}`), and the workers, told of the state,
+fail them at once instead of sending them
+(`coordinator_short_circuit_total{service}`), so a long saturation shows
+there more than in `coordinator_shed_total`. A rate-limit attempt or lock
+acquisition that reaches it after its caller gave up is dropped
+(`coordinator_expired_total`). A rate-limit call the coordinator does not
+answer within 50 ms is not counted: the attempt goes through, with a
+warning (`Rate limiter could not count an attempt`, at most one a
+second), unless its limit fails closed. `dartisan coordinator:stats`
+shows the queue lag, the expired and rejected calls and the round trips
+of each service for a running server, with advice; read
+`coordinator_health`, `coordinator_deferred` and `coordinator_shed_total`
+on `/metrics`.
+
+So when the coordinator lags or is saturated for more than a moment, or
+`coordinator_expired_total` and `coordinator_shed_total` grow steadily,
+move the state off it rather than adding isolates: `CACHE_LIMITER` and
+`CACHE_STORE` on Redis (or `database`), which every isolate and process
+reaches on its own. Several processes (`APP_PROCESSES`) each have a
+coordinator, but they need those stores anyway, as do
+[several replicas](deployment.md#several-replicas).
 
 ### Asking a running server: `doctor --live`
 
@@ -495,7 +564,9 @@ after that is killed.
 The HTTP server stops when the last request in flight has been answered,
 and the process ends once the embedded workers (below) have stopped too.
 That can take all of `SHUTDOWN_TIMEOUT`, whatever `HTTP_REQUEST_TIMEOUT` says:
-one client that does not read its response is enough. Give the
+one client that does not read its response is enough. A client that has
+gone (its connection reset mid-request) does not hold it: about a second
+into the write, its response fails and the request no longer counts. Give the
 orchestrator's grace period more than `SHUTDOWN_TIMEOUT`, and under a
 supervisor two seconds on top:
 

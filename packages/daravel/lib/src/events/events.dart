@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../foundation/exceptions.dart';
 import '../queue/job.dart';
 
@@ -160,6 +162,18 @@ final class EventDispatcher {
   final Map<String, _QueuedEntry> _queued = <String, _QueuedEntry>{};
   final Map<Type, StreamController<Object>> _streams = {};
   EventFake? _fake;
+  int _revision = 0;
+
+  /// Changes whenever a listener, a queued listener, a stream listener or
+  /// a fake comes or goes, and at no other time: code that dispatches an
+  /// event on a hot path (a cache hit) asks [hasListeners] again only when
+  /// it changed, and otherwise skips the event for one comparison.
+  @internal
+  int get revision => _revision;
+
+  /// Whether [fake] records the dispatches instead of running listeners.
+  @internal
+  bool get isFaking => _fake != null;
 
   /// Defers until commit when inside a transaction (set by the application).
   AfterCommitHook? afterCommitHook;
@@ -176,6 +190,7 @@ final class EventDispatcher {
   }) {
     // After every listener of the same or a higher priority: registration
     // order holds among equals. (List.sort is not stable past 32 entries.)
+    _revision++;
     var at = _listeners.length;
     while (at > 0 && _listeners[at - 1].priority < priority) {
       at--;
@@ -200,6 +215,7 @@ final class EventDispatcher {
     if (_queued.containsKey(name)) {
       throw ConfigException('Queued listener [$name] is registered twice.');
     }
+    _revision++;
     _queued[name] = _QueuedEntry(
       E,
       listener,
@@ -228,6 +244,7 @@ final class EventDispatcher {
 
   /// Removes every inline and queued listener registered for exactly `E`.
   void forget<E extends Object>() {
+    _revision++;
     _listeners.removeWhere((l) => l.type == E);
     _queued.removeWhere((_, q) => q.type == E);
     _streams.remove(E)?.close();
@@ -235,7 +252,12 @@ final class EventDispatcher {
 
   /// A broadcast stream of events of type `E`.
   Stream<E> on<E extends Object>() =>
-      (_streams[E] ??= StreamController<Object>.broadcast()).stream.cast<E>();
+      (_streams[E] ??= StreamController<Object>.broadcast(
+        onListen: _changed,
+        onCancel: _changed,
+      )).stream.cast<E>();
+
+  void _changed() => _revision++;
 
   /// Dispatches [event]: inline listeners by priority (awaited), then queued
   /// listeners as jobs, then streams.
@@ -249,6 +271,7 @@ final class EventDispatcher {
     for (final listener in matched) {
       if (listener.once) {
         _listeners.remove(listener);
+        _revision++;
       }
       await listener.invoke(event);
     }
@@ -291,10 +314,16 @@ final class EventDispatcher {
   }
 
   /// Records dispatches instead of running listeners (tests).
-  EventFake fake() => _fake = EventFake();
+  EventFake fake() {
+    _revision++;
+    return _fake = EventFake();
+  }
 
   /// Stops faking.
-  void restore() => _fake = null;
+  void restore() {
+    _revision++;
+    _fake = null;
+  }
 
   /// Invokes a queued listener by name with its JSON event (worker side).
   Future<void> invokeQueued(String name, Map<String, Object?> json) {

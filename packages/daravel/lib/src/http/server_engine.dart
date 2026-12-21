@@ -743,7 +743,8 @@ final class ServerEngine {
       'A request from ${request.remoteAddress} carried X-Forwarded-Proto or '
       'X-Forwarded-Host, and no trusted proxy applied them: its scheme and '
       'host come from the request line, the Host header and the listener. '
-      'Behind a proxy, trust it with TrustProxiesMiddleware(proxies: [...]). '
+      'Behind a proxy, trust it with TRUSTED_PROXIES (or '
+      'middleware.trustProxies(at: [...])). '
       'Said once per server.',
     );
   }

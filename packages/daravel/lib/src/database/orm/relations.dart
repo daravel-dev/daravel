@@ -1,4 +1,5 @@
 import '../database_manager.dart';
+import '../query/group_limit.dart';
 import '../query/query_ast.dart';
 import '../query/query_builder.dart';
 import 'model.dart';
@@ -69,21 +70,23 @@ abstract class Relation<R extends Model> {
 
   /// Adds the [columns] that [query] (on [table]) does not select yet;
   /// bare names are qualified with [table]. A query that selects every
-  /// column (none listed, `*`, `table.*`) is left alone.
+  /// column of [table] (none listed, `*`, `table.*`, raw or not) is left
+  /// alone.
   static void keepColumns(
     QueryBuilder query,
     String table,
     Iterable<Object> columns,
   ) {
     final selected = query.ast.columns;
-    if (selected.isEmpty || selected.any((c) => c == '*' || c == '$table.*')) {
+    if (selected.isEmpty) {
       return;
     }
+    final projection = Projection(selected, table, dialect: query.dialect);
     final missing = [
       for (final column in columns)
-        if (!selected.any(
-          (c) => c == column || (column is String && c == '$table.$column'),
-        ))
+        if (column is String
+            ? !projection.holds(column)
+            : !selected.contains(column))
           column is String && _bare.hasMatch(column)
               ? '$table.$column'
               : column,
@@ -106,6 +109,37 @@ abstract class Relation<R extends Model> {
   }
 
   static final RegExp _bare = RegExp(r'^\w+$');
+
+  /// Adds each `column as alias` of [aliases] whose alias [query] does
+  /// not select yet (`AS` in any case), whatever else it selects: the keys
+  /// a joined relation matches its rows on (`pivot_user_id`,
+  /// `laravel_through_key`), which a constraint selecting `roles.*` would
+  /// otherwise drop. A query selecting every column (none listed) selects
+  /// [table]'s first.
+  static void _keepAliases(
+    QueryBuilder query,
+    String table,
+    List<String> aliases,
+  ) {
+    final selected = query.ast.columns;
+    if (selected.isEmpty) {
+      selected.add('$table.*');
+    }
+    final dialect = query.dialect;
+    final selects = Projection(selected, table, dialect: dialect).outputs;
+    final missing = [
+      for (final alias in aliases)
+        if (!Projection(
+          [alias],
+          table,
+          dialect: dialect,
+        ).outputs.every(selects.contains))
+          alias,
+    ];
+    if (missing.isNotEmpty) {
+      query.addSelect(missing);
+    }
+  }
 
   /// [correlated] against the parent table as [parentTable] names it (an
   /// alias inside a self-relation subquery). The built-in relations alias
@@ -283,8 +317,11 @@ class HasMany<R extends Model> extends Relation<R> {
     for (final batch in Relation.chunk(keys.toList(), 500)) {
       final query = related.query(db: db).whereIn(foreignKey, batch);
       constraint?.call(query as ModelQuery<Model>);
-      Relation.keepColumns(query.builder, query.tableName, matchColumns);
-      for (final model in await query.get()) {
+      for (final model in await query.getPerParent(
+        partition: foreignKey,
+        key: '${query.tableName}.${related.primaryKey}',
+        keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
+      )) {
         grouped
             .putIfAbsent(model.attributes[foreignKey], () => <R>[])
             .add(model);
@@ -480,8 +517,11 @@ final class BelongsTo<R extends Model> extends Relation<R> {
     for (final batch in Relation.chunk(keys.toList(), 500)) {
       final query = related.query(db: db).whereIn(ownerKey, batch);
       constraint?.call(query as ModelQuery<Model>);
-      Relation.keepColumns(query.builder, query.tableName, matchColumns);
-      for (final model in await query.get()) {
+      for (final model in await query.getPerParent(
+        partition: ownerKey,
+        key: '${query.tableName}.${related.primaryKey}',
+        keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
+      )) {
         byKey[model.attributes[ownerKey]] = model;
       }
     }
@@ -617,10 +657,15 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
         parents.first.modelDefinition,
       );
       constraint?.call(query as ModelQuery<Model>);
-      // As Laravel's shouldSelect: the pivot columns whatever was selected.
-      Relation.qualifySelect(query.builder, related.table);
-      Relation.keepColumns(query.builder, related.table, _pivotSelect);
-      for (final model in await query.get()) {
+      for (final model in await query.getPerParent(
+        partition: 'pivot_$foreignPivotKey',
+        key: '${related.table}.${related.primaryKey}',
+        // As Laravel's shouldSelect: the pivot columns whatever was selected.
+        keep: (b) {
+          Relation.qualifySelect(b, related.table);
+          Relation._keepAliases(b, related.table, _pivotSelect);
+        },
+      )) {
         grouped
             .putIfAbsent(model.pivot?[foreignPivotKey], () => <R>[])
             .add(model);
@@ -933,11 +978,16 @@ class HasManyThrough<R extends Model> extends Relation<R> {
     for (final batch in Relation.chunk(keys.toList(), 500)) {
       final query = _base(db).whereIn('$throughTable.$firstKey', batch);
       constraint?.call(query as ModelQuery<Model>);
-      Relation.qualifySelect(query.builder, related.table);
-      Relation.keepColumns(query.builder, related.table, [
-        '$throughTable.$firstKey as $throughKeyAlias',
-      ]);
-      for (final model in await query.get()) {
+      for (final model in await query.getPerParent(
+        partition: throughKeyAlias,
+        key: '${related.table}.${related.primaryKey}',
+        keep: (b) {
+          Relation.qualifySelect(b, related.table);
+          Relation._keepAliases(b, related.table, [
+            '$throughTable.$firstKey as $throughKeyAlias',
+          ]);
+        },
+      )) {
         grouped
             .putIfAbsent(model.attributes[throughKeyAlias], () => <R>[])
             .add(model);
@@ -1223,8 +1273,11 @@ final class MorphTo extends Relation<Model> {
       for (final batch in Relation.chunk(ids, 500)) {
         final query = definition.query(db: db).whereIn(key, batch);
         constraint?.call(query);
-        Relation.keepColumns(query.builder, query.tableName, [key]);
-        for (final model in await query.get()) {
+        for (final model in await query.getPerParent(
+          partition: key,
+          key: '${query.tableName}.${definition.primaryKey}',
+          keep: (b) => Relation.keepColumns(b, query.tableName, [key]),
+        )) {
           byKey['${model.attributes[key]}'] = model;
         }
       }

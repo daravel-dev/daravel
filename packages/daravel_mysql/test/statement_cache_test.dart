@@ -75,6 +75,40 @@ void main() {
     drivers.clear();
   });
 
+  test('with a metrics registry the pool says what it lends, what it keeps '
+      'free and who waits, and each wait goes to db_pool_wait_seconds '
+      '(#689)', () async {
+    final registry = MetricsRegistry();
+    final on = driver(metrics: registry);
+    expect(on.poolUsage(), isNull, reason: 'not connected');
+    await on.connect();
+    final held = on.transaction((tx) => tx.select('SELECT SLEEP(0.3)'));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final queued = on.select('SELECT 1 AS one');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    var usage = on.poolUsage()!;
+    expect((usage.inUse, usage.idle, usage.waiting), (1, 0, 1));
+    await Future.wait([held, queued]);
+    usage = on.poolUsage()!;
+    expect((usage.inUse, usage.idle, usage.waiting), (0, 1, 0));
+    final text = registry.render();
+    double sample(String series) => double.parse(
+      RegExp(
+        '^${RegExp.escape(series)} (\\S+)\$',
+        multiLine: true,
+      ).firstMatch(text)!.group(1)!,
+    );
+    // Only the query queued behind the transaction waited over 0.1 s.
+    expect(
+      sample('db_pool_wait_seconds_count{connection="mysql"}') -
+          sample('db_pool_wait_seconds_bucket{connection="mysql",le="0.1"}'),
+      1,
+    );
+    final plain = driver();
+    await plain.connect();
+    expect(plain.poolUsage(), isNull);
+  });
+
   /// Runs [distinct] statements [rounds] times over, on a pool of one
   /// connection that keeps [cacheSize] of them, and returns the server's
   /// `Com_stmt_prepare` delta and the driver's counters.
