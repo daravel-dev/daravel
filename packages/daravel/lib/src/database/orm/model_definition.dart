@@ -123,6 +123,7 @@ final class ModelDefinition<T extends Model> {
     this.connection,
     this.fillable = const <String>[],
     this.guarded = const <String>['*'],
+    this.generated = const <String>[],
     this.casts = const <String, Cast>{},
     this.attributes = const <String, Object?>{},
     this.hidden = const <String>[],
@@ -234,6 +235,34 @@ final class ModelDefinition<T extends Model> {
 
   /// Attributes refused by mass assignment (`$guarded`).
   final List<String> guarded;
+
+  /// The generated columns, which the database computes
+  /// (`virtualAs`/`storedAs`) and refuses a value for. A model still reads
+  /// them. Names compare in any letter case, as the database compares
+  /// column names. These paths know them:
+  ///
+  /// - `save()` (and what saves through it: `create()`, `update()`,
+  ///   `touch()`, `firstOrCreate()`, `saveQuietly()`, ...) leaves them out
+  ///   of the insert and the update, and drops a value set on the model
+  ///   for one (with `setAttr()`, `forceFill()` or by an observer): the
+  ///   model keeps the value it read from the row, or none after an
+  ///   insert; `refresh()` reads them.
+  /// - Mass assignment (`fill()` and what fills through it) ignores them,
+  ///   whatever [fillable] and [guarded] say.
+  /// - `isDirty()`, `getDirty()`, `getChanges()` and `wasChanged()` never
+  ///   name them; `replicate()` leaves them out.
+  /// - The model's `increment()` and `decrement()`, as the column or in
+  ///   `extra`, and the bulk `update()`, `increment()` and `decrement()` of
+  ///   a model query throw an [ArgumentError] before anything is written,
+  ///   however the column is written: trimmed, with a JSON path
+  ///   (`meta->x`), with the model's table or schema
+  ///   (`people.full_name`), in any letter case.
+  ///
+  /// `setAttr()` and `forceFill()` still set them on the model, and the
+  /// query builder (`DB.table()`, `query().builder`) does not know them.
+  /// `model:sync` writes the list of a table as `generatedColumns`:
+  /// `generated: User.generatedColumns`.
+  final List<String> generated;
 
   /// Attribute casts (`$casts`), by attribute name.
   final Map<String, Cast> casts;
@@ -367,7 +396,12 @@ final class ModelDefinition<T extends Model> {
   /// write the guarded column `role` or `meta`. Laravel refuses those as
   /// keys that are not columns of the table; without the table's columns
   /// at hand, Daravel refuses every key that is not a plain identifier.
+  ///
+  /// A [generated] column is never fillable.
   bool isFillable(String key) {
+    if (isGenerated(key)) {
+      return false;
+    }
     if (fillable.contains(key)) {
       return true;
     }
@@ -385,6 +419,15 @@ final class ModelDefinition<T extends Model> {
     }
     final lower = key.toLowerCase();
     return !guarded.any((column) => column.toLowerCase() == lower);
+  }
+
+  /// Whether [key] is one of the [generated] columns, in any letter case.
+  bool isGenerated(String key) {
+    if (generated.isEmpty) {
+      return false;
+    }
+    final lower = key.toLowerCase();
+    return generated.any((column) => column.toLowerCase() == lower);
   }
 
   static final RegExp _plainIdentifier = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');

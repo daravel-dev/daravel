@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:16d5b116363f -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:2e035770534f -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -50,6 +50,43 @@ nama kolom `createdAt` / `updatedAt` / `deletedAt`, `perPage`, `touches`,
 `withRelations` (`$with` dari Eloquent), dan `morphClass` (nama kelas
 Laravel yang disimpan di kolom polimorfik, `App\Models\User` secara
 default).
+
+### Kolom generated
+
+`generated:` menyebut kolom yang dihitung database (`virtualAs` dan
+`storedAs` di migration, lihat
+[Kolom generated](database.md#kolom-generated)). Database menolak nilai
+untuk kolom itu, jadi save tidak menyertakannya di insert dan update, dan
+`fill` (bersama `create` dan `update`) mengabaikannya, apa pun kata
+`fillable` dan `guarded`, tanpa `MassAssignmentException`. Model tetap
+membacanya dari barisnya, dan map dari model lain bisa diberikan utuh:
+
+```dart
+static final ModelDefinition<Person> definition = ModelDefinition<Person>(
+  table: 'people',
+  factory: Person.new,
+  fillable: ['first', 'last'],
+  generated: Person.generatedColumns,
+);
+
+final copy = await Person.create(ada.toMap()..remove('id'));
+```
+
+`dartisan model:sync` menulis `static const List<String> generatedColumns`
+ke model dari tabelnya, dan memberi peringatan bila definisinya memberi
+daftar lain atau tidak memberi sama sekali. Nama dibandingkan tanpa
+membedakan huruf besar dan kecil.
+
+Kolom generated tidak pernah dirty: `isDirty`, `getDirty`, `getChanges` dan
+`wasChanged` tidak menyebutnya, dan `replicate()` tidak menyalinnya. Nilai
+yang di-set pada model untuknya (`setAttr`, `forceFill`) tidak ditulis, dan
+save membuangnya: model menyimpan nilai yang dibacanya dari baris, atau
+tidak ada nilai setelah insert. `refresh()` membaca nilai yang dihitung
+database. `increment` dan `decrement` milik model (sebagai kolom atau di
+`extra`) serta `update`, `increment` dan `decrement` massal dari query model
+melempar `ArgumentError` yang menyebut kolom generated itu sebelum apa pun
+ditulis, juga bila ditulis dengan tabelnya (`people.full_name`) atau path
+JSON (`meta->x`). Query builder (`DB.table`) tidak mengenal daftar ini.
 
 ## Atribut
 
