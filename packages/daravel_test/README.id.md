@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:1b96c472294d -->
+<!-- source: README.md -->
+<!-- sha256:12f1107798cd -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_test
@@ -48,6 +49,7 @@ Lihat [`example/main.dart`](example/main.dart) dan
 [panduan testing](https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/testing.md).
 
 ## Lisensi dan merek dagang
+<!-- sha256:cd62a2e9463b -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC. Daravel adalah proyek independen, tidak berafiliasi

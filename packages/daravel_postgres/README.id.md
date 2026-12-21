@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:63b83b9ffa38 -->
+<!-- source: README.md -->
+<!-- sha256:9dd5231c7cc3 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_postgres
@@ -33,6 +34,7 @@ DB_POOL_SIZE=10
 ```
 
 ## Mengapa paket terpisah untuk driver yang sudah dimiliki Daravel
+<!-- sha256:f75d491dd869 -->
 
 Untuk saat ini, driver PostgreSQL tertanam di `package:daravel`. Paket
 ini meng-export ulang driver itu, jadi menambahkannya tidak mengubah apa pun
@@ -49,6 +51,7 @@ dipakainya.
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/database.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:3b0b1eb24c13 -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC; PostgreSQL adalah merek dagang PostgreSQL Community

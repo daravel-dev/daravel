@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/log-viewer.md`.
-const String pageIdLogViewer =
-    r'''<!-- source: log-viewer.md sha256:04a9a750ccd2 -->
-# Log viewer
+const String pageIdLogViewer = r'''# Log viewer
 
 `daravel_log_viewer` menyajikan sebuah halaman, dari aplikasi Anda, yang
 membaca file log-nya: entri terbaru lebih dulu, bisa difilter berdasarkan

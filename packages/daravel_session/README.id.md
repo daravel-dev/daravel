@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:cd59a5282ff0 -->
+<!-- source: README.md -->
+<!-- sha256:cd59a5282ff0 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_session

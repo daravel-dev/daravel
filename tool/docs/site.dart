@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:markdown/markdown.dart' as md;
 import 'package:yaml/yaml.dart';
 
+import 'i18n.dart';
 import 'landing.dart';
 
 /// One entry of `docs/versions.yaml`.
@@ -347,7 +348,10 @@ void _copyAssets(Directory out) {
 }
 
 _Page _render(File file, String slug, String lang, {required bool translated}) {
-  final source = file.readAsStringSync();
+  final markdown = file.readAsStringSync();
+  final source = lang == 'id' && translated
+      ? stripTranslationMarkers(markdown)
+      : markdown;
   final title =
       RegExp(r'^# (.+)$', multiLine: true).firstMatch(source)?.group(1) ?? slug;
   // An image of docs/brand/svg, linked relative to the page so it shows on

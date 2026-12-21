@@ -1,4 +1,5 @@
-<!-- source: payments.md sha256:661b4311ee17 -->
+<!-- source: payments.md -->
+<!-- sha256:7faea4d5f55c -->
 # Pembayaran
 
 `daravel_payments` menerima pembayaran lewat Midtrans, Xendit, atau Stripe
@@ -39,6 +40,7 @@ Key tidak pernah muncul di response atau log: konfigurasi hanya
 menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
+<!-- sha256:f6ba2c09aa4b -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
@@ -83,6 +85,7 @@ Invoice Xendit adalah yang kini disebut Xendit sebagai payment link legacy,
 di samping Payment Session; invoice tetap didukung penuh.
 
 ## Notifikasi
+<!-- sha256:6250e47026f7 -->
 
 Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/<gateway>`:
 `/payments/webhook/midtrans`, `/xendit`, atau `/stripe`. Setiap notifikasi:
@@ -200,6 +203,7 @@ Notifikasi `amountMismatch` yang dikirim ulang diperiksa lagi dan mengirim
 `PaymentAmountMismatch` lagi, jadi listener-nya sebaiknya idempoten.
 
 ## Rekonsiliasi
+<!-- sha256:db9f104b47ae -->
 
 Notifikasi bisa saja hilang. `dartisan payment:check ORDER-42` menanyakan
 status pembayaran ke gateway lalu menerapkannya dengan cara yang sama.
@@ -215,6 +219,7 @@ Tambahkan `...paymentCommands` dari `package:daravel_payments/commands.dart`
 ke `bootstrap/commands.dart`.
 
 ## Testing
+<!-- sha256:c7b7e6199632 -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-testing -->
 ```dart

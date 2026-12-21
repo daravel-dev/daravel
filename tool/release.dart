@@ -414,6 +414,40 @@ ReleasePlan _plan(
       '| `$target` | $text |\n',
     );
   }
+  // The translation must be current before the release adds its row: the
+  // stamps refreshed below cover every section, and would otherwise
+  // certify one whose English changed without it.
+  final englishNow = File('$root/$_releases');
+  final translationNow = File('$root/$_releasesId');
+  if (englishNow.existsSync() && translationNow.existsSync()) {
+    for (final (:message, :restamp) in translationProblems(
+      'releases.md',
+      englishNow.readAsStringSync(),
+      translationNow.readAsStringSync(),
+    )) {
+      problems.add(
+        restamp
+            ? '$_releasesId is not current ($message): update it and run '
+                  '`dart run tool/docs/generate.dart --stamp=id/releases.md` '
+                  'first.'
+            : '$_releasesId: $message. Fix it by hand first.',
+      );
+    }
+  }
+  // Refuse mismatched sections before removing any fragments or writing files.
+  final english = writes[_releases];
+  final translation = writes[_releasesId];
+  if (english != null && translation != null) {
+    try {
+      writes[_releasesId] = stampedTranslation(
+        'releases.md',
+        english,
+        translation,
+      );
+    } on StateError catch (error) {
+      problems.add('$_releasesId: ${error.message}');
+    }
+  }
   return plan(
     current: current,
     target: target,
@@ -569,8 +603,6 @@ int release(
       written.add(path);
       File('$root/$path').writeAsStringSync(text);
     }
-    // The table is in both languages, so the translation is current again.
-    stampTranslation(Directory('$root/docs/guide'), 'id/releases.md');
   } on Object catch (e) {
     errors.writeln(
       'The release stopped half-way: $e\n'
