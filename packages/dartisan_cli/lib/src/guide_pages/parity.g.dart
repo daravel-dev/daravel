@@ -78,6 +78,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `new StreamedEvent(event: 'tick', data: $data)` | `SseEvent(data, event: 'tick')` |  |
 | `A custom WebSocket endpoint (outside Reverb channels)` | `router.ws('/ws/x', (socket, request) {...})` | A plain WebSocket after the route's middleware; Reverb and Pusher channels are under Broadcasting. |
 | `abort(404, $message)` | `abort(404, message)` | Without a message the JSON message is empty, as in Laravel. |
+| `APP_DEBUG=true error page (Ignition)` | `APP_DEBUG=true error page` | For a browser: the exception, the frames with the source around each line, the request (sensitive headers and query values masked), the route, the request's queries, the application, the solutions, and Copy as Markdown. Other clients get more JSON keys (file, line, frames, request, queries, solutions, app). Nothing of it without APP_DEBUG. |
+| `Spatie\Ignition ProvidesSolution / solution providers` | `ProvidesSolution / exceptions.solution<T>((error, request) => [Solution(...)])` | Built in: a missing container binding, a missing table (dartisan migrate). |
 | `class StoreUserRequest extends FormRequest` | `final class StoreUserRequest extends FormRequest` |  |
 
 ## Mail and notifications
@@ -474,6 +476,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Auth::viaRemember()` | `guard.viaRemember` |  |
 | `$user->createToken($name, $abilities)` | `await Auth.issueToken(user, name, abilities: [...])` | **async** |
 | `$user->currentAccessToken()->delete()` | `await Auth.tokenGuard().revokeCurrent()` | **async** |
+| `JWT_ALGO=ES256 with JWT_PUBLIC_KEY / JWT_PRIVATE_KEY (tymon/jwt-auth, firebase/php-jwt)` | `JWT_ALGO=ES256 / Es256JwtKey.fromPem(privateKey: ..., publicKey: ...)` | PEM text or file:// paths, unencrypted (no JWT_PASSPHRASE). Signatures are not deterministic on either side; every one verifies on both. |
 | `config('jwt.required_claims') (tymon/jwt-auth)` | `JWT_REQUIRED_CLAIMS=exp,... / JwtCodec(requiredClaims: [...])` | The JWT guard requires exp by default (jwt-auth requires iss, iat, exp, nbf, sub and jti); empty requires nothing. A token without a required claim is refused like any invalid one, and an exp, nbf or iat outside the finite NumericDate range DateTime can hold always is. |
 | `$user->tokenCan('posts:read')` | `await Auth.tokenGuard().tokenCan('posts:read')` | **async** |
 | `Hash::make / check / needsRehash` | `await Hash.make / check, Hash.needsRehash` |  |
@@ -530,9 +533,11 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Schedule::command('reports:send')->daily()` | `schedule.command('reports:send').daily()` |  |
 | `->everyFiveMinutes() / dailyAt('13:00')` | `.everyFiveMinutes() / .dailyAt('13:00')` |  |
 | `->withoutOverlapping() / onOneServer()` | `.withoutOverlapping() / .onOneServer()` |  |
+| `->everyTenSeconds() / everySecond()` | `.everyTenSeconds() / .everySecond()` | Ticks on fixed seconds of the minute; a tick still running is skipped. |
 | `->timezone('America/New_York')` | `.timezone('America/New_York')` |  |
 | `config('app.schedule_timezone')` | `SCHEDULE_TIMEZONE` | No fallback to APP_TIMEZONE in 1.x (doctor warns). |
 | `php artisan schedule:clear-cache` | `dartisan schedule:clear-cache` |  |
+| `php artisan schedule:interrupt` | `dartisan schedule:interrupt` | Needs a CACHE_STORE the scheduler shares. |
 
 ## Resources, storage, logging, config
 

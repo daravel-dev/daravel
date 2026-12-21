@@ -107,8 +107,11 @@ const _jsonZeroFraction =
     'as 1) and compares the decoded values strictly, so it never matches '
     'the 1.0 it read; Daravel writes 1.0 and compares the text';
 const _jsonString =
-    'Laravel JSON-encodes a string set on a json cast ("[1,2]" is stored '
-    'as "\\"[1,2]\\""); Daravel stores a string as the JSON text it is';
+    'Laravel JSON-encodes every string set on a json cast ("[1,2]" is '
+    'stored as "\\"[1,2]\\""); Daravel keeps a string that is JSON text '
+    'as it is (another string is encoded), so it reads back as JSON: '
+    '"123", "true", "null" and "\\"x\\"" read as 123, true, null and x. '
+    'A string that must stay a string is encoded by the caller (jsonEncode)';
 const _dateOffset =
     'Daravel stores a date given with an offset as its instant in UTC; '
     'Laravel stores its wall clock in that offset';
@@ -132,9 +135,6 @@ const _incrementNotSaved =
     'whole table, with no key, and leaves the model as it was; Daravel '
     'writes by the model\'s key (no row here) and the model takes the '
     'value, saved';
-const _incrementText =
-    'Daravel\'s increment() needs the column to read as a number and '
-    'throws for the text "5"; PHP adds to a numeric string (6)';
 const _createdAtNull =
     'Laravel keeps a created_at set to null on insert (it is dirty, so not '
     'stamped); Daravel stamps a null created_at';
@@ -158,14 +158,9 @@ const _castSaved =
     'decimal "1.50", a date cast as Y-m-d); Laravel writes the value as '
     'given ("7", "1.5") and a date cast as Y-m-d H:i:s';
 const _incrementDecimal =
-    'Daravel\'s increment() needs the column to read as a number and throws '
-    'for the String a Cast.decimalString gives ("1.50"); PHP adds to the '
-    'decimal text (2.5)';
-const _jsonPlainString =
-    'Laravel JSON-encodes a string set on a json cast ("hello" is stored as '
-    '"\\"hello\\"") and reads the string back; Daravel stores a string as '
-    'the JSON text it is, so text that is not JSON is stored as it is and '
-    'reading it throws, which ends the scenario';
+    'Daravel\'s increment() of a Cast.decimalString column holds the sum '
+    'as the cast writes it ("2.50"); Laravel holds it as PHP adds it (2.5) '
+    'and casts it to read';
 
 /// The cells `id:field:index` of [fields] in the observations [at].
 Map<String, String> _differ(
@@ -230,22 +225,6 @@ final knownDifferences = <String, String>{
   ..._differ('save-insert', _insertChanges, ['changes', 'wasChanged'], [0]),
   ..._differ('increment', _incrementChanges, ['changes'], [0]),
   ..._differ(
-    'increment-string-value',
-    _incrementText,
-    [
-      'attributes',
-      'original',
-      ..._dirtiness,
-      'changes',
-      'wasChanged',
-      'exists',
-      'relations',
-      'rows',
-      'error',
-    ],
-    [0],
-  ),
-  ..._differ(
     'increment-timestamps',
     _incrementStamp,
     ['attributes', 'original', 'changes'],
@@ -300,43 +279,8 @@ final knownDifferences = <String, String>{
   ..._differ(
     'increment-decimal',
     _incrementDecimal,
-    [
-      'attributes',
-      'original',
-      ..._dirtiness,
-      'changes',
-      'wasChanged',
-      'exists',
-      'relations',
-      'rows',
-      'error',
-    ],
+    ['attributes', 'original', 'changes'],
     [0],
-  ),
-  ..._differ(
-    'json-cast-plain-string',
-    _jsonPlainString,
-    ['attributes'],
-    [0, 1, 3],
-  ),
-  ..._differ(
-    'json-cast-plain-string',
-    _jsonPlainString,
-    ['original', 'changes', 'rows'],
-    [1, 3],
-  ),
-  ..._differ('json-cast-plain-string', _jsonPlainString, ['dirty'], [0, 3]),
-  ..._differ(
-    'json-cast-plain-string',
-    _jsonPlainString,
-    ['isDirty', 'dirtyKeys', 'wasChanged', 'exists', 'relations', 'held'],
-    [3],
-  ),
-  ..._differ(
-    'json-cast-plain-string',
-    _jsonPlainString,
-    ['read', 'error'],
-    [2, 3],
   ),
   ..._differ('timestamps-same-instant', _stampHeld, ['attributes'], [1, 2]),
   ..._differ('timestamps-same-instant', _stampHeld, ['original'], [0, 2]),

@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/horizon.md`.
-const String pageIdHorizon = r'''<!-- source: horizon.md sha256:4be028a93682 -->
-# Horizon (daravel_horizon)
+const String pageIdHorizon = r'''# Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
 Laravel Horizon. Supervisor adalah pool worker bernama yang mengerjakan

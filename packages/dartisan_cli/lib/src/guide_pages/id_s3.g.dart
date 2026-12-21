@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/s3.md`.
-const String pageIdS3 = r'''<!-- source: s3.md sha256:884c3cce8c99 -->
-# Penyimpanan S3
+const String pageIdS3 = r'''# Penyimpanan S3
 
 Container di Cloud Run, Fargate, Kubernetes, atau Fly.io kehilangan disk-nya
 setiap kali redeploy, dan dua replika tidak pernah melihat file satu sama

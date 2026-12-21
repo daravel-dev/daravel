@@ -78,6 +78,8 @@ sections:
       - { php: "new StreamedEvent(event: 'tick', data: $data)", dart: "SseEvent(data, event: 'tick')", symbol: SseEvent }
       - { php: "A custom WebSocket endpoint (outside Reverb channels)", dart: "router.ws('/ws/x', (socket, request) {...})", symbol: Router.ws, note: "A plain WebSocket after the route's middleware; Reverb and Pusher channels are under Broadcasting." }
       - { php: "abort(404, $message)", dart: "abort(404, message)", symbol: abort, note: "Without a message the JSON message is empty, as in Laravel." }
+      - { php: "APP_DEBUG=true error page (Ignition)", dart: "APP_DEBUG=true error page", symbol: ExceptionHandler.sourceLocator, note: "For a browser: the exception, the frames with the source around each line, the request (sensitive headers and query values masked), the route, the request's queries, the application, the solutions, and Copy as Markdown. Other clients get more JSON keys (file, line, frames, request, queries, solutions, app). Nothing of it without APP_DEBUG." }
+      - { php: "Spatie\\Ignition ProvidesSolution / solution providers", dart: "ProvidesSolution / exceptions.solution<T>((error, request) => [Solution(...)])", symbol: ExceptionHandler.solution, note: "Built in: a missing container binding, a missing table (dartisan migrate)." }
       - { php: "class StoreUserRequest extends FormRequest", dart: "final class StoreUserRequest extends FormRequest", symbol: FormRequest }
 
   - name: Mail and notifications
@@ -433,6 +435,7 @@ sections:
       - { php: "Auth::viaRemember()", dart: "guard.viaRemember", symbol: SessionGuard.viaRemember }
       - { php: "$user->createToken($name, $abilities)", dart: "await Auth.issueToken(user, name, abilities: [...])", symbol: Auth.issueToken, async: true }
       - { php: "$user->currentAccessToken()->delete()", dart: "await Auth.tokenGuard().revokeCurrent()", symbol: TokenGuard.revokeCurrent, async: true }
+      - { php: "JWT_ALGO=ES256 with JWT_PUBLIC_KEY / JWT_PRIVATE_KEY (tymon/jwt-auth, firebase/php-jwt)", dart: "JWT_ALGO=ES256 / Es256JwtKey.fromPem(privateKey: ..., publicKey: ...)", symbol: Es256JwtKey, note: "PEM text or file:// paths, unencrypted (no JWT_PASSPHRASE). Signatures are not deterministic on either side; every one verifies on both." }
       - { php: "config('jwt.required_claims') (tymon/jwt-auth)", dart: "JWT_REQUIRED_CLAIMS=exp,... / JwtCodec(requiredClaims: [...])", symbol: JwtCodec.requiredClaims, note: "The JWT guard requires exp by default (jwt-auth requires iss, iat, exp, nbf, sub and jti); empty requires nothing. A token without a required claim is refused like any invalid one, and an exp, nbf or iat outside the finite NumericDate range DateTime can hold always is." }
       - { php: "$user->tokenCan('posts:read')", dart: "await Auth.tokenGuard().tokenCan('posts:read')", symbol: TokenGuard.tokenCan, async: true }
       - { php: "Hash::make / check / needsRehash", dart: "await Hash.make / check, Hash.needsRehash", symbol: Hash.needsRehash }
@@ -487,9 +490,11 @@ sections:
       - { php: "Schedule::command('reports:send')->daily()", dart: "schedule.command('reports:send').daily()", symbol: Schedule.command }
       - { php: "->everyFiveMinutes() / dailyAt('13:00')", dart: ".everyFiveMinutes() / .dailyAt('13:00')", symbol: ScheduledTask.dailyAt }
       - { php: "->withoutOverlapping() / onOneServer()", dart: ".withoutOverlapping() / .onOneServer()", symbol: ScheduledTask.withoutOverlapping }
+      - { php: "->everyTenSeconds() / everySecond()", dart: ".everyTenSeconds() / .everySecond()", symbol: ScheduledTask.everySeconds, note: "Ticks on fixed seconds of the minute; a tick still running is skipped." }
       - { php: "->timezone('America/New_York')", dart: ".timezone('America/New_York')", symbol: ScheduledTask.timezone }
       - { php: "config('app.schedule_timezone')", dart: "SCHEDULE_TIMEZONE", symbol: Schedule.timezone, note: "No fallback to APP_TIMEZONE in 1.x (doctor warns)." }
       - { php: "php artisan schedule:clear-cache", dart: "dartisan schedule:clear-cache", symbol: Scheduler.clearCache }
+      - { php: "php artisan schedule:interrupt", dart: "dartisan schedule:interrupt", symbol: Scheduler.interrupt, note: "Needs a CACHE_STORE the scheduler shares." }
 
   - name: Resources, storage, logging, config
     symbols:

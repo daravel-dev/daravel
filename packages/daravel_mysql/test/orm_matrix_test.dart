@@ -25,6 +25,8 @@ import '../../daravel/test/database/datetime_precision_test.dart'
     show datetimePrecisionTests;
 import '../../daravel/test/database/expression_defaults_test.dart'
     show expressionDefaultTests;
+import '../../daravel/test/database/json_column_values_test.dart'
+    show jsonColumnValueTests;
 import '../../daravel/test/database/generated_columns_test.dart'
     show generatedColumnTests;
 import '../../daravel/test/database/orm_eager_limit_test.dart'
@@ -86,6 +88,7 @@ void main() {
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));
   group('cache lock insert (LK-1)', () => cacheLockInsertTests(open));
   group('cache lock refresh (#565)', () => cacheLockRefreshTests(open));
+  group('JSON column values (#531)', () => jsonColumnValueTests(open));
   group('date queries and guards', () => dateQueryAndGuardTests(open));
   group('or* where forms (#542)', () => orWhereVariantTests(open));
   group('feature flags (Pennant table)', () => featureDatabaseTests(open));

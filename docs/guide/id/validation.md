@@ -1,4 +1,5 @@
-<!-- source: validation.md sha256:e55bb8c9fd62 -->
+<!-- source: validation.md -->
+<!-- sha256:041e9e6d6d9b -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -53,6 +54,7 @@ sebagai locale kedua: set `request.attributes['locale'] = 'id'` (misalnya di
 sebuah middleware).
 
 ### Nama field dalam pesan
+<!-- sha256:bef94db0e869 -->
 
 Sebuah pesan menampilkan nama pertama yang ditemukan untuk field-nya:
 
@@ -112,6 +114,7 @@ baris-baris ini, sehingga pesannya bisa menyebut sebuah field dengan nama
 yang berbeda dari pesan server.
 
 ## Semantik yang dikunci ke Laravel
+<!-- sha256:51601c4dd258 -->
 
 - `nullable` menghentikan rule berikutnya bila nilainya `null`.
 - Field yang tidak ada dan tidak `required` melewati rule non-implisit;
@@ -134,6 +137,7 @@ yang berbeda dari pesan server.
   menerima list, agar jawabannya `422`.
 
 ## Aturan lainnya
+<!-- sha256:3f0571941f26 -->
 
 - **Perbandingan:** `gt`, `gte`, `lt`, dan `lte` menerima angka jika nilainya
   numerik, atau field lain dengan tipe yang sama. Angka dibandingkan sebagai
@@ -224,6 +228,7 @@ satu query, seperti di Laravel. Batasi panjang list dengan `max`
 list.
 
 ### Mode email dan `active_url`
+<!-- sha256:6d9faff79c31 -->
 
 `email` menerima mode dari Laravel, `email:rfc,dns` atau
 `Rules.email(rfc: true, dns: true)`; setiap mode yang diberikan harus lolos,
@@ -266,6 +271,7 @@ untuk menanyakan record MX, `dns` hanya melihat A dan AAAA (domain yang hanya
 punya MX gagal, dan null MX tidak terlihat).
 
 ### User yang sedang login: `current_password` dan `can`
+<!-- sha256:df62da86d202 -->
 
 ```dart
 'current_password': Rules.required().currentPassword(), // atau guard: 'api'
@@ -319,6 +325,7 @@ terus mengembalikan `forEach` berhenti dengan galat setelah
 `Validator.maxRuleNesting` (8) tingkat; Laravel tidak punya batas.
 
 ## Form request
+<!-- sha256:651fffb5e810 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#form-request -->
 ```dart
@@ -348,6 +355,7 @@ memberikan input yang sudah divalidasi kepada handler, dan
 [Routing](routing.md#validasi-dan-respons-yang-dideklarasikan).
 
 ### Input bertipe
+<!-- sha256:3ff47c2bb128 -->
 
 `make:request` menulis request bertipe: setiap input adalah konstanta
 `Field<T>`, rule-nya memakai field tersebut sebagai kunci, dan input type-nya
@@ -433,6 +441,7 @@ menyebut nama request, dan rule yang gagal atau field yang salah tipe,
 tidak pernah nilai input-nya.
 
 ## Upload file
+<!-- sha256:f222e161cb2b -->
 
 Body `multipart/form-data` di-parse saat datang: field menjadi input seperti
 form, dan setiap file dialirkan ke file sementara (dihapus setelah respons)
@@ -530,8 +539,10 @@ response.assertOk();
 <a id="where-daravel-differs-from-laravel"></a>
 
 ## Perbedaan Daravel dari Laravel
+<!-- sha256:9d31698b4638 -->
 
 ### `ValidationException` adalah `HttpException`
+<!-- sha256:379fc22297bd -->
 
 `ValidationException` milik Laravel meng-extend `Exception`. Milik Daravel
 meng-extend `HttpException` dengan status `422`, dan tetap begitu selama
@@ -544,6 +555,7 @@ renderer-nya sebelum renderer untuk `HttpException`: renderer pertama yang
 cocok yang menjawab.
 
 ### `boolean` menerima lebih banyak
+<!-- sha256:d8b2678cdf83 -->
 
 `boolean` biasa meloloskan `true`, `false`, `1`, `0`, `'1'`, dan `'0'`,
 seperti Laravel, dan juga `'true'`, `'false'`, `1.0`, dan `0.0`, yang
@@ -565,6 +577,7 @@ string dan tidak pernah lolos `boolean:strict`; pakai `boolean` biasa
 untuk input form.
 
 ### Nilai dari request ditampilkan sampai 255 karakter
+<!-- sha256:bfcf9106a681 -->
 
 Bila pesan menampilkan nilai yang dikirim request, Daravel menampilkan
 paling banyak 255 karakter darinya, diikuti `...`; Laravel menampilkannya
@@ -591,6 +604,7 @@ menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
 (`'x.required_if': 'A company needs a tax number.'`).
 
 ### Placeholder hanya dibaca dari template
+<!-- sha256:014f50440b96 -->
 
 Daravel mencari placeholder sebuah pesan hanya di teks template-nya:
 `:attribute` lebih dulu, lalu setiap parameter rule sesuai urutannya. Nama
@@ -621,6 +635,7 @@ pesannya:
 `messages: {'range.between': 'The range (:min to :max) is not met.'}`.
 
 ## Padanan Laravel
+<!-- sha256:160dc253151e -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

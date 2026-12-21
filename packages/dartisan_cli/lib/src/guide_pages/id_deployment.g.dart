@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/deployment.md`.
-const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:2496a18afcff -->
-# Deployment
+const String pageIdDeployment = r'''# Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
 

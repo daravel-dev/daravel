@@ -763,6 +763,17 @@ ctor Envelope.new(to:) optional List<MailAddress> = const []
 ctor EnvironmentEncrypter.new generative
 ctor EnvironmentEncrypter.new(0) required String
 ctor EnvironmentEncrypter.new(cipher:) optional EncryptionCipher = .aes256cbc
+ctor Es256JwtKey.fromJwk factory
+ctor Es256JwtKey.fromJwk(0) required Map<String, Object?>
+ctor Es256JwtKey.fromJwk(kid:) optional String?
+ctor Es256JwtKey.fromPem factory
+ctor Es256JwtKey.fromPem(kid:) optional String?
+ctor Es256JwtKey.fromPem(privateKey:) optional String?
+ctor Es256JwtKey.fromPem(publicKey:) optional String?
+ctor Es256JwtKey.new factory
+ctor Es256JwtKey.new(kid:) optional String?
+ctor Es256JwtKey.new(privateKey:) optional List<int>?
+ctor Es256JwtKey.new(publicKey:) required List<int>
 ctor Event.new generative
 ctor EventDispatcher.new generative
 ctor EventFake.new generative
@@ -2129,7 +2140,9 @@ ctor Scheduler.new(environment:) required String
 ctor Scheduler.new(events:) optional EventDispatcher?
 ctor Scheduler.new(lockStore:) optional CacheRepository?
 ctor Scheduler.new(logger:) optional Logger?
+ctor Scheduler.new(onResult:) optional void Function(TaskRunResult)?
 ctor Scheduler.new(queue:) optional QueueManager?
+ctor Scheduler.new(signalStore:) optional CacheRepository?
 ctor Schema.new generative
 ctor SchemaBuilder.new generative
 ctor SchemaBuilder.new(0) required QueryExecutor
@@ -2391,6 +2404,7 @@ ctor TaggableCacheStore.new generative
 ctor TaggedCacheStore.new generative
 ctor TaskRunResult.new const generative
 ctor TaskRunResult.new(0) required ScheduledTask
+ctor TaskRunResult.new(background:) optional bool = false
 ctor TaskRunResult.new(error:) optional Object?
 ctor TaskRunResult.new(ran:) required bool
 ctor TaskRunResult.new(skipped:) optional String?
@@ -2651,6 +2665,7 @@ lib auth.dart EncryptException
 lib auth.dart Encrypter
 lib auth.dart EncryptionCipher
 lib auth.dart EnvironmentEncrypter
+lib auth.dart Es256JwtKey
 lib auth.dart Gate
 lib auth.dart GateAfterHook
 lib auth.dart GateBeforeHook
@@ -2965,6 +2980,7 @@ lib daravel.dart EnvDecrypter
 lib daravel.dart EnvException
 lib daravel.dart Envelope
 lib daravel.dart EnvironmentEncrypter
+lib daravel.dart Es256JwtKey
 lib daravel.dart Event
 lib daravel.dart EventDispatcher
 lib daravel.dart EventFake
@@ -4452,6 +4468,7 @@ member Application.run(0) required FutureOr<R> Function()
 member Application.run(scope:) optional String = 'command'
 member Application.scheduler method -> Scheduler
 member Application.scheduler(commandRunner:) optional Future<int> Function(String, List<String>)?
+member Application.scheduler(onResult:) optional void Function(TaskRunResult)?
 member Application.serve method -> Future<void>
 member Application.serve(onStarted:) optional void Function(ServerEngine)?
 member Application.serve(options:) optional ServeOptions?
@@ -7284,6 +7301,9 @@ member EnvironmentEncrypter.encrypt(readable:) optional bool = false
 member EnvironmentEncrypter.keyVariables field static const List<String>
 member EnvironmentEncrypter.parseKey static method -> List<int>
 member EnvironmentEncrypter.parseKey(0) required String
+member Es256JwtKey.algorithm getter -> JwtAlgorithm
+member Es256JwtKey.canSign getter -> bool
+member Es256JwtKey.publicKey getter -> Uint8List
 member Event.dispatch static method <E extends Object> -> Future<void>
 member Event.dispatch(0) required E
 member Event.dispatchAfterCommit static method <E extends Object> -> Future<void>
@@ -8468,6 +8488,7 @@ member JsonWhere.not field final bool
 member JsonWhere.operator field final String
 member JsonWhere.value field final Object?
 member JwtAlgorithm.eddsa value
+member JwtAlgorithm.es256 value
 member JwtAlgorithm.header field final String
 member JwtAlgorithm.hs256 value
 member JwtAlgorithm.parse static method -> JwtAlgorithm
@@ -13954,18 +13975,28 @@ member ScheduledTask.description(0) required String
 member ScheduledTask.environments method -> ScheduledTask
 member ScheduledTask.environments(0) required List<String>
 member ScheduledTask.everyFifteenMinutes method -> ScheduledTask
+member ScheduledTask.everyFifteenSeconds method -> ScheduledTask
 member ScheduledTask.everyFiveMinutes method -> ScheduledTask
+member ScheduledTask.everyFiveSeconds method -> ScheduledTask
 member ScheduledTask.everyMinute method -> ScheduledTask
+member ScheduledTask.everySecond method -> ScheduledTask
+member ScheduledTask.everySeconds method -> ScheduledTask
+member ScheduledTask.everySeconds(0) required int
 member ScheduledTask.everyTenMinutes method -> ScheduledTask
+member ScheduledTask.everyTenSeconds method -> ScheduledTask
 member ScheduledTask.everyThirtyMinutes method -> ScheduledTask
+member ScheduledTask.everyThirtySeconds method -> ScheduledTask
+member ScheduledTask.everyTwentySeconds method -> ScheduledTask
 member ScheduledTask.everyTwoHours method -> ScheduledTask
 member ScheduledTask.everyTwoMinutes method -> ScheduledTask
+member ScheduledTask.everyTwoSeconds method -> ScheduledTask
 member ScheduledTask.fridays method -> ScheduledTask
 member ScheduledTask.hourly method -> ScheduledTask
 member ScheduledTask.hourlyAt method -> ScheduledTask
 member ScheduledTask.hourlyAt(0) required int
 member ScheduledTask.isDue method -> bool
 member ScheduledTask.isDue(0) required DateTime
+member ScheduledTask.isRepeatable getter -> bool
 member ScheduledTask.mondays method -> ScheduledTask
 member ScheduledTask.monthly method -> ScheduledTask
 member ScheduledTask.monthlyOn method -> ScheduledTask
@@ -13985,6 +14016,7 @@ member ScheduledTask.overlapProtected getter -> bool
 member ScheduledTask.passesFilters method -> Future<bool>
 member ScheduledTask.passesFilters(0) required String
 member ScheduledTask.quarterly method -> ScheduledTask
+member ScheduledTask.repeatSeconds getter -> int?
 member ScheduledTask.runInBackground method -> ScheduledTask
 member ScheduledTask.runsInBackground getter -> bool
 member ScheduledTask.singleServer getter -> bool
@@ -14022,17 +14054,23 @@ member ScheduledTaskFinished.task field final String
 member ScheduledTaskSkipped.reason field final String
 member ScheduledTaskSkipped.task field final String
 member ScheduledTaskStarting.task field final String
+member Scheduler.abandonedTasks getter -> int
 member Scheduler.clearCache method -> Future<List<String>>
 member Scheduler.commandRunner field final Future<int> Function(String, List<String>)?
 member Scheduler.container field final Container?
 member Scheduler.defaultDrain field static const Duration
 member Scheduler.environment field final String
 member Scheduler.events field final EventDispatcher?
+member Scheduler.finish method -> Future<int>
+member Scheduler.interrupt method -> Future<void>
+member Scheduler.interruptKey field static const String
 member Scheduler.lockStore field final CacheRepository?
 member Scheduler.logger field final Logger?
+member Scheduler.onResult field final void Function(TaskRunResult)?
 member Scheduler.overlapLockName static method -> String
 member Scheduler.overlapLockName(0) required ScheduledTask
 member Scheduler.queue field final QueueManager?
+member Scheduler.releaseTimeout field static const Duration
 member Scheduler.run method -> Future<List<TaskRunResult>>
 member Scheduler.run(0) optional DateTime?
 member Scheduler.runTask method -> Future<TaskRunResult>
@@ -14043,6 +14081,7 @@ member Scheduler.schedule field final Schedule
 member Scheduler.serverLockName static method -> String
 member Scheduler.serverLockName(0) required ScheduledTask
 member Scheduler.serverLockName(1) required DateTime
+member Scheduler.signalStore field final CacheRepository?
 member Scheduler.stop method -> void
 member Scheduler.stop(drain:) optional Duration = defaultDrain
 member Scheduler.work method -> Future<void>
@@ -14990,6 +15029,7 @@ member TaggedCacheStore.flushStale abstract method -> Future<void>
 member TaggedCacheStore.itemKey abstract method -> Future<String>
 member TaggedCacheStore.itemKey(0) required String
 member TaggedCacheStore.names abstract getter -> List<String>
+member TaskRunResult.background field final bool
 member TaskRunResult.error field final Object?
 member TaskRunResult.ran field final bool
 member TaskRunResult.skipped field final String?
@@ -16384,6 +16424,7 @@ type EnvDecrypter typedef Future<String> Function(String, String)
 type EnvException final class extends DaravelException
 type Envelope final class
 type EnvironmentEncrypter final class
+type Es256JwtKey final class extends JwtKey
 type Event abstract final class
 type EventDispatcher final class
 type EventFake final class
