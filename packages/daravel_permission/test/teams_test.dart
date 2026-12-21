@@ -1674,11 +1674,8 @@ void teamTests({String? databaseUrl}) {
       } finally {
         stop();
       }
-      expect(
-        statements.where((sql) => sql.contains('model_has_')),
-        hasLength(1),
-        reason: '$statements',
-      );
+      expect(statements, hasLength(1), reason: '$statements');
+      expect(statements.single, contains('model_has_'));
     });
   });
 
@@ -1739,6 +1736,36 @@ void teamTests({String? databaseUrl}) {
         return gate.allows('read');
       });
       expect(pinned, isTrue);
+    });
+  });
+
+  test('the team pinned for the gate ends with withGateTeam: a check '
+      'resumed after it reads the team of then', () async {
+    final app = await migrated();
+    await app.run(() async {
+      await Permission.create('read');
+      final ana = await member('Ana');
+      setPermissionsTeamId(7);
+      await ana.givePermissionTo('read');
+      final gate = App.make<AuthorizationGate>().forUser(ana);
+      final later = Completer<void>();
+      late final Future<({bool gate, bool check})> resumed;
+      await withGateTeam(7, () async {
+        // Left behind by the check: it runs in the check's zone, later.
+        resumed = later.future.then(
+          (_) async => (
+            gate: await gate.allows('read'),
+            check: await ana.checkPermissionTo('read'),
+          ),
+        );
+        return true;
+      });
+      setPermissionsTeamId(8);
+      later.complete();
+      expect(await resumed, (
+        gate: false,
+        check: false,
+      ), reason: 'team 8 decides once the check has ended');
     });
   });
 
