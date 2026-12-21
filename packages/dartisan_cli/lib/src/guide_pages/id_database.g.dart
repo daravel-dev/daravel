@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:7705a63690f2 -->
+    r"""<!-- source: database.md sha256:a25f3d7e20fe -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -1245,6 +1245,26 @@ Path hanya berisi key dan indeks biasa (`items[0]->id`); selain itu adalah error
 sama seperti kolom yang tidak valid. Update mempertahankan key lain dan tipe JSON
 nilainya, juga pada kolom `NULL`. Path bersarang butuh induknya di PostgreSQL dan
 MySQL, sama seperti Laravel; SQLite membuatnya.
+
+## Kolom biner
+
+Kolom biner menyimpan byte dan dibaca sebagai `Uint8List`, sama seperti PDO di
+Laravel mengembalikannya: `binary()` (`BLOB`, `BYTEA`), dan di MySQL serta MariaDB
+juga `BINARY(n)` dan `VARBINARY(n)`, misalnya UUID yang disimpan dalam 16 byte.
+Bind byte sebagai `Uint8List`:
+
+```dart
+final row = await DB.table('devices').where('uuid', uuidBytes).first();
+final bytes = row!['uuid']! as Uint8List;
+```
+
+Ekspresi dalam character set biner MySQL juga dibaca sebagai byte
+(`UUID_TO_BIN()`, `UNHEX()`, `CAST(... AS BINARY)`); pilih teks sebagai gantinya
+dengan `BIN_TO_UUID(uuid)`, `HEX(uuid)` atau `CAST(col AS CHAR)`.
+
+Hanya `Uint8List` yang berupa byte. `List<int>` biasa adalah list: di MySQL dan
+MariaDB ia dikirim sebagai teks JSON, sama seperti list lain. Salin dulu byte
+dari list dengan `Uint8List.fromList`.
 
 ## Tabel tanpa sequence
 

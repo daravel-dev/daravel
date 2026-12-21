@@ -49,6 +49,7 @@ lib daravel_mysql.dart MySQLServerException
 lib daravel_mysql.dart MySqlDriver
 lib daravel_mysql.dart StatementTimeoutException
 lib daravel_mysql.dart StatementTimeoutMode
+lib daravel_mysql.dart origin
 member MySQLException.message field final String
 member MySQLException.toString method -> String
 member MySQLServerException.errorCode field final int
@@ -105,6 +106,7 @@ member MySqlDriver.offsetText(0) required int
 member MySqlDriver.onConnectionOpen field final FutureOr<void> Function(MySQLConnection)?
 member MySqlDriver.onWarning field final void Function(String)?
 member MySqlDriver.password field final String?
+member MySqlDriver.poolUsage method -> PoolUsage?
 member MySqlDriver.port field final int
 member MySqlDriver.probeGrace field static const Duration
 member MySqlDriver.queryTimeout field final Duration?
@@ -179,10 +181,11 @@ member StatementTimeoutException.timeout field final Duration?
 member StatementTimeoutException.toString method -> String
 member StatementTimeoutMode.client value
 member StatementTimeoutMode.server value
+top origin var dynamic
 type MySQLClientException class extends MySQLException
 type MySQLException abstract class implements Exception
 type MySQLProtocolException class extends MySQLClientException
 type MySQLServerException class extends MySQLException
-type MySqlDriver final class implements DataExceptionErrors, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
+type MySqlDriver final class implements DataExceptionErrors, PoolReportingDriver, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
 type StatementTimeoutException final class implements Exception
 type StatementTimeoutMode enum
