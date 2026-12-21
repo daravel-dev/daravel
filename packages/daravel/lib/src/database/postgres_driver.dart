@@ -501,7 +501,9 @@ final class PostgresDriver
   /// Ends the session [id] ([sessionIds]) in one statement, only while the
   /// backend with its pid is the one that started then and carries its
   /// name: a pid the server gave again after that session ended ends
-  /// nothing. A backend that started then but carries another name now
+  /// nothing, unless it is given in the instant between the statement's
+  /// read of the backend and its signal, which carries the pid alone (a
+  /// race PostgreSQL itself leaves open). A backend that started then but carries another name now
   /// serves another client, as behind a pooler such as PgBouncer: nothing
   /// is ended, and [SessionReassignedException] says so.
   ///

@@ -1405,9 +1405,11 @@ warning. The supervisor's `done` (and its stop) completes once they are
 over; an ending still running then is told to end nothing, and waited for
 5 seconds more. A MySQL or MariaDB ending asks for that right as its
 `KILL` is written; a PostgreSQL one is asked before its statement goes to
-the client, which may send it a moment later, after `done`. That
-statement still ends only the killed worker's own backend (its pid, its
-start and its tag must all match), so nothing else can be ended then.
+the client, which may send it a moment later, after `done`. That statement checks the
+killed worker's own backend as it reads it (its pid, its start and its
+tag must all match), so a backend started since is not ended; only a pid
+reused in the instant between that read and the signal, a race
+PostgreSQL itself leaves open, could be.
 When serving ends, nothing more is ended, and the connections are
 closed once the endings under way are done (10 seconds at most). A worker
 reports once more when it stops, after its connections closed, so what

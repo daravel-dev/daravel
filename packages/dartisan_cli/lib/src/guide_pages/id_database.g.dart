@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:f38240c74acb -->
+    r"""<!-- source: database.md sha256:20c0b3f7efcf -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -1471,9 +1471,12 @@ semuanya selesai; pengakhiran yang masih berjalan saat itu diminta tidak
 mengakhiri apa pun, dan ditunggu 5 detik lagi. Pengakhiran MySQL atau
 MariaDB menanyakannya tepat saat `KILL`-nya ditulis; pengakhiran PostgreSQL
 ditanya sebelum statement-nya diserahkan ke client, yang bisa mengirimnya
-sesaat kemudian, setelah `done`. Statement itu tetap hanya mengakhiri
-backend milik worker yang dibunuh (pid, waktu mulai, dan tag-nya harus
-cocok semua), jadi tidak ada hal lain yang bisa diakhiri saat itu. Saat
+sesaat kemudian, setelah `done`. Statement itu memeriksa
+backend milik worker yang dibunuh saat membacanya (pid, waktu mulai, dan
+tag-nya harus cocok semua), jadi backend yang mulai sesudahnya tidak
+diakhiri. Hanya pid yang dipakai ulang tepat di antara pembacaan itu dan
+sinyalnya yang masih bisa kena, celah yang dibiarkan terbuka oleh
+PostgreSQL sendiri. Saat
 serving berakhir, tidak ada lagi yang
 diakhiri, dan koneksinya ditutup setelah pengakhiran yang sedang berjalan
 selesai (paling lama 10 detik). Worker melapor sekali lagi saat berhenti,

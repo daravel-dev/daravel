@@ -944,8 +944,17 @@ final class Supervisor {
             try {
               // Asked by the driver right before it ends the session: an
               // ending that outlives the wait below ends nothing once this
-              // supervisor has stopped ([_completeDone]).
-              final ending = terminate(connection, id, () => !_stopped);
+              // supervisor has stopped ([_completeDone]) or its connection
+              // name was given up ([_markReassigned]). A terminator that
+              // throws before it returns its future fails that future, so
+              // every failure takes the path below.
+              final ending = Future<bool>.sync(
+                () => terminate(
+                  connection,
+                  id,
+                  () => !_stopped && !_reassigned.contains(connection),
+                ),
+              );
               settled = ending.then<void>(
                 (_) {},
                 onError: (Object error) {

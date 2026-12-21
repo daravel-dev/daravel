@@ -861,6 +861,58 @@ void main() {
     timeout: const Timeout(Duration(minutes: 1)),
   );
 
+  test('a reassignment thrown at once, not through the ending\'s future, '
+      'is recorded too: the next ending of that connection is left', () async {
+    final asked = await twoKilledAtOnce(
+      () => throw const SessionReassignedException('another client has it now'),
+    );
+    expect(asked, hasLength(1));
+    expect(
+      log.records.map((r) => r.message),
+      contains(contains('now serves another client (another client has it')),
+    );
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a timeout thrown at once is an ending that did not answer: logged, '
+      'and the next ending of that connection goes on', () async {
+    final asked = await twoKilledAtOnce(() => throw TimeoutException('now'));
+    expect(asked, hasLength(2));
+    expect(
+      log.records.where((r) => r.level == LogLevel.error).map((r) => r.message),
+      contains(contains('no answer within 5s')),
+    );
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('an ending that answers once its connection was given up (its 5 s '
+      'and the 10 s after) ends nothing, though the supervisor still '
+      'serves', () async {
+    final gate = Completer<void>();
+    final mayProceed = Completer<bool>();
+    final supervisor = makeSupervisor(
+      terminate: (connection, id, proceed) async {
+        await gate.future;
+        mayProceed.complete(proceed());
+        return mayProceed.future;
+      },
+    );
+    await supervisor.start();
+    request('/hold');
+    await reported();
+    unawaited(supervisor.rollingRestart());
+    await until(
+      () => log.records.any(
+        (r) => r.message.contains('still had no answer 15s after'),
+      ),
+      'the ending given up',
+    );
+    gate.complete();
+    expect(
+      await mayProceed.future,
+      isFalse,
+      reason: 'its connection was given up while the supervisor serves',
+    );
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
   test('an ending that never answers stops the endings of its connection: '
       'the next waits for it, then is left', () async {
     final asked = await twoKilledAtOnce(() => Completer<bool>().future);

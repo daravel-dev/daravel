@@ -773,7 +773,7 @@ final class MySqlDriver
   }
 
   /// Lists [connection]'s session ([sessionIds]): its id, the server's
-  /// identity and start, its tag and its user. A server that does not say
+  /// identity, its tag and its user. A server that does not say
   /// them (a proxy, a fake) leaves the session unlisted, and so never
   /// ended; the connection is used all the same.
   Future<void> _identify(my.MySQLConnection connection) async {
@@ -889,9 +889,8 @@ final class MySqlDriver
   }
 
   /// The sessions of the open connections:
-  /// `<id>:<server>:<server start>:<tag>:<user>`, the connection id, the
-  /// server's `@@server_uuid` (MariaDB: `@@server_uid`), when it started
-  /// (Unix seconds), the connection's tag ([sessionTagAttribute], `-` when
+  /// `<id>:<server>:<tag>:<user>`, the connection id, the server's
+  /// `@@server_uuid` (MariaDB: `@@server_uid`), the connection's tag ([sessionTagAttribute], `-` when
   /// the server does not show it) and the user as the process list shows
   /// it (`service@tenant` for that user, whatever the host).
   @override
