@@ -183,13 +183,17 @@ void main() {
       await step('stop', const Duration(seconds: 20), supervisor.stop);
       expect(supervisor.exitCode, 0);
       // Nothing listens any more: the connection is refused, or a socket
-      // the OS still had open is closed before any header (under load).
+      // the OS still had open is closed or reset before any header (under
+      // load: `Connection reset by peer`, CI 2026-12-21).
       // (`dart:io`'s HttpException is shadowed by Daravel's here.)
       await expectLater(
         get('/whoami'),
         throwsA(
           predicate<Object>(
-            (e) => e is SocketException || '$e'.contains('Connection closed'),
+            (e) =>
+                e is SocketException ||
+                '$e'.contains('Connection closed') ||
+                '$e'.contains('Connection reset by peer'),
             'a refused or closed connection',
           ),
         ),
