@@ -246,6 +246,10 @@ ctor BroadcastShed.new(reason:) required String
 ctor Broadcaster.new generative
 ctor Broadcaster.new(0) required CoordinatorChannel
 ctor BrowsableQueueDriver.new generative
+ctor BulkWrite.new generative
+ctor BulkWrite.new(0) required BulkWriteKind
+ctor BulkWrite.new(1) required Map<String, Object?>
+ctor BulkWrite.new(2) required ModelQuery<T>
 ctor BytesBody.new const generative
 ctor BytesBody.new(0) required List<int>
 ctor BytesPayload.new const generative
@@ -1403,6 +1407,7 @@ ctor ModelDefinition.new generative
 ctor ModelDefinition.new(accessors:) optional Map<String, Object? Function(T)> = const {}
 ctor ModelDefinition.new(appends:) optional List<String> = const <String>[]
 ctor ModelDefinition.new(attributes:) optional Map<String, Object?> = const <String, Object?>{}
+ctor ModelDefinition.new(bulkWriteGuards:) optional List<FutureOr<void> Function(BulkWrite<T>)> = const []
 ctor ModelDefinition.new(casts:) optional Map<String, Cast> = const <String, Cast>{}
 ctor ModelDefinition.new(connection:) optional String?
 ctor ModelDefinition.new(createdAt:) optional String = 'created_at'
@@ -1977,6 +1982,12 @@ ctor Response.new(webSocketMaxPayloadBytes:) optional int = defaultWebSocketMaxP
 ctor Response.new(webSocketSlowClientCode:) optional int = 1008
 ctor Response.noContent factory
 ctor Response.noContent(headers:) optional Map<String, String>?
+ctor Response.pdf factory
+ctor Response.pdf(0) required List<int>
+ctor Response.pdf(filename:) optional String?
+ctor Response.pdf(headers:) optional Map<String, String>?
+ctor Response.pdf(inline:) optional bool = true
+ctor Response.pdf(status:) optional int = 200
 ctor Response.redirect factory
 ctor Response.redirect(0) required String
 ctor Response.redirect(status:) optional int = 302
@@ -2735,6 +2746,9 @@ lib daravel.dart Broadcaster
 lib daravel.dart BrowsableQueueDriver
 lib daravel.dart BulkCoordinatorCalls
 lib daravel.dart BulkOverflow
+lib daravel.dart BulkWrite
+lib daravel.dart BulkWriteGuard
+lib daravel.dart BulkWriteKind
 lib daravel.dart BytesBody
 lib daravel.dart BytesPayload
 lib daravel.dart Cache
@@ -3603,6 +3617,9 @@ lib database.dart BelongsToMany
 lib database.dart BetweenWhere
 lib database.dart Blueprint
 lib database.dart BoolCast
+lib database.dart BulkWrite
+lib database.dart BulkWriteGuard
+lib database.dart BulkWriteKind
 lib database.dart Cast
 lib database.dart ColumnDefinition
 lib database.dart ColumnGeneration
@@ -5275,6 +5292,17 @@ member BulkCoordinatorCalls.callBulk(overflow:) optional BulkOverflow = BulkOver
 member BulkCoordinatorCalls.callBulk(timeout:) optional Duration = const Duration(seconds: 1)
 member BulkOverflow.dropOldest value
 member BulkOverflow.refuse value
+member BulkWrite.kind field final BulkWriteKind
+member BulkWrite.query field final ModelQuery<T>
+member BulkWrite.values field final Map<String, Object?>
+member BulkWrite.writes method -> bool
+member BulkWrite.writes(0) required String
+member BulkWriteKind.decrement value
+member BulkWriteKind.delete value
+member BulkWriteKind.forceDelete value
+member BulkWriteKind.increment value
+member BulkWriteKind.restore value
+member BulkWriteKind.update value
 member BytesBody.bytes field final List<int>
 member BytesPayload.bytes field final Uint8List
 member BytesPayload.toWire method -> Object
@@ -9321,6 +9349,11 @@ member MiddlewareRegistry.resolve method -> List<Middleware>
 member MiddlewareRegistry.resolve(0) required Object
 member MiddlewareRegistry.resolveAll method -> List<Middleware>
 member MiddlewareRegistry.resolveAll(0) required List<Object>
+member MiddlewareRegistry.trustProxies method -> void
+member MiddlewareRegistry.trustProxies(at:) optional Object?
+member MiddlewareRegistry.trustProxies(headers:) optional Set<ForwardedHeader>?
+member MiddlewareRegistry.trustedHeaders getter -> Set<ForwardedHeader>?
+member MiddlewareRegistry.trustedProxies getter -> List<String>?
 member MiddlewareRegistry.use method -> void
 member MiddlewareRegistry.use(0) required List<Middleware>
 member MiddlewareToken.value field final String
@@ -9521,6 +9554,7 @@ member ModelColumn.notInValues(0) required Iterable<V>
 member ModelDefinition.accessors field final Map<String, Object? Function(Model)>
 member ModelDefinition.appends field final List<String>
 member ModelDefinition.attributes field final Map<String, Object?>
+member ModelDefinition.bulkWriteGuards field final List<FutureOr<void> Function(BulkWrite<Model>)>
 member ModelDefinition.casts field final Map<String, Cast>
 member ModelDefinition.connection field final String?
 member ModelDefinition.createdAt field final String
@@ -12298,6 +12332,11 @@ member Request.file(0) required String
 member Request.float method -> Future<double>
 member Request.float(0) required String
 member Request.float(1) optional double = 0
+member Request.fullUrl getter -> String
+member Request.fullUrlWithQuery method -> String
+member Request.fullUrlWithQuery(0) required Map<String, Object?>
+member Request.fullUrlWithoutQuery method -> String
+member Request.fullUrlWithoutQuery(0) required Object
 member Request.has method -> Future<bool>
 member Request.has(0) required String
 member Request.hasCookie method -> bool
@@ -12369,7 +12408,7 @@ member Request.queryString(0) required String
 member Request.queryString(1) optional String = ''
 member Request.refusedBodyDiscardBytes field static const int
 member Request.releaseRefusedBody method -> Future<void>
-member Request.remoteAddress field final String
+member Request.remoteAddress getter -> String
 member Request.replace method -> void
 member Request.replace(0) required Map<String, Object?>
 member Request.replaceCookies method -> void
@@ -14982,12 +15021,20 @@ member TrimStringsMiddleware.except field final Set<String>
 member TrimStringsMiddleware.handle method -> Future<Response>
 member TrimStringsMiddleware.handle(0) required Request
 member TrimStringsMiddleware.handle(1) required Future<Response> Function(Request)
+member TrustProxiesMiddleware.allHeaders field static const Set<ForwardedHeader>
+member TrustProxiesMiddleware.awsElbHeaders field static const Set<ForwardedHeader>
+member TrustProxiesMiddleware.fromConfig static method -> TrustProxiesMiddleware?
+member TrustProxiesMiddleware.fromConfig(0) required Env
+member TrustProxiesMiddleware.fromConfig(at:) optional List<String>?
+member TrustProxiesMiddleware.fromConfig(headers:) optional Set<ForwardedHeader>?
 member TrustProxiesMiddleware.handle method -> Future<Response>
 member TrustProxiesMiddleware.handle(0) required Request
 member TrustProxiesMiddleware.handle(1) required Future<Response> Function(Request)
 member TrustProxiesMiddleware.headers field final Set<ForwardedHeader>
 member TrustProxiesMiddleware.isTrusted method -> bool
 member TrustProxiesMiddleware.isTrusted(0) required String
+member TrustProxiesMiddleware.parseProxies static method -> List<String>
+member TrustProxiesMiddleware.parseProxies(0) required Object
 member TrustProxiesMiddleware.trustAll field final bool
 member TypedCoordinatorChannel.callTyped abstract method -> Future<Object?>
 member TypedCoordinatorChannel.callTyped(0) required String
@@ -16008,6 +16055,9 @@ type Broadcaster final class
 type BrowsableQueueDriver abstract interface class implements QueueDriver
 type BulkCoordinatorCalls extension on CoordinatorChannel
 type BulkOverflow enum
+type BulkWrite <T extends Model> final class
+type BulkWriteGuard <T extends Model> typedef FutureOr<void> Function(BulkWrite<T>)
+type BulkWriteKind enum
 type BytesBody final class extends ResponseBody
 type BytesPayload final class extends IsolatePayload
 type Cache abstract final class

@@ -1,4 +1,4 @@
-<!-- source: responses.md sha256:f4926ef4da53 -->
+<!-- source: responses.md sha256:b495dc6ada64 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -630,6 +630,12 @@ untuk respons yang disusun sendiri). `downloadBytes` menyimpan byte-nya.
 `streamDownload` menulis stream selagi dihasilkan: klien yang pergi
 membatalkannya, sehingga produsen `async*` berhenti di `yield` berikutnya, dan
 request `HEAD` mendapat header tanpa memulainya.
+
+`Response.pdf(bytes, filename: 'minutes.pdf')` menyajikan PDF yang dibuat
+untuk request sebagai `application/pdf`, yang ditampilkan browser
+(`inline: false` mengunduhnya). Daravel tidak membuat PDF-nya sendiri:
+[PDF](pdf.md) menunjukkan cara-caranya, dan cara menyimpan dokumen yang
+hash-nya dicatat.
 
 ## File statis
 
