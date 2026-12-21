@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/permissions.md`.
-const String pageIdPermissions =
-    r'''<!-- source: permissions.md sha256:a24a8be1bce9 -->
-# Role dan permission
+const String pageIdPermissions = r'''# Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
 tabel milik [spatie/laravel-permission](https://spatie.be/docs/laravel-permission)

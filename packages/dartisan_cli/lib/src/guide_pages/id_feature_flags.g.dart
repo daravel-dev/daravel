@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/feature-flags.md`.
-const String pageIdFeatureFlags =
-    r'''<!-- source: feature-flags.md sha256:9e58b3fb7e58 -->
-# Feature flag
+const String pageIdFeatureFlags = r'''# Feature flag
 
 `Feature` adalah Laravel Pennant: sebuah fitur di-resolve sekali per scope
 (secara default user yang sedang login), nilainya disimpan, dan pengecekan

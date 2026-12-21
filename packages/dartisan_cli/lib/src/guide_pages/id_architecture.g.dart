@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/architecture.md`.
-const String pageIdArchitecture =
-    r'''<!-- source: architecture.md sha256:4437b5688d16 -->
-# Arsitektur
+const String pageIdArchitecture = r'''# Arsitektur
 
 Daravel mempertahankan konsep Laravel dan mengubah mekanisme yang tidak bisa
 dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.

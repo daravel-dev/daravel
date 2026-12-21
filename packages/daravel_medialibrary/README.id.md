@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:fa7905b29e12 -->
+<!-- source: README.md -->
+<!-- sha256:d1df275ae469 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_medialibrary
@@ -91,6 +92,7 @@ void apiRoutes(Router router) {
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/medialibrary.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:cd62a2e9463b -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC. Daravel adalah proyek independen, tidak berafiliasi

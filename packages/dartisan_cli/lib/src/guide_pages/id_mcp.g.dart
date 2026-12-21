@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/mcp.md`.
-const String pageIdMcp = r'''<!-- source: mcp.md sha256:c288b0bf12f7 -->
-# Server MCP (daravel_mcp)
+const String pageIdMcp = r'''# Server MCP (daravel_mcp)
 
 [Model Context Protocol](https://modelcontextprotocol.io) memungkinkan
 client AI (Claude, ChatGPT, Cursor, atau agent buatan Anda sendiri)

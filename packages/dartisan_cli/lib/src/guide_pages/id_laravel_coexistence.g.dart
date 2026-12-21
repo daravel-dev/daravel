@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/laravel-coexistence.md`.
-const String pageIdLaravelCoexistence =
-    r'''<!-- source: laravel-coexistence.md sha256:1515bf51777c -->
-# Koeksistensi dengan Laravel
+const String pageIdLaravelCoexistence = r'''# Koeksistensi dengan Laravel
 
 Tujuan produk Daravel adalah aplikasi Laravel dan aplikasi Daravel bisa
 berjalan berdampingan di database yang sama, dan sebuah codebase bisa

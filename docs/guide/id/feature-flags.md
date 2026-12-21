@@ -1,4 +1,5 @@
-<!-- source: feature-flags.md sha256:9e58b3fb7e58 -->
+<!-- source: feature-flags.md -->
+<!-- sha256:bf141ead3381 -->
 # Feature flag
 
 `Feature` adalah Laravel Pennant: sebuah fitur di-resolve sekali per scope
@@ -9,6 +10,7 @@ dengan cara itulah sebuah fitur bisa berpindah dari satu framework ke yang
 lain.
 
 ## Mendefinisikan dan mengecek
+<!-- sha256:4bc7284fc146 -->
 
 Definisikan fitur saat boot, misalnya di service provider atau
 `bootstrap/app.dart`:
@@ -47,6 +49,7 @@ disimpan untuknya. Dalam satu request, job, atau command, setiap nilai
 dibaca sekali.
 
 ## Mengubah nilai
+<!-- sha256:21ee5d6a3282 -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-change -->
 ```dart
@@ -63,6 +66,7 @@ Seperti di Pennant, `activateForEveryone` mengubah nilai yang tersimpan;
 scope yang belum punya nilai tetap di-resolve melalui definisinya.
 
 ## Route
+<!-- sha256:387f0f6864c0 -->
 
 `Mw.feature(['a', 'b'])` (alias `feature:a,b`, `EnsureFeaturesAreActive`
 dari Pennant) menjawab `400 Bad Request` kecuali setiap fitur yang
@@ -78,6 +82,7 @@ router.get('/api/v2/scores', scores.index).middleware([
 <!-- /include -->
 
 ## Penyimpanan
+<!-- sha256:64081b1fb6a5 -->
 
 `PENNANT_STORE` (variabel dari Laravel) memilih `database` (default;
 tambahkan `CreateFeaturesTable()` ke `bootstrap/migrations.dart`, yang sudah

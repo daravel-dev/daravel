@@ -3,6 +3,8 @@ import 'dart:io' show stderr;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart' show internal;
+
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
 import '../foundation/processors.dart';
@@ -250,7 +252,33 @@ abstract final class Concurrency {
     return runZoned(() async => body(fake), zoneValues: {_zoneKey: fake});
   }
 
-  /// Stops the workers. `Application.shutdown` calls it; the next `run`
-  /// starts again.
+  /// Stops the workers, whoever still uses them: the tasks they run fail.
+  /// The next `run` starts again. An application's shutdown stops them only
+  /// once no other booted application of the isolate uses them
+  /// ([releaseApplication]).
   static Future<void> shutdown() => _pool.shutdown();
+
+  /// The booted applications of this isolate, which share the workers.
+  static int _applications = 0;
+
+  /// An application that booted: the workers stay up until it, and every
+  /// other application that booted, shut down ([releaseApplication]).
+  @internal
+  static void holdForApplication() => _applications++;
+
+  /// An application that shuts down: the workers stop when no booted
+  /// application is left, so one shutting down (a scheduled command's,
+  /// ending beside a task of another one) never fails the tasks the others
+  /// run. [held] says whether this application booted
+  /// ([holdForApplication]); one that never did stops them only when no
+  /// other holds them.
+  @internal
+  static Future<void> releaseApplication({required bool held}) async {
+    if (held && _applications > 0) {
+      _applications--;
+    }
+    if (_applications == 0) {
+      await _pool.shutdown();
+    }
+  }
 }

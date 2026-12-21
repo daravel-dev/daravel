@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:9d57d4035a97 -->
+<!-- source: README.md -->
+<!-- sha256:2ea03c7c8772 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_payments
@@ -51,6 +52,7 @@ events.listen<PaymentPaid>((paid) => fulfil(paid.payment.orderId));
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/payments.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:f0227942b588 -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC. Midtrans, Xendit, dan Stripe adalah merek dagang

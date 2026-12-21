@@ -73,6 +73,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `new StreamedEvent(event: 'tick', data: $data)` | `SseEvent(data, event: 'tick')` |  |
 | `A custom WebSocket endpoint (outside Reverb channels)` | `router.ws('/ws/x', (socket, request) {...})` | A plain WebSocket after the route's middleware; Reverb and Pusher channels are under Broadcasting. |
 | `abort(404, $message)` | `abort(404, message)` | Without a message the JSON message is empty, as in Laravel. |
+| `APP_DEBUG=true error page (Ignition)` | `APP_DEBUG=true error page` | For a browser: the exception, the frames with the source around each line, the request (sensitive headers and query values masked), the route, the request's queries, the application, the solutions, and Copy as Markdown. Other clients get more JSON keys (file, line, frames, request, queries, solutions, app). Nothing of it without APP_DEBUG. |
+| `Spatie\Ignition ProvidesSolution / solution providers` | `ProvidesSolution / exceptions.solution<T>((error, request) => [Solution(...)])` | Built in: a missing container binding, a missing table (dartisan migrate). |
 | `class StoreUserRequest extends FormRequest` | `final class StoreUserRequest extends FormRequest` |  |
 
 ## Mail and notifications
@@ -526,9 +528,11 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Schedule::command('reports:send')->daily()` | `schedule.command('reports:send').daily()` |  |
 | `->everyFiveMinutes() / dailyAt('13:00')` | `.everyFiveMinutes() / .dailyAt('13:00')` |  |
 | `->withoutOverlapping() / onOneServer()` | `.withoutOverlapping() / .onOneServer()` |  |
+| `->everyTenSeconds() / everySecond()` | `.everyTenSeconds() / .everySecond()` | Ticks on fixed seconds of the minute; a tick still running is skipped. |
 | `->timezone('America/New_York')` | `.timezone('America/New_York')` |  |
 | `config('app.schedule_timezone')` | `SCHEDULE_TIMEZONE` | No fallback to APP_TIMEZONE in 1.x (doctor warns). |
 | `php artisan schedule:clear-cache` | `dartisan schedule:clear-cache` |  |
+| `php artisan schedule:interrupt` | `dartisan schedule:interrupt` | Needs a CACHE_STORE the scheduler shares. |
 
 ## Resources, storage, logging, config
 

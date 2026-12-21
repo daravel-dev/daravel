@@ -1,4 +1,5 @@
-<!-- source: operations.md sha256:e7dab0f2ffe1 -->
+<!-- source: operations.md -->
+<!-- sha256:7c380b6a5001 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -8,6 +9,7 @@ membahas angkanya. Ukur di perangkat Anda sendiri sebelum menetapkan salah
 satunya ([Benchmark](benchmarks.md) menunjukkan caranya).
 
 ## Isolate
+<!-- sha256:a1d4c7caae32 -->
 
 `APP_ISOLATES=N` menjalankan supervisor dan N worker isolate di satu port.
 Setiap worker punya event loop sendiri, sehingga satu worker memakai paling
@@ -98,6 +100,7 @@ hanya berjalan di satu isolate.
   hanya untuk argumen kecil.
 
 ### `APP_ISOLATES=auto`
+<!-- sha256:57480aa2ad0f -->
 
 `APP_ISOLATES=auto`, juga `APP_ISOLATES` yang tidak diisi (atau kosong),
 membiarkan server memilih jumlahnya saat start: satu isolate HTTP untuk
@@ -272,6 +275,7 @@ isolate HTTP alih-alih 7, tetapi endpoint yang banyak
   Redis untuk keduanya.
 
 ### Embedded worker dan coordinator service
+<!-- sha256:40e14e007ab5 -->
 
 Paket (dan aplikasi) bisa menambahkan isolate sendiri di samping server
 HTTP, seperti `serve --embed-queue` menambahkan queue worker, serta sebuah
@@ -312,6 +316,7 @@ embedded worker), dan `onStopping` dipanggil sekali saat stop dimulai
 (sinyal, crash loop, start yang gagal, atau pemanggil).
 
 ## Koneksi database
+<!-- sha256:8c17863089b6 -->
 
 Setiap isolate membuka pool sendiri berisi `DB_POOL_SIZE` koneksi (default
 10, atau `pool=` di `DB_URL`), sehingga sebuah deployment membuka sampai:
@@ -353,6 +358,7 @@ pilihan yang tepat untuk production dengan beberapa isolate (lihat
 [Database](database.md#sqlite-atau-postgresql)).
 
 ## Load shedding
+<!-- sha256:3bc56da1011d -->
 
 Tanpa batas, worker yang kelebihan beban mengantrekan setiap request sampai
 semuanya timeout bersamaan. Dua batas per worker menolak kelebihannya dengan
@@ -381,6 +387,7 @@ Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
 ## Di belakang reverse proxy
+<!-- sha256:a9a20f203c41 -->
 
 Para worker berbagi port, dan sistem operasi menyerahkan setiap *koneksi*
 baru ke salah satunya; request di koneksi itu tetap di worker tersebut.
@@ -409,6 +416,7 @@ merata. Bila `HTTP_MAX_CONCURRENCY` menahan mereka di sebuah batas, tambahkan
 berbeda panjangnya.
 
 ### Request id dan trace context
+<!-- sha256:ac86bbf08a9a -->
 
 Setiap request punya id, `request.id`: 24 karakter heksadesimal yang
 dibuat server. Kernel menaruhnya di konteks log request sebagai
@@ -498,6 +506,7 @@ Sampai saat itu, teruskan `request.traceContext` secara manual di tempat
 yang membutuhkannya.
 
 ## Yang dipantau
+<!-- sha256:1b2abb53c220 -->
 
 Aktifkan `/metrics` (`METRICS_ENABLED=true`, dengan `METRICS_TOKEN` di
 production) dan scrape dengan Prometheus. Di bawah supervisor, angka dari
@@ -568,6 +577,7 @@ paling baik dipantau dari sisi database (`pg_stat_activity` di
 PostgreSQL), dibandingkan dengan rumus di atas.
 
 ### Seberapa banyak yang dipikul coordinator
+<!-- sha256:60e8863c6311 -->
 
 Satu proses punya satu coordinator, di event loop supervisor, dan
 coordinator itu menjawab setiap isolate proses tersebut satu pesan demi
@@ -622,6 +632,7 @@ masing-masing punya coordinator, tetapi tetap membutuhkan store itu,
 begitu pula [beberapa replika](deployment.md#beberapa-replika).
 
 ### Bertanya ke server yang berjalan: `doctor --live`
+<!-- sha256:ac7388434084 -->
 
 `dartisan doctor --live` meminta server yang berjalan di mesin ini
 mendiagnosis dirinya sendiri, lalu mencetak temuannya beserta apa yang
@@ -705,6 +716,7 @@ query-nya. Di dalam container, jalankan di dalamnya:
 `docker compose exec app bin/dartisan doctor --live`.
 
 ## Graceful shutdown
+<!-- sha256:f2d022b69457 -->
 
 Saat menerima `SIGTERM` (atau `SIGINT`), server berhenti menerima koneksi,
 `/up` menjawab `503` sehingga load balancer berhenti mengirim trafik,
@@ -748,6 +760,7 @@ yang dijalankan dengan `APP_PROCESSES` langsung mengakhiri child
 process-nya, tanpa drain ini.
 
 ## Padanan Laravel
+<!-- sha256:a53d20e67cce -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

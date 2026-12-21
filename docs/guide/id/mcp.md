@@ -1,4 +1,5 @@
-<!-- source: mcp.md sha256:c288b0bf12f7 -->
+<!-- source: mcp.md -->
+<!-- sha256:5ece9c4cc57e -->
 # Server MCP (daravel_mcp)
 
 [Model Context Protocol](https://modelcontextprotocol.io) memungkinkan
@@ -40,6 +41,7 @@ dart pub add daravel_mcp          # atau: dartisan pub:add mcp
 ```
 
 ## Tool
+<!-- sha256:33da735de4a6 -->
 
 Tool adalah class dengan nama, deskripsi, rule validasi, dan handler. Rule
 yang dipakai adalah rule Daravel: rule itu menjadi `inputSchema` tool
@@ -102,6 +104,7 @@ final class SearchProducts extends McpServerTool {
   function.
 
 ### Zone request
+<!-- sha256:e1a62b2005f9 -->
 
 Handler berjalan di zone request HTTP (atau, lewat stdio, zone pesan):
 `Auth.user()`, `Gate.authorize`, `DB.transaction`, `Cache`, dan `Log`
@@ -113,6 +116,7 @@ Exception lain dicatat ke log beserta stack trace-nya, dan model membaca
 `An internal error occurred.` (pesannya juga ikut jika `APP_DEBUG=true`).
 
 ### Progres, log, dan pembatalan
+<!-- sha256:9c536ce79685 -->
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-progress -->
 ```dart
@@ -162,6 +166,7 @@ sampai ke isolate lain dari isolate yang menjalankan tool, pembatalan itu
 lewat session store dan terlihat dalam `MCP_STREAM_POLL`.
 
 ## Resource, template, dan prompt
+<!-- sha256:74cb6b004aae -->
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-resources -->
 ```dart
@@ -245,6 +250,7 @@ Argumen sebuah prompt adalah key tingkat atas dari rule-nya (wajib jika
 rule-nya `required`), dijelaskan oleh `argumentDescriptions`.
 
 ## Melayani
+<!-- sha256:c2acc1900f19 -->
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-server -->
 ```dart
@@ -308,6 +314,7 @@ lebih lama, karena spesifikasinya menghapus batch di 2025-06-18, dan berisi
 paling banyak `MCP_MAX_BATCH` pesan.
 
 ### Pesan ke session
+<!-- sha256:141fd39b4f11 -->
 
 `Mcp.notify(server, sessionId, method, params: ...)` mengantrekan notifikasi
 untuk stream `GET` session itu dari mana saja (job di queue, listener),
@@ -318,6 +325,7 @@ menggantikan stream lama, sehingga tidak ada pesan yang terkirim dua kali,
 dan stream berakhir saat server melakukan drain.
 
 ### stdio
+<!-- sha256:65ef6230f6fb -->
 
 Dengan `mcpAppCommands` di `bootstrap/commands.dart`,
 `dartisan mcp:app [name]` melayani salah satu server yang diberikan ke
@@ -334,6 +342,7 @@ stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut.
 ```
 
 ## Keamanan
+<!-- sha256:4ff3ef9e6927 -->
 
 - **Origin.** Request browser yang `Origin`-nya bukan origin `APP_URL`,
   tidak ada di `MCP_ALLOWED_ORIGINS` (`*` untuk semua), dan bukan
@@ -355,6 +364,7 @@ dengan `Limit` per user); session juga dihitung ke jumlah entri cache store
 (`CACHE_PROCESS_MAX_ENTRIES`).
 
 ## Testing
+<!-- sha256:8048ee40cbf5 -->
 
 `McpTestClient` (`package:daravel_mcp/testing.dart`) berbicara Streamable
 HTTP lewat `TestClient`, sehingga test yang sama berjalan di dalam proses

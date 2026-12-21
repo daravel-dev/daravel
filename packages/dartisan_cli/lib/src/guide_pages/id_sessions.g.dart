@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/sessions.md`.
-const String pageIdSessions =
-    r'''<!-- source: sessions.md sha256:be2b7da773dd -->
-# Session, cookie, dan CSRF
+const String pageIdSessions = r'''# Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
 session dibawa dalam cookie terenkripsi, atributnya disimpan di file atau di

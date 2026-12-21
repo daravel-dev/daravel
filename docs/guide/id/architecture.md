@@ -1,10 +1,12 @@
-<!-- source: architecture.md sha256:4437b5688d16 -->
+<!-- source: architecture.md -->
+<!-- sha256:2b1b60f1405d -->
 # Arsitektur
 
 Daravel mempertahankan konsep Laravel dan mengubah mekanisme yang tidak bisa
 dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
 
 ## Siklus hidup request
+<!-- sha256:e40a5514850e -->
 
 1. `bin/server` membangun aplikasi dari `createApp()` di
    `bootstrap/app.dart` dan mem-boot-nya: environment, konfigurasi bertipe
@@ -21,6 +23,7 @@ dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
 Laravel, dan exception dirender sebagai body error JSON dari Laravel.
 
 ## Service container
+<!-- sha256:7d062421144e -->
 
 `Container` mengikat service sebagai singleton, scoped (satu per request,
 job, atau command), atau factory transient. Service provider punya dua fase
@@ -82,6 +85,7 @@ request, sehingga request yang berjalan bersamaan tidak pernah melihat
 instance milik yang lain.
 
 ## Zone sebagai pengganti state global
+<!-- sha256:e6f492dd5121 -->
 
 Request PHP dimulai dari proses yang kosong; server Dart menangani banyak
 request sekaligus dalam satu proses. Daravel memberi setiap request, job di
@@ -97,6 +101,7 @@ di zone, pemanggilan bersarang menjadi savepoint, dan job di queue atau
 event `dispatchAfterCommit` menunggu commit terluar.
 
 ## Tanpa reflection, registry eksplisit
+<!-- sha256:ea8f2f80f308 -->
 
 Biner AOT tidak punya `dart:mirrors`, dan compiler membuang kode yang tidak
 di-import siapa pun. Apa yang ditemukan Laravel dengan memindai folder
@@ -106,6 +111,7 @@ menjadi list eksplisit di `bootstrap/`: `migrations.dart`, `seeders.dart`,
 tertinggal dari registry.
 
 ## Import
+<!-- sha256:284b87ca2f3e -->
 
 `package:daravel/daravel.dart` mengekspor seluruh framework. File yang hanya
 membutuhkan satu area, atau yang namanya sendiri bertabrakan dengan nama di
@@ -120,6 +126,7 @@ dengan barrel, sehingga `hide` pada import penuh juga bisa dipakai:
 `import 'package:daravel/daravel.dart' hide JwtException;`.
 
 ## Konkurensi
+<!-- sha256:96b22be8b8a1 -->
 
 Dengan `APP_ISOLATES=N` (atau `serve --isolates=N`), supervisor menjalankan
 N worker isolate yang berbagi satu port. Supervisor menunggu setiap worker
@@ -150,6 +157,7 @@ juga replika, dan server menolak menjalankannya sampai ketiganya dipakai
 bersama (lihat [Deployment](deployment.md#beberapa-proses)).
 
 ## Waktu
+<!-- sha256:faf8f86763d1 -->
 
 Waktu domain (timestamp, kedaluwarsa token dan cache, jadwal, signed URL)
 membaca `Clock.now()`, sehingga test bisa membekukan atau menggesernya

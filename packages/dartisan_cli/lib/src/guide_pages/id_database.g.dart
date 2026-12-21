@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/database.md`.
-const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:36555da6780a -->
-# Database
+const String pageIdDatabase = r"""# Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
 MySQL (`mysql`), atau MariaDB (`mariadb`). MySQL dan MariaDB berasal dari
@@ -1457,6 +1455,22 @@ Path hanya berisi key dan indeks biasa (`items[0]->id`); selain itu adalah error
 sama seperti kolom yang tidak valid. Update mempertahankan key lain dan tipe JSON
 nilainya, juga pada kolom `NULL`. Path bersarang butuh induknya di PostgreSQL dan
 MySQL, sama seperti Laravel; SQLite membuatnya.
+
+Satu kolom utuh menerima `Map` sebagai JSON di semua driver, pada `insert`,
+`update`, `upsert`, dan binding, sehingga baris yang sama menyimpan hal yang
+sama di SQLite saat test dan di MySQL saat production:
+
+```dart
+await DB.table('widgets').insert({'name': 'a', 'meta': {'k': 1}});
+```
+
+`List` menjadi array JSON di SQLite, MySQL, dan MariaDB. PostgreSQL punya
+kolom array, sehingga `List` di sana menjadi array: untuk kolom JSON berikan
+`jsonEncode(list)` atau model dengan `Cast.json`. Byte dimasukkan sebagai
+`Uint8List` di semua driver. Query builder Laravel tidak mem-binding
+keduanya (PDO tidak menerima array), sehingga kode Laravel memberikan
+`json_encode(...)` atau memakai cast; keduanya menyimpan hal yang sama di
+sini.
 
 ## Kolom biner
 

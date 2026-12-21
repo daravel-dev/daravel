@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/configuration.md`.
-const String pageIdConfiguration =
-    r'''<!-- source: configuration.md sha256:eea3c89c565d -->
-# Konfigurasi
+const String pageIdConfiguration = r'''# Konfigurasi
 
 ## File environment
 
