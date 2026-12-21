@@ -1,4 +1,5 @@
-<!-- source: upgrading.md sha256:09166d7afa19 -->
+<!-- source: upgrading.md -->
+<!-- sha256:6273deea9f17 -->
 # Upgrade ke 1.29
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.28.x dan akan pindah
@@ -20,6 +21,7 @@ masih di 1.27 mengerjakan [Upgrade ke 1.28](#upgrade-ke-128) di bawah
 lebih dulu.
 
 ## Sebelum deploy
+<!-- sha256:132bf1e3eaac -->
 
 Perubahan perilaku default berikut sampai ke server produksi, atau ke
 test-nya, tanpa perubahan pada kode Anda. Periksa masing-masing sebelum
@@ -64,8 +66,10 @@ deploy pertama; nomornya merujuk ke butir daftar periksa di bawah.
   ([Yang juga perlu diketahui](#yang-juga-perlu-diketahui)).
 
 ## Daftar periksa
+<!-- sha256:0dad67f14b6b -->
 
 ### 1. Server produksi wajib punya `APP_KEY`
+<!-- sha256:df99e0a6517a -->
 
 Yang terdampak: server yang berjalan dengan `APP_ENV=production`, yang juga
 menjadi default bila `APP_ENV` tidak di-set, dan yang `APP_KEY`-nya kosong
@@ -89,6 +93,7 @@ dulu dienkripsinya. Signed URL melewati key itu di sana, dan setiap boot
 menulis peringatan untuk entri itu sampai Anda menghapusnya.
 
 ### 2. Secret JWT HS256: tidak boleh placeholder byte nol
+<!-- sha256:05fb1e29fe2e -->
 
 Yang terdampak: aplikasi dengan guard JWT HS256 yang secret-nya
 (`JWT_SECRET`, atau `APP_KEY` bila itu tidak ada) seluruhnya byte nol, atau
@@ -111,6 +116,7 @@ itu setiap JWT yang ditandatangani sebelumnya ditolak, seperti di 1.28.
 Lihat [Merotasi secret HS256](auth.md#merotasi-secret-hs256).
 
 ### 3. Load shedding aktif di produksi
+<!-- sha256:43acc6274ee8 -->
 
 Yang terdampak: server produksi yang tidak men-set `HTTP_MAX_QUEUE_DELAY`.
 Server itu sekarang menjawab `503` dengan `Retry-After: 1` selama event
@@ -135,6 +141,7 @@ set `500ms`, atau hapus barisnya untuk mendapat nilai default.
 [Load shedding](deployment.md#load-shedding).
 
 ### 4. Group `web` dan `api` berjalan di route file-nya
+<!-- sha256:c9a08f98df5b -->
 
 `withRouting(web:)` sekarang memutuskan apakah route web menjalankan group
 middleware `web`, bila aplikasi sudah mendaftarkannya, seperti yang
@@ -239,6 +246,7 @@ route web yang boot tanpa `testEnv()` atau `bootTestApp` dan tanpa tabel
 `CreateSessionsTable`.
 
 ### 5. `SESSION_SECURE_COOKIE` dengan `APP_URL` `https`
+<!-- sha256:330b55530f64 -->
 
 Yang terdampak: aplikasi dengan `withSession()` dan `APP_URL` `https` yang
 `SESSION_SECURE_COOKIE`-nya bukan `true`; `dartisan install session`
@@ -248,6 +256,7 @@ dijalankan deployment sebagai gerbang, keluar dengan kode 1 karenanya. Set
 `SESSION_SECURE_COOKIE=true` sebelum upgrade.
 
 ### 6. `Config.get('app')` memuat key aplikasi
+<!-- sha256:e8c8d69dae39 -->
 
 `Config.get('app.key')`, `Config.get('app.previous_keys')`,
 `Config.get('app')`, dan `AppConfig.toMap()` sekarang memuat key aplikasi
@@ -260,6 +269,7 @@ sekarang mendapat key yang sebenarnya, jadi apa yang dulu dihitungnya
 dengan fallback, misalnya sebuah HMAC, sekarang hasilnya berbeda.
 
 ### 7. Signed URL selama rolling deploy
+<!-- sha256:7d239bb26f37 -->
 
 `signature` dari signed URL baru berbeda dengan yang dihitung 1.28 untuk
 URL yang sama. URL yang ditandatangani 1.28 tetap terverifikasi di 1.29,
@@ -276,6 +286,7 @@ key lama di `APP_PREVIOUS_KEYS`, yang juga membuat `Crypt` berhenti
 mendekripsi dengan key itu. Lihat [Signed URL](routing.md#signed-url).
 
 ### 8. Request dengan dua cara framing dijawab `400`
+<!-- sha256:d7abca9e99fa -->
 
 Client yang mengirim `Transfer-Encoding: chunked` bersama `Content-Length`,
 atau menyebut `chunked` dua kali, sekarang mendapat `400` dan koneksinya
@@ -283,6 +294,7 @@ ditutup; dulu request-nya dilayani. Request dengan satu cara framing
 dilayani seperti sebelumnya.
 
 ### 9. MySQL dan MariaDB
+<!-- sha256:d69bd49c9e78 -->
 
 `daravel_mysql` tidak lagi bergantung pada `mysql_dart`: client wire
 protocol-nya, mysql_dart 4.0.1, disertakan (vendored) di dalam paket,
@@ -318,6 +330,7 @@ Dua perubahan lain di database ini:
   ([Statement timeout](database.md#statement-timeout-di-mysql-dan-mariadb)).
 
 ### 10. Tanggal yang dibaca dari teks
+<!-- sha256:73e75f414011 -->
 
 Ada dua perubahan. Yang pertama untuk server yang zona waktunya (`TZ`, atau
 zona sistem bila `TZ` tidak di-set) bukan UTC; yang kedua berlaku di setiap
@@ -340,6 +353,7 @@ begitu), seperti `attributesToArray` di Laravel tidak memanggil
 mendeklarasikan accessor untuk kolom tersebut.
 
 ### 11. SQLite: migration yang membangun ulang tabel yang dirujuk
+<!-- sha256:6b30b27c983c -->
 
 Di SQLite, pembangunan ulang tabel di dalam transaksi (setiap migration
 berjalan di dalam transaksi secara default) sekarang gagal dengan
@@ -354,6 +368,7 @@ baris anaknya lebih dulu, atau tulis test itu dengan `test` dan
 `migrateFresh()`.
 
 ### 12. `whereLike` dan huruf di luar ASCII
+<!-- sha256:5b914bbb8db5 -->
 
 - Di SQLite, `whereLike(column, pattern)` default, yang case-insensitive,
   sekarang menulis `column LIKE ?`, seperti `SQLiteGrammar` di Laravel.
@@ -370,6 +385,7 @@ baris anaknya lebih dulu, atau tulis test itu dengan `test` dan
   baris.
 
 ### 13. Upload: CSV menjadi `text/csv`
+<!-- sha256:5396e093ffe5 -->
 
 Upload teks yang merupakan CSV menurut uji libmagic (kebanyakan file
 berpemisah koma dengan tiga kolom dan baris atau lebih) sekarang `text/csv`
@@ -382,6 +398,7 @@ mark sekarang terbaca sebagai `text/plain`; dulu
 `application/octet-stream` ([Upload file](validation.md#upload-file)).
 
 ### 14. `daravel_medialibrary`: konversi bergiliran
+<!-- sha256:00a750b5af34 -->
 
 - Bila 64 giliran sudah menunggu di satu isolate, upload yang konversinya
   harus dibuat saat file ditambahkan membuat `toMediaCollection` melempar
@@ -411,6 +428,7 @@ mark sekarang terbaca sebagai `text/plain`; dulu
 Lihat [Konversi](medialibrary.md#konversi).
 
 ### 15. Test memilih database lewat `DB_CONNECTION`
+<!-- sha256:d3ab64a105aa -->
 
 Test yang `env`-nya (pada `bootTestApp` atau `testEnv`) men-set
 `DB_CONNECTION` ke `mysql`, `mariadb`, atau `pgsql` bersama `DB_DATABASE`
@@ -429,6 +447,7 @@ atau MariaDB yang dikonfigurasi dengan database `:memory:` sekarang
 melempar `ConfigException` saat dibuka.
 
 ### 16. Nama publik baru bisa bentrok dengan nama Anda
+<!-- sha256:dc0568d0ac8e -->
 
 1.29 menambah nama publik ke `package:daravel` dan paket lainnya. Di antara
 nama top-level-nya ada `MaintenanceModeDriver`, `FileBasedMaintenanceMode`,
@@ -467,6 +486,7 @@ Changelog mencantumkan setiap nama baru di bawah "Upgrading can change what
 an application sees" ([Versioning](releases.md#versioning)).
 
 ## Yang juga perlu diketahui
+<!-- sha256:990e73032ca2 -->
 
 - `dartisan down` dan `up` sekarang mem-boot aplikasi, jadi aplikasi yang
   tidak bisa boot tidak lagi bisa diturunkan atau dinaikkan dengan
@@ -564,6 +584,7 @@ an application sees" ([Versioning](releases.md#versioning)).
   ([Konkurensi handler](deployment.md#konkurensi-handler)).
 
 ## Upgrade ke 1.28
+<!-- sha256:4a61c10f62da -->
 
 Bagian ini untuk aplikasi yang berjalan di Daravel 1.27.x, baik yang
 berhenti di 1.28 maupun yang lanjut ke 1.29. Isinya perubahan di 1.28 yang
@@ -573,6 +594,7 @@ masing-masing. Baca butir 1 dan 2 bagian ini sebelum menjalankan
 `dartisan upgrade`, karena keduanya perlu ditangani lebih dulu.
 
 ### 1. Dart 3.14 atau lebih baru
+<!-- sha256:260d60bcf44b -->
 
 Setiap paket 1.28 mensyaratkan Dart SDK `^3.14.0`, yang dibawa Flutter 3.50
 atau lebih baru; 1.27 mensyaratkan `^3.13.0`. Pada SDK yang lebih lama,
@@ -584,6 +606,7 @@ Upgrade SDK lebih dulu, beserta semua tempat yang mengunci versinya:
 semula.
 
 ### 2. MySQL dan MariaDB: koneksi memakai UTC
+<!-- sha256:362e4d79bc05 -->
 
 Yang terdampak: aplikasi di MySQL atau MariaDB yang server database-nya
 berada di zona waktu selain UTC, dan yang tidak men-set `DB_TIMEZONE` (zona
@@ -600,6 +623,7 @@ perbaiki baris yang sudah tersimpan seperti dijelaskan di
 sudah di-set, atau server berada di UTC, tidak ada yang berubah.
 
 ### 3. Pengaturan TLS database diperiksa
+<!-- sha256:a7495a232b74 -->
 
 `DB_SSLMODE` mengatur TLS antara aplikasi dan server database, dan
 `DB_SSLROOTCERT` menunjuk file CA yang menandatangani sertifikat server.
@@ -649,6 +673,7 @@ Tabel di [TLS ke server database](database.md#tls-ke-server-database)
 memuat setiap mode.
 
 ### 4. Satu statement per `DB.statement`
+<!-- sha256:22c44accf77c -->
 
 Di SQLite, MySQL, dan MariaDB, `DB.statement` dan `DB.insertGetId` tanpa
 binding dulu menjalankan setiap statement di dalam SQL-nya, begitu juga
@@ -665,6 +690,7 @@ statement kedua. Lihat
 [Satu statement per panggilan, dan skrip](database.md#satu-statement-per-panggilan-dan-skrip).
 
 ### 5. Dashboard tertutup di luar `APP_ENV=local`
+<!-- sha256:9b9fe284aac0 -->
 
 Pulse (`daravel_pulse`) dan log viewer (`daravel_log_viewer`) menjawab `403`
 di setiap environment selain `local`, termasuk `testing`, sampai sebuah gate
@@ -688,6 +714,7 @@ melihat" untuk [Pulse](pulse.md#siapa-yang-boleh-melihat) dan
 [log viewer](log-viewer.md#siapa-yang-boleh-melihat).
 
 ### 6. JWT tanpa `exp` ditolak
+<!-- sha256:4785586d07f2 -->
 
 Guard JWT sekarang mewajibkan klaim `exp` (waktu kedaluwarsa): token
 bertanda tangan tanpa klaim itu, yang diterima 1.27 dan tidak pernah
@@ -703,6 +730,7 @@ koma, dan bernilai `exp` bila tidak di-set. `exp`, `nbf`, atau
 [JWT](auth.md#jwt).
 
 ### 7. Body JSON dan form di atas 1 MiB
+<!-- sha256:b5668eeb705e -->
 
 Yang terdampak: aplikasi tanpa `BodyLimitsMiddleware` di middleware
 global-nya; proyek yang dibuat `dartisan new` memilikinya dan sudah memakai
@@ -718,6 +746,7 @@ sebagai input kosong, sehingga rule `required` menjawab `422`;
 `HTTP_JSON_MAX_DEPTH` mengatur kedalaman itu.
 
 ### 8. Nama publik baru bisa bentrok dengan nama Anda
+<!-- sha256:96029bc5853d -->
 
 1.28 menambah banyak nama publik ke `package:daravel` dan paket lainnya,
 di antaranya `Field`, `Patch`, `Channels`, `Ability`, dan `Mw`. File yang
@@ -731,6 +760,7 @@ tidak bentrok. Changelog mencantumkan setiap nama baru di bawah "Upgrading
 can change what an application sees" ([Versioning](releases.md#versioning)).
 
 ### 9. Gambar besar tidak mendapat konversi
+<!-- sha256:ac075c2d727d -->
 
 Yang terdampak: aplikasi yang mengonversi gambar dengan
 `daravel_medialibrary`. Gambar tidak lagi dikonversi bila header-nya
@@ -753,6 +783,7 @@ milik framework, yang dipakai bersama dengan task aplikasi.
 `daravel_medialibrary` membutuhkan `image` 4.13.1 atau lebih baru.
 
 ### Yang juga perlu diketahui untuk 1.28
+<!-- sha256:48b491f54e3e -->
 
 - Boot juga berhenti (`ConfigException`) bila `METRICS_TOKEN` di-set tetapi
   kosong, bila `BCRYPT_ROUNDS` di luar 4 sampai 31, dan bila sebuah guard

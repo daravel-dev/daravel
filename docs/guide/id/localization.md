@@ -1,4 +1,5 @@
-<!-- source: localization.md sha256:95650970f184 -->
+<!-- source: localization.md -->
+<!-- sha256:277de4bbd9e8 -->
 # Lokalisasi
 
 Terjemahan bekerja seperti di Laravel: baris ber-key dengan locale fallback,
@@ -7,6 +8,7 @@ baris plural, dengan locale aktif disimpan per request, sehingga request
 yang berjalan bersamaan dalam bahasa berbeda tidak pernah saling melihat.
 
 ## Baris
+<!-- sha256:874561a3cc81 -->
 
 Baris ber-key (`lang/<locale>/*.php` dari Laravel) didaftarkan di
 `bootstrap/app.dart`; map bersarang menjadi key bertitik:
@@ -39,6 +41,7 @@ Sertakan direktori `lang/` di direktori tempat server dijalankan, di samping
 `.env`.
 
 ## Menerjemahkan
+<!-- sha256:360bf43b1f6a -->
 
 <!-- include: packages/daravel/test/docs/foundation_examples_test.dart#localization-trans -->
 ```dart
@@ -68,6 +71,7 @@ Baris ber-key jatuh ke `APP_FALLBACK_LOCALE` (default `en`); baris JSON
 tidak, seperti di Laravel.
 
 ## Locale saat ini
+<!-- sha256:7ed93eb66000 -->
 
 `APP_LOCALE` adalah locale aplikasi. `App.setLocale('id')` mengubahnya untuk
 sisa request, job, atau command yang sedang berjalan, dan `App.locale`
@@ -91,6 +95,7 @@ menggantikan pesan bawaan untuk locale itu, dan
 ([Validasi](validation.md#nama-field-dalam-pesan)).
 
 ## Padanan Laravel
+<!-- sha256:9642a1dd9053 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

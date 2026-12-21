@@ -1,4 +1,5 @@
-<!-- source: responses.md sha256:260d8e6d94cf -->
+<!-- source: responses.md -->
+<!-- sha256:685a3c632b99 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -15,6 +16,7 @@ dan map kosong menjadi `[]` (array PHP kosong). Objek yang harus tetap
 atau menandatangani body yang dulu dikirim endpoint Laravel.
 
 ## Cookie
+<!-- sha256:1ad4a64d69ce -->
 
 ```dart
 final theme = request.cookie('theme', 'light');
@@ -33,6 +35,7 @@ sehingga cookie yang dienkripsi Laravel terbaca sebagai payload
 terenkripsinya.
 
 ## API resource
+<!-- sha256:545843ba1346 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#resource -->
 ```dart
@@ -68,6 +71,7 @@ final class PostResource extends JsonResource<Post> {
   `withMeta(request)` (`with()` dari Laravel) tersedia.
 
 ### JSON:API
+<!-- sha256:7d9503d815fc -->
 
 `JsonApiResource` menulis bentuk JSON:API v1.1 yang sama dengan Laravel 13, dengan
 content type `application/vnd.api+json`.
@@ -115,6 +119,7 @@ dan `JsonApiResource.configure(version: '1.1')` menambahkan `jsonapi`.
 `maxRelationshipDepth` membatasi kedalaman `include`, default 5.
 
 ### JSON Schema
+<!-- sha256:03cd401a265c -->
 
 `JsonSchema` membangun dokumen schema, seperti `Illuminate\JsonSchema` di Laravel.
 
@@ -132,6 +137,7 @@ schema.toArray();
 `enumValues`.
 
 ## HTML
+<!-- sha256:96354170e966 -->
 
 `package:daravel/html.dart` membangun halaman dari fungsi Dart, bukan dari
 template Blade. Teks dan nilai atribut selalu di-escape; markup yang harus
@@ -182,6 +188,7 @@ di-escape, yang dibaca halaman dengan
 `JSON.parse(document.getElementById('props').textContent)`.
 
 ### Layout dan komponen
+<!-- sha256:b64dc6f8e672 -->
 
 `@extends`/`@yield` dan komponen `<x-card>` dengan slot dari Blade cukup
 ditulis sebagai fungsi biasa: layout menerima satu parameter untuk setiap
@@ -238,6 +245,7 @@ Sebuah halaman lalu cukup ditulis
 `document(bodyAttributes: {...})` mengatur atribut `<body>`.
 
 ### htmx
+<!-- sha256:1eb85eecadaf -->
 
 Request htmx mengirim `HX-Request: true`, dan `package:daravel/html.dart`
 membacanya sebagai `request.isHtmx` (beserta `isHtmxBoosted`, `htmxTarget`,
@@ -316,6 +324,7 @@ void webRoutes(Router router) {
   `<body hx-headers='{"X-CSRF-TOKEN": "..."}'>`.
 
 ## Caching dan kompresi
+<!-- sha256:fe6d58eb48f2 -->
 
 Middleware `cache.headers` dari Laravel memasang `Cache-Control`, `ETag`,
 dan `Last-Modified` pada respons `GET`/`HEAD` yang sukses, dan menjawab
@@ -354,6 +363,7 @@ middleware ini.
 ```
 
 ## Streaming array JSON besar
+<!-- sha256:4652f5e915bb -->
 
 `Response.streamJson` adalah `response()->streamJson()` dari Laravel: item
 sebuah stream dikirim sebagai satu array JSON, di-encode begitu tiba,
@@ -391,6 +401,7 @@ terlalu besar untuk ditahan, atau yang perlu mulai dibaca klien sebelum
 query halaman terakhir berjalan; gunakan paginasi bila memungkinkan.
 
 ## Server-sent events dan WebSocket
+<!-- sha256:143b9e453f2a -->
 
 `Response.sse` adalah `response()->eventStream()` dari Laravel: setiap item
 stream dikirim begitu dihasilkan. Nilai biasa menjadi event `update` (JSON,
@@ -546,6 +557,7 @@ utuh, jadi uji `Response.sse` yang berhingga dengannya, dan uji WebSocket
 dengan `ServerEngine` di port 0 dan `WebSocket.connect`.
 
 ### Broadcast ke semua isolate
+<!-- sha256:04bde71c1db0 -->
 
 Dengan beberapa isolate, socket seorang user dipegang salah satunya,
 sementara request yang membawa kabar untuk user itu bisa berjalan di isolate
@@ -588,6 +600,7 @@ Untuk client Laravel Echo, event dikirim melalui protokol Pusher
 ini.
 
 ### State channel
+<!-- sha256:a9dcc69500a6 -->
 
 Tampilan live (leaderboard, dashboard, sesi permainan) punya state yang
 berubah sebagian demi sebagian. Menerbitkan seluruhnya ke setiap stream
@@ -689,6 +702,7 @@ dalam satu uji beban memakan sekitar 550 KB memori per stream di proxy.
 Yang menekan jumlah byte adalah hanya mengirim yang berubah.
 
 ## File
+<!-- sha256:dee2556b5006 -->
 
 ```dart
 return Response.download('storage/report.xlsx', name: 'Report.xlsx');
@@ -715,6 +729,7 @@ bagian sebelumnya. Jangan menyusun path `Response.file` dari input pengguna; dis
 memeriksa path-nya sendiri.
 
 ### Konten yang dibuat untuk request
+<!-- sha256:ed45b058c031 -->
 
 File yang tidak pernah ada di disk, dibuat untuk request ini, diunduh tanpa
 ditulis lebih dulu:
@@ -743,6 +758,7 @@ untuk request sebagai `application/pdf`, yang ditampilkan browser
 hash-nya dicatat.
 
 ## File statis
+<!-- sha256:f2a40f791ab7 -->
 
 Laravel menyerahkan `public/` ke web server. Aplikasi Daravel adalah web server
 itu sendiri, jadi aplikasi menyajikan direktori tersebut sendiri:
@@ -791,6 +807,7 @@ menurut hash-nya, sehingga selalu disajikan sebagai immutable. Entry yang tidak
 ada di manifest melempar exception, seperti di Laravel.
 
 ## Error
+<!-- sha256:ec9f000cb31b -->
 
 Exception dirender exception handler dengan body dari Laravel. Dengan
 `APP_DEBUG=false`, tidak ada detail internal yang bocor:
@@ -821,7 +838,76 @@ e.render<MyError>((error, request) => Response.json({...}, status: 409)))`.
 Renderer boleh `async`: renderer bisa menulis baris audit atau membaca
 terjemahan sebelum menjawab.
 
+### Halaman error debug
+<!-- sha256:20d8f5b074f0 -->
+
+Dengan `APP_DEBUG=true` (tidak pernah di production: boot menolaknya
+dengan `APP_ENV=production`), exception yang bukan exception HTTP
+mendapat halaman error, seperti Ignition di Laravel. Browser (`Accept:
+text/html`, bukan request JSON) melihat:
+
+- exception dan pesannya, serta frame stack trace, frame aplikasi
+  dipisahkan dari frame framework, masing-masing dengan 15 baris source di
+  sekitar barisnya (frame aplikasi pertama terbuka);
+- request: method, URL, header, dan route (nama, path, action,
+  parameter); `authorization`, `cookie`, `x-api-key`, dan setiap nama
+  sensitif lain ditampilkan sebagai `***`, begitu pula nilai sensitif di
+  query string dan parameter route yang namanya seperti rahasia
+  (`{token}`): di path dan URL, segmen atau nilai query yang sama dengan
+  rahasia itu disamarkan seluruhnya, dan sebagian segmen hanya bila
+  rahasianya 6 karakter atau lebih, agar rahasia pendek tidak menutupi
+  id, port, atau `api`;
+- query yang dijalankan request (100 pertama), beserta tipe dan ukuran
+  setiap binding (`string(12)`, `int`), tidak pernah nilainya, karena
+  password atau token bisa menjadi salah satunya; serta waktu dan
+  koneksinya;
+- aplikasi: `APP_NAME`, `APP_ENV`, versi Daravel, Dart, dan sistem (tanpa
+  setelan lain dan tanpa nilai environment);
+- solusi (lihat di bawah);
+- **Copy as Markdown**: laporan yang sama dalam Markdown, untuk issue atau
+  asisten.
+
+Client JSON tetap mendapat key yang sudah ada (`message` tetap `Server
+Error`, dengan `exception`, `error`, dan `trace`) dan juga mendapat `file`
+dan `line` (dari frame aplikasi pertama) serta `frames`, masing-masing
+berupa lokasi (`file`, `line`, `column`, `member`, `application`) tanpa
+source-nya. Source, request, query, dan solusi hanya ada di halaman,
+seperti di Laravel, karena body JSON sering berakhir di log klien API;
+tidak ada yang dibaca untuknya. Error HTTP (404,
+403, 422, ...) tetap memakai response-nya sendiri. Halaman paling besar
+256 KiB: laporan yang lebih besar dipangkas. Halaman dikirim dengan
+`cache-control: no-store` dan Content-Security-Policy yang hanya
+menjalankan script miliknya sendiri (disebut lewat hash-nya) serta tidak
+mengizinkan `<base>`, pengiriman form, atau framing; tautan `docs` sebuah
+solusi hanya menjadi tautan bila `http:` atau `https:`. Executable hasil kompilasi
+(`dart compile exe`) biasanya tidak punya source untuk dibaca, jadi
+frame-nya tampil tanpa excerpt.
+
+Solusi adalah perbaikan yang ditampilkan di halaman: exception bisa
+menyebut solusinya sendiri (`implements ProvidesSolution`), provider yang
+didaftarkan untuk suatu tipe menambah solusi lain, dan dua solusi sudah
+bawaan, untuk binding container yang tidak ada (tempat mendaftarkannya)
+dan tabel yang tidak ada (`dartisan migrate`):
+
+```dart
+.withExceptions((e) => e.solution<PaymentDeclined>(
+  (error, request) => [
+    Solution(
+      'Use a test card',
+      description: 'The sandbox declines real card numbers.',
+      docs: Uri.parse('https://example.com/testing-cards'),
+    ),
+  ],
+))
+```
+
+`e.sourceLocator` membaca source (`PackageSourceLocator`, file dan package
+dari program yang berjalan). Tanpa `APP_DEBUG` semua ini tidak dibuat:
+body-nya `{"message": "Server Error"}`, tidak ada source yang dibaca, dan
+tidak ada query yang disimpan.
+
 ## Padanan Laravel
+<!-- sha256:6e14ad417c97 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

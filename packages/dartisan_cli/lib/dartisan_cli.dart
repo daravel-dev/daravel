@@ -115,6 +115,9 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     Nudges Function(Console console)? nudges,
     this._environment,
   }) : _createApp = createApp,
+       _commandFactories = List.unmodifiable(commands),
+       _console = console,
+       _nudges = nudges,
        super('dartisan', 'Daravel command-line interface.') {
     if (_environment case final given?) {
       giveRunnerEnvironment(this, given);
@@ -167,6 +170,7 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     addCommand(ScheduleRunCommand(createApp, this));
     addCommand(ScheduleWorkCommand(createApp, this));
     addCommand(ScheduleClearCacheCommand(createApp));
+    addCommand(ScheduleInterruptCommand(createApp));
     addCommand(ScheduleListCommand(createApp));
     addCommand(MakeJobCommand());
     addCommand(MakeModelCommand());
@@ -213,6 +217,26 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
       project.add(command.name);
     }
     setUpConsole(console: console, project: project, nudges: nudges);
+    _built = true;
+  }
+
+  /// Whether the constructor registered its commands; the ones added after
+  /// it ([addCommand]) cannot be built again for [runNamed].
+  bool _built = false;
+  final Set<String> _addedLater = <String>{};
+
+  /// The last [runNamed] call of each command added after construction,
+  /// by its name (a call by an alias included).
+  final Map<String, Future<void>> _sharedRuns = <String, Future<void>>{};
+
+  @override
+  void addCommand(Command<int> command) {
+    super.addCommand(command);
+    if (_built) {
+      _addedLater
+        ..add(command.name)
+        ..addAll(command.aliases);
+    }
   }
 
   @override
@@ -233,6 +257,9 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
 
   final AppFactory _createApp;
   final Map<String, String>? _environment;
+  final List<CommandFactory> _commandFactories;
+  final Console? _console;
+  final Nudges Function(Console console)? _nudges;
 
   /// Started by `run_command`: why this command is refused under the
   /// configuration this process boots, or null. Only a command the server
@@ -267,16 +294,56 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   /// left open, or a backslash at the end, throws an [ArgumentError], which
   /// fails that task.
   ///
+  /// Each call runs on a runner of its own, with commands of their own
+  /// (the built-in ones and those of the factories this runner was built
+  /// with): `package:args` keeps the parsed arguments on the command, so
+  /// two scheduled runs of one command at once (sub-minute tasks, or a slow
+  /// run and the next minute's) would otherwise read each other's. A
+  /// command added to this runner after it was built ([addCommand]) has no
+  /// factory to build it again: it runs on this runner, one call after the
+  /// other (a call waits for the one before it to end). Give it as a
+  /// factory (`commands:`) for its scheduled runs to overlap.
+  ///
+  /// The runs share the process's standard output and error, and what the
+  /// application factory's closures keep: two at once interleave their
+  /// output (a heading of one between the lines of the other).
+  ///
   /// The command runs in this process: one that traps the stop signals
   /// (`DaravelCommand.withApp`) returns 1 when its drain is cut, instead of
   /// ending the process.
   Future<int> runNamed(String command, List<String> args) => runZoned(() async {
-    if (!command.contains(_blank)) {
-      return await run(<String>[command, ...args]) ?? 1;
+    final argv = command.contains(_blank)
+        ? <String>[..._splitCommandLine(command), ...args]
+        : <String>[command, ...args];
+    if (argv.isNotEmpty && _addedLater.contains(argv.first)) {
+      // By the command, not the word: its name and its aliases share turns.
+      return _runShared(commands[argv.first]?.name ?? argv.first, argv);
     }
-    final words = _splitCommandLine(command);
-    return await run(<String>[...words, ...args]) ?? 1;
+    final runner = DartisanRunner(
+      _createApp,
+      commands: _commandFactories,
+      console: _console,
+      nudges: _nudges,
+      environment: _environment,
+    );
+    return await runner.run(argv) ?? 1;
   }, zoneValues: {_inProcess: true});
+
+  /// Runs [argv] on this runner once the last call of [name] ended.
+  Future<int> _runShared(String name, List<String> argv) {
+    final previous = _sharedRuns[name] ?? Future<void>.value();
+    final result = previous.then((_) async => await run(argv) ?? 1);
+    final ended = result.then<void>((_) {}, onError: (Object _) {});
+    _sharedRuns[name] = ended;
+    unawaited(
+      ended.whenComplete(() {
+        if (identical(_sharedRuns[name], ended)) {
+          _sharedRuns.remove(name);
+        }
+      }),
+    );
+    return result;
+  }
 
   static final RegExp _blank = RegExp(r'[ \t\n]');
 

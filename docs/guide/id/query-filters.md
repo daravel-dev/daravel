@@ -1,4 +1,5 @@
-<!-- source: query-filters.md sha256:a3a403e31ec6 -->
+<!-- source: query-filters.md -->
+<!-- sha256:88b069105176 -->
 # Query filter
 
 `daravel_teorion` mengubah query string sebuah listing menjadi filter, eager
@@ -62,6 +63,7 @@ mengembalikan query, untuk dilanjutkan dengan `.where(...)`, `.get()`, atau
 `.first()`.
 
 ## Request
+<!-- sha256:75b8b219fae3 -->
 
 | Parameter | Contoh | Efek |
 | :-- | :-- | :-- |
@@ -113,6 +115,7 @@ Map<String, List<String>> get allowedWithColumns => {
 ```
 
 ## Filter
+<!-- sha256:49dd7005eca3 -->
 
 | Filter | SQL |
 | :-- | :-- |
@@ -137,6 +140,7 @@ Masing-masing menerima `.alias('q')`, `.withDefault(value)`, dan
 keyword Dart.
 
 ### Scope dan sort di model
+<!-- sha256:de32b57bf392 -->
 
 Agar query listing tetap berada di model, sebagai scope Laravel yang
 menerima argumennya, petakan parameter URL ke scope tersebut:
@@ -176,6 +180,7 @@ perilaku laravel-teorion dan meneruskan request. Scope yang tidak
 didefinisikan model dilewati, kecuali `TEORION_STRICT` menolaknya.
 
 ## Validasi, dokumentasi, dan audit
+<!-- sha256:bc6e5bd5d7e4 -->
 
 `PostQueryFilter().validationRules` memberi form request aturan untuk
 parameter listing dan setiap filter (`HasQueryFilterRules` dari
@@ -190,6 +195,7 @@ dan user; `TEORION_AUDIT_LOG` juga mencatatnya ke log, dan
 sama.
 
 ## Perbedaan dengan laravel-teorion
+<!-- sha256:ca0725dc54a9 -->
 
 - `order_null_bottoms[]` hanya menerima kolom sort yang diizinkan, dengan
   quoting; laravel-teorion menulis nilainya ke SQL apa adanya.
@@ -202,6 +208,7 @@ sama.
 - Penolakan berupa 400, bukan 500.
 
 ## Padanan Laravel
+<!-- sha256:49cb01c92479 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

@@ -40,6 +40,7 @@ import '../storage/storage.dart';
 import '../events/events.dart';
 import '../http/client.dart';
 import '../http/exception_handler.dart';
+import '../http/error_report.dart';
 import '../http/handler_concurrency.dart';
 import '../http/headers.dart';
 import '../http/middleware/body_limits.dart';
@@ -309,6 +310,8 @@ final class Application {
     'SERVER_EMBED_WORKERS': RegExp(
       r'^([a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*)?$',
     ),
+    // Queue names, `,`, `;` and `*N`, as EmbeddedQueueWorkers writes them.
+    EmbeddedQueueWorkers.variable: RegExp(r'^[^\x00-\x1f\x7f]{0,4096}$'),
     'HTTP_MAX_IN_FLIGHT': RegExp(r'^[0-9]{1,18}$'),
     'HTTP_MAX_QUEUE_DELAY': RegExp(r'^[0-9]{1,18}ms$'),
     'HTTP_MAX_CONCURRENCY': RegExp(
@@ -772,38 +775,44 @@ final class Application {
       ..instance<ExceptionHandler>(exceptions)
       ..singleton<DatabaseManager>((c) {
         final dispatcher = c.make<EventDispatcher>();
-        return DatabaseManager(
-          c.make<ConfigRepository>().section<DatabaseConfig>(),
-          logger: c.make<Logger>(),
-          drivers: _builder._databaseDrivers,
-        )..listenTransactions((event) {
-          // `database` may not import `events`, so this is where they meet.
-          final Future<void> sent = switch (event) {
-            DbTransactionBeginning() => dispatcher.dispatch(
-              TransactionBeginning(
-                event.connectionName,
-                depth: event.depth,
-                poolWait: event.poolWait,
-              ),
-            ),
-            DbTransactionCommitted() => dispatcher.dispatch(
-              TransactionCommitted(
-                event.connectionName,
-                depth: event.depth,
-                elapsed: event.elapsed,
-              ),
-            ),
-            DbTransactionRolledBack() => dispatcher.dispatch(
-              TransactionRolledBack(
-                event.connectionName,
-                depth: event.depth,
-                elapsed: event.elapsed,
-                error: event.error,
-              ),
-            ),
-          };
-          unawaited(sent);
-        });
+        final manager =
+            DatabaseManager(
+              c.make<ConfigRepository>().section<DatabaseConfig>(),
+              logger: c.make<Logger>(),
+              drivers: _builder._databaseDrivers,
+            )..listenTransactions((event) {
+              // `database` may not import `events`, so this is where they meet.
+              final Future<void> sent = switch (event) {
+                DbTransactionBeginning() => dispatcher.dispatch(
+                  TransactionBeginning(
+                    event.connectionName,
+                    depth: event.depth,
+                    poolWait: event.poolWait,
+                  ),
+                ),
+                DbTransactionCommitted() => dispatcher.dispatch(
+                  TransactionCommitted(
+                    event.connectionName,
+                    depth: event.depth,
+                    elapsed: event.elapsed,
+                  ),
+                ),
+                DbTransactionRolledBack() => dispatcher.dispatch(
+                  TransactionRolledBack(
+                    event.connectionName,
+                    depth: event.depth,
+                    elapsed: event.elapsed,
+                    error: event.error,
+                  ),
+                ),
+              };
+              unawaited(sent);
+            });
+        if (config.section<AppConfig>().debug) {
+          // The queries of each request, for the APP_DEBUG error page.
+          manager.listen(DebugQueryLog.record);
+        }
+        return manager;
       })
       ..singleton<Migrator>(
         (c) => Migrator(c.make<DatabaseManager>(), _builder._migrations),
@@ -1295,7 +1304,15 @@ final class Application {
     config.freeze();
     Container.pushRoot(container);
     _booted = true;
+    if (!_holdsWorkers) {
+      _holdsWorkers = true;
+      Concurrency.holdForApplication();
+    }
   }
+
+  /// Whether this application holds the isolate's compute workers
+  /// (`Concurrency.holdForApplication`), from its boot to its shutdown.
+  bool _holdsWorkers = false;
 
   MaintenanceModeDriver? _maintenanceMode;
 
@@ -1416,8 +1433,12 @@ final class Application {
     return manager;
   }
 
-  /// A scheduler over the registered [Schedule] (`schedule:run/work`).
-  Scheduler scheduler({ScheduleCommandRunner? commandRunner}) => Scheduler(
+  /// A scheduler over the registered [Schedule] (`schedule:run/work`);
+  /// [onResult] receives each result as it is known.
+  Scheduler scheduler({
+    ScheduleCommandRunner? commandRunner,
+    void Function(TaskRunResult result)? onResult,
+  }) => Scheduler(
     container.make<Schedule>(),
     environment: config.section<AppConfig>().env,
     events: container.make<EventDispatcher>(),
@@ -1428,6 +1449,8 @@ final class Application {
     commandRunner: commandRunner,
     logger: logger,
     container: container,
+    signalStore: container.make<CacheManager>().store(),
+    onResult: onResult,
   );
 
   static Future<Authenticatable?> _currentUser(AuthManager auth) async {
@@ -2445,6 +2468,7 @@ final class Application {
         'SERVER_EMBED_QUEUE': '${options.embedQueue}',
         'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
         'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
+        EmbeddedQueueWorkers.variable: options.embedQueueWorkers.join(';'),
         if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
         if (maxQueueDelay != null)
           'HTTP_MAX_QUEUE_DELAY': '${maxQueueDelay.inMilliseconds}ms',
@@ -2536,6 +2560,13 @@ final class Application {
       if (options.embedQueue) EmbeddedRole.queue,
       if (options.embedScheduler) EmbeddedRole.scheduler,
     ];
+    if (options.embedQueueWorkers.isNotEmpty && !options.embedQueue) {
+      probe.logger.warning(
+        '${EmbeddedQueueWorkers.variable} is set, but the embedded queue '
+        'worker is off: set SERVER_EMBED_QUEUE=true or serve --embed-queue '
+        'to run its workers.',
+      );
+    }
     // One coordinator for the whole process: the server's isolates and the
     // embedded workers share its process cache, rate limits and locks.
     final Coordinator? coordinator;
@@ -2600,6 +2631,9 @@ final class Application {
           factory,
           roles: roles,
           custom: options.embedWorkers,
+          queueWorkers: options.embedQueue
+              ? options.embedQueueWorkers
+              : const <EmbeddedQueueWorkers>[],
           logger: probe.logger,
           commandRunner: commandRunner,
           coordinator: coordinator?.listen(),
@@ -2611,6 +2645,7 @@ final class Application {
             'SERVER_EMBED_QUEUE': '${options.embedQueue}',
             'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
             'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
+            EmbeddedQueueWorkers.variable: options.embedQueueWorkers.join(';'),
           },
         );
         if (options.isolates <= 1) {
@@ -3333,7 +3368,9 @@ final class Application {
       await hook(container);
     }
     await container.resolved<HashManager>()?.close();
-    await Concurrency.shutdown();
+    final held = _holdsWorkers;
+    _holdsWorkers = false;
+    await Concurrency.releaseApplication(held: held);
     final db = container.resolved<DatabaseManager>();
     if (db != null) {
       await db.closeAll();

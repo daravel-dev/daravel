@@ -93,7 +93,14 @@ with that `app.timezone` writes them: see [Sharing a database with a
 non-UTC Laravel app](database.md#sharing-a-database-with-a-non-utc-laravel-app).
 `Cast.decimalString(2)` is Laravel's `decimal:2`: the string `"12.50"`,
 rounded half up without going through a double. `Cast.decimal` reads a
-`double`. `accessors:` and `mutators:` replace Laravel's attribute methods,
+`double`. `Cast.json` stores a map or list as JSON, keeps a string that is
+JSON text as it is (`'[1,2]'`) and stores any other string as a JSON
+string (`'hello'` as `"hello"`, as Laravel stores every string), so it
+reads back. Laravel encodes every string, JSON text too; Daravel keeps
+JSON text so a column read raw can be set back. Text that is JSON is
+therefore read as JSON, a scalar too: `'123'`, `'true'`, `'null'` and
+`'"x"'` read back as `123`, `true`, `null` and `x`. A string from a user
+that must stay a string is encoded first: `jsonEncode(value)`. `accessors:` and `mutators:` replace Laravel's attribute methods,
 and `dartisan model:sync` writes typed getters and setters from the table, so
 `user.email` is a `String` checked by the compiler. The types follow the
 database: on PostgreSQL a `timestamp` column is a `DateTime`, on SQLite and
@@ -654,7 +661,15 @@ listed types, where Laravel reads the distinct types from the table.
   exists, incrementing the primary key, or writing it through `extra` (by
   its name, in any case except on PostgreSQL, with the model's table or as
   a JSON path into it), throws; other SQL that reaches it, such as
-  SQLite's `rowid`, is not seen.
+  SQLite's `rowid`, is not seen. The model adds the amount to the value it
+  holds as PHP does: a number, or text that is one, with only PHP's white
+  space around it (`"5"` gives `6`, `" 1e3"` gives `1001.0`). A
+  `Cast.decimalString` value is added to exactly, without a double, and
+  rounded half up at the cast's places (`"1.50"` plus `0.005` gives
+  `"1.51"`). Other text throws an `ArgumentError` before anything is
+  written: hexadecimal, `NaN`, `1_000`, a no-break space around the digits,
+  and text that only starts as a number (`"5abc"`, which PHP adds to with
+  a warning).
 - A global scope limits which rows a bulk write of a model query touches
   (`update`, `increment`, `decrement`, `delete`, `forceDelete`, `restore`),
   not what it writes, and a bulk write fires no model events, as in
