@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -49,11 +50,113 @@ DatabaseManager postgresFromUrl(String url) {
   );
 }
 
-/// Drops [tables] (children first) so persistent databases start clean.
+/// Holds [tables] of [db] for one test file's use until the function it
+/// returns is called: test files run at once share one PostgreSQL
+/// database, and two that drop and create the same table at the same time
+/// fail (#808). Nothing to hold on SQLite in memory.
+///
+/// On PostgreSQL each table name is held by a transaction of a connection
+/// of its own, with an advisory lock; names are taken in sorted order. A
+/// test file runs in an isolate of its own, and the holds are counted per
+/// isolate: a name this isolate holds already (a `freshSchema` in `setUp`
+/// and another in the test or a teardown) is not locked again, and its
+/// lock ends when the last hold of it is released. The locks keep other
+/// test files out, not this one.
+Future<Future<void> Function()> holdTables(
+  DatabaseManager db,
+  List<String> tables,
+) async {
+  if (db.dialectOf() != SqlDialect.postgres || tables.isEmpty) {
+    return () async {};
+  }
+  final names = [...tables.toSet()]..sort();
+  final taken = <_TableHold>[];
+  try {
+    for (final name in names) {
+      final hold = _held[name] ??= _TableHold(name, db.config);
+      hold.count++;
+      taken.add(hold);
+      await hold.locked;
+    }
+  } catch (_) {
+    for (final hold in taken) {
+      await hold.leave();
+    }
+    rethrow;
+  }
+  var released = false;
+  return () async {
+    if (released) {
+      return;
+    }
+    released = true;
+    for (final hold in taken.reversed) {
+      await hold.leave();
+    }
+  };
+}
+
+/// The table names this isolate holds ([holdTables]).
+final Map<String, _TableHold> _held = <String, _TableHold>{};
+
+/// One table name held by this isolate: an advisory lock in a transaction
+/// of a connection of its own, while [count] is above 0.
+final class _TableHold {
+  _TableHold(this.name, DatabaseConfig config)
+    : _holder = DatabaseManager(config) {
+    _holding = _holder.transaction<void>(() async {
+      await _holder.select(
+        "SELECT pg_advisory_xact_lock(hashtext('daravel test table ' || ?))",
+        [name],
+      );
+      _locked.complete();
+      await _release.future;
+    });
+    // A failure before the lock is held is the callers'.
+    locked = Future.any([_locked.future, _holding]);
+  }
+
+  final String name;
+  final DatabaseManager _holder;
+  final Completer<void> _locked = Completer<void>();
+  final Completer<void> _release = Completer<void>();
+  late final Future<void> _holding;
+
+  /// Completes once the lock is held.
+  late final Future<void> locked;
+
+  int count = 0;
+
+  /// Drops one hold; the last one ends the transaction and the lock.
+  Future<void> leave() async {
+    if (--count > 0) {
+      return;
+    }
+    if (identical(_held[name], this)) {
+      _held.remove(name);
+    }
+    if (!_release.isCompleted) {
+      _release.complete();
+    }
+    try {
+      await _holding;
+    } on Object {
+      // Failed before it held the lock: nothing to end.
+    } finally {
+      await _holder.closeAll();
+    }
+  }
+}
+
+/// Drops [tables] (children first) so persistent databases start clean,
+/// holding them until the test's end ([holdTables]): called in a test or
+/// its `setUp`.
 Future<SchemaBuilder> freshSchema(
   DatabaseManager db,
   List<String> tables,
 ) async {
+  final release = await holdTables(db, tables);
+  addTearDown(release);
   final schema = SchemaBuilder(await db.executor());
   for (final table in tables.reversed) {
     await schema.dropIfExists(table);

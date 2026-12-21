@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../../foundation/clock.dart';
 
 import '../../foundation/container.dart';
 import '../database_manager.dart';
+import '../query/group_limit.dart';
 import '../query/paginator.dart';
 import '../query/query_ast.dart';
 import '../query/query_builder.dart';
@@ -1358,6 +1361,86 @@ final class ModelQuery<T extends Model> {
     return scoped._hydrateAll(await scoped._compiled().get());
   }
 
+  /// [get] for an eager-load batch of many parents. [keep] adds the
+  /// columns the relation matches its rows on to the query once its global
+  /// scopes are applied, which may have replaced the selection. A limit or
+  /// offset the query has then holds for each value of the column named
+  /// [partition] in the rows (holding the parent's key) instead of the
+  /// whole batch, as in Laravel 11; ties in the query's order go by [key],
+  /// the related key, qualified, in the direction of its last order. A
+  /// union or a row lock with a limit is refused before the query runs.
+  @internal
+  Future<ModelCollection<T>> getPerParent({
+    required String partition,
+    required String key,
+    required void Function(QueryBuilder query) keep,
+  }) async {
+    final scoped = _applyScopes();
+    keep(scoped.builder);
+    final query = scoped._compiled();
+    final ast = query.ast;
+    if (ast.limit != null || ast.offset != null) {
+      if (ast.unions.isNotEmpty || ast.lock != LockMode.none) {
+        throw UnsupportedError(
+          'An eager-load constraint of [${definition.table}] with a limit or '
+          'offset, which applies to each parent, cannot also use '
+          '${ast.unions.isNotEmpty ? 'a union' : 'a row lock'}.',
+        );
+      }
+      _selectTableOnce(ast);
+      ast.groupLimit = GroupLimit(
+        partition: partition,
+        table: tableName,
+        key: key,
+        limit: ast.limit,
+        offset: ast.offset,
+      );
+      ast
+        ..limit = null
+        ..offset = null;
+    }
+    return scoped._hydrateAll(await query.get());
+  }
+
+  /// Selects every column of the table at most once in [ast], ahead of a
+  /// limit per parent: the rows become a derived table, which refuses two
+  /// columns of one name (MySQL, MariaDB), and PostgreSQL finds an order by
+  /// such a name ambiguous. `*` and `table.*`, raw or not, after the first
+  /// are dropped; the relation selects `table.*` itself and a constraint
+  /// may select it again (`selectRaw('*')` adds). With a join, `*` would
+  /// select the joined tables' columns too: it becomes `table.*`.
+  void _selectTableOnce(QueryAst ast) {
+    final columns = ast.columns;
+    final joined = ast.joins.isNotEmpty;
+    if (columns.isEmpty) {
+      if (joined) {
+        columns.add('$tableName.*');
+      }
+      return;
+    }
+    final all = '$tableName.*';
+    var seen = false;
+    for (var i = 0; i < columns.length; i++) {
+      final column = columns[i];
+      final text = column is String
+          ? column
+          : column is RawExpression && column.bindings.isEmpty
+          ? column.sql.trim()
+          : null;
+      if (text != '*' && text != all) {
+        continue;
+      }
+      if (seen) {
+        columns.removeAt(i--);
+      } else {
+        seen = true;
+        if (joined) {
+          columns[i] = all;
+        }
+      }
+    }
+  }
+
   /// The first model, or null.
   Future<T?> first() async {
     final scoped = _applyScopes();
@@ -1701,10 +1784,18 @@ final class ModelQuery<T extends Model> {
   /// The current time for the timestamp [column]: on the wall clock of
   /// its zone when the model casts it with [Cast.dateTimeIn], as saving a
   /// model writes it, otherwise in UTC.
-  Object? _stamp(String column) => switch (definition.casts[column]) {
-    final ZonedDateTimeCast cast => cast.set(Clock.now()),
-    _ => _timestamp(),
-  };
+  /// With the model's `dateFormat`, in that format.
+  Object? _stamp(String column) =>
+      switch ((definition.casts[column], definition.dateFormat)) {
+        (final ZonedDateTimeCast cast, null) => cast.set(Clock.now()),
+        (final ZonedDateTimeCast cast, final format?) => setWithDateFormat(
+          cast,
+          Clock.now(),
+          format,
+        ),
+        (_, final format?) => formatPhpDate(Clock.now(), format),
+        _ => _timestamp(),
+      };
 
   static String _timestamp() {
     final now = Clock.now().toUtc();

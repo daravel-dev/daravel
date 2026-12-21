@@ -477,7 +477,7 @@ databases.
   the commit.
 - **Values.** `0`/`1` become booleans on PostgreSQL, JSON documents from
   PostgreSQL become text, and dates become Laravel's `Y-m-d H:i:s` on SQLite
-  and MySQL.
+  and MySQL, so a fraction of a second is not copied there.
 - **Generated columns.** The target computes its own generated columns,
   and the copy writes nothing into them; when the source's column of that
   name is a plain one, a note says it was not copied. A generated column
@@ -1518,6 +1518,69 @@ rewrite them once per column:
 UPDATE attempts SET submitted_at = strftime('%Y-%m-%d %H:%M:%S', submitted_at)
 WHERE submitted_at LIKE '____-__-__T%';
 ```
+
+### Fractions of a second
+
+Date columns keep whole seconds unless asked, as in Laravel. `precision:`
+on `dateTime`, `timestamp` and `time`, and on `timestamps`, keeps up to six
+digits of a second. `softDeletes` takes it after the column name,
+`softDeletes('deleted_at', 3)`, since Dart has no named parameter after an
+optional positional one.
+
+```dart
+await schema.create('jobs', (table) {
+  table.id();
+  table.timestamp('next_run_at', precision: 3).nullable();
+  table.timestamps(precision: 3);
+});
+```
+
+| Database | `precision: 3` | With `useCurrent()` |
+| --- | --- | --- |
+| PostgreSQL | `TIMESTAMP(3) WITHOUT TIME ZONE`, `TIME(3) WITHOUT TIME ZONE` | `DEFAULT CURRENT_TIMESTAMP` |
+| MySQL, MariaDB | `DATETIME(3)`, `TIMESTAMP(3)`, `TIME(3)` | `DEFAULT CURRENT_TIMESTAMP(3)`: the default must have the column's precision |
+| SQLite | Ignored: `DATETIME` and `TIME` hold the text written | `DEFAULT CURRENT_TIMESTAMP` |
+
+The default stays `precision: 0`: `TIMESTAMP(0) WITHOUT TIME ZONE` on
+PostgreSQL, `TIMESTAMP` on MySQL. `precision: null` leaves the database's
+own default, 6 digits on PostgreSQL and 0 on MySQL. A precision outside 0
+to 6 is an `ArgumentError`.
+
+A model writes its dates in whole seconds. `dateFormat` (Laravel's
+`$dateFormat`), a PHP `date()` format, changes that:
+
+```dart
+static final ModelDefinition<Job> definition = ModelDefinition<Job>(
+  table: 'jobs',
+  factory: Job.new,
+  dateFormat: 'Y-m-d H:i:s.v', // .u for microseconds
+  casts: {'next_run_at': Cast.dateTime},
+);
+```
+
+- It applies to the attributes cast with `Cast.dateTime`,
+  `Cast.dateTimeFormat` and `Cast.dateTimeIn` (on the wall clock of the
+  zone), and to the timestamps the model and its queries write: saving,
+  `touch`, `increment`, a query's `update` and soft deletes. The pivot
+  timestamps of `belongsToMany` stay in whole seconds.
+- A timestamp the model does not cast is written in the format and stays
+  a `DateTime` on the model, as without `dateFormat`.
+- Reads take any fraction already.
+- Without `dateFormat` nothing changes, so a Laravel app that shares the
+  database keeps reading the format it writes.
+- The drivers bind a `DateTime` in whole seconds on MySQL, MariaDB and
+  SQLite, as above, and whole on PostgreSQL. To write a fraction through
+  the query builder on the first three, bind the text:
+  `formatPhpDate(value, 'Y-m-d H:i:s.v')`.
+
+`Schema.getColumns` reports the precision in `type`: `datetime(3)` on
+MySQL and MariaDB. On PostgreSQL, a time or timestamp column's `type` is
+`format_type` as Laravel reads it, `timestamp(3) without time zone`, where
+it was `timestamp without time zone` before 1.30.0; other types keep
+`data_type`. `dartisan db:table` shows it, and `dartisan model:sync` warns
+about a column that keeps a fraction while the model's `dateFormat` writes
+none (on PostgreSQL a time or timestamp without a precision keeps 6
+digits), and about a `time(p)` column, which no date cast writes.
 
 ## Pagination
 

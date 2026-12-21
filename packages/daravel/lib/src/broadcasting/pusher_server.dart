@@ -14,6 +14,7 @@ import '../http/request.dart';
 import '../http/response.dart';
 import '../server/broadcast.dart';
 import '../server/coordinator.dart';
+import '../server/coordinator_ops.dart';
 import 'app_provider.dart';
 import 'broadcast_config.dart';
 import 'cluster.dart';
@@ -199,7 +200,7 @@ final class PusherServer {
   }) async {
     final text = jsonEncode(frame);
     if (!internal && isCacheChannel(channelOf(topic))) {
-      await _call('cache_set', {'channel': topic, 'frame': text});
+      await _call(CacheFrame(channel: topic, frame: text));
     }
     final envelope = '${except ?? ''}\n$text';
     final watch = Stopwatch()..start();
@@ -226,8 +227,8 @@ final class PusherServer {
       channel.startsWith('private-cache-') ||
       channel.startsWith('presence-cache-');
 
-  Future<Object?> _call(String op, Map<String, Object?> args) =>
-      _state.call(op, args);
+  Future<Object?> _call(ChannelsOp call) =>
+      _state.call(call.name, call.toArgs());
 
   // ---------------------------------------------------------------------
   // WebSocket connections (`/app/{key}`).
@@ -276,12 +277,13 @@ final class PusherServer {
   /// reason to refuse every client.
   Future<bool> _open(String id, BroadcastApp app) async {
     try {
-      return await _coordinator.call('channels', 'open', {
-            'socket': id,
-            'max': app.maxConnections,
-            'app': app.id,
-            'worker': Isolate.current.debugName,
-          }) !=
+      final call = OpenConnection(
+        socket: id,
+        max: app.maxConnections,
+        app: app.id,
+        worker: Isolate.current.debugName,
+      );
+      return await _coordinator.call(_channels, call.name, call.toArgs()) !=
           false;
     } on Object catch (error) {
       onError?.call('Connection quota could not be checked', error);
@@ -291,7 +293,8 @@ final class PusherServer {
 
   Future<void> _close(String id) async {
     try {
-      await _coordinator.call('channels', 'close', {'socket': id});
+      final call = CloseConnection(id);
+      await _coordinator.call(_channels, call.name, call.toArgs());
     } on Object catch (error) {
       onError?.call('Connection $id could not leave the quota', error);
     }
@@ -523,7 +526,7 @@ final class PusherServer {
     final userCount = (request.query['info'] ?? '').contains('user_count');
     final scoped = topicOf(app, prefix);
     final counts =
-        (await _call('channels', {'prefix': scoped}))! as Map<Object?, Object?>;
+        (await _call(ListChannels(scoped)))! as Map<Object?, Object?>;
     final out = <String, Object?>{};
     for (final topic in counts.keys.cast<String>()) {
       // The settings' application owns the unscoped topics only.
@@ -534,8 +537,7 @@ final class PusherServer {
       out[name] = userCount && name.startsWith('presence-')
           ? {
               'user_count':
-                  ((await _call('channel', {'channel': topic}))!
-                      as Map)['user_count'],
+                  ((await _call(DescribeChannel(topic)))! as Map)['user_count'],
             }
           : <String, Object?>{};
     }
@@ -551,8 +553,7 @@ final class PusherServer {
     if (_scopedName(name)) {
       return _invalid('Channel names cannot contain ":".');
     }
-    final info =
-        (await _call('channel', {'channel': topicOf(app, name)}))! as Map;
+    final info = (await _call(DescribeChannel(topicOf(app, name))))! as Map;
     final wanted = (request.query['info'] ?? '').split(',');
     return Response.json({
       'occupied': info['occupied'],
@@ -572,8 +573,7 @@ final class PusherServer {
     if (!name.startsWith('presence-') || _scopedName(name)) {
       return _invalid('Only presence channels have users.');
     }
-    final ids =
-        (await _call('users', {'channel': topicOf(app, name)}))! as List;
+    final ids = (await _call(ListUsers(topicOf(app, name))))! as List;
     return Response.json({
       'users': [
         for (final id in ids) {'id': id},
@@ -591,6 +591,9 @@ final class PusherServer {
   static final RegExp _socketId = RegExp(r'^\d+\.\d+$');
 }
 
+/// The name [ChannelMembershipService] is registered under.
+const String _channels = 'channels';
+
 /// The coordinator's `ChannelMembershipService`: one server, every isolate.
 final class _CoordinatorChannelState implements ChannelState {
   _CoordinatorChannelState(this._coordinator);
@@ -599,7 +602,7 @@ final class _CoordinatorChannelState implements ChannelState {
 
   @override
   Future<Object?> call(String op, Map<String, Object?> args) =>
-      _coordinator.call('channels', op, args);
+      _coordinator.call(_channels, op, args);
 }
 
 /// One client connection.
@@ -883,13 +886,15 @@ final class _Connection {
     final Map<Object?, Object?> joined;
     try {
       joined =
-          (await _server._call('join', {
-                'channel': topic,
-                'socket': id,
-                'user_id': userId,
-                'user_info': userInfo,
-                'worker': Isolate.current.debugName,
-              }))!
+          (await _server._call(
+                JoinChannel(
+                  channel: topic,
+                  socket: id,
+                  userId: userId,
+                  userInfo: userInfo,
+                  worker: Isolate.current.debugName,
+                ),
+              ))!
               as Map;
     } on Object {
       _early.remove(channel); // nothing to wait for any more
@@ -942,7 +947,7 @@ final class _Connection {
       _members[channel] = {for (final key in members?.keys ?? const []) '$key'};
     }
     if (PusherServer.isCacheChannel(channel)) {
-      final cached = await _server._call('cache_get', {'channel': topic});
+      final cached = await _server._call(CachedFrame(topic));
       send(
         cached is String
             ? cached
@@ -984,8 +989,7 @@ final class _Connection {
   Future<void> _leave(String channel) async {
     final topic = _topic(channel);
     final left =
-        (await _server._call('leave', {'channel': topic, 'socket': id}))!
-            as Map;
+        (await _server._call(LeaveChannel(channel: topic, socket: id)))! as Map;
     final removed = left['removed'];
     if (removed != null) {
       await _server._send(
