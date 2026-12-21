@@ -1422,10 +1422,14 @@ Laravel's builder binds neither (PDO takes no arrays), so Laravel code passes
 
 A binary column holds bytes and reads as a `Uint8List`, as Laravel's PDO returns
 it: `binary()` (`BLOB`, `BYTEA`), and on MySQL and MariaDB also `BINARY(n)` and
-`VARBINARY(n)`, such as a UUID kept in 16 bytes. Bind bytes as a `Uint8List`:
+`VARBINARY(n)`, such as a UUID kept in 16 bytes. Bind bytes as a `Uint8List`: it
+is a `BLOB` or `BYTEA` on every driver. On PostgreSQL that holds anywhere in a
+query, also where no column tells the server the type, as in `length(?)`.
 
 ```dart
-final row = await DB.table('devices').where('uuid', uuidBytes).first();
+final id = Uint8List.fromList(uuidBytes);
+await DB.table('devices').insert({'uuid': id});
+final row = await DB.table('devices').where('uuid', id).first();
 final bytes = row!['uuid']! as Uint8List;
 ```
 
@@ -1434,8 +1438,9 @@ Expressions in MySQL's binary character set read as bytes too
 `BIN_TO_UUID(uuid)`, `HEX(uuid)` or `CAST(col AS CHAR)`.
 
 Only a `Uint8List` is bytes. A plain `List<int>` is a list: on MySQL and MariaDB
-it is sent as JSON text, as other lists are. Copy bytes from a list with
-`Uint8List.fromList` first.
+it is sent as JSON text, as other lists are. On PostgreSQL it is an array, as an
+`int[]` column or `= ANY(?)` needs; bound to a `bytea` column, it is stored as
+the text `{1,2,200}`. Copy bytes from a list with `Uint8List.fromList` first.
 
 ## Tables without a sequence
 
