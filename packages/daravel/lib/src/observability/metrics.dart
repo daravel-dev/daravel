@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import '../cache/cache.dart';
+import '../database/query_executor.dart';
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
@@ -45,6 +47,10 @@ String _labelKey(Map<String, String> labels) {
   final keys = labels.keys.toList()..sort();
   return keys.map((k) => '$k="${_escapeLabel(labels[k]!)}"').join(',');
 }
+
+/// Series a metric reads at render time instead of keeping them: each
+/// label set with its value (`MetricsRegistry.gauge(collectSeries:)`).
+typedef MetricSeries = Iterable<(Map<String, String> labels, double value)>;
 
 /// The series a metric counts new label sets in once it holds
 /// [MetricsRegistry.maxSeries] series.
@@ -94,9 +100,11 @@ final class Counter extends _Metric {
     MetricsRegistry registry, {
     bool limited = true,
     this._collect,
+    this._collectSeries,
   }) : super(name, help, registry, limited);
 
   final double Function()? _collect;
+  final MetricSeries Function()? _collectSeries;
   final Map<String, double> _values = <String, double>{};
 
   @override
@@ -125,9 +133,16 @@ final class Counter extends _Metric {
 /// that is not a total (a temperature, a configured limit) a `worker`
 /// label, or read it per worker.
 final class Gauge extends _Metric {
-  Gauge._(super.name, super.help, super._registry, this._collect);
+  Gauge._(
+    super.name,
+    super.help,
+    super._registry,
+    this._collect, [
+    this._collectSeries,
+  ]);
 
   final double Function()? _collect;
+  final MetricSeries Function()? _collectSeries;
   final Map<String, double> _values = <String, double>{};
 
   @override
@@ -201,6 +216,22 @@ final class Histogram extends _Metric {
   /// Observations recorded for [labels].
   int count([Map<String, String> labels = const {}]) =>
       _series[_labelKey(labels)]?.count ?? 0;
+
+  /// The series of [labels], its label key built once: code that observes
+  /// on every query keeps it and pays for no label map per observation.
+  LabelledHistogram labelled(Map<String, String> labels) =>
+      LabelledHistogram._(this, _labelKey(labels));
+}
+
+/// One series of a [Histogram] ([Histogram.labelled]).
+final class LabelledHistogram {
+  LabelledHistogram._(this._histogram, this._key);
+
+  final Histogram _histogram;
+  final String _key;
+
+  /// Adds [value] to the series.
+  void observe(double value) => _histogram._observeKey(value, _key);
 }
 
 /// Counters, gauges and histograms rendered in Prometheus text format.
@@ -241,16 +272,36 @@ final class MetricsRegistry {
   );
 
   /// The counter [name], created on first use; [collect] reads its
-  /// unlabelled value at render time (a count kept elsewhere).
-  Counter counter(String name, String help, {double Function()? collect}) =>
-      _counters.putIfAbsent(
-        name,
-        () => Counter._(name, help, this, collect: collect),
-      );
+  /// unlabelled value at render time (a count kept elsewhere), and
+  /// [collectSeries] its labelled series (counts kept by label elsewhere,
+  /// so that the code counting pays for no label map).
+  Counter counter(
+    String name,
+    String help, {
+    double Function()? collect,
+    MetricSeries Function()? collectSeries,
+  }) => _counters.putIfAbsent(
+    name,
+    () => Counter._(
+      name,
+      help,
+      this,
+      collect: collect,
+      collectSeries: collectSeries,
+    ),
+  );
 
-  /// [collect] computes the value at render time (e.g. memory).
-  Gauge gauge(String name, String help, {double Function()? collect}) =>
-      _gauges.putIfAbsent(name, () => Gauge._(name, help, this, collect));
+  /// [collect] computes the value at render time (e.g. memory), and
+  /// [collectSeries] the labelled series (a pool's connections by state).
+  Gauge gauge(
+    String name,
+    String help, {
+    double Function()? collect,
+    MetricSeries Function()? collectSeries,
+  }) => _gauges.putIfAbsent(
+    name,
+    () => Gauge._(name, help, this, collect, collectSeries),
+  );
 
   /// The histogram [name], created on first use.
   Histogram histogram(
@@ -271,6 +322,7 @@ final class MetricsRegistry {
         'series': <String, Object?>{
           ...c._values,
           if (c._collect != null) '': c._collect(),
+          ..._collected(c._collectSeries),
         },
       },
     for (final g in _gauges.values)
@@ -280,6 +332,7 @@ final class MetricsRegistry {
         'series': <String, Object?>{
           ...g._values,
           if (g._collect != null) '': g._collect(),
+          ..._collected(g._collectSeries),
         },
       },
     for (final h in _histograms.values)
@@ -297,6 +350,12 @@ final class MetricsRegistry {
         },
       },
   };
+
+  static Map<String, Object?> _collected(MetricSeries Function()? collect) =>
+      <String, Object?>{
+        if (collect != null)
+          for (final (labels, value) in collect()) _labelKey(labels): value,
+      };
 
   /// Sums several snapshots (counters, gauges and histogram buckets).
   static Map<String, Object?> merge(Iterable<Map<String, Object?>> snapshots) {
@@ -414,14 +473,19 @@ Map<String, Object?> _decodeSnapshot(Object wire) => wire is String
 
 /// Coordinator service collecting worker snapshots (`process` scope).
 ///
-/// With [coordinatorStats] (the standard coordinator passes its own
-/// `stats`), `collect` adds the coordinator's message counters, so a flood
-/// of messages from the workers shows on `/metrics`.
+/// A scrape asks for `snapshots`: every worker's latest snapshot as it was
+/// published, which the worker being scraped merges and renders, so that
+/// work does not run on the coordinator's event loop, in front of rate
+/// limits and locks (#148). `collect` answers them merged, here, for a
+/// caller that asks the coordinator directly. With [coordinatorStats] (the
+/// standard coordinator passes its own `stats`), both add the
+/// coordinator's message counters, so a flood of messages from the
+/// workers shows on `/metrics`.
 ///
 /// A snapshot larger than [maxSnapshotBytes] is refused (the worker's
 /// previous one stays), so one worker cannot make every scrape merge and
-/// render megabytes on the supervisor's event loop. A worker that exits is
-/// forgotten, so its last `http_requests_in_flight` is not served on.
+/// render megabytes. A worker that exits is forgotten, so its last
+/// `http_requests_in_flight` is not served on.
 final class MetricsService
     with PrioritizedService
     implements CoordinatorService, WorkerAwareService {
@@ -447,7 +511,9 @@ final class MetricsService
   /// The default of [maxSnapshotBytes]: 16 MiB.
   static const int defaultMaxSnapshotBytes = 16 * 1024 * 1024;
 
-  /// The largest snapshot (JSON characters) a worker may publish.
+  /// The largest snapshot (JSON characters) a worker may publish. A scrape
+  /// hands every worker's snapshot to the worker being scraped, which
+  /// decodes and merges them: up to workers × [maxSnapshotBytes] at once.
   final int maxSnapshotBytes;
 
   int _refused = 0;
@@ -587,7 +653,22 @@ final class MetricsService
         }
         _snapshots[args['worker']! as String] = snapshot;
         return null;
+      case 'snapshots':
+        // A scrape: the snapshots as they arrived, merged and rendered by
+        // the worker asking, off this event loop (#148). A JSON string is
+        // shared with the other isolate, not copied (measured: 16 MB in
+        // about 20 µs, against 9 ms for 16 MB of bytes); the list and map
+        // around them, and a snapshot that went as a map (a NaN), are.
+        final stats = coordinatorStats;
+        return <String, Object?>{
+          'snapshots': _snapshots.values.toList(),
+          'coordinator': stats == null
+              ? const <String, Object?>{}
+              : coordinatorSnapshot(stats()),
+        };
       case 'collect':
+        // The merged metrics, here: for a caller that asks the coordinator
+        // directly. AppMetrics.render asks for 'snapshots'.
         final stats = coordinatorStats;
         return <String, Object?>{
           // Decoded on a scrape (rare), not on every publish (each second).
@@ -1006,6 +1087,100 @@ final class AppMetrics {
     }
   }
 
+  /// The buckets of `db_pool_wait_seconds`, in seconds: most waits are
+  /// none at all, so they start well under the query latencies'.
+  static const List<double> poolWaitBuckets = <double>[
+    0.0005,
+    0.001,
+    0.0025,
+    0.005,
+    0.01,
+    0.025,
+    0.05,
+    0.1,
+    0.25,
+    0.5,
+    1,
+    2.5,
+    5,
+    10,
+  ];
+
+  /// The series of `db_pool_wait_seconds` that a pooled driver of
+  /// [connection] observes each wait for a connection in (#689), as the
+  /// application's [PoolWaitMetrics] does.
+  static LabelledHistogram poolWait(
+    MetricsRegistry registry,
+    String connection,
+  ) => registry
+      .histogram(
+        'db_pool_wait_seconds',
+        'Time a query or a transaction waited for a pooled connection, '
+            'opening a new one included, by connection.',
+        buckets: poolWaitBuckets,
+      )
+      .labelled({'connection': connection});
+
+  /// Shows the database pools and the cache stores on /metrics, read at
+  /// render time from [pools] and [caches] (#689):
+  /// `db_pool_connections{connection,state,worker}` (`in_use`, and `idle`
+  /// when the driver sees it), `db_pool_waiting{connection,worker}` and
+  /// `cache_operations_total{store,result}` (`hit`, `miss`, `write`,
+  /// `forget`). The pool gauges carry the worker isolate, since each one
+  /// has its own pool; the cache counts are summed over the isolates.
+  void watchResources({
+    required Map<String, PoolUsage> Function() pools,
+    required Map<String, CacheStats> Function() caches,
+  }) {
+    registry
+      ..gauge(
+        'db_pool_connections',
+        'Pooled database connections by connection, state (in_use, idle) '
+            'and worker isolate.',
+        collectSeries: () => [
+          for (final MapEntry(key: connection, value: usage)
+              in pools().entries) ...[
+            (
+              {'connection': connection, 'state': 'in_use', 'worker': _worker},
+              usage.inUse.toDouble(),
+            ),
+            if (usage.idle case final idle?)
+              (
+                {'connection': connection, 'state': 'idle', 'worker': _worker},
+                idle.toDouble(),
+              ),
+          ],
+        ],
+      )
+      ..gauge(
+        'db_pool_waiting',
+        'Queries and transactions waiting for a pooled connection, by '
+            'connection and worker isolate.',
+        collectSeries: () => [
+          for (final MapEntry(key: connection, value: usage) in pools().entries)
+            (
+              {'connection': connection, 'worker': _worker},
+              usage.waiting.toDouble(),
+            ),
+        ],
+      )
+      ..counter(
+        'cache_operations_total',
+        'Cache reads (hit, miss), keys written (write) and keys forgotten '
+            '(forget), by store.',
+        collectSeries: () => [
+          for (final MapEntry(key: store, value: stats) in caches().entries)
+            for (final (result, count) in [
+              ('hit', stats.hits),
+              ('miss', stats.misses),
+              ('write', stats.writes),
+              ('forget', stats.forgets),
+            ])
+              ({'store': store, 'result': result}, count.toDouble()),
+        ],
+      );
+  }
+
   /// Exposition text: merged across workers under a supervisor.
   Future<String> render() async {
     final remote = channel;
@@ -1025,12 +1200,17 @@ final class AppMetrics {
       'worker': _worker,
       'snapshot': _encodeSnapshot(own),
     });
-    final merged = await remote.call(
-      MetricsService.serviceName,
-      'collect',
-      const {},
-    );
-    final result = Map<String, Object?>.of(merged! as Map<String, Object?>);
+    final answer =
+        (await remote.call(MetricsService.serviceName, 'snapshots', const {}))!
+            as Map<String, Object?>;
+    // Merged here, on the worker being scraped, not on the coordinator,
+    // whose event loop answers every worker's rate limits and locks.
+    final result = <String, Object?>{
+      ...MetricsRegistry.merge(
+        (answer['snapshots']! as List<Object?>).map((s) => _decodeSnapshot(s!)),
+      ),
+      ...answer['coordinator']! as Map<String, Object?>,
+    };
     if (own.containsKey('process_resident_memory_bytes')) {
       result['process_resident_memory_bytes'] =
           own['process_resident_memory_bytes'];

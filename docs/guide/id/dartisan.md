@@ -1,4 +1,4 @@
-<!-- source: dartisan.md sha256:d7c4e90f4196 -->
+<!-- source: dartisan.md sha256:f94540146c08 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -116,7 +116,7 @@ sebelum pindah ke versi minor baru.
 | `db:backup [--output] [--keep=N]` | Backup database SQLite saat server berjalan ke `storage/backups` (lihat [Deployment](deployment.md#backup)) |
 | `tinker "<expression>"` | Mengevaluasi ekspresi Dart di aplikasi yang sudah di-boot |
 | `model:sync [Model...] [--typed-ids] [--check] [--boot] [--reset-regions]` | Membangkitkan ulang accessor bertipe sebuah model dari tabelnya, dan mengisi region `<dartisan:statics>` yang kosong, tanpa mengompilasi aplikasi (`--boot`: lewat aplikasi); `--typed-ids` mengikutsertakan model yang disinkronkan ke ID bertipe, dipertahankan run berikutnya, dan memberi tipe foreign key ke model itu ([Database](database.md#id-bertipe-opt-in)) |
-| `request:sync [Request] [--check]` | Menulis ulang input bertipe (region `<dartisan:input>`) form request dari konstanta `Field`-nya; `--check` keluar dengan kode 1 bila ada yang usang ([Validasi](validation.md#input-bertipe)) |
+| `request:sync [Request] [--check]` | Menulis ulang input bertipe (region `<dartisan:input>`) form request dari konstanta `Field`-nya; `--check` keluar dengan kode 1 bila ada yang usang, dan keduanya keluar dengan kode 1 selama ada `Field` tanpa getter ([Validasi](validation.md#input-bertipe)) |
 | `names:sync [--check] [--boot]` | Menulis `lib/app/names.dart` (pembangun URL `Routes.*`, `RouteNames`, `Abilities`, `RateLimiters`, `Guards`, `Disks`, `Connections`) dari aplikasi yang di-boot untuk inspeksi, tanpa koneksi (`--boot`: boot penuh) ([Routing](routing.md#fitur-route)) |
 | `model:show <Model> [--json]` | Tabel, atribut (tipe, cast, fillable, hidden), dan relasi sebuah model, dari `bootstrap/models.dart` |
 
@@ -133,7 +133,7 @@ sebelum pindah ke versi minor baru.
 
 ## Generator
 
-`make:model [-m -f -s -c -p -r --api --all]`, `make:migration`,
+`make:model [-m -f -s -c -p -r --api --all --path]`, `make:migration`,
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
@@ -141,6 +141,28 @@ sebelum pindah ke versi minor baru.
 `make:provider`, `make:command`, dan
 `make:test`. Masing-masing menulis file dari template dan menambahkannya ke
 registry yang sesuai di `bootstrap/`.
+
+Model bisa disimpan di dalam folder. `make:model Billing/Invoice` menulis
+`lib/app/models/billing/invoice.dart`, seperti Laravel menulis
+`app/Models/Billing/Invoice.php`, dan `make:model Payment
+--path=lib/app/billing/models` menulis ke folder models milik sebuah modul.
+Setiap folder `models` di bawah `lib/app` ikut dihitung: `model:sync`
+menyinkronkan model di masing-masing folder dan meng-import typed id dari folder
+lain secara relatif terhadap file-nya, pemeriksaan registry `dartisan lint`
+meminta setiap model ada di `bootstrap/models.dart` berdasarkan path-nya, dan
+`string_column_name` membaca kolomnya. Generator lain menemukan model di mana
+pun letaknya (`make:policy InvoicePolicy --model=Invoice`). Job di folder `jobs`
+milik sebuah modul (`lib/app/billing/jobs`) diperiksa terhadap
+`bootstrap/jobs.dart` dengan cara yang sama. Nama folder dicocokkan persis
+seperti tertulis, termasuk huruf besar-kecilnya (`lib/app/Models` bukan folder
+models), dan `--path` harus tetap di dalam proyek: `..` yang mengarah ke luar
+ditolak. Satu nama class adalah satu model di seluruh proyek, karena registry
+dan barrel meng-import setiap model: `make:model` menolak class yang sudah
+dideklarasikan folder models lain, serta `model:sync` dan pemeriksaan registry
+melaporkan dua file yang mendeklarasikan class yang sama. Stub milik proyek
+meng-import model dengan `import '{{ modelImport }}';`; stub dengan
+`{{ modelFile }}` setelah `app/models/` juga mendapat path yang bersih ke model
+milik sebuah modul.
 
 ## Agen AI coding (MCP)
 
