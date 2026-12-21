@@ -5,12 +5,12 @@ import '../auth/hashing.dart' show constantTimeEquals;
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
-import '../foundation/url_redaction.dart';
+import '../http/direct_local_request.dart';
 import '../http/request.dart';
 import '../logging/logger.dart';
 import '../server/coordinator.dart';
 import '../server/worker_reports.dart';
-import '../http/direct_local_request.dart';
+import 'diagnosis_line.dart';
 
 /// `DOCTOR_LIVE_*`: the endpoint `dartisan doctor --live` asks a running
 /// server to diagnose itself on (#448). Off unless `DOCTOR_LIVE_TOKEN` is
@@ -125,21 +125,8 @@ final class RecentErrors implements LogHandler {
     }
     _total++;
     final error = record.error;
-    String? firstLine(Object? value) {
-      if (value == null) {
-        return null;
-      }
-      String text;
-      try {
-        text = '$value';
-      } on Object {
-        text = '[unprintable ${value.runtimeType}]';
-      }
-      // Redacted whole, then cut: a cut inside a DSN's password would
-      // leave the URL unrecognised and the start of the password shown.
-      final line = redactUrlInText(text.split('\n').first);
-      return line.length > 300 ? '${line.substring(0, 300)}…' : line;
-    }
+    String? firstLine(Object? value) =>
+        value == null ? null : diagnosisLine(value);
 
     _records.add(<String, Object?>{
       'time': record.time.toUtc().toIso8601String(),
