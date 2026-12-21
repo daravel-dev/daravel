@@ -257,7 +257,9 @@ reaches a query. Map each tenant to an integer key (its row id) for now.
   global or of the current team, and a name taken by either cannot be
   created in the team again, as in Spatie. A global role's name must not
   be taken by another global role; a team may keep a role of its own by
-  that name.
+  that name. The tables hold to it when two requests create the role at
+  once: the second `Role.create` throws `RoleAlreadyExists`, and
+  `findOrCreate` returns the role the other made.
 - When the team has a role of its own by the name of a global one,
   `findByName`, `findOrCreate` and a name given to `assignRole` take the
   team's; other teams get the global one. Spatie takes whichever of the
@@ -311,8 +313,9 @@ without teams, add `AddPermissionTeamFields` after it, Spatie's
 List it only when turning teams on: while teams are off it throws before
 changing anything, so it is not recorded as run and still upgrades the
 tables once teams are on (Spatie's returns without a word, and is then
-never run again). It does nothing when the tables are in the teams shape
-already (made so, or upgraded by Laravel). Otherwise the roles become
+never run again). When the tables are in the teams shape already (made
+so, or upgraded by Laravel), it only adds the unique index of the global
+roles' names described below, if they lack it. Otherwise the roles become
 global and the roles and permissions already given go to team `1`, as
 with Spatie's migration: move them with an `UPDATE` when your first team
 has another key. Each of `model_has_roles` and `model_has_permissions` is
@@ -335,6 +338,27 @@ written inline in `CREATE TABLE roles` cannot be dropped as an index, so
 the table is rebuilt without it. The migration runs in a transaction on
 PostgreSQL only: MySQL and MariaDB commit at each schema change, and that
 rebuild cannot run in one.
+
+Spatie's unique key of `roles` with the team column lets two global roles
+by one name through, since SQL takes no two nulls for equal. Both
+migrations add a unique index of the global roles' names with their guard,
+`roles_global_role_names_unique`, which a Laravel application writing
+to the tables meets too: a partial index on PostgreSQL and SQLite, an
+expression in the index on MySQL from 8.0.13, and on MariaDB, and MySQL
+before 8.0.13, a generated column `global_role` (1 for a global role)
+that the index covers. MariaDB keeps it out of `SELECT *`; on such an
+older MySQL a role has it among its attributes; a `global_role` column
+that is not that one (the application's) is refused before anything is
+changed, never indexed. A team column named `global_role`
+(`PERMISSION_TEAM_FOREIGN_KEY`) is refused on every database, before any
+table is made. For teams tables that a
+Laravel application made, list `AddPermissionTeamFields` too, to add it.
+When `roles` already holds a global role twice, as the database compares
+names (under MySQL's default collation `Admin` and `admin` are one), the
+migration stops before changing anything and names each with its ids (the first 20 such names; a count of the others): it deletes none,
+since either may be given and grant permissions. Move the assignments
+(`model_has_roles`) and grants (`role_has_permissions`) to the one that
+stays, delete the others, and run it again.
 
 ## Configuration
 
