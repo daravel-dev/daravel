@@ -1,6 +1,10 @@
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+// The framework's own wiring, which the application sets up.
+import 'package:daravel/src/database/query_executor.dart' show PoolWaitMetrics;
+import 'package:daravel/src/support/cache_facade.dart'
+    show EventDispatcherCacheSink;
 import 'package:test/test.dart';
 
 /// #689: database pool gauges and cache operation counters on /metrics.
@@ -138,7 +142,7 @@ void main() {
     test('a read dispatches them while one is listened to, with the store '
         'name, the key without the prefix and the tags', () async {
       final events = EventDispatcher();
-      final cache = CacheRepository(
+      final cache = CacheRepository.wired(
         MemoryStore(),
         prefix: 'app:',
         name: 'memory',
@@ -202,7 +206,7 @@ void main() {
     test('a listener of CacheEvent hears both, a stream listener and a fake '
         'are heard too', () async {
       final events = EventDispatcher();
-      final cache = CacheRepository(
+      final cache = CacheRepository.wired(
         MemoryStore(),
         events: EventDispatcherCacheSink(events),
       );
@@ -229,7 +233,7 @@ void main() {
     test('many and flexible hear of a listener registered since the last '
         'read', () async {
       final events = EventDispatcher();
-      final cache = CacheRepository(
+      final cache = CacheRepository.wired(
         MemoryStore(),
         events: EventDispatcherCacheSink(events),
       );
@@ -243,7 +247,7 @@ void main() {
     test('a listener registered once is forgotten after its event, and the '
         'reads after it dispatch nothing', () async {
       final events = EventDispatcher();
-      final cache = CacheRepository(
+      final cache = CacheRepository.wired(
         MemoryStore(),
         events: EventDispatcherCacheSink(events),
       );
@@ -323,12 +327,17 @@ void main() {
     });
 
     test('/metrics shows the pools by worker, idle only where the driver '
-        'sees it, and the cache counts by store', () {
+        'sees it, and the cache counts by store', () async {
       final metrics = AppMetrics(MetricsRegistry());
-      final stats = CacheStats()
-        ..hits = 3
-        ..misses = 2
-        ..writes = 1;
+      // Counted by a repository's own operations: read-only to others.
+      final cache = CacheRepository(MemoryStore());
+      final stats = cache.stats;
+      await cache.put('a', 1);
+      for (var i = 0; i < 3; i++) {
+        await cache.get<int>('a');
+      }
+      await cache.get<int>('b');
+      await cache.get<int>('c');
       var pools = <String, PoolUsage>{
         'pgsql': const PoolUsage(inUse: 2, waiting: 1),
         'mysql': const PoolUsage(inUse: 1, idle: 4, waiting: 0),
@@ -359,7 +368,9 @@ void main() {
       expect(text, isNot(contains('connection="pgsql",state="idle"')));
       // Read at render time.
       pools = {};
-      stats.hits = 9;
+      for (var i = 0; i < 6; i++) {
+        await cache.get<int>('a');
+      }
       text = metrics.registry.render();
       expect(text, isNot(contains('connection="pgsql"')));
       expect(
