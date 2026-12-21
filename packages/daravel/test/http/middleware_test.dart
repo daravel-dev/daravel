@@ -100,7 +100,9 @@ void main() {
         ),
         request,
       );
-      expect(request.ip, '203.0.113.9');
+      // With trustAll only the peer is a trusted hop, as in Laravel: the
+      // rightmost hop is the client.
+      expect(request.ip, '10.0.0.2');
       expect(request.scheme, 'http');
       expect(request.host, 'localhost');
     });

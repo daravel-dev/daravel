@@ -37,7 +37,8 @@ abstract interface class TaggedCacheStore implements CacheStore {
 /// random id (`tag:<name>:key`), keys live under the SHA-1 of the ids, and a
 /// flush gives the tags new ids, so what they tagged is no longer reached
 /// (and expires, or leaves the memory store's LRU).
-final class TagSetCacheStore implements TaggedCacheStore {
+final class TagSetCacheStore
+    implements TaggedCacheStore, LockRefreshingCacheStore {
   /// The values of [store] tagged with every one of [names].
   TagSetCacheStore(this.store, this.names, {this.prefix = ''});
 
@@ -130,6 +131,20 @@ final class TagSetCacheStore implements TaggedCacheStore {
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) =>
       store.acquireLock(name, owner, ttl);
+
+  /// Refreshes the lock in [store]; an [UnsupportedError] when [store]
+  /// cannot.
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async {
+    final locks = store;
+    if (locks is! LockRefreshingCacheStore) {
+      throw UnsupportedError(
+        'The ${locks.runtimeType} cache store cannot refresh a lock: it '
+        'does not implement LockRefreshingCacheStore.',
+      );
+    }
+    return locks.refreshLock(name, owner, ttl);
+  }
 
   @override
   Future<bool> releaseLock(String name, String owner) =>

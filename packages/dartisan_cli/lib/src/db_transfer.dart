@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 
@@ -419,11 +420,16 @@ final class DatabaseTransfer {
 }
 
 /// [value] read from another database, as [dialect] stores a column of
-/// [type]: JSON documents as text, 0/1 as booleans on PostgreSQL, dates as
-/// Laravel's `Y-m-d H:i:s` text on SQLite and MySQL.
+/// [type]: bytes as they are, JSON documents as text, 0/1 as booleans on
+/// PostgreSQL, dates as Laravel's `Y-m-d H:i:s` text on SQLite and MySQL.
 Object? adaptValue(Object? value, String type, SqlDialect dialect) {
   if (value == null) {
     return null;
+  }
+  // A BLOB, BYTEA, BINARY or VARBINARY column reads as a Uint8List, which
+  // is a List too: it is bytes, not a JSON document (#522).
+  if (value is Uint8List) {
+    return value;
   }
   if (value is Map || value is List) {
     return jsonEncode(value);
