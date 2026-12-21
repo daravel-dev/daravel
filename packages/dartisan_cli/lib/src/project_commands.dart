@@ -182,6 +182,91 @@ DoctorCheck? packageConfigCheck(String root, {required bool windows}) {
   return null;
 }
 
+/// The `daravel` server of [root]`/.mcp.json`, which a team commits and
+/// every machine of it starts: a warning when it starts in a way that
+/// fails, or is too slow for an MCP client, on some of them. `null` when
+/// there is no such server, or it starts as `mcp:install` writes it.
+DoctorCheck? mcpConfigCheck(String root) {
+  final file = File(p.join(root, '.mcp.json'));
+  if (!file.existsSync()) {
+    return null;
+  }
+  final Object? json;
+  try {
+    json = jsonDecode(file.readAsStringSync());
+  } on FormatException catch (error) {
+    return DoctorCheck(
+      CheckStatus.warning,
+      '.mcp.json is not JSON',
+      '${error.message}: MCP clients cannot start the daravel server from '
+          'it.',
+    );
+  }
+  final entry = switch (json) {
+    {'mcpServers': {'daravel': final Map<Object?, Object?> entry}} => entry,
+    _ => null,
+  };
+  final command = entry?['command'];
+  if (command is! String) {
+    return null;
+  }
+  final args = [
+    if (entry?['args'] case final List<Object?> list)
+      for (final arg in list) '$arg',
+  ];
+  final name = p.posix
+      .basename(command.replaceAll(r'\', '/'))
+      .toLowerCase()
+      .replaceFirst(RegExp(r'\.exe$'), '');
+  // The entry mcp:install writes: `dart <launcher>`.
+  final launcher = [
+    mcpServerEntry['command'],
+    ...mcpServerEntry['args']! as List<Object?>,
+  ].join(' ');
+  final fix =
+      'Run `dartisan mcp:install --force` to register '
+      '`$launcher`, which starts a compiled server in about a '
+      'second on Windows, Linux and macOS alike.';
+  if (const {
+    'powershell',
+    'pwsh',
+    'cmd',
+    'bash',
+    'sh',
+    'zsh',
+    'fish',
+  }.contains(name)) {
+    return DoctorCheck(
+      CheckStatus.warning,
+      'The MCP server "daravel" starts with `$command`, a shell of one '
+          'operating system',
+      'A machine without it cannot start the server from the committed '
+          '.mcp.json. $fix',
+    );
+  }
+  if (name == 'dart' && args.firstOrNull == 'run') {
+    return DoctorCheck(
+      CheckStatus.warning,
+      'The MCP server "daravel" starts with `dart run`',
+      '`dart run` compiles the whole CLI on every start: minutes on '
+          'Windows, past an MCP client\'s connect timeout. $fix',
+    );
+  }
+  final script = args.firstOrNull;
+  if (name == 'dart' &&
+      script != null &&
+      script.endsWith('.dart') &&
+      !File(p.join(root, script)).existsSync()) {
+    return DoctorCheck(
+      CheckStatus.warning,
+      'The MCP server "daravel" starts $script, which the project does not '
+          'have',
+      'Run `dartisan mcp:install` to write it.',
+    );
+  }
+  return null;
+}
+
 /// `DB_IDLE_TRANSACTION_TIMEOUT` of the default [connection]: what the
 /// server does with it, or a notice that MySQL ignores it. `null` when it
 /// is not set.
@@ -461,6 +546,13 @@ final class DoctorCommand extends DaravelCommand {
       }
       if (tooling != null) {
         checks.add(tooling);
+      }
+      // Tooling of the machines that work on the project, not of the
+      // server: --production does not look at it.
+      if (!production) {
+        if (mcpConfigCheck(paths.root) case final mcp?) {
+          checks.add(mcp);
+        }
       }
     }
     if (root != null) {

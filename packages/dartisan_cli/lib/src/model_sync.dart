@@ -22,6 +22,8 @@ final class ModelSource {
     this.fillable = const <String>[],
     this.guarded = const <String>['*'],
     this.dateFormat,
+    this.generated,
+    this.generatedFromStatic = false,
   });
 
   /// Parses `final class X extends Model`, `table: '...'`, the casts map
@@ -63,6 +65,10 @@ final class ModelSource {
       dateFormat: RegExp(r"dateFormat:\s*'([^']*)'")
           .firstMatch(source)
           ?.group(1),
+      generated: _stringList(source, 'generated'),
+      generatedFromStatic: RegExp(
+        r'\bgenerated:\s*(?:\w+\.)?generatedColumns\b',
+      ).hasMatch(source),
     );
   }
 
@@ -106,6 +112,13 @@ final class ModelSource {
 
   /// Its `dateFormat:` (null when not declared).
   final String? dateFormat;
+
+  /// Its `generated:` list when it is written out, null otherwise.
+  final List<String>? generated;
+
+  /// Whether it passes `generated: generatedColumns`, the list `model:sync`
+  /// writes.
+  final bool generatedFromStatic;
 
   /// Whether [column] may be mass assigned, as `ModelDefinition.isFillable`
   /// decides (`test/model_sync_fillable_test.dart` keeps the two equal).
@@ -168,6 +181,7 @@ const Set<String> reservedAccessors = <String>{
   // name does not compile.
   'cols',
   'rels',
+  'generatedColumns',
   'class',
   'default',
   'new',
@@ -577,6 +591,9 @@ AccessorPlan planAccessors(
     ),
   ];
   final warnings = <String>[];
+  final generated = generatedPlan(model, columns);
+  lines.addAll(generated.lines);
+  warnings.addAll(generated.warnings);
   const readOnly = {'created_at', 'updated_at', 'deleted_at'};
   for (final (:column, :getter, :field) in names) {
     switch (_fraction(column.type, dialect)) {
@@ -664,6 +681,58 @@ AccessorPlan planAccessors(
   lines.addAll(relations.lines);
   warnings.addAll(relations.warnings);
   return AccessorPlan(lines, warnings);
+}
+
+/// The `static const List<String> generatedColumns` line of [model], the
+/// generated columns of [columns] for `ModelDefinition(generated:)` (#904),
+/// and a warning when its definition passes another list or none. Written
+/// when the table has generated columns, and when the definition passes it
+/// (then empty), so the model compiles.
+AccessorPlan generatedPlan(ModelSource model, List<ColumnInfo> columns) {
+  final generated = [
+    for (final column in columns)
+      if (column.generation != null) column.name,
+  ];
+  final lines = <String>[
+    if (generated.isNotEmpty || model.generatedFromStatic) ...[
+      '  /// The generated columns of `${model.table}`, which '
+          '`ModelDefinition.generated` takes.',
+      '  static const List<String> generatedColumns = '
+          '[${generated.map(dartString).join(', ')}];',
+    ],
+  ];
+  final warnings = <String>[];
+  final pass = '`generated: ${model.className}.generatedColumns`';
+  final declared = model.generated;
+  if (!model.generatedFromStatic) {
+    if (declared == null) {
+      if (generated.isNotEmpty) {
+        warnings.add(
+          generated.length == 1
+              ? 'Column [${generated.single}] is generated: pass $pass to '
+                    'the ModelDefinition of ${model.className}, so saves '
+                    'leave it out.'
+              : 'Columns [${generated.join(', ')}] are generated: pass $pass '
+                    'to the ModelDefinition of ${model.className}, so saves '
+                    'leave them out.',
+        );
+      }
+    } else if (!_sameNames(declared, generated)) {
+      warnings.add(
+        'ModelDefinition(generated:) of ${model.className} lists '
+        '[${declared.join(', ')}], but the generated columns of '
+        '${model.table} are [${generated.join(', ')}]: pass $pass.',
+      );
+    }
+  }
+  return AccessorPlan(lines, warnings);
+}
+
+/// Whether [a] and [b] name the same columns, in any order and letter case.
+bool _sameNames(List<String> a, List<String> b) {
+  final left = {for (final name in a) name.toLowerCase()};
+  final right = {for (final name in b) name.toLowerCase()};
+  return left.length == right.length && left.containsAll(right);
 }
 
 /// The loaders `Model` has; a relation loader of the same name would

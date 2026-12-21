@@ -1628,6 +1628,94 @@ Future<void> main() async {
     expect(idleTransactionTimeoutCheck(of('sqlite', '15')), isNull);
   });
 
+  group('the MCP server in .mcp.json', () {
+    void mcpJson(Object? daravel) => File(p.join(root.path, '.mcp.json'))
+        .writeAsStringSync(
+          jsonEncode({
+            'mcpServers': {
+              'other': {'command': 'powershell'},
+              'daravel': ?daravel,
+            },
+          }),
+        );
+
+    test('nothing to say without one, or with what mcp:install writes', () {
+      expect(mcpConfigCheck(root.path), isNull, reason: 'no .mcp.json');
+      mcpJson(null);
+      expect(mcpConfigCheck(root.path), isNull, reason: 'no daravel server');
+      installMcp(root.path);
+      expect(mcpConfigCheck(root.path), isNull);
+      mcpJson(mcpDdevServerEntry);
+      expect(mcpConfigCheck(root.path), isNull, reason: 'DDEV');
+    });
+
+    test('a shell of one operating system', () {
+      for (final shell in [
+        'powershell',
+        'pwsh',
+        r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe',
+        'cmd.exe',
+        'bash',
+        '/bin/sh',
+        'zsh',
+      ]) {
+        mcpJson({
+          'command': shell,
+          'args': ['-File', 'scripts/mcp-serve.ps1'],
+        });
+        final check = mcpConfigCheck(root.path);
+        expect(check?.status, CheckStatus.warning, reason: shell);
+        expect(check?.title, contains('one operating system'));
+        expect(check?.detail, contains('dartisan mcp:install --force'));
+        expect(check?.detail, contains('dart tool/dartisan_mcp.dart'));
+      }
+    });
+
+    test('dart run, which compiles on every start', () {
+      mcpJson(mcpDartRunServerEntry);
+      final check = mcpConfigCheck(root.path);
+      expect(check?.status, CheckStatus.warning);
+      expect(check?.title, contains('dart run'));
+      expect(check?.detail, contains('dartisan mcp:install'));
+      // dart.exe too, and with its arguments in another form.
+      mcpJson({
+        'command': 'dart.exe',
+        'args': ['run', 'bin/dartisan.dart', 'mcp:serve', '--allow-write'],
+      });
+      expect(mcpConfigCheck(root.path)?.title, contains('dart run'));
+    });
+
+    test('a script the project does not have', () {
+      mcpJson(mcpServerEntry);
+      final check = mcpConfigCheck(root.path);
+      expect(check?.status, CheckStatus.warning);
+      expect(check?.title, contains('tool/dartisan_mcp.dart'));
+      expect(check?.detail, contains('dartisan mcp:install'));
+    });
+
+    test('a file that is not JSON', () {
+      File(p.join(root.path, '.mcp.json')).writeAsStringSync('{ not json');
+      expect(mcpConfigCheck(root.path)?.status, CheckStatus.warning);
+    });
+
+    test('doctor runs it, but not for --production', () async {
+      mcpJson({
+        'command': 'powershell',
+        'args': ['-File', 'scripts/mcp-serve.ps1'],
+      });
+      bool warns(List<DoctorCheck> checks) => checks.any(
+        (c) =>
+            c.status == CheckStatus.warning &&
+            c.title.contains('one operating system'),
+      );
+      expect(warns(await diagnose({})), isTrue);
+      final production = await inProject(
+        () => DoctorCommand(appWith({})).diagnose(production: true),
+      );
+      expect(warns(production), isFalse);
+    });
+  });
+
   test("package_config.json resolved on another system", () {
     final dir = Directory(p.join(root.path, ".dart_tool"))..createSync();
     final config = File(p.join(dir.path, "package_config.json"));
