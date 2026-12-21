@@ -471,7 +471,8 @@ void main() {
       expect(many.body, contains('<h2>Stack trace</h2>'));
       expect(many.body, contains('after many queries'));
       // Too large even compacted: the exception alone. The headers that
-      // make it so are above the server's own limits, lifted here.
+      // make it so are above the server's own limits, lifted here; in
+      // process, as the socket transport's engine keeps its default limits.
       final crowded =
           await TestClient(
             await app(
@@ -480,6 +481,7 @@ void main() {
                 'HTTP_MAX_HEADERS': '0',
               },
             ),
+            transport: TestTransport.inProcess,
           ).get(
             '/boom',
             headers: {
