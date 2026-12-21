@@ -1,4 +1,4 @@
-<!-- source: background.md sha256:7f3f86fdeda5 -->
+<!-- source: background.md sha256:19632eded55b -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -53,6 +53,18 @@ menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya
 (awalnya setiap 10 ms, hingga setiap 100 ms) sampai nilai itu tersimpan
 atau batas waktu lock habis.
+
+Setiap store menghitung pembacaan yang menemukan nilai atau tidak, key
+yang ditulis, dan key yang dilupakan (`cache_operations_total{store,result}`
+di [`/metrics`](operations.md#yang-dipantau), `hit`, `miss`, `write`, dan
+`forget`); sebuah hit hanya berharga satu penambahan dan tidak
+mengalokasikan apa pun lagi. Pembacaan juga mengirim `CacheHit` Laravel
+(dengan nilainya) atau `CacheMissed`, dengan nama store, key seperti yang
+Anda berikan, dan tag-nya, selama salah satunya, atau `CacheEvent`,
+didengarkan (`Event.listen<CacheHit>(...)`, stream, atau `Event.fake()`);
+pembacaan yang tidak didengarkan siapa pun tidak mengirim apa-apa.
+`KeyWritten` dan `KeyForgotten` Laravel tidak dikirim. Pembacaan ulang
+`Cache.remember` di bawah lock-nya tidak dihitung.
 
 `lock.refresh()` membuat pemilik sebuah lock bisa memperpanjangnya
 sepanjang `ttl`-nya lagi terhitung dari sekarang (`refresh(ttl)` untuk

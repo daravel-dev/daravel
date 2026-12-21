@@ -1,4 +1,4 @@
-<!-- source: validation.md sha256:ac6b5a1a0c93 -->
+<!-- source: validation.md sha256:ff0f3dacd1af -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -466,6 +466,19 @@ router.post('/avatar', (request) async {
 - Tipe dideteksi dari isinya (PDF, gambar, file Office dan OpenDocument,
   arsip, teks), tidak pernah dari nama file: file teks bernama `photo.png`
   bukan gambar.
+- File compound OLE2, wadah format Office biner, diberi tipe dari stream
+  di root direktorinya, seperti libmagic memberinya tipe: stream
+  `Workbook` atau `Book` menjadikannya `application/vnd.ms-excel` (`xls`,
+  jadi `mimes:xls` menerima workbook Excel lama seperti di Laravel),
+  `WordDocument` `application/msword` (`doc`), `PowerPoint Document`
+  `application/vnd.ms-powerpoint` (`ppt`), dan `EncryptedPackage`
+  (`.xlsx` atau `.docx` yang dilindungi password)
+  `application/encrypted`. File OLE2 lain, atau yang direktorinya tidak
+  bisa dibaca, adalah `application/x-ole-storage`, yang tidak cocok
+  dengan ekstensi mana pun. Stream milik objek yang disematkan tidak
+  dihitung: dokumen Word yang memuat workbook adalah `doc`. Direktori
+  dibaca dari file bila letaknya melewati 64 KiB pertama, paling banyak
+  128 sektor.
 - Teks dibedakan dari biner seperti `finfo` PHP (libmagic) membedakannya,
   dari 64 KiB pertama: UTF-8 (dengan karakter yang terpotong di 64 KiB),
   UTF-16 dengan byte order mark, dan teks 8-bit seperti Windows-1252, yang
