@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:0fb011e4d88b -->
+<!-- source: database.md sha256:74dde4fbf19a -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -497,7 +497,7 @@ database.
   yang saling merujuk tetap tersalin. Definisinya dipulihkan sebelum commit.
 - **Nilai.** `0`/`1` menjadi boolean di PostgreSQL, dokumen JSON dari
   PostgreSQL menjadi teks, dan tanggal menjadi `Y-m-d H:i:s` dari Laravel di
-  SQLite dan MySQL.
+  SQLite dan MySQL, jadi pecahan detik tidak tersalin ke sana.
 - **Kolom generated.** Target menghitung kolom generated-nya sendiri, dan
   penyalinan tidak menulis apa pun ke kolom itu; bila kolom bernama sama
   di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak
@@ -1560,6 +1560,70 @@ sebagai tanggal; agar perbandingannya benar, tulis ulang sekali per kolom:
 UPDATE attempts SET submitted_at = strftime('%Y-%m-%d %H:%M:%S', submitted_at)
 WHERE submitted_at LIKE '____-__-__T%';
 ```
+
+### Pecahan detik
+
+Kolom tanggal menyimpan detik bulat kecuali diminta, seperti di Laravel.
+`precision:` pada `dateTime`, `timestamp`, dan `time`, serta pada
+`timestamps`, menyimpan hingga enam digit pecahan detik. `softDeletes`
+menerimanya setelah nama kolom, `softDeletes('deleted_at', 3)`, karena Dart
+tidak punya parameter bernama setelah parameter posisi opsional.
+
+```dart
+await schema.create('jobs', (table) {
+  table.id();
+  table.timestamp('next_run_at', precision: 3).nullable();
+  table.timestamps(precision: 3);
+});
+```
+
+| Database | `precision: 3` | Dengan `useCurrent()` |
+| --- | --- | --- |
+| PostgreSQL | `TIMESTAMP(3) WITHOUT TIME ZONE`, `TIME(3) WITHOUT TIME ZONE` | `DEFAULT CURRENT_TIMESTAMP` |
+| MySQL, MariaDB | `DATETIME(3)`, `TIMESTAMP(3)`, `TIME(3)` | `DEFAULT CURRENT_TIMESTAMP(3)`: default harus punya presisi kolomnya |
+| SQLite | Diabaikan: `DATETIME` dan `TIME` menyimpan teks yang ditulis | `DEFAULT CURRENT_TIMESTAMP` |
+
+Default-nya tetap `precision: 0`: `TIMESTAMP(0) WITHOUT TIME ZONE` di
+PostgreSQL, `TIMESTAMP` di MySQL. `precision: null` memakai default
+database itu sendiri, 6 digit di PostgreSQL dan 0 di MySQL. Presisi di luar
+0 sampai 6 memberi `ArgumentError`.
+
+Model menulis tanggalnya dalam detik bulat. `dateFormat` (`$dateFormat`
+dari Laravel), sebuah format `date()` PHP, mengubahnya:
+
+```dart
+static final ModelDefinition<Job> definition = ModelDefinition<Job>(
+  table: 'jobs',
+  factory: Job.new,
+  dateFormat: 'Y-m-d H:i:s.v', // .u untuk mikrodetik
+  casts: {'next_run_at': Cast.dateTime},
+);
+```
+
+- Berlaku untuk atribut yang di-cast dengan `Cast.dateTime`,
+  `Cast.dateTimeFormat`, dan `Cast.dateTimeIn` (pada jam dinding zonanya),
+  serta untuk timestamp yang ditulis model dan query-nya: save, `touch`,
+  `increment`, `update` pada query, dan soft delete. Timestamp pivot
+  `belongsToMany` tetap dalam detik bulat.
+- Timestamp yang tidak di-cast model ditulis dalam format itu dan tetap
+  `DateTime` di model, seperti tanpa `dateFormat`.
+- Pembacaan sudah menerima pecahan apa pun.
+- Tanpa `dateFormat` tidak ada yang berubah, jadi aplikasi Laravel yang
+  berbagi database tetap membaca format yang ditulisnya.
+- Driver mengikat `DateTime` dalam detik bulat di MySQL, MariaDB, dan
+  SQLite, seperti di atas, dan utuh di PostgreSQL. Untuk menulis pecahan
+  lewat query builder di ketiga database pertama, ikat teksnya:
+  `formatPhpDate(value, 'Y-m-d H:i:s.v')`.
+
+`Schema.getColumns` melaporkan presisinya di `type`: `datetime(3)` di MySQL
+dan MariaDB. Di PostgreSQL, `type` kolom time atau timestamp adalah
+`format_type` seperti yang dibaca Laravel, `timestamp(3) without time
+zone`, padahal sebelum 1.30.0 isinya `timestamp without time zone`; tipe
+lain tetap `data_type`. `dartisan db:table` menampilkannya, dan
+`dartisan model:sync` memberi peringatan untuk kolom yang menyimpan
+pecahan sementara `dateFormat` model tidak menulisnya (di PostgreSQL,
+time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
+`time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
 

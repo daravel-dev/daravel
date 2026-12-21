@@ -131,6 +131,7 @@ void main() {
         return;
       }
       expect(NativeEd25519.sign(seed1, const <int>[]), isNull);
+      expect(NativeEd25519.signingKey(seed1), isNull);
       expect(NativeEd25519.publicKeyOf(seed1), isNull);
       expect(NativeEd25519.verify(public1, const <int>[], signature1), isNull);
     });
@@ -827,6 +828,134 @@ void main() {
       expect(ed25519KeyIsDegenerate(_le(_p - BigInt.two, 32)), isFalse);
       expect(ed25519KeyIsDegenerate(_le(BigInt.two, 32)), isFalse);
     });
+  });
+
+  group('one native key for a signing key', () {
+    Ed25519JwtKey keyOf(List<int> seed, List<int> public) => Ed25519JwtKey(
+      publicKey: List<int>.of(public),
+      seed: List<int>.of(seed),
+    );
+
+    test('25 tokens, one native key; the tokens differ and verify', () async {
+      final key = keyOf(seed1, public1);
+      final codec = JwtCodec(keys: [key]);
+      final tokens = <String>{};
+      for (var i = 0; i < 25; i++) {
+        tokens.add(await codec.sign({'sub': '$i'}));
+      }
+      expect(tokens, hasLength(25));
+      expect(ed25519NativeKeysOf(key), 1);
+      expect(ed25519DerivationsOf(key), 0);
+      for (final token in tokens) {
+        await codec.verify(token, checkTimes: false);
+      }
+    }, skip: unavailable);
+
+    test('two keys, signing in turn, keep a native key each', () async {
+      final first = keyOf(seed1, public1);
+      final second = keyOf(seed2, public2);
+      for (var i = 0; i < 3; i++) {
+        expect(await signEd25519(first, first.seed!, const []), signature1);
+        expect(
+          await signEd25519(second, second.seed!, const [0x72]),
+          signature2,
+        );
+      }
+      expect(ed25519NativeKeysOf(first), 1);
+      expect(ed25519NativeKeysOf(second), 1);
+    }, skip: unavailable);
+
+    test('a seed changed in place gets a new native key, and signs as the '
+        'seed it holds now', () async {
+      final key = keyOf(seed1, public1);
+      expect(await signEd25519(key, key.seed!, const []), signature1);
+      final first = ed25519NativeKeyOf(key)!;
+      key.seed!.setAll(0, seed2);
+      expect(await signEd25519(key, key.seed!, const [0x72]), signature2);
+      expect(ed25519NativeKeysOf(key), 2);
+      // The key it replaced is freed at once, not left to the collector.
+      expect(first.isFreed, isTrue);
+      expect(ed25519NativeKeyOf(key)!.isFreed, isFalse);
+      // Back to the first seed, one byte at a time: the last byte decides.
+      key.seed!.setAll(0, seed1);
+      key.seed![31] ^= 1;
+      final other = await signEd25519(key, key.seed!, const []);
+      expect(other, isNot(signature1));
+      key.seed![31] ^= 1;
+      expect(await signEd25519(key, key.seed!, const []), signature1);
+      expect(ed25519NativeKeysOf(key), 4);
+    }, skip: unavailable);
+
+    test('a seed with elements outside 0..255 is the key of its low bytes, '
+        'native key and all', () async {
+      final key = keyOf([for (final byte in seed2) byte + 512], public2);
+      expect(await signEd25519(key, key.seed!, const [0x72]), signature2);
+      expect(await signEd25519(key, key.seed!, const [0x72]), signature2);
+      key.seed!.setAll(0, seed2);
+      expect(await signEd25519(key, key.seed!, const [0x72]), signature2);
+      expect(ed25519NativeKeysOf(key), 1);
+    }, skip: unavailable);
+
+    test('a message the library will not take goes to the Dart '
+        'implementation, and the native key stays', () async {
+      final key = keyOf(seed1, public1);
+      expect(await signEd25519(key, key.seed!, const []), signature1);
+      ed25519UseNative = false;
+      final reference = await signEd25519(Object(), seed1, const [256, 1]);
+      ed25519UseNative = true;
+      expect(await signEd25519(key, key.seed!, const [256, 1]), reference);
+      expect(ed25519DerivationsOf(key), 1);
+      expect(await signEd25519(key, key.seed!, const []), signature1);
+      expect(ed25519NativeKeysOf(key), 1);
+    }, skip: unavailable);
+
+    test('a native key signs as its seed signs, until it is freed', () {
+      final key = NativeEd25519.signingKey(seed1)!;
+      expect(NativeEd25519.signWith(key, const []), signature1);
+      expect(
+        NativeEd25519.signWith(key, const [0x72]),
+        NativeEd25519.sign(seed1, const [0x72]),
+      );
+      // A message with an element outside 0..255 is not signed.
+      expect(NativeEd25519.signWith(key, const [256]), isNull);
+      expect(NativeEd25519.signWith(key, const []), signature1);
+      key.free();
+      expect(key.isFreed, isTrue);
+      expect(NativeEd25519.signWith(key, const []), isNull);
+      key.free();
+      expect(NativeEd25519.signingKey(seed1.sublist(1)), isNull);
+      expect(NativeEd25519.signingKey([...seed1.sublist(1), 256]), isNull);
+    }, skip: unavailable);
+
+    test('the seed is read when the native key is built', () {
+      final seed = Uint8List.fromList(seed1);
+      final key = NativeEd25519.signingKey(seed)!;
+      seed.setAll(0, seed2);
+      expect(NativeEd25519.signWith(key, const []), signature1);
+      key.free();
+    }, skip: unavailable);
+
+    test('random seeds, many messages each: the cached native key signs '
+        'what the Dart implementation signs', () async {
+      final random = Random(523);
+      for (var k = 0; k < 20; k++) {
+        final seed = List<int>.generate(32, (_) => random.nextInt(256));
+        final key = Object();
+        final reference = Object();
+        for (var m = 0; m < 10; m++) {
+          final message = List<int>.generate(
+            random.nextInt(300),
+            (_) => random.nextInt(256),
+          );
+          ed25519UseNative = false;
+          final expected = await signEd25519(reference, seed, message);
+          ed25519UseNative = true;
+          expect(await signEd25519(key, seed, message), expected);
+        }
+        expect(ed25519NativeKeysOf(key), 1);
+        expect(ed25519DerivationsOf(key), 0);
+      }
+    }, skip: unavailable);
   });
 
   group('JwtCodec with an Ed25519 key', () {
