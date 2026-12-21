@@ -407,10 +407,36 @@ final class CacheRepository {
     this._lockPrefix,
     this.onRefreshError,
     this.refreshBackoff = const Duration(seconds: 5),
+    CacheStats? stats,
+    this.name,
+    this.events,
+    this._tagNames = const [],
   }) : prefix = switch (store) {
          final CachePrefixShaping shaping => shaping.shapePrefix(prefix),
          _ => prefix,
-       };
+       },
+       stats = stats ?? CacheStats();
+
+  /// The reads, writes and forgets of this repository, which
+  /// `cache_operations_total` on /metrics shows by store (#689). A tagged
+  /// repository ([tags]) counts in its store's.
+  final CacheStats stats;
+
+  /// The store's name in the cache configuration, as [CacheHit] and
+  /// [CacheMissed] report it; null for a repository made by hand.
+  final String? name;
+
+  /// Where reads dispatch [CacheHit] and [CacheMissed] (Laravel's events
+  /// of the same names), only while one is listened to: otherwise a read
+  /// pays one comparison of [CacheEventSink.revision].
+  final CacheEventSink? events;
+
+  /// The tags of a repository made by [tags], as the events report them.
+  final List<String> _tagNames;
+
+  int _eventsRevision = -1;
+  bool _hitListened = false;
+  bool _missListened = false;
 
   /// Receives the error of a background [flexible] refresh, with the key
   /// (the application logs it as a warning). The caller already has the
@@ -510,17 +536,89 @@ final class CacheRepository {
       lockPrefix: _lockPrefix ?? prefix,
       onRefreshError: onRefreshError,
       refreshBackoff: refreshBackoff,
+      stats: stats,
+      name: name,
+      events: events,
+      tagNames: names,
     );
   }
 
   /// The value of [key], or [fallback] when missing.
-  Future<T?> get<T>(String key, [T? fallback]) async {
+  @pragma('vm:prefer-inline')
+  Future<T?> get<T>(String key, [T? fallback]) =>
+      _listened ? _getHeard(key, fallback) : _get(key, fallback);
+
+  /// A read nobody listens to: a body of its own, which keeps nothing
+  /// across its `await` for an event, so that a hit allocates and costs
+  /// what it did before it was counted (#689; inlined [get] included).
+  Future<T?> _get<T>(String key, T? fallback) async {
     final value = await store.get(_key(key));
+    _counted(value);
     return value is T ? value : fallback;
   }
 
+  Future<T?> _getHeard<T>(String key, T? fallback) async {
+    final value = await store.get(_key(key));
+    if (_counted(value)) {
+      await _dispatchRead(key, value);
+    }
+    return value is T ? value : fallback;
+  }
+
+  /// Whether [events] listens to [CacheHit] or [CacheMissed]: asked of it
+  /// again only once its [CacheEventSink.revision] changed.
+  @pragma('vm:prefer-inline')
+  bool get _listened {
+    final events = this.events;
+    if (events != null && events.revision != _eventsRevision) {
+      _eventsRevision = events.revision;
+      _hitListened = events.hitsListened;
+      _missListened = events.missesListened;
+    }
+    return _hitListened || _missListened;
+  }
+
+  /// [value], read from the store, counted as a hit or a miss; whether
+  /// [events] wants to hear of it ([_dispatchRead]).
+  bool _counted(Object? value) {
+    _listened;
+    if (value == null) {
+      stats.misses++;
+      return _missListened;
+    }
+    stats.hits++;
+    return _hitListened;
+  }
+
+  Future<void> _dispatchRead(String key, Object? value) => events!.dispatch(
+    value == null
+        ? CacheMissed(name, key, tags: _tagNames)
+        : CacheHit(name, key, value, tags: _tagNames),
+  );
+
+  /// A read of the repository's own (a re-check under a lock), not counted.
+  Future<T?> _recheck<T>(String key) async {
+    final value = await store.get(_key(key));
+    return value is T ? value : null;
+  }
+
   /// Whether [key] holds a value.
-  Future<bool> has(String key) async => await store.get(_key(key)) != null;
+  @pragma('vm:prefer-inline')
+  Future<bool> has(String key) => _listened ? _hasHeard(key) : _has(key);
+
+  Future<bool> _has(String key) async {
+    final value = await store.get(_key(key));
+    _counted(value);
+    return value != null;
+  }
+
+  Future<bool> _hasHeard(String key) async {
+    final value = await store.get(_key(key));
+    if (_counted(value)) {
+      await _dispatchRead(key, value);
+    }
+    return value != null;
+  }
 
   /// Whether [key] holds nothing.
   Future<bool> missing(String key) async => !(await has(key));
@@ -528,22 +626,37 @@ final class CacheRepository {
   /// The values of [keys], null for the missing ones.
   Future<Map<String, Object?>> many(List<String> keys) async {
     final raw = await store.many(keys.map(_key).toList());
-    return <String, Object?>{for (final k in keys) k: raw[_key(k)]};
+    final values = <String, Object?>{for (final k in keys) k: raw[_key(k)]};
+    for (final MapEntry(:key, :value) in values.entries) {
+      if (_counted(value)) {
+        await _dispatchRead(key, value);
+      }
+    }
+    return values;
   }
 
   /// Stores [value] under [key], for [ttl] or forever.
-  Future<void> put(String key, Object? value, {Duration? ttl}) =>
-      store.put(_key(key), value, ttl: ttl);
+  Future<void> put(String key, Object? value, {Duration? ttl}) async {
+    await store.put(_key(key), value, ttl: ttl);
+    stats.writes++;
+  }
 
   /// Stores every entry of [values].
-  Future<void> putMany(Map<String, Object?> values, {Duration? ttl}) =>
-      store.putMany(<String, Object?>{
-        for (final e in values.entries) _key(e.key): e.value,
-      }, ttl: ttl);
+  Future<void> putMany(Map<String, Object?> values, {Duration? ttl}) async {
+    await store.putMany(<String, Object?>{
+      for (final e in values.entries) _key(e.key): e.value,
+    }, ttl: ttl);
+    stats.writes += values.length;
+  }
 
   /// Stores [value] only when [key] is missing; returns whether it did.
-  Future<bool> add(String key, Object? value, {Duration? ttl}) =>
-      store.add(_key(key), value, ttl: ttl);
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async {
+    final added = await store.add(_key(key), value, ttl: ttl);
+    if (added) {
+      stats.writes++;
+    }
+    return added;
+  }
 
   /// Adds [by] to the integer under [key].
   Future<int> increment(String key, [int by = 1]) =>
@@ -554,11 +667,19 @@ final class CacheRepository {
       store.decrement(_key(key), by);
 
   /// Stores [value] under [key] with no expiry.
-  Future<void> forever(String key, Object? value) =>
-      store.forever(_key(key), value);
+  Future<void> forever(String key, Object? value) async {
+    await store.forever(_key(key), value);
+    stats.writes++;
+  }
 
   /// Removes [key]; returns whether it existed.
-  Future<bool> forget(String key) => store.forget(_key(key));
+  Future<bool> forget(String key) async {
+    final forgotten = await store.forget(_key(key));
+    if (forgotten) {
+      stats.forgets++;
+    }
+    return forgotten;
+  }
 
   /// Laravel's `Cache::touch()`: a new [ttl] for [key], keeping its value.
   /// `false` when it is missing, and a [ttl] of zero or less forgets it.
@@ -673,7 +794,7 @@ final class CacheRepository {
     while (true) {
       if (await guard.acquire()) {
         try {
-          final again = await get<T>(key);
+          final again = await _recheck<T>(key);
           if (again != null) {
             return again;
           }
@@ -694,7 +815,7 @@ final class CacheRepository {
         ),
       );
       interval = min(interval * 2, 100);
-      final value = await get<T>(key);
+      final value = await _recheck<T>(key);
       if (value != null) {
         return value;
       }
@@ -724,6 +845,10 @@ final class CacheRepository {
   ) async {
     final (fresh, stale) = window;
     final raw = await store.get(_key(key));
+    if (_counted(raw)) {
+      // The value, not the map that keeps it with the time it was made.
+      await _dispatchRead(key, raw is Map<String, Object?> ? raw['v'] : raw);
+    }
     final now = Clock.now().toUtc().millisecondsSinceEpoch;
     if (raw is Map<String, Object?> && raw['v'] is T && raw['c'] is int) {
       final age = Duration(milliseconds: now - (raw['c'] as int));
@@ -740,6 +865,7 @@ final class CacheRepository {
       'v': value,
       'c': now,
     }, ttl: stale);
+    stats.writes++;
     return value;
   }
 
@@ -780,6 +906,7 @@ final class CacheRepository {
         'v': value,
         'c': Clock.now().toUtc().millisecondsSinceEpoch,
       }, ttl: stale);
+      stats.writes++;
     } catch (error, stack) {
       failed = true;
       _reportRefreshError(key, error, stack);
@@ -821,6 +948,80 @@ final class CacheRepository {
     ttl: ttl,
     owner: owner,
   );
+}
+
+/// A cache event (Laravel's `Illuminate\Cache\Events\CacheEvent`): the
+/// store's name ([CacheRepository.name]), the key as the application gave
+/// it (without the prefix) and the tags of a tagged read.
+sealed class CacheEvent {
+  const CacheEvent(this.storeName, this.key, {this.tags = const []});
+
+  /// The store's name in the cache configuration, null for a repository
+  /// made by hand.
+  final String? storeName;
+
+  /// The key read.
+  final String key;
+
+  /// The tags of the repository that read it.
+  final List<String> tags;
+}
+
+/// A read found [value] under [key] (Laravel's `CacheHit`).
+final class CacheHit extends CacheEvent {
+  /// [key] of [storeName] held [value].
+  const CacheHit(super.storeName, super.key, this.value, {super.tags});
+
+  /// The value read.
+  final Object value;
+}
+
+/// A read found nothing under [key] (Laravel's `CacheMissed`).
+final class CacheMissed extends CacheEvent {
+  /// [key] of [storeName] held nothing.
+  const CacheMissed(super.storeName, super.key, {super.tags});
+}
+
+/// Where a repository's reads dispatch [CacheHit] and [CacheMissed]
+/// ([CacheRepository.events]): the application's event dispatcher, seen
+/// through `EventDispatcherCacheSink`.
+abstract interface class CacheEventSink {
+  /// Changes whenever [hitsListened] or [missesListened] may have: a read
+  /// asks them again only then, and otherwise pays this comparison.
+  int get revision;
+
+  /// Whether a [CacheHit] would be heard.
+  bool get hitsListened;
+
+  /// Whether a [CacheMissed] would be heard.
+  bool get missesListened;
+
+  /// Dispatches [event] to its listeners.
+  Future<void> dispatch(CacheEvent event);
+}
+
+/// The operations of a cache repository, counted in plain fields so that
+/// a hit costs an increment and nothing else (#689): reads that found a
+/// value ([hits]) or none ([misses]), keys written ([writes]: `put`, each
+/// key of `putMany`, `forever`, an `add` that wrote, the write of a
+/// `remember` or `flexible` that missed) and keys forgotten ([forgets]).
+/// Laravel counts the same through its `CacheHit`, `CacheMissed`,
+/// `KeyWritten` and `KeyForgotten` events.
+final class CacheStats {
+  /// Counts of zero.
+  CacheStats();
+
+  /// Reads that found a value.
+  int hits = 0;
+
+  /// Reads that found none.
+  int misses = 0;
+
+  /// Keys written.
+  int writes = 0;
+
+  /// Keys forgotten (`forget` of a key that was there).
+  int forgets = 0;
 }
 
 /// Holds named stores (Laravel `CacheManager`).
@@ -878,6 +1079,10 @@ final class CacheManager {
   /// store resolved after it is set (see [CacheRepository.onRefreshError]).
   void Function(String key, Object error, StackTrace stack)? onRefreshError;
 
+  /// Where the stores resolved from now on dispatch [CacheHit] and
+  /// [CacheMissed] (the application sets its event dispatcher's).
+  CacheEventSink? events;
+
   /// Registers a store factory under [name]. [lockStore] overrides where
   /// its locks live (file stores delegate to the process store).
   void extend(
@@ -916,8 +1121,16 @@ final class CacheManager {
       prefix: prefix,
       lockStore: entry.lockStore,
       onRefreshError: onRefreshError,
+      name: resolved,
+      events: events,
     );
   }
+
+  /// The operation counts of every store resolved so far, by name
+  /// (`cache_operations_total` on /metrics).
+  Map<String, CacheStats> get statistics => <String, CacheStats>{
+    for (final entry in _stores.entries) entry.key: entry.value.stats,
+  };
 
   /// Flushes every instantiated store.
   Future<void> flushAll() async {
