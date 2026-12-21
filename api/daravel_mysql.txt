@@ -49,7 +49,6 @@ lib daravel_mysql.dart MySQLServerException
 lib daravel_mysql.dart MySqlDriver
 lib daravel_mysql.dart StatementTimeoutException
 lib daravel_mysql.dart StatementTimeoutMode
-lib daravel_mysql.dart origin
 member MySQLException.message field final String
 member MySQLException.toString method -> String
 member MySQLServerException.errorCode field final int
@@ -181,7 +180,6 @@ member StatementTimeoutException.timeout field final Duration?
 member StatementTimeoutException.toString method -> String
 member StatementTimeoutMode.client value
 member StatementTimeoutMode.server value
-top origin var dynamic
 type MySQLClientException class extends MySQLException
 type MySQLException abstract class implements Exception
 type MySQLProtocolException class extends MySQLClientException
