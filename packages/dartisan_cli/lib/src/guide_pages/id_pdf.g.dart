@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/pdf.md`.
-const String pageIdPdf = r'''<!-- source: pdf.md sha256:cc1e5e3dea4c -->
-# PDF
+const String pageIdPdf = r'''# PDF
 
 Daravel tidak membuat PDF sendiri. Daravel menyajikan dan menyimpan byte
 yang dibuat library PDF, browser, atau layanan. Halaman ini menunjukkan

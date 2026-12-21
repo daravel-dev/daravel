@@ -1,7 +1,9 @@
-<!-- source: deployment.md sha256:696b1e1348bd -->
+<!-- source: deployment.md -->
+<!-- sha256:419063ae4ba9 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
+<!-- sha256:bc5c8c5f4f6d -->
 
 Daravel dirancang dari fondasinya untuk memutus ketergantungan pada runtime interpreter yang berat seperti PHP-FPM atau Node.js. Melalui kompilasi **Ahead-of-Time (AOT)**, seluruh kode aplikasi, router, middleware, ORM Eloquent, dan dependensi dikompilasi menjadi kode mesin dan dikirim sebagai **satu bundle mandiri (sebuah folder), tanpa Dart SDK atau runtime di server**. Salin folder itu utuh, lalu jalankan `bin/server`:
 
@@ -48,6 +50,7 @@ menjalankannya. `libcrypt.so.1` (libxcrypt) opsional: bila terpasang,
 bcrypt berjalan di library itu, dan bila tidak, di Dart.
 
 ### Mengapa AOT Bundle Menjadi Terobosan?
+<!-- sha256:4d3afc6750c9 -->
 
 1. **Tanpa SDK atau Runtime di Server:**
    Server produksi tidak perlu menginstal Dart SDK, tidak perlu interpreter runtime, dan tidak membawa folder dependensi raksasa seperti `vendor/` atau `node_modules/`. Bundle langsung berjalan apa adanya di host Linux yang memiliki glibc 2.34 atau lebih baru.
@@ -61,6 +64,7 @@ bcrypt berjalan di library itu, dan bila tidak, di Dart.
 ---
 
 ## Panduan Lengkap: Dari Build Sampai Deploy
+<!-- sha256:67e6d6e36ad0 -->
 
 Berikut adalah panduan langkah demi langkah mempersiapkan, mem-build, dan mendeploy aplikasi Daravel ke lingkungan produksi:
 
@@ -75,6 +79,7 @@ Berikut adalah panduan langkah demi langkah mempersiapkan, mem-build, dan mendep
 ---
 
 ## 1. Persiapan & Audit Pra-Build
+<!-- sha256:2086ae5bf6ea -->
 
 Sebelum mem-build bundle, lakukan verifikasi integritas konfigurasi:
 
@@ -91,6 +96,7 @@ dart run bin/dartisan.dart env:encrypt --env=production
 ---
 
 ## 2. Kompilasi Native Bundle
+<!-- sha256:eb0f267009a7 -->
 
 Daravel menyediakan perkakas build terintegrasi melalui CLI `dartisan build`:
 
@@ -165,6 +171,7 @@ yang punya `libsqlite3`); server yang kemudian membuka SQLite tanpa library
 itu mendapat error yang menjelaskannya.
 
 ### Waktu build dan memori
+<!-- sha256:cdafa7b08be6 -->
 
 `dartisan build` mengompilasi seluruh aplikasi secara ahead-of-time; di
 laptop prosesnya satu sampai tiga menit. Di WSL2 dengan proyek pada bind
@@ -181,6 +188,7 @@ dan tetap di ratusan megabyte rendah di bawah beban dengan beberapa isolate
 sama).
 
 ### Build di satu OS, jalankan di OS lain
+<!-- sha256:ef82e0b87342 -->
 
 `--target-os` dan `--target-arch` mem-build bundle untuk mesin lain,
 misalnya server Linux dari laptop Windows:
@@ -222,6 +230,7 @@ build` menjelaskan hal ini; jalankan ulang, atau build dengan `--no-sqlite
 --force` bila aplikasi memakai PostgreSQL atau MySQL.
 
 ## Docker
+<!-- sha256:664e3da3fa33 -->
 
 `dartisan build --docker` menulis `Dockerfile` multi-stage (builder Dart SDK,
 runtime `debian:bookworm-slim`, user non-root, tanpa perlu SQLite sistem)
@@ -251,6 +260,7 @@ services:
 ```
 
 ## Port dan platform container
+<!-- sha256:9237161a5757 -->
 
 Server mendengarkan di `APP_HOST:APP_PORT` (`127.0.0.1:8000` secara default).
 Di Cloud Run, Railway, Render, Fly.io, dan platform serupa yang menyuntikkan
@@ -260,6 +270,7 @@ dihasilkan men-set `PORT=8080` sebagai default yang bisa ditimpa platform.
 `SIGTERM` menuntaskan request yang sedang berjalan dalam `SHUTDOWN_TIMEOUT`.
 
 ## Konkurensi
+<!-- sha256:b0e5cabaeccf -->
 
 `APP_ISOLATES=N` (atau `serve --isolates=N`) menjalankan supervisor dan N
 worker isolate yang berbagi satu port. State per proses (rate limit,
@@ -285,6 +296,7 @@ yang kelima dalam satu menit adalah crash loop: server berhenti, dan
 `bin/server.dart` hasil generate sebagai exit code proses.
 
 ### Isolate yang berjalan pada saat yang sama
+<!-- sha256:8f2c6b69b8f3 -->
 
 Semua isolate dalam satu proses adalah satu grup bagi Dart VM: isolate
 utama, isolate HTTP, isolate hashing, worker `Concurrency.run`, queue
@@ -394,6 +406,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
+<!-- sha256:67f579bf7be2 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -414,6 +427,7 @@ melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
 
 ### Berganti ke rilis baru
+<!-- sha256:0f3f829e1081 -->
 
 Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
 prosesnya dengan proses baru tanpa satu request pun ditolak:
@@ -496,6 +510,7 @@ rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP`
 tersedia di Windows.
 
 ### Beberapa replika
+<!-- sha256:bd2e3097311d -->
 
 Replika dari satu server di belakang load balancer (Kubernetes, ECS, Cloud
 Run, beberapa VM) sering masing-masing berjalan dengan `APP_PROCESSES=1`,
@@ -583,6 +598,7 @@ bukan `LocalDisk` dianggap dibagi. `APP_CLUSTERED=false` dan
 `APP_PROCESSES_ALLOW_UNSHARED_STATE=true` membungkam peringatannya.
 
 ## Konkurensi handler
+<!-- sha256:937fd1e3e412 -->
 
 Tanpa batas, worker memulai handler setiap request begitu `dart:io`
 menyerahkannya.
@@ -672,6 +688,7 @@ tidak ada yang ditahan); worker
 tanpa batas tidak memiliki kedua series itu.
 
 ### Membiarkan worker memilih: `auto`
+<!-- sha256:7d505a01a8c8 -->
 
 `HTTP_MAX_CONCURRENCY=auto` (`serve --max-concurrency=auto`), default-nya,
 membuat tiap worker menentukan N sendiri. Worker mulai tanpa batas yang berlaku, dan
@@ -822,6 +839,7 @@ Yang perlu diketahui tentangnya:
   bisa berbeda.
 
 ## Load shedding
+<!-- sha256:2c5aa8b510da -->
 
 Tanpa batas, worker yang kelebihan beban menerima setiap koneksi yang
 diberikan `dart:io` dan menjawabnya makin lama makin lambat, sampai semua
@@ -948,6 +966,7 @@ server butuh lebih banyak isolate atau instance, bukan batas yang lebih
 tinggi.
 
 ## Shutdown yang rapi dan deploy bergilir
+<!-- sha256:03a4698b9433 -->
 
 Saat menerima `SIGTERM` (atau `Application.restart`, `reverb:restart`),
 server menguras koneksinya dengan urutan berikut:
@@ -980,6 +999,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ## Topologi
+<!-- sha256:02a001d3d5af -->
 
 Jalankan Daravel di belakang reverse proxy (Caddy, nginx) yang mengakhiri TLS
 dan mengompresi respons, lalu percayai proxy itu secara eksplisit, untuk
@@ -995,6 +1015,7 @@ TRUSTED_HEADERS=for,proto
 Tanpa itu, header `X-Forwarded-*` diabaikan.
 
 ### Di belakang load balancer
+<!-- sha256:1f27b60311de -->
 
 Load balancer atau proxy terhubung ke aplikasi atas namanya sendiri, jadi
 alamat, skema, dan host request adalah miliknya, kecuali aplikasi
@@ -1090,6 +1111,7 @@ respons seperti itu;
 punya batasnya sendiri.
 
 ## Secret: file environment terenkripsi
+<!-- sha256:eb8776242d64 -->
 
 `dartisan env:encrypt` menulis `.env.encrypted` (atau
 `.env.production.encrypted` dengan `--env=production`) dalam format
@@ -1121,6 +1143,7 @@ aplikasi terkompilasi yang sama, jadi tidak menggantikan `env:encrypt` untuk
 secret sungguhan.
 
 ## Satu proses: queue dan scheduler tertanam
+<!-- sha256:4b71e2d9910d -->
 
 Deployment kecil (satu VPS, satu container) bisa menjalankan HTTP, sebuah
 queue worker, dan scheduler dalam satu proses:
@@ -1208,6 +1231,7 @@ default-nya 1, lihat [Horizon](horizon.md)), atau jalankan proses worker
 sendiri (`queue:work --queue=reports`).
 
 ## Google Cloud Run
+<!-- sha256:0bc89eaee3e1 -->
 
 `Dockerfile` yang dihasilkan berjalan di Cloud Run tanpa perubahan: ia
 mendengarkan `PORT` yang disuntikkan, menulis log JSON ke stdout (diurai oleh
@@ -1271,6 +1295,7 @@ setiap beberapa menit. Untuk queue yang terus sibuk, jalankan `queue:work`
 di VM (bagian berikut).
 
 ## VPS dengan systemd dan Caddy
+<!-- sha256:bdbbe4142caf -->
 
 Build bundle di mesin dengan OS dan arsitektur CPU yang sama dengan server
 (atau di CI), dengan `bin/dartisan` disertakan:
@@ -1397,6 +1422,7 @@ melalui Caddy, dan percayai Caddy untuk header yang diisinya dengan
 di belakang Caddy yang sama, lihat [Migrasi dari Laravel](migrating-from-laravel.md).
 
 ## Backup
+<!-- sha256:019e50286f95 -->
 
 `dartisan db:backup` menyalin database SQLite sementara server tetap
 berjalan. Command ini memakai `VACUUM INTO` dari SQLite, yang menulis salinan yang
@@ -1422,6 +1448,7 @@ Di PostgreSQL dan MySQL, command ini justru menjelaskan tool native-nya
 server itu secara konsisten tanpa menghentikannya.
 
 ## Mode maintenance
+<!-- sha256:e7cdd37740df -->
 
 ```bash
 dart run bin/dartisan.dart down --retry=60 --with-secret   # mencetak path untuk bypass
@@ -1447,6 +1474,7 @@ bila deploy yang rusak menggagalkan boot, hapus `storage/framework/down`
 secara manual (driver file).
 
 ### Beberapa server
+<!-- sha256:d57f0de71d46 -->
 
 File itu ada di disk satu mesin. Dengan beberapa server (container,
 instance yang di-autoscale), simpan mode maintenance di cache store yang
@@ -1496,6 +1524,7 @@ Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang berbeda
 untuk masing-masing pada tabel bersama.
 
 ## Daftar periksa produksi
+<!-- sha256:68a3dea4a7d0 -->
 
 - `APP_ENV=production`, `APP_DEBUG=false` (boot gagal bila tidak, kecuali
   diizinkan secara eksplisit), dan `APP_KEY` 32 byte dari secret manager

@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/benchmarks.md`.
-const String pageIdBenchmarks =
-    r'''<!-- source: benchmarks.md sha256:295fc633903c -->
-# Benchmark
+const String pageIdBenchmarks = r'''# Benchmark
 
 Daravel hanya memublikasikan angka bersama skrip yang menghasilkannya,
 mesin tempat skrip itu dijalankan, dan data pengukuran mentahnya. Halaman

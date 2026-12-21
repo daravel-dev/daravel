@@ -40,6 +40,7 @@ import '../storage/storage.dart';
 import '../events/events.dart';
 import '../http/client.dart';
 import '../http/exception_handler.dart';
+import '../http/error_report.dart';
 import '../http/handler_concurrency.dart';
 import '../http/headers.dart';
 import '../http/middleware/body_limits.dart';
@@ -774,38 +775,44 @@ final class Application {
       ..instance<ExceptionHandler>(exceptions)
       ..singleton<DatabaseManager>((c) {
         final dispatcher = c.make<EventDispatcher>();
-        return DatabaseManager(
-          c.make<ConfigRepository>().section<DatabaseConfig>(),
-          logger: c.make<Logger>(),
-          drivers: _builder._databaseDrivers,
-        )..listenTransactions((event) {
-          // `database` may not import `events`, so this is where they meet.
-          final Future<void> sent = switch (event) {
-            DbTransactionBeginning() => dispatcher.dispatch(
-              TransactionBeginning(
-                event.connectionName,
-                depth: event.depth,
-                poolWait: event.poolWait,
-              ),
-            ),
-            DbTransactionCommitted() => dispatcher.dispatch(
-              TransactionCommitted(
-                event.connectionName,
-                depth: event.depth,
-                elapsed: event.elapsed,
-              ),
-            ),
-            DbTransactionRolledBack() => dispatcher.dispatch(
-              TransactionRolledBack(
-                event.connectionName,
-                depth: event.depth,
-                elapsed: event.elapsed,
-                error: event.error,
-              ),
-            ),
-          };
-          unawaited(sent);
-        });
+        final manager =
+            DatabaseManager(
+              c.make<ConfigRepository>().section<DatabaseConfig>(),
+              logger: c.make<Logger>(),
+              drivers: _builder._databaseDrivers,
+            )..listenTransactions((event) {
+              // `database` may not import `events`, so this is where they meet.
+              final Future<void> sent = switch (event) {
+                DbTransactionBeginning() => dispatcher.dispatch(
+                  TransactionBeginning(
+                    event.connectionName,
+                    depth: event.depth,
+                    poolWait: event.poolWait,
+                  ),
+                ),
+                DbTransactionCommitted() => dispatcher.dispatch(
+                  TransactionCommitted(
+                    event.connectionName,
+                    depth: event.depth,
+                    elapsed: event.elapsed,
+                  ),
+                ),
+                DbTransactionRolledBack() => dispatcher.dispatch(
+                  TransactionRolledBack(
+                    event.connectionName,
+                    depth: event.depth,
+                    elapsed: event.elapsed,
+                    error: event.error,
+                  ),
+                ),
+              };
+              unawaited(sent);
+            });
+        if (config.section<AppConfig>().debug) {
+          // The queries of each request, for the APP_DEBUG error page.
+          manager.listen(DebugQueryLog.record);
+        }
+        return manager;
       })
       ..singleton<Migrator>(
         (c) => Migrator(c.make<DatabaseManager>(), _builder._migrations),
@@ -1297,7 +1304,15 @@ final class Application {
     config.freeze();
     Container.pushRoot(container);
     _booted = true;
+    if (!_holdsWorkers) {
+      _holdsWorkers = true;
+      Concurrency.holdForApplication();
+    }
   }
+
+  /// Whether this application holds the isolate's compute workers
+  /// (`Concurrency.holdForApplication`), from its boot to its shutdown.
+  bool _holdsWorkers = false;
 
   MaintenanceModeDriver? _maintenanceMode;
 
@@ -1418,8 +1433,12 @@ final class Application {
     return manager;
   }
 
-  /// A scheduler over the registered [Schedule] (`schedule:run/work`).
-  Scheduler scheduler({ScheduleCommandRunner? commandRunner}) => Scheduler(
+  /// A scheduler over the registered [Schedule] (`schedule:run/work`);
+  /// [onResult] receives each result as it is known.
+  Scheduler scheduler({
+    ScheduleCommandRunner? commandRunner,
+    void Function(TaskRunResult result)? onResult,
+  }) => Scheduler(
     container.make<Schedule>(),
     environment: config.section<AppConfig>().env,
     events: container.make<EventDispatcher>(),
@@ -1430,6 +1449,8 @@ final class Application {
     commandRunner: commandRunner,
     logger: logger,
     container: container,
+    signalStore: container.make<CacheManager>().store(),
+    onResult: onResult,
   );
 
   static Future<Authenticatable?> _currentUser(AuthManager auth) async {
@@ -3374,7 +3395,9 @@ final class Application {
       await hook(container);
     }
     await container.resolved<HashManager>()?.close();
-    await Concurrency.shutdown();
+    final held = _holdsWorkers;
+    _holdsWorkers = false;
+    await Concurrency.releaseApplication(held: held);
     final db = container.resolved<DatabaseManager>();
     if (db != null) {
       await db.closeAll();

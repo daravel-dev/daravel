@@ -4,8 +4,10 @@
 /// multi-line literals so a line of the page is a line of the file, and
 /// `guide_pages.g.dart` is only the index from page name to constant. Two
 /// pull requests that change different pages no longer touch the same
-/// lines; the map (`guidePages`) is the same, byte for byte.
+/// lines. The bundled Markdown omits translation markers and stamps.
 library;
+
+import 'i18n.dart';
 
 /// Where the page files go, under the repository root.
 const String guidePagesDirectory = 'packages/dartisan_cli/lib/src/guide_pages';
@@ -78,7 +80,9 @@ String dartLiteral(String text) {
 /// The file of [page] holding [content].
 String renderGuidePage(String page, String content) {
   final declaration = 'const String ${guidePageConstant(page)} =';
-  final literal = dartLiteral(content);
+  final literal = dartLiteral(
+    page.startsWith('id/') ? stripTranslationMarkers(content) : content,
+  );
   // As `dart format` lays it out: on the same line while the literal's
   // first line fits in 80 columns, else on the next one, indented.
   final firstLine = literal.split('\n').first;
