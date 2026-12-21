@@ -877,9 +877,14 @@ void main() {
       'and the next ending of that connection goes on', () async {
     final asked = await twoKilledAtOnce(() => throw TimeoutException('now'));
     expect(asked, hasLength(2));
+    final errors = log.records
+        .where((r) => r.level == LogLevel.error)
+        .map((r) => r.message);
+    expect(errors, contains(contains('no answer within 5s')));
     expect(
-      log.records.where((r) => r.level == LogLevel.error).map((r) => r.message),
-      contains(contains('no answer within 5s')),
+      errors,
+      isNot(contains(contains('Ending the sessions of worker'))),
+      reason: 'the ending itself did not fail',
     );
   }, timeout: const Timeout(Duration(minutes: 1)));
 
