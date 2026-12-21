@@ -150,6 +150,43 @@ void main() {
       );
     });
 
+    test('defaults bypass both local and global constraints', () {
+      final (router: _, :kernel) = build((r) {
+        r.pattern('page', r'\d+');
+        r.get('/items/{page?}', (_) => 'x').whereNumber('page').defaults({
+          'page': 'latest',
+        });
+        r.get('/other/{page?}', (_) => 'x').defaults({'page': 'latest'});
+      });
+      for (final path in ['/items', '/other']) {
+        final detail = kernel.explain('GET', path).parameterDetails.single;
+        expect(detail.value, 'latest');
+        expect(detail.source, RouteParameterSource.defaultValue);
+        expect(detail.constraint, isNull);
+        expect(detail.constraintFromPattern, isFalse);
+        expect(detail.toJson()['constraintFrom'], isNull);
+        expect(kernel.explain('GET', '$path/latest').isMatch, isFalse);
+        expect(
+          kernel.explain('GET', '$path/3').parameterDetails.single.constraint,
+          isNotNull,
+        );
+      }
+    });
+
+    test('a path capture overrides the host only when present', () {
+      final (router: _, :kernel) = build((r) {
+        r.get('/teams/{tenant?}', (_) => 'x').domain('{tenant}.example.test');
+      });
+      RouteParameterExplanation tenant(String path) => kernel
+          .explain('GET', path, host: 'acme.example.test')
+          .parameterDetails
+          .single;
+      expect(tenant('/teams/other').value, 'other');
+      expect(tenant('/teams/other').source, RouteParameterSource.path);
+      expect(tenant('/teams/acme').source, RouteParameterSource.path);
+      expect(tenant('/teams').source, RouteParameterSource.host);
+    });
+
     test('a domain route: the host parameters come first', () {
       final (router: _, :kernel) = build((r) {
         r.get('/who/{id}', (_) => 'x').domain('{org}.example.test');
@@ -218,6 +255,50 @@ void main() {
   });
 
   group('the middleware', () {
+    test('two kernels recognize the same cached bindings layer', () {
+      final (:router, :kernel) = build((r) {
+        r.bindModel('post', Post.definition);
+        r.get('/posts/{post}', (_) => 'ok');
+        r.get('/plain', (_) => 'ok');
+      });
+      final second = HttpKernel(
+        router: router,
+        middleware: kernel.middleware,
+        exceptions: ExceptionHandler(),
+      );
+      for (final k in [kernel, second]) {
+        final layer = k.explain('GET', '/posts/1').middleware.last;
+        expect(layer.origin, MiddlewareOrigin.bindings);
+        expect(layer.label, 'SubstituteBindings');
+        expect(
+          k.explain('GET', '/plain').middleware.single.origin,
+          MiddlewareOrigin.global,
+        );
+      }
+    });
+
+    test('repeated explanations reuse compiled middleware', () {
+      var calls = 0;
+      final registry = MiddlewareRegistry()
+        ..aliasFactory('count', (args) {
+          calls++;
+          return Stamp(args.single);
+        });
+      final router = Router();
+      router.get('/a', (_) => 'ok').middleware(['count:one']);
+      router.compile(registry);
+      expect(calls, 1);
+      final kernel = HttpKernel(
+        router: router,
+        middleware: registry,
+        exceptions: ExceptionHandler(),
+      );
+      final first = kernel.explain('GET', '/a').middleware.single;
+      final second = kernel.explain('GET', '/a').middleware.single;
+      expect(second.middleware, same(first.middleware));
+      expect(calls, 1);
+    });
+
     test('global, group and route, in the order they run', () {
       final (router: _, :kernel) = build((r) {
         r.group((g) {
@@ -372,6 +453,119 @@ void main() {
       expect(router.hasBindings, isTrue);
     });
 
+    test('typed keys use the application parser only up to refusal', () {
+      final parsed = <String>[];
+      final typed = ModelDefinition<Author>(
+        table: 'authors',
+        factory: Author.new,
+        idType: IdType<int>(
+          parse: (value) {
+            parsed.add(value);
+            if (value == '0') {
+              throw const FormatException('Expected a positive ID');
+            }
+            return int.parse(value);
+          },
+          fromRow: (value) => value! as int,
+        ),
+      );
+      final (router: _, :kernel) = build((r) {
+        r.bindModel('first', typed);
+        r.bindModel('second', typed);
+        r.get('/pair/{first}/{second}', (_) => 'ok');
+      });
+      expect(
+        kernel.explain('GET', '/pair/0/2').bindings.single.refused,
+        isTrue,
+      );
+      expect(parsed, ['0']);
+      expect(kernel.explain('GET', '/pair/1/2').bindings.last.refused, isFalse);
+      expect(parsed, ['0', '1', '2']);
+    });
+
+    test('explanation performs no binding queries in a transaction', () async {
+      final app = Application.configure(basePath: '.')
+          .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withLogLevel(LogLevel.critical)
+          .withRouting(
+            web: (router) {
+              router.bindModel('author', Author.definition);
+              router.bindModel('post', Post.definition);
+              router.get('/authors/{author}/posts/{post:slug}', (_) => 'ok');
+            },
+          )
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      await app.run(
+        () => DB.transaction(() async {
+          final sql = <String>[];
+          final stop = DB.listen((event) => sql.add(event.sql));
+          try {
+            expect(DB.inTransaction, isTrue);
+            final explained = app.kernel.explain('GET', '/authors/1/posts/a');
+            expect(explained.bindings.last.scoped, isTrue);
+            expect(sql, isEmpty);
+            expect(DB.inTransaction, isTrue);
+            await DB.select('SELECT 1');
+            expect(sql, isNotEmpty);
+          } finally {
+            stop();
+          }
+        }),
+      );
+    });
+
+    test('refusal stops at the parent with or without missing()', () async {
+      final trace = <Object>[];
+      final before = TracedLogin(trace);
+      final after = Traced(trace);
+      final app = Application.configure(basePath: '.')
+          .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withLogLevel(LogLevel.critical)
+          .withRouting(
+            web: (router) {
+              router.bindModel('author', Author.definition);
+              router.bindModel('post', Post.definition);
+              for (final path in ['plain', 'handled']) {
+                final route = router
+                    .get(
+                      '/$path/{author}/posts/{post:slug}',
+                      (_) => 'unexpected',
+                    )
+                    .middleware([before, after]);
+                if (path == 'handled') {
+                  route.missing((_) => 'gone');
+                }
+              }
+            },
+          )
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      for (final (prefix, status) in [('plain', 404), ('handled', 200)]) {
+        trace.clear();
+        final path = '/$prefix/invalid/posts/title';
+        final explained = app.kernel.explain('GET', path);
+        expect(explained.bindings.single.parameter, 'author');
+        expect(explained.bindings.single.refused, isTrue);
+        expect(explained.bindings.single.missingHandler, prefix == 'handled');
+        expect(
+          explained.middleware.firstWhere((m) => m.middleware == before).status,
+          MiddlewareStatus.runs,
+        );
+        final last = explained.middleware.last;
+        expect(last.middleware, same(after));
+        expect(last.toJson()['status'], 'unreachable');
+        expect(trace, isEmpty);
+        final response = await app.run(
+          () => app.kernel.handle(Request.fake(path: path)),
+        );
+        expect(response.status, status);
+        expect(trace, [before]);
+      }
+    });
+
     test('a word for an integer key is refused before any query', () {
       final (router: _, :kernel) = build((r) {
         r.bindModel('author', Author.definition);
@@ -385,18 +579,24 @@ void main() {
       );
     });
 
-    test('after a resolver or an unbound parameter: not scoped', () {
+    test('scope can depend on a resolver but never on an unbound value', () {
       final (router: _, :kernel) = build((r) {
         r
           ..bindModel('author', Author.definition)
           ..bindModel('post', Post.definition)
-          ..bind('tag', (value, request) => value);
+          ..bind('tag', (value, request) => Author());
         r.get('/r/{tag}/{post:slug}', (_) => 'x');
+        r.get('/u/{tag}/{post:slug}', (_) => 'x').withoutScopedBindings();
         r.get('/f/{author}/{free}/{post:slug}', (_) => 'x');
       });
       final afterResolver = kernel.explain('GET', '/r/red/hello').bindings;
       expect(afterResolver.first.orFail, isTrue);
-      expect(afterResolver.last.scoped, isFalse);
+      expect(afterResolver.last.scoped, isNull);
+      expect(afterResolver.last.toJson(), containsPair('scoped', null));
+      expect(
+        kernel.explain('GET', '/u/red/hello').bindings.last.scoped,
+        isFalse,
+      );
       final afterFree = kernel.explain('GET', '/f/1/x/hello').bindings;
       expect([for (final b in afterFree) b.parameter], ['author', 'post']);
       expect(afterFree.last.scoped, isFalse);
@@ -433,6 +633,28 @@ void main() {
   });
 
   group('a miss', () {
+    test('candidates checks all methods, including HEAD via GET', () {
+      final (:router, kernel: _) = build((r) {
+        r.get('/a', (_) => 'ok');
+        r.match(['PUT', 'PATCH'], '/b', (_) => 'ok');
+        r.match(['GET'], '/c', (_) => 'ok');
+      });
+      for (final (path, methods) in [
+        ('/a', ['GET', 'HEAD']),
+        ('/b', ['put', 'PATCH']),
+        ('/c', ['HEAD']),
+      ]) {
+        for (final method in methods) {
+          expect(router.lookup(method, path), isNotNull);
+          expect(router.candidates(method, path), isEmpty);
+        }
+        expect(
+          router.candidates('DELETE', path).single.rejection,
+          RouteRejection.method,
+        );
+      }
+    });
+
     test('405: the allowed methods and the routes that answer them', () {
       final (:router, :kernel) = build((r) {
         r.get('/posts', (_) => 'x').name('posts.index');
@@ -663,9 +885,14 @@ void main() {
       // Global, priority, groups, withoutMiddleware and duplicates all
       // played a part.
       final explained = kernel.explain('GET', '/traced/7');
-      expect({
-        for (final m in explained.middleware) m.status,
-      }, unorderedEquals(MiddlewareStatus.values));
+      expect(
+        {for (final m in explained.middleware) m.status},
+        unorderedEquals([
+          MiddlewareStatus.runs,
+          MiddlewareStatus.excluded,
+          MiddlewareStatus.duplicate,
+        ]),
+      );
       expect({
         for (final m in explained.middleware) m.origin,
       }, unorderedEquals(MiddlewareOrigin.values));

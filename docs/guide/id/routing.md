@@ -1,4 +1,4 @@
-<!-- source: routing.md sha256:c7ad619fa4b8 -->
+<!-- source: routing.md sha256:4c02b3d68add -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -533,43 +533,50 @@ dart run bin/dartisan.dart route:explain GET /dashboard --host=admin.example.com
 dart run bin/dartisan.dart route:explain GET https://acme.example.com/exams/7
 ```
 
-Untuk request yang cocok, perintah ini mencetak route-nya (nama, method,
-URI, action, domain), parameter beserta constraint yang dipenuhi
-masing-masing (`where` milik route atau `pattern` untuk seluruh router),
-model binding yang akan di-resolve (modelnya, kolomnya, apakah di-scope
-atau ikut menemukan model yang di-soft delete, nilai yang tidak mungkin
-menjadi key integer, yang sudah dianggap tidak ada sebelum ada query, dan
-apakah handler `missing()` milik route menjawab sebagai ganti 404), serta
-setiap
-middleware sesuai urutan jalannya: global, dari grup di sekitar route
-(beserta grup middleware yang memuatnya, misalnya `web`), milik route
-sendiri, dan binding; lalu apa yang ditinggalkan `withoutMiddleware` dan apa
-yang hanya berjalan sekali karena disebut dua kali. Untuk request yang
-meleset, perintah ini mencetak `405` beserta method yang diizinkan, atau
-`404`, dan route dengan bentuk path yang sama beserta alasan masing-masing
-tidak menjawab: method lain, parameter dan nilai yang gagal memenuhi
-constraint, atau domain yang tidak cocok dengan host. Perintah ini juga
-menyebutkan apakah route fallback menjawab (hanya untuk `GET` dan `HEAD`)
-dan apakah `withUpstream` meneruskan request itu.
+Untuk request yang cocok, perintah ini menampilkan nama, method, URI,
+action, dan domain route. Setiap parameter dilengkapi asalnya dan
+constraint yang diperiksa saat lookup (`where` atau `Router.pattern`).
+Jika nama parameter pada path dan host sama, nilai dari path diutamakan.
+Nilai default diberikan setelah lookup sehingga constraint tidak diperiksa
+untuk nilai tersebut.
 
-Exit code-nya 0 bila sebuah route menjawab dan 1 bila tidak: request yang
-dijawab route fallback dihitung meleset (output-nya menyebut "answered by
-the fallback route"), begitu pula jawaban `OPTIONS` otomatis, `404` atau
-`405`, dan upstream, sehingga skrip atau langkah CI bisa memeriksa sebuah
-route. `--json` mencetak isi yang sama sebagai JSON, untuk tool;
-`run_command` milik `mcp:serve` menawarkan perintah ini. Tanpa `--host`,
-yang dipakai adalah host dari URL yang diberikan sebagai path, atau host
-dari `APP_URL`; output-nya menyebut host itu dan asalnya, dan query string
-diabaikan.
+Daftar binding menampilkan model, kolom, scope, dan apakah pencarian
+mencakup model yang di-soft delete. Jika scope bergantung pada apakah
+resolver khusus `Router.bind` mengembalikan model, JSON menampilkan
+`scoped: null`. Daftar berhenti pada primary key integer atau bertipe
+khusus yang tidak valid. Handler `missing()` milik route akan menjawab
+jika ada. Jika tidak, responsnya 404.
 
-Aplikasi di-boot seperti untuk `route:list`, sehingga perintah ini bekerja
-di mana pun `route:list` bekerja; tidak ada yang dijalankan (tidak ada
-middleware, binding, atau handler) dan tidak ada query. Jawabannya berasal dari lookup router itu sendiri dan
-resolusi middleware milik kernel itu sendiri,
-`HttpKernel.explain(method, path, host:)`, yang juga bisa dipanggil dari
-kode. Middleware global berjalan sebelum routing dan bisa mengubah request
-(field `_method` dari sebuah form, host yang diteruskan proxy tepercaya):
-berikan method dan host seperti setelah middleware itu berjalan.
+Middleware ditampilkan sesuai urutan konfigurasi, beserta asalnya
+(global, grup, route, atau binding) dan nama grup seperti `web`.
+Middleware setelah binding yang ditolak ditandai `unreachable`. Perintah
+ini juga menunjukkan entri duplikat dan entri yang dikecualikan oleh
+`withoutMiddleware`.
+
+Untuk request yang meleset, perintah ini menampilkan 405 beserta method
+yang diizinkan atau 404. Untuk setiap route dengan bentuk path yang sama,
+perintah ini menjelaskan method, constraint, atau domain yang membuatnya
+tidak cocok. Respons `OPTIONS` otomatis, route fallback (hanya `GET` dan
+`HEAD`), dan penerusan oleh `withUpstream` juga ditampilkan. Exit code
+bernilai 0 jika route cocok, sekalipun binding akan gagal. Semua hasil
+lainnya, termasuk fallback, menghasilkan exit code 1.
+
+`--host` mengesampingkan host dari URL absolut, yang diutamakan atas
+`APP_URL`. Path yang diawali `//` tetap memakai kedua garis miring.
+Query string diabaikan. Dengan `--json`, stdout berisi hasil
+`RouteExplanation.toJson()` ditambah `request.hostFrom`. Pesan saat boot
+dan shutdown masuk ke stderr. Perintah ini juga tersedia lewat
+`run_command` di `mcp:serve`.
+
+CLI melakukan boot aplikasi secara penuh seperti pada `route:list`.
+Service provider dapat menjalankan query database. Perintah ini memanggil
+`HttpKernel.explain(method, path, host:)` yang memakai lookup router dan
+urutan middleware kernel. Metode ini melewati query binding milik
+framework dan tidak memanggil middleware, resolver binding, atau handler
+route. Fungsi `IdType.parse` yang disediakan aplikasi tetap dipanggil dan
+dapat menjalankan query. Berikan method dan host seperti setelah
+middleware global menangani field `_method` pada form atau host yang
+diteruskan proxy tepercaya.
 
 ## Padanan Laravel
 

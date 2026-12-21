@@ -499,39 +499,45 @@ dart run bin/dartisan.dart route:explain GET /dashboard --host=admin.example.com
 dart run bin/dartisan.dart route:explain GET https://acme.example.com/exams/7
 ```
 
-For a match it prints the route (name, methods, URI, action, domain), the
-parameters with the constraint each one matched (the route's `where` or a
-router-wide `pattern`), the model bindings that would resolve (the model,
-the column, whether they are scoped or include soft deleted models, a
-value that cannot be an integer key, which is missing before any query,
-and whether the route's `missing()` handler answers instead of the 404) and
-every middleware in the order it runs: global, from a group around the
-route (with the middleware group that holds it, such as `web`), the route's
-own, and the bindings; then what `withoutMiddleware` leaves out and what
-runs once because it was named twice. For a miss it prints the `405` with
-the allowed methods, or the `404`, and the routes of the same path shape
-with the reason each did not answer: another method, the parameter and
-value that failed a constraint, or a domain that does not match the host.
-It says whether the fallback route answers (it answers `GET` and `HEAD`
-only) and whether `withUpstream` forwards the request instead.
+For a match, the command shows the route's name, methods, URI, action and
+domain. Each parameter includes its source and the constraint checked at
+lookup (`where` or `Router.pattern`). A path capture takes precedence over
+a host capture with the same name. Defaults apply after lookup, so they
+have no evaluated constraint.
 
-The exit code is 0 when a route answers and 1 otherwise: a request the
-fallback route answers counts as a miss (the output says "answered by the
-fallback route"), and so do the automatic `OPTIONS` answer, a `404` or
-`405` and the upstream, so a script or CI step can check a route. `--json`
-prints the same as JSON, for tools; `run_command` of `mcp:serve` offers the
-command. Without `--host`, the host of a URL given as the path counts, else
-the host of `APP_URL`; the output names the host and where it came from,
-and a query string is ignored.
+The binding list shows the model, column, scope and whether the lookup
+includes soft deleted models. If scope depends on a custom `Router.bind`
+resolver returning a model, JSON reports `scoped: null`. An invalid integer
+or typed primary key ends the list. The route's `missing()` handler then
+answers if present, otherwise the response is a 404.
 
-The application boots as for `route:list`, so the command works wherever
-`route:list` does; nothing runs (no middleware, binding or handler) and no
-query is made. The
-answer comes from the router's own lookup and the kernel's own middleware
-resolution, `HttpKernel.explain(method, path, host:)`, which code can call
-too. The global middleware runs before routing and can change the request
-(the `_method` field of a form, the host a trusted proxy forwards): give
-the method and host as they are after it.
+Middleware appears in the configured order, with its origin (global, group,
+route or bindings) and group name such as `web`. Layers after a refused
+binding are marked `unreachable`. The command also identifies duplicate
+entries and those excluded by `withoutMiddleware`.
+
+For a miss, the command shows the 405 and allowed methods or the 404. It
+lists routes of the same path shape and explains which method, constraint
+or domain ruled each out. It also reports automatic `OPTIONS` responses,
+the fallback route (`GET` and `HEAD` only) and forwarding by `withUpstream`.
+The exit code is 0 for a route match, even if binding would fail. All other
+outcomes, including fallback, exit with 1.
+
+`--host` overrides the host of an absolute URL, which takes precedence
+over `APP_URL`. A path beginning with `//` keeps both slashes. Query strings
+are ignored. With `--json`, stdout contains the result of
+`RouteExplanation.toJson()` plus `request.hostFrom`. Boot and shutdown
+messages go to stderr. The command is also available through `run_command`
+in `mcp:serve`.
+
+The CLI boots the application fully, as for `route:list`. Service providers
+may query the database. The command calls
+`HttpKernel.explain(method, path, host:)`, which uses the router's lookup
+and the kernel's middleware order. It skips framework binding queries and
+does not invoke middleware, binding resolvers or route handlers. It does
+call application-supplied `IdType.parse` functions, which may run queries.
+Pass the method and host as they would be after global middleware handles
+a form's `_method` or a trusted proxy's forwarded host.
 
 ## Laravel equivalents
 

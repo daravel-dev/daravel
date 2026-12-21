@@ -290,6 +290,8 @@ ctor RouteDiff.compute(0) required Iterable<({String method, String uri})>
 ctor RouteDiff.compute(1) required Iterable<({String method, String uri})>
 ctor RouteDiffCommand.new generative
 ctor RouteDiffCommand.new(0) required Application Function()
+ctor RouteExplainCommand.new generative
+ctor RouteExplainCommand.new(0) required Application Function()
 ctor RouteListCommand.new generative
 ctor RouteListCommand.new(0) required Application Function()
 ctor ScheduleClearCacheCommand.new generative
@@ -380,6 +382,7 @@ lib dartisan_cli.dart ClientWatcher
 lib dartisan_cli.dart ColumnNames
 lib dartisan_cli.dart CommandFactory
 lib dartisan_cli.dart Console
+lib dartisan_cli.dart ConsolePrompts
 lib dartisan_cli.dart ConstraintRewrite
 lib dartisan_cli.dart CoordinatorReport
 lib dartisan_cli.dart CoordinatorStatsCommand
@@ -488,6 +491,7 @@ lib dartisan_cli.dart RequestSyncCommand
 lib dartisan_cli.dart RetryAllTotals
 lib dartisan_cli.dart RouteDiff
 lib dartisan_cli.dart RouteDiffCommand
+lib dartisan_cli.dart RouteExplainCommand
 lib dartisan_cli.dart RouteKey
 lib dartisan_cli.dart RouteListCommand
 lib dartisan_cli.dart ScheduleClearCacheCommand
@@ -804,6 +808,18 @@ member Console.warn(0) required String
 member Console.width field final int
 member Console.writeln method -> void
 member Console.writeln(0) optional String = ''
+member ConsolePrompts.ask method -> String
+member ConsolePrompts.ask(0) required String
+member ConsolePrompts.ask(defaultValue:) optional String?
+member ConsolePrompts.choice method -> String
+member ConsolePrompts.choice(0) required String
+member ConsolePrompts.choice(1) required List<String>
+member ConsolePrompts.choice(defaultValue:) optional String?
+member ConsolePrompts.confirm method -> bool
+member ConsolePrompts.confirm(0) required String
+member ConsolePrompts.confirm(defaultValue:) optional bool = false
+member ConsolePrompts.secret method -> String
+member ConsolePrompts.secret(0) required String
 member CoordinatorReport.advice method -> List<String>
 member CoordinatorReport.calls field final Map<String, ServiceCalls>
 member CoordinatorReport.expired field final int
@@ -1369,6 +1385,10 @@ member RouteDiff.total getter -> int
 member RouteDiffCommand.description getter -> String
 member RouteDiffCommand.name getter -> String
 member RouteDiffCommand.run method -> Future<int>
+member RouteExplainCommand.description getter -> String
+member RouteExplainCommand.invocation getter -> String
+member RouteExplainCommand.name getter -> String
+member RouteExplainCommand.run method -> Future<int>
 member RouteListCommand.description getter -> String
 member RouteListCommand.name getter -> String
 member RouteListCommand.run method -> Future<int>
@@ -2046,11 +2066,12 @@ type ClientWatcher final class
 type ColumnNames typedef ({ColumnInfo column, String field, String? getter})
 type CommandFactory typedef Command<int> Function(Application Function())
 type Console final class
+type ConsolePrompts mixin
 type ConstraintRewrite typedef ({List<String> local, String pubspec, List<String> updated})
 type CoordinatorReport final class
 type CoordinatorStatsCommand final class extends DaravelCommand
 type DaragicExportCommand final class extends DaravelCommand [deprecated]
-type DaravelCommand abstract class extends Command<int>
+type DaravelCommand abstract class extends Command<int> with ConsolePrompts
 type DartRunner typedef Future<int> Function(List<String>, {String? workingDirectory})
 type DartisanConsole mixin on CommandRunner<int>
 type DartisanRunner final class extends CommandRunner<int> with DartisanConsole
@@ -2154,6 +2175,7 @@ type RequestSyncCommand final class extends Command<int>
 type RetryAllTotals typedef ({int retried, int skipped})
 type RouteDiff final class
 type RouteDiffCommand final class extends DaravelCommand
+type RouteExplainCommand final class extends DaravelCommand
 type RouteKey typedef ({String method, String uri})
 type RouteListCommand final class extends DaravelCommand
 type ScheduleClearCacheCommand final class extends DaravelCommand

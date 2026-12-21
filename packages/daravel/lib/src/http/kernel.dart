@@ -295,7 +295,7 @@ final class HttpKernel {
     final layers = route.middlewareWithBindings(_bindings);
     // An earlier middleware may supply parameters before binding runs.
     // Skip the layer only when it would run first with nothing to bind.
-    if (params.isEmpty && identical(layers.first, _bindings)) {
+    if (params.isEmpty && layers.first is _SubstituteBindings) {
       return route.resolvedMiddleware;
     }
     return layers;
@@ -329,20 +329,16 @@ final class HttpKernel {
         : RouteOutcome.methodNotAllowed;
   }
 
-  /// What [handle] would do with a [method] request for [path] (without
-  /// its query) on [host] (as `Request.host` gives it; `null` matches no
-  /// domain route), worked out by the same router lookup and middleware
-  /// resolution, without running a middleware, a binding or a handler:
-  /// the route that answers, the parameters it gets and their
-  /// constraints, the model bindings that would resolve, every middleware
-  /// in the order it runs and where it comes from; for a miss, the `405`
-  /// or `404`, the allowed methods, the routes of the path's shape and why
-  /// each was rejected, and whether the fallback route or the upstream
-  /// (`withUpstream`) answers. `dartisan route:explain` prints it.
+  /// Explains how [handle] routes [method] and [path] (without its query)
+  /// on [host]. Uses the router's lookup and the kernel's middleware order.
+  /// A match lists the parameters, evaluated constraints and bindings up to
+  /// the first refused key. A miss lists rejected candidates, allowed methods
+  /// and whether a fallback or upstream answers.
   ///
-  /// The global middleware runs before routing and may change the request
-  /// (a form's `_method`, a trusted proxy's host): pass the method and host
-  /// as they are after it.
+  /// Skips middleware, handlers, custom resolvers and framework binding
+  /// queries. Typed primary keys still use the application's `IdType.parse`.
+  /// Pass the method and host as they would be after global middleware
+  /// processes a form's `_method` or a trusted proxy's forwarded host.
   RouteExplanation explain(String method, String path, {String? host}) {
     final upper = method.toUpperCase();
     final explained = <MiddlewareExplanation>[
@@ -380,11 +376,15 @@ final class HttpKernel {
     }
     final route = match.value;
     final params = _boundParameters(route, match.params);
+    final bindings = router.hasBindings
+        ? router.explainBindings(route, params)
+        : const <RouteBindingExplanation>[];
+    var status = MiddlewareStatus.runs;
     final sources = route.middlewareSources;
     String label(Object entry) =>
         entry is String ? entry : '${entry.runtimeType}';
     for (final layer in _routeMiddleware(route, params)) {
-      if (identical(layer, _bindings)) {
+      if (layer is _SubstituteBindings) {
         explained.add(
           MiddlewareExplanation(
             label: 'SubstituteBindings',
@@ -393,6 +393,9 @@ final class HttpKernel {
             status: MiddlewareStatus.runs,
           ),
         );
+        if (bindings.lastOrNull?.refused ?? false) {
+          status = MiddlewareStatus.unreachable;
+        }
         continue;
       }
       final source = sources
@@ -410,7 +413,7 @@ final class HttpKernel {
               ? MiddlewareOrigin.group
               : MiddlewareOrigin.route,
           group: source?.group,
-          status: MiddlewareStatus.runs,
+          status: status,
         ),
       );
     }
@@ -431,7 +434,6 @@ final class HttpKernel {
     }
     final patterns = router.patterns;
     final constraints = route.constraints;
-    final hostNames = route.domainPattern?.names ?? const <String>[];
     return RouteExplanation(
       method: upper,
       path: path,
@@ -441,22 +443,25 @@ final class HttpKernel {
       parameters: params,
       parameterDetails: [
         for (final MapEntry(:key, :value) in params.entries)
-          RouteParameterExplanation(
-            name: key,
-            value: value,
-            source: !match.params.containsKey(key)
-                ? RouteParameterSource.defaultValue
-                : hostNames.contains(key)
-                ? RouteParameterSource.host
-                : RouteParameterSource.path,
-            constraint: (constraints[key] ?? patterns[key])?.pattern,
-            constraintFromPattern:
-                !constraints.containsKey(key) && patterns.containsKey(key),
-          ),
+          if (!match.params.containsKey(key))
+            RouteParameterExplanation(
+              name: key,
+              value: value,
+              source: RouteParameterSource.defaultValue,
+            )
+          else
+            RouteParameterExplanation(
+              name: key,
+              value: value,
+              source: match.pathParams.containsKey(key)
+                  ? RouteParameterSource.path
+                  : RouteParameterSource.host,
+              constraint: (constraints[key] ?? patterns[key])?.pattern,
+              constraintFromPattern:
+                  !constraints.containsKey(key) && patterns.containsKey(key),
+            ),
       ],
-      bindings: router.hasBindings
-          ? router.explainBindings(route, params)
-          : const <RouteBindingExplanation>[],
+      bindings: bindings,
       middleware: explained,
       allowedMethods: allowed,
       candidates: candidates,

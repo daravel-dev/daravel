@@ -1,12 +1,24 @@
+import 'package:meta/meta.dart' show internal;
+
 /// Result of a successful [RadixTree.lookup].
 final class RouteMatch<T extends Object> {
   /// A match of [value] with its path [params].
-  const RouteMatch(this.value, this.params);
+  const RouteMatch(this.value, this.params) : pathParams = params;
+
+  /// Merge the host captures first, retaining the actual path captures
+  /// so an omitted optional segment cannot shadow a host parameter.
+  @internal
+  RouteMatch.withHost(this.value, Map<String, String> host, this.pathParams)
+    : params = {...host, ...pathParams};
+
+  /// Only the parameters captured by the tree.
+  @internal
+  final Map<String, String> pathParams;
 
   /// The matched value.
   final T value;
 
-  /// The path parameters.
+  /// The captured parameters, including any from the host.
   final Map<String, String> params;
 }
 

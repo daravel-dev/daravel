@@ -1177,6 +1177,7 @@ ctor LockMessage.new(0) required String
 ctor LockMessage.new(1) required String
 ctor LockMessage.new(owner:) optional String?
 ctor LockMessage.new(ttlMs:) optional int = 0
+ctor LockRefreshingCacheStore.new generative
 ctor LockTimeoutException.new generative
 ctor LockTimeoutException.new(0) required String
 ctor LockTimeoutException.new(1) required Duration
@@ -1306,6 +1307,8 @@ ctor MassAssignmentException.new(1) required String
 ctor MaxAttemptsExceededException.new generative
 ctor MaxAttemptsExceededException.new(0) required String
 ctor MaxAttemptsExceededException.new(attempts:) required int
+ctor MaxBytesRule.new const generative
+ctor MaxBytesRule.new(0) required int
 ctor MaxRule.new const generative
 ctor MaxRule.new(0) required num
 ctor MemoryDisk.new generative
@@ -2021,7 +2024,7 @@ ctor RouteBindingExplanation.new(model:) optional ModelDefinition<Model>?
 ctor RouteBindingExplanation.new(orFail:) optional bool = true
 ctor RouteBindingExplanation.new(parameter:) required String
 ctor RouteBindingExplanation.new(refused:) optional bool = false
-ctor RouteBindingExplanation.new(scoped:) optional bool = false
+ctor RouteBindingExplanation.new(scoped:) optional bool? = false
 ctor RouteBindingExplanation.new(value:) required String
 ctor RouteBindingExplanation.new(withTrashed:) optional bool = false
 ctor RouteCandidate.new const generative
@@ -2329,6 +2332,7 @@ ctor StorageConfig.new(links:) optional Map<String, String> = const <String, Str
 ctor StorageConfig.new(localRoot:) optional String = 'storage/app/private'
 ctor StorageConfig.new(publicRoot:) optional String = 'storage/app/public'
 ctor StorageConfig.new(publicUrl:) optional String = 'http://localhost:8000/storage'
+ctor StorageConfig.new(sharedDisks:) optional Set<String> = const <String>{}
 ctor StorageException.new const generative
 ctor StorageException.new(0) required String
 ctor StorageManager.new generative
@@ -3076,6 +3080,7 @@ lib daravel.dart Lock
 lib daravel.dart LockFlushingCacheStore
 lib daravel.dart LockMessage
 lib daravel.dart LockMode
+lib daravel.dart LockRefreshingCacheStore
 lib daravel.dart LockTimeoutException
 lib daravel.dart Log
 lib daravel.dart LogContext
@@ -3107,6 +3112,7 @@ lib daravel.dart MapRule
 lib daravel.dart MassAssignmentException
 lib daravel.dart MatchPredicate
 lib daravel.dart MaxAttemptsExceededException
+lib daravel.dart MaxBytesRule
 lib daravel.dart MaxRule
 lib daravel.dart MemoryDisk
 lib daravel.dart MemoryFailedJobProvider
@@ -3500,6 +3506,7 @@ lib daravel.dart blank
 lib daravel.dart buildInput
 lib daravel.dart buildOpenApi
 lib daravel.dart castName
+lib daravel.dart commandFailureReport
 lib daravel.dart constantTimeBytesEquals
 lib daravel.dart constantTimeEquals
 lib daravel.dart contentDisposition
@@ -3848,6 +3855,7 @@ lib foundation.dart TypedId
 lib foundation.dart Xxh128
 lib foundation.dart autoIsolateCeiling
 lib foundation.dart autoIsolateMemory
+lib foundation.dart commandFailureReport
 lib foundation.dart currentLaravelCompat
 lib foundation.dart currentLocale
 lib foundation.dart daravelVersion
@@ -4160,6 +4168,7 @@ lib validation.dart ListRule
 lib validation.dart LowercaseRule
 lib validation.dart MacAddressRule
 lib validation.dart MapRule
+lib validation.dart MaxBytesRule
 lib validation.dart MaxRule
 lib validation.dart MimesRule
 lib validation.dart MimetypesRule
@@ -4393,6 +4402,7 @@ member Application.inspecting getter -> bool
 member Application.isolateLocalState method -> List<({String advice, String setting})>
 member Application.isolateLocalState(0) required int
 member Application.kernel field late final HttpKernel
+member Application.localDisksAcrossInstances method -> List<({String advice, String setting})>
 member Application.logger field late final Logger
 member Application.maintenanceMode getter -> MaintenanceModeDriver
 member Application.markDraining method -> void
@@ -4524,6 +4534,10 @@ member ApplicationBuilder.withSchedule method -> ApplicationBuilder
 member ApplicationBuilder.withSchedule(0) required void Function(Schedule)
 member ApplicationBuilder.withSeeders method -> ApplicationBuilder
 member ApplicationBuilder.withSeeders(0) required List<Seeder>
+member ApplicationBuilder.withSharedDisk method -> ApplicationBuilder
+member ApplicationBuilder.withSharedDisk(0) required String
+member ApplicationBuilder.withSharedDisk(1) required String Function(ConfigRepository)
+member ApplicationBuilder.withSharedDisk(holds:) required String
 member ApplicationBuilder.withShutdown method -> ApplicationBuilder
 member ApplicationBuilder.withShutdown(0) required Future<void> Function(Container)
 member ApplicationBuilder.withStatic method -> ApplicationBuilder
@@ -6799,6 +6813,10 @@ member DatabaseStore.put(ttl:) optional Duration?
 member DatabaseStore.putMany method -> Future<void>
 member DatabaseStore.putMany(0) required Map<String, Object?>
 member DatabaseStore.putMany(ttl:) optional Duration?
+member DatabaseStore.refreshLock method -> Future<bool>
+member DatabaseStore.refreshLock(0) required String
+member DatabaseStore.refreshLock(1) required String
+member DatabaseStore.refreshLock(2) required Duration
 member DatabaseStore.releaseLock method -> Future<bool>
 member DatabaseStore.releaseLock(0) required String
 member DatabaseStore.releaseLock(1) required String
@@ -7478,6 +7496,10 @@ member FileStore.put(ttl:) optional Duration?
 member FileStore.putMany method -> Future<void>
 member FileStore.putMany(0) required Map<String, Object?>
 member FileStore.putMany(ttl:) optional Duration?
+member FileStore.refreshLock method -> Future<bool>
+member FileStore.refreshLock(0) required String
+member FileStore.refreshLock(1) required String
+member FileStore.refreshLock(2) required Duration
 member FileStore.releaseLock method -> Future<bool>
 member FileStore.releaseLock(0) required String
 member FileStore.releaseLock(1) required String
@@ -8555,6 +8577,8 @@ member Lock.get method -> Future<bool>
 member Lock.get(0) optional FutureOr<void> Function()?
 member Lock.name field final String
 member Lock.owner field final String
+member Lock.refresh method -> Future<bool>
+member Lock.refresh(0) optional Duration?
 member Lock.release method -> Future<bool>
 member Lock.ttl field final Duration
 member LockFlushingCacheStore.flushLocks abstract method -> Future<void>
@@ -8567,6 +8591,10 @@ member LockMessage.ttlMs field final int
 member LockMode.forUpdate value
 member LockMode.none value
 member LockMode.shared value
+member LockRefreshingCacheStore.refreshLock abstract method -> Future<bool>
+member LockRefreshingCacheStore.refreshLock(0) required String
+member LockRefreshingCacheStore.refreshLock(1) required String
+member LockRefreshingCacheStore.refreshLock(2) required Duration
 member Log.channel static method -> Logger
 member Log.channel(0) required String
 member Log.debug static method -> void
@@ -8903,6 +8931,11 @@ member MapRule.schemaHint getter -> Map<String, Object?>
 member MassAssignmentException.attribute field final String
 member MassAssignmentException.table field final String
 member MassAssignmentException.toString method -> String
+member MaxBytesRule.max field final int
+member MaxBytesRule.name getter -> String
+member MaxBytesRule.parameters getter -> Map<String, Object?>
+member MaxBytesRule.passes method -> String?
+member MaxBytesRule.passes(0) required ValidationContext
 member MaxRule.max field final num
 member MaxRule.name getter -> String
 member MaxRule.parameters getter -> Map<String, Object?>
@@ -9151,6 +9184,14 @@ member MemoryStore.put(ttl:) optional Duration?
 member MemoryStore.putMany method -> Future<void>
 member MemoryStore.putMany(0) required Map<String, Object?>
 member MemoryStore.putMany(ttl:) optional Duration?
+member MemoryStore.refreshLock method -> Future<bool>
+member MemoryStore.refreshLock(0) required String
+member MemoryStore.refreshLock(1) required String
+member MemoryStore.refreshLock(2) required Duration
+member MemoryStore.refreshLockSync method -> bool
+member MemoryStore.refreshLockSync(0) required String
+member MemoryStore.refreshLockSync(1) required String
+member MemoryStore.refreshLockSync(2) required Duration
 member MemoryStore.releaseLock method -> Future<bool>
 member MemoryStore.releaseLock(0) required String
 member MemoryStore.releaseLock(1) required String
@@ -9273,6 +9314,7 @@ member MiddlewareRegistry.use(0) required List<Middleware>
 member MiddlewareStatus.duplicate value
 member MiddlewareStatus.excluded value
 member MiddlewareStatus.runs value
+member MiddlewareStatus.unreachable value
 member MiddlewareToken.value field final String
 member Migration.down abstract method -> Future<void>
 member Migration.down(0) required SchemaBuilder
@@ -10906,6 +10948,10 @@ member ProcessStore.put(ttl:) optional Duration?
 member ProcessStore.putMany method -> Future<void>
 member ProcessStore.putMany(0) required Map<String, Object?>
 member ProcessStore.putMany(ttl:) optional Duration?
+member ProcessStore.refreshLock method -> Future<bool>
+member ProcessStore.refreshLock(0) required String
+member ProcessStore.refreshLock(1) required String
+member ProcessStore.refreshLock(2) required Duration
 member ProcessStore.releaseLock method -> Future<bool>
 member ProcessStore.releaseLock(0) required String
 member ProcessStore.releaseLock(1) required String
@@ -12594,7 +12640,7 @@ member RouteBindingExplanation.model field final ModelDefinition<Model>?
 member RouteBindingExplanation.orFail field final bool
 member RouteBindingExplanation.parameter field final String
 member RouteBindingExplanation.refused field final bool
-member RouteBindingExplanation.scoped field final bool
+member RouteBindingExplanation.scoped field final bool?
 member RouteBindingExplanation.toJson method -> Map<String, Object?>
 member RouteBindingExplanation.value field final String
 member RouteBindingExplanation.withTrashed field final bool
@@ -13056,6 +13102,8 @@ member RuleBuilder.macAddress method -> RuleBuilder
 member RuleBuilder.map method -> RuleBuilder
 member RuleBuilder.max method -> RuleBuilder
 member RuleBuilder.max(0) required num
+member RuleBuilder.maxBytes method -> RuleBuilder
+member RuleBuilder.maxBytes(0) required int
 member RuleBuilder.maxDigits method -> RuleBuilder
 member RuleBuilder.maxDigits(0) required int
 member RuleBuilder.mimes method -> RuleBuilder
@@ -13336,6 +13384,8 @@ member RuleChain.macAddress method -> RuleBuilder
 member RuleChain.map method -> RuleBuilder
 member RuleChain.max method -> RuleBuilder
 member RuleChain.max(0) required num
+member RuleChain.maxBytes method -> RuleBuilder
+member RuleChain.maxBytes(0) required int
 member RuleChain.maxDigits method -> RuleBuilder
 member RuleChain.maxDigits(0) required int
 member RuleChain.mimes method -> RuleBuilder
@@ -13621,6 +13671,8 @@ member Rules.macAddress static method -> Rule
 member Rules.map static method -> Rule
 member Rules.max static method -> Rule
 member Rules.max(0) required num
+member Rules.maxBytes static method -> Rule
+member Rules.maxBytes(0) required int
 member Rules.maxDigits static method -> Rule
 member Rules.maxDigits(0) required int
 member Rules.mimes static method -> Rule
@@ -14552,6 +14604,7 @@ member StorageConfig.links field final Map<String, String>
 member StorageConfig.localRoot field final String
 member StorageConfig.publicRoot field final String
 member StorageConfig.publicUrl field final String
+member StorageConfig.sharedDisks field final Set<String>
 member StorageConfig.toMap method -> Map<String, Object?>
 member StorageManager.basePath field final String
 member StorageManager.config field final StorageConfig
@@ -14792,6 +14845,10 @@ member TagSetCacheStore.put(ttl:) optional Duration?
 member TagSetCacheStore.putMany method -> Future<void>
 member TagSetCacheStore.putMany(0) required Map<String, Object?>
 member TagSetCacheStore.putMany(ttl:) optional Duration?
+member TagSetCacheStore.refreshLock method -> Future<bool>
+member TagSetCacheStore.refreshLock(0) required String
+member TagSetCacheStore.refreshLock(1) required String
+member TagSetCacheStore.refreshLock(2) required Duration
 member TagSetCacheStore.releaseLock method -> Future<bool>
 member TagSetCacheStore.releaseLock(0) required String
 member TagSetCacheStore.releaseLock(1) required String
@@ -15407,6 +15464,11 @@ top code(0) required List<Object?>
 top code(attributes:) optional Map<String, Object?> = const {}
 top code(classes:) optional String?
 top code(id:) optional String?
+top commandFailureReport function -> String?
+top commandFailureReport(0) required Object
+top commandFailureReport(1) required StackTrace
+top commandFailureReport(2) required List<String>
+top commandFailureReport(environment:) optional Map<String, String>?
 top constantTimeBytesEquals function -> bool
 top constantTimeBytesEquals(0) required List<int>
 top constantTimeBytesEquals(1) required List<int>
@@ -16112,7 +16174,7 @@ type DatabaseHealthCheck final class implements HealthCheck
 type DatabaseManager final class
 type DatabaseNotification final class
 type DatabaseQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
-type DatabaseStore final class implements LockFlushingCacheStore, PrunableCacheStore, TouchableCacheStore, WindowCounterStore
+type DatabaseStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TouchableCacheStore, WindowCounterStore
 type DateCast final class extends Cast
 type DateCompareRule final class extends Rule
 type DateFormatRule final class extends Rule
@@ -16198,7 +16260,7 @@ type FeatureStore abstract interface class
 type Field <T> extension type (String) implements String
 type FileBasedMaintenanceMode final class implements MaintenanceModeDriver
 type FileRule final class extends Rule
-type FileStore final class implements LockFlushingCacheStore, PrunableCacheStore, TouchableCacheStore
+type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TouchableCacheStore
 type FilledRule final class extends Rule
 type ForEachItem typedef ({String attribute, Map<String, Object?> input, Object? parent, Object? value})
 type ForEachRule final class extends ExpandingRule
@@ -16314,6 +16376,7 @@ type Lock final class
 type LockFlushingCacheStore abstract interface class implements CacheStore
 type LockMessage final class implements ExpiringCoordinatorMessage
 type LockMode enum
+type LockRefreshingCacheStore abstract interface class implements CacheStore
 type LockTimeoutException final class extends DaravelException
 type Log abstract final class
 type LogContext final class
@@ -16345,6 +16408,7 @@ type MapRule final class extends Rule
 type MassAssignmentException final class implements Exception
 type MatchPredicate <T extends Object> typedef bool Function(T, Map<String, String>)
 type MaxAttemptsExceededException final class extends DaravelException
+type MaxBytesRule final class extends Rule
 type MaxRule final class extends Rule
 type MemoryDisk final class implements TemporaryUploadDisk, TemporaryUrlDisk
 type MemoryFailedJobProvider final class implements FailedJobPages, FailedJobProvider
@@ -16352,7 +16416,7 @@ type MemoryHandler final class implements LogHandler
 type MemoryJwtDenylist final class implements JwtDenylist
 type MemoryQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, WakeableQueueDriver
 type MemoryRateLimitStore final class implements RateLimitStore
-type MemoryStore final class implements LockFlushingCacheStore, PrunableCacheStore, TaggableCacheStore, TouchableCacheStore
+type MemoryStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TaggableCacheStore, TouchableCacheStore
 type MergeValue final class
 type MethodNotAllowedHttpException final class extends HttpException
 type MethodOverrideMiddleware final class implements Middleware
@@ -16459,7 +16523,7 @@ type ProcessFake final class
 type ProcessOutputType enum
 type ProcessRateLimitStore final class implements RateLimitStore
 type ProcessResultData final class
-type ProcessStore final class implements LockFlushingCacheStore, PrunableCacheStore, TaggableCacheStore
+type ProcessStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TaggableCacheStore
 type ProcessSupervisor final class
 type ProcessTimedOutException final class extends DaravelException
 type ProhibitedRule final class extends Rule
@@ -16656,7 +16720,7 @@ type Supervisor final class
 type SupervisorHook typedef FutureOr<void Function()?> Function(Application, Supervisor)
 type SyncQueue final class implements QueueDriver
 type SystemDnsResolver final class implements DnsResolver
-type TagSetCacheStore final class implements TaggedCacheStore
+type TagSetCacheStore final class implements LockRefreshingCacheStore, TaggedCacheStore
 type TaggableCacheStore abstract interface class implements CacheStore
 type TaggedCacheStore abstract interface class implements CacheStore
 type TaskRunResult final class

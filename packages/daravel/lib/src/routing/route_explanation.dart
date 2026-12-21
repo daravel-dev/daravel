@@ -53,8 +53,7 @@ enum RouteParameterSource {
   defaultValue,
 }
 
-/// What became of one middleware a route names
-/// ([RouteMiddlewareSource.status]).
+/// Whether a configured middleware runs for the request.
 enum MiddlewareStatus {
   /// It runs.
   runs,
@@ -62,8 +61,11 @@ enum MiddlewareStatus {
   /// `RouteEntry.withoutMiddleware` leaves it out.
   excluded,
 
-  /// An earlier entry runs the same middleware, which runs once.
+  /// An earlier entry already names the same middleware.
   duplicate,
+
+  /// A refused model key stops dispatch before this layer.
+  unreachable,
 }
 
 /// Where a middleware of a request comes from
@@ -186,7 +188,8 @@ final class RouteParameterExplanation {
   /// Where [value] comes from.
   final RouteParameterSource source;
 
-  /// The constraint [value] matched, or `null` without one.
+  /// The constraint checked at lookup, or `null` for defaults and
+  /// unconstrained captures.
   final String? constraint;
 
   /// Whether [constraint] is a router-wide `Router.pattern` rather than
@@ -207,9 +210,8 @@ final class RouteParameterExplanation {
   };
 }
 
-/// A route model binding the request would resolve
-/// ([Router.explainBindings]), described without running it: no query
-/// and no binder is called.
+/// A binding described by `Router.explainBindings` without looking up a
+/// model or invoking a resolver. Typed keys use the model's `IdType.parse`.
 final class RouteBindingExplanation {
   /// A binding of [parameter].
   const RouteBindingExplanation({
@@ -238,17 +240,16 @@ final class RouteBindingExplanation {
   final String? column;
 
   /// Whether the model is looked up through the model bound before it
-  /// (`scopeBindings`, or a `{post:slug}` column after a bound model). A
-  /// `Router.bind` resolver is not run, so a model it would return does
-  /// not scope the next one here.
-  final bool scoped;
+  /// (`scopeBindings`, or a `{post:slug}` column after a bound model).
+  /// `null` when this depends on a custom resolver returning a model.
+  final bool? scoped;
 
   /// Whether soft deleted models are found too (`withTrashed`).
   final bool withTrashed;
 
   /// Whether [value] cannot be the primary key ([column] is it, and an
-  /// integer or typed key does not parse): the model is missing without a
-  /// query, so the route answers `404`, or its [missingHandler] does.
+  /// integer or typed key does not parse). Binding stops before the model
+  /// lookup and the request gets a `404` or the [missingHandler] response.
   final bool refused;
 
   /// Whether the route has a `RouteEntry.missing` handler, which answers
@@ -351,11 +352,11 @@ final class RouteExplanation {
   /// [parameters] with their origin and constraint.
   final List<RouteParameterExplanation> parameterDetails;
 
-  /// The route model bindings that would resolve, in order.
+  /// Bindings in order, up to and including the first refused key.
   final List<RouteBindingExplanation> bindings;
 
-  /// The middleware that run, in the order they run (the global middleware,
-  /// then the route's, bindings included), followed by those the route
+  /// The configured middleware in order, including any made unreachable
+  /// by a refused binding, followed by those the route
   /// names that do not run ([MiddlewareStatus.excluded] and
   /// [MiddlewareStatus.duplicate]).
   final List<MiddlewareExplanation> middleware;
@@ -392,7 +393,8 @@ final class RouteExplanation {
   static String actionOf(RouteEntry route) =>
       route.actionName ?? (route.isWebSocket ? 'WebSocket' : 'Closure');
 
-  /// The explanation as JSON (`dartisan route:explain --json`).
+  /// The explanation as JSON. `dartisan route:explain --json` adds
+  /// `request.hostFrom` to identify the source of the host.
   Map<String, Object?> toJson() {
     final route = this.route;
     return <String, Object?>{

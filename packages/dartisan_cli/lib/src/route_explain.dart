@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,8 +9,8 @@ import '../dartisan_cli.dart';
 /// `dartisan route:explain <METHOD> <path>`: why a request matches a
 /// route, misses (`404`, `405`) or runs the middleware it runs, from the
 /// application's own router and kernel (`HttpKernel.explain`), without
-/// starting a server, running a middleware or querying the database. The
-/// application boots as for `route:list`. Exit code 0 when a route answers,
+/// starting a server or looking up bound models. Application boot and
+/// typed key parsers may run queries. Exit code 0 when a route answers,
 /// 1 otherwise (the fallback route answering too).
 final class RouteExplainCommand extends DaravelCommand {
   /// The `dartisan route:explain` command.
@@ -43,14 +44,19 @@ final class RouteExplainCommand extends DaravelCommand {
     }
     final method = r.rest[0].toUpperCase();
     final target = r.rest[1];
-    final uri = Uri.tryParse(target.startsWith('/') ? target : '/$target');
+    // A leading // belongs to the request path, even before a host name.
+    final relative = target.startsWith('/') ? target : '/$target';
     final url = Uri.tryParse(target);
     final isUrl = url != null && url.hasScheme && url.host.isNotEmpty;
-    final path = isUrl ? (url.path.isEmpty ? '/' : url.path) : uri?.path;
+    final path = isUrl
+        ? (url.path.isEmpty ? '/' : url.path)
+        : Uri.tryParse('http://localhost$relative')?.path;
     if (path == null) {
       usageException('Not a path: $target.');
     }
-    return withApp((app) {
+    final output = stdout;
+    final asJson = r['json'] as bool;
+    Future<int> explain() => withApp((app) {
       final option = r['host'] as String?;
       final appHost = Uri.tryParse(app.router.baseUrl)?.host;
       final (host, hostFrom) = option != null && option.isNotEmpty
@@ -61,15 +67,30 @@ final class RouteExplainCommand extends DaravelCommand {
           ? (appHost, 'APP_URL')
           : (null, null);
       final explained = app.kernel.explain(method, path, host: host);
-      if (r['json'] as bool) {
+      if (asJson) {
         final json = explained.toJson();
         (json['request']! as Map<String, Object?>)['hostFrom'] = hostFrom;
-        stdout.writeln(const JsonEncoder.withIndent('  ').convert(json));
+        output.writeln(const JsonEncoder.withIndent('  ').convert(json));
       } else {
-        stdout.write(renderRouteExplanation(explained, hostFrom: hostFrom));
+        output.write(renderRouteExplanation(explained, hostFrom: hostFrom));
       }
       return explained.isMatch ? 0 : 1;
     });
+
+    if (!asJson) {
+      return explain();
+    }
+    // Keep stdout for the document, including during boot and shutdown.
+    final diagnostics = stderr;
+    return IOOverrides.runZoned(
+      () => runZoned(
+        explain,
+        zoneSpecification: ZoneSpecification(
+          print: (_, _, _, line) => diagnostics.writeln(line),
+        ),
+      ),
+      stdout: () => diagnostics,
+    );
   }
 }
 
@@ -130,7 +151,7 @@ String renderRouteExplanation(RouteExplanation explained, {String? hostFrom}) {
         RouteParameterSource.defaultValue => ', the default value',
       };
       final constraint = p.constraint == null
-          ? 'no constraint'
+          ? 'no constraint evaluated'
           : 'matches ${p.constraint}'
                 '${p.constraintFromPattern ? ' (Router.pattern)' : ''}';
       out.writeln('  ${p.name} = ${p.value}  ($constraint$from)');
@@ -139,7 +160,7 @@ String renderRouteExplanation(RouteExplanation explained, {String? hostFrom}) {
   if (explained.bindings.isNotEmpty) {
     out
       ..writeln()
-      ..writeln('Bindings (not resolved here: no query is made)');
+      ..writeln('Bindings (no model lookups)');
     for (final b in explained.bindings) {
       final model = b.model;
       if (model == null) {
@@ -153,13 +174,18 @@ String renderRouteExplanation(RouteExplanation explained, {String? hostFrom}) {
           ? "the route's missing() handler answers"
           : '404';
       final outcome = b.refused
-          ? ': not a valid key, missing without a query, $whenMissing'
+          ? ': invalid key, binding stops here, $whenMissing'
           : b.missingHandler
-          ? "; when missing, the route's missing() handler answers, not a 404"
+          ? ', missing() handles a missing model'
           : '';
+      final scope = switch (b.scoped) {
+        true => ', scoped to the model before it',
+        false => '',
+        null => ', scope depends on the preceding resolver',
+      };
       out.writeln(
         '  ${b.parameter} = ${b.value}  -> ${model.morphClass} by ${b.column}'
-        '${b.scoped ? ', scoped to the model before it' : ''}'
+        '$scope'
         '${b.withTrashed ? ', soft deleted included' : ''}'
         '$outcome',
       );
@@ -193,9 +219,12 @@ String renderRouteExplanation(RouteExplanation explained, {String? hostFrom}) {
       ..writeln()
       ..writeln('Named but not run');
     for (final m in left) {
-      final why = m.status == MiddlewareStatus.excluded
-          ? 'left out by withoutMiddleware'
-          : 'runs once, already above';
+      final why = switch (m.status) {
+        MiddlewareStatus.excluded => 'left out by withoutMiddleware',
+        MiddlewareStatus.unreachable => 'unreachable after a refused binding',
+        MiddlewareStatus.duplicate => 'already named above',
+        MiddlewareStatus.runs => throw StateError('Unexpected running layer'),
+      };
       out.writeln('  - ${m.label.padRight(width)}  ${_origin(m)}, $why');
     }
   }

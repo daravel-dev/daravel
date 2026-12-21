@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -24,6 +25,14 @@ final class Post extends Model {
 
 /// Fails a boot for inspection, as a provider that needs the database
 /// at boot would: route:explain boots as route:list does.
+final class QueryAtBoot extends ServiceProvider {
+  @override
+  Future<void> boot(Container container) async {
+    final rows = await DB.select('SELECT 1 AS ready');
+    Zone.current.print('provider ready: ${rows.single['ready']}');
+  }
+}
+
 final class NeedsFullBoot extends ServiceProvider {
   NeedsFullBoot();
   @override
@@ -73,6 +82,7 @@ Application explainedApp({bool fallback = false}) =>
 Future<(int, String, String)> explain(
   List<String> args, {
   bool fallback = false,
+  AppFactory? createApp,
 }) async {
   // ignore: close_sinks (stdout of the zone, never opened)
   final out = _Capture();
@@ -80,7 +90,7 @@ Future<(int, String, String)> explain(
   final err = _Capture();
   final code = await IOOverrides.runZoned(
     () =>
-        DartisanRunner(() => explainedApp(fallback: fallback))
+        DartisanRunner(createApp ?? () => explainedApp(fallback: fallback))
             .execute(['route:explain', ...args]),
     stdout: () => out,
     stderr: () => err,
@@ -89,6 +99,100 @@ Future<(int, String, String)> explain(
 }
 
 void main() {
+  test('the public command is registered on the runner', () {
+    expect(
+      DartisanRunner(explainedApp).commands['route:explain'],
+      isA<RouteExplainCommand>(),
+    );
+  });
+
+  test('text distinguishes unknown scope and an unreachable layer', () async {
+    Application app() =>
+        Application.configure(basePath: Directory.systemTemp.path)
+            .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+            .withRouting(
+              web: (router) {
+                router.bind('owner', (value, request) => Post());
+                router.bindModel('post', Post.definition);
+                router.get('/owners/{owner}/{post:slug}', (_) => 'ok');
+                router
+                    .get('/items/{post}', (_) => 'ok')
+                    .middleware([const Stamp()])
+                    .missing((_) => 'gone');
+              },
+            )
+            .create();
+    final (_, scoped, _) = await explain([
+      'GET',
+      '/owners/1/a',
+    ], createApp: app);
+    expect(scoped, contains('scope depends on the preceding resolver'));
+    expect(scoped, contains('no model lookups'));
+    final (_, refused, _) = await explain(['GET', '/items/no'], createApp: app);
+    expect(refused, contains("missing() handler answers"));
+    expect(
+      refused,
+      matches(r'Stamp\s+route, unreachable after a refused binding'),
+    );
+  });
+
+  test('--json keeps boot notices and shutdown output off stdout', () async {
+    final (code, out, err) = await explain(
+      ['GET', '/explicit', '--json'],
+      createApp: () =>
+          Application.configure(basePath: Directory.systemTemp.path)
+              .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+              .withMiddleware(
+                (registry) => registry.group('web', const [Stamp()]),
+              )
+              .withRouting(
+                web: (router) {
+                  router.get('/explicit', (_) => 'ok').middleware(['web']);
+                },
+              )
+              .withShutdown((_) async => stdout.writeln('shutdown complete'))
+              .create(),
+    );
+    expect(code, 0, reason: err);
+    expect(jsonDecode(out), containsPair('outcome', 'matched'));
+    expect(err, contains("The web routes name the 'web' middleware group"));
+    expect(err, contains('shutdown complete'));
+  });
+
+  test(
+    'full boot can query the database and print before explanation',
+    () async {
+      final (code, out, err) = await explain(
+        ['GET', '/posts/42', '--json'],
+        createApp: () =>
+            Application.configure(basePath: Directory.systemTemp.path)
+                .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+                .withProviders([QueryAtBoot()])
+                .withRouting(
+                  web: (router) {
+                    router.bindModel('post', Post.definition);
+                    router.get('/posts/{post}', (_) => 'ok');
+                  },
+                )
+                .create(),
+      );
+      expect(code, 0, reason: err);
+      expect(jsonDecode(out), containsPair('bindings', hasLength(1)));
+      expect(err, contains('provider ready: 1'));
+    },
+  );
+
+  test('leading slashes belong to the path, even before a query', () async {
+    for (final path in ['/posts/42', '//posts/42']) {
+      final (code, out, _) = await explain(['GET', '$path?x=1', '--json']);
+      expect(code, 0);
+      final json = jsonDecode(out) as Map<String, Object?>;
+      expect(json['route'], containsPair('name', 'posts.show'));
+      expect(json['request'], containsPair('path', path));
+      expect(json['request'], containsPair('host', 'example.test'));
+    }
+  });
+
   test(
     'a match: exit 0, the route, parameters, bindings, middleware',
     () async {

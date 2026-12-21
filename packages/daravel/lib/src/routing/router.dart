@@ -543,14 +543,14 @@ final class Router {
 
   /// The bindings [resolveBindings] would run for [route] with
   /// [parameters] (as the kernel binds them: default values included), in
-  /// the same order, described without running them: no query is made and
-  /// no `bind` resolver is called (`dartisan route:explain`).
+  /// order, through the first refused key. This skips model lookups and
+  /// `bind` resolvers but calls the model's `IdType.parse` for typed keys.
   List<RouteBindingExplanation> explainBindings(
     RouteEntry route,
     Map<String, String> parameters,
   ) {
     final explained = <RouteBindingExplanation>[];
-    var previousIsModel = false;
+    bool? previousIsModel = false;
     for (final MapEntry(:key, :value) in parameters.entries) {
       final binder = _binders[key];
       final definition = _models[key];
@@ -562,24 +562,28 @@ final class Router {
             orFail: binder.orFail,
           ),
         );
-        // What the resolver returns is not known without running it.
-        previousIsModel = false;
+        // A custom resolver may return a model or another value.
+        previousIsModel = null;
       } else if (definition != null) {
         final column = route.bindingFields[key] ?? definition.primaryKey;
+        final refused =
+            column == definition.primaryKey &&
+            _keyValue(definition, column, value) == null;
         explained.add(
           RouteBindingExplanation(
             parameter: key,
             value: value,
             model: definition,
             column: column,
-            scoped: previousIsModel && _scopes(route, key),
+            scoped: _scopes(route, key) ? previousIsModel : false,
             withTrashed: route.includesTrashed && definition.softDeletes,
-            refused:
-                column == definition.primaryKey &&
-                _keyValue(definition, column, value) == null,
+            refused: refused,
             missingHandler: route.missingHandler != null,
           ),
         );
+        if (refused) {
+          break;
+        }
         previousIsModel = true;
       } else {
         previousIsModel = false;
@@ -764,10 +768,7 @@ final class Router {
       return match;
     }
     // Host parameters first, so a model from the host scopes those after it.
-    return RouteMatch<RouteEntry>(match.value, {
-      ...domain.match(host!)!,
-      ...match.params,
-    });
+    return RouteMatch.withHost(match.value, domain.match(host!)!, match.params);
   }
 
   /// Why [route], reached by the path with [params], does not answer
@@ -808,9 +809,7 @@ final class Router {
     // By route: one in several trees (GET and HEAD) is listed once, and
     // its reason is the same in each.
     final found = <RouteEntry, RouteCandidate>{};
-    for (final MapEntry(key: treeMethod, value: tree) in _trees.entries) {
-      final requested =
-          treeMethod == upper || (upper == 'HEAD' && treeMethod == 'GET');
+    for (final tree in _trees.values) {
       // Every route the lookup reaches, none accepted: the tree's own walk.
       tree.lookup(
         path,
@@ -829,7 +828,8 @@ final class Router {
               value: constraint?.value,
               pattern: constraint?.pattern.pattern,
             );
-          } else if (!requested) {
+          } else if (!route.methods.contains(upper) &&
+              !(upper == 'HEAD' && route.methods.contains('GET'))) {
             found[route] = RouteCandidate(
               route: route,
               parameters: Map<String, String>.of(params),
