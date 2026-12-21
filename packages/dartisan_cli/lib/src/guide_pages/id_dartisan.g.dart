@@ -133,7 +133,7 @@ sebelum pindah ke versi minor baru.
 | `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:prune-failed [--hours=24]` | Job yang gagal; `queue:prune-failed` menghapus job yang gagal lebih dari `--hours` jam yang lalu ([Queue](background.md#memangkas-job-gagal-dan-batch)) |
 | `queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]` | Menghapus baris lama `job_batches` milik Laravel: batch yang sudah selesai, dan dengan opsinya batch yang belum selesai dan yang dibatalkan ([Queue](background.md#memangkas-job-gagal-dan-batch)) |
 | `queue:clear`, `queue:pause`, `queue:continue`, `queue:restart` | Kendali queue |
-| `schedule:work`, `schedule:run`, `schedule:list`, `schedule:clear-cache` | Scheduler; `schedule:clear-cache` melepas lock `withoutOverlapping` yang tertinggal |
+| `schedule:work`, `schedule:run`, `schedule:list`, `schedule:clear-cache`, `schedule:interrupt` | Scheduler; `schedule:clear-cache` melepas lock `withoutOverlapping` yang tertinggal; `schedule:interrupt` menghentikan pengulangan sub-menit dari run yang sedang berjalan |
 | `cache:clear [--locks]`, `cache:prune-expired [store]`, `storage:link`, `static:hash`, `coordinator:stats [--url] [--token] [--json]` | Cache (lock tetap ada kecuali dengan `--locks`; entri kedaluwarsa dari store `database` dan `file`, lihat [Cache](background.md#cache)), link storage publik, versi file statis ([Respons](responses.md#file-statis)), coordinator server yang sedang berjalan beserta saran ([Operasional](operations.md#yang-dipantau)) |
 
 ## Generator

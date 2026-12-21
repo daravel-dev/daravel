@@ -531,7 +531,7 @@ disimpan di payload job (tabel `jobs`), jadi jangan taruh secret sungguhan
 di sana.
 
 ## Penjadwalan
-<!-- sha256:15d1bd4491eb -->
+<!-- sha256:d266dab924c3 -->
 
 `routes/console.dart` mendeklarasikan jadwal:
 
@@ -559,17 +559,18 @@ string apa adanya, sebagai namanya di `schedule:list` dan lock
 `onOneServer`, dan scheduler yang diberi command runner sendiri menerima
 string itu apa adanya.
 
-Saat `SIGTERM`, `schedule:work` (dan scheduler embedded) tidak memulai task
-baru dan menunggu task yang sedang berjalan, termasuk yang di background,
-paling lama 30 detik (`Scheduler.stop(drain:)`; scheduler embedded memakai
-tiga perempat dari shutdown timeout). Lock `withoutOverlapping` dari task
+Saat `SIGTERM`, `schedule:work`, `schedule:run`, dan scheduler embedded
+tidak memulai task baru dan menunggu task yang sedang berjalan, termasuk yang di background,
+paling lama 30 detik sejak sinyal (`Scheduler.stop(drain:)`; scheduler
+embedded memakai tiga perempat dari sisa shutdown timeout). Lock `withoutOverlapping` dari task
 yang masih berjalan setelah itu dilepas dan task tersebut berakhir bersama
 prosesnya, alih-alih menghalangi run berikutnya sampai lock-nya kedaluwarsa;
 `dartisan schedule:clear-cache` melepas lock overlap yang tertinggal dari
-scheduler yang di-kill. Task yang filter-nya (`when`, `skip`), lock-nya, atau
-event listener-nya melempar exception dicatat ke log dan dilewati
-(`ScheduledTaskSkipped` dengan alasan `error`), dan task lain di menit itu
-tetap berjalan. Seperti di Laravel, lock `onOneServer` memakai ekspresi dan
+scheduler yang di-kill. Task yang filter-nya (`when`, `skip`) atau lock-nya
+melempar exception dicatat ke log dan dilewati (`ScheduledTaskSkipped`
+dengan alasan `error`), dan task lain di menit itu tetap berjalan; event
+listener yang melempar exception dicatat ke log, dan task-nya tetap
+berjalan. Seperti di Laravel, lock `onOneServer` memakai ekspresi dan
 nama task serta menit saat run dimulai, sehingga task lambat sebelumnya
 tidak bisa menggesernya ke menit berikutnya di satu server; job tanpa nama
 dari class yang sama dibedakan lewat datanya, dan closure tanpa nama
@@ -600,8 +601,141 @@ diterima PHP: `UTC`, `GMT`, `US/Eastern`, ...); nama zona yang tidak dikenal
 melempar exception saat boot, dan `dartisan lint` melaporkannya
 (`invalid_timezone`).
 
+### Task sub-menit
+<!-- sha256:75281ee39cef -->
+
+Seperti di Laravel 10.x ke atas, sebuah task bisa berjalan lebih dari sekali
+per menit: `everySecond()`, `everyTwoSeconds()`, `everyFiveSeconds()`,
+`everyTenSeconds()`, `everyFifteenSeconds()`, `everyTwentySeconds()`, dan
+`everyThirtySeconds()`, atau `everySeconds(n)` untuk `n` lain yang merupakan
+pembagi positif 60 di bawah 60 (selain itu `ArgumentError`).
+
+```dart
+schedule.job(const CollectResults()).everyTenSeconds().withoutOverlapping();
+schedule.call(drain).everySeconds(12).named('drain');
+```
+
+Task itu jatuh tempo setiap menit (constraint yang di-set sesudahnya, seperti
+`weekdays()`, mempersempit menitnya), dan run menit itu mengulanginya pada
+detik kelipatan intervalnya (0, 10, 20, ... untuk `everyTenSeconds()`)
+sampai tick terakhirnya di menit itu: `schedule:run` yang dijalankan cron
+bertahan sampai tick itu selesai (run `everyThirtySeconds()` yang mulai di
+:00 berakhir setelah tick :30-nya, run `everySecond()` bersama menitnya),
+dan `schedule:work` serta `serve --embed-scheduler` berbuat sama setiap
+menit. Tick mengikuti jam scheduler: sebuah run mengambil tick hanya selama
+jam berada di menit run itu, sehingga run yang tertahan melewati menitnya
+menyerahkan menit berikutnya ke run berikutnya, dan tick yang filter atau
+lock-nya baru menjawab setelah menitnya berakhir tidak dimulai
+(`ScheduledTaskSkipped` dengan alasan `late`). Run yang mulai terlambat
+langsung mengambil tick saat itu. Filter diperiksa di setiap
+tick. Task menitan berjalan seperti sebelumnya, dan aplikasi tanpa task
+sub-menit tetap bangun sekali per menit. `schedule:list` menampilkan
+interval di belakang ekspresinya (`* * * * * 10s`) dan tick berikutnya, dan
+`schedule:run` mencetak setiap hasil begitu ada, beserta waktunya (task
+background sebagai `RUNNING IN BACKGROUND` saat dikirim).
+
+Tick yang mendapati run sebelumnya dari task itu masih berjalan di scheduler
+yang sama dilewati (`ScheduledTaskSkipped` dengan alasan `overlap`), tidak
+pernah diantrekan: run 25 detik dari task `everyTenSeconds()` melewati tick
+detik 10 dan 20 dan berjalan lagi di detik 30. Bila jam melewati beberapa
+tick sekaligus (jeda panjang), setiap tick yang lebih awal dilewati sekali
+(`overlap`, atau `missed` bila task sedang tidak berjalan) dan hanya yang
+terakhir yang bisa berjalan; bila jam melewati akhir menit, tick yang
+tersisa di menit itu dilewati dengan cara yang sama.
+
+Antarproses dan antarserver, dua hal penting. `withoutOverlapping()` dan
+`onOneServer()` mengambil lock-nya di store `QUEUE_UNIQUE_LOCK_STORE`, yang
+harus dipakai bersama (`database` atau `redis`): dengan queue sync,
+defaultnya `process`, salinan di setiap proses, sehingga dua proses
+`schedule:run` yang dijalankan cron tidak melihat lock satu sama lain. Dan
+`withoutOverlapping()` memisahkan run sebuah task, dengan lock-nya diambil
+untuk setiap tick, hanya selama lock itu berlaku (`expiresAfter`, defaultnya
+24 jam): run yang lebih lama dari itu bisa bertemu run berikutnya. Ia tidak
+membuat sebuah tick berjalan sekali di semua server (setiap server
+menjalankannya bila lock-nya bebas); `onOneServer()` yang melakukannya:
+server yang mendapat lock menit itu menjalankan semua tick menit itu dan
+server lain berhenti mencoba sampai menit berikutnya, seperti di Laravel
+(satu lock per menit, bukan per tick). Dengan keduanya, menit ditentukan
+lebih dulu, sehingga server yang tidak memilikinya tidak pernah
+memperebutkan lock overlap.
+
+`SIGTERM` langsung menghentikan pengulangan, tanpa menunggu tick berikutnya,
+di bawah `schedule:work`, `serve`, dan kini `schedule:run` juga. Sejak
+sinyal itu, tick yang sedang berjalan, task background, dan apa pun yang
+masih ditunggu run itu sendiri (task foreground, filter, lock, cache)
+mendapat drain: 30 detik di bawah `schedule:run` dan `schedule:work`, tiga
+perempat dari sisa shutdown timeout di bawah scheduler embedded. Scheduler
+yang sudah dihentikan tidak mengambil lock: tick yang filter-nya menjawab
+setelah sinyal tidak mengklaim menit `onOneServer`, dan menit yang
+terklaim saat sinyal datang dikembalikan agar server lain menjalankannya.
+Bila drain menyerah, `schedule:run` dan `schedule:work` melepas lock
+overlap task yang masih berjalan (paling lama 5 detik), memberi shutdown
+aplikasi 10 detik, lalu mengakhiri prosesnya (`Scheduler.stop()`,
+`Scheduler.finish()`, `Scheduler.abandonedTasks`). Tanpa sinyal,
+`schedule:run` menunggu task background-nya sebelum mematikan aplikasi;
+exit code-nya menunjukkan bagaimana task foreground berakhir dan apakah task
+background berhasil dimulai, bukan bagaimana task background berakhir.
+
+`dartisan schedule:interrupt` (milik Laravel, untuk deploy) membuat run yang
+sedang berjalan tidak memulai tick lagi. Command ini menghitung interrupt di
+cache store default (`CACHE_STORE`) dengan increment atomik milik store:
+dua interrupt bersamaan sama-sama terhitung, tulisan yang terlambat tidak
+pernah menutupi yang lebih baru, dan tidak ada jam yang dibandingkan,
+sehingga server tidak perlu sepakat soal waktu. Sebuah run membaca hitungan
+itu di samping tick pertamanya dan berhenti di tick berikutnya begitu
+hitungannya bertambah; interrupt yang terhitung sebelum pembacaan pertama
+itu tidak menghentikannya, sehingga scheduler yang mulai di tengah deploy
+tetap berjalan. Di store yang belum punya hitungan, run menulis hitungan
+nol, sehingga interrupt pertama menambahnya. Pengirimannya best effort: run
+yang tidak bisa membaca store tetap berjalan (error-nya dicatat ke log).
+Store Redis membaca koneksi yang putus sebagai miss dan gagal menulis nol,
+jadi run yang pembacaan pertamanya gagal memakai hitungan berikutnya yang
+terbaca sebagai titik awalnya, alih-alih menganggap interrupt lama sebagai
+interrupt baru; interrupt yang terhitung selagi run tidak bisa membaca
+terlewat. Mengosongkan store selagi ada run berjalan menghilangkan
+interrupt yang seharusnya mereka lihat. Store-nya harus bisa dibaca
+scheduler dari proses lain: store cluster (`database`, `redis`) atau `file`
+di satu mesin; command ini menolak store di memori proses, apa pun namanya.
+Deploy me-restart `schedule:work` dan `serve` seperti biasa;
+`schedule:interrupt` ditujukan untuk `schedule:run` dari cron, yang kalau
+tidak akan mengulang kode lama sampai menit berakhir.
+
+Perbedaan Daravel dari Laravel: setiap task sub-menit menjaga iramanya
+sendiri di samping task lain (Laravel menjalankan event satu menit satu per
+satu, sehingga yang lambat menunda sisanya); tick jatuh pada detik tetap
+dalam menit, sedangkan Laravel menghitung interval dari pemeriksaan
+sebelumnya, sehingga ia menjalankan ulang task yang lambat begitu run-nya
+selesai; tick yang mendapati task masih berjalan di scheduler yang sama
+dilewati walau tanpa `withoutOverlapping()`; `schedule:run` Laravel
+menghapus interrupt saat mulai, milik Daravel membandingkan hitungannya
+dengan yang ia baca; dan `everySeconds(n)` bersifat public (`repeatEvery()`
+di Laravel protected).
+
+Command terjadwal (`schedule.command(...)`) berjalan berdampingan bila tick
+atau menitnya bertumpuk. Setiap run punya objek command dan aplikasinya
+sendiri, dan aplikasi yang dimatikan membiarkan compute worker
+(`Concurrency.run`) milik yang lain tetap berjalan: worker berhenti bersama
+aplikasi terakhir di isolate itu. Namun output proses dipakai bersama: dua
+run sekaligus menyelang-nyelingkan barisnya (judul yang satu di antara
+baris yang lain), dan spinner bisa menimpa baris run lain. Command yang
+ditambahkan ke runner setelah runner dibuat (`addCommand`) tidak bisa
+dibuat ulang: run-nya bergiliran di runner itu. Berikan sebagai factory
+(`DartisanRunner(createApp, commands: [ReportsCommand.new])`) agar run-nya
+bisa bertumpuk.
+
+Di test, bekukan jam: dengan `Clock.fake(...)` dan tanpa `clock:` yang
+diberikan ke `Scheduler`, `run()` memajukan waktu beku dari tick ke tick
+alih-alih tidur, sehingga satu menit penuh berjalan sekaligus. Tick
+foreground tidak memakan waktu beku (run menunggunya), dan task yang
+memajukan jamnya sendiri (`Clock.travel(25.seconds)`) memerankan run yang
+lambat; tick background berjalan di samping jam beku dan melewati tick yang
+datang selagi ia masih berjalan. Task foreground tidak boleh menunggu tick
+berikutnya dari task lain: waktu beku baru maju setelah tick foreground
+selesai, sehingga penantian itu tidak pernah berakhir. Jadikan task yang
+menunggu itu `runInBackground()`.
+
 ## Padanan Laravel
-<!-- sha256:741e10d4283f -->
+<!-- sha256:c96434222283 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 
@@ -612,3 +746,5 @@ Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub
 | `public $deleteWhenMissingModels = true` | `bool get deleteWhenMissingModels => true` | `Job.deleteWhenMissingModels` |  |
 | `#[DebounceFor(60)]` | `Duration? get debounceFor => ...` | `Job.debounceFor` |  |
 | `(new WithoutOverlapping($key))->shared()` | `WithoutOverlapping(key, shared: true)` | `WithoutOverlapping.shared` |  |
+| `->everyTenSeconds() / everySecond()` | `.everyTenSeconds() / .everySecond()` | `ScheduledTask.everySeconds` | Tick pada detik tetap dalam menit; tick yang masih berjalan dilewati. |
+| `php artisan schedule:interrupt` | `dartisan schedule:interrupt` | `Scheduler.interrupt` | Butuh `CACHE_STORE` yang dipakai bersama oleh scheduler. |
