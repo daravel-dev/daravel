@@ -333,6 +333,42 @@ final class Response {
     body: BytesBody(bytes),
   );
 
+  /// A PDF made for this request (minutes, a result card, an invoice):
+  /// [bytes] as `application/pdf`, shown by the browser, or downloaded
+  /// when [inline] is false. [filename] names it in the
+  /// `Content-Disposition` [contentDisposition] writes (a non-ASCII name
+  /// included; an empty name, a path or a control character throws an
+  /// [ArgumentError]); without it,
+  /// an inline PDF has no disposition and a download a bare `attachment`.
+  /// A `content-disposition` in [headers] wins. [bytes] become the body as
+  /// they are, without a copy, so the buffer `Concurrency.runBytes` moved
+  /// from a worker is the one written to the socket.
+  ///
+  /// ```dart
+  /// final [pdf] = await Concurrency.runBytes([() => renderMinutes(data)]);
+  /// return Response.pdf(pdf, filename: 'minutes-${session.id}.pdf');
+  /// ```
+  ///
+  /// Daravel does not make PDFs itself: see the PDF guide for the ways to.
+  factory Response.pdf(
+    List<int> bytes, {
+    String? filename,
+    bool inline = true,
+    int status = 200,
+    Map<String, String>? headers,
+  }) => Response.bytes(
+    bytes,
+    contentType: 'application/pdf',
+    status: status,
+    headers: {
+      if (filename != null)
+        'content-disposition': contentDisposition(filename, inline: inline)
+      else if (!inline)
+        'content-disposition': 'attachment',
+      ...?headers,
+    },
+  );
+
   /// A binary response of [bytes] made on another isolate: a PDF, a CSV, an
   /// image or a compressed body from `Concurrency.runBytes` (ADR-031). As
   /// [Response.bytes], which it is, [bytes] become the body without a copy,
