@@ -1,4 +1,5 @@
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import 'config.dart';
 
@@ -11,6 +12,289 @@ PermissionConfig _config() {
         .section<PermissionConfig>();
   } on Object {
     return const PermissionConfig();
+  }
+}
+
+/// The unique index that keeps a global role's name unique for its guard.
+const String _globalRoleUnique = 'roles_global_role_names_unique';
+
+/// Whether [name] is [_globalRoleUnique] as [dialect] compares index
+/// names: SQLite, MySQL and MariaDB without case.
+bool _isGlobalRoleUniqueName(String name, SqlDialect dialect) =>
+    dialect == .postgres
+    ? name == _globalRoleUnique
+    : name.toLowerCase() == _globalRoleUnique;
+
+/// The column some servers keep [_globalRoleUnique] on: 1 for a global
+/// role, null for a team's.
+const String _globalRoleColumn = 'global_role';
+
+/// Throws, before any table is made or changed, when the team column is
+/// named [_globalRoleColumn]: MariaDB, and MySQL before 8.0.13, keep the
+/// unique index of the global role names on a generated column of that
+/// name, and they commit each schema change, so a refusal once the tables
+/// are under way would leave them half made.
+void _refuseTeamNamedGlobalRole(String team) {
+  // MySQL and MariaDB compare column names without case.
+  if (team.toLowerCase() == _globalRoleColumn) {
+    throw StateError(
+      'PERMISSION_TEAM_FOREIGN_KEY is $_globalRoleColumn, the name of the '
+      'column some databases keep the unique index of the global role names '
+      'on: choose another name for the team column. Nothing was changed.',
+    );
+  }
+}
+
+bool _sameParts(List<String?> a, List<String?> b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// The words of SQL these expressions are made of. A keyword stays a
+/// keyword: `IS NULL` is not `IS "NULL"`, a column of that name.
+const Set<String> _sqlKeywords = {
+  'case',
+  'when',
+  'then',
+  'else',
+  'end',
+  'is',
+  'not',
+  'null',
+  'and',
+  'or',
+  'isnull',
+};
+
+/// The words, numbers and punctuation of a role index expression. Only
+/// PostgreSQL keeps the case of a quoted name.
+List<String> _sqlTokens(String sql, SqlDialect dialect) {
+  final quote = dialect.isMySqlFamily ? '`' : '"';
+  final pattern = RegExp(
+    '$quote(?:$quote$quote|[^$quote])*$quote|'
+    r'([a-zA-Z_][a-zA-Z_0-9$]*)|[0-9]+|\S',
+  );
+  final tokens = <String>[];
+  for (final match in pattern.allMatches(sql)) {
+    final token = match[0]!;
+    if (token.startsWith(quote)) {
+      tokens.add(dialect == .postgres ? token : token.toLowerCase());
+    } else if (match[1] != null) {
+      final word = token.toLowerCase();
+      tokens.add(_sqlKeywords.contains(word) ? word : '$quote$word$quote');
+    } else {
+      tokens.add(token);
+    }
+  }
+
+  // Strip a pair only when it encloses the whole expression.
+  var start = 0;
+  var end = tokens.length;
+  while (end - start >= 2 && tokens[start] == '(' && tokens[end - 1] == ')') {
+    var depth = 0;
+    for (var i = start; i < end - 1; i++) {
+      if (tokens[i] == '(') {
+        depth++;
+      } else if (tokens[i] == ')') {
+        depth--;
+      }
+      if (depth == 0) {
+        return tokens.sublist(start, end);
+      }
+    }
+    start++;
+    end--;
+  }
+  return tokens.sublist(start, end);
+}
+
+/// Whether [actual] is the predicate or key expression for [team] as
+/// the server writes it back. MySQL 5.7 writes `isnull(x)` for `x IS NULL`.
+@visibleForTesting
+bool matchesGlobalRoleSql(String actual, String team, SqlDialect dialect) {
+  final name = SchemaGrammar.forDialect(dialect).wrap(team);
+  final tokens = _sqlTokens(actual, dialect);
+  bool matches(String sql) => _sameParts(tokens, _sqlTokens(sql, dialect));
+  if (!dialect.isMySqlFamily) {
+    return matches('$name is null');
+  }
+  return matches('case when $name is null then 1 end') ||
+      matches('case when ($name is null) then 1 end') ||
+      matches('case when isnull($name) then 1 end') ||
+      matches('case when (isnull($name)) then 1 end');
+}
+
+/// Whether `roles` has a column [_globalRoleColumn] in any case, as MySQL
+/// and MariaDB match column names.
+Future<bool> _hasGlobalRoleColumn() async => (await DB.select(
+  'SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS '
+  'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? '
+  'AND LOWER(COLUMN_NAME) = ?',
+  ['roles', _globalRoleColumn],
+)).isNotEmpty;
+
+/// Whether `roles`' column [_globalRoleColumn] is the generated one
+/// [_globalRoleNamesUnique] makes: 1 for a global role, null for a team's.
+Future<bool> _isGlobalRoleColumn(String team) async {
+  final rows = await DB.select(
+    'SELECT GENERATION_EXPRESSION AS expression '
+    'FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() '
+    'AND TABLE_NAME = ? AND LOWER(COLUMN_NAME) = ?',
+    ['roles', _globalRoleColumn],
+  );
+  // Only a generated column has an expression. MySQL keeps
+  // `(case when (`team_id` is null) then 1 end)`, MariaDB
+  // `case when `team_id` is null then 1 end`.
+  return rows.length == 1 &&
+      matchesGlobalRoleSql('${rows.single['expression'] ?? ''}', team, .mysql);
+}
+
+/// Whether [index] of `roles` is the global role names index
+/// [_globalRoleNamesUnique] makes, whatever its name: unique on the name
+/// and the guard of the global roles only. An index of that name made
+/// otherwise (another predicate, expression or column) is not.
+Future<bool> _isGlobalRoleUnique(
+  SchemaBuilder schema,
+  String team,
+  _Index index,
+) async {
+  const names = ['name', 'guard_name'];
+  if (!index.unique || !index.usable) {
+    return false;
+  }
+  final dialect = schema.grammar.dialect;
+  if (dialect == .sqlite || dialect == .postgres) {
+    return index.partial &&
+        index.hasColumns(names) &&
+        matchesGlobalRoleSql(index.predicate ?? '', team, dialect);
+  }
+  final columns = [for (final column in index.columns) column?.toLowerCase()];
+  if ((await _serverKeys()).expressionKey) {
+    if (!_sameParts(columns, [null, ...names])) {
+      return false;
+    }
+    final parts = await DB.select(
+      'SELECT EXPRESSION AS expression FROM information_schema.STATISTICS '
+      'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? '
+      'AND SEQ_IN_INDEX = 1',
+      ['roles', index.name],
+    );
+    return parts.length == 1 &&
+        matchesGlobalRoleSql(
+          '${parts.single['expression'] ?? ''}',
+          team,
+          dialect,
+        );
+  }
+  return _sameParts(columns, [_globalRoleColumn, ...names]) &&
+      await _isGlobalRoleColumn(team);
+}
+
+/// Whether this MySQL or MariaDB server takes an expression as a key part
+/// (MySQL from 8.0.13), and else whether a generated column can be made
+/// invisible (MariaDB from 10.3.3).
+Future<({bool expressionKey, bool invisible})> _serverKeys() async {
+  final version = '${(await DB.select('SELECT VERSION() AS v')).first['v']}';
+  final mariadb = version.toLowerCase().contains('mariadb');
+  final number = [
+    for (final part
+        in RegExp(r'^(\d+)\.(\d+)\.(\d+)')
+                .firstMatch(version)
+                ?.groups([1, 2, 3]) ??
+            ['0', '0', '0'])
+      int.parse(part!),
+  ];
+  bool atLeast(int major, int minor, int patch) => number[0] != major
+      ? number[0] > major
+      : number[1] != minor
+      ? number[1] > minor
+      : number[2] >= patch;
+  return (
+    expressionKey: !mariadb && atLeast(8, 0, 13),
+    invisible: mariadb && atLeast(10, 3, 3),
+  );
+}
+
+/// Makes the unique index of the global roles' names (with their guard)
+/// unless `roles` has it. The unique index with the team column cannot do
+/// it: SQL takes no two nulls for equal, so two global roles by one name
+/// pass it. A role of a team is not held to it.
+///
+/// PostgreSQL and SQLite index the global roles only (a partial index);
+/// MySQL from 8.0.13 a key part that is 1 for a global role and null for a
+/// team's; MariaDB, and MySQL before 8.0.13, a generated column of that
+/// value, invisible to `SELECT *` on MariaDB.
+Future<void> _globalRoleNamesUnique(SchemaBuilder schema, String team) async {
+  final g = schema.grammar;
+  // The indexes of this roles table (on PostgreSQL the one the search
+  // path finds, by its oid): another schema's index of that name is not
+  // this table's.
+  final indexes = await AddPermissionTeamFields._indexes(schema, 'roles');
+  for (final existing in indexes) {
+    if (!_isGlobalRoleUniqueName(existing.name, g.dialect)) {
+      continue;
+    }
+    if (await _isGlobalRoleUnique(schema, team, existing)) {
+      return;
+    }
+    // Made otherwise under this name (another predicate, expression or
+    // column), it keeps no global role name unique: made again.
+    await AddPermissionTeamFields._dropUnique(schema, 'roles', existing);
+  }
+  final roles = g.wrap('roles');
+  final index = g.wrap(_globalRoleUnique);
+  final columns = '${g.wrap('name')}, ${g.wrap('guard_name')}';
+  final global = 'CASE WHEN ${g.wrap(team)} IS NULL THEN 1 END';
+  if (g.dialect == .sqlite || g.dialect == .postgres) {
+    await DB.statement(
+      'CREATE UNIQUE INDEX $index ON $roles ($columns) '
+      'WHERE ${g.wrap(team)} IS NULL',
+    );
+    return;
+  }
+  final keys = await _serverKeys();
+  if (keys.expressionKey) {
+    await DB.statement(
+      'CREATE UNIQUE INDEX $index ON $roles (($global), $columns)',
+    );
+    return;
+  }
+  final column = g.wrap(_globalRoleColumn);
+  if (await _hasGlobalRoleColumn()) {
+    await _refuseOtherGlobalRoleColumn(team);
+  } else {
+    await DB.statement(
+      'ALTER TABLE $roles ADD COLUMN $column TINYINT AS ($global) VIRTUAL'
+      '${keys.invisible ? ' INVISIBLE' : ''}',
+    );
+  }
+  await DB.statement(
+    'CREATE UNIQUE INDEX $index ON $roles ($column, $columns)',
+  );
+}
+
+/// Throws when the `roles` column [_globalRoleColumn] is not the generated
+/// one [_globalRoleNamesUnique] makes (1 for a global role, null for a
+/// team's): the team column named so, or a column of the application's.
+/// The unique index over it would let any number of global roles share a
+/// name.
+Future<void> _refuseOtherGlobalRoleColumn(String team) async {
+  final generated = await _isGlobalRoleColumn(team);
+  if (!generated) {
+    throw StateError(
+      'roles has a column $_globalRoleColumn that is not the one this '
+      'migration makes for the unique index of the global role names '
+      '(generated: 1 when $team is null): an index over it would let global '
+      'roles share a name. Rename that column (or, when it is the team '
+      'column, choose another PERMISSION_TEAM_FOREIGN_KEY) and run it again.',
+    );
   }
 }
 
@@ -40,6 +324,9 @@ final class CreatePermissionTables extends Migration {
     final config = _config();
     final teams = config.teams;
     final team = config.teamForeignKey;
+    if (teams) {
+      _refuseTeamNamedGlobalRole(team);
+    }
     await schema.create('permissions', (table) {
       table.id();
       table.string('name');
@@ -58,6 +345,9 @@ final class CreatePermissionTables extends Migration {
       table.timestamps();
       table.unique([if (teams) team, 'name', 'guard_name']);
     });
+    if (teams) {
+      await _globalRoleNamesUnique(schema, team);
+    }
     await schema.create(
       'model_has_permissions',
       (table) => modelHasPermissions(table, team: teams ? team : null),
@@ -159,8 +449,9 @@ final class CreatePermissionTables extends Migration {
 /// pivots' column default, as Spatie's migration leaves them: move them
 /// with an `UPDATE` when the first team has another key.
 ///
-/// Each step is skipped when done already, so it does nothing on tables
-/// made in the teams shape or upgraded by Spatie's own migration, and a run
+/// Each step is skipped when done already, so on tables made in the teams
+/// shape or upgraded by Spatie's own migration it only adds the unique
+/// index of the global roles' names when they lack it, and a run
 /// that stopped part way (MySQL cannot roll schema changes back) is
 /// finished by the next: on `roles`, the column, its index, the unique
 /// index with the team and the drop of the old one (found by its columns,
@@ -218,6 +509,7 @@ final class AddPermissionTeamFields extends Migration {
       );
     }
     final team = config.teamForeignKey;
+    _refuseTeamNamedGlobalRole(team);
     // Both pivots are checked before anything is changed: MySQL commits
     // each schema change, and a refusal for the second pivot after the
     // first was copied (and roles given its column) would leave the
@@ -225,12 +517,31 @@ final class AddPermissionTeamFields extends Migration {
     for (final pivot in ['model_has_permissions', 'model_has_roles']) {
       await _refuseUnsure(schema, pivot, team);
     }
+    await _refuseDuplicateGlobals(schema, team);
+    await _refuseOtherGlobalRoleColumnFirst(schema, team);
     await _upgradeRoles(schema, team);
     for (final (pivot, shape) in [
       ('model_has_permissions', CreatePermissionTables.modelHasPermissions),
       ('model_has_roles', CreatePermissionTables.modelHasRoles),
     ]) {
       await _upgrade(schema, pivot, team, shape);
+    }
+  }
+
+  /// Checks a `roles` column [_globalRoleColumn] before anything is
+  /// changed, on a server that keeps the global role names index on it:
+  /// [_globalRoleNamesUnique] checks it again, but only once the old unique
+  /// index is dropped, and MySQL commits each schema change.
+  static Future<void> _refuseOtherGlobalRoleColumnFirst(
+    SchemaBuilder schema,
+    String team,
+  ) async {
+    final dialect = schema.grammar.dialect;
+    if ((dialect == .mysql || dialect == .mariadb) &&
+        await schema.hasTable('roles') &&
+        await _hasGlobalRoleColumn() &&
+        !(await _serverKeys()).expressionKey) {
+      await _refuseOtherGlobalRoleColumn(team);
     }
   }
 
@@ -246,7 +557,10 @@ final class AddPermissionTeamFields extends Migration {
     final indexes = await _indexes(schema, 'roles');
     bool has(List<String> columns, {bool unique = false}) => indexes.any(
       (index) =>
-          (index.unique || !unique) && _sameColumns(index.columns, columns),
+          !_isGlobalRoleUniqueName(index.name, schema.grammar.dialect) &&
+          !index.partial &&
+          (index.unique || !unique) &&
+          index.hasColumns(columns),
     );
     if (!has([team])) {
       await schema.table('roles', (table) {
@@ -260,15 +574,73 @@ final class AddPermissionTeamFields extends Migration {
       });
     }
     for (final old in indexes) {
-      if (old.unique && _sameColumns(old.columns, ['name', 'guard_name'])) {
+      // Only the old full index prevents teams sharing a name. The
+      // application may have partial indexes of its own on these columns.
+      if (old.unique &&
+          !old.partial &&
+          old.hasColumns(['name', 'guard_name'])) {
         await _dropUnique(schema, 'roles', old);
       }
     }
+    // After the drop, which on SQLite may rebuild the table.
+    await _globalRoleNamesUnique(schema, team);
   }
 
-  static bool _sameColumns(List<String> a, List<String> b) =>
-      a.length == b.length &&
-      [for (var i = 0; i < a.length; i++) a[i] == b[i]].every((same) => same);
+  /// Throws, naming them, when `roles` holds a global role (a null team)
+  /// twice by name and guard: the unique index of [_globalRoleNamesUnique]
+  /// cannot be made over them, and which of the two holds the grants that
+  /// should stay is not for the migration to guess. Nothing is deleted.
+  static Future<void> _refuseDuplicateGlobals(
+    SchemaBuilder schema,
+    String team,
+  ) async {
+    // Without the team column every role becomes global, and the unique
+    // index on the name and the guard has kept them apart.
+    if (!await schema.hasTable('roles') ||
+        !await schema.hasColumn('roles', team)) {
+      return;
+    }
+    // Grouped by the database, as the unique index compares them: under
+    // MySQL's default collation `Admin` and `admin` are one name.
+    final g = schema.grammar;
+    final name = g.wrap('name');
+    final guard = g.wrap('guard_name');
+    final global = 'FROM ${g.wrap('roles')} WHERE ${g.wrap(team)} IS NULL';
+    final rows = await DB.select(
+      'SELECT $name AS name, $guard AS guard $global '
+      'GROUP BY $name, $guard HAVING COUNT(*) > 1 ORDER BY $name, $guard',
+    );
+    // The ids of each group read on their own, compared as the group was:
+    // an aggregated list may be cut (MySQL's group_concat_max_len) and name
+    // another role.
+    const named = 20;
+    final twice = <String>[];
+    for (final row in rows.take(named)) {
+      final ids = await DB.select(
+        'SELECT ${g.wrap('id')} AS id $global AND $name = ? AND $guard = ? '
+        'ORDER BY ${g.wrap('id')}',
+        [row['name'], row['guard']],
+      );
+      twice.add(
+        '${row['name']} (${row['guard']}): ids '
+        '${[for (final id in ids) id['id']].join(', ')}',
+      );
+    }
+    if (rows.length > named) {
+      twice.add('and ${rows.length - named} more');
+    }
+    if (twice.isNotEmpty) {
+      throw StateError(
+        'roles holds a global role more than once (two requests created it '
+        'at once, before global role names were kept unique): '
+        '${twice.join('; ')}. AddPermissionTeamFields deletes none of them, '
+        'since each may be given to models and grant permissions. Move the '
+        'assignments (model_has_roles) and the grants (role_has_permissions) '
+        'of each to the one that stays, delete the others, and run it '
+        'again. Nothing was changed.',
+      );
+    }
+  }
 
   /// The indexes of [table], unique ones and those behind a unique or
   /// primary key constraint included, with their columns in order.
@@ -285,7 +657,10 @@ final class AddPermissionTeamFields extends Migration {
           'PRAGMA index_list(${g.wrap(table)})',
         )) {
           final name = '${index['name']}';
-          final columns = await DB.select('PRAGMA index_info(${g.wrap(name)})');
+          final partial = '${index['partial']}' == '1';
+          final columns = await DB.select(
+            'PRAGMA index_xinfo(${g.wrap(name)})',
+          );
           columns.sort(
             (a, b) => (a['seqno']! as num).compareTo(b['seqno']! as num),
           );
@@ -294,7 +669,13 @@ final class AddPermissionTeamFields extends Migration {
               name,
               unique: '${index['unique']}' == '1',
               constraint: '${index['origin']}' != 'c',
-              columns: [for (final column in columns) '${column['name']}'],
+              partial: partial,
+              predicate: partial ? await _sqlitePredicate(name) : null,
+              // An expression (cid -2) has no name. Keep its place.
+              columns: [
+                for (final column in columns)
+                  if (_true(column['key'])) column['name'] as String?,
+              ],
             ),
           );
         }
@@ -302,13 +683,22 @@ final class AddPermissionTeamFields extends Migration {
       case .postgres:
         rows = await DB.select(
           'SELECT i.relname AS name, x.indisunique AS is_unique, '
-          'c.conname IS NOT NULL AS is_constraint, a.attname AS column_name '
+          'c.conname IS NOT NULL AS is_constraint, '
+          'x.indpred IS NOT NULL AS is_partial, '
+          // Left by a CREATE INDEX CONCURRENTLY that stopped: inserts
+          // ignore it.
+          'x.indisvalid AND x.indisready AS is_usable, '
+          'x.indexprs IS NOT NULL AS has_expressions, '
+          'x.indnkeyatts AS key_count, x.indnatts AS attribute_count, '
+          'pg_get_expr(x.indpred, x.indrelid) AS predicate, '
+          'a.attname AS column_name '
           'FROM pg_index x '
           'JOIN pg_class i ON i.oid = x.indexrelid '
           'LEFT JOIN pg_constraint c ON c.conindid = x.indexrelid '
           'AND c.conrelid = x.indrelid '
           'CROSS JOIN LATERAL unnest(x.indkey) WITH ORDINALITY AS k(num, pos) '
-          'JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.num '
+          'LEFT JOIN pg_attribute a ON a.attrelid = x.indrelid '
+          'AND a.attnum = k.num '
           'WHERE x.indrelid = ?::regclass ORDER BY i.relname, k.pos',
           [g.wrap(table)],
         );
@@ -329,11 +719,34 @@ final class AddPermissionTeamFields extends Migration {
         name,
         unique: _true(row['is_unique']),
         constraint: _true(row['is_constraint']),
+        partial: _true(row['is_partial']),
+        usable: row['is_usable'] == null || _true(row['is_usable']),
+        plainColumns:
+            !_true(row['has_expressions']) &&
+            row['key_count'] == row['attribute_count'],
+        predicate: switch (row['predicate']) {
+          final String predicate => predicate,
+          _ => null,
+        },
         columns: [],
       );
-      index.columns.add('${row['column_name']}');
+      index.columns.add(row['column_name'] as String?);
     }
     return [...byName.values];
+  }
+
+  /// The `WHERE` of the SQLite index [name], as its `CREATE INDEX` was
+  /// written.
+  static Future<String?> _sqlitePredicate(String name) async {
+    final rows = await DB.select(
+      "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
+      [name],
+    );
+    return RegExp(
+      r'\)\s*where\b(.*)$',
+      caseSensitive: false,
+      dotAll: true,
+    ).firstMatch('${rows.firstOrNull?['sql'] ?? ''}')?.group(1);
   }
 
   static bool _true(Object? value) =>
@@ -350,10 +763,7 @@ final class AddPermissionTeamFields extends Migration {
   ) async {
     final g = schema.grammar;
     if (g is SqliteSchemaGrammar && index.constraint) {
-      await SqliteTableRebuilder(
-        await DB.connection(),
-        grammar: g,
-      ).rebuild(Blueprint(table, alter: true)..dropUnique(index.name));
+      await _dropInlineUnique(g, table, index.name);
       return;
     }
     if (g.dialect == .postgres && index.constraint) {
@@ -363,6 +773,86 @@ final class AddPermissionTeamFields extends Migration {
       return;
     }
     await schema.table(table, (blueprint) => blueprint.dropUnique(index.name));
+  }
+
+  /// The SQLite rebuilder makes indexes again from their columns alone: a
+  /// partial index would lose its `WHERE`, an expression index fails it
+  /// (#983). Every index made with `CREATE INDEX` is dropped and made
+  /// again from its own SQL, in the rebuild's transaction.
+  static Future<void> _dropInlineUnique(
+    SqliteSchemaGrammar grammar,
+    String table,
+    String name,
+  ) async {
+    final db = await DB.connection();
+    final rebuilder = SqliteTableRebuilder(db, grammar: grammar);
+    final change = Blueprint(table, alter: true)..dropUnique(name);
+    final kept = await db.select(
+      'SELECT name, sql FROM sqlite_master '
+      "WHERE type = 'index' AND tbl_name = ? COLLATE NOCASE "
+      'AND sql IS NOT NULL',
+      [table],
+    );
+    if (kept.isEmpty) {
+      await rebuilder.rebuild(change);
+      return;
+    }
+
+    // As in the rebuilder, disable cascades before the transaction and
+    // check for new foreign key violations before committing it.
+    final setting = await db.select('PRAGMA foreign_keys');
+    final foreignKeys = _true(setting.single.values.single);
+    // The table and those that reference it, each checked on its own:
+    // a check of the whole database fails on any other table's mismatch.
+    final checked = {
+      table,
+      for (final row in await db.select(
+        'SELECT m.name AS name FROM sqlite_master m, '
+        'pragma_foreign_key_list(m.name) f '
+        "WHERE m.type = 'table' AND f.\"table\" = ? COLLATE NOCASE",
+        [table],
+      ))
+        row['name']! as String,
+    };
+    Future<Map<(String, String, int), int>> violations() async => {
+      if (foreignKeys)
+        for (final child in checked)
+          for (final row in await db.select(
+            'SELECT parent, fkid, COUNT(*) AS n '
+            'FROM pragma_foreign_key_check(?) GROUP BY parent, fkid',
+            [child],
+          ))
+            (child, row['parent']! as String, row['fkid']! as int):
+                row['n']! as int,
+    };
+
+    if (foreignKeys) {
+      await db.execute('PRAGMA foreign_keys = OFF');
+    }
+    try {
+      await DB.transaction(() async {
+        final before = await violations();
+        for (final index in kept) {
+          await db.execute(
+            'DROP INDEX ${grammar.wrap(index['name'] as String)}',
+          );
+        }
+        await rebuilder.rebuild(change);
+        for (final index in kept) {
+          await db.execute(index['sql'] as String);
+        }
+        final after = await violations();
+        for (final MapEntry(:key, :value) in after.entries) {
+          if (value > (before[key] ?? 0)) {
+            throw StateError('Rebuilding $table would break foreign keys.');
+          }
+        }
+      });
+    } finally {
+      if (foreignKeys) {
+        await db.execute('PRAGMA foreign_keys = ON');
+      }
+    }
   }
 
   /// Throws when a stopped run left [pivot] in a state the migration will
@@ -559,6 +1049,10 @@ final class _Index {
     this.name, {
     required this.unique,
     required this.constraint,
+    this.partial = false,
+    this.usable = true,
+    this.plainColumns = true,
+    this.predicate,
     required this.columns,
   });
 
@@ -568,5 +1062,22 @@ final class _Index {
   /// Behind a constraint (PostgreSQL, SQLite's inline ones): not dropped
   /// as an index.
   final bool constraint;
-  final List<String> columns;
+
+  /// Over some rows only (a `WHERE`: PostgreSQL, SQLite).
+  final bool partial;
+
+  /// The `WHERE` of a partial index, as the database writes it back.
+  final String? predicate;
+
+  /// Valid and ready (PostgreSQL): one that is not is no constraint.
+  final bool usable;
+
+  /// PostgreSQL also reports expressions and INCLUDE columns separately.
+  final bool plainColumns;
+
+  /// One entry per part, null for an expression.
+  final List<String?> columns;
+
+  bool hasColumns(List<String> names) =>
+      plainColumns && _sameParts(columns, names);
 }

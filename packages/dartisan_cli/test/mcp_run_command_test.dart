@@ -226,8 +226,9 @@ void main() {
     () async {
       final local = await server(
         env: 'local',
-        allowed: {'probe', 'tinker', 'db:restore'},
+        allowed: {'probe', 'tinker', 'db:restore', 'schema:diff'},
       );
+      expect(await refused(local, 'schema:diff'), isFalse);
       expect(await refused(local, 'probe', ['--loud']), isFalse);
       expect(await refused(local, 'probe-alias'), isFalse);
       expect(await refused(local, 'db:restore'), isFalse);
@@ -240,8 +241,11 @@ void main() {
           'migrate:fresh',
           'queue:prune-batches',
           'queue:prune-failed',
+          // It creates a database on the server it compares with.
+          'schema:diff',
         },
       );
+      expect(await refused(prod, 'schema:diff'), isTrue);
       expect(await refused(prod, 'probe'), isFalse);
       expect(await refused(prod, 'db:restore', ['--force']), isTrue);
       expect(await refused(prod, 'migrate:fresh', ['--force']), isTrue);
