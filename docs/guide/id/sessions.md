@@ -1,4 +1,5 @@
-<!-- source: sessions.md sha256:961b90854a87 -->
+<!-- source: sessions.md -->
+<!-- sha256:18943ffe35f0 -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -85,6 +86,7 @@ route itu, yang menjawab `419`. Bebaskan route itu dengan
 itu, atau `webMiddleware:`.
 
 ## Pengaturan
+<!-- sha256:d91137eae64e -->
 
 | Variabel | Default | Fungsi |
 | :-- | :-- | :-- |
@@ -125,6 +127,7 @@ membandingkan waktu modifikasi berkas dengan `Clock.now()`, jadi `travel()`
 di uji membuat berkas menua.
 
 ### Driver redis dan cache
+<!-- sha256:01f2f8bf0404 -->
 
 `SESSION_DRIVER=redis` membutuhkan `daravel_redis` dan `withRedis()` di
 samping `withSession()`, dengan urutan mana pun. Driver ini sama dengan driver
@@ -159,6 +162,7 @@ handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 
 ## Session
+<!-- sha256:8fcd8cfb108d -->
 
 ```dart
 final session = request.session;      // atau Session.current
@@ -202,6 +206,7 @@ tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
 
 ### Session read-only untuk route polling
+<!-- sha256:1bdd5f03b3b4 -->
 
 Setiap request menulis kembali session-nya setelah respons, dan yang
 terakhir selesai yang menang. Route yang melakukan polling (htmx, fallback
@@ -249,6 +254,7 @@ maupun remember token user di database. Validasi yang gagal di sana menjawab
 di-flash.
 
 ## Cookie
+<!-- sha256:e917c68bd424 -->
 
 `EncryptCookiesMiddleware` mengenkripsi setiap cookie yang di-set respons
 dan mendekripsi cookie yang dibawa request, dengan `Crypt` dan prefix nilai
@@ -259,6 +265,7 @@ terbaca oleh script atau sistem lain ditaruh di `withSession(cookiesExcept:
 ['theme'])`.
 
 ## CSRF
+<!-- sha256:3308c141e70e -->
 
 `VerifyCsrfTokenMiddleware` meloloskan `GET`, `HEAD`, dan `OPTIONS`, dan
 mewajibkan token session pada method lainnya, dari input `_token`, header
@@ -278,6 +285,7 @@ bisa ditaruh di `api:` atau `then:`, di luar route web.
 ```
 
 ## Login
+<!-- sha256:99f2d87d4b9c -->
 
 `SessionGuard` adalah session guard Laravel. Guard ini menyimpan id user pada
 key `login_web_<sha1>` yang sama, sehingga user yang login di salah satu
@@ -388,6 +396,7 @@ tidak disimpan. `redirectIntended` hanya mengikuti path situs ini (satu `/`,
 bukan `//`) atau URL dari origin-nya, dan ke fallback bila tidak.
 
 ## Belum tercakup
+<!-- sha256:667357722420 -->
 
 Driver session `cookie`, `ViewErrorBag` (`back()->withErrors()`), dan session
 blocking (`Route::block`; route polling bisa memakai
@@ -396,6 +405,7 @@ blocking (`Route::block`; route polling bisa memakai
 API Daravel sendiri.
 
 ## Padanan Laravel
+<!-- sha256:c9f41c6ce394 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

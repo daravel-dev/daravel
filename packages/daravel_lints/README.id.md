@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:2c8aeaa53c58 -->
+<!-- source: README.md -->
+<!-- sha256:65faa8cab1c8 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_lints
@@ -21,6 +22,7 @@ dijalankan oleh `dartisan lint` dan di test (bukan plugin analyzer IDE).
 | `registry_entry_missing` | migrasi, job, policy, listener, atau command yang tertinggal dari `bootstrap/`, serta class model yang dideklarasikan dua file model (registry tidak akan bisa dikompilasi) |
 
 ### Rule opt-in
+<!-- sha256:47b96457ef71 -->
 
 Rule berikut hanya berjalan bila proyek mengaktifkannya, di bawah
 `diagnostics:` dalam `analysis_options.yaml`, yang dibaca `dartisan lint`
@@ -139,6 +141,7 @@ final issues = lintSource(source, 'lib/app/http/controllers/search.dart');
 Lihat [`example/main.dart`](example/main.dart).
 
 ## Lisensi dan merek dagang
+<!-- sha256:cd62a2e9463b -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC. Daravel adalah proyek independen, tidak berafiliasi

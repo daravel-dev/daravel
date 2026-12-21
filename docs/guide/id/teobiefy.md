@@ -1,4 +1,5 @@
-<!-- source: teobiefy.md sha256:ef70788f98f4 -->
+<!-- source: teobiefy.md -->
+<!-- sha256:9d50aacdcf18 -->
 # Teobiefy
 
 `daravel_teobiefy` berbicara dengan protokol payload terenkripsi teobiefy
@@ -74,6 +75,7 @@ Nama-nama ini sama dengan yang dibaca aplikasi Laravel, sehingga satu `.env`
 melayani keduanya.
 
 ## Sesi
+<!-- sha256:c7ebe8645900 -->
 
 `Teobiefy.handshake` memvalidasi `client_public_key` (base64 dari 32 byte,
 selain itu `422`), menurunkan kuncinya, lalu menyimpannya di cache dengan
@@ -105,6 +107,7 @@ dipakai di luar itu, yaitu sesi yang menganggur lebih lama dari sebanyak
 itu request; Redis tidak punya batas seperti itu.
 
 ## Middleware
+<!-- sha256:8ece24506a03 -->
 
 Pasang `teobiefy` di route yang payload-nya dienkripsi, sesuai daftar di
 aplikasi Laravel.
@@ -152,6 +155,7 @@ profil `compressed` di bawah. Encoder yang diberikan aplikasi (`zstdEncoder`,
 berikut ini) dipakai apa pun nilai `TEOBIEFY_ZSTD`.
 
 ### Encoder zstd
+<!-- sha256:407bc892ecff -->
 
 `zstdEncoder` mengganti fungsi yang menulis frame tersebut, sehingga aplikasi
 bisa mengompresi dengan encoder-nya sendiri (misalnya libzstd lewat FFI, untuk
@@ -205,6 +209,7 @@ menjadi milik aplikasi yang menerimanya: aplikasi lain, termasuk aplikasi di
 sebuah test, memakai encoder-nya sendiri.
 
 ### Jawaban yang terbuka
+<!-- sha256:8e2434810fbb -->
 
 Aplikasi Laravel mengenkripsi jawaban route yang ada di daftar nama
 route-nya; route lain menjawab terbuka, dan client-nya mengandalkan hal itu
@@ -296,6 +301,7 @@ daftarkan route yang menjawab terbuka:
 ```
 
 ## Legacy key
+<!-- sha256:7e4cfaa7eed3 -->
 
 `LIBSODIUM_LEGACY_KEY_ENABLED=true` menerima kunci statis lama untuk client
 tanpa sesi. Kunci itu pernah terkirim ke browser dan harus dianggap publik:
@@ -304,6 +310,7 @@ bukan perlindungan. Saat boot muncul warning selama kunci ini aktif, dan
 boot gagal bila nilainya bukan kunci base64 32 byte.
 
 ## Envelope OpenSSL (`teobiefy.aes`)
+<!-- sha256:b7511de32035 -->
 
 Sebagian API Laravel tidak memakai libsodium, melainkan override
 obiefy/api-response yang mengenkripsi `data` dengan OpenSSL dan kunci statis
@@ -372,6 +379,7 @@ baru, dan client tersebut begitu bisa diperbarui, sebaiknya memakai
 protokol X25519 + ChaCha20-Poly1305 di atas.
 
 ## Bersama Laravel
+<!-- sha256:1af1f2957e0f -->
 
 Test-nya mengecek pertukaran kunci dan cipher terhadap vector yang dibuat
 sodium PHP (libsodium): kunci sesi `crypto_kx` dan ChaCha20-Poly1305 IETF ke
@@ -399,6 +407,7 @@ ikut dikirim di request yang sama tidak melindungi apa pun yang belum
 dilindungi koneksi TLS.
 
 ## Profil payload
+<!-- sha256:10f6e5e3f748 -->
 
 teobiefy-laravel-api-response 0.3 mengganti session dengan profil per route.
 `withTeobiefyProfiles()` menambahkan profil dan middleware

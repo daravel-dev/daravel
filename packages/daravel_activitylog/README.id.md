@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:dfcf5743092f -->
+<!-- source: README.md -->
+<!-- sha256:0a3dff623d2c -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_activitylog
@@ -58,6 +59,7 @@ await exam.activities().latest().get();
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/activitylog.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:a9f5f7cf175f -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC. spatie/laravel-activitylog adalah paket

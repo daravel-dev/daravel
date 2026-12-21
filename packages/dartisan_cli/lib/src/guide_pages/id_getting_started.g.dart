@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/getting-started.md`.
-const String pageIdGettingStarted =
-    r'''<!-- source: getting-started.md sha256:1cd0a9ef1b5e -->
-# Memulai
+const String pageIdGettingStarted = r'''# Memulai
 
 > [!TIP]
 > **Berikan panduan Daravel ke coding agent Anda.** Panduannya adalah server

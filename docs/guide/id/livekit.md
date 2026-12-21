@@ -1,4 +1,5 @@
-<!-- source: livekit.md sha256:d3c1d689a6c7 -->
+<!-- source: livekit.md -->
+<!-- sha256:20cef74f484d -->
 # LiveKit
 
 [LiveKit](https://livekit.io) membawa video, audio, dan berbagi layar
@@ -37,6 +38,7 @@ ditolak LiveKit dan memverifikasi webhook yang bisa dipalsukan siapa pun.
 secret kosong dengan alasan yang sama.
 
 ## Token
+<!-- sha256:865886d42e85 -->
 
 Client bergabung ke room dengan token yang ditandatangani server:
 
@@ -73,6 +75,7 @@ berlaku 4 jam kecuali `ttl` menentukan lain.
 `LivekitToken.verify(jwt, apiKey: ..., apiSecret: ...)` membacanya kembali.
 
 ## Room dan participant
+<!-- sha256:63ea0887eff2 -->
 
 <!-- include: packages/daravel_livekit/test/guide_examples_test.dart#livekit-rooms -->
 ```dart
@@ -114,6 +117,7 @@ diproses dan `sendData` dua kali berarti dua pesan. Client mengirim lewat
 HTTP client aplikasi, sehingga `Http.fake()` bisa menggantikannya di test.
 
 ## Webhook
+<!-- sha256:04c3b545308a -->
 
 LiveKit mengirim event (`room_started`, `room_finished`,
 `participant_joined`, `participant_left`, `track_published`,
@@ -151,6 +155,7 @@ pengecekan itu: route webhook yang menerima event tanpa tanda tangan
 membuat siapa pun bisa menandai sebuah rapat sudah selesai.
 
 ## Bersama Laravel
+<!-- sha256:23f0af952027 -->
 
 `bench/interop/livekit.sh` menjalankan SDK PHP LiveKit dan Daravel saling
 berhadapan: masing-masing memverifikasi token dari sisi lain, serta

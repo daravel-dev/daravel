@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/routing.md`.
-const String pageIdRouting = r'''<!-- source: routing.md sha256:568b1cd372ed -->
-# Routing
+const String pageIdRouting = r'''# Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
 `routes/web.dart`. Handler menerima `Request` dan mengembalikan sebuah nilai:

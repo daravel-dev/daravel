@@ -1,4 +1,5 @@
-<!-- source: performance.md sha256:49595becac6c -->
+<!-- source: performance.md -->
+<!-- sha256:b26890feb3be -->
 # Performa
 
 Daravel tidak membuat klaim performa tanpa angka yang bisa direproduksi.
@@ -41,6 +42,7 @@ isolate di mesin dengan 4 core atau lebih. Lihat
 untuk metodologinya.
 
 ## Aplikasi Anda di bawah beban
+<!-- sha256:d47fc7c11707 -->
 
 `bench/` mengukur framework. `dartisan test:stress` mengukur aplikasi Anda,
 di mana pun aplikasi itu berjalan (lokal, DDEV, staging): perintah ini
@@ -161,6 +163,7 @@ store itu ber-scope `cluster` (`daravel_redis` atau database, lihat
 round trip jaringan yang tidak diukur benchmark ini.
 
 ## Dibandingkan dengan Laravel
+<!-- sha256:b5a15063fd04 -->
 
 Perbandingan Daravel dengan Laravel 12 (Octane dan klasik) pada skenario
 yang sama, beserta metode, hasil, dan cara mereproduksinya, ada di halaman

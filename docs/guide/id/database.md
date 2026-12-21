@@ -1,4 +1,5 @@
-<!-- source: database.md sha256:388e8c081eae -->
+<!-- source: database.md -->
+<!-- sha256:808fcd7cd7c9 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -75,6 +76,7 @@ PostgreSQL di dalam `DB.transaction`), atau, di MySQL, pasang di setiap
 koneksi dengan `DB_INIT_COMMANDS` atau `onConnectionOpen`.
 
 ### Zona waktu session
+<!-- sha256:658637a9f9f4 -->
 
 Daravel menulis dan membaca setiap tanggal sebagai UTC. MySQL dan MariaDB
 mengonversi `TIMESTAMP` dari zona waktu session ke UTC saat menyimpannya dan
@@ -180,6 +182,7 @@ sedangkan nilai lama tidak, jadi nilai lama dikonversi ke arah sebaliknya,
 jam yang berulang di musim gugur tidak bisa dibedakan.
 
 ### Berbagi database dengan aplikasi Laravel yang tidak di UTC
+<!-- sha256:44707eeaa6c6 -->
 
 Aplikasi Laravel yang `app.timezone`-nya bukan `UTC` (misalnya
 `Asia/Makassar`, delapan jam di timur) menulis setiap tanggal sebagai jam
@@ -275,6 +278,7 @@ atau `Cast.dateIn` accessor `DateTime`, dan membiarkan map `casts:` seperti
 ditulis.
 
 ## Driver dan koneksi
+<!-- sha256:638ca9d7b0de -->
 
 Setiap client database adalah sebuah paket. MySQL dan MariaDB sudah bekerja
 dengan cara ini. Untuk SQLite (`daravel_sqlite`) dan PostgreSQL
@@ -302,6 +306,7 @@ dart run bin/dartisan.dart db:install pgsql     # atau sqlite, mysql, mariadb
 Menjalankannya lagi tidak mengubah apa pun.
 
 ### SQLite atau PostgreSQL
+<!-- sha256:5255de80dcab -->
 
 SQLite untuk development, test, dan deployment dengan satu isolate.
 PostgreSQL (atau MySQL dan MariaDB) untuk production dengan `APP_ISOLATES`
@@ -324,6 +329,7 @@ catatan; lihat [Operasional](operations.md) untuk menghitung koneksi
 PostgreSQL.
 
 ### Mengganti database default
+<!-- sha256:fe5925536142 -->
 
 Model, query, dan migrasi tidak bergantung pada driver. Untuk memindahkan
 aplikasi dari SQLite ke PostgreSQL:
@@ -345,6 +351,7 @@ yang diatur `testEnv()` untuk test
 disebut `.env`.
 
 ### URL database
+<!-- sha256:bba11afecbf3 -->
 
 `DB_URL` menetapkan database dengan satu nilai, seperti di Laravel 12,
 sehingga `.env` yang memakainya bekerja untuk kedua framework:
@@ -374,6 +381,7 @@ Seperti di Laravel, `DB_URL` berlaku untuk setiap koneksi bawaan, dan
 `DB_CONNECTION` memilih mana yang dipakai.
 
 ### TLS ke server database
+<!-- sha256:ddbf6a09a55b -->
 
 `DB_SSLMODE` (atau `?sslmode=` di `DB_URL`) mengatur TLS untuk PostgreSQL
 dan MySQL/MariaDB, dengan nama-nama libpq:
@@ -430,6 +438,7 @@ ditandatangani CA mana pun: `require` tersambung ke server itu,
 `verify-full` menolaknya sebelum password dikirim.
 
 #### MySQL tanpa TLS: public key server
+<!-- sha256:49d012a49902 -->
 
 Tanpa TLS, `caching_sha2_password` (bawaan MySQL 8) mengirim password yang
 dienkripsi dengan RSA public key server setiap kali password akun belum
@@ -497,6 +506,7 @@ yang sama, hanya blok key-nya yang disimpan, dan client sendiri menolak
 modulus di bawah 1024 bit.
 
 ### Beberapa database sekaligus
+<!-- sha256:e2d594324b9f -->
 
 Key `DB_*` mengonfigurasi satu database. Tambahkan yang lain dengan
 pengaturannya sendiri di `bootstrap/app.dart`, misalnya dari URL dalam
@@ -542,6 +552,7 @@ meskipun transaksinya di-rollback. `DB.transaction(..., connection:
 'legacy')` memulai transaksinya sendiri di koneksi itu.
 
 ### Membandingkan migrasi dengan database
+<!-- sha256:682eb436c67f -->
 
 `dartisan schema:diff` menjalankan migrasi aplikasi di database scratch
 yang kosong, lalu membandingkan hasilnya dengan database yang sedang
@@ -676,6 +687,7 @@ varying`. Index dan foreign key tidak dibandingkan. Dengan
 membuat database); jalankan di terminal.
 
 ### Menyalin data antar-database
+<!-- sha256:76f23957ff16 -->
 
 `dartisan db:transfer` menyalin data aplikasi ke database lain, misalnya
 dari file SQLite yang dipakai saat development ke PostgreSQL:
@@ -725,6 +737,7 @@ database.
   berdasarkan primary key. `--tables=users,posts` membatasi penyalinan.
 
 ### Statement timeout di MySQL dan MariaDB
+<!-- sha256:fb3834c68232 -->
 
 `DB_QUERY_TIMEOUT` (30 detik) membatasi setiap statement. Di MySQL dan
 MariaDB, server yang menegakkannya: setiap koneksi pool mengaturnya sekali,
@@ -771,6 +784,7 @@ koneksi (`statement_timeout_mode`) atau dengan
 `MySqlDriver(statementTimeoutMode:)`.
 
 ### Prepared statement di MySQL dan MariaDB
+<!-- sha256:ccc7ca576d9b -->
 
 Query dengan binding berjalan sebagai prepared statement di sisi server, dan
 setiap koneksi pool menyimpan statement yang sudah di-prepare-nya, sehingga
@@ -830,6 +844,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
+<!-- sha256:fefae523bda7 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -884,6 +899,7 @@ atau tulis test itu dengan `test` dan `migrateFresh()` (`DatabaseMigrations`
 dari Laravel), yang tidak membungkus transaksi.
 
 ### Kolom generated
+<!-- sha256:f27003ab84fe -->
 
 `virtualAs` dan `storedAs` menjadikan kolom generated, seperti di Laravel:
 database menghitungnya dari sebuah ekspresi, dan menolak nilai untuknya.
@@ -938,6 +954,7 @@ await schema.table('conversations', (table) {
   (`virtual generated` atau `stored generated`).
 
 ### Default berupa ekspresi
+<!-- sha256:71b53bcc606a -->
 
 `defaultTo(value)` menulis nilai sebagai literal SQL. `defaultRaw(expression)`,
 yaitu `->default(DB::raw(...))` dari Laravel, menulis SQL apa adanya: jangan
@@ -989,6 +1006,7 @@ tanda kurung terluar di SQLite. `defaultIsExpression` membedakan ekspresi
 seperti itu dari default literal.
 
 ### Membaca skema
+<!-- sha256:df765b1d5753 -->
 
 `Schema.hasTable`, `Schema.hasColumn`, dan `Schema.getColumns` (serta
 `hasColumns` pada `SchemaBuilder`) membaca tabel seperti yang dilaporkan
@@ -1042,6 +1060,7 @@ melempar `StateError` sebelum menulis apa pun, karena tabel hasil rebuild
 akan kehilangan kolom itu.
 
 ## Model
+<!-- sha256:1737da74aae6 -->
 
 Model adalah "hybrid active record": wadah atribut ditambah
 `ModelDefinition` statis yang menggantikan property ajaib dari Laravel.
@@ -1117,6 +1136,7 @@ memberi model itu alias, dan dipakai di
 `No query results for model [App\Models\Post] 1`.
 
 ### Menyinkronkan model
+<!-- sha256:bea4fc14840a -->
 
 `dartisan model:sync` menulis ulang region bangkitan setiap model dari
 tabelnya. Perintah ini tidak mengompilasi aplikasi: ia membaca model dari
@@ -1149,6 +1169,7 @@ melakukan hal yang sama dari direktori proyek; `dart run bin/dartisan.dart
 model:sync` mengompilasi aplikasi lebih dulu.
 
 ### ID bertipe (opt-in)
+<!-- sha256:f299f719ed3a -->
 
 Opsi khusus Daravel: dengan `dartisan model:sync --typed-ids`, sebuah
 model mendapat [extension type](https://dart.dev/language/extension-types)
@@ -1251,6 +1272,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
+<!-- sha256:f1d2949de3c2 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -1321,6 +1343,7 @@ final all = await base.pluck('title'); // ['Hello', 'Ana draft']
 <!-- /include -->
 
 ### Kondisi bersarang
+<!-- sha256:89e440185e82 -->
 
 `whereNested(callback)` menaruh kondisi di dalam tanda kurung, seperti
 `whereNested` di Laravel; `whereNested(callback, 'or')` menggabungkan grup
@@ -1364,6 +1387,7 @@ Dengan `strict-inference` (aktif di `analysis_options.yaml` yang ditulis
   (`query.value<String>('title')`).
 
 ### Kondisi OR
+<!-- sha256:e2fa715c41b8 -->
 
 Bentuk `or…` berikut menggabungkan kondisinya dengan `OR`, seperti di
 Laravel, pada `DB.table(...)` dan pada query model: `orWhere`, `orWhereIn`,
@@ -1396,6 +1420,7 @@ final same = await Post.query()
 <!-- /include -->
 
 ## Mencocokkan pola
+<!-- sha256:1a7dfbba4330 -->
 
 `whereLike(column, pattern)` menyimpan baris yang kolomnya cocok dengan pola
 `LIKE` (`%` untuk teks apa pun, `_` untuk satu karakter) dan mengabaikan
@@ -1470,6 +1495,7 @@ kelas karakter `GLOB`. MySQL 8.4 menjawab dengan peringatan deprecation
 besar-kecil di SQLite dan di collation bawaan MySQL dan MariaDB.
 
 ## Nama kolom dari input
+<!-- sha256:d5f2c08ec191 -->
 
 Nilai masuk ke binding; nama kolom masuk ke teks SQL, di-quote oleh
 grammar, yang menolak karakter yang tidak semestinya ada di sebuah nama.
@@ -1507,6 +1533,7 @@ ini bukan jaminan terhadap injection: nilai tetap masuk ke binding, yang
 diperiksa oleh `no_sql_string_interpolation`.
 
 ## Kolom JSON
+<!-- sha256:eaa8e79fc7da -->
 
 `->` membaca dan menulis di dalam kolom JSON, di semua driver:
 
@@ -1542,6 +1569,7 @@ keduanya (PDO tidak menerima array), sehingga kode Laravel memberikan
 sini.
 
 ## Kolom biner
+<!-- sha256:391330f28705 -->
 
 Kolom biner menyimpan byte dan dibaca sebagai `Uint8List`, sama seperti PDO di
 Laravel mengembalikannya: `binary()` (`BLOB`, `BYTEA`), dan di MySQL serta MariaDB
@@ -1562,6 +1590,7 @@ MariaDB ia dikirim sebagai teks JSON, sama seperti list lain. Salin dulu byte
 dari list dengan `Uint8List.fromList`.
 
 ## Tabel tanpa sequence
+<!-- sha256:27fe3b47650c -->
 
 Skema lama sering tidak punya auto-increment, dan kode Laravel menulis `MAX(id) + 1`.
 Dua request yang melakukannya bersamaan membaca nilai maksimum yang sama. `LegacyKey`
@@ -1585,6 +1614,7 @@ bersamaan bisa deadlock. `insert` mengulanginya sendiri, tetapi di dalam transak
 Anda seluruh transaksi hilang, jadi berikan `attempts:`.
 
 ## Kolom vector
+<!-- sha256:8a9d7c661bf3 -->
 
 Di PostgreSQL dengan [pgvector](https://github.com/pgvector/pgvector) dan di MariaDB
 11.7 atau lebih baru, kolom bisa menyimpan embedding, dan query bisa mengurutkan
@@ -1628,6 +1658,7 @@ berjalan di test, tetapi query jarak melempar error di sana. Di MySQL, `vector` 
 menambah kolom: index dan query jarak tidak didukung.
 
 ## Satu statement per panggilan, dan skrip
+<!-- sha256:f066ac38d88e -->
 
 `DB.select`, `DB.statement`, dan `DB.insertGetId` menjalankan tepat satu
 statement, dengan atau tanpa binding, di setiap driver. SQL yang memuat
@@ -1675,6 +1706,7 @@ ber-`\'` atau `:name` di dalam komentar, dan kirim nilai sebagai binding.
   menolaknya.
 
 ## Error query
+<!-- sha256:4f2088bdb35b -->
 
 Query yang ditolak database melempar `QueryException`, berisi `sql`,
 `bindings`, `connectionName`, dan error asli driver di `previous`. Baris
@@ -1734,6 +1766,7 @@ try {
 <!-- /include -->
 
 ## Mengulang transaksi
+<!-- sha256:a6106296eac6 -->
 
 ```dart
 await DB.transaction(() async {
@@ -1754,6 +1787,7 @@ sendiri, dan di SQLite; `query.poolWaitMeasured` bernilai true hanya bila
 driver ber-pool mengukurnya.
 
 ## Transaksi yang tertinggal terbuka
+<!-- sha256:4ca92359577f -->
 
 Koneksi yang pemiliknya berhenti di tengah transaksi tetap terbuka di server,
 menganggur di dalam transaksi itu, dan tetap memegang lock barisnya: server
@@ -1779,6 +1813,7 @@ dan MariaDB) mengakhirinya dengan `terminateSession(id)`
 `daravel_horizon` melakukan keduanya.
 
 ## Mendengarkan query
+<!-- sha256:28010b4b0ce9 -->
 
 `DB.listen((QueryExecuted query) { ... })` dipanggil setelah setiap query
 dari builder, ORM, SQL mentah, dan migrasi, dengan SQL, binding, durasi, dan
@@ -1849,6 +1884,7 @@ Aplikasi juga mengirimnya sebagai event `TransactionBeginning`,
 yang gagal tidak memengaruhi transaksi.
 
 ## Tanggal dalam query
+<!-- sha256:fbff084e48cc -->
 
 `whereDate`, `whereYear`, `whereMonth`, dan `whereDay` membandingkan bagian
 dari kolom tanggal. Shortcut dari Laravel 11 membandingkan dengan waktu saat
@@ -1882,6 +1918,7 @@ WHERE submitted_at LIKE '____-__-__T%';
 ```
 
 ### Pecahan detik
+<!-- sha256:96ac62fa78c8 -->
 
 Kolom tanggal menyimpan detik bulat kecuali diminta, seperti di Laravel.
 `precision:` pada `dateTime`, `timestamp`, dan `time`, serta pada
@@ -1946,6 +1983,7 @@ time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
 `time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
+<!-- sha256:62e56dd2e245 -->
 
 `paginate()`, `simplePaginate()`, dan `cursorPaginate()` membaca halaman
 (atau cursor) dan path absolut dari request saat ini, seperti Laravel, dan
@@ -2024,6 +2062,7 @@ halaman hasil perbandingan database itu sendiri jika database
 membandingkan lintas tipe (SQLite, dan MySQL untuk sebagian besar tipe).
 
 ## Padanan Laravel
+<!-- sha256:46fab5224d1b -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

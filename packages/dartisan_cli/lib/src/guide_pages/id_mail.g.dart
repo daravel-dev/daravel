@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/mail.md`.
-const String pageIdMail = r"""<!-- source: mail.md sha256:ef6f1ba11003 -->
-# Mail dan notifikasi
+const String pageIdMail = r"""# Mail dan notifikasi
 
 `Mail` mengirim email lewat SMTP (atau transport lain) dan `Notifications`
 mengirim notifikasi ke beberapa channel sekaligus: mail, database, atau

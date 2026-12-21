@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/releases.md`.
-const String pageIdReleases =
-    r'''<!-- source: releases.md sha256:214024615951 -->
-# Rilis dan versioning
+const String pageIdReleases = r'''# Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
 di awal

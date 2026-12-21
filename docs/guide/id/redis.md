@@ -1,4 +1,5 @@
-<!-- source: redis.md sha256:7e6fa8e3a46c -->
+<!-- source: redis.md -->
+<!-- sha256:c067d9dde823 -->
 # Redis
 
 Di satu server, Daravel tidak membutuhkan Redis: coordinator, di main
@@ -17,6 +18,7 @@ server, di belakang Sentinel, maupun sebagai Redis Cluster, dan berbicara
 protokolnya sendiri (tanpa library native).
 
 ## Instalasi
+<!-- sha256:7681d6ee9d1a -->
 
 ```bash
 dartisan redis:install --docker   # atau: dart pub add daravel_redis
@@ -41,6 +43,7 @@ terhubung sampai sesuatu memakai Redis, jadi tidak ada biayanya selama
 `.env` tidak memintanya.
 
 ## Memilihnya di `.env`
+<!-- sha256:97887790d025 -->
 
 ```dotenv
 REDIS_HOST=10.0.0.15
@@ -79,6 +82,7 @@ atau Redis Cluster, yang hanya punya database 0. Dalam keadaan itu, kosongkan
 cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 
 ## Konfigurasi
+<!-- sha256:e3653a425d02 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -104,6 +108,7 @@ cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 muncul di log maupun error.
 
 ## Sentinel dan Cluster
+<!-- sha256:1ac41b00fb26 -->
 
 ```dotenv
 # Master yang disebut Sentinel, ditemukan lagi setelah failover
@@ -133,6 +138,7 @@ membutuhkannya (`{user:7}:a`, `{user:7}:b`), atau server menjawab
 berlaku di sana.
 
 ## Cache di setiap isolate
+<!-- sha256:a79782ff0f70 -->
 
 `CACHE_STORE=tiered` menyimpan apa yang dibaca setiap isolate di memorinya
 sendiri (L1) di depan Redis (L2), dan Redis memberi tahu setiap server saat
@@ -154,6 +160,7 @@ paling banyak `REDIS_TIERED_MAX_KEYS` yang disimpan, dan yang paling lama
 tidak dibaca keluar lebih dulu.
 
 ## Cache tags
+<!-- sha256:699fef3ada84 -->
 
 ```dart
 await Cache.tags(['people', 'artists']).put('John', john, ttl: 60.minutes);
@@ -171,6 +178,7 @@ sama, layak dijadwalkan) membuangnya. Store `tiered` juga bisa memberi tag,
 dengan id tag seperti array store dari Laravel.
 
 ## Engine queue
+<!-- sha256:480e18dcbcea -->
 
 `QUEUE_REDIS_ENGINE=list` (default) menyimpan job di list dan sorted set.
 `stream` menyimpannya di Redis stream yang dibaca oleh consumer group:
@@ -182,6 +190,7 @@ di-push. Ganti engine saat queue kosong: masing-masing menyimpan job di
 key-nya sendiri.
 
 ## Algoritma rate limit
+<!-- sha256:d01a04fc5db0 -->
 
 Fixed window dari Laravel bisa meloloskan sampai dua kali batas di sekitar
 reset. Dengan `CACHE_LIMITER=redis`, dua algoritma lain masing-masing cukup
@@ -202,6 +211,7 @@ limiter.define('search', (request) => Limit.perMinute(60).slidingWindow());
 masing-masing algoritma.
 
 ## Event yang bisa dilanjutkan
+<!-- sha256:74cc379f04ad -->
 
 ```dart
 router.get(
@@ -220,6 +230,7 @@ maupun hilang di antaranya. Semua listener sebuah channel dalam satu isolate
 berbagi satu koneksi `XREAD BLOCK`.
 
 ## Facade `Redis`
+<!-- sha256:04f2cdb56eff -->
 
 ```dart
 await Redis.set('greeting', 'halo', ttl: 5.minutes);
@@ -290,6 +301,7 @@ final entries = await Redis.command([
 ```
 
 ## Perintah
+<!-- sha256:08799172fb03 -->
 
 ```dart
 // bootstrap/commands.dart
@@ -312,6 +324,7 @@ tidak ikut mengompilasi CLI.
 | `cache:prune-stale-tags [--store]` | Membuang key yang sudah kedaluwarsa dari daftar tag |
 
 ## Jaminan
+<!-- sha256:fd8dce4e1b04 -->
 
 - **Pembacaan cache fail-open:** saat Redis mati, pembacaan dianggap miss
   dan aplikasi menjawab dari sumber aslinya. Penulisan melempar exception.
@@ -326,6 +339,7 @@ tidak ikut mengompilasi CLI.
   sedang menyambung ulang tidak sampai ke client di server itu.
 
 ## Bersama Laravel di Redis yang sama
+<!-- sha256:0fa0ad6f4181 -->
 
 | | |
 | :-- | :-- |
@@ -346,6 +360,7 @@ membaca array dan entri ber-tag dari sisi lainnya serta mem-flush tag milik
 sisi lain, dan satu throttle menghitung keduanya.
 
 ## Belum tersedia
+<!-- sha256:feccf4cbce82 -->
 
 `REDIS_TOPOLOGY=coordinator`, yang akan menyalurkan perintah semua isolate
 lewat satu set koneksi per server untuk layanan terkelola dengan batas
@@ -353,6 +368,7 @@ koneksi rendah, sudah direncanakan. Sampai saat itu setiap isolate membuka
 koneksinya sendiri.
 
 ## Padanan Laravel
+<!-- sha256:db4b1cf99781 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 
