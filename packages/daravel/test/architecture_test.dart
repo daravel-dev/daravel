@@ -470,6 +470,11 @@ const Map<String, (int, String)> _knownLongLived = {
     'the engine at start (lag sampler, sockets), and per connection',
   ),
   'mail/smtp.dart': (1, 'per SMTP connection, closed after the send'),
+  'observability/live_doctor.dart': (
+    2,
+    'the event loop lag sampler and the report publisher of doctor --live, '
+        'started once the server listens (Application.startLiveDoctor)',
+  ),
   'observability/metrics.dart': (1, 'the metrics publisher, at boot'),
   'queue/drivers.dart': (1, 'LISTEN of the worker loop that waits'),
   'queue/queue_manager.dart': (

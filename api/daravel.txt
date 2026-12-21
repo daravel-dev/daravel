@@ -761,6 +761,8 @@ ctor EnvironmentEncrypter.new(cipher:) optional EncryptionCipher = .aes256cbc
 ctor Event.new generative
 ctor EventDispatcher.new generative
 ctor EventFake.new generative
+ctor EventLoopLag.new generative
+ctor EventLoopLag.new(tick:) optional Duration = const Duration(milliseconds: 250)
 ctor EventSubscriber.new generative
 ctor ExceptionHandler.new generative
 ctor ExceptionHandler.new(logger:) optional Logger?
@@ -1188,6 +1190,16 @@ ctor ListeningQueryExecutor.new generative
 ctor ListeningQueryExecutor.new(0) required QueryExecutor
 ctor ListeningQueryExecutor.new(1) required String
 ctor ListeningQueryExecutor.new(2) required List<void Function(QueryExecuted)>
+ctor LiveDoctor.new generative
+ctor LiveDoctor.new(channel:) required CoordinatorChannel?
+ctor LiveDoctor.new(errors:) optional RecentErrors?
+ctor LiveDoctor.new(every:) optional Duration = const Duration(seconds: 5)
+ctor LiveDoctor.new(lag:) optional EventLoopLag?
+ctor LiveDoctor.new(name:) optional String?
+ctor LiveDoctorConfig.fromEnv factory
+ctor LiveDoctorConfig.fromEnv(0) required Env
+ctor LiveDoctorConfig.new const generative
+ctor LiveDoctorConfig.new(token:) optional String?
 ctor LocalCoordinatorChannel.new const generative
 ctor LocalCoordinatorChannel.new(0) required Coordinator
 ctor LocalDisk.new generative
@@ -1850,6 +1862,8 @@ ctor ReadThroughDisk.new(fallback:) required Disk
 ctor ReadThroughDisk.new(primary:) required Disk
 ctor ReadThroughDisk.new(promote:) optional bool = true
 ctor ReadThroughDisk.new(throwOnPromotionFailure:) optional bool = false
+ctor RecentErrors.new generative
+ctor RecentErrors.new(capacity:) optional int = 20
 ctor ReclaimableQueueDriver.new generative
 ctor RecordNotFound.new const generative
 ctor RecordNotFound.new(0) required String
@@ -2946,6 +2960,7 @@ lib daravel.dart Event
 lib daravel.dart EventDispatcher
 lib daravel.dart EventFake
 lib daravel.dart EventListener
+lib daravel.dart EventLoopLag
 lib daravel.dart EventSubscriber
 lib daravel.dart ExceptionHandler
 lib daravel.dart ExceptionRenderer
@@ -3080,6 +3095,10 @@ lib daravel.dart LimitResolver
 lib daravel.dart ListAppProvider
 lib daravel.dart ListRule
 lib daravel.dart ListeningQueryExecutor
+lib daravel.dart LiveDoctor
+lib daravel.dart LiveDoctorAccess
+lib daravel.dart LiveDoctorConfig
+lib daravel.dart LiveReports
 lib daravel.dart LocalCoordinatorChannel
 lib daravel.dart LocalDisk
 lib daravel.dart Lock
@@ -3274,6 +3293,7 @@ lib daravel.dart Raw
 lib daravel.dart RawExpression
 lib daravel.dart RawWhere
 lib daravel.dart ReadThroughDisk
+lib daravel.dart RecentErrors
 lib daravel.dart ReclaimableQueueDriver
 lib daravel.dart RecordNotFound
 lib daravel.dart RecordNotFoundException
@@ -3551,6 +3571,7 @@ lib daravel.dart jsonTypeOf
 lib daravel.dart laravelErrorResponse
 lib daravel.dart laravelImplicitRules
 lib daravel.dart listReplicaGenerations
+lib daravel.dart liveDoctorAccess
 lib daravel.dart looksPhpSerialized
 lib daravel.dart mailAddressOf
 lib daravel.dart mailButton
@@ -7298,6 +7319,12 @@ member EventFake.of method <E extends Object> -> List<E>
 member EventFake.of(0) optional bool Function(E)?
 member EventFake.wasDispatched method <E extends Object> -> bool
 member EventFake.wasDispatched(0) optional bool Function(E)?
+member EventLoopLag.last getter -> Duration
+member EventLoopLag.peak getter -> Duration
+member EventLoopLag.running getter -> bool
+member EventLoopLag.start method -> void
+member EventLoopLag.stop method -> void
+member EventLoopLag.tick field final Duration
 member EventSubscriber.subscribe abstract method -> void
 member EventSubscriber.subscribe(0) required EventDispatcher
 member ExceptionHandler.debug field var bool
@@ -8583,6 +8610,26 @@ member ListeningQueryExecutor.select(0) required String
 member ListeningQueryExecutor.select(1) optional List<Object?> = const <Object?>[]
 member ListeningQueryExecutor.unprepared method -> Future<void>
 member ListeningQueryExecutor.unprepared(0) required String
+member LiveDoctor.channel field final CoordinatorChannel?
+member LiveDoctor.errors field final RecentErrors
+member LiveDoctor.every field final Duration
+member LiveDoctor.isolateName static getter -> String
+member LiveDoctor.lag field final EventLoopLag
+member LiveDoctor.name field final String
+member LiveDoctor.report method -> Map<String, Object?>
+member LiveDoctor.reports method -> Future<({bool collected, Map<String, Object?> workers})>
+member LiveDoctor.start method -> void
+member LiveDoctor.stop method -> void
+member LiveDoctor.topic field static const String
+member LiveDoctorAccess.granted value
+member LiveDoctorAccess.hidden value
+member LiveDoctorAccess.unauthenticated value
+member LiveDoctorConfig.enabled getter -> bool
+member LiveDoctorConfig.key getter -> String
+member LiveDoctorConfig.minTokenLength field static const int
+member LiveDoctorConfig.path field static const String
+member LiveDoctorConfig.toMap method -> Map<String, Object?>
+member LiveDoctorConfig.token field final String?
 member LocalCoordinatorChannel.call method -> Future<Object?>
 member LocalCoordinatorChannel.call(0) required String
 member LocalCoordinatorChannel.call(1) required String
@@ -12193,6 +12240,12 @@ member ReadThroughDisk.size(0) required String
 member ReadThroughDisk.throwOnPromotionFailure field final bool
 member ReadThroughDisk.url method -> String
 member ReadThroughDisk.url(0) required String
+member RecentErrors.capacity field final int
+member RecentErrors.close method -> Future<void>
+member RecentErrors.handle method -> void
+member RecentErrors.handle(0) required LogRecord
+member RecentErrors.records getter -> List<Map<String, Object?>>
+member RecentErrors.total getter -> int
 member ReclaimableQueueDriver.reclaim abstract method -> Future<bool>
 member ReclaimableQueueDriver.reclaim(0) required String
 member ReclaimableQueueDriver.reclaim(1) required Object
@@ -15737,6 +15790,9 @@ top link(rel:) required String
 top listReplicaGenerations function -> Future<List<String>>
 top listReplicaGenerations(0) required Disk
 top listReplicaGenerations(1) required String
+top liveDoctorAccess function -> LiveDoctorAccess
+top liveDoctorAccess(0) required Request
+top liveDoctorAccess(1) required String
 top looksPhpSerialized function -> bool
 top looksPhpSerialized(0) required String
 top mailAddressOf function -> MailAddress
@@ -16308,6 +16364,7 @@ type Event abstract final class
 type EventDispatcher final class
 type EventFake final class
 type EventListener <E extends Object> typedef FutureOr<void> Function(E)
+type EventLoopLag final class
 type EventSubscriber abstract interface class
 type ExceptionHandler final class
 type ExceptionRenderer <T extends Object> typedef FutureOr<Response?> Function(T, Request)
@@ -16446,6 +16503,10 @@ type LimitResolver typedef FutureOr<Object?> Function(Request)
 type ListAppProvider final class implements BroadcastAppProvider
 type ListRule final class extends Rule
 type ListeningQueryExecutor final class implements QueryExecutor, UnpreparedExecutor
+type LiveDoctor final class
+type LiveDoctorAccess enum
+type LiveDoctorConfig final class implements ConfigSection
+type LiveReports typedef ({bool collected, Map<String, Object?> workers})
 type LocalCoordinatorChannel final class implements TypedCoordinatorChannel
 type LocalDisk final class implements Disk
 type Lock final class
@@ -16648,6 +16709,7 @@ type RawHtml final class extends HtmlNode
 type RawTextNode final class extends HtmlNode
 type RawWhere final class extends WhereClause
 type ReadThroughDisk final class implements WriteOptionsDisk
+type RecentErrors final class implements LogHandler
 type ReclaimableQueueDriver abstract interface class implements QueueDriver
 type RecordNotFound class implements Exception
 type RecordNotFoundException final class extends HttpException
