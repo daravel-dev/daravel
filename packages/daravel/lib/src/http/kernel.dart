@@ -301,6 +301,24 @@ final class HttpKernel {
     return layers;
   }
 
+  /// The middleware [_routeMiddleware] gives [route] for [params], built
+  /// without its cache: the cache keeps the bindings layer of the first
+  /// kernel that dispatches the route, which an explanation must not be.
+  List<Middleware> _explainedMiddleware(
+    RouteEntry route,
+    Map<String, String> params,
+  ) {
+    final resolved = route.resolvedMiddleware;
+    if (!router.hasBindings) {
+      return resolved;
+    }
+    final at = resolved.lastIndexWhere((m) => m is RunsBeforeBindings) + 1;
+    if (params.isEmpty && at == 0) {
+      return resolved;
+    }
+    return [...resolved.take(at), _bindings, ...resolved.skip(at)];
+  }
+
   /// The parameters a request matched to [route] is bound with: the
   /// captured [params] over the route's non-null default values.
   static Map<String, String> _boundParameters(
@@ -383,14 +401,8 @@ final class HttpKernel {
     final sources = route.middlewareSources;
     String label(Object entry) =>
         entry is String ? entry : '${entry.runtimeType}';
-    final layers = _routeMiddleware(route, params);
-    for (final layer in layers) {
+    for (final layer in _explainedMiddleware(route, params)) {
       if (layer is _SubstituteBindings) {
-        // Another kernel may have populated the cache. Recognize its
-        // layer here too, omitting a first layer with nothing to bind.
-        if (params.isEmpty && identical(layer, layers.first)) {
-          continue;
-        }
         explained.add(
           MiddlewareExplanation(
             label: 'SubstituteBindings',

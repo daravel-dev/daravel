@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/routing.md`.
-const String pageIdRouting = r'''<!-- source: routing.md sha256:4c02b3d68add -->
+const String pageIdRouting = r'''<!-- source: routing.md sha256:a80fa6b0fbe7 -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -569,7 +569,10 @@ lainnya, termasuk fallback, menghasilkan exit code 1.
 `APP_URL`. Path yang diawali `//` tetap memakai kedua garis miring.
 Query string diabaikan. Dengan `--json`, stdout berisi hasil
 `RouteExplanation.toJson()` ditambah `request.hostFrom`. Pesan saat boot
-dan shutdown masuk ke stderr. Perintah ini juga tersedia lewat
+dan shutdown masuk ke stderr. Output dari detached task milik aplikasi
+(`runDetached`) selama boot tidak dialihkan dan bisa masuk ke stdout. Jika
+laporan dibaca oleh sebuah tool, gunakan `--output=<path>`: file tersebut
+hanya berisi laporan, berupa JSON dengan `--json` atau teks tanpanya. Perintah ini juga tersedia lewat
 `run_command` di `mcp:serve`.
 
 CLI melakukan boot aplikasi secara penuh seperti pada `route:list`.

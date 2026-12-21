@@ -531,7 +531,10 @@ outcomes, including fallback, exit with 1.
 over `APP_URL`. A path beginning with `//` keeps both slashes. Query strings
 are ignored. With `--json`, stdout contains the result of
 `RouteExplanation.toJson()` plus `request.hostFrom`. Boot and shutdown
-messages go to stderr. The command is also available through `run_command`
+messages go to stderr. Output written by the application's own detached
+tasks (`runDetached`) during boot is not redirected and can reach stdout.
+When a tool reads the report, give `--output=<path>`: the file holds the
+report alone, as JSON with `--json` or as text without it. The command is also available through `run_command`
 in `mcp:serve`.
 
 The CLI boots the application fully, as for `route:list`. Service providers

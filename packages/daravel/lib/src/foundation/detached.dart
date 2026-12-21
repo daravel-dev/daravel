@@ -19,24 +19,6 @@ final class DetachedTasks {
   /// they are being stopped).
   DetachedTasks({this.onError, this.onStopError});
 
-  static final _stdoutKey = Object();
-
-  /// Sends [print] and [stdout] in [body] and its detached tasks to [output].
-  /// For commands reserving standard output for a machine-readable result.
-  /// Only the destination crosses into detached work, so a long-lived task
-  /// never needs to keep the caller's zone or its other I/O overrides alive.
-  static T redirectStdout<T>(Stdout output, T Function() body) =>
-      IOOverrides.runZoned(
-        () => runZoned(
-          body,
-          zoneValues: {_stdoutKey: output},
-          zoneSpecification: ZoneSpecification(
-            print: (_, _, _, line) => output.writeln(line),
-          ),
-        ),
-        stdout: () => output,
-      );
-
   /// Where uncaught errors of the tasks go: the application's logger, which
   /// in a detached zone has no request context. Standard error when null.
   DetachedErrorHandler? onError;
@@ -136,9 +118,8 @@ FutureOr<void> _defaultStop<T>(T value) {
 /// its transactions, and its uncaught errors reach a handler that finished
 /// long ago (Review #149).
 ///
-/// [body] runs in a zone forked from [Zone.root] with the caller's
-/// application container and any explicit [DetachedTasks.redirectStdout]
-/// destination. Facades resolve the application, with
+/// [body] runs in a zone forked from [Zone.root] whose only value is the
+/// caller's application container: facades resolve the application, with
 /// no scope (open one with `runScoped('command')` per iteration when one is
 /// needed), no cancellation token, no transaction and no query capture. An
 /// error it leaves uncaught is told to the application's
@@ -161,11 +142,7 @@ Detached<T> runDetached<T>(
   final container = Container.currentOrNull;
   final tasks = container?.tryMake<DetachedTasks>();
   final task = Detached<T>._(name, tasks, stop);
-  final zone = _detachedZone(container, name, tasks);
-  final output = Zone.current[DetachedTasks._stdoutKey] as Stdout?;
-  task._value = output == null
-      ? zone.run(body)
-      : zone.run(() => DetachedTasks.redirectStdout(output, body));
+  task._value = _detachedZone(container, name, tasks).run(body);
   tasks?._running.add(task);
   return task;
 }

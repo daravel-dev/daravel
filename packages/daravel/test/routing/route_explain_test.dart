@@ -285,6 +285,29 @@ void main() {
       expect(trace, ['returned', 'handler']);
     });
 
+    test('an explanation leaves dispatch as it was', () async {
+      final trace = <String>[];
+      final (:router, :kernel) = build((r) {
+        r.bindModel('post', Post.definition);
+        r.get('/plain', (_) {
+          trace.add('handler');
+          return 'ok';
+        });
+      });
+      final second = HttpKernel(
+        router: router,
+        middleware: kernel.middleware,
+        exceptions: ExceptionHandler(),
+      );
+      // Before any dispatch: the explanation must not claim the route's
+      // cached bindings layer for the second kernel.
+      second.explain('GET', '/plain');
+      final response = kernel.handle(Request.fake(path: '/plain'));
+      trace.add('returned');
+      await response;
+      expect(trace, ['handler', 'returned']);
+    });
+
     test('two kernels recognize the same cached bindings layer', () {
       final (:router, :kernel) = build((r) {
         r.bindModel('post', Post.definition);

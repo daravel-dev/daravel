@@ -136,21 +136,32 @@ void main() {
     );
   });
 
-  test('--json keeps detached boot output off process stdout', () async {
-    final result = await Process.run(Platform.resolvedExecutable, [
-      'test/fixtures/route_explain_detached.dart',
-      'route:explain',
-      'GET',
-      '/ready',
-      '--json',
-    ]);
-    expect(result.exitCode, 0, reason: result.stderr as String);
-    expect(
-      jsonDecode(result.stdout as String),
-      containsPair('outcome', 'matched'),
-    );
-    expect(result.stderr, contains('detached print'));
-    expect(result.stderr, contains('detached stdout'));
+  test('--output holds the report alone, whatever detached boot work '
+      'prints', () async {
+    final dir = Directory.systemTemp.createTempSync('route_explain_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    for (final json in [true, false]) {
+      final file = '${dir.path}/report-$json';
+      final result = await Process.run(Platform.resolvedExecutable, [
+        'test/fixtures/route_explain_detached.dart',
+        'route:explain',
+        'GET',
+        '/ready',
+        if (json) '--json',
+        '--output=$file',
+      ]);
+      expect(result.exitCode, 0, reason: result.stderr as String);
+      final report = File(file).readAsStringSync();
+      expect(report, isNot(contains('detached')));
+      if (json) {
+        expect(jsonDecode(report), containsPair('outcome', 'matched'));
+      } else {
+        expect(report, contains('Matched an unnamed route.'));
+      }
+      // The report is in the file only: what stdout holds is the
+      // application's own output.
+      expect(result.stdout, isNot(contains('/ready')));
+    }
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('--json keeps boot notices and shutdown output off stdout', () async {

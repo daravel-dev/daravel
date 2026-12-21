@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -21,7 +22,16 @@ final class RouteExplainCommand extends DaravelCommand {
             'The request host, for domain routes (default: the host of '
             'the URL given, else of APP_URL).',
       )
-      ..addFlag('json', negatable: false, help: 'Output JSON.');
+      ..addFlag('json', negatable: false, help: 'Output JSON.')
+      ..addOption(
+        'output',
+        valueHelp: 'path',
+        help:
+            'Write the report to this file instead of stdout. With --json, '
+            'stdout keeps no application output of its own, but output '
+            'that detached tasks of the application write during boot can '
+            'reach it: give --output when a tool reads the report.',
+      );
   }
 
   @override
@@ -53,8 +63,9 @@ final class RouteExplainCommand extends DaravelCommand {
     if (path == null) {
       usageException('Not a path: $target.');
     }
-    final output = stdout;
     final asJson = r['json'] as bool;
+    final file = r['output'] as String?;
+    final report = StringBuffer();
     Future<int> explain() => withApp((app) {
       final option = r['host'] as String?;
       final appHost = Uri.tryParse(app.router.baseUrl)?.host;
@@ -69,18 +80,37 @@ final class RouteExplainCommand extends DaravelCommand {
       if (asJson) {
         final json = explained.toJson();
         (json['request']! as Map<String, Object?>)['hostFrom'] = hostFrom;
-        output.writeln(const JsonEncoder.withIndent('  ').convert(json));
+        report.writeln(const JsonEncoder.withIndent('  ').convert(json));
       } else {
-        output.write(renderRouteExplanation(explained, hostFrom: hostFrom));
+        report.write(renderRouteExplanation(explained, hostFrom: hostFrom));
       }
       return explained.isMatch ? 0 : 1;
     });
 
-    if (!asJson) {
-      return explain();
+    final int code;
+    if (asJson && file == null) {
+      // Keep stdout for the document, including during boot and shutdown.
+      // Detached work forks from the root zone and is not redirected:
+      // --output is the file that holds the report alone.
+      final diagnostics = stderr;
+      code = await IOOverrides.runZoned(
+        () => runZoned(
+          explain,
+          zoneSpecification: ZoneSpecification(
+            print: (_, _, _, line) => diagnostics.writeln(line),
+          ),
+        ),
+        stdout: () => diagnostics,
+      );
+    } else {
+      code = await explain();
     }
-    // Keep stdout for the document, including during boot and shutdown.
-    return DetachedTasks.redirectStdout(stderr, explain);
+    if (file != null) {
+      await File(file).writeAsString(report.toString());
+    } else {
+      stdout.write(report);
+    }
+    return code;
   }
 }
 
