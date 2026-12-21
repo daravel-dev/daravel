@@ -31,6 +31,7 @@ import '../database/seeding/seeder.dart';
 import '../observability/health.dart';
 import '../observability/live_doctor.dart';
 import '../observability/metrics.dart';
+import '../support/cache_facade.dart';
 import '../support/brand.dart';
 import '../support/request_id.dart';
 import '../translation/translator.dart';
@@ -684,6 +685,16 @@ final class Application {
       final doctor = _liveDoctor = LiveDoctor(channel: channel);
       logger.addHandler(doctor.errors);
     }
+    // The pools' waits cost a measure of each query on PostgreSQL: taken
+    // only while /metrics shows them, from the first connection on.
+    if (config.section<MetricsConfig>().enabled) {
+      container.instance<PoolWaitMetrics>(
+        PoolWaitMetrics((connection) {
+          final series = AppMetrics.poolWait(metrics.registry, connection);
+          return (waited) => series.observe(waited.inMicroseconds / 1e6);
+        }),
+      );
+    }
     events
       ..listen<JobProcessed>((_) => metrics.jobs.inc({'status': 'processed'}))
       ..listen<JobExceptionOccurred>(
@@ -977,6 +988,7 @@ final class Application {
                 database: () => c.make<DatabaseManager>(),
                 channel: channel,
               )
+              ..events = EventDispatcherCacheSink(events)
               ..onRefreshError = (key, error, stack) => logger.error(
                 'Cache: the background refresh of [$key] failed; the stale value '
                 'is served until it succeeds.',
@@ -1250,6 +1262,13 @@ final class Application {
           );
       }
     }
+
+    // Read at render time, from the managers this isolate has made: a
+    // manager not made yet has nothing to show and is not made for it.
+    container.make<AppMetrics>().watchResources(
+      pools: () => container.resolved<DatabaseManager>()?.poolUsage() ?? {},
+      caches: () => container.resolved<CacheManager>()?.statistics ?? {},
+    );
 
     _checkMaintenanceStore(appConfig);
     config.freeze();

@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:e7fd483c1a77 -->
+<!-- source: operations.md sha256:ef7197693f72 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -393,6 +393,9 @@ setiap worker digabungkan.
 | `http_handler_limit{worker}` | batas yang diterapkan tiap worker. Dengan `HTTP_MAX_CONCURRENCY=auto` nilainya 65536 (atau batas atas yang Anda berikan) selama tidak ada yang ditahan, dan lebih rendah selama handler mengantre untuk koneksi pool yang sibuk: mendekati ukuran pool itu, ditambah handler yang menunggu hal lain. Nilai yang bertahan rendah berarti database sudah di batasnya, atau pool terlalu kecil |
 | `http_requests_total{status}` | porsi `5xx` |
 | `process_resident_memory_bytes` | pertumbuhan terus-menerus selama berjam-jam atau berhari-hari |
+| `db_pool_waiting{connection,worker}`, `db_pool_wait_seconds{connection}` | angka yang terus di atas nol, atau p99 tunggu yang naik: query menunggu salah satu dari `DB_POOL_SIZE` koneksi worker. Bersama `db_pool_connections{state="in_use"}` yang mendekati ukuran pool, pool terlalu kecil untuk bebannya atau database terlalu lambat; baca [Koneksi database](#koneksi-database) sebelum menaikkannya |
+| `db_pool_connections{connection,state,worker}` | `in_use` dibandingkan `DB_POOL_SIZE`; `idle` (hanya MySQL dan MariaDB: pool PostgreSQL tidak memberi tahu berapa koneksi yang dibukanya) yang tetap tinggi di setiap worker: pool lebih besar dari yang dibutuhkan |
+| `cache_operations_total{store,result}` | porsi miss (`rate(...{result="miss"}[5m]) / rate(...{result=~"hit\|miss"}[5m])`) yang naik: key kedaluwarsa terlalu cepat atau di-flush, dan pekerjaan di baliknya berjalan lagi |
 | `db_statement_cache_misses_total{connection}` | di MySQL dan MariaDB, laju yang terus-menerus: hot path memakai lebih banyak statement daripada yang disimpan koneksi (`DB_STATEMENT_CACHE_SIZE`); baca [Database](database.md#prepared-statement-di-mysql-dan-mariadb) sebelum menaikkannya |
 | `log_lines_dropped_total` | kenaikan apa pun: stdout, stderr, atau file log tertinggal atau gagal (pipe yang tidak dibaca, disk penuh), sehingga baris log dibuang alih-alih memblokir worker atau memenuhi memorinya |
 | `shadow_replays_dropped_total`, `shadow_replays_failed_total` | dengan replay shadow `withUpstream`: laju replay yang dilewati yang terus-menerus (naikkan `UPSTREAM_SHADOW_MAX_CONCURRENCY` atau turunkan sample rate) atau replay yang tidak dijawab Laravel |
@@ -424,8 +427,22 @@ key cache process yang sering dibaca di setiap worker sebentar
 (`CACHE_PROCESS_L1_TTL=1s`), atau pindahkan state itu ke Redis
 (`withRedis()`).
 
-Koneksi database paling baik dipantau dari sisi database
-(`pg_stat_activity` di PostgreSQL), dibandingkan dengan rumus di atas.
+Seri pool mencakup pool milik masing-masing worker: `db_pool_connections`
+dan `db_pool_waiting` membawa worker-nya (`sum without (worker) (...)`
+adalah prosesnya, dan bagian `max_connections` server yang dipegangnya),
+sedangkan `db_pool_wait_seconds` dan `cache_operations_total` dijumlahkan
+atas semua worker. Di PostgreSQL seri itu dihitung selama `/metrics`
+aktif, saat setiap query meminta koneksinya sendiri dari pool untuk
+melihat waktu tunggunya (handler request sudah melakukannya di bawah
+`HTTP_MAX_CONCURRENCY=auto`). Sebuah statement berperilaku sama di kedua
+cara: statement yang membiarkan transaksi terbuka, seperti
+`DB.unprepared('BEGIN')`, gagal dengan error dari pool dan koneksinya
+ditutup sehingga transaksinya di-rollback; pakai `DB.transaction`. MySQL
+dan MariaDB selalu menghitungnya. Pool
+yang belum dibuka, dan SQLite yang tidak punya pool, tidak menampilkan
+seri. Koneksi yang dibuka setiap instance dan setiap klien lain tetap
+paling baik dipantau dari sisi database (`pg_stat_activity` di
+PostgreSQL), dibandingkan dengan rumus di atas.
 
 ### Bertanya ke server yang berjalan: `doctor --live`
 
