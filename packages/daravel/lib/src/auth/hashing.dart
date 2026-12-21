@@ -119,12 +119,29 @@ final class HashConfig implements ConfigSection {
       // boots as it did before the default counted these isolates.
       serverIsolates: _lenient(() => env.integer('APP_ISOLATES', 1), 1),
       embeddedIsolates:
-          (_lenient(() => env.boolean('SERVER_EMBED_QUEUE'), false) ? 1 : 0) +
+          (_lenient(() => env.boolean('SERVER_EMBED_QUEUE'), false)
+              ? _embeddedQueueIsolates(env)
+              : 0) +
           (_lenient(() => env.boolean('SERVER_EMBED_SCHEDULER'), false)
               ? 1
               : 0) +
           env.list('SERVER_EMBED_WORKERS', const <String>[]).length,
     );
+  }
+
+  // The isolates of the embedded queue worker: one per worker of
+  // SERVER_EMBED_QUEUE_WORKERS, else 1; 1 too for a value `serve` refuses.
+  static int _embeddedQueueIsolates(Env env) {
+    try {
+      final groups = EmbeddedQueueWorkers.parse(
+        env.maybeString(EmbeddedQueueWorkers.variable) ?? '',
+      );
+      return groups.isEmpty
+          ? 1
+          : groups.fold(0, (sum, group) => sum + group.processes);
+    } on ArgumentError {
+      return 1;
+    }
   }
 
   static T _lenient<T>(T Function() read, T fallback) {
@@ -183,8 +200,9 @@ final class HashConfig implements ConfigSection {
   final int serverIsolates;
 
   /// The isolates the server runs beside the HTTP isolates
-  /// (`SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER`, one for each of
-  /// `SERVER_EMBED_WORKERS`), for [defaultConcurrency].
+  /// (`SERVER_EMBED_QUEUE`, one for each worker of
+  /// `SERVER_EMBED_QUEUE_WORKERS`, `SERVER_EMBED_SCHEDULER`, one for each
+  /// of `SERVER_EMBED_WORKERS`), for [defaultConcurrency].
   final int embeddedIsolates;
 
   /// [concurrency], or [defaultConcurrency] for this process: its
