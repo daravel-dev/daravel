@@ -191,6 +191,7 @@ export 'src/http/json_api/json_api_request.dart';
 export 'src/http/json_api/json_api_resource.dart';
 export 'src/http/resources.dart';
 export 'src/observability/health.dart';
+export 'src/observability/live_doctor.dart';
 export 'src/observability/metrics.dart';
 export 'src/storage/read_through_disk.dart';
 export 'src/storage/storage.dart';
