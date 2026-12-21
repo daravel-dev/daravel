@@ -3,6 +3,7 @@ import 'dart:math';
 
 import '../foundation/clock.dart';
 
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../database/database_manager.dart';
@@ -391,6 +392,30 @@ final class CacheRepository {
   /// A repository over [store], prefixing every key with [prefix] (as the
   /// store shapes it, when it is [CachePrefixShaping]).
   CacheRepository(
+    CacheStore store, {
+    String prefix = '',
+    CacheStore? lockStore,
+    String? lockPrefix,
+    void Function(String key, Object error, StackTrace stack)? onRefreshError,
+    Duration refreshBackoff = const Duration(seconds: 5),
+    CacheStats? stats,
+    String? name,
+  }) : this.wired(
+         store,
+         prefix: prefix,
+         lockStore: lockStore,
+         lockPrefix: lockPrefix,
+         onRefreshError: onRefreshError,
+         refreshBackoff: refreshBackoff,
+         stats: stats,
+         name: name,
+       );
+
+  /// [CacheRepository], with what the framework wires in: the [events] its
+  /// reads dispatch to, and the tags of a repository made by [tags]. Not
+  /// public API.
+  @internal
+  CacheRepository.wired(
     this.store, {
     String prefix = '',
     this.lockStore,
@@ -418,7 +443,9 @@ final class CacheRepository {
 
   /// Where reads dispatch [CacheHit] and [CacheMissed] (Laravel's events
   /// of the same names), only while one is listened to: otherwise a read
-  /// pays one comparison of [CacheEventSink.revision].
+  /// pays one comparison of [CacheEventSink.revision]. The framework's own
+  /// wiring ([CacheManager] sets it), not public API.
+  @internal
   final CacheEventSink? events;
 
   /// The tags of a repository made by [tags], as the events report them.
@@ -483,7 +510,7 @@ final class CacheRepository {
     if (store is! TaggableCacheStore) {
       throw UnsupportedError('This cache store does not support tagging.');
     }
-    return CacheRepository(
+    return CacheRepository.wired(
       store.tags(names, prefix: prefix),
       lockStore: lockStore ?? store,
       lockPrefix: _lockPrefix ?? prefix,
@@ -536,10 +563,10 @@ final class CacheRepository {
   bool _counted(Object? value) {
     _listened;
     if (value == null) {
-      stats.misses++;
+      stats._misses++;
       return _missListened;
     }
-    stats.hits++;
+    stats._hits++;
     return _hitListened;
   }
 
@@ -591,7 +618,7 @@ final class CacheRepository {
   /// Stores [value] under [key], for [ttl] or forever.
   Future<void> put(String key, Object? value, {Duration? ttl}) async {
     await store.put(_key(key), value, ttl: ttl);
-    stats.writes++;
+    stats._writes++;
   }
 
   /// Stores every entry of [values].
@@ -599,14 +626,14 @@ final class CacheRepository {
     await store.putMany(<String, Object?>{
       for (final e in values.entries) _key(e.key): e.value,
     }, ttl: ttl);
-    stats.writes += values.length;
+    stats._writes += values.length;
   }
 
   /// Stores [value] only when [key] is missing; returns whether it did.
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
     final added = await store.add(_key(key), value, ttl: ttl);
     if (added) {
-      stats.writes++;
+      stats._writes++;
     }
     return added;
   }
@@ -622,14 +649,14 @@ final class CacheRepository {
   /// Stores [value] under [key] with no expiry.
   Future<void> forever(String key, Object? value) async {
     await store.forever(_key(key), value);
-    stats.writes++;
+    stats._writes++;
   }
 
   /// Removes [key]; returns whether it existed.
   Future<bool> forget(String key) async {
     final forgotten = await store.forget(_key(key));
     if (forgotten) {
-      stats.forgets++;
+      stats._forgets++;
     }
     return forgotten;
   }
@@ -818,7 +845,7 @@ final class CacheRepository {
       'v': value,
       'c': now,
     }, ttl: stale);
-    stats.writes++;
+    stats._writes++;
     return value;
   }
 
@@ -859,7 +886,7 @@ final class CacheRepository {
         'v': value,
         'c': Clock.now().toUtc().millisecondsSinceEpoch,
       }, ttl: stale);
-      stats.writes++;
+      stats._writes++;
     } catch (error, stack) {
       failed = true;
       _reportRefreshError(key, error, stack);
@@ -937,7 +964,9 @@ final class CacheMissed extends CacheEvent {
 
 /// Where a repository's reads dispatch [CacheHit] and [CacheMissed]
 /// ([CacheRepository.events]): the application's event dispatcher, seen
-/// through `EventDispatcherCacheSink`.
+/// through `EventDispatcherCacheSink`. The framework's own wiring, not
+/// public API: listen to the events on the dispatcher instead.
+@internal
 abstract interface class CacheEventSink {
   /// Changes whenever [hitsListened] or [missesListened] may have: a read
   /// asks them again only then, and otherwise pays this comparison.
@@ -964,17 +993,24 @@ final class CacheStats {
   /// Counts of zero.
   CacheStats();
 
+  // Counted by the repositories of this library only: read-only to
+  // everyone else.
+  int _hits = 0;
+  int _misses = 0;
+  int _writes = 0;
+  int _forgets = 0;
+
   /// Reads that found a value.
-  int hits = 0;
+  int get hits => _hits;
 
   /// Reads that found none.
-  int misses = 0;
+  int get misses => _misses;
 
   /// Keys written.
-  int writes = 0;
+  int get writes => _writes;
 
   /// Keys forgotten (`forget` of a key that was there).
-  int forgets = 0;
+  int get forgets => _forgets;
 }
 
 /// Holds named stores (Laravel `CacheManager`).
@@ -1033,7 +1069,9 @@ final class CacheManager {
   void Function(String key, Object error, StackTrace stack)? onRefreshError;
 
   /// Where the stores resolved from now on dispatch [CacheHit] and
-  /// [CacheMissed] (the application sets its event dispatcher's).
+  /// [CacheMissed] (the application sets its event dispatcher's). The
+  /// framework's own wiring, not public API.
+  @internal
   CacheEventSink? events;
 
   /// Registers a store factory under [name]. [lockStore] overrides where
@@ -1069,7 +1107,7 @@ final class CacheManager {
         '${_factories.keys.join(', ')}).',
       );
     }
-    return _stores[resolved] = CacheRepository(
+    return _stores[resolved] = CacheRepository.wired(
       entry.factory(),
       prefix: prefix,
       lockStore: entry.lockStore,
