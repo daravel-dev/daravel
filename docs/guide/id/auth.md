@@ -1,4 +1,5 @@
-<!-- source: auth.md sha256:81e84cb4d2ab -->
+<!-- source: auth.md -->
+<!-- sha256:cc3a353f4185 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -21,6 +22,7 @@ atau `middleware.redirectGuestsTo('/login')`, sama seperti Laravel (lihat
 [Session](sessions.md)).
 
 ## Personal access token (Sanctum)
+<!-- sha256:03c4def03f25 -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-token -->
 ```dart
@@ -124,6 +126,7 @@ dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
+<!-- sha256:3b5c909c681b -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
@@ -158,6 +161,7 @@ menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`,
 implementasi Dart yang menandatangani dan memverifikasi.
 
 ### ES256
+<!-- sha256:2b4db4be98c2 -->
 
 `JWT_ALGO=ES256` menandatangani dengan ECDSA P-256 dan SHA-256, seperti
 tymon/jwt-auth dan firebase/php-jwt, sehingga token berlaku dua arah antara
@@ -213,6 +217,7 @@ Token yang diterbitkan Laravel lalu dapat dipakai untuk login sebagai user
 yang sama di Daravel, dan sebaliknya; `prv` untuk class model lain ditolak.
 
 ### Merotasi secret HS256
+<!-- sha256:43fe2684d27d -->
 
 Token baru ditandatangani dengan secret yang sedang dipakai (`JWT_SECRET`,
 atau `APP_KEY` bila tidak ada). Secret dari sebelum rotasi memverifikasi
@@ -276,6 +281,7 @@ guard: codec seperti itu hanya mendapat penolakan dari `HmacJwtKey`, yang
 melempar error untuk secret yang kosong atau seluruhnya byte nol.
 
 ## Hashing
+<!-- sha256:96db12ff1de6 -->
 
 `Hash.make` / `Hash.check` berjalan di compute isolate. Driver: `bcrypt`
 (default, cost 12, `$2y$` seperti Laravel), `argon2id`, dan `pbkdf2`.
@@ -320,6 +326,7 @@ sekitar 1,5 kali lebih lambat. Keduanya membaca hash `$2a$`, `$2b$`, dan
 `$2y$`, dan memakai 72 byte pertama sebuah password, seperti PHP.
 
 ## Enkripsi
+<!-- sha256:71e37d4f861a -->
 
 `Crypt.encryptString` / `decryptString` menghasilkan payload Laravel
 (`base64(json{iv, value, mac, tag})`) dengan kunci `APP_KEY`. Cipher-nya
@@ -341,6 +348,7 @@ PHP tiba sebagai `PhpObject`). Payload buatan Daravel 1.17 atau sebelumnya,
 yang berisi JSON, tetap bisa didekripsi.
 
 ## Otorisasi
+<!-- sha256:ef97dd8442c8 -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-policy -->
 ```dart
@@ -374,6 +382,7 @@ unauthorized.`), dan middleware `Mw.can('update', ['post'])`
 `false`.
 
 ## Padanan Laravel
+<!-- sha256:5fe6dbabfffe -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

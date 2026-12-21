@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/index.md`.
-const String pageIdIndex = r'''<!-- source: index.md sha256:27b8dfb8912c -->
-# Dokumentasi Daravel
+const String pageIdIndex = r'''# Dokumentasi Daravel
 
 Daravel adalah framework backend untuk Dart yang mengikuti filosofi Laravel
 dan dikompilasi menjadi bundle native AOT. Jika Anda mengenal

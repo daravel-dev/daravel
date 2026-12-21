@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/pulse.md`.
-const String pageIdPulse = r'''<!-- source: pulse.md sha256:b2473a9e0c23 -->
-# Pulse
+const String pageIdPulse = r'''# Pulse
 
 `daravel_pulse` menyajikan sebuah dashboard, dari aplikasi Anda, tentang apa
 yang sedang dikerjakannya: berapa banyak request yang dijawab dan seberapa

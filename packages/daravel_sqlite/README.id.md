@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:6294fd123a59 -->
+<!-- source: README.md -->
+<!-- sha256:66e22ab54835 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_sqlite
@@ -27,6 +28,7 @@ DB_DATABASE=database/database.sqlite   # atau :memory: untuk test
 ```
 
 ## Mengapa paket terpisah untuk driver yang sudah dimiliki Daravel
+<!-- sha256:05e523d82c99 -->
 
 Untuk saat ini, driver SQLite tertanam di `package:daravel`. Paket ini
 meng-export ulang driver itu, jadi menambahkannya tidak mengubah apa pun
@@ -43,6 +45,7 @@ dipakainya.
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/database.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:ed9c7160bd89 -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC; SQLite berada di domain publik. Daravel adalah

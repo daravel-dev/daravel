@@ -1,4 +1,5 @@
-<!-- source: http-client.md sha256:96e4928017e1 -->
+<!-- source: http-client.md -->
+<!-- sha256:6ac684f63a7d -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
@@ -73,6 +74,7 @@ Future<Object?> createCharge(String apiKey) async {
   `throwIfServerError`.
 
 ## Unggahan
+<!-- sha256:ef47a5053d33 -->
 
 `attach(name, contents)` mengirim request sebagai `multipart/form-data`,
 seperti `Http::attach()` di Laravel. Isinya boleh `File`, byte, `String`,
@@ -111,6 +113,7 @@ await Http.withToken(token)
   map, tidak bisa dikirim bersama lampiran dan melempar `ArgumentError`.
 
 ## Unduhan
+<!-- sha256:bf8e339edd7f -->
 
 `sink(disk, path)` mengalirkan body response yang berhasil ke disk
 `Storage`, seperti `sink()` di Laravel; `sinkToFile(file)` mengalirkannya
@@ -142,6 +145,7 @@ response.header('content-type');
 - Dengan `retry`, hanya percobaan yang berhasil yang ditulis.
 
 ## Testing
+<!-- sha256:9a9b4b378ea7 -->
 
 `Http.fake` menjawab request tanpa jaringan dan merekamnya:
 

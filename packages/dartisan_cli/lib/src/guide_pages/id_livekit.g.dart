@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/livekit.md`.
-const String pageIdLivekit = r'''<!-- source: livekit.md sha256:d3c1d689a6c7 -->
-# LiveKit
+const String pageIdLivekit = r'''# LiveKit
 
 [LiveKit](https://livekit.io) membawa video, audio, dan berbagi layar
 sebuah kelas virtual atau rapat lewat WebRTC; browser atau aplikasi Flutter

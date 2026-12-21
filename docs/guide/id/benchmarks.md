@@ -1,4 +1,5 @@
-<!-- source: benchmarks.md sha256:295fc633903c -->
+<!-- source: benchmarks.md -->
+<!-- sha256:02cc5944e3d2 -->
 # Benchmark
 
 Daravel hanya memublikasikan angka bersama skrip yang menghasilkannya,
@@ -8,6 +9,7 @@ untuk Go dan untuk Rust, yang mengerjakan hal yang sama. Harness dan target
 internalnya ada di [Performa](performance.md).
 
 ## Yang dibandingkan
+<!-- sha256:78f07360f7d6 -->
 
 Lima server menjawab tujuh endpoint yang sama, di database yang sama dan di
 core yang sama:
@@ -50,6 +52,7 @@ kode aplikasi di atas antarmuka guard framework, yang menjalankan
 langkah-langkah Sanctum.
 
 ## Cara run publik dibuat
+<!-- sha256:f5fd3c75012c -->
 
 `bench/public.sh` menjalankan semuanya di satu mesin Linux dengan Docker,
 lalu menulis hasilnya ke `bench/results/<tanggal>-<host>/`:
@@ -97,6 +100,7 @@ empat worker punya empat core apa pun yang dijalankan server di luar
 worker-nya.
 
 ### Perbedaan yang tersisa
+<!-- sha256:659b23bca61d -->
 
 - Rate limiter Laravel memakai cache `array`, sehingga setiap worker Octane
   menghitung sendiri-sendiri; batas di Daravel dibagi oleh semua isolate
@@ -132,8 +136,10 @@ worker-nya.
 Dua perbedaan pertama menguntungkan Laravel.
 
 ## Hasil
+<!-- sha256:10ed80fa9ba2 -->
 
 ### Run yang dipublikasikan
+<!-- sha256:982fd442be80 -->
 
 **2026-12-07**: [laporan](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-07/report.md)
 dan data mentah di
@@ -188,6 +194,7 @@ Yang ditunjukkan run ini:
   sesudahnya, dari pohon yang sama, memberi 29 530 sampai 29 939 req/s.
 
 ### Run indikatif
+<!-- sha256:5a7c9b6cd6da -->
 
 Satu run pada 2026-10-26: WSL2 di laptop 16 thread, dengan container lain
 ikut berjalan, 10 detik per skenario, 64 koneksi, empat worker, SQLite.
@@ -215,6 +222,7 @@ Untuk koneksi WebSocket (10 000 client Laravel Echo di satu server), lihat
 [Broadcasting](broadcasting.md#kapasitas).
 
 ## Membaca angkanya
+<!-- sha256:21a112aca93f -->
 
 - **Throughput dan p99 bersama-sama.** Request per detik menunjukkan
   seberapa banyak yang bisa dikerjakan server; p99 menunjukkan berapa lama
@@ -233,6 +241,7 @@ Untuk koneksi WebSocket (10 000 client Laravel Echo di satu server), lihat
   yang lebih banyak daripada jumlah worker (lima atau lebih secara bawaan). Jalankan sendiri sebelum mengandalkan angka apa pun di sini.
 
 ## Menjalankannya sendiri
+<!-- sha256:750f70b29bf0 -->
 
 ```bash
 git clone https://github.com/daravel-dev/daravel && cd daravel
