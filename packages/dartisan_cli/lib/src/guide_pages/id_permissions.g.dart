@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/permissions.md`.
 const String pageIdPermissions =
-    r'''<!-- source: permissions.md sha256:9187593fe552 -->
+    r'''<!-- source: permissions.md sha256:3838640d75b4 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -363,8 +363,10 @@ dan SQLite, ekspresi di dalam index di MySQL mulai 8.0.13, dan di MariaDB,
 serta MySQL sebelum 8.0.13, kolom generated `global_role` (1 untuk role
 global) yang dicakup index itu. MariaDB menyembunyikannya dari
 `SELECT *`; di MySQL lama itu, role memuatnya di antara atributnya. Kolom
-`global_role` yang bukan kolom itu (milik aplikasi, atau kolom team yang
-dinamai demikian) ditolak, tidak pernah diberi index. Untuk
+`global_role` yang bukan kolom itu (milik aplikasi) ditolak sebelum ada
+yang diubah, tidak pernah diberi index. Kolom team bernama `global_role`
+(`PERMISSION_TEAM_FOREIGN_KEY`) ditolak di semua database, sebelum ada
+tabel yang dibuat. Untuk
 tabel team yang dibuat aplikasi Laravel, cantumkan juga
 `AddPermissionTeamFields` agar index itu ditambahkan. Bila `roles` sudah
 berisi role global yang sama dua kali, menurut cara database membandingkan

@@ -21,6 +21,46 @@ const String _globalRoleUnique = 'roles_global_name_guard_name_unique';
 /// role, null for a team's.
 const String _globalRoleColumn = 'global_role';
 
+/// Throws, before any table is made or changed, when the team column is
+/// named [_globalRoleColumn]: MariaDB, and MySQL before 8.0.13, keep the
+/// unique index of the global role names on a generated column of that
+/// name, and they commit each schema change, so a refusal once the tables
+/// are under way would leave them half made.
+void _refuseTeamNamedGlobalRole(String team) {
+  if (team == _globalRoleColumn) {
+    throw StateError(
+      'PERMISSION_TEAM_FOREIGN_KEY is $_globalRoleColumn, the name of the '
+      'column some databases keep the unique index of the global role names '
+      'on: choose another name for the team column. Nothing was changed.',
+    );
+  }
+}
+
+/// Whether this MySQL or MariaDB server takes an expression as a key part
+/// (MySQL from 8.0.13), and else whether a generated column can be made
+/// invisible (MariaDB from 10.3.3).
+Future<({bool expressionKey, bool invisible})> _serverKeys() async {
+  final version = '${(await DB.select('SELECT VERSION() AS v')).first['v']}';
+  final mariadb = version.toLowerCase().contains('mariadb');
+  final number = [
+    for (final part
+        in RegExp(r'^(\d+)\.(\d+)\.(\d+)')
+                .firstMatch(version)
+                ?.groups([1, 2, 3]) ??
+            ['0', '0', '0'])
+      int.parse(part!),
+  ];
+  bool atLeast(int major, int minor, int patch) => number[0] != major
+      ? number[0] > major
+      : number[1] != minor
+      ? number[1] > minor
+      : number[2] >= patch;
+  return (
+    expressionKey: !mariadb && atLeast(8, 0, 13),
+    invisible: mariadb && atLeast(10, 3, 3),
+  );
+}
+
 /// Makes the unique index of the global roles' names (with their guard)
 /// unless `roles` has it. The unique index with the team column cannot do
 /// it: SQL takes no two nulls for equal, so two global roles by one name
@@ -50,22 +90,8 @@ Future<void> _globalRoleNamesUnique(SchemaBuilder schema, String team) async {
     );
     return;
   }
-  final version = '${(await DB.select('SELECT VERSION() AS v')).first['v']}';
-  final mariadb = version.toLowerCase().contains('mariadb');
-  final number = [
-    for (final part
-        in RegExp(r'^(\d+)\.(\d+)\.(\d+)')
-                .firstMatch(version)
-                ?.groups([1, 2, 3]) ??
-            ['0', '0', '0'])
-      int.parse(part!),
-  ];
-  bool atLeast(int major, int minor, int patch) => number[0] != major
-      ? number[0] > major
-      : number[1] != minor
-      ? number[1] > minor
-      : number[2] >= patch;
-  if (!mariadb && atLeast(8, 0, 13)) {
+  final keys = await _serverKeys();
+  if (keys.expressionKey) {
     await DB.statement(
       'CREATE UNIQUE INDEX $index ON $roles (($global), $columns)',
     );
@@ -77,7 +103,7 @@ Future<void> _globalRoleNamesUnique(SchemaBuilder schema, String team) async {
   } else {
     await DB.statement(
       'ALTER TABLE $roles ADD COLUMN $column TINYINT AS ($global) VIRTUAL'
-      '${mariadb && atLeast(10, 3, 3) ? ' INVISIBLE' : ''}',
+      '${keys.invisible ? ' INVISIBLE' : ''}',
     );
   }
   await DB.statement(
@@ -99,13 +125,32 @@ Future<void> _refuseOtherGlobalRoleColumn(String team) async {
   );
   // Only a generated column has an expression. MySQL keeps
   // `(case when (`team_id` is null) then 1 end)`, MariaDB
-  // `case when `team_id` is null then 1 end`.
-  String bare(Object? text) =>
-      '${text ?? ''}'.toLowerCase().replaceAll(RegExp(r'[`"()\s]'), '');
+  // `case when `team_id` is null then 1 end`. Spaces and parentheses are
+  // dropped outside the quoted names only: a name may hold a space
+  // (`team_ id` is another column than `team_id`). Names compare without
+  // case, as MySQL's column names do.
+  String bare(String text) {
+    final out = StringBuffer();
+    var quoted = false;
+    for (final char in text.toLowerCase().split('')) {
+      if (char == '`') {
+        quoted = !quoted;
+      }
+      if (quoted || char == '`' || !RegExp(r'[()\s]').hasMatch(char)) {
+        out.write(char);
+      }
+    }
+    return '$out';
+  }
+
+  final expression = '${rows.singleOrNull?['expression'] ?? ''}';
+  // A server that shows the names unquoted cannot hide a space in one.
+  final name = expression.contains('`')
+      ? '`${team.replaceAll('`', '``')}`'
+      : team;
   final generated =
       rows.length == 1 &&
-      bare(rows.single['expression']) ==
-          bare('case when $team is null then 1 end');
+      bare(expression) == bare('case when $name is null then 1 end');
   if (!generated) {
     throw StateError(
       'roles has a column $_globalRoleColumn that is not the one this '
@@ -143,6 +188,9 @@ final class CreatePermissionTables extends Migration {
     final config = _config();
     final teams = config.teams;
     final team = config.teamForeignKey;
+    if (teams) {
+      _refuseTeamNamedGlobalRole(team);
+    }
     await schema.create('permissions', (table) {
       table.id();
       table.string('name');
@@ -325,6 +373,7 @@ final class AddPermissionTeamFields extends Migration {
       );
     }
     final team = config.teamForeignKey;
+    _refuseTeamNamedGlobalRole(team);
     // Both pivots are checked before anything is changed: MySQL commits
     // each schema change, and a refusal for the second pivot after the
     // first was copied (and roles given its column) would leave the
@@ -333,12 +382,30 @@ final class AddPermissionTeamFields extends Migration {
       await _refuseUnsure(schema, pivot, team);
     }
     await _refuseDuplicateGlobals(schema, team);
+    await _refuseOtherGlobalRoleColumnFirst(schema, team);
     await _upgradeRoles(schema, team);
     for (final (pivot, shape) in [
       ('model_has_permissions', CreatePermissionTables.modelHasPermissions),
       ('model_has_roles', CreatePermissionTables.modelHasRoles),
     ]) {
       await _upgrade(schema, pivot, team, shape);
+    }
+  }
+
+  /// Checks a `roles` column [_globalRoleColumn] before anything is
+  /// changed, on a server that keeps the global role names index on it:
+  /// [_globalRoleNamesUnique] checks it again, but only once the old unique
+  /// index is dropped, and MySQL commits each schema change.
+  static Future<void> _refuseOtherGlobalRoleColumnFirst(
+    SchemaBuilder schema,
+    String team,
+  ) async {
+    final dialect = schema.grammar.dialect;
+    if ((dialect == .mysql || dialect == .mariadb) &&
+        await schema.hasTable('roles') &&
+        await schema.hasColumn('roles', _globalRoleColumn) &&
+        !(await _serverKeys()).expressionKey) {
+      await _refuseOtherGlobalRoleColumn(team);
     }
   }
 
@@ -370,9 +437,10 @@ final class AddPermissionTeamFields extends Migration {
     for (final old in indexes) {
       // The partial index of the global roles, on the same columns, is not
       // the old one: dropped and made again it would leave a moment in
-      // which nothing keeps their names unique.
+      // which nothing keeps their names unique. A full one is the old one,
+      // whatever its name: kept, no two teams could share a role name.
       if (old.unique &&
-          old.name != _globalRoleUnique &&
+          !old.partial &&
           _sameColumns(old.columns, ['name', 'guard_name'])) {
         await _dropUnique(schema, 'roles', old);
       }
@@ -398,24 +466,32 @@ final class AddPermissionTeamFields extends Migration {
     // Grouped by the database, as the unique index compares them: under
     // MySQL's default collation `Admin` and `admin` are one name.
     final g = schema.grammar;
-    final id = g.wrap('id');
-    final ids = switch (g.dialect) {
-      .postgres => 'string_agg(CAST($id AS TEXT), \',\')',
-      .sqlite => 'group_concat($id, \',\')',
-      .mysql || .mariadb => 'GROUP_CONCAT($id SEPARATOR \',\')',
-    };
     final name = g.wrap('name');
     final guard = g.wrap('guard_name');
+    final global = 'FROM ${g.wrap('roles')} WHERE ${g.wrap(team)} IS NULL';
     final rows = await DB.select(
-      'SELECT $name AS name, $guard AS guard, $ids AS ids '
-      'FROM ${g.wrap('roles')} WHERE ${g.wrap(team)} IS NULL '
+      'SELECT $name AS name, $guard AS guard $global '
       'GROUP BY $name, $guard HAVING COUNT(*) > 1 ORDER BY $name, $guard',
     );
-    final twice = [
-      for (final row in rows)
+    // The ids of each group read on their own, compared as the group was:
+    // an aggregated list may be cut (MySQL's group_concat_max_len) and name
+    // another role.
+    const named = 20;
+    final twice = <String>[];
+    for (final row in rows.take(named)) {
+      final ids = await DB.select(
+        'SELECT ${g.wrap('id')} AS id $global AND $name = ? AND $guard = ? '
+        'ORDER BY ${g.wrap('id')}',
+        [row['name'], row['guard']],
+      );
+      twice.add(
         '${row['name']} (${row['guard']}): ids '
-            '${_ids('${row['ids']}').join(', ')}',
-    ];
+        '${[for (final id in ids) id['id']].join(', ')}',
+      );
+    }
+    if (rows.length > named) {
+      twice.add('and ${rows.length - named} more');
+    }
     if (twice.isNotEmpty) {
       throw StateError(
         'roles holds a global role more than once (two requests created it '
@@ -428,12 +504,6 @@ final class AddPermissionTeamFields extends Migration {
       );
     }
   }
-
-  /// The ids of a group's list, sorted: a list MySQL cut at
-  /// `group_concat_max_len` may end in a comma or a part of a number, and
-  /// what can be read is kept, so the refusal still names the group.
-  static List<int> _ids(String list) =>
-      [for (final part in list.split(',')) ?int.tryParse(part.trim())]..sort();
 
   static bool _sameColumns(List<String> a, List<String> b) =>
       a.length == b.length &&
@@ -463,6 +533,7 @@ final class AddPermissionTeamFields extends Migration {
               name,
               unique: '${index['unique']}' == '1',
               constraint: '${index['origin']}' != 'c',
+              partial: '${index['partial']}' == '1',
               columns: [for (final column in columns) '${column['name']}'],
             ),
           );
@@ -471,7 +542,8 @@ final class AddPermissionTeamFields extends Migration {
       case .postgres:
         rows = await DB.select(
           'SELECT i.relname AS name, x.indisunique AS is_unique, '
-          'c.conname IS NOT NULL AS is_constraint, a.attname AS column_name '
+          'c.conname IS NOT NULL AS is_constraint, '
+          'x.indpred IS NOT NULL AS is_partial, a.attname AS column_name '
           'FROM pg_index x '
           'JOIN pg_class i ON i.oid = x.indexrelid '
           'LEFT JOIN pg_constraint c ON c.conindid = x.indexrelid '
@@ -498,6 +570,7 @@ final class AddPermissionTeamFields extends Migration {
         name,
         unique: _true(row['is_unique']),
         constraint: _true(row['is_constraint']),
+        partial: _true(row['is_partial']),
         columns: [],
       );
       index.columns.add('${row['column_name']}');
@@ -728,6 +801,7 @@ final class _Index {
     this.name, {
     required this.unique,
     required this.constraint,
+    this.partial = false,
     required this.columns,
   });
 
@@ -737,5 +811,8 @@ final class _Index {
   /// Behind a constraint (PostgreSQL, SQLite's inline ones): not dropped
   /// as an index.
   final bool constraint;
+
+  /// Over some rows only (a `WHERE`: PostgreSQL, SQLite).
+  final bool partial;
   final List<String> columns;
 }

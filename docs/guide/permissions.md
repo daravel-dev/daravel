@@ -338,8 +338,10 @@ expression in the index on MySQL from 8.0.13, and on MariaDB, and MySQL
 before 8.0.13, a generated column `global_role` (1 for a global role)
 that the index covers. MariaDB keeps it out of `SELECT *`; on such an
 older MySQL a role has it among its attributes; a `global_role` column
-that is not that one (the application's, or the team column named so) is
-refused, never indexed. For teams tables that a
+that is not that one (the application's) is refused before anything is
+changed, never indexed. A team column named `global_role`
+(`PERMISSION_TEAM_FOREIGN_KEY`) is refused on every database, before any
+table is made. For teams tables that a
 Laravel application made, list `AddPermissionTeamFields` too, to add it.
 When `roles` already holds a global role twice, as the database compares
 names (under MySQL's default collation `Admin` and `admin` are one), the

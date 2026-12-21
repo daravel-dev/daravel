@@ -196,6 +196,9 @@ void teamTests({String? databaseUrl}) {
 
   /// Writes a role straight to the table, as a Laravel application on the
   /// same tables, or a request racing another, can.
+  Future<void> insertGlobal(String name) =>
+      DB.table('roles').insert({'name': name, 'guard_name': 'web'});
+
   Future<void> insertRole(String name, {int? team, String guard = 'web'}) => DB
       .table('roles')
       .insert({'name': name, 'guard_name': guard, 'team_id': team});
@@ -1723,16 +1726,20 @@ void teamTests({String? databaseUrl}) {
       markTestSkipped('PostgreSQL schemas');
       return;
     }
+    // A schema of this test's own: one of that name in the database is
+    // neither used nor dropped.
+    final other = 'daravel_test_${DateTime.now().microsecondsSinceEpoch}';
+    var made = false;
     final after = await upgradeAfter(() async {
       await dropGlobalUnique();
-      await DB.statement('DROP SCHEMA IF EXISTS tenant_a CASCADE');
-      await DB.statement('CREATE SCHEMA tenant_a');
+      await DB.statement('CREATE SCHEMA $other');
+      made = true;
       await DB.statement(
-        'CREATE TABLE tenant_a.roles (id int, name text, guard_name text)',
+        'CREATE TABLE $other.roles (id int, name text, guard_name text)',
       );
       await DB.statement(
         'CREATE UNIQUE INDEX roles_global_name_guard_name_unique '
-        'ON tenant_a.roles (name, guard_name)',
+        'ON $other.roles (name, guard_name)',
       );
     });
     try {
@@ -1745,9 +1752,9 @@ void teamTests({String? databaseUrl}) {
         );
       });
     } finally {
-      await after.run(
-        () => DB.statement('DROP SCHEMA IF EXISTS tenant_a CASCADE'),
-      );
+      if (made) {
+        await after.run(() => DB.statement('DROP SCHEMA $other CASCADE'));
+      }
     }
   });
 
@@ -1842,18 +1849,22 @@ void teamTests({String? databaseUrl}) {
       );
     });
 
-    test('the team column named so', () async {
+    test('a generated column whose expression names another column, '
+        'one that holds a space', () async {
       if (!await mariadb()) {
         markTestSkipped('the generated column is made on MariaDB');
         return;
       }
+      final after = await upgradeAfter(() async {
+        await dropGlobalUnique();
+        await DB.statement(
+          'ALTER TABLE `roles` ADD COLUMN `team_ id` BIGINT DEFAULT 1, '
+          'ADD COLUMN `global_role` TINYINT AS '
+          '(CASE WHEN `team_ id` IS NULL THEN 1 END) VIRTUAL',
+        );
+      });
       await expectLater(
-        migrated(
-          env: const {
-            'PERMISSION_TEAMS': 'true',
-            'PERMISSION_TEAM_FOREIGN_KEY': 'global_role',
-          },
-        ),
+        after.run(() => App.make<Migrator>().run()),
         throwsA(
           isA<StateError>().having(
             (e) => e.message,
@@ -1862,6 +1873,64 @@ void teamTests({String? databaseUrl}) {
           ),
         ),
       );
+    });
+
+    test('on tables without teams, before anything is changed', () async {
+      if (!await mariadb()) {
+        markTestSkipped('the generated column is made on MariaDB');
+        return;
+      }
+      final before = await boot(env: const {});
+      await migrate(before);
+      await before.run(
+        () => DB.statement(
+          'ALTER TABLE `roles` ADD COLUMN `global_role` TINYINT NULL',
+        ),
+      );
+      await before.shutdown();
+      apps.remove(before);
+      final after = await boot(
+        tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+      );
+      await expectLater(
+        after.run(() => App.make<Migrator>().run()),
+        throwsA(isA<StateError>()),
+      );
+      await after.run(() async {
+        final schema = await Schema.builder();
+        expect(await schema.hasColumn('roles', 'team_id'), isFalse);
+        await insertGlobal('admin');
+        await expectLater(
+          insertGlobal('admin'),
+          throwsA(isA<UniqueConstraintViolationException>()),
+          reason: 'the unique index on the name and the guard is kept',
+        );
+      });
+    });
+  });
+
+  test('a team column named global_role is refused before any table is '
+      'made', () async {
+    final app = await boot(
+      env: const {
+        'PERMISSION_TEAMS': 'true',
+        'PERMISSION_TEAM_FOREIGN_KEY': 'global_role',
+      },
+    );
+    await expectLater(
+      migrate(app),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('PERMISSION_TEAM_FOREIGN_KEY'),
+        ),
+      ),
+    );
+    await app.run(() async {
+      final schema = await Schema.builder();
+      expect(await schema.hasTable('permissions'), isFalse);
+      expect(await schema.hasTable('roles'), isFalse);
     });
   });
 
@@ -1919,6 +1988,34 @@ void teamTests({String? databaseUrl}) {
       expect(
         await indexNames('roles'),
         contains('roles_global_name_guard_name_unique'),
+      );
+    });
+  });
+
+  test('tables upgraded to teams whose unique index on the name and the '
+      "guard bears the global role names index's name: it is the old one, "
+      'dropped, and two teams share a role name', () async {
+    final before = await boot(env: const {});
+    await migrate(before);
+    await before.run(
+      () => DB.statement(
+        'CREATE UNIQUE INDEX roles_global_name_guard_name_unique '
+        'ON roles (name, guard_name)',
+      ),
+    );
+    await before.shutdown();
+    apps.remove(before);
+    final after = await boot(
+      tables: const [CreatePermissionTables(), AddPermissionTeamFields()],
+    );
+    await after.run(() async {
+      await App.make<Migrator>().run();
+      await insertRole('admin', team: 1);
+      await insertRole('admin', team: 2);
+      await insertRole('admin');
+      await expectLater(
+        insertRole('admin'),
+        throwsA(isA<UniqueConstraintViolationException>()),
       );
     });
   });
