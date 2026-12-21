@@ -6,6 +6,13 @@
 library;
 
 export 'src/http/client.dart';
+export 'src/http/error_report.dart'
+    show
+        PackageSourceLocator,
+        ProvidesSolution,
+        Solution,
+        SolutionProvider,
+        SourceLocator;
 export 'src/http/exception_handler.dart';
 export 'src/http/handler_concurrency.dart';
 export 'src/http/headers.dart';
