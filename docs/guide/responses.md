@@ -509,7 +509,11 @@ connection is destroyed at the latest one second after. From the moment the
 server starts closing (`close()`, a slow client, a shutdown) a client is
 read for at most 4 MiB more, about what can be in flight. Past that the
 server stops reading it: what waits to be sent and the close frame still
-go out, and the connection ends at most 11 seconds after the close.
+go out. What waits is dropped once the client took no frame of it for 5
+seconds, and 30 seconds after the close at most, so a client that reads
+late but steadily still gets it. The connection ends at most 11 seconds
+after the close or after the last frame the client took, and 36 seconds
+after the close at most.
 
 What waits to be sent on a WebSocket is counted. A client that reads more
 slowly than the server writes made `dart:io` queue every frame in memory;

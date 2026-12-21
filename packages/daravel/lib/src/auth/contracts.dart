@@ -5,7 +5,9 @@ import '../database/orm/model_definition.dart';
 import '../database/orm/relations.dart';
 import '../foundation/container.dart';
 import '../http/http_exceptions.dart';
+import '../http/middleware.dart' show guestRedirectFor;
 import '../http/request.dart';
+import '../http/response.dart';
 import 'hashing.dart';
 
 /// Something that can be authenticated (Laravel `Authenticatable`).
@@ -260,12 +262,36 @@ final class AuthenticationException extends HttpException {
   /// The guards that were tried.
   final List<String> guards;
 
-  /// Where a browser is redirected, when it is one.
+  /// Where a browser is redirected, when it is one. The `auth` middleware
+  /// sets it for a request that does not expect JSON (see
+  /// `guestRedirectFor`); without it, the default renderer still sends such
+  /// a request to the target of `redirectGuestsTo` or the route named
+  /// `login`.
   final String? redirectTo;
 
   /// Laravel's `Handler::unauthenticated` writes compact JSON.
   @override
   bool get prettyJson => false;
+
+  /// Laravel's `Handler::unauthenticated`: a request that does not expect
+  /// JSON goes to the login page ([guestRedirectFor]), as
+  /// `redirect()->guest()` sends it; `null` (the 401) otherwise. htmx would
+  /// follow a 302 and swap the login page into its target: it gets the 401
+  /// with `HX-Redirect`, which sends the whole page there.
+  @override
+  Response? render(Request request) {
+    final target = guestRedirectFor(request, redirectTo: redirectTo);
+    if (target == null) {
+      return null;
+    }
+    return request.headers.first('hx-request') == 'true'
+        ? Response.json(
+            <String, Object?>{'message': message},
+            status: 401,
+            headers: <String, String>{...headers, 'hx-redirect': target},
+          )
+        : Response.redirect(target);
+  }
 }
 
 /// 403 — the user may not perform the ability (`Gate.authorize`).

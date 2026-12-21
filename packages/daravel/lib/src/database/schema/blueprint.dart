@@ -120,6 +120,7 @@ final class ColumnDefinition {
   bool _change = false;
   Object? _defaultValue;
   String? _defaultRaw;
+  Map<SqlDialect, String> _defaultRawFor = const {};
   String? _comment;
   ColumnGeneration? _generation;
 
@@ -147,8 +148,20 @@ final class ColumnDefinition {
   /// The default given to [defaultTo].
   Object? get defaultValue => _defaultValue;
 
-  /// The raw SQL default given to [defaultRaw].
+  /// The raw SQL default given to [defaultRaw], for every database it does
+  /// not name another for.
   String? get rawDefault => _defaultRaw;
+
+  /// The raw SQL default for [dialect]: the one [defaultRaw] names for it
+  /// (`mysql:` serves MariaDB too, unless `mariadb:` is given), else
+  /// [rawDefault].
+  String? rawDefaultFor(SqlDialect dialect) => _defaultRaw == null
+      ? null
+      : _defaultRawFor[dialect] ??
+            (dialect == SqlDialect.mariadb
+                ? _defaultRawFor[SqlDialect.mysql]
+                : null) ??
+            _defaultRaw;
 
   /// The comment given to [comment].
   String? get commentText => _comment;
@@ -202,9 +215,45 @@ final class ColumnDefinition {
     return this;
   }
 
-  /// Raw SQL default (`defaultRaw('CURRENT_TIMESTAMP')`).
-  ColumnDefinition defaultRaw(String expression) {
+  /// Raw SQL default (`defaultRaw('CURRENT_TIMESTAMP')`, Laravel's
+  /// `->default(DB::raw(...))`), written as given: never take it from
+  /// input.
+  ///
+  /// An expression is rarely written the same way on every database, so
+  /// [sqlite], [postgres], [mysql] (MySQL, and MariaDB unless [mariadb] is
+  /// given) and [mariadb] replace [expression] on theirs: a default a
+  /// Laravel-owned MariaDB table has (`DEFAULT unix_timestamp()`) can be
+  /// declared once and still build the SQLite test database (#540).
+  ///
+  /// ```dart
+  /// table.integer('ts_created_at').nullable().defaultRaw(
+  ///   'unix_timestamp()',
+  ///   sqlite: "CAST(strftime('%s', 'now') AS INTEGER)",
+  ///   postgres: 'extract(epoch from now())::integer',
+  /// );
+  /// ```
+  ///
+  /// SQLite and MySQL take an expression default only in parentheses: on
+  /// them, an expression that needs them gets them (`DEFAULT
+  /// (unix_timestamp())` on MySQL 8). A literal (`0`, `'draft'`, `NULL`),
+  /// the current time (`CURRENT_TIMESTAMP`, with `ON UPDATE ...` on MySQL)
+  /// and an expression already in parentheses are written as given, as is
+  /// every expression on PostgreSQL and MariaDB. MySQL takes
+  /// `CURRENT_DATE` and `CURRENT_TIME` only in parentheses, and gets them.
+  ColumnDefinition defaultRaw(
+    String expression, {
+    String? sqlite,
+    String? postgres,
+    String? mysql,
+    String? mariadb,
+  }) {
     _defaultRaw = expression;
+    _defaultRawFor = {
+      SqlDialect.sqlite: ?sqlite,
+      SqlDialect.postgres: ?postgres,
+      SqlDialect.mysql: ?mysql,
+      SqlDialect.mariadb: ?mariadb,
+    };
     return this;
   }
 
@@ -1073,13 +1122,96 @@ abstract class SchemaGrammar {
   String nullClause(ColumnDefinition column) =>
       column.isNullable ? ' NULL' : ' NOT NULL';
 
+  /// [expression], a raw default ([ColumnDefinition.defaultRaw]), as this
+  /// database takes it after `DEFAULT`: as given here; in parentheses on
+  /// SQLite and MySQL when it needs them ([needsDefaultParentheses]).
+  String defaultExpression(String expression) => expression;
+
+  /// Whether [expression], a raw default, must be put in parentheses after
+  /// `DEFAULT` on SQLite, or on MySQL with [mysql]: neither takes an
+  /// expression there bare (MySQL from 8.0.13, which added expression
+  /// defaults). Not for a literal (a number, `'text'`, `X'00'`) or an
+  /// expression already in one pair of parentheses. On SQLite not for a
+  /// bare word either (`NULL`, `TRUE`, `CURRENT_DATE`) nor a double-quoted
+  /// string (`"draft"`, which a legacy schema reads back from `PRAGMA
+  /// table_info`). On MySQL the only bare words are `NULL`, `TRUE`, `FALSE`
+  /// and the current time, with a precision and `ON UPDATE`
+  /// (`CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)`, `NOW()`,
+  /// `LOCALTIME`, `LOCALTIMESTAMP`): `CURRENT_DATE` and `CURRENT_TIME` need
+  /// parentheses there. Everything else would be refused as a syntax
+  /// error, so the parentheses change no default that worked.
+  static bool needsDefaultParentheses(String expression, {bool mysql = false}) {
+    final text = expression.trim();
+    if (text.isEmpty || _wrapped(text) || _literalDefault.hasMatch(text)) {
+      return false;
+    }
+    if (mysql) {
+      return !_mysqlBareWord.hasMatch(text) &&
+          !_mysqlCurrentTime.hasMatch(text);
+    }
+    return !_sqliteBareWord.hasMatch(text);
+  }
+
+  static final RegExp _literalDefault = RegExp(
+    r'^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?'
+    r"|'(?:[^']|'')*'"
+    r"|[xXbB]'[0-9A-Fa-f]*')$",
+  );
+
+  static final RegExp _sqliteBareWord = RegExp(
+    r'^(?:[A-Za-z_][A-Za-z0-9_]*|"[^"]*")$',
+  );
+
+  static final RegExp _mysqlBareWord = RegExp(
+    r'^(?:null|true|false)$',
+    caseSensitive: false,
+  );
+
+  static final RegExp _mysqlCurrentTime = RegExp(
+    r'^(?:current_timestamp|now|localtime|localtimestamp)(?:\s*\(\s*\d*\s*\))?'
+    r'(?:\s+on\s+update\s+(?:current_timestamp|now|localtime|localtimestamp)'
+    r'(?:\s*\(\s*\d*\s*\))?)?$',
+    caseSensitive: false,
+  );
+
+  /// Whether [text] is one parenthesized expression: its first `(` closes
+  /// at its last character, quotes skipped.
+  static bool _wrapped(String text) {
+    if (!text.startsWith('(') || !text.endsWith(')')) {
+      return false;
+    }
+    var depth = 0;
+    String? quote;
+    for (var i = 0; i < text.length; i++) {
+      final char = text[i];
+      if (quote != null) {
+        if (char == quote) {
+          quote = null;
+        }
+        continue;
+      }
+      switch (char) {
+        case "'" || '"' || '`':
+          quote = char;
+        case '(':
+          depth++;
+        case ')':
+          depth--;
+          if (depth == 0 && i != text.length - 1) {
+            return false;
+          }
+      }
+    }
+    return depth == 0 && quote == null;
+  }
+
   /// The `DEFAULT` clause of [column], or an empty string without one.
   String defaultClause(ColumnDefinition column) {
     if (column.usesCurrent) {
       return ' DEFAULT CURRENT_TIMESTAMP';
     }
-    if (column.rawDefault != null) {
-      return ' DEFAULT ${column.rawDefault}';
+    if (column.rawDefaultFor(dialect) case final raw?) {
+      return ' DEFAULT ${defaultExpression(raw)}';
     }
     if (column.hasDefault) {
       return ' DEFAULT ${literal(column.defaultValue)}';

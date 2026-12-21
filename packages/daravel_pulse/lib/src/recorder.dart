@@ -1,7 +1,10 @@
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 
 /// What one isolate saw: request counts by minute, and slow requests, slow
@@ -12,8 +15,35 @@ import 'package:daravel/daravel.dart';
 final class PulseRecorder {
   /// A recorder keeping [maxGroups] groups per card.
   PulseRecorder({this.maxGroups = 50, String? worker})
-    : worker =
-          worker ?? Isolate.current.debugName ?? '${Isolate.current.hashCode}';
+    : worker = _fit(
+        worker ?? Isolate.current.debugName ?? '${Isolate.current.hashCode}',
+      ) {
+    instance = '${this.worker}#${_token()}';
+  }
+
+  /// The longest [worker]: longer names keep their start and a hash of
+  /// the whole, so that [instance] fits its 160-character column.
+  static const int maxWorkerLength = 150;
+
+  static String _fit(String name) {
+    if (name.length <= maxWorkerLength) {
+      return name;
+    }
+    // FNV-1a over the UTF-16 code units: two long names stay apart.
+    var hash = 0x811c9dc5;
+    for (final unit in name.codeUnits) {
+      hash = ((hash ^ unit) * 0x01000193) & 0xffffffff;
+    }
+    final tail = hash.toRadixString(16).padLeft(8, '0');
+    return '${name.substring(0, maxWorkerLength - tail.length - 1)}~$tail';
+  }
+
+  static final math.Random _random = math.Random.secure();
+
+  static String _token() =>
+      [for (var i = 0; i < 4; i++) _random.nextInt(256).toRadixString(16)]
+          .map((byte) => byte.padLeft(2, '0'))
+          .join();
 
   /// How long recorded data is kept.
   static const Duration retention = Duration(hours: 24);
@@ -37,6 +67,20 @@ final class PulseRecorder {
 
   /// This isolate's name (`daravel-worker-N` under a supervisor).
   final String worker;
+
+  /// This recorder among every one that writes to the same storage:
+  /// [worker] and a random token, so that two servers, or a server before
+  /// and after a restart, never write over each other.
+  late final String instance;
+
+  int _sequence = 0;
+
+  final Set<int> _changedMinutes = <int>{};
+  final Set<int> _changedBuckets = <int>{};
+
+  /// How many minutes and buckets are marked as changed, waiting for
+  /// [takeChanges].
+  int get pendingChanges => _changedMinutes.length + _changedBuckets.length;
 
   /// When recording started.
   final DateTime startedAt = Clock.now();
@@ -90,6 +134,7 @@ final class PulseRecorder {
       });
     }
     minute[3] += duration.inMicroseconds;
+    _changedMinutes.add(now.millisecondsSinceEpoch ~/ 60000);
     _recorded(now);
   }
 
@@ -106,7 +151,7 @@ final class PulseRecorder {
   }) {
     final now = Clock.now();
     final text = _clip(statement, 1000);
-    _group('storms', '$method $route|$text', now, duration, {
+    _group('storms', '$method $route|$statement', now, duration, {
       'method': method,
       'route': route,
       'sql': text,
@@ -154,7 +199,7 @@ final class PulseRecorder {
   void recordQuery(String sql, String connection, Duration duration) {
     final now = Clock.now();
     final text = sql.replaceAll(_whitespace, ' ').trim();
-    _group('queries', '$connection\u0000${_clip(text, 1000)}', now, duration, {
+    _group('queries', '$connection\u0000$text', now, duration, {
       'sql': _clip(text, 1000),
       'connection': connection,
     });
@@ -194,6 +239,43 @@ final class PulseRecorder {
     _recorded(now);
   }
 
+  /// What changed since the last call, for a [PulseStorage]: the report's
+  /// fields ([report]), [instance] and a `sequence` that grows with each
+  /// call (whatever the clock does), with only the minutes and the
+  /// buckets recorded into since then, each whole (the totals so far, so
+  /// that writing one again changes nothing).
+  Map<String, Object?> takeChanges() {
+    final all = report();
+    final minutes = Set.of(_changedMinutes);
+    final buckets = Set.of(_changedBuckets);
+    _changedMinutes.clear();
+    _changedBuckets.clear();
+    return {
+      ...all,
+      'instance': instance,
+      'sequence': ++_sequence,
+      'minutes': [
+        for (final row in all['minutes']! as List<Object?>)
+          if (minutes.contains((row! as List<Object?>).first)) row,
+      ],
+      'buckets': [
+        for (final bucket in all['buckets']! as List<Object?>)
+          if (buckets.contains((bucket! as Map<String, Object?>)['at'])) bucket,
+      ],
+    };
+  }
+
+  /// Marks what [changes] ([takeChanges]) held as changed again, after a
+  /// write of it failed: the next [takeChanges] has it.
+  void giveBack(Map<String, Object?> changes) {
+    for (final row in changes['minutes']! as List<Object?>) {
+      _changedMinutes.add((row! as List<Object?>).first! as int);
+    }
+    for (final bucket in changes['buckets']! as List<Object?>) {
+      _changedBuckets.add((bucket! as Map<String, Object?>)['at']! as int);
+    }
+  }
+
   /// What this isolate recorded, as sendable data for
   /// [PulseSnapshot.build] (and the coordinator, under a supervisor).
   Map<String, Object?> report() {
@@ -228,15 +310,20 @@ final class PulseRecorder {
   ) {
     final ms = now.millisecondsSinceEpoch;
     final start = ms - ms % bucket.inMilliseconds;
+    _changedBuckets.add(start);
     final groups = _buckets
         .putIfAbsent(start, () => {})
         .putIfAbsent(kind, () => {});
-    var group = groups[key];
+    // A digest of the whole key: the shown texts are cut, the key never
+    // is, so two groups alike in their first characters stay apart, and
+    // one cut to fit a storage stays one.
+    final digest = sha256.convert(utf8.encode(key)).toString();
+    var group = groups[digest];
     if (group == null) {
       if (groups.length >= maxGroups) {
         return null;
       }
-      group = groups[key] = _Group(key);
+      group = groups[digest] = _Group(digest);
     }
     return group..add(ms, duration, details);
   }
@@ -255,6 +342,12 @@ final class PulseRecorder {
         _buckets.firstKey()! + bucket.inMilliseconds <= oldest) {
       _buckets.remove(_buckets.firstKey());
     }
+    // The marks go with what they mark: without a storage nothing takes
+    // them.
+    _changedMinutes.removeWhere((minute) => minute * 60000 < oldest);
+    _changedBuckets.removeWhere(
+      (start) => start + bucket.inMilliseconds <= oldest,
+    );
   }
 
   static String _clip(String text, int max) =>
@@ -344,12 +437,15 @@ abstract final class PulseSnapshot {
   };
 
   /// Merges [reports] over [window] ending at [now]: totals, a 60-point
-  /// series, the top [limit] groups of each kind, and the workers.
+  /// series, the top [limit] groups of each kind, and the workers. With
+  /// [liveSince], the workers and the memory are those of the reports
+  /// made since (the servers running); what the others recorded counts.
   static Map<String, Object?> build(
     Iterable<Map<String, Object?>> reports, {
     required Duration window,
     required DateTime now,
     int limit = 10,
+    DateTime? liveSince,
   }) {
     final end = now.millisecondsSinceEpoch;
     final from = end - window.inMilliseconds;
@@ -365,15 +461,21 @@ abstract final class PulseSnapshot {
     final workers = <Map<String, Object?>>[];
     int? memory;
     for (final report in reports) {
-      workers.add({
-        'name': report['worker'],
-        'started_at': report['started_at'],
-        'requests_total': report['requests_total'],
-        'in_flight': report['in_flight'],
-        'reported_at': report['reported_at'],
-      });
-      // One process: every isolate reports the same resident memory.
-      memory ??= report['memory_bytes'] as int?;
+      final live =
+          liveSince == null ||
+          ((report['reported_at'] as int?) ?? 0) >=
+              liveSince.millisecondsSinceEpoch;
+      if (live) {
+        workers.add({
+          'name': report['worker'],
+          'started_at': report['started_at'],
+          'requests_total': report['requests_total'],
+          'in_flight': report['in_flight'],
+          'reported_at': report['reported_at'],
+        });
+        // One process: every isolate reports the same resident memory.
+        memory ??= report['memory_bytes'] as int?;
+      }
       for (final row in report['minutes']! as List<Object?>) {
         final minute = (row! as List<Object?>).cast<int>();
         final at = minute[0] * 60000;
