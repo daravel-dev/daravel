@@ -1717,22 +1717,44 @@ final class ModelQuery<T extends Model> {
     return model;
   }
 
-  /// Bulk update (adds `updated_at`).
-  Future<int> update(Map<String, Object?> values) => prepared().update({
-    ...values,
-    if (definition.timestamps && !values.containsKey(definition.updatedAt))
-      definition.updatedAt: _stamp(definition.updatedAt),
-  });
+  /// Runs the definition's [ModelDefinition.bulkWriteGuards] for a bulk
+  /// write of [kind] with [values]; one that throws stops the write.
+  Future<void> _guard(BulkWriteKind kind, Map<String, Object?> values) async {
+    final guards = definition.bulkWriteGuards;
+    if (guards.isEmpty) {
+      return;
+    }
+    final write = BulkWrite<Model>(kind, values, this);
+    for (final guard in guards) {
+      await guard(write);
+    }
+  }
 
-  /// Bulk delete (soft delete when configured).
-  Future<int> delete() {
+  /// Bulk update (adds `updated_at`). The definition's
+  /// [ModelDefinition.bulkWriteGuards] see the values first.
+  Future<int> update(Map<String, Object?> values) async {
+    final written = {
+      ...values,
+      if (definition.timestamps && !values.containsKey(definition.updatedAt))
+        definition.updatedAt: _stamp(definition.updatedAt),
+    };
+    await _guard(BulkWriteKind.update, written);
+    return prepared().update(written);
+  }
+
+  /// Bulk delete (soft delete when configured), after the definition's
+  /// [ModelDefinition.bulkWriteGuards].
+  Future<int> delete() async {
     if (definition.softDeletes) {
-      return prepared().update({
+      final written = {
         definition.deletedAt: _stamp(definition.deletedAt),
         if (definition.timestamps)
           definition.updatedAt: _stamp(definition.updatedAt),
-      });
+      };
+      await _guard(BulkWriteKind.delete, written);
+      return prepared().update(written);
     }
+    await _guard(BulkWriteKind.delete, const {});
     return prepared().delete();
   }
 
@@ -1740,27 +1762,42 @@ final class ModelQuery<T extends Model> {
   /// [onlyTrashed] only those, after [withoutTrashed] only the others, as
   /// in Laravel. The global scopes still apply (Laravel's builder
   /// `forceDelete` leaves them out). The query itself is left as it is.
-  Future<int> forceDelete() =>
-      ModelQuery<T>._copyOf(this).withTrashed().prepared().delete();
+  Future<int> forceDelete() async {
+    await _guard(BulkWriteKind.forceDelete, const {});
+    return ModelQuery<T>._copyOf(this).withTrashed().prepared().delete();
+  }
 
   /// Restores the matching soft deleted models: only rows that are soft
   /// deleted are written, whatever [withTrashed] or [withoutGlobalScopes]
   /// say (Laravel's `restore` writes every matching row). The query itself
   /// is left as it is.
-  Future<int> restore() =>
-      ModelQuery<T>._copyOf(this).onlyTrashed().prepared().update({
-        definition.deletedAt: null,
-        if (definition.timestamps)
-          definition.updatedAt: _stamp(definition.updatedAt),
-      });
+  Future<int> restore() async {
+    final written = {
+      definition.deletedAt: null,
+      if (definition.timestamps)
+        definition.updatedAt: _stamp(definition.updatedAt),
+    };
+    await _guard(BulkWriteKind.restore, written);
+    return ModelQuery<T>._copyOf(this).onlyTrashed().prepared().update(written);
+  }
 
-  /// Adds [amount] to [column] of the matching rows.
-  Future<int> increment(Object column, [num amount = 1]) =>
-      prepared().increment(column, amount);
+  /// Adds [amount] to [column] of the matching rows, after the definition's
+  /// [ModelDefinition.bulkWriteGuards].
+  Future<int> increment(Object column, [num amount = 1]) async {
+    await _guard(BulkWriteKind.increment, {
+      QueryBuilder.columnName(column, 'column'): amount,
+    });
+    return prepared().increment(column, amount);
+  }
 
-  /// Subtracts [amount] from [column] of the matching rows.
-  Future<int> decrement(Object column, [num amount = 1]) =>
-      prepared().decrement(column, amount);
+  /// Subtracts [amount] from [column] of the matching rows, after the
+  /// definition's [ModelDefinition.bulkWriteGuards].
+  Future<int> decrement(Object column, [num amount = 1]) async {
+    await _guard(BulkWriteKind.decrement, {
+      QueryBuilder.columnName(column, 'column'): amount,
+    });
+    return prepared().decrement(column, amount);
+  }
 
   ModelQuery<T> _copy() {
     final copy = ModelQuery<T>(definition, db: _db)

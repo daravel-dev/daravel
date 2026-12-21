@@ -731,9 +731,34 @@ enum _Header { transferEncoding, contentLength, connection, other }
 /// [RequestFraming]; everything else is the socket's.
 final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   /// [inner], read through [RequestFraming].
-  RequestFramingSocket(this._inner);
+  RequestFramingSocket(this._inner) : _peer = _peerOf(_inner);
 
   final Socket _inner;
+
+  /// The peer's address and port and the local port, read once as the
+  /// connection is accepted: `dart:io` asks the socket for all three each
+  /// time a request reads its connection info, and has none once the
+  /// socket is gone. Null when the socket could not tell them then either;
+  /// it is asked again.
+  final ({InternetAddress address, int port, int local})? _peer;
+
+  static ({InternetAddress address, int port, int local})? _peerOf(
+    Socket socket,
+  ) {
+    try {
+      return (
+        address: socket.remoteAddress,
+        port: socket.remotePort,
+        // Kept by the socket once read: no system call after the first.
+        local: socket.port,
+      );
+    } on SocketException {
+      return null;
+    } on OSError {
+      return null;
+    }
+  }
+
   final RequestFraming _framing = RequestFraming();
 
   @override
@@ -806,16 +831,16 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   void writeln([Object? object = '']) => _inner.writeln(object);
 
   @override
-  int get port => _inner.port;
+  int get port => _peer?.local ?? _inner.port;
 
   @override
-  int get remotePort => _inner.remotePort;
+  int get remotePort => _peer?.port ?? _inner.remotePort;
 
   @override
   InternetAddress get address => _inner.address;
 
   @override
-  InternetAddress get remoteAddress => _inner.remoteAddress;
+  InternetAddress get remoteAddress => _peer?.address ?? _inner.remoteAddress;
 
   @override
   bool setOption(SocketOption option, bool enabled) =>

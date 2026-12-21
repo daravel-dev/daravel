@@ -143,7 +143,11 @@ final class MakeModelCommand extends MakeCommand {
         path: args['path'] as String?,
       );
     } on ArgumentError catch (error) {
-      usageException('--path: ${error.message}');
+      // A --path that is not a models folder is the option's; a class
+      // another model file declares is the name's (#925).
+      usageException(
+        error.name == 'path' ? '--path: ${error.message}' : '${error.message}',
+      );
     }
     if (all || args['migration'] as bool) {
       final table =
