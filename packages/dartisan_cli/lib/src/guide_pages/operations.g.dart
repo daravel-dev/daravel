@@ -486,7 +486,9 @@ diagnose itself and prints what it finds with what to do, one check per
 line, as `doctor` does. It exits with 1 when a check fails. Each answer covers:
 
 - memory: the process's RSS, against its memory limit (cgroup v2);
-- readiness: each check of `/up/ready`, its error included;
+- readiness: each check of `/up/ready`, its error included. For each error
+  in the answer, the server takes the first line, redacts URLs and DSNs,
+  then limits the result to 300 characters including the ellipsis;
 - the default database connection: a `SELECT 1`, the time it waited for a
   pooled connection and the pool size;
 - queues: the jobs waiting on the default queue of the default connection,
@@ -548,8 +550,10 @@ non-ASCII character is refused before anything is sent, and never
 printed. Prefer `DOCTOR_LIVE_TOKEN` in the
 environment to `--token`, which other users of the machine can see in the
 process list. The command refuses a `--url` that is not on this machine,
-and `localhost` unless every address it resolves to is a loopback one,
-and follows no redirect, so the token is never sent elsewhere. In a container, run it
+and `localhost` unless every address it resolves to is a loopback one.
+It then connects to those addresses, over https too, without looking the
+name up again. It follows no redirect, so the token is never sent
+elsewhere, and prints a URL without its user info or query. In a container, run it
 inside: `docker compose exec app bin/dartisan doctor --live`.
 
 ## Graceful shutdown

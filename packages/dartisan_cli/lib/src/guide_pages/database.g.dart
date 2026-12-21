@@ -452,6 +452,134 @@ connection inside `DB.transaction(...)` do not join it, so they commit even
 when it rolls back. `DB.transaction(..., connection: 'legacy')` starts a
 transaction of its own on that connection.
 
+### Comparing the migrations with a database
+
+`dartisan schema:diff` runs the application's migrations in an empty
+scratch database and compares the result with a live one, table by table
+and column by column. It reports:
+
+- tables and columns that the migrations create and the database lacks,
+  or the other way around;
+- per column, differences in type, nullability, default (an expression
+  against a literal included), generation and auto increment. The SQL
+  keywords of a default (`CURRENT_TIMESTAMP`, `NULL`) match in any case;
+  a literal string is compared as the database stores it, so `'true'`
+  and `'TRUE'` differ.
+
+It exits 0 when the database matches, 1 on any difference, and 2 when it
+could not run (an application that does not boot, a connection that
+fails, a migration that throws, a refused scratch database, a temporary
+database it could not drop, a PostgreSQL role that sees only some
+columns of a table it compares, since `information_schema` lists only
+the columns granted: grant it `SELECT` on the whole table), so a CI step
+can gate a cutover to a database that Laravel built:
+
+```bash
+dart run bin/dartisan.dart schema:diff --connection=mysql://app:secret@db.internal:3306/laravel
+dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
+```
+
+```
++-------+---------------+--------------------------+------------+-------------------------------+
+| Table | Column        | Difference               | Migrations | Database                      |
++-------+---------------+--------------------------+------------+-------------------------------+
+| users | ts_created_at | default                  | NULL       | unix_timestamp() (expression) |
+| users | legacy_flag   | column not in migrations |            | tinyint(1)                    |
++-------+---------------+--------------------------+------------+-------------------------------+
+2 difference(s).
+```
+
+- **`--connection`** is the database compared, by connection name or URL.
+  It defaults to the default connection. The command only reads it. A
+  SQLite file is opened read-only, so SQLite never writes to the database
+  file (a read-only connection neither rolls back a journal nor
+  checkpoints the write-ahead log; on a database in WAL mode it may make
+  or update the `-wal` and `-shm` files through which its readers
+  coordinate). SQLite's online backup copies its pages within one read
+  transaction, a consistent snapshot under SQLite's own locks, the
+  write-ahead log and a linked file included, into a temporary directory
+  that only its owner reads. A page copy needs none of the application's
+  collations or functions. The
+  command reads the snapshot and removes it at the end, also on Ctrl-C or
+  `SIGTERM`; when it cannot be removed, the command exits 2 and names the
+  directory. A database that stays locked by a writer for more than 5
+  seconds, or that a read-only connection cannot read (a journal left by
+  a crashed process), exits 2, as does a snapshot that fails (a full
+  disk). A file that does not exist is refused (exit 2), not made. The application boots first, as for every `dartisan`
+  command, so what its providers do at boot (a query on the default
+  connection) has happened before the command starts; the promise covers
+  what `schema:diff` does.
+- **`--scratch`** is where the migrations run, by connection name or URL.
+  It must have no table: the command refuses one that has any, or that is
+  the database compared (by host and name, and then by what the servers
+  say they are, so that two host names of one server do not pass), or
+  that is SQLite in memory (`:memory:`, where
+  each connection has a database of its own). A SQLite scratch database
+  is a new file the command makes, and removes at the end: a path where
+  something exists (a file, a link, a `-wal`, `-journal` or `-shm` file)
+  is refused, and the file is created only where nothing is, so that it
+  cannot be the database compared under another name. Its directory is
+  resolved before the file is made, and the command uses and removes
+  that file by the path it resolved to, also when a link on the way to
+  it changes during the run; a file it cannot remove is named, and the
+  command exits 2. On MySQL and
+  MariaDB the database a connection is in is compared to its name as the
+  server compares names (`lower_case_table_names`). It runs the
+  migrations there and drops every table again afterwards, also when a
+  migration throws. On PostgreSQL, MySQL and MariaDB, the connection is
+  checked to be in its own database (`current_database()`, `DATABASE()`)
+  before the check that it is empty, before the migrations and before it
+  is emptied; one that is in another database (an `init_commands`
+  `USE`) is refused. What the servers say they are is read on both
+  sides, level by level, each with the database's name: on PostgreSQL
+  `system_identifier` (from `pg_control_system()`) and the server's start
+  time; on MySQL `@@server_uuid` and `@@hostname` with `@@port` (the
+  server's port, not the connection's; MariaDB has no `@@server_uuid`).
+  Agreeing at any level both sides read means the same database. A level
+  a server refuses for want of a right or a name is skipped; when the two
+  sides share no level, the command refuses too (exit 2) and names what
+  it could not read.
+- **The migrations run in an application of their own**, booted with the
+  scratch database as its only connection. A migration that writes
+  through `DB`, pushes a job on the `database` queue or fires an event
+  whose listener writes, writes into the scratch database, never into the
+  database compared. A migration that names another connection
+  (`DB.connection('mysql')`) fails, and the command exits 2.
+- **Without `--scratch`**, the migrations run in a temporary database on
+  the compared database's server: `<database>_schema_diff_<suffix>`,
+  dropped at the end, also on Ctrl-C or `SIGTERM` (the command then
+  exits 130 or 143). For SQLite it is a temporary file. Its connection
+  has the options of the compared database's connection, except
+  `init_commands`, whose `USE` would lead it back there, and on
+  PostgreSQL a `search_path` of `public`, where its tables are. That needs the
+  right to create a database. Without it, pass an empty one with
+  `--scratch`. On PostgreSQL the sessions still open on it are ended
+  first, so the drop does not wait for them. A temporary database that
+  could not be dropped (a user with the right to create but not to drop)
+  is named, and the command exits 2, whatever the comparison found.
+- **The scratch database must be the same kind as the one compared.**
+  Both are PostgreSQL, both MySQL, or both MariaDB: column types differ
+  between them on their own. A scratch database of another driver is
+  refused before any connection. MySQL and MariaDB are told apart by what
+  the server reports (`VERSION()`), not by the URL: a `mysql://` and a
+  `mariadb://` URL to one MariaDB are the same kind.
+- **`APP_ENV=production` needs `--force`**, as `migrate:fresh` and
+  `db:transfer` do, since the command creates and drops a database. Pass
+  it for a CI check against a production-like server.
+- **`--tables`** limits the comparison, repeated per table. The
+  `migrations` ledger is never compared.
+- **On SQLite, types compare without case**: a table Laravel built says
+  `varchar`, the same one built by Daravel `VARCHAR`. So do the keywords
+  of a default (`current_timestamp` and `CURRENT_TIMESTAMP`); a quoted
+  string keeps its case. A default is compared as its value and whether
+  it is an expression, not as the text shown.
+
+The type is compared as `Schema.getColumns` reports it. On PostgreSQL
+that is `information_schema`'s `data_type`, without a length:
+`varchar(100)` and `varchar(255)` both read `character varying`. Indexes
+and foreign keys are not compared. With `APP_ENV=production`, `mcp:serve`
+does not open the command (it creates a database); run it in a terminal.
+
 ### Copying data between databases
 
 `dartisan db:transfer` copies an application's data to another database,
@@ -487,8 +615,15 @@ databases.
   name is a plain one, a note says it was not copied. A generated column
   of the source is read like any other, so its values reach a plain column
   of the target.
-- **Ids.** Rows keep their primary keys. PostgreSQL sequences continue after
-  the highest copied id, so the next insert does not collide.
+- **Ids.** Rows keep their primary keys. PostgreSQL sequences (of
+  `serial` and identity columns) continue after the highest copied id, so
+  the next insert does not collide; on an empty table at the sequence's
+  own start (`START WITH 1000`), and a descending sequence below the
+  lowest id. Ids before the sequence's range (an explicit id below its
+  `MINVALUE`) leave it at its start too. The sequences move with
+  `ALTER SEQUENCE ... RESTART`, which a failed transfer rolls back with
+  the rows. Copied ids that reach the end of a sequence (its `MAXVALUE`)
+  leave it no next id: the transfer stops and changes nothing.
 - **Safety.** A target table that already has rows stops the transfer
   unless `--truncate` replaces them. With `APP_ENV=production` it needs
   `--force`. Rows are read in chunks of `--chunk` (500), paged by
@@ -736,18 +871,31 @@ is rebuilt for a change keeps an expression default in parentheses too.
 `PRAGMA table_info` reports the default without them, and before this
 release the rebuilt table failed to create.
 
-To check that a migration matches a live table, compare what
-`Schema.getColumns` reports for each (below): `defaultValue` is the default
-as each database writes it back, for example `unix_timestamp()` on
-MariaDB, `extract(epoch from now())::integer` on PostgreSQL, and the
-expression without its outer parentheses on SQLite.
+To check that the migrations match a live database, run `dartisan
+schema:diff` ([Comparing the migrations with a
+database](#comparing-the-migrations-with-a-database)). It compares what
+`Schema.getColumns` reports (below). `defaultValue` is the default as each
+database writes it back, for example `unix_timestamp()` on MariaDB,
+`extract(epoch from now())::integer` on PostgreSQL, and the expression
+without its outer parentheses on SQLite. `defaultIsExpression` tells such
+an expression from a literal default.
 
 ### Reading the schema
 
 `Schema.hasTable`, `Schema.hasColumn` and `Schema.getColumns` (and
 `hasColumns` on a `SchemaBuilder`) read a table as the database reports
 it. `getColumns` gives one `ColumnInfo` per column: `name`, `type`,
-`nullable`, `defaultValue`, `autoIncrement`, `primary` and `generation`.
+`nullable`, `defaultValue`, `defaultIsExpression`, `autoIncrement`,
+`primary` and `generation`.
+
+`defaultIsExpression` is true for a default the database evaluates for each
+row (`unix_timestamp()`, `CURRENT_TIMESTAMP`, `nextval(...)`), as
+`defaultRaw` writes one. It is false for a literal (`'draft'`, `0`,
+`NULL`), as `defaultTo` writes one, and for no default. MySQL marks an
+expression `DEFAULT_GENERATED` in `information_schema.columns`. MariaDB,
+PostgreSQL and SQLite quote a literal string, where an expression stays
+bare. A `mysql` connection to a MariaDB server reads it as MariaDB's.
+
 `generation` is the `generation` key of Laravel's `Schema::getColumns()`.
 For a generated column it is a `ColumnGeneration` with its `type`
 (`ColumnGenerationType.virtual` or `ColumnGenerationType.stored`) and its
@@ -1250,6 +1398,20 @@ A path holds plain keys and indexes (`items[0]->id`); anything else is an error,
 as an invalid column is. An update keeps the other keys and the JSON type of the
 value, also on a `NULL` column. A nested path needs its parent on PostgreSQL and
 MySQL, as in Laravel; SQLite creates it.
+
+A whole column takes a `Map` as JSON on every driver, in `insert`, `update`,
+`upsert` and bindings, so the same line stores the same thing on SQLite in
+tests and on MySQL in production:
+
+```dart
+await DB.table('widgets').insert({'name': 'a', 'meta': {'k': 1}});
+```
+
+A `List` is a JSON array on SQLite, MySQL and MariaDB. PostgreSQL has array
+columns, so a `List` there is an array: give a JSON column `jsonEncode(list)`
+or a model with `Cast.json`. Bytes go in as a `Uint8List` on every driver.
+Laravel's builder binds neither (PDO takes no arrays), so Laravel code passes
+`json_encode(...)` or uses a cast; both store the same here.
 
 ## Binary columns
 

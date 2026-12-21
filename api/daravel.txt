@@ -392,6 +392,7 @@ ctor ColumnGeneration.new(expression:) optional String?
 ctor ColumnGeneration.new(type:) required ColumnGenerationType
 ctor ColumnInfo.new const generative
 ctor ColumnInfo.new(autoIncrement:) optional bool = false
+ctor ColumnInfo.new(defaultIsExpression:) optional bool = false
 ctor ColumnInfo.new(defaultValue:) optional String?
 ctor ColumnInfo.new(generation:) optional ColumnGeneration?
 ctor ColumnInfo.new(name:) required String
@@ -709,6 +710,9 @@ ctor Element.new(classes:) optional String?
 ctor Element.new(id:) optional String?
 ctor EmailRule.new const generative
 ctor EmailRule.new(modes:) optional Set<String> = const <String>{}
+ctor EmbeddedQueueWorkers.new generative
+ctor EmbeddedQueueWorkers.new(0) required Iterable<String>
+ctor EmbeddedQueueWorkers.new(processes:) optional int = 1
 ctor EmbeddedWorkers.new generative
 ctor EmbeddedWorkers.new(0) required Application Function()
 ctor EmbeddedWorkers.new(commandRunner:) optional Future<int> Function(String, List<String>)?
@@ -717,6 +721,7 @@ ctor EmbeddedWorkers.new(crashDelay:) optional Duration Function(int) = defaultC
 ctor EmbeddedWorkers.new(custom:) optional List<String> = const <String>[]
 ctor EmbeddedWorkers.new(environment:) optional Map<String, String> = const <String, String>{}
 ctor EmbeddedWorkers.new(logger:) required Logger
+ctor EmbeddedWorkers.new(queueWorkers:) optional List<EmbeddedQueueWorkers> = const <EmbeddedQueueWorkers>[]
 ctor EmbeddedWorkers.new(roles:) required List<EmbeddedRole>
 ctor EmptyBody.new const generative
 ctor EncodingRule.new const generative
@@ -758,6 +763,17 @@ ctor Envelope.new(to:) optional List<MailAddress> = const []
 ctor EnvironmentEncrypter.new generative
 ctor EnvironmentEncrypter.new(0) required String
 ctor EnvironmentEncrypter.new(cipher:) optional EncryptionCipher = .aes256cbc
+ctor Es256JwtKey.fromJwk factory
+ctor Es256JwtKey.fromJwk(0) required Map<String, Object?>
+ctor Es256JwtKey.fromJwk(kid:) optional String?
+ctor Es256JwtKey.fromPem factory
+ctor Es256JwtKey.fromPem(kid:) optional String?
+ctor Es256JwtKey.fromPem(privateKey:) optional String?
+ctor Es256JwtKey.fromPem(publicKey:) optional String?
+ctor Es256JwtKey.new factory
+ctor Es256JwtKey.new(kid:) optional String?
+ctor Es256JwtKey.new(privateKey:) optional List<int>?
+ctor Es256JwtKey.new(publicKey:) required List<int>
 ctor Event.new generative
 ctor EventDispatcher.new generative
 ctor EventFake.new generative
@@ -2158,6 +2174,7 @@ ctor ServeOptions.fromEnv factory
 ctor ServeOptions.fromEnv(0) required Env
 ctor ServeOptions.fromEnv(concurrency:) optional HandlerConcurrency?
 ctor ServeOptions.fromEnv(embedQueue:) optional bool?
+ctor ServeOptions.fromEnv(embedQueueWorkers:) optional List<EmbeddedQueueWorkers>?
 ctor ServeOptions.fromEnv(embedScheduler:) optional bool?
 ctor ServeOptions.fromEnv(embedWorkers:) optional List<String>?
 ctor ServeOptions.fromEnv(handleSignals:) optional bool = true
@@ -2172,6 +2189,7 @@ ctor ServeOptions.new(accessLog:) optional bool = true
 ctor ServeOptions.new(concurrency:) optional HandlerConcurrency?
 ctor ServeOptions.new(drainGrace:) optional Duration = const Duration(milliseconds: 250)
 ctor ServeOptions.new(embedQueue:) optional bool = false
+ctor ServeOptions.new(embedQueueWorkers:) optional List<EmbeddedQueueWorkers> = const <EmbeddedQueueWorkers>[]
 ctor ServeOptions.new(embedScheduler:) optional bool = false
 ctor ServeOptions.new(embedWorkers:) optional List<String> = const <String>[]
 ctor ServeOptions.new(handleSignals:) optional bool = true
@@ -2319,6 +2337,9 @@ ctor SseEvent.new(0) required Object?
 ctor SseEvent.new(event:) optional String? = 'update'
 ctor SseEvent.new(id:) optional String?
 ctor SseEvent.new(retry:) optional Duration?
+ctor SseStateChannel.new generative
+ctor SseStateChannel.new(changeKey:) optional Object? Function(SseEvent)?
+ctor SseStateChannel.new(throttle:) optional Map<String, Duration> = const <String, Duration>{}
 ctor StartsWithRule.new const generative
 ctor StartsWithRule.new(0) required List<String>
 ctor StatefulGuard.new generative
@@ -2641,6 +2662,7 @@ lib auth.dart EncryptException
 lib auth.dart Encrypter
 lib auth.dart EncryptionCipher
 lib auth.dart EnvironmentEncrypter
+lib auth.dart Es256JwtKey
 lib auth.dart Gate
 lib auth.dart GateAfterHook
 lib auth.dart GateBeforeHook
@@ -2937,6 +2959,7 @@ lib daravel.dart DrainSignal
 lib daravel.dart Ed25519JwtKey
 lib daravel.dart EmailRule
 lib daravel.dart EmbeddedControl
+lib daravel.dart EmbeddedQueueWorkers
 lib daravel.dart EmbeddedRole
 lib daravel.dart EmbeddedWorkerEntry
 lib daravel.dart EmbeddedWorkers
@@ -2954,6 +2977,7 @@ lib daravel.dart EnvDecrypter
 lib daravel.dart EnvException
 lib daravel.dart Envelope
 lib daravel.dart EnvironmentEncrypter
+lib daravel.dart Es256JwtKey
 lib daravel.dart Event
 lib daravel.dart EventDispatcher
 lib daravel.dart EventFake
@@ -3411,6 +3435,7 @@ lib daravel.dart SqliteSchemaGrammar
 lib daravel.dart SqliteTableRebuilder
 lib daravel.dart SqliteVersion
 lib daravel.dart SseEvent
+lib daravel.dart SseStateChannel
 lib daravel.dart StartsWithRule
 lib daravel.dart StateScope
 lib daravel.dart StatefulGuard
@@ -3983,6 +4008,7 @@ lib http.dart CorsMiddleware
 lib http.dart Csp
 lib http.dart DiskResponses
 lib http.dart DomainPattern
+lib http.dart EmbeddedQueueWorkers
 lib http.dart EmptyBody
 lib http.dart ExceptionHandler
 lib http.dart ExceptionRenderer
@@ -4071,6 +4097,7 @@ lib http.dart ShadowParityDrift
 lib http.dart ShadowParityRunner
 lib http.dart SlowClients
 lib http.dart SseEvent
+lib http.dart SseStateChannel
 lib http.dart StaticAssets
 lib http.dart StaticFile
 lib http.dart StaticFiles
@@ -5814,6 +5841,7 @@ member ColumnGeneration.type field final ColumnGenerationType
 member ColumnGenerationType.stored value
 member ColumnGenerationType.virtual value
 member ColumnInfo.autoIncrement field final bool
+member ColumnInfo.defaultIsExpression field final bool
 member ColumnInfo.defaultValue field final String?
 member ColumnInfo.generation field final ColumnGeneration?
 member ColumnInfo.name field final String
@@ -7134,6 +7162,13 @@ member EmailRule.schemaHint getter -> Map<String, Object?>
 member EmbeddedControl.coordinator field final SendPort?
 member EmbeddedControl.messages field final Stream<Object?>
 member EmbeddedControl.stopping getter -> Future<Duration>
+member EmbeddedQueueWorkers.maxProcesses field static const int
+member EmbeddedQueueWorkers.parse static method -> List<EmbeddedQueueWorkers>
+member EmbeddedQueueWorkers.parse(0) required String
+member EmbeddedQueueWorkers.processes field final int
+member EmbeddedQueueWorkers.queues field final List<String>
+member EmbeddedQueueWorkers.toString method -> String
+member EmbeddedQueueWorkers.variable field static const String
 member EmbeddedRole.queue value
 member EmbeddedRole.scheduler value
 member EmbeddedWorkers.commandRunner field var Future<int> Function(String, List<String>)?
@@ -7146,6 +7181,7 @@ member EmbeddedWorkers.environment field final Map<String, String>
 member EmbeddedWorkers.factory field final Application Function()
 member EmbeddedWorkers.logger field final Logger
 member EmbeddedWorkers.maxCrashesPerMinute field static const int
+member EmbeddedWorkers.queueWorkers field final List<EmbeddedQueueWorkers>
 member EmbeddedWorkers.roles field final List<EmbeddedRole>
 member EmbeddedWorkers.send method -> Future<void>
 member EmbeddedWorkers.send(0) required String
@@ -7261,6 +7297,9 @@ member EnvironmentEncrypter.encrypt(readable:) optional bool = false
 member EnvironmentEncrypter.keyVariables field static const List<String>
 member EnvironmentEncrypter.parseKey static method -> List<int>
 member EnvironmentEncrypter.parseKey(0) required String
+member Es256JwtKey.algorithm getter -> JwtAlgorithm
+member Es256JwtKey.canSign getter -> bool
+member Es256JwtKey.publicKey getter -> Uint8List
 member Event.dispatch static method <E extends Object> -> Future<void>
 member Event.dispatch(0) required E
 member Event.dispatchAfterCommit static method <E extends Object> -> Future<void>
@@ -8445,6 +8484,7 @@ member JsonWhere.not field final bool
 member JsonWhere.operator field final String
 member JsonWhere.value field final Object?
 member JwtAlgorithm.eddsa value
+member JwtAlgorithm.es256 value
 member JwtAlgorithm.header field final String
 member JwtAlgorithm.hs256 value
 member JwtAlgorithm.parse static method -> JwtAlgorithm
@@ -14155,6 +14195,8 @@ member SchemaGrammar.generatedClause method -> String
 member SchemaGrammar.generatedClause(0) required ColumnDefinition
 member SchemaGrammar.generatedClause(1) required ColumnGeneration
 member SchemaGrammar.inlineUnique getter -> bool
+member SchemaGrammar.isLiteralDefault static method -> bool
+member SchemaGrammar.isLiteralDefault(0) required String
 member SchemaGrammar.literal method -> String
 member SchemaGrammar.literal(0) required Object?
 member SchemaGrammar.needsDefaultParentheses static method -> bool
@@ -14271,9 +14313,11 @@ member ServeOptions.defaultMaxHeaders field static const int
 member ServeOptions.defaultMaxQueueDelay field static const Duration
 member ServeOptions.drainGrace field final Duration
 member ServeOptions.embedQueue field final bool
+member ServeOptions.embedQueueWorkers field final List<EmbeddedQueueWorkers>
 member ServeOptions.embedScheduler field final bool
 member ServeOptions.embedWorkers field final List<String>
 member ServeOptions.embeddedIsolates getter -> int
+member ServeOptions.embeddedQueueIsolates getter -> int
 member ServeOptions.handleSignals field final bool
 member ServeOptions.host field final String
 member ServeOptions.idleTimeout field final Duration
@@ -14610,6 +14654,12 @@ member SseEvent.encode method -> String
 member SseEvent.event field final String?
 member SseEvent.id field final String?
 member SseEvent.retry field final Duration?
+member SseStateChannel.close method -> Future<void>
+member SseStateChannel.publish method -> void
+member SseStateChannel.publish(0) required Iterable<SseEvent>
+member SseStateChannel.snapshot getter -> List<SseEvent>
+member SseStateChannel.subscribe method -> Stream<SseEvent>
+member SseStateChannel.subscribers getter -> int
 member StartsWithRule.name getter -> String
 member StartsWithRule.parameters getter -> Map<String, Object?>
 member StartsWithRule.passes method -> String?
@@ -16333,6 +16383,7 @@ type Ed25519JwtKey final class extends JwtKey
 type Element final class extends HtmlNode
 type EmailRule final class extends Rule
 type EmbeddedControl final class
+type EmbeddedQueueWorkers final class
 type EmbeddedRole enum
 type EmbeddedWorkerEntry typedef Future<int> Function(Application, EmbeddedControl)
 type EmbeddedWorkers final class
@@ -16350,6 +16401,7 @@ type EnvDecrypter typedef Future<String> Function(String, String)
 type EnvException final class extends DaravelException
 type Envelope final class
 type EnvironmentEncrypter final class
+type Es256JwtKey final class extends JwtKey
 type Event abstract final class
 type EventDispatcher final class
 type EventFake final class
@@ -16819,6 +16871,7 @@ type SqliteSchemaGrammar final class extends SchemaGrammar
 type SqliteTableRebuilder final class
 type SqliteVersion final class
 type SseEvent final class
+type SseStateChannel final class
 type StartsWithRule final class extends Rule
 type StateScope enum
 type StatefulGuard <T extends Authenticatable> abstract interface class implements Guard<T>

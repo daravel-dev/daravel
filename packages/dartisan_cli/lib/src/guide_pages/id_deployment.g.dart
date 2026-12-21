@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:f12a37636c8d -->
+    r'''<!-- source: deployment.md sha256:696b1e1348bd -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -1158,7 +1158,7 @@ menolaknya, seperti dengan `APP_ISOLATES` di atas 1). Untuk beberapa instance,
 pertahankan satu scheduler tertanam (atau jalankan `schedule:work`
 terpisah) dan skalakan queue worker secara terpisah.
 
-Queue worker tertanam adalah satu worker: ia menjalankan satu job pada satu
+Secara default queue worker tertanam adalah satu worker: ia menjalankan satu job pada satu
 waktu, dari queue yang disebut `SERVER_EMBED_QUEUES`
 (`high,default,emails`), queue pertama lebih dulu, atau hanya dari
 `QUEUE_DEFAULT` bila variabel itu tidak disetel. Pada queue yang menyimpan
@@ -1171,12 +1171,46 @@ dari lima menit dan menyebut kemungkinan penyebabnya
 di-pause, job milik runtime lain, atau worker yang tertinggal); dengan
 `redis` tidak ada catatan. Catatan tidak pernah menggagalkan `doctor
 --production`: deploy atau restart yang dijaganya justru yang menghabiskan
-antrean itu. Untuk menjalankan beberapa job sekaligus, atau satu worker per
-queue, tanamkan Horizon (`serve --embed-worker=horizon`) dengan plan
-supervisor yang menyebut queue-queue itu dan mengizinkan lebih dari satu
-worker secara keseluruhan (`maxProcesses` menentukan jumlah maksimum worker
-per plan dan default-nya 1, lihat [Horizon](horizon.md)), atau jalankan
-proses worker sendiri (`queue:work --queue=reports`).
+antrean itu.
+
+Satu worker berarti satu job yang lama (sebuah video, ekspor besar)
+menahan setiap queue di belakangnya. `SERVER_EMBED_QUEUE_WORKERS`
+menjalankan beberapa worker sebagai gantinya, seperti program Supervisor
+berisi `queue:work --queue=...`: grup dipisahkan `;`, masing-masing berisi
+queue milik worker-nya menurut urutan pengerjaan, dan `*N` untuk N worker
+pada queue itu.
+
+```bash
+SERVER_EMBED_QUEUE=true
+SERVER_EMBED_QUEUE_WORKERS="webhooks,messages;media*2"
+```
+
+Ini menjalankan tiga isolate queue, `queue:1` pada `webhooks` lalu
+`messages`, serta `queue:2` dan `queue:3` pada `media`: job `media` yang
+lama tidak lagi menunda webhook, dan dua job `media` berjalan sekaligus
+(driver queue memberikan setiap job kepada satu worker). Variabel ini
+menggantikan `SERVER_EMBED_QUEUES`, yang diabaikan selama ada grup yang
+disebut, dan hanya berjalan dengan `SERVER_EMBED_QUEUE=true` (jika tidak,
+server mencatat peringatan). Setiap worker adalah isolate tersendiri,
+dijalankan ulang sendiri seperti satu worker tadi, dan semuanya berhenti
+dalam `SHUTDOWN_TIMEOUT` yang sama saat server melakukan drain.
+Worker-worker itu ikut dihitung dalam anggaran isolate yang dipakai server
+untuk menentukan ukurannya: masing-masing mengambil bagian core yang
+disisakan `APP_ISOLATES=auto` dan konkurensi hashing default untuk HTTP.
+Masing-masing juga membuka pool database sendiri: N worker memakai N ×
+`DB_POOL_SIZE` dari `max_connections` database, dan `dartisan doctor`
+menghitungnya di baris pool koneksinya.
+Grup tanpa queue, atau jumlah di luar 1 sampai 64, membuat `serve` tidak
+mau berjalan dengan menyebut variabelnya. `dartisan doctor` juga membaca
+grup-grup itu, dan menyarankan satu grup tambahan untuk queue yang job-nya
+tidak diambil siapa pun.
+
+Untuk jumlah worker yang mengikuti antrean, atau penyeimbangan per queue,
+tanamkan Horizon (`serve --embed-worker=horizon`) dengan plan supervisor
+yang menyebut queue-queue itu dan mengizinkan lebih dari satu worker secara
+keseluruhan (`maxProcesses` menentukan jumlah maksimum worker per plan dan
+default-nya 1, lihat [Horizon](horizon.md)), atau jalankan proses worker
+sendiri (`queue:work --queue=reports`).
 
 ## Google Cloud Run
 

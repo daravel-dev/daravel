@@ -500,6 +500,36 @@ void main() {
         redactUrlInText('pgsql://u:PASS@h,redis://u:OTHER@h'),
         'pgsql://u:***@h,redis://u:***@h',
       );
+      // Before the query only: nested in one, an `&` or `;` may end the
+      // user info or begin the next pair, and a pair keeps its name.
+      for (final (input, masked) in [
+        (
+          'https://a/?next=https://b&password=user@S3cret',
+          'https://a/?next=https://b&password=***',
+        ),
+        (
+          'https://a/?next=https://b&user%5Bkey%5D=u@S3cret',
+          'https://a/?next=https://b&user%5Bkey%5D=***',
+        ),
+        (
+          'https://a/?next=https://u:pa;S3cret@b/file=v1',
+          'https://a/?next=https://u:***@b/file=v1',
+        ),
+        (
+          'https://a/?next=https://u:pa&x=S3cret@b/file=v1',
+          'https://a/?next=https://u:***@b/file=v1',
+        ),
+        (
+          'https://a/?next=//u:S3cret@h/https://b',
+          'https://a/?next=//u:***@h/https://b',
+        ),
+      ]) {
+        expect(redactUrlInText(input), masked, reason: input);
+      }
+      expect(
+        redactUrlInText('failed redis://PASS@h,redis://OTHER@h2'),
+        'failed redis://***@h,redis://***@h2',
+      );
       expect(redactUrlInText('redis://se://PASS@h'), 'redis://se:***@h');
     });
 
