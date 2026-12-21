@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/configuration.md`.
 const String pageIdConfiguration =
-    r'''<!-- source: configuration.md sha256:faba445b101a -->
+    r'''<!-- source: configuration.md sha256:f076992b59ce -->
 # Konfigurasi
 
 ## File environment
@@ -168,6 +168,8 @@ setelah boot.
 | `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | sisa dari isolate yang dijalankan VM pada saat yang sama, paling banyak bagian prosesor setiap isolate HTTP (2 bila ada beberapa, bagian itu lebih kecil, dan prosesor serta VM memungkinkan) ([Deployment](deployment.md#isolate-yang-berjalan-pada-saat-yang-sama)), `1024`, `30s` | Hash yang berjalan bersamaan (di isolate hangat), hash yang menunggu, dan berapa lama satu hash menunggu sebelum `503` ([Hashing](auth.md#hashing)) |
 | `LOG_LEVEL`, `LOG_STACK` | `debug` | Level log dan channel (`json` untuk produksi) |
 | `HTTP_ACCESS_LOG` | `true` | Satu baris `info` per request (method, path, status, waktu); `false` bila proxy di depan sudah mencatat request. Output log console, JSON, dan file harian tidak pernah memblokir worker: lewat dari 8 MiB yang menunggu, baris dibuang dan dihitung (`log_lines_dropped_total`) |
+| `TRUSTED_PROXIES` | tidak diisi (tidak ada) | Proxy yang header `X-Forwarded-*`-nya dipercaya: alamat dan rentang CIDR, dipisah koma, atau `*` untuk semua peer; memasang `TrustProxiesMiddleware`; nilai yang salah menghentikan boot, sejak 1.30.0 ([Deployment](deployment.md#di-belakang-load-balancer)) |
+| `TRUSTED_HEADERS` | semua | Header forwarded yang diambil dari proxy tepercaya: `for`, `proto`, `host`, `port`, atau `aws-elb` (`for,proto,port`), sejak 1.30.0 |
 | `REQUEST_ID_TRUST_HEADER` | tidak diisi (mati) | Header tempat proxy tepercaya mengirim request id-nya (`X-Request-Id`), yang lalu menjadi id request: hanya dari peer yang dipercaya `TrustProxiesMiddleware`, hanya 8 sampai 128 karakter `A-Za-z0-9._-`, sejak 1.29.0 ([Operasional](operations.md#request-id-dan-trace-context)) |
 | `SHUTDOWN_TIMEOUT`, `HTTP_REQUEST_TIMEOUT` | `30s`, `30s` | Graceful shutdown dan timeout handler |
 | `SHUTDOWN_DRAIN_DELAY` | `0s` | Berapa lama penghentian tetap menerima koneksi, dengan `/up/ready` menjawab `503`, sebelum menutup port: isi dengan interval health check proxy atau load balancer, agar request yang dikirimnya sebelum menyadarinya dijawab, bukan di-reset ([Operasional](operations.md#graceful-shutdown)) |

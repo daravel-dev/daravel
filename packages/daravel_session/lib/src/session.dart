@@ -379,6 +379,14 @@ final class Session implements SessionStore {
   /// Sets the previous URL.
   set previousUrl(String? url) => put('_previous.url', url);
 
+  /// The URL a guest was going to when the `auth` middleware sent them to
+  /// the login page (Laravel's `url.intended`, read by
+  /// `redirect()->intended()`). See [RequestSession.redirectIntended].
+  String? get intendedUrl => get<String>('url.intended');
+
+  /// Sets the intended URL (Laravel's `redirect()->setIntendedUrl()`).
+  set intendedUrl(String? url) => put('url.intended', url);
+
   // -- Dot-notation storage ---------------------------------------------------
   //
   // `_flash.new` is stored as PHP does: `['_flash' => ['new' => [...]]]`.
@@ -445,6 +453,37 @@ extension RequestSession on Request {
 
   /// The session, or `null` when none was started.
   Session? get sessionOrNull => attributes[sessionAttribute] as Session?;
+
+  /// Laravel's `redirect()->intended($fallback)`: a redirect to the URL the
+  /// guest was going to before the login page ([Session.intendedUrl],
+  /// which it forgets), else to [fallback]. For the route that logs in:
+  ///
+  /// ```dart
+  /// if (await guard.attempt(credentials)) {
+  ///   return request.redirectIntended(fallback: '/dashboard');
+  /// }
+  /// ```
+  ///
+  /// The stored URL is followed only when it is a path of this site (one
+  /// `/`, not `//` or `/\`) or an absolute URL of its origin
+  /// ([Request.isSameOrigin]); anything else, set by hand or by another
+  /// application sharing the session, goes to [fallback].
+  Response redirectIntended({String fallback = '/', int status = 302}) {
+    final intended = session.pull<Object?>('url.intended');
+    return Response.redirect(
+      intended is String && _ownUrl(intended) ? intended : fallback,
+      status: status,
+    );
+  }
+
+  bool _ownUrl(String url) {
+    if (url.startsWith('/')) {
+      return !url.startsWith('//') &&
+          !url.contains(r'\') &&
+          !url.codeUnits.any((unit) => unit <= 0x20 || unit == 0x7f);
+    }
+    return isSameOrigin(url);
+  }
 
   /// Key of the session in [Request.attributes].
   static const String sessionAttribute = SessionStore.attribute;

@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 
 import '../foundation/clock.dart';
 import '../foundation/php.dart';
+import '../foundation/php_json_writer.dart';
 import '../foundation/php_serialize.dart';
 import '../foundation/shared_result.dart';
 import 'cookies.dart';
@@ -155,7 +156,7 @@ final class Response {
     headers: _headersWithType('application/json', headers),
     body: BytesBody(
       phpCompatible
-          ? utf8.encode(encodePhpJson(data))
+          ? encodePhpJsonUtf8(data, _phpEncoder)
           : encodeJsonUtf8(data, _toEncodable),
     ),
   );
@@ -200,9 +201,11 @@ final class Response {
   );
 
   /// Raw bytes with an explicit content type.
-  /// Laravel's `back()`: to the `Referer` when it is this site, else
-  /// [previous] (the session's previous URL), else [fallback]. A foreign
-  /// `Referer` is ignored, so it cannot make this an open redirect.
+  /// Laravel's `back()`: to the `Referer` when it is a URL of this site
+  /// (`Request.isSameOrigin`: the scheme, host and port the client used,
+  /// the forwarded ones behind a trusted proxy), else [previous] (the
+  /// session's previous URL), else [fallback]. A foreign `Referer` is
+  /// ignored, so it cannot make this an open redirect.
   ///
   /// Inertia needs 303 after PUT, PATCH and DELETE: browsers repeat the
   /// method on a 302.
@@ -212,13 +215,11 @@ final class Response {
     String? previous,
     int? status,
   }) {
-    final referer = Uri.tryParse(request.headers.first('referer') ?? '');
-    final sameSite =
-        referer != null &&
-        referer.hasAuthority &&
-        referer.authority == request.uri.authority;
+    final referer = request.headers.first('referer');
     return Response.redirect(
-      sameSite ? referer.toString() : previous ?? fallback,
+      referer != null && request.isSameOrigin(referer)
+          ? referer
+          : previous ?? fallback,
       status:
           status ??
           (request.headers.first('x-inertia') == 'true' &&
@@ -330,6 +331,42 @@ final class Response {
     status: status,
     headers: _headersWithType(contentType, headers),
     body: BytesBody(bytes),
+  );
+
+  /// A PDF made for this request (minutes, a result card, an invoice):
+  /// [bytes] as `application/pdf`, shown by the browser, or downloaded
+  /// when [inline] is false. [filename] names it in the
+  /// `Content-Disposition` [contentDisposition] writes (a non-ASCII name
+  /// included; an empty name, a path or a control character throws an
+  /// [ArgumentError]); without it,
+  /// an inline PDF has no disposition and a download a bare `attachment`.
+  /// A `content-disposition` in [headers] wins. [bytes] become the body as
+  /// they are, without a copy, so the buffer `Concurrency.runBytes` moved
+  /// from a worker is the one written to the socket.
+  ///
+  /// ```dart
+  /// final [pdf] = await Concurrency.runBytes([() => renderMinutes(data)]);
+  /// return Response.pdf(pdf, filename: 'minutes-${session.id}.pdf');
+  /// ```
+  ///
+  /// Daravel does not make PDFs itself: see the PDF guide for the ways to.
+  factory Response.pdf(
+    List<int> bytes, {
+    String? filename,
+    bool inline = true,
+    int status = 200,
+    Map<String, String>? headers,
+  }) => Response.bytes(
+    bytes,
+    contentType: 'application/pdf',
+    status: status,
+    headers: {
+      if (filename != null)
+        'content-disposition': contentDisposition(filename, inline: inline)
+      else if (!inline)
+        'content-disposition': 'attachment',
+      ...?headers,
+    },
   );
 
   /// A binary response of [bytes] made on another isolate: a PDF, a CSV, an
@@ -785,11 +822,9 @@ final class Response {
         continue;
       }
       // Replace, never append: a value list inherited from the server's
-      // default headers is shared with every other response.
-      out.headers.removeAll(entry.key);
-      for (final value in entry.value) {
-        out.headers.add(entry.key, value);
-      }
+      // default headers is shared with every other response. One `set`
+      // validates the name once and replaces that list with the values.
+      out.headers.set(entry.key, entry.value);
     }
   }
 

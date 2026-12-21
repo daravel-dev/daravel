@@ -258,7 +258,9 @@ in-flight requests within `SHUTDOWN_TIMEOUT`.
 
 `APP_ISOLATES=N` (or `serve --isolates=N`) starts a supervisor and N worker
 isolates sharing one port. Per-process state (rate limits, the `process`
-cache store, locks, metrics) goes through the coordinator. Start with one
+cache store, locks, metrics) goes through the coordinator, one per
+process, whatever the number of isolates
+([how much it carries](operations.md#how-much-the-coordinator-carries)). Start with one
 isolate per vCPU, within
 [what the VM runs at the same time](#isolates-that-run-at-the-same-time),
 and measure (see [Performance](performance.md)).
@@ -924,13 +926,101 @@ health check). The server speaks plain HTTP; TLS is ended in front of it.
 ## Topology
 
 Run Daravel behind a reverse proxy (Caddy, nginx) that terminates TLS and
-compresses responses, and trust that proxy explicitly:
+compresses responses, and trust that proxy explicitly, for the headers
+it sets (nginx with the usual `proxy_set_header` lines: `for,proto`; see
+[Behind a load balancer](#behind-a-load-balancer) for the others):
 
-```dart
-TrustProxiesMiddleware(proxies: ['10.0.0.0/8'])
+```bash
+TRUSTED_PROXIES=10.0.0.0/8
+TRUSTED_HEADERS=for,proto
 ```
 
 Without it, `X-Forwarded-*` headers are ignored.
+
+### Behind a load balancer
+
+A load balancer or proxy connects to the application itself, so the
+request's address, scheme and host are its own unless the application
+trusts the headers it adds. `TRUSTED_PROXIES` names the peers to trust: a
+comma-separated list of addresses and CIDR ranges (`10.0.0.0/16,192.168.1.10`),
+or `*` for every peer. Then Daravel mounts `TrustProxiesMiddleware` first,
+after metrics and before maintenance mode and your own middleware, as
+Laravel's `trustProxies` middleware. Unset or empty, no peer is trusted. A
+value that is not an address or a range stops the boot with a
+`ConfigException`.
+
+`TRUSTED_HEADERS` limits the headers taken from a trusted peer: `for`,
+`proto`, `host` and `port` (`X-Forwarded-For`, `-Proto`, `-Host`, `-Port`),
+or `aws-elb` for `for,proto,port`. Unset, all four are taken. In code,
+`withMiddleware` does the same, as Laravel's
+`$middleware->trustProxies(at:, headers:)`; what it sets wins over the
+environment (`at: []` trusts none), and a `TrustProxiesMiddleware` you
+mount yourself in the global stack is used instead, even one a service
+provider mounts when it boots. A trusted peer's
+request id (`REQUEST_ID_TRUST_HEADER`) is taken whatever
+`TRUSTED_HEADERS` says:
+
+```dart
+.withMiddleware((middleware) {
+  middleware.trustProxies(
+    at: ['10.0.0.0/16'],
+    headers: TrustProxiesMiddleware.awsElbHeaders,
+  );
+})
+```
+
+Trust only the headers your proxy sets or overwrites on every request.
+One it passes through unchanged is the client's own, so a client could
+choose `request.host`, `request.port` and `fullUrl`:
+
+- **AWS ALB** appends to `X-Forwarded-For` and sets `X-Forwarded-Proto`
+  and `-Port`, and keeps the client's `Host`; it passes the client's
+  `X-Forwarded-Host` through. Trust the VPC subnets the load balancer runs
+  in (`TRUSTED_PROXIES=10.0.0.0/16`) with `TRUSTED_HEADERS=aws-elb`
+  (`for,proto,port`). Keep its X-Forwarded-For processing mode `append`
+  (`routing.http.xff_header_processing.mode`, the default): `preserve`
+  passes the client's header on unchanged, so the client chooses
+  `request.ip`, and `remove` leaves the ALB's own address. Keep client
+  port preservation (`routing.http.xff_client_port.enabled`) off, the
+  default: with it the hop is `address:port`.
+- **CloudFront in front of an ALB** reaches the application through the
+  ALB, which appends CloudFront's address to `X-Forwarded-For` and sets
+  `-Proto` and `-Port` for the connection from CloudFront: use
+  `TRUSTED_HEADERS=aws-elb` here too. The scheme is the one from
+  CloudFront to the ALB: with an origin protocol policy of HTTPS only it
+  is always `https`, so make the viewer protocol policy redirect HTTP to
+  HTTPS (or HTTPS only) as well; "Match viewer" gives the viewer's. Trust the ALB subnets as above.
+  Trust CloudFront's published ranges as well only if `request.ip` must be
+  the viewer's address rather than CloudFront's. Forward the `Host` header
+  to the origin, or `request.host` is the ALB's name.
+- **nginx** sets only the headers it is told to and passes the others
+  through, so with the usual
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` and
+  `proxy_set_header X-Forwarded-Proto $scheme;` use
+  `TRUSTED_HEADERS=for,proto` (with `proxy_set_header Host $host;` for the
+  host). To trust all four, overwrite the other two as well:
+  `proxy_set_header X-Forwarded-Host $host;` and
+  `proxy_set_header X-Forwarded-Port $server_port;`.
+- **Caddy** (`reverse_proxy`) sets `X-Forwarded-For`, `-Proto` and `-Host`,
+  ignoring the client's, and passes `X-Forwarded-Port` through: use
+  `TRUSTED_HEADERS=for,proto,host`.
+- **One nginx or Caddy on the same machine**: `TRUSTED_PROXIES=127.0.0.1`,
+  with the headers above.
+- `*` trusts whichever peer connects, as Laravel does: only that peer
+  counts as a proxy in `X-Forwarded-For`, so the client is the rightmost
+  address there, the one the peer saw. Use it only when nothing but the
+  proxy can reach the application, since any peer may set the scheme and
+  host.
+- An IPv4 peer on a dual-stack socket (`::ffff:10.0.0.1`) matches IPv4
+  ranges.
+
+With the proxy trusted, `request.url` and `request.fullUrl` are the URL the
+client asked for: scheme, host and port from the proxy, and `fullUrl` with
+the query string in the order sent (Laravel sorts it by key; Daravel keeps
+the order). Escapes of characters that need none are decoded, as Dart's
+`Uri` reads the request (`%7e` is `~`).
+`request.fullUrlWithQuery({'page': 2})` and `fullUrlWithoutQuery('page')`
+change the query, encoded as PHP's `http_build_query` does.
 
 Let that proxy buffer responses (nginx `proxy_buffering on`, its default):
 it reads a large response at once, so a client that stops reading holds the
@@ -1192,8 +1282,8 @@ api.example.com {
 ```
 
 Keep `APP_HOST=127.0.0.1` (the default) so the server is only reachable
-through Caddy, and trust it with `TrustProxiesMiddleware(proxies:
-['127.0.0.1/32'])`. To move a Laravel application over endpoint by endpoint
+through Caddy, and trust it for the headers it sets with
+`TRUSTED_PROXIES=127.0.0.1` and `TRUSTED_HEADERS=for,proto,host`. To move a Laravel application over endpoint by endpoint
 behind the same Caddy, see [Migrating from Laravel](migrating-from-laravel.md).
 
 ## Backups

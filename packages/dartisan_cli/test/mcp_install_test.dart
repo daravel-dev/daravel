@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart' show daravelVersion;
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:dartisan_cli/src/runner_environment.dart'
+    show mcpBuildLockVariable;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -230,6 +232,155 @@ void main(List<String> args) {
 
   const e2e = 'set DARAVEL_E2E=1 to run (dart build cli of a small script)';
 
+  /// The log of a build in the background under [builds], once it has
+  /// ended (its last line says how): it must not outlive the test's
+  /// directory.
+  Future<String> backgroundLog(String builds) async {
+    final log = File(p.join(builds, 'build.log'));
+    final deadline = DateTime.now().add(const Duration(minutes: 1));
+    final ended = RegExp(
+      r'\[dartisan_mcp\] (build failed|built|the last build is up to date'
+      r'|a build is already running; another was not needed)\.\n$',
+    );
+    while (DateTime.now().isBefore(deadline)) {
+      if (log.existsSync()) {
+        final text = log.readAsStringSync();
+        if (ended.hasMatch(text)) {
+          return text;
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    fail('no background build ended within a minute');
+  }
+
+  /// A launcher project with a complete build, older than a Dart file of
+  /// the project (stale when [stale]), whose binary echoes `served`; the
+  /// directory of its builds.
+  Future<String> servedBuild({required bool stale}) async {
+    file('pubspec.yaml').writeAsStringSync('name: launcher_once\n');
+    installMcp(root.path);
+    final builds = p.join(root.path, '.dart_tool', 'dartisan_mcp');
+    final now = DateTime.now();
+    final build = fakeBuild(
+      builds,
+      'build-0000000000000001-0000000001',
+      started: stale
+          ? now.subtract(const Duration(minutes: 1))
+          : now.add(const Duration(minutes: 1)),
+    );
+    final binary = p.join(build.path, 'bundle', 'bin', 'dartisan');
+    File(binary).writeAsStringSync('#!/bin/sh\necho "served \$1"\n');
+    expect((await Process.run('chmod', ['+x', binary])).exitCode, 0);
+    for (final name in ['pubspec.yaml', mcpLauncherPath]) {
+      file(name).setLastModifiedSync(now.subtract(const Duration(minutes: 2)));
+    }
+    file('lib/app.dart')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('// app\n')
+      ..setLastModifiedSync(now.subtract(const Duration(seconds: 30)));
+    return builds;
+  }
+
+  /// Holds the build guard of [builds] from another process, as a
+  /// launcher building does.
+  Future<Process> holdGuard(String builds) async {
+    final guard = File(p.join(builds, '.building'))
+      ..createSync(recursive: true);
+    final (process, said) = await lockFile(guard.path, 'exclusive');
+    expect(said, 'locked');
+    return process;
+  }
+
+  group(
+    'one build at a time',
+    skip: Platform.isWindows ? 'the fake builds are shell scripts' : false,
+    () {
+      test('a build in the background gives way to one running', () async {
+        final builds = await servedBuild(stale: true);
+        final guard = await holdGuard(builds);
+        final run = await Process.run(Platform.resolvedExecutable, [
+          mcpLauncherPath,
+        ], workingDirectory: root.path);
+        expect(run.stdout, 'served mcp:serve\n');
+        final log = await backgroundLog(builds);
+        expect(log, contains('a build is already running'));
+        expect(log, isNot(contains('dart build cli')));
+        await release(guard);
+      });
+
+      test('a build in the background builds nothing when the last build is '
+          'up to date', () async {
+        final builds = await servedBuild(stale: false);
+        final run = await Process.run(Platform.resolvedExecutable, [
+          mcpLauncherPath,
+          '--build',
+          '--background',
+        ], workingDirectory: root.path);
+        expect(run.exitCode, 0);
+        expect(run.stdout, isEmpty);
+        final log = await backgroundLog(builds);
+        expect(log, '[dartisan_mcp] the last build is up to date.\n');
+        // Not stale: the launcher serves without starting one.
+        File(p.join(builds, 'build.log')).deleteSync();
+        final serve = await Process.run(Platform.resolvedExecutable, [
+          mcpLauncherPath,
+        ], workingDirectory: root.path);
+        expect(serve.stdout, 'served mcp:serve\n');
+        expect(serve.stderr, isNot(contains(_inTheBackground)));
+      });
+
+      test('the first start waits for a build another launcher is making, '
+          'and serves it', () async {
+        file('pubspec.yaml').writeAsStringSync('name: launcher_first\n');
+        installMcp(root.path);
+        final builds = p.join(root.path, '.dart_tool', 'dartisan_mcp');
+        final guard = await holdGuard(builds);
+        final launcher = await Process.start(Platform.resolvedExecutable, [
+          mcpLauncherPath,
+        ], workingDirectory: root.path);
+        final errors = collect(launcher);
+        final out = launcher.stdout.transform(utf8.decoder).join();
+        var ended = false;
+        unawaited(launcher.exitCode.then((_) => ended = true));
+        await Future<void>.delayed(const Duration(seconds: 2));
+        expect(ended, isFalse, reason: '$errors');
+        // The other launcher's build, complete; then it lets go.
+        final made = fakeBuild(
+          builds,
+          'build-0000000000000001-0000000001',
+          started: DateTime.now().add(const Duration(minutes: 1)),
+        );
+        final binary = p.join(made.path, 'bundle', 'bin', 'dartisan');
+        File(binary).writeAsStringSync('#!/bin/sh\necho "made \$1"\n');
+        expect((await Process.run('chmod', ['+x', binary])).exitCode, 0);
+        await release(guard);
+        expect(await launcher.exitCode, 0, reason: '$errors');
+        expect(await out, 'made mcp:serve\n');
+        expect('$errors', isNot(contains('dart build cli')));
+      });
+
+      test('--build waits for a build running, then builds', () async {
+        final builds = await servedBuild(stale: false);
+        final guard = await holdGuard(builds);
+        final launcher = await Process.start(Platform.resolvedExecutable, [
+          mcpLauncherPath,
+          '--build',
+        ], workingDirectory: root.path);
+        final errors = collect(launcher);
+        var ended = false;
+        unawaited(launcher.exitCode.then((_) => ended = true));
+        await Future<void>.delayed(const Duration(seconds: 2));
+        expect(ended, isFalse, reason: '$errors');
+        expect('$errors', isNot(contains('dart build cli')));
+        await release(guard);
+        // It builds, and fails here: no bin/dartisan.dart.
+        expect(await launcher.exitCode, 1);
+        expect('$errors', contains('dart build cli'));
+      });
+    },
+  );
+
   test(
     'a build marks itself complete with the time it started; it removes the '
     'older complete builds and cut-short ones an hour old, and keeps one '
@@ -359,7 +510,13 @@ void main(List<String> args) {
           if (File(p.join(dir.path, '.complete')).existsSync()) dir.path,
       ]..sort();
 
-      // Serves: the build is stale, so it builds first.
+      // Built first: a stale build would serve at once, the new one built
+      // in the background.
+      final built = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+        '--build',
+      ], workingDirectory: root.path);
+      expect(built.exitCode, 0, reason: '${built.stderr}');
       final serving = await Process.start(Platform.resolvedExecutable, [
         mcpLauncherPath,
       ], workingDirectory: root.path);
@@ -445,7 +602,12 @@ void main(List<String> args) {
       );
       expect(await served.moveNext(), isTrue, reason: '$errors');
       expect(served.current, 'ready');
-      final build = Directory(builds).listSync().single.path;
+      // The build's folder (beside the file .building).
+      final build = Directory(builds)
+          .listSync()
+          .whereType<Directory>()
+          .single
+          .path;
       final lock = p.join(build, '.lock');
 
       // Ended without a chance to pass anything on: its server runs on.
@@ -478,6 +640,39 @@ void main(List<String> args) {
   );
 
   test(
+    'after a change the last build serves at once, and the next start '
+    'serves the build made in the background',
+    timeout: const Timeout(Duration(minutes: 8)),
+    skip: Platform.environment['DARAVEL_E2E'] == '1' ? false : e2e,
+    () async {
+      final builds = await launcherProject(
+        "void main(List<String> args) => print('v1 \${args.join(' ')}');\n",
+      );
+      final first = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+        '--build',
+      ], workingDirectory: root.path);
+      expect(first.exitCode, 0, reason: '${first.stderr}');
+      file('bin/dartisan.dart').writeAsStringSync(
+        "void main(List<String> args) => print('v2 \${args.join(' ')}');\n",
+      );
+      final stale = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+      ], workingDirectory: root.path);
+      expect(stale.stdout, 'v1 mcp:serve\n');
+      expect(stale.stderr, contains(_inTheBackground));
+      expect(stale.stderr, isNot(contains('dart build cli')));
+      final log = await backgroundLog(builds);
+      expect(log, endsWith('[dartisan_mcp] built.\n'));
+      final next = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+      ], workingDirectory: root.path);
+      expect(next.stdout, 'v2 mcp:serve\n');
+      expect(next.stderr, isNot(contains(_inTheBackground)));
+    },
+  );
+
+  test(
     'a failed build exits 1, leaves no directory and keeps the last build',
     timeout: const Timeout(Duration(minutes: 5)),
     skip: Platform.environment['DARAVEL_E2E'] == '1' ? false : e2e,
@@ -494,7 +689,10 @@ void main(List<String> args) {
       ], workingDirectory: root.path);
       expect(run.exitCode, 1, reason: '${run.stdout}${run.stderr}');
       expect(run.stdout, isEmpty);
-      expect(Directory(builds).listSync().map((e) => e.path), [last.path]);
+      expect(
+        Directory(builds).listSync().whereType<Directory>().map((e) => e.path),
+        [last.path],
+      );
     },
   );
 
@@ -746,10 +944,12 @@ void main(List<String> args) {
       final run = await Process.run(Platform.resolvedExecutable, [
         mcpLauncherPath,
       ], workingDirectory: root.path);
-      // The build fails here (no bin/dartisan.dart): the last one serves.
-      expect(run.stderr, contains('dart build cli'));
+      // Stale: the last build serves at once, and a new one is tried in
+      // the background (it fails here: no bin/dartisan.dart).
+      expect(run.stderr, contains(_inTheBackground));
       expect(run.stdout, 'served mcp:serve\n');
       expect(run.stderr, cannotScan(top));
+      expect(await backgroundLog(builds), contains('dart build cli'));
     },
   );
 
@@ -793,7 +993,8 @@ void main(List<String> args) {
   );
 
   test(
-    'a file saved while the last build ran makes the launcher build again',
+    'a file saved while the last build ran makes the launcher build again, '
+    'in the background while the last build serves',
     timeout: const Timeout(Duration(minutes: 2)),
     skip: Platform.isWindows ? 'the fake build is a shell script' : false,
     () async {
@@ -822,9 +1023,15 @@ void main(List<String> args) {
       final run = await Process.run(Platform.resolvedExecutable, [
         mcpLauncherPath,
       ], workingDirectory: root.path);
-      // The build fails here (no bin/dartisan.dart): the last one serves.
-      expect(run.stderr, contains('dart build cli'));
+      // Served at once, not after a build longer than a client waits.
       expect(run.stdout, 'last mcp:serve\n');
+      expect(run.stderr, contains(_inTheBackground));
+      expect(run.stderr, isNot(contains('dart build cli')));
+      // The build goes on in the background (and fails here: no
+      // bin/dartisan.dart), its output in the log.
+      final log = await backgroundLog(builds);
+      expect(log, contains('dart build cli'));
+      expect(log, endsWith('[dartisan_mcp] build failed.\n'));
     },
   );
 
@@ -949,3 +1156,6 @@ void main(List<String> args) {
     expect('<!-- daravel:guidelines -->'.allMatches(text), hasLength(1));
   });
 }
+
+/// What the launcher says when it serves a stale build.
+const String _inTheBackground = 'a new one is built in the background';

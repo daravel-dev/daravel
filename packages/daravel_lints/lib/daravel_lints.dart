@@ -30,13 +30,16 @@ import 'package:path/path.dart' as p;
 import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'src/app_folders.dart';
 import 'src/column_conditions.dart';
 import 'src/column_judge_work.dart';
 import 'src/ignore_comments.dart';
+import 'src/lint_config.dart' show registryRuleName;
 import 'src/lint_fix.dart';
 import 'src/model_columns.dart';
 import 'src/rule_chain.dart';
 
+export 'src/app_folders.dart';
 export 'src/lint_config.dart';
 export 'src/lint_fix.dart';
 export 'src/model_columns.dart';
@@ -769,7 +772,8 @@ final class NoSqlStringInterpolation extends LintRule {
 /// or, in a test, `expectLintClean(null, ['prefer_sql_identifier'])`.
 ///
 /// With [modelClasses] (the project's models: `dartisan lint` reads them
-/// from `lib/app/models`, the editor plugin from the resolved classes) a
+/// from the `models` folders under `lib/app`, the editor plugin from the
+/// resolved classes) a
 /// query that starts at a model's static (`Region.where(sort)`, the
 /// passthrough `make:model` writes) is judged too, at the caller (#322).
 final class PreferSqlIdentifier extends LintRule {
@@ -2653,6 +2657,12 @@ const Map<String, String> registryConventions = <String, String>{
 
 /// Convention folders checked only when their registry exists: projects
 /// created before `bootstrap/models.dart` (1.3) have no model registry.
+///
+/// A folder `lib/app/<name>` of either map stands for every `<name>`
+/// folder under `lib/app` ([appFolderFiles]): `lib/app/models/billing/`
+/// and a module's `lib/app/billing/models/` too (#480). A file there is
+/// registered when the registry imports its path (`package:app/app/billing/models/invoice.dart`
+/// or `../lib/app/billing/models/invoice.dart`).
 const Map<String, String> optionalRegistryConventions = <String, String>{
   'lib/app/models': 'bootstrap/models.dart',
 };
@@ -2683,32 +2693,45 @@ List<LintIssue> checkRegistries(
     ...conventions.entries,
     ...optional.entries.where((e) => File(p.join(root, e.value)).existsSync()),
   ]) {
-    final dir = Directory(p.join(root, entry.key));
     final registry = File(p.join(root, entry.value));
-    if (!dir.existsSync()) {
-      continue;
+    // `lib/app/models` stands for every `models` folder under `lib/app`.
+    final appFolder = RegExp(r'^lib/app/([^/]+)$').firstMatch(entry.key)?[1];
+    final List<File> candidates;
+    if (appFolder != null) {
+      candidates = appFolderFiles(root, appFolder);
+    } else {
+      final dir = Directory(p.join(root, entry.key));
+      if (!dir.existsSync()) {
+        continue;
+      }
+      candidates = dir
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.dart'))
+          .toList();
     }
     final registered = registry.existsSync() ? registry.readAsStringSync() : '';
     // A file that declares no class (the models barrel, which only
     // exports) has nothing to register.
-    final files = dir
-        .listSync()
-        .whereType<File>()
-        .where(
-          (f) =>
-              f.path.endsWith('.dart') &&
-              _declaresClass.hasMatch(f.readAsStringSync()),
-        )
-        .toList();
-    final sources = {
-      for (final f in files) p.basename(f.path): f.readAsStringSync(),
-    };
+    final files = [
+      for (final f in candidates)
+        if (_declaresClass.hasMatch(f.readAsStringSync())) f,
+    ];
+    // What the registry must import: under lib/app the path from lib/
+    // (`app/billing/models/invoice.dart`), elsewhere the file's name.
+    String nameOf(File file) => appFolder == null
+        ? p.basename(file.path)
+        : p
+              .relative(file.path, from: p.join(root, 'lib'))
+              .replaceAll(r'\', '/');
+    final sources = {for (final f in files) nameOf(f): f.readAsStringSync()};
     bool imports(String source, String name) =>
         RegExp('[\'"](?:\\./|[^\'"]*/)?${RegExp.escape(name)}[\'"]')
             .hasMatch(source);
     final reached = {
       for (final name in sources.keys)
-        if (registered.contains('/$name\'')) name,
+        if (registered.contains('/$name\'') || registered.contains('/$name"'))
+          name,
     };
     // Seeders a reached seeder imports run through it.
     final queue = calledThrough.contains(entry.key) ? [...reached] : <String>[];
@@ -2721,16 +2744,42 @@ List<LintIssue> checkRegistries(
         }
       }
     }
+    // Two model files declaring one class: the registry and the barrel,
+    // which import both, do not compile (#480).
+    if (appFolder == 'models') {
+      for (final MapEntry(key: className, value: twice)
+          in duplicateModelClasses(files).entries) {
+        final named = [
+          for (final file in twice)
+            p.relative(file.path, from: root).replaceAll(r'\', '/'),
+        ];
+        for (final path in named.skip(1)) {
+          issues.add(
+            LintIssue(
+              rule: registryRuleName,
+              message:
+                  '$path declares the model $className, as ${named.first} '
+                  'does; ${entry.value} and the models barrel import both, '
+                  'so the name is ambiguous and the project does not '
+                  'compile. Rename one of them.',
+              path: path,
+              line: 1,
+              column: 1,
+            ),
+          );
+        }
+      }
+    }
     for (final file in files) {
-      final name = p.basename(file.path);
-      if (!reached.contains(name)) {
+      final path = p.relative(file.path, from: root).replaceAll(r'\', '/');
+      if (!reached.contains(nameOf(file))) {
         issues.add(
           LintIssue(
             rule: 'registry_entry_missing',
             message:
-                '${entry.key}/$name is not imported by ${entry.value}; '
+                '$path is not imported by ${entry.value}; '
                 'it will never run. Add it to the registry (dartisan make:* does this).',
-            path: p.relative(file.path, from: root).replaceAll(r'\', '/'),
+            path: path,
             line: 1,
             column: 1,
           ),
