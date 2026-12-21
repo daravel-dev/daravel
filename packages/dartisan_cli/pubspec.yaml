@@ -31,6 +31,7 @@ dependencies:
   meta: ^1.16.0
   path: ^1.9.1
   pub_semver: ^2.1.4
+  sqlite3: ^3.8.0
   vm_service: ^15.4.0
   watcher: ^1.2.1
   crypto: ^3.0.7
@@ -38,5 +39,4 @@ dependencies:
 
 dev_dependencies:
   lints: ^6.0.0
-  sqlite3: ^3.8.0
   test: ^1.33.0

@@ -305,9 +305,8 @@ final class DatabaseTransfer {
   }
 
   /// Continues each PostgreSQL sequence (of a serial or an identity column)
-  /// after the copied ids, so the next insert does not collide with them:
-  /// on an empty table at the sequence's own start, and on a descending
-  /// sequence below the smallest id.
+  /// after the copied ids. An empty table or ids entirely before the
+  /// sequence's range leave the next insert at its configured start.
   Future<void> _resetSequences(
     QueryExecutor executor,
     String table,
@@ -315,26 +314,28 @@ final class DatabaseTransfer {
   ) async {
     for (final column in columns.where((c) => c.autoIncrement)) {
       final rows = await executor.select(
-        'SELECT pg_get_serial_sequence(\$1, \$2) AS seq',
+        'SELECT seqrelid::regclass::text AS seq, seqstart, seqincrement, '
+        'seqmin, seqmax FROM pg_sequence '
+        'WHERE seqrelid = pg_get_serial_sequence(\$1, \$2)::regclass',
         [_pgQuote(table), column.name],
       );
-      final sequence = rows.isEmpty ? null : rows.single['seq'];
-      if (sequence is! String) {
+      if (rows.isEmpty) {
         continue;
       }
-      final own = (await executor.select(
-        'SELECT seqstart AS start, seqincrement AS step FROM pg_sequence '
-        'WHERE seqrelid = \$1::regclass',
-        [sequence],
-      )).single;
-      final last =
-          '(SELECT ${(own['step']! as num) < 0 ? 'MIN' : 'MAX'}'
-          '(${_pgQuote(column.name)}) FROM ${_pgQuote(table)})';
-      // Called with the last id: the next one is a step on. Not called
-      // with the start: the next one is the start.
+      final own = rows.single;
+      final (aggregate, comparison, bound) = (own['seqincrement']! as num) < 0
+          ? ('MIN', '<=', own['seqmax'])
+          : ('MAX', '>=', own['seqmin']);
+      final id = _pgQuote(column.name);
+      // Exclude only ids before the range. An id beyond the other end
+      // still fails setval. With no id, the first nextval returns seqstart.
       await executor.select(
-        'SELECT setval(\$1, COALESCE($last, \$2::bigint), $last IS NOT NULL)',
-        [sequence, own['start']],
+        'SELECT setval(\$1::regclass, COALESCE(last_id, \$2::bigint), '
+        'last_id IS NOT NULL) FROM ('
+        'SELECT $aggregate($id) AS last_id '
+        'FROM ${_pgQuote(table)} WHERE $id $comparison \$3::bigint'
+        ') AS copied',
+        [own['seq'], own['seqstart'], bound],
       );
     }
   }

@@ -486,18 +486,17 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 
 - **`--connection`** is the database compared, by connection name or URL.
   It defaults to the default connection. The command only reads it. A
-  SQLite file is not even opened: SQLite writes to a database it only
-  reads (it rolls back the journal a crashed process left, and moves the
-  write-ahead log into the file on close), so the command copies the file
-  with its `-wal` and `-journal` files into a temporary directory that
-  only its owner reads, reads the copy, and removes it at the end, also
-  on Ctrl-C or `SIGTERM`. Compare against a quiescent database: when a
-  file changes while it is copied (its size or time), the command copies
-  it again, once, and exits 2 with "the database changed while it was
-  copied" if it changes again. A database the application writes all the
-  time (sessions, a `database` queue) will often exit 2: compare a copy
-  of it taken while nothing writes. A copy that fails (a full disk) exits 2
-  too. A file that does not exist is refused (exit 2), not made. The application boots first, as for every `dartisan`
+  SQLite file is opened read-only, so SQLite never writes to it (a
+  read-only connection neither rolls back a journal nor checkpoints the
+  write-ahead log), and `VACUUM INTO` takes a consistent snapshot of it
+  under SQLite's own locks, the write-ahead log and a linked file
+  included, into a temporary directory that only its owner reads. The
+  command reads the snapshot and removes it at the end, also on Ctrl-C or
+  `SIGTERM`; when it cannot be removed, the command exits 2 and names the
+  directory. A database that stays locked by a writer for more than 5
+  seconds, or that a read-only connection cannot read (a journal left by
+  a crashed process), exits 2, as does a snapshot that fails (a full
+  disk). A file that does not exist is refused (exit 2), not made. The application boots first, as for every `dartisan`
   command, so what its providers do at boot (a query on the default
   connection) has happened before the command starts; the promise covers
   what `schema:diff` does.
@@ -507,9 +506,12 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   say they are, so that two host names of one server do not pass), or
   that is SQLite in memory (`:memory:`, where
   each connection has a database of its own). A SQLite scratch database
-  is a new file the command makes: a path where something exists (a
-  file, a link, a `-wal` or `-journal` file) is refused, so that it
-  cannot be the database compared under another name. It runs the
+  is a new file the command makes, and removes at the end: a path where
+  something exists (a file, a link, a `-wal`, `-journal` or `-shm` file)
+  is refused, and the file is created only where nothing is, so that it
+  cannot be the database compared under another name. On MySQL and
+  MariaDB the database a connection is in is compared to its name as the
+  server compares names (`lower_case_table_names`). It runs the
   migrations there and drops every table again afterwards, also when a
   migration throws. On PostgreSQL, MySQL and MariaDB, the connection is
   checked to be in its own database (`current_database()`, `DATABASE()`)
@@ -604,7 +606,8 @@ databases.
   `serial` and identity columns) continue after the highest copied id, so
   the next insert does not collide; on an empty table at the sequence's
   own start (`START WITH 1000`), and a descending sequence below the
-  lowest id.
+  lowest id. Ids before the sequence's range (an explicit id below its
+  `MINVALUE`) leave it at its start too.
 - **Safety.** A target table that already has rows stops the transfer
   unless `--truncate` replaces them. With `APP_ENV=production` it needs
   `--force`. Rows are read in chunks of `--chunk` (500), paged by

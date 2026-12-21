@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:45c083639a28 -->
+<!-- source: database.md sha256:d9cbacb208eb -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -503,20 +503,18 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 
 - **`--connection`** adalah database yang dibandingkan, berupa nama
   koneksi atau URL. Default-nya koneksi default. Command hanya
-  membacanya. File SQLite bahkan tidak dibuka: SQLite menulis ke database
-  yang hanya dibacanya (ia me-rollback journal yang ditinggalkan proses
-  yang crash, dan memindahkan write-ahead log ke file saat ditutup),
-  jadi command menyalin file itu beserta file `-wal` dan `-journal`-nya
-  ke direktori sementara yang hanya bisa dibaca pemiliknya, membaca
-  salinannya, dan menghapusnya di akhir, juga saat Ctrl-C atau `SIGTERM`.
-  Bandingkan dengan database yang sedang diam: bila sebuah file berubah
-  saat disalin (ukuran atau waktunya), command menyalinnya lagi, sekali,
-  dan keluar dengan kode 2 dan pesan "the database changed while it was
-  copied" bila file itu berubah lagi. Database yang terus ditulis aplikasi
-  (session, queue `database`) akan sering keluar dengan kode 2:
-  bandingkan salinannya yang diambil saat tidak ada yang menulis. Penyalinan yang gagal (disk penuh)
-  juga keluar dengan kode 2. File yang tidak ada ditolak (kode 2), bukan
-  dibuat. Aplikasi di-boot
+  membacanya. File SQLite dibuka read-only, sehingga SQLite tidak pernah
+  menulis ke sana (koneksi read-only tidak me-rollback journal dan tidak
+  melakukan checkpoint write-ahead log), lalu `VACUUM INTO` mengambil
+  snapshot yang konsisten di bawah lock milik SQLite sendiri, termasuk
+  write-ahead log dan file yang di-link, ke direktori sementara yang hanya
+  bisa dibaca pemiliknya. Command membaca snapshot itu dan menghapusnya di
+  akhir, juga saat Ctrl-C atau `SIGTERM`; bila tidak bisa dihapus, command
+  keluar dengan kode 2 dan menyebut direktorinya. Database yang dikunci
+  penulis lebih dari 5 detik, atau yang tidak bisa dibaca koneksi
+  read-only (journal yang ditinggalkan proses yang crash), keluar dengan
+  kode 2, begitu juga snapshot yang gagal (disk penuh). File yang tidak
+  ada ditolak (kode 2), bukan dibuat. Aplikasi di-boot
   lebih dulu, seperti pada setiap command `dartisan`, jadi apa yang
   dilakukan provider-nya saat boot (query di koneksi default) sudah
   terjadi sebelum command mulai; janjinya mencakup apa yang dilakukan
@@ -526,10 +524,13 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   punya tabel, yang sama dengan database yang dibandingkan (menurut host
   dan nama, lalu menurut apa kata server-nya, sehingga dua nama host dari
   satu server tidak lolos), atau SQLite di memori (`:memory:`, setiap koneksinya punya database sendiri).
-  Database scratch SQLite adalah file baru yang dibuat command: path yang
-  sudah berisi sesuatu (file, link, file `-wal` atau `-journal`) ditolak,
-  sehingga ia tidak bisa menjadi database yang dibandingkan dengan nama
-  lain. Migrasi dijalankan di sana, lalu semua tabel di-drop lagi
+  Database scratch SQLite adalah file baru yang dibuat command dan
+  dihapusnya di akhir: path yang sudah berisi sesuatu (file, link, file
+  `-wal`, `-journal`, atau `-shm`) ditolak, dan file itu hanya dibuat di
+  tempat yang masih kosong, sehingga ia tidak bisa menjadi database yang
+  dibandingkan dengan nama lain. Di MySQL dan MariaDB, database tempat
+  koneksi berada dibandingkan dengan namanya seperti server membandingkan
+  nama (`lower_case_table_names`). Migrasi dijalankan di sana, lalu semua tabel di-drop lagi
   sesudahnya, juga bila sebuah migrasi melempar error. Di PostgreSQL,
   MySQL, dan MariaDB, koneksinya diperiksa berada di database-nya sendiri
   (`current_database()`, `DATABASE()`) sebelum pemeriksaan kosong,
@@ -626,7 +627,9 @@ database.
   kolom `serial` dan identity) dilanjutkan setelah id tertinggi yang
   disalin, sehingga insert berikutnya tidak bertabrakan; pada tabel kosong
   mulai dari start sequence itu sendiri (`START WITH 1000`), dan sequence
-  menurun dilanjutkan di bawah id terendah.
+  menurun dilanjutkan di bawah id terendah. Id yang berada sebelum rentang
+  sequence (id eksplisit di bawah `MINVALUE`-nya) juga membuatnya tetap di
+  start-nya.
 - **Keamanan.** Tabel target yang sudah berisi baris menghentikan transfer
   kecuali `--truncate` menggantikannya. Dengan `APP_ENV=production`, perlu
   `--force`. Baris dibaca dalam potongan sebesar `--chunk` (500), dipaginasi

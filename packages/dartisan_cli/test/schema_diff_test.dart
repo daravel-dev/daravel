@@ -239,6 +239,14 @@ Future<void> createLiveUsers(DatabaseManager db) async {
 }
 
 void main() {
+  test('MySQL scratch names follow lower_case_table_names', () {
+    for (final mode in [0, 1, 2]) {
+      expect(matchesMySqlDatabase('Scratch', 'Scratch', mode), isTrue);
+      expect(matchesMySqlDatabase('scratch', 'Scratch', mode), mode != 0);
+      expect(matchesMySqlDatabase('other', 'Scratch', mode), isFalse);
+    }
+  });
+
   group('sameDatabase', () {
     ConnectionConfig server(
       String driver,
@@ -727,6 +735,7 @@ void main() {
           await IOOverrides.runZoned<Future<int?>>(
             () => runner.run(args),
             getCurrentDirectory: () => root,
+            getSystemTempDirectory: () => root,
             stdout: () => out,
             stderr: () => err,
           ) ??
@@ -753,7 +762,10 @@ void main() {
       expect(out, contains('(expression)'));
       expect(out, contains('table missing'));
       expect(out, contains('3 difference(s)'));
-      expect(root.listSync().map((e) => p.basename(e.path)).toSet(), {
+      // A read-only SQLite connection may create WAL sidecars.
+      final files = root.listSync().map((e) => p.basename(e.path)).toSet()
+        ..removeAll(['database.sqlite-wal', 'database.sqlite-shm']);
+      expect(files, {
         'pubspec.yaml',
         'bootstrap',
         'database.sqlite',
@@ -793,9 +805,8 @@ void main() {
       expect(File(missing).existsSync(), isFalse);
     });
 
-    test('a SQLite database compared is read from a copy: a hot rollback '
-        'journal and a WAL with committed frames leave its files as they '
-        'were, byte for byte', () async {
+    test('SQLite refuses a hot journal and reads committed WAL frames '
+        'without changing the database, journal or WAL', () async {
       await onApp(createLiveUsers);
       final live = p.join(root.path, 'database.sqlite');
       final states = Directory(p.join(root.path, 'states'))..createSync();
@@ -844,17 +855,24 @@ void main() {
 
       Map<String, List<int>> files(Directory dir) => {
         for (final file in dir.listSync().whereType<File>())
-          p.basename(file.path): file.readAsBytesSync(),
+          // SQLite may build a shared memory index to read the WAL.
+          if (!file.path.endsWith('-shm'))
+            p.basename(file.path): file.readAsBytesSync(),
       };
-      for (final (dir, table) in [(hot, 'filler'), (wal, 'in_wal')]) {
+      for (final dir in [wal, hot]) {
         final before = files(dir);
         final (code, out, err) = await run([
           'schema:diff',
           '--connection=sqlite:${p.join(dir.path, 'database.sqlite')}',
         ]);
-        expect(code, 1, reason: err);
-        expect(out, contains(table), reason: 'read with its ${dir.path}');
         expect(files(dir), before, reason: '${dir.path} unchanged');
+        if (dir == hot) {
+          expect(code, 2, reason: 'recovery would write the database');
+          expect(err, contains(hot.path));
+        } else {
+          expect(code, 1, reason: err);
+          expect(out, contains('in_wal'));
+        }
       }
     });
 
@@ -880,7 +898,9 @@ void main() {
         // A journal SQLite would take as the new file's.
         final journaled = p.join(root.path, 'journaled.sqlite');
         File('$journaled-journal').writeAsBytesSync(const [1]);
-        for (final path in [empty, linked, hard, dangling, journaled]) {
+        final logged = p.join(root.path, 'logged.sqlite');
+        File('$logged-wal').writeAsBytesSync(const [1]);
+        for (final path in [empty, linked, hard, dangling, journaled, logged]) {
           final (code, _, err) = await run([
             'schema:diff',
             '--scratch=sqlite:$path',
@@ -893,105 +913,171 @@ void main() {
       },
     );
 
+    test('a symlinked SQLite target sees only committed WAL changes', () async {
+      final live = p.join(root.path, 'live.sqlite');
+      final link = Link(p.join(root.path, 'linked.sqlite'))..createSync(live);
+      final writer = raw.sqlite3.open(live);
+      addTearDown(writer.close);
+      writer
+        ..execute('PRAGMA journal_mode = WAL')
+        ..execute('PRAGMA wal_autocheckpoint = 0')
+        ..execute('CREATE TABLE committed (id INTEGER)')
+        ..execute('BEGIN')
+        ..execute('CREATE TABLE pending (id INTEGER)');
+      final (code, out, err) = await run([
+        'schema:diff',
+        '--connection=sqlite:${link.path}',
+      ]);
+      expect(code, 1, reason: err);
+      expect(out, contains('committed'));
+      expect(out, isNot(contains('pending')));
+      writer.execute('COMMIT');
+    });
+
     test(
-      'a copy that fails exits 2 as such, and leaves no copy behind',
+      'a target that vanishes before the snapshot is never recreated',
       () async {
         await onApp(createLiveUsers);
-        String? copiedTo;
+        final live = File(p.join(root.path, 'database.sqlite'));
         final (code, _, err) = await run(
           ['schema:diff'],
           command: () => SchemaDiffCommand(
             createApp,
-            copyFile: (from, to) {
-              copiedTo = to;
-              File(to).writeAsBytesSync(const [1, 2, 3]);
-              throw FileSystemException('No space left on device', to);
+            watchSignals: (_) {
+              live.deleteSync();
+              return () async {};
             },
           ),
         );
         expect(code, 2);
-        expect(err, contains('could not copy the database compared'));
-        expect(err, isNot(contains('could not boot')));
-        expect(Directory(p.dirname(copiedTo!)).existsSync(), isFalse);
+        expect(err, contains(live.path));
+        expect(live.existsSync(), isFalse);
       },
     );
 
-    test('a database that changes while it is copied is copied again; one '
-        'that keeps changing exits 2', () async {
-      await onApp(createLiveUsers);
-      final live = p.join(root.path, 'database.sqlite');
-      var copies = 0;
-      // The first copy sees the file change under it, the second not.
-      final (code, out, err) = await run(
-        ['schema:diff'],
-        command: () => SchemaDiffCommand(
-          createApp,
-          copyFile: (from, to) {
-            File(from).copySync(to);
-            if (copies++ == 0) {
-              File(live).setLastModifiedSync(
-                DateTime.now().add(const Duration(seconds: 5)),
-              );
-            }
-          },
-        ),
+    test('an invalid SQLite target fails and leaves no snapshot', () async {
+      final live = File(p.join(root.path, 'database.sqlite'))
+        ..writeAsStringSync('not a database');
+      final (code, _, err) = await run(['schema:diff']);
+      expect(code, 2);
+      expect(err, contains(live.path));
+      expect(err, isNot(contains('could not boot')));
+      expect(
+        root.listSync().whereType<Directory>().map((d) => p.basename(d.path)),
+        ['bootstrap'],
       );
-      expect(code, 1, reason: err);
-      expect(out, contains('3 difference(s)'));
-      expect(copies, 2);
-
-      String? copiedTo;
-      var bump = 10;
-      final (busy, _, busyErr) = await run(
-        ['schema:diff'],
-        command: () => SchemaDiffCommand(
-          createApp,
-          copyFile: (from, to) {
-            copiedTo = to;
-            File(from).copySync(to);
-            File(live).setLastModifiedSync(
-              DateTime.now().add(Duration(seconds: bump++)),
-            );
-          },
-        ),
-      );
-      expect(busy, 2);
-      expect(busyErr, contains('the database changed while it was copied'));
-      expect(Directory(p.dirname(copiedTo!)).existsSync(), isFalse);
     });
 
-    test('a signal with --scratch removes the copy of a SQLite database '
-        'compared, whose directory only its owner reads', () async {
+    test('a SQLite scratch path with only a -shm file is refused', () async {
       await onApp(createLiveUsers);
-      appMigrations = const [...migrations, SignalledMigration()];
-      SignalledMigration.signal = ProcessSignal.sigint;
-      SignalledMigration.exited = Completer<int>();
-      String? copiedTo;
-      int? mode;
-      bool? copyGoneAtExit;
-      await run(
-        ['schema:diff', '--scratch=sqlite:${p.join(root.path, 'new.sqlite')}'],
-        command: () => SchemaDiffCommand(
-          createApp,
-          watchSignals: (onSignal) {
-            SignalledMigration.fire = onSignal;
-            return () async {};
-          },
-          copyFile: (from, to) {
-            copiedTo = to;
-            mode = FileStat.statSync(p.dirname(to)).mode & 0x1ff;
-            File(from).copySync(to);
-          },
-          exitProcess: (code) {
-            copyGoneAtExit = !Directory(p.dirname(copiedTo!)).existsSync();
-            SignalledMigration.exited.complete(code);
-          },
-        ),
-      );
-      expect(await SignalledMigration.exited.future, 130);
-      expect(copyGoneAtExit, isTrue);
-      expect(mode, 0x1c0, reason: 'rwx------');
+      final scratch = p.join(root.path, 'work.db');
+      final shm = File('$scratch-shm')..writeAsStringSync('keep');
+      final (code, _, err) = await run([
+        'schema:diff',
+        '--scratch=sqlite:$scratch',
+      ]);
+      expect(code, 2);
+      expect(err, contains(shm.path));
+      expect(shm.readAsStringSync(), 'keep');
+      expect(File(scratch).existsSync(), isFalse);
     });
+
+    test('a file appearing during scratch validation is refused', () async {
+      await onApp(createLiveUsers);
+      final scratch = File(p.join(root.path, 'work.db'));
+      final outside = Zone.current;
+      final (code, _, err) = await IOOverrides.runZoned(
+        () => run(['schema:diff', '--scratch=sqlite:${scratch.path}']),
+        fseGetTypeSync: (path, followLinks) {
+          if (path == '${scratch.path}-wal') {
+            scratch.createSync(exclusive: true);
+          }
+          return outside.run(
+            () => FileSystemEntity.typeSync(path, followLinks: followLinks),
+          );
+        },
+      );
+      expect(code, 2);
+      expect(err, contains('already exists'));
+      expect(scratch.lengthSync(), 0);
+    });
+
+    test(
+      'a successful comparison removes the reserved SQLite scratch file',
+      () async {
+        await onApp((db) async => Migrator(db, migrations).run());
+        final scratch = p.join(root.path, 'work.db');
+        final (code, _, err) = await run([
+          'schema:diff',
+          '--scratch=sqlite:$scratch',
+        ]);
+        expect(code, 0, reason: err);
+        expect(
+          root.listSync().where((file) => file.path.startsWith(scratch)),
+          isEmpty,
+        );
+      },
+    );
+
+    test(
+      'a snapshot directory left behind fails a matching comparison',
+      () async {
+        await onApp((db) async => Migrator(db, migrations).run());
+        late Directory left;
+        final (code, out, err) = await run(
+          ['schema:diff'],
+          command: () => SchemaDiffCommand(
+            createApp,
+            removeSnapshot: (dir) {
+              left = dir;
+              addTearDown(() => dir.deleteSync(recursive: true));
+              throw const FileSystemException('delete denied');
+            },
+          ),
+        );
+        expect(out, contains("matches the migrations' schema"));
+        expect(code, 2);
+        expect(err, contains('delete denied'));
+        expect(err, contains(left.path));
+      },
+    );
+
+    test(
+      'a signal removes the SQLite scratch file and private snapshot',
+      () async {
+        await onApp(createLiveUsers);
+        appMigrations = const [...migrations, SignalledMigration()];
+        SignalledMigration.signal = ProcessSignal.sigint;
+        SignalledMigration.exited = Completer<int>();
+        final scratch = File(p.join(root.path, 'new.sqlite'));
+        late Directory snapshot;
+        int? mode;
+        bool? goneAtExit;
+        await run(
+          ['schema:diff', '--scratch=sqlite:${scratch.path}'],
+          command: () => SchemaDiffCommand(
+            createApp,
+            watchSignals: (onSignal) {
+              SignalledMigration.fire = (signal) {
+                snapshot = root.listSync().whereType<Directory>().singleWhere(
+                  (dir) => p.basename(dir.path) != 'bootstrap',
+                );
+                mode = snapshot.statSync().mode & 0x1ff;
+                onSignal(signal);
+              };
+              return () async {};
+            },
+            exitProcess: (code) {
+              goneAtExit = !snapshot.existsSync() && !scratch.existsSync();
+              SignalledMigration.exited.complete(code);
+            },
+          ),
+        );
+        expect(await SignalledMigration.exited.future, 130);
+        expect(goneAtExit, isTrue);
+        expect(mode, 0x1c0, reason: 'rwx------');
+      },
+    );
 
     test('an in-memory SQLite scratch database is refused', () async {
       await onApp(createLiveUsers);
@@ -1125,7 +1211,7 @@ void main() {
     });
 
     test('a migration that throws: exit 2 with its error; the temporary '
-        'database is gone, and so is a given scratch\'s every table', () async {
+        'database and a given scratch file are gone', () async {
       await onApp(createLiveUsers);
       appMigrations = const [...migrations, ThrowingMigration()];
       final (code, _, err) = await run(['schema:diff']);
@@ -1140,9 +1226,7 @@ void main() {
       ]);
       expect(given, 2);
       expect(givenErr, contains('migration boom'));
-      final db = manager(ConnectionConfig(driver: 'sqlite', database: scratch));
-      addTearDown(db.closeAll);
-      expect(await SchemaBuilder(await db.executor()).getTables(), isEmpty);
+      expect(File(scratch).existsSync(), isFalse);
     });
 
     test('a migration that throws: its application is shut down before the '

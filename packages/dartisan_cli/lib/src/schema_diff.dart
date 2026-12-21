@@ -4,7 +4,9 @@ import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart' show MySQLServerException;
+import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart' show OpenMode, sqlite3;
 
 import '../dartisan_cli.dart';
 
@@ -467,6 +469,16 @@ final class SchemaDiff {
   }
 }
 
+/// Whether MySQL reached the configured scratch database.
+@visibleForTesting
+bool matchesMySqlDatabase(
+  String actual,
+  String expected,
+  int lowerCaseTableNames,
+) => lowerCaseTableNames == 1 || lowerCaseTableNames == 2
+    ? actual.toLowerCase() == expected.toLowerCase()
+    : actual == expected;
+
 /// Throws a [StateError] when [executor], of the default connection of
 /// [db], is in another database than the one that connection names: an
 /// `init_commands` `USE live` of a MySQL connection, say. The migrations
@@ -481,13 +493,18 @@ Future<void> _inOwnDatabase(
   }
   executor ??= await db.executor();
   final dialect = SchemaBuilder(executor).grammar.dialect;
-  final actual = (await executor.select(
+  final row = (await executor.select(
     dialect.isMySqlFamily
-        ? 'SELECT DATABASE() AS name'
+        ? 'SELECT DATABASE() AS name, @@lower_case_table_names AS case_mode'
         : 'SELECT current_database() AS name',
-  )).single['name'];
+  )).single;
+  final actual = row['name'];
   final same = dialect.isMySqlFamily
-      ? '$actual'.toLowerCase() == config.database.toLowerCase()
+      ? matchesMySqlDatabase(
+          '$actual',
+          config.database,
+          int.parse('${row['case_mode']}'),
+        )
       : '$actual' == config.database;
   if (!same) {
     throw StateError(
@@ -629,9 +646,9 @@ final class SchemaDiffCommand extends DaravelCommand {
     watchSignals,
     this.exitProcess = exit,
     this.createTemporary = temporaryDatabase,
-    void Function(String from, String to)? copyFile,
+    void Function(Directory dir)? removeSnapshot,
   }) : watchSignals = watchSignals ?? _watchSignals,
-       copyFile = copyFile ?? _copyFile {
+       removeSnapshot = removeSnapshot ?? _removeSnapshot {
     argParser
       ..addOption(
         'connection',
@@ -716,24 +733,6 @@ final class SchemaDiffCommand extends DaravelCommand {
       );
       return 2;
     }
-    if (given != null && given.driver == 'sqlite') {
-      // Only a new file: one that exists may be the database compared
-      // under another name (a link, a hard link).
-      for (final path in [
-        given.database,
-        for (final suffix in _sidecars) '${given.database}$suffix',
-      ]) {
-        if (FileSystemEntity.typeSync(path, followLinks: false) !=
-            FileSystemEntityType.notFound) {
-          stderr.writeln(
-            'The scratch database ${given.database}: $path already exists. '
-            'A SQLite scratch database is a new file, which schema:diff '
-            'makes; leave --scratch out for a temporary one.',
-          );
-          return 2;
-        }
-      }
-    }
     if (given != null && _family(given.driver) != _family(to.driver)) {
       stderr.writeln(
         'The scratch database is ${given.driver} and the database compared '
@@ -742,11 +741,9 @@ final class SchemaDiffCommand extends DaravelCommand {
       return 2;
     }
     final db = app.container.make<DatabaseManager>();
-    // A SQLite database compared is never opened: SQLite writes to a file
-    // it only reads (it rolls a hot journal back, checkpoints a WAL on
-    // close). Its copy, sidecars included, is read instead, in a directory
-    // of its own (0700) that the cleanup removes.
-    Directory? copies;
+    // SQLite opens the target read-only and never writes it. The driver
+    // reads the VACUUM INTO snapshot in a private directory (0700).
+    Directory? snapshot;
     DatabaseManager? target;
     DatabaseManager? scratch;
     Application? scratchApp;
@@ -758,6 +755,7 @@ final class SchemaDiffCommand extends DaravelCommand {
     String? temporaryName;
     Future<void> Function()? drop;
     var dropped = true;
+    var snapshotRemoved = true;
     Future<void> Function()? unwatch;
     Future<void>? cleaning;
     // Each step on its own: one that fails is reported, and the next still
@@ -795,20 +793,16 @@ final class SchemaDiffCommand extends DaravelCommand {
       if (target case final opened?) {
         await step('close the database compared', opened.closeAll);
       }
-      if (copies case final dir?) {
-        await step('remove the copy of the database compared', () async {
-          if (dir.existsSync()) {
-            dir.deleteSync(recursive: true);
-          }
-        });
+      if (snapshot case final dir?) {
+        snapshotRemoved = await step(
+          'remove the snapshot directory ${dir.path}',
+          () async => removeSnapshot(dir),
+        );
       }
     }();
     var code = 2;
-    // Watched while there is something to clean up: a copy of the
-    // database compared, or a temporary database. Before the database is
-    // created: a signal while it is being created waits for it, then drops
-    // it ([drop] is set as it comes into being, before anyone else sees
-    // it).
+    // Watch while a snapshot or a temporary database needs cleanup.
+    // A signal during creation waits until the cleanup is registered.
     final created = Completer<void>();
     if (given == null || to.driver == 'sqlite') {
       unwatch = watchSignals((signal) async {
@@ -820,23 +814,17 @@ final class SchemaDiffCommand extends DaravelCommand {
     try {
       var read = to;
       if (to.driver == 'sqlite') {
-        final dir = copies = Directory.systemTemp.createTempSync(
-          'daravel_schema_diff_target',
-        );
         try {
+          final dir = snapshot = Directory.systemTemp.createTempSync(
+            'daravel_schema_diff_target',
+          );
           read = ConnectionConfig(
             driver: to.driver,
             database: _snapshot(to.database, dir),
             options: to.options,
           );
-        } on _Changing {
-          stderr.writeln(
-            '$name: the database changed while it was copied: compare '
-            'against a database nothing writes to.',
-          );
-          return 2;
         } on Object catch (error) {
-          stderr.writeln('$name: could not copy the database compared: $error');
+          stderr.writeln('$name: could not snapshot ${to.database}: $error');
           return 2;
         }
       }
@@ -844,6 +832,19 @@ final class SchemaDiffCommand extends DaravelCommand {
       final ConnectionConfig scratchConfig;
       if (given != null) {
         scratchConfig = given;
+        if (given.driver == 'sqlite') {
+          try {
+            drop = _reserveScratch(given.database);
+            temporaryName = given.database;
+          } on FileSystemException catch (error) {
+            stderr.writeln(
+              'The scratch database ${given.database} already exists or '
+              'could not be created: $error. Leave --scratch out for a '
+              'temporary one.',
+            );
+            return 2;
+          }
+        }
         created.complete();
       } else {
         final creating = createTemporary(compared, to)
@@ -934,62 +935,44 @@ final class SchemaDiffCommand extends DaravelCommand {
       await cleanUp();
       await unwatch?.call();
     }
-    if (!dropped) {
-      // Whatever the comparison found: a CI step must not pass with a
-      // database left behind on the server (named by the cleanup).
-      return 2;
-    }
-    return code;
+    return dropped && snapshotRemoved ? code : 2;
   }
 
-  /// The files SQLite keeps beside a database: its rollback journal and
-  /// its write-ahead log.
-  static const List<String> _sidecars = ['-wal', '-journal'];
-
-  /// Copies the SQLite database [path], with its sidecars, into [dir] and
-  /// returns the copy's path. A file that changed while it was copied
-  /// (its size or time, or one that came or went) makes it copy again,
-  /// once; then it throws [_Changing].
-  String _snapshot(String path, Directory dir) {
-    final copy = p.join(dir.path, p.basename(path));
-    String stamp() => [
-      for (final suffix in ['', ..._sidecars])
-        switch (File('$path$suffix')) {
-          final file when file.existsSync() =>
-            '${file.lengthSync()}@'
-                '${file.lastModifiedSync().microsecondsSinceEpoch}',
-          _ => '-',
-        },
-    ].join(' ');
-    for (var attempt = 0; attempt < 2; attempt++) {
-      final before = stamp();
-      for (final suffix in ['', ..._sidecars]) {
-        final copied = File('$copy$suffix');
-        if (copied.existsSync()) {
-          copied.deleteSync();
-        }
-      }
-      var vanished = false;
-      for (final suffix in ['', ..._sidecars]) {
-        final file = File('$path$suffix');
-        if (!file.existsSync()) {
-          continue;
-        }
-        try {
-          copyFile(file.path, '$copy$suffix');
-        } on FileSystemException {
-          if (file.existsSync()) {
-            rethrow;
-          }
-          // Gone while it was copied (a checkpoint ended the WAL).
-          vanished = true;
-        }
-      }
-      if (!vanished && stamp() == before) {
-        return copy;
+  /// Reserves a new SQLite file and returns what removes it after use.
+  static Future<void> Function() _reserveScratch(String path) {
+    final sidecars = [
+      for (final suffix in ['-wal', '-journal', '-shm']) File('$path$suffix'),
+    ];
+    for (final file in sidecars) {
+      if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw FileSystemException('Existing SQLite sidecar', file.path);
       }
     }
-    throw const _Changing();
+    // A link could lead back to the target. Refuse it at creation.
+    final main = File(path)..createSync(exclusive: true);
+    return () async {
+      for (final file in [...sidecars, main]) {
+        try {
+          file.deleteSync();
+        } on PathNotFoundException {
+          // SQLite normally removes its sidecars on close.
+        }
+      }
+    };
+  }
+
+  /// Takes a consistent snapshot under SQLite's own locks.
+  static String _snapshot(String path, Directory dir) {
+    final copy = p.join(dir.path, 'target.sqlite');
+    final db = sqlite3.open(path, mode: OpenMode.readOnly);
+    try {
+      db.execute('PRAGMA busy_timeout = 5000');
+      db.execute('VACUUM INTO ?', [copy]);
+      return copy;
+    } finally {
+      db.close();
+    }
   }
 
   /// SQLite in memory: `:memory:`, or a `file:` URI of an in-memory one.
@@ -1013,11 +996,12 @@ final class SchemaDiffCommand extends DaravelCommand {
   /// Ends the process after a signal (`exit`).
   final void Function(int code) exitProcess;
 
-  /// Copies a file of the SQLite database compared, its main file or a
-  /// sidecar, to where it is read ([File.copySync]).
-  final void Function(String from, String to) copyFile;
+  /// Removes the directory holding the SQLite snapshot.
+  final void Function(Directory dir) removeSnapshot;
 
-  static void _copyFile(String from, String to) => File(from).copySync(to);
+  static void _removeSnapshot(Directory dir) {
+    dir.deleteSync(recursive: true);
+  }
 
   /// Makes the temporary database ([temporaryDatabase]).
   final Future<(ConnectionConfig, Future<void> Function())> Function(
@@ -1025,11 +1009,6 @@ final class SchemaDiffCommand extends DaravelCommand {
     ConnectionConfig config,
   )
   createTemporary;
-}
-
-/// The SQLite database compared changed while it was copied.
-final class _Changing implements Exception {
-  const _Changing();
 }
 
 Future<void> Function() _watchSignals(
