@@ -26,7 +26,9 @@ const List<String> mcpProtocolVersions = [
 ///
 /// Options that would take an offered command outside the project are
 /// refused: `route:diff --laravel` (runs `php` in another directory),
-/// `security:audit --target` (it audits `APP_URL`), and an `--output` of
+/// `security:audit --target` (it audits `APP_URL`), `doctor --token` (a
+/// secret: the command reads `DOCTOR_LIVE_TOKEN` from `.env`), and an
+/// `--output` of
 /// `openapi:generate` or `security:audit`, or `route:diff --laravel-json`,
 /// outside the project directory.
 const Set<String> mcpOfferedCommands = {
@@ -182,6 +184,15 @@ const Map<String, Map<String, McpArgumentUse>> mcpArgumentUses = {
     'production': .value,
     // Resolves the project's own packages again; no path given.
     'fix-tooling': .value,
+    // `--live` asks the server on this machine (#448); `--url` is refused
+    // by the command unless it is on this machine.
+    'live': .value,
+    'url': .value,
+    'queues': .value,
+    'json': .value,
+    // A secret in a tool call ends up in transcripts: the command reads
+    // DOCTOR_LIVE_TOKEN from .env instead.
+    'token': .refused,
     mcpPositional: .value,
   },
   'list': {'raw': .value, 'format': .value, mcpPositional: .value},
@@ -1007,6 +1018,9 @@ final class McpServer {
   static const Map<String, String> _refusedOptions = {
     'laravel': 'it runs php in another directory; pass --laravel-json',
     'target': 'it audits another server; run_command audits APP_URL',
+    'token':
+        'a secret in a tool call ends up in transcripts; the command '
+        'reads DOCTOR_LIVE_TOKEN from .env',
   };
 
   /// The arguments the offered command [name] is run with: rebuilt from

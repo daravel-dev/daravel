@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,6 +12,7 @@ import 'package:path/path.dart' as p;
 import '../dartisan_cli.dart';
 import 'address_in_use.dart';
 import 'bundle_include.dart';
+import 'live_report.dart';
 import 'names_sync.dart';
 import 'region_format.dart';
 import 'runner_environment.dart' show mcpBuildLockVariable;
@@ -390,6 +392,35 @@ final class DoctorCommand extends DaravelCommand {
             'Run `dart pub get` here when .dart_tool/package_config.json '
             'was resolved on another system (Windows host vs WSL or a '
             'container). In a project only, not in a build bundle.',
+      )
+      ..addFlag(
+        'live',
+        negatable: false,
+        help:
+            'Ask the server running on this machine to diagnose itself '
+            '(DOCTOR_LIVE_TOKEN must be set for it): memory, readiness, the '
+            'database pool, queues, each isolate and its recent errors.',
+      )
+      ..addOption(
+        'url',
+        help:
+            'With --live: the server, on this machine (default: '
+            'http://127.0.0.1:APP_PORT; every process of APP_PROCESSES).',
+      )
+      ..addOption(
+        'token',
+        help: 'With --live: the token (default: DOCTOR_LIVE_TOKEN).',
+      )
+      ..addOption(
+        'queues',
+        help:
+            'With --live: queues to size besides the default one, comma '
+            'separated.',
+      )
+      ..addFlag(
+        'json',
+        negatable: false,
+        help: 'With --live: print what the server answered, as JSON.',
       );
   }
 
@@ -408,6 +439,9 @@ final class DoctorCommand extends DaravelCommand {
 
   @override
   Future<int> run() async {
+    if (argResults!['live'] as bool) {
+      return _live();
+    }
     final strict = argResults!['production'] as bool;
     final checks = await diagnose(
       production: strict,
@@ -661,6 +695,223 @@ final class DoctorCommand extends DaravelCommand {
       }
     }
     return checks;
+  }
+
+  /// `doctor --live` (#448): asks each process of the server running here
+  /// for `/_daravel/doctor` and prints its checks. 1 when a check fails or
+  /// a process cannot be asked.
+  Future<int> _live() async {
+    final results = argResults!;
+    // Booted for its environment and settings only, as the server reads
+    // them (.env included).
+    final app = createApp();
+    final Env env;
+    final String? configured;
+    try {
+      await app.boot();
+      env = app.env;
+      configured = app.config.section<LiveDoctorConfig>().token;
+    } on Object catch (error) {
+      stderr.writeln('The application does not boot: $error');
+      return 1;
+    } finally {
+      await app.shutdown();
+    }
+    // Trimmed, as the server trims DOCTOR_LIVE_TOKEN.
+    final token = ((results['token'] as String?) ?? configured)?.trim();
+    if (token != null && token.isNotEmpty && !_headerSafe(token)) {
+      // Never shown: it is the server's secret.
+      stderr.writeln(
+        'The token holds a character an HTTP header cannot carry (a line '
+        'break, another control character or a non-ASCII one), so it is not '
+        "the server's DOCTOR_LIVE_TOKEN: check the value given.",
+      );
+      return 1;
+    }
+    if (token == null || token.isEmpty) {
+      stderr.writeln(
+        'DOCTOR_LIVE_TOKEN is not set, so the server serves no live '
+        'diagnosis. Set it (32 characters or more, for example `openssl '
+        'rand -hex 32`) in the environment the server starts with, restart '
+        'it, and run this where the same .env is read (or pass --token).',
+      );
+      return 1;
+    }
+    final List<Uri> targets;
+    final given = results['url'] as String?;
+    if (given != null) {
+      final uri = Uri.tryParse(given);
+      if (uri == null || !uri.hasScheme || !_loopbackUri(uri)) {
+        usageException(
+          '--url must be an http:// or https:// URL on this machine (localhost, '
+          '127.0.0.1 or [::1]): the server answers the live diagnosis '
+          'nowhere else, and the token is not sent elsewhere.',
+        );
+      }
+      if (uri.host.toLowerCase() == 'localhost' &&
+          !await _localhostIsLoopback()) {
+        stderr.writeln(
+          'localhost does not resolve to loopback addresses only here, so '
+          'the token could leave this machine: use --url with 127.0.0.1 or '
+          '[::1].',
+        );
+        return 1;
+      }
+      targets = [
+        uri.path.isEmpty || uri.path == '/'
+            ? uri.replace(path: LiveDoctorConfig.path)
+            : uri,
+      ];
+    } else {
+      final (options, refused) = _serveOptionsOf(env);
+      if (options == null) {
+        stderr.writeln('The server settings cannot be read: $refused');
+        return 1;
+      }
+      final processes = env.integer('APP_PROCESSES', 1);
+      targets = [
+        for (var index = 0; index < (processes < 1 ? 1 : processes); index++)
+          Uri(
+            scheme: 'http',
+            host: '127.0.0.1',
+            port: options.port + index,
+            path: LiveDoctorConfig.path,
+          ),
+      ];
+    }
+    final queues = results['queues'] as String?;
+    final json = results['json'] as bool;
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 5)
+      ..findProxy = (_) => 'DIRECT';
+    var failed = 0;
+    var incomplete = false;
+    final answers = <String, Object?>{};
+    try {
+      for (final base in targets) {
+        final target = queues == null || queues.trim().isEmpty
+            ? base
+            : base.replace(
+                queryParameters: {...base.queryParameters, 'queues': queues},
+              );
+        final shown = target.replace(query: '').toString();
+        final Map<String, Object?> body;
+        try {
+          final request = await client
+              .getUrl(target)
+              .timeout(const Duration(seconds: 5));
+          // A redirect is never followed: the token would go along.
+          request
+            ..followRedirects = false
+            ..headers.set('authorization', 'Bearer $token');
+          final response = await request.close().timeout(
+            const Duration(seconds: 15),
+          );
+          final text = await response
+              .transform(utf8.decoder)
+              .join()
+              .timeout(const Duration(seconds: 15));
+          if (response.statusCode != 200) {
+            stderr.writeln(
+              '$shown answered ${response.statusCode}: ${switch (response.statusCode) {
+                401 => 'the token is not the server\'s DOCTOR_LIVE_TOKEN',
+                >= 300 && < 400 => 'a redirect (to ${redactUrlInText(response.headers.value('location') ?? 'nowhere')}), not followed: ask the server itself with --url',
+                404 => 'the live diagnosis is off there (DOCTOR_LIVE_TOKEN unset when it started), or it is not a Daravel server',
+                _ => 'not a live diagnosis',
+              }}.',
+            );
+            failed++;
+            continue;
+          }
+          body = (jsonDecode(text) as Map).cast<String, Object?>();
+        } on Object catch (error) {
+          // The kind of failure only: an exception's text may quote a
+          // header, the token's included.
+          stderr.writeln('Cannot ask $shown: ${_askFailure(error)}');
+          failed++;
+          continue;
+        }
+        // Evaluated whatever the output: --json exits 1 on a failed check
+        // too.
+        final report = LiveReport(body);
+        final checks = report.checks();
+        failed += checks.where((c) => c.status == .error).length;
+        incomplete = incomplete || !report.complete;
+        if (json) {
+          answers[shown] = body;
+          continue;
+        }
+        stdout.writeln(targets.length > 1 ? '$shown\n' : '');
+        for (final check in checks) {
+          stdout.writeln(
+            '${check.symbol} ${check.title}'
+            '${check.detail == null ? '' : '\n         ${check.detail}'}',
+          );
+        }
+      }
+    } finally {
+      client.close(force: true);
+    }
+    if (json) {
+      stdout.writeln(
+        const JsonEncoder.withIndent('  ').convert(
+          targets.length == 1 && answers.length == 1
+              ? answers.values.single
+              : answers,
+        ),
+      );
+    } else {
+      stdout.writeln(
+        failed > 0
+            ? '\n$failed check(s) need attention.'
+            : incomplete
+            ? '\nNo check failed, but the answer is incomplete: not every '
+                  'isolate reported (see above).'
+            : '\nAll checks passed.',
+      );
+    }
+    return failed == 0 ? 0 : 1;
+  }
+
+  /// Whether [token] can go in a header as it is: printable ASCII only.
+  static bool _headerSafe(String token) =>
+      token.codeUnits.every((c) => c >= 0x20 && c < 0x7F);
+
+  /// How `--url` resolves `localhost`, for tests.
+  @visibleForTesting
+  static Future<List<InternetAddress>> Function(String host) lookup =
+      InternetAddress.lookup;
+
+  /// Whether every address `localhost` resolves to here is a loopback one.
+  static Future<bool> _localhostIsLoopback() async {
+    try {
+      final addresses = await lookup('localhost');
+      return addresses.isNotEmpty && addresses.every((a) => a.isLoopback);
+    } on SocketException {
+      return false;
+    }
+  }
+
+  /// What went wrong asking a server, without the exception's text.
+  static String _askFailure(Object error) => switch (error) {
+    TimeoutException() => 'no answer in time',
+    SocketException(:final osError?) => 'cannot connect (${osError.message})',
+    SocketException() => 'cannot connect',
+    HandshakeException() => 'the TLS handshake failed',
+    FormatException() || TypeError() => 'the answer is not a live diagnosis',
+    HttpException() => 'the HTTP exchange failed',
+    _ => 'it failed (${error.runtimeType})',
+  };
+
+  static bool _loopbackUri(Uri uri) {
+    if (uri.scheme != 'http' && uri.scheme != 'https') {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    if (host == 'localhost') {
+      return true;
+    }
+    return InternetAddress.tryParse(host)?.isLoopback ?? false;
   }
 
   /// Whether [a] and [b] are one directory, links resolved.

@@ -20,6 +20,7 @@ options.
 | :-- | :-- |
 | `about` | Versions, environment, drivers and paths |
 | `doctor [--production]` | Checks configuration, database, storage and the port, in a project or in a build bundle: run it in the bundle directory, where only the checks of the source tree (`package_config.json`) are skipped, see [Deployment](deployment.md#vps-with-systemd-and-caddy) |
+| `doctor --live [--url] [--token] [--queues] [--json]` | Asks the server running on this machine to diagnose itself (`DOCTOR_LIVE_TOKEN`): memory, readiness, the database pool, queues, each isolate's event loop lag and recent errors, see [Operations](operations.md#asking-a-running-server-doctor---live) |
 | `key:generate [--show] [--force]` | Writes a new `APP_KEY` |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | Encrypted `.env` files, see [Configuration](configuration.md) |
 | `adopt <laravel-path> [--check]` | Shares the database and keys of a Laravel app, see [Migrating from Laravel](migrating-from-laravel.md) |
@@ -192,7 +193,9 @@ command line (global flags, `--` and aliases included):
 
 Options that would take an offered command outside the project are
 refused: `route:diff --laravel` (it runs `php`; pass `--laravel-json`) and
-`security:audit --target` (it audits `APP_URL`). The paths an offered
+`security:audit --target` (it audits `APP_URL`). `doctor --token` is
+refused too: a secret given in a tool call ends up in transcripts, and
+`doctor --live` reads `DOCTOR_LIVE_TOKEN` from `.env`. The paths an offered
 command reads or writes (`openapi:generate --output`,
 `security:audit --output`, `route:diff --laravel-json`, the files given to
 `test`) are resolved, links included, and must stay inside the project; a
