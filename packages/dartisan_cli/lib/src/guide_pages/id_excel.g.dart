@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/excel.md`.
-const String pageIdExcel = r'''<!-- source: excel.md sha256:633ecf3770c4 -->
-# Excel dan CSV
+const String pageIdExcel = r'''# Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari
 [Laravel Excel](https://docs.laravel-excel.com) 3.1 (`FromQuery`,

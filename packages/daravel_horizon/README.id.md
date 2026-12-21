@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:94ce9ac39276 -->
+<!-- source: README.md -->
+<!-- sha256:0a9f150ddd6b -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_horizon
@@ -49,6 +50,7 @@ saat itu, jadi waktu tunggunya dihitung sejak diambil kembali, bukan sejak
 pertama kali di-push.
 
 ## API dashboard
+<!-- sha256:cdf09330f290 -->
 
 `withHorizon(createApp: createApp)`
 melayani API JSON dashboard di bawah `HORIZON_PATH` (`/horizon/api/...`)
@@ -66,6 +68,7 @@ oleh Horizon yang sedang berjalan: `dartisan horizon:snapshot` hanya
 memintanya, jadi jadwalkan perintah itu setiap lima menit.
 
 ### Siapa yang boleh membukanya
+<!-- sha256:052d10bc7e84 -->
 
 Seperti Laravel Horizon, setiap request diotorisasi sesudah middleware-nya,
 dan middleware saja tidak pernah membuka dashboard:
@@ -107,6 +110,7 @@ belakang grup `web`, POST atau DELETE tanpa token XSRF (retry, monitoring)
 dijawab 419 sebelum gate ditanya, seperti di Laravel.
 
 ## Store
+<!-- sha256:b61edd244354 -->
 
 `HORIZON_STORE` menentukan tempat Horizon menyimpan job yang ditampilkannya,
 hitungannya, tag yang dimonitor, dan snapshot:
@@ -154,6 +158,7 @@ bersama job-nya, sehingga duplikat yang datang setelah job keluar dari semua
 daftar dihitung lagi.
 
 ## `retry_after`
+<!-- sha256:ad198e490188 -->
 
 Master membunuh worker yang terblok pada sebuah job satu heartbeat (minimal
 satu detik) sebelum queue boleh memberikan job itu ke worker lain, pada saat
@@ -170,6 +175,7 @@ yang ditangguhkan melewati reservasi, dan engine stream Redis pada jam server
 yang berjalan cepat atau melompat maju.
 
 ## Worker yang menganggur
+<!-- sha256:d7c9a5a033a2 -->
 
 Worker menganggur yang tidak mengirim heartbeat selama empat heartbeat
 dibunuh dan diganti. Pada queue berkas SQLite ia diberi `busy_timeout`-nya
@@ -196,5 +202,6 @@ tertanam mencatat catatan SQLite yang sama dengan yang ditulis
 `dartisan horizon` ke stderr.
 
 ## Lisensi
+<!-- sha256:f20ebe6476df -->
 
 MIT.
