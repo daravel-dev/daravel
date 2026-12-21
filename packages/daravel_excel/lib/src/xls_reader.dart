@@ -389,12 +389,14 @@ final class XlsReader {
           rowOf(records.uint16(start));
         case _mulBlank:
           // The row, the first column, two bytes per cell (a format), the
-          // last column: two cells at least, as for MULRK.
+          // last column. MS-XLS asks for two cells at least, but xlwt
+          // writes one for the second cell of a merged pair: one is read.
           final first = records.uint16(start + 2);
           final last = records.uint16(record.end - 2);
+          final cellCount = (record.length - 6) ~/ 2;
           if ((record.length - 6) % 2 != 0 ||
-              last != first + (record.length - 6) ~/ 2 - 1 ||
-              last <= first) {
+              cellCount == 0 ||
+              last != first + cellCount - 1) {
             throw const XlsFormatException(
               'A MULBLANK record\'s cells do not match its columns.',
             );

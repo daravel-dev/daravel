@@ -739,14 +739,37 @@ void _round3() {
       await expectLater(_sheet([mulBlank(0, 255, 2)]), _format);
     });
 
-    test('a MULBLANK of one cell, or whose last column is wrong', () async {
-      await expectLater(_sheet([mulBlank(0, 3, 1)]), _format);
+    test('a MULBLANK of one cell, as xlwt writes for a merged pair, is '
+        'read', () async {
+      // write_merge(0, 0, 0, 1, 'Header'): the label, then B1 blank.
+      expect(await _sheet([label(0, 0, 'Header'), mulBlank(0, 1, 1)]), [
+        [
+          1,
+          ['Header'],
+        ],
+      ]);
+    });
+
+    test('a MULBLANK without a cell, or whose last column is wrong', () async {
+      await expectLater(
+        _sheet([
+          record(0x00BE, [...le(0, 2), ...le(3, 2), ...le(3, 2)]),
+        ]),
+        _format,
+      );
       await expectLater(
         _sheet([
           record(0x00BE, [...le(0, 2), ...le(0, 2), 0, 0, 0, 0, ...le(5, 2)]),
         ]),
         _format,
       );
+    });
+
+    test('the test builder declares the bytes of its formula tokens', () {
+      // Header 4, cell 6, result 8, options 2, chn 4, then cce and the
+      // tokens it counts.
+      final bytes = formula(0, 0, float64(1));
+      expect(bytes[24] | bytes[25] << 8, bytes.length - 26);
     });
 
     test('a DATEMODE other than 0 or 1', () async {
