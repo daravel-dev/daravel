@@ -302,8 +302,9 @@ final class WebSocketGuard {
   /// application, what is left of a chunk, the unread wait. A socket still
   /// open is read on and what the client sends dropped, so its close or
   /// its going away is seen and the socket destroyed, at the latest after
-  /// [WebSocketGuardLimits.closeGrace]: once `done` completed and the grace
-  /// passed, no byte and no subscription of the session remains.
+  /// [WebSocketGuardLimits.closeGrace]; one whose client's stream ended
+  /// already is destroyed now. Once `done` completed and the grace passed,
+  /// no byte and no subscription of the session remains.
   void _dispose() {
     _inbound.dispose();
     final socket = _socket;
@@ -315,7 +316,15 @@ final class WebSocketGuard {
     if (!_violated && !_keepGrace) {
       _cancelGrace();
     }
-    if (socket != null && !socket._destroyed) {
+    if (socket != null && socket._tcpEnded && !socket._destroyed) {
+      // The client's stream ended before the session did (on Windows the
+      // end of a reset or a FIN can be read before this side's close has
+      // completed): nothing can arrive any more to end the socket, so it
+      // ends now, as [_GuardedSocket._tcpEnd] ends it when the session
+      // ended first. What this side wrote was handed to the system by
+      // then, and a socket whose stream was read to its end sends it on.
+      socket.destroy();
+    } else if (socket != null && !socket._destroyed) {
       _startGrace(socket);
     } else {
       // Destroyed (this runs from [_GuardedSocket.destroy] too): nothing
@@ -1180,6 +1189,7 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
 
   /// The client's TCP stream ended (FIN) or failed (RST).
   void _tcpEnd([Object? error, StackTrace? stackTrace]) {
+    _tcpEnded = true;
     final end = _TcpEnd(error, stackTrace);
     if (_sessionOver) {
       // The session ended already: the client is gone too.
@@ -1210,6 +1220,10 @@ final class _GuardedSocket extends Stream<Uint8List> implements Socket {
       }
     }
   }
+
+  /// The client's TCP stream ended ([_tcpEnd]), whatever was done with
+  /// its end: once the session ends too, the socket is destroyed.
+  bool _tcpEnded = false;
 
   /// The client's CLOSE was read (and handed on, or held).
   bool _closeRead = false;

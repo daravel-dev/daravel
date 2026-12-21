@@ -111,6 +111,13 @@ final class MakeModelCommand extends MakeCommand {
       ..addOption(
         'table',
         help: 'Table name (default: snake_case plural of the model).',
+      )
+      ..addOption(
+        'path',
+        help:
+            'The models folder to write into, under lib/app '
+            '(a module: lib/app/billing/models). A name with folders '
+            '(Billing/Invoice) goes under lib/app/models instead.',
       );
   }
 
@@ -124,13 +131,24 @@ final class MakeModelCommand extends MakeCommand {
   Future<int> run() async {
     final args = argResults!;
     final gen = generator();
-    final model = nameArgument;
+    final name = nameArgument;
+    // `Billing/Invoice`: the folders say where, the class is Invoice.
+    final model = Naming.pascal(Naming.baseName(name));
     final all = args['all'] as bool;
-    gen.model(
-      model,
-      table: args['table'] as String?,
-      softDeletes: args['soft-deletes'] as bool,
-    );
+    try {
+      gen.model(
+        name,
+        table: args['table'] as String?,
+        softDeletes: args['soft-deletes'] as bool,
+        path: args['path'] as String?,
+      );
+    } on ArgumentError catch (error) {
+      // A --path that is not a models folder is the option's; a class
+      // another model file declares is the name's (#925).
+      usageException(
+        error.name == 'path' ? '--path: ${error.message}' : '${error.message}',
+      );
+    }
     if (all || args['migration'] as bool) {
       final table =
           args['table'] as String? ?? Naming.table(Naming.pascal(model));

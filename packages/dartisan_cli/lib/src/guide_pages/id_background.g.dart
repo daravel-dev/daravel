@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/background.md`.
 const String pageIdBackground =
-    r'''<!-- source: background.md sha256:f25517db8c40 -->
+    r'''<!-- source: background.md sha256:19632eded55b -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -58,6 +58,58 @@ menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya
 (awalnya setiap 10 ms, hingga setiap 100 ms) sampai nilai itu tersimpan
 atau batas waktu lock habis.
+
+Setiap store menghitung pembacaan yang menemukan nilai atau tidak, key
+yang ditulis, dan key yang dilupakan (`cache_operations_total{store,result}`
+di [`/metrics`](operations.md#yang-dipantau), `hit`, `miss`, `write`, dan
+`forget`); sebuah hit hanya berharga satu penambahan dan tidak
+mengalokasikan apa pun lagi. Pembacaan juga mengirim `CacheHit` Laravel
+(dengan nilainya) atau `CacheMissed`, dengan nama store, key seperti yang
+Anda berikan, dan tag-nya, selama salah satunya, atau `CacheEvent`,
+didengarkan (`Event.listen<CacheHit>(...)`, stream, atau `Event.fake()`);
+pembacaan yang tidak didengarkan siapa pun tidak mengirim apa-apa.
+`KeyWritten` dan `KeyForgotten` Laravel tidak dikirim. Pembacaan ulang
+`Cache.remember` di bawah lock-nya tidak dihitung.
+
+`lock.refresh()` membuat pemilik sebuah lock bisa memperpanjangnya
+sepanjang `ttl`-nya lagi terhitung dari sekarang (`refresh(ttl)` untuk
+durasi lain), sehingga pekerjaan tanpa batas atas yang pasti bisa memegang
+lock pendek dan memperbaruinya selama berjalan, alih-alih mengambil lock
+panjang yang tetap tertahan setelah crash:
+
+```dart
+final lock = Cache.lock('import:${file.id}', ttl: const Duration(seconds: 15));
+if (!await lock.acquire()) {
+  return;
+}
+try {
+  for (final chunk in chunks) {
+    await importChunk(chunk);
+    if (!await lock.refresh()) {
+      // Sudah kedaluwarsa atau diambil worker lain: berhenti.
+      return;
+    }
+  }
+} finally {
+  await lock.release();
+}
+```
+
+Pengecekan pemilik dan akhir yang baru adalah satu langkah di setiap store
+(Redis: sebuah script di samping release; `database`: satu `UPDATE` pada
+baris milik owner ini yang belum kedaluwarsa; `process`: di coordinator;
+`file`: di bawah mutex berkas lock, untuk kedua lapisannya), sehingga
+`refresh` menjawab `false`, dan tidak memperpanjang apa pun, ketika lock
+sudah kedaluwarsa, sudah dilepas, atau dipegang owner lain. Akhir yang
+baru ditetapkan, bukan ditambahkan: durasi yang lebih pendek mengakhiri
+lock lebih cepat. Durasi nol atau kurang menghasilkan `ArgumentError` dan
+membiarkan lock seperti semula, karena refresh tidak pernah membebaskan
+lock (itu tugas `release`); `acquire` dengan `ttl` seperti itu tidak
+ditolak, tetapi mengambil lock yang langsung bebas (1 ms di Redis). Lock
+Laravel tidak punya pemanggilan seperti ini. Store
+dari package lain mendapatkannya dengan mengimplementasikan
+`LockRefreshingCacheStore`; tanpanya, `refresh` melempar
+`UnsupportedError`.
 
 `Cache.flush()` dan `dartisan cache:clear` menghapus nilai tetapi
 mempertahankan lock, seperti store array dan database di Laravel, sehingga
@@ -391,6 +443,11 @@ waktu menunggu worker yang sedang dipakai pemanggil lain.
 `Concurrency.maxQueue` (default tanpa batas) membatasi jumlah task yang
 menunggu worker; lewat dari itu task langsung gagal dengan `StateError`
 alih-alih mengantre.
+Di bawah `CancellationToken` yang dibatalkan (misalnya job antrean yang
+melewati `timeout`-nya), task yang belum diambil worker gagal dengan
+`OperationCancelledException` dan tidak pernah mulai; task yang sudah
+berjalan dibiarkan selesai, dan run melaporkan kegagalan pertama seperti di
+atas.
 
 Task berjalan di isolate lain, dan di sinilah bedanya dengan Laravel, yang
 mem-boot aplikasi untuk setiap task:

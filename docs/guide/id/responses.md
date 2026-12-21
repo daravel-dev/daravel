@@ -1,4 +1,4 @@
-<!-- source: responses.md sha256:feea8687010d -->
+<!-- source: responses.md sha256:260d8e6d94cf -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -526,8 +526,12 @@ ditahan untuknya, dan koneksinya dihancurkan paling lambat satu detik
 sesudahnya. Sejak server mulai menutup (`close()`, client lambat, server
 berhenti), client dibaca paling banyak 4 MiB lagi, kira-kira yang bisa
 sedang di jalan. Sesudah itu server berhenti membacanya: yang menunggu
-dikirim dan frame close tetap keluar, dan koneksinya berakhir paling lambat
-11 detik sesudah close.
+dikirim dan frame close tetap keluar. Yang menunggu itu dibuang begitu
+client tidak mengambil satu frame pun darinya selama 5 detik, dan paling
+lambat 30 detik sesudah close, jadi client yang membaca terlambat tetapi
+terus-menerus tetap menerimanya. Koneksinya berakhir paling lambat 11 detik
+sesudah close atau sesudah frame terakhir yang diambil client, dan paling
+lambat 36 detik sesudah close.
 
 Apa yang menunggu dikirim di WebSocket dihitung. Client yang membaca lebih
 lambat daripada server menulis membuat `dart:io` mengantrekan setiap frame
@@ -731,6 +735,12 @@ untuk respons yang disusun sendiri). `downloadBytes` menyimpan byte-nya.
 `streamDownload` menulis stream selagi dihasilkan: klien yang pergi
 membatalkannya, sehingga produsen `async*` berhenti di `yield` berikutnya, dan
 request `HEAD` mendapat header tanpa memulainya.
+
+`Response.pdf(bytes, filename: 'minutes.pdf')` menyajikan PDF yang dibuat
+untuk request sebagai `application/pdf`, yang ditampilkan browser
+(`inline: false` mengunduhnya). Daravel tidak membuat PDF-nya sendiri:
+[PDF](pdf.md) menunjukkan cara-caranya, dan cara menyimpan dokumen yang
+hash-nya dicatat.
 
 ## File statis
 

@@ -105,13 +105,23 @@ Unlike those above, these change what the client does.
 | File | Change | Why |
 | :-- | :-- | :-- |
 | `src/mysql_client/connection.dart` | `prepare()` and the auto-prepared statements of `execute()` go through the new `_prepareMakingRoom`: when the server refuses the prepare with error 1461 (`ER_MAX_PREPARED_STMT_COUNT_REACHED`, the same code on MySQL and MariaDB) while the connection keeps auto-prepared statements, the least recently used half of them (rounded up) is closed, counted in `evictions`, and the statement is prepared once more; a second refusal is thrown. Upstream threw the first refusal. | #781: `max_prepared_stmt_count` is shared by every connection of the server, and a connection that keeps statements can give some back instead of failing the query. |
+| `src/mysql_protocol/column_utils.dart`, `src/mysql_protocol/packet/packet_binary_result_set_row.dart` | `columnShouldBeBinary` is true for STRING, VAR_STRING and VARCHAR columns in the binary character set (63), as for the BLOB types, and `columnShouldBeTextual` for those types in any other character set; the binary-protocol row decoder asks it for STRING, VAR_STRING and VARCHAR instead of always decoding them as UTF-8. `BINARY(n)` and `VARBINARY(n)` (and `CAST(... AS BINARY)`, `UNHEX()`, `UUID_TO_BIN()`, `INET6_ATON()`, `CHAR()`) arrive as `Uint8List` in both protocols. Upstream decoded them as UTF-8 with malformed bytes replaced by U+FFFD. | #522: every byte that is not valid UTF-8 was lost on read (a binary UUID lost six of its sixteen), and a value that is valid UTF-8 arrived as text instead of its bytes. |
 | `src/mysql_client/connection.dart` | `AutoPreparedStatementCacheStats.prepares` (optional constructor parameter, 0 by default): every COM_STMT_PREPARE the connection sent, counted in `_prepare`. | #781: `daravel_mysql` counts prepares per connection name in its metrics. |
+| `src/mysql_client/connection.dart` | `close()` before `connect()` has returned (state `fresh`, or the new `_connectRunning`, which covers the charset statement too) closes the socket with `_forceClose()`, and a `connect()` under way fails with `MySQLClientException('Connection closed')`. Upstream threw `Can not close connection` and left the connect running. | #884: nothing else could end a connect whose server stopped answering, in a TLS handshake or a statement, before its timeout. |
+| `src/mysql_client/pool.dart` | `close()` also closes the connections being opened (the new `_connecting`, from `connect()` until the connection is added to the pool, `SET time_zone` and `onConnectionOpen` included), closing the socket of one that `close()` refuses because a statement is running. A connection whose TCP connect began before a `close()` is closed when it comes (the new `_closes` count). What waits for them fails with `Connection closed`. The pool still opens connections after a `close()`, as upstream's does. | #884: upstream's `close()` reached only the connections already in the pool, and a connect stalled in a TLS handshake or a statement ran on, then joined the closed pool. |
 
 ### Tests (`test/wire/`)
 
 - `binary_temporal_text_test.dart` is Daravel's, not upstream's: it
   checks the binary DATE, DATETIME, TIMESTAMP and TIME text against a copy
   of upstream's `_parseBinaryDateTime` and `_parseBinaryTime` (#750).
+- `coverage_types_test.dart`: "binary and varbinary keep every byte
+  value" expects bytes where upstream's "binary and varbinary are decoded
+  as UTF-8 text" expected text (#522).
+- `binary_string_columns_test.dart` is Daravel's, not upstream's: it
+  decodes BINARY, VARBINARY, BLOB, and ENUM and SET of the binary character
+  set, in both protocols as bytes and CHAR, VARCHAR, ENUM, SET and TEXT as
+  text (#522).
 - `test_config.dart`: the server comes from Daravel's integration
   variables instead of upstream's `MYSQL_HOST`, `MYSQL_PORT`,
   `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` and `MYSQL_CA_CERT`:
