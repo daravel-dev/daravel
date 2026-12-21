@@ -73,6 +73,7 @@ void main() {
         );
       }
     }
+    _adjacentMerge(root);
     stdout.writeln('Translation merges, stamps, checks and outputs passed.');
   } finally {
     Directory.current = original;
@@ -187,7 +188,7 @@ void _checks(Directory guide, File source, File target) {
   );
 
   source.writeAsStringSync(english);
-  void reported(String text, String expected) {
+  void reported(String text, String expected, {String? repaired}) {
     target.writeAsStringSync(text);
     final errors = checkTranslations(guide).stale;
     check(
@@ -195,7 +196,10 @@ void _checks(Directory guide, File source, File target) {
       'Expected $expected, got $errors',
     );
     stampTranslation(guide, page);
-    check(target.readAsStringSync() == before, 'Failed to repair $expected');
+    check(
+      target.readAsStringSync() == (repaired ?? before),
+      'Failed to repair $expected',
+    );
   }
 
   check(
@@ -205,9 +209,15 @@ void _checks(Directory guide, File source, File target) {
   reported(oldFormat(english), 'old marker');
   reported(before.replaceFirst('example.md', 'wrong.md'), 'wrong.md');
   final opening = before.split('\n')[1];
+  // A line that only looks like a stamp is the translation's text: the
+  // stamp is reported missing, and stamping keeps the line.
   reported(
     before.replaceFirst(opening, '<!-- sha256:bad -->'),
-    'invalid stamp',
+    'missing stamp',
+    repaired: before.replaceFirst(
+      '$opening\n',
+      '$opening\n<!-- sha256:bad -->\n',
+    ),
   );
   reported(before.replaceFirst('$opening\n', ''), 'missing stamp');
   reported('$before$opening\n', 'extra');
@@ -255,6 +265,129 @@ void _checks(Directory guide, File source, File target) {
         '<!-- sha256:'.allMatches(stamped).length == 2 &&
         stampedTranslation('example.md', crlf, stamped) == stamped,
     'CRLF, release, include or fenced heading changed the stamps',
+  );
+
+  // Text that looks like a stamp but is not one exactly is kept, by
+  // stamping and by the published output.
+  const lookalike =
+      '# T\n\n    <!-- sha256:abc123def456 -->\n\n'
+      '<!-- sha256:abc123def456 --> Kalimat. <!-- note -->\n\n## S\nBody\n';
+  final kept = stampedTranslation('example.md', lookalike, lookalike);
+  check(
+    stripTranslationMarkers(kept) == lookalike &&
+        translationProblems('example.md', lookalike, kept).isEmpty,
+    'A line that looks like a stamp was dropped: $kept',
+  );
+
+  // An indented include is one block on both sides, like the generator
+  // reads it; a malformed include is ordinary text, hashed as such.
+  const indented =
+      '# T\n\n- Item\n\n  <!-- include: a.dart#one -->\n  ```dart\n'
+      '  ## Not a heading\n  ```\n  <!-- /include -->\n\n## S\nBody\n';
+  final withInclude = stampedTranslation('example.md', indented, indented);
+  check(
+    stripTranslationMarkers(withInclude) == indented &&
+        '<!-- sha256:'.allMatches(withInclude).length == 2,
+    'An indented include changed the structure',
+  );
+  const prose = '# T\n<!-- include: prose -->\n## H\nOld\n<!-- /include -->\n';
+  final proseStamped = stampedTranslation('example.md', prose, prose);
+  check(
+    translationProblems(
+      'example.md',
+      prose.replaceFirst('Old', 'New'),
+      proseStamped,
+    ).any((p) => p.message.contains('H')),
+    'An edit inside a malformed include went unnoticed',
+  );
+
+  // "```code```" on its own line is inline code, not a fence: the heading
+  // after it counts, and a stamp-like line in the real fence stays.
+  const inline =
+      '# T\n\n```code```\n\n## Heading\n\n```\n<!-- sha256:abc123def456 -->\n```\n';
+  final inlineStamped = stampedTranslation('example.md', inline, inline);
+  check(
+    stripTranslationMarkers(inlineStamped) == inline &&
+        '<!-- sha256:'.allMatches(inlineStamped).length == 3,
+    'Inline code opened a fence: $inlineStamped',
+  );
+
+  // Indented and empty ATX headings are sections too.
+  const atx = '# T\n\n   ## Indented ##\nA\n\n##\nB\n';
+  final atxStamped = stampedTranslation('example.md', atx, atx);
+  check(
+    '<!-- sha256:'.allMatches(atxStamped).length == 3 &&
+        stripTranslationMarkers(atxStamped) == atx,
+    'Indented or empty heading missed: $atxStamped',
+  );
+
+  // A heading right below a stamp gets a blank line between them, once.
+  const adjacent = '# T\n\n## Induk\n### Anak\nIsi\n';
+  final separated = stampedTranslation('example.md', adjacent, adjacent);
+  check(
+    separated.contains('## Induk\n<!-- sha256:') &&
+        RegExp(r'## Induk\n<!-- sha256:[0-9a-f]{12} -->\n\n### Anak\n')
+            .hasMatch(separated) &&
+        stampedTranslation('example.md', adjacent, separated) == separated,
+    'Expected a blank line between a stamp and the heading below it',
+  );
+}
+
+/// Two sections with no body between their headings: one pull request
+/// changes the parent's English (its stamp only), the other renames the
+/// child in both languages. The merge must be clean.
+void _adjacentMerge(Directory root) {
+  final repo = Directory('${root.path}/adjacent')..createSync();
+  String git(List<String> args, {int expected = 0}) {
+    final result = Process.runSync('git', [
+      '-c',
+      'user.name=Docs test',
+      '-c',
+      'user.email=docs@example.org',
+      '-c',
+      'commit.gpgSign=false',
+      '-c',
+      'core.autocrlf=false',
+      ...args,
+    ], workingDirectory: repo.path);
+    check(
+      result.exitCode == expected,
+      'git $args: ${result.stdout}${result.stderr}',
+    );
+    return (result.stdout as String).trim();
+  }
+
+  final guide = Directory('${repo.path}/guide')..createSync();
+  Directory('${guide.path}/id').createSync();
+  final source = File('${guide.path}/example.md');
+  final target = File('${guide.path}/$page');
+  void commit(String english, String translated, String message) {
+    source.writeAsStringSync(english);
+    target.writeAsStringSync(translated);
+    stampTranslation(guide, page);
+    git(['add', 'guide']);
+    git(['commit', '-m', message]);
+  }
+
+  const en = '# E\n\n## Parent\n\n### Child\nBody\n';
+  const id = '# I\n\n## Induk\n### Anak\nIsi\n';
+  git(['init', '-b', 'base']);
+  commit(en, id, 'Original');
+  final base = target.readAsStringSync();
+  git(['checkout', '-b', 'a']);
+  commit(en.replaceFirst('Parent', 'Parent section'), base, 'Parent');
+  git(['checkout', '-b', 'b', 'base']);
+  commit(
+    en.replaceFirst('Child', 'Kid'),
+    base.replaceFirst('### Anak', '### Anak-anak'),
+    'Child',
+  );
+  git(['merge', '--no-edit', 'a']);
+  check(
+    target.readAsStringSync().contains('### Anak-anak') &&
+        source.readAsStringSync().contains('## Parent section') &&
+        source.readAsStringSync().contains('### Kid'),
+    'Adjacent sections lost an edit',
   );
 }
 

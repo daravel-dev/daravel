@@ -13,7 +13,10 @@
 ///
 /// `--check` names each stale English section. After updating the translation,
 /// run `dart run tool/docs/generate.dart --stamp=id/routing.md`. Independent
-/// section edits then update independent lines.
+/// section edits then update independent lines; `--stamp` puts a blank line
+/// between a stamp and a heading right below it, so that holds for a
+/// section with no body too. Headings are ATX (`## Title`); setext headings
+/// are not supported.
 library;
 
 import 'dart:convert';
@@ -24,9 +27,14 @@ import 'package:crypto/crypto.dart';
 final RegExp _marker = RegExp(
   r'^<!-- source: ([\w./-]+\.md)( sha256:[0-9a-f]{12})? -->(?:\r?\n|$)',
 );
+// Only this exact line is a stamp: anything else that looks like one (an
+// indented code line, a comment followed by text) is the translation's own
+// text and is kept.
 final RegExp _stamp = RegExp(r'^<!-- sha256:([0-9a-f]{12}) -->$');
+// The grammar `includes.dart` expands, so a block the generator leaves
+// alone is hashed like any other text.
 final RegExp _include = RegExp(
-  r'(<!-- include: [^\n]+ -->)\r?\n.*?<!-- /include -->',
+  r'(<!-- include: [^#\s]+#[\w-]+ -->)\r?\n.*?<!-- /include -->',
   dotAll: true,
 );
 
@@ -46,12 +54,18 @@ String _sourceMarker(String page) => '<!-- source: $page -->';
 
 // Keep line endings and treat a generated include as one opaque line so
 // writing a translation preserves its samples and all other text verbatim.
+// An include may be indented (in a list item), as the generator allows.
 final RegExp _line = RegExp(
-  _include.pattern + r'[^\n]*\n?|[^\n]*\n|[^\n]+$',
+  r'[ \t]*' + _include.pattern + r'[^\n]*\n?|[^\n]*\n|[^\n]+$',
   dotAll: true,
 );
 final RegExp _ending = RegExp(r'\r?\n$');
-final RegExp _heading = RegExp(r'^(#{2,6})[ \t]+(.*)$');
+// ATX headings as CommonMark reads them: up to three spaces of indent, an
+// empty heading, closing `#`s. Setext headings (a line of `---` or `===`
+// under the text) are not supported: the guide does not use them.
+final RegExp _heading = RegExp(
+  r'^ {0,3}(#{2,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$',
+);
 final RegExp _fence = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
 
 /// Section boundaries and metadata in a page without its source marker.
@@ -73,21 +87,24 @@ final class _Page {
         }
         continue;
       }
-      if (delimiter != null) {
+      // A backtick fence's info string has no backtick: "```code```" on a
+      // line of its own is inline code, not a fence.
+      if (delimiter != null &&
+          !(delimiter[1]!.startsWith('`') && delimiter[2]!.contains('`'))) {
         fences++;
         fence = delimiter[1]!;
         continue;
       }
       final heading = _heading.firstMatch(line);
+      final stamp = _stamp.firstMatch(line);
       if (heading != null) {
         sections.add((
           line: index,
           level: heading[1]!.length,
-          title: heading[2]!,
+          title: heading[2] ?? '',
         ));
-      } else if (line.trimLeft().startsWith('<!-- sha256:') &&
-          line.trimRight().endsWith('-->')) {
-        stamps[index] = _stamp.firstMatch(line)?[1];
+      } else if (stamp != null) {
+        stamps[index] = stamp[1]!;
       }
     }
   }
@@ -96,7 +113,7 @@ final class _Page {
   final sections = <({int line, int level, String title})>[
     (line: -1, level: 0, title: 'the opening'),
   ];
-  final stamps = <int, String?>{};
+  final stamps = <int, String>{};
   int fences = 0;
 
   String hash(int i) {
@@ -197,42 +214,65 @@ void _checkPair(
     return;
   }
   final text = translation.readAsStringSync();
-  final marker = _marker.firstMatch(text);
-  const command = 'dart run tool/docs/generate.dart';
-  void problem(String message) =>
-      report.stale.add('$label: $message; run `$command --stamp=$label`');
-
-  if (marker == null) {
+  if (_marker.firstMatch(text) == null) {
     report.unstamped.add(label);
     return;
   }
+  const command = 'dart run tool/docs/generate.dart';
+  for (final (:message, :restamp) in translationProblems(
+    page,
+    source.readAsStringSync(),
+    text,
+  )) {
+    report.stale.add(
+      restamp
+          ? '$label: $message; run `$command --stamp=$label`'
+          : '$label: $message',
+    );
+  }
+}
+
+/// What keeps [text], a translation of the English page [page] whose text
+/// is [english], from being current: nothing when it is. [restamp] tells
+/// whether `--stamp` (after updating the words) is the remedy; a structure
+/// that differs has to be fixed by hand first.
+List<({String message, bool restamp})> translationProblems(
+  String page,
+  String english,
+  String text,
+) {
+  final problems = <({String message, bool restamp})>[];
+  void problem(String message) =>
+      problems.add((message: message, restamp: true));
+
+  final marker = _marker.firstMatch(text);
+  if (marker == null) {
+    problem('no source marker');
+    return problems;
+  }
   if (marker[2] != null) {
     problem('old marker');
-    return;
+    return problems;
   }
   if (marker[1] != page) {
     problem('its marker names ${marker[1]} instead of $page');
-    return;
+    return problems;
   }
-  final english = _Page(_normalize(source.readAsStringSync()));
+  final source = _Page(_normalize(english));
   final translated = _Page(text.substring(marker.end));
-  final difference = translated.difference(english, page);
+  final difference = translated.difference(source, page);
   if (difference != null) {
-    report.stale.add('$label: $difference');
-    return;
+    problems.add((message: difference, restamp: false));
+    return problems;
   }
-  final stamps = translated.stamps;
+  final stamps = {...translated.stamps};
   for (final (i, section) in translated.sections.indexed) {
     final line = section.line + 1;
-    final name = english.sections[i].title;
-    if (!stamps.containsKey(line)) {
-      problem('missing stamp for $name');
-      continue;
-    }
+    final name = source.sections[i].title;
     final hash = stamps.remove(line);
     if (hash == null) {
-      problem('invalid stamp for $name');
-    } else if (hash != english.hash(i)) {
+      problem('missing stamp for $name');
+    } else if (hash != source.hash(i)) {
       problem('stale translation of $name. Update it');
     }
   }
@@ -242,6 +282,7 @@ void _checkPair(
     final number = 2 + '\n'.allMatches(preceding).length;
     problem('extra or misplaced stamp on line $number');
   }
+  return problems;
 }
 
 /// Refreshes every section stamp using the corresponding English section.
@@ -259,10 +300,19 @@ String stampedTranslation(String page, String english, String text) {
   final out = StringBuffer('${_sourceMarker(page)}$newline');
   void stamp(int i) {
     final line = body.sections[i].line + 1;
-    final ending = body.stamps.containsKey(line)
+    final stamped = body.stamps.containsKey(line);
+    final ending = stamped
         ? _ending.firstMatch(body.lines[line])?.group(0) ?? ''
         : newline;
     out.write('<!-- sha256:${source.hash(i)} -->$ending');
+    // A heading right below the stamp would put two independent edits (this
+    // stamp, that heading) on adjacent lines, which git reports as one
+    // conflict: a blank line keeps them apart.
+    final following = stamped ? line + 1 : line;
+    if (i + 1 < body.sections.length &&
+        body.sections[i + 1].line == following) {
+      out.write(newline);
+    }
   }
 
   stamp(0);

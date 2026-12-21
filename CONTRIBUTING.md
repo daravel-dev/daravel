@@ -183,7 +183,10 @@ out of the history comes second.
   (`<!-- source: routing.md -->`). Line 2 holds a stamp for the opening
   text, including the title. Each heading from `##` to `######` has a stamp
   directly below it (`<!-- sha256:3f2a9c1b7d4e -->`) covering that English
-  heading and its body up to the next heading.
+  heading and its body up to the next heading. Write headings as `## Title`
+  (setext headings are not supported); when a heading follows another
+  directly, `--stamp` puts a blank line under the stamp, so edits to the two
+  sections still merge cleanly.
   `dart run tool/docs/generate.dart --check` names the sections to update.
   Keep the heading levels and code blocks in sync. Once you have translated
   all changes, run `dart run tool/docs/generate.dart --stamp=id/routing.md`

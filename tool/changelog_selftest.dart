@@ -3246,6 +3246,18 @@ void _releaseChecks(void Function(String, Object?, Object?) check) {
     ).writeAsStringSync('## Extra heading\n', mode: FileMode.append),
     'headings or code blocks differ from releases.md',
   );
+  // Stamping the new row refreshes every section: a section whose English
+  // changed without its translation must stop the release, not be
+  // certified by it.
+  refusedUntouched(
+    'a release translation behind its English page',
+    (root) => file(root, 'docs/guide/releases.md').writeAsStringSync(
+      '# Releases, revised\n\n| Version | Summary |\n'
+      '| --- | --- |\n| `1.0.0` | First |\n',
+    ),
+    'docs/guide/id/releases.md is not current (stale translation of the '
+        'opening',
+  );
   refusedUntouched(
     'a bug report template without the version',
     (root) => file(
@@ -3796,6 +3808,21 @@ Directory _workspace({Map<String, String> replace = const {}}) {
     File('${root.path}/$path')
       ..parent.createSync(recursive: true)
       ..writeAsStringSync(text);
+  }
+  // A current translation, as the release requires: stamped from the
+  // English page unless a test supplies its own.
+  final english = File('${root.path}/docs/guide/releases.md');
+  final translation = File('${root.path}/docs/guide/id/releases.md');
+  if (!replace.containsKey('docs/guide/id/releases.md') &&
+      english.existsSync() &&
+      translation.existsSync()) {
+    translation.writeAsStringSync(
+      stampedTranslation(
+        'releases.md',
+        english.readAsStringSync(),
+        translation.readAsStringSync(),
+      ),
+    );
   }
   _git(root, ['init', '-q']);
   _git(root, ['config', 'core.autocrlf', 'false']);
