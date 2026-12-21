@@ -258,7 +258,9 @@ in-flight requests within `SHUTDOWN_TIMEOUT`.
 
 `APP_ISOLATES=N` (or `serve --isolates=N`) starts a supervisor and N worker
 isolates sharing one port. Per-process state (rate limits, the `process`
-cache store, locks, metrics) goes through the coordinator. Start with one
+cache store, locks, metrics) goes through the coordinator, one per
+process, whatever the number of isolates
+([how much it carries](operations.md#how-much-the-coordinator-carries)). Start with one
 isolate per vCPU, within
 [what the VM runs at the same time](#isolates-that-run-at-the-same-time),
 and measure (see [Performance](performance.md)).

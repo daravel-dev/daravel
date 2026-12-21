@@ -12,3 +12,4 @@ library;
 export 'src/config.dart';
 export 'src/pulse.dart';
 export 'src/recorder.dart';
+export 'src/storage.dart';
