@@ -659,6 +659,40 @@ listed types, where Laravel reads the distinct types from the table.
   its name, in any case except on PostgreSQL, with the model's table or as
   a JSON path into it), throws; other SQL that reaches it, such as
   SQLite's `rowid`, is not seen.
+- A global scope limits which rows a bulk write of a model query touches
+  (`update`, `increment`, `decrement`, `delete`, `forceDelete`, `restore`),
+  not what it writes, and a bulk write fires no model events, as in
+  Laravel: `Post.query().where('id', id).update({'tenant_id': other})`
+  would move a row the tenant sees to another tenant. `bulkWriteGuards:`
+  on the definition see each bulk write first (`write.kind`, the read-only
+  `write.values` with the `updated_at` the model adds, `write.query`) and
+  refuse it by throwing, in which case nothing is written:
+
+  ```dart
+  bulkWriteGuards: [
+    (write) {
+      if (write.writes('tenant_id')) {
+        throw StateError('tenant_id cannot be changed in bulk');
+      }
+    },
+  ],
+  ```
+
+  `write.kind` is `delete` for a soft delete (its values are the
+  timestamps) and for a hard one (no values). `write.query` is the query
+  as it was called: `forceDelete` also reaches soft deleted rows and
+  `restore` only those, whatever its trash filter says. `write.writes(column)`
+  reads a key as the database does: trimmed, with or without its table,
+  without case (on PostgreSQL too, where a quoted `Tenant_ID` is another
+  column, so the guard refuses rather than misses it), and a JSON path
+  names the column it is in (`meta->a.tenant_id` writes `meta`). A guard
+  runs in the caller's transaction, and one that throws there rolls it
+  back with the rest. `withoutGlobalScopes()` does not turn the guards
+  off, and a relation's query (`user.relatedQuery<Post>('posts')`) runs
+  them too. Writes of a model instance (`save`, `update`,
+  `model.increment`) are for observers, and `DB.table(...)` and the query
+  builder under a model query (`query.builder.update(...)`) are not model
+  queries: none of them runs the guards. Laravel has no equivalent.
 
 ## Laravel equivalents
 

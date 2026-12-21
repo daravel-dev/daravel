@@ -1,5 +1,9 @@
 import 'dart:io';
 
+import 'package:meta/meta.dart';
+
+import '../../foundation/env.dart';
+import '../../foundation/exceptions.dart';
 import '../host_header.dart';
 import '../middleware.dart';
 import '../request.dart';
@@ -46,9 +50,14 @@ final class Cidr {
       throw FormatException('Invalid IP address or CIDR: "$value"');
     }
     final bits = address.rawAddress.length * 8;
-    final prefix = slash == -1
+    // Decimal digits only: int.tryParse would take `-0`, `+8` and `0x0`,
+    // and `/-0` would trust every address.
+    final text = slash == -1 ? null : value.substring(slash + 1).trim();
+    final prefix = text == null
         ? bits
-        : int.tryParse(value.substring(slash + 1).trim());
+        : _digits.hasMatch(text)
+        ? int.parse(text)
+        : null;
     if (prefix == null || prefix < 0 || prefix > bits) {
       throw FormatException('Invalid CIDR prefix length: "$value"');
     }
@@ -64,6 +73,8 @@ final class Cidr {
 
   /// Number of leading bits that must match.
   final int prefixLength;
+
+  static final RegExp _digits = RegExp(r'^[0-9]{1,3}$');
 
   static bool _isMapped(List<int> raw) {
     if (raw.length != 16) return false;
@@ -111,9 +122,12 @@ final class Cidr {
 ///
 /// `X-Forwarded-For` is walked from the right: every trusted proxy is
 /// skipped and the first untrusted address is the client; when every hop
-/// is trusted, the leftmost. With [trustAll] only the peer itself counts
-/// as a trusted hop, as in Laravel, which trusts the socket address for
-/// `*`.
+/// is trusted, the leftmost. With `trustAll` (`*`) only the peer itself
+/// counts as a trusted hop, as in Laravel, which trusts the socket address
+/// for `*`.
+///
+/// The request id of `REQUEST_ID_TRUST_HEADER` is taken from any trusted
+/// peer, whatever [headers] holds.
 ///
 /// With `REQUEST_ID_TRUST_HEADER` set (`X-Request-Id`, say), a trusted
 /// peer's request id in that header becomes [Request.id]
@@ -133,7 +147,163 @@ final class TrustProxiesMiddleware implements Middleware {
       ForwardedHeader.forwardedHost,
       ForwardedHeader.forwardedPort,
     },
-  }) : _networks = proxies.map(Cidr.parse).toList(growable: false);
+  }) : _networks = proxies.map(Cidr.parse).toList(growable: false),
+       _global = null;
+
+  /// The one the application mounts from `TRUSTED_PROXIES` or
+  /// `middleware.trustProxies()`, as [config]: it steps aside while
+  /// [global] holds another [TrustProxiesMiddleware], such as one a service
+  /// provider mounted when it booted or one mounted after a first request.
+  /// That one alone then decides which headers a peer is trusted for.
+  @internal
+  TrustProxiesMiddleware.automatic(
+    TrustProxiesMiddleware config,
+    List<Middleware> Function() global,
+  ) : trustAll = config.trustAll,
+      headers = config.headers,
+      _networks = config._networks,
+      _global = global;
+
+  /// The ordered global middleware, for [TrustProxiesMiddleware.automatic]:
+  /// the registry keeps one list until it changes, and builds a new one
+  /// then.
+  final List<Middleware> Function()? _global;
+
+  List<Middleware>? _seen;
+  bool _seenOther = false;
+
+  /// Whether another one is in the global stack, read again whenever the
+  /// stack changed (a new list).
+  bool get _yields {
+    final global = _global?.call();
+    if (global == null) {
+      return false;
+    }
+    if (!identical(global, _seen)) {
+      _seen = global;
+      _seenOther = global.any(
+        (m) => m is TrustProxiesMiddleware && !identical(m, this),
+      );
+    }
+    return _seenOther;
+  }
+
+  /// Every forwarded header Daravel reads: the default.
+  static const Set<ForwardedHeader> allHeaders = {
+    ForwardedHeader.forwardedFor,
+    ForwardedHeader.forwardedProto,
+    ForwardedHeader.forwardedHost,
+    ForwardedHeader.forwardedPort,
+  };
+
+  /// What an AWS load balancer sends (Symfony's
+  /// `HEADER_X_FORWARDED_AWS_ELB`): for, proto and port, no host. For
+  /// `X-Forwarded-For`, an Application Load Balancer must keep its
+  /// processing mode `append`, the default: in `preserve` it passes the
+  /// client's header on unchanged.
+  static const Set<ForwardedHeader> awsElbHeaders = {
+    ForwardedHeader.forwardedFor,
+    ForwardedHeader.forwardedProto,
+    ForwardedHeader.forwardedPort,
+  };
+
+  /// The middleware the application mounts first (after metrics) when it
+  /// trusts a proxy, as Laravel's `trustProxies(at:, headers:)`: the
+  /// proxies of [at] (from `MiddlewareRegistry.trustProxies`), else of
+  /// `TRUSTED_PROXIES` (a comma-separated list of addresses and CIDR
+  /// ranges, or `*` for every peer), and the headers of [headers], else of
+  /// `TRUSTED_HEADERS` (`for`, `proto`, `host`, `port`, or `aws-elb`),
+  /// else all. Null when no proxy is trusted. A value that is not an
+  /// address, a range or a header name is a [ConfigException].
+  static TrustProxiesMiddleware? fromConfig(
+    Env env, {
+    List<String>? at,
+    Set<ForwardedHeader>? headers,
+  }) {
+    final proxies = at ?? _proxiesFromEnv(env);
+    if (proxies.isEmpty) {
+      return null;
+    }
+    final all = proxies.length == 1 && proxies.single == '*';
+    return TrustProxiesMiddleware(
+      proxies: all ? const [] : proxies,
+      trustAll: all,
+      headers: headers ?? _headersFromEnv(env) ?? allHeaders,
+    );
+  }
+
+  /// [at] as a list of proxies: `*`, a comma-separated string, or a list.
+  /// A bad address or range is a [FormatException]; `*` with others, or
+  /// another type, an [ArgumentError].
+  static List<String> parseProxies(Object at) {
+    final list = switch (at) {
+      final String text => text.split(','),
+      // Any iterable of strings, an untyped `[]` included.
+      final Iterable<Object?> items => [
+        for (final item in items)
+          item is String
+              ? item
+              : throw ArgumentError.value(
+                  at,
+                  'at',
+                  'A String or a list of Strings',
+                ),
+      ],
+      _ => throw ArgumentError.value(at, 'at', 'A String or List<String>'),
+    };
+    final proxies = [
+      for (final item in list)
+        if (item.trim().isNotEmpty) item.trim(),
+    ];
+    if (proxies.contains('*')) {
+      if (proxies.length > 1) {
+        throw ArgumentError.value(at, 'at', '* trusts every peer on its own');
+      }
+      return proxies;
+    }
+    proxies.forEach(Cidr.parse);
+    return proxies;
+  }
+
+  static List<String> _proxiesFromEnv(Env env) {
+    final value = env.maybeString('TRUSTED_PROXIES') ?? '';
+    try {
+      return parseProxies(value);
+    } on FormatException catch (error) {
+      throw ConfigException('TRUSTED_PROXIES: ${error.message}');
+    } on ArgumentError catch (error) {
+      throw ConfigException('TRUSTED_PROXIES: ${error.message} ("$value")');
+    }
+  }
+
+  static Set<ForwardedHeader>? _headersFromEnv(Env env) {
+    final value = env.maybeString('TRUSTED_HEADERS');
+    if (value == null || value.trim().isEmpty) {
+      return null;
+    }
+    final headers = <ForwardedHeader>{};
+    for (final raw in value.split(',')) {
+      final name = raw.trim().toLowerCase();
+      if (name.isEmpty) {
+        continue;
+      }
+      headers.addAll(switch (name) {
+        'for' || 'x-forwarded-for' => [ForwardedHeader.forwardedFor],
+        'proto' || 'x-forwarded-proto' => [ForwardedHeader.forwardedProto],
+        'host' || 'x-forwarded-host' => [ForwardedHeader.forwardedHost],
+        'port' || 'x-forwarded-port' => [ForwardedHeader.forwardedPort],
+        'aws-elb' || 'aws_elb' => awsElbHeaders,
+        _ => throw ConfigException(
+          'TRUSTED_HEADERS: "$name" is not one of for, proto, host, port '
+          'or aws-elb.',
+        ),
+      });
+    }
+    if (headers.isEmpty) {
+      throw ConfigException('TRUSTED_HEADERS: no header in "$value".');
+    }
+    return headers;
+  }
 
   /// Trust every peer (only behind a proxy that strips client headers).
   final bool trustAll;
@@ -150,7 +320,7 @@ final class TrustProxiesMiddleware implements Middleware {
   /// Whether the `X-Forwarded-For` hop [ip] is a trusted proxy. With
   /// [trustAll] only the [peer] itself is, as Laravel puts the socket
   /// address in place of `*`: the client is the rightmost hop that is not
-  /// the peer.
+  /// the peer, whatever addresses it wrote further left.
   bool _isTrustedHop(String ip, String peer) {
     if (!trustAll) {
       return isTrusted(ip);
@@ -164,7 +334,7 @@ final class TrustProxiesMiddleware implements Middleware {
 
   @override
   Future<Response> handle(Request request, Next next) {
-    if (isTrusted(request.remoteAddress)) {
+    if (!_yields && isTrusted(request.remoteAddress)) {
       _apply(request);
       request.applyForwardedId();
     }

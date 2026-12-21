@@ -11,6 +11,8 @@ import 'package:test/test.dart';
 // package has the MySQL driver. Not published (.pubignore): the imports
 // reach into the workspace.
 import '../../daravel/test/broadcasting/scaling_test.dart' show scalingTests;
+import '../../daravel/test/database/binary_columns_test.dart'
+    show binaryColumnTests;
 import '../../daravel/test/database/cache_counter_values_test.dart'
     show cacheCounterValueTests;
 import '../../daravel/test/database/cache_lock_insert_test.dart'
@@ -19,6 +21,8 @@ import '../../daravel/test/database/cache_lock_refresh_test.dart'
     show cacheLockRefreshTests;
 import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
+import '../../daravel/test/database/datetime_precision_test.dart'
+    show datetimePrecisionTests;
 import '../../daravel/test/database/generated_columns_test.dart'
     show generatedColumnTests;
 import '../../daravel/test/database/orm_eager_limit_test.dart'
@@ -100,6 +104,11 @@ void main() {
   group('cursor values', () => cursorValueTests(open));
   group('whereLike (#740)', () => whereLikeTests(open));
   group('generated columns (#541, #478)', () => generatedColumnTests(open));
+  group('binary columns (#522)', () => binaryColumnTests(open));
+  group(
+    'fractional-second precision (#839)',
+    () => datetimePrecisionTests(open),
+  );
   group(
     'broadcast scaling',
     () => scalingTests(

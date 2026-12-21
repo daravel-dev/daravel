@@ -1,0 +1,4 @@
+### Changed
+
+- `Response.json(..., phpCompatible: true)` writes its body straight to bytes instead of building the text and then calling `utf8.encode`; `PhpJsonEncoder.convert` and `Response.encodePhpJson` use the same writer. In an AOT microbenchmark, the phpCompatible body takes 51% to 92% less time: about 9.6 µs before and 2.3 µs after for a 1 KB map, 240 µs and 75 µs for 100 rows, and 12.7 ms and 0.96 ms for 50 rows of 2,000 CJK characters. `convert` takes 7% to 91% less time, except on one 1 MiB plain string, where it takes about 27% more (2.1 ms before, 2.7 ms after). The bytes and the errors are unchanged. Each isolate keeps the writer's buffer (16 KiB at first) between calls, unless it grew past 1 MiB. (#444)
+- A response's headers go to `dart:io` with one `HttpHeaders.set` call each, instead of `removeAll` followed by one `add` per value. The headers sent are the same. (#444)

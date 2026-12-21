@@ -468,6 +468,36 @@ export 'user.dart';
       );
     });
 
+    test('a class of the name that is not a model (a DTO beside the '
+        'models) does not refuse the model (#925)', () {
+      Directory(p.join(root.path, 'lib/app/billing/models'))
+          .createSync(recursive: true);
+      File(p.join(root.path, 'lib/app/billing/models/invoice_data.dart'))
+          .writeAsStringSync('final class Invoice {}\n');
+      final file = Generator(paths)
+          .model('Invoice', path: 'lib/app/sales/models');
+      expect(
+        p.relative(file.path, from: root.path).replaceAll(r'\', '/'),
+        'lib/app/sales/models/invoice.dart',
+      );
+    });
+
+    test('the refusal says the class is a model class of another file', () {
+      Generator(paths).model('Invoice', path: 'lib/app/billing/models');
+      expect(
+        () => Generator(paths).model('Invoice', path: 'lib/app/sales/models'),
+        throwsA(
+          isA<ArgumentError>()
+              .having((e) => e.name, 'name', 'name')
+              .having(
+                (e) => '${e.message}',
+                'message',
+                contains('already declares the model class Invoice'),
+              ),
+        ),
+      );
+    });
+
     test('a stub published before 1.30 imports a model of a module by a '
         'clean path', () {
       Generator(paths).model('Payment', path: 'lib/app/billing/models');

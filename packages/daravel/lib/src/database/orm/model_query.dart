@@ -1718,28 +1718,48 @@ final class ModelQuery<T extends Model> {
     return model;
   }
 
-  /// Bulk update (adds `updated_at`).
+  /// Runs the definition's [ModelDefinition.bulkWriteGuards] for a bulk
+  /// write of [kind] with [values]; one that throws stops the write.
+  Future<void> _guard(BulkWriteKind kind, Map<String, Object?> values) async {
+    final guards = definition.bulkWriteGuards;
+    if (guards.isEmpty) {
+      return;
+    }
+    final write = BulkWrite<Model>(kind, values, this);
+    for (final guard in guards) {
+      await guard(write);
+    }
+  }
+
+  /// Bulk update (adds `updated_at`). The definition's
+  /// [ModelDefinition.bulkWriteGuards] see the values first.
   ///
   /// A generated column ([ModelDefinition.generated]) in [values] is an
-  /// [ArgumentError], before anything is sent.
+  /// [ArgumentError], before the guards run and anything is sent.
   Future<int> update(Map<String, Object?> values) async {
     refuseGeneratedColumns(definition, values.keys, 'update()', 'values');
-    return prepared().update({
+    final written = {
       ...values,
       if (definition.timestamps && !values.containsKey(definition.updatedAt))
         definition.updatedAt: _stamp(definition.updatedAt),
-    });
+    };
+    await _guard(BulkWriteKind.update, written);
+    return prepared().update(written);
   }
 
-  /// Bulk delete (soft delete when configured).
-  Future<int> delete() {
+  /// Bulk delete (soft delete when configured), after the definition's
+  /// [ModelDefinition.bulkWriteGuards].
+  Future<int> delete() async {
     if (definition.softDeletes) {
-      return prepared().update({
+      final written = {
         definition.deletedAt: _stamp(definition.deletedAt),
         if (definition.timestamps)
           definition.updatedAt: _stamp(definition.updatedAt),
-      });
+      };
+      await _guard(BulkWriteKind.delete, written);
+      return prepared().update(written);
     }
+    await _guard(BulkWriteKind.delete, const {});
     return prepared().delete();
   }
 
@@ -1747,31 +1767,43 @@ final class ModelQuery<T extends Model> {
   /// [onlyTrashed] only those, after [withoutTrashed] only the others, as
   /// in Laravel. The global scopes still apply (Laravel's builder
   /// `forceDelete` leaves them out). The query itself is left as it is.
-  Future<int> forceDelete() =>
-      ModelQuery<T>._copyOf(this).withTrashed().prepared().delete();
+  Future<int> forceDelete() async {
+    await _guard(BulkWriteKind.forceDelete, const {});
+    return ModelQuery<T>._copyOf(this).withTrashed().prepared().delete();
+  }
 
   /// Restores the matching soft deleted models: only rows that are soft
   /// deleted are written, whatever [withTrashed] or [withoutGlobalScopes]
   /// say (Laravel's `restore` writes every matching row). The query itself
   /// is left as it is.
-  Future<int> restore() =>
-      ModelQuery<T>._copyOf(this).onlyTrashed().prepared().update({
-        definition.deletedAt: null,
-        if (definition.timestamps)
-          definition.updatedAt: _stamp(definition.updatedAt),
-      });
+  Future<int> restore() async {
+    final written = {
+      definition.deletedAt: null,
+      if (definition.timestamps)
+        definition.updatedAt: _stamp(definition.updatedAt),
+    };
+    await _guard(BulkWriteKind.restore, written);
+    return ModelQuery<T>._copyOf(this).onlyTrashed().prepared().update(written);
+  }
 
-  /// Adds [amount] to [column] of the matching rows. A generated column
-  /// ([ModelDefinition.generated]) is an [ArgumentError], before anything
-  /// is sent.
+  /// Adds [amount] to [column] of the matching rows, after the definition's
+  /// [ModelDefinition.bulkWriteGuards]. A generated column
+  /// ([ModelDefinition.generated]) is an [ArgumentError], before the guards
+  /// run and anything is sent.
   Future<int> increment(Object column, [num amount = 1]) async {
     _refuseGenerated(column, 'increment()');
+    await _guard(BulkWriteKind.increment, {
+      QueryBuilder.columnName(column, 'column'): amount,
+    });
     return prepared().increment(column, amount);
   }
 
   /// Subtracts [amount] from [column] of the matching rows, as [increment].
   Future<int> decrement(Object column, [num amount = 1]) async {
     _refuseGenerated(column, 'decrement()');
+    await _guard(BulkWriteKind.decrement, {
+      QueryBuilder.columnName(column, 'column'): amount,
+    });
     return prepared().decrement(column, amount);
   }
 
@@ -1803,10 +1835,18 @@ final class ModelQuery<T extends Model> {
   /// The current time for the timestamp [column]: on the wall clock of
   /// its zone when the model casts it with [Cast.dateTimeIn], as saving a
   /// model writes it, otherwise in UTC.
-  Object? _stamp(String column) => switch (definition.casts[column]) {
-    final ZonedDateTimeCast cast => cast.set(Clock.now()),
-    _ => _timestamp(),
-  };
+  /// With the model's `dateFormat`, in that format.
+  Object? _stamp(String column) =>
+      switch ((definition.casts[column], definition.dateFormat)) {
+        (final ZonedDateTimeCast cast, null) => cast.set(Clock.now()),
+        (final ZonedDateTimeCast cast, final format?) => setWithDateFormat(
+          cast,
+          Clock.now(),
+          format,
+        ),
+        (_, final format?) => formatPhpDate(Clock.now(), format),
+        _ => _timestamp(),
+      };
 
   static String _timestamp() {
     final now = Clock.now().toUtc();

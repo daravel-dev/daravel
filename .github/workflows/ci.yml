@@ -560,7 +560,7 @@ jobs:
       # Triggers need a user with SUPER while binary logging is on
       # (single_statement_test.dart).
       DARAVEL_TEST_MYSQL_ROOT: mysql://root:secret@127.0.0.1:3306/daravel_test
-      DARAVEL_TEST_MARIADB: ${{ startsWith(matrix.server, 'mariadb') && '1' || '' }}
+      # The tests tell MariaDB from MySQL by the server's VERSION() (#808).
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
