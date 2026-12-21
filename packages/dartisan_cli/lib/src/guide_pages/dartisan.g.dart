@@ -120,7 +120,7 @@ before moving to a new minor version.
 | `db:backup [--output] [--keep=N]` | Hot backup of the SQLite database into `storage/backups` (see [Deployment](deployment.md#backups)) |
 | `tinker "<expression>"` | Evaluates a Dart expression in the booted application |
 | `model:sync [Model...] [--typed-ids] [--check] [--boot] [--reset-regions]` | Regenerates a model's typed accessors from its table, and fills an empty `<dartisan:statics>` region, without compiling the application (`--boot`: through it); `--typed-ids` opts the synced models in to a typed id, kept by later runs, and types foreign keys to them ([Database](database.md#typed-ids-opt-in)) |
-| `request:sync [Request] [--check]` | Rewrites the typed input (`<dartisan:input>` region) of form requests from their `Field` constants; `--check` exits 1 when one is out of date ([Validation](validation.md#typed-input)) |
+| `request:sync [Request] [--check]` | Rewrites the typed input (`<dartisan:input>` region) of form requests from their `Field` constants; `--check` exits 1 when one is out of date, and both exit 1 while a `Field` has no getter ([Validation](validation.md#typed-input)) |
 | `names:sync [--check] [--boot]` | Writes `lib/app/names.dart` (`Routes.*` URL builders, `RouteNames`, `Abilities`, `RateLimiters`, `Guards`, `Disks`, `Connections`) from an application booted for inspection, with no connection (`--boot`: a full boot) ([Routing](routing.md#route-features)) |
 | `model:show <Model> [--json]` | A model's table, attributes (type, cast, fillable, hidden) and relations, from `bootstrap/models.dart` |
 
@@ -137,13 +137,32 @@ before moving to a new minor version.
 
 ## Generators
 
-`make:model [-m -f -s -c -p -r --api --all]`, `make:migration`,
+`make:model [-m -f -s -c -p -r --api --all --path]`, `make:migration`,
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
 `make:notification`, `make:observer`, `make:query-filter` (daravel_teorion),
 `make:provider`, `make:command` and `make:test`. Each one writes the file
 from a template and adds it to the matching registry in `bootstrap/`.
+
+Models can live in folders. `make:model Billing/Invoice` writes
+`lib/app/models/billing/invoice.dart`, as Laravel writes
+`app/Models/Billing/Invoice.php`, and `make:model Payment
+--path=lib/app/billing/models` writes into the models folder of a module. Every
+`models` folder under `lib/app` counts: `model:sync` syncs the models of each
+and imports a typed id from another folder relative to the file, the registry
+check of `dartisan lint` wants each model in `bootstrap/models.dart` by its
+path, and `string_column_name` reads their columns. The other generators find a
+model wherever it is (`make:policy InvoicePolicy --model=Invoice`). A job in the
+`jobs` folder of a module (`lib/app/billing/jobs`) is checked against
+`bootstrap/jobs.dart` the same way. Folder names are matched as written, case
+included (`lib/app/Models` is not a models folder), and `--path` must stay inside
+the project: a `..` that leads out is refused. A class name is one model in the
+whole project, since the registry and the barrel import every model: `make:model`
+refuses a class another models folder declares, and `model:sync` and the
+registry check report two files that declare one. A project's own stubs import
+the model with `import '{{ modelImport }}';`; a stub with `{{ modelFile }}`
+after `app/models/` also gets a clean path to a model of a module.
 
 ## AI coding agents (MCP)
 
@@ -366,4 +385,72 @@ final class SendReports extends DaravelCommand {
 
 `dartisan make:command SendReports` writes this and registers it in
 `bootstrap/commands.dart`.
+
+A command asks with `ask`, `secret`, `confirm` and `choice` (Laravel's
+`$this->ask()` and its siblings, since 1.30): the question goes to stdout
+and the answer is a line of stdin.
+
+```dart
+final name = ask('What is the name?', defaultValue: 'Ana');
+final password = secret('Password?'); // not echoed on a terminal
+final role = choice('Which role?', ['admin', 'editor'], defaultValue: 'editor');
+if (!confirm('Create $name as $role?')) {
+  return 1;
+}
+```
+
+An empty answer, or the end of input (stdin closed, as in CI or a pipe), is
+the default: `''` for `ask` and `secret` without one, `false` for `confirm`
+unless `defaultValue: true`. `confirm` takes `y`, `yes`, `n` and `no` in any
+case and asks again after anything else; `choice` takes an option or its
+number and asks again after anything else (the question and its options
+too, as Laravel does), and without a default the end
+of input is an error. A plain `Command<int>` gets them with `with
+ConsolePrompts`. A test answers them with `expectsQuestion` and its
+siblings ([Testing](testing.md#commands)).
+
+### Stopping cleanly
+
+A command that runs background work (a periodic sync, parallel workers,
+requests that go on after the code that started them) registers it with
+`app.shutdownScope`, so that the work ends before the application closes
+its Redis, database and broadcasting connections. With
+`trapStopSignals: true`, `SIGTERM` (sent by systemd, Docker and Kubernetes)
+and `SIGINT` (Ctrl+C) stop the scope instead of ending the process, as
+Laravel's `$this->trap()` does:
+
+```dart
+@override
+Future<int> run() => withApp((app) async {
+  final scope = app.shutdownScope;
+  scope.periodic(const Duration(seconds: 5), syncPrices);
+  scope.track(warmCache().timeout(const Duration(seconds: 10)));
+  await scope.stopped; // SIGTERM or SIGINT
+  return 0;
+}, trapStopSignals: true);
+```
+
+- `track(future)` lets that future finish first. Its error is logged and
+  goes no further.
+- `periodic(period, task)` runs `task` every `period`, one run at a time,
+  until the scope stops. The run going at that moment finishes.
+- `stopping` and `stopped` tell a loop to start no more work. `stop()`
+  stops the scope from the command's own code.
+
+When the command returns, or once a stop signal comes, the command and the
+work it tracked have `SHUTDOWN_TIMEOUT` (30s by default) to end. Then the
+application shuts down. Work still running at that point is abandoned and
+logged as a warning, along with the command's own error if it threw, and
+the command exits with 1. A later release may give a forced drain a code of
+its own, shared with the server's. A command with `trapStopSignals` then
+ends its process, since abandoned work can hold a timer or a socket that
+would keep it alive. It does not when the scheduler runs it in its own
+process (`schedule.command`, `DartisanRunner.runNamed`): there it returns 1.
+A second signal abandons the work at once. Set `SHUTDOWN_TIMEOUT` below the
+stop timeout of your service manager: Docker waits 10s by default,
+Kubernetes 30s and systemd 90s.
+
+A command that tracks nothing and does not trap the signals runs as before:
+it does not read `SHUTDOWN_TIMEOUT`, and the signals end the process at
+once.
 ''';

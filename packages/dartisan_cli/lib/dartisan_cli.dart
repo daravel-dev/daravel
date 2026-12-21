@@ -5,7 +5,6 @@
 library;
 
 import 'dart:async';
-import 'dart:collection' show UnmodifiableMapView;
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
@@ -23,8 +22,10 @@ import 'src/cache_commands.dart';
 import 'src/console/brand.dart';
 import 'src/console/console.dart';
 import 'src/console/nudges.dart';
+import 'src/console/prompts.dart';
 import 'src/console/runner_console.dart';
 import 'src/security_audit_command.dart';
+import 'src/shutdown_scope.dart';
 import 'src/adopt_command.dart';
 import 'src/env_commands.dart';
 import 'src/tinker_command.dart';
@@ -43,6 +44,7 @@ import 'src/mcp_server.dart';
 import 'src/pub_commands.dart';
 import 'src/redis_install.dart';
 import 'src/request_sync.dart';
+import 'src/runner_environment.dart';
 
 export 'src/database_commands.dart';
 export 'src/dev_server.dart';
@@ -80,10 +82,12 @@ export 'src/e2e.dart';
 export 'src/mcp_server.dart';
 export 'src/guide_pages.g.dart' show guidePages;
 export 'src/redis_install.dart';
+export 'src/shutdown_scope.dart';
 export 'src/upgrade_command.dart';
 export 'src/console/brand.dart' show sponsorUrl;
 export 'src/console/console.dart';
 export 'src/console/nudges.dart';
+export 'src/console/prompts.dart';
 export 'src/console/runner_console.dart' show DartisanConsole;
 export 'src/console/sponsor.dart';
 
@@ -100,8 +104,8 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   /// application [createApp] builds. [console] replaces the one detected
   /// from the terminal and the `--no-color` and `--ansi` flags (tests).
   /// [environment] replaces the process's own (`Platform.environment`) where
-  /// the runner reads [mcpRunCommandVariable] and `mcp:serve` reads
-  /// [mcpBuildLockVariable] (tests).
+  /// the runner reads [mcpRunCommandVariable] and `DARAVEL_DEBUG` and
+  /// `mcp:serve` reads [mcpBuildLockVariable] (tests).
   DartisanRunner(
     AppFactory createApp, {
     List<CommandFactory> commands = const <CommandFactory>[],
@@ -110,6 +114,9 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     this._environment,
   }) : _createApp = createApp,
        super('dartisan', 'Daravel command-line interface.') {
+    if (_environment case final given?) {
+      giveRunnerEnvironment(this, given);
+    }
     argParser.addFlag(
       'version',
       abbr: 'V',
@@ -211,7 +218,7 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
       stdout.writeln('Daravel Framework $daravelVersion');
       return 0;
     }
-    if (environment[mcpRunCommandVariable] == '1') {
+    if (runnerEnvironment(this)[mcpRunCommandVariable] == '1') {
       final refusal = await _mcpRefusal(topLevelResults);
       if (refusal != null) {
         stderr.writeln(refusal);
@@ -223,15 +230,6 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
 
   final AppFactory _createApp;
   final Map<String, String>? _environment;
-
-  /// Where the runner reads [mcpRunCommandVariable] and `mcp:serve` reads
-  /// [mcpBuildLockVariable]: a read-only view of the environment given to
-  /// the constructor, else the process's own. Other settings come from the
-  /// process's environment.
-  Map<String, String> get environment => switch (_environment) {
-    final given? => UnmodifiableMapView(given),
-    null => Platform.environment,
-  };
 
   /// Started by `run_command`: why this command is refused under the
   /// configuration this process boots, or null. Only a command the server
@@ -265,13 +263,17 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   /// arguments like any other), and [args] follow those arguments. A quote
   /// left open, or a backslash at the end, throws an [ArgumentError], which
   /// fails that task.
-  Future<int> runNamed(String command, List<String> args) async {
+  ///
+  /// The command runs in this process: one that traps the stop signals
+  /// (`DaravelCommand.withApp`) returns 1 when its drain is cut, instead of
+  /// ending the process.
+  Future<int> runNamed(String command, List<String> args) => runZoned(() async {
     if (!command.contains(_blank)) {
       return await run(<String>[command, ...args]) ?? 1;
     }
     final words = _splitCommandLine(command);
     return await run(<String>[...words, ...args]) ?? 1;
-  }
+  }, zoneValues: {_inProcess: true});
 
   static final RegExp _blank = RegExp(r'[ \t\n]');
 
@@ -287,34 +289,21 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     } on UsageException catch (error) {
       stderr.writeln(error);
       return 64;
-    } on DaravelException catch (error, stackTrace) {
-      return _fail(error, stackTrace, args);
-    } on StateError catch (error, stackTrace) {
-      return _fail(error, stackTrace, args);
-    } on ArgumentError catch (error, stackTrace) {
-      return _fail(error, stackTrace, args);
-    } on TimeoutException catch (error, stackTrace) {
-      // `serve --processes`: a child that did not listen in time.
-      return _fail(error, stackTrace, args);
+    } catch (error, stackTrace) {
+      // A framework error, a StateError, an ArgumentError or a timeout
+      // (`serve --processes`: a child that did not listen in time).
+      final report = commandFailureReport(
+        error,
+        stackTrace,
+        args,
+        environment: runnerEnvironment(this),
+      );
+      if (report == null) {
+        rethrow;
+      }
+      stderr.writeln(report);
+      return 1;
     }
-  }
-
-  static int _fail(Object error, StackTrace stackTrace, List<String> args) {
-    final message = error is DaravelException
-        ? error.message
-        : error is TimeoutException
-        ? error.message ?? '$error'
-        : error is Error
-        ? '$error'.replaceFirst(RegExp(r'^\w+: '), '')
-        : '$error';
-    stderr.writeln('Error: $message');
-    final verbose =
-        args.contains('--verbose') ||
-        (Platform.environment['DARAVEL_DEBUG'] ?? '').toLowerCase() == 'true';
-    if (verbose) {
-      stderr.writeln(stackTrace);
-    }
-    return 1;
   }
 }
 
@@ -339,8 +328,28 @@ void addForceFlag(ArgParser parser) => parser.addFlag(
   help: 'Required when APP_ENV=production.',
 );
 
+/// Zone key: true while [DartisanRunner.runNamed] runs a command in this
+/// process, which a cut drain must not end.
+final Object _inProcess = Object();
+
+/// The scope of each application a `withApp` run booted.
+final Expando<ShutdownScope> _shutdownScopes = Expando('shutdownScope');
+
+/// The [ShutdownScope] of a console command (`DaravelCommand.withApp`).
+extension ApplicationShutdownScope on Application {
+  /// The work the command running this application lets finish before the
+  /// application closes its connections. Throws a [StateError] for an
+  /// application that `DaravelCommand.withApp` did not boot.
+  ShutdownScope get shutdownScope =>
+      _shutdownScopes[this] ??
+      (throw StateError(
+        'shutdownScope belongs to an application booted by '
+        'DaravelCommand.withApp.',
+      ));
+}
+
 /// Base class for commands that need the project application.
-abstract class DaravelCommand extends Command<int> {
+abstract class DaravelCommand extends Command<int> with ConsolePrompts {
   /// A command that boots the application [createApp] builds.
   DaravelCommand(this.createApp);
 
@@ -349,14 +358,127 @@ abstract class DaravelCommand extends Command<int> {
 
   /// Boots the application, runs [body] inside a `command` scope and shuts
   /// the application down afterwards.
-  Future<int> withApp(FutureOr<int> Function(Application app) body) async {
+  ///
+  /// Between the two, the work tracked in `app.shutdownScope`
+  /// ([ShutdownScope]) ends: the scope stops when [body] returns, and the
+  /// application closes its connections once that work has ended, or at
+  /// `SHUTDOWN_TIMEOUT` (30s by default). Work still running then is
+  /// abandoned, logged as a warning (with the error of [body] when it
+  /// threw), and the command returns 1. `SHUTDOWN_TIMEOUT` is read only
+  /// when there is tracked work or [trapStopSignals] is on.
+  ///
+  /// With [trapStopSignals], `SIGINT` and, outside Windows, `SIGTERM` stop
+  /// the scope instead of ending the process: [body] sees
+  /// [ShutdownScope.stopping] and [ShutdownScope.stopped], and from the
+  /// signal on it and the tracked work have `SHUTDOWN_TIMEOUT` to end. A
+  /// second signal abandons them at once. Work abandoned may hold the
+  /// process, so a command that traps the signals ends it (`exit(1)`) once
+  /// the application is shut down; run in process by
+  /// [DartisanRunner.runNamed] (the scheduler), it returns 1 instead.
+  ///
+  /// An application [createApp] returns already booted is used as it is
+  /// and left running: its owner shuts it down, and the process is not
+  /// ended. So a test runs a command in the test's application (`dartisan`
+  /// of `package:daravel_test`), with its database transaction, fakes and
+  /// clock.
+  Future<int> withApp(
+    FutureOr<int> Function(Application app) body, {
+    bool trapStopSignals = false,
+  }) async {
     final app = createApp();
+    // A test's application, booted by its owner, who shuts it down.
+    final owned = !app.booted;
+    final scope = _shutdownScopes[app] = ShutdownScope(
+      onError: (error, stackTrace) => app.logger.error(
+        '$name: work of the shutdown scope failed.',
+        error: error,
+        stackTrace: stackTrace,
+      ),
+    );
+    Future<void> Function()? unwatch;
+    var abandoned = false;
+    int code;
     try {
-      await app.boot();
-      return await app.run<int>(() => body(app));
+      if (owned) {
+        await app.boot();
+      }
+      Duration shutdownTimeout() =>
+          app.env.duration('SHUTDOWN_TIMEOUT', const Duration(seconds: 30));
+      // Read only for a command that traps the signals (before it runs, so
+      // a wrong value refuses it) or that tracked work: one that does
+      // neither runs as before.
+      final trapped = trapStopSignals ? shutdownTimeout() : null;
+      if (trapStopSignals) {
+        // The first signal stops, the second abandons: counted here, since
+        // the scope may have stopped already (the command returned, or
+        // called stop()), and its drain is no reason to abandon.
+        var signals = 0;
+        unwatch = watchStopSignals(
+          () => ++signals == 1 ? scope.stop() : scope.abandon(),
+        );
+      }
+      final running = app.run<int>(() => body(app));
+      (Object, StackTrace)? failure;
+      // Its error is its caller's, not the scope's.
+      final ended = running.then<void>(
+        (_) {},
+        onError: (Object error, StackTrace stackTrace) {
+          failure = (error, stackTrace);
+        },
+      );
+      if (trapStopSignals) {
+        // The body counts as work once a signal stopped the scope.
+        scope.track(ended);
+        await Future.any([ended, scope.stopped]);
+      } else {
+        await ended;
+      }
+      final timeout = trapped ?? (scope.pending > 0 ? shutdownTimeout() : null);
+      if (timeout == null) {
+        scope.stop();
+        code = await running;
+      } else if (await scope.drain(timeout: timeout)) {
+        code = await running;
+      } else {
+        abandoned = true;
+        code = 1;
+        app.logger.warning(
+          '$name: ${scope.pending} piece(s) of work still running after '
+          'SHUTDOWN_TIMEOUT (${timeout.inMilliseconds}ms) were abandoned; '
+          'exit code 1.',
+        );
+        if (failure case (final error, final stackTrace)?) {
+          app.logger.error(
+            '$name failed.',
+            error: error,
+            stackTrace: stackTrace,
+          );
+        }
+      }
     } finally {
-      await app.shutdown();
+      try {
+        await unwatch?.call();
+      } finally {
+        if (owned) {
+          await app.shutdown();
+        }
+      }
     }
+    if (abandoned &&
+        trapStopSignals &&
+        owned &&
+        Zone.current[_inProcess] != true) {
+      // What was abandoned may hold a timer or a socket that keeps the
+      // process alive, after the application has closed under it. Not
+      // under runNamed: the process is the scheduler's (or a test's).
+      try {
+        await stdout.flush();
+      } on Object {
+        // A closed pipe: the process ends all the same.
+      }
+      exit(code);
+    }
+    return code;
   }
 
   /// As [withApp], for a command that only reads the application's
@@ -367,11 +489,17 @@ abstract class DaravelCommand extends Command<int> {
   ///
   /// [hint] follows the reason of a failed boot (`run dartisan names:sync
   /// --boot`).
+  ///
+  /// An application [createApp] returns already booted is used as it is
+  /// and left running, as in [withApp].
   Future<int> withAppForInspection(
     FutureOr<int> Function(Application app) body, {
     String? hint,
   }) async {
     final app = createApp();
+    if (app.booted) {
+      return app.run<int>(() => body(app));
+    }
     try {
       try {
         await app.bootForInspection();

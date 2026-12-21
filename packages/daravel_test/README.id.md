@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:efcf7c9c2202 -->
+<!-- source: README.md sha256:1b96c472294d -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_test
@@ -34,6 +34,10 @@ void main() {
 - `refreshDatabase`, `assertDatabaseHas` / `Missing` / `Count`.
 - Time travel (`freezeTime`, `travel`, `travelTo`) di atas `Clock`
   Daravel.
+- `db.dartisan(commands, ['stock:report'])`: command `dartisan` yang
+  dijalankan di aplikasi milik test, dengan `expectsQuestion`,
+  `expectsOutput`, `expectsTable`, dan `assertExitCode` (`$this->artisan()`
+  di Laravel).
 - Pengecekan arsitektur (`expectRegistryComplete`) dan integrasi lint.
 - `package:daravel_test/conformance.dart`: kontrak format wire Laravel 12
   (`isLaravelValidationError`, `isLaravelErrorBody`,

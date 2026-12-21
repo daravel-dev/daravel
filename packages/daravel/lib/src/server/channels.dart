@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../foundation/clock.dart';
 import 'broadcast.dart';
 import 'coordinator.dart';
+import 'coordinator_ops.dart';
 
 /// Who is subscribed to which channel, across every worker isolate: the
 /// coordinator side of the Pusher server (`broadcasting/pusher_server.dart`).
@@ -84,46 +85,44 @@ final class ChannelMembershipService
 
   @override
   Object? handle(String op, Map<String, Object?> args) {
-    switch (op) {
-      case 'join':
-        return _join(
-          args['channel']! as String,
-          args['socket']! as String,
-          args['user_id'] as String?,
-          args['user_info'],
-          args['worker'] as String?,
-        );
-      case 'leave':
-        return _leave(args['channel']! as String, args['socket']! as String);
-      case 'channel':
-        return _info(args['channel']! as String);
-      case 'channels':
-        final prefix = args['prefix'] as String? ?? '';
+    final call =
+        ChannelsOp.decode(op, args) ??
+        (throw CoordinatorException('Unknown channels operation [$op].'));
+    switch (call) {
+      case JoinChannel(
+        :final channel,
+        :final socket,
+        :final userId,
+        :final userInfo,
+        :final worker,
+      ):
+        return _join(channel, socket, userId, userInfo, worker);
+      case LeaveChannel(:final channel, :final socket):
+        return _leave(channel, socket);
+      case DescribeChannel(:final channel):
+        return _info(channel);
+      case ListChannels(:final prefix):
         return {
           for (final MapEntry(key: name, value: sockets) in _channels.entries)
             if (name.startsWith(prefix)) name: sockets.length,
         };
-      case 'users':
-        return _users(args['channel']! as String).keys.toList();
-      case 'connections':
+      case ListUsers(:final channel):
+        return _users(channel).keys.toList();
+      case CountConnections():
         return _sockets.length;
-      case 'open':
+      case OpenConnection(:final socket, :final max, :final app, :final worker):
         // A connection counted against the quota (`REVERB_APP_MAX_CONNECTIONS`).
-        final max = (args['max'] as num?)?.toInt() ?? 0;
-        final app = args['app'] as String?;
         if (max > 0 && (_openByApp[app] ?? 0) >= max) {
           return false;
         }
-        final socket = args['socket']! as String;
         _closeSocket(socket);
-        _open[socket] = (args['worker'] as String?, app);
+        _open[socket] = (worker, app);
         _openByApp[app] = (_openByApp[app] ?? 0) + 1;
         return true;
-      case 'close':
-        _closeSocket(args['socket']! as String);
+      case CloseConnection(:final socket):
+        _closeSocket(socket);
         return null;
-      case 'cache_set':
-        final channel = args['channel']! as String;
+      case CacheFrame(:final channel, :final frame):
         final now = Clock.now();
         _cached.remove(channel); // Most recently written last.
         if (_cached.length >= maxCachedFrames) {
@@ -134,10 +133,9 @@ final class ChannelMembershipService
             _cached.remove(_cached.keys.first);
           }
         }
-        _cached[channel] = (args['frame']! as String, now);
+        _cached[channel] = (frame, now);
         return null;
-      case 'cache_get':
-        final channel = args['channel']! as String;
+      case CachedFrame(:final channel):
         final cached = _cached[channel];
         if (cached == null) {
           return null;
@@ -148,7 +146,6 @@ final class ChannelMembershipService
         }
         return cached.$1;
     }
-    throw CoordinatorException('Unknown channels operation [$op].');
   }
 
   Map<String, Object?> _join(

@@ -156,6 +156,7 @@ String? _call(String segment) {
     'decimal' when args.length == 2 => integers('decimal', 2),
     'min_digits' => integers('minDigits', 1),
     'max_digits' => integers('maxDigits', 1),
+    'max_bytes' => integers('maxBytes', 1),
     'digits' => integers('digits', 1),
     'digits_between' => integers('digitsBetween', 2),
     'min' => numeric('min', 1),

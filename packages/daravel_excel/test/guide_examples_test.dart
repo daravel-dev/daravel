@@ -8,8 +8,11 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_excel/daravel_excel.dart';
+import 'package:daravel_excel/src/zip.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
+
+import 'support/xls_builder.dart';
 
 // -- Models, with the members `make:model` and `model:sync` write that the
 // -- examples use ------------------------------------------------------------
@@ -165,6 +168,37 @@ void reportRoutes(Router router) {
 }
 // #endregion excel-download
 
+// #region excel-styles
+final class ReportCardExport
+    implements FromCollection, WithStyles, WithMergeCells, WithColumnWidths {
+  @override
+  List<Object?> collection() => [
+    ['Report card, term 1'],
+    ['Subject', 'Score', 'Grade'],
+    ['Mathematics', 91, 'A'],
+    ['Physics', 78, 'B'],
+  ];
+
+  @override
+  Map<Object, CellStyle> styles() => {
+    1: const CellStyle(
+      bold: true,
+      fontSize: 14,
+      horizontal: HorizontalAlignment.center,
+    ),
+    2: const CellStyle(bold: true, fill: 'DDEBF7'),
+    'A2:C4': const CellStyle(border: BorderStyle.thin),
+    'B': const CellStyle(horizontal: HorizontalAlignment.right),
+  };
+
+  @override
+  List<String> mergeCells() => ['A1:C1'];
+
+  @override
+  Map<String, double> columnWidths() => {'A': 24, 'B:C': 10};
+}
+// #endregion excel-styles
+
 Future<Uint8List> storeAndRead() async {
   // #region excel-store
   // A file on a disk, local or S3 (daravel_s3), streamed too
@@ -210,13 +244,13 @@ final class StudentsImport
 void importRoutes(Router router) {
   router.post('/students/import', (request) async {
     final data = await request.validate({
-      // mimes reads the content: csv for most comma CSVs, txt for others
-      // (semicolons, tabs, two columns, under three lines), none of these
-      // for a .xls. extensions reads the name.
+      // mimes reads the content: xls for a .xls workbook, csv for most
+      // comma CSVs, txt for others (semicolons, tabs, two columns, under
+      // three lines). extensions reads the name.
       'spreadsheet': Rules.required()
           .file()
-          .mimes(['xlsx', 'csv', 'txt'])
-          .extensions(['xlsx', 'csv', 'tsv', 'txt']),
+          .mimes(['xlsx', 'xls', 'csv', 'txt'])
+          .extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt']),
     });
     await Excel.import(StudentsImport(1), data.file('spreadsheet'));
     return {'message': 'Imported.'};
@@ -279,8 +313,8 @@ void webRoutes(Router router) {
     final data = await request.validate({
       'spreadsheet': Rules.required()
           .file()
-          .mimes(['xlsx', 'csv', 'txt'])
-          .extensions(['xlsx', 'csv', 'tsv', 'txt']),
+          .mimes(['xlsx', 'xls', 'csv', 'txt'])
+          .extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt']),
     });
     await Excel.import(StudentsImport(1), data.file('spreadsheet'));
     return Response.noContent();
@@ -400,6 +434,25 @@ void main() {
     );
   });
 
+  test('the report card is styled and merged', () async {
+    final bytes = await Excel.raw(ReportCardExport(), ExcelType.xlsx);
+    final zip = await ZipReader.open(RandomAccessSource.bytes(bytes));
+    final sheet = await utf8.decodeStream(zip.read('xl/worksheets/sheet1.xml'));
+    final styles = await utf8.decodeStream(zip.read('xl/styles.xml'));
+    await zip.close();
+    expect(sheet, contains('<mergeCell ref="A1:C1"/>'));
+    expect(
+      sheet,
+      contains('<col min="1" max="1" width="24.0" customWidth="1"/>'),
+    );
+    expect(styles, contains('<b/><sz val="14"/>'));
+    expect(styles, contains('<fgColor rgb="FFDDEBF7"/>'));
+    expect(styles, contains('<left style="thin">'));
+    final rows = (await Excel.toArray(bytes, type: ExcelType.xlsx)).single;
+    expect(rows[2]['0'], 'Mathematics');
+    expect(rows[2]['1'], 91);
+  });
+
   test('store writes to a disk and raw returns the bytes', () async {
     await start((_) {});
     await seed();
@@ -502,31 +555,75 @@ void main() {
       expect(await app.run(() => Student.query().count()), 1);
     });
 
-    test('refuses a legacy .xls upload by its content (#719)', () async {
-      // The OLE2 signature: what Excel 97-2003 saves, whatever the name.
-      final xls = Uint8List(512)
-        ..setAll(0, [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
-      for (final name in ['students.xls', 'students.xlsx', 'students.csv']) {
+    test('takes a .xls workbook by its content, whatever its name', () async {
+      final names = ['students.xls', 'students.xlsx'];
+      for (var i = 0; i < names.length; i++) {
+        final xls = xlsFile([
+          (
+            'Students',
+            0,
+            [
+              label(0, 0, 'NISN'),
+              label(0, 1, 'Full Name'),
+              label(1, 0, '005123456$i'),
+              label(1, 1, 'Siti'),
+            ],
+          ),
+        ]);
         (await client.post(
           '/students/import',
-          files: {'spreadsheet': UploadedFile.fromBytes(xls, name: name)},
-        )).assertJsonValidationErrors(['spreadsheet']);
+          files: {'spreadsheet': UploadedFile.fromBytes(xls, name: names[i])},
+        )).assertOk();
+      }
+      expect(await app.run(() => Student.query().count()), 2);
+    });
+
+    test('refuses an OLE2 file that is not a workbook', () async {
+      final files = {
+        // The OLE2 signature alone: no directory can be read.
+        'application/x-ole-storage': Uint8List(512)
+          ..setAll(0, [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]),
+        // A Word document.
+        'application/msword': compoundFile({
+          'WordDocument': List.filled(64, 1),
+          '\u0001CompObj': List.filled(16, 2),
+        }),
+        // A workbook saved with a password to open: an encrypted .xlsx.
+        'application/encrypted': compoundFile({
+          'EncryptionInfo': List.filled(64, 3),
+          'EncryptedPackage': List.filled(64, 4),
+        }),
+      };
+      for (final MapEntry(key: type, value: bytes) in files.entries) {
+        for (final name in ['students.xls', 'students.xlsx', 'students.csv']) {
+          final file = UploadedFile.fromBytes(bytes, name: name);
+          expect(file.mimeType, type, reason: name);
+          (await client.post(
+            '/students/import',
+            files: {'spreadsheet': file},
+          )).assertJsonValidationErrors(['spreadsheet']);
+        }
       }
       expect(await app.run(() => Student.query().count()), 0);
     });
 
-    test('refuses text of another name: .md, .xls (#719)', () async {
-      for (final name in ['students.md', 'students.xls']) {
-        (await client.post(
-          '/students/import',
-          files: {
-            'spreadsheet': UploadedFile.fromBytes(
-              utf8.encode('NISN,Full Name\n0051234567,Siti\n'),
-              name: name,
-            ),
-          },
-        )).assertJsonValidationErrors(['spreadsheet']);
-      }
+    test('refuses text named .md, and reads text named .xls', () async {
+      final csv = utf8.encode('NISN,Full Name\n0051234567,Siti\n');
+      (await client.post(
+        '/students/import',
+        files: {
+          'spreadsheet': UploadedFile.fromBytes(csv, name: 'students.md'),
+        },
+      )).assertJsonValidationErrors(['spreadsheet']);
+      // Text passes mimes as txt and extensions by its name, then fails
+      // when read, since a .xls has to be an OLE2 file.
+      final response = await client.post(
+        '/students/import',
+        files: {
+          'spreadsheet': UploadedFile.fromBytes(csv, name: 'students.xls'),
+        },
+      );
+      expect(response.status, 500);
       expect(await app.run(() => Student.query().count()), 0);
     });
 

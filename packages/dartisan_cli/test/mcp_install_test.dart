@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart' show daravelVersion;
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:dartisan_cli/src/runner_environment.dart'
+    show mcpBuildLockVariable;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 

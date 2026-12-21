@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/foundation/php_json_writer.dart';
 import 'package:test/test.dart';
 
 enum Colour { red, green }
@@ -219,6 +221,131 @@ void main() {
         () => PhpJsonEncoder(toEncodable: (_) => Object()).convert(Object()),
         throwsA(isA<JsonUnsupportedObjectError>()),
       );
+    });
+  });
+  group('encodePhpJsonUtf8 (Response.json with phpCompatible)', () {
+    const encoder = PhpJsonEncoder(toEncodable: toEncodable);
+    List<int> body(Object? value) =>
+        (Response.json(value, phpCompatible: true).body as BytesBody).bytes;
+
+    test('writes the UTF-8 bytes of the string encoding', () {
+      final random = Random(444);
+      const options = [
+        encoder,
+        PhpJsonEncoder(toEncodable: toEncodable, escapeSlashes: false),
+        PhpJsonEncoder(toEncodable: toEncodable, emptyMapsAsArrays: false),
+      ];
+      for (var i = 0; i < 2000; i++) {
+        final value = randomValue(random, 0);
+        expect(body(value), utf8.encode(twoPass(value)), reason: '#$i');
+        for (final option in options) {
+          expect(
+            encodePhpJsonUtf8(value, option),
+            utf8.encode(option.convert(value)),
+            reason: '#$i',
+          );
+        }
+      }
+    });
+
+    test('the body is a Uint8List of ASCII', () {
+      final bytes = body({'text': alphabet.join(), 'n': 1.5});
+      expect(bytes, isA<Uint8List>());
+      expect(bytes.every((byte) => byte < 0x80), isTrue);
+    });
+
+    test('a body larger than the buffer, with a string across its end', () {
+      for (final size in [16 * 1024 - 3, 16 * 1024, 40000, 70000]) {
+        final escaped = '/${String.fromCharCode(0xE9)}"' * (size ~/ 3);
+        final value = [
+          'a' * size,
+          escaped,
+          {'k' * size: escaped},
+        ];
+        expect(body(value), utf8.encode(twoPass(value)), reason: '$size');
+      }
+    });
+
+    test('one buffer is kept between calls, unless it grew past 1 MiB', () {
+      encodePhpJsonUtf8('a' * (1 << 20), encoder);
+      expect(idlePhpJsonBufferBytes, isNull);
+      expect(encodePhpJsonUtf8([true], encoder), '[true]'.codeUnits);
+      expect(idlePhpJsonBufferBytes, 16 * 1024);
+      encodePhpJsonUtf8('a' * (64 * 1024), encoder);
+      final grown = idlePhpJsonBufferBytes;
+      expect(grown, greaterThan(64 * 1024));
+      expect(encodePhpJsonUtf8(null, encoder), 'null'.codeUnits);
+      expect(idlePhpJsonBufferBytes, grown);
+    });
+
+    test('writes past the edge of a fresh buffer', () {
+      // Each starts on a fresh 16 KiB buffer: what is written at its edge,
+      // or grows it more than twice at once, needs room asked first.
+      final values = <Object?>[
+        // 5,000 `null`s: one lands across the end of the buffer.
+        List<Object?>.filled(5000, null),
+        List<Object?>.filled(3000, 123456),
+        // Plain ASCII, then 4,096 units of six bytes each: the buffer
+        // grows to 32 KiB, with less than 24 KiB left for them.
+        ['a' * 8500, String.fromCharCode(0xE9) * 4096],
+        ['a' * 16000, String.fromCharCode(0xE9) * 4096],
+        ['a' * 16000, '/' * 5000],
+      ];
+      for (final value in values) {
+        encodePhpJsonUtf8('a' * (1 << 20), encoder);
+        expect(idlePhpJsonBufferBytes, isNull);
+        expect(encodePhpJsonUtf8(value, encoder), utf8.encode(twoPass(value)));
+      }
+    });
+
+    test('a failed call leaves the buffer clean for the next', () {
+      expect(
+        () => encodePhpJsonUtf8(['abc' * 100, Object()], encoder),
+        throwsA(isA<JsonUnsupportedObjectError>()),
+      );
+      expect(idlePhpJsonBufferBytes, isNotNull);
+      expect(encodePhpJsonUtf8('x', encoder), '"x"'.codeUnits);
+      final cyclic = <Object?>['a'];
+      cyclic.add(cyclic);
+      expect(
+        () => encodePhpJsonUtf8(cyclic, encoder),
+        throwsA(isA<JsonCyclicError>()),
+      );
+      expect(encodePhpJsonUtf8([1, 2], encoder), '[1,2]'.codeUnits);
+      // The containers a failed call was writing are not taken for a cycle
+      // by the next.
+      final inner = <Object?>['i'];
+      final outer = <Object?>[inner, Object()];
+      expect(
+        () => encodePhpJsonUtf8(outer, encoder),
+        throwsA(isA<JsonUnsupportedObjectError>()),
+      );
+      outer.removeLast();
+      expect(encodePhpJsonUtf8(outer, encoder), '[["i"]]'.codeUnits);
+    });
+
+    test('a toEncodable that encodes PHP JSON itself', () {
+      final nested = PhpJsonEncoder(
+        toEncodable: (value) => {
+          'inner': String.fromCharCodes(
+            encodePhpJsonUtf8({'p': '/x' * 10}, encoder),
+          ),
+        },
+      );
+      final bytes = encodePhpJsonUtf8([1, Object(), 'tail'], nested);
+      expect(bytes, utf8.encode(nested.convert([1, Object(), 'tail'])));
+      expect(
+        String.fromCharCodes(bytes),
+        startsWith(r'[1,{"inner":"{\"p\":\"\\\/x'),
+      );
+    });
+
+    test('convert still gives the same string', () {
+      final random = Random(4441);
+      for (var i = 0; i < 500; i++) {
+        final value = randomValue(random, 0);
+        expect(encoder.convert(value), twoPass(value), reason: '#$i');
+      }
     });
   });
 }

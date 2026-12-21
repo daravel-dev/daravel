@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
@@ -8,6 +9,12 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 const List<String> tables = ['xfer_posts', 'xfer_categories', 'xfer_users'];
+
+/// A UUID as bytes, six of them not valid UTF-8 (#522).
+final Uint8List avatar = Uint8List.fromList([
+  0x0B, 0x9A, 0x2F, 0x8E, 0x5C, 0x1D, 0x4C, 0x47, //
+  0x9A, 0x3E, 0x2F, 0x0D, 0x6C, 0x7B, 0x8A, 0x91,
+]);
 
 final class CreateTransferTables extends Migration {
   const CreateTransferTables();
@@ -21,6 +28,7 @@ final class CreateTransferTables extends Migration {
       t.boolean('active');
       t.json('meta').nullable();
       t.timestamp('created_at').nullable();
+      t.binary('avatar').nullable();
     });
     await schema.create('xfer_posts', (t) {
       t.id();
@@ -66,14 +74,23 @@ Future<DatabaseManager> seededSource(String path) async {
       'active': true,
       'meta': jsonEncode({'role': 'admin'}),
       'created_at': '2026-10-26 08:00:00',
+      'avatar': avatar,
     },
-    {'id': 2, 'name': 'Ana', 'active': false, 'meta': null, 'created_at': null},
+    {
+      'id': 2,
+      'name': 'Ana',
+      'active': false,
+      'meta': null,
+      'created_at': null,
+      'avatar': null,
+    },
     {
       'id': 7,
       'name': 'Budi',
       'active': true,
       'meta': '[1,2]',
       'created_at': '2026-01-02 03:04:05',
+      'avatar': null,
     },
   ]);
   await db.table('xfer_posts').insert([
@@ -188,6 +205,14 @@ void main() {
       expect(adaptValue(when, 'date', SqlDialect.mysql), '2026-10-26');
       expect(adaptValue(null, 'boolean', SqlDialect.postgres), isNull);
     });
+
+    test('bytes stay bytes on every target (#522)', () {
+      for (final dialect in SqlDialect.values) {
+        expect(adaptValue(avatar, 'blob', dialect), same(avatar));
+        expect(adaptValue(avatar, 'bytea', dialect), same(avatar));
+      }
+      expect(adaptValue(<int>[1, 2], 'json', SqlDialect.mysql), '[1,2]');
+    });
   });
 
   late Directory dir;
@@ -228,6 +253,9 @@ void main() {
     expect(decoded(users[0]['meta']), {'role': 'admin'});
     expect(users[1]['meta'], isNull);
     expect(decoded(users[2]['meta']), [1, 2]);
+    expect(users[0]['avatar'], isA<Uint8List>());
+    expect(users[0]['avatar'], avatar);
+    expect(users[1]['avatar'], isNull);
     final created = users[0]['created_at'];
     expect(
       created is DateTime

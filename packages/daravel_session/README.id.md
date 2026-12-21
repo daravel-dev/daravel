@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:2b4b060842e5 -->
+<!-- source: README.md sha256:cd59a5282ff0 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_session
@@ -59,4 +59,6 @@ await session.invalidate();        // logout
 
 Panduan: [Session, cookie, dan CSRF](https://daravel.dev/id/sessions.html).
 Belum tercakup: driver `cookie`, `ViewErrorBag`, session blocking, dan
-cookie remember-me.
+cookie remember-me. Route polling bisa memakai session read-only sebagai
+ganti blocking: `.middleware(['session.read'])` memuat session dan tidak
+menulis apa pun kembali.

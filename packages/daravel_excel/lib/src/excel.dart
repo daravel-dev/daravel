@@ -67,10 +67,11 @@ abstract final class Excel {
   /// bytes; its type follows its name unless [type] says otherwise. The
   /// rows are handled in one transaction: a failure leaves nothing behind.
   ///
-  /// An OLE2 compound file (a legacy `.xls` workbook, a password-protected
-  /// one, a `.doc`), recognised by its first bytes whatever its name or
-  /// [type], or a file named `.xls` or `.xlt` without [type], throws
-  /// [UnsupportedSpreadsheetFormatException] before any row is read.
+  /// A legacy `.xls` workbook (Excel 97-2003) is recognised by its first
+  /// bytes and read as one, whatever its name or [type]. Another OLE2
+  /// compound file (a password-protected workbook, a workbook of Excel
+  /// 5.0/95, a `.doc`) throws [UnsupportedSpreadsheetFormatException]
+  /// before any row is read.
   static Future<void> import(
     Object import,
     Object source, {
@@ -85,6 +86,7 @@ abstract final class Excel {
         input,
         await _readable(input, name, type),
         transaction: transaction,
+        fileName: name.isEmpty ? null : name,
       );
     } finally {
       await cleanup();
@@ -107,6 +109,7 @@ abstract final class Excel {
         input,
         await _readable(input, name, type),
         headingRow: headingRow,
+        fileName: name.isEmpty ? null : name,
       );
     } finally {
       await cleanup();
@@ -117,34 +120,25 @@ abstract final class Excel {
       type ??
       ExcelType.fromFileName(name) ??
       (throw ArgumentError(
-        'Cannot tell the file type of "$name": pass type: ExcelType.xlsx '
-        'or ExcelType.csv.',
+        'Cannot tell the file type of "$name": pass type: ExcelType.xlsx, '
+        'ExcelType.xls or ExcelType.csv.',
       ));
 
-  /// The type to read [input] named [name] as, once its first bytes and
-  /// its name show a format Daravel reads.
+  /// The type to read [input] named [name] as: [ExcelType.xls] when its
+  /// first bytes show a legacy workbook, else by [type] or the name.
   static Future<ExcelType> _readable(
     ImportSource input,
     String name,
     ExcelType? type,
   ) async {
     final file = await input.open();
+    final bool xls;
     try {
-      await refuseUnsupported(file, fileName: name.isEmpty ? null : name);
+      xls = await isXlsWorkbook(file, fileName: name.isEmpty ? null : name);
     } finally {
       await file.close();
     }
-    if (type == null && ExcelType.fromFileName(name) == null) {
-      final dot = name.lastIndexOf('.');
-      final extension = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
-      if (extension == 'xls' || extension == 'xlt') {
-        throw UnsupportedSpreadsheetFormatException(
-          '.$extension (Excel 97-2003), by its name',
-          fileName: name,
-        );
-      }
-    }
-    return _type(name, type);
+    return xls ? ExcelType.xls : _type(name, type);
   }
 
   static Future<(ImportSource, String, Future<void> Function())> _source(
