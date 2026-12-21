@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart' show internal;
+
 /// Result of a successful [RadixTree.lookup].
 final class RouteMatch<T extends Object> {
   /// A match of [value] with its path [params].
@@ -87,13 +89,29 @@ final class RadixTree<T extends Object> {
   }
 
   /// Finds the first route matching [path] whose [accept] predicate passes.
-  RouteMatch<T>? lookup(String path, {MatchPredicate<T>? accept}) => _match(
-    _root,
-    splitPath(path),
-    0,
-    <String, String>{},
-    accept ?? _acceptAll,
-  );
+  ///
+  /// [accept] gets a copy of the parameters for each candidate, so a
+  /// predicate may keep or change the map it is given without touching
+  /// the match.
+  RouteMatch<T>? lookup(String path, {MatchPredicate<T>? accept}) =>
+      lookupTrusted(
+        path,
+        accept: accept == null
+            ? null
+            : (value, params) => accept(value, Map<String, String>.of(params)),
+      );
+
+  /// [lookup] that hands [accept] the working map of the search, not a
+  /// copy: for a predicate that neither keeps nor changes the map.
+  @internal
+  RouteMatch<T>? lookupTrusted(String path, {MatchPredicate<T>? accept}) =>
+      _match(
+        _root,
+        splitPath(path),
+        0,
+        <String, String>{},
+        accept ?? _acceptAll,
+      );
 
   RouteMatch<T>? _match(
     _Node<T> node,

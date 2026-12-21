@@ -24,11 +24,15 @@ final class Headers implements Loggable {
   /// a name that is a lower-case token is taken as it is (one pass over
   /// its code units, nothing allocated); any other is checked and
   /// lower-cased as [add] does, for headers that come from elsewhere. The
-  /// values are copied a list per name and checked for CR, LF and NUL.
+  /// values are copied a list per name and checked for CR, LF and NUL;
+  /// a name with no value is left out, so [has] stays false for it.
   factory Headers.fromHttpHeaders(HttpHeaders headers) {
     final result = Headers();
     final values = result._values;
     headers.forEach((name, list) {
+      if (list.isEmpty) {
+        return; // A name without a value is absent, as in dart:io.
+      }
       final key = _isLowerToken(name) ? name : _checkName(name);
       final copy = List<String>.of(list);
       for (var i = 0; i < copy.length; i++) {
