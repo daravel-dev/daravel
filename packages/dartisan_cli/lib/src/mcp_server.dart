@@ -5,9 +5,11 @@ import 'dart:io';
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
+import 'runner_environment.dart';
 
 /// MCP protocol versions this server speaks, newest first.
 const List<String> mcpProtocolVersions = [
@@ -100,14 +102,6 @@ const Set<String> mcpProductionOnlyInTerminal = {
 /// test` leaves it out of the `dart test` process it starts.
 const String mcpRunCommandVariable = 'DARTISAN_MCP_RUN_COMMAND';
 
-/// Set by the [dartisanMcpLauncher] launcher in the environment of the
-/// `mcp:serve` it starts: the lock file of the build that server runs from.
-/// `mcp:serve` takes a shared lock on it as it starts and holds it for as
-/// long as it runs, so a later build keeps that build even when the
-/// launcher ends first (the launcher's own lock ends with it). A launcher
-/// ended before the server took its lock leaves the build unheld.
-const String mcpBuildLockVariable = 'DARTISAN_MCP_BUILD_LOCK';
-
 /// Why `run_command` refuses the command [name] (canonical, with
 /// [command] its parsed options) when `APP_ENV=production`, or null: the
 /// commands in [mcpProductionOnlyInTerminal], and `migrate --seed`. The
@@ -169,6 +163,10 @@ const Map<String, McpArgumentUse> _makeArguments = {
   'all': .value,
   'policy': .value,
   'soft-deletes': .value,
+  // make:model --path: a folder, checked as a path read is (inside the
+  // project, links resolved, passed on resolved); the generator then
+  // takes only a models folder under lib/app (#480).
+  'path': .readsPath,
   'unit': .value,
   mcpPositional: .value,
 };
@@ -305,7 +303,8 @@ Map<String, McpArgumentUse>? mcpArgumentUsesOf(String name) =>
 /// result must lie inside [root]'s own resolved path; that result is the
 /// path returned. Refused before that: an empty value, a NUL, a path
 /// starting with `\\` or `//`, a drive letter without a separator after it
-/// (`C:name`), a `:` elsewhere, a Windows device name (`CON`, `NUL.json`)
+/// (`C:name`), a `:` elsewhere, a `\` outside Windows, a Windows device
+/// name (`CON`, `NUL.json`)
 /// and a part ending in a dot or a space. A path that exists as a link is
 /// refused. When [write]: a file that exists is refused, unless it is
 /// [writeDefault] (the command's own default output, relative to [root]).
@@ -321,6 +320,11 @@ String mcpProjectPath(
   }
   if (value.startsWith(r'\\') || value.startsWith('//')) {
     refuse('a network or device path');
+  }
+  // Not a separator here, so a name to the checks below, but a separator
+  // to a command that treats `\` as one on every system (#480).
+  if (p.style != p.Style.windows && value.contains(r'\')) {
+    refuse('a "\\" in a path, which separates nothing on this system');
   }
   final drive = RegExp('^[A-Za-z]:').hasMatch(value);
   if (drive && (value.length == 2 || (value[2] != r'\' && value[2] != '/'))) {
@@ -1591,11 +1595,7 @@ final class McpServeCommand extends DaravelCommand {
   /// launcher has ended. Null without the variable or when the lock cannot
   /// be taken: the server starts all the same.
   RandomAccessFile? _holdBuildLock() {
-    final runner = this.runner;
-    final environment = runner is DartisanRunner
-        ? runner.environment
-        : Platform.environment;
-    final path = environment[mcpBuildLockVariable];
+    final path = runnerEnvironment(runner)[mcpBuildLockVariable];
     if (path == null || path.isEmpty) {
       return null;
     }
@@ -1629,12 +1629,14 @@ const Map<String, Object?> mcpServerEntry = {
 /// The entry `mcp:install` wrote before the launcher. `dart run` compiles
 /// the whole CLI and runs the build hooks on every start, past an MCP
 /// client's connect timeout on Windows (#455), so `mcp:install` replaces it.
+@visibleForTesting
 const Map<String, Object?> mcpDartRunServerEntry = {
   'command': 'dart',
   'args': ['run', 'bin/dartisan.dart', 'mcp:serve'],
 };
 
 /// Where `mcp:install` writes [dartisanMcpLauncher] in a project.
+@visibleForTesting
 const String mcpLauncherPath = 'tool/dartisan_mcp.dart';
 
 /// Whether the `.mcp.json` entry [entry] is [known], whatever the order of
@@ -1875,6 +1877,7 @@ final class McpInstallCommand extends Command<int> {
 /// the last build, then starts `dartisan mcp:serve` from that binary. It
 /// imports `dart:io` only, so `dart` starts it in about a second, where
 /// `dart run bin/dartisan.dart` takes minutes on Windows (#455).
+@visibleForTesting
 const String dartisanMcpLauncher = r"""
 // Starts `dartisan mcp:serve` from a compiled binary. Written by
 // `dartisan mcp:install`; `mcp:install --force` writes it again.
