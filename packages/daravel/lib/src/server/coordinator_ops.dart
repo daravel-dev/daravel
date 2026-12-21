@@ -466,6 +466,7 @@ sealed class ChannelsOp {
           userId: args['user_id'] as String?,
           userInfo: args['user_info'],
           worker: args['worker'] as String?,
+          maxMembers: (args['max_members'] as num?)?.toInt(),
         ),
         LeaveChannel.op => LeaveChannel(
           channel: args['channel']! as String,
@@ -501,6 +502,7 @@ final class JoinChannel extends ChannelsOp {
     this.userId,
     this.userInfo,
     this.worker,
+    this.maxMembers,
   });
 
   /// Its name.
@@ -521,6 +523,9 @@ final class JoinChannel extends ChannelsOp {
   /// The worker isolate holding the connection.
   final String? worker;
 
+  /// The presence channel's member limit, unlimited if omitted or zero.
+  final int? maxMembers;
+
   @override
   String get name => op;
 
@@ -531,6 +536,7 @@ final class JoinChannel extends ChannelsOp {
     'user_id': userId,
     'user_info': userInfo,
     'worker': worker,
+    'max_members': ?maxMembers,
   };
 }
 

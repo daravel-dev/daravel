@@ -87,8 +87,10 @@ final class PusherServer {
 
   /// Told when a connection, message or subscription is refused, with why:
   /// `connection_quota` (4004), `rate_limit` (4301, `rate_limiting`),
-  /// `client_event_rate` (4301, client events per second) or
-  /// `channel_limit` (4300); the `reverb_rejected_total` metric.
+  /// `client_event_rate` (4301, client events per second),
+  /// `channel_limit` (4300), `presence_limit` (4300, a full presence
+  /// channel) or `presence_user` (4300, a presence member's `user_id` or
+  /// `user_info` past its limit); the `reverb_rejected_total` metric.
   final void Function(String reason)? onRejected;
 
   /// The broadcasting settings.
@@ -853,6 +855,25 @@ final class _Connection {
         final Object id => '$id',
       };
       userInfo = member?['user_info'];
+      final config = _server.config;
+      final idLength = config.maxPresenceUserIdLength;
+      if (idLength > 0 && userId != null && userId.length > idLength) {
+        _server._rejected('presence_user', _app);
+        return _error(
+          4300,
+          'Presence user_id is too long (at most $idLength characters)',
+        );
+      }
+      final infoBytes = config.maxPresenceUserInfoBytes;
+      if (infoBytes > 0 &&
+          userInfo != null &&
+          utf8.encode(jsonEncode(userInfo)).length > infoBytes) {
+        _server._rejected('presence_user', _app);
+        return _error(
+          4300,
+          'Presence user_info is too large (at most $infoBytes bytes)',
+        );
+      }
     }
     final topic = _topic(channel);
     BroadcastSubscription? created;
@@ -893,6 +914,9 @@ final class _Connection {
                   userId: userId,
                   userInfo: userInfo,
                   worker: Isolate.current.debugName,
+                  maxMembers: presence
+                      ? _server.config.maxPresenceMembers
+                      : null,
                 ),
               ))!
               as Map;
@@ -921,6 +945,22 @@ final class _Connection {
         }
       }
       rethrow;
+    }
+    if (joined['full'] == true) {
+      // A new user of a full presence channel: not joined, so nothing to
+      // leave; the connection stays open, as for the channel limit.
+      _early.remove(channel);
+      if (created != null) {
+        _subscriptions.remove(channel);
+        _members.remove(channel);
+        await created.cancel();
+      }
+      _server._rejected('presence_limit', _app);
+      return _error(
+        4300,
+        'Presence channel is full (at most '
+        '${_server.config.maxPresenceMembers} members)',
+      );
     }
     if (created != null) {
       _server.observer.subscribed(_app.id, channel);

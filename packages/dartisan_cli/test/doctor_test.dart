@@ -574,6 +574,25 @@ void main() {
     );
   });
 
+  test('the pool formula counts each embedded queue worker (#493)', () async {
+    final checks = await diagnose({
+      'DB_CONNECTION': 'pgsql',
+      'DB_HOST': '127.0.0.1',
+      'DB_PORT': '1',
+      'DB_POOL_SIZE': '5',
+      'APP_ISOLATES': '3',
+      'SERVER_EMBED_QUEUE': 'true',
+      'SERVER_EMBED_QUEUE_WORKERS': 'default;media*2',
+    });
+    expect(
+      notices(checks),
+      contains(
+        'Connection pool: 5 × (3 isolates + 3 embedded) = 30 per instance '
+        '(max_connections check skipped)',
+      ),
+    );
+  });
+
   test('the pool check covers MySQL and MariaDB too', () async {
     for (final driver in ['mysql', 'mariadb']) {
       final checks = await diagnose({
@@ -1917,6 +1936,34 @@ Future<void> main() async {
           contains('`SERVER_EMBED_QUEUES=default,lifecycle,reports`'),
         );
       }
+    });
+
+    test('SERVER_EMBED_QUEUE_WORKERS: its queues, and one more group for '
+        'a queue they miss (#493)', () async {
+      final checks = await checksWith({
+        'SERVER_EMBED_QUEUE': 'true',
+        'SERVER_EMBED_QUEUES': 'default,lifecycle',
+        'SERVER_EMBED_QUEUE_WORKERS': 'default;media*2',
+      });
+      expect(checks.first.detail, contains('behind or not running'));
+      expect(
+        checks.last.detail,
+        allOf(
+          contains('The embedded workers consume default,media only'),
+          contains('`SERVER_EMBED_QUEUE_WORKERS=default;media*2;lifecycle`'),
+        ),
+      );
+      final app = appWith({
+        'SERVER_EMBED_QUEUE': 'true',
+        'SERVER_EMBED_QUEUE_WORKERS': 'a,b;b,c*2',
+      })();
+      await app.boot();
+      addTearDown(app.shutdown);
+      expect(embeddedQueueNames(app.env, app.config.section<QueueConfig>()), [
+        'a',
+        'b',
+        'c',
+      ]);
     });
 
     test('no embedded worker', () async {

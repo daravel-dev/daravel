@@ -1,4 +1,4 @@
-<!-- source: broadcasting.md sha256:1d3549c0bf8a -->
+<!-- source: broadcasting.md sha256:9c6c6d64ec9d -->
 # Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
@@ -502,6 +502,9 @@ client tetap di server yang dijangkau WebSocket-nya.
 | `REVERB_MAX_BUFFERED_BYTES` | `1048576` | Berapa banyak yang boleh menunggu dikirim ke satu client; lewat dari itu client ditutup dengan `4100` (over capacity) dan tersambung ulang setelah backoff |
 | `REVERB_APP_MAX_CHANNELS_PER_CONNECTION` | `100` | Jumlah channel yang boleh diikuti satu koneksi sekaligus (`0`: tanpa batas); lewat dari itu `pusher:error` `4300`, koneksi tetap terbuka |
 | `REVERB_APP_CLIENT_EVENTS_PER_SECOND` | `10` | Client event yang boleh dikirim satu koneksi per detik, seperti Pusher Channels (`0`: tanpa batas); lewat dari itu event dibuang dengan `pusher:error` `4301` |
+| `REVERB_APP_MAX_PRESENCE_MEMBERS` | tidak ada | Jumlah user yang boleh ada di satu presence channel (Reverb tidak membatasi; `100`, sesuai dokumentasi Pusher Channels, disarankan untuk aplikasi publik); user baru lewat dari itu mendapat `pusher:error` `4300` "Presence channel is full", koneksinya tetap terbuka, dan koneksi lain dari member yang sudah ada tetap bisa bergabung. Batasnya berlaku di semua server dan isolate: state Redis menghitung dan menulis dalam satu script, state database di bawah kunci pada channel (advisory lock di PostgreSQL, row lock di MySQL dan MariaDB, write lock di SQLite) |
+| `REVERB_APP_MAX_PRESENCE_USER_ID_LENGTH` | tidak ada | `user_id` terpanjang seorang member presence, dalam karakter (disarankan `128` seperti Pusher Channels); yang lebih panjang mendapat `pusher:error` `4300` |
+| `REVERB_APP_MAX_PRESENCE_USER_INFO_BYTES` | tidak ada | `user_info` terbesar seorang member presence, dalam byte JSON (disarankan `1024` seperti Pusher Channels; info setiap member dikirim ke setiap member); yang lebih besar mendapat `pusher:error` `4300` |
 | `REVERB_APP_VALIDATE_CHANNEL_NAMES` | `true` | Nama channel mengikuti aturan Pusher: paling banyak 164 karakter dari `A-Z a-z 0-9 _ - = @ , . ;`; nama lain mendapat `pusher:error` `4300` |
 | `REVERB_APP_MAX_CONNECTIONS` | tidak ada | Jumlah koneksi yang boleh dibuka aplikasi di server ini, semua worker isolate dihitung (`max_connections` di Reverb); lewat dari itu `pusher:error` `4004` "Application is over connection quota" dan koneksi ditutup sebelum `connection_established` |
 | `REVERB_APP_RATE_LIMITING_ENABLED` | `false` | Membatasi laju pesan tiap koneksi, seperti `rate_limiting` di Reverb: setiap pesan dihitung, termasuk `pusher:ping`; lewat dari batas `pusher:error` `4301` |
@@ -808,4 +811,4 @@ Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub
 | `php artisan reverb:start (Laravel Reverb)` | `.withBroadcasting(...) with REVERB_APP_ID / _KEY / _SECRET` | `PusherServer` | Protokol Pusher di port HTTP; Laravel Echo dan pusher-js tersambung tanpa perubahan. |
 | `Echo.channel('cache-prices') (Pusher cache channels)` | `Broadcast.send(..., ['cache-prices'], ...)` | `PusherServer.isCacheChannel` | Event terakhir disimpan 30 menit untuk subscriber baru. |
 | `Echo.encryptedPrivate('orders.7') with encryption_master_key_base64` | `REVERB_ENCRYPTION_MASTER_KEY_BASE64` | `BroadcastConfig.encryptionMasterKey` | Channel `private-encrypted-`, disegel dengan secretbox dari libsodium. |
-| `REVERB_SCALING_ENABLED=true (Reverb with Redis)` | `REVERB_SCALING_ENABLED=true (the database)` | `DatabaseBroadcastRelay` | Frame, anggota presence, dan cache channel menjangkau semua server. |
+| `REVERB_SCALING_ENABLED=true (Reverb with Redis)` | `REVERB_SCALING_ENABLED=true (the database)` | `DatabaseBroadcastRelay` | Frame, anggota presence (termasuk di `here`), dan cache channel menjangkau semua server. PostgreSQL memakai `NOTIFY` dan MySQL memakai polling. |

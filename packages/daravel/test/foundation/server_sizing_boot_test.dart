@@ -305,6 +305,20 @@ void main() {
         expect(app.env.maybeString('SERVER_EMBED_WORKERS'), 'horizon,ticker');
       });
 
+      test('the queue workers a parent runs are handed (#493)', () async {
+        startedWith({
+          'DARAVEL_PROCESS_INDEX': '1',
+          'DARAVEL_PROCESS_OVERRIDES':
+              '{"SERVER_EMBED_QUEUE":"true",'
+              '"SERVER_EMBED_QUEUE_WORKERS":"webhooks,messages;media*2"}',
+        });
+        final app = await booted(const {});
+        expect(
+          ServeOptions.fromEnv(app.env).embedQueueWorkers.join(';'),
+          'webhooks,messages;media*2',
+        );
+      });
+
       test('large concurrency bounds a parent can write are read', () async {
         startedWith({
           'DARAVEL_PROCESS_INDEX': '1',
@@ -365,6 +379,7 @@ void main() {
         '{"SERVER_EMBED_WORKERS":"Secret Worker"}',
         '{"HTTP_MAX_CONCURRENCY":"auto:0-10"}',
         '{"SERVER_EMBED_QUEUE":"secret"}',
+        '{"SERVER_EMBED_QUEUE_WORKERS":"media\\nsecret"}',
       ]) {
         test('$json is refused, without its values', () async {
           startedWith({
