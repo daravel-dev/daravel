@@ -473,14 +473,19 @@ Map<String, Object?> _decodeSnapshot(Object wire) => wire is String
 
 /// Coordinator service collecting worker snapshots (`process` scope).
 ///
-/// With [coordinatorStats] (the standard coordinator passes its own
-/// `stats`), `collect` adds the coordinator's message counters, so a flood
-/// of messages from the workers shows on `/metrics`.
+/// A scrape asks for `snapshots`: every worker's latest snapshot as it was
+/// published, which the worker being scraped merges and renders, so that
+/// work does not run on the coordinator's event loop, in front of rate
+/// limits and locks (#148). `collect` answers them merged, here, for a
+/// caller that asks the coordinator directly. With [coordinatorStats] (the
+/// standard coordinator passes its own `stats`), both add the
+/// coordinator's message counters, so a flood of messages from the
+/// workers shows on `/metrics`.
 ///
 /// A snapshot larger than [maxSnapshotBytes] is refused (the worker's
 /// previous one stays), so one worker cannot make every scrape merge and
-/// render megabytes on the supervisor's event loop. A worker that exits is
-/// forgotten, so its last `http_requests_in_flight` is not served on.
+/// render megabytes. A worker that exits is forgotten, so its last
+/// `http_requests_in_flight` is not served on.
 final class MetricsService
     with PrioritizedService
     implements CoordinatorService, WorkerAwareService {
@@ -506,7 +511,9 @@ final class MetricsService
   /// The default of [maxSnapshotBytes]: 16 MiB.
   static const int defaultMaxSnapshotBytes = 16 * 1024 * 1024;
 
-  /// The largest snapshot (JSON characters) a worker may publish.
+  /// The largest snapshot (JSON characters) a worker may publish. A scrape
+  /// hands every worker's snapshot to the worker being scraped, which
+  /// decodes and merges them: up to workers × [maxSnapshotBytes] at once.
   final int maxSnapshotBytes;
 
   int _refused = 0;
@@ -646,7 +653,22 @@ final class MetricsService
         }
         _snapshots[args['worker']! as String] = snapshot;
         return null;
+      case 'snapshots':
+        // A scrape: the snapshots as they arrived, merged and rendered by
+        // the worker asking, off this event loop (#148). A JSON string is
+        // shared with the other isolate, not copied (measured: 16 MB in
+        // about 20 µs, against 9 ms for 16 MB of bytes); the list and map
+        // around them, and a snapshot that went as a map (a NaN), are.
+        final stats = coordinatorStats;
+        return <String, Object?>{
+          'snapshots': _snapshots.values.toList(),
+          'coordinator': stats == null
+              ? const <String, Object?>{}
+              : coordinatorSnapshot(stats()),
+        };
       case 'collect':
+        // The merged metrics, here: for a caller that asks the coordinator
+        // directly. AppMetrics.render asks for 'snapshots'.
         final stats = coordinatorStats;
         return <String, Object?>{
           // Decoded on a scrape (rare), not on every publish (each second).
@@ -1178,12 +1200,17 @@ final class AppMetrics {
       'worker': _worker,
       'snapshot': _encodeSnapshot(own),
     });
-    final merged = await remote.call(
-      MetricsService.serviceName,
-      'collect',
-      const {},
-    );
-    final result = Map<String, Object?>.of(merged! as Map<String, Object?>);
+    final answer =
+        (await remote.call(MetricsService.serviceName, 'snapshots', const {}))!
+            as Map<String, Object?>;
+    // Merged here, on the worker being scraped, not on the coordinator,
+    // whose event loop answers every worker's rate limits and locks.
+    final result = <String, Object?>{
+      ...MetricsRegistry.merge(
+        (answer['snapshots']! as List<Object?>).map((s) => _decodeSnapshot(s!)),
+      ),
+      ...answer['coordinator']! as Map<String, Object?>,
+    };
     if (own.containsKey('process_resident_memory_bytes')) {
       result['process_resident_memory_bytes'] =
           own['process_resident_memory_bytes'];
