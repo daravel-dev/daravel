@@ -235,6 +235,23 @@ void main() {
     );
   });
 
+  test(
+    'doctor --token is refused, the token not quoted; --live is run',
+    () async {
+      final s = await server();
+      final secret = 'a-live-doctor-token-of-forty-characters!';
+      final (refused, answer) = await call(s, 'doctor', [
+        '--live',
+        '--token=$secret',
+      ]);
+      expect(refused, isTrue);
+      expect(answer, contains('--token'));
+      expect(answer, isNot(contains(secret)));
+      expect((await call(s, 'doctor', ['--live', '--json'])).$1, isFalse);
+      expect(handed.last, ['doctor', '--live', '--json']);
+    },
+  );
+
   test('the client\'s text never reaches the dartisan process', () async {
     final s = await server();
     final real = Directory(root.path).resolveSymbolicLinksSync();
