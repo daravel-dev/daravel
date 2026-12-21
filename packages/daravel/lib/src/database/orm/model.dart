@@ -13,6 +13,7 @@ import '../database_manager.dart';
 import '../query/query_ast.dart';
 import '../query_executor.dart';
 import 'casts.dart';
+import 'generated_columns.dart';
 import 'keys.dart';
 import 'model_collection.dart';
 import 'column_names.dart';
@@ -379,9 +380,14 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// Whether [key] has a value in the attribute bag.
   bool hasAttribute(String key) => _attributes.containsKey(key);
 
-  /// Mass assigns [attributes] honouring `fillable`/`guarded`.
+  /// Mass assigns [attributes] honouring `fillable`/`guarded`. The
+  /// generated columns of `ModelDefinition.generated` are ignored, never
+  /// refused, so the attributes of another model can be given whole.
   Model fill(Map<String, Object?> attributes) {
     for (final entry in attributes.entries) {
+      if (modelDefinition.isGenerated(entry.key)) {
+        continue;
+      }
       if (modelDefinition.isFillable(entry.key)) {
         setAttr(entry.key, entry.value);
       } else if (preventSilentlyDiscardingAttributes ||
@@ -398,9 +404,14 @@ abstract base class Model implements JsonSerializable, Responsable {
     return this;
   }
 
-  /// Whether [key] (or any attribute) differs from the database.
+  /// Whether [key] (or any attribute) differs from the database. A
+  /// generated column ([ModelDefinition.generated]) is never dirty: a save
+  /// does not write it.
   bool isDirty([String? key]) {
     if (key != null) {
+      if (modelDefinition.isGenerated(key)) {
+        return false;
+      }
       return !const DeepCollectionEquality().equals(
             _attributes[key],
             _original[key],
@@ -414,16 +425,22 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// was loaded or saved.
   bool isClean([String? key]) => !isDirty(key);
 
-  /// Attributes that changed since the last sync.
-  Map<String, Object?> getDirty() => {
-    for (final entry in _attributes.entries)
-      if (!_original.containsKey(entry.key) ||
-          !const DeepCollectionEquality().equals(
-            entry.value,
-            _original[entry.key],
-          ))
-        entry.key: entry.value,
-  };
+  /// Attributes that changed since the last sync, without the generated
+  /// columns ([ModelDefinition.generated]), which a save does not write.
+  Map<String, Object?> getDirty() {
+    final definition = modelDefinition;
+    final generated = definition.generated.isNotEmpty;
+    return {
+      for (final entry in _attributes.entries)
+        if ((!_original.containsKey(entry.key) ||
+                !const DeepCollectionEquality().equals(
+                  entry.value,
+                  _original[entry.key],
+                )) &&
+            !(generated && definition.isGenerated(entry.key)))
+          entry.key: entry.value,
+    };
+  }
 
   Map<String, Object?> _changes = const {};
 
@@ -464,6 +481,13 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   /// Inserts or updates the model. Returns `false` when an observer cancels.
   ///
+  /// The generated columns of `ModelDefinition.generated` are left out of
+  /// the insert and the update: the database computes them. A model whose
+  /// only changes are to them writes nothing. A value the model holds for
+  /// one that was not read from the database is dropped by the save (one
+  /// that was read stays, as read, and may be out of date): [refresh]
+  /// reads what the database computed.
+  ///
   /// A model that [exists] updates the row it was read or last saved as,
   /// as Laravel does: a key changed on the model is written to that row,
   /// not used to pick another one.
@@ -472,9 +496,9 @@ abstract base class Model implements JsonSerializable, Responsable {
       return false;
     }
     if (exists) {
-      final dirty = getDirty();
-      if (dirty.isEmpty) {
+      if (getDirty().isEmpty) {
         _changes = const {};
+        _dropUnwrittenGenerated();
         return _fire(ModelEvent.saved);
       }
       if (!await _fire(ModelEvent.updating)) {
@@ -489,6 +513,7 @@ abstract base class Model implements JsonSerializable, Responsable {
           .builder
           .update(_forWrite(changes));
       _changes = changes;
+      _dropUnwrittenGenerated();
       syncOriginal();
       await _fire(ModelEvent.updated);
     } else {
@@ -524,7 +549,7 @@ abstract base class Model implements JsonSerializable, Responsable {
             break;
         }
       }
-      final values = Map<String, Object?>.of(_attributes);
+      final values = _withoutGenerated(_attributes);
       if (modelDefinition.keyType == .autoInt) {
         final id = await _query().builder.insertGetId(
           _forWrite(values),
@@ -538,12 +563,58 @@ abstract base class Model implements JsonSerializable, Responsable {
       }
       exists = true;
       wasRecentlyCreated = true;
-      _changes = Map<String, Object?>.of(_attributes);
+      _changes = _withoutGenerated(_attributes);
+      _dropUnwrittenGenerated();
       syncOriginal();
       await _fire(ModelEvent.created);
     }
     await _touchOwners();
     return _fire(ModelEvent.saved);
+  }
+
+  /// [attributes] without the generated columns, which the database
+  /// refuses a value for.
+  Map<String, Object?> _withoutGenerated(Map<String, Object?> attributes) {
+    final definition = modelDefinition;
+    if (definition.generated.isEmpty) {
+      return Map<String, Object?>.of(attributes);
+    }
+    return {
+      for (final entry in attributes.entries)
+        if (!definition.isGenerated(entry.key)) entry.key: entry.value,
+    };
+  }
+
+  /// Puts back, before a save marks the attributes saved, the generated
+  /// columns the save did not write: the value read from the database, or
+  /// none when the model did not read one. So a value set on the model is
+  /// not taken for the database's.
+  void _dropUnwrittenGenerated() {
+    final definition = modelDefinition;
+    if (definition.generated.isEmpty) {
+      return;
+    }
+    final unwritten = [
+      for (final entry in _attributes.entries)
+        if (definition.isGenerated(entry.key) &&
+            (!_original.containsKey(entry.key) ||
+                !const DeepCollectionEquality().equals(
+                  entry.value,
+                  _original[entry.key],
+                )))
+          entry.key,
+    ];
+    if (unwritten.isEmpty) {
+      return;
+    }
+    final attributes = _writableAttributes;
+    for (final key in unwritten) {
+      if (_original.containsKey(key)) {
+        attributes[key] = _original[key];
+      } else {
+        attributes.remove(key);
+      }
+    }
   }
 
   /// Saves without firing events.
@@ -634,7 +705,9 @@ abstract base class Model implements JsonSerializable, Responsable {
       _attributes[modelDefinition.deletedAt] != null;
 
   /// Reloads attributes (and drops loaded relations) from the database:
-  /// the row the model was read or last saved as.
+  /// the row the model was read or last saved as. The generated columns
+  /// ([ModelDefinition.generated]) come back as the database computed
+  /// them.
   Future<Model> refresh() async {
     final key = keyForSaveQuery;
     final fresh = await _query().withTrashed().whereKey(key).first();
@@ -698,11 +771,17 @@ abstract base class Model implements JsonSerializable, Responsable {
   ///
   /// On a model that does not exist, [column] and [extra] are written by
   /// its current key and the model takes them, without events.
+  ///
+  /// A generated column ([ModelDefinition.generated]) as [column] or in
+  /// [extra] is an [ArgumentError], before the model or the database is
+  /// changed.
   Future<int> increment(
     String column, [
     num amount = 1,
     Map<String, Object?> extra = const {},
   ]) async {
+    refuseGeneratedColumns(modelDefinition, [column], 'increment()', 'column');
+    refuseGeneratedColumns(modelDefinition, extra.keys, 'increment()', 'extra');
     if (!exists) {
       return _incrementByCurrentKey(column, amount, extra);
     }
@@ -909,7 +988,8 @@ abstract base class Model implements JsonSerializable, Responsable {
     Map<String, Object?> extra = const {},
   ]) => increment(column, -amount, extra);
 
-  /// Copy without key and timestamps (Laravel `replicate`).
+  /// Copy without key, timestamps and generated columns
+  /// ([ModelDefinition.generated]) (Laravel `replicate`).
   Model replicate({List<String> except = const []}) {
     final copy = modelDefinition.factory()..attachDatabase(_db);
     final skip = {
@@ -920,7 +1000,8 @@ abstract base class Model implements JsonSerializable, Responsable {
       ...except,
     };
     for (final entry in _attributes.entries) {
-      if (!skip.contains(entry.key)) {
+      if (!skip.contains(entry.key) &&
+          !modelDefinition.isGenerated(entry.key)) {
         copy._writableAttributes[entry.key] = entry.value;
       }
     }

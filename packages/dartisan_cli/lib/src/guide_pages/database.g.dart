@@ -673,7 +673,8 @@ await schema.table('conversations', (table) {
   SQL that every database the migration runs on reads (MySQL's
   `char_length` is `length` on SQLite), and never build it from input.
 - A generated column takes no default: `defaultTo`, `defaultRaw` and
-  `useCurrent` with it give an `ArgumentError`.
+  `useCurrent` with it give an `ArgumentError`. So does an
+  auto-increment key: `id().storedAs(...)`.
 - MariaDB refuses `NULL` and `NOT NULL` on a generated column. On MySQL
   and MariaDB a nullable one gets no null clause, as Laravel writes it.
   One that is not nullable is `NOT NULL` on MySQL, and Daravel refuses it
@@ -684,14 +685,62 @@ await schema.table('conversations', (table) {
   SQLite rebuilds the table and computes the column again, and PostgreSQL
   refuses it with an `UnsupportedError`: drop the column and add it
   again.
-- A model does not know which columns are generated. `dartisan model:sync`
-  gives a generated column a getter only and leaves it out of
-  `createWith` and `fillWith`. A map that carries one, such as
-  `create(other.toMap())`, still writes it, and the database refuses the
+- `ModelDefinition(generated: [...])` names a model's generated columns:
+  saves leave them out of the insert and the update, and mass assignment
+  ignores them, so `create(other.toMap())` works. The model still reads
+  them. `dartisan model:sync` writes the list of the table into the model
+  as `generatedColumns`, and warns until the definition passes
+  `generated: User.generatedColumns`. It also gives a generated column a
+  getter only and leaves it out of `createWith` and `fillWith`. See
+  [Generated columns](orm.md#generated-columns). Without the list, a map
+  that carries a generated column writes it, and the database refuses the
   write (MariaDB without a strict `sql_mode` ignores it with a warning).
-  Leave such columns out of the map.
 - `dartisan db:table` names a generated column in its `Key` column
   (`virtual generated` or `stored generated`).
+
+### Expression defaults
+
+`defaultTo(value)` writes a value as a SQL literal. `defaultRaw(expression)`,
+Laravel's `->default(DB::raw(...))`, writes SQL as given: never build it from
+input. An expression is rarely spelled the same on every database, so
+`defaultRaw` takes one per database as well. `sqlite:`, `postgres:`,
+`mysql:` (MySQL, and MariaDB unless `mariadb:` is given) and `mariadb:`
+replace the first argument on theirs:
+
+```dart
+table.integer('ts_created_at').nullable().defaultRaw(
+  'unix_timestamp()',
+  sqlite: "CAST(strftime('%s', 'now') AS INTEGER)",
+  postgres: 'extract(epoch from now())::integer',
+);
+```
+
+This is how a migration reproduces a default that a Laravel-owned table
+already has. Here it is `DEFAULT unix_timestamp()` on MariaDB, and it
+still builds the SQLite database of the tests. Without the default,
+the database Daravel builds fills the column with `NULL` where the
+Laravel-owned one fills in the time, and a row Daravel inserts differs.
+
+SQLite and MySQL (from 8.0.13) take an expression default only in
+parentheses, so Daravel adds them on those two when the expression needs
+them. That gives `DEFAULT (unix_timestamp())` on MySQL and `DEFAULT
+(CAST(...))` on SQLite. A literal (`0`, `'draft'`, `NULL`) and an
+expression already in parentheses are written as given. So, on SQLite, is
+a bare word such as `CURRENT_DATE`, and a double-quoted string (`"abc"`)
+that an older schema reads back. On MySQL the bare words written as given
+are `NULL`, `TRUE`, `FALSE` and the current time, with a precision and `ON
+UPDATE` (`CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)`, `NOW()`,
+`LOCALTIME`). `CURRENT_DATE` and `CURRENT_TIME` get parentheses there, as
+MySQL requires. PostgreSQL and MariaDB get every expression as given. A SQLite table that
+is rebuilt for a change keeps an expression default in parentheses too.
+`PRAGMA table_info` reports the default without them, and before this
+release the rebuilt table failed to create.
+
+To check that a migration matches a live table, compare what
+`Schema.getColumns` reports for each (below): `defaultValue` is the default
+as each database writes it back, for example `unix_timestamp()` on
+MariaDB, `extract(epoch from now())::integer` on PostgreSQL, and the
+expression without its outer parentheses on SQLite.
 
 ### Reading the schema
 
@@ -725,9 +774,10 @@ in the expressions too, as `ALTER TABLE ... RENAME COLUMN` does. Dropping
 a column that an expression uses fails, as `ALTER TABLE ... DROP COLUMN`
 does: drop the generated column in the same change, or first. A generated
 column changed with `change()` and no `virtualAs` or `storedAs` becomes a
-plain column and keeps the values it had. A generated column whose expression Daravel cannot read from the
-`CREATE TABLE` statement is left out of the rebuilt table, as every
-generated column was before 1.29.0.
+plain column and keeps the values it had. When Daravel cannot read the
+expression of a generated column from the `CREATE TABLE` statement, the
+rebuild throws a `StateError` before it writes anything, since the rebuilt
+table would lose the column.
 
 ## Models
 

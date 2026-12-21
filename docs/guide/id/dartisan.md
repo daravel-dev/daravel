@@ -1,4 +1,4 @@
-<!-- source: dartisan.md sha256:f94540146c08 -->
+<!-- source: dartisan.md sha256:4d7e7a14f1c2 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -21,6 +21,7 @@ sebuah command.
 | :-- | :-- |
 | `about` | Versi, environment, driver, dan path |
 | `doctor [--production]` | Mengecek konfigurasi, database, storage, dan port, di proyek atau di build bundle: jalankan di direktori bundle; di sana hanya pengecekan source tree (`package_config.json`) yang dilewati, lihat [Deployment](deployment.md#vps-dengan-systemd-dan-caddy) |
+| `doctor --live [--url] [--token] [--queues] [--json]` | Meminta server yang berjalan di mesin ini mendiagnosis dirinya sendiri (`DOCTOR_LIVE_TOKEN`): memori, readiness, pool database, queue, lag event loop dan error terakhir setiap isolate, lihat [Operasional](operations.md#bertanya-ke-server-yang-berjalan-doctor---live) |
 | `key:generate [--show] [--force]` | Menulis `APP_KEY` baru |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | File `.env` terenkripsi, lihat [Konfigurasi](configuration.md) |
 | `adopt <laravel-path> [--check]` | Berbagi database dan kunci dengan aplikasi Laravel, lihat [Migrasi dari Laravel](migrating-from-laravel.md) |
@@ -199,7 +200,9 @@ alias):
 
 Option yang membawa command yang ditawarkan keluar dari proyek ditolak:
 `route:diff --laravel` (menjalankan `php`; pakai `--laravel-json`) dan
-`security:audit --target` (yang diaudit adalah `APP_URL`). Path yang dibaca
+`security:audit --target` (yang diaudit adalah `APP_URL`). `doctor --token`
+juga ditolak: rahasia yang diberikan dalam tool call berakhir di transkrip,
+dan `doctor --live` membaca `DOCTOR_LIVE_TOKEN` dari `.env`. Path yang dibaca
 atau ditulis command yang ditawarkan (`openapi:generate --output`,
 `security:audit --output`, `route:diff --laravel-json`, berkas yang
 diberikan ke `test`) diselesaikan, termasuk link, dan harus tetap di dalam
@@ -254,23 +257,37 @@ Server dijalankan lewat `tool/dartisan_mcp.dart`, launcher yang ditulis
 `mcp:install`. `dart run bin/dartisan.dart` mengompilasi seluruh CLI dan
 menjalankan build hook setiap kali start, yang di Windows bisa memakan
 beberapa menit, melewati batas waktu koneksi client MCP. Launcher hanya
-mengimpor `dart:io`. Launcher mem-build `bin/dartisan.dart` dengan
-`dart build cli` ke `.dart_tool/dartisan_mcp/` bila `pubspec.yaml`,
-`pubspec.lock`, atau file Dart di `bin`, `bootstrap`, `config`, `database`,
-`lib` atau `routes` berubah sejak build terakhir dimulai, lalu menjalankan
-`mcp:serve` dari binary itu: sekitar satu detik bila tidak ada perubahan.
-Dependency path di luar proyek tidak dipantau: setelah mengubahnya,
-jalankan `dart tool/dartisan_mcp.dart --build`. Folder yang tidak bisa
-dibaca launcher disebutkan di stderr, dan perubahan di dalamnya tidak
-memicu build; folder lain tetap memicunya. `mcp:install` langsung
-mengompilasinya sekali dan keluar dengan kode 1 bila build itu gagal
-(`--no-build` menyerahkan build ke start pertama). Build baru dihitung
-setelah lengkap; build yang gagal dihapus, dan launcher melayani dari
-build lengkap terakhir, atau dengan `dart run` bila belum ada (yang dicetak
-`dart run` sebelum server menjawab lalu masuk ke stderr). Dua client yang
-start bersamaan masing-masing mem-build ke foldernya sendiri, dan tidak
-ada yang menghapus build yang sedang dilayani yang lain. Entri yang masih berupa default `dart run` lama diganti, dan
-`--force` juga menulis ulang launcher yang sudah diubah.
+mengimpor `dart:io`, jadi `dart tool/dartisan_mcp.dart` adalah perintah
+yang sama di Windows, Linux, dan macOS, dan `.mcp.json` yang di-commit
+berjalan di setiap mesin. Launcher menjalankan `mcp:serve` dari binary
+yang dibuat `dart build cli` dari `bin/dartisan.dart` di
+`.dart_tool/dartisan_mcp/`: sekitar satu detik.
+
+Bila `pubspec.yaml`, `pubspec.lock`, atau file Dart di `bin`, `bootstrap`,
+`config`, `database`, `lib` atau `routes` berubah sejak build terakhir
+dimulai, build itu tetap langsung melayani, karena sebuah build (setengah
+menit atau lebih) lebih lama daripada waktu tunggu client untuk server-nya.
+Build baru dimulai di background, dengan output-nya di
+`.dart_tool/dartisan_mcp/build.log`, dan start berikutnya memakainya.
+Sampai saat itu, server melaporkan route dan model dari build terakhir.
+Hanya start pertama, saat belum ada build sama sekali, yang menunggu build.
+Hanya satu build yang berjalan pada satu waktu, berapa pun client yang
+start: client yang start selama build pertama menunggunya, dan build di
+background mengalah pada build yang sudah berjalan. Dependency path di luar
+proyek tidak dipantau: setelah mengubahnya, jalankan
+`dart tool/dartisan_mcp.dart --build`, yang langsung mem-build dan
+menunggunya. Folder yang tidak bisa dibaca launcher disebutkan di stderr,
+dan perubahan di dalamnya tidak memicu build; folder lain tetap
+memicunya.
+
+`mcp:install` langsung mengompilasinya sekali dan keluar dengan kode 1 bila
+build itu gagal (`--no-build` menyerahkan build ke start pertama). Build
+baru dihitung setelah lengkap; build yang gagal dihapus, dan launcher
+melayani dari build lengkap terakhir, atau dengan `dart run` bila belum ada
+(yang dicetak `dart run` sebelum server menjawab lalu masuk ke stderr).
+Entri yang masih berupa default `dart run` lama diganti, dan `--force` juga
+menulis ulang launcher yang sudah diubah dan mengganti entri `daravel`
+apa pun.
 
 Claude Code membaca `.mcp.json` dari proyek; untuk mendaftarkan server
 secara manual:
@@ -304,6 +321,13 @@ Entri `.mcp.json`, yang juga dibaca client MCP lain:
   }
 }
 ```
+
+`doctor` memberi peringatan bila entri ini dijalankan dengan shell milik
+satu sistem operasi (`powershell`, `pwsh`, `cmd`, `bash`, `sh`, `zsh`,
+`fish`), yang mungkin tidak ada di mesin lain, dengan `dart run`, atau
+dengan script Dart yang tidak dimiliki proyek. `dartisan mcp:install
+--force` menulis entri di atas. `doctor --production` melewatinya: ini
+tooling mesin yang mengerjakan proyek, bukan tooling server.
 
 ### DDEV
 
@@ -418,3 +442,51 @@ seperti di Laravel), dan tanpa default, akhir input adalah
 error. `Command<int>` biasa mendapatkannya dengan `with ConsolePrompts`.
 Test menjawabnya dengan `expectsQuestion` dan kawan-kawannya
 ([Testing](testing.md#command-dartisan)).
+
+### Berhenti dengan rapi
+
+Command yang menjalankan pekerjaan di latar belakang (sinkronisasi
+berkala, worker paralel, request yang masih berjalan setelah kode yang
+memulainya selesai) mendaftarkannya ke `app.shutdownScope`. Dengan begitu
+pekerjaan itu selesai sebelum aplikasi menutup koneksi Redis, database, dan
+broadcasting-nya. Dengan `trapStopSignals: true`, `SIGTERM` (dikirim
+systemd, Docker, dan Kubernetes) dan `SIGINT` (Ctrl+C) menghentikan scope
+alih-alih mengakhiri proses, seperti `$this->trap()` di Laravel:
+
+```dart
+@override
+Future<int> run() => withApp((app) async {
+  final scope = app.shutdownScope;
+  scope.periodic(const Duration(seconds: 5), syncPrices);
+  scope.track(warmCache().timeout(const Duration(seconds: 10)));
+  await scope.stopped; // SIGTERM atau SIGINT
+  return 0;
+}, trapStopSignals: true);
+```
+
+- `track(future)` membiarkan future itu selesai lebih dulu. Error-nya
+  di-log dan tidak diteruskan.
+- `periodic(period, task)` menjalankan `task` setiap `period`, satu per
+  satu, sampai scope berhenti. Yang sedang berjalan saat itu dibiarkan
+  selesai.
+- `stopping` dan `stopped` memberi tahu loop agar tidak memulai pekerjaan
+  baru. `stop()` menghentikan scope dari kode command sendiri.
+
+Saat command selesai, atau begitu sinyal berhenti datang, command dan
+pekerjaan yang didaftarkannya punya waktu `SHUTDOWN_TIMEOUT` (default 30s)
+untuk selesai. Setelah itu aplikasi di-shutdown. Pekerjaan yang masih
+berjalan saat itu ditinggalkan dan di-log sebagai warning, bersama error
+command itu sendiri bila ia melempar error, dan command keluar dengan kode
+1. Rilis berikutnya mungkin memberi drain yang dipaksa kode tersendiri, sama
+dengan milik server. Command dengan `trapStopSignals` lalu mengakhiri
+prosesnya, karena pekerjaan yang ditinggalkan bisa memegang timer atau
+socket yang membuat proses tetap hidup. Hal ini tidak terjadi bila
+scheduler menjalankannya di dalam prosesnya sendiri (`schedule.command`,
+`DartisanRunner.runNamed`): di sana command mengembalikan 1. Sinyal kedua
+langsung meninggalkan pekerjaan itu. Atur `SHUTDOWN_TIMEOUT` di bawah stop
+timeout service manager Anda: Docker menunggu 10s secara default,
+Kubernetes 30s, dan systemd 90s.
+
+Command yang tidak mendaftarkan apa pun dan tidak menangkap sinyal berjalan
+seperti sebelumnya: ia tidak membaca `SHUTDOWN_TIMEOUT`, dan sinyal langsung
+mengakhiri proses.

@@ -217,6 +217,16 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
   @override
   final SqlDialect dialect;
 
+  /// On MySQL, in parentheses when it needs them (8.0.13 takes an
+  /// expression default only so); MariaDB takes it either way and gets it
+  /// as given (#540).
+  @override
+  String defaultExpression(String expression) =>
+      dialect == SqlDialect.mysql &&
+          SchemaGrammar.needsDefaultParentheses(expression, mysql: true)
+      ? '($expression)'
+      : expression;
+
   @override
   String compileVectorIndex(String table, IndexDefinition index) =>
       dialect == .mariadb

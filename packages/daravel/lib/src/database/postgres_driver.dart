@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
+
 import 'package:postgres/postgres.dart' as pg;
 
 import '../foundation/clock.dart';
@@ -69,21 +70,22 @@ final class PostgresDriver
     this.searchPath = const <String>[],
     this.idleTransactionTimeout,
     this.securityContext,
-    this.poolWaits,
   });
 
   /// Receives each wait for a pooled connection (`db_pool_wait_seconds`),
   /// and makes [poolUsage] count the connections (#689);
-  /// [PostgresDriver.fromConfig] takes the application's ([PoolWaitMetrics],
-  /// bound while /metrics is enabled). With it, every query asks the pool
-  /// for its connection itself, to see the wait, as queries already did
-  /// while a [PoolWaitProbe] listener or the handler limit
+  /// [PostgresDriver.fromConfig] sets the application's (`PoolWaitMetrics`,
+  /// bound while /metrics is enabled) before the driver connects. The
+  /// framework's own wiring, not public API. With it, every query asks the
+  /// pool for its connection itself, to see the wait, as queries already
+  /// did while a [PoolWaitProbe] listener or the handler limit
   /// ([ConnectionWaits]) wanted it; null counts nothing.
   ///
   /// Either way a statement behaves the same: one that leaves a transaction
   /// open (`DB.unprepared('BEGIN')`) throws the pool's `PgException`, and
   /// its connection is closed, rolling the transaction back.
-  final void Function(Duration waited)? poolWaits;
+  @internal
+  void Function(Duration waited)? poolWaits;
 
   /// Queries and transactions that asked the pool for a connection and
   /// are not done ([_lent] of them have one).
@@ -121,46 +123,46 @@ final class PostgresDriver
     }
     final rootCert = _path(connection.options['sslrootcert']);
     return PostgresDriver(
-      securityContext: ssl.mode == PostgresSslMode.disable
-          ? null
-          : securityContextOf(
-              rootCert: rootCert,
-              cert: _path(connection.options['sslcert']),
-              key: _path(connection.options['sslkey']),
-            ),
-      name: name,
-      host: connection.host ?? '127.0.0.1',
-      port: connection.port ?? 5432,
-      database: connection.database,
-      username: connection.username,
-      password: connection.password,
-      maxConnections:
-          DatabaseConfig.poolSizeOption(
-            connection.options['pool'],
-            connection: name,
-          ) ??
-          10,
-      sslMode: ssl.mode,
-      connectTimeout:
-          timeoutOption(
-            connection.options['connect_timeout'],
-            const Duration(seconds: 10),
-          ) ??
-          noTimeout,
-      queryTimeout:
-          timeoutOption(
-            connection.options['query_timeout'],
-            const Duration(seconds: 30),
-          ) ??
-          noTimeout,
-      searchPath: parseSearchPath(connection.options['search_path']),
-      idleTransactionTimeout: idleTransactionTimeoutOption(
-        connection.options['idle_transaction_timeout'],
-      ),
-      poolWaits: Container.currentOrNull
+        securityContext: ssl.mode == PostgresSslMode.disable
+            ? null
+            : securityContextOf(
+                rootCert: rootCert,
+                cert: _path(connection.options['sslcert']),
+                key: _path(connection.options['sslkey']),
+              ),
+        name: name,
+        host: connection.host ?? '127.0.0.1',
+        port: connection.port ?? 5432,
+        database: connection.database,
+        username: connection.username,
+        password: connection.password,
+        maxConnections:
+            DatabaseConfig.poolSizeOption(
+              connection.options['pool'],
+              connection: name,
+            ) ??
+            10,
+        sslMode: ssl.mode,
+        connectTimeout:
+            timeoutOption(
+              connection.options['connect_timeout'],
+              const Duration(seconds: 10),
+            ) ??
+            noTimeout,
+        queryTimeout:
+            timeoutOption(
+              connection.options['query_timeout'],
+              const Duration(seconds: 30),
+            ) ??
+            noTimeout,
+        searchPath: parseSearchPath(connection.options['search_path']),
+        idleTransactionTimeout: idleTransactionTimeoutOption(
+          connection.options['idle_transaction_timeout'],
+        ),
+      )
+      ..poolWaits = Container.currentOrNull
           ?.tryMake<PoolWaitMetrics>()
-          ?.forConnection(name),
-    );
+          ?.forConnection(name);
   }
 
   /// [sslModeOf] for [connection]'s `sslmode`, also refusing `require` with

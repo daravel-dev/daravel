@@ -1,4 +1,4 @@
-<!-- source: pulse.md sha256:06e2f2beb9c8 -->
+<!-- source: pulse.md sha256:542506f6e46b -->
 # Pulse
 
 `daravel_pulse` menyajikan sebuah dashboard, dari aplikasi Anda, tentang apa
@@ -116,7 +116,10 @@ utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 | `PULSE_PARITY_DRIFT_THRESHOLD` | `5` | Jumlah drift satu route dalam periode, mulai dari mana kartu Shadow parity drift menandainya; khusus Daravel |
 | `PULSE_SLOW_JOBS_THRESHOLD` | `1000` | Milidetik mulai sebuah job dicatat |
 | `PULSE_QUEUES` | `default` | Queue di koneksi default yang ukurannya ditampilkan |
-| `PULSE_PUBLISH_SECONDS` | `5` | Seberapa sering worker mengirim laporannya, di bawah supervisor |
+| `PULSE_PUBLISH_SECONDS` | `5` | Seberapa sering worker mengirim laporannya, di bawah supervisor, atau menulis ke storage database |
+| `PULSE_STORAGE_DRIVER` | `process` | `database`: setiap server menulis ke tabel `CreatePulseTables` (lihat di bawah) |
+| `PULSE_DB_CONNECTION` | koneksi default | Koneksi untuk storage `database`, dan untuk `CreatePulseTables` |
+| `PULSE_STORAGE_ALLOW_SQLITE` | `false` | `true` mengizinkan storage `database` memakai SQLite (satu server, test) |
 
 Key threshold sama dengan Laravel Pulse, jadi satu `.env` melayani keduanya.
 
@@ -132,11 +135,96 @@ Dengan `APP_ISOLATES` di atas 1, isolate yang mencatat sesuatu mengirim
 laporannya ke coordinator beberapa detik kemudian (`PULSE_PUBLISH_SECONDS`),
 dan isolate yang menjawab dashboard menggabungkan laporan terakhir setiap
 worker dengan laporannya sendiri. Worker yang crash membawa laporannya
-pergi. Data hidup di dalam proses: restart dimulai dari nol, dan dua server
-di belakang load balancer masing-masing menampilkan datanya sendiri. Untuk
-riwayat lintas restart dan lintas server, ekspor `/metrics` ke Prometheus
-([Operasional](operations.md)).
+pergi. Secara default data hidup di dalam proses: restart dimulai dari nol,
+dan dua server di belakang load balancer masing-masing menampilkan datanya
+sendiri.
 
-Laravel Pulse menyimpan datanya di tabel `pulse_*`; data Daravel tidak
-kompatibel dengan tabel itu, jadi aplikasi Laravel yang berbagi database
-tetap memakai dashboard-nya sendiri.
+### Semua server, lintas restart
+
+Dengan `PULSE_STORAGE_DRIVER=database` data disimpan di database, sehingga
+dashboard server mana pun menampilkan semua server dan restart tetap
+menyimpan riwayat hari itu. Daftarkan migration tabelnya:
+
+```dart
+.withPulse()
+.withMigrations([...migrations, const CreatePulseTables()])
+```
+
+```dotenv
+PULSE_STORAGE_DRIVER=database
+# PULSE_DB_CONNECTION=pulse   (koneksi lain; selain itu koneksi default)
+```
+
+Storage-nya adalah server database: PostgreSQL, MySQL, atau MariaDB.
+SQLite ditolak saat boot, karena tulisan yang menunggu lock-nya memblokir
+isolate beserta request-nya; `PULSE_STORAGE_ALLOW_SQLITE=true` mengizinkannya
+untuk satu server atau test. `CreatePulseTables` membuat tabel di
+`PULSE_DB_CONNECTION` (atau di `CreatePulseTables(connection: ...)`),
+hanya yang belum ada: dengan Pulse di koneksi tersendiri, `migrate:fresh`
+mengosongkan koneksi default dan menjalankannya lagi tanpa error. Kolom
+`instance` memuat 160 karakter, sehingga index-nya muat dalam key 768 byte
+InnoDB dengan page 4 KB.
+
+Setiap isolate di setiap server menulis apa yang dicatatnya beberapa detik
+setelah mencatat sesuatu (`PULSE_PUBLISH_SECONDS`, satu transaksi, tidak ada
+saat menganggur), sebelum dashboard-nya membaca, dan sekali lagi saat
+aplikasi berhenti (menunggu paling lama lima detik, lalu mencatat di log
+apa yang hilang). Satu isolate menjalankan satu tulisan dalam satu waktu.
+Isolate hanya menulis baris miliknya sendiri (menit dan bucket sepuluh
+menitnya, masing-masing utuh), sehingga server tidak pernah saling
+menunggu; setiap tulisan bernomor, jadi tulisan yang diambil lebih awal
+tetapi datang terlambat tidak mengubah apa pun, apa pun yang dilakukan jam,
+dan datanya ikut di tulisan berikutnya. Server yang mati membawa apa yang
+dicatatnya sejak tulisan terakhirnya, paling lama beberapa detik. Tulisan
+tidak pernah menjadi bagian dari transaksi aplikasi: tulisan yang diminta
+request dashboard di dalam transaksi berjalan di koneksinya sendiri, dan
+bacaan dashboard (dari storage, storage apa pun yang di-bind aplikasi,
+serta ukuran antrean dan job yang gagal) menjadi savepoint transaksi itu,
+sehingga bacaan yang gagal (tabelnya belum dibuat) tidak mengakhirinya di PostgreSQL. Bacaan
+itu tidak diputus setelah lima detik: ia menunggu seperti query aplikasi
+sendiri, sehingga savepoint-nya sudah selesai sebelum dashboard
+menjawab. Bacaan yang error-nya tetap mengakhiri transaksi itu (MySQL
+me-rollback seluruh transaksi saat deadlock, dan saat lock wait timeout
+dengan `innodb_rollback_on_timeout`) dilempar ke aplikasi, bukan
+ditampilkan sebagai fallback dashboard, walaupun pembungkus storage
+menelannya, sehingga commit-nya tidak tampak berhasil. Apa yang
+ditinggalkan atau gagal disimpan sebuah tulisan dicoba lagi oleh timer-nya
+beberapa detik kemudian, walau tidak ada catatan baru. Di MySQL, tulisan
+pertama banyak server sekaligus menyisipkan tanpa mengunci gap, dan
+tulisan yang tetap terkena deadlock dicoba lagi (lima percobaan). Tidak
+ada yang ditulis setelah aplikasi berhenti: tulisan yang masih menunggu di
+belakang tulisan yang lambat saat lima detik penghentian habis tidak
+pernah dimulai. Grup yang terlalu panjang untuk kolom `TEXT` (65.535 byte)
+dipendekkan teksnya. Grup dikunci dengan digest SHA-256 dari kesamaannya
+(misalnya SQL utuh), sehingga teks yang ditampilkan bisa dipotong (SQL
+pada 1.000 karakter) tanpa menggabungkan dua grup atau memecah satu grup.
+Dashboard menunggu tulisan isolate-nya paling lama dua detik, lalu membaca
+apa yang tersimpan (paling lama lima detik, bila tidak ia menampilkan
+server-nya sendiri), paling banyak 5.000 entri per kartu, yaitu entri
+bucket terbaru: lebih dari itu, kartu meninggalkan yang paling lama. Baris
+yang lebih tua dari sehari dihapus di luar tulisan, beberapa ratus
+sekaligus, oleh satu isolate di cluster dalam satu waktu, yang berhenti
+bila isolate lain mengambil alih lease-nya atau lease-nya habis. Setiap
+penghapusan memeriksa lagi, di dalam statement-nya, bahwa barisnya masih
+lama dan lease-nya masih dipegang: server yang menulis sementara itu tetap
+memiliki barisnya, dan isolate yang tertahan melewati lease-nya tidak
+menghapus apa pun. Setiap isolate dinamai
+menurut server-nya: nama host, lalu isolate (`web-1/daravel-worker-2`, nama
+yang sangat panjang dipendekkan dengan hash); kartu Workers dan memorinya
+adalah milik yang menulis dalam dua menit terakhir, dan catatan yang lain
+tetap dihitung.
+Dashboard menoleransi selisih jam satu menit antar server. Query dan
+transaksi Pulse sendiri tidak dicatat sebagai milik aplikasi. Tanpa
+tabelnya, log meminta Anda menjalankan `CreatePulseTables`, dan dashboard
+menampilkan server tempat ia berjalan. `PulseStorage` buatan sendiri yang
+di-bind dengan `withBindings` menggantikan storage database.
+
+Tabelnya adalah `daravel_pulse_workers`, `daravel_pulse_minutes`,
+`daravel_pulse_entries`, dan `daravel_pulse_leases` (siapa yang memangkas). Laravel Pulse menyimpan datanya di tabel `pulse_*`
+dengan bentuk lain; namanya terpisah, jadi aplikasi Laravel yang berbagi
+database tetap memakai dashboard-nya sendiri. `PULSE_INGEST_DRIVER=redis`
+dan `pulse:work` dari Laravel tidak diperlukan di sini: setiap isolate
+sudah mengumpulkan request-nya di memori dan menulisnya dalam satu batch
+setiap beberapa detik, sedangkan Laravel menulis di setiap request. Untuk
+metrik lebih dari sehari, ekspor `/metrics` ke Prometheus
+([Operasional](operations.md)).
