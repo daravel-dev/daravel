@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/excel.md`.
-const String pageIdExcel = r'''<!-- source: excel.md sha256:28098abae81c -->
+const String pageIdExcel = r'''<!-- source: excel.md sha256:f2bd6170d1c3 -->
 # Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari
@@ -98,6 +98,8 @@ final bytes = await Excel.raw(StudentsExport(1), ExcelType.csv);
 | `WithMultipleSheets` | satu sheet per export di `sheets()` |
 | `WithColumnFormatting` | format angka per kolom, `'D'` atau `'B:D'` (`NumberFormat`) |
 | `WithColumnWidths` | lebar per kolom |
+| `WithStyles` | gaya sel per baris, kolom, sel, atau rentang ([di bawah](#gaya-dan-sel-gabungan)) |
+| `WithMergeCells` | rentang sel gabungan |
 | `WithCustomCsvSettings` | delimiter, enclosure, akhir baris, byte order mark |
 
 Tanpa `WithMapping`, model ditulis sebagai nilai JSON-nya, map sebagai
@@ -121,6 +123,65 @@ memerlukannya: sel teksnya tidak pernah menjadi formula.
 Berbeda dengan Laravel Excel, tidak ada `ShouldAutoSize`: nilai terlebar
 sebuah kolom baru diketahui setelah semua baris ditulis, padahal file
 di-stream. Gunakan `WithColumnWidths`.
+
+### Gaya dan sel gabungan
+
+`WithStyles` memberi gaya pada sel XLSX, seperti `WithStyles` di Laravel
+Excel: satu `CellStyle` per key memuat isi array gaya yang paling sering
+dipakai (tebal, miring, garis bawah, ukuran, nama, dan warna font, isian
+warna solid, border di keempat sisi, perataan, pembungkusan teks, format
+angka). `WithMergeCells` menggabungkan rentang sel, di tempat Laravel Excel
+memanggil `$sheet->mergeCells()`:
+
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-styles -->
+```dart
+final class ReportCardExport
+    implements FromCollection, WithStyles, WithMergeCells, WithColumnWidths {
+  @override
+  List<Object?> collection() => [
+    ['Report card, term 1'],
+    ['Subject', 'Score', 'Grade'],
+    ['Mathematics', 91, 'A'],
+    ['Physics', 78, 'B'],
+  ];
+
+  @override
+  Map<Object, CellStyle> styles() => {
+    1: const CellStyle(
+      bold: true,
+      fontSize: 14,
+      horizontal: HorizontalAlignment.center,
+    ),
+    2: const CellStyle(bold: true, fill: 'DDEBF7'),
+    'A2:C4': const CellStyle(border: BorderStyle.thin),
+    'B': const CellStyle(horizontal: HorizontalAlignment.right),
+  };
+
+  @override
+  List<String> mergeCells() => ['A1:C1'];
+
+  @override
+  Map<String, double> columnWidths() => {'A': 24, 'B:C': 10};
+}
+```
+<!-- /include -->
+
+Key berupa baris (`1`, `'1:3'`), kolom (`'B'`, `'B:D'`), sel (`'B2'`), atau
+rentang (`'A1:C3'`). Key diterapkan berurutan, dan properti key yang
+belakangan mengalahkan key sebelumnya bila keduanya mengaturnya: di atas,
+baris 2 tebal dan berisi warna, dan selnya juga mendapat border dari
+rentang. Key baris memberi gaya pada baris itu dari kolom A sampai sel
+terakhirnya, seperti Laravel Excel; key kolom juga memberi gaya pada sel
+yang kelak ditambahkan ke kolom itu; key sel atau rentang juga memberi gaya
+pada sel kosongnya. Format `WithColumnFormatting` sebuah kolom tetap
+berlaku kecuali gaya mengatur `numberFormat`-nya sendiri, dan tanggal tetap
+memakai format tanggal.
+
+File di-stream, jadi hanya baris yang ditulis ekspor yang diberi gaya:
+rentang di bawah baris terakhir tidak memberi gaya apa pun di sana. Rentang
+gabungan tidak boleh tumpang tindih. Key, warna, atau rentang yang tidak
+valid melempar error sebelum byte pertama ditulis. CSV mengabaikan gaya dan
+sel gabungan.
 
 ## Impor
 
