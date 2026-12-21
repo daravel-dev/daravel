@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/background.md`.
 const String pageIdBackground =
-    r'''<!-- source: background.md sha256:d3cb54caf00e -->
+    r'''<!-- source: background.md sha256:7dd03feafa92 -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -204,6 +204,14 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
+- Kode yang menunggu bisa berhenti begitu token dibatalkan, tanpa menunggu
+  timeout-nya sendiri. `token.whenCancelled` adalah future yang selesai
+  saat `cancel()` dipanggil, atau langsung bila token sudah dibatalkan.
+  `token.onCancel(callback)` memanggil callback sekali, di zone tempat ia
+  ditambahkan, dan mengembalikan listener yang bisa di-`remove()` bila
+  penantiannya selesai lebih dulu. Pakai ini untuk penantian yang berulang
+  sepanjang umur token, karena token menyimpan apa pun yang menunggu
+  `whenCancelled` sampai token dibatalkan.
 - Dart tidak bisa menghentikan future yang sedang berjalan, sehingga handler
   yang melewati `timeout`-nya tetap berjalan. `ctx.cancelled`-nya di-set, dan
   handler itu berjalan dengan `ctx.cancellation` sebagai
