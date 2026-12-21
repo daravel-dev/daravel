@@ -14,6 +14,7 @@ import 'address_in_use.dart';
 import 'bundle_include.dart';
 import 'live_report.dart';
 import 'names_sync.dart';
+import 'pinned_socket.dart';
 import 'region_format.dart';
 import 'runner_environment.dart' show mcpBuildLockVariable;
 
@@ -732,6 +733,9 @@ final class DoctorCommand extends DaravelCommand {
       return 1;
     }
     final List<Uri> targets;
+    // Pin the checked localhost addresses. Literal HTTPS targets also
+    // need the connection factory so a stalled handshake can be closed.
+    List<InternetAddress>? pinned;
     final given = results['url'] as String?;
     if (given != null) {
       final uri = Uri.tryParse(given);
@@ -742,14 +746,18 @@ final class DoctorCommand extends DaravelCommand {
           'nowhere else, and the token is not sent elsewhere.',
         );
       }
-      if (uri.host.toLowerCase() == 'localhost' &&
-          !await _localhostIsLoopback()) {
-        stderr.writeln(
-          'localhost does not resolve to loopback addresses only here, so '
-          'the token could leave this machine: use --url with 127.0.0.1 or '
-          '[::1].',
-        );
-        return 1;
+      if (uri.host.toLowerCase() == 'localhost') {
+        pinned = await _localhostLoopback();
+        if (pinned == null) {
+          stderr.writeln(
+            'localhost does not resolve to loopback addresses only here, so '
+            'the token could leave this machine: use --url with 127.0.0.1 or '
+            '[::1].',
+          );
+          return 1;
+        }
+      } else if (uri.isScheme('https')) {
+        pinned = [InternetAddress(uri.host)];
       }
       targets = [
         uri.path.isEmpty || uri.path == '/'
@@ -776,8 +784,12 @@ final class DoctorCommand extends DaravelCommand {
     final queues = results['queues'] as String?;
     final json = results['json'] as bool;
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 5)
+      ..connectionTimeout = _connectTimeout
       ..findProxy = (_) => 'DIRECT';
+    if (pinned case final addresses?) {
+      client.connectionFactory = (uri, _, _) =>
+          _pinnedConnection(uri, addresses);
+    }
     var failed = 0;
     var incomplete = false;
     final answers = <String, Object?>{};
@@ -788,12 +800,16 @@ final class DoctorCommand extends DaravelCommand {
             : base.replace(
                 queryParameters: {...base.queryParameters, 'queues': queues},
               );
-        final shown = target.replace(query: '').toString();
+        // Without user info or query: either may hold a secret.
+        final shown = Uri(
+          scheme: target.scheme,
+          host: target.host,
+          port: target.port,
+          path: target.path,
+        ).toString();
         final Map<String, Object?> body;
         try {
-          final request = await client
-              .getUrl(target)
-              .timeout(const Duration(seconds: 5));
+          final request = await client.getUrl(target).timeout(_connectTimeout);
           // A redirect is never followed: the token would go along.
           request
             ..followRedirects = false
@@ -876,14 +892,107 @@ final class DoctorCommand extends DaravelCommand {
   static Future<List<InternetAddress>> Function(String host) lookup =
       InternetAddress.lookup;
 
-  /// Whether every address `localhost` resolves to here is a loopback one.
-  static Future<bool> _localhostIsLoopback() async {
+  /// The addresses `localhost` resolves to here, or null unless there is
+  /// one and every one is a loopback address.
+  static Future<List<InternetAddress>?> _localhostLoopback() async {
     try {
       final addresses = await lookup('localhost');
-      return addresses.isNotEmpty && addresses.every((a) => a.isLoopback);
+      return addresses.isNotEmpty && addresses.every((a) => a.isLoopback)
+          ? addresses
+          : null;
     } on SocketException {
-      return false;
+      return null;
     }
+  }
+
+  static const _connectTimeout = Duration(seconds: 5);
+
+  /// A connection to [uri]'s port at the first of [addresses] that takes
+  /// it, with TLS over it for https (the certificate checked against
+  /// [uri]'s host): `localhost` is not looked up again, so the token goes
+  /// only to an address that was checked.
+  static Future<ConnectionTask<Socket>> _pinnedConnection(
+    Uri uri,
+    List<InternetAddress> addresses,
+  ) async {
+    var cancelled = false;
+    void Function()? cancelTcp;
+    RawSocket? handshaking;
+
+    void cancel() {
+      if (cancelled) {
+        return;
+      }
+      cancelled = true;
+      cancelTcp?.call();
+      handshaking?.close().ignore();
+    }
+
+    Future<T> connect<T>(
+      Future<ConnectionTask<T>> Function(InternetAddress, int) open,
+    ) async {
+      SocketException? failure;
+      for (final address in addresses) {
+        if (cancelled) {
+          break;
+        }
+        try {
+          final task = await open(address, uri.port);
+          cancelTcp = task.cancel;
+          if (cancelled) {
+            task.cancel();
+          }
+          return await task.socket;
+        } on SocketException catch (error) {
+          failure = error;
+        } finally {
+          cancelTcp = null;
+        }
+      }
+      throw failure ?? const SocketException('Connection cancelled');
+    }
+
+    Future<Socket> start() async {
+      if (!uri.isScheme('https')) {
+        final socket = await connect(Socket.startConnect);
+        if (cancelled) {
+          socket.destroy();
+          throw const SocketException('Connection cancelled');
+        }
+        return socket;
+      }
+
+      // SecureSocket.secure detaches the transport. Keep the raw socket
+      // reachable until TLS finishes so cancellation can close it.
+      final raw = await connect(RawSocket.startConnect);
+      handshaking = raw;
+      try {
+        if (cancelled) {
+          throw const SocketException('Connection cancelled');
+        }
+        final secure = await RawSecureSocket.secure(raw, host: uri.host);
+        if (cancelled) {
+          secure.close().ignore();
+          throw const SocketException('Connection cancelled');
+        }
+        return PinnedSecureSocket(secure);
+      } on Object {
+        raw.close().ignore();
+        rethrow;
+      } finally {
+        handshaking = null;
+      }
+    }
+
+    // One deadline covers all TCP attempts and the TLS handshake.
+    final socket = start().timeout(
+      _connectTimeout,
+      onTimeout: () {
+        cancel();
+        throw TimeoutException('Connection timed out', _connectTimeout);
+      },
+    );
+    return ConnectionTask.fromSocket(socket, cancel);
   }
 
   /// What went wrong asking a server, without the exception's text.

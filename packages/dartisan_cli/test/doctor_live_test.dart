@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:dartisan_cli/src/live_report.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import 'fixtures/doctor_tls.dart';
 
 /// `dartisan doctor --live` (#448): the checks read from a server's
 /// `/_daravel/doctor`, and the command against a real server.
@@ -503,6 +506,194 @@ http_requests_in_flight{worker="c"} 0
       ]);
       expect(code, 1);
       expect(err, contains('localhost does not resolve to loopback'));
+    });
+
+    /// A socket bound to 127.0.0.2, a loopback address `localhost` does
+    /// not resolve to here, or null where it cannot be bound.
+    Future<ServerSocket?> elsewhereOnLoopback() async {
+      try {
+        final socket = await ServerSocket.bind(InternetAddress('127.0.0.2'), 0);
+        addTearDown(socket.close);
+        return socket;
+      } on SocketException {
+        return null;
+      }
+    }
+
+    test('localhost is asked at the address that was checked, not looked '
+        'up again', () async {
+      final socket = await elsewhereOnLoopback();
+      if (socket == null) {
+        markTestSkipped('127.0.0.2 cannot be bound here');
+        return;
+      }
+      final server = HttpServer.listenOn(socket);
+      var asked = 0;
+      server.listen((request) {
+        asked++;
+        request.response
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode(answer()))
+          ..close();
+      });
+      addTearDown(() => DoctorCommand.lookup = InternetAddress.lookup);
+      DoctorCommand.lookup = (_) async => [InternetAddress('127.0.0.2')];
+      final (code, out, err) = await run([
+        '--live',
+        '--url=http://localhost:${socket.port}',
+        '--token=$token',
+      ]);
+      expect(err, isEmpty);
+      expect(code, 0, reason: out);
+      expect(asked, 1);
+    });
+
+    for (final (host, address) in [
+      ('localhost', InternetAddress.loopbackIPv4),
+      ('127.0.0.1', InternetAddress.loopbackIPv4),
+      ('[::1]', InternetAddress.loopbackIPv6),
+    ]) {
+      test(
+        'a stalled TLS handshake closes the connection at the deadline for $host',
+        () async {
+          if (address == InternetAddress.loopbackIPv6) {
+            final interfaces = await NetworkInterface.list(
+              includeLoopback: true,
+              type: InternetAddressType.IPv6,
+            );
+            if (!interfaces.any((i) => i.addresses.contains(address))) {
+              markTestSkipped('No IPv6 loopback address on this host');
+              return;
+            }
+          }
+          final listener = await ServerSocket.bind(address, 0);
+          addTearDown(listener.close);
+          final closed = Completer<void>();
+          int? firstByte;
+          listener.listen((socket) {
+            addTearDown(socket.destroy);
+            socket.listen(
+              (bytes) => firstByte ??= bytes.first,
+              onDone: closed.complete,
+            );
+          });
+          if (host == 'localhost') {
+            addTearDown(() => DoctorCommand.lookup = InternetAddress.lookup);
+            DoctorCommand.lookup = (_) async => [address];
+          }
+          final (code, _, err) = await run([
+            '--live',
+            '--url=https://$host:${listener.port}',
+            '--token=$token',
+          ]).timeout(const Duration(seconds: 7));
+          expect(firstByte, 0x16, reason: 'a TLS handshake record');
+          expect(code, 1, reason: err);
+          await closed.future.timeout(const Duration(seconds: 2));
+        },
+      );
+    }
+
+    test('https to localhost is pinned too, and the TLS handshake names '
+        'localhost', () async {
+      final socket = await elsewhereOnLoopback();
+      if (socket == null) {
+        markTestSkipped('127.0.0.2 cannot be bound here');
+        return;
+      }
+      // The first bytes the client sends, then the connection is closed:
+      // no certificate is needed to see a TLS ClientHello.
+      final first = <int>[];
+      socket.listen((client) {
+        client.listen((bytes) {
+          if (first.isEmpty) {
+            first.addAll(bytes);
+            client.destroy();
+          }
+        }, onError: (Object _) {});
+      });
+      addTearDown(() => DoctorCommand.lookup = InternetAddress.lookup);
+      DoctorCommand.lookup = (_) async => [InternetAddress('127.0.0.2')];
+      final (code, _, err) = await run([
+        '--live',
+        '--url=https://localhost:${socket.port}',
+        '--token=$token',
+      ]);
+      expect(code, 1);
+      expect(first, isNotEmpty, reason: err);
+      expect(first.first, 0x16, reason: 'a TLS handshake record');
+      expect(latin1.decode(first), contains('localhost'));
+      expect(latin1.decode(first), isNot(contains(token)));
+      expect(err, contains('the TLS handshake failed'));
+    });
+
+    group('https certificate verification for localhost', () {
+      late Directory certificates;
+
+      setUpAll(() async {
+        certificates = Directory.systemTemp.createTempSync('doctor_tls_');
+        addTearDown(() => certificates.deleteSync(recursive: true));
+        await makeDoctorCertificates(certificates);
+      });
+
+      for (final (name, description) in [
+        ('matching', 'accepts a trusted certificate for localhost'),
+        ('mismatch', 'rejects a trusted certificate for another host'),
+        ('untrusted', 'rejects an untrusted certificate for localhost'),
+      ]) {
+        test(description, () async {
+          final context = SecurityContext()
+            ..useCertificateChain(p.join(certificates.path, '$name.crt'))
+            ..usePrivateKey(p.join(certificates.path, '$name.key'));
+          final https = await HttpServer.bindSecure(
+            InternetAddress.loopbackIPv4,
+            0,
+            context,
+          );
+          addTearDown(() => https.close(force: true));
+          final requests = <String?>[];
+          https.listen((request) {
+            requests.add(request.headers.value('authorization'));
+            request.response
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode(answer()))
+              ..close();
+          });
+          addTearDown(() => DoctorCommand.lookup = InternetAddress.lookup);
+          DoctorCommand.lookup = (_) async => [InternetAddress.loopbackIPv4];
+          final (code, out, err) = await run([
+            '--live',
+            '--url=https://localhost:${https.port}',
+            '--token=$token',
+          ]);
+          if (name == 'matching') {
+            expect(code, 0, reason: '$out$err');
+            expect(requests, ['Bearer $token']);
+          } else {
+            expect(code, 1);
+            expect(err, contains('the TLS handshake failed'));
+            expect(requests, isEmpty);
+          }
+        });
+      }
+    });
+
+    test('the URL is shown without its user info and query', () async {
+      final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final closed = probe.port;
+      await probe.close();
+      final (code, out, err) = await run([
+        '--live',
+        '--queues=emails',
+        '--url=http://admin:s3cret@127.0.0.1:$closed',
+        '--token=$token',
+      ]);
+      expect(code, 1);
+      expect(
+        err,
+        contains('Cannot ask http://127.0.0.1:$closed/_daravel/doctor: '),
+      );
+      expect('$out$err', isNot(contains('s3cret')));
+      expect('$out$err', isNot(contains('admin')));
     });
 
     test('a wrong token, no token, a server without the endpoint and a '

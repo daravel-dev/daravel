@@ -28,6 +28,7 @@ import '../database/orm/model_definition.dart';
 import '../database/orm/model_registry.dart';
 import '../database/schema/migration.dart';
 import '../database/seeding/seeder.dart';
+import '../observability/diagnosis_line.dart';
 import '../observability/health.dart';
 import '../observability/live_doctor.dart';
 import '../observability/metrics.dart';
@@ -2022,7 +2023,7 @@ final class Application {
     }
 
     String failure(Object error) =>
-        redactUrlInText(error is TimeoutException ? 'timed out' : '$error');
+        error is TimeoutException ? 'timed out' : diagnosisLine(error);
     final queueNames = (request.uri.queryParameters['queues'] ?? '')
         .split(',')
         .map((name) => name.trim())
@@ -2092,8 +2093,8 @@ final class Application {
     );
   }
 
-  /// [body] of the readiness checks with the address or DSN an error
-  /// quotes redacted, as the warning about it is logged.
+  /// [body] of the readiness checks with each error as [diagnosisLine]
+  /// gives it: its first line, the address or DSN it quotes redacted.
   static Map<String, Object?> _redactedReadiness(
     Map<String, Object?> body,
   ) => <String, Object?>{
@@ -2104,7 +2105,7 @@ final class Application {
         key: switch (value) {
           {'error': final String error} => <String, Object?>{
             ...value as Map<String, Object?>,
-            'error': redactUrlInText(error),
+            'error': diagnosisLine(error),
           },
           _ => value,
         },
@@ -2147,7 +2148,7 @@ final class Application {
       'pool_size': ?pool,
       'select_ms': clock.elapsedMicroseconds / 1000,
       if (probe.measured) 'pool_wait_ms': probe.waited.inMicroseconds / 1000,
-      if (error != null) 'error': redactUrlInText('$error'.split('\n').first),
+      if (error != null) 'error': diagnosisLine(error),
     };
   }
 
@@ -2161,9 +2162,7 @@ final class Application {
       try {
         sizes[name] = await driver.size(name);
       } on Object catch (error) {
-        sizes[name] = <String, Object?>{
-          'error': redactUrlInText('$error'.split('\n').first),
-        };
+        sizes[name] = <String, Object?>{'error': diagnosisLine(error)};
       }
     }
     return <String, Object?>{
