@@ -752,6 +752,23 @@ final class Generator {
     return null;
   }
 
+  /// The file, as a path from `lib/`, that declares [className] as a model
+  /// (`class Invoice extends Model`, as model:sync reads it), or null.
+  String? _modelFileOf(String className) {
+    if (_modelPaths[className] case final known?) {
+      return known;
+    }
+    final declares = RegExp(
+      'class\\s+${RegExp.escape(className)}\\s+extends\\s+Model\\b',
+    );
+    for (final file in paths.modelFiles()) {
+      if (declares.hasMatch(file.readAsStringSync())) {
+        return _fromLib(file.path);
+      }
+    }
+    return null;
+  }
+
   /// The model file of [className] as a path from `lib/`: [findModel],
   /// else `app/models/<name>.dart`.
   String modelPath(String className) =>
@@ -851,13 +868,14 @@ final class Generator {
       '${Naming.snake(className)}.dart',
     ]);
     final fromLib = _fromLib(target);
-    // Another model file with this class: the registry and the barrel
-    // would import both and not compile (#480).
-    if (findModel(className) case final other? when other != fromLib) {
+    // Another model file with this model class: the registry and the
+    // barrel would import both and not compile (#480). A class of the name
+    // that is not a model (a DTO beside the models) is neither (#925).
+    if (_modelFileOf(className) case final other? when other != fromLib) {
       throw ArgumentError.value(
         name,
         'name',
-        'lib/$other already declares the model $className; the model '
+        'lib/$other already declares the model class $className; the model '
             'registry and the models barrel import every model, so two '
             'classes of one name do not compile. Pick another name',
       );

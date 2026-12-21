@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../cache/cache.dart';
+import '../events/events.dart';
 import '../foundation/container.dart';
 
 /// Cache access (`Cache::get`, `Cache::remember`, `Cache::lock`).
@@ -103,4 +104,29 @@ abstract final class Cache {
     Duration ttl = const Duration(seconds: 10),
     String? owner,
   }) => store().lock(name, ttl: ttl, owner: owner);
+}
+
+/// The cache events of [dispatcher] ([CacheEventSink]): heard by a listener
+/// or a stream of [CacheHit], [CacheMissed] or [CacheEvent], and recorded
+/// by a fake. The application gives its own to its cache stores.
+final class EventDispatcherCacheSink implements CacheEventSink {
+  /// The sink of [dispatcher].
+  const EventDispatcherCacheSink(this.dispatcher);
+
+  /// The dispatcher the events go to.
+  final EventDispatcher dispatcher;
+
+  @override
+  int get revision => dispatcher.revision;
+
+  bool get _any => dispatcher.isFaking || dispatcher.hasListeners<CacheEvent>();
+
+  @override
+  bool get hitsListened => _any || dispatcher.hasListeners<CacheHit>();
+
+  @override
+  bool get missesListened => _any || dispatcher.hasListeners<CacheMissed>();
+
+  @override
+  Future<void> dispatch(CacheEvent event) => dispatcher.dispatch(event);
 }
