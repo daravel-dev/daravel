@@ -242,6 +242,29 @@ $B report --raw=results/<date>-medialibrary/raw
 The baseline before any change to the library is in
 [results/2026-12-12-medialibrary](results/2026-12-12-medialibrary/README.md).
 
+## Server-sent event fan-out
+
+`bin/sse_fanout.dart` measures the work of publishing a live view's state
+to many open `Response.sse` streams, in process and without sockets: each
+stream is `sseStream`, read to its end. Every tick publishes a four-event
+state (a 4 KB leaderboard and a countdown that change every tick, players
+every 5th and a phase every 15th) to N streams, in three ways: `naive`
+sends every event to every stream, `changed` goes through an
+`SseStateChannel` (only what changed, each frame encoded once) and
+`channel` adds a 10-second throttle to the leaderboard.
+
+```bash
+dart run bin/sse_fanout.dart --connections=1800 --ticks=120
+```
+
+On one core of the shared VPS (JIT, `taskset -c 12`), per tick:
+
+| Mode | ms | MB | KB per stream |
+| :-- | --: | --: | --: |
+| `naive` | 23.9 | 2.54 | 1.41 |
+| `changed` | 0.80 | 1.88 | 1.05 |
+| `channel` | 0.55 | 0.39 | 0.22 |
+
 ## CPU per request in pull requests
 
 `bin/perf_gate.dart` is not a throughput benchmark: it is the workload of

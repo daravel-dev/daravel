@@ -1,4 +1,4 @@
-<!-- source: responses.md sha256:b4101143a022 -->
+<!-- source: responses.md sha256:260d8e6d94cf -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -586,6 +586,107 @@ atau queue.
 Untuk client Laravel Echo, event dikirim melalui protokol Pusher
 ([Broadcasting](broadcasting.md)), yang berjalan di atas channel-channel
 ini.
+
+### State channel
+
+Tampilan live (leaderboard, dashboard, sesi permainan) punya state yang
+berubah sebagian demi sebagian. Menerbitkan seluruhnya ke setiap stream
+yang terbuka di setiap tick mengirim ulang event yang tidak berubah ke
+setiap client, dan client yang tersambung di tengah sesi tidak melihat apa
+pun sampai perubahan berikutnya. `SseStateChannel` berada di antara state
+dan stream-streamnya:
+
+<!-- include: packages/daravel/test/http/sse_state_channel_test.dart#sse-state-channel -->
+```dart
+final session = SseStateChannel(
+  throttle: {'leaderboard': const Duration(seconds: 10)},
+);
+
+// The game loop, every tick: the whole state.
+void tick(String leaderboardHtml, String phase) => session.publish([
+  SseEvent(leaderboardHtml, event: 'leaderboard'),
+  SseEvent({'phase': phase}, event: 'state'),
+]);
+
+void sessionRoutes(Router router) {
+  router.get(
+    '/sessions/42/events',
+    (request) => Response.sse(session.subscribe(), endStreamWith: null),
+  );
+}
+```
+<!-- /include -->
+
+- Subscriber menerima frame terakhir dari setiap nama event lebih dulu,
+  sesuai urutan nama itu pertama kali muncul, lalu hanya event yang
+  frame-nya berubah.
+- `publish` menerima seluruh state sesering state itu dihitung. Event yang
+  sama dengan event terakhir yang dikirim dengan namanya tidak dikirim ke
+  mana pun. Berikan `changeKey:` untuk membandingkan hal lain, misalnya data
+  tanpa field yang selalu berubah: `changeKey: (event) => (event.event,
+  phaseOf(event))`. Kunci itu dibandingkan dengan `==`, jadi kembalikan
+  string atau record, bukan map. Nama yang diberikan dua kali dalam satu
+  `publish` memakai yang terakhir. Seluruh daftar diperiksa dan di-encode
+  sebelum ada yang berubah, jadi `publish` yang melempar error (event tanpa
+  nama, data yang tidak bisa di-encode) membiarkan state seperti semula.
+  Data yang diubah setelah `publish` tidak mengubah apa yang dikirim.
+- Yang diterima subscriber dan `snapshot` adalah data seperti saat
+  diterbitkan: string atau angka apa adanya, selain itu sebagai JSON-nya,
+  di-decode dan tidak bisa diubah (objek dengan `toJson()` datang sebagai
+  map-nya).
+- `publish` dari dalam listener sebuah subscriber dikirim setelah
+  `publish` yang sedang berjalan sampai ke setiap subscriber, jadi semuanya
+  melihat urutan yang sama. `publish` itu tetap diperiksa dan di-encode
+  saat itu juga, dan error-nya dilempar ke listener yang memanggilnya.
+  Setelah 1.000 `publish` berturut-turut (listener yang selalu menerbitkan
+  lagi), sisanya dikirim di giliran event loop berikutnya, supaya pekerjaan
+  lain bisa berjalan. `publish` untuk nama yang sudah menunggu
+  menggabungkan semua yang menunggu sejak itu menjadi satu batch, berisi
+  perubahan terakhir dari setiap nama. Subscriber bisa melewatkan state di
+  antaranya, tetapi tidak pernah melihat state yang tidak pernah ada, dan
+  paling banyak satu batch per nama yang menunggu, selama apa pun listener
+  terus menerbitkan. Listener juga boleh memanggil `close()` pada channel:
+  `publish` yang sedang berjalan tetap sampai ke semua subscriber.
+- `close()` tidak menghilangkan `publish` yang sudah kembali: yang masih
+  menunggu dikirim lebih dulu, berurutan, sebagai perubahan terakhir dari
+  setiap nama, dan setiap `publish` dari luar sesudah `close()` melempar
+  error (yang dari listener dibuang). Perubahan yang menunggu periode
+  throttle-nya dibuang. Satu batch menjadi state seluruhnya atau tidak
+  sama sekali: bila salah satu event-nya melempar error, tidak ada yang
+  dicatat atau dikirim.
+- Event yang namanya ada di `throttle:` dikirim paling banyak sekali per
+  periodenya selama ada subscriber. Perubahan di dalam periode itu menunggu,
+  dan hanya yang terakhir dikirim di akhir periode. Event lain langsung
+  dikirim. Saat subscriber terakhir pergi, yang menunggu menjadi state dan
+  throttle dimulai dari awal. Throttle membaca `Clock.now()`, jadi test bisa
+  memakai `Clock.travel()`.
+- Setiap frame di-encode sekali, dan byte yang sama ditulis ke setiap
+  stream. Dengan 1.800 stream dan state empat event yang diterbitkan setiap
+  detik, satu tick memakan sekitar 0,55 ms, bukan 24 ms, di satu core, dan
+  0,39 MB frame, bukan 2,5 MB (`dart run bin/sse_fanout.dart` di `bench/`).
+
+Client yang berhenti membaca hanya memakan satu frame per nama event.
+Dengan `maxBufferedBytes` bawaan `Response.sse`, client itu diputus
+setelah 1 MiB dan keluar dari channel. Dengan `maxBufferedBytes: null`,
+channel menyimpan frame terakhir setiap nama untuknya, dan client itu
+menerima state terkini saat membaca lagi, bukan setiap perubahan yang
+terlewat. Tidak ada heartbeat yang ditambahkan di belakangnya selama ia
+di-pause; heartbeat yang jatuh tempo saat itu dikirim ketika ia membaca
+lagi, jadi idle timeout proxy tidak memutusnya. `close()` menyerahkan yang disimpan sebelum stream berakhir. Byte setiap frame dipakai bersama oleh semua stream dan tidak
+bisa diubah.
+
+Sebuah channel hidup di satu isolate, dan dengan beberapa isolate setiap
+isolate memegang client-nya sendiri. Beri setiap isolate channel-nya dan
+state yang sama: hitung state itu di setiap isolate, atau terbitkan lewat
+`Broadcast` (di atas) dan isi channel setiap isolate dari satu
+subscription. Channel hanya menerima apa yang diterbitkan setelah
+subscription itu, jadi terbitkan seluruh state di setiap tick, bukan hanya
+yang berubah: channel tetap hanya mengirim perubahannya.
+
+Jangan kompres event stream di proxy (`encode` milik Caddy, `gzip` milik
+nginx). Kompresor menyimpan state untuk setiap koneksi yang terbuka, yang
+dalam satu uji beban memakan sekitar 550 KB memori per stream di proxy.
+Yang menekan jumlah byte adalah hanya mengirim yang berubah.
 
 ## File
 
