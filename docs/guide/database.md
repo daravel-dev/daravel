@@ -457,13 +457,18 @@ and column by column. It reports:
 - tables and columns that the migrations create and the database lacks,
   or the other way around;
 - per column, differences in type, nullability, default (an expression
-  against a literal included), generation and auto increment.
+  against a literal included), generation and auto increment. The SQL
+  keywords of a default (`CURRENT_TIMESTAMP`, `NULL`) match in any case;
+  a literal string is compared as the database stores it, so `'true'`
+  and `'TRUE'` differ.
 
 It exits 0 when the database matches, 1 on any difference, and 2 when it
 could not run (an application that does not boot, a connection that
 fails, a migration that throws, a refused scratch database, a temporary
-database it could not drop), so a CI step can gate a cutover to a
-database that Laravel built:
+database it could not drop, a PostgreSQL role that sees only some
+columns of a table it compares, since `information_schema` lists only
+the columns granted: grant it `SELECT` on the whole table), so a CI step
+can gate a cutover to a database that Laravel built:
 
 ```bash
 dart run bin/dartisan.dart schema:diff --connection=mysql://app:secret@db.internal:3306/laravel
@@ -509,8 +514,9 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   is a new file the command makes, and removes at the end: a path where
   something exists (a file, a link, a `-wal`, `-journal` or `-shm` file)
   is refused, and the file is created only where nothing is, so that it
-  cannot be the database compared under another name. The command uses
-  and removes that file by its own path, also when a link on the way to
+  cannot be the database compared under another name. Its directory is
+  resolved before the file is made, and the command uses and removes
+  that file by the path it resolved to, also when a link on the way to
   it changes during the run; a file it cannot remove is named, and the
   command exits 2. On MySQL and
   MariaDB the database a connection is in is compared to its name as the

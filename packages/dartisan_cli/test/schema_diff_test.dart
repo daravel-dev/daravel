@@ -339,6 +339,42 @@ void main() {
   });
 
   group('diffSchemas', () {
+    test('on MySQL a literal default is compared as the server stores '
+        "it: 'true' and 'TRUE' are two strings", () {
+      List<SchemaDifference> diff(
+        ColumnInfo want,
+        ColumnInfo have, {
+        bool exact = true,
+      }) => diffSchemas(
+        {
+          't': [want],
+        },
+        {
+          't': [have],
+        },
+        exactLiteralDefaults: exact,
+      );
+      expect(diff(column('a', dflt: 'true'), column('a', dflt: 'TRUE')), [
+        isA<SchemaDifference>().having(
+          (d) => d.kind,
+          'kind',
+          SchemaDifferenceKind.defaultValue,
+        ),
+      ]);
+      expect(
+        diff(column('a', dflt: 'true'), column('a', dflt: 'true')),
+        isEmpty,
+      );
+      // An expression is still SQL: its keywords match in any case.
+      expect(
+        diff(
+          column('a', dflt: 'current_timestamp()', expression: true),
+          column('a', dflt: 'CURRENT_TIMESTAMP()', expression: true),
+        ),
+        isEmpty,
+      );
+    });
+
     test('a default is compared as a value and a kind, not as the text '
         'shown', () {
       List<SchemaDifference> diff(ColumnInfo want, ColumnInfo have) =>
@@ -1060,6 +1096,33 @@ void main() {
       expect(first.listSync(), isEmpty);
     });
 
+    test('a scratch path through a link that moves between its resolution '
+        "and the file's creation: the file made, used and removed is the "
+        'first one', () async {
+      await onApp((db) async => Migrator(db, migrations).run());
+      final first = Directory(p.join(root.path, 'release_a'))..createSync();
+      final second = Directory(p.join(root.path, 'release_b'))..createSync();
+      final other = File(p.join(second.path, 'work.db'))
+        ..writeAsStringSync('keep');
+      final current = Link(p.join(root.path, 'current'))
+        ..createSync(first.path);
+      final reserved = <String>[];
+      SchemaDiffCommand.debugScratchResolved = (path) {
+        reserved.add(path);
+        current.updateSync(second.path);
+      };
+      addTearDown(() => SchemaDiffCommand.debugScratchResolved = null);
+      final (code, _, err) = await run([
+        'schema:diff',
+        '--scratch=sqlite:${p.join(current.path, 'work.db')}',
+      ]);
+      expect(code, 0, reason: err);
+      expect(reserved, [p.join(first.resolveSymbolicLinksSync(), 'work.db')]);
+      expect(other.readAsStringSync(), 'keep');
+      expect(second.listSync(), hasLength(1));
+      expect(first.listSync(), isEmpty);
+    });
+
     test('a sidecar that cannot be removed is named and fails the run; '
         'the scratch file is removed all the same', () async {
       await onApp((db) async => Migrator(db, migrations).run());
@@ -1576,6 +1639,55 @@ void main() {
   });
 
   final pgUrl = Platform.environment['DARAVEL_TEST_PG'];
+  test('PostgreSQL: a role granted only some columns of a table cannot '
+      'compare it: the columns it cannot see would never differ', () async {
+    final config = ConnectionConfig.fromUrl(pgUrl!);
+    final admin = manager(config);
+    final role = 'schema_diff_cols_$pid';
+    await admin.statement('DROP TABLE IF EXISTS diff_grants');
+    await admin.statement(
+      'CREATE TABLE diff_grants (id integer, name text, legacy_flag boolean)',
+    );
+    await admin.statement('DROP ROLE IF EXISTS $role');
+    await admin.statement("CREATE ROLE $role LOGIN PASSWORD 'secret'");
+    await admin.statement(
+      'GRANT CONNECT ON DATABASE "${config.database}" TO $role',
+    );
+    await admin.statement('GRANT USAGE ON SCHEMA public TO $role');
+    await admin.statement('GRANT SELECT (id, name) ON diff_grants TO $role');
+    final limited = manager(
+      ConnectionConfig(
+        driver: config.driver,
+        database: config.database,
+        host: config.host,
+        port: config.port,
+        username: role,
+        password: 'secret',
+      ),
+    );
+    addTearDown(() async {
+      await limited.closeAll();
+      await admin.statement('DROP TABLE IF EXISTS diff_grants');
+      await admin.statement('DROP OWNED BY $role');
+      await admin.statement('DROP ROLE IF EXISTS $role');
+      await admin.closeAll();
+    });
+    expect(
+      (await readSchema(admin, tables: {'diff_grants'}))['diff_grants'],
+      hasLength(3),
+    );
+    await expectLater(
+      readSchema(limited, tables: {'diff_grants'}),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('2 of the 3 columns of diff_grants'),
+        ),
+      ),
+    );
+  }, skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
+
   test('PostgreSQL: the temporary database is dropped while a session of '
       'its own is still open', () async {
     final config = ConnectionConfig.fromUrl(pgUrl!);
@@ -1716,6 +1828,33 @@ void main() {
       password: base.password,
     );
   }
+
+  test(
+    "MySQL/MariaDB: defaults 'true' and 'TRUE' of two tables differ",
+    () async {
+      final live = await emptyMySqlDatabase('schema_diff_dflt_$pid');
+      final db = manager(live);
+      addTearDown(db.closeAll);
+      await db.statement(
+        "CREATE TABLE lower_t (v varchar(20) NOT NULL DEFAULT 'true')",
+      );
+      await db.statement(
+        "CREATE TABLE upper_t (v varchar(20) NOT NULL DEFAULT 'TRUE')",
+      );
+      final read = await readSchema(db);
+      final differences = diffSchemas(
+        {'t': read['lower_t']!},
+        {'t': read['upper_t']!},
+        exactLiteralDefaults: true,
+      );
+      expect(differences.map((d) => d.kind), [
+        SchemaDifferenceKind.defaultValue,
+      ]);
+    },
+    skip: mysqlUrl == null || mysqlUrl.isEmpty
+        ? 'DARAVEL_TEST_MYSQL not set'
+        : false,
+  );
 
   test(
     "MySQL/MariaDB: the compared connection's init_commands do not reach "

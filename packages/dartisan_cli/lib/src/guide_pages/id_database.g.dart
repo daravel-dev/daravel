@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:96093843bb4d -->
+    r"""<!-- source: database.md sha256:01ae911be0c9 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -483,13 +483,19 @@ dipakai, tabel demi tabel dan kolom demi kolom. Yang dilaporkan:
 - tabel dan kolom yang dibuat migrasi tetapi tidak ada di database, atau
   sebaliknya;
 - per kolom, perbedaan type, nullability, default (termasuk ekspresi
-  lawan literal), generation, dan auto increment.
+  lawan literal), generation, dan auto increment. Keyword SQL di sebuah
+  default (`CURRENT_TIMESTAMP`, `NULL`) cocok dalam huruf apa pun; string
+  literal dibandingkan seperti yang disimpan database, sehingga `'true'`
+  dan `'TRUE'` berbeda.
 
 Command ini keluar dengan kode 0 bila database cocok, 1 bila ada
 perbedaan, dan 2 bila tidak bisa berjalan (koneksi yang gagal, migrasi
 yang melempar error, database scratch yang ditolak, aplikasi yang gagal
-boot, database sementara yang tidak bisa di-drop), sehingga langkah CI
-bisa menjadi gerbang cutover ke database yang dibangun Laravel:
+boot, database sementara yang tidak bisa di-drop, role PostgreSQL yang
+hanya melihat sebagian kolom tabel yang dibandingkan, karena
+`information_schema` hanya mencantumkan kolom yang diberi hak akses:
+berikan `SELECT` atas seluruh tabel kepadanya), sehingga langkah CI bisa
+menjadi gerbang cutover ke database yang dibangun Laravel:
 
 ```bash
 dart run bin/dartisan.dart schema:diff --connection=mysql://app:secret@db.internal:3306/laravel
@@ -537,9 +543,10 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   dihapusnya di akhir: path yang sudah berisi sesuatu (file, link, file
   `-wal`, `-journal`, atau `-shm`) ditolak, dan file itu hanya dibuat di
   tempat yang masih kosong, sehingga ia tidak bisa menjadi database yang
-  dibandingkan dengan nama lain. Command memakai dan menghapus file itu
-  menurut path-nya sendiri, juga bila sebuah link di jalan menuju ke sana
-  berubah selama command berjalan; file yang tidak bisa dihapusnya
+  dibandingkan dengan nama lain. Direktorinya di-resolve sebelum file itu
+  dibuat, dan command memakai serta menghapus file itu menurut path hasil
+  resolve tersebut, juga bila sebuah link di jalan menuju ke sana berubah
+  selama command berjalan; file yang tidak bisa dihapusnya
   disebutkan, dan command keluar dengan kode 2. Di MySQL dan MariaDB, database tempat
   koneksi berada dibandingkan dengan namanya seperti server membandingkan
   nama (`lower_case_table_names`). Migrasi dijalankan di sana, lalu semua tabel di-drop lagi

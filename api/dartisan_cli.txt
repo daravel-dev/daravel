@@ -1738,6 +1738,7 @@ top describeTable(1) required String
 top diffSchemas function -> List<SchemaDifference>
 top diffSchemas(0) required Map<String, List<ColumnInfo>>
 top diffSchemas(1) required Map<String, List<ColumnInfo>>
+top diffSchemas(exactLiteralDefaults:) optional bool = false
 top diffSchemas(ignoreTypeCase:) optional bool = false
 top discoverScenarios function -> Future<(List<StressScenario>, List<String>)>
 top discoverScenarios(0) required Uri

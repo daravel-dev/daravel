@@ -104,7 +104,29 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
       if (table != Migrator.table && (tables == null || tables.contains(table)))
         table,
   ]..sort();
-  return {for (final table in names) table: await schema.getColumns(table)};
+  final columns = {
+    for (final table in names) table: await schema.getColumns(table),
+  };
+  if (schema.grammar.dialect == SqlDialect.postgres) {
+    // information_schema.columns lists only the columns the role was
+    // granted: a column it cannot see would never differ. pg_attribute
+    // lists them all to every role.
+    for (final MapEntry(key: table, value: seen) in columns.entries) {
+      final rows = await db.select(
+        'SELECT count(*) AS n FROM pg_attribute WHERE attrelid = '
+        '?::regclass AND attnum > 0 AND NOT attisdropped',
+        [schema.grammar.wrap(table)],
+      );
+      final all = int.parse('${rows.single['n']}');
+      if (all != seen.length) {
+        throw StateError(
+          'the role sees ${seen.length} of the $all columns of $table: '
+          'grant it SELECT on the whole table to compare it',
+        );
+      }
+    }
+  }
+  return columns;
 }
 
 /// What differs between [expected] (the tables the migrations build) and
@@ -116,11 +138,15 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
 ///
 /// With [ignoreTypeCase] (SQLite, whose types are the text of the `CREATE
 /// TABLE`: `varchar` from Laravel, `VARCHAR` from Daravel) types that
-/// differ only in case are the same.
+/// differ only in case are the same. With [exactLiteralDefaults] (MySQL
+/// and MariaDB, which write a literal default back as the server stores
+/// it, MySQL without its quotes) a default that is no expression is
+/// compared as it is: `'true'` and `'TRUE'` are two strings there.
 List<SchemaDifference> diffSchemas(
   Map<String, List<ColumnInfo>> expected,
   Map<String, List<ColumnInfo>> actual, {
   bool ignoreTypeCase = false,
+  bool exactLiteralDefaults = false,
 }) {
   final differences = <SchemaDifference>[];
   for (final MapEntry(key: table, value: columns) in expected.entries) {
@@ -149,6 +175,11 @@ List<SchemaDifference> diffSchemas(
         final (want, have) = (describe(column), describe(other));
         final same = kind == SchemaDifferenceKind.type && ignoreTypeCase
             ? want.toLowerCase() == have.toLowerCase()
+            : kind == SchemaDifferenceKind.defaultValue &&
+                  exactLiteralDefaults &&
+                  !column.defaultIsExpression &&
+                  !other.defaultIsExpression
+            ? column.defaultValue == other.defaultValue
             : compare == null
             ? want == have
             : compare(column) == compare(other);
@@ -453,6 +484,7 @@ final class SchemaDiff {
         await readSchema(scratch, tables: this.tables),
         await readSchema(target, tables: this.tables),
         ignoreTypeCase: dialect == SqlDialect.sqlite,
+        exactLiteralDefaults: dialect.isMySqlFamily,
       );
     } finally {
       // What failed here is reported: the error of the migrations, or the
@@ -955,17 +987,33 @@ final class SchemaDiffCommand extends DaravelCommand {
   /// Reserves a new SQLite file at [path]. Returns its resolved path, which
   /// the scratch connection opens, and what removes it and its sidecars
   /// after use.
+  /// Called with the path a SQLite scratch file is reserved at, once its
+  /// directory is resolved and before the file is made: a test moves a
+  /// link there.
+  @visibleForTesting
+  static void Function(String path)? debugScratchResolved;
+
   static (String, Future<void> Function()) _reserveScratch(String path) {
+    // The directory first: a link on the way that moves later (a release
+    // switch) changes nothing, since every step after this one uses the
+    // path it led to now.
+    final resolved = p.join(
+      Directory(p.dirname(path)).resolveSymbolicLinksSync(),
+      p.basename(path),
+    );
+    debugScratchResolved?.call(resolved);
     for (final suffix in _sidecars) {
-      if (FileSystemEntity.typeSync('$path$suffix', followLinks: false) !=
+      if (FileSystemEntity.typeSync('$resolved$suffix', followLinks: false) !=
           FileSystemEntityType.notFound) {
-        throw FileSystemException('Existing SQLite sidecar', '$path$suffix');
+        throw FileSystemException(
+          'Existing SQLite sidecar',
+          '$resolved$suffix',
+        );
       }
     }
-    // A link could lead back to the target. Refuse it at creation.
-    final resolved = (File(
-      path,
-    )..createSync(exclusive: true)).resolveSymbolicLinksSync();
+    // An existing file, or a link (one could lead back to the target), is
+    // refused by the exclusive creation.
+    File(resolved).createSync(exclusive: true);
     return (
       resolved,
       () async {
