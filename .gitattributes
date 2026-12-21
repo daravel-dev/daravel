@@ -11,3 +11,4 @@
 *.ico binary
 *.jpg binary
 *.svg text eol=lf
+*.xls binary

@@ -9,7 +9,7 @@ import 'csv.dart';
 import 'styles.dart';
 import 'xlsx_writer.dart';
 
-/// The file types Daravel Excel writes and reads.
+/// The file types Daravel Excel writes and reads ([xls] it only reads).
 enum ExcelType {
   /// An Excel workbook.
   xlsx(
@@ -21,7 +21,10 @@ enum ExcelType {
   csv('Csv', 'text/csv'),
 
   /// Tab separated values.
-  tsv('Tsv', 'text/tab-separated-values');
+  tsv('Tsv', 'text/tab-separated-values'),
+
+  /// A legacy Excel 97-2003 workbook (BIFF8): read, not written.
+  xls('Xls', 'application/vnd.ms-excel');
 
   /// A type named [label], served as [contentType].
   const ExcelType(this.label, this.contentType);
@@ -40,6 +43,7 @@ enum ExcelType {
       'xlsx' => ExcelType.xlsx,
       'csv' || 'txt' => ExcelType.csv,
       'tsv' => ExcelType.tsv,
+      'xls' || 'xlt' => ExcelType.xls,
       _ => null,
     };
   }
@@ -49,9 +53,17 @@ enum ExcelType {
 /// is read: a query is read a chunk at a time, and nothing is produced
 /// faster than the reader (an HTTP client, a disk) consumes it.
 ///
+/// [ExcelType.xls] throws an [UnsupportedError]: it is read, not written.
+///
 /// The work runs in the zone this is called in, so a query built in a
 /// request runs against the request's database and container.
 Stream<List<int>> exportStream(Object export, ExcelType type) {
+  if (type == ExcelType.xls) {
+    throw UnsupportedError(
+      'Daravel Excel reads .xls but writes .xlsx, .csv and .tsv only: '
+      'export to .xlsx.',
+    );
+  }
   final zone = Zone.current;
   StreamSubscription<List<int>>? subscription;
   late final StreamController<List<int>> controller;

@@ -30,7 +30,9 @@ Application createApp() => Application.configure(basePath: '.')
 - Queue sizes, the `failed_jobs` of the period, slow and failed jobs.
 - Each isolate records in bounded memory; under a supervisor the workers
   send their reports to the coordinator, so the page shows the whole
-  process.
+  process. With `PULSE_STORAGE_DRIVER=database` every server writes to
+  `daravel_pulse_*` tables (`CreatePulseTables`): one dashboard for the
+  cluster, kept across restarts.
 - Laravel Pulse's threshold keys (`PULSE_SLOW_QUERIES_THRESHOLD`, ...); a
   page with a nonce-based Content-Security-Policy and no external assets.
 - Open in `APP_ENV=local` only, as Laravel Pulse: elsewhere (`testing`

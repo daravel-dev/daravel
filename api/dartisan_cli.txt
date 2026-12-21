@@ -322,6 +322,8 @@ ctor ServiceCalls.new(buckets:) required Map<double, double>
 ctor ServiceCalls.new(count:) required int
 ctor ServiceCalls.new(sumSeconds:) required double
 ctor ServiceCalls.new(timeouts:) required int
+ctor ShutdownScope.new generative
+ctor ShutdownScope.new(onError:) optional void Function(Object, StackTrace)?
 ctor SponsorCommand.new generative
 ctor SponsorCommand.new(config:) optional DartisanUserConfig?
 ctor SponsorCommand.new(console:) optional Console Function()?
@@ -368,6 +370,7 @@ lib dartisan_cli.dart AccessorPlan
 lib dartisan_cli.dart AdoptCommand
 lib dartisan_cli.dart Ansi
 lib dartisan_cli.dart AppFactory
+lib dartisan_cli.dart ApplicationShutdownScope
 lib dartisan_cli.dart AuditCheck
 lib dartisan_cli.dart AuditFinding
 lib dartisan_cli.dart AuditResult
@@ -503,6 +506,7 @@ lib dartisan_cli.dart SelectorState
 lib dartisan_cli.dart SelfUpdateCommand
 lib dartisan_cli.dart ServeCommand
 lib dartisan_cli.dart ServiceCalls
+lib dartisan_cli.dart ShutdownScope
 lib dartisan_cli.dart Spinner
 lib dartisan_cli.dart SponsorCommand
 lib dartisan_cli.dart StaticHashCommand
@@ -721,6 +725,7 @@ member Ansi.gray value
 member Ansi.green value
 member Ansi.red value
 member Ansi.yellow value
+member ApplicationShutdownScope.shutdownScope getter -> ShutdownScope
 member AuditCheck.id field final String
 member AuditCheck.name field final String
 member AuditCheck.remedy field final String
@@ -836,6 +841,7 @@ member DaragicExportCommand.run method -> Future<int>
 member DaravelCommand.createApp field final Application Function()
 member DaravelCommand.withApp method -> Future<int>
 member DaravelCommand.withApp(0) required FutureOr<int> Function(Application)
+member DaravelCommand.withApp(trapStopSignals:) optional bool = false
 member DaravelCommand.withAppForInspection method -> Future<int>
 member DaravelCommand.withAppForInspection(0) required FutureOr<int> Function(Application)
 member DaravelCommand.withAppForInspection(hint:) optional String?
@@ -1463,6 +1469,19 @@ member ServiceCalls.quantile method -> double?
 member ServiceCalls.quantile(0) required double
 member ServiceCalls.sumSeconds field final double
 member ServiceCalls.timeouts field final int
+member ShutdownScope.abandon method -> void
+member ShutdownScope.drain method -> Future<bool>
+member ShutdownScope.drain(timeout:) required Duration
+member ShutdownScope.onError field final void Function(Object, StackTrace)?
+member ShutdownScope.pending getter -> int
+member ShutdownScope.periodic method -> void
+member ShutdownScope.periodic(0) required Duration
+member ShutdownScope.periodic(1) required FutureOr<void> Function()
+member ShutdownScope.stop method -> void
+member ShutdownScope.stopped getter -> Future<void>
+member ShutdownScope.stopping getter -> bool
+member ShutdownScope.track method -> void
+member ShutdownScope.track(0) required Future<Object?>
 member Spinner.stop method -> void
 member Spinner.stop(message:) optional String?
 member Spinner.stop(success:) optional bool = true
@@ -2046,6 +2065,7 @@ type AccessorPlan final class
 type AdoptCommand final class extends Command<int>
 type Ansi enum
 type AppFactory typedef Application Function()
+type ApplicationShutdownScope extension on Application
 type AuditCheck final class
 type AuditFinding final class
 type AuditResult final class
@@ -2181,6 +2201,7 @@ type SelectorState final class
 type SelfUpdateCommand final class extends Command<int>
 type ServeCommand final class extends DaravelCommand
 type ServiceCalls final class
+type ShutdownScope final class
 type Spinner final class
 type SponsorCommand final class extends Command<int>
 type StaticHashCommand final class extends DaravelCommand

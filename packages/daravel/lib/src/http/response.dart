@@ -201,9 +201,11 @@ final class Response {
   );
 
   /// Raw bytes with an explicit content type.
-  /// Laravel's `back()`: to the `Referer` when it is this site, else
-  /// [previous] (the session's previous URL), else [fallback]. A foreign
-  /// `Referer` is ignored, so it cannot make this an open redirect.
+  /// Laravel's `back()`: to the `Referer` when it is a URL of this site
+  /// (`Request.isSameOrigin`: the scheme, host and port the client used,
+  /// the forwarded ones behind a trusted proxy), else [previous] (the
+  /// session's previous URL), else [fallback]. A foreign `Referer` is
+  /// ignored, so it cannot make this an open redirect.
   ///
   /// Inertia needs 303 after PUT, PATCH and DELETE: browsers repeat the
   /// method on a 302.
@@ -213,13 +215,11 @@ final class Response {
     String? previous,
     int? status,
   }) {
-    final referer = Uri.tryParse(request.headers.first('referer') ?? '');
-    final sameSite =
-        referer != null &&
-        referer.hasAuthority &&
-        referer.authority == request.uri.authority;
+    final referer = request.headers.first('referer');
     return Response.redirect(
-      sameSite ? referer.toString() : previous ?? fallback,
+      referer != null && request.isSameOrigin(referer)
+          ? referer
+          : previous ?? fallback,
       status:
           status ??
           (request.headers.first('x-inertia') == 'true' &&
