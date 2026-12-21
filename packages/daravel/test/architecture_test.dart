@@ -518,6 +518,8 @@ const Map<String, String> _knownFutureFields = {
       'never fail, so stop() in another zone hears of them; each removed '
       'when its spawn ends',
   'foundation/drain.dart:_completer': 'completed with no error',
+  'foundation/cancellation.dart:_whenCancelled':
+      'completed with no error, never with one',
   'foundation/embedded_workers.dart:inbox': 'per worker, one owner',
   'foundation/embedded_workers.dart:done': 'per worker, one owner',
   'foundation/embedded_workers.dart:_stopping': 'per worker, one owner',
