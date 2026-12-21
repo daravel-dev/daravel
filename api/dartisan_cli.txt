@@ -285,6 +285,7 @@ ctor RequestSource.new const generative
 ctor RequestSource.new(className:) required String
 ctor RequestSource.new(fields:) required List<({String key, String name, String type})>
 ctor RequestSource.new(inputType:) required String
+ctor RequestSource.new(skipped:) optional List<({String name, String reason})> = const []
 ctor RequestSyncCommand.new generative
 ctor RouteDiff.compute factory
 ctor RouteDiff.compute(0) required Iterable<({String method, String uri})>
@@ -507,6 +508,7 @@ lib dartisan_cli.dart SelfUpdateCommand
 lib dartisan_cli.dart ServeCommand
 lib dartisan_cli.dart ServiceCalls
 lib dartisan_cli.dart ShutdownScope
+lib dartisan_cli.dart SkippedField
 lib dartisan_cli.dart Spinner
 lib dartisan_cli.dart SponsorCommand
 lib dartisan_cli.dart StaticHashCommand
@@ -1375,6 +1377,7 @@ member RequestSource.fields field final List<({String key, String name, String t
 member RequestSource.inputType field final String
 member RequestSource.parse static method -> RequestSource?
 member RequestSource.parse(0) required String
+member RequestSource.skipped field final List<({String name, String reason})>
 member RequestSyncCommand.description getter -> String
 member RequestSyncCommand.name getter -> String
 member RequestSyncCommand.run method -> Future<int>
@@ -2205,6 +2208,7 @@ type SelfUpdateCommand final class extends Command<int>
 type ServeCommand final class extends DaravelCommand
 type ServiceCalls final class
 type ShutdownScope final class
+type SkippedField typedef ({String name, String reason})
 type Spinner final class
 type SponsorCommand final class extends Command<int>
 type StaticHashCommand final class extends DaravelCommand
