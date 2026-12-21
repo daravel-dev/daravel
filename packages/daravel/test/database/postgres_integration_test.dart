@@ -5,6 +5,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+// The framework's own wiring, which the application binds.
+import 'package:daravel/src/database/query_executor.dart' show PoolWaitMetrics;
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
@@ -175,8 +177,7 @@ void main() {
       username: userInfo.first,
       password: userInfo.length > 1 ? userInfo[1] : null,
       maxConnections: 1,
-      poolWaits: waits.add,
-    );
+    )..poolWaits = waits.add;
     expect(driver.poolUsage(), isNull, reason: 'not connected');
     await driver.connect();
     addTearDown(driver.close);
@@ -240,8 +241,7 @@ void main() {
         password: userInfo.length > 1 ? userInfo[1] : null,
         maxConnections: 1,
         connectTimeout: const Duration(milliseconds: 300),
-        poolWaits: poolWaits,
-      );
+      )..poolWaits = poolWaits;
 
   test('a statement that leaves a transaction open fails the same with or '
       'without a receiver of the waits (#689)', () async {
