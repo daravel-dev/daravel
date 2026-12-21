@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:0f0b04687cf1 -->
+    r"""<!-- source: database.md sha256:228df6aa7828 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -721,6 +721,54 @@ await schema.table('conversations', (table) {
   warning). Keluarkan kolom seperti itu dari map.
 - `dartisan db:table` menyebut kolom generated di kolom `Key`-nya
   (`virtual generated` atau `stored generated`).
+
+### Default berupa ekspresi
+
+`defaultTo(value)` menulis nilai sebagai literal SQL. `defaultRaw(expression)`,
+yaitu `->default(DB::raw(...))` dari Laravel, menulis SQL apa adanya: jangan
+pernah menyusunnya dari input. Sebuah ekspresi jarang ditulis sama di setiap
+database, jadi `defaultRaw` juga menerima satu ekspresi per database.
+`sqlite:`, `postgres:`, `mysql:` (MySQL, dan MariaDB kecuali `mariadb:`
+diberikan) dan `mariadb:` menggantikan argumen pertama di database
+masing-masing:
+
+```dart
+table.integer('ts_created_at').nullable().defaultRaw(
+  'unix_timestamp()',
+  sqlite: "CAST(strftime('%s', 'now') AS INTEGER)",
+  postgres: 'extract(epoch from now())::integer',
+);
+```
+
+Dengan cara ini migrasi mereproduksi default yang sudah dimiliki tabel milik
+Laravel. Di sini default itu adalah `DEFAULT unix_timestamp()` di MariaDB,
+dan database SQLite untuk test tetap bisa dibangun. Tanpa default itu,
+database yang dibangun Daravel mengisi kolom dengan `NULL`, padahal database
+milik Laravel mengisinya dengan waktu saat itu, sehingga baris yang
+dimasukkan Daravel berbeda.
+
+SQLite dan MySQL (sejak 8.0.13) hanya menerima default berupa ekspresi di
+dalam tanda kurung, jadi Daravel menambahkannya di kedua database itu bila
+ekspresinya memerlukannya. Hasilnya `DEFAULT (unix_timestamp())` di MySQL dan
+`DEFAULT (CAST(...))` di SQLite. Literal (`0`, `'draft'`, `NULL`) dan
+ekspresi yang sudah di dalam tanda kurung ditulis apa adanya. Begitu pula,
+di SQLite, kata tunggal seperti `CURRENT_DATE` dan string berpetik ganda
+(`"abc"`) yang dibaca kembali dari skema lama. Di MySQL, kata tunggal yang
+ditulis apa adanya hanya `NULL`, `TRUE`, `FALSE`, dan waktu saat ini,
+dengan presisi dan `ON UPDATE` (`CURRENT_TIMESTAMP(6) ON UPDATE
+CURRENT_TIMESTAMP(6)`, `NOW()`, `LOCALTIME`). `CURRENT_DATE` dan
+`CURRENT_TIME` diberi tanda kurung di sana, sesuai syarat MySQL. PostgreSQL dan MariaDB menerima setiap
+ekspresi apa adanya. Tabel SQLite yang dibangun ulang untuk sebuah
+perubahan juga tetap menulis default berupa ekspresi di dalam tanda kurung.
+`PRAGMA table_info` melaporkan default itu tanpa tanda kurung, dan sebelum
+rilis ini tabel hasil rebuild gagal dibuat.
+
+Untuk memeriksa apakah migrasi cocok dengan tabel yang sedang dipakai,
+bandingkan apa yang dilaporkan `Schema.getColumns` untuk masing-masing
+(di bawah): `defaultValue` adalah default seperti yang ditulis kembali oleh
+setiap database, misalnya `unix_timestamp()` di MariaDB,
+`extract(epoch from now())::integer` di PostgreSQL, dan ekspresinya tanpa
+tanda kurung terluar di SQLite.
 
 ### Membaca skema
 

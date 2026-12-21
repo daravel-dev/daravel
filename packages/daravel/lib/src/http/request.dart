@@ -575,12 +575,43 @@ final class Request {
   /// Scheme, host (with a non-default port) and path, without the query
   /// string or trailing slash (Laravel `$request->url()`), e.g.
   /// `http://localhost/api/users`.
-  String get url {
+  String get url => trimTrailingSlashes('$schemeAndHttpHost${uri.path}');
+
+  /// Scheme and host, with a non-default port, as the client sees them
+  /// (Laravel's `$request->schemeAndHttpHost()`): `https://example.com`,
+  /// `http://[::1]:8080`. Behind a trusted proxy, the forwarded ones.
+  String get schemeAndHttpHost {
     final defaultPort = scheme == 'https' ? 443 : 80;
     final name = host.contains(':') ? '[$host]' : host;
-    final authority = port == defaultPort ? name : '$name:$port';
-    final base = '$scheme://$authority${uri.path}';
-    return trimTrailingSlashes(base);
+    return port == defaultPort ? '$scheme://$name' : '$scheme://$name:$port';
+  }
+
+  /// Whether [url] is an absolute URL of this request's own origin: the
+  /// scheme, host and port of [schemeAndHttpHost], so behind a trusted
+  /// proxy the forwarded ones, and an `http` URL is not one of an `https`
+  /// site. A URL with user info (`http://evil.com@localhost/`), a
+  /// backslash, a space or a control character never is: parsers disagree
+  /// on what `http://localhost\@evil.com/` names.
+  bool isSameOrigin(String url) {
+    if (url.contains(r'\') ||
+        url.codeUnits.any((unit) => unit <= 0x20 || unit == 0x7f)) {
+      return false;
+    }
+    final candidate = Uri.tryParse(url);
+    if (candidate == null ||
+        !candidate.hasAuthority ||
+        candidate.userInfo.isNotEmpty) {
+      return false;
+    }
+    final candidateScheme = candidate.scheme.toLowerCase();
+    final candidatePort = candidate.hasPort
+        ? candidate.port
+        : candidateScheme == 'https'
+        ? 443
+        : 80;
+    return candidateScheme == scheme.toLowerCase() &&
+        candidate.host.toLowerCase() == host.toLowerCase() &&
+        candidatePort == port;
   }
 
   /// [url] with the query string in the order the client sent it

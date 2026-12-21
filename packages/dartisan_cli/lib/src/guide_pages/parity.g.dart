@@ -189,6 +189,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Route::middleware('role:admin\|editor')` | `.middleware(['role:admin\|editor'])` | Also permission: and role_or_permission:, with Spatie's 403 messages. |
 | `php artisan permission:show` | `dartisan permission:show` |  |
 | `app(PermissionRegistrar::class)->forgetCachedPermissions()` | `await PermissionRegistrar.current.forgetCachedPermissions()` | **async** |
+| `setPermissionsTeamId($team->id)` | `setPermissionsTeamId(team.id)` | With PERMISSION_TEAMS=true (permission.teams); it belongs to the current request, job or command. |
+| `getPermissionsTeamId()` | `getPermissionsTeamId()` |  |
 
 ## Excel and CSV (daravel_excel)
 
@@ -199,7 +201,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$sheet->mergeCells('A1:C1')` | `List<String> mergeCells() => ['A1:C1'] (WithMergeCells)` | A concern, since a streamed sheet has no Worksheet object; overlapping ranges are refused. |
 | `return Excel::download(new UsersExport, 'users.xlsx')` | `return Excel.download(UsersExport(), 'users.xlsx')` |  |
 | `Excel::store(new UsersExport, 'users.xlsx', 's3')` | `await Excel.store(UsersExport(), 'users.xlsx', disk: 's3')` | **async** |
-| `Excel::import(new UsersImport, $request->file('file'))` | `await Excel.import(UsersImport(), (await request.file('file'))!)` | **async**; In one transaction; failures carry the sheet row. Reads .xlsx, .csv and .tsv: a .xls (BIFF8), which Laravel Excel reads, throws UnsupportedSpreadsheetFormatException. |
+| `Excel::import(new UsersImport, $request->file('file'))` | `await Excel.import(UsersImport(), (await request.file('file'))!)` | **async**; In one transaction; failures carry the sheet row. Reads .xlsx, .xls (Excel 97-2003, BIFF8, read by its content), .csv and .tsv; a .xls of Excel 5.0/95 (BIFF5), which Laravel Excel reads, throws UnsupportedSpreadsheetFormatException. |
 | `class UsersImport implements ToModel, WithHeadingRow, WithValidation` | `final class UsersImport with WithHeadingRow implements ToModel, WithValidation` |  |
 | `$e->failures() (Maatwebsite\Excel\Validators\ValidationException)` | `e.failures (ExcelValidationException)` |  |
 | `Excel::toArray(new UsersImport, 'users.xlsx')` | `await Excel.toArray('users.xlsx', headingRow: true)` | **async** |

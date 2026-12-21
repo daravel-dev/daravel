@@ -76,6 +76,8 @@ ctor WithStartRow.new generative
 ctor WithStyles.new generative
 ctor WithTitle.new generative
 ctor WithValidation.new generative
+ctor XlsFormatException.new const generative
+ctor XlsFormatException.new(0) required String
 ctor XlsxWriter.new generative
 ctor ZipFormatException.new const generative
 ctor ZipFormatException.new(0) required String
@@ -127,6 +129,8 @@ lib daravel_excel.dart WithStartRow
 lib daravel_excel.dart WithStyles
 lib daravel_excel.dart WithTitle
 lib daravel_excel.dart WithValidation
+lib daravel_excel.dart XlsFormatException
+lib daravel_excel.dart XlsReader
 lib daravel_excel.dart XlsxReader
 lib daravel_excel.dart XlsxWriter
 lib daravel_excel.dart ZipFormatException
@@ -190,8 +194,10 @@ member Excel.toArray(headingRow:) optional bool = false
 member Excel.toArray(type:) optional ExcelType?
 member ExcelDate.fromDateTime static method -> double
 member ExcelDate.fromDateTime(0) required DateTime
+member ExcelDate.fromDateTime(date1904:) optional bool = false
 member ExcelDate.toDateTime static method -> DateTime
 member ExcelDate.toDateTime(0) required num
+member ExcelDate.toDateTime(date1904:) optional bool = false
 member ExcelRow.[] operator -> Object?
 member ExcelRow.[](0) required String
 member ExcelRow.index field final int
@@ -202,6 +208,7 @@ member ExcelType.fromFileName static method -> ExcelType?
 member ExcelType.fromFileName(0) required String
 member ExcelType.label field final String
 member ExcelType.tsv value
+member ExcelType.xls value
 member ExcelType.xlsx value
 member ExcelValidationException.failures field final List<Failure>
 member Failure.attribute field final String
@@ -301,7 +308,23 @@ member WithStartRow.startRow abstract method -> int
 member WithStyles.styles abstract method -> Map<Object, CellStyle>
 member WithTitle.title abstract method -> String
 member WithValidation.rules abstract method -> Map<String, Object>
+member XlsFormatException.message field final String
+member XlsFormatException.toString method -> String
+member XlsReader.biff5Format field static const String
+member XlsReader.close method -> Future<void>
+member XlsReader.date1904 field final bool
+member XlsReader.maxCells field static const int
+member XlsReader.maxSharedStrings field static const int
+member XlsReader.maxSheets field static const int
+member XlsReader.maxStreamBytes field static const int
+member XlsReader.open static method -> Future<XlsReader>
+member XlsReader.open(0) required RandomAccessSource
+member XlsReader.open(fileName:) optional String?
+member XlsReader.rows method -> Stream<SheetRow>
+member XlsReader.rows(0) required SheetInfo
+member XlsReader.sheets field final List<SheetInfo>
 member XlsxReader.close method -> Future<void>
+member XlsxReader.date1904 field final bool
 member XlsxReader.maxPartBytes field static const int
 member XlsxReader.open static method -> Future<XlsxReader>
 member XlsxReader.open(0) required RandomAccessSource
@@ -376,6 +399,8 @@ type WithStartRow abstract interface class
 type WithStyles abstract interface class
 type WithTitle abstract interface class
 type WithValidation abstract interface class
+type XlsFormatException final class implements Exception
+type XlsReader final class
 type XlsxReader final class
 type XlsxWriter final class
 type ZipFormatException final class implements Exception

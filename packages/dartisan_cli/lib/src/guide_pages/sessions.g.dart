@@ -342,6 +342,44 @@ Put `Mw.auth(['web'])` (`auth:web`) after the `web` group on protected
 routes. From `COMPAT_LARAVEL_VERSION=12` the login also stores
 `password_hash_web`, which Laravel's `AuthenticateSession` compares.
 
+A guest that `auth` refuses goes to the login page when the request does not
+expect JSON, as in Laravel: to the route named `login`, or where
+`withMiddleware((m) => m.redirectGuestsTo('/login'))` says (a path, or a
+function of the request that gives one; `null` keeps the 401). An htmx request
+gets the 401 with an `HX-Redirect` header instead, so the whole page goes there
+rather than the login form being swapped into a fragment, and a request that
+expects JSON keeps the 401. The session keeps the URL to come back to
+(`session.intendedUrl`, Laravel's `url.intended`): the page asked for, with its
+query string, the page htmx is on, or for a POST the page it came from (a URL of
+another site is never kept). After the login, `request.redirectIntended()` goes
+there:
+
+```dart
+Application.configure(basePath: '.')
+    .withMiddleware((middleware) => middleware.redirectGuestsTo('/login'))
+    // ...
+
+router.post('/login', (request) async {
+  final ok = await guard.attempt({
+    'email': await request.input<String>('email'),
+    'password': await request.input<String>('password'),
+  });
+  if (ok) {
+    return request.redirectIntended(fallback: '/dashboard');
+  }
+  return Response.back(request);
+});
+```
+
+An API route reached without `Accept: application/json` (a script, `curl`) is
+redirected too: send that header, or keep the 401 for the API with
+`redirectGuestsTo((r) => r.path.startsWith('/api') ? null : '/login')`. A URL of
+another origin is never kept: the scheme, host and port must be the ones the
+client used (behind a trusted proxy, the forwarded ones,
+`request.isSameOrigin(url)`), so an `http` page of an `https` site is not kept
+either. `redirectIntended` follows only a path of this site (one `/`, not `//`)
+or a URL of its origin, and goes to the fallback otherwise.
+
 ## Not covered
 
 The `cookie` session driver, `ViewErrorBag` (`back()->withErrors()`),
@@ -357,4 +395,5 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 | :-- | :-- | :-- | :-- |
 | `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order; withRouting(web:) routes run it, as routes/web.php does, unless they name it or its middleware themselves. |
 | `SESSION_DRIVER=file\|database` | `SESSION_DRIVER=file\|database (array for tests)` | `SessionManager.extend` | Laravel's sessions table (payload base64(serialize()) or base64(json_encode()), last_activity) and file format; extend() adds a driver. |
+| `redirect()->guest()`, `redirect()->intended()`, `$middleware->redirectGuestsTo()` | `request.redirectIntended(fallback: '/dashboard')`, `middleware.redirectGuestsTo('/login')` | `RequestSession.redirectIntended` | A browser that auth refuses goes to redirectGuestsTo or the route named login, its URL kept as url.intended; JSON keeps the 401, htmx gets HX-Redirect. |
 ''';
