@@ -152,13 +152,18 @@ final class RadixTree<T extends Object> {
   ) {
     for (final value in node.values) {
       if (accept(value, params)) {
-        return RouteMatch<T>(value, Map<String, String>.of(params));
+        // The working map of this lookup, not a copy: once a route is
+        // found, the search returns and nothing changes the map again.
+        return RouteMatch<T>(value, params);
       }
     }
     return null;
   }
 
   static String _decode(String segment) {
+    if (!segment.contains('%')) {
+      return segment; // Nothing escaped: the segment itself.
+    }
     try {
       return Uri.decodeComponent(segment);
     } on ArgumentError {
@@ -168,9 +173,23 @@ final class RadixTree<T extends Object> {
     }
   }
 
-  /// Splits a path into non-empty segments (`/a//b/` → `[a, b]`).
-  static List<String> splitPath(String path) =>
-      path.split('/').where((segment) => segment.isNotEmpty).toList();
+  /// Splits a path into non-empty segments (`/a//b/` → `[a, b]`), in one
+  /// pass into one list.
+  static List<String> splitPath(String path) {
+    final segments = <String>[];
+    var start = 0;
+    while (start <= path.length) {
+      var slash = path.indexOf('/', start);
+      if (slash < 0) {
+        slash = path.length;
+      }
+      if (slash > start) {
+        segments.add(path.substring(start, slash));
+      }
+      start = slash + 1;
+    }
+    return segments;
+  }
 
   /// Returns the parameter name for `{id}` / `:id` segments, else `null`.
   /// An optional marker (`{id?}`) is stripped; see [isOptional].

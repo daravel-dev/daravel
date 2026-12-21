@@ -354,9 +354,11 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `class User extends Model` | `final class User extends Model` |  |
 | `protected $table / $fillable / $hidden / $casts` | `ModelDefinition<User>(table:, fillable:, hidden:, casts:)` |  |
 | `protected $attributes = ['status' => 'draft']` | `ModelDefinition<Exam>(attributes: {'status': 'draft'})` | Stored values, before casts; a new model starts with them. |
+| `protected $dateFormat = 'Y-m-d H:i:s.v'` | `ModelDefinition<Job>(dateFormat: 'Y-m-d H:i:s.v')` | Applies to the date casts and the timestamps the model and its queries write; pivot timestamps stay in seconds. |
 | `(none)` | `dartisan model:sync --typed-ids; ModelDefinition<Post>(idType: IdType.integer(PostId.new))` | Daravel-only, opt-in: an extension type per primary key (TypedId<T> for generic code), so a wrong-typed id is caught at compile time; erased to the plain key at runtime. |
 | `$table->vector('embedding', dimensions: 1536)` | `table.vector('embedding', dimensions: 1536)` |  |
 | `$table->vectorIndex('embedding')` | `table.vectorIndex('embedding')` |  |
+| `$table->timestamp('next_run_at', precision: 3) / timestamps(precision: 3) / softDeletes('deleted_at', 3)` | `table.timestamp('next_run_at', precision: 3) / timestamps(precision: 3) / softDeletes('deleted_at', 3)` | Also dateTime and time. softDeletes takes the precision as its second positional argument; SQLite ignores it. |
 | `->whereVectorSimilarTo('embedding', $vector, 0.7)` | `.whereVectorSimilarTo('embedding', vector, minSimilarity: 0.7)` |  |
 | `'embedding' => AsVector::class (casts)` | `casts: {'embedding': Cast.vector}` |  |
 | `'published_at' => 'datetime:Y-m-d H:i' (casts)` | `casts: {'published_at': Cast.dateTimeFormat('Y-m-d H:i')}` | PHP date() tokens, formatted in UTC as Laravel 8 to 13 do; formatPhpDate() for other values. |
@@ -373,6 +375,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->with(['posts'])` | `.with_(['posts'])` | `with` is a reserved word in Dart. |
 | `->with('posts.comments.author')` | `.with_([User.rels.posts.comments.author])` | Daravel-only, opt-in: dartisan model:sync writes a relation path getter per relation (<Model>RelationPath), checked at each step; the path is the string at run time, which stays accepted. |
 | `->with('user:id,name')` | `.with_('user:id,name')` | Keys the relation matches on are added when the selection leaves them out. |
+| `->with(['comments' => fn ($q) => $q->latest()->limit(5)])` | `.with_({'comments': (q) => q.latest().limit(5)})` | The limit and offset apply per parent, as in Laravel 11 (ROW_NUMBER() OVER (PARTITION BY ...)), also on BelongsTo and MorphTo, where Laravel applies them to the whole batch; needs window functions: PostgreSQL, MySQL 8.0.2, MariaDB 10.2, SQLite 3.25. |
 | `->withCount('posts')` | `.withCount('posts')` |  |
 | `->withSum('orders', 'total') / withAvg / withMin / withMax / withExists` | `.withSum('orders', 'total') / withAvg / withMin / withMax / withExists` |  |
 | `->whereHas('posts', fn)` | `.whereHas('posts', (q) {...})` |  |
@@ -483,6 +486,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Cache::get / put / forget / has` | `await Cache.get / put / forget / has` | **async** |
 | `Cache::remember($key, $ttl, fn)` | `await Cache.remember(key, ttl, () async {...})` | **async** |
 | `Cache::flexible($key, [$fresh, $stale], fn)` | `await Cache.flexible(...)` | **async** |
+| `Event::listen(CacheHit::class / CacheMissed::class, fn)` | `Event.listen<CacheHit>(fn) / Event.listen<CacheMissed>(fn)` | Dispatched by every read (get, has, many, remember, flexible) while one of them, or CacheEvent, is listened to; a read nobody listens to dispatches nothing. KeyWritten and KeyForgotten are not dispatched: cache_operations_total on /metrics counts writes and forgets by store. |
 | `Cache::tags(['people'])->put($key, $value, $ttl)` | `await Cache.tags(['people']).put(key, value, ttl: ttl)` | **async**; memory, process and redis stores (Laravel's layout on Redis); file and database cannot tag, as in Laravel. |
 | `Cache::lock('name', 10)->get(fn)` | `await Cache.lock('name', ...)` | On the file store the lock holds across processes sharing the directory (a lock file) and across each process's isolates (the coordinator), both taken and released together. |
 | `(none)` | `await Cache.lock('import', ttl: 15.seconds).refresh()` | **async**; Daravel-only: the owner extends its lock, checked and extended in one step in every store; false when it expired or another owner holds it. |
@@ -560,6 +564,9 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Http::retry(3, 100, fn ($exception, $request) => ...)` | `Http.retry(3, when: (response, error) => ...)` | Every failed response is retried by default, as in Laravel; when: Http.retryOnConnectionOr5xx leaves other 4xx alone. |
 | `(none)` | `Http.retry(5, backoff: Http.exponentialBackoff(), jitter: 0.2, honorRetryAfter: true)` | Daravel-only: exponential waits, jitter and Retry-After on 429/503. |
 | `Http::fake([...]) / Http::assertSent(...)` | `Http.fake({...}).assertSent(...)` |  |
+| `Http::attach('file', fopen($path, 'r'), 'photo.jpg')->post($url, $data)` | `await Http.attach('file', File(path), filename: 'photo.jpg').post(url, form: data)` | **async**; Streamed: a File or Stream is read as the connection sends it; exact Content-Length when every length is known, else chunked. A request with a Stream part is not retried. |
+| `Http::assertSent(fn ($request) => $request->hasFile('file', $contents, $name))` | `http.assertSent((request) => request.hasFile('file', contents: contents, filename: name))` | The fake reads every part into request.parts (ClientPart). |
+| `Http::sink(storage_path('app/a.pdf'))->get($url)` | `await Http.sinkToFile(File(path)).get(url) / Http.sink(Storage.disk('s3'), path).get(url)` | **async**; Streamed through Disk.putStream or a temporary file, never held whole; only a 2xx body is written (Guzzle writes any), and the timeout and maxResponseSize (32 MiB by default) cover the download. response.bytesWritten gives the size. |
 | `php artisan down --secret / up` | `dartisan down --secret / up` | Same storage/framework/down file; bypass cookie daravel_maintenance. |
 | `APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis` | `APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis` | Laravel's payload under illuminate:foundation:down, after CACHE_PREFIX, with no expiry; servers read it at most once a second, in the background after the first read, keep the last state when the store cannot be read, and answer as down before their first read. |
 | `app()->maintenanceMode()->active()` | `await app.maintenanceMode.active()` | **async**; FileBasedMaintenanceMode or CacheBasedMaintenanceMode. |

@@ -126,6 +126,28 @@ final class User {
     expect(_cache.parses, 1);
   }
 
+  Future<void> test_reports_from_a_module_models_folder() async {
+    // A module keeps its models in lib/app/<module>/models (#480).
+    newFile('$testPackageRootPath/lib/app/billing/models/invoice.dart', '''
+import '../../models/user.dart';
+
+final class Invoice {
+  static Query query() => Query();
+  static const cols = (total: ModelColumn<Invoice, int>('total'));
+}
+''');
+    const query = '''
+import 'billing/models/invoice.dart';
+
+Future<void> f() => Invoice.query().select(const ['total']).get();
+''';
+    newFile(_appFile, query);
+    final source = normalizeSource(query);
+    await assertDiagnosticsInFile(_appFile, [
+      lint(source.indexOf("'total'"), 7),
+    ]);
+  }
+
   Future<void> test_a_class_outside_lib_app_models_is_not_a_model() async {
     newFile('$testPackageRootPath/lib/app/other.dart', '''
 import 'models/user.dart';
