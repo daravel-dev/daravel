@@ -3,6 +3,7 @@ ctor DatabaseAppProvider.new generative
 ctor DatabaseAppProvider.new(0) required DatabaseManager
 ctor DatabaseAppProvider.new(connection:) optional String?
 ctor DatabaseAppProvider.new(maxEntries:) optional int = 1024
+ctor DatabaseAppProvider.new(onRefused:) optional void Function(String)?
 ctor DatabaseAppProvider.new(settings:) optional BroadcastApp?
 ctor DatabaseAppProvider.new(table:) optional String = 'reverb_apps'
 ctor DatabaseAppProvider.new(ttl:) optional Duration = const Duration(seconds: 60)
@@ -81,6 +82,7 @@ member DatabaseAppProvider.connection field final String?
 member DatabaseAppProvider.database field final DatabaseManager
 member DatabaseAppProvider.forget method -> void
 member DatabaseAppProvider.maxEntries field final int
+member DatabaseAppProvider.onRefused field final void Function(String)?
 member DatabaseAppProvider.settings field final BroadcastApp?
 member DatabaseAppProvider.table field final String
 member DatabaseAppProvider.ttl field final Duration

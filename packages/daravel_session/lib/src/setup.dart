@@ -17,8 +17,9 @@ const Set<String> defaultDontFlash = {
 /// `Handler::invalid()`: a browser or an Inertia visit goes back with the
 /// errors and its input flashed, without uploaded files at any depth
 /// (`RedirectResponse::removeFilesFromInput`) and without the
-/// [defaultDontFlash] keys. Clients expecting JSON, and requests without a
-/// session, fall through to the 422.
+/// [defaultDontFlash] keys. Clients expecting JSON, requests without a
+/// session and requests with a read-only one (`session.read`, which keeps
+/// no flash data) fall through to the 422.
 ///
 /// See [Session.flashErrors] for a page Laravel renders from this session.
 Future<Response?> redirectInvalidRequest(
@@ -32,7 +33,7 @@ Future<Response?> _redirectInvalid(
   Set<String> dontFlash,
 ) async {
   final session = Session.current;
-  if (session == null || request.expectsJson) {
+  if (session == null || session.isReadOnly || request.expectsJson) {
     return null;
   }
   var input = flashableInput(await request.all());
@@ -44,6 +45,53 @@ Future<Response?> _redirectInvalid(
     ..flash('_old_input', input);
   return Response.back(request, previous: session.previousUrl);
 }
+
+/// Laravel's `redirect()->guest()`: when a guest the `auth` middleware
+/// refused is sent to the login page ([guestRedirectFor]), the session
+/// keeps the URL to come back to ([Session.intendedUrl]), and the default
+/// renderer then answers with the redirect (this returns `null`).
+///
+/// The URL is the request's own for a `GET` page, the page htmx is on for
+/// an htmx request that is not a boosted navigation (`HX-Current-URL`),
+/// and otherwise (a `POST`, and `HEAD` as Laravel reads it) the page the
+/// request came from: the `Referer` when it is a URL of this site's origin
+/// ([Request.isSameOrigin]), else the session's previous URL, else `/`. A
+/// URL of another site is never kept, and
+/// [RequestSession.redirectIntended] checks again what it reads.
+Future<Response?> rememberIntendedUrl(
+  AuthenticationException error,
+  Request request,
+) async {
+  final session = Session.current;
+  if (session == null ||
+      guestRedirectFor(request, redirectTo: error.redirectTo) == null) {
+    return null;
+  }
+  session.intendedUrl = _intendedUrl(request, session);
+  return null;
+}
+
+String _intendedUrl(Request request, Session session) {
+  final headers = request.headers;
+  final htmx = headers.first('hx-request') == 'true';
+  final boosted = headers.first('hx-boosted') == 'true';
+  if (htmx && !boosted) {
+    if (_sameSite(request, headers.first('hx-current-url')) case final url?) {
+      return url;
+    }
+  } else if (request.method == 'GET' && request.route != null) {
+    final query = request.uri.query;
+    return query.isEmpty ? request.url : '${request.url}?$query';
+  }
+  return _sameSite(request, headers.first('referer')) ??
+      session.previousUrl ??
+      '/';
+}
+
+/// [url] when it is an absolute URL of [request]'s own origin
+/// ([Request.isSameOrigin]).
+String? _sameSite(Request request, String? url) =>
+    url != null && request.isSameOrigin(url) ? url : null;
 
 /// [input] without uploaded files, at any depth, as Laravel's
 /// `RedirectResponse::removeFilesFromInput`. A list that loses an element
@@ -134,9 +182,11 @@ extension SessionApplicationBuilder on ApplicationBuilder {
           ),
         );
         final keys = {...defaultDontFlash, ...dontFlash};
-        container.make<ExceptionHandler>().render<ValidationException>(
-          (error, request) => _redirectInvalid(error, request, keys),
-        );
+        container.make<ExceptionHandler>()
+          ..render<ValidationException>(
+            (error, request) => _redirectInvalid(error, request, keys),
+          )
+          ..render<AuthenticationException>(rememberIntendedUrl);
       })
       .withMiddleware(
         (middleware) => middleware
@@ -145,6 +195,7 @@ extension SessionApplicationBuilder on ApplicationBuilder {
             EncryptCookiesMiddleware(except: cookiesExcept),
           )
           ..alias('session', const StartSessionMiddleware())
+          ..alias('session.read', const ReadOnlySessionMiddleware())
           ..alias('csrf', VerifyCsrfTokenMiddleware(except: csrfExcept))
           ..group('web', const <Object>['encrypt_cookies', 'session', 'csrf']),
       );

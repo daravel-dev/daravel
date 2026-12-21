@@ -1,4 +1,4 @@
-<!-- source: configuration.md sha256:f38ad3e81d9d -->
+<!-- source: configuration.md sha256:9f6d98027a01 -->
 # Konfigurasi
 
 ## File environment
@@ -127,6 +127,7 @@ setelah boot.
 | `APP_MAINTENANCE_DRIVER`, `APP_MAINTENANCE_STORE` | `file`, `CACHE_STORE` | Tempat `dartisan down` menyimpan mode maintenance: `file` (`storage/framework/down`) atau `cache`, cache store `APP_MAINTENANCE_STORE` yang dipakai bersama oleh beberapa server ([Deployment](deployment.md#beberapa-server)); bila tidak diisi atau kosong, store-nya `CACHE_STORE` (skeleton Laravel memakai `database`). Driver lain, atau store yang tidak dikenal dengan `cache`, menggagalkan boot |
 | `APP_CLUSTERED` | tidak diset | Beberapa instance aplikasi melayani bersama (replika di belakang load balancer). `true`: server tidak mau start selama `CACHE_STORE`, `CACHE_LIMITER`, atau `QUEUE_UNIQUE_LOCK_STORE` bernilai `memory`, `array`, `process`, atau `file`; tidak diset: server production dengan penyimpanan seperti itu mencatat satu peringatan; `false`: tanpa pemeriksaan (tambahan Daravel; [Deployment](deployment.md#beberapa-replika)) |
 | `APP_PROCESSES_ALLOW_UNSHARED_STATE` | `false` | `true` menerima state milik sendiri di setiap proses atau instance, di bawah `APP_PROCESSES` dan `APP_CLUSTERED`, dan membungkam peringatannya |
+| `FILESYSTEM_SHARED_DISKS` | tidak diset | Disk lokal yang direktorinya di-mount setiap instance (nama dipisah koma), dikecualikan dari peringatan tentang disk di satu mesin di bawah `APP_CLUSTERED` (tambahan Daravel; [Deployment](deployment.md#beberapa-replika)) |
 | `SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_COOKIE` | `file`, `120`, `<app>_session` | Session, cookie terenkripsi, dan CSRF, dengan `daravel_session` ([Session](sessions.md)) |
 | `COMPAT_LARAVEL_VERSION` | `12` | Versi mayor Laravel (8 sampai 13) yang body error dan validasinya dipakai aplikasi ([Koeksistensi dengan Laravel](laravel-coexistence.md#versi-laravel-yang-lebih-lama)) |
 | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `sqlite` | `sqlite`, `pgsql`, `mysql`, atau `mariadb` (path di `DB_HOST` berarti Unix socket PostgreSQL) |
@@ -162,6 +163,8 @@ setelah boot.
 | `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | sisa dari isolate yang dijalankan VM pada saat yang sama, paling banyak bagian prosesor setiap isolate HTTP (2 bila ada beberapa, bagian itu lebih kecil, dan prosesor serta VM memungkinkan) ([Deployment](deployment.md#isolate-yang-berjalan-pada-saat-yang-sama)), `1024`, `30s` | Hash yang berjalan bersamaan (di isolate hangat), hash yang menunggu, dan berapa lama satu hash menunggu sebelum `503` ([Hashing](auth.md#hashing)) |
 | `LOG_LEVEL`, `LOG_STACK` | `debug` | Level log dan channel (`json` untuk produksi) |
 | `HTTP_ACCESS_LOG` | `true` | Satu baris `info` per request (method, path, status, waktu); `false` bila proxy di depan sudah mencatat request. Output log console, JSON, dan file harian tidak pernah memblokir worker: lewat dari 8 MiB yang menunggu, baris dibuang dan dihitung (`log_lines_dropped_total`) |
+| `TRUSTED_PROXIES` | tidak diisi (tidak ada) | Proxy yang header `X-Forwarded-*`-nya dipercaya: alamat dan rentang CIDR, dipisah koma, atau `*` untuk semua peer; memasang `TrustProxiesMiddleware`; nilai yang salah menghentikan boot, sejak 1.30.0 ([Deployment](deployment.md#di-belakang-load-balancer)) |
+| `TRUSTED_HEADERS` | semua | Header forwarded yang diambil dari proxy tepercaya: `for`, `proto`, `host`, `port`, atau `aws-elb` (`for,proto,port`), sejak 1.30.0 |
 | `REQUEST_ID_TRUST_HEADER` | tidak diisi (mati) | Header tempat proxy tepercaya mengirim request id-nya (`X-Request-Id`), yang lalu menjadi id request: hanya dari peer yang dipercaya `TrustProxiesMiddleware`, hanya 8 sampai 128 karakter `A-Za-z0-9._-`, sejak 1.29.0 ([Operasional](operations.md#request-id-dan-trace-context)) |
 | `SHUTDOWN_TIMEOUT`, `HTTP_REQUEST_TIMEOUT` | `30s`, `30s` | Graceful shutdown dan timeout handler |
 | `HTTP_IDLE_TIMEOUT` | `60s` | Koneksi keep-alive yang menganggur selama ini di antara request ditutup oleh server. Di dalam request, body yang tidak dibaca aplikasi tidak ditunggu: server langsung menjawab (setelah paling lama 1 detik untuk body sampai 256 KiB, agar koneksi tetap terbuka) dan menutup koneksi jika body belum tiba |

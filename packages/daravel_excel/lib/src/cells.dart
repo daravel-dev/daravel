@@ -57,9 +57,12 @@ String _quoted(String letters) =>
 abstract final class ExcelDate {
   static final DateTime _epoch = DateTime.utc(1899, 12, 30);
 
+  static final DateTime _epoch1904 = DateTime.utc(1904);
+
   /// [value] as an Excel serial number (days since 1899-12-30, the time
-  /// as a fraction), read in UTC.
-  static double fromDateTime(DateTime value) {
+  /// as a fraction), read in UTC; with [date1904], days since 1904-01-01
+  /// (a workbook whose reader says `date1904`).
+  static double fromDateTime(DateTime value, {bool date1904 = false}) {
     final utc = value.isUtc
         ? value
         : DateTime.utc(
@@ -72,6 +75,10 @@ abstract final class ExcelDate {
             value.millisecond,
             value.microsecond,
           );
+    if (date1904) {
+      return utc.difference(_epoch1904).inMicroseconds /
+          Duration.microsecondsPerDay;
+    }
     var days =
         utc.difference(_epoch).inMicroseconds / Duration.microsecondsPerDay;
     // Serial 60 is 1900-02-29, which never existed: dates before March
@@ -83,8 +90,13 @@ abstract final class ExcelDate {
   }
 
   /// The date of the serial [value] (`Date::excelToDateTimeObject`), in
-  /// UTC.
-  static DateTime toDateTime(num value) {
+  /// UTC; with [date1904], a serial of a workbook that counts from
+  /// 1904-01-01 (its reader's `date1904`).
+  static DateTime toDateTime(num value, {bool date1904 = false}) {
+    if (date1904) {
+      final micros = (value * Duration.microsecondsPerDay).round();
+      return _epoch1904.add(Duration(microseconds: micros));
+    }
     var days = value.toDouble();
     if (days < 60) {
       days += 1;

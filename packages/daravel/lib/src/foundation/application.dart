@@ -29,7 +29,9 @@ import '../database/orm/model_registry.dart';
 import '../database/schema/migration.dart';
 import '../database/seeding/seeder.dart';
 import '../observability/health.dart';
+import '../observability/live_doctor.dart';
 import '../observability/metrics.dart';
+import '../support/cache_facade.dart';
 import '../support/brand.dart';
 import '../support/request_id.dart';
 import '../translation/translator.dart';
@@ -49,6 +51,7 @@ import '../http/kernel.dart';
 import '../http/realtime.dart';
 import '../features/feature.dart';
 import '../http/middleware.dart';
+import '../http/middleware/trust_proxies.dart';
 import '../http/multipart.dart';
 import '../http/middleware/cache_headers.dart';
 import '../http/rate_limiter.dart';
@@ -199,6 +202,7 @@ final class Application {
   }
 
   Timer? _metricsTimer;
+  LiveDoctor? _liveDoctor;
 
   /// Whether [boot] has completed.
   bool get booted => _booted;
@@ -612,7 +616,8 @@ final class Application {
       ..register(StorageConfig.fromEnv(env))
       ..register(MailConfig.fromEnv(env))
       ..register(BroadcastConfig.fromEnv(env))
-      ..register(MetricsConfig.fromEnv(env));
+      ..register(MetricsConfig.fromEnv(env))
+      ..register(LiveDoctorConfig.fromEnv(env));
     for (final register in _builder._configFactories) {
       register(env, config);
     }
@@ -678,6 +683,21 @@ final class Application {
       MetricsRegistry(maxSeries: config.section<MetricsConfig>().maxSeries),
       channel: channel,
     );
+    // dartisan doctor --live (#448): only when DOCTOR_LIVE_TOKEN is set.
+    if (config.section<LiveDoctorConfig>().enabled) {
+      final doctor = _liveDoctor = LiveDoctor(channel: channel);
+      logger.addHandler(doctor.errors);
+    }
+    // The pools' waits cost a measure of each query on PostgreSQL: taken
+    // only while /metrics shows them, from the first connection on.
+    if (config.section<MetricsConfig>().enabled) {
+      container.instance<PoolWaitMetrics>(
+        PoolWaitMetrics((connection) {
+          final series = AppMetrics.poolWait(metrics.registry, connection);
+          return (waited) => series.observe(waited.inMicroseconds / 1e6);
+        }),
+      );
+    }
     events
       ..listen<JobProcessed>((_) => metrics.jobs.inc({'status': 'processed'}))
       ..listen<JobExceptionOccurred>(
@@ -971,6 +991,7 @@ final class Application {
                 database: () => c.make<DatabaseManager>(),
                 channel: channel,
               )
+              ..events = EventDispatcherCacheSink(events)
               ..onRefreshError = (key, error, stack) => logger.error(
                 'Cache: the background refresh of [$key] failed; the stale value '
                 'is served until it succeeds.',
@@ -1036,12 +1057,38 @@ final class Application {
         },
       ),
     );
+    // Trusted proxies (TRUSTED_PROXIES, or middleware.trustProxies) come
+    // before maintenance mode and the application's own middleware, as in
+    // Laravel; one the application mounts itself is not doubled, and one a
+    // service provider mounts while booting, after this, is the only one
+    // that applies (the automatic one steps aside at the first request).
+    final trustProxies = TrustProxiesMiddleware.fromConfig(
+      env,
+      at: middleware.trustedProxies,
+      headers: middleware.trustedHeaders,
+    );
+    if (trustProxies != null &&
+        !middleware.global.any((m) => m is TrustProxiesMiddleware)) {
+      middleware.prepend(
+        TrustProxiesMiddleware.automatic(
+          trustProxies,
+          () => middleware.orderedGlobal,
+        ),
+      );
+    }
     final metricsConfig = config.section<MetricsConfig>();
     if (metricsConfig.enabled) {
       middleware.prepend(MetricsMiddleware(metrics));
       if (!_inspecting) {
         _metricsTimer = metrics.startPublishing();
       }
+    }
+    // dartisan doctor --live: ahead of routing and of every other
+    // middleware (maintenance mode included). No route: a request it does
+    // not answer goes on as one for a path nothing serves, whatever its
+    // method, so no 405 or Allow tells the endpoint is there.
+    if (_liveDoctor != null) {
+      middleware.prepend(FunctionalMiddleware(_liveDoctorGate));
     }
     _builder._exceptionsConfig?.call(exceptions);
 
@@ -1238,9 +1285,16 @@ final class Application {
       }
     }
 
+    // Read at render time, from the managers this isolate has made: a
+    // manager not made yet has nothing to show and is not made for it.
+    container.make<AppMetrics>().watchResources(
+      pools: () => container.resolved<DatabaseManager>()?.poolUsage() ?? {},
+      caches: () => container.resolved<CacheManager>()?.statistics ?? {},
+    );
+
     _checkMaintenanceStore(appConfig);
     config.freeze();
-    Container.setRoot(container);
+    Container.pushRoot(container);
     _booted = true;
   }
 
@@ -1918,6 +1972,208 @@ final class Application {
     ..._builder._healthChecks,
   ]);
 
+  /// Starts the measurements of `dartisan doctor --live` (event loop lag,
+  /// and publishing this isolate's report) when `DOCTOR_LIVE_TOKEN` is set;
+  /// the server calls it once it listens.
+  @internal
+  void startLiveDoctor() => _liveDoctor?.start();
+
+  /// `GET /_daravel/doctor` (`dartisan doctor --live`, #448): the state of
+  /// this server process for a request from this machine with the token
+  /// ([liveDoctorAccess]); 401 for one from this machine without it.
+  /// Anything else goes on to [next], as for a path nothing serves.
+  Future<Response> _liveDoctorGate(Request request, Next next) async {
+    if (request.path != LiveDoctorConfig.path) {
+      return next(request);
+    }
+    switch (liveDoctorAccess(
+      request,
+      config.section<LiveDoctorConfig>().token!,
+    )) {
+      case LiveDoctorAccess.hidden:
+        return next(request);
+      case LiveDoctorAccess.unauthenticated:
+        return Response.json(const <String, Object?>{
+          'message': 'Unauthenticated.',
+        }, status: 401);
+      case LiveDoctorAccess.granted:
+        return request.method == 'GET' || request.method == 'HEAD'
+            ? _liveDiagnosis(request)
+            : next(request);
+    }
+  }
+
+  /// The maximum of `?queues=` names sized.
+  static const int _liveQueueLimit = 20;
+
+  Future<Response> _liveDiagnosis(Request request) async {
+    final doctor = _liveDoctor!;
+    const limit = Duration(seconds: 5);
+    // Awaited here rather than through catchError: the work's own type
+    // may not admit what [failed] gives (`render()` is a Future<String>,
+    // its failure null), and catchError would throw on that.
+    Future<T> bounded<T>(
+      Future<T> work,
+      T Function(Object error) failed,
+    ) async {
+      try {
+        return await work.timeout(limit);
+      } on Object catch (error) {
+        return failed(error);
+      }
+    }
+
+    String failure(Object error) =>
+        redactUrlInText(error is TimeoutException ? 'timed out' : '$error');
+    final queueNames = (request.uri.queryParameters['queues'] ?? '')
+        .split(',')
+        .map((name) => name.trim())
+        .where((name) => name.isNotEmpty)
+        .take(_liveQueueLimit)
+        .toSet();
+    final (workers, readiness, database, queues, metricsText) = await (
+      bounded<LiveReports>(
+        doctor.reports(),
+        (error) => (workers: <String, Object?>{}, collected: false),
+      ),
+      bounded<Map<String, Object?>>(
+        _readiness().then((result) => _redactedReadiness(result.body)),
+        (error) => <String, Object?>{'error': failure(error)},
+      ),
+      bounded(
+        _livePool(),
+        (error) => <String, Object?>{'error': failure(error)},
+      ),
+      bounded(
+        _liveQueues(queueNames),
+        (error) => <String, Object?>{'error': failure(error)},
+      ),
+      bounded<String?>(container.make<AppMetrics>().render(), (error) => null),
+    ).wait;
+    final appConfig = config.section<AppConfig>();
+    final configured = env.maybeString('APP_ISOLATES');
+    // The HTTP isolates of this process, each of which reports: a number,
+    // or what `auto` chose (handed to the isolates as a number).
+    final expected = int.tryParse(configured ?? '1') ?? _serverSizing?.isolates;
+    final remote = container.make<CoordinatorChannel>();
+    final metricsEnabled = config.section<MetricsConfig>().enabled;
+    return Response.json(
+      <String, Object?>{
+        'doctor': 1,
+        'answered_by': doctor.name,
+        'environment': appConfig.env,
+        'draining': _draining,
+        'process': <String, Object?>{
+          'pid': pid,
+          'rss_bytes': ProcessInfo.currentRss,
+          'max_rss_bytes': ProcessInfo.maxRss,
+          'memory_limit_bytes': ?usableMemory,
+          'processors': usableProcessors,
+        },
+        'isolates': <String, Object?>{
+          'configured': configured ?? '1',
+          'expected': ?expected,
+          // False when the coordinator did not answer: only the isolate
+          // that answers is in workers.
+          'collected': workers.collected,
+          'workers': workers.workers,
+        },
+        'readiness': readiness,
+        'database': database,
+        'queues': queues,
+        'metrics_enabled': metricsEnabled,
+        // `process` when the numbers are every isolate's; `worker` when
+        // they are only the answering isolate's: with METRICS_ENABLED
+        // off the other isolates never publish theirs.
+        'metrics_scope': metricsEnabled || !remote.isRemote
+            ? 'process'
+            : 'worker',
+        'metrics': metricsText,
+      },
+      headers: const <String, String>{'cache-control': 'no-store'},
+    );
+  }
+
+  /// [body] of the readiness checks with the address or DSN an error
+  /// quotes redacted, as the warning about it is logged.
+  static Map<String, Object?> _redactedReadiness(
+    Map<String, Object?> body,
+  ) => <String, Object?>{
+    ...body,
+    'checks': <String, Object?>{
+      for (final MapEntry(:key, :value)
+          in ((body['checks'] as Map<String, Object?>?) ?? const {}).entries)
+        key: switch (value) {
+          {'error': final String error} => <String, Object?>{
+            ...value as Map<String, Object?>,
+            'error': redactUrlInText(error),
+          },
+          _ => value,
+        },
+    },
+  };
+
+  /// The default database connection: its pool, the time a `SELECT 1`
+  /// waited for a pooled connection and the time it took.
+  Future<Map<String, Object?>> _livePool() async {
+    final db = config.section<DatabaseConfig>();
+    final name = db.defaultConnection;
+    final connection = db.connections[name];
+    final probe = PoolWaitProbe();
+    final clock = Stopwatch()..start();
+    Object? error;
+    try {
+      await probe.run(
+        () => container.make<DatabaseManager>().select(
+          'SELECT 1',
+          const <Object?>[],
+          name,
+        ),
+      );
+    } on Object catch (caught) {
+      error = caught;
+    }
+    clock.stop();
+    int? pool;
+    try {
+      pool = DatabaseConfig.poolSizeOption(
+        connection?.options['pool'],
+        connection: name,
+      );
+    } on ConfigException {
+      pool = null;
+    }
+    return <String, Object?>{
+      'connection': name,
+      'driver': ?connection?.driver,
+      'pool_size': ?pool,
+      'select_ms': clock.elapsedMicroseconds / 1000,
+      if (probe.measured) 'pool_wait_ms': probe.waited.inMicroseconds / 1000,
+      if (error != null) 'error': redactUrlInText('$error'.split('\n').first),
+    };
+  }
+
+  /// The size of the default queue and of [names] on the default queue
+  /// connection.
+  Future<Map<String, Object?>> _liveQueues(Set<String> names) async {
+    final queue = config.section<QueueConfig>();
+    final driver = container.make<QueueManager>().connection();
+    final sizes = <String, Object?>{};
+    for (final name in {queue.defaultQueue, ...names}) {
+      try {
+        sizes[name] = await driver.size(name);
+      } on Object catch (error) {
+        sizes[name] = <String, Object?>{
+          'error': redactUrlInText('$error'.split('\n').first),
+        };
+      }
+    }
+    return <String, Object?>{
+      'connection': queue.defaultConnection,
+      'sizes': sizes,
+    };
+  }
+
   Future<Object?> _metrics(Request request) async {
     final token = config.section<MetricsConfig>().token;
     if (token != null) {
@@ -2203,7 +2459,8 @@ final class Application {
         .._ensureProcessesShareState(processCount)
         // Replicas of this supervisor, too: the file store, which its
         // processes share, is not shared with them.
-        .._ensureClusterSharesState();
+        .._ensureClusterSharesState()
+        .._warnOfLocalDisks();
       final logger = probe.logger;
       await probe.shutdown();
       return await ProcessSupervisor(
@@ -2222,7 +2479,9 @@ final class Application {
     }
     if (!child) {
       // A child of APP_PROCESSES leaves it to its parent, which checked.
-      probe._ensureClusterSharesState();
+      probe
+        .._ensureClusterSharesState()
+        .._warnOfLocalDisks();
     }
     final options = ServeOptions.fromEnv(
       probe.env,
@@ -2852,6 +3111,87 @@ final class Application {
     );
   }
 
+  /// The disks of [ApplicationBuilder.withSharedDisk] that keep their files
+  /// on one machine (a `LocalDisk`, or the `MemoryDisk` of
+  /// `Storage.fake()`) where several instances may serve (#735), as
+  /// `SETTING=disk` with what to do. With `APP_CLUSTERED=true` in every
+  /// environment; unset, in production, as the warning of the stores; with
+  /// `APP_CLUSTERED=false`, a value that is not a boolean (which serving
+  /// refuses) or `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, never. A disk
+  /// named in `FILESYSTEM_SHARED_DISKS` (a volume every instance mounts),
+  /// one not defined and one this cannot place (object storage, a disk of
+  /// your own) are left out. `APP_PROCESSES` alone counts for nothing: its
+  /// processes share the machine, and its disks. Advice, not a refusal: a
+  /// server logs each as a warning when it starts, and `dartisan doctor`
+  /// notes it.
+  List<({String setting, String advice})> localDisksAcrossInstances() {
+    final raw = env.maybeString('APP_CLUSTERED')?.trim() ?? '';
+    final bool? clustered;
+    try {
+      clustered = raw.isEmpty ? null : env.boolean('APP_CLUSTERED');
+    } on EnvException {
+      return const [];
+    }
+    if (clustered == false ||
+        (clustered == null && !config.section<AppConfig>().isProduction) ||
+        _allowsUnsharedState(strict: false)) {
+      return const [];
+    }
+    final storage = container.make<StorageManager>();
+    final shared = config.section<StorageConfig>().sharedDisks;
+    final named = <String>{};
+    final kept = <({String setting, String advice})>[];
+    for (final use in _builder._sharedDisks) {
+      // Advice only: a setting or a disk that cannot be read or built is
+      // for its own check, or its first use, to report, not for this to
+      // stop a server over.
+      final String name;
+      try {
+        name = use.disk(config);
+      } on Object {
+        continue;
+      }
+      if (shared.contains(name) || !named.add('${use.setting}=$name')) {
+        continue;
+      }
+      final Disk disk;
+      try {
+        disk = storage.disk(name);
+      } on Object {
+        continue;
+      }
+      if (disk is! LocalDisk && disk is! MemoryDisk) {
+        continue;
+      }
+      final setting = '${use.setting}=$name';
+      kept.add((
+        setting: setting,
+        advice: clustered == true
+            ? 'APP_CLUSTERED=true with $setting, a disk on this machine: '
+                  '${use.holds} written by one instance are not on the others '
+                  '(a link another instance serves answers 404, and the files '
+                  'go with the instance). Use a disk every instance shares '
+                  '(s3), or name it in FILESYSTEM_SHARED_DISKS if its '
+                  'directory is a volume they all mount.'
+            : 'APP_ENV=production with $setting, a disk on this machine: if '
+                  'this app runs as several replicas, ${use.holds} written by '
+                  'one are not on the others. Use a disk they share (s3) and '
+                  'set APP_CLUSTERED=true, name it in FILESYSTEM_SHARED_DISKS '
+                  'if they all mount its directory, or set '
+                  'APP_CLUSTERED=false if it is a single instance.',
+      ));
+    }
+    return kept;
+  }
+
+  /// Logs [localDisksAcrossInstances] as warnings: once per server, where
+  /// [_ensureClusterSharesState] runs.
+  void _warnOfLocalDisks() {
+    for (final kept in localDisksAcrossInstances()) {
+      logger.warning(kept.advice);
+    }
+  }
+
   /// `APP_PROCESSES_ALLOW_UNSHARED_STATE`. Not [strict], a value that is
   /// not a boolean reads as unset: only the warning reads it then, where
   /// 1.28 read nothing, so it must not stop a server that started there.
@@ -2988,6 +3328,7 @@ final class Application {
   Future<void> _closeResources() async {
     _metricsTimer?.cancel();
     _metricsTimer = null;
+    _liveDoctor?.stop();
     // A worker's last bulk calls (its final reports, records, metrics)
     // reach the coordinator before it says it exited (K1b), bounded; first,
     // while the channel's timeout sweep (a detached task) still runs.
@@ -3012,9 +3353,7 @@ final class Application {
     if (db != null) {
       await db.closeAll();
     }
-    if (Container.rootOrNull == container) {
-      Container.setRoot(null);
-    }
+    Container.removeRoot(container);
     if (_hasLogger) {
       await logger.close();
     }
@@ -3063,6 +3402,14 @@ final class ApplicationBuilder {
   final List<Migration> _migrations = <Migration>[];
   final Map<String, DatabaseDriverFactory> _databaseDrivers = {};
   final Map<String, CacheStore Function(Container c)> _cacheStores = {};
+  final List<
+    ({
+      String setting,
+      String Function(ConfigRepository config) disk,
+      String holds,
+    })
+  >
+  _sharedDisks = [];
   final Map<String, QueueDriver Function(Container c)> _queueDrivers = {};
   final Map<
     String,
@@ -3514,6 +3861,32 @@ final class ApplicationBuilder {
     CacheStore Function(Container c) factory,
   ) {
     _cacheStores[name] = factory;
+    return this;
+  }
+
+  /// Declares that the disk [setting] names (as [disk] reads it from the
+  /// configuration) [holds] files that every instance of a clustered
+  /// application must see: media files, exports a link serves later,
+  /// uploads. A server warns, and `dartisan doctor` notes, when that disk
+  /// keeps its files on one machine
+  /// ([Application.localDisksAcrossInstances], #735). The default disk is
+  /// not counted on its own, since every project starts with
+  /// `FILESYSTEM_DISK=local`; an application that keeps such files there
+  /// declares it:
+  ///
+  /// ```dart
+  /// .withSharedDisk(
+  ///   'FILESYSTEM_DISK',
+  ///   (config) => config.section<StorageConfig>().defaultDisk,
+  ///   holds: 'uploads',
+  /// )
+  /// ```
+  ApplicationBuilder withSharedDisk(
+    String setting,
+    String Function(ConfigRepository config) disk, {
+    required String holds,
+  }) {
+    _sharedDisks.add((setting: setting, disk: disk, holds: holds));
     return this;
   }
 

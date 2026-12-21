@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'container.dart';
 
 /// Base class for every exception raised by the framework itself.
@@ -10,6 +13,39 @@ abstract class DaravelException implements Exception {
 
   @override
   String toString() => '$runtimeType: $message';
+}
+
+/// The text `dartisan` writes to stderr, before it exits with code 1, for
+/// [error] that a command threw: `Error: ` and one line for a framework
+/// error (a [DaravelException]: configuration, a refused command), a
+/// [StateError], an [ArgumentError] or a [TimeoutException], followed by
+/// [stackTrace] when [args] hold `--verbose` or `DARAVEL_DEBUG` is `true`
+/// (in any case) in [environment] (default: the process's own). Null means
+/// the error is not reported this way: it keeps its stack trace and the
+/// VM's exit code. `DartisanRunner.execute` and the `dartisan` of
+/// `daravel_test` use it, so a test sees what the terminal shows.
+String? commandFailureReport(
+  Object error,
+  StackTrace stackTrace,
+  List<String> args, {
+  Map<String, String>? environment,
+}) {
+  final message = switch (error) {
+    DaravelException(:final message) => message,
+    TimeoutException(:final message) => message ?? '$error',
+    StateError() ||
+    ArgumentError() => '$error'.replaceFirst(RegExp(r'^\w+: '), ''),
+    _ => null,
+  };
+  if (message == null) {
+    return null;
+  }
+  final verbose =
+      args.contains('--verbose') ||
+      ((environment ?? Platform.environment)['DARAVEL_DEBUG'] ?? '')
+              .toLowerCase() ==
+          'true';
+  return verbose ? 'Error: $message\n$stackTrace' : 'Error: $message';
 }
 
 /// Thrown when [Container.make] cannot find a binding for the requested type.

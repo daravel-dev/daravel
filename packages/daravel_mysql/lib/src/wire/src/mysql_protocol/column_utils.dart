@@ -20,6 +20,15 @@ bool _isBlobFamily(MySQLColumnType type) {
       type.intVal == MySQLColumnType.blobType.intVal;
 }
 
+/// CHAR and VARCHAR, and BINARY and VARBINARY, which are the same types in
+/// the binary character set (STRING, VAR_STRING, and VARCHAR, which servers
+/// do not send in result sets but the protocol names).
+bool _isStringFamily(MySQLColumnType type) {
+  return type.intVal == MySQLColumnType.stringType.intVal ||
+      type.intVal == MySQLColumnType.varStringType.intVal ||
+      type.intVal == MySQLColumnType.varCharType.intVal;
+}
+
 bool _isAlwaysBinary(MySQLColumnType type) {
   return type.intVal == MySQLColumnType.geometryType.intVal ||
       type.intVal == MySQLColumnType.bitType.intVal;
@@ -31,19 +40,23 @@ bool columnShouldBeBinary(MySQLColumnDefinitionPacket colDef) {
     return true;
   }
 
-  if (!_isBlobFamily(colDef.type)) {
+  if (!_isBlobFamily(colDef.type) && !_isStringFamily(colDef.type)) {
     return false;
   }
 
-  // Only the `binary` character set (63) means bytes. BINARY_FLAG is also set
-  // for every `_bin` collation (utf8mb4_bin, MariaDB's JSON), which made those
-  // TEXT columns come back as Uint8List instead of String.
+  // Only the `binary` character set (63) means bytes: BLOB, and BINARY(n) and
+  // VARBINARY(n), which the server sends as STRING and VAR_STRING (#522).
+  // BINARY_FLAG is also set for every `_bin` collation (utf8mb4_bin,
+  // MariaDB's JSON), which made those TEXT columns come back as Uint8List
+  // instead of String. Numbers, dates and MySQL's JSON are sent in the binary
+  // character set too, but are not of these types.
   return colDef.charset == mysqlBinaryCollationId;
 }
 
-/// Returns true when a blob-typed column actually carries textual data.
+/// Returns true when a blob- or string-typed column carries textual data.
 bool columnShouldBeTextual(MySQLColumnDefinitionPacket colDef) {
-  return _isBlobFamily(colDef.type) && !columnShouldBeBinary(colDef);
+  return (_isBlobFamily(colDef.type) || _isStringFamily(colDef.type)) &&
+      !columnShouldBeBinary(colDef);
 }
 
 /// Parses a DATE, DATETIME or TIMESTAMP value as the server sends it

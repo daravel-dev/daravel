@@ -31,8 +31,9 @@ plugins:
       string_column_name: true
 ```
 
-`string_column_name` reads only the models a file refers to, from
-`lib/app/models` of the file's package. It reads them as the editor holds
+`string_column_name` reads only the models a file refers to, from the
+`models` folders under `lib/app` of the file's package (`lib/app/models`,
+its subfolders, a module's `lib/app/billing/models`). It reads them as the editor holds
 them, unsaved changes included, and reads a model again only when it
 changes. A model the file does not import is not resolved, so the editor
 does not report it; `dartisan lint` still does.

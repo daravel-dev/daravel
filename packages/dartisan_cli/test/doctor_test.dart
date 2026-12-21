@@ -842,6 +842,67 @@ Future<void> main() async {
     );
   });
 
+  group('a disk on this machine (#735)', () {
+    Future<List<DoctorCheck>> diagnoseMedia(
+      Map<String, String> env, {
+      bool production = false,
+    }) => inProject(
+      () => DoctorCommand(
+        () => Application.configure(basePath: root.path)
+            .withEnv({
+              'APP_ENV': production ? 'production' : 'local',
+              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_PORT': '0',
+              'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+              ...env,
+            })
+            .withSharedDisk(
+              'MEDIA_DISK',
+              (config) => 'public',
+              holds: 'media files',
+            )
+            .create(),
+      ).diagnose(production: production),
+    );
+    List<String> diskChecks(List<DoctorCheck> checks) => [
+      for (final c in checks)
+        if (c.title.startsWith('MEDIA_DISK')) '${c.status.name}: ${c.title}',
+    ];
+
+    test('APP_CLUSTERED=true, or production with it unset, notes it as the '
+        'server warns, and --production does not fail on it', () async {
+      for (final (env, production) in [
+        ({'APP_CLUSTERED': 'true'}, false),
+        ({'APP_CLUSTERED': 'true'}, true),
+        (<String, String>{}, true),
+      ]) {
+        final checks = await diagnoseMedia(env, production: production);
+        expect(diskChecks(checks), [
+          'notice: MEDIA_DISK=public keeps its files on this machine',
+        ], reason: '$env $production');
+        expect(
+          checks.singleWhere((c) => c.title.startsWith('MEDIA_DISK')).detail,
+          contains('FILESYSTEM_SHARED_DISKS'),
+        );
+      }
+    });
+
+    test('a shared disk, APP_CLUSTERED=false or another environment says '
+        'nothing', () async {
+      for (final (env, production) in [
+        ({'APP_CLUSTERED': 'true', 'FILESYSTEM_SHARED_DISKS': 'public'}, false),
+        ({'APP_CLUSTERED': 'false'}, true),
+        (<String, String>{}, false),
+      ]) {
+        expect(
+          diskChecks(await diagnoseMedia(env, production: production)),
+          isEmpty,
+          reason: '$env $production',
+        );
+      }
+    });
+  });
+
   group('APP_CLUSTERED (#734)', () {
     const shared = {
       'CACHE_STORE': 'database',
@@ -1421,6 +1482,94 @@ Future<void> main() async {
       CheckStatus.notice,
     );
     expect(idleTransactionTimeoutCheck(of('sqlite', '15')), isNull);
+  });
+
+  group('the MCP server in .mcp.json', () {
+    void mcpJson(Object? daravel) => File(p.join(root.path, '.mcp.json'))
+        .writeAsStringSync(
+          jsonEncode({
+            'mcpServers': {
+              'other': {'command': 'powershell'},
+              'daravel': ?daravel,
+            },
+          }),
+        );
+
+    test('nothing to say without one, or with what mcp:install writes', () {
+      expect(mcpConfigCheck(root.path), isNull, reason: 'no .mcp.json');
+      mcpJson(null);
+      expect(mcpConfigCheck(root.path), isNull, reason: 'no daravel server');
+      installMcp(root.path);
+      expect(mcpConfigCheck(root.path), isNull);
+      mcpJson(mcpDdevServerEntry);
+      expect(mcpConfigCheck(root.path), isNull, reason: 'DDEV');
+    });
+
+    test('a shell of one operating system', () {
+      for (final shell in [
+        'powershell',
+        'pwsh',
+        r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe',
+        'cmd.exe',
+        'bash',
+        '/bin/sh',
+        'zsh',
+      ]) {
+        mcpJson({
+          'command': shell,
+          'args': ['-File', 'scripts/mcp-serve.ps1'],
+        });
+        final check = mcpConfigCheck(root.path);
+        expect(check?.status, CheckStatus.warning, reason: shell);
+        expect(check?.title, contains('one operating system'));
+        expect(check?.detail, contains('dartisan mcp:install --force'));
+        expect(check?.detail, contains('dart tool/dartisan_mcp.dart'));
+      }
+    });
+
+    test('dart run, which compiles on every start', () {
+      mcpJson(mcpDartRunServerEntry);
+      final check = mcpConfigCheck(root.path);
+      expect(check?.status, CheckStatus.warning);
+      expect(check?.title, contains('dart run'));
+      expect(check?.detail, contains('dartisan mcp:install'));
+      // dart.exe too, and with its arguments in another form.
+      mcpJson({
+        'command': 'dart.exe',
+        'args': ['run', 'bin/dartisan.dart', 'mcp:serve', '--allow-write'],
+      });
+      expect(mcpConfigCheck(root.path)?.title, contains('dart run'));
+    });
+
+    test('a script the project does not have', () {
+      mcpJson(mcpServerEntry);
+      final check = mcpConfigCheck(root.path);
+      expect(check?.status, CheckStatus.warning);
+      expect(check?.title, contains('tool/dartisan_mcp.dart'));
+      expect(check?.detail, contains('dartisan mcp:install'));
+    });
+
+    test('a file that is not JSON', () {
+      File(p.join(root.path, '.mcp.json')).writeAsStringSync('{ not json');
+      expect(mcpConfigCheck(root.path)?.status, CheckStatus.warning);
+    });
+
+    test('doctor runs it, but not for --production', () async {
+      mcpJson({
+        'command': 'powershell',
+        'args': ['-File', 'scripts/mcp-serve.ps1'],
+      });
+      bool warns(List<DoctorCheck> checks) => checks.any(
+        (c) =>
+            c.status == CheckStatus.warning &&
+            c.title.contains('one operating system'),
+      );
+      expect(warns(await diagnose({})), isTrue);
+      final production = await inProject(
+        () => DoctorCommand(appWith({})).diagnose(production: true),
+      );
+      expect(warns(production), isFalse);
+    });
   });
 
   test("package_config.json resolved on another system", () {
