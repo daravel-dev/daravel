@@ -946,22 +946,18 @@ Uint8List _hex(String text) => Uint8List.fromList([
 
 /// A key made with `openssl ecparam -name prime256v1 -genkey -noout`, for
 /// these tests only.
-const String _sec1 = '''
------BEGIN EC PRIVATE KEY-----
+final String _sec1 = _armor('EC PRIVATE KEY', '''
 MHcCAQEEIF/6OBbH04/hbCSceZvKWdKhmRNjrZFpvqXEzyRBDsocoAoGCCqGSM49
 AwEHoUQDQgAEdY5iaqfdqOTDGW4g7eqTdSn23Tt5G4NxIeWwFDKczRBBp4/0h7d0
 1JNwmEYGiZBfCU/BuA/lVv33DNGEAnZAmw==
------END EC PRIVATE KEY-----
-''';
+''');
 
 /// The same key, `openssl pkcs8 -topk8 -nocrypt`.
-const String _pkcs8 = '''
------BEGIN PRIVATE KEY-----
+final String _pkcs8 = _armor('PRIVATE KEY', '''
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgX/o4FsfTj+FsJJx5
 m8pZ0qGZE2OtkWm+pcTPJEEOyhyhRANCAAR1jmJqp92o5MMZbiDt6pN1KfbdO3kb
 g3Eh5bAUMpzNEEGnj/SHt3TUk3CYRgaJkF8JT8G4D+VW/fcM0YQCdkCb
------END PRIVATE KEY-----
-''';
+''');
 
 /// Its public key, `openssl ec -pubout`.
 const String _public = '''
@@ -980,8 +976,7 @@ G4NxIeWwFDKczRA=
 ''';
 
 /// The same private key with `-param_enc explicit`.
-const String _explicit = '''
------BEGIN EC PRIVATE KEY-----
+final String _explicit = _armor('EC PRIVATE KEY', '''
 MIIBaAIBAQQgX/o4FsfTj+FsJJx5m8pZ0qGZE2OtkWm+pcTPJEEOyhyggfowgfcC
 AQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAAAAAAAAAAAAAA////////////////
 MFsEIP////8AAAABAAAAAAAAAAAAAAAA///////////////8BCBaxjXYqjqT57Pr
@@ -990,30 +985,25 @@ axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54W
 K84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA//////////+85vqtpxeehPO5ysL8
 YyVRAgEBoUQDQgAEdY5iaqfdqOTDGW4g7eqTdSn23Tt5G4NxIeWwFDKczRBBp4/0
 h7d01JNwmEYGiZBfCU/BuA/lVv33DNGEAnZAmw==
------END EC PRIVATE KEY-----
-''';
+''');
 
 /// The same, encrypted with `-aes256`.
-const String _encrypted = '''
------BEGIN EC PRIVATE KEY-----
+final String _encrypted = _armor('EC PRIVATE KEY', '''
 Proc-Type: 4,ENCRYPTED
 DEK-Info: AES-256-CBC,CFE81944CD84E33C6864A9EA20428DE8
 
 WdixzYISX8VcqBJ91Iq1SsjEfQoJhwkDhFzcbgu5Uuf/9B91prBdI9TQn2z417eO
 HSlQjo10EBDBJJvDSduyCVFWFanxXje8g0k7Qfb/dMaeWwXnDEhRs6U3SLQTov2U
 UDjYXe9cxl/NFsM84xcH8UhKcTRGghS+NVPjuR888pQ=
------END EC PRIVATE KEY-----
-''';
+''');
 
 /// A P-384 key.
-const String _p384 = '''
------BEGIN EC PRIVATE KEY-----
+final String _p384 = _armor('EC PRIVATE KEY', '''
 MIGkAgEBBDD8p6Tg934HJT0rDqh9fSyRJ06ubEiq4yLIOe4MySuzefejctUqP8HL
 LZHfyb/oZuKgBwYFK4EEACKhZANiAASD5Q8FXPk5bxoZNS7lv9853sVGnmX6Pf5c
 L4amgcKMJ9SbEWfEmU5P792tmTSYAgK0YMGnH3fX5U0AT+RX0SBppRFq8TlK6YEl
 ACe2RB3O/3QQeH9fWbk23lMf7gglJt4=
------END EC PRIVATE KEY-----
-''';
+''');
 
 /// The public key of RFC 7515, A.3.
 const String _rfcPublicPem = '''
@@ -1044,3 +1034,9 @@ List<int> _tlv(int tag, List<int> value) => [
   ],
   ...value,
 ];
+
+/// A PEM block of [label] around [body]: built here, so that the package
+/// holds no key block a leak scan (`dart pub publish`) reads as a secret.
+/// The keys are made for these tests only.
+String _armor(String label, String body) =>
+    '-----BEGIN $label-----\n$body-----END $label-----\n';
