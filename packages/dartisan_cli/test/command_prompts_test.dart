@@ -289,6 +289,29 @@ void main() {
       },
     );
 
+    test(
+      'a booted application has a shutdown scope: the work tracked ends '
+      'before the command returns, and the application keeps running',
+      () async {
+        final app = build();
+        await app.boot();
+        addTearDown(app.shutdown);
+        await app.run(() => DB.statement('CREATE TABLE notes (text TEXT)'));
+        final command = _Asking(
+          () => app,
+          (c) => c.withApp((app) async {
+            app.shutdownScope.track(
+              Future<void>.delayed(const Duration(milliseconds: 50))
+                  .then((_) => DB.table('notes').insert({'text': 'tracked'})),
+            );
+            return 0;
+          }),
+        );
+        expect(await (command.body(command)! as Future<int>), 0);
+        expect(await app.run(() => DB.table('notes').count()), 1);
+      },
+    );
+
     test('withAppForInspection keeps a booted application running', () async {
       final app = build();
       await app.boot();

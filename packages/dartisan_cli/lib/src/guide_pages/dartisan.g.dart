@@ -407,4 +407,49 @@ too, as Laravel does), and without a default the end
 of input is an error. A plain `Command<int>` gets them with `with
 ConsolePrompts`. A test answers them with `expectsQuestion` and its
 siblings ([Testing](testing.md#commands)).
+
+### Stopping cleanly
+
+A command that runs background work (a periodic sync, parallel workers,
+requests that go on after the code that started them) registers it with
+`app.shutdownScope`, so that the work ends before the application closes
+its Redis, database and broadcasting connections. With
+`trapStopSignals: true`, `SIGTERM` (sent by systemd, Docker and Kubernetes)
+and `SIGINT` (Ctrl+C) stop the scope instead of ending the process, as
+Laravel's `$this->trap()` does:
+
+```dart
+@override
+Future<int> run() => withApp((app) async {
+  final scope = app.shutdownScope;
+  scope.periodic(const Duration(seconds: 5), syncPrices);
+  scope.track(warmCache().timeout(const Duration(seconds: 10)));
+  await scope.stopped; // SIGTERM or SIGINT
+  return 0;
+}, trapStopSignals: true);
+```
+
+- `track(future)` lets that future finish first. Its error is logged and
+  goes no further.
+- `periodic(period, task)` runs `task` every `period`, one run at a time,
+  until the scope stops. The run going at that moment finishes.
+- `stopping` and `stopped` tell a loop to start no more work. `stop()`
+  stops the scope from the command's own code.
+
+When the command returns, or once a stop signal comes, the command and the
+work it tracked have `SHUTDOWN_TIMEOUT` (30s by default) to end. Then the
+application shuts down. Work still running at that point is abandoned and
+logged as a warning, along with the command's own error if it threw, and
+the command exits with 1. A later release may give a forced drain a code of
+its own, shared with the server's. A command with `trapStopSignals` then
+ends its process, since abandoned work can hold a timer or a socket that
+would keep it alive. It does not when the scheduler runs it in its own
+process (`schedule.command`, `DartisanRunner.runNamed`): there it returns 1.
+A second signal abandons the work at once. Set `SHUTDOWN_TIMEOUT` below the
+stop timeout of your service manager: Docker waits 10s by default,
+Kubernetes 30s and systemd 90s.
+
+A command that tracks nothing and does not trap the signals runs as before:
+it does not read `SHUTDOWN_TIMEOUT`, and the signals end the process at
+once.
 ''';
