@@ -108,7 +108,7 @@ sebelum pindah ke versi minor baru.
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | Paket client Dart/Flutter bertipe dari route, dengan rule validasi milik server ([Client Flutter](flutter-client.md)) |
 
 ## Database
-<!-- sha256:9f4c01a3cf78 -->
+<!-- sha256:f3e45e2e33b2 -->
 
 | Command | Fungsinya |
 | :-- | :-- |
@@ -120,6 +120,7 @@ sebelum pindah ke versi minor baru.
 | `db:install <driver> [--no-get]` | Menambahkan paket driver (`sqlite`, `pgsql`, `mysql`, `mariadb`) dan mendaftarkannya ([Database](database.md#driver-dan-koneksi)) |
 | `redis:install [--docker] [--server=valkey\|redis] [--no-get]` | Menambahkan daravel_redis, mendaftarkan `.withRedis()` beserta command-nya, mendokumentasikan key `.env`-nya, dan dengan `--docker` sebuah service Valkey ([Redis](redis.md)) |
 | `db:transfer --from --to [--dry-run] [--truncate] [--tables] [--no-migrate]` | Menyalin data ke database lain, setelah lebih dulu memigrasinya ([Database](database.md#menyalin-data-antar-database)) |
+| `schema:diff [--connection] [--scratch] [--tables] [--force]` | Membandingkan skema yang dibangun migrasi dengan sebuah database; keluar dengan kode 1 bila ada perbedaan, 2 bila tidak bisa berjalan ([Database](database.md#membandingkan-migrasi-dengan-database)) |
 | `db:backup [--output] [--keep=N]` | Backup database SQLite saat server berjalan ke `storage/backups` (lihat [Deployment](deployment.md#backup)) |
 | `tinker "<expression>"` | Mengevaluasi ekspresi Dart di aplikasi yang sudah di-boot |
 | `model:sync [Model...] [--typed-ids] [--check] [--boot] [--reset-regions]` | Membangkitkan ulang accessor bertipe sebuah model dari tabelnya, dan mengisi region `<dartisan:statics>` yang kosong, tanpa mengompilasi aplikasi (`--boot`: lewat aplikasi); `--typed-ids` mengikutsertakan model yang disinkronkan ke ID bertipe, dipertahankan run berikutnya, dan memberi tipe foreign key ke model itu ([Database](database.md#id-bertipe-opt-in)) |
@@ -174,7 +175,7 @@ meng-import model dengan `import '{{ modelImport }}';`; stub dengan
 milik sebuah modul.
 
 ## Agen AI coding (MCP)
-<!-- sha256:afc268d1b426 -->
+<!-- sha256:ce19f77746fb -->
 
 `dartisan mcp:serve` adalah server [Model Context
 Protocol](https://modelcontextprotocol.io) lewat stdio, padanan Laravel
@@ -231,7 +232,7 @@ command dengan `mcp:serve --allow-write --allow-command=<nama>` (ulangi
 untuk command lain) di `.mcp.json`. Command yang berjalan lama (`serve`,
 `mcp:serve`, `tinker`, `queue:work`, `schedule:work`) tidak bisa dibuka.
 Dengan `APP_ENV=production`, command yang mengubah data atau deployment juga
-tidak bisa dibuka (`db:restore`, `db:transfer`, `db:replicate`,
+tidak bisa dibuka (`db:restore`, `db:transfer`, `db:replicate`, `schema:diff`,
 `queue:flush`, `queue:prune-batches`, `queue:prune-failed`, `queue:clear`,
 `key:generate`, `env:decrypt`, `env:encrypt`, `down`, `up`, dan daftar di
 luar production). Deskripsi tool
