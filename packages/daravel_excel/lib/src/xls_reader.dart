@@ -128,6 +128,16 @@ final class XlsReader {
       switch (record.type) {
         case _eof:
           final ends = _sheetEnds(positions, record.end, stream.length);
+          // A dialog sheet is listed as a worksheet (kind 0): its WSBOOL
+          // tells them apart. Its offset still bounds the sheets around it.
+          sheets.removeWhere((sheet) {
+            final start = starts[sheet]!;
+            if (!_isDialog(records, start, ends[start]!)) {
+              return false;
+            }
+            starts.remove(sheet);
+            return true;
+          });
           final offsets = Map<SheetInfo, (int, int)>.identity()
             ..addAll({
               for (final MapEntry(key: sheet, value: start) in starts.entries)
@@ -164,7 +174,13 @@ final class XlsReader {
           shared = _sharedStrings(records, record);
         case _dateMode:
           _need(record, 2);
-          date1904 = records.uint16(record.start) == 1;
+          final mode = records.uint16(record.start);
+          if (mode > 1) {
+            throw XlsFormatException(
+              'A DATEMODE record says $mode: it is 0 (1900) or 1 (1904).',
+            );
+          }
+          date1904 = mode == 1;
       }
       at = records.endWithContinues(record);
     }
@@ -206,15 +222,19 @@ final class XlsReader {
       return <Object?>[];
     });
 
-    void put(int row, int column, Object? value) {
-      // Checked before the row grows: a column of 65,535 would make a row
-      // of as many cells.
+    void checkColumn(int column) {
       if (column >= _maxColumns) {
         throw XlsFormatException(
           'A cell is in column ${column + 1}, past the $_maxColumns columns '
           'of a BIFF8 sheet.',
         );
       }
+    }
+
+    void put(int row, int column, Object? value) {
+      // Checked before the row grows: a column of 65,535 would make a row
+      // of as many cells.
+      checkColumn(column);
       final cells = rowOf(row);
       if (value == null) {
         return;
@@ -266,7 +286,19 @@ final class XlsReader {
       }
       switch (record.type) {
         case _row:
-          _need(record, 2);
+          // The row, its first column and one past its last (equal for a
+          // row of no cells), and ten bytes of its height and format.
+          _need(record, 16);
+          final first = records.uint16(start + 2);
+          final pastLast = records.uint16(start + 4);
+          if (first >= _maxColumns ||
+              pastLast > _maxColumns ||
+              first > pastLast) {
+            throw XlsFormatException(
+              'A ROW record spans columns $first to $pastLast, not within '
+              'the $_maxColumns columns of a BIFF8 sheet.',
+            );
+          }
           rowOf(records.uint16(start));
         case _number:
           _need(record, 14);
@@ -288,7 +320,8 @@ final class XlsReader {
           final row = records.uint16(start);
           final first = records.uint16(start + 2);
           final count = (record.length - 6) ~/ 6;
-          if (count == 0 ||
+          // Two cells at least: one is an RK record.
+          if (count < 2 ||
               (record.length - 6) % 6 != 0 ||
               records.uint16(record.end - 2) != first + count - 1) {
             throw const XlsFormatException(
@@ -334,7 +367,16 @@ final class XlsReader {
             case 0:
               // A text result: the STRING record after it (and after a
               // shared formula or array record of its own) holds it.
-              put(row, column, _formulaString(records, record.end));
+              // Missing, it is damage, not an empty cell: empty text is a
+              // result of its own (3).
+              final text = _formulaString(records, record.end);
+              if (text == null) {
+                throw const XlsFormatException(
+                  'A FORMULA record with a text result has no STRING record '
+                  'after it.',
+                );
+              }
+              put(row, column, text);
             case 1:
               put(row, column, _stream[start + 8] != 0);
             case 2:
@@ -343,8 +385,21 @@ final class XlsReader {
               put(row, column, '');
           }
         case _blank:
+          checkColumn(records.uint16(start + 2));
           rowOf(records.uint16(start));
         case _mulBlank:
+          // The row, the first column, two bytes per cell (a format), the
+          // last column: two cells at least, as for MULRK.
+          final first = records.uint16(start + 2);
+          final last = records.uint16(record.end - 2);
+          if ((record.length - 6) % 2 != 0 ||
+              last != first + (record.length - 6) ~/ 2 - 1 ||
+              last <= first) {
+            throw const XlsFormatException(
+              'A MULBLANK record\'s cells do not match its columns.',
+            );
+          }
+          checkColumn(last);
           rowOf(records.uint16(start));
       }
     }
@@ -408,6 +463,34 @@ final class XlsReader {
       ends[position] = i + 1 < sorted.length ? sorted[i + 1] : end;
     }
     return ends;
+  }
+
+  /// Whether the sheet whose BOF is at [start] (bounded by [end]) is a
+  /// dialog sheet: its WSBOOL record (fDialog), which comes before its
+  /// dimensions and cells, says so. Damage is left to [rows] to report.
+  static bool _isDialog(_Records records, int start, int end) {
+    final bof = records.next(start);
+    if (bof == null || bof.type != _bof || bof.end > end) {
+      return false;
+    }
+    var at = bof.end;
+    while (true) {
+      final record = records.next(at);
+      if (record == null ||
+          record.end > end ||
+          record.type == _eof ||
+          record.type == _bof ||
+          record.type == _dimensions ||
+          record.type == _row ||
+          _cellTypes.contains(record.type)) {
+        return false;
+      }
+      if (record.type == _wsBool) {
+        return record.length >= 2 &&
+            (records.uint16(record.start) & _fDialog) != 0;
+      }
+      at = record.end;
+    }
   }
 
   static void _need(_Record record, int length) {
@@ -504,12 +587,14 @@ const int _eof = 0x000A;
 const int _dateMode = 0x0022;
 const int _filePass = 0x002F;
 const int _continue = 0x003C;
+const int _wsBool = 0x0081;
 const int _boundSheet = 0x0085;
 const int _mulRk = 0x00BD;
 const int _mulBlank = 0x00BE;
 const int _rString = 0x00D6;
 const int _sst = 0x00FC;
 const int _labelSst = 0x00FD;
+const int _dimensions = 0x0200;
 const int _blank = 0x0201;
 const int _number = 0x0203;
 const int _label = 0x0204;
@@ -524,6 +609,9 @@ const int _bof = 0x0809;
 
 /// The columns of a BIFF8 sheet: A to IV.
 const int _maxColumns = 256;
+
+/// WSBOOL's flag of a dialog sheet.
+const int _fDialog = 0x0010;
 
 /// The records whose first six bytes are a row, a column and a format.
 const Set<int> _cellTypes = {

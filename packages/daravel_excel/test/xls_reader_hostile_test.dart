@@ -686,4 +686,92 @@ void _round3() {
       await expectLater(_read(file), _format);
     });
   });
+
+  group('MS-XLS conformance (#719, Codex round 1)', () {
+    test('a dialog sheet (WSBOOL fDialog) is not listed: the worksheet '
+        'after it is the first', () async {
+      final read = await _read(
+        compoundFile({
+          'Workbook': workbookStream([
+            ('Prompt', 0, [record(0x0081, le(0x0010, 2))]),
+            ('Data', 0, [record(0x0081, le(0, 2)), number(0, 0, 42)]),
+          ]),
+        }),
+      );
+      expect(read, {
+        'Data': [
+          [
+            1,
+            [42],
+          ],
+        ],
+      });
+    });
+
+    test('a FORMULA with a text result and no STRING after it', () async {
+      await expectLater(
+        _sheet([formula(0, 0, specialResult(0)), number(0, 1, 1)]),
+        _format,
+      );
+    });
+
+    test('a ROW record of its row number only', () async {
+      await expectLater(_sheet([record(0x0208, le(0, 2))]), _format);
+    });
+
+    test('a ROW record whose columns are out of order or past IV', () async {
+      List<int> row(int first, int pastLast) => [
+        ...le(0, 2),
+        ...le(first, 2),
+        ...le(pastLast, 2),
+        ...List.filled(10, 0),
+      ];
+      await expectLater(_sheet([record(0x0208, row(5, 3))]), _format);
+      await expectLater(_sheet([record(0x0208, row(0, 257))]), _format);
+      await expectLater(_sheet([record(0x0208, row(256, 256))]), _format);
+      expect(await _sheet([record(0x0208, row(0, 256))]), [
+        [1, <Object?>[]],
+      ]);
+    });
+
+    test('a BLANK or MULBLANK past column IV', () async {
+      await expectLater(_sheet([blank(0, 256)]), _format);
+      await expectLater(_sheet([mulBlank(0, 255, 2)]), _format);
+    });
+
+    test('a MULBLANK of one cell, or whose last column is wrong', () async {
+      await expectLater(_sheet([mulBlank(0, 3, 1)]), _format);
+      await expectLater(
+        _sheet([
+          record(0x00BE, [...le(0, 2), ...le(0, 2), 0, 0, 0, 0, ...le(5, 2)]),
+        ]),
+        _format,
+      );
+    });
+
+    test('a DATEMODE other than 0 or 1', () async {
+      await expectLater(
+        _read(
+          compoundFile({
+            'Workbook': workbookStream(
+              [
+                ('S', 0, [number(0, 0, 1)]),
+              ],
+              globals: [record(0x0022, le(2, 2))],
+            ),
+          }),
+        ),
+        _format,
+      );
+    });
+
+    test('a MULRK of one cell', () async {
+      await expectLater(
+        _sheet([
+          mulRk(0, 0, [6 << 2 | 2]),
+        ]),
+        _format,
+      );
+    });
+  });
 }

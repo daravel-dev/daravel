@@ -92,7 +92,7 @@ Uint8List formula(int row, int column, List<int> result) => record(0x0006, [
   ...cell(row, column),
   ...result,
   0, 0, 0, 0, 0, 0, // options, chn
-  ...le(2, 2), 0x1E, 1, 0, // ptgInt 1
+  ...le(3, 2), 0x1E, 1, 0, // ptgInt 1: three bytes
 ]);
 
 /// The special result of a formula: 0 text (a STRING record follows), 1 a
