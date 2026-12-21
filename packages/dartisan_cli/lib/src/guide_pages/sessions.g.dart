@@ -193,6 +193,50 @@ inside 512 levels of your own. PHP itself reads 4096 levels by default
 (`unserialize_max_depth`): a session a Laravel application wrote with 1025
 to 4096 levels is not read here.
 
+### Read-only sessions for polling routes
+
+Every request writes its session back after the response, the last one to
+end winning. A route that polls (htmx, an SSE fallback, a countdown) can
+undo what a form did meanwhile: a poll that loaded the session before a
+logout saves it again under the old id and sets that cookie, and the
+browser is signed in again. Give such a route a read-only session with
+`session.read`:
+
+```dart
+router.get('/status', (request) => {
+  'seen': request.session.get<int>('seen'),
+}).middleware(['session.read']);
+```
+
+It loads the session and the guard as `session` does, and writes nothing: no
+save, no flash ageing, no session, `XSRF-TOKEN` or queued cookie, no
+previous URL and no garbage collection. A route inside the `web` group names
+`session.read` only (the group's session middleware sees it and reads only);
+one outside it names `session.read` in place of `session`. A route under a
+session middleware that runs before routing (a global one) names
+`session.read` too. The alias stands for `ReadOnlySessionMiddleware`, so
+`.withoutMiddleware(['session.read'])` takes it out of a group of polling
+routes and leaves the `web` group's session; the other way round,
+`.withoutMiddleware(['web'])` or `.withoutMiddleware(['session'])` leaves
+`session.read` in place, and the route keeps a read-only session (name
+`encrypt_cookies` with it, as a route outside the group does). A remember
+cookie identifies the user for the request without logging them in to the
+session. A change to a read-only session stays in the request: in debug mode
+(`APP_DEBUG=true`) it throws a `StateError`, so a route is not marked
+read-only by mistake, and otherwise the first one is logged as a warning.
+`request.session.isReadOnly` tells which session a request has.
+
+A poll does not keep the session alive: it refreshes neither the session's
+last activity nor the cookie's lifetime, so a user who only polls is signed
+out `SESSION_LIFETIME` minutes after their last ordinary request. A logout
+does not work on a read-only route: there `guard.logout()` does not log the
+user out, so a logout route must not name `session.read`.
+`guard.login(user)` and `guard.logout()` are changes there like any other:
+refused in debug mode, and otherwise they hold for the request only, leaving
+the session, the remember cookie and the user's remember token in the
+database as they are. A failed validation answers `422` there instead of
+going back with the errors flashed, since nothing is flashed.
+
 ## Cookies
 
 `EncryptCookiesMiddleware` encrypts every cookie the response sets and
@@ -292,10 +336,49 @@ Put `Mw.auth(['web'])` (`auth:web`) after the `web` group on protected
 routes. From `COMPAT_LARAVEL_VERSION=12` the login also stores
 `password_hash_web`, which Laravel's `AuthenticateSession` compares.
 
+A guest that `auth` refuses goes to the login page when the request does not
+expect JSON, as in Laravel: to the route named `login`, or where
+`withMiddleware((m) => m.redirectGuestsTo('/login'))` says (a path, or a
+function of the request that gives one; `null` keeps the 401). An htmx request
+gets the 401 with an `HX-Redirect` header instead, so the whole page goes there
+rather than the login form being swapped into a fragment, and a request that
+expects JSON keeps the 401. The session keeps the URL to come back to
+(`session.intendedUrl`, Laravel's `url.intended`): the page asked for, with its
+query string, the page htmx is on, or for a POST the page it came from (a URL of
+another site is never kept). After the login, `request.redirectIntended()` goes
+there:
+
+```dart
+Application.configure(basePath: '.')
+    .withMiddleware((middleware) => middleware.redirectGuestsTo('/login'))
+    // ...
+
+router.post('/login', (request) async {
+  final ok = await guard.attempt({
+    'email': await request.input<String>('email'),
+    'password': await request.input<String>('password'),
+  });
+  if (ok) {
+    return request.redirectIntended(fallback: '/dashboard');
+  }
+  return Response.back(request);
+});
+```
+
+An API route reached without `Accept: application/json` (a script, `curl`) is
+redirected too: send that header, or keep the 401 for the API with
+`redirectGuestsTo((r) => r.path.startsWith('/api') ? null : '/login')`. A URL of
+another origin is never kept: the scheme, host and port must be the ones the
+client used (behind a trusted proxy, the forwarded ones,
+`request.isSameOrigin(url)`), so an `http` page of an `https` site is not kept
+either. `redirectIntended` follows only a path of this site (one `/`, not `//`)
+or a URL of its origin, and goes to the fallback otherwise.
+
 ## Not covered
 
 The `cookie` session driver, `ViewErrorBag` (`back()->withErrors()`),
-and session blocking (`Route::block`). Laravel's `sessions` table and cookie formats are the contract; the
+and session blocking (`Route::block`; a polling route can use a
+[read-only session](#read-only-sessions-for-polling-routes) instead). Laravel's `sessions` table and cookie formats are the contract; the
 rest is Daravel's own API.
 
 ## Laravel equivalents
@@ -306,4 +389,5 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 | :-- | :-- | :-- | :-- |
 | `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order; withRouting(web:) routes run it, as routes/web.php does, unless they name it or its middleware themselves. |
 | `SESSION_DRIVER=file\|database` | `SESSION_DRIVER=file\|database (array for tests)` | `SessionManager.extend` | Laravel's sessions table (payload base64(serialize()) or base64(json_encode()), last_activity) and file format; extend() adds a driver. |
+| `redirect()->guest()`, `redirect()->intended()`, `$middleware->redirectGuestsTo()` | `request.redirectIntended(fallback: '/dashboard')`, `middleware.redirectGuestsTo('/login')` | `RequestSession.redirectIntended` | A browser that auth refuses goes to redirectGuestsTo or the route named login, its URL kept as url.intended; JSON keeps the 401, htmx gets HX-Redirect. |
 ''';

@@ -15,25 +15,66 @@ import 'session.dart';
 /// (decrypted by [EncryptCookiesMiddleware] when that runs first), the
 /// attributes from the handler; the response gets the cookie back, the
 /// previous URL is recorded for `GET` page requests, and 2 requests in 100
-/// sweep expired sessions: in the request for a one-query sweep, detached
-/// from it for a handler that [SweepsInRounds] (the `file` driver).
+/// sweep expired sessions after the response is made: in the request for a
+/// one-query sweep, detached from it for a handler that [SweepsInRounds]
+/// (the `file` driver).
 ///
 /// A request has one session, as a Laravel request has one session store:
 /// when one of these already started it (the `web` group around a route
 /// that names its own, directly or under another alias), another only
 /// calls the next layer. It loads, saves and sets nothing, so its own
 /// [lottery] does not apply; the session that runs is the outer one's.
+///
+/// [ReadOnlySessionMiddleware] (the `session.read` alias), for a route
+/// that polls, loads the session, with its guard, and nothing is written back: no
+/// save, no flash ageing, no cookie (the session's, `XSRF-TOKEN` or a
+/// queued one), no previous URL and no garbage collection, so a slow poll
+/// cannot undo a logout or a flash that a form made meanwhile (#566). A
+/// route inside the `web` group that names `session.read` gets it: the
+/// group's session middleware sees it among the route's and reads only.
+/// So does a session started before routing (a global middleware): it
+/// decides again once the route is known, after the response, and saves
+/// and sets nothing for a route that names `session.read`, also when the
+/// response came before that middleware ran (a `429` of a throttle named
+/// first, a refused body). A session middleware nested inside it (the
+/// `web` group's) makes it read-only as soon as it runs, so that the CSRF
+/// middleware after it sets no `XSRF-TOKEN` cookie either.
+/// A change to a read-only session stays in the request; in debug mode
+/// (`APP_DEBUG`) it throws a [StateError], so a route is not marked
+/// read-only by mistake, and otherwise the first one is logged as a
+/// warning.
 final class StartSessionMiddleware implements RunsBeforeBindings {
   /// Starts the session of each request and saves it after the response.
-  const StartSessionMiddleware({this.lottery});
+  const StartSessionMiddleware({this.lottery}) : readOnly = false;
+
+  const StartSessionMiddleware._readOnly() : lottery = null, readOnly = true;
 
   /// The random source of the garbage-collection lottery (tests).
   final Random? lottery;
 
+  /// Whether the session is loaded and never written back (a
+  /// [ReadOnlySessionMiddleware]).
+  final bool readOnly;
+
+  /// Whether [request]'s route reads its session only: this one is
+  /// [readOnly], or the route names one that is (`session.read` inside
+  /// the `web` group, whose session middleware runs first).
+  bool _readsOnly(Request request) =>
+      readOnly ||
+      (request.route?.resolvedMiddleware.any(
+            (m) => m is StartSessionMiddleware && m.readOnly,
+          ) ??
+          false);
+
   @override
   Future<Response> handle(Request request, Next next) async {
-    if (request.sessionOrNull != null) {
-      // Started by an outer one, which saves it and sets its cookie.
+    final started = request.sessionOrNull;
+    if (started != null) {
+      // Started by an outer one, which saves it and sets its cookie unless
+      // the route reads only: the outer one ran before routing.
+      if (!started.isReadOnly && _readsOnly(request)) {
+        started.makeReadOnly(onWrite: (change) => _onWrite(request, change));
+      }
       return next(request);
     }
     final manager = App.make<SessionManager>();
@@ -47,9 +88,22 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     }
     request.attributes[RequestSession.sessionAttribute] = session;
     Container.current.currentScope?.put<Session>(session);
-    await _collectGarbage(manager, config);
+    if (_readsOnly(request)) {
+      session.makeReadOnly(onWrite: (change) => _onWrite(request, change));
+      return next(request);
+    }
 
     final response = await next(request);
+    // Started before routing (a global middleware), this one did not know
+    // the route. It is bound now, also when the response came before the
+    // route's `session.read` ran.
+    if (session.isReadOnly || _readsOnly(request)) {
+      if (!session.isReadOnly) {
+        session.makeReadOnly(onWrite: (change) => _onWrite(request, change));
+      }
+      return response;
+    }
+    await _collectGarbage(manager, config);
 
     if (request.method == 'GET' &&
         request.route != null &&
@@ -111,8 +165,38 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
 
   static final Random _shared = Random();
 
+  /// A change to the read-only session of [request]: an error in debug
+  /// mode, a warning otherwise.
+  static void _onWrite(Request request, String change) {
+    final route =
+        '${request.methodText} ${request.route?.path ?? '(no route)'}';
+    final message =
+        'The session of $route is read-only (session.read): $change is not '
+        'saved.';
+    if (App.tryMake<Application>()?.config.section<AppConfig>().debug ??
+        false) {
+      throw StateError(
+        '$message Remove session.read from the route, or do not change '
+        'the session there.',
+      );
+    }
+    Log.logger.warning(message);
+  }
+
   static bool _isAjax(Request request) =>
       request.header('x-requested-with') == 'XMLHttpRequest';
+}
+
+/// The `session.read` alias: a [StartSessionMiddleware] that loads the
+/// session and writes nothing back, for a route that polls (#566).
+///
+/// A class of its own, so that a route can leave it out by name:
+/// `.withoutMiddleware(['session.read'])` in a group that polls leaves the
+/// `web` group's `session` in place, as `.withoutMiddleware(['session'])`
+/// leaves this one.
+final class ReadOnlySessionMiddleware extends StartSessionMiddleware {
+  /// A session that is only read.
+  const ReadOnlySessionMiddleware() : super._readOnly();
 }
 
 /// Laravel's `CookieValuePrefix`: an encrypted cookie's clear text starts
@@ -279,7 +363,9 @@ final class VerifyCsrfTokenMiddleware implements RunsBeforeBindings {
         _isExcepted(request) ||
         await _tokensMatch(request, session)) {
       final response = await next(request);
-      if (!addHttpCookie) {
+      // A read-only session sets no cookie: a poll that ends after a
+      // logout would put the old token back.
+      if (!addHttpCookie || session.isReadOnly) {
         return response;
       }
       final config = App.make<SessionManager>().config;

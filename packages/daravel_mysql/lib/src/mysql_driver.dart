@@ -1,11 +1,10 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
 import 'dart:io' show SecurityContext, stderr;
-import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 
+import 'bindings.dart';
 import 'wire/exception.dart';
 import 'wire/mysql_dart.dart' as my;
 
@@ -40,6 +39,7 @@ import 'wire/mysql_dart.dart' as my;
 /// client package leaves unhandled would reach that zone's error handler.
 final class MySqlDriver
     implements
+        PoolReportingDriver,
         SessionTerminatingDriver,
         RetryableErrors,
         QueryErrors,
@@ -829,6 +829,9 @@ final class MySqlDriver
 
   my.MySQLConnectionPool? _pool;
 
+  /// The pool [connect] is opening, which [close] closes.
+  my.MySQLConnectionPool? _opening;
+
   /// [SqlDialect.mariadb] for a `mariadb` connection, for what MariaDB adds.
   @override
   final SqlDialect dialect;
@@ -925,15 +928,23 @@ final class MySqlDriver
       onConnectionOpen: _configure,
       autoPreparedStatementCacheCapacity: statementCacheSize,
     );
+    _opening = pool;
     try {
       // Fail fast on bad credentials or hosts instead of at the first query.
       // Bounded: mysql_dart 3 opened its socket without a timeout; 4 bounds
       // the TCP connect, TLS and authentication with timeoutMs, and this
       // stays as a second guard until the 4.x follow-up review.
       await pool.execute('SELECT 1').timeout(connectTimeout + probeGrace);
+      if (!identical(_opening, pool)) {
+        // close() came while the probe ran: the pool it closed is not to be
+        // kept.
+        throw MySQLClientException('Connection closed');
+      }
     } catch (_) {
       await pool.close();
       rethrow;
+    } finally {
+      if (identical(_opening, pool)) _opening = null;
     }
     _pool = pool;
     await _reportSessionOffset(pool);
@@ -997,6 +1008,31 @@ final class MySqlDriver
   int get inFlight => _inFlight;
   int _inFlight = 0;
 
+  /// Of [inFlight], those that have their connection.
+  int _lent = 0;
+
+  /// The pool's connections lent out and free, and the statements still
+  /// waiting for one; null without [metrics] or while not connected
+  /// (`db_pool_connections` and `db_pool_waiting`, #689).
+  @override
+  PoolUsage? poolUsage() {
+    final pool = _pool;
+    if (metrics == null || pool == null) {
+      return null;
+    }
+    return PoolUsage(
+      inUse: pool.activeConnectionsQty,
+      idle: pool.idleConnectionsQty,
+      waiting: _inFlight - _lent,
+    );
+  }
+
+  /// Where [_withConnection] observes each wait (`db_pool_wait_seconds`).
+  late final LabelledHistogram? _poolWait = switch (metrics) {
+    final registry? => AppMetrics.poolWait(registry, name),
+    null => null,
+  };
+
   /// How long [close] waits for in-flight statements before closing the
   /// pool under them: `mysql_dart`'s pool close never completes the
   /// callers still queued for a connection, so draining first keeps a
@@ -1005,6 +1041,11 @@ final class MySqlDriver
 
   @override
   Future<void> close() async {
+    // Ends a connect() under way, even in a TLS handshake the server never
+    // answers: it fails with the pool's `Connection closed`.
+    final opening = _opening;
+    _opening = null;
+    await opening?.close();
     final pool = _pool;
     _pool = null;
     if (pool == null) {
@@ -1069,12 +1110,18 @@ final class MySqlDriver
           }
           acquired = true;
           ended?.call(connected: true);
-          probe?.waited = watch.elapsed;
+          final waited = watch.elapsed;
+          probe?.waited = waited;
+          _poolWait?.observe(waited.inMicroseconds / 1e6);
+          _lent++;
+          final Future<T> done;
           if (metrics == null) {
-            return body(connection);
+            done = Future<T>.sync(() => body(connection));
+          } else {
+            done = Future<T>.sync(() => body(connection))
+                .whenComplete(() => _countStatements(connection));
           }
-          return body(connection)
-              .whenComplete(() => _countStatements(connection));
+          return done.whenComplete(() => _lent--);
         }),
       );
       unawaited(
@@ -1223,22 +1270,6 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
 
   @override
   final SqlDialect dialect;
-
-  /// Prepared-statement parameters in the form MySQL stores what Laravel
-  /// writes.
-  static List<Object?>? _normalize(List<Object?> bindings) => bindings.isEmpty
-      ? null
-      : [
-          for (final value in bindings)
-            switch (value) {
-              bool() => value ? 1 : 0,
-              DateTime() => formatDateTime(value),
-              Enum() => value.name,
-              Map<Object?, Object?>() ||
-              List<Object?>() => value is Uint8List ? value : jsonEncode(value),
-              _ => value,
-            },
-        ];
 
   /// SQL texts of this connection a `prepare` accepted as one statement,
   /// most recently used last. Kept per connection, since `sql_mode`
@@ -1596,9 +1627,14 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     }
     final timeout = _queryTimeout;
     if (!serverSide || timeout == null) {
-      return _connection.execute(sql, _normalize(bindings), false, timeout);
+      return _connection.execute(sql, mysqlBindings(bindings), false, timeout);
     }
-    var running = _connection.execute(sql, _normalize(bindings), false, null);
+    var running = _connection.execute(
+      sql,
+      mysqlBindings(bindings),
+      false,
+      null,
+    );
     if (!inTransaction) {
       final limit = timeout + MySqlDriver.backstopGrace;
       running = running.timeout(

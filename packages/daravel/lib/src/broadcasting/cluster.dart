@@ -8,6 +8,7 @@ import '../database/query/query_builder.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/clock.dart';
+import '../server/coordinator_ops.dart';
 
 /// Where a [PusherServer] keeps who is on which channel, the members of
 /// presence channels and the last event of cache channels: the
@@ -145,26 +146,26 @@ final class DatabaseChannelState implements ChannelState {
 
   @override
   Future<Object?> call(String op, Map<String, Object?> args) async {
-    switch (op) {
-      case 'join':
-        return _join(
-          args['channel']! as String,
-          args['socket']! as String,
-          args['user_id'] as String?,
-          args['user_info'],
-          (args['max_members'] as num?)?.toInt() ?? 0,
-        );
-      case 'leave':
-        return _leave(args['channel']! as String, args['socket']! as String);
-      case 'channel':
-        final rows = await _members(args['channel']! as String);
+    final call = ChannelsOp.decode(op, args);
+    switch (call) {
+      case JoinChannel(
+        :final channel,
+        :final socket,
+        :final userId,
+        :final userInfo,
+        :final maxMembers,
+      ):
+        return _join(channel, socket, userId, userInfo, maxMembers ?? 0);
+      case LeaveChannel(:final channel, :final socket):
+        return _leave(channel, socket);
+      case DescribeChannel(:final channel):
+        final rows = await _members(channel);
         return {
           'occupied': rows.isNotEmpty,
           'subscription_count': rows.length,
           'user_count': _users(rows).length,
         };
-      case 'channels':
-        final prefix = args['prefix'] as String? ?? '';
+      case ListChannels(:final prefix):
         final rows = await _table('broadcast_members')
             .whereIn('server', await _liveServers())
             .select(['channel'])
@@ -177,32 +178,35 @@ final class DatabaseChannelState implements ChannelState {
           }
         }
         return counts;
-      case 'users':
-        return _users(await _members(args['channel']! as String)).keys.toList();
-      case 'connections':
+      case ListUsers(:final channel):
+        return _users(await _members(channel)).keys.toList();
+      case CountConnections():
         final rows = await _table('broadcast_members')
             .whereIn('server', await _liveServers())
             .select(['socket'])
             .get();
         return {for (final row in rows) row['socket']}.length;
-      case 'cache_set':
+      case CacheFrame(:final channel, :final frame):
         await _table('broadcast_cache').upsert(
           <String, Object?>{
-            'channel': args['channel'],
-            'frame': args['frame'],
+            'channel': channel,
+            'frame': frame,
             'expires_at': _now + cacheTtl.inSeconds,
           },
           const ['channel'],
         );
         return null;
-      case 'cache_get':
+      case CachedFrame(:final channel):
         final row = await _table('broadcast_cache')
-            .where('channel', args['channel'])
+            .where('channel', channel)
             .where('expires_at', '>', _now)
             .first();
         return row?['frame'];
+      // The connection quota is the coordinator's alone: the Pusher server
+      // asks it there, whatever holds the channels.
+      case OpenConnection() || CloseConnection() || null:
+        throw StateError('Unknown channels operation [$op].');
     }
-    throw StateError('Unknown channels operation [$op].');
   }
 
   Future<Map<String, Object?>> _join(

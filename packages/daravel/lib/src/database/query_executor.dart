@@ -192,6 +192,46 @@ final class DbTransactionRolledBack extends TransactionEvent {
   final Object error;
 }
 
+/// A driver with a connection pool that says how it is used right now:
+/// `db_pool_connections` and `db_pool_waiting` on /metrics (#689).
+abstract interface class PoolReportingDriver implements DatabaseDriver {
+  /// The pool now; null while it is not open, or when the driver does not
+  /// count it (no metrics registry).
+  PoolUsage? poolUsage();
+}
+
+/// How a connection pool is used, at one moment.
+final class PoolUsage {
+  /// [inUse] connections lent out, [idle] ones open and free (null when
+  /// the driver cannot see them) and [waiting] queries or transactions
+  /// that asked for a connection and have none yet.
+  const PoolUsage({required this.inUse, required this.waiting, this.idle});
+
+  /// Connections lent to a query or a transaction.
+  final int inUse;
+
+  /// Connections open and free; null when the pool does not say
+  /// (PostgreSQL's).
+  final int? idle;
+
+  /// Queries and transactions waiting for a connection.
+  final int waiting;
+}
+
+/// Bound by the application while /metrics is enabled: the function a
+/// pooled driver of a connection reports each wait for a connection to
+/// (`db_pool_wait_seconds`, #689). `PostgresDriver.fromConfig` takes it
+/// from the container. The framework's own wiring, not public API.
+@internal
+final class PoolWaitMetrics {
+  /// Waits reported through [forConnection].
+  const PoolWaitMetrics(this.forConnection);
+
+  /// The function the driver of [connection] reports its waits to.
+  final void Function(Duration waited) Function(String connection)
+  forConnection;
+}
+
 /// Filled by a pooled driver with the time a query waited for a connection.
 /// It sits in the zone of a query only while a listener wants the number.
 final class PoolWaitProbe {
