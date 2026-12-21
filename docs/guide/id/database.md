@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:93857e116b9e -->
+<!-- source: database.md sha256:94d722c10989 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -569,7 +569,7 @@ database.
   yang saling merujuk tetap tersalin. Definisinya dipulihkan sebelum commit.
 - **Nilai.** `0`/`1` menjadi boolean di PostgreSQL, dokumen JSON dari
   PostgreSQL menjadi teks, dan tanggal menjadi `Y-m-d H:i:s` dari Laravel di
-  SQLite dan MySQL.
+  SQLite dan MySQL, jadi pecahan detik tidak tersalin ke sana.
 - **Kolom generated.** Target menghitung kolom generated-nya sendiri, dan
   penyalinan tidak menulis apa pun ke kolom itu; bila kolom bernama sama
   di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak
@@ -742,6 +742,108 @@ dulu lolos sementara baris-baris itu hilang. Hapus dulu baris anaknya,
 atau tulis test itu dengan `test` dan `migrateFresh()` (`DatabaseMigrations`
 dari Laravel), yang tidak membungkus transaksi.
 
+### Kolom generated
+
+`virtualAs` dan `storedAs` menjadikan kolom generated, seperti di Laravel:
+database menghitungnya dari sebuah ekspresi, dan menolak nilai untuknya.
+
+```dart
+await schema.table('conversations', (table) {
+  table
+      .tinyInteger('active_flag')
+      .nullable()
+      .virtualAs("CASE WHEN status IN ('open', 'pending') THEN 1 END");
+  table.unique(['tenant_id', 'contact_id', 'active_flag']);
+});
+```
+
+| Database | `virtualAs` | `storedAs` |
+| --- | --- | --- |
+| MySQL, MariaDB | `GENERATED ALWAYS AS (...) VIRTUAL` | `GENERATED ALWAYS AS (...) STORED` |
+| PostgreSQL | Ditolak dengan `UnsupportedError`, karena Laravel tidak punya kolom virtual di sana (PostgreSQL baru punya sejak versi 18) | `GENERATED ALWAYS AS (...) STORED` |
+| SQLite | `GENERATED ALWAYS AS (...) VIRTUAL` | `GENERATED ALWAYS AS (...) STORED` |
+
+- Ekspresinya adalah SQL yang ditulis apa adanya ke dalam statement.
+  Tulis dengan SQL yang dibaca setiap database tempat migrasi berjalan
+  (`char_length` di MySQL adalah `length` di SQLite), dan jangan pernah
+  menyusunnya dari input.
+- Kolom generated tidak menerima default: `defaultTo`, `defaultRaw`, dan
+  `useCurrent` padanya memberi `ArgumentError`. Begitu juga key
+  auto-increment: `id().storedAs(...)`.
+- MariaDB menolak `NULL` dan `NOT NULL` pada kolom generated. Di MySQL dan
+  MariaDB, kolom yang nullable tidak mendapat klausa null, seperti yang
+  ditulis Laravel. Kolom yang tidak nullable menjadi `NOT NULL` di MySQL,
+  dan ditolak Daravel di MariaDB dengan `UnsupportedError`: beri
+  `nullable()`.
+- Di `Schema.table`, SQLite menambah kolom virtual dengan `ALTER TABLE`
+  dan membangun ulang tabel untuk kolom stored, yang tidak bisa ditambah
+  `ALTER TABLE` ke tabel yang sudah berisi baris. Dengan `change()`, MySQL
+  dan MariaDB menulis `MODIFY`, SQLite membangun ulang tabel dan
+  menghitung kolomnya lagi, dan PostgreSQL menolaknya dengan
+  `UnsupportedError`: hapus kolomnya lalu tambahkan lagi.
+- `ModelDefinition(generated: [...])` menyebut kolom generated sebuah
+  model: save tidak menyertakannya di insert dan update, dan mass
+  assignment mengabaikannya, sehingga `create(other.toMap())` berhasil.
+  Model tetap membacanya. `dartisan model:sync` menulis daftar kolom itu
+  dari tabel ke model sebagai `generatedColumns`, dan memberi peringatan
+  selama definisinya belum memberi `generated: User.generatedColumns`.
+  Ia juga memberi kolom generated getter saja dan tidak menyertakannya di
+  `createWith` dan `fillWith`. Lihat
+  [Kolom generated](orm.md#kolom-generated). Tanpa daftar itu, map yang
+  membawa kolom generated tetap menulisnya, dan database menolak
+  penulisan itu (MariaDB tanpa `sql_mode` strict mengabaikannya dengan
+  warning).
+- `dartisan db:table` menyebut kolom generated di kolom `Key`-nya
+  (`virtual generated` atau `stored generated`).
+
+### Default berupa ekspresi
+
+`defaultTo(value)` menulis nilai sebagai literal SQL. `defaultRaw(expression)`,
+yaitu `->default(DB::raw(...))` dari Laravel, menulis SQL apa adanya: jangan
+pernah menyusunnya dari input. Sebuah ekspresi jarang ditulis sama di setiap
+database, jadi `defaultRaw` juga menerima satu ekspresi per database.
+`sqlite:`, `postgres:`, `mysql:` (MySQL, dan MariaDB kecuali `mariadb:`
+diberikan) dan `mariadb:` menggantikan argumen pertama di database
+masing-masing:
+
+```dart
+table.integer('ts_created_at').nullable().defaultRaw(
+  'unix_timestamp()',
+  sqlite: "CAST(strftime('%s', 'now') AS INTEGER)",
+  postgres: 'extract(epoch from now())::integer',
+);
+```
+
+Dengan cara ini migrasi mereproduksi default yang sudah dimiliki tabel milik
+Laravel. Di sini default itu adalah `DEFAULT unix_timestamp()` di MariaDB,
+dan database SQLite untuk test tetap bisa dibangun. Tanpa default itu,
+database yang dibangun Daravel mengisi kolom dengan `NULL`, padahal database
+milik Laravel mengisinya dengan waktu saat itu, sehingga baris yang
+dimasukkan Daravel berbeda.
+
+SQLite dan MySQL (sejak 8.0.13) hanya menerima default berupa ekspresi di
+dalam tanda kurung, jadi Daravel menambahkannya di kedua database itu bila
+ekspresinya memerlukannya. Hasilnya `DEFAULT (unix_timestamp())` di MySQL dan
+`DEFAULT (CAST(...))` di SQLite. Literal (`0`, `'draft'`, `NULL`) dan
+ekspresi yang sudah di dalam tanda kurung ditulis apa adanya. Begitu pula,
+di SQLite, kata tunggal seperti `CURRENT_DATE` dan string berpetik ganda
+(`"abc"`) yang dibaca kembali dari skema lama. Di MySQL, kata tunggal yang
+ditulis apa adanya hanya `NULL`, `TRUE`, `FALSE`, dan waktu saat ini,
+dengan presisi dan `ON UPDATE` (`CURRENT_TIMESTAMP(6) ON UPDATE
+CURRENT_TIMESTAMP(6)`, `NOW()`, `LOCALTIME`). `CURRENT_DATE` dan
+`CURRENT_TIME` diberi tanda kurung di sana, sesuai syarat MySQL. PostgreSQL dan MariaDB menerima setiap
+ekspresi apa adanya. Tabel SQLite yang dibangun ulang untuk sebuah
+perubahan juga tetap menulis default berupa ekspresi di dalam tanda kurung.
+`PRAGMA table_info` melaporkan default itu tanpa tanda kurung, dan sebelum
+rilis ini tabel hasil rebuild gagal dibuat.
+
+Untuk memeriksa apakah migrasi cocok dengan tabel yang sedang dipakai,
+bandingkan apa yang dilaporkan `Schema.getColumns` untuk masing-masing
+(di bawah): `defaultValue` adalah default seperti yang ditulis kembali oleh
+setiap database, misalnya `unix_timestamp()` di MariaDB,
+`extract(epoch from now())::integer` di PostgreSQL, dan ekspresinya tanpa
+tanda kurung terluar di SQLite.
+
 ### Membaca skema
 
 `Schema.hasTable`, `Schema.hasColumn`, dan `Schema.getColumns` (serta
@@ -777,10 +879,11 @@ perubahan yang sama ikut di-rename di dalam ekspresi, seperti yang
 dilakukan `ALTER TABLE ... RENAME COLUMN`. Menghapus kolom yang dipakai
 sebuah ekspresi gagal, seperti `ALTER TABLE ... DROP COLUMN`: hapus kolom
 generated-nya dalam perubahan yang sama, atau lebih dulu. Kolom generated
-yang diubah dengan `change()` menjadi kolom biasa dan mempertahankan
-nilainya. Kolom generated yang ekspresinya tidak bisa dibaca Daravel dari
-statement `CREATE TABLE` tidak disertakan di tabel hasil rebuild, seperti
-semua kolom generated sebelum 1.29.0.
+yang diubah dengan `change()` tanpa `virtualAs` atau `storedAs` menjadi
+kolom biasa dan mempertahankan nilainya. Bila Daravel tidak bisa membaca
+ekspresi sebuah kolom generated dari statement `CREATE TABLE`, rebuild
+melempar `StateError` sebelum menulis apa pun, karena tabel hasil rebuild
+akan kehilangan kolom itu.
 
 ## Model
 
@@ -1266,6 +1369,26 @@ sama seperti kolom yang tidak valid. Update mempertahankan key lain dan tipe JSO
 nilainya, juga pada kolom `NULL`. Path bersarang butuh induknya di PostgreSQL dan
 MySQL, sama seperti Laravel; SQLite membuatnya.
 
+## Kolom biner
+
+Kolom biner menyimpan byte dan dibaca sebagai `Uint8List`, sama seperti PDO di
+Laravel mengembalikannya: `binary()` (`BLOB`, `BYTEA`), dan di MySQL serta MariaDB
+juga `BINARY(n)` dan `VARBINARY(n)`, misalnya UUID yang disimpan dalam 16 byte.
+Bind byte sebagai `Uint8List`:
+
+```dart
+final row = await DB.table('devices').where('uuid', uuidBytes).first();
+final bytes = row!['uuid']! as Uint8List;
+```
+
+Ekspresi dalam character set biner MySQL juga dibaca sebagai byte
+(`UUID_TO_BIN()`, `UNHEX()`, `CAST(... AS BINARY)`); pilih teks sebagai gantinya
+dengan `BIN_TO_UUID(uuid)`, `HEX(uuid)` atau `CAST(col AS CHAR)`.
+
+Hanya `Uint8List` yang berupa byte. `List<int>` biasa adalah list: di MySQL dan
+MariaDB ia dikirim sebagai teks JSON, sama seperti list lain. Salin dulu byte
+dari list dengan `Uint8List.fromList`.
+
 ## Tabel tanpa sequence
 
 Skema lama sering tidak punya auto-increment, dan kode Laravel menulis `MAX(id) + 1`.
@@ -1585,6 +1708,70 @@ sebagai tanggal; agar perbandingannya benar, tulis ulang sekali per kolom:
 UPDATE attempts SET submitted_at = strftime('%Y-%m-%d %H:%M:%S', submitted_at)
 WHERE submitted_at LIKE '____-__-__T%';
 ```
+
+### Pecahan detik
+
+Kolom tanggal menyimpan detik bulat kecuali diminta, seperti di Laravel.
+`precision:` pada `dateTime`, `timestamp`, dan `time`, serta pada
+`timestamps`, menyimpan hingga enam digit pecahan detik. `softDeletes`
+menerimanya setelah nama kolom, `softDeletes('deleted_at', 3)`, karena Dart
+tidak punya parameter bernama setelah parameter posisi opsional.
+
+```dart
+await schema.create('jobs', (table) {
+  table.id();
+  table.timestamp('next_run_at', precision: 3).nullable();
+  table.timestamps(precision: 3);
+});
+```
+
+| Database | `precision: 3` | Dengan `useCurrent()` |
+| --- | --- | --- |
+| PostgreSQL | `TIMESTAMP(3) WITHOUT TIME ZONE`, `TIME(3) WITHOUT TIME ZONE` | `DEFAULT CURRENT_TIMESTAMP` |
+| MySQL, MariaDB | `DATETIME(3)`, `TIMESTAMP(3)`, `TIME(3)` | `DEFAULT CURRENT_TIMESTAMP(3)`: default harus punya presisi kolomnya |
+| SQLite | Diabaikan: `DATETIME` dan `TIME` menyimpan teks yang ditulis | `DEFAULT CURRENT_TIMESTAMP` |
+
+Default-nya tetap `precision: 0`: `TIMESTAMP(0) WITHOUT TIME ZONE` di
+PostgreSQL, `TIMESTAMP` di MySQL. `precision: null` memakai default
+database itu sendiri, 6 digit di PostgreSQL dan 0 di MySQL. Presisi di luar
+0 sampai 6 memberi `ArgumentError`.
+
+Model menulis tanggalnya dalam detik bulat. `dateFormat` (`$dateFormat`
+dari Laravel), sebuah format `date()` PHP, mengubahnya:
+
+```dart
+static final ModelDefinition<Job> definition = ModelDefinition<Job>(
+  table: 'jobs',
+  factory: Job.new,
+  dateFormat: 'Y-m-d H:i:s.v', // .u untuk mikrodetik
+  casts: {'next_run_at': Cast.dateTime},
+);
+```
+
+- Berlaku untuk atribut yang di-cast dengan `Cast.dateTime`,
+  `Cast.dateTimeFormat`, dan `Cast.dateTimeIn` (pada jam dinding zonanya),
+  serta untuk timestamp yang ditulis model dan query-nya: save, `touch`,
+  `increment`, `update` pada query, dan soft delete. Timestamp pivot
+  `belongsToMany` tetap dalam detik bulat.
+- Timestamp yang tidak di-cast model ditulis dalam format itu dan tetap
+  `DateTime` di model, seperti tanpa `dateFormat`.
+- Pembacaan sudah menerima pecahan apa pun.
+- Tanpa `dateFormat` tidak ada yang berubah, jadi aplikasi Laravel yang
+  berbagi database tetap membaca format yang ditulisnya.
+- Driver mengikat `DateTime` dalam detik bulat di MySQL, MariaDB, dan
+  SQLite, seperti di atas, dan utuh di PostgreSQL. Untuk menulis pecahan
+  lewat query builder di ketiga database pertama, ikat teksnya:
+  `formatPhpDate(value, 'Y-m-d H:i:s.v')`.
+
+`Schema.getColumns` melaporkan presisinya di `type`: `datetime(3)` di MySQL
+dan MariaDB. Di PostgreSQL, `type` kolom time atau timestamp adalah
+`format_type` seperti yang dibaca Laravel, `timestamp(3) without time
+zone`, padahal sebelum 1.30.0 isinya `timestamp without time zone`; tipe
+lain tetap `data_type`. `dartisan db:table` menampilkannya, dan
+`dartisan model:sync` memberi peringatan untuk kolom yang menyimpan
+pecahan sementara `dateFormat` model tidak menulisnya (di PostgreSQL,
+time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
+`time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
 

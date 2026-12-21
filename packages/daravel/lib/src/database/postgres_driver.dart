@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import 'package:postgres/postgres.dart' as pg;
 
 import '../foundation/clock.dart';
+import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import 'connection_waits.dart';
 import 'database_config.dart';
@@ -39,6 +42,7 @@ enum PostgresSslMode {
 final class PostgresDriver
     implements
         NotifyingDriver,
+        PoolReportingDriver,
         SessionTerminatingDriver,
         QueryErrors,
         UnpreparedExecutor {
@@ -66,6 +70,35 @@ final class PostgresDriver
     this.securityContext,
   });
 
+  /// Receives each wait for a pooled connection (`db_pool_wait_seconds`),
+  /// and makes [poolUsage] count the connections (#689);
+  /// [PostgresDriver.fromConfig] sets the application's (`PoolWaitMetrics`,
+  /// bound while /metrics is enabled) before the driver connects. The
+  /// framework's own wiring, not public API. With it, every query asks the
+  /// pool for its connection itself, to see the wait, as queries already
+  /// did while a [PoolWaitProbe] listener or the handler limit
+  /// ([ConnectionWaits]) wanted it; null counts nothing.
+  ///
+  /// Either way a statement behaves the same: one that leaves a transaction
+  /// open (`DB.unprepared('BEGIN')`) throws the pool's `PgException`, and
+  /// its connection is closed, rolling the transaction back.
+  @internal
+  void Function(Duration waited)? poolWaits;
+
+  /// Queries and transactions that asked the pool for a connection and
+  /// are not done ([_lent] of them have one).
+  int _inFlight = 0;
+  int _lent = 0;
+
+  /// Connections lent out and queries waiting; null without [poolWaits]
+  /// (the pool's own `execute` shows neither) or while not connected. The
+  /// pool does not say how many connections it holds open, so `idle` is
+  /// null.
+  @override
+  PoolUsage? poolUsage() => poolWaits == null || _pool == null
+      ? null
+      : PoolUsage(inUse: _lent, waiting: _inFlight - _lent);
+
   /// The driver for a configured connection (`DB_HOST`, `DB_PORT`,
   /// `DB_POOL_SIZE`, `DB_SSLMODE`, ...), as a `DatabaseDriverFactory`:
   /// `withDatabaseDriver('pgsql', PostgresDriver.fromConfig)`.
@@ -88,43 +121,46 @@ final class PostgresDriver
     }
     final rootCert = _path(connection.options['sslrootcert']);
     return PostgresDriver(
-      securityContext: ssl.mode == PostgresSslMode.disable
-          ? null
-          : securityContextOf(
-              rootCert: rootCert,
-              cert: _path(connection.options['sslcert']),
-              key: _path(connection.options['sslkey']),
-            ),
-      name: name,
-      host: connection.host ?? '127.0.0.1',
-      port: connection.port ?? 5432,
-      database: connection.database,
-      username: connection.username,
-      password: connection.password,
-      maxConnections:
-          DatabaseConfig.poolSizeOption(
-            connection.options['pool'],
-            connection: name,
-          ) ??
-          10,
-      sslMode: ssl.mode,
-      connectTimeout:
-          timeoutOption(
-            connection.options['connect_timeout'],
-            const Duration(seconds: 10),
-          ) ??
-          noTimeout,
-      queryTimeout:
-          timeoutOption(
-            connection.options['query_timeout'],
-            const Duration(seconds: 30),
-          ) ??
-          noTimeout,
-      searchPath: parseSearchPath(connection.options['search_path']),
-      idleTransactionTimeout: idleTransactionTimeoutOption(
-        connection.options['idle_transaction_timeout'],
-      ),
-    );
+        securityContext: ssl.mode == PostgresSslMode.disable
+            ? null
+            : securityContextOf(
+                rootCert: rootCert,
+                cert: _path(connection.options['sslcert']),
+                key: _path(connection.options['sslkey']),
+              ),
+        name: name,
+        host: connection.host ?? '127.0.0.1',
+        port: connection.port ?? 5432,
+        database: connection.database,
+        username: connection.username,
+        password: connection.password,
+        maxConnections:
+            DatabaseConfig.poolSizeOption(
+              connection.options['pool'],
+              connection: name,
+            ) ??
+            10,
+        sslMode: ssl.mode,
+        connectTimeout:
+            timeoutOption(
+              connection.options['connect_timeout'],
+              const Duration(seconds: 10),
+            ) ??
+            noTimeout,
+        queryTimeout:
+            timeoutOption(
+              connection.options['query_timeout'],
+              const Duration(seconds: 30),
+            ) ??
+            noTimeout,
+        searchPath: parseSearchPath(connection.options['search_path']),
+        idleTransactionTimeout: idleTransactionTimeoutOption(
+          connection.options['idle_transaction_timeout'],
+        ),
+      )
+      ..poolWaits = Container.currentOrNull
+          ?.tryMake<PoolWaitMetrics>()
+          ?.forConnection(name);
   }
 
   /// [sslModeOf] for [connection]'s `sslmode`, also refusing `require` with
@@ -335,6 +371,10 @@ final class PostgresDriver
 
   pg.Pool<Object?>? _pool;
 
+  /// The pool [connect] is opening; [close] lets it go, and [connect]
+  /// closes it when it arrives.
+  pg.Pool<Object?>? _opening;
+
   /// The socket file when [host] is a path (`/cloudsql/project:region:db`),
   /// as libpq and Laravel read it: a directory gets `.s.PGSQL.<port>`
   /// appended. `null` for TCP hosts.
@@ -463,15 +503,25 @@ final class PostgresDriver
         onOpen: _configure,
       ),
     );
+    _opening = pool;
     // Fail fast on bad credentials/hosts instead of at the first query.
     try {
       await pool.execute(pg.Sql('SELECT 1'));
+      if (!identical(_opening, pool)) {
+        // close() came while it connected: package:postgres cannot end a
+        // connect under way, so the pool is closed now it has arrived.
+        throw StateError(
+          'PostgreSQL connection [$name]: Connection closed during connect().',
+        );
+      }
     } catch (_) {
       // A probe that fails after the connection opened (a query timeout on
       // an overloaded server) would leave a live backend in a pool nothing
       // references, and the manager connects again on the next query.
       await pool.close(force: true);
       rethrow;
+    } finally {
+      if (identical(_opening, pool)) _opening = null;
     }
     _pool = pool;
   }
@@ -482,6 +532,9 @@ final class PostgresDriver
 
   @override
   Future<void> close() async {
+    // A connect() under way runs on (up to connectTimeout), then closes its
+    // pool and fails with "Connection closed".
+    _opening = null;
     final pool = _pool;
     _pool = null;
     if (pool == null) {
@@ -623,7 +676,8 @@ final class PostgresDriver
     final pool = _session;
     final probe = PoolWaitProbe.current;
     final waits = ConnectionWaits.current;
-    if (probe == null && waits == null) {
+    final poolWait = poolWaits;
+    if (probe == null && waits == null && poolWait == null) {
       return _acquiring(
         () => run(_PgExecutor(pool)),
         sql: sql,
@@ -632,15 +686,48 @@ final class PostgresDriver
     }
     final ended = waits?.begin(pool, maxConnections);
     final watch = Stopwatch()..start();
+    _inFlight++;
     return _acquiring(
-      () => pool.withConnection((connection) {
+      () => pool.withConnection((connection) async {
         ended?.call(connected: true);
-        probe?.waited = watch.elapsed;
-        return run(_PgExecutor(connection));
+        try {
+          _connected(watch.elapsed, probe, poolWait);
+          final result = await run(_PgExecutor(connection));
+          // As the pool's own `execute` does: a statement that leaves a
+          // transaction open is an error, not something to drop quietly
+          // (`withConnection` then closes the connection, rolling it back).
+          if (connection.transactionStatus != pg.TransactionStatus.idle) {
+            throw pg.PgException(_leftOpen);
+          }
+          return result;
+        } finally {
+          _lent--;
+        }
       }),
       sql: sql,
       bindings: bindings,
-    ).whenComplete(() => ended?.call(connected: false));
+    ).whenComplete(() {
+      _inFlight--;
+      ended?.call(connected: false);
+    });
+  }
+
+  /// The error of a statement that leaves a transaction open, word for word
+  /// the pool's own (`Pool.execute`).
+  static const String _leftOpen =
+      'The statement left a transaction open on a pooled connection, '
+      'which was closed and rolled back. Use `runTx` or `withConnection` '
+      'for multi-statement transactions.';
+
+  /// A query or a transaction got its connection after [waited].
+  void _connected(
+    Duration waited,
+    PoolWaitProbe? probe,
+    void Function(Duration waited)? poolWait,
+  ) {
+    _lent++;
+    probe?.waited = waited;
+    poolWait?.call(waited);
   }
 
   /// Runs [body] in a transaction on a pooled connection.
@@ -656,30 +743,40 @@ final class PostgresDriver
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) async {
     final pool = _session;
     final probe = PoolWaitProbe.current;
-    final watch = probe == null ? null : (Stopwatch()..start());
+    final poolWait = poolWaits;
+    final watch = probe == null && poolWait == null
+        ? null
+        : (Stopwatch()..start());
     final ended = ConnectionWaits.current?.begin(pool, maxConnections);
-    final outcome = await _acquiring(
-      () => pool.withConnection((connection) async {
-        ended?.call(connected: true);
-        if (probe != null) {
-          probe.waited = watch!.elapsed;
-        }
-        try {
-          return _TxOutcome<T>.value(
-            await connection.runTx<T>((session) => body(_PgExecutor(session))),
-          );
-        } on pg.PgException {
-          // The pool's own judgement: it keeps the connection unless the
-          // error broke it.
-          rethrow;
-        } catch (error, stack) {
-          // A connection the error did break (a fatal server error behind a
-          // QueryException, a failed ROLLBACK) is closed by now, and the
-          // pool discards closed connections whatever the outcome.
-          return _TxOutcome<T>.error(error, stack);
-        }
-      }),
-    ).whenComplete(() => ended?.call(connected: false));
+    _inFlight++;
+    final outcome =
+        await _acquiring(
+          () => pool.withConnection((connection) async {
+            ended?.call(connected: true);
+            try {
+              _connected(watch?.elapsed ?? Duration.zero, probe, poolWait);
+              return _TxOutcome<T>.value(
+                await connection.runTx<T>(
+                  (session) => body(_PgExecutor(session)),
+                ),
+              );
+            } on pg.PgException {
+              // The pool's own judgement: it keeps the connection unless the
+              // error broke it.
+              rethrow;
+            } catch (error, stack) {
+              // A connection the error did break (a fatal server error behind a
+              // QueryException, a failed ROLLBACK) is closed by now, and the
+              // pool discards closed connections whatever the outcome.
+              return _TxOutcome<T>.error(error, stack);
+            } finally {
+              _lent--;
+            }
+          }),
+        ).whenComplete(() {
+          _inFlight--;
+          ended?.call(connected: false);
+        });
     return outcome.unwrap();
   }
 }
