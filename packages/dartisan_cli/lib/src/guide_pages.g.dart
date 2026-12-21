@@ -49,6 +49,7 @@ import 'guide_pages/id_migrating_from_laravel.g.dart';
 import 'guide_pages/id_operations.g.dart';
 import 'guide_pages/id_orm.g.dart';
 import 'guide_pages/id_payments.g.dart';
+import 'guide_pages/id_pdf.g.dart';
 import 'guide_pages/id_performance.g.dart';
 import 'guide_pages/id_permissions.g.dart';
 import 'guide_pages/id_pulse.g.dart';
@@ -79,6 +80,7 @@ import 'guide_pages/operations.g.dart';
 import 'guide_pages/orm.g.dart';
 import 'guide_pages/parity.g.dart';
 import 'guide_pages/payments.g.dart';
+import 'guide_pages/pdf.g.dart';
 import 'guide_pages/performance.g.dart';
 import 'guide_pages/permissions.g.dart';
 import 'guide_pages/pulse.g.dart';
@@ -147,6 +149,7 @@ const Map<String, String> guidePages = {
   'id/operations.md': pageIdOperations,
   'id/orm.md': pageIdOrm,
   'id/payments.md': pageIdPayments,
+  'id/pdf.md': pageIdPdf,
   'id/performance.md': pageIdPerformance,
   'id/permissions.md': pageIdPermissions,
   'id/pulse.md': pageIdPulse,
@@ -177,6 +180,7 @@ const Map<String, String> guidePages = {
   'orm.md': pageOrm,
   'parity.md': pageParity,
   'payments.md': pagePayments,
+  'pdf.md': pagePdf,
   'performance.md': pagePerformance,
   'permissions.md': pagePermissions,
   'pulse.md': pagePulse,

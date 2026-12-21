@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
 /// Counts the waits it is told of, as the handler limit does.
@@ -163,6 +164,199 @@ void main() {
       reason: 'one queued behind the other',
     );
   });
+
+  test('with a receiver of its waits the pool says what it lends and who '
+      'waits, and reports each wait (#689)', () async {
+    final waits = <Duration>[];
+    final driver = PostgresDriver(
+      host: uri.host,
+      port: uri.hasPort ? uri.port : 5432,
+      database: uri.path.replaceFirst('/', ''),
+      username: userInfo.first,
+      password: userInfo.length > 1 ? userInfo[1] : null,
+      maxConnections: 1,
+      poolWaits: waits.add,
+    );
+    expect(driver.poolUsage(), isNull, reason: 'not connected');
+    await driver.connect();
+    addTearDown(driver.close);
+    final held = driver.transaction((tx) => tx.select('SELECT pg_sleep(0.3)'));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final queued = driver.select('SELECT 1 AS one');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    var usage = driver.poolUsage()!;
+    expect((usage.inUse, usage.waiting, usage.idle), (1, 1, null));
+    await Future.wait([held, queued]);
+    usage = driver.poolUsage()!;
+    expect((usage.inUse, usage.waiting), (0, 0));
+    // The transaction's wait, then the query's behind it.
+    expect(waits, hasLength(2));
+    expect(waits.first.inMilliseconds, lessThan(100));
+    expect(waits.last.inMilliseconds, greaterThan(100));
+    // Without one nothing is counted.
+    final plain = PostgresDriver(
+      host: uri.host,
+      port: uri.hasPort ? uri.port : 5432,
+      database: uri.path.replaceFirst('/', ''),
+      username: userInfo.first,
+      password: userInfo.length > 1 ? userInfo[1] : null,
+    );
+    await plain.connect();
+    addTearDown(plain.close);
+    expect(plain.poolUsage(), isNull);
+    // From the configuration, the application's while /metrics is on.
+    final reported = <String>[];
+    Container.setRoot(
+      Container()..instance<PoolWaitMetrics>(
+        PoolWaitMetrics(
+          (connection) =>
+              (_) => reported.add(connection),
+        ),
+      ),
+    );
+    addTearDown(() => Container.setRoot(null));
+    final configured = PostgresDriver.fromConfig(
+      'reporting',
+      ConnectionConfig(driver: 'pgsql', database: 'daravel_test'),
+    );
+    configured.poolWaits!(Duration.zero);
+    expect(reported, ['reporting']);
+    Container.setRoot(Container());
+    expect(
+      PostgresDriver.fromConfig(
+        'pgsql',
+        ConnectionConfig(driver: 'pgsql', database: 'daravel_test'),
+      ).poolWaits,
+      isNull,
+    );
+  });
+
+  PostgresDriver poolOfOne({void Function(Duration)? poolWaits}) =>
+      PostgresDriver(
+        host: uri.host,
+        port: uri.hasPort ? uri.port : 5432,
+        database: uri.path.replaceFirst('/', ''),
+        username: userInfo.first,
+        password: userInfo.length > 1 ? userInfo[1] : null,
+        maxConnections: 1,
+        connectTimeout: const Duration(milliseconds: 300),
+        poolWaits: poolWaits,
+      );
+
+  test('a statement that leaves a transaction open fails the same with or '
+      'without a receiver of the waits (#689)', () async {
+    for (final receiver in <void Function(Duration)?>[null, (_) {}]) {
+      final driver = poolOfOne(poolWaits: receiver);
+      await driver.connect();
+      addTearDown(driver.close);
+      final mode = receiver == null ? "the pool's execute" : 'its own borrow';
+      for (final open in ['BEGIN', 'START TRANSACTION; SELECT 1']) {
+        await expectLater(
+          driver.unprepared(open),
+          throwsA(
+            isA<pg.PgException>().having(
+              (e) => e.message,
+              'message',
+              contains('left a transaction open'),
+            ),
+          ),
+          reason: '$mode: $open',
+        );
+      }
+      await expectLater(
+        driver.execute('BEGIN'),
+        throwsA(isA<pg.PgException>()),
+        reason: mode,
+      );
+      // The connection went, and its transaction with it: a later insert
+      // is committed, as another connection sees.
+      await driver.execute('CREATE TABLE IF NOT EXISTS left_open (n int)');
+      await driver.execute('DELETE FROM left_open');
+      await driver.execute('INSERT INTO left_open VALUES (1)');
+      final other = poolOfOne();
+      await other.connect();
+      addTearDown(other.close);
+      expect(await other.select('SELECT count(*)::int AS n FROM left_open'), [
+        {'n': 1},
+      ], reason: '$mode: committed');
+      if (receiver != null) {
+        final usage = driver.poolUsage()!;
+        expect((usage.inUse, usage.waiting), (0, 0));
+      }
+    }
+  });
+
+  test(
+    'the pool gauges come back to nothing after a failed query, a '
+    'failed or rolled back transaction and an exhausted pool (#689)',
+    () async {
+      final driver = poolOfOne(poolWaits: (_) {});
+      await driver.connect();
+      addTearDown(driver.close);
+      void idle(String after) {
+        final usage = driver.poolUsage()!;
+        expect((usage.inUse, usage.waiting), (0, 0), reason: after);
+      }
+
+      await expectLater(driver.select('SELECT 1/0 AS x'), throwsA(anything));
+      idle('a failing query');
+      await expectLater(
+        driver.execute('INSERT INTO no_such_table VALUES (1)'),
+        throwsA(anything),
+      );
+      idle('a failing statement');
+      await expectLater(
+        driver.transaction((tx) async {
+          await tx.select('SELECT 1 AS one');
+          throw StateError('the body gives up');
+        }),
+        throwsA(isA<StateError>()),
+      );
+      idle('a throwing transaction body');
+      await expectLater(
+        driver.transaction((tx) => tx.select('SELECT 1/0 AS x')),
+        throwsA(anything),
+      );
+      idle('a transaction rolled back after a failing query');
+      final inside = Completer<void>();
+      final release = Completer<void>();
+      final held = driver.transaction((tx) async {
+        inside.complete();
+        await release.future;
+      });
+      await inside.future;
+      for (final late in [
+        driver.select('SELECT 1 AS one'),
+        driver.transaction((tx) async {}),
+      ]) {
+        await expectLater(late, throwsA(isA<PoolExhaustedException>()));
+      }
+      final usage = driver.poolUsage()!;
+      expect((usage.inUse, usage.waiting), (1, 0), reason: 'only the holder');
+      release.complete();
+      await held;
+      idle('an exhausted pool');
+      expect(await driver.select('SELECT 1 AS one'), [
+        {'one': 1},
+      ]);
+      idle('a query after it all');
+
+      // A receiver that throws still gives the connection back.
+      final throwing = poolOfOne(
+        poolWaits: (_) => throw StateError('receiver'),
+      );
+      await throwing.connect();
+      addTearDown(throwing.close);
+      await expectLater(throwing.select('SELECT 1 AS one'), throwsStateError);
+      await expectLater(throwing.transaction((tx) async {}), throwsStateError);
+      final after = throwing.poolUsage()!;
+      expect(
+        (after.inUse, after.waiting),
+        (0, 0),
+        reason: 'a throwing receiver',
+      );
+    },
+  );
 
   test('poolWait is the time a query waited for a connection', () async {
     final uri = Uri.parse(url);

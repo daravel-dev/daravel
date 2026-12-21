@@ -99,7 +99,9 @@ final class ColumnDefinition {
   /// The length of a string or char column, or the dimensions of a vector.
   final int? length;
 
-  /// The total number of digits of a decimal column.
+  /// The total number of digits of a decimal column, or the digits of a
+  /// fraction of a second of a date and time, timestamp or time column
+  /// (null for the database's own default).
   final int? precision;
 
   /// The digits after the decimal point of a decimal column.
@@ -120,6 +122,7 @@ final class ColumnDefinition {
   String? _defaultRaw;
   Map<SqlDialect, String> _defaultRawFor = const {};
   String? _comment;
+  ColumnGeneration? _generation;
 
   /// Whether the column accepts `NULL` ([nullable]).
   bool get isNullable => _nullable;
@@ -165,6 +168,10 @@ final class ColumnDefinition {
 
   /// Whether this modifies an existing column ([change]).
   bool get isChange => _change;
+
+  /// How the database computes the column ([virtualAs], [storedAs]), or
+  /// null for a column that holds what is written to it.
+  ColumnGeneration? get generation => _generation;
 
   /// Whether the column is an auto-incrementing primary key.
   bool get isAutoIncrement => type == .increments;
@@ -259,6 +266,36 @@ final class ColumnDefinition {
   /// A comment on the column (`->comment('...')`).
   ColumnDefinition comment(String text) {
     _comment = text;
+    return this;
+  }
+
+  /// Makes the column a virtual generated column, computed from
+  /// [expression] when a row is read (`->virtualAs($expression)`):
+  /// `GENERATED ALWAYS AS (expression) VIRTUAL` on MySQL, MariaDB and
+  /// SQLite. PostgreSQL gets stored generated columns only, as in Laravel,
+  /// so the schema grammar refuses it there: use [storedAs].
+  ///
+  /// [expression] is SQL written into the statement as it is: never build
+  /// it from input. A generated column takes no default, and MariaDB has no
+  /// `NOT NULL` one: give it [nullable] there.
+  ColumnDefinition virtualAs(String expression) {
+    _generation = ColumnGeneration(
+      type: ColumnGenerationType.virtual,
+      expression: expression,
+    );
+    return this;
+  }
+
+  /// Makes the column a stored generated column, computed from
+  /// [expression] when a row is written and kept on disk
+  /// (`->storedAs($expression)`): `GENERATED ALWAYS AS (expression)
+  /// STORED` on every database. As for [virtualAs], [expression] is written
+  /// as it is.
+  ColumnDefinition storedAs(String expression) {
+    _generation = ColumnGeneration(
+      type: ColumnGenerationType.stored,
+      expression: expression,
+    );
     return this;
   }
 
@@ -594,17 +631,47 @@ final class Blueprint {
   ColumnDefinition date(String name) =>
       _add(ColumnDefinition(name, ColumnType.date));
 
-  /// A date and time column.
-  ColumnDefinition dateTime(String name) =>
-      _add(ColumnDefinition(name, ColumnType.dateTime));
+  /// A date and time column, keeping [precision] digits of a fraction of a
+  /// second (`dateTime($column, precision: 3)`): `TIMESTAMP(p)` on
+  /// PostgreSQL, `DATETIME(p)` on MySQL and MariaDB (plain `DATETIME` for
+  /// 0), ignored on SQLite. Null leaves the database's default (6 digits on
+  /// PostgreSQL, 0 on MySQL); [ArgumentError] outside 0 to 6.
+  ColumnDefinition dateTime(String name, {int? precision = 0}) => _add(
+    ColumnDefinition(
+      name,
+      ColumnType.dateTime,
+      precision: _fraction(precision),
+    ),
+  );
 
-  /// A time of day column.
-  ColumnDefinition time(String name) =>
-      _add(ColumnDefinition(name, ColumnType.time));
+  /// A time of day column, with [precision] as for [dateTime]: `TIME(p)`.
+  ColumnDefinition time(String name, {int? precision = 0}) => _add(
+    ColumnDefinition(name, ColumnType.time, precision: _fraction(precision)),
+  );
 
-  /// A timestamp column.
-  ColumnDefinition timestamp(String name) =>
-      _add(ColumnDefinition(name, ColumnType.timestamp));
+  /// A timestamp column, with [precision] as for [dateTime]: `TIMESTAMP(p)`
+  /// on PostgreSQL, MySQL and MariaDB, where [ColumnDefinition.useCurrent]
+  /// writes `CURRENT_TIMESTAMP(p)`, as the column's precision must match.
+  ColumnDefinition timestamp(String name, {int? precision = 0}) => _add(
+    ColumnDefinition(
+      name,
+      ColumnType.timestamp,
+      precision: _fraction(precision),
+    ),
+  );
+
+  /// [precision] when it is null or 0 to 6, the digits PostgreSQL, MySQL
+  /// and MariaDB keep of a second.
+  static int? _fraction(int? precision) {
+    if (precision != null && (precision < 0 || precision > 6)) {
+      throw ArgumentError.value(
+        precision,
+        'precision',
+        'Fractions of a second have 0 to 6 digits',
+      );
+    }
+    return precision;
+  }
 
   /// A JSON column: `JSONB` on PostgreSQL, `JSON` on MySQL, text on SQLite.
   ColumnDefinition json(String name) =>
@@ -631,15 +698,19 @@ final class Blueprint {
   ColumnDefinition enumeration(String name, List<String> allowed) =>
       _add(ColumnDefinition(name, ColumnType.enumeration, allowed: allowed));
 
-  /// Nullable `created_at` / `updated_at` columns.
-  void timestamps() {
-    timestamp('created_at').nullable();
-    timestamp('updated_at').nullable();
+  /// Nullable `created_at` / `updated_at` columns, with [precision] as for
+  /// [timestamp].
+  void timestamps({int? precision = 0}) {
+    timestamp('created_at', precision: precision).nullable();
+    timestamp('updated_at', precision: precision).nullable();
   }
 
-  /// Nullable `deleted_at` column for soft deletes.
-  ColumnDefinition softDeletes([String name = 'deleted_at']) =>
-      timestamp(name).nullable();
+  /// Nullable `deleted_at` column for soft deletes, with [precision] as for
+  /// [timestamp].
+  ColumnDefinition softDeletes([
+    String name = 'deleted_at',
+    int? precision = 0,
+  ]) => timestamp(name, precision: precision).nullable();
 
   /// Nullable `remember_token` column.
   ColumnDefinition rememberToken() =>
@@ -995,7 +1066,11 @@ abstract class SchemaGrammar {
       buffer.write(autoIncrementClause);
       return buffer.toString();
     }
-    buffer.write(column.isNullable ? ' NULL' : ' NOT NULL');
+    if (column.generation case final generation?) {
+      checkGenerated(column);
+      buffer.write(generatedClause(column, generation));
+    }
+    buffer.write(nullClause(column));
     buffer.write(defaultClause(column));
     if (column.isUnique && inlineUnique) {
       buffer.write(' UNIQUE');
@@ -1010,6 +1085,31 @@ abstract class SchemaGrammar {
     }
     return buffer.toString();
   }
+
+  /// Throws an [ArgumentError] when the generated [column] has a default,
+  /// which no database takes on a generated column.
+  void checkGenerated(ColumnDefinition column) {
+    if (column.generation != null && column.hasDefault) {
+      throw ArgumentError(
+        'Column [${column.name}] is generated, and a generated column takes '
+        'no default.',
+      );
+    }
+  }
+
+  /// `GENERATED ALWAYS AS (...) VIRTUAL` or `STORED` for the [generation]
+  /// of [column], written after its type (and `UNSIGNED`) and before
+  /// [nullClause], where MySQL needs it.
+  String generatedClause(
+    ColumnDefinition column,
+    ColumnGeneration generation,
+  ) =>
+      ' GENERATED ALWAYS AS (${generation.expression}) '
+      '${generation.type == ColumnGenerationType.stored ? 'STORED' : 'VIRTUAL'}';
+
+  /// ` NULL` or ` NOT NULL` for [column].
+  String nullClause(ColumnDefinition column) =>
+      column.isNullable ? ' NULL' : ' NOT NULL';
 
   /// [expression], a raw default ([ColumnDefinition.defaultRaw]), as this
   /// database takes it after `DEFAULT`: as given here; in parentheses on

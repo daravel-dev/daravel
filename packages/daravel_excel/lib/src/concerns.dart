@@ -4,6 +4,7 @@ import 'package:daravel/daravel.dart';
 
 import 'csv.dart';
 import 'failure.dart';
+import 'styles.dart';
 
 // ---------------------------------------------------------------------------
 // Exports (Laravel Excel's `Maatwebsite\Excel\Concerns`).
@@ -66,6 +67,24 @@ abstract interface class WithColumnFormatting {
 abstract interface class WithColumnWidths {
   /// Column widths by column letter.
   Map<String, double> columnWidths();
+}
+
+/// Styles for the cells of an XLSX sheet, as Laravel Excel's `WithStyles`.
+abstract interface class WithStyles {
+  /// Styles by row (`1`, `'1:3'`), column (`'B'`, `'B:D'`), cell (`'B2'`)
+  /// or range (`'A1:C3'`), applied in order: a later key's properties win
+  /// over an earlier one's. A row key styles that row from column A to its
+  /// last cell, as Laravel Excel does; a column key also styles the
+  /// column's new cells. Only the rows the export writes are styled. CSV
+  /// ignores styles.
+  Map<Object, CellStyle> styles();
+}
+
+/// Merged cells of an XLSX sheet, as `$sheet->mergeCells('A1:C1')` in
+/// Laravel Excel.
+abstract interface class WithMergeCells {
+  /// Ranges to merge (`'A1:C1'`); they may not overlap. CSV ignores them.
+  List<String> mergeCells();
 }
 
 /// How many rows a [FromQuery] reads at a time.

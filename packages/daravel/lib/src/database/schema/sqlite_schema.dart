@@ -116,8 +116,13 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
         blueprint.dropForeignKeys.isNotEmpty) {
       return true;
     }
+    // ALTER TABLE adds no stored generated column to a table with rows.
     if (blueprint.addedColumns.any(
-      (c) => c.isUnique || c.isPrimary || c.isAutoIncrement,
+      (c) =>
+          c.isUnique ||
+          c.isPrimary ||
+          c.isAutoIncrement ||
+          c.generation?.type == ColumnGenerationType.stored,
     )) {
       return true;
     }
@@ -598,20 +603,24 @@ final class SqliteTableRebuilder {
     }
   }
 
-  _ExistingColumn _fromDefinition(ColumnDefinition column) => _ExistingColumn(
-    name: column.name,
-    type:
-        grammar.typeFor(column) +
-        (column.type == .enumeration
-            ? ' CHECK (${grammar.wrap(column.name)} IN (${column.allowed.map(grammar.literal).join(', ')}))'
-            : ''),
-    notNull: !column.isNullable && !column.isAutoIncrement,
-    defaultSql: column.hasDefault
-        ? grammar.defaultClause(column).replaceFirst(' DEFAULT ', '')
-        : null,
-    primaryKey: column.isPrimary || column.isAutoIncrement,
-    autoIncrement: column.isAutoIncrement,
-  );
+  _ExistingColumn _fromDefinition(ColumnDefinition column) {
+    grammar.checkGenerated(column);
+    return _ExistingColumn(
+      name: column.name,
+      type:
+          grammar.typeFor(column) +
+          (column.type == .enumeration
+              ? ' CHECK (${grammar.wrap(column.name)} IN (${column.allowed.map(grammar.literal).join(', ')}))'
+              : ''),
+      notNull: !column.isNullable && !column.isAutoIncrement,
+      defaultSql: column.hasDefault
+          ? grammar.defaultClause(column).replaceFirst(' DEFAULT ', '')
+          : null,
+      primaryKey: column.isPrimary || column.isAutoIncrement,
+      autoIncrement: column.isAutoIncrement,
+      generated: column.generation,
+    );
+  }
 
   String _compileExisting(_ExistingColumn column) {
     final buffer = StringBuffer()
