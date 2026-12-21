@@ -748,27 +748,58 @@ final class Router {
   String? _hostName(String? host) =>
       host == null || !_hasDomains ? null : DomainPattern.normalize(host);
 
+  /// The predicate of a lookup without a host, the common case: torn off
+  /// once for the router, not a closure per lookup.
+  late final MatchPredicate<RouteEntry> _acceptWithoutHost =
+      _acceptsWithoutHost;
+
+  /// A domain route needs a host.
+  bool _acceptsWithoutHost(RouteEntry route, Map<String, String> params) =>
+      route.domainPattern == null &&
+      route.matchesConstraints(params, _patterns);
+
   RouteMatch<RouteEntry>? _lookupIn(String method, String path, String? host) {
-    final match = _trees[method]?.lookup(
+    // The router's predicates only read the map.
+    final match = _trees[method]?.lookupTrusted(
       path,
-      // The hot path: a bool check that allocates nothing on a rejection
-      // (_rejection is the same check, for candidates).
-      accept: (route, params) {
-        final domain = route.domainPattern;
-        if (domain == null) {
-          return route.matchesConstraints(params, _patterns);
-        }
-        final captured = host == null ? null : domain.match(host);
-        return captured != null &&
-            route.matchesConstraints({...captured, ...params}, _patterns);
-      },
+      accept: host == null
+          ? _acceptWithoutHost
+          : (route, params) {
+              final domain = route.domainPattern;
+              if (domain == null) {
+                return route.matchesConstraints(params, _patterns);
+              }
+              final captured = domain.match(host);
+              return captured != null &&
+                  route.matchesConstraints({...captured, ...params}, _patterns);
+            },
     );
     final domain = match?.value.domainPattern;
     if (match == null || domain == null || domain.names.isEmpty) {
       return match;
     }
     // Host parameters first, so a model from the host scopes those after it.
-    return RouteMatch.withHost(match.value, domain.match(host!)!, match.params);
+    return RouteMatch<RouteEntry>(match.value, {
+      ...domain.match(host!)!,
+      ...match.params,
+    });
+  }
+
+  /// Which captures came from the host alone. Only explanations need
+  /// this distinction. Replay the winning route in its tree to recover the
+  /// path captures before merging, including a supplied optional parameter
+  /// whose value happens to equal the host's.
+  @internal
+  Set<String> hostOnlyParameters(RouteEntry route, String path) {
+    final names = route.domainPattern?.names;
+    if (names == null || names.isEmpty || route.isFallback) {
+      return const {};
+    }
+    final match = _trees[route.methods.first]!.lookupTrusted(
+      path,
+      accept: (candidate, _) => identical(candidate, route),
+    )!;
+    return names.toSet()..removeAll(match.params.keys);
   }
 
   /// Why [route], reached by the path with [params], does not answer
@@ -811,7 +842,7 @@ final class Router {
     final found = <RouteEntry, RouteCandidate>{};
     for (final tree in _trees.values) {
       // Every route the lookup reaches, none accepted: the tree's own walk.
-      tree.lookup(
+      tree.lookupTrusted(
         path,
         accept: (route, params) {
           if (_rejection(route, params, name) case (

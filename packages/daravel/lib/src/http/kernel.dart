@@ -241,7 +241,7 @@ final class HttpKernel {
         }
       }
       final route = match.value;
-      request.bindRoute(route, _boundParameters(route, match.params));
+      request.bindMatchedRoute(route, _boundParameters(route, match.params));
       final limit = route.bodyLimitBytes;
       if (limit != null) {
         request.maxBodyBytes = limit;
@@ -295,7 +295,7 @@ final class HttpKernel {
     final layers = route.middlewareWithBindings(_bindings);
     // An earlier middleware may supply parameters before binding runs.
     // Skip the layer only when it would run first with nothing to bind.
-    if (params.isEmpty && layers.first is _SubstituteBindings) {
+    if (params.isEmpty && identical(layers.first, _bindings)) {
       return route.resolvedMiddleware;
     }
     return layers;
@@ -383,8 +383,14 @@ final class HttpKernel {
     final sources = route.middlewareSources;
     String label(Object entry) =>
         entry is String ? entry : '${entry.runtimeType}';
-    for (final layer in _routeMiddleware(route, params)) {
+    final layers = _routeMiddleware(route, params);
+    for (final layer in layers) {
       if (layer is _SubstituteBindings) {
+        // Another kernel may have populated the cache. Recognize its
+        // layer here too, omitting a first layer with nothing to bind.
+        if (params.isEmpty && identical(layer, layers.first)) {
+          continue;
+        }
         explained.add(
           MiddlewareExplanation(
             label: 'SubstituteBindings',
@@ -432,6 +438,7 @@ final class HttpKernel {
         );
       }
     }
+    final hostOnly = router.hostOnlyParameters(route, path);
     final patterns = router.patterns;
     final constraints = route.constraints;
     return RouteExplanation(
@@ -453,9 +460,9 @@ final class HttpKernel {
             RouteParameterExplanation(
               name: key,
               value: value,
-              source: match.pathParams.containsKey(key)
-                  ? RouteParameterSource.path
-                  : RouteParameterSource.host,
+              source: hostOnly.contains(key)
+                  ? RouteParameterSource.host
+                  : RouteParameterSource.path,
               constraint: (constraints[key] ?? patterns[key])?.pattern,
               constraintFromPattern:
                   !constraints.containsKey(key) && patterns.containsKey(key),

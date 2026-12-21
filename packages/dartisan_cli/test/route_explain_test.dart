@@ -136,6 +136,23 @@ void main() {
     );
   });
 
+  test('--json keeps detached boot output off process stdout', () async {
+    final result = await Process.run(Platform.resolvedExecutable, [
+      'test/fixtures/route_explain_detached.dart',
+      'route:explain',
+      'GET',
+      '/ready',
+      '--json',
+    ]);
+    expect(result.exitCode, 0, reason: result.stderr as String);
+    expect(
+      jsonDecode(result.stdout as String),
+      containsPair('outcome', 'matched'),
+    );
+    expect(result.stderr, contains('detached print'));
+    expect(result.stderr, contains('detached stdout'));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('--json keeps boot notices and shutdown output off stdout', () async {
     final (code, out, err) = await explain(
       ['GET', '/explicit', '--json'],

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -81,16 +80,7 @@ final class RouteExplainCommand extends DaravelCommand {
       return explain();
     }
     // Keep stdout for the document, including during boot and shutdown.
-    final diagnostics = stderr;
-    return IOOverrides.runZoned(
-      () => runZoned(
-        explain,
-        zoneSpecification: ZoneSpecification(
-          print: (_, _, _, line) => diagnostics.writeln(line),
-        ),
-      ),
-      stdout: () => diagnostics,
-    );
+    return DetachedTasks.redirectStdout(stderr, explain);
   }
 }
 

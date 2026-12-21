@@ -6900,6 +6900,9 @@ member DetachedTasks.cancelAll(timeout:) optional Duration = const Duration(seco
 member DetachedTasks.names getter -> List<String>
 member DetachedTasks.onError field var void Function(String, Object, StackTrace)?
 member DetachedTasks.onStopError field var void Function(String, Object, StackTrace)?
+member DetachedTasks.redirectStdout static method <T> -> T
+member DetachedTasks.redirectStdout(0) required Stdout
+member DetachedTasks.redirectStdout(1) required T Function()
 member DetachedTasks.stopping getter -> bool
 member DigitCountRule.limit field final int
 member DigitCountRule.name field final String

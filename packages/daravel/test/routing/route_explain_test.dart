@@ -255,6 +255,36 @@ void main() {
   });
 
   group('the middleware', () {
+    test('a second kernel runs the cached layer on a plain route', () async {
+      final trace = <String>[];
+      final (:router, :kernel) = build((r) {
+        r.bindModel('post', Post.definition);
+        r.get('/plain', (_) {
+          trace.add('handler');
+          return 'ok';
+        });
+      });
+      final second = HttpKernel(
+        router: router,
+        middleware: kernel.middleware,
+        exceptions: ExceptionHandler(),
+      );
+
+      Future<void> dispatch(HttpKernel k) async {
+        trace.clear();
+        final response = k.handle(Request.fake(path: '/plain'));
+        trace.add('returned');
+        await response;
+      }
+
+      // Only the owner skips its own layer. The cached layer in the
+      // second kernel awaits resolveBindings before calling the handler.
+      await dispatch(kernel);
+      expect(trace, ['handler', 'returned']);
+      await dispatch(second);
+      expect(trace, ['returned', 'handler']);
+    });
+
     test('two kernels recognize the same cached bindings layer', () {
       final (:router, :kernel) = build((r) {
         r.bindModel('post', Post.definition);

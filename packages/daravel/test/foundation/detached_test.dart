@@ -44,6 +44,34 @@ void main() {
     expect(done(), isTrue);
   }
 
+  test('only an explicit output redirect crosses into detached work', () async {
+    final output = stderr;
+    final original = Zone.root.run(() => stdout);
+    await inRequest(() async {
+      final plain = IOOverrides.runZoned(
+        () => runDetached(() => stdout, name: 'ordinary task'),
+        stdout: () => output,
+      );
+      expect(plain.value, same(original));
+
+      final result = await CancellationToken().run(
+        () => DetachedTasks.redirectStdout(
+          output,
+          () => runDetachedAsync(() async {
+            await Future<void>.delayed(Duration.zero);
+            final nested = runDetached(() => stdout, name: 'nested task');
+            return (
+              nested.value,
+              Container.current.currentScope,
+              CancellationToken.current,
+            );
+          }, name: 'redirected task').value,
+        ),
+      );
+      expect(result, (output, null, null));
+    });
+  });
+
   test('a timer started in a request runs with no scope and logs with no '
       'request id, after the request ended', () async {
     var ran = false;
