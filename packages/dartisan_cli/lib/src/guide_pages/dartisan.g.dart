@@ -249,24 +249,35 @@ file alone.
 The server starts through `tool/dartisan_mcp.dart`, a launcher that
 `mcp:install` writes. `dart run bin/dartisan.dart` compiles the whole CLI
 and runs the build hooks on every start, which can take minutes on Windows,
-past an MCP client's connect timeout. The launcher imports `dart:io` only.
-It builds `bin/dartisan.dart` with `dart build cli` into
-`.dart_tool/dartisan_mcp/` when `pubspec.yaml`, `pubspec.lock` or a Dart
-file under `bin`, `bootstrap`, `config`, `database`, `lib` or `routes`
-changed since the last build started, then starts `mcp:serve` from that
-binary: about a second when nothing changed. A path dependency outside the
-project is not watched: after changing one, run
-`dart tool/dartisan_mcp.dart --build`. A folder the launcher cannot read
-is named on stderr, and changes inside it do not trigger a build; the
-other folders still do. `mcp:install` compiles it once
-right away and exits with 1 when that build fails (`--no-build` leaves the
-build to the first start). A build counts only once it is complete; a
-failed one is removed, and the launcher serves from the last complete
-build, or with `dart run` when there is none (what `dart run` prints
-before the server answers then goes to stderr). Two clients that start at
-once each build into a folder of their own, and neither removes the build
-the other serves. An entry still at the earlier `dart run` default is
-replaced, and `--force` also rewrites an edited launcher.
+past an MCP client's connect timeout. The launcher imports `dart:io` only,
+so `dart tool/dartisan_mcp.dart` is the same command on Windows, Linux and
+macOS, and the committed `.mcp.json` works on every machine. It starts
+`mcp:serve` from a binary that `dart build cli` made of `bin/dartisan.dart`
+in `.dart_tool/dartisan_mcp/`: about a second.
+
+When `pubspec.yaml`, `pubspec.lock` or a Dart file under `bin`,
+`bootstrap`, `config`, `database`, `lib` or `routes` changed since the last
+build started, that build still serves at once, since a build (half a
+minute or more) takes longer than a client waits for its server. A new
+build starts in the background, with its output in
+`.dart_tool/dartisan_mcp/build.log`, and the next start serves it. Until
+then, the server reports the routes and models of the last build. Only the
+first start, with no build at all, waits for one. One build runs at a
+time, however many clients start: a client that starts during the first
+build waits for it, and a build in the background gives way to one
+already running. A path dependency outside the project is not watched:
+after changing one, run `dart tool/dartisan_mcp.dart --build`, which builds
+at once and waits for it. A folder the launcher cannot read is named on
+stderr, and changes inside it do not trigger a build; the other folders
+still do.
+
+`mcp:install` compiles it once right away and exits with 1 when that build
+fails (`--no-build` leaves the build to the first start). A build counts
+only once it is complete; a failed one is removed, and the launcher serves
+from the last complete build, or with `dart run` when there is none (what
+`dart run` prints before the server answers then goes to stderr). An entry
+still at the earlier `dart run` default is replaced, and `--force` also
+rewrites an edited launcher and replaces any `daravel` entry.
 
 Claude Code reads `.mcp.json` from the project; to register the server by
 hand instead:
@@ -298,6 +309,13 @@ The `.mcp.json` entry, which other MCP clients read too:
   }
 }
 ```
+
+`doctor` warns when this entry starts with a shell of one operating system
+(`powershell`, `pwsh`, `cmd`, `bash`, `sh`, `zsh`, `fish`), which another
+machine may not have, with `dart run`, or with a Dart script the project
+does not have. `dartisan mcp:install --force` writes the entry above.
+`doctor --production` leaves it out: it is tooling of the machines that
+work on the project, not of the server.
 
 ### DDEV
 

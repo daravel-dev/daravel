@@ -804,7 +804,8 @@ await schema.table('conversations', (table) {
   SQL that every database the migration runs on reads (MySQL's
   `char_length` is `length` on SQLite), and never build it from input.
 - A generated column takes no default: `defaultTo`, `defaultRaw` and
-  `useCurrent` with it give an `ArgumentError`.
+  `useCurrent` with it give an `ArgumentError`. So does an
+  auto-increment key: `id().storedAs(...)`.
 - MariaDB refuses `NULL` and `NOT NULL` on a generated column. On MySQL
   and MariaDB a nullable one gets no null clause, as Laravel writes it.
   One that is not nullable is `NOT NULL` on MySQL, and Daravel refuses it
@@ -815,12 +816,16 @@ await schema.table('conversations', (table) {
   SQLite rebuilds the table and computes the column again, and PostgreSQL
   refuses it with an `UnsupportedError`: drop the column and add it
   again.
-- A model does not know which columns are generated. `dartisan model:sync`
-  gives a generated column a getter only and leaves it out of
-  `createWith` and `fillWith`. A map that carries one, such as
-  `create(other.toMap())`, still writes it, and the database refuses the
+- `ModelDefinition(generated: [...])` names a model's generated columns:
+  saves leave them out of the insert and the update, and mass assignment
+  ignores them, so `create(other.toMap())` works. The model still reads
+  them. `dartisan model:sync` writes the list of the table into the model
+  as `generatedColumns`, and warns until the definition passes
+  `generated: User.generatedColumns`. It also gives a generated column a
+  getter only and leaves it out of `createWith` and `fillWith`. See
+  [Generated columns](orm.md#generated-columns). Without the list, a map
+  that carries a generated column writes it, and the database refuses the
   write (MariaDB without a strict `sql_mode` ignores it with a warning).
-  Leave such columns out of the map.
 - `dartisan db:table` names a generated column in its `Key` column
   (`virtual generated` or `stored generated`).
 
@@ -913,9 +918,10 @@ in the expressions too, as `ALTER TABLE ... RENAME COLUMN` does. Dropping
 a column that an expression uses fails, as `ALTER TABLE ... DROP COLUMN`
 does: drop the generated column in the same change, or first. A generated
 column changed with `change()` and no `virtualAs` or `storedAs` becomes a
-plain column and keeps the values it had. A generated column whose expression Daravel cannot read from the
-`CREATE TABLE` statement is left out of the rebuilt table, as every
-generated column was before 1.29.0.
+plain column and keeps the values it had. When Daravel cannot read the
+expression of a generated column from the `CREATE TABLE` statement, the
+rebuild throws a `StateError` before it writes anything, since the rebuilt
+table would lose the column.
 
 ## Models
 
