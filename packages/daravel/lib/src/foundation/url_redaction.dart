@@ -467,23 +467,49 @@ String _maskPasswords(
   return out.toString();
 }
 
-/// In `?next=https://b&token=u@secret` the @ belongs to the next pair.
-/// Stop before its separator so [_maskPairs] still sees the name. A bare
-/// `&` or `;` can occur in a password, and `=` alone can be padding.
+/// In `?next=https://b&token=u@secret` the @ belongs to the next pair:
+/// the nested URL ends at the `&` or `;` that starts a pair (a name of
+/// letters, digits, `_`, `.`, `-` or brackets, then `=` or `%3D`), so
+/// [_maskPairs] still sees the name. Only its authority is searched (up
+/// to `/`, `?` or `#`): a `;` in a password (`u:pa;ss@b/f=1`) is followed
+/// by no such name, and an `=` past the authority is the path's.
 int _nestedUrlLimit(String text, int start, int limit) {
-  var separator = -1;
   for (var i = start; i < limit; i++) {
     final c = text.codeUnitAt(i);
-    if (c == 0x26 || c == 0x3b) {
-      separator = i;
-    } else if (c == 0x3f || c == 0x23) {
-      separator = -1;
-    } else if (separator >= 0 &&
-        (c == 0x3d || text.startsWith('%3D', i) || text.startsWith('%3d', i))) {
-      return separator;
+    if (c == 0x2f || c == 0x3f || c == 0x23) {
+      return limit;
+    }
+    if ((c == 0x26 || c == 0x3b) && _pairFollows(text, i + 1, limit)) {
+      return i;
     }
   }
   return limit;
+}
+
+/// Whether a query pair `name=` (or `name%3D`) starts at [i].
+bool _pairFollows(String text, int i, int limit) {
+  var j = i;
+  while (j < limit) {
+    final c = text.codeUnitAt(j);
+    final name =
+        (c >= 0x61 && c <= 0x7a) ||
+        (c >= 0x41 && c <= 0x5a) ||
+        (c >= 0x30 && c <= 0x39) ||
+        c == 0x5f ||
+        c == 0x2e ||
+        c == 0x2d ||
+        c == 0x5b ||
+        c == 0x5d;
+    if (!name) {
+      break;
+    }
+    j++;
+  }
+  if (j == i) {
+    return false;
+  }
+  return (j < limit && text.codeUnitAt(j) == 0x3d) ||
+      (j + 3 <= limit && text.substring(j, j + 3).toUpperCase() == '%3D');
 }
 
 /// The first `?` or `#` from [start], or -1.

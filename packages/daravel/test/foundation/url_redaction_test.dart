@@ -531,6 +531,20 @@ void main() {
       );
     });
 
+    test('a separator in a nested password is not a pair: the password '
+        'is masked, an = in the path after it notwithstanding', () {
+      for (final path in ['/file=v1', '/file%3Dv1', '?file=v1']) {
+        expect(
+          redactUrlInText('https://a/?next=https://u:pa;$secret@b$path'),
+          'https://a/?next=https://u:***@b$path',
+        );
+        expect(
+          redactUrlInText('https://a/?next=https://u:pa&$secret@b$path'),
+          'https://a/?next=https://u:***@b$path',
+        );
+      }
+    });
+
     test('punctuation alone does not end a password-only DSN', () {
       for (final password in ['$secret==', 'pa&$secret', 'pa;$secret']) {
         expect(
