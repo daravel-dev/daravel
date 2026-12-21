@@ -898,16 +898,17 @@ choose `request.host`, `request.port` and `fullUrl`:
   (`for,proto,port`). Keep its X-Forwarded-For processing mode `append`
   (`routing.http.xff_header_processing.mode`, the default): `preserve`
   passes the client's header on unchanged, so the client chooses
-  `request.ip`, and `remove` leaves the ALB's own address. Keep client
-  port preservation (`routing.http.xff_client_port.enabled`) off, the
-  default: with it the hop is `address:port`.
+  `request.ip`, and `remove` leaves the ALB's own address. Client port
+  preservation (`routing.http.xff_client_port.enabled`) may be on: the
+  hop is then `address:port`, and its port is taken off (below).
 - **CloudFront in front of an ALB** reaches the application through the
   ALB, which appends CloudFront's address to `X-Forwarded-For` and sets
   `-Proto` and `-Port` for the connection from CloudFront: use
   `TRUSTED_HEADERS=aws-elb` here too. The scheme is the one from
   CloudFront to the ALB: with an origin protocol policy of HTTPS only it
   is always `https`, so make the viewer protocol policy redirect HTTP to
-  HTTPS (or HTTPS only) as well; "Match viewer" gives the viewer's. Trust the ALB subnets as above.
+  HTTPS (or HTTPS only) as well; "Match viewer" gives the viewer's.
+  Trust the ALB subnets as above.
   Trust CloudFront's published ranges as well only if `request.ip` must be
   the viewer's address rather than CloudFront's. Forward the `Host` header
   to the origin, or `request.host` is the ALB's name.
@@ -929,8 +930,23 @@ choose `request.host`, `request.port` and `fullUrl`:
   address there, the one the peer saw. Use it only when nothing but the
   proxy can reach the application, since any peer may set the scheme and
   host.
+- Each hop of `X-Forwarded-For` is read as Symfony reads it:
+  `203.0.113.7:50001` is `203.0.113.7` (a gateway such as Azure
+  Application Gateway appends the client's port, which would otherwise
+  give each connection its own `request.ip` and its own rate limit),
+  `[2001:db8::7]:443` is `2001:db8::7`, and a hop that is not an address
+  is dropped. Such a hop (`unknown`, `_hidden`) hides the hops on its
+  left: the client is the rightmost untrusted address on its right
+  (`unknown, 198.51.100.7` gives `198.51.100.7`), and only when there is
+  none, the first trusted hop after it, or the peer.
+  `request.ips` lists the hops read, without their ports.
 - An IPv4 peer on a dual-stack socket (`::ffff:10.0.0.1`) matches IPv4
-  ranges.
+  ranges, and a range written `::ffff:10.0.0.0/104` (IPv4-mapped, /96 or
+  longer) is an IPv4 range. Other IPv6 ranges (`::/0`, `::ffff:0:0/95`)
+  hold no IPv4 address, mapped or not. Symfony's IpUtils also matches a
+  mapped address against IPv6 ranges and never an IPv4 peer against a
+  mapped range; Daravel reads a mapped address as the IPv4 host it is, so
+  that `::/0` does not trust every IPv4 client of a dual-stack socket.
 
 With the proxy trusted, `request.url` and `request.fullUrl` are the URL the
 client asked for: scheme, host and port from the proxy, and `fullUrl` with
@@ -1230,8 +1246,9 @@ api.example.com {
 
 Keep `APP_HOST=127.0.0.1` (the default) so the server is only reachable
 through Caddy, and trust it for the headers it sets with
-`TRUSTED_PROXIES=127.0.0.1` and `TRUSTED_HEADERS=for,proto,host`. To move a Laravel application over endpoint by endpoint
-behind the same Caddy, see [Migrating from Laravel](migrating-from-laravel.md).
+`TRUSTED_PROXIES=127.0.0.1` and `TRUSTED_HEADERS=for,proto,host`. To move
+a Laravel application over endpoint by endpoint behind the same Caddy, see
+[Migrating from Laravel](migrating-from-laravel.md).
 
 ## Backups
 
