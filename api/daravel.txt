@@ -5763,6 +5763,10 @@ member ColumnDefinition.comment(0) required String
 member ColumnDefinition.commentText getter -> String?
 member ColumnDefinition.defaultRaw method -> ColumnDefinition
 member ColumnDefinition.defaultRaw(0) required String
+member ColumnDefinition.defaultRaw(mariadb:) optional String?
+member ColumnDefinition.defaultRaw(mysql:) optional String?
+member ColumnDefinition.defaultRaw(postgres:) optional String?
+member ColumnDefinition.defaultRaw(sqlite:) optional String?
 member ColumnDefinition.defaultTo method -> ColumnDefinition
 member ColumnDefinition.defaultTo(0) required Object?
 member ColumnDefinition.defaultValue getter -> Object?
@@ -5783,6 +5787,8 @@ member ColumnDefinition.nullable(0) optional bool = true
 member ColumnDefinition.precision field final int?
 member ColumnDefinition.primary method -> ColumnDefinition
 member ColumnDefinition.rawDefault getter -> String?
+member ColumnDefinition.rawDefaultFor method -> String?
+member ColumnDefinition.rawDefaultFor(0) required SqlDialect
 member ColumnDefinition.scale field final int?
 member ColumnDefinition.storedAs method -> ColumnDefinition
 member ColumnDefinition.storedAs(0) required String
@@ -10354,6 +10360,8 @@ member MySqlSchemaGrammar.compileViewExists method -> String
 member MySqlSchemaGrammar.createSuffix getter -> String
 member MySqlSchemaGrammar.defaultClause method -> String
 member MySqlSchemaGrammar.defaultClause(0) required ColumnDefinition
+member MySqlSchemaGrammar.defaultExpression method -> String
+member MySqlSchemaGrammar.defaultExpression(0) required String
 member MySqlSchemaGrammar.dialect field final SqlDialect
 member MySqlSchemaGrammar.enumAsCheck getter -> bool
 member MySqlSchemaGrammar.foreignKeyBindings method -> List<Object?>
@@ -14100,6 +14108,8 @@ member SchemaGrammar.compileViewExists abstract method -> String
 member SchemaGrammar.createSuffix getter -> String
 member SchemaGrammar.defaultClause method -> String
 member SchemaGrammar.defaultClause(0) required ColumnDefinition
+member SchemaGrammar.defaultExpression method -> String
+member SchemaGrammar.defaultExpression(0) required String
 member SchemaGrammar.dialect abstract getter -> SqlDialect
 member SchemaGrammar.enumAsCheck getter -> bool
 member SchemaGrammar.forDialect static method -> SchemaGrammar
@@ -14116,6 +14126,9 @@ member SchemaGrammar.generatedClause(1) required ColumnGeneration
 member SchemaGrammar.inlineUnique getter -> bool
 member SchemaGrammar.literal method -> String
 member SchemaGrammar.literal(0) required Object?
+member SchemaGrammar.needsDefaultParentheses static method -> bool
+member SchemaGrammar.needsDefaultParentheses(0) required String
+member SchemaGrammar.needsDefaultParentheses(mysql:) optional bool = false
 member SchemaGrammar.nullClause method -> String
 member SchemaGrammar.nullClause(0) required ColumnDefinition
 member SchemaGrammar.quoteClose getter -> String
@@ -14541,6 +14554,8 @@ member SqliteSchemaGrammar.compileForeignKeys method -> String
 member SqliteSchemaGrammar.compileListTables method -> String
 member SqliteSchemaGrammar.compileTableExists method -> String
 member SqliteSchemaGrammar.compileViewExists method -> String
+member SqliteSchemaGrammar.defaultExpression method -> String
+member SqliteSchemaGrammar.defaultExpression(0) required String
 member SqliteSchemaGrammar.dialect getter -> SqlDialect
 member SqliteSchemaGrammar.requiresRebuild method -> bool
 member SqliteSchemaGrammar.requiresRebuild(0) required Blueprint
