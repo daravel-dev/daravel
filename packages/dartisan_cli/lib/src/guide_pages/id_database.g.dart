@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/database.md`.
-const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:66eacfdb08ea -->
-# Database
+const String pageIdDatabase = r"""# Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
 MySQL (`mysql`), atau MariaDB (`mariadb`). MySQL dan MariaDB berasal dari

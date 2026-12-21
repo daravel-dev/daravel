@@ -1,4 +1,5 @@
-<!-- source: security.md sha256:b54d7ada241f -->
+<!-- source: security.md -->
+<!-- sha256:70d5ba60882d -->
 # Keamanan Sistem (Security Guide)
 
 Pelaporan kerentanan keamanan secara privat dijelaskan pada berkas
@@ -9,6 +10,7 @@ Daravel dirancang dengan arsitektur **Secure-by-Default** dan prinsip *defense-i
 ---
 
 ## Standar Keamanan Bawaan (Secure by Default)
+<!-- sha256:d943b5fbf4dc -->
 
 | # | Fitur Keamanan | Perilaku Bawaan | Komponen Penegak |
 | :-- | :-- | :-- | :-- |
@@ -37,6 +39,7 @@ flowchart TD
 ---
 
 ## Perlindungan Terhadap Pemalsuan IP (Anti-IP Spoofing)
+<!-- sha256:cc4f4b79d331 -->
 
 Saat berjalan di balik reverse proxy (seperti Google Cloud Run, AWS ALB, Nginx, atau Traefik), penyerang sering kali mencoba menyuntikkan header palsu `X-Forwarded-For` untuk melewati batas *rate limiting* atau memanipulasi geolokasi.
 
@@ -67,12 +70,14 @@ Pemeriksaan yang sama menentukan apakah request id dari proxy diambil: dengan `R
 ---
 
 ## Framing Request
+<!-- sha256:d43e8f7b78e7 -->
 
 Sejak 1.29, engine bawaan `dart:io` menolak dengan `400` request yang framing body-nya ambigu, lalu menutup koneksinya: request yang membawa `Transfer-Encoding: chunked` bersama `Content-Length`, atau yang menyebut `chunked` lebih dari sekali, sebagaimana diizinkan RFC 9112. Untuk transfer coding yang tidak diakhiri `chunked`, `dart:io` sudah menutup koneksinya tanpa respons.
 
 ---
 
 ## Perbaikan Isolasi Header Respons (v1.4.1)
+<!-- sha256:ee1cec613dc3 -->
 
 Pada `dart:io` standar, instance `HttpServer` memulai setiap respons dengan menyalin map default header secara dangkal. Memanggil `response.headers.add()` pada server standar dapat mengakibatkan nilai header bertambah terus-menerus (`nosniff, nosniff, nosniff...`).
 
@@ -85,6 +90,7 @@ Pada Daravel `1.4.1`:
 ---
 
 ## Content-Security-Policy
+<!-- sha256:ffaf0fa171bc -->
 
 `SecurityHeadersMiddleware` tidak mengirim `Content-Security-Policy` kecuali
 Anda memberikannya. Dengan `contentSecurityPolicy:`, middleware ini
@@ -146,19 +152,23 @@ tercantum di `form-action`, meskipun form itu sendiri mengirim ke situs Anda.
 ---
 
 ## Standar Kriptografi & Ketahanan Timing Attack
+<!-- sha256:6894e2b51b27 -->
 
 ### Enkripsi Terautentikasi (Authenticated Encryption)
+<!-- sha256:906d14e6507f -->
 Class `Encrypter` di Daravel menggunakan skema **Encrypt-then-MAC** (`AES-256-CBC` + `HMAC-SHA256`) atau `AES-256-GCM` dengan authentication tag 128-bit:
 * Komparasi MAC menggunakan fungsi **`constantTimeEquals(expected, actual)`** guna memitigasi serangan berbasis perbedaan waktu eksekusi (*timing attack*).
 * IV dan Nonce dibuat menggunakan **`Random.secure()`** (CSPRNG tingkat OS).
 * Mendukung rotasi kunci tanpa *downtime* melalui variabel `APP_PREVIOUS_KEYS`: kunci-kunci itu tetap mendekripsi dan memverifikasi signed URL, tetapi tidak pernah mengenkripsi atau menandatangani. Kunci-kunci itu tidak memverifikasi JWT: guard JWT hanya membaca `JWT_PREVIOUS_SECRETS`, sehingga kunci lama memverifikasi token hanya bila dicantumkan juga di sana ([Autentikasi](auth.md#merotasi-secret-hs256)).
 
 ### Dummy Hash Timing Equalizer
+<!-- sha256:6fe3e06c924d -->
 Login yang gagal lewat `ModelUserProvider` memakan satu pemeriksaan password. Pemeriksaan berjalan terhadap hash tersimpan akun bila akun punya hash yang bisa diperiksa, dan selain itu terhadap hash tiruan dengan driver dan cost yang dikonfigurasi. Biaya sebuah pemeriksaan mengikuti parameter hash yang diperiksa: akun yang hash tersimpannya dibuat dengan parameter lain daripada yang dikonfigurasi dijawab dalam waktu yang berbeda, sampai login yang berhasil meng-hash ulang password-nya. Provider yang bukan `ModelUserProvider` menentukan sendiri biaya pemeriksaannya.
 
 ---
 
 ## Suite Pengujian Keamanan Terotomatisasi
+<!-- sha256:d0ed92943cf1 -->
 
 Suite pengujian regresi keamanan Daravel dieksekusi pada setiap commit dan telah meraih **kelulusan 100% pada 38 vektor uji standar industri (OWASP API Security Top 10 & CWE Top 25)**:
 
@@ -174,6 +184,7 @@ cd packages/daravel && dart test --tags security
 ```
 
 ## Mengaudit server yang sedang berjalan
+<!-- sha256:1e32dfc54809 -->
 
 Suite di atas menguji framework. `dartisan security:audit` memeriksa
 deployment: command ini mengirim request tunggal yang aman ke server yang
@@ -221,6 +232,7 @@ laporan SARIF menampilkan temuan di GitHub code scanning:
 Audit hanya server yang Anda jalankan atau boleh Anda uji.
 
 ## Padanan Laravel
+<!-- sha256:4f729d10fd02 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

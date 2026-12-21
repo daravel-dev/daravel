@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:cf3229378e9e -->
+<!-- source: README.md -->
+<!-- sha256:3293858efb54 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_reverb_client
@@ -45,5 +46,6 @@ echo.socketId; // header X-Socket-ID sebuah request (toOthers)
 Diuji terhadap server Pusher di dalam proses test, dan di `bench/interop` terhadap Daravel dan Laravel Reverb 1.x dengan skenario yang dilalui Laravel Echo dan pusher-js.
 
 ## Lisensi
+<!-- sha256:f20ebe6476df -->
 
 MIT.

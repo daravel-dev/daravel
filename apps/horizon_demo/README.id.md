@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:c156ccc2595f -->
+<!-- source: README.md -->
+<!-- sha256:c156ccc2595f -->
 # Demo Horizon
 
 [English](README.md) · Bahasa Indonesia
