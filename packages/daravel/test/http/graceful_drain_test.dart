@@ -302,7 +302,10 @@ void main() {
       expect(log.hasLogged(LogLevel.warning, 'SHUTDOWN_DRAIN_DELAY'), isTrue);
       final port = engine.port!;
       final watch = Stopwatch()..start();
-      final stopping = engine.stop();
+      // Timed when the stop ends: the refused connect below takes about two
+      // seconds on Windows, which retries a refused SYN.
+      Duration? stoppedAfter;
+      final stopping = engine.stop().then((_) => stoppedAfter = watch.elapsed);
       // Accepted near the end of the delay: it still has its time.
       await Future<void>.delayed(const Duration(milliseconds: 700));
       final late = requestWhen(port, Future.value(), path: '/slow');
@@ -314,7 +317,7 @@ void main() {
       );
       expect(await late, contains('200 OK'));
       await stopping;
-      expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+      expect(stoppedAfter, lessThan(const Duration(seconds: 3)));
     });
 
     test('SHUTDOWN_DRAIN_DELAY sets the delay; none by default', () {
