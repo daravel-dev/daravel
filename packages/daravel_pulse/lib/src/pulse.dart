@@ -35,10 +35,14 @@ extension PulseApplicationBuilder on ApplicationBuilder {
           .withShutdown((container) async {
             final storage = container.resolved<PulseStorage>();
             final recorder = container.resolved<PulseRecorder>();
-            if (storage != null && recorder != null) {
-              // This write is the last: no timer write, no dashboard write
-              // from now on, since the connections are closing.
-              Pulse._writer(recorder).close(within: Pulse._shutdownWrite);
+            if (recorder == null) {
+              return;
+            }
+            // This write is the last: no timer write, no dashboard write
+            // from now on, since the connections are closing. A timer left
+            // would keep the isolate of a worker running.
+            Pulse._writer(recorder).close(within: Pulse._shutdownWrite);
+            if (storage != null) {
               await Pulse._write(
                 container,
                 recorder,
@@ -198,14 +202,14 @@ abstract final class Pulse {
     } else if (channel.isRemote) {
       // Under a supervisor each worker sends its report a few seconds
       // after recording something; one timer at a time, none when idle.
+      // None at the stop: the supervisor forgets a worker that ended.
       final reports = WorkerReports(channel, worker: recorder.worker);
-      Timer? pending;
-      recorder.onRecord = () {
-        pending ??= Timer(config.publishEvery, () {
-          pending = null;
+      final writer = _writer(recorder)
+        ..publishEvery = config.publishEvery
+        ..arm = () {
           reports.publish(topic, recorder.report()).ignore();
-        });
-      };
+        };
+      recorder.onRecord = writer.schedule;
     }
   }
 
@@ -782,7 +786,8 @@ final class _Writer {
   /// The publish timer, while one is set.
   Timer? _timer;
 
-  /// What the publish timer runs: a write; none without a storage.
+  /// What the publish timer runs: a write or a report; none without a
+  /// storage and a supervisor.
   void Function()? arm;
 
   /// How long after a recording the publish timer writes.
