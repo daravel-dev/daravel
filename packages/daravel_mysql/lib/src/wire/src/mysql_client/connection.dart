@@ -1811,6 +1811,16 @@ class MySQLConnection {
     try {
       return await future.timeout(queryTimeout);
     } on TimeoutException {
+      // Daravel: the server may still answer with the error that ends the
+      // transaction. The caller gets the timeout then, and
+      // [_inTransactionOf] does not see that error.
+      final answered = future.then<void>((_) {}, onError: (Object error) {
+        if (error is MySQLServerException &&
+            _endsTransaction(error.errorCode) &&
+            _inOwnTransaction) {
+          _transactionEndedBy ??= error;
+        }
+      });
       // The statement kept running on the server and the connection stayed
       // "busy" until it finished. Interrupt it and wait for its reply, so the
       // connection is ready for the next command when the error is thrown.
@@ -1822,6 +1832,8 @@ class MySQLConnection {
         }
         await _waitForState(_MySQLConnectionState.connectionEstablished)
             .timeout(const Duration(seconds: 5));
+        // Before the next command's turn.
+        await answered.timeout(_stopGrace);
       } catch (_) {
         _forceClose();
       }
