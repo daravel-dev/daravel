@@ -11,7 +11,8 @@ part of 'application.dart';
 /// the guard fail, never admit: [contains] reads strictly
 /// ([StrictReadCacheStore]) and answers a store it cannot read with a
 /// [ServiceUnavailableHttpException]. An entry that is damaged
-/// ([DamagedCacheEntryException]) is a revocation all the same, since only
+/// ([DamagedCacheEntryException]), a file or the value of a database row
+/// ([DatabaseStore.getIntact]), is a revocation all the same, since only
 /// [add] writes one. A `file` store writes a revocation to the disk before
 /// [add] returns ([FileStore.putDurably]), so that a power failure seldom
 /// takes it back.

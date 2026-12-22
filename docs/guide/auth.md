@@ -174,12 +174,12 @@ client keeps it and logs out again later.
 
 With `CACHE_STORE=file` a revocation is on the disk before `invalidate()`
 returns, so a power failure right after a logout does not undo it (unless
-the disk confirms what it has not written). A revoked id whose file, or
-whose row with `CACHE_STORE=database`, is damaged all the same stays
-revoked: only a logout writes it, so its token gets the `401`. A file that
-cannot be read (its permissions) is a `503`, as above. Deleting the file, or
-`dartisan cache:clear`, forgets the revocation: do it only when the token
-has expired.
+the disk confirms what it has not written). A revoked id whose file is
+damaged all the same stays revoked, and so does one whose `value` in the
+`cache` table is, with `CACHE_STORE=database`: only a logout writes it, so
+its token gets the `401`. A file that cannot be read (its permissions) is a
+`503`, as above. Deleting the file, or `dartisan cache:clear`, forgets the
+revocation: do it only when the token has expired.
 
 Call `invalidate()` before any slow work in the logout route. When the request
 runs into its timeout before that call, the client gets a `503` and the token
