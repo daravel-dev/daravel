@@ -323,9 +323,13 @@ void main() {
 
     test('a remember cookie says who the user is of its own guard only, and '
         'the session decides again afterwards', () async {
-      // The cookie of user 1, and later a login of user 2.
+      // The cookie of user 1, and later a login of user 2 that left it there:
+      // one by Laravel, or by a version that did not forget it.
       await get('/login?id=1&remember=1');
+      final name = cookies.keys.singleWhere((k) => k.startsWith('remember_'));
+      final left = cookies[name]!;
       await get('/login?id=2');
+      cookies[name] = left;
       expect(await get('/who'), '200 2');
       final before = {...cookies};
       final held = {...store.held};

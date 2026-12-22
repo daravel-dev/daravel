@@ -51,96 +51,115 @@ void main() {
   late String loginKey;
   late Map<String, String> jar;
 
-  Application build(Map<String, String> env) =>
-      Application.configure(basePath: base.path)
-          .withEnv({
-            'APP_ENV': 'testing',
-            'APP_NAME': 'My App',
-            'APP_KEY': appKey,
-            'DB_DATABASE': ':memory:',
-            'SESSION_DRIVER': 'array',
-            ...env,
-          })
-          .withLogLevel(LogLevel.warning)
-          .withSession(csrfExcept: const ['*'])
-          .withMigrations(const [CreateUsers()])
-          .withAuth(
-            (auth) => auth.session<User>(
-              'web',
-              ModelUserProvider<User>(User.definition),
-            ),
-          )
-          .withRouting(
-            web: (router) => router.group((r) {
-              SessionGuard<User> guard() =>
-                  App.make<AuthManager>().guard('web') as SessionGuard<User>;
-              r.post('/login', (request) async {
-                final ok = await guard().attempt({
-                  'email': await request.input<String>('email'),
-                  'password': await request.input<String>('password'),
-                });
-                return {'ok': ok, 'id': request.session.id};
-              });
-              r.post('/logout-then-fail', (request) async {
-                await guard().logout();
-                throw const HttpException(500, 'after logout');
-              });
-              r.post('/logout', (request) async {
-                await guard().logout();
-                await request.session.invalidate();
-                return {'still': await guard().check()};
-              });
-              r
-                  .get(
-                    '/me',
-                    (request) async => {
-                      'id': await guard().id(),
-                      'session': request.session.id,
-                      'all': request.session.all,
-                    },
-                  )
-                  .middleware(['auth:web']);
-              r.get(
-                '/via',
+  Application build(
+    Map<String, String> env,
+  ) => Application.configure(basePath: base.path)
+      .withEnv({
+        'APP_ENV': 'testing',
+        'APP_NAME': 'My App',
+        'APP_KEY': appKey,
+        'DB_DATABASE': ':memory:',
+        'SESSION_DRIVER': 'array',
+        ...env,
+      })
+      .withLogLevel(LogLevel.warning)
+      .withSession(csrfExcept: const ['*'])
+      .withMigrations(const [CreateUsers()])
+      .withAuth(
+        (auth) =>
+            auth.session<User>('web', ModelUserProvider<User>(User.definition)),
+      )
+      .withRouting(
+        web: (router) => router.group((r) {
+          SessionGuard<User> guard() =>
+              App.make<AuthManager>().guard('web') as SessionGuard<User>;
+          r.post('/login', (request) async {
+            final ok = await guard().attempt({
+              'email': await request.input<String>('email'),
+              'password': await request.input<String>('password'),
+            });
+            return {'ok': ok, 'id': request.session.id};
+          });
+          r.post('/logout-then-fail', (request) async {
+            await guard().logout();
+            throw const HttpException(500, 'after logout');
+          });
+          r.post('/logout', (request) async {
+            await guard().logout();
+            await request.session.invalidate();
+            return {'still': await guard().check()};
+          });
+          r
+              .get(
+                '/me',
+                (request) async => {
+                  'id': await guard().id(),
+                  'session': request.session.id,
+                  'all': request.session.all,
+                },
+              )
+              .middleware(['auth:web']);
+          r.get(
+            '/via',
+            (request) async => {
+              'id': await guard().id(),
+              'via': guard().viaRemember,
+            },
+          );
+          r
+              .get(
+                '/via/read',
                 (request) async => {
                   'id': await guard().id(),
                   'via': guard().viaRemember,
                 },
-              );
-              r
-                  .get(
-                    '/via/read',
-                    (request) async => {
-                      'id': await guard().id(),
-                      'via': guard().viaRemember,
-                    },
-                  )
-                  .middleware(const ['session.read']);
-              r
-                  .post('/logout/read', (request) async {
-                    await guard().logout();
-                    return {'still': await guard().check()};
-                  })
-                  .middleware(const ['session.read']);
-              r
-                  .post('/remember/read', (request) async {
-                    final ok = await guard().attempt({
-                      'email': 'ana@x.io',
-                      'password': 'secret',
-                    }, remember: true);
-                    return {'ok': ok, 'id': await guard().id()};
-                  })
-                  .middleware(const ['session.read']);
-              r.post('/remember', (request) async {
+              )
+              .middleware(const ['session.read']);
+          r
+              .post('/logout/read', (request) async {
+                await guard().logout();
+                return {'still': await guard().check()};
+              })
+              .middleware(const ['session.read']);
+          r
+              .post('/remember/read', (request) async {
                 final ok = await guard().attempt({
                   'email': 'ana@x.io',
                   'password': 'secret',
                 }, remember: true);
-                return {'ok': ok};
-              });
-            }, middleware: const ['web']),
-          )
-          .create();
+                return {'ok': ok, 'id': await guard().id()};
+              })
+              .middleware(const ['session.read']);
+          Future<User> user(Request request) async =>
+              (await User.definition.query().find(request.routeParams['id']!))!;
+          r.post('/login-as/{id}', (request) async {
+            await guard().login(await user(request));
+            return {'id': await guard().id()};
+          });
+          r
+              .post('/login-as/{id}/read', (request) async {
+                await guard().login(await user(request));
+                return {'id': await guard().id()};
+              })
+              .middleware(const ['session.read']);
+          r.post('/remember-then/{id}', (request) async {
+            await guard().attempt({
+              'email': 'ana@x.io',
+              'password': 'secret',
+            }, remember: true);
+            await guard().login(await user(request));
+            return {'id': await guard().id()};
+          });
+          r.post('/remember', (request) async {
+            final ok = await guard().attempt({
+              'email': 'ana@x.io',
+              'password': 'secret',
+            }, remember: true);
+            return {'ok': ok};
+          });
+        }, middleware: const ['web']),
+      )
+      .create();
 
   Future<void> start([Map<String, String> env = const {}]) async {
     app = build(env);
@@ -151,6 +170,11 @@ void main() {
         'name': 'Ana',
         'email': 'ana@x.io',
         'password': await Hash.make('secret'),
+      });
+      await User.definition.query().create({
+        'name': 'Ben',
+        'email': 'ben@x.io',
+        'password': 'x',
       });
     });
     client = TestClient(app);
@@ -483,6 +507,56 @@ void main() {
 
       jar[recaller()] = stolen;
       expect((await client.get('/me', headers: headers())).status, 401);
+    });
+
+    test('a login without remember forgets the cookie of another user, whose '
+        'token stays for their other devices', () async {
+      keep(await client.post('/remember', headers: headers()));
+      final token = (await row())['remember_token'];
+      final login = keep(await client.post('/login-as/2', headers: headers()));
+      expect(login.jsonMap['id'], 2);
+      expect(jar.containsKey(recaller()), isFalse);
+      expect((await row())['remember_token'], token);
+
+      jar.remove(cookie);
+      expect((await client.get('/me', headers: headers())).status, 401);
+    });
+
+    test('one of the same user keeps it, as in Laravel', () async {
+      keep(await client.post('/remember', headers: headers()));
+      final before = jar[recaller()];
+      final login = keep(await client.post('/login-as/1', headers: headers()));
+      expect(setCookies(login), isNot(contains(recaller())));
+      expect(jar[recaller()], before);
+
+      jar.remove(cookie);
+      final me = await client.get('/me', headers: headers());
+      expect(me.jsonMap['id'], 1);
+    });
+
+    test('nor is a cookie set for another user who logged in earlier in the '
+        'same request', () async {
+      for (final (id, remembered) in [(2, false), (1, true)]) {
+        jar = {};
+        final path = '/remember-then/$id';
+        final login = keep(await client.post(path, headers: headers()));
+        expect(login.jsonMap['id'], id);
+        expect(jar.containsKey(recaller()), remembered, reason: path);
+      }
+    });
+
+    test('a login on a read-only route leaves the cookie of another user '
+        'as it is', () async {
+      await app.shutdown();
+      await start(const {'APP_DEBUG': 'false'});
+      keep(await client.post('/remember', headers: headers()));
+      final before = {...jar};
+      final login = keep(
+        await client.post('/login-as/2/read', headers: headers()),
+      );
+      expect(login.jsonMap['id'], 2);
+      expect(setCookies(login), isEmpty);
+      expect(jar, before);
     });
   });
 

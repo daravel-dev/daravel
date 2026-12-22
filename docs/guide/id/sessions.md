@@ -184,7 +184,7 @@ handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 
 #### Saat penyimpanannya mati
-<!-- sha256:b751e2d052af -->
+<!-- sha256:187f142d418d -->
 
 Selama penyimpanan driver `redis` atau `cache` tidak bisa dibaca, isi sebuah
 session tidak diketahui, dan session itu tidak dianggap kosong. Request yang
@@ -210,10 +210,9 @@ router.get('/', (request) async => {
 
 Dua hal tetap berjalan:
 
-- Pengunjung dengan cookie remember yang sah dikenali dari cookie itu. Ini
-  berlaku sampai session bisa dibaca lagi, juga bila session-nya mengenal user
-  lain, yaitu yang login belakangan tanpa `remember`. Tidak ada yang ditulis,
-  dan cookie-nya tetap seperti semula.
+- Pengunjung dengan cookie remember yang sah dikenali dari cookie itu, sampai
+  session bisa dibaca lagi. Tidak ada yang ditulis, dan cookie-nya tetap
+  seperti semula.
 - Login membuat session baru dengan id baru, begitu penyimpanan menerimanya
   (bila tidak, jawabannya `503`). Session yang lama tidak disentuh dan tetap
   berlaku sampai masa berlakunya habis; isinya, seperti keranjang atau user
@@ -391,7 +390,7 @@ bisa ditaruh di `api:` atau `then:`, di luar route web.
 ```
 
 ## Login
-<!-- sha256:126ea57cf528 -->
+<!-- sha256:4efe1be4cd6d -->
 
 `SessionGuard` adalah session guard Laravel. Guard ini menyimpan id user pada
 key `login_web_<sha1>` yang sama, sehingga user yang login di salah satu
@@ -448,7 +447,9 @@ setelah registrasi), dengan id session dan token baru yang sama.
 `attempt(..., remember: true)` juga menulis cookie `remember_web_<sha1>` dari
 Laravel. Cookie ini butuh kolom `remember_token` yang nullable, dan me-login-kan
 user di kedua aplikasi setelah session habis; `logout` menghapusnya dan
-mengganti token.
+mengganti token. Login tanpa `remember` menghapus cookie itu bila cookie-nya
+milik user lain, yang tidak dilakukan Laravel; cookie milik user yang sama tetap
+ada.
 `guard.viaRemember` memberi tahu apakah user request ini berasal dari cookie itu.
 
 Validasi yang gagal di grup `web` mengembalikan browser atau kunjungan Inertia

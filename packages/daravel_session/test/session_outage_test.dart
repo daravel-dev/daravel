@@ -62,6 +62,10 @@ void main() {
                 await web().login(await ann());
                 return 'in';
               })
+              ..get('/login/ben', (_) async {
+                await web().login((await guard.query().find(2))!);
+                return 'in';
+              })
               ..get('/remember', (_) async {
                 await web().login(await ann(), remember: true);
                 return 'in';
@@ -132,6 +136,7 @@ void main() {
         'password TEXT, remember_token TEXT)',
       );
       await DB.table('users').insert({'name': 'Ann', 'password': 'x'});
+      await DB.table('users').insert({'name': 'Ben', 'password': 'x'});
     });
     return app;
   }
@@ -253,6 +258,35 @@ void main() {
     cookies = {};
     expect(await status('/by-user'), 503);
     expect(await status('/by-ip'), 200);
+  });
+
+  test('a remember cookie of who used the browser before is not the user of '
+      'who logged in later', () async {
+    app = await boot(const {});
+    expect(await status('/remember'), 200);
+    expect(await status('/login/ben'), 200);
+    expect(await me(), contains('2'));
+
+    shared.down = true;
+    expect(await status('/me'), 503);
+    shared.down = false;
+    expect(await me(), contains('2'));
+  });
+
+  test('a login that the store does not take leaves the remember cookie of '
+      'another user', () async {
+    await outage(login: '/remember');
+    final before = {...cookies};
+    expect(await status('/login/ben'), 503);
+    expect(cookies, before);
+
+    // The store is back for the new session of the login.
+    shared
+      ..down = false
+      ..failRead = 1;
+    expect(await status('/login/ben'), 200);
+    expect(cookies.keys, isNot(contains(startsWith('remember_'))));
+    expect(await me(), contains('2'));
   });
 
   test('a read-only session, also with a remember cookie', () async {
