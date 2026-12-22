@@ -455,7 +455,8 @@ abstract class DaravelCommand extends Command<int> with ConsolePrompts {
   /// second signal abandons them at once. Work abandoned may hold the
   /// process, so a command that traps the signals ends it (`exit(1)`) once
   /// the application is shut down; run in process by
-  /// [DartisanRunner.runNamed] (the scheduler), it returns 1 instead.
+  /// [DartisanRunner.runNamed] (the scheduler), or in an isolate a program
+  /// started, it returns 1 instead.
   ///
   /// An application [createApp] returns already booted is used as it is
   /// and left running: its owner shuts it down, and the process is not
@@ -564,7 +565,7 @@ abstract class DaravelCommand extends Command<int> with ConsolePrompts {
       } on Object {
         // A closed pipe: the process ends all the same.
       }
-      exit(code);
+      CommandRun.endProcess(code);
     }
     return code;
   }

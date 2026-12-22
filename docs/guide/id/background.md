@@ -668,7 +668,7 @@ melempar exception saat boot, dan `dartisan lint` melaporkannya
 (`invalid_timezone`).
 
 ### Task sub-menit
-<!-- sha256:75281ee39cef -->
+<!-- sha256:7a38267eb903 -->
 
 Seperti di Laravel 10.x ke atas, sebuah task bisa berjalan lebih dari sekali
 per menit: `everySecond()`, `everyTwoSeconds()`, `everyFiveSeconds()`,
@@ -788,6 +788,15 @@ ditambahkan ke runner setelah runner dibuat (`addCommand`) tidak bisa
 dibuat ulang: run-nya bergiliran di runner itu. Berikan sebagai factory
 (`DartisanRunner(createApp, commands: [ReportsCommand.new])`) agar run-nya
 bisa bertumpuk.
+
+Jalankan `queue:work` sebagai proses tersendiri bila job-nya bisa timeout:
+bila yang terjadwal me-release job yang handler-nya masih berjalan, ia
+langsung mengakhiri proses `schedule:work` atau `schedule:run` dengan exit
+code 1, termasuk task lainnya, dan scheduler tertanam
+(`serve --embed-scheduler`) hanya mencatat peringatan di log, karena
+percobaan ulangnya bisa berjalan di samping handler pertama. Lock overlap
+(`withoutOverlapping`) milik task yang berakhir dengan cara itu dilepas
+lebih dulu.
 
 Di test, bekukan jam: dengan `Clock.fake(...)` dan tanpa `clock:` yang
 diberikan ke `Scheduler`, `run()` memajukan waktu beku dari tick ke tick
