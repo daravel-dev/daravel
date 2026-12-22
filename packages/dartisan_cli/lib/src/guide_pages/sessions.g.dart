@@ -196,10 +196,8 @@ router.get('/', (request) async => {
 
 Two things work all the same:
 
-- A visitor with a valid remember cookie is known by it. It counts until the
-  session can be read again, also where the session knows another user: one
-  who logged in later without `remember`. Nothing is written, and the cookies
-  stay as they are.
+- A visitor with a valid remember cookie is known by it, until the session can
+  be read again. Nothing is written, and the cookies stay as they are.
 - A login makes a new session with a new id, once the store takes it (else it
   is a `503`). The old one is not touched and stays valid until its lifetime
   is over; what it held, a cart or the user of another guard, is not in the
@@ -420,8 +418,9 @@ say), with the same new session id and token.
 `attempt(..., remember: true)` also writes Laravel's `remember_web_<sha1>`
 cookie, which needs a nullable `remember_token` column and logs the user in
 on either application once the session is gone; `logout` forgets it and
-changes the token. `guard.viaRemember` tells whether this
-request's user came from that cookie.
+changes the token. A login without `remember` forgets the cookie when it names
+another user, which Laravel does not; one of the same user stays.
+`guard.viaRemember` tells whether this request's user came from that cookie.
 
 A failed validation in the `web` group sends a browser or an Inertia visit
 back, 303 after an Inertia PUT, PATCH or DELETE, with `session.errors` and
