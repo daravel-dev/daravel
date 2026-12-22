@@ -669,13 +669,15 @@ runner of its own receives the string as written.
 
 `schedule:work` and the embedded scheduler begin with the minute under way,
 so a restart that takes long loses no minute (Laravel's `schedule:work`
-waits for the next full minute). Started again within a minute the same
-machine already worked, they run only the tasks the stopped one had not
-begun; the note about it is kept in the default cache store, so that must
-outlive the process (`file`, `database` or `redis`). A scheduler that was
-killed leaves no word of the tasks it had not begun: they wait for their next
-time. A new container has another host name and runs the minute's tasks
-again; `onOneServer()` keeps a task to one run there too.
+waits for the next full minute). Each task of the minute is noted as it
+begins, and a scheduler that starts on the same machine within that minute,
+after the old one or beside it, runs only the tasks that have not begun. A
+task that had begun is not run again, also when it was cut off. The notes are
+in the default cache store, which has to outlive the process (`file`,
+`database` or `redis`). Where a task cannot be recognised it runs again
+rather than not at all: a store that is down, a new container (it has
+another host name), a closure without a name (give it one with `named()`).
+`onOneServer()` keeps a task to one run in all of these.
 
 On `SIGTERM`, `schedule:work`, `schedule:run` and the embedded scheduler
 start nothing new and wait for the tasks under way, background ones

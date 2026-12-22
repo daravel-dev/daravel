@@ -93,6 +93,122 @@ void main() {
     expect(ran, ['a', 'b', 'c']);
   });
 
+  /// Waits until [n] tasks have run.
+  Future<void> until(int n) async {
+    final watch = Stopwatch()..start();
+    while (ran.length < n && watch.elapsed < const Duration(seconds: 5)) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+    expect(ran, hasLength(n));
+  }
+
+  test('a scheduler that starts beside the old one (a blue/green deploy) runs '
+      'what the old one has not begun', () async {
+    final slow = Completer<void>();
+    minutely('a', () => slow.future);
+    minutely('b');
+    final old = scheduler();
+    final oldWorks = old.work(tick: const Duration(milliseconds: 5));
+    await until(1);
+    // The new one is up before the old one is asked to stop.
+    final next = scheduler();
+    final nextWorks = next.work(tick: const Duration(milliseconds: 5));
+    await until(2);
+    old.stop();
+    slow.complete();
+    await oldWorks.timeout(const Duration(seconds: 5));
+    next.stop();
+    await nextWorks.timeout(const Duration(seconds: 5));
+    expect(ran, ['a', 'b']);
+  });
+
+  test('a drain that runs out, and a scheduler that is killed, lose no task '
+      'they had not begun', () async {
+    final hangs = Completer<void>();
+    minutely('a', () => hangs.future);
+    minutely('b');
+    final worker = scheduler();
+    final working = worker.work(tick: const Duration(milliseconds: 5));
+    await until(1);
+    worker.stop(drain: const Duration(milliseconds: 20));
+    await working.timeout(const Duration(seconds: 5));
+    await process(() => ran.length == 2);
+    expect(ran, ['a', 'b']);
+    hangs.complete();
+  });
+
+  test('a task whose filter was awaited when the stop came runs after the '
+      'restart', () async {
+    final filter = Completer<bool>();
+    var asked = 0;
+    schedule
+        .call(() => ran.add('a'))
+        .everyMinute()
+        .named('a')
+        .when(() => asked++ == 0 ? filter.future : true);
+    final worker = scheduler();
+    final working = worker.work(tick: const Duration(milliseconds: 5));
+    while (asked == 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+    worker.stop();
+    filter.complete(true);
+    await working.timeout(const Duration(seconds: 5));
+    expect(ran, isEmpty);
+    await process(() => ran.isNotEmpty);
+    expect(ran, ['a']);
+  });
+
+  test('closures without a name cannot be told apart: a restart runs them '
+      'again rather than losing one', () async {
+    final slow = Completer<void>();
+    schedule.call(() {
+      ran.add('first');
+      return ran.length == 1 ? slow.future : Future<void>.value();
+    }).everyMinute();
+    schedule.call(() => ran.add('second')).everyMinute();
+    final worker = scheduler();
+    final working = worker.work(tick: const Duration(milliseconds: 5));
+    await until(1);
+    worker.stop();
+    slow.complete();
+    await working.timeout(const Duration(seconds: 5));
+    await process(() => ran.length == 3);
+    expect(ran, ['first', 'first', 'second']);
+  });
+
+  test('a store that never answers holds up neither the tasks nor the '
+      'stop for long', () async {
+    minutely('a');
+    minutely('b');
+    final watch = Stopwatch()..start();
+    await process(
+      () => ran.length == 2,
+      store: CacheRepository(_SilentStore()),
+    );
+    expect(ran, ['a', 'b']);
+    // Two seconds for the first question, two for the last notes.
+    expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+  });
+
+  test('a test with a frozen clock starts as many schedulers in a minute as '
+      'it wants', () async {
+    minutely('a');
+    Clock.travelTo(DateTime.utc(2027, 1, 4, 7, 30));
+    addTearDown(Clock.restore);
+    for (var i = 1; i <= 2; i++) {
+      final worker = Scheduler(
+        schedule,
+        environment: 'testing',
+        signalStore: cache,
+      );
+      final working = worker.work(tick: const Duration(milliseconds: 5));
+      await until(i);
+      worker.stop();
+      await working.timeout(const Duration(seconds: 5));
+    }
+  });
+
   test('what an older minute left does not bring back the tasks of this '
       'one', () async {
     final slow = Completer<void>();
@@ -130,4 +246,12 @@ final class _DownStore implements CacheStore {
   @override
   Object? noSuchMethod(Invocation invocation) =>
       Future<Never>.error(StateError('the store is down'));
+}
+
+/// A store that never answers.
+final class _SilentStore implements CacheStore {
+  @override
+  Object? noSuchMethod(Invocation invocation) => invocation.memberName == #get
+      ? Completer<Object?>().future
+      : Completer<void>().future;
 }

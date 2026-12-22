@@ -709,7 +709,7 @@ loop yang menambahkan key baru setiap kali membuatnya terus membesar
 selama isolate hidup.
 
 ## Penjadwalan
-<!-- sha256:e238311c5224 -->
+<!-- sha256:c1301913d691 -->
 
 `routes/console.dart` mendeklarasikan jadwal:
 
@@ -739,15 +739,17 @@ string itu apa adanya.
 
 `schedule:work` dan scheduler embedded mulai dari menit yang sedang
 berjalan, sehingga restart yang lama tidak menghilangkan satu menit pun
-(`schedule:work` di Laravel menunggu menit penuh berikutnya). Bila
-dijalankan lagi dalam menit yang sudah dikerjakan mesin yang sama, keduanya
-hanya menjalankan task yang belum dimulai oleh scheduler yang dihentikan;
-catatannya disimpan di cache store default, jadi store itu harus tetap ada
-setelah proses berakhir (`file`, `database`, atau `redis`). Scheduler yang
-dibunuh paksa tidak sempat mencatat task yang belum dimulainya: task itu
-menunggu jadwal berikutnya. Container baru memiliki nama host lain dan
-menjalankan lagi task menit itu; `onOneServer()` tetap menjaganya satu kali
-di sana juga.
+(`schedule:work` di Laravel menunggu menit penuh berikutnya). Setiap task
+pada menit itu dicatat saat dimulai, dan scheduler yang dijalankan di mesin
+yang sama dalam menit tersebut, setelah scheduler lama atau di sampingnya,
+hanya menjalankan task yang belum dimulai. Task yang sudah dimulai tidak
+dijalankan lagi, juga bila terpotong di tengah jalan. Catatannya ada di cache
+store default, jadi store itu harus tetap ada setelah proses berakhir
+(`file`, `database`, atau `redis`). Bila sebuah task tidak dapat dikenali,
+task itu dijalankan lagi daripada tidak sama sekali: store yang sedang mati,
+container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
+`named()`). `onOneServer()` menjaga task tetap satu kali dalam semua keadaan
+ini.
 
 Saat `SIGTERM`, `schedule:work`, `schedule:run`, dan scheduler embedded
 tidak memulai task baru dan menunggu task yang sedang berjalan, termasuk yang di background,
