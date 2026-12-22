@@ -56,6 +56,43 @@ void main() {
     );
   });
 
+  test('a request answered 503 is not logged; an error during it is, and a '
+      'reporter hears of both', () async {
+    final log = MemoryHandler();
+    final reported = <Object>[];
+    Application create() =>
+        Application.configure(basePath: base.path)
+            .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+            .withExceptions(
+              (e) => e.report<Object>((error, _, _) {
+                reported.add(error);
+              }),
+            )
+            .withRouting(
+              apiPrefix: '/api',
+              api: (r) => r
+                ..get('/ping', (_) => {'ok': true})
+                ..get('/fails', (_) => throw HttpException(503, 'Gone')),
+            )
+            .create();
+    // An application each: one reads the state at most once a second.
+    for (final status in [503, 599]) {
+      mode.activate(status: status, except: ['/api/fails']);
+      app = create();
+      await app.boot();
+      app.exceptions.logger = Logger(handlers: [log]);
+      final response = await app.handle(Request.fake(path: '/api/ping'));
+      expect(response.status, status);
+      if (status == 503) {
+        await app.shutdown();
+      }
+    }
+    expect(log.records, isEmpty);
+    expect(reported, hasLength(2));
+    await app.handle(Request.fake(path: '/api/fails'));
+    expect(log.matching(LogLevel.error, 'GET /api/fails'), hasLength(1));
+  });
+
   test('the secret path sets a bypass cookie that lets requests in', () async {
     mode.activate(secret: 'preview-123');
     app = await boot();

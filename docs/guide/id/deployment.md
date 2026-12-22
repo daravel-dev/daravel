@@ -1822,7 +1822,7 @@ Di PostgreSQL dan MySQL, command ini justru menjelaskan tool native-nya
 server itu secara konsisten tanpa menghentikannya.
 
 ## Mode maintenance
-<!-- sha256:e7cdd37740df -->
+<!-- sha256:ec1abde4ebed -->
 
 ```bash
 dart run bin/dartisan.dart down --retry=60 --with-secret   # mencetak path untuk bypass
@@ -1840,7 +1840,8 @@ miring di kedua ujungnya dan dengan `*` untuk teks apa pun
 Laravel) yang memungkinkan Anda memakai aplikasi selama mode maintenance.
 `retry` atau `refresh` yang disimpan Laravel sebagai teks (`"15"`, atau
 tanggal HTTP untuk `retry`) ikut dikirim; teks lain tidak. `redirect` dan
-`template` Laravel tidak diterapkan.
+`template` Laravel tidak diterapkan. Jawaban ini tidak dicatat sebagai error
+di log; reporter Anda (`withExceptions`) tetap menerimanya.
 
 `down` dan `up` mem-boot aplikasi, di root proyek meskipun dijalankan dari
 direktori di bawahnya, untuk mengetahui di mana mode maintenance disimpan;

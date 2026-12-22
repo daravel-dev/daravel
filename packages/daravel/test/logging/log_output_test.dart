@@ -103,6 +103,124 @@ void main() {
     });
   });
 
+  group('the log of a process whose release a deploy deleted', () {
+    final today = DateTime.utc(2026, 11, 6, 12);
+    final tomorrow = DateTime.utc(2026, 11, 7, 12);
+    late Directory release;
+    late LogHandler handler;
+    late List<String> err;
+
+    Future<void> log(DateTime time, String message) async {
+      handler.handle(record(time, message));
+      await (handler as DailyFileHandler).flush();
+    }
+
+    /// [body] with the daily log of an application in [release], as the
+    /// supervisor has it.
+    Future<void> run(
+      Future<void> Function() body, {
+      LoggingConfig config = const LoggingConfig(
+        channel: 'daily',
+        path: 'storage/logs',
+      ),
+    }) async {
+      err = [];
+      await IOOverrides.runZoned(() async {
+        final logger = Logger.fromConfig(config, basePath: release.path);
+        handler = logger.handlers.whereType<DailyFileHandler>().single;
+        await body();
+        await logger.close();
+      }, stderr: () => _Stderr(err));
+    }
+
+    // Windows deletes no directory with an open file in it.
+    setUp(() => release = Directory(p.join(dir.path, 'r1'))..createSync());
+
+    test('it goes to stderr, and the directory is not made again', () async {
+      await run(() async {
+        await log(today, 'served');
+        expect(messagesIn(File((handler as DailyFileHandler).pathFor(today))), [
+          'served',
+        ]);
+        await deleteTempDirectory(release);
+        // Into the deleted file, until the directory is looked up again.
+        await log(today, 'lost');
+        await Future<void>.delayed(const Duration(seconds: 5));
+        await log(today, 'swapping');
+        await log(tomorrow, 'swapped');
+      });
+      expect(release.existsSync(), isFalse);
+      expect((handler as DailyFileHandler).dropped, 0);
+      expect(err.first, contains('is gone: its log lines go to stderr now'));
+      expect(
+        [for (final line in err.skip(1)) (jsonDecode(line) as Map)['message']],
+        ['swapping', 'swapped'],
+      );
+    });
+
+    for (final beside in ['console', 'json', 'null']) {
+      test(
+        'beside `$beside` in LOG_STACK, each line is written once',
+        () async {
+          await run(
+            () async {
+              await log(today, 'served');
+              await deleteTempDirectory(release);
+              // Given to the daily handler only: the other one has written it.
+              await log(tomorrow, 'swapped');
+            },
+            config: LoggingConfig(
+              channel: 'stack',
+              stack: ['daily', beside],
+              path: 'storage/logs',
+            ),
+          );
+          expect(release.existsSync(), isFalse);
+          expect(
+            err.first,
+            contains(beside == 'null' ? 'stderr now' : 'the other channels'),
+          );
+          expect(err.skip(1), hasLength(beside == 'null' ? 1 : 0));
+        },
+      );
+    }
+
+    test('its first line, after the release was deleted, goes to the shared '
+        'storage', () async {
+      final logs = Directory(p.join(dir.path, 'shared', 'logs'))
+        ..createSync(recursive: true);
+      Link(p.join(release.path, 'storage')).createSync(logs.parent.path);
+      await run(() async {
+        await deleteTempDirectory(release);
+        await log(tomorrow, 'late');
+      });
+      expect(release.existsSync(), isFalse);
+      expect(err, isEmpty);
+      expect(messagesIn(File(p.join(logs.path, 'daravel-2026-11-07.log'))), [
+        'late',
+      ]);
+    });
+
+    test('it stays in the shared storage that the release linked to', () async {
+      final shared = Directory(p.join(dir.path, 'shared'))..createSync();
+      Link(p.join(release.path, 'storage')).createSync(shared.path);
+      await run(() async {
+        await log(today, 'served');
+        await deleteTempDirectory(release);
+        await log(tomorrow, 'swapped');
+      });
+      expect(release.existsSync(), isFalse);
+      expect(err, isEmpty);
+      final logs = p.join(shared.path, 'logs');
+      expect(messagesIn(File(p.join(logs, 'daravel-2026-11-06.log'))), [
+        'served',
+      ]);
+      expect(messagesIn(File(p.join(logs, 'daravel-2026-11-07.log'))), [
+        'swapped',
+      ]);
+    }, testOn: '!windows');
+  });
+
   test('LogLineQueue keeps order per target and flushes', () async {
     final written = <(Object?, String)>[];
     final queue = LogLineQueue((bytes, target) async {
@@ -159,4 +277,17 @@ void main() {
     expect(await child.exitCode, 0);
     expect(out, lines);
   }, timeout: const Timeout(Duration(minutes: 2)));
+}
+
+/// Keeps the lines written to standard error.
+final class _Stderr implements Stdout {
+  _Stderr(this.lines);
+
+  final List<String> lines;
+
+  @override
+  void writeln([Object? object = '']) => lines.add('$object');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

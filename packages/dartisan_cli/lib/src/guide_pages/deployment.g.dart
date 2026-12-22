@@ -1706,7 +1706,8 @@ Visiting `/<secret>` sets a `daravel_maintenance` cookie (HMAC-signed,
 valid for 12 hours, as Laravel's) that lets you use the application while
 it is down. A `retry` or `refresh` that Laravel stored as text (`"15"`, or
 an HTTP date for `retry`) is sent too; any other text is not. Laravel's
-`redirect` and `template` are not applied.
+`redirect` and `template` are not applied. These answers are not logged as
+errors; a reporter of yours (`withExceptions`) hears of them.
 
 `down` and `up` boot the application, in the project's root even when run
 from a directory under it, to find where maintenance mode is kept; if a
