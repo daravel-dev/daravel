@@ -246,6 +246,7 @@ void main() {
       }),
     );
     Future<int> rows() => app.run(() => DB.table('cache').count());
+    final log = await app.run(() async => Log.spy());
 
     await artisanDown();
     await until(app, '/api/ping', 503);
@@ -253,6 +254,19 @@ void main() {
     expect(answer.headers.has('retry-after'), isFalse);
     expect(await status(app, '/preview-123'), 503, reason: 'no bypass');
     expect(await status(app, '/up'), 200, reason: 'health stays up');
+    // Once, not at each read.
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    await status(app, '/api/ping');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final warning = log.records.single;
+    expect(warning.level, LogLevel.warning);
+    expect(
+      warning.message,
+      allOf(
+        contains(CacheBasedMaintenanceMode.laravelKey),
+        contains('`dartisan up` removes it'),
+      ),
+    );
 
     // `dartisan up` takes Laravel's row out.
     expect(await app.run(app.maintenanceMode.deactivate), isTrue);
@@ -265,8 +279,12 @@ void main() {
     await app.run(() => DB.table('cache').delete());
     await until(app, '/api/ping', 200);
 
-    // `dartisan down` replaces it, with options.
+    // Down as well when the warning cannot be written.
+    app.container.bind<Logger>((_) => throw StateError('no log'));
     await artisanDown();
+    await until(app, '/api/ping', 503);
+
+    // `dartisan down` replaces it, with options.
     await app.run(
       () => app.maintenanceMode.activate(
         MaintenanceModeDriver.payload(secret: 'mine-12345'),

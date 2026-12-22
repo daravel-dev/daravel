@@ -1552,7 +1552,10 @@ final class Application {
       PreventRequestsDuringMaintenance.using(
         appConfig.maintenanceDriver == 'file'
             ? maintenanceMode
-            : _DeferredMaintenanceMode(() => maintenanceMode),
+            : _DeferredMaintenanceMode(
+                () => maintenanceMode,
+                () => container.make<Logger>(),
+              ),
         except: {
           if (health != null) ...{
             health,
@@ -5444,15 +5447,44 @@ final class _GateAbilities implements AbilityChecker {
 /// The application's maintenance driver, resolved at its first use: the
 /// middleware is built before providers run.
 final class _DeferredMaintenanceMode implements MaintenanceModeDriver {
-  _DeferredMaintenanceMode(this._resolve);
+  _DeferredMaintenanceMode(this._resolve, this._logger);
 
   final MaintenanceModeDriver Function() _resolve;
+  final Logger Function() _logger;
+
+  /// Whether the entry read last had no payload.
+  bool _unreadable = false;
 
   @override
   Future<bool> active() => _resolve().active();
 
   @override
-  Future<Map<String, Object?>?> read() => _resolve().read();
+  Future<Map<String, Object?>?> read() async {
+    final state = await _resolve().read();
+    // No payload that `dartisan down` writes is empty.
+    final unreadable = state != null && state.isEmpty;
+    if (unreadable && !_unreadable) {
+      _warn();
+    }
+    _unreadable = unreadable;
+    return state;
+  }
+
+  /// Said once: the health routes answer, so nothing else tells why the
+  /// site is down. A logger that fails is ignored: the state was read.
+  void _warn() {
+    try {
+      _logger().warning(
+        'Maintenance mode: the application is down by an entry that cannot '
+        'be read (cache key ${CacheBasedMaintenanceMode.laravelKey}): a '
+        'damaged one, or one that Laravel wrote to a shared cache table. Its '
+        'options have no effect, the secret included. `dartisan up` removes '
+        'it.',
+      );
+    } on Object {
+      // Nowhere to report it.
+    }
+  }
 
   @override
   Future<void> activate(Map<String, Object?> payload) =>

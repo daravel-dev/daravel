@@ -1882,14 +1882,18 @@ keduanya bisa membaca payload itu
 ([Redis](redis.md#bersama-laravel-di-redis-yang-sama)).
 
 Jangan berbagi tabel cache `database` dan prefix dengan Laravel untuk ini.
-Setelah `php artisan down`, Daravel ikut down sampai ada `up` di salah satu
-sisi, tetapi ia tidak bisa membaca teks `serialize()` Laravel di sana:
-`--secret`, `--except`, `--retry`, dan opsi lainnya tidak berlaku, jadi tidak
-ada yang bisa melewatinya, dan hanya route health yang menjawab. Sebaliknya,
-`unserialize` Laravel gagal pada JSON yang ditulis Daravel, sehingga setelah
-`down` dari Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang
-berbeda untuk masing-masing pada tabel bersama: dengan begitu masing-masing
-punya maintenance mode sendiri.
+Bila Laravel juga menyimpan maintenance mode-nya di sana
+(`APP_MAINTENANCE_DRIVER=cache`), setelah `php artisan down` Daravel ikut down
+sampai ada `up` di salah satu sisi, tetapi ia tidak bisa membaca teks
+`serialize()` Laravel di sana: `--secret`, `--except`, `--retry`, dan opsi
+lainnya tidak berlaku, jadi tidak ada yang bisa melewatinya, dan hanya route
+health yang menjawab. Log mencatat satu peringatan. Sebaliknya, `unserialize`
+Laravel gagal pada JSON yang ditulis Daravel, sehingga setelah `down` dari
+Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang berbeda untuk
+masing-masing pada tabel bersama, atau sebutkan store lain di
+`APP_MAINTENANCE_STORE`: dengan begitu masing-masing punya maintenance mode
+sendiri. Dengan prefix saja, `cache:clear` di salah satu sisi tetap
+mengosongkan seluruh tabel dan mengakhiri maintenance keduanya.
 
 ## Daftar periksa produksi
 

@@ -1770,14 +1770,18 @@ the same `REDIS_PREFIX` and `CACHE_PREFIX` (Laravel's `cache.prefix`,
 ([Redis](redis.md#with-laravel-on-the-same-redis)).
 
 Do not share a `database` cache table and prefix with Laravel for this.
-After `php artisan down` Daravel is down too, until `up` on either side,
-but it cannot read Laravel's `serialize()` text there: `--secret`,
-`--except`, `--retry` and the other options have no effect, so nobody
-gets past it, and only the health routes answer. The other way round
+When Laravel keeps its maintenance mode there as well
+(`APP_MAINTENANCE_DRIVER=cache`), Daravel is down too after
+`php artisan down`, until `up` on either side, but it cannot read Laravel's
+`serialize()` text there: `--secret`, `--except`, `--retry` and the
+other options have no effect, so nobody gets past it, and only the
+health routes answer. The log has one warning. The other way round
 Laravel's `unserialize` fails on the JSON Daravel writes, so after a
 Daravel `down` every Laravel request fails. Keep a different
-`CACHE_PREFIX` for each on a shared table: then each has a maintenance
-mode of its own.
+`CACHE_PREFIX` for each on a shared table, or name another store in
+`APP_MAINTENANCE_STORE`: then each has a maintenance mode of its own.
+With a prefix alone, a `cache:clear` on either side still empties the
+whole table and ends the maintenance of both.
 
 ## Production checklist
 
