@@ -191,7 +191,7 @@ jobs:
 
       # This shard's test files of a package, one per line: every
       # `*_test.dart` under test/, sorted by path, dealt to the shards in
-      # turn. Bash alone (globstar), so it is the same on Windows.
+      # turn, with find, sort and awk, the same on Linux, macOS and Windows.
       - name: Test (all packages, this shard's files)
         env:
           # `dartisan new` end-to-end (pub get + analyze + test of a generated
@@ -288,7 +288,9 @@ jobs:
         with:
           name: shard-${{ runner.os }}-${{ env.DARAVEL_CI_SDK }}-${{ env.DARAVEL_CI_SHARD }}
           path: ${{ runner.temp }}/shard-passed
-          retention-days: 1
+          # Kept a week: a re-run of failed jobs alone counts the markers of
+          # the shards that passed before.
+          retention-days: 7
           # A re-run of a failed shard writes its marker again.
           overwrite: true
 
