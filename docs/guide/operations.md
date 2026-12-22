@@ -357,6 +357,67 @@ connections, except toward its upper bound. `0` turns that off
 A steady stream of refusals (`http_requests_shed_total`) means the server
 needs more isolates or instances, not a higher limit.
 
+## Near the memory limit
+
+At the memory limit of its container (`docker run --memory`, a Kubernetes
+limit, systemd's `MemoryMax=`) the kernel kills the process: every isolate
+and every request in flight. The server reads its memory every five seconds
+and, after five readings in a row from 80% of the limit on, logs one
+warning that names the numbers. It can also restart before the kill, which
+you turn on:
+
+| Variable | Default | At |
+| :-- | :-- | :-- |
+| `SERVER_MEMORY_WARN_PERCENT` | `80` | One warning in the log; the next one only after the memory was five points below. `0` is off |
+| `SERVER_MEMORY_RESTART_PERCENT` | `0` (off) | The server drains as on `SIGTERM` ([Graceful shutdown](#graceful-shutdown)) and exits with code 12, as `queue:work --memory` does. `90` is a good value |
+| `SERVER_MEMORY_FAIL_READINESS` | `false` | From the warning on, `/up/ready` answers `503` (`/up` still `200`); needs both of the above |
+
+What is counted is what the kernel cannot take back: the memory of the
+cgroup without its page cache. A server that reads or writes many files
+fills the cache up to the limit, and that harms nothing. This is less than
+the working set that `kubectl top` shows, which counts recently used cache.
+Dart lets garbage lie until its heap has grown enough, and does not know
+the limit, so before it warns or restarts the server asks for a garbage
+collection, at most once a minute, and reads again. It runs mostly beside
+the requests.
+
+**Turn the restart on when something starts the server again**: Kubernetes,
+`restart: unless-stopped` or `on-failure`, systemd's `Restart=on-failure`.
+Without that, a server that restarts for its memory stays down, which is
+why it is off by default. With one instance, the time of a boot is without a
+server, as after a kill, but the requests in flight are answered. There is no
+restart:
+
+- in the first five minutes after a start: a limit too small for the
+  application would restart it for ever;
+- while the server itself holds less than half of the memory: a restart
+  would not free what another program in the container holds.
+
+Each is logged once as `no restart`, with the reason.
+
+**Fail readiness only with other instances** behind a load balancer that
+checks `/up/ready`. On the only instance it turns a warning into an outage,
+and when all instances fill at the same rate it takes all of them out at
+once. It is rarely needed: the drain itself answers `503`, and
+`SHUTDOWN_DRAIN_DELAY` gives the balancer the time to see it. An instance
+that stays above the warning for about a minute with readiness failing
+restarts, also below the restart threshold, since without requests its
+memory need not move again. It answers `200` again when the memory falls.
+
+With `APP_PROCESSES` the limit is that of all processes together. Their
+supervisor watches it, and instead of ending the server it drains the process
+that holds the most memory and starts it again, while the others serve; the
+next one follows only once that one listens again and the memory is still too
+high. `SERVER_MEMORY_FAIL_READINESS` does nothing there. With `APP_ISOLATES`
+the isolates share one heap, so the whole process restarts.
+
+Without a limit of its own (a virtual machine, macOS, Windows) nothing is
+read: other programs use the machine's memory too. On a server run by
+systemd, set `MemoryMax=` to have one. `serveWith` (`bin/server.dart`,
+`dartisan serve`) watches; an application that calls `serve()` itself does
+not. A restart hides a leak and does not mend it: look at
+`process_resident_memory_bytes` over days.
+
 ## Behind a reverse proxy
 
 The workers share the port, and the operating system hands each new
