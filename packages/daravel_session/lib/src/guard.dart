@@ -182,8 +182,10 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     return token;
   }
 
-  /// Forgets the user. Like Laravel's guard this keeps the session itself:
-  /// call `session.invalidate()` too on a logout route.
+  /// Forgets the user and gives the session a new id, so that a request that
+  /// is still running with the old one cannot save the user back. The rest of
+  /// the session stays, as with Laravel's guard: call `session.invalidate()`
+  /// too on a logout route.
   ///
   /// On a read-only session (`session.read`) it is a write like any other:
   /// refused in debug mode, otherwise logged, and the user is forgotten
@@ -199,6 +201,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
       forgetUser();
       return;
     }
+    await session.migrate(destroy: true);
     if (AuthScope.request()?.cookie(recallerName) != null) {
       session.queuedCookies[recallerName] = (null, null);
     }

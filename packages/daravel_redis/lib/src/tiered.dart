@@ -143,6 +143,7 @@ final class _Entry {
 final class TieredStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         WindowCounterStore,
         RateCounterStore,
         TaggableCacheStore,
@@ -335,6 +336,10 @@ final class TieredStore
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) =>
       _write(key, () => values.add(key, value, ttl: ttl));
+
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) =>
+      _write(key, () => values.replace(key, value, ttl: ttl));
 
   @override
   Future<int> increment(String key, [int by = 1]) =>

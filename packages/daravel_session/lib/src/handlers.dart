@@ -25,6 +25,23 @@ abstract interface class SessionHandler {
   Future<void> gc(Duration lifetime);
 }
 
+/// A [SessionHandler] that stores a session only where one still is, in one
+/// step, and says whether there was one to delete. A session that ended while
+/// a request ran (a logout, a login that gave it a new id) then stays ended
+/// when that request saves. Every handler of the framework is one; for any
+/// other [Session.save] and [Session.migrate] read the session first, which
+/// leaves the moment between the two.
+abstract interface class ReplacingSessionHandler implements SessionHandler {
+  /// Stores [payload] as session [id] if the store still holds that session,
+  /// also one past its lifetime that was not swept yet; `false`, and nothing
+  /// stored, when it does not.
+  Future<bool> replace(String id, String payload, {Request? request});
+
+  /// Deletes session [id]; whether the store held it.
+  @override
+  Future<bool> destroy(String id);
+}
+
 /// A [SessionHandler] whose [SessionHandler.gc] does a bounded part of the
 /// sweep per call and holds no database connection, so the session
 /// middleware runs it detached from the request ([SessionGarbageCollector])
@@ -44,7 +61,8 @@ abstract interface class SweepsInRounds implements SessionHandler {}
 /// stamps with the wall clock, with `Clock.now()`, as Laravel compares it
 /// with `Carbon::now()`: in tests `travel()` forward ages the files without
 /// waiting, and a clock moved back makes them younger, never expired.
-final class FileSessionHandler implements SweepsInRounds {
+final class FileSessionHandler
+    implements SweepsInRounds, ReplacingSessionHandler {
   /// Sessions as files in [directory]. Each [gc] call examines at most
   /// [gcBatch] files or runs for at most [gcBudget], then stops; the next
   /// call resumes where it stopped. [gcBatch] must be at least 1.
@@ -104,17 +122,38 @@ final class FileSessionHandler implements SweepsInRounds {
     await file.writeAsString(payload, flush: true);
   }
 
+  /// Writes over the session's file if it is there. The look and the open
+  /// have nothing of this isolate between them; a deletion after them takes
+  /// the file with what is written to it.
+  @override
+  Future<bool> replace(String id, String payload, {Request? request}) async {
+    final file = _file(id);
+    if (!file.existsSync()) {
+      return false;
+    }
+    final open = file.openSync(mode: FileMode.writeOnly);
+    try {
+      await open.writeString(payload);
+      await open.flush();
+    } finally {
+      await open.close();
+    }
+    return true;
+  }
+
   /// Deletes the session's file; one that is gone already, or being deleted
   /// by a sweep elsewhere, is done (as Laravel's `Filesystem::delete`).
   @override
-  Future<void> destroy(String id) async {
+  Future<bool> destroy(String id) async {
     final file = _file(id);
     try {
       await file.delete();
+      return true;
     } on FileSystemException catch (error) {
       if (!await _goneOrGoing(file, error)) {
         rethrow;
       }
+      return false;
     }
   }
 
@@ -198,7 +237,7 @@ final class FileSessionHandler implements SweepsInRounds {
 /// `user_agent`, `payload`, `last_activity`): the payload is the
 /// `serialize()` text in base64 and `last_activity` a Unix timestamp, so
 /// a Laravel application on the same database shares the sessions.
-final class DatabaseSessionHandler implements SessionHandler {
+final class DatabaseSessionHandler implements ReplacingSessionHandler {
   /// Sessions in the `sessions` table, shared with Laravel.
   DatabaseSessionHandler({
     this.table = 'sessions',
@@ -219,20 +258,9 @@ final class DatabaseSessionHandler implements SessionHandler {
 
   int get _now => Clock.now().millisecondsSinceEpoch ~/ 1000;
 
-  /// Whether [read] found a row, per session id, until the [write] of the
-  /// same request (Laravel's `$exists`; one handler serves every request
-  /// of the isolate, so it is kept per id rather than per instance).
-  final Map<String, bool> _exists = {};
-
-  /// How many ids [_exists] keeps for reads that no write followed (a
-  /// request that failed before saving). The oldest go first; a write
-  /// whose id was dropped looks the row up again.
-  static const int _maxRemembered = 10000;
-
   @override
   Future<String?> read(String id) async {
     final row = await _query.where('id', id).first();
-    _remember(id, exists: row != null);
     if (row == null) {
       return null;
     }
@@ -247,13 +275,24 @@ final class DatabaseSessionHandler implements SessionHandler {
     return utf8.decode(base64.decode('$payload'));
   }
 
-  /// Updates the row when it exists and inserts it otherwise, as Laravel's
-  /// `DatabaseSessionHandler::write` does. The row count of an UPDATE
-  /// cannot decide it: MySQL and MariaDB count changed rows, so an
-  /// unchanged payload in the same second reports 0 for a row that exists.
+  /// Inserts the row, or updates the one with this id, in one statement.
   @override
   Future<void> write(String id, String payload, {Request? request}) async {
-    final values = <String, Object?>{
+    await _query.upsert({'id': id, ...await _values(payload, request)}, ['id']);
+  }
+
+  /// One UPDATE, so a row deleted before it stays deleted. MySQL and MariaDB
+  /// count the rows they changed: the same payload in the same second counts
+  /// none, and the row is looked up.
+  @override
+  Future<bool> replace(String id, String payload, {Request? request}) async {
+    final row = _query.where('id', id);
+    return await row.update(await _values(payload, request)) > 0 ||
+        await _query.where('id', id).exists();
+  }
+
+  Future<Map<String, Object?>> _values(String payload, Request? request) async {
+    return {
       'payload': base64.encode(utf8.encode(payload)),
       'last_activity': _now,
       'user_id': await _userId(),
@@ -262,33 +301,11 @@ final class DatabaseSessionHandler implements SessionHandler {
         'user_agent': _cut(request.header('user-agent'), 500),
       },
     };
-    final exists = _exists.remove(id) ?? await _query.where('id', id).exists();
-    if (exists) {
-      await _query.where('id', id).update(values);
-      return;
-    }
-    try {
-      await _query.insert({'id': id, ...values});
-    } on UniqueConstraintViolationException {
-      // Another request created the row after this one read it
-      // (Laravel's performInsert falls back to performUpdate likewise).
-      await _query.where('id', id).update(values);
-    }
-  }
-
-  void _remember(String id, {required bool exists}) {
-    _exists.remove(id);
-    if (_exists.length >= _maxRemembered) {
-      _exists.remove(_exists.keys.first);
-    }
-    _exists[id] = exists;
   }
 
   @override
-  Future<void> destroy(String id) async {
-    _exists.remove(id);
-    await _query.where('id', id).delete();
-  }
+  Future<bool> destroy(String id) async =>
+      await _query.where('id', id).delete() > 0;
 
   @override
   Future<void> gc(Duration lifetime) async {
@@ -330,7 +347,7 @@ final class DatabaseSessionHandler implements SessionHandler {
 /// write. The `cache` driver uses the store `SESSION_STORE` names;
 /// `daravel_redis` builds the `redis` driver on it with Laravel's key
 /// layout.
-final class CacheSessionHandler implements SessionHandler {
+final class CacheSessionHandler implements ReplacingSessionHandler {
   /// Sessions in [cache], each kept for [lifetime] after its last write.
   CacheSessionHandler(this.cache, {required this.lifetime});
 
@@ -350,10 +367,14 @@ final class CacheSessionHandler implements SessionHandler {
   Future<void> write(String id, String payload, {Request? request}) =>
       cache.put(id, payload, ttl: lifetime);
 
+  /// As [write], where the cache still holds the session
+  /// ([CacheRepository.replace]).
   @override
-  Future<void> destroy(String id) async {
-    await cache.forget(id);
-  }
+  Future<bool> replace(String id, String payload, {Request? request}) =>
+      cache.replace(id, payload, ttl: lifetime);
+
+  @override
+  Future<bool> destroy(String id) => cache.forget(id);
 
   /// Nothing to do: the store expires sessions (Laravel returns 0).
   @override
@@ -362,7 +383,7 @@ final class CacheSessionHandler implements SessionHandler {
 
 /// Sessions in this isolate's memory: tests and tools. Laravel's `array`
 /// driver, which likewise forgets everything when the process ends.
-final class ArraySessionHandler implements SessionHandler {
+final class ArraySessionHandler implements ReplacingSessionHandler {
   /// Sessions in memory, for tests.
   ArraySessionHandler({required this.lifetime});
 
@@ -394,9 +415,16 @@ final class ArraySessionHandler implements SessionHandler {
   }
 
   @override
-  Future<void> destroy(String id) async {
-    _sessions.remove(id);
+  Future<bool> replace(String id, String payload, {Request? request}) async {
+    if (!_sessions.containsKey(id)) {
+      return false;
+    }
+    _sessions[id] = (payload, Clock.now());
+    return true;
   }
+
+  @override
+  Future<bool> destroy(String id) async => _sessions.remove(id) != null;
 
   @override
   Future<void> gc(Duration lifetime) async {
