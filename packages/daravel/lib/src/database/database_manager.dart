@@ -1559,12 +1559,14 @@ final class _TransactionScope {
   /// ([DatabaseManager.holdOpen]).
   final Set<_HeldWork> _held = {};
 
+  /// When the child savepoints called so far have ended, or this level has:
+  /// behind one that hangs, a call would wait for ever although the level's
+  /// timeout passed. Check that the level is open afterwards.
+  Future<void> get _turn =>
+      _running == 0 ? _children : Future.any([_children, _ended.future]);
+
   Future<T> runChild<T>(Future<T> Function() body, {bool held = false}) {
-    // Behind a sibling that hangs, a call would wait for ever although the
-    // level has ended (its timeout): it fails then ([body] checks).
-    final turn = _running == 0
-        ? _children
-        : Future.any([_children, _ended.future]);
+    final turn = _turn;
     final done = Completer<void>();
     _children = done.future;
     _running++;
@@ -1585,7 +1587,7 @@ final class _TransactionScope {
   /// have ended meanwhile.
   Future<void> _ready(String sql) async {
     ensureOpen(sql);
-    await _children;
+    await _turn;
     ensureOpen(sql);
   }
 }
