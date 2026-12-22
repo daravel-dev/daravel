@@ -5,10 +5,14 @@ import 'package:test/test.dart';
 
 import 'support/test_databases.dart';
 
-/// Runs [next], once, right after an UPDATE outside a transaction: what
-/// another request does between two statements of `DatabaseStore.replace`.
+/// What another request does between two statements of
+/// `DatabaseStore.replace`.
 final class AfterUpdate {
+  /// Runs once, right after an UPDATE outside a transaction.
   Future<void> Function()? next;
+
+  /// Runs once, right after a SELECT in a transaction.
+  Future<void> Function()? nextLocked;
 }
 
 /// A driver that runs an [AfterUpdate].
@@ -54,7 +58,39 @@ final class AfterUpdateDriver implements DatabaseDriver {
   ]) => _inner.insertGetId(sql, bindings);
   @override
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
-      _inner.transaction(body);
+      _inner.transaction((tx) => body(_AfterSelect(tx, _after)));
+}
+
+final class _AfterSelect implements QueryExecutor {
+  _AfterSelect(this._tx, this._after);
+
+  final QueryExecutor _tx;
+  final AfterUpdate _after;
+
+  @override
+  SqlDialect get dialect => _tx.dialect;
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) async {
+    final rows = await _tx.select(sql, bindings);
+    final next = _after.nextLocked;
+    _after.nextLocked = null;
+    await next?.call();
+    return rows;
+  }
+
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _tx.execute(sql, bindings);
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _tx.insertGetId(sql, bindings);
 }
 
 /// `DatabaseStore.replace` beside another writer: true only when the value
@@ -91,11 +127,35 @@ void cacheReplaceRaceTests(DatabaseManager Function(AfterUpdate after) open) {
     after.next = () => store.put('k', 'B', ttl: minute);
     final replaced = await store.replace('k', 'A', ttl: minute);
     expect(after.next, isNull, reason: 'the other request ran');
-    // MySQL looks again, and may then replace the value it finds.
+    // MySQL and MariaDB look again, and replace the value they find.
+    expect(replaced, db.dialectOf().isMySqlFamily);
     expect(await store.get('k'), replaced ? 'A' : 'B');
+  });
+
+  test('the value found when looking again is locked until it is '
+      'replaced', () async {
     if (!db.dialectOf().isMySqlFamily) {
-      expect(replaced, isFalse);
+      return; // They answer from the count.
     }
+    final other = open(AfterUpdate());
+    addTearDown(other.closeAll);
+    final otherStore = DatabaseStore(other, table: table);
+    await otherStore.get('k'); // Connected.
+    var forgotten = false;
+    late final Future<void> forgetting;
+    var locked = false;
+    after
+      ..next = (() => store.put('k', 'B', ttl: minute))
+      ..nextLocked = () async {
+        locked = true;
+        forgetting = otherStore.forget('k').then((_) => forgotten = true);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        expect(forgotten, isFalse, reason: 'it waits for the row');
+      };
+    expect(await store.replace('k', 'A', ttl: minute), isTrue);
+    expect(locked, isTrue);
+    await forgetting;
+    expect(await store.get('k'), isNull, reason: 'forgotten after it');
   });
 
   test('the same value in the same second is replaced, also when another '
@@ -108,7 +168,10 @@ void cacheReplaceRaceTests(DatabaseManager Function(AfterUpdate after) open) {
   test('a key forgotten meanwhile stays forgotten', () async {
     await store.put('k', 'A', ttl: minute);
     after.next = () => store.forget('k');
-    await store.replace('k', 'A', ttl: minute);
+    expect(
+      await store.replace('k', 'A', ttl: minute),
+      !db.dialectOf().isMySqlFamily,
+    );
     expect(await store.get('k'), isNull);
   });
 
@@ -130,6 +193,15 @@ void cacheReplaceRaceTests(DatabaseManager Function(AfterUpdate after) open) {
     }
   });
 
+  test('the same value in the same second needs no transaction', () async {
+    await store.put('k', 'A', ttl: minute);
+    final (replaced, queries) = await db.captureQueries(
+      () => store.replace('k', 'A', ttl: minute),
+    );
+    expect(replaced, isTrue);
+    expect(queries, hasLength(db.dialectOf().isMySqlFamily ? 2 : 1));
+  });
+
   test('in a transaction of the application', () async {
     await store.put('k', 'A', ttl: minute);
     await db.transaction(() async {
@@ -143,6 +215,16 @@ void cacheReplaceRaceTests(DatabaseManager Function(AfterUpdate after) open) {
   test('in a transaction that began before the key was added', () async {
     if (db.dialectOf() == SqlDialect.sqlite) {
       return; // One connection: nobody else writes meanwhile.
+    }
+    if (db.dialectOf().isMySqlFamily) {
+      // MariaDB 11.6 and later refuse to write a row newer than what the
+      // transaction reads (error 1020); older ones do as MySQL.
+      final setting = await db.select(
+        "SHOW VARIABLES LIKE 'innodb_snapshot_isolation'",
+      );
+      if (setting.isNotEmpty && setting.single.values.last == 'ON') {
+        return;
+      }
     }
     final other = open(AfterUpdate());
     addTearDown(other.closeAll);

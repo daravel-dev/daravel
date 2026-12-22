@@ -2276,37 +2276,49 @@ final class DatabaseStore
 
   /// One UPDATE, whose count of rows is the answer. MySQL and MariaDB count
   /// the rows it changed, not those it found: none is a missing key, or the
-  /// same value in the same second. Only a locked row tells which: with a
-  /// plain look-up, another request could add, change or forget the key
-  /// between the two statements, and the answer would be about its value.
+  /// same value in the same second, so they look which. When the row found
+  /// holds something else, another request wrote between the two
+  /// statements: only a locked row can then be answered for.
   @override
   Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    final now = _now;
+    final written = <String, Object?>{
+      'value': _encode(value),
+      'expiration': _expiration(ttl),
+    };
     QueryBuilder held() => db
         .table(table, connection: connection)
         .where('key', key)
-        .where('expiration', '>', _now);
-    Future<int> update() => held().update(<String, Object?>{
-      'value': _encode(value),
-      'expiration': _expiration(ttl),
-    });
+        .where('expiration', '>', now);
 
-    if (await update() > 0) {
+    if (await held().update(written) > 0) {
       return true;
     }
     if (!db.dialectOf(connection).isMySqlFamily) {
       return false;
     }
-    Future<bool> updateLocked() async {
+    Future<bool> replaceLocked() async {
       if (await held().lockForUpdate().first() == null) {
         return false;
       }
-      await update();
+      await held().update(written);
       return true;
     }
 
-    return db.inTransactionOn(connection)
-        ? updateLocked()
-        : db.transaction(updateLocked, connection: connection);
+    // The UPDATE holds the row until the application's transaction ends. A
+    // plain read may show an older row there, the locking one does not.
+    if (db.inTransactionOn(connection)) {
+      return replaceLocked();
+    }
+    final row = await held().first();
+    if (row == null) {
+      return false;
+    }
+    if (row['value'] == written['value'] &&
+        row['expiration'] == written['expiration']) {
+      return true;
+    }
+    return db.transaction(replaceLocked, connection: connection);
   }
 
   /// The longest key the `cache` and `cache_locks` tables hold (Laravel's
