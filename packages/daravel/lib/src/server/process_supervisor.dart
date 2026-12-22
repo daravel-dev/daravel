@@ -749,15 +749,18 @@ final class ProcessSupervisor {
     if (_stopping || _generation != generation) {
       return;
     }
-    if (serving == null) {
+    // A swap may be what helps: it is over within its ready timeout, and the
+    // next crash asks again.
+    if (serving == null && !_swapping) {
       logger.error('$told; stopping with exit code 1.');
       _exitCode = 1;
       unawaited(stop());
       return;
     }
     logger.error(
-      '$told; process $serving serves on, trying again in '
-      '${_crashLoopDelay.inSeconds}s.',
+      '$told; '
+      '${serving == null ? 'a swap is under way' : 'process $serving serves on'}'
+      ', trying again in ${_crashLoopDelay.inSeconds}s.',
     );
     _restartAfter(_crashLoopDelay, index);
   }

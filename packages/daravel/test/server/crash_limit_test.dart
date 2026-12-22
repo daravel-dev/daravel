@@ -220,7 +220,7 @@ void main() {
       /// Two processes that listen, on ports next to each other.
       Future<ProcessSupervisor> started() async {
         now = Duration.zero;
-        listeners = [null, null];
+        listeners = List.filled(4, null);
         port = await freePort();
         await listen(0);
         await listen(1);
@@ -306,10 +306,57 @@ void main() {
           await listen(0);
           timers.last.$2.fire();
           await Future<void>.delayed(const Duration(milliseconds: 300));
-          await exits(children.length - 1, closes: 0);
+          // Process 1, whose restart has waited since the beginning.
+          timers.first.$2.fire();
+          await pumpEventQueue();
+          await exits(children.length - 1);
+          expect(log.hasLogged(LogLevel.error, 'Crash loop'), isFalse);
+          expect(server.exitCode, 0);
+        }),
+      );
+
+      test(
+        'are also those of a program that is gone',
+        () => withTimers(() async {
+          final server = await started();
+          await exits(1, closes: 1);
+          await exits(0, closes: 0);
+          gone = true;
+          for (var i = 0; i < 5; i++) {
+            now += const Duration(minutes: 1);
+            timers.last.$2.fire();
+            await pumpEventQueue();
+          }
+          await server.done.timeout(const Duration(seconds: 5));
+          expect(server.exitCode, 1);
+        }),
+      );
+
+      test(
+        'do not while a swap starts processes that may serve',
+        () => withTimers(() async {
+          final server = await started();
+          await exits(1, closes: 1);
+          await exits(0, closes: 0);
           for (var i = 0; i < 4; i++) {
             await startsInVain();
           }
+          timers.last.$2.fire();
+          await pumpEventQueue();
+          final fifth = children.length - 1;
+          final swap = server.swap();
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          expect(children, hasLength(fifth + 3));
+          await exits(fifth);
+          expect(server.exitCode, 0);
+          expect(
+            log.hasLogged(LogLevel.error, 'a swap is under way, trying again'),
+            isTrue,
+          );
+          // The ports of the other bank.
+          await listen(2);
+          await listen(3);
+          expect(await swap, isA<Swapped>());
           expect(server.exitCode, 0);
         }),
       );
