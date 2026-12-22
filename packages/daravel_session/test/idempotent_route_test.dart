@@ -207,7 +207,8 @@ void main() {
     await post('/login', key: null);
     await post('/plain-login');
     await post('/orders');
-    await post('/log-out-another', token: await csrfToken());
+    final other = await post('/log-out-another', token: await csrfToken());
+    expect(other.status, 200);
     expect(warnings(), isEmpty);
   });
 }

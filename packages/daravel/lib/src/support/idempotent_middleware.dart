@@ -102,10 +102,11 @@ final class IdempotentMiddleware implements Middleware {
   /// was looked for. `setPermissionsTeamId` of `daravel_permission` calls it
   /// for the team.
   ///
-  /// A [value] is a [String] or a [num], such as an id. Anything else throws
-  /// an [ArgumentError]: the text of an object may be the same for all.
+  /// A [value] is a [String], a [num] or a [BigInt], such as an id. Anything
+  /// else throws an [ArgumentError]: the text of an object may be the same
+  /// for all.
   static void tellApart(Request request, String name, Object? value) {
-    if (value is! String? && value is! num) {
+    if (value is! String? && value is! num && value is! BigInt) {
       throw ArgumentError.value(
         value,
         'value',
@@ -265,8 +266,8 @@ final class IdempotentMiddleware implements Middleware {
 
   /// What the record and the lock are kept under: the route, the host (it may
   /// be the tenant, and users of two tenants can share an id), the method,
-  /// what [tellApart] was given and [scope], who asks and the key. The cache store adds the prefix of the
-  /// application.
+  /// what [tellApart] was given and [scope], who asks and the key. The cache
+  /// store adds the prefix of the application.
   Future<String> _identify(
     Request request,
     String key,
@@ -274,7 +275,8 @@ final class IdempotentMiddleware implements Middleware {
   ) async {
     final route = request.route;
     final scoped = await scope?.call(request);
-    // After [scope], which may call [tellApart] itself.
+    final who = await _who(request, container.tryMake<AuthManager>());
+    // Last: [scope] and the guard that finds the user may call [tellApart].
     final apart =
         request.attributes[_apartAttribute] as Map<String, String>? ?? const {};
     return _hash(
@@ -287,7 +289,7 @@ final class IdempotentMiddleware implements Middleware {
             for (final name in apart.keys.toList()..sort()) [name, apart[name]],
           ],
           scoped,
-          ...await _who(request, container.tryMake<AuthManager>()),
+          ...who,
           key,
         ]),
       ),

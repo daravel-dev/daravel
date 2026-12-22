@@ -175,6 +175,10 @@ void main() {
           (auth) => auth
             ..viaRequest<_User>('users', (r) {
               final id = r.header('x-user');
+              // A tenant named by the token, say.
+              if (r.header('x-token-tenant') case final tenant?) {
+                IdempotentMiddleware.tellApart(r, 'tenant', tenant);
+              }
               return id == null ? null : _User(id);
             })
             ..viaRequest<_Admin>('admins', (r) {
@@ -427,6 +431,22 @@ void main() {
     expect(await order('1'), {'order': 1});
     expect(await order('2'), {'order': 2});
     expect(await order('1'), {'order': 1});
+  });
+
+  test('a guard may tell tenants apart, also on a route without auth, and a '
+      'tenant may have an unsigned 64-bit key', () async {
+    await boot((r) => r.post('/orders', create).idempotent());
+    Future<Object?> order(String tenant) async => json(
+      await send('/orders', headers: {'x-user': '7', 'x-token-tenant': tenant}),
+    );
+    expect(await order('1'), {'order': 1});
+    expect(await order('2'), {'order': 2});
+    expect(await order('1'), {'order': 1});
+    IdempotentMiddleware.tellApart(
+      Request.fake(path: '/'),
+      'tenant',
+      BigInt.parse('18446744073709551615'),
+    );
   });
 
   group('a form request that no longer allows it', () {
