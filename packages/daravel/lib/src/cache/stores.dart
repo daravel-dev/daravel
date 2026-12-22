@@ -1083,8 +1083,14 @@ final class FileStore
   /// processes are still met by the retry in [_replace]. The temporary file
   /// is not flushed to disk first: a cache entry may be lost to a power
   /// failure, as with Laravel's `file_put_contents`, and an fsync per write
-  /// made every write several times slower on Windows.
-  Future<void> _write(String key, Object? value, Duration? ttl) {
+  /// made every write several times slower on Windows. With [durable]
+  /// (a revocation, see [FileStoreRevocations]) it is.
+  Future<void> _write(
+    String key,
+    Object? value,
+    Duration? ttl, {
+    bool durable = false,
+  }) {
     final payload = jsonEncode(<String, Object?>{
       'e': ttl == null ? null : _now + ttl.inMilliseconds,
       'v': value,
@@ -1092,26 +1098,37 @@ final class FileStore
     _maybePrune();
     final state = _writing[key];
     if (state == null) {
-      return _startWrite(key, payload, _KeyWrites());
+      return _startWrite(key, payload, _KeyWrites(), durable: durable);
     }
-    state.nextPayload = payload;
+    state
+      ..nextPayload = payload
+      // The newest payload completes the writes it replaced, a durable one
+      // among them.
+      ..nextDurable = state.nextDurable || durable;
     return (state.next ??= Completer<void>()).future;
   }
 
-  Future<void> _startWrite(String key, String payload, _KeyWrites state) {
+  Future<void> _startWrite(
+    String key,
+    String payload,
+    _KeyWrites state, {
+    required bool durable,
+  }) {
     _writing[key] = state;
-    final write = _writePayload(key, payload);
+    final write = _writePayload(key, payload, durable: durable);
     write.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
       final next = state.next;
       final nextPayload = state.nextPayload;
+      final nextDurable = state.nextDurable;
       state
         ..next = null
-        ..nextPayload = null;
+        ..nextPayload = null
+        ..nextDurable = false;
       if (next == null || nextPayload == null) {
         _writing.remove(key);
         return;
       }
-      next.complete(_startWrite(key, nextPayload, state));
+      next.complete(_startWrite(key, nextPayload, state, durable: nextDurable));
     }).ignore();
     return write;
   }
@@ -1147,14 +1164,21 @@ final class FileStore
   /// The write running per key in this isolate (see [_write]).
   final Map<String, _KeyWrites> _writing = <String, _KeyWrites>{};
 
-  Future<void> _writePayload(String key, String payload) async {
+  Future<void> _writePayload(
+    String key,
+    String payload, {
+    required bool durable,
+  }) async {
     final file = File(_path(key));
     for (var attempt = 1; ; attempt++) {
       final temp = File('${file.path}.${_tempSuffix()}.tmp');
       try {
         await file.parent.create(recursive: true);
-        await temp.writeAsString(payload);
+        await temp.writeAsString(payload, flush: durable);
         await _replace(temp, file);
+        if (durable) {
+          await _flushRename(file);
+        }
         return;
       } on FileSystemException {
         await _delete(temp);
@@ -1162,6 +1186,28 @@ final class FileStore
           rethrow;
         }
       }
+    }
+  }
+
+  /// Has the rename that made [file] reach the disk: the file is synced once
+  /// more, which writes the journal of the file system up to the rename
+  /// (Dart cannot sync a directory). Windows syncs only a file that is open
+  /// for writing, which another process would find in its way, and NTFS
+  /// keeps the rename in its own log.
+  static Future<void> _flushRename(File file) async {
+    if (Platform.isWindows) {
+      return;
+    }
+    final RandomAccessFile handle;
+    try {
+      handle = await file.open();
+    } on PathNotFoundException {
+      return; // Forgotten meanwhile.
+    }
+    try {
+      await handle.flush();
+    } finally {
+      await handle.close();
     }
   }
 
@@ -2407,10 +2453,49 @@ final class DatabaseStore
   }
 }
 
+/// What `CacheJwtDenylist` needs of a [FileStore] and `CacheStore` does not
+/// have. Not exported by the package.
+extension FileStoreRevocations on FileStore {
+  /// [FileStore.put], on the disk when it returns.
+  Future<void> putRevocation(String key, Duration ttl) =>
+      _write(key, true, ttl, durable: true);
+
+  /// Whether [key] is revoked. A file that is damaged says yes: only a
+  /// revocation writes it. One that is there and cannot be read is a
+  /// [FileSystemException].
+  Future<bool> isRevoked(String key) async {
+    final file = File(_path(key));
+    final waited = Stopwatch()..start();
+    for (var wait = 1; ; wait = min(wait * 2, 20)) {
+      try {
+        final entry = jsonDecode(utf8.decode(await file.readAsBytes()));
+        final end = entry is Map<String, Object?> ? entry['e'] : null;
+        return end is! int || end > FileStore._now;
+      } on FormatException {
+        return true;
+      } on PathNotFoundException {
+        return false;
+      } on FileSystemException catch (error) {
+        // Windows refuses a file for the moment it is being replaced.
+        final code = error.osError?.errorCode;
+        if (!Platform.isWindows ||
+            (code != 5 && code != 32) ||
+            waited.elapsed > FileStore._replaceTimeout) {
+          rethrow;
+        }
+      }
+      await Future<void>.delayed(Duration(milliseconds: wait));
+    }
+  }
+}
+
 /// The writes of one key waiting in a [FileStore] (see `FileStore._write`).
 final class _KeyWrites {
   /// The newest payload queued behind the running write.
   String? nextPayload;
+
+  /// Whether it, or a write it replaced, must be on the disk when it is done.
+  bool nextDurable = false;
 
   /// Completes every caller whose write [nextPayload] replaced.
   Completer<void>? next;
