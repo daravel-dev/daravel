@@ -54,6 +54,15 @@ void main() {
       test('increment inside a transaction counts on from what another '
           'connection committed since its first read '
           '(${exists ? 'raised' : 'created'})', () async {
+        // MariaDB 11.6 and later refuse to write a row newer than what the
+        // transaction reads (error 1020), so there is nothing to count on.
+        final setting = await app.run(
+          () => DB.select("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'"),
+        );
+        if (setting.isNotEmpty && setting.single.values.last == 'ON') {
+          markTestSkipped('this server refuses the write (error 1020)');
+          return;
+        }
         final outside = Zone.current;
         if (exists) {
           await app.run(() => Cache.put('hits', 5));
