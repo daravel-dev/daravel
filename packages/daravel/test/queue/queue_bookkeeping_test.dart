@@ -1092,7 +1092,11 @@ void main() {
           );
           answer.complete();
           await expectLater(push, throwsA(isA<SocketException>()));
-          expect(spy.matching(LogLevel.error), isEmpty);
+          // The body's own error, which its transaction no longer waits
+          // for; none of giving the key back.
+          expect(spy.matching(LogLevel.error).map((record) => record.error), [
+            isA<SocketException>(),
+          ]);
           expect(await Queue.push(job), isNotNull);
         });
       });

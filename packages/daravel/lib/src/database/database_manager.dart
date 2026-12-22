@@ -842,7 +842,10 @@ final class DatabaseManager {
   /// cancel of the zone's [CancellationToken] does the same: a body that
   /// waits on something else than a query must not keep its connection and
   /// row locks until that ends.
-  static Future<T> _bounded<T>(
+  ///
+  /// Nobody waits for the body then. An error it still throws is logged,
+  /// unless it only says that the transaction was given up.
+  Future<T> _bounded<T>(
     Future<T> work,
     Duration? timeout,
     _TransactionScope scope,
@@ -878,8 +881,20 @@ final class DatabaseManager {
     );
     work.then(
       (value) => settle(() => done.complete(value)),
-      onError: (Object error, StackTrace stack) =>
-          settle(() => done.completeError(error, stack)),
+      onError: (Object error, StackTrace stack) {
+        final givenUp = done.isCompleted;
+        settle(() => done.completeError(error, stack));
+        if (givenUp &&
+            error is! OperationCancelledException &&
+            error is! TransactionTimeoutException &&
+            !identical(error, scope._closedBy)) {
+          _logger?.error(
+            'The body of a transaction that was given up failed',
+            error: error,
+            stackTrace: stack,
+          );
+        }
+      },
     );
     return done.future;
   }
