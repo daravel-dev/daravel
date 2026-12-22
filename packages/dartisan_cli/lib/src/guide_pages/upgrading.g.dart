@@ -411,9 +411,11 @@ No setting brings the old totals back.
 
 ### 9. Changing a column on SQLite and PostgreSQL
 
-Affected: migrations for PostgreSQL that change an `enumeration` column or
-a `string` column with a `CHECK` of your own, and migrations for SQLite that change a column, or add or drop a unique column or
-a foreign key. Tests that migrate a database from nothing run your old migrations too, so run `dart test` before you search.
+Affected: migrations for PostgreSQL that change an `enumeration` column, or a
+`string` column with a `CHECK` of your own, and migrations for SQLite that
+change a column, or add or drop a unique column or a foreign key. Tests that
+migrate a database from nothing run your old migrations too, so run
+`dart test` before you search.
 
 ```bash
 git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(|_check\b|add check' -- '*.dart'

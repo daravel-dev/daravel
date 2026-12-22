@@ -450,12 +450,13 @@ git grep -nE 'groupBy\(|having(Raw)?\(|\.union(All)?\(' -- '*.dart'
 Tidak ada pengaturan yang mengembalikan total yang lama.
 
 ### 9. Mengubah kolom di SQLite dan PostgreSQL
-<!-- sha256:74863e5f2f3d -->
+<!-- sha256:cc7f67983237 -->
 
 Yang terdampak: migration untuk PostgreSQL yang mengubah kolom `enumeration`
-atau kolom `string` dengan `CHECK` milik Anda, dan migration untuk SQLite yang mengubah kolom, atau menambah atau menghapus
-kolom unique atau foreign key. Test yang memigrasi database dari kosong ikut
-menjalankan migration lama Anda, jadi jalankan `dart test` sebelum mencari.
+atau kolom `string` dengan `CHECK` milik Anda, dan migration untuk SQLite yang
+mengubah kolom, atau menambah atau menghapus kolom unique atau foreign key.
+Test yang memigrasi database dari kosong ikut menjalankan migration lama Anda,
+jadi jalankan `dart test` sebelum mencari.
 
 ```bash
 git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(|_check\b|add check' -- '*.dart'
