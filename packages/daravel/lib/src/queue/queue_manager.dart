@@ -886,6 +886,9 @@ final class JobProcessor {
     }
   }
 
+  /// How often [_recordThenFinish] tries its transaction.
+  static const int _failAttempts = 5;
+
   /// Records [queued] in `failed_jobs`, then removes it from the queue:
   /// in one transaction when both tables are on the same connection, so
   /// neither happens without the other; otherwise in that order, so a
@@ -908,10 +911,11 @@ final class JobProcessor {
   /// recording), it is not failed here; when it still is, or the driver
   /// cannot tell (`sync`, `memory`), the error is thrown, as before.
   ///
-  /// In the transaction, a deadlock on the removal is not retried by the
-  /// driver (PostgreSQL refuses every statement of a failed transaction):
-  /// the transaction fails, nothing is recorded, and the job stays reserved
-  /// until `retry_after` and is failed again then.
+  /// A deadlock ends the whole transaction (PostgreSQL refuses its other
+  /// statements, MySQL and MariaDB have rolled it back), so it is run again
+  /// as a whole, [_failAttempts] times, and not the removal alone. After the
+  /// last one the error is thrown: nothing is recorded, and the job stays
+  /// reserved until `retry_after` and is failed again then.
   Future<({Object id})?> _recordThenFinish(
     QueueDriver driver,
     QueuedJob queued,
@@ -936,32 +940,36 @@ final class JobProcessor {
         identical(driver.db, failed.db) &&
         driver.connection == failed.connection) {
       try {
-        return await driver.db.transaction(() async {
-          Object? id;
-          UniqueConstraintViolationException? recorded;
-          StackTrace? recordedTrace;
-          try {
-            // A savepoint: a unique violation must not abort the
-            // transaction (PostgreSQL) before the removal decides.
-            id = await driver.db.transaction(
-              record,
-              connection: driver.connection,
-            );
-          } on UniqueConstraintViolationException catch (error, trace) {
-            recorded = error;
-            recordedTrace = trace;
-          }
-          if (!await driver.deleteOwned(queued)) {
-            throw const _NotOwner(); // The driver warned.
-          }
-          if (recorded != null) {
-            // Still this worker's job: the uuid was there before. Rolled
-            // back, and thrown as it was before.
-            Error.throwWithStackTrace(recorded, recordedTrace!);
-          }
-          await _releaseUnique(queued.payload);
-          return (id: id!);
-        }, connection: driver.connection);
+        return await driver.db.transaction(
+          () async {
+            Object? id;
+            UniqueConstraintViolationException? recorded;
+            StackTrace? recordedTrace;
+            try {
+              // A savepoint: a unique violation must not abort the
+              // transaction (PostgreSQL) before the removal decides.
+              id = await driver.db.transaction(
+                record,
+                connection: driver.connection,
+              );
+            } on UniqueConstraintViolationException catch (error, trace) {
+              recorded = error;
+              recordedTrace = trace;
+            }
+            if (!await driver.deleteOwned(queued)) {
+              throw const _NotOwner(); // The driver warned.
+            }
+            if (recorded != null) {
+              // Still this worker's job: the uuid was there before. Rolled
+              // back, and thrown as it was before.
+              Error.throwWithStackTrace(recorded, recordedTrace!);
+            }
+            await _releaseUnique(queued.payload);
+            return (id: id!);
+          },
+          connection: driver.connection,
+          attempts: _failAttempts,
+        );
       } on _NotOwner {
         return null;
       }

@@ -1381,7 +1381,13 @@ final class DatabaseQueue
   /// again. That job then runs again, as it would have without the retry;
   /// beyond the bound it may run again too. Both are the queue's
   /// at-least-once guarantee, as in Laravel: jobs must be idempotent.
+  ///
+  /// Not in a transaction: there the error has ended all of it, every other
+  /// try would fail too, and who opened it runs it again.
   Future<void> _whileReserved(Future<void> Function() body) async {
+    if (db.inTransactionOn(connection)) {
+      return body();
+    }
     final watch = Stopwatch()..start();
     final limit = retryAfter ~/ 2;
     var wait = DatabaseManager.retryBaseDelay;
