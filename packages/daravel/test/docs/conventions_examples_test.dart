@@ -12,11 +12,12 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
+// With the columns `dartisan new` gives it.
 final class User extends Model with AuthenticatableModel {
   static final ModelDefinition<User> definition = ModelDefinition<User>(
     table: 'users',
     factory: User.new,
-    fillable: ['name', 'email'],
+    fillable: ['name', 'email', 'password'],
   );
 
   @override
@@ -27,7 +28,12 @@ final class User extends Model with AuthenticatableModel {
   static Future<User> createWith({
     required String name,
     required String email,
-  }) => definition.query().create({'name': name, 'email': email});
+    required String password,
+  }) => definition.query().create({
+    'name': name,
+    'email': email,
+    'password': password,
+  });
 }
 
 // The members below the definition are what `dartisan make:model` and
@@ -92,6 +98,7 @@ final class CreateConventionsTables extends Migration {
       table.id();
       table.string('name');
       table.string('email').unique();
+      table.string('password');
       table.timestamps();
     });
     await schema.create('posts', (table) {
@@ -111,7 +118,7 @@ final class CreateConventionsTables extends Migration {
 }
 
 // #region request
-final class StorePostRequest extends FormRequest<StorePostInput> {
+final class StorePostRequest extends FormRequest<StorePostRequestInput> {
   const StorePostRequest();
 
   static const title = Field<String>('title');
@@ -124,7 +131,7 @@ final class StorePostRequest extends FormRequest<StorePostInput> {
 // #endregion request
 
 /// Written by `dartisan request:sync` from the fields.
-extension type const StorePostInput(ValidatedData _data)
+extension type const StorePostRequestInput(ValidatedData _data)
     implements ValidatedData {
   String get title => _data.field(StorePostRequest.title);
 }
@@ -141,7 +148,7 @@ final class PostResource extends JsonResource<Post> {
 
 final class PostController {
   // #region controller
-  Future<Object?> store(Request request, StorePostInput data) async {
+  Future<Object?> store(Request request, StorePostRequestInput data) async {
     final user = await request.user<User>() ?? abort(401);
     return PostResource(
       await Post.createWith(userId: user.id, title: data.title),
@@ -160,9 +167,17 @@ void apiRoutes(Router router) {
   // #endregion route
 }
 
-Application createApp() =>
-    Application.configure(basePath: Directory.systemTemp.path)
-        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+/// A project whose `.env` names a database of its own, as a developer's
+/// does: no test may open it.
+final Directory project = Directory.systemTemp.createTempSync('conventions_');
+final File envDatabase = File('${project.path}/dev.sqlite');
+
+/// With the parameters of the `createApp` that `dartisan new` writes, so a
+/// block that leaves `testEnv()` out runs on the database of `.env`, here
+/// as in a project.
+Application createApp({String? basePath, Map<String, String>? env}) =>
+    Application.configure(basePath: basePath ?? project.path)
+        .withEnv(env ?? const <String, String>{})
         .withMigrations(const [
           CreateConventionsTables(),
           CreatePersonalAccessTokensTable(),
@@ -190,11 +205,20 @@ Future<(LengthAwarePaginator<Post>, Post)> queries(int id) async {
 }
 
 void main() {
+  File('${project.path}/.env').writeAsStringSync(
+    'APP_ENV=local\nDB_CONNECTION=sqlite\nDB_DATABASE=dev.sqlite\n',
+  );
+  tearDownAll(() => project.deleteSync(recursive: true));
+
   // #region test
-  final db = refreshDatabase(createApp);
+  final db = refreshDatabase(() => createApp(env: testEnv()));
 
   db.test('a user stores a post', () async {
-    final user = await User.createWith(name: 'Ana', email: 'ana@example.com');
+    final user = await User.createWith(
+      name: 'Ana',
+      email: 'ana@example.com',
+      password: 'secret-123',
+    );
     final client = db.client.actingAs(user);
 
     (await client.post('/api/posts', json: {'title': 'Hi'})).assertCreated();
@@ -204,6 +228,11 @@ void main() {
   });
   // #endregion test
 
+  db.test('the taught test never opens the database of .env', () {
+    expect(envDatabase.existsSync(), isFalse);
+    expect(db.app.env.maybeString('APP_ENV'), 'testing');
+  });
+
   db.test('a guest is refused', () async {
     (await db.client.post(
       '/api/posts',
@@ -212,7 +241,11 @@ void main() {
   });
 
   db.test('queries: published posts with their user, one renamed', () async {
-    final user = await User.createWith(name: 'Ana', email: 'ana@example.com');
+    final user = await User.createWith(
+      name: 'Ana',
+      email: 'ana@example.com',
+      password: 'secret-123',
+    );
     final draft = await Post.createWith(userId: user.id, title: 'Draft');
     await Post.createWith(userId: user.id, title: 'One', published: true);
 
@@ -224,7 +257,11 @@ void main() {
   });
 
   db.test('a relation is not loaded by reading it', () async {
-    final user = await User.createWith(name: 'Ana', email: 'ana@example.com');
+    final user = await User.createWith(
+      name: 'Ana',
+      email: 'ana@example.com',
+      password: 'secret-123',
+    );
     await Post.createWith(userId: user.id, title: 'One');
 
     final post = await Post.query().firstOrFail();
@@ -245,11 +282,19 @@ void main() {
     final heard = <String>[];
     Event.listen<String>((event) => heard.add(event));
     await DB.transaction(() async {
-      await User.createWith(name: 'Ana', email: 'ana@example.com');
+      await User.createWith(
+        name: 'Ana',
+        email: 'ana@example.com',
+        password: 'secret-123',
+      );
       await Event.dispatchAfterCommit('saved');
       await expectLater(
         DB.transaction(() async {
-          await User.createWith(name: 'Budi', email: 'budi@example.com');
+          await User.createWith(
+            name: 'Budi',
+            email: 'budi@example.com',
+            password: 'secret-123',
+          );
           throw const FormatException('inner');
         }),
         throwsFormatException,

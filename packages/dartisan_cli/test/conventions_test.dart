@@ -58,6 +58,64 @@ void main() {
     expect(text, contains('`registry_entry_missing`'));
   });
 
+  group('what it says of the generators is what they write:', () {
+    late Directory project;
+    late Generator generator;
+
+    setUp(() {
+      project = Directory.systemTemp.createTempSync('conventions_');
+      File('${project.path}/pubspec.yaml').writeAsStringSync('name: blog\n');
+      generator = Generator(ProjectPaths(project.path, packageName: 'blog'));
+    });
+    tearDown(() => project.deleteSync(recursive: true));
+
+    test('the form request and its input class have the names of '
+        'make:request', () {
+      final source = File(generator.request('StorePost').path)
+          .readAsStringSync();
+      final declaration = source
+          .split('\n')
+          .firstWhere((line) => line.startsWith('final class '));
+      expect(daravelConventions, contains(declaration));
+
+      final input = RegExp(r'extension type const (\w+)\(')
+          .firstMatch(source)![1];
+      expect(
+        {
+          for (final match in RegExp(
+            r'\b\w+Input\b',
+          ).allMatches(daravelConventions))
+            match[0],
+        },
+        {input},
+      );
+    });
+
+    test('a policy is registered with --model only, a listener with '
+        '--event only', () {
+      final text = daravelConventions.replaceAll(RegExp(r'\s+'), ' ');
+      expect(text, contains('`dartisan make:policy Post --model=Post`'));
+      expect(
+        text,
+        contains('`dartisan make:listener NotifyAuthor --event=PostStored`'),
+      );
+      final policies = File('${project.path}/bootstrap/policies.dart');
+      final listeners = File('${project.path}/bootstrap/listeners.dart');
+
+      generator
+        ..policy('Post')
+        ..listener('NotifyAuthor');
+      expect(policies.existsSync(), isFalse);
+      expect(listeners.existsSync(), isFalse);
+
+      generator = Generator(generator.paths, force: true)
+        ..policy('Post', model: 'Post')
+        ..listener('NotifyAuthor', event: 'PostStored');
+      expect(policies.readAsStringSync(), contains('PostPolicy()'));
+      expect(listeners.readAsStringSync(), contains('NotifyAuthor()'));
+    });
+  });
+
   test('it is short, and has no marker of its source', () {
     expect(daravelConventions, startsWith('# Daravel conventions\n'));
     expect(daravelConventions, isNot(contains('<!--')));
