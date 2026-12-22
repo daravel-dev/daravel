@@ -521,7 +521,7 @@ final class MySqlDriver
   /// False once the server refused the session timeout variable.
   bool _serverTimeouts = true;
   bool _warned = false;
-  bool _warnedOfOpenTransaction = false;
+  bool _warnedOfAutocommit = false;
 
   /// The server's `VERSION()`, read once by the first connection that
   /// needs it (strict sql_mode, the session timeout, MariaDB detection).
@@ -1239,7 +1239,6 @@ final class MySqlDriver
       timeZone: sessionTimeZone,
       onConnectionOpen: _configure,
       connectAttributes: _connectAttributes,
-      onTransactionLeftOpen: _warnOfOpenTransaction,
       autoPreparedStatementCacheCapacity: statementCacheSize,
     );
     _opening = pool;
@@ -1470,6 +1469,7 @@ final class MySqlDriver
     Future<T> Function(my.MySQLConnection connection) body, {
     String sql = '',
     List<Object?> bindings = const [],
+    bool ownTransaction = false,
   }) async {
     final pool = _session;
     final token = CancellationToken.current;
@@ -1480,6 +1480,7 @@ final class MySqlDriver
       final watch = Stopwatch()..start();
       var acquired = false;
       var abandoned = false;
+      var leftOpen = false;
       final result = Completer<T>();
       final timer = Timer(connectTimeout, () {
         if (acquired || result.isCompleted) {
@@ -1523,14 +1524,30 @@ final class MySqlDriver
             done = Future<T>.sync(() => body(connection))
                 .whenComplete(() => _countStatements(connection));
           }
-          return done.whenComplete(() => _lent--);
+          return done.whenComplete(() {
+            _lent--;
+            // What the pool closes the connection for.
+            if (connection.openedInAutocommit) {
+              if (connection.transactionOpen) {
+                // Not after the COMMIT of DB.transaction: that work is done.
+                leftOpen = !ownTransaction;
+              } else if (!connection.autocommit) {
+                _warnOfAutocommit();
+              }
+            }
+          });
         }),
       );
       unawaited(
         work.then(
           (value) {
             timer.cancel();
-            if (!result.isCompleted) {
+            if (result.isCompleted) {
+              return;
+            }
+            if (leftOpen) {
+              result.completeError(_leftOpen, StackTrace.current);
+            } else {
               result.complete(value as T);
             }
           },
@@ -1549,20 +1566,26 @@ final class MySqlDriver
     }
   }
 
-  /// Says once that a connection came back to the pool with a transaction
-  /// open, or with autocommit off, and was closed.
-  void _warnOfOpenTransaction() {
-    if (_warnedOfOpenTransaction) {
+  /// The error of a call that left a transaction open: what it wrote is
+  /// rolled back.
+  MySQLClientException get _leftOpen => MySQLClientException(
+    'A statement on MySQL connection [$name] left a transaction open outside '
+    'DB.transaction: its connection was closed, which rolls that transaction '
+    'back. Use DB.transaction, or end the transaction in the same call.',
+  );
+
+  /// Says once that a query left autocommit off. No error: what it wrote may
+  /// be committed.
+  void _warnOfAutocommit() {
+    if (_warnedOfAutocommit) {
       return;
     }
-    _warnedOfOpenTransaction = true;
+    _warnedOfAutocommit = true;
     final void Function(String) warn = onWarning ?? stderr.writeln;
     warn(
-      'MySQL connection [$name]: a statement outside DB.transaction (a '
-      'script or a procedure) left a transaction open, or autocommit off. '
-      'Its connection was closed, which rolls back what was not committed; '
-      'so is every later one, without another warning. Use DB.transaction, '
-      'or end the transaction in the same call.',
+      'MySQL connection [$name]: a query turned autocommit off. Its connection '
+      'was closed, so the next query is in autocommit again. Use '
+      'DB.transaction, or init_commands for every connection.',
     );
   }
 
@@ -1662,6 +1685,7 @@ final class MySqlDriver
         (connection) => connection.transactional<T>(
           (tx) => body(_executor(tx, inTransaction: true)),
         ),
+        ownTransaction: true,
       );
 
   _MySqlExecutor _executor(

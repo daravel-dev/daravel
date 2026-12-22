@@ -11,12 +11,21 @@ import 'package:test/test.dart';
 /// (MySQL or MariaDB); skipped without it.
 final String? _url = Platform.environment['DARAVEL_TEST_MYSQL'];
 
-/// A statement outside `DB.transaction` that leaves a transaction open: the
-/// next user of the pool gets neither what it wrote nor its locks.
+/// A statement outside `DB.transaction` that leaves a transaction open fails,
+/// and the next user of the pool gets neither what it wrote nor its locks.
 void main() {
   final skip = (_url ?? '').isEmpty ? 'DARAVEL_TEST_MYSQL is not set' : null;
   group('a transaction left open on a pooled connection', skip: skip, () {
     final warnings = <String>[];
+
+    /// The error of a call that left a transaction open.
+    final leftOpen = throwsA(
+      isA<MySQLClientException>().having(
+        (e) => e.message,
+        'message',
+        allOf(contains('left a transaction open'), contains('DB.transaction')),
+      ),
+    );
 
     Future<MySqlDriver> connect({
       int pool = 1,
@@ -92,23 +101,36 @@ void main() {
     ];
 
     const write = "UPDATE open_rows SET body = 'left behind' WHERE id = 1";
-    final leaves = <String, Future<void> Function()>{
-      'a procedure that fails': () => expectLater(
-        db.execute('CALL open_fails()'),
+    final leaves = <String, (Future<void> Function(), Matcher)>{
+      'a procedure that fails': (
+        () => db.execute('CALL open_fails()'),
         throwsA(isA<MySQLServerException>()),
       ),
-      'a procedure that returns': () => db.execute('CALL open_returns()'),
-      'a procedure that returns, through select': () =>
-          db.select('CALL open_returns()'),
-      'a script': () => db.unprepared('START TRANSACTION; $write'),
-      'a script that ends with a result set': () =>
-          db.unprepared('START TRANSACTION; $write; SELECT 1'),
-      'a script that turns autocommit off': () =>
-          db.unprepared('SET autocommit = 0; $write'),
+      'a procedure that returns': (
+        () => db.execute('CALL open_returns()'),
+        leftOpen,
+      ),
+      'a procedure that returns, through select': (
+        () => db.select('CALL open_returns()'),
+        leftOpen,
+      ),
+      'a script': (() => db.unprepared('START TRANSACTION; $write'), leftOpen),
+      'a script that ends with a result set': (
+        () => db.unprepared('START TRANSACTION; $write; SELECT 1'),
+        leftOpen,
+      ),
+      'a script that turns autocommit off': (
+        () => db.unprepared('SET autocommit = 0; $write'),
+        leftOpen,
+      ),
+      'a START TRANSACTION of its own': (
+        () => db.execute('START TRANSACTION'),
+        leftOpen,
+      ),
     };
-    leaves.forEach((name, leave) {
+    leaves.forEach((name, call) {
       test(name, () async {
-        await leave();
+        await expectLater(call.$1(), call.$2);
         await db.transaction(
           (tx) => tx.execute("INSERT INTO open_rows VALUES (3, 'three')"),
         );
@@ -116,31 +138,33 @@ void main() {
         // The first row is free.
         await other.execute("UPDATE open_rows SET body = '1' WHERE id = 1");
         expect(await bodies(), ['1', 'two', 'three']);
-        expect(warnings, [contains('transaction open')]);
       });
     });
 
     test('cannot come from an autocommit another query turned off', () async {
       await db.execute('SET autocommit = 0');
+      expect(warnings, [contains('autocommit off')]);
       await db.execute("UPDATE open_rows SET body = 'mine' WHERE id = 1");
       expect(await bodies(), ['mine', 'two']);
-      expect(warnings, [contains('autocommit off')]);
     });
 
-    test('is said once, and those that wait get a clean connection', () async {
-      final left = [
-        for (var i = 0; i < 3; i++) db.unprepared('START TRANSACTION; $write'),
-      ];
-      final waiting = [
-        for (var i = 10; i < 13; i++)
-          db.transaction(
-            (tx) => tx.execute("INSERT INTO open_rows VALUES ($i, 'w')"),
-          ),
-      ];
-      await Future.wait([...left, ...waiting]);
-      expect(await bodies(), ['one', 'two', 'w', 'w', 'w']);
-      expect(warnings, hasLength(1));
-    });
+    test(
+      'fails each such call, and those that wait get a clean connection',
+      () async {
+        final left = [
+          for (var i = 0; i < 3; i++)
+            expectLater(db.unprepared('START TRANSACTION; $write'), leftOpen),
+        ];
+        final waiting = [
+          for (var i = 10; i < 13; i++)
+            db.transaction(
+              (tx) => tx.execute("INSERT INTO open_rows VALUES ($i, 'w')"),
+            ),
+        ];
+        await Future.wait([...left, ...waiting]);
+        expect(await bodies(), ['one', 'two', 'w', 'w', 'w']);
+      },
+    );
 
     test('is none after ordinary work: the connection stays', () async {
       final before = await session(db);
@@ -159,7 +183,26 @@ void main() {
       );
       expect(await session(db), before);
       expect(await bodies(), ['left behind', 'two']);
-      expect(warnings, isEmpty);
+    });
+
+    test(
+      'is not what a script leaves that commits and has autocommit off',
+      () async {
+        await db.unprepared('SET autocommit = 0; $write; COMMIT');
+        expect(await bodies(), ['left behind', 'two']);
+        expect(warnings, [contains('autocommit off')]);
+      },
+    );
+
+    test('is no error of a DB.transaction that was committed', () async {
+      await db.transaction((tx) async {
+        // The COMMIT begins the next transaction at once.
+        await tx.execute('SET completion_type = CHAIN');
+        await tx.execute("UPDATE open_rows SET body = 'kept' WHERE id = 1");
+      });
+      expect(await bodies(), ['kept', 'two']);
+      await db.execute("UPDATE open_rows SET body = 'too' WHERE id = 2");
+      expect(await bodies(), ['kept', 'too']);
     });
 
     test('is the rule of a connection opened with autocommit off, which '
@@ -170,7 +213,6 @@ void main() {
       await db.unprepared('COMMIT');
       expect(await session(db), before);
       expect(await bodies(), ['a', 'two']);
-      expect(warnings, isEmpty);
     });
   });
 }

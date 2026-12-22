@@ -489,6 +489,10 @@ class MySQLConnection {
   /// Whether the server said the session is in autocommit ([_statusFlags]).
   bool get autocommit => _statusFlags & mysqlServerFlagAutocommit != 0;
 
+  /// Whether the session was in autocommit once its pool had opened it. When
+  /// not, every statement opens a transaction, as the application asked.
+  bool openedInAutocommit = false;
+
   void _markConnectionEstablished() {
     _abortCommand = null;
     _resumeSocketForResultSet();
