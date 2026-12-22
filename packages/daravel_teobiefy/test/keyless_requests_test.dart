@@ -34,6 +34,7 @@ void main() {
     store = _Store();
     Response work(Request request) {
       runs++;
+      request.attributes['ran'] = true;
       return Teobiefy.api(200, 'ok', {'run': runs});
     }
 
@@ -61,6 +62,10 @@ void main() {
         .withRouting(
           apiPrefix: '',
           api: (r) {
+            if (global.whereType<_KeyExchange>().isNotEmpty) {
+              r.post('/before', work).middleware(const ['teobiefy']);
+              return;
+            }
             if (global.isNotEmpty) {
               r.any('/global', work).name('global');
               r.any('/global/clear', work).name('clear');
@@ -219,7 +224,7 @@ void main() {
         for (final method in writes) {
           expect(
             await outcomes(method, '/sealed'),
-            row('200 sealed ran', '409 ran'),
+            row('200 sealed ran', '409'),
             reason: method,
           );
         }
@@ -229,7 +234,7 @@ void main() {
         for (final body in [<String, Object?>{}, <Object?>[], 'text', 1]) {
           expect(
             await outcomes('POST', '/sealed', body: () async => body),
-            row('200 sealed ran', '409 ran'),
+            row('200 sealed ran', '409'),
             reason: '$body',
           );
         }
@@ -270,7 +275,7 @@ void main() {
         for (final method in writes) {
           expect(
             await outcomes(method, '/empty'),
-            row('204 ran', '204 ran'),
+            row('204 ran', '409'),
             reason: method,
           );
         }
@@ -300,10 +305,7 @@ void main() {
 
   test('without encryptResponse every route seals', () async {
     await boot(encryptResponse: null);
-    expect(
-      await outcomes('DELETE', '/clear'),
-      row('200 sealed ran', '409 ran'),
-    );
+    expect(await outcomes('DELETE', '/clear'), row('200 sealed ran', '409'));
   });
 
   test('the legacy key is the key of a client without a session id', () async {
@@ -315,16 +317,13 @@ void main() {
     );
     expect(
       await outcomes('POST', '/sealed'),
-      row('200 sealed ran', '409 ran', absent: '200 sealed ran'),
+      row('200 sealed ran', '409', absent: '200 sealed ran'),
     );
   });
 
   test('a handler that says itself that the client has no key yet', () async {
     await boot();
-    expect(
-      await outcomes('POST', '/flagged'),
-      row('200 clear ran', '200 clear ran'),
-    );
+    expect(await outcomes('POST', '/flagged'), row('200 clear ran', '409'));
   });
 
   test('as global middleware', () async {
@@ -335,6 +334,55 @@ void main() {
       row('200 clear ran', '200 clear ran'),
     );
   });
+
+  group('encryptResponse, asked before a keyless write runs,', () {
+    test('is not asked twice for a client with a key', () async {
+      var asked = 0;
+      await boot(
+        encryptResponse: (_) {
+          asked++;
+          return true;
+        },
+      );
+      await handshake();
+      expect(await outcome('POST', '/sealed', id: session), '200 sealed ran');
+      expect(asked, 1);
+      expect(await outcome('POST', '/sealed'), '409');
+      expect(asked, 2);
+    });
+
+    test('may need what only the handler sets: the answer decides, as '
+        'before', () async {
+      await boot(
+        encryptResponse: (request) => request.attributes['ran']! as bool,
+      );
+      expect(
+        await outcomes('POST', '/sealed'),
+        row('200 sealed ran', '409 ran'),
+      );
+    });
+
+    test(
+      'does not matter once a middleware said there is no key yet',
+      () async {
+        await boot(global: const [_KeyExchange()]);
+        expect(
+          await outcomes('POST', '/before'),
+          row('200 clear ran', '200 clear ran'),
+        );
+      },
+    );
+  });
+
+  test(
+    'a client that shakes hands on the 409 has its work done once',
+    () async {
+      await boot();
+      expect(await outcome('DELETE', '/sealed', id: 'a' * 64), '409');
+      await handshake();
+      expect(await outcome('DELETE', '/sealed', id: session), '200 sealed ran');
+    },
+  );
 
   group('the static keys know no session', () {
     setUp(boot);
@@ -374,6 +422,17 @@ void main() {
 }
 
 bool _unset(Request request) => true;
+
+/// Says before the handler that the client has no key yet.
+final class _KeyExchange implements Middleware {
+  const _KeyExchange();
+
+  @override
+  Future<Response> handle(Request request, Next next) {
+    request.attributes[Teobiefy.handshakeAttribute] = true;
+    return next(request);
+  }
+}
 
 /// A cache that can be lost.
 final class _Store implements StrictReadCacheStore {
