@@ -1147,9 +1147,12 @@ proxy, 30 sampai 40 pasangan yang diselang-seling, di mesin yang juga
 mengerjakan hal lain. Latensi dan platform lain tidak diukur.
 
 ### Perbedaan dengan dart:io
-<!-- sha256:8bfd23aa29c5 -->
+<!-- sha256:dd09e0e6a8b8 -->
 
-Aplikasi yang sama memberi respons yang sama di kedua engine; berikut
+Aplikasi yang sama memberi respons yang sama di kedua engine, dan yang
+dikerjakan Daravel di sekitar sebuah request berlaku di keduanya: pembatalan
+pekerjaannya saat timeout (`HTTP_CANCEL_ON_TIMEOUT=enforce`), route idempoten,
+batas memori, dan pertukaran lewat `SIGHUP` pada `APP_PROCESSES`. Berikut
 perbedaannya di jaringan, sebagaimana ditemukan oleh test di
 `packages/daravel_native` dan oleh uji coba terhadap kedua engine:
 

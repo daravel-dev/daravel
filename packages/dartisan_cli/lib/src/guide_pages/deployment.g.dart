@@ -1063,8 +1063,10 @@ not measured.
 
 ### What differs from dart:io
 
-The same application gives the same responses on both engines; these are
-the differences on the wire, as the tests of `packages/daravel_native`
+The same application gives the same responses on both engines, and what
+Daravel does around a request holds on both: cancelling its work at the
+timeout (`HTTP_CANCEL_ON_TIMEOUT=enforce`), idempotent routes, the memory
+limits and the `SIGHUP` swap of `APP_PROCESSES`. These are the differences on the wire, as the tests of `packages/daravel_native`
 and probes of both engines found them:
 
 - **Request framing.** A request whose transfer coding does not end in
