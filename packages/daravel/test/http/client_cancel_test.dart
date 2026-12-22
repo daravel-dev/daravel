@@ -20,6 +20,9 @@ void main() {
   /// What the server sends once it has a request; it never ends.
   late String answer;
 
+  /// Called before that.
+  void Function()? onRequest;
+
   const soon = Duration(seconds: 2);
 
   Future<void> waitFor(bool Function() condition) async {
@@ -38,6 +41,7 @@ void main() {
     received = [];
     closed = [];
     answer = '';
+    onRequest = null;
     server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((socket) {
       final i = sockets.length;
@@ -47,6 +51,7 @@ void main() {
       unawaited(socket.done.catchError((Object _) {}));
       socket.listen(
         (bytes) {
+          onRequest?.call();
           if (answer.isNotEmpty) {
             socket.write(answer);
           }
@@ -205,6 +210,22 @@ void main() {
         expect(token.listenerCount, 0);
       });
     }
+  });
+
+  test('closes the connection when the time is up just as the answer '
+      'comes', () async {
+    answer = 'HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n';
+    await app.run(() async {
+      final token = CancellationToken()
+        ..expireIn(const Duration(minutes: 1), 'x');
+      // Past before this isolate sees the answer, or a timer fires.
+      onRequest = () => token.expireIn(Duration.zero, 'x');
+      await expectLater(
+        token.run(() => Http.get(_url)).timeout(soon),
+        cancelled,
+      );
+      await waitFor(() => closed.isNotEmpty && closed.single);
+    });
   });
 
   test('is not tried again, and stops in the wait between two tries', () async {

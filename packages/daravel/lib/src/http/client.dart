@@ -386,6 +386,14 @@ final class HttpClientFactory {
         outgoing.close().timeout(left()),
         token,
       );
+      final Duration rest;
+      try {
+        rest = left();
+      } on Object {
+        // Aborting the request no longer closes it once the answer came.
+        _closeUnread(incoming);
+        rethrow;
+      }
       final headers = Headers();
       incoming.headers.forEach((name, values) {
         for (final value in values) {
@@ -395,7 +403,7 @@ final class HttpClientFactory {
       if (sink != null && incoming.statusCode ~/ 100 == 2) {
         final written = await _sinkBody(
           incoming,
-          left(),
+          rest,
           maxBytes,
           request.url,
           outgoing,
@@ -411,7 +419,7 @@ final class HttpClientFactory {
       }
       final bytes = await _readBody(
         incoming,
-        left(),
+        rest,
         maxBytes,
         request.url,
         outgoing,
@@ -579,6 +587,14 @@ final class HttpClientFactory {
   /// wrote.
   static const Duration _sinkCleanup = Duration(seconds: 2);
 
+  /// Closes the connection of a response whose body nobody listens to.
+  static void _closeUnread(io.HttpClientResponse incoming) => unawaited(
+    incoming.detachSocket().then<void>(
+      (socket) => socket.destroy(),
+      onError: (Object _) {},
+    ),
+  );
+
   /// Throws when [incoming] says it is longer than [maxBytes]; not a byte
   /// of it is read: the socket is closed under the client.
   static void _refuseDeclared(
@@ -587,12 +603,7 @@ final class HttpClientFactory {
     Uri url,
   ) {
     if (maxBytes != null && incoming.contentLength > maxBytes) {
-      unawaited(
-        incoming.detachSocket().then<void>(
-          (socket) => socket.destroy(),
-          onError: (Object _) {},
-        ),
-      );
+      _closeUnread(incoming);
       throw ResponseTooLargeException(url, maxBytes);
     }
   }
@@ -631,12 +642,7 @@ final class HttpClientFactory {
       closed = true;
       final listened = subscription;
       if (listened == null) {
-        unawaited(
-          incoming.detachSocket().then<void>(
-            (socket) => socket.destroy(),
-            onError: (Object _) {},
-          ),
-        );
+        _closeUnread(incoming);
       } else {
         unawaited(listened.cancel().catchError((Object _) {}));
       }
