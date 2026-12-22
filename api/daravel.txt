@@ -8489,8 +8489,6 @@ member JobProcessor.failsAfterTimeout method -> Future<bool>
 member JobProcessor.failsAfterTimeout(0) required JobPayload
 member JobProcessor.failsAfterTimeout(1) required int
 member JobProcessor.failsAfterTimeout(tries:) optional int?
-member JobProcessor.legacyDebounceKey static method -> String
-member JobProcessor.legacyDebounceKey(0) required Job
 member JobProcessor.logger field final Logger?
 member JobProcessor.process method -> Future<JobOutcome>
 member JobProcessor.process(0) required QueueDriver
@@ -12173,20 +12171,6 @@ member QueueFake.pushedTimes method <J extends Job> -> int
 member QueueLockKeys.debounce static method -> String
 member QueueLockKeys.debounce(0) required String
 member QueueLockKeys.debounce(1) required String
-member QueueLockKeys.legacyDebounce static method -> String
-member QueueLockKeys.legacyDebounce(0) required String
-member QueueLockKeys.legacyDebounce(1) required String
-member QueueLockKeys.legacyKeys field static const bool
-member QueueLockKeys.legacyOverlap static method -> String
-member QueueLockKeys.legacyOverlap(0) required String
-member QueueLockKeys.legacyOverlap(1) required String
-member QueueLockKeys.legacyOverlap(shared:) optional bool = false
-member QueueLockKeys.legacyTtl static method -> Duration
-member QueueLockKeys.legacyTtl(0) required Duration
-member QueueLockKeys.legacyUnique static method -> String
-member QueueLockKeys.legacyUnique(0) required String
-member QueueLockKeys.legacyUnique(1) required String
-member QueueLockKeys.legacyWindow field static const Duration
 member QueueLockKeys.overlap static method -> String
 member QueueLockKeys.overlap(0) required String
 member QueueLockKeys.overlap(1) required String
@@ -12195,10 +12179,6 @@ member QueueLockKeys.unique static method -> String
 member QueueLockKeys.unique(0) required String
 member QueueLockKeys.unique(1) required String
 member QueueLockKeys.unique(hashed:) optional bool = false
-member QueueLockKeys.uniqueKeysOf static method -> List<String>
-member QueueLockKeys.uniqueKeysOf(0) required String
-member QueueLockKeys.uniqueKeysOf(displayName:) required String
-member QueueLockKeys.uniqueKeysOf(jobName:) required String
 member QueueManager.bulk method -> Future<List<Object?>>
 member QueueManager.bulk(0) required Iterable<Job>
 member QueueManager.bulk(connection:) optional String?

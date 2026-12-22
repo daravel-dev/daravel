@@ -623,7 +623,7 @@ void main() {
     await app!.run(() async {
       final driver = Queue.connection();
       final lock = Cache.store('process')
-          .lock('overlap:exclusive:k1', owner: 'someone');
+          .lock('laravel-queue-overlap:Exclusive:k1', owner: 'someone');
       expect(await lock.acquire(), isTrue);
       await Queue.push(const Exclusive('k1'));
       await Queue.push(const Exclusive('k2'));
