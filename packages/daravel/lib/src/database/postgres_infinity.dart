@@ -97,6 +97,10 @@ String _textOf(int value, int length, int oid) {
   return text.toString();
 }
 
+/// [date] as PostgreSQL reads it in every date type.
+String timestampText(DateTime date) =>
+    _textOf(date.microsecondsSinceEpoch - _epoch, 8, _timestamptz);
+
 /// Reads a date type; every value written is left to the package.
 abstract base class _Codec implements pg.Codec {
   const _Codec(this._element);

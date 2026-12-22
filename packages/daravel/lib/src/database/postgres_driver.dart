@@ -1241,9 +1241,39 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
         // from a column; typed, it goes out as a bytea everywhere. A plain
         // List<int> stays an array, for int[] columns and `= ANY(?)`.
         Uint8List() => pg.TypedValue(pg.Type.byteArray, value),
+        List<Object?>() when _mixesDates(value) => [
+          for (final item in value)
+            item is DateTime ? timestampText(item) : item,
+        ],
         _ => value,
       },
   ];
+
+  /// Whether [list] holds dates and nothing but dates, texts and nulls, yet
+  /// not only plain [DateTime]s: `[date, 'infinity']`, as an array column is
+  /// read, or the [DatabaseDateTime]s of rows. `package:postgres` takes only
+  /// a list of one class for an array of dates.
+  static bool _mixesDates(List<Object?> list) {
+    if (list is List<String?> || list is List<num?>) {
+      return false;
+    }
+    var dates = false;
+    var others = false;
+    for (final item in list) {
+      switch (item) {
+        case null:
+          break;
+        case DateTime():
+          dates = true;
+          others |= item is DatabaseDateTime;
+        case String():
+          others = true;
+        default:
+          return false;
+      }
+    }
+    return dates && others;
+  }
 
   @override
   Future<List<Map<String, Object?>>> select(

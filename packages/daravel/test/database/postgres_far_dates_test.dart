@@ -194,6 +194,67 @@ void main() {
       });
     });
 
+    group('a list with dates and texts', () {
+      for (final type in ['date', 'timestamp', 'timestamptz']) {
+        test('is written back to a $type[] as it was read', () async {
+          final schema = await freshSchema(db, ['pg_days']);
+          await schema.create('pg_days', (t) => t.id());
+          await db.statement('ALTER TABLE pg_days ADD COLUMN days $type[]');
+          await db.statement(
+            "INSERT INTO pg_days (days) VALUES ('{2024-01-02,infinity,NULL,"
+            "-infinity,0044-03-15 BC,12024-01-01,290000-01-01}')",
+          );
+          final days = (await db.table('pg_days').get()).single['days'];
+          expect((days! as List).first, isA<DateTime>());
+          await db.table('pg_days').insert({'days': days});
+          await db.table('pg_days').where('id', 2).update({'days': days});
+          expect(
+            (await db.select(
+              'SELECT count(DISTINCT days) AS n, count(*) AS rows FROM pg_days',
+            )).single,
+            {'n': 1, 'rows': 2},
+          );
+        });
+      }
+
+      test('takes a local date as the instant it is', () async {
+        final at = DateTime(2024, 1, 2, 3, 4, 5, 6, 7);
+        expect(
+          await read('?::timestamptz[]', [
+            [at, 'infinity'],
+          ]),
+          [at.toUtc(), 'infinity'],
+        );
+      });
+
+      test('takes the dates of rows', () async {
+        final day = await read("'2024-01-02'::date");
+        expect(day, isA<DatabaseDateTime>());
+        expect(
+          await read('?::date[]', [
+            [day, day],
+          ]),
+          [day, day],
+        );
+        expect(
+          await read('?::date[]', [
+            [day, 'infinity', null],
+          ]),
+          [day, 'infinity', null],
+        );
+      });
+
+      test('with anything else is refused as before', () async {
+        await expectLater(
+          db.select('SELECT ?::text[] AS value', [
+            [DateTime.utc(2024), 1],
+          ]),
+          throwsA(anything),
+        );
+        expect(await read('1'), 1);
+      });
+    });
+
     test('a transaction goes on after them', () async {
       final read = await db.transaction(() async {
         await db.select("SELECT '294276-01-01'::timestamp AS a");

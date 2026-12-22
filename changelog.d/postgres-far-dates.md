@@ -5,3 +5,4 @@
 ### Fixed
 
 - PostgreSQL: a date past September 275760, the last a `DateTime` holds, reads as PostgreSQL's text, alone, in an array and in a range. A `date` such as `5874897-01-01` silently read as the year 29356, and a later `timestamp` or `timestamptz` failed the query and closed the connection. A date cast (`Cast.dateTime`, `Cast.date` and the others) throws a `FormatException` for such a text, as for `infinity`.
+- PostgreSQL: a list of dates and texts such as `[DateTime, 'infinity']`, as an array column with an `infinity` reads, can be bound to a `date[]`, `timestamp[]` or `timestamptz[]`, and so can a list of the dates of rows. Both failed with "Converting object to an encodable object failed" or "Could not infer array type".
