@@ -2,5 +2,7 @@
 build/
 coverage/
 .dart_tool/
-# Imports Daravel's tests by relative path.
+# Import Daravel's tests by relative path.
 test/daravel_http_suite_test.dart
+test/relic_swap_test.dart
+test/fixtures/

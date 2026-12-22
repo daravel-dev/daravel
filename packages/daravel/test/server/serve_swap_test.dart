@@ -18,9 +18,17 @@ import 'package:test/test.dart';
 /// the new generation takes requests once it is ready, the old one
 /// drains. A swap to code that never gets ready rolls back, and the
 /// clients see nothing of it.
-void main() {
-  final script = p.join('test', 'server', 'fixtures', 'swap_server.dart');
+void main() =>
+    swapUnderLoad(p.join('test', 'server', 'fixtures', 'swap_server.dart'));
 
+/// The test, of the server [script] runs with [environment] added;
+/// [banner] is a line it logs when it listens, for the engine
+/// `package:daravel_relic_native` runs this on (#762).
+void swapUnderLoad(
+  String script, {
+  Map<String, String> environment = const {},
+  String? banner,
+}) {
   Future<int> freePorts() async {
     final random = Random();
     while (true) {
@@ -53,7 +61,7 @@ void main() {
       final server = await Process.start(
         Platform.resolvedExecutable,
         [script, '$port'],
-        environment: {'SERVED_DIRECTORY': directory.path},
+        environment: {'SERVED_DIRECTORY': directory.path, ...environment},
       );
       final output = <String>[];
       final lines = StreamController<String>.broadcast();
@@ -96,6 +104,9 @@ void main() {
       }
 
       await logged('processes listening', const Duration(minutes: 4));
+      if (banner != null) {
+        expect(output, contains(contains(banner)));
+      }
       final proxy = await _Proxy.start([for (var i = 0; i < 4; i++) port + i]);
       addTearDown(proxy.close);
 
