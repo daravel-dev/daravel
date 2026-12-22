@@ -4,5 +4,6 @@
 
 ### Fixed
 
-- `schedule:work` and `schedule:run` no longer cut the other tasks off when a scheduled `queue:work` releases a job whose handler still runs. They ended at once with exit code 1; now the tasks of the minute under way still run, for up to 30 seconds after it, and then the command ends with 1. No new minute begins and no scheduled worker takes another job meanwhile. When the queue does not take the job back (its store is down), they still end at once.
+- `schedule:work` and `schedule:run` no longer cut the other tasks off when a scheduled `queue:work` releases a job whose handler still runs. They ended at once with exit code 1; now the tasks of the minute under way still run, for up to 30 seconds after it, and then the command ends with 1. No new minute begins and no scheduled worker takes another job meanwhile.
 - The embedded scheduler (`serve --embed-scheduler`) is started again in that case, after the same tasks, and the server serves on. It only logged a warning, and the next try could run beside the first handler.
+- When the queue does not take such a job back (its store is down), `schedule:work` and `schedule:run` still end at once, and the embedded scheduler is now started again at once: tasks under way are cut off, and tasks of that minute can run a second time when `CACHE_STORE` lives in the process.

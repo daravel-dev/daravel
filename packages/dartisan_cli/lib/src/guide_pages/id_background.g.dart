@@ -944,7 +944,10 @@ berjalan di samping yang pertama:
 Satu peringatan di log menjelaskan hal ini. Task yang berjalan lebih lama dari
 30 detik itu dipotong, seperti pada `SIGTERM`. Bila queue tidak menerima job itu
 kembali (penyimpanannya mati), tidak ada yang menahannya selama dua menit:
-scheduler langsung berakhir, dan peringatan kedua menjelaskannya.
+scheduler langsung berakhir, termasuk yang tertanam, dan peringatan kedua
+menjelaskannya. Task yang sedang berjalan dipotong, dan scheduler yang
+dijalankan lagi di menit yang sama mengulang task menit itu bila ia tidak bisa
+membaca task mana yang sudah dimulai.
 
 Di test, bekukan jam: dengan `Clock.fake(...)` dan tanpa `clock:` yang
 diberikan ke `Scheduler`, `run()` memajukan waktu beku dari tick ke tick
