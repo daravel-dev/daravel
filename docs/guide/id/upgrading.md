@@ -48,7 +48,7 @@ nomornya merujuk ke butir daftar periksa di bawah.
 <!-- sha256:0dad67f14b6b -->
 
 ### 1. `APP_ISOLATES` dan `CACHE_STORE` punya default baru
-<!-- sha256:9efeb45a916f -->
+<!-- sha256:b9a51c0fd297 -->
 
 Yang terdampak: server yang tidak mengatur `APP_ISOLATES`, dan setiap
 aplikasi yang tidak mengatur `CACHE_STORE`. Selama ini `dartisan new`
@@ -70,16 +70,29 @@ dan alasannya. `serve --watch` menjalankan satu isolate, dan
 Aplikasi di PostgreSQL, MySQL, atau MariaDB yang kini mendapat beberapa
 isolate perlu memeriksa:
 
-- Memori: `auto` menghitung sekitar 256 MiB untuk setiap isolate.
+- Memori: `auto` menghitung sekitar 256 MiB untuk setiap isolate terhadap
+  batas memori container. Yang dibaca hanya batas cgroup v2: di mesin tanpa
+  batas, di cgroup v1, atau dengan batas pod yang tidak terlihat dari
+  container, jumlahnya mengikuti prosesor. Atur `APP_ISOLATES` (atau
+  `auto:2`, paling banyak dua) di sana bila memorinya terbatas.
 - Koneksi database: tanpa `DB_POOL_SIZE`, semua isolate berbagi sekitar 40
-  koneksi, masing-masing 5 sampai 10. `DB_POOL_SIZE` yang Anda atur adalah
-  pool setiap isolate.
+  koneksi, masing-masing 5 sampai 10. `DB_POOL_SIZE` yang Anda atur, atau
+  `pool` di `DB_URL`, adalah pool setiap isolate. Begitu juga
+  `HASH_CONCURRENCY`: jumlah isolate hashing milik setiap isolate.
 - Batas request milik server sendiri dihitung per isolate:
   `HTTP_MAX_IN_FLIGHT=40` menerima 280 request dengan tujuh isolate. Rate
   limit tetap dihitung bersama.
 - State milik Anda sendiri (static, singleton, timer yang dimulai provider)
   ada satu di setiap isolate. Pakai scheduler, embedded worker, atau cache
   untuk apa yang harus ada atau berjalan sekali saja.
+- Saat start: aplikasi di-boot sekali di isolate utama, lalu di semua worker
+  HTTP bersamaan, jadi apa yang dilakukan provider saat boot terjadi sebanyak
+  itu. Worker HTTP yang belum siap dalam 30 detik menggagalkan start: pindahkan
+  pekerjaan yang lama, misalnya mengisi cache, ke luar boot.
+- Store milik satu isolate yang hanya dipilih di kode
+  (`CacheConfig(defaultStore: 'memory')`) membuat server tetap satu isolate,
+  tetapi pool-nya dihitung untuk beberapa isolate: atur `APP_ISOLATES=1` di
+  sana.
 - Apa yang didaftarkan `main` di luar `createApp`, misalnya callback
   otorisasi sebuah dashboard, tidak terlihat oleh worker: daftarkan di
   dalam `createApp`. Fungsi yang diberikan ke `serveWith` harus bisa
@@ -88,15 +101,28 @@ isolate perlu memeriksa:
 
 `CACHE_STORE` yang tidak diatur sekarang berarti `process`, yang sebelumnya
 `memory`: satu store untuk semua isolate dalam proses itu, yang menyimpan
-10 000 entri yang terakhir dipakai (`CACHE_PROCESS_MAX_ENTRIES`). Map atau
-list seperti yang dibangun `jsonDecode` (`Map<String, dynamic>`,
-`List<dynamic>`) dibaca kembali sebagai objek baru, jadi mengubahnya tidak
-lagi mengubah nilai di cache. Nilai lain, misalnya `List<String>` atau
-objek buatan Anda, hanya berupa salinan bila isolate-nya lebih dari satu:
-simpan kembali nilai yang diubah, jangan mengandalkan salah satunya. Nilai
-yang tidak bisa dikirim antar-isolate ditolak dengan error begitu
-isolate-nya lebih dari satu. `Cache.flush()` pada store ini juga mengakhiri
-session yang disimpan `daravel_mcp` di dalamnya.
+10 000 entri yang terakhir dipakai (`CACHE_PROCESS_MAX_ENTRIES`;
+`CACHE_MAX_ENTRIES` hanya untuk `memory`). Map atau list seperti yang
+dibangun `jsonDecode` (`Map<String, dynamic>`, `List<dynamic>`) dibaca
+kembali sebagai objek baru, jadi mengubahnya tidak lagi mengubah nilai di
+cache. Nilai lain, misalnya `List<String>` atau objek buatan Anda, hanya
+berupa salinan bila isolate-nya lebih dari satu: simpan kembali nilai yang
+diubah, jangan mengandalkan salah satunya. Nilai yang tidak bisa dikirim
+antar-isolate (`Response.download`, file yang terbuka, stream, closure yang
+memegang salah satunya) ditolak dengan error begitu isolate-nya lebih dari
+satu: simpan byte, path, atau hasilnya.
+
+Membaca cache kini ada biayanya: map atau list seperti itu di-decode dari
+JSON setiap kali dibaca, dan dengan beberapa isolate pembacaan itu bertanya
+ke isolate utama, lalu melempar `CoordinatorTimeoutException` bila tidak ada
+jawaban dalam satu detik. `CACHE_PROCESS_L1_TTL` (misalnya `1s`) menghemat
+pertanyaan itu untuk nilai yang sering dibaca: isolate menyimpan apa yang
+dibaca atau disimpannya selama itu. Map atau list tetap di-decode setiap
+kali, dan nilai lain diberikan sebagai objek yang sama, jadi jangan
+mengubahnya. Simpan sendiri di isolate map besar yang dibaca setiap request.
+
+`Cache.flush()` pada store ini juga mengakhiri session yang disimpan
+`daravel_mcp` di dalamnya.
 
 Untuk mempertahankan perilaku 1.29, atur `APP_ISOLATES=1` dan
 `CACHE_STORE=memory`. Upgrade `daravel_session` dan `daravel_mcp` bersama
@@ -208,12 +234,16 @@ byte yang bukan UTF-8 yang sah. Pakai byte-nya untuk UUID atau hash,
 ambil teksnya di SQL (`HEX(col)`, `BIN_TO_UUID(col)`).
 
 ### 7. SQLite: `List<int>` disimpan sebagai JSON
-<!-- sha256:faeac3780557 -->
+<!-- sha256:a7b6a7205d4f -->
 
 Yang terdampak: kode yang menulis byte ke SQLite sebagai `List<int>` biasa.
 Nilainya sekarang disimpan sebagai teks JSON (`[1,2,3]`), yang sebelumnya
 menjadi BLOB. Berikan `Uint8List.fromList(list)`, seperti yang sudah
 disyaratkan MySQL dan MariaDB.
+
+Di PostgreSQL, `Uint8List` sekarang selalu dikirim sebagai `bytea`, yang
+sebelumnya dikirim sebagai teks `\x...`: untuk kolom `text`, berikan
+`String`.
 
 ### 8. Limit di eager load dihitung per induk
 <!-- sha256:766f951cfaa0 -->

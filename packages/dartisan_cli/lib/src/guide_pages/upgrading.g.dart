@@ -66,16 +66,28 @@ one isolate, and `serve --isolates=N` still wins.
 An application on PostgreSQL, MySQL or MariaDB that now gets several
 isolates should check:
 
-- Memory: `auto` counts about 256 MiB for each isolate.
+- Memory: `auto` counts about 256 MiB for each isolate against the memory
+  limit of a container. It reads the limits of cgroup v2 only: on a machine
+  without a limit, on cgroup v1, or with a limit of the pod that the
+  container cannot see, it goes by the processors. Set `APP_ISOLATES` (or
+  `auto:2`, at most two) there when memory is short.
 - Database connections: without `DB_POOL_SIZE`, the isolates share about 40
-  connections, 5 to 10 each. A `DB_POOL_SIZE` you set is the pool of each
-  isolate.
+  connections, 5 to 10 each. A `DB_POOL_SIZE` you set, or a `pool` in
+  `DB_URL`, is the pool of each isolate, and so is `HASH_CONCURRENCY` the
+  hashing isolates of each.
 - The server's own request limits count per isolate:
   `HTTP_MAX_IN_FLIGHT=40` admits 280 requests with seven isolates. Rate
   limits are still shared.
 - State of your own (a static, a singleton, a timer that a provider starts)
   exists once in each isolate. Use the scheduler, an embedded worker or the
   cache for what must exist or run once.
+- The start: the application boots once in the main isolate, then in every
+  HTTP worker at the same time, so what a provider does at boot happens
+  that many times. An HTTP worker that is not ready within 30 seconds ends
+  the start: move slow work, such as filling a cache, out of the boot.
+- A store of one isolate that only your code selects
+  (`CacheConfig(defaultStore: 'memory')`) keeps the server at one isolate,
+  but with the pool sized for several: set `APP_ISOLATES=1` there.
 - What `main` registers outside `createApp`, such as the authorization
   callback of a dashboard, is not seen by the workers: register it inside
   `createApp`. The function given to `serveWith` must be one that can be
@@ -83,13 +95,26 @@ isolates should check:
 
 An unset `CACHE_STORE` is now `process`, where it was `memory`: one store
 for all isolates of the process, which holds the 10 000 entries used last
-(`CACHE_PROCESS_MAX_ENTRIES`). A map or list as `jsonDecode` builds it
-(`Map<String, dynamic>`, `List<dynamic>`) is read back as a new object, so
-changing it no longer changes the cached value. Any other value, such as a
-`List<String>` or an object of your own, is a copy only with several
-isolates: put a changed value back instead of relying on either. A value
-that cannot be sent between isolates is refused with an error once there
-are several. `Cache.flush()` on this store also ends the sessions that
+(`CACHE_PROCESS_MAX_ENTRIES`; `CACHE_MAX_ENTRIES` is for `memory` only). A
+map or list as `jsonDecode` builds it (`Map<String, dynamic>`,
+`List<dynamic>`) is read back as a new object, so changing it no longer
+changes the cached value. Any other value, such as a `List<String>` or an
+object of your own, is a copy only with several isolates: put a changed
+value back instead of relying on either. A value that cannot be sent
+between isolates (a `Response.download`, an open file, a stream, a closure
+that holds one of them) is refused with an error once there are several:
+cache the bytes, the path or the result.
+
+A read is no longer free: such a map or list is decoded from JSON each time,
+and with several isolates the read asks the main isolate, and throws a
+`CoordinatorTimeoutException` when no answer comes within a second.
+`CACHE_PROCESS_L1_TTL` (such as `1s`) saves the question for a value that is
+read often: an isolate keeps what it read or stored for that long. It still
+decodes a map or list each time, and hands out any other value as the same
+object, so do not change that one. Keep a large map that every request
+reads in the isolate yourself.
+
+`Cache.flush()` on this store also ends the sessions that
 `daravel_mcp` keeps in it.
 
 To keep what 1.29 did, set `APP_ISOLATES=1` and `CACHE_STORE=memory`.
@@ -193,6 +218,9 @@ such a column, or select text in SQL (`HEX(col)`, `BIN_TO_UUID(col)`).
 Affected: code that writes bytes to SQLite as a plain `List<int>`. It is
 now stored as JSON text (`[1,2,3]`), where it became a BLOB. Pass
 `Uint8List.fromList(list)`, as MySQL and MariaDB already required.
+
+On PostgreSQL a `Uint8List` is now sent as a `bytea` everywhere, where it
+was sent as `\x...` text: for a `text` column, bind a `String`.
 
 ### 8. A limit in an eager load counts per parent
 
