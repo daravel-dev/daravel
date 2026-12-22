@@ -197,6 +197,20 @@ realtime_slow_clients_total{transport="sse"} 9
     await app.shutdown();
   });
 
+  test('reverb:start serves with dart:io, whatever DARAVEL_ENGINE says for '
+      "the application's own server", () async {
+    Application onRelic() =>
+        cmdBuilder().withEnv(const {'DARAVEL_ENGINE': 'relic'}).create();
+    final own = onRelic();
+    await own.boot();
+    addTearDown(own.shutdown);
+    expect(ServeOptions.fromEnv(own.env).engine, 'relic');
+    final reverb = reverbServer(onRelic)();
+    await reverb.boot();
+    addTearDown(reverb.shutdown);
+    expect(ServeOptions.fromEnv(reverb.env).engine, 'io');
+  });
+
   test('reverb:restart puts the signal', () async {
     expect(await dartisan(['reverb:restart']), 0);
     final app = cmdApp();
