@@ -41,12 +41,17 @@ class MySQLPoolStatus {
 class _PooledConnection {
   final MySQLConnection connection;
   final DateTime openedAt = DateTime.now();
+
+  /// Whether it was in autocommit once opened. When not, every statement
+  /// opens a transaction, and the application asked for that.
+  final bool openedInAutocommit;
   DateTime lastUsed = DateTime.now();
   Duration totalUsage = Duration.zero;
   int errorCount = 0;
   DateTime? _borrowedAt;
 
-  _PooledConnection(this.connection);
+  _PooledConnection(this.connection)
+      : openedInAutocommit = connection.autocommit;
 
   Duration get age => DateTime.now().difference(openedAt);
 
@@ -92,6 +97,10 @@ class MySQLConnectionPool {
   /// connection (see `connectAttributes` in
   /// [MySQLConnection.createConnection]).
   final Map<String, String> Function()? connectAttributes;
+
+  /// Called when a connection came back with a transaction open, or with
+  /// autocommit turned off, and was closed instead of lent again.
+  final void Function()? onTransactionLeftOpen;
   final MySQLPoolRetryOptions retryOptions;
   final int autoPreparedStatementCacheCapacity;
   final ZeroDateBehavior zeroDateBehavior;
@@ -143,6 +152,7 @@ class MySQLConnectionPool {
     this.timeZone,
     this.onConnectionOpen,
     this.connectAttributes,
+    this.onTransactionLeftOpen,
     this.retryOptions = const MySQLPoolRetryOptions(),
     this.autoPreparedStatementCacheCapacity = 32,
     this.zeroDateBehavior = ZeroDateBehavior.convertToNull,
@@ -372,6 +382,19 @@ class MySQLConnectionPool {
     if (hadError && !await _canReuseAfterError(pooled)) {
       await _retireConnection(pooled);
       _wakeNextWaiter();
+      return;
+    }
+
+    // As the server's last answer said, which after an error is the one to
+    // the SELECT 1 above: the server rolls back when the connection ends.
+    // With autocommit off, the next one's first write would open one.
+    if (pooled.openedInAutocommit &&
+        (pooled.connection.transactionOpen || !pooled.connection.autocommit)) {
+      await _retireConnection(pooled);
+      _wakeNextWaiter();
+      try {
+        onTransactionLeftOpen?.call();
+      } catch (_) {} // The caller's work is done all the same.
       return;
     }
 

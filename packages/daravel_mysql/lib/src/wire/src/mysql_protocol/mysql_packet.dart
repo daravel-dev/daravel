@@ -39,6 +39,8 @@ const mysqlCapFlagClientConnectAttrs = 0x00100000;
 const mysqlCapFlagClientPluginAuthLenEncClientData = 0x00200000;
 const mysqlCapFlagClientDeprecateEOF = 0x01000000;
 
+const mysqlServerFlagInTransaction = 0x0001;
+const mysqlServerFlagAutocommit = 0x0002;
 const mysqlServerFlagMoreResultsExists = 0x0008;
 
 /// Largest payload one packet carries (its 3-byte length field).

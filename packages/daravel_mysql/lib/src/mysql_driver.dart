@@ -521,6 +521,7 @@ final class MySqlDriver
   /// False once the server refused the session timeout variable.
   bool _serverTimeouts = true;
   bool _warned = false;
+  bool _warnedOfOpenTransaction = false;
 
   /// The server's `VERSION()`, read once by the first connection that
   /// needs it (strict sql_mode, the session timeout, MariaDB detection).
@@ -1238,6 +1239,7 @@ final class MySqlDriver
       timeZone: sessionTimeZone,
       onConnectionOpen: _configure,
       connectAttributes: _connectAttributes,
+      onTransactionLeftOpen: _warnOfOpenTransaction,
       autoPreparedStatementCacheCapacity: statementCacheSize,
     );
     _opening = pool;
@@ -1545,6 +1547,23 @@ final class MySqlDriver
     } finally {
       _inFlight--;
     }
+  }
+
+  /// Says once that a connection came back to the pool with a transaction
+  /// open, or with autocommit off, and was closed.
+  void _warnOfOpenTransaction() {
+    if (_warnedOfOpenTransaction) {
+      return;
+    }
+    _warnedOfOpenTransaction = true;
+    final void Function(String) warn = onWarning ?? stderr.writeln;
+    warn(
+      'MySQL connection [$name]: a statement outside DB.transaction (a '
+      'script or a procedure) left a transaction open, or autocommit off. '
+      'Its connection was closed, which rolls back what was not committed; '
+      'so is every later one, without another warning. Use DB.transaction, '
+      'or end the transaction in the same call.',
+    );
   }
 
   /// What each connection's counts were when last added to [metrics].
