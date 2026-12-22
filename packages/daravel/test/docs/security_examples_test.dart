@@ -139,22 +139,28 @@ final class TokenController {
 // #endregion auth-token
 
 // #region auth-jwks
-// Firebase Authentication (Google, email, ...): the Admin SDK's checks.
+// ID tokens of Firebase Authentication (Google, email, ...).
 final firebase = JwksVerifier.firebase('my-project');
 
-// Google Sign-In, for the ID of one OAuth client.
+// ID tokens of Google Sign-In, for one OAuth client.
 final google = JwksVerifier.google('123.apps.googleusercontent.com');
 
-// Any other provider.
+// Any other provider: here the access tokens Auth0 issues for an API.
 final auth0 = JwksVerifier(
   Uri.parse('https://tenant.eu.auth0.com/.well-known/jwks.json'),
   issuers: {'https://tenant.eu.auth0.com/'},
   audience: 'https://api.example.com',
+  algorithms: {JwtAlgorithm.rs256},
 );
 
 Future<String?> firebaseUid(String idToken) async {
-  final claims = await firebase.verify(idToken); // JwtException when refused
-  return claims.subject;
+  try {
+    return (await firebase.verify(idToken)).subject;
+  } on JwtKeysUnavailableException {
+    abort(503); // Google's keys could not be loaded: not the token's fault
+  } on JwtException {
+    return null; // refused
+  }
 }
 // #endregion auth-jwks
 

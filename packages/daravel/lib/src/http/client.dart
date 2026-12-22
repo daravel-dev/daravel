@@ -877,8 +877,9 @@ final class PendingRequest {
 
   /// Returns a redirect (301, 302, 303, 307, 308) as the response instead of
   /// following it, as Laravel's `withoutRedirecting()`: for a URL whose
-  /// answer must come from that host and over that scheme. By default a
-  /// `GET` or `HEAD` follows up to five, to any host.
+  /// answer must come from that host and over that scheme. By default up to
+  /// five are followed, to any host: those of a `GET` or `HEAD`, and the 303
+  /// of a `POST`, with a `GET`.
   PendingRequest withoutRedirecting() {
     _followRedirects = false;
     return this;

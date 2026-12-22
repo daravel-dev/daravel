@@ -1,5 +1,5 @@
 <!-- source: http-client.md -->
-<!-- sha256:b09c827cb6ca -->
+<!-- sha256:4798b813ea4c -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
@@ -32,8 +32,8 @@ Future<Object?> createCharge(String apiKey) async {
   `HttpClientFactory.maxResponseBytes`; body yang lebih besar melempar
   `ResponseTooLargeException` dan menutup koneksi, `null` untuk tanpa
   batas), `withoutRedirecting()` (redirect dikembalikan sebagai respons;
-  secara default `get` dan `head` mengikuti sampai lima redirect, ke host
-  mana pun).
+  secara default sampai lima redirect diikuti, ke host mana pun: milik
+  `get` dan `head`, serta `303` dari `post`, dengan `GET`).
 - `retry(times, delay:, when:)` mencoba hingga `times` kali bila koneksi
   gagal atau respons 4xx/5xx, atau bila `when(response, error)`
   menghendakinya, lalu mengembalikan respons terakhir. `retry` di Laravel

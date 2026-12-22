@@ -137,7 +137,8 @@ klaim di `JWT_REQUIRED_CLAIMS` (dipisah koma, `exp` secara bawaan, seperti
 diwajibkan): token tanpa klaim itu ditolak seperti token tidak sah lainnya,
 sehingga token tanpa `exp` tidak lagi berlaku selamanya. `exp`, `nbf`, atau
 `iat` yang bukan NumericDate terbatas dalam rentang `DateTime` selalu
-ditolak. Guard menulis `exp`, `iat`, `sub`,
+ditolak, begitu juga token dengan header `crit`, karena Daravel tidak
+mengenal ekstensi kritis apa pun (RFC 7515 §4.1.11). Guard menulis `exp`, `iat`, `sub`,
 dan `jti` ke token buatannya sendiri, serta `nbf` dan `iss` bila keduanya
 diwajibkan; saat boot muncul peringatan untuk klaim wajib yang tidak ditulis
 guard.
@@ -281,65 +282,104 @@ melempar error untuk secret yang kosong atau seluruhnya byte nol.
 ### Token dari identity provider (RS256, JWKS)
 
 Google, Firebase Authentication, Auth0, Okta, Keycloak dan sejenisnya
-menandatangani ID token dengan RS256 dan menerbitkan kunci publiknya sebagai
-JSON Web Key Set. `JwksVerifier` memeriksa token seperti itu dengan kunci
-tersebut:
+menandatangani token dengan RS256 dan menerbitkan kunci publiknya sebagai
+JSON Web Key Set. `JwksVerifier` memeriksa token dengan kunci tersebut:
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwks -->
 ```dart
-// Firebase Authentication (Google, email, ...): the Admin SDK's checks.
+// ID tokens of Firebase Authentication (Google, email, ...).
 final firebase = JwksVerifier.firebase('my-project');
 
-// Google Sign-In, for the ID of one OAuth client.
+// ID tokens of Google Sign-In, for one OAuth client.
 final google = JwksVerifier.google('123.apps.googleusercontent.com');
 
-// Any other provider.
+// Any other provider: here the access tokens Auth0 issues for an API.
 final auth0 = JwksVerifier(
   Uri.parse('https://tenant.eu.auth0.com/.well-known/jwks.json'),
   issuers: {'https://tenant.eu.auth0.com/'},
   audience: 'https://api.example.com',
+  algorithms: {JwtAlgorithm.rs256},
 );
 
 Future<String?> firebaseUid(String idToken) async {
-  final claims = await firebase.verify(idToken); // JwtException when refused
-  return claims.subject;
+  try {
+    return (await firebase.verify(idToken)).subject;
+  } on JwtKeysUnavailableException {
+    abort(503); // Google's keys could not be loaded: not the token's fault
+  } on JwtException {
+    return null; // refused
+  }
 }
 ```
 <!-- /include -->
 
-`issuers` dan `audience` wajib diisi. Provider menandatangani token semua
-pelanggannya dengan kunci yang sama, jadi token yang diterbitkan untuk
-aplikasi orang lain pun bertanda tangan sah, dan hanya `aud` yang
-membedakannya. Untuk token tanpa claim itu (access token Amazon Cognito
-tidak punya `aud`), beri `audience: null` lalu periksa claim penggantinya di
-`validate:`, yang melempar `JwtException` untuk menolak.
+**Token milik siapa.** `issuers` dan `audience` wajib diisi. Provider
+menandatangani token semua pelanggannya dengan kunci yang sama, jadi token
+yang diterbitkan untuk aplikasi orang lain pun bertanda tangan sah, dan hanya
+`aud` yang membedakannya. `algorithms` mempersempit RS256, ES256 dan EdDSA
+yang diterima secara default; kedua preset hanya menerima RS256. `validate:`
+adalah tempat memeriksa klaim lainnya: boleh asinkron, dan melempar
+`JwtException` untuk menolak.
 
-Key set diambil saat pertama dipakai dan disimpan selama `Cache-Control:
-max-age` responnya, paling lama satu hari. Token dengan `kid` yang tidak
-dikenal memicu pengambilan ulang (provider merotasi kunci), paling banyak
-sekali per menit (`refetchInterval`), dan request yang membutuhkannya pada
-saat yang sama berbagi satu pengambilan. Bila pengambilan gagal, kunci yang
-sudah ada tetap dipakai selama satu hari (`maxStale`) dan sebuah peringatan
-dicatat di log. Setelah itu semua token ditolak, supaya kunci yang sudah
-ditarik provider tidak terus dipercaya. Simpan satu verifier per provider,
-sebagai `final` top-level atau singleton di container: kuncinya disimpan di
-dalamnya, satu salinan per isolate.
+**Jenis tokennya.** ID token memberi tahu aplikasi siapa yang login, dan
+`aud`-nya adalah OAuth client. Access token membuka sebuah API, dan `aud`-nya
+adalah API itu. Jangan menerima yang satu sebagai yang lain: `verify`
+memeriksa siapa yang menandatangani token dan untuk siapa, bukan jenisnya.
+Bila keduanya bisa membawa audience yang sama, periksa penanda yang
+didokumentasikan provider, misalnya header `typ` (`at+jwt`) di
+`claims.header` atau sebuah klaim. Access token Amazon Cognito, contohnya,
+hanya membawa `aud` bila sebuah resource diminta: beri `audience: null`, lalu
+periksa `token_use` (`access`), `client_id` dan scope-nya di `validate:`.
+
+**User yang mana.** `sub` hanya unik di dalam issuer-nya: simpan keduanya
+bersama bila Anda menerima beberapa issuer. Bila ada tenant, kunci proyek
+menandatangani token semua tenant, jadi periksa juga tenant-nya
+(`firebase.tenant` di token Firebase). Di Microsoft Entra ID, pakai URL dan
+issuer satu tenant, bukan milik `common`: issuer yang boleh ditandatangani
+tiap kunci di sana tertulis di key set, dan `JwksVerifier` tidak membacanya.
+Verifier juga tidak menanyakan token ke provider, jadi user yang
+dinonaktifkan setelah login tetap lolos sampai `exp`.
+
+**Kuncinya** diambil saat pertama dipakai dan disimpan selama sisa
+`Cache-Control: max-age`-nya (dikurangi `Age`), paling lama satu hari, atau
+selama satu menit (`refetchInterval`) bila ada `no-store` atau `no-cache`.
+Token dengan `kid` yang tidak dikenal memicu pengambilan ulang, karena
+provider merotasi kunci, paling banyak sekali per menit siapa pun
+pengirimnya. Jadi kunci baru bisa ditolak sampai satu menit bila pengambilan
+baru saja terjadi, dan kunci yang diganti dengan `kid` yang sama baru
+diketahui setelah masa simpan key set habis. `flush()` langsung melupakan
+kuncinya, di isolate yang memanggilnya.
+
+Bila pengambilan gagal, kunci yang sudah ada tetap dipakai selama satu hari
+(`maxStale`) dan sebuah peringatan dicatat di log. Request yang mengalami
+kegagalan pertama menunggunya, paling lama 10 detik; percobaan berikutnya
+berjalan di latar belakang. Setelah satu hari itu, atau bila belum ada kunci,
+`verify` melempar `JwtKeysUnavailableException`. Ini sebuah `JwtException`,
+jadi kode yang menangkap `JwtException` menolak tokennya; tangkap yang ini
+lebih dulu untuk menjawab `503`. Guard JWT (`auth.jwt`) tidak pernah
+mengalaminya: guard itu memeriksa tokennya sendiri dengan kuncinya sendiri.
 
 Pengambilannya ketat, karena key set menentukan siapa yang dipercaya
-aplikasi: hanya https (`allowHttp: true` untuk provider di mesin lokal),
-redirect tidak diikuti, paling lama 10 detik, paling besar 512 KiB, dan
-paling banyak 100 kunci. Kunci atau URL di header token itu sendiri (`jwk`,
-`jku`, `x5u`) diabaikan, dan token tanpa `kid` ditolak bila ada beberapa
-kunci yang mungkin dimaksud.
+aplikasi: hanya https (`allowHttp: true` mengizinkan http, ke host mana pun:
+pakai untuk provider di mesin lokal), redirect tidak diikuti, paling lama 10
+detik, paling besar 512 KiB, dan paling banyak 100 kunci. Kunci atau URL di
+header token itu sendiri (`jwk`, `jku`, `x5u`) diabaikan, dan token tanpa
+`kid` ditolak bila ada beberapa kunci yang mungkin dimaksud.
+
+Simpan satu verifier per provider, sebagai `final` top-level atau singleton
+di container: kuncinya disimpan di dalamnya, satu salinan per isolate dan per
+container aplikasi.
 
 Kunci RS256 (`RsaJwtKey`: 2048 sampai 8192 bit, eksponen 65537 atau lebih)
 hanya memverifikasi: `JwtCodec` menolak menandatangani dengannya, dan
 `JWT_ALGO=RS256` menghentikan boot, karena guard JWT menandatangani tokennya
-sendiri, dengan HS256, EdDSA atau ES256. Satu verifikasi memakan sekitar
-0,1 ms dengan kunci 2048 bit dan 0,6 ms dengan 4096 bit, di semua sistem.
-`JsonWebKeySet.parse` membaca dokumen JWKS secara mandiri (kunci tanda tangan
-RS256, ES256 dan EdDSA; selain itu dilewati), untuk kunci yang Anda muat
-sendiri.
+sendiri, dengan HS256, EdDSA atau ES256. Verifikasinya murni Dart dan berjalan
+di isolate request: setelah dikompilasi, sekitar 0,1 ms dengan kunci 2048 bit
+dan 0,6 ms dengan 4096 bit di server yang kami ukur. `JsonWebKeySet.parse`
+membaca dokumen JWKS secara mandiri (kunci tanda tangan RS256, ES256 dan
+EdDSA; selain itu dilewati), untuk kunci yang Anda muat sendiri dan sebuah
+`JwtCodec`, yang kemudian Anda beri `issuer`, `audience` dan
+`requiredClaims: ['exp']`.
 
 ## Hashing
 

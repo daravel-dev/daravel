@@ -1150,24 +1150,29 @@ ctor JsonWhere.new(not:) optional bool = false
 ctor JwksVerifier.firebase factory
 ctor JwksVerifier.firebase(0) required String
 ctor JwksVerifier.firebase(clock:) optional DateTime Function()?
+ctor JwksVerifier.firebase(elapsed:) optional Duration Function()?
 ctor JwksVerifier.firebase(fetch:) optional Future<ClientResponse> Function(Uri)?
 ctor JwksVerifier.google factory
 ctor JwksVerifier.google(0) required String
 ctor JwksVerifier.google(clock:) optional DateTime Function()?
+ctor JwksVerifier.google(elapsed:) optional Duration Function()?
 ctor JwksVerifier.google(fetch:) optional Future<ClientResponse> Function(Uri)?
 ctor JwksVerifier.new generative
 ctor JwksVerifier.new(0) required Uri
+ctor JwksVerifier.new(algorithms:) optional Set<JwtAlgorithm> = const <JwtAlgorithm>{JwtAlgorithm.rs256, JwtAlgorithm.es256, JwtAlgorithm.eddsa}
 ctor JwksVerifier.new(allowHttp:) optional bool = false
 ctor JwksVerifier.new(audience:) required String?
 ctor JwksVerifier.new(clock:) optional DateTime Function()?
 ctor JwksVerifier.new(defaultCacheFor:) optional Duration = const Duration(hours: 1)
+ctor JwksVerifier.new(elapsed:) optional Duration Function()?
 ctor JwksVerifier.new(fetch:) optional Future<ClientResponse> Function(Uri)?
+ctor JwksVerifier.new(fetchTimeout:) optional Duration = const Duration(seconds: 10)
 ctor JwksVerifier.new(issuers:) required Set<String>
 ctor JwksVerifier.new(leeway:) optional Duration = const Duration(seconds: 30)
 ctor JwksVerifier.new(maxStale:) optional Duration = const Duration(days: 1)
 ctor JwksVerifier.new(refetchInterval:) optional Duration = const Duration(minutes: 1)
 ctor JwksVerifier.new(requiredClaims:) optional List<String> = const <String>['exp']
-ctor JwksVerifier.new(validate:) optional void Function(JwtClaims)?
+ctor JwksVerifier.new(validate:) optional FutureOr<void> Function(JwtClaims)?
 ctor JwtClaims.new const generative
 ctor JwtClaims.new(0) required Map<String, Object?>
 ctor JwtClaims.new(header:) optional Map<String, Object?> = const <String, Object?>{}
@@ -1199,6 +1204,8 @@ ctor JwtGuard.new(subjectClass:) optional String?
 ctor JwtGuard.new(ttl:) optional Duration = const Duration(minutes: 60)
 ctor JwtKey.new const generative
 ctor JwtKey.new(kid:) optional String?
+ctor JwtKeysUnavailableException.new const generative
+ctor JwtKeysUnavailableException.new(0) required String
 ctor KeyGenerator.new generative
 ctor Lang.new generative
 ctor LegacyKey.new generative
@@ -2807,6 +2814,7 @@ lib auth.dart JwtDenylist
 lib auth.dart JwtException
 lib auth.dart JwtGuard
 lib auth.dart JwtKey
+lib auth.dart JwtKeysUnavailableException
 lib auth.dart MemoryJwtDenylist
 lib auth.dart ModelUserProvider
 lib auth.dart NewAccessToken
@@ -3235,6 +3243,7 @@ lib daravel.dart JwtDenylist
 lib daravel.dart JwtException
 lib daravel.dart JwtGuard
 lib daravel.dart JwtKey
+lib daravel.dart JwtKeysUnavailableException
 lib daravel.dart KeyGenerator
 lib daravel.dart KeyType
 lib daravel.dart LabelledHistogram
@@ -8722,8 +8731,10 @@ member JsonWhere.kind field final String
 member JsonWhere.not field final bool
 member JsonWhere.operator field final String
 member JsonWhere.value field final Object?
+member JwksVerifier.algorithms field final Set<JwtAlgorithm>
 member JwksVerifier.audience field final String?
 member JwksVerifier.defaultCacheFor field final Duration
+member JwksVerifier.fetchTimeout field final Duration
 member JwksVerifier.firebaseKeysUri field static final Uri
 member JwksVerifier.flush method -> void
 member JwksVerifier.googleKeysUri field static final Uri
@@ -8733,7 +8744,7 @@ member JwksVerifier.maxStale field final Duration
 member JwksVerifier.refetchInterval field final Duration
 member JwksVerifier.requiredClaims field final List<String>
 member JwksVerifier.uri field final Uri
-member JwksVerifier.validate field final void Function(JwtClaims)?
+member JwksVerifier.validate field final FutureOr<void> Function(JwtClaims)?
 member JwksVerifier.verify method -> Future<JwtClaims>
 member JwksVerifier.verify(0) required String
 member JwtAlgorithm.eddsa value
@@ -16947,6 +16958,7 @@ type JwtDenylist abstract interface class
 type JwtException final class extends DaravelException
 type JwtGuard <T extends Authenticatable> final class extends RequestGuard<T>
 type JwtKey sealed class
+type JwtKeysUnavailableException final class extends JwtException
 type KeyGenerator abstract final class
 type KeyType enum
 type LabelledHistogram final class
