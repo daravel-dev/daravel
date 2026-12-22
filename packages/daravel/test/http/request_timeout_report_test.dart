@@ -394,17 +394,9 @@ void main() {
       await boot('');
     });
 
-    test('refuses enforce at boot, as long as it cannot do it', () async {
-      await expectLater(
-        boot('enforce'),
-        throwsA(
-          isA<ConfigException>().having(
-            (e) => e.message,
-            'message',
-            contains('HTTP_CANCEL_ON_TIMEOUT=enforce is not available'),
-          ),
-        ),
-      );
+    test('takes enforce', () async {
+      await boot('enforce');
+      await boot(' Enforce ');
     });
 
     test('refuses a value it does not know at boot', () async {

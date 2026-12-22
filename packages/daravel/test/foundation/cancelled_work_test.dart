@@ -208,6 +208,28 @@ void main() {
     );
 
     test(
+      'a transaction leaves nothing on the token, however it ends',
+      () => app.run(() async {
+        final token = CancellationToken();
+        await token.run(() async {
+          await DB.transaction(() => note('kept'));
+          await expectLater(
+            DB.transaction<void>(() => throw StateError('no')),
+            throwsStateError,
+          );
+          await expectLater(
+            DB.transaction(
+              () => Completer<void>().future,
+              timeout: const Duration(milliseconds: 10),
+            ),
+            throwsA(isA<TransactionTimeoutException>()),
+          );
+        });
+        expect(token.listenerCount, 0);
+      }),
+    );
+
+    test(
       'a transaction of cancelled work does not begin',
       () => app.run(() async {
         final events = <Object>[];
@@ -507,6 +529,23 @@ void main() {
   });
 
   group('a job', () {
+    test(
+      'past its timeout has its transaction rolled back then, not when the '
+      'body ends',
+      () => app.run(() async {
+        final gate = Completer<void>();
+        _work = (_) => DB.transaction(() async {
+          await note('in the job');
+          await gate.future;
+        });
+        await Queue.push(const _Works());
+        // SQLite: the worker could not even release the job before.
+        await work().timeout(const Duration(seconds: 2));
+        expect(await notes(), isEmpty);
+        gate.complete();
+      }),
+    );
+
     test(
       'past its timeout runs no further query, and keeps its overlap lock '
       'while it runs',

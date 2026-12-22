@@ -44,6 +44,7 @@ export 'src/foundation/server_sizing.dart'
 export 'src/foundation/php_serialize.dart';
 export 'src/foundation/version.dart';
 export 'src/foundation/xxh128.dart';
+export 'src/http/cancel_on_timeout.dart';
 export 'src/http/client.dart';
 export 'src/http/error_report.dart'
     show

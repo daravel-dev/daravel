@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../foundation/cancellation.dart';
 import '../foundation/slashes.dart';
 import '../foundation/config.dart';
 import '../foundation/container.dart';
@@ -53,6 +54,7 @@ final class HttpKernel {
     this.jsonBodyLimit = BodyLimits.json,
     this.formBodyLimit = BodyLimits.form,
     this.requestIdTrustHeader,
+    this.cancelOnTimeout = CancelOnTimeout.observe,
     this.onTimeout,
     this.onOverrun,
   });
@@ -112,8 +114,12 @@ final class HttpKernel {
   /// Sees the answer of every route (`withUpstream(shadowSampleRate:)`).
   void Function(Request request, Response response)? observeRoute;
 
+  /// What happens to the work of a request past its timeout
+  /// (`HTTP_CANCEL_ON_TIMEOUT`).
+  final CancelOnTimeout cancelOnTimeout;
+
   /// Called for a request that ran past its timeout, with the mode
-  /// (`observe`) and what its work waited on: `query`, `transaction`,
+  /// (`observe`, `enforce`) and what its work waited on: `query`, `transaction`,
   /// `http`, `lock`, `after_commit`, `sync_job`, or `handler` for none of
   /// them (the application counts them in `http_request_timeouts_total`).
   final void Function(String mode, String waitingOn)? onTimeout;
@@ -275,6 +281,12 @@ final class HttpKernel {
       // for its `_method`) was read under the limits then; it must fit the
       // route's too.
       request.enforceLimitOnBodyRead();
+      final timeout = route.timeoutDuration ?? defaultTimeout;
+      // Around the route only: the global middleware, `terminate()` and the
+      // deferred callbacks belong to the answer, which the client gets.
+      final token = timeout != null && cancelOnTimeout == .enforce
+          ? request.cancellation
+          : null;
       Future<Response> run() => MiddlewarePipeline.run(
         _routeMiddleware(route, request.routeParams),
         request,
@@ -288,12 +300,19 @@ final class HttpKernel {
           }
           return toResponse(result, req);
         },
-        rescue: exceptions.handle,
+        rescue: token == null
+            ? exceptions.handle
+            : (error, stackTrace, req) =>
+                  _rescueCancellable(token, error, stackTrace, req),
       );
-      final timeout = route.timeoutDuration ?? defaultTimeout;
       final response = timeout == null
           ? await run()
-          : await _deadlines.guard(run(), timeout, request);
+          : await _deadlines.guard(
+              token == null ? run() : token.run(run),
+              timeout,
+              request,
+              token,
+            );
       observeRoute?.call(request, response);
       return response;
     } catch (error, stackTrace) {
@@ -301,17 +320,34 @@ final class HttpKernel {
     }
   }
 
-  static const CancelOnTimeout _onTimeoutMode = CancelOnTimeout.observe;
+  /// The answer to [error] of a route under [token]. A handler that ends
+  /// because its request was cancelled has not failed: that is not
+  /// reported, and nobody gets this answer. Anything else is, by a handler
+  /// that may need a query for it, cancelled or not.
+  Future<Response> _rescueCancellable(
+    CancellationToken token,
+    Object error,
+    StackTrace stackTrace,
+    Request request,
+  ) async => token.isCancelled && error is OperationCancelledException
+      ? Response(status: 503)
+      : await CancellationToken.uncancellable(
+          () => exceptions.handle(error, stackTrace, request),
+        );
 
-  /// Reports a request at its timeout, while its work still runs: from then
-  /// on nobody waits for that work, which keeps its connection and may
-  /// still commit. Called in the request's zone.
+  /// Reports a request at its timeout, while its work still runs (and, in
+  /// `enforce`, just before it is cancelled): from then on nobody waits for
+  /// that work, which keeps its connection and may still commit. Called in
+  /// the request's zone.
   void _reportTimeout(Request request, Duration timeout) {
     final wait = WaitMark.telling(Scope.current);
     final waitingOn = wait?.kind.label ?? 'handler';
+    final outcome = cancelOnTimeout == .enforce
+        ? 'work was cancelled'
+        : 'work still runs';
     logger?.warning(
       '${_routeText(request)} timed out after ${_seconds(timeout)} and its '
-      'work still runs: ${wait == null ? 'in the handler' : 'waiting on '
+      '$outcome: ${wait == null ? 'in the handler' : 'waiting on '
                 '$waitingOn [${wait.name}] for ${_seconds(wait.waited)}'}',
       <String, Object?>{
         'request_id': request.id,
@@ -322,20 +358,27 @@ final class HttpKernel {
         },
       },
     );
-    onTimeout?.call(_onTimeoutMode.name, waitingOn);
+    onTimeout?.call(cancelOnTimeout.name, waitingOn);
   }
 
+  /// How soon cancelled work ends when all is well.
+  static const Duration _promptly = Duration(seconds: 1);
+
   /// Reports that the work of a request [_reportTimeout] told of has ended.
+  /// Cancelled work that ended at once is only counted: that is what the
+  /// cancel is for.
   void _reportOverrun(Request request, Duration overrun) {
-    logger?.warning(
-      'The work of ${_routeText(request)} ended ${_seconds(overrun)} after '
-      'its timeout',
-      <String, Object?>{
-        'request_id': request.id,
-        'overrun_ms': overrun.inMilliseconds,
-      },
-    );
-    onOverrun?.call(_onTimeoutMode.name, overrun);
+    if (cancelOnTimeout == .observe || overrun >= _promptly) {
+      logger?.warning(
+        'The work of ${_routeText(request)} ended ${_seconds(overrun)} after '
+        'its timeout',
+        <String, Object?>{
+          'request_id': request.id,
+          'overrun_ms': overrun.inMilliseconds,
+        },
+      );
+    }
+    onOverrun?.call(cancelOnTimeout.name, overrun);
   }
 
   /// The method and the route's pattern: not the path, which may hold what
@@ -637,8 +680,10 @@ final class HttpKernel {
 /// their deadline. Short timeouts keep a precise timer.
 ///
 /// The answer never waits for the work, nor for a report: [onExpired] is
-/// told once every expired request has its answer, and [onLate] when the
-/// work ends after all.
+/// told once every expired request has its answer, then the request's token
+/// is cancelled, and [onLate] is told when the work ends after all. Work
+/// that ended in time never sees its token cancelled: a stream its handler
+/// returned may run for hours.
 final class _Deadlines {
   _Deadlines({required this.onExpired, required this.onLate});
 
@@ -659,6 +704,7 @@ final class _Deadlines {
     Future<Response> work,
     Duration timeout,
     Request request,
+    CancellationToken? token,
   ) {
     if (timeout < _coarseFrom) {
       return work.timeout(
@@ -667,7 +713,7 @@ final class _Deadlines {
           final at = _clock.elapsedMicroseconds;
           void ended() => _late(request, at);
           work.then((_) => ended(), onError: (Object _) => ended());
-          _expired(request, timeout);
+          _expired(request, timeout, token);
           throw _timedOut(timeout);
         },
       );
@@ -676,6 +722,7 @@ final class _Deadlines {
       _clock.elapsedMicroseconds + timeout.inMicroseconds,
       timeout,
       request,
+      token,
       Zone.current,
     );
     _pending.add(deadline);
@@ -719,13 +766,15 @@ final class _Deadlines {
     }
     for (final deadline in expired) {
       // In the request's zone, which has its open waits and log context.
-      deadline.zone.run(() => _expired(deadline.request, deadline.timeout));
+      deadline.zone.run(
+        () => _expired(deadline.request, deadline.timeout, deadline.token),
+      );
     }
   }
 
   /// A report that throws must neither keep the others from theirs nor
   /// end the isolate from the sweep's timer.
-  void _expired(Request request, Duration timeout) {
+  void _expired(Request request, Duration timeout, CancellationToken? token) {
     try {
       onExpired(request, timeout);
     } on Object catch (error, stackTrace) {
@@ -733,6 +782,10 @@ final class _Deadlines {
         '[daravel] Reporting a timeout failed: $error\n$stackTrace',
       );
     }
+    // After the report, which reads what the work waits on.
+    token?.cancel(
+      'the request ran past its timeout of ${HttpKernel._seconds(timeout)}',
+    );
   }
 
   void _late(Request request, int at) {
@@ -752,12 +805,15 @@ final class _Deadlines {
 }
 
 final class _Deadline {
-  _Deadline(this.at, this.timeout, this.request, this.zone);
+  _Deadline(this.at, this.timeout, this.request, this.token, this.zone);
 
   /// Microseconds on [_Deadlines._clock].
   final int at;
   final Duration timeout;
   final Request request;
+
+  /// What the request's work runs under, when it is to be cancelled.
+  final CancellationToken? token;
 
   /// The request's zone; the sweep runs outside any request.
   final Zone zone;

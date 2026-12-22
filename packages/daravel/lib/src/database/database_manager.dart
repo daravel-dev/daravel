@@ -630,6 +630,8 @@ final class DatabaseManager {
   /// any later query of that body throws it too instead of running. A query
   /// already waiting in the database (on a row lock, say) ends only when the
   /// database lets it go, so pair this with the database's own lock timeout.
+  /// The cancel of the current [CancellationToken] gives the body up in the
+  /// same way, with [OperationCancelledException].
   Future<T> transaction<T>(
     Future<T> Function() body, {
     String? connection,
@@ -752,38 +754,48 @@ final class DatabaseManager {
   /// [timeout] passes without it: [scope] is then closed first, so the
   /// body's later queries fail rather than run on a connection that has
   /// rolled back and gone back to the pool. The error thrown inside the
-  /// driver's transaction (or the savepoint) is what rolls it back.
+  /// driver's transaction (or the savepoint) is what rolls it back. The
+  /// cancel of the zone's [CancellationToken] does the same: a body that
+  /// waits on something else than a query must not keep its connection and
+  /// row locks until that ends.
   static Future<T> _bounded<T>(
     Future<T> work,
     Duration? timeout,
     _TransactionScope scope,
   ) {
-    if (timeout == null) {
+    final token = CancellationToken.current;
+    if (timeout == null && token == null) {
       return work;
     }
     final done = Completer<T>();
-    // A Timer, not Clock: a frozen test clock must not stop the guard.
-    final timer = Timer(timeout, () {
-      if (done.isCompleted) {
-        return;
+    Timer? timer;
+    CancellationListener? cancelled;
+    void settle(void Function() complete) {
+      timer?.cancel();
+      cancelled?.remove();
+      if (!done.isCompleted) {
+        complete();
       }
-      final error = TransactionTimeoutException(timeout);
+    }
+
+    void giveUp(Object error) => settle(() {
       scope.close(error);
       done.completeError(error, StackTrace.current);
     });
+    if (timeout != null) {
+      // A Timer, not Clock: a frozen test clock must not stop the guard.
+      timer = Timer(
+        timeout,
+        () => giveUp(TransactionTimeoutException(timeout)),
+      );
+    }
+    cancelled = token?.onCancel(
+      () => giveUp(OperationCancelledException(token.reason)),
+    );
     work.then(
-      (value) {
-        timer.cancel();
-        if (!done.isCompleted) {
-          done.complete(value);
-        }
-      },
-      onError: (Object error, StackTrace stack) {
-        timer.cancel();
-        if (!done.isCompleted) {
-          done.completeError(error, stack);
-        }
-      },
+      (value) => settle(() => done.complete(value)),
+      onError: (Object error, StackTrace stack) =>
+          settle(() => done.completeError(error, stack)),
     );
     return done.future;
   }

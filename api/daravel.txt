@@ -961,6 +961,7 @@ ctor HttpException.new(0) required int
 ctor HttpException.new(1) required String
 ctor HttpException.new(headers:) optional Map<String, String> = const <String, String>{}
 ctor HttpKernel.new generative
+ctor HttpKernel.new(cancelOnTimeout:) optional CancelOnTimeout = CancelOnTimeout.observe
 ctor HttpKernel.new(exceptions:) required ExceptionHandler
 ctor HttpKernel.new(formBodyLimit:) optional int? = BodyLimits.form
 ctor HttpKernel.new(jsonBodyLimit:) optional int? = BodyLimits.json
@@ -2898,6 +2899,7 @@ lib daravel.dart CallQueuedListener
 lib daravel.dart CallbackAction
 lib daravel.dart CallbackHealthCheck
 lib daravel.dart CanRule
+lib daravel.dart CancelOnTimeout
 lib daravel.dart CancellationListener
 lib daravel.dart CancellationToken
 lib daravel.dart Cast
@@ -4117,6 +4119,7 @@ lib http.dart BodyLimitsMiddleware
 lib http.dart BytesBody
 lib http.dart CacheBasedMaintenanceMode
 lib http.dart CacheHeadersMiddleware
+lib http.dart CancelOnTimeout
 lib http.dart Cidr
 lib http.dart ClientDisconnectedException
 lib http.dart ClientPart
@@ -5793,6 +5796,10 @@ member CanRule.arguments field final List<Object?>
 member CanRule.name getter -> String
 member CanRule.passes method -> Future<String?>
 member CanRule.passes(0) required ValidationContext
+member CancelOnTimeout.enforce value
+member CancelOnTimeout.fromEnv static method -> CancelOnTimeout
+member CancelOnTimeout.fromEnv(0) required Env
+member CancelOnTimeout.observe value
 member CancellationListener.remove method -> void
 member CancellationToken.cancel method -> void
 member CancellationToken.cancel(0) optional Object?
@@ -8286,6 +8293,7 @@ member HttpFake.assertSentCount(0) required int
 member HttpFake.recorded field final List<ClientRequest>
 member HttpFake.sent method -> Iterable<ClientRequest>
 member HttpFake.sent(0) optional bool Function(ClientRequest)?
+member HttpKernel.cancelOnTimeout field final CancelOnTimeout
 member HttpKernel.defaultTimeout field var Duration?
 member HttpKernel.exceptions field final ExceptionHandler
 member HttpKernel.explain method -> RouteExplanation
@@ -12682,6 +12690,7 @@ member Request.boolean method -> Future<bool>
 member Request.boolean(0) required String
 member Request.boolean(1) optional bool = false
 member Request.bytes method -> Future<List<int>>
+member Request.cancellation getter -> CancellationToken
 member Request.contentLength getter -> int?
 member Request.cookie method -> String?
 member Request.cookie(0) required String
@@ -16590,6 +16599,7 @@ type CallQueuedListener final class extends Job
 type CallbackAction final class extends ScheduledAction
 type CallbackHealthCheck final class implements HealthCheck
 type CanRule final class extends Rule
+type CancelOnTimeout enum
 type CancellationListener final class
 type CancellationToken final class
 type Cast sealed class
