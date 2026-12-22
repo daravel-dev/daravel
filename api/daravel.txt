@@ -1805,6 +1805,7 @@ ctor ProcessStore.new(service:) optional String = ProcessCacheService.serviceNam
 ctor ProcessStore.new(timeout:) optional Duration = const Duration(seconds: 1)
 ctor ProcessSupervisor.new generative
 ctor ProcessSupervisor.new(arguments:) required List<String>
+ctor ProcessSupervisor.new(elapsed:) optional Duration Function()?
 ctor ProcessSupervisor.new(environment:) optional Map<String, String> = const <String, String>{}
 ctor ProcessSupervisor.new(executable:) required String
 ctor ProcessSupervisor.new(handleSignals:) optional bool = true
