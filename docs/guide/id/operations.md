@@ -883,7 +883,7 @@ query-nya. Di dalam container, jalankan di dalamnya:
 `docker compose exec app bin/dartisan doctor --live`.
 
 ## Graceful shutdown
-<!-- sha256:55b57cc21fe9 -->
+<!-- sha256:3a98a87f32b4 -->
 
 Saat menerima `SIGTERM` (atau `SIGINT`), server berhenti menerima koneksi,
 `/up` menjawab `503` sehingga load balancer berhenti mengirim trafik,
@@ -909,6 +909,15 @@ tambah dua detik:
 - Cloud Run menghentikan container 10 detik setelah `SIGTERM`, jadi pakai
   `SHUTDOWN_TIMEOUT=8s` di sana.
 - Dengan systemd, jaga `TimeoutStopSec` tetap di atasnya.
+
+Setelah request terakhir, server melepas semua yang dipegang aplikasi
+(provider, hook `withShutdown`, koneksi). Bila yang menghentikannya sinyal,
+atau batas memorinya sendiri, pelepasan itu beserta apa yang dilakukan `main`
+Anda setelah `serveWith` mendapat waktu `SHUTDOWN_TIMEOUT` ditambah dua
+detik. Setelah itu proses diakhiri, dan log menyebut langkah mana yang masih
+berjalan, atau bahwa sesuatu dari aplikasi (timer, listener, koneksi yang
+terbuka) menahan prosesnya. Jalankan timer dengan `runDetached`, atau
+batalkan di `shutdown` provider-nya, maka ia tidak menahan penghentian.
 
 Proxy atau load balancer yang memeriksa `/up/ready` baru menyadari `503`
 pada pemeriksaan berikutnya, dan sementara itu masih membuka koneksi;

@@ -12,7 +12,7 @@ import '../support/compiled_program.dart';
 import '../support/temp_directory.dart';
 import 'support/free_port.dart';
 
-/// A server of one isolate told to stop ends its process, whatever the
+/// A server told to stop ends its process, whatever the
 /// application left behind: a timer alone keeps an isolate, and with it the
 /// process, running, while nothing listens any more
 /// (fixtures/held_server.dart).
@@ -29,12 +29,18 @@ void main() {
   });
   tearDownAll(() => deleteTempDirectory(directory));
 
-  /// Starts the server, sends [requests], stops it with SIGTERM, and returns its exit code and output.
-  Future<(int, String)> stopped(List<String> requests) async {
+  /// Starts the server, sends [requests], stops it with SIGTERM (unless
+  /// [signal] is false), and returns its exit code and output.
+  Future<(int, String)> stopped(
+    List<String> requests, {
+    String? mode,
+    bool signal = true,
+  }) async {
     final port = await freePort();
     final server = await Process.start(Platform.resolvedExecutable, [
       program,
       '$port',
+      ?mode,
     ]);
     final output = StringBuffer();
     final read = Future.wait([
@@ -63,7 +69,9 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     client.close(force: true);
-    server.kill(ProcessSignal.sigterm);
+    if (signal) {
+      server.kill(ProcessSignal.sigterm);
+    }
     final code = await server.exitCode.timeout(
       const Duration(seconds: 15),
       onTimeout: () => fail('the process still runs:\n$output'),
@@ -86,6 +94,48 @@ void main() {
     final (code, output) = await stopped(['/remember']);
     expect(code, 0);
     expect(output, isNot(contains(held)), reason: 'its timer was cancelled');
+  });
+
+  test(
+    'a timer the application left: ended after the limit, and logged',
+    () async {
+      final (code, output) = await stopped(['/timer']);
+      expect(code, 0);
+      expect(output, contains('served'));
+      expect(output, contains('$held, but 3 s later its process still runs'));
+    },
+  );
+
+  test('a withShutdown hook that never ends: the log names it', () async {
+    final (code, output) = await stopped([], mode: 'hook');
+    expect(code, 0);
+    expect(output, isNot(contains('served')));
+    expect(
+      output,
+      contains('$held, but 3 s later it is still releasing a withShutdown'),
+    );
+  });
+
+  test('a withShutdown hook that never returns', () async {
+    final (code, _) = await stopped([], mode: 'stuck');
+    expect(code, 0);
+  });
+
+  test('a timer in the main isolate of a supervised server', () async {
+    final (code, output) = await stopped([], mode: 'supervised');
+    expect(code, 0);
+    expect(output, contains('served'));
+    expect(output, contains(held));
+  });
+
+  test('a restart for the memory keeps its exit code', () async {
+    final (code, output) = await stopped(
+      ['/timer'],
+      mode: 'memory',
+      signal: false,
+    );
+    expect(code, 12);
+    expect(output, contains(held));
   });
 
   test('nothing is logged when nothing is left', () async {

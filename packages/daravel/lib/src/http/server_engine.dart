@@ -2300,7 +2300,14 @@ final class ServerEngine {
     }
   }
 
+  /// Whether `SIGINT` or `SIGTERM` stopped this server: its process is to
+  /// end.
+  @internal
+  bool get stoppedBySignal => _stoppedBySignal;
+  bool _stoppedBySignal = false;
+
   void _onSignal(String name) {
+    _stoppedBySignal = true;
     logger.info('Received $name, shutting down gracefully...');
     unawaited(stop());
   }

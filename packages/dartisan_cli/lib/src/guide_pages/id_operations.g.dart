@@ -899,6 +899,15 @@ tambah dua detik:
   `SHUTDOWN_TIMEOUT=8s` di sana.
 - Dengan systemd, jaga `TimeoutStopSec` tetap di atasnya.
 
+Setelah request terakhir, server melepas semua yang dipegang aplikasi
+(provider, hook `withShutdown`, koneksi). Bila yang menghentikannya sinyal,
+atau batas memorinya sendiri, pelepasan itu beserta apa yang dilakukan `main`
+Anda setelah `serveWith` mendapat waktu `SHUTDOWN_TIMEOUT` ditambah dua
+detik. Setelah itu proses diakhiri, dan log menyebut langkah mana yang masih
+berjalan, atau bahwa sesuatu dari aplikasi (timer, listener, koneksi yang
+terbuka) menahan prosesnya. Jalankan timer dengan `runDetached`, atau
+batalkan di `shutdown` provider-nya, maka ia tidak menahan penghentian.
+
 Proxy atau load balancer yang memeriksa `/up/ready` baru menyadari `503`
 pada pemeriksaan berikutnya, dan sementara itu masih membuka koneksi;
 koneksi yang menunggu di backlog port saat port ditutup akan di-reset,

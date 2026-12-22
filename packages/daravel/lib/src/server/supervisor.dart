@@ -1234,7 +1234,14 @@ final class Supervisor {
     }
   }
 
+  /// Whether `SIGINT` or `SIGTERM` stopped the server: its process is to
+  /// end.
+  @internal
+  bool get stoppedBySignal => _stoppedBySignal;
+  bool _stoppedBySignal = false;
+
   void _onSignal(String name) {
+    _stoppedBySignal = true;
     logger.info('Received $name, draining ${_workers.length} workers...');
     unawaited(stop());
   }

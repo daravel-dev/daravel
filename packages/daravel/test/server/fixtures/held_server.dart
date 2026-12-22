@@ -5,14 +5,15 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/foundation/processors.dart';
 import 'package:daravel/src/server/memory_watch.dart';
 
-/// `Application.serveWith` with one isolate for stop_held_test.dart:
+/// `Application.serveWith` for stop_held_test.dart:
 ///
-///     held_server <port> [memory|hook]
+///     held_server <port> [memory|hook|stuck|supervised]
 ///
 /// `GET /flexible` keeps a value that is stale after 50 ms; its second
 /// computation never ends. `GET /remember` never ends. `GET /timer` leaves a
-/// periodic timer running. With `hook`, a `withShutdown` hook never ends;
-/// with `memory`, the server is over its memory limit once `GET /timer` was
+/// periodic timer running. With `hook`, a `withShutdown` hook never ends,
+/// with `stuck` one never even returns; with `supervised`, two isolates serve
+/// and a hook of the supervisor leaves a timer in the main one; with `memory`, the server is over its memory limit once `GET /timer` was
 /// called.
 var _left = false;
 
@@ -30,6 +31,7 @@ final class _High extends MemoryProbe {
 }
 
 Future<void> main(List<String> arguments) async {
+  final supervised = arguments.contains('supervised');
   final hook = arguments.contains('hook');
   if (arguments.contains('memory')) {
     MemoryProbe.current = const _High();
@@ -84,6 +86,17 @@ Future<void> main(List<String> arguments) async {
         (_) => Stream<void>.periodic(const Duration(seconds: 1)).drain<void>(),
       );
     }
+    if (arguments.contains('stuck')) {
+      app = app.withShutdown((_) {
+        while (true) {}
+      });
+    }
+    if (supervised) {
+      app = app.withSupervisorHook((_, _) {
+        Timer.periodic(const Duration(seconds: 1), (_) {});
+        return null;
+      });
+    }
     return app.create();
   }
 
@@ -91,7 +104,7 @@ Future<void> main(List<String> arguments) async {
     createApp,
     host: '127.0.0.1',
     port: int.parse(arguments.first),
-    isolates: 1,
+    isolates: supervised ? 2 : 1,
   );
   stdout.writeln('served');
 }

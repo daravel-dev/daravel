@@ -93,6 +93,7 @@ import '../broadcasting/pusher_observer.dart';
 import '../broadcasting/pusher_server.dart';
 import '../server/broadcast.dart';
 import '../server/coordinator.dart';
+import '../server/exit_backstop.dart';
 import '../server/memory_watch.dart';
 import '../server/process_supervisor.dart';
 import '../server/supervisor.dart';
@@ -3107,6 +3108,33 @@ final class Application {
             ),
           )
         : null;
+    // A server told to end has stopped: what is left has as long as its
+    // requests had (two seconds more, as a worker of the supervisor).
+    void limitExit(int code) {
+      final limit = options.shutdownTimeout + const Duration(seconds: 2);
+      unawaited(
+        ExitBackstop.arm(limit, () async {
+          final step = probe._releasingStep;
+          final held = step == null
+              ? 'its process still runs: something of the application (a '
+                    'timer, a listener, an open connection) keeps it'
+              : 'it is still releasing $step';
+          probe.logger.error(
+            'The server has stopped, but ${limit.inSeconds} s later $held. '
+            'The process ends now.',
+          );
+          await probe.logger.close();
+          return code;
+        }).catchError(
+          (Object error, StackTrace stackTrace) => probe.logger.error(
+            'The time the process has to end is not limited',
+            error: error,
+            stackTrace: stackTrace,
+          ),
+        ),
+      );
+    }
+
     Future<void> Function()? stopWatchingParent;
     // The probe is shut down once, whichever way serving ends; serve()
     // closes it itself.
@@ -3190,6 +3218,11 @@ final class Application {
         );
         // Not while it drains for another reason: that has its own code.
         probe.drainSignal.onDrain(memory.stop);
+        probe._onServed = (engine) {
+          if (engine.stoppedBySignal || code == MemoryThresholds.exitCode) {
+            limitExit(code);
+          }
+        };
         try {
           await probe.serve(options: options, onStarted: (_) => memory.start());
         } finally {
@@ -3216,6 +3249,14 @@ final class Application {
         ownsCoordinator: false,
         onStopping: embedded == null ? null : () => unawaited(stopEmbedded()),
         terminateSession: sessionEnder?.terminate,
+      );
+      unawaited(
+        started.done.then((_) {
+          if (started.stoppedBySignal ||
+              started.exitCode == MemoryThresholds.exitCode) {
+            limitExit(started.exitCode);
+          }
+        }),
       );
       if (hooks.isEmpty) {
         return await started.run();
@@ -3452,6 +3493,7 @@ final class Application {
     }
     stopWatchingPools?.call();
     _engine = null;
+    _onServed?.call(engine);
     await _closeResources();
   }
 
@@ -3981,6 +4023,10 @@ final class Application {
   /// [markDraining] (serveWith stops the embedded workers there).
   void Function()? _onServerStopping;
 
+  /// Called once a server of this application has stopped, before the
+  /// release (serveWith limits what follows there).
+  void Function(ServerEngine engine)? _onServed;
+
   /// Tells this application its server has started to stop: marks it
   /// draining, then calls what serveWith registered. For the server.
   @internal
@@ -4017,6 +4063,9 @@ final class Application {
   /// fails: the first failure of a step is its value.
   Future<(Object, StackTrace)?>? _releasing;
 
+  /// What the release is waiting for, null when for nothing.
+  String? _releasingStep;
+
   /// Releases what the application holds, once, and returns the first
   /// failure; the others are logged. What works on its own stops first,
   /// then what still writes, then what both use.
@@ -4039,6 +4088,7 @@ final class Application {
     final clock = Stopwatch()..start();
     (Object, StackTrace)? first;
     Future<void> step(String what, FutureOr<void> Function() body) async {
+      _releasingStep = what;
       try {
         final done = Future<void>.sync(body);
         if (within == null) {
@@ -4056,6 +4106,7 @@ final class Application {
           _reportReleaseFailure(what, error, stackTrace);
         }
       }
+      _releasingStep = null;
     }
 
     Future<void> runHooks(ShutdownPhase phase) async {

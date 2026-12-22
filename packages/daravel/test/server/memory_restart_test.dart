@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/server/exit_backstop.dart';
 import 'package:daravel/src/server/memory_watch.dart';
 import 'package:test/test.dart';
 
@@ -19,6 +20,8 @@ void main() {
   setUp(() async {
     memory = FakeMemory(every: const Duration(milliseconds: 50))..install();
     addTearDown(() => MemoryProbe.current = const MemoryProbe());
+    // The server stops for its memory in the process of the tests.
+    ExitBackstop.enabled = false;
     directory = await Directory.systemTemp.createTemp('daravel_memory_');
     addTearDown(() => directory.delete(recursive: true));
   });
