@@ -1452,7 +1452,7 @@ request fails. Keep a different `CACHE_PREFIX` for each on a shared table.
   out what a failing check said (a host, a connection string): it goes to
   the log.
 - A failing check answers `503`, unless it is not critical: then, once it
-  has passed in that worker, the answer stays `200` with
+  has passed in one of the server's isolates, the answer stays `200` with
   `"status": "degraded"` and the check marked `"critical": false`. Use that
   for a service every instance shares and requests can do without: a `503`
   from all of them at once helps nobody. The checks of a cache in Redis and

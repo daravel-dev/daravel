@@ -413,6 +413,78 @@ void main() {
       });
     });
 
+    test('until then its failure is reported as the critical one it is, so '
+        'that whoever reads the checks agrees with the status', () async {
+      up = false;
+      final checker = HealthChecker([
+        CallbackHealthCheck('shared', answer, critical: false),
+      ]);
+      final (:healthy, :body) = await checker.run();
+      expect(healthy, isFalse);
+      expect(
+        (body['checks']! as Map<String, Object?>)['shared'],
+        isNot(contains('critical')),
+      );
+      expect(checker.last['shared'], (ok: false, critical: true));
+    });
+
+    test('once is once for the server: an isolate that starts while it fails, '
+        'or was never probed, answers as the others', () async {
+      final channel = LocalCoordinatorChannel(createStandardCoordinator());
+      final apps = [
+        for (var i = 0; i < 3; i++)
+          Application.configure(basePath: Directory.systemTemp.path)
+              .withEnv({
+                'APP_ENV': 'testing',
+                'DB_DATABASE': ':memory:',
+                'CACHE_STORE': 'memory',
+              })
+              .withLogLevel(LogLevel.emergency)
+              .withHealthChecks([
+                CallbackHealthCheck('shared', answer, critical: false),
+                CallbackHealthCheck(
+                  'never',
+                  () => i == 0
+                      ? const HealthResult.ok()
+                      : const HealthResult.failed('x'),
+                ),
+              ])
+              .create()
+            ..coordinator = channel,
+      ];
+      Future<Map<String, Object?>> shared(int i) async {
+        await apps[i].boot();
+        addTearDown(apps[i].shutdown);
+        final result = await apps[i].run(() => apps[i].healthChecker.run());
+        // A critical check is each isolate's own.
+        expect(result.healthy, i == 0);
+        return (result.body['checks']! as Map<String, Object?>)['shared']!
+            as Map<String, Object?>;
+      }
+
+      expect((await shared(0))['ok'], isTrue);
+      up = false;
+      for (final i in [1, 2]) {
+        expect(await shared(i), containsPair('critical', false));
+      }
+    });
+
+    test(
+      'a coordinator that does not answer leaves it to the isolate',
+      () async {
+        final checker = HealthChecker([
+          CallbackHealthCheck('shared', answer, critical: false),
+        ], coordinator: _DeadChannel());
+        expect((await checker.run()).healthy, isTrue);
+        up = false;
+        expect((await checker.run()).body['status'], 'degraded');
+        final other = HealthChecker([
+          CallbackHealthCheck('shared', answer, critical: false),
+        ], coordinator: _DeadChannel());
+        expect((await other.run()).healthy, isFalse);
+      },
+    );
+
     test('a check of before, one that says nothing and one that cannot say '
         'are critical, however often they passed', () async {
       for (final check in [
@@ -728,4 +800,20 @@ final class _SharedStore implements StrictReadCacheStore {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _DeadChannel implements CoordinatorChannel {
+  @override
+  StateScope get scope => StateScope.process;
+
+  @override
+  bool get isRemote => true;
+
+  @override
+  Future<Object?> call(
+    String service,
+    String op,
+    Map<String, Object?> args, {
+    Duration timeout = const Duration(seconds: 1),
+  }) async => throw const CoordinatorException('gone');
 }

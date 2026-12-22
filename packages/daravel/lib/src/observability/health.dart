@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../cache/cache.dart';
+import '../cache/stores.dart';
 import '../database/database_manager.dart';
 import '../server/coordinator.dart';
 
@@ -46,7 +47,7 @@ abstract interface class HealthCheck {
 abstract interface class LeveledHealthCheck implements HealthCheck {
   /// Whether a failure makes the instance not ready; asked at each run. A
   /// check that is not critical still does until it passed once in this
-  /// isolate: a server that never reached the service may be set up wrong,
+  /// server process, in any of its isolates: a server that never reached the service may be set up wrong,
   /// and a deployment waits for it.
   bool get critical;
 }
@@ -135,6 +136,7 @@ final class HealthChecker {
     this.checks, {
     this.timeout = const Duration(seconds: 2),
     Duration? abandonAfter,
+    this.coordinator,
   }) : abandonAfter = abandonAfter ?? defaultAbandonAfter(timeout);
 
   /// The default of [abandonAfter] for [timeout]: 30 timeouts, and at
@@ -155,6 +157,11 @@ final class HealthChecker {
   /// The checks run.
   final List<HealthCheck> checks;
 
+  /// Where the isolates of a server tell each other which checks that are
+  /// not critical have passed once (the `process` cache); null: each
+  /// isolate goes by its own runs.
+  final CoordinatorChannel? coordinator;
+
   /// How long one check may take.
   final Duration timeout;
 
@@ -167,8 +174,38 @@ final class HealthChecker {
   final Map<HealthCheck, Stopwatch> _overdue =
       Map<HealthCheck, Stopwatch>.identity();
 
-  /// The checks that passed once in this isolate.
+  /// The checks that are not critical and passed once.
   final Set<HealthCheck> _passed = Set<HealthCheck>.identity();
+
+  /// Whether [check], which is not critical, passed once in this server.
+  /// Asked of the coordinator only until this isolate knows: at its first
+  /// pass, and at a failure before it. A probe is answered by any isolate,
+  /// so one that was not probed before the outage, or was started during
+  /// it, would fail the readiness that its siblings pass.
+  Future<bool> _passedOnce(HealthCheck check, {required bool now}) async {
+    if (_passed.contains(check)) {
+      return true;
+    }
+    final channel = coordinator;
+    if (now) {
+      _passed.add(check);
+    }
+    if (channel == null) {
+      return now;
+    }
+    final shared = ProcessStore(channel);
+    final key = 'daravel:health:passed:${check.name}';
+    try {
+      if (now) {
+        await shared.forever(key, true);
+      } else if (await shared.get(key) == true) {
+        _passed.add(check);
+      }
+    } on Exception {
+      // Without the coordinator this isolate goes by itself.
+    }
+    return _passed.contains(check);
+  }
 
   /// What each check answered in the last [run], by name; empty before the
   /// first.
@@ -178,7 +215,7 @@ final class HealthChecker {
   /// `{status: ok|degraded|failing, checks: {name: {ok, critical?, ms,
   /// error?}}}`: `degraded` when only checks that are not critical
   /// ([LeveledHealthCheck]) fail, which is healthy; they, and only they,
-  /// carry `critical: false`.
+  /// carry `critical: false`. One that has never passed is critical here.
   Future<({bool healthy, Map<String, Object?> body})> run() async {
     final results = await Future.wait(checks.map(_run));
     var passed = true;
@@ -187,12 +224,10 @@ final class HealthChecker {
     for (final (i, (name, entry)) in results.indexed) {
       final check = checks[i];
       final ok = entry['ok'] == true;
-      final critical = _isCritical(check);
-      if (ok) {
-        _passed.add(check);
-      } else {
+      final critical = _isCritical(check) || !await _passedOnce(check, now: ok);
+      if (!ok) {
         passed = false;
-        healthy = healthy && !critical && _passed.contains(check);
+        healthy = healthy && !critical;
       }
       if (!critical) {
         entry['critical'] = false;

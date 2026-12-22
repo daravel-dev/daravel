@@ -939,6 +939,7 @@ ctor HealthCheck.new generative
 ctor HealthChecker.new generative
 ctor HealthChecker.new(0) required List<HealthCheck>
 ctor HealthChecker.new(abandonAfter:) optional Duration?
+ctor HealthChecker.new(coordinator:) optional CoordinatorChannel?
 ctor HealthChecker.new(timeout:) optional Duration = const Duration(seconds: 2)
 ctor HealthResult.failed const generative
 ctor HealthResult.failed(0) required String?
@@ -8171,6 +8172,7 @@ member HealthCheck.check abstract method -> Future<HealthResult>
 member HealthCheck.name abstract getter -> String
 member HealthChecker.abandonAfter field final Duration
 member HealthChecker.checks field final List<HealthCheck>
+member HealthChecker.coordinator field final CoordinatorChannel?
 member HealthChecker.defaultAbandonAfter static method -> Duration
 member HealthChecker.defaultAbandonAfter(0) required Duration
 member HealthChecker.last getter -> Map<String, ({bool critical, bool ok})>

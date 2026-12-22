@@ -2252,7 +2252,7 @@ final class Application {
       CacheHealthCheck(() => container.make<CacheManager>(), critical: null),
     ],
     ..._builder._healthChecks,
-  ]);
+  ], coordinator: container.make<CoordinatorChannel>());
 
   /// Starts the measurements of `dartisan doctor --live` (event loop lag,
   /// and publishing this isolate's report) when `DOCTOR_LIVE_TOKEN` is set;
