@@ -104,6 +104,56 @@ void main() {
       });
     }
 
+    test('$store: one computation for callers that each ask for the cache, '
+        'as requests do', () async {
+      final plain = RedisStore(client);
+      final tiered = TieredStore(
+        RedisStore(client, prefix: 'tiered:'),
+        shared: plain,
+      );
+      // `Cache.tags([...])` makes a repository at every call.
+      final base = CacheRepository(
+        store.startsWith('tiered') ? tiered : plain,
+        prefix: 'p_',
+      );
+      CacheRepository ask([List<String> tags = const ['a', 'b']]) =>
+          store.endsWith('tags') ? base.tags(tags) : base;
+      await redis.stop();
+      for (final name in ['remember', 'rememberForever', 'flexible']) {
+        var runs = 0;
+        Future<String> compute() async {
+          runs++;
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          return 'fresh';
+        }
+
+        expect(
+          await Future.wait([
+            for (var i = 0; i < 5; i++) reads(ask(), compute)[name]!(),
+          ]),
+          List.filled(5, 'fresh'),
+        );
+        expect(runs, 1, reason: name);
+      }
+      if (store.endsWith('tags')) {
+        // Other tags, and another prefix, hold another value.
+        expect(
+          await Future.wait([
+            for (final (i, cache) in [
+              ask(),
+              ask(['a']),
+              CacheRepository(base.store, prefix: 'q_').tags(['a', 'b']),
+            ].indexed)
+              cache.remember('k', null, () async {
+                await Future<void>.delayed(const Duration(milliseconds: 50));
+                return i;
+              }),
+          ]),
+          [0, 1, 2],
+        );
+      }
+    });
+
     test('$store: Redis lost while computing: the value is returned', () async {
       for (final name in ['remember', 'rememberForever', 'flexible']) {
         final cache = open();

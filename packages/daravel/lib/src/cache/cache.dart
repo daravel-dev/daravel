@@ -502,6 +502,7 @@ final class CacheRepository {
     this.name,
     this.events,
     this._tagNames = const [],
+    this._taggedOn,
   }) : prefix = switch (store) {
          final CachePrefixShaping shaping => shaping.shapePrefix(prefix),
          _ => prefix,
@@ -526,6 +527,12 @@ final class CacheRepository {
 
   /// The tags of a repository made by [tags], as the events report them.
   final List<String> _tagNames;
+
+  /// For a repository made by [tags]: the store under its tagged one, and
+  /// what sets its keys apart there. An application calls `Cache.tags` for
+  /// each use, and each call makes a tagged store of its own, so what the
+  /// calls share in this isolate ([_shared]) is kept with this one.
+  final (CacheStore store, String namespace)? _taggedOn;
 
   int _eventsRevision = -1;
   bool _hitListened = false;
@@ -638,6 +645,7 @@ final class CacheRepository {
       name: name,
       events: events,
       tagNames: names,
+      taggedOn: (store, '$prefix\x00${names.join('\x00')}\x00'),
     );
   }
 
@@ -731,13 +739,15 @@ final class CacheRepository {
     }
   }
 
-  /// [run] once at a time per [full] key of this store in this isolate:
-  /// callers that come meanwhile get its result.
+  /// [run] once at a time per [key] of this store in this isolate: callers
+  /// that come meanwhile get its result.
   Future<T> _shared<T>(
     Expando<Map<String, SharedResult<Object?>>> running,
-    String full,
+    String key,
     Future<T> Function() run,
   ) async {
+    final (store, namespace) = _taggedOn ?? (this.store, prefix);
+    final full = '$namespace$key';
     final inFlight = running[store] ??= <String, SharedResult<Object?>>{};
     final shared = inFlight[full];
     if (shared != null) {
@@ -965,7 +975,7 @@ final class CacheRepository {
     }
     return _shared<T>(
       _remembering,
-      _key(key),
+      key,
       () async => down
           ? await compute()
           : await _rememberMiss<T>(key, ttl, compute, lockTimeout),
@@ -1112,7 +1122,7 @@ final class CacheRepository {
       }
       return (raw! as Map<String, Object?>)['v'] as T;
     }
-    return _shared<T>(_flexing, _key(key), () async {
+    return _shared<T>(_flexing, key, () async {
       if (down) {
         return compute();
       }
@@ -1148,8 +1158,9 @@ final class CacheRepository {
     Duration stale,
     FutureOr<T> Function() compute,
   ) {
+    final (store, namespace) = _taggedOn ?? (this.store, prefix);
     final refreshing = _refreshing[store] ??= <String>{};
-    final full = _key(key);
+    final full = '$namespace$key';
     if (!refreshing.add(full)) {
       return; // Already refreshing in this isolate.
     }
