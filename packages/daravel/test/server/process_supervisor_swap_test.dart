@@ -530,7 +530,9 @@ void main() {
   test('another server answering 200 on the port of a new child that did '
       'not bind it does not make it ready', () async {
     final manager = await started(
-      readyTimeout: const Duration(milliseconds: 800),
+      // Past the first probe, which can take its whole second where a refused
+      // connection is tried again (Windows).
+      readyTimeout: const Duration(seconds: 3),
     );
     // The new child of index 1 fails to bind: something else took the port
     // after the check.
