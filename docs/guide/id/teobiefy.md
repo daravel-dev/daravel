@@ -107,7 +107,7 @@ dipakai di luar itu, yaitu sesi yang menganggur lebih lama dari sebanyak
 itu request; Redis tidak punya batas seperti itu.
 
 ## Middleware
-<!-- sha256:8ece24506a03 -->
+<!-- sha256:370d8a2d86e6 -->
 
 Pasang `teobiefy` di route yang payload-nya dienkripsi, sesuai daftar di
 aplikasi Laravel.
@@ -128,6 +128,10 @@ aplikasi Laravel.
   handshake ulang lalu mengulang request. Body polos dari client seperti
   itu ditolak sebelum handler berjalan, dan session id yang tidak dikenal
   store (kedaluwarsa, server lain) dijawab `409` meski legacy key aktif.
+- Selama store itu tidak bisa dihubungi (Redis mati), request yang membawa
+  sesi, juga handshake, dijawab `503`. Sesinya masih berlaku: client
+  menyimpan key-nya dan mencoba lagi nanti. Body terenkripsi yang dijawab
+  `503` belum terpakai, jadi body yang sama boleh dikirim lagi.
 
 `LIBSODIUM_PAYLOAD_V2_ENABLED=true` menyegel byte zstd secara langsung dan
 menambahkan `enc_v: 2`; client mengenalinya dari magic number zstd setelah

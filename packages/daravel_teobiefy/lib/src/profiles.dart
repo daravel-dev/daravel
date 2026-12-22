@@ -593,10 +593,12 @@ final class TeobiefyProfiles {
       throw StateError('Teobiefy replay protection needs a cache store.');
     }
     final digest = crypto.sha256.convert(utf8.encode(rnonce));
-    final fresh = await store.add(
-      '${config.replayPrefix}$digest',
-      true,
-      ttl: config.replayNonceTtl,
+    final fresh = await ServiceUnavailableHttpException.guard(
+      () => store.add(
+        '${config.replayPrefix}$digest',
+        true,
+        ttl: config.replayNonceTtl,
+      ),
     );
     if (!fresh) {
       throw const TeobiefyReplayDetected('The replay nonce was already used.');

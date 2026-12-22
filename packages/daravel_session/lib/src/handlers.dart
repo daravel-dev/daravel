@@ -353,27 +353,20 @@ final class CacheSessionHandler implements SessionHandler {
   /// cannot be read is a [ServiceUnavailableHttpException], not a missing
   /// session.
   @override
-  Future<String?> read(String id) => _or503(() => cache.getStrict<String>(id));
-
-  static Future<T> _or503<T>(Future<T> Function() ask) async {
-    try {
-      return await ask();
-    } on Exception catch (error, stack) {
-      Error.throwWithStackTrace(
-        ServiceUnavailableHttpException('Service Unavailable', error),
-        stack,
-      );
-    }
-  }
+  Future<String?> read(String id) =>
+      ServiceUnavailableHttpException.guard(() => cache.getStrict<String>(id));
 
   /// Stores the session; a [ServiceUnavailableHttpException] when the cache
   /// does not take it, as from [destroy].
   @override
   Future<void> write(String id, String payload, {Request? request}) =>
-      _or503(() => cache.put(id, payload, ttl: lifetime));
+      ServiceUnavailableHttpException.guard(
+        () => cache.put(id, payload, ttl: lifetime),
+      );
 
   @override
-  Future<void> destroy(String id) => _or503(() => cache.forget(id));
+  Future<void> destroy(String id) =>
+      ServiceUnavailableHttpException.guard(() => cache.forget(id));
 
   /// Nothing to do: the store expires sessions (Laravel returns 0).
   @override

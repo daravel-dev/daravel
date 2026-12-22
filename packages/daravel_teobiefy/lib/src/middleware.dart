@@ -23,6 +23,8 @@ import 'zstd_encoder.dart';
 /// - Without a session (`X-Session-Id`) and without the legacy key, the
 ///   answer is `409` with `type: SESSION_KEY_REQUIRED`, never plain data;
 ///   a body that does not decrypt is `406 Invalid payload`.
+/// - While the cache of the sessions cannot be read, a request with a
+///   session is `503`: its keys are still good, so the client keeps them.
 ///
 /// Put it on the routes whose payloads are encrypted, as the Laravel
 /// application lists them; not on the handshake (`Teobiefy.handshake`).
@@ -145,6 +147,8 @@ final class TeobiefyMiddleware implements Middleware {
           {...clear, ...payload}
             ..removeWhere((k, _) => k == 'nonce' || k == 'data_enc'),
         );
+      } on ServiceUnavailableHttpException {
+        rethrow; // Whether the body is a replay is not known.
       } on Object catch (error) {
         Log.warning('Teobiefy: invalid payload: $error');
         return Teobiefy.invalidPayload();

@@ -11,11 +11,13 @@
 
 - While Redis loads its data set after a restart, is a replica or has its cluster down, a cache read (`Cache.get`, `many`) is a miss, and `remember` and `flexible` compute without storing; they threw a `RedisCommandException` before. A cache pointed at a replica by mistake therefore shows in `Cache.put`, locks and the `cache` health check, no longer in `remember`.
 - `CacheSessionHandler.write` and `destroy` throw a `ServiceUnavailableHttpException` with the error of the cache as its cause, where they threw that error; so do `session.regenerate(destroy: true)` and `invalidate()`. A `SessionHandler` of your own gets the rule above by throwing one from `write`; any other error of its `write` stays a 500.
-- New public names: `RedisUnavailableException`, `Session.lostChanges`.
+- New public names: `RedisUnavailableException`, `Session.lostChanges`, `ServiceUnavailableHttpException.guard` (runs a callback and answers its error with 503).
+- Teobiefy: `TeobiefySessions.find`, `establish` and `useNonce` throw a `ServiceUnavailableHttpException` when the cache fails, and so does `TeobiefyProfiles.decodeRequest` when the replay store does; a client that takes any answer but 409 for final should repeat a 503.
 - With `APP_MAINTENANCE_DRIVER=cache` on a `redis`, `tiered` or `file` store that cannot be read, the guide's rule now holds: a server keeps the state it read last, and one that starts during the outage answers 503 until it can read the store; before, both answered as up.
 
 ### Fixed
 
+- Teobiefy read a cache that is down as a session that is not there, so every client was told 409, threw its keys away and asked for a handshake, which failed with a 500; and a sealed body whose nonce could not be kept was a 406. All of these are 503 now, and the session works again once the cache is back. A cache that is read but takes no writes no longer fails a request over renewing its session.
 - Logging out a JWT (`JwtGuard.invalidate`) while the store of the denylist does not take the revocation was a 500; it is a 503 now, since the token still works and the client should try again. `CacheJwtDenylist.add` throws a `ServiceUnavailableHttpException` with the store's error as its cause.
 - A Redis that was loading its data set after a restart failed every cached page with a 500, when the connection was back and the outage looked over. The same while a cluster was down.
 - The `tiered` store gave up its copy in memory until the process restarted when `CLIENT TRACKING` met a Redis that was loading, and `Redis.events` ended its stream; both connect again.
