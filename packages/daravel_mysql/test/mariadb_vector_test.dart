@@ -96,13 +96,10 @@ void main() {
           ).first();
           expect(vector(nearest), [0.9, 0.1, 0.0]);
 
-          // Saving a model read this way writes the same vector back.
-          await item!.update({'embedding': vector(item)});
-          expect(vector(await Item.definition.query().find(2)), [
-            0.9,
-            0.1,
-            0.0,
-          ]);
+          // More digits than vec_totext prints, written by a model read so.
+          const other = [0.12345679, 0.5, -1.0];
+          await item!.update({'embedding': other});
+          expect(vector(await Item.definition.query().find(2)), other);
         });
       },
     );

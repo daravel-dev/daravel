@@ -992,8 +992,9 @@ final class QueryBuilder {
   }
 
   /// Selects a vector column in a form that [Cast.vector] reads, as text on
-  /// MariaDB (`vec_totext`). A plain `SELECT *` gives the column's
-  /// little-endian float32 bytes there, which the cast reads too.
+  /// MariaDB (`vec_totext`, six significant digits). A plain `SELECT *` gives
+  /// the column's little-endian float32 bytes there, which the cast reads too
+  /// and which keep every digit.
   QueryBuilder selectVector(String column) {
     final grammar = _db.grammarFor(_connection);
     if (grammar.dialect != .mariadb) {

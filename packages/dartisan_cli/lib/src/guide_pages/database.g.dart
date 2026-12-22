@@ -1703,7 +1703,8 @@ reads the column as a `List<double>`.
 
 A plain `SELECT *` reads the column too. On MariaDB the row then holds the vector's
 bytes (little-endian float32), which `Cast.vector` reads; without the cast,
-`selectVector` gives the vector as text there (`[0.9,0.1,0]`):
+`selectVector` gives the vector as text there (`[0.9,0.1,0]`), rounded to six
+significant digits:
 
 ```dart
 final row = await DB.table('documents')

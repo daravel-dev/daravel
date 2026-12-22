@@ -1781,7 +1781,7 @@ bersamaan bisa deadlock. `insert` mengulanginya sendiri, tetapi di dalam transak
 Anda seluruh transaksi hilang, jadi berikan `attempts:`.
 
 ## Kolom vector
-<!-- sha256:6f1188639137 -->
+<!-- sha256:15041a92c492 -->
 
 Di PostgreSQL dengan [pgvector](https://github.com/pgvector/pgvector) dan di MariaDB
 11.7 atau lebih baru, kolom bisa menyimpan embedding, dan query bisa mengurutkan
@@ -1812,7 +1812,8 @@ adalah bagian-bagiannya. `Cast.vector` membaca kolom sebagai `List<double>`.
 
 `SELECT *` biasa juga membaca kolom ini. Di MariaDB, baris itu lalu berisi byte
 vector-nya (float32 little-endian), yang dibaca `Cast.vector`; tanpa cast itu,
-`selectVector` memberikan vector sebagai teks di sana (`[0.9,0.1,0]`):
+`selectVector` memberikan vector sebagai teks di sana (`[0.9,0.1,0]`), dibulatkan ke
+enam digit signifikan:
 
 ```dart
 final row = await DB.table('documents')
