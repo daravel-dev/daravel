@@ -193,9 +193,16 @@ final class PermissionRegistrar {
   /// version instead of reading the one there.
   int _unannounced = 0;
 
+  /// Takes [version] for the current one, and drops what is cached under
+  /// another.
   void _know(int version) {
     final known = _knownVersion;
-    if (known != null && known != version) {
+    if (known == version) {
+      return;
+    }
+    _local.clear();
+    _allPermissions.clear();
+    if (known != null) {
       _replaced.add(known);
       if (_replaced.length > _maxReplaced) {
         _replaced.remove(_replaced.first);
@@ -213,49 +220,43 @@ final class PermissionRegistrar {
     }
     _checkedAt = now;
     final change = _changes;
-    // Kept when the store does not answer: what is cached cannot be told
-    // from what another server has changed meanwhile, so it is read again.
-    var version = _newVersion();
-    try {
-      version = await _sharedVersion(version);
-    } finally {
-      // A change made meanwhile has set a later one.
-      if (change == _changes) {
-        _know(version);
-      }
+    final version = await _sharedVersion();
+    // A change made meanwhile has set a later one.
+    if (change == _changes) {
+      _know(version);
     }
     return _knownVersion!;
   }
 
-  /// The version in the shared store, or [fresh] once written there: when
-  /// the store has none (the first of several servers to add one sets it
-  /// for all), when what it has may have been used before, and when it was
-  /// not told of a change yet. [fresh] too when it cannot be written; the
-  /// next read tries again.
-  Future<int> _sharedVersion(int fresh) async {
+  /// The version in the shared store, or a new one, written there, when it
+  /// has none (the first of several servers to add one sets it for all),
+  /// when what it has may have been used before, and when it was not told of
+  /// a change yet.
+  ///
+  /// When the store does not answer, a new one as well: what is cached
+  /// cannot be told from what another server has changed meanwhile, so it is
+  /// read again. The next read of the version tries the store again.
+  Future<int> _sharedVersion() async {
     final store = _shared();
     final change = _changes;
-    if (_unannounced > 0) {
-      try {
-        await _write(store, fresh, change);
-      } on Object {
-        // Still down.
-      }
-      return fresh;
-    }
-    final found = await store.get<int>(_versionKey);
-    if (found != null && _usable(found)) {
-      return found;
-    }
+    final fresh = _newVersion();
     try {
-      if (found != null) {
-        await store.forever(_versionKey, fresh);
-      } else if (!await store.add(_versionKey, fresh)) {
-        final other = await store.get<int>(_versionKey);
-        return other != null && _usable(other) ? other : fresh;
+      if (_unannounced == 0) {
+        var found = await store.get<int>(_versionKey);
+        if (found == null) {
+          if (await store.add(_versionKey, fresh)) {
+            return fresh;
+          }
+          found = await store.get<int>(_versionKey);
+        }
+        if (found != null && _usable(found)) {
+          return found;
+        }
       }
+      await _write(store, fresh, change);
     } on Object {
-      // A store that is down can read as one without the key (Redis).
+      // Down. The Redis store reads as one without the key then, and fails
+      // the write.
     }
     return fresh;
   }
@@ -306,8 +307,6 @@ final class PermissionRegistrar {
   }
 
   Future<void> _forget() async {
-    _local.clear();
-    _allPermissions.clear();
     final change = _unannounced = ++_changes;
     final version = _newVersion();
     _know(version);
@@ -353,8 +352,6 @@ final class PermissionRegistrar {
           (version == _knownVersion || _replaced.contains(version))) {
         return; // its own, or one this isolate has read already
       }
-      _local.clear();
-      _allPermissions.clear();
       _changes++;
       if (version == null) {
         _unannounced = _changes;
