@@ -147,13 +147,18 @@ void main() {
     },
   );
 
-  for (final command in ['schedule:run', 'schedule:work']) {
+  for (final (command, job, how) in [
+    ('schedule:run', 'again', ''),
+    ('schedule:work', 'again', ''),
+    ('schedule:work', 'limit', ', also past its --memory'),
+    ('schedule:work', 'throws', ', also when its shutdown fails'),
+  ]) {
     test(
       '$command ends at once when its worker released a job whose handler '
-      'still runs: no retry beside it',
+      'still runs$how: no retry beside it',
       timeout: const Timeout(Duration(minutes: 4)),
       () async {
-        final (exit, output) = await run('again', [command]);
+        final (exit, output) = await run(job, [command]);
         expect(exit, 1, reason: output.join('\n'));
         expect(output.where((line) => line == 'handling'), hasLength(1));
         expect(output, isNot(contains(contains('Running [queue:work'))));

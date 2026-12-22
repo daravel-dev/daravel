@@ -53,22 +53,33 @@ final class QueueWorkCommand extends DaravelCommand {
 
   @override
   Future<int> run() async {
-    final code = await _work();
+    int code;
+    try {
+      code = await _work();
+    } on Object catch (error) {
+      if (!_mustEnd) {
+        rethrow;
+      }
+      stderr.writeln('queue:work: $error');
+      code = 1;
+    }
+    if (_mustEnd) {
+      // At once, whatever the worker returned: the scheduler's next one would
+      // take the retry and run it beside the first handler.
+      await CommandRun.end(1);
+    }
     if (code == 1) {
       // A restart: the process manager must not wait for what the jobs left
       // running before it starts a fresh worker.
       CommandRun.leaveBehind();
-      if (_released && CommandRun.isScheduler) {
-        // At once: the scheduler's next worker would take the retry and run it
-        // beside the first handler.
-        await CommandRun.end(code);
-      }
     }
     return code;
   }
 
   /// Whether a job went back on its queue while its handler still runs.
   bool _released = false;
+
+  bool get _mustEnd => _released && CommandRun.isScheduler;
 
   Future<int> _work() => withApp((app) async {
     final r = argResults!;
