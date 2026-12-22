@@ -428,6 +428,7 @@ final class JobProcessor {
       await _fail(driver, queued, error, stackTrace, job: null);
       return .failed;
     }
+    unawaited(_releaseAgain()); // Also where no worker loop runs (`sync`).
     final debounce = _debounceOf(payload, job);
     if (debounce != null) {
       if (await debounce.isSuperseded(payload.debounceOwner!)) {
@@ -957,16 +958,19 @@ final class JobProcessor {
   /// run again: the worker tries again later ([_releaseAgain]).
   Future<void> _releaseUnique(JobPayload payload) async {
     try {
-      await _giveBack(payload);
+      // The job is still reserved: a store that does not answer must not
+      // hold it until another worker takes it.
+      await _giveBack(payload).timeout(const Duration(seconds: 5));
     } on Object catch (error) {
-      final later = payload.uniqueOwner != null;
-      if (later && _unreleased.length < 1000) {
+      final later = payload.uniqueOwner != null && _unreleased.length < 1000;
+      if (later) {
         _unreleased[payload] = Clock.now();
       }
       logger?.warning(
         'The unique lock of a finished job could not be released: until it is, '
         'dispatches of this id are skipped. '
-        '${later ? 'The worker tries again for an hour' : 'Release it by hand'}'
+        '${later ? 'It is tried again for an hour, while this process takes '
+                  'jobs' : 'Release it by hand'}'
         ': $error',
         {'job': payload.displayName, 'unique_key': payload.uniqueKey},
       );
@@ -1814,7 +1818,7 @@ final class QueueManager {
       );
       return;
     }
-    if (_skipsTold.length >= 1000) {
+    if (_skipsTold.length >= 10000) {
       _skipsTold.remove(_skipsTold.keys.first);
     }
     _skipsTold
@@ -2503,7 +2507,11 @@ final class QueueWorker {
 /// that the store lost it: they would run after the newest one. It ends by
 /// itself, [_grace] after the last of them fell due.
 final class _Debounce {
-  _Debounce(this.store, this.job) : key = JobProcessor.debounceKey(job);
+  /// Past the near copy of the `process` store: it would still name the
+  /// owner this isolate saw last, and drop the newest dispatch.
+  _Debounce(CacheRepository store, this.job)
+    : store = store.withoutNearCache(),
+      key = JobProcessor.debounceKey(job);
 
   final CacheRepository store;
   final Job job;
@@ -2567,18 +2575,6 @@ final class _Debounce {
     // Before the owner is written: whoever writes one after this reads it.
     await expect(wait);
     var ttl = (wait > _debounce ? wait : _debounce) + _grace;
-    await store.put(key, owner, ttl: ttl);
-    await store.put(_oldKey, owner, ttl: ttl);
-    final due = await store.get<int>(_dueKey);
-    if (due != null) {
-      final needed = Duration(milliseconds: due - _now) + _grace;
-      if (needed > ttl) {
-        ttl = needed;
-        // Not written again: a newer dispatch may own them by now.
-        await store.touch(key, ttl);
-        await store.touch(_oldKey, ttl);
-      }
-    }
     int? restoreFirst;
     var forgetFirst = false;
     Future<void> undo() async {
@@ -2598,22 +2594,44 @@ final class _Debounce {
       }
     }
 
-    final maxWait = job.debounceMaxWait;
-    if (maxWait == null) {
+    try {
+      await store.put(key, owner, ttl: ttl);
+      await store.put(_oldKey, owner, ttl: ttl);
+      final due = await store.get<int>(_dueKey);
+      if (due != null) {
+        final needed = Duration(milliseconds: due - _now) + _grace;
+        if (needed > ttl) {
+          ttl = needed;
+          // Not written again: a newer dispatch may own them by now.
+          await store.touch(key, ttl);
+          await store.touch(_oldKey, ttl);
+        }
+      }
+      final maxWait = job.debounceMaxWait;
+      if (maxWait == null) {
+        return (owner, false, undo);
+      }
+      final first = await store.get<int>(_firstKey);
+      if (first == null) {
+        await store.put(_firstKey, _now, ttl: ttl);
+        forgetFirst = true;
+        return (owner, false, undo);
+      }
+      if (_now - first >= maxWait.inMilliseconds) {
+        await store.forget(_firstKey);
+        restoreFirst = first;
+        return (owner, true, undo);
+      }
       return (owner, false, undo);
+    } on Object {
+      // The dispatch is not queued: as its owner nothing would run.
+      try {
+        await undo();
+      } on Object {
+        // The store is gone, and the first error says so.
+      }
+      rethrow;
     }
-    final first = await store.get<int>(_firstKey);
-    if (first == null) {
-      await store.put(_firstKey, _now, ttl: ttl);
-      forgetFirst = true;
-      return (owner, false, undo);
-    }
-    if (_now - first >= maxWait.inMilliseconds) {
-      await store.forget(_firstKey);
-      restoreFirst = first;
-      return (owner, true, undo);
-    }
-    return (owner, false, undo);
   }
 }
 
