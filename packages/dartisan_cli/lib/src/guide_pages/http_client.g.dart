@@ -43,8 +43,14 @@ Future<Object?> createCharge(String apiKey) async {
   TLS failures included; its message shows the URL with the password and
   the values of sensitive query and fragment parameters (`token`,
   `api_key`, `signature`, `key[]`, `#access_token=`, ...) masked, each
-  value up to the next `&` or `#`, and the request keeps the URL for
-  code.
+  value up to the next `&` or `#`. A percent-encoded URL in a value or in
+  the path that holds such a secret is shown as `***` whole
+  (`?next=***`), and so is the secret part of a Slack or Discord webhook
+  or a Telegram bot URL (`https://hooks.slack.com/***`). The request keeps
+  the URL for code. For your own messages, `redactUrl(url)` and
+  `redactUrlInText(text)` do the same;
+  `secretPaths: [...secretUrlPaths, 'chat.example.com/hooks/']`
+  adds an address whose path is a secret to that call.
   As in Laravel, every failed response is retried by default.
   `backoff:` replaces the fixed delay (`Http.exponentialBackoff()`, or
   `Http.backoffSequence([...])` for Laravel's `retry(3, [100, 200])`),
