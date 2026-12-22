@@ -527,6 +527,7 @@ void main() {
     // event: to each the right frame, in order.
     await clients.first.subscribe('news');
     final broadcaster = app.container.make<Broadcaster>();
+    final relayed = server.framesDecoded;
     broadcaster
       ..deliverLocally(
         room,
@@ -564,6 +565,7 @@ void main() {
       ], reason: 'the sender of the publishes above included');
       expect(events.contains('headline'), client == clients.first);
     }
+    expect(server.framesDecoded - relayed, 3, reason: 'by a relay too');
     for (final client in clients) {
       await client.close();
     }
