@@ -1,5 +1,5 @@
 <!-- source: validation.md -->
-<!-- sha256:041e9e6d6d9b -->
+<!-- sha256:7931bff662ad -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -33,7 +33,8 @@ rule, dan rangkaian bisa dicampur bebas dalam satu list.
 String rule di-parse saat route atau request didefinisikan, jadi salah ketik
 gagal saat boot atau di test pertama; `dartisan lint`
 (`invalid_validation_rule`) melaporkannya lebih awal beserta barisnya,
-termasuk argumen yang hilang seperti `max` tanpa nilai.
+termasuk argumen yang hilang seperti `max` tanpa nilai. Keduanya menyarankan
+rule terdekat: `Unknown validation rule "emial" (did you mean "email"?)`.
 
 Kegagalan melempar `ValidationException`, yang dirender sebagai body 422
 dari Laravel:

@@ -159,6 +159,14 @@ for the callback only: what Spatie keeps in singletons is scoped to a zone
 here, so one request never switches logging off for the requests beside
 it.
 
+The observer looks the causer up before it lets the model's row be
+written. When the user cannot be read, because the store of the guard is
+down, the write fails with the guard's error (for a JWT a `503`) and
+leaves no row behind, so a client may send the request again. An
+`activity()` you log yourself after a write, and a logged model that is
+only touched by another (`touches`), ask after the first row was written:
+put both writes in one `DB.transaction`.
+
 ## Batches
 
 <!-- include: packages/daravel_activitylog/test/guide_examples_test.dart#activitylog-batch -->

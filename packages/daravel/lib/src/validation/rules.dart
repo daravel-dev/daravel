@@ -669,6 +669,8 @@ final class PresentRule extends Rule {
   @override
   bool get implicit => true;
   @override
+  Map<String, Object?> get schemaHint => const {'required': true};
+  @override
   String? passes(ValidationContext c) => c.present ? null : 'present';
 }
 
@@ -1013,6 +1015,10 @@ final class AcceptanceRule extends Rule {
 
   @override
   bool get implicit => true;
+
+  @override
+  Map<String, Object?> get schemaHint =>
+      other == null ? const {'required': true} : const {};
 
   @override
   Map<String, Object?> parametersFor(ValidationContext context) {
@@ -1766,6 +1772,8 @@ final class DigitsRule extends Rule {
   @override
   Map<String, Object?> get parameters => {'digits': length};
   @override
+  Map<String, Object?> get schemaHint => {'pattern': '^\\d{$length}\$'};
+  @override
   String? passes(ValidationContext c) {
     final text = '${c.value}';
     return text.length == length && _onlyDigits(text) ? null : 'digits';
@@ -1802,6 +1810,8 @@ final class DigitsBetweenRule extends Rule {
   String get name => 'digits_between';
   @override
   Map<String, Object?> get parameters => {'min': min, 'max': max};
+  @override
+  Map<String, Object?> get schemaHint => {'pattern': '^\\d{$min,$max}\$'};
   @override
   String? passes(ValidationContext c) {
     final text = '${c.value}';

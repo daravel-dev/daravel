@@ -1,0 +1,449 @@
+import 'dart:io';
+import 'dart:math';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_permission/daravel_permission.dart';
+import 'package:test/test.dart';
+
+final class User extends Model with AuthenticatableModel, HasRoles {
+  static final ModelDefinition<User> definition = ModelDefinition<User>(
+    table: 'users',
+    factory: User.new,
+    fillable: ['name'],
+  );
+
+  @override
+  ModelDefinition<User> get modelDefinition => User.definition;
+}
+
+final class CreateUsers extends Migration {
+  const CreateUsers();
+
+  @override
+  String get name => '2026_01_01_000000_create_users';
+
+  @override
+  Future<void> up(SchemaBuilder schema) => schema.create('users', (table) {
+    table.id();
+    table.string('name');
+    table.timestamps();
+  });
+
+  @override
+  Future<void> down(SchemaBuilder schema) => schema.dropIfExists('users');
+}
+
+/// What two servers share, with a switch that takes it away: every call
+/// fails while [down], but for reads, which are misses when [readsAsMiss]
+/// (as the Redis store's are).
+final class SwitchedStore implements CacheStore {
+  final MemoryStore _store = MemoryStore();
+  bool down = false;
+  bool readsAsMiss = true;
+  int reads = 0;
+  int writes = 0;
+
+  /// While true, a write fails for its caller and is kept in [late], as a
+  /// command that timed out but reaches the server afterwards.
+  bool timesOut = false;
+  final List<Future<void> Function()> late = [];
+
+  Future<T> _write<T>(Future<T> Function() run) {
+    writes++;
+    if (down) {
+      throw const SocketException('The store is down');
+    }
+    if (timesOut) {
+      late.add(run);
+      throw const SocketException('No answer in time');
+    }
+    return run();
+  }
+
+  @override
+  StateScope get scope => StateScope.cluster;
+
+  @override
+  Future<Object?> get(String key) async {
+    reads++;
+    if (down) {
+      return readsAsMiss
+          ? null
+          : throw const SocketException('The store is down');
+    }
+    return _store.get(key);
+  }
+
+  @override
+  Future<bool> add(String key, Object? value, {Duration? ttl}) =>
+      _write(() => _store.add(key, value, ttl: ttl));
+
+  @override
+  Future<int> increment(String key, [int by = 1]) =>
+      _write(() => _store.increment(key, by));
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) =>
+      _write(() => _store.put(key, value, ttl: ttl));
+
+  @override
+  Future<void> forever(String key, Object? value) =>
+      _write(() => _store.forever(key, value));
+
+  @override
+  Future<bool> forget(String key) => _write(() => _store.forget(key));
+
+  @override
+  Future<void> flush() => _write(_store.flush);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+const String versionKey = 'daravel_permission:version';
+
+/// Two servers (or two processes of one machine): two applications with one
+/// database and one cache store, each with its own coordinator. A change on
+/// one is seen by the other at its next read of the shared version,
+/// whatever became of the version meanwhile.
+void main() {
+  late Directory dir;
+
+  setUp(() => dir = Directory.systemTemp.createTempSync('daravel_perm_'));
+  tearDown(() => dir.deleteSync(recursive: true));
+
+  /// An application on the store [cacheStore], or on [shared].
+  Future<Application> server({
+    String cacheStore = 'database',
+    SwitchedStore? shared,
+    CoordinatorChannel? coordinator,
+    Map<String, String> env = const {},
+  }) async {
+    final builder = Application.configure(basePath: dir.path);
+    if (shared != null) {
+      builder.withCacheStore('shared', (_) => shared);
+    }
+    final app = builder
+        .withPermissions()
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': '${dir.path}/app.sqlite',
+          'CACHE_STORE': shared == null ? cacheStore : 'shared',
+          ...env,
+        })
+        .withMigrations(const [
+          CreateUsers(),
+          CreatePermissionTables(),
+          CreateCacheTable(),
+        ])
+        .withAuth(
+          (auth) => auth.register(
+            'token',
+            ClosureGuard<User>(
+              name: 'token',
+              resolver: (request) async {
+                final token = request.bearerToken();
+                return token == null
+                    ? null
+                    : User.definition.query().find(int.parse(token));
+              },
+            ),
+          ),
+        )
+        .withRouting(
+          apiPrefix: '',
+          api: (router) {
+            router.get('/admin', (_) => {'ok': true}).middleware(const [
+              'role:admin',
+            ]);
+          },
+        )
+        .withLogLevel(LogLevel.emergency)
+        .create();
+    if (coordinator != null) {
+      app.coordinator = coordinator;
+    }
+    await app.boot();
+    addTearDown(app.shutdown);
+    return app;
+  }
+
+  Future<void> seed(Application app) => app.run(() async {
+    await App.make<Migrator>().run();
+    await Role.create('admin');
+    await Role.create('other');
+    for (final name in ['Ana', 'Budi']) {
+      final user = await User.definition.query().create({'name': name});
+      await user.assignRole('admin');
+    }
+  });
+
+  Future<int> admin(Application app, {int id = 1}) async => (await app.handle(
+    Request.fake(
+      path: '/admin',
+      headers: {'authorization': 'Bearer $id', 'accept': 'application/json'},
+    ),
+  )).status;
+
+  Future<void> revoke(Application app, {int id = 1}) => app.run(
+    () async => (await User.definition.query().find(id))!.removeRole('admin'),
+  );
+
+  Future<Object?> version(Application app, {String? store}) =>
+      app.run(() => Cache.store(store).get<Object>(versionKey));
+
+  /// Past the interval at which the shared version is read.
+  Future<void> nextRead() =>
+      Future<void>.delayed(const Duration(milliseconds: 1100));
+
+  for (final store in ['database', 'file']) {
+    test('$store store: a change is seen by the other server although the '
+        'cache was cleared', () async {
+      final a = await server(cacheStore: store);
+      await seed(a);
+      final b = await server(cacheStore: store);
+      expect(await admin(b), 200);
+
+      final before = (await version(a))! as int;
+      // The version starts over, and other changes follow: as many as a
+      // count needs to be where it was.
+      await a.run(() => Cache.store().flush());
+      for (var i = 1; i < min(before, 10); i++) {
+        await a.run(
+          () => PermissionRegistrar.current.forgetCachedPermissions(),
+        );
+      }
+      await revoke(a);
+      expect(await admin(a), 403);
+      await nextRead();
+      expect(await admin(b), 403);
+    });
+  }
+
+  test('a version missing from the store gets a new value, one for all '
+      'servers, and what was kept is read again', () async {
+    final a = await server();
+    await seed(a);
+    final b = await server();
+    expect(await admin(a), 200);
+    expect(await admin(b), 200);
+    final before = await version(a);
+
+    // Another writer of the tables, which tells nobody: seen once the
+    // version is gone, as nothing says that the copies are current.
+    await a.run(() => DB.table('model_has_roles').delete());
+    expect(await admin(b), 200);
+    await a.run(() => Cache.store().forget(versionKey));
+    await nextRead();
+    expect(await Future.wait([admin(a), admin(b)]), [403, 403]);
+    final after = await version(a);
+    expect(after, isA<int>());
+    expect(after, isNot(before));
+
+    // Both servers settled on it: reads leave it as it is.
+    await nextRead();
+    await Future.wait([admin(a), admin(b)]);
+    expect(await version(b), after);
+  });
+
+  test('servers of an older release, which count the version up, are heard '
+      'and can go on counting', () async {
+    final a = await server();
+    await seed(a);
+    final b = await server();
+    expect(await admin(b), 200);
+
+    // The older server's change: the row, then an increment.
+    Future<int> olderRevoke(int id) => a.run(() async {
+      await DB.table('model_has_roles').where('model_id', id).delete();
+      return Cache.store().increment(versionKey);
+    });
+    final counted = await olderRevoke(1);
+    await nextRead();
+    expect(await admin(b), 403);
+    expect(await version(b), counted, reason: 'left as the older one wrote it');
+
+    // It starts from nothing after a clear: a count that small may have
+    // been used before, so it does not stay.
+    expect(await admin(b, id: 2), 200);
+    await a.run(() => Cache.store().flush());
+    expect(await olderRevoke(2), 1);
+    await nextRead();
+    expect(await admin(b, id: 2), 403);
+    expect(await version(b), greaterThan(1 << 32));
+    await a.run(() => Cache.store().increment(versionKey));
+  });
+
+  test('a value that is no number does not stop checks or changes', () async {
+    final a = await server();
+    await seed(a);
+    final b = await server();
+    await a.run(() => Cache.store().forever(versionKey, 'text'));
+    await nextRead();
+    expect(await admin(a), 200);
+    expect(await admin(b), 200);
+    expect(await version(a), isA<int>(), reason: 'replaced');
+    await revoke(a);
+    expect(await admin(a), 403);
+    await nextRead();
+    expect(await admin(b), 403);
+  });
+
+  test('a version the store held before does not come back (a store restored '
+      'from an older copy of itself)', () async {
+    final a = await server();
+    await seed(a);
+    final b = await server();
+    expect(await admin(a), 200);
+    expect(await admin(b), 200);
+    final copy = await version(a);
+    await revoke(a);
+    expect(await admin(a), 403);
+    await a.run(() => Cache.store().forever(versionKey, copy));
+    await nextRead();
+    expect(await admin(a), 403);
+    await nextRead();
+    expect(await admin(b), 403);
+  });
+
+  test('with PERMISSION_TEAMS=true too', () async {
+    const env = {'PERMISSION_TEAMS': 'true'};
+    final a = await server(env: env);
+    await a.run(() async {
+      await App.make<Migrator>().run();
+      setPermissionsTeamId(7);
+      await Role.create('admin');
+      final ana = await User.definition.query().create({'name': 'Ana'});
+      await ana.assignRole('admin');
+    });
+    final b = await server(env: env);
+    Future<bool> has(Application app) => app.run(() async {
+      setPermissionsTeamId(7);
+      return (await User.definition.query().find(1))!.hasRole('admin');
+    });
+    expect(await has(b), isTrue);
+    final count = (await version(a))! as int;
+    await a.run(() => Cache.store().flush());
+    await a.run(() async {
+      setPermissionsTeamId(7);
+      for (var i = 1; i < min(count, 10); i++) {
+        await PermissionRegistrar.current.forgetCachedPermissions();
+      }
+      await (await User.definition.query().find(1))!.removeRole('admin');
+    });
+    await nextRead();
+    expect(await has(b), isFalse);
+  });
+
+  group('while the store cannot be reached', () {
+    for (final readsAsMiss in [true, false]) {
+      final reads = readsAsMiss ? 'reads are misses' : 'reads fail';
+      test('a change is seen by the isolates of its server at once, and by '
+          'the other servers once the store is back ($reads)', () async {
+        final shared = SwitchedStore()..readsAsMiss = readsAsMiss;
+        final channel = LocalCoordinatorChannel(createStandardCoordinator());
+        final a1 = await server(shared: shared, coordinator: channel);
+        await seed(a1);
+        final a2 = await server(shared: shared, coordinator: channel);
+        final b = await server(shared: shared);
+        expect(await admin(a1), 200);
+        expect(await admin(a2), 200);
+        expect(await admin(b), 200);
+
+        shared.down = true;
+        // The change is saved, and its caller is told that not every
+        // server knows of it.
+        await expectLater(revoke(a1), throwsA(isA<SocketException>()));
+        expect(await admin(a1), 403);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(await admin(a2), 403, reason: 'told by the coordinator');
+
+        // Checks go on without the store, from the database.
+        await nextRead();
+        expect(await Future.wait([admin(a1), admin(a2), admin(b)]), [
+          403,
+          403,
+          403,
+        ]);
+        expect(await admin(b, id: 2), 200);
+
+        shared.down = false;
+        await nextRead();
+        // Announced by whichever isolate is asked first.
+        expect(await admin(a2), 403);
+        await nextRead();
+        expect(await admin(b), 403);
+
+        // Told once: nothing is written from now on.
+        expect(await admin(a1), 403);
+        final writes = shared.writes;
+        await nextRead();
+        expect(await Future.wait([admin(a1), admin(a2), admin(b)]), [
+          403,
+          403,
+          403,
+        ]);
+        expect(shared.writes, writes);
+      });
+    }
+
+    test('a write that failed and arrives late, after the change of another '
+        'server, does not hide that change', () async {
+      final shared = SwitchedStore();
+      final a = await server(shared: shared);
+      await seed(a);
+      final b = await server(shared: shared);
+      expect(await admin(a), 200);
+      // The version is a count of an older release, which b replaces.
+      final key = await a.run(() async => '${Cache.store().prefix}$versionKey');
+      await shared.forever(key, 5);
+      shared.timesOut = true;
+      expect(await admin(b), 200);
+      shared.timesOut = false;
+      expect(shared.late, hasLength(1));
+
+      await revoke(a);
+      await shared.late.single();
+      await nextRead();
+      expect(await admin(b), 403);
+    });
+
+    test('what another server changes meanwhile is seen within the interval '
+        'too, in one outage after the other', () async {
+      final shared = SwitchedStore();
+      final a = await server(shared: shared);
+      await seed(a);
+      final b = await server(shared: shared);
+      for (final id in [1, 2]) {
+        expect(await admin(b, id: id), 200);
+        shared.down = true;
+        await nextRead();
+        expect(await admin(b, id: id), 200, reason: 'checks go on');
+        await expectLater(revoke(a, id: id), throwsA(isA<SocketException>()));
+        await nextRead();
+        expect(await admin(b, id: id), 403);
+        shared.down = false;
+        await nextRead();
+        await admin(a);
+      }
+    });
+  });
+
+  test('checks read the shared version at most once a second and write '
+      'nothing', () async {
+    final shared = SwitchedStore();
+    final app = await server(shared: shared);
+    await seed(app);
+    expect(await admin(app), 200);
+    await nextRead();
+    shared
+      ..reads = 0
+      ..writes = 0;
+    final watch = Stopwatch()..start();
+    for (var i = 0; i < 50; i++) {
+      expect(await admin(app), 200);
+    }
+    expect(shared.reads, inInclusiveRange(1, 1 + watch.elapsed.inSeconds));
+    expect(shared.writes, 0);
+  });
+}

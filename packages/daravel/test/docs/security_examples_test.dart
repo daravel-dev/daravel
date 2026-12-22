@@ -304,6 +304,29 @@ Future<Object?> createCharge(String apiKey) async {
 }
 // #endregion http-client-request
 
+// #region http-client-breaker
+/// Every call to the gateway starts here, so that all share the settings.
+PendingRequest gateway() => Http.baseUrl('https://api.example.com')
+    .timeout(5.seconds)
+    .breaker(
+      service: 'payments',
+      failures: 5,
+      within: 1.minutes,
+      coolDown: 30.seconds,
+      maxConcurrent: 20,
+    );
+
+Future<Object?> chargeStatus(String id) async {
+  try {
+    final response = await gateway().get('/v1/charges/$id');
+    return response.throwIfFailed().json('status');
+  } on HttpBreakerException catch (error) {
+    // Nothing was sent. Without this catch the client gets a 503.
+    return {'status': 'unknown', 'retry_after': error.retryAfter.inSeconds};
+  }
+}
+// #endregion http-client-breaker
+
 Future<void> fakeCharges() async {
   // #region http-client-fake
   final http = Http.fake({
@@ -625,6 +648,26 @@ void main() {
     await app.run(defineFeatures);
     (await client.actingAs(ana).get('/api/v2/scores')).assertOk();
     (await client.actingAs(bob).get('/api/v2/scores')).assertStatus(400);
+  });
+
+  test('http client: breaker', () async {
+    await app.run(() async {
+      var status = 503;
+      final http = Http.fake({
+        '*': (ClientRequest request) =>
+            Http.response({'status': 'paid'}, status),
+      });
+      Clock.freeze();
+      addTearDown(Clock.restore);
+      for (var i = 0; i < 5; i++) {
+        await expectLater(chargeStatus('1'), throwsA(isA<RequestException>()));
+      }
+      expect(await chargeStatus('1'), {'status': 'unknown', 'retry_after': 30});
+      http.assertSentCount(5);
+      travel(30.seconds);
+      status = 200;
+      expect(await chargeStatus('1'), 'paid');
+    });
   });
 
   test('the HTTP client example sends and the fake records', () async {

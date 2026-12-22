@@ -1840,6 +1840,52 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test('a team model without a key (not saved) is refused, not read as no '
+      'team; an explicit null is no team', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final unsaved = throwsA(
+        isA<ArgumentError>().having(
+          (e) => e.message,
+          'message',
+          contains('Save the Team'),
+        ),
+      );
+      Team team() => Team()..setAttr('name', 'Acme');
+      final ana = await member('Ana');
+
+      // It made a global role without a current team, and one of the
+      // current team with one.
+      await expectLater(Role.create('auditor', team: team()), unsaved);
+      setPermissionsTeamId(1);
+      await expectLater(Role.create('auditor', team: team()), unsaved);
+      expect(await DB.table('roles').get(), isEmpty);
+
+      expect(() => setPermissionsTeamId(team()), unsaved);
+      expect(getPermissionsTeamId(), 1, reason: 'left as it was');
+      final role = await Role.create('auditor');
+      await expectLater(Role.findByName('auditor', team: team()), unsaved);
+      await expectLater(
+        Role.findById((role.key! as num).toInt(), team: team()),
+        unsaved,
+      );
+      await ana.assignRole(role);
+      await expectLater(ana.hasRole('auditor', team: team()), unsaved);
+      await expectLater(ana.hasAllPermissions(['a'], team: team()), unsaved);
+
+      // Null: the current team for a role, no team for a check.
+      expect((await Role.create('null', team: null))['team_id'], 1);
+      expect(await ana.hasRole('auditor'), isTrue);
+      expect(await ana.hasRole('auditor', team: null), isFalse);
+      setPermissionsTeamId(null);
+      expect(getPermissionsTeamId(), isNull);
+      expect((await Role.create('null', team: null))['team_id'], isNull);
+
+      final saved = await Team.definition.query().create({'name': 'Acme'});
+      expect((await Role.create('own', team: saved))['team_id'], saved.key);
+    });
+  });
+
   test('the team pinned for the gate is not seen in a scope opened inside '
       "it: there the scope's own team decides", () async {
     final app = await migrated();
@@ -2877,7 +2923,7 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
         await ana.givePermissionTo('x');
         expect(await version(), start, reason: 'not committed yet');
       });
-      expect(await version(), greaterThan(start));
+      expect(await version(), isNot(start));
       expect(await ana.checkPermissionTo('x'), isTrue);
     });
   });

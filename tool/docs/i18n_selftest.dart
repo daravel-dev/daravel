@@ -537,4 +537,18 @@ void _outputs(Directory guide, Directory out) {
       'Generated output missing text or carrying stamps',
     );
   }
+  // For AI agents: a page by its title on one line, and its Markdown.
+  check(
+    File('${out.path}/llms.txt')
+        .readAsStringSync()
+        .split('\n')
+        .contains('- [Example](https://daravel.dev/docs/test/example.md)'),
+    'llms.txt does not list the page',
+  );
+  check(
+    File('${out.path}/docs/test/example.md').existsSync() &&
+        !File('${out.path}/conventions.md').existsSync(),
+    'The page is not published as Markdown, or conventions that do not exist '
+    'are',
+  );
 }

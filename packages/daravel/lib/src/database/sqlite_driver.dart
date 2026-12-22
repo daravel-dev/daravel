@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../foundation/cancellation.dart';
 import '../foundation/exceptions.dart';
 import 'advisory_lock.dart';
 import 'column_rows.dart';
@@ -117,6 +118,7 @@ final class SqliteDriver
   /// open, at most [busyTimeout] for each: a query started outside a
   /// transaction and awaited inside it would otherwise wait for ever.
   Future<void> _waitTurn() async {
+    final token = CancellationToken.current;
     while (true) {
       final done = _activeDone;
       if (done == null || identical(Zone.current[_zoneKey], _activeToken)) {
@@ -124,6 +126,8 @@ final class SqliteDriver
       }
       try {
         await done.future.timeout(busyTimeout);
+        // Given up while it waited: its turn goes to the next.
+        token?.throwIfCancelled();
       } on TimeoutException {
         throw SqliteException(
           extendedResultCode: 5, // SQLITE_BUSY
@@ -484,8 +488,10 @@ final class SqliteDriver
     final previous = _transactionQueue;
     final release = Completer<void>();
     _transactionQueue = release.future;
+    final cancellation = CancellationToken.current;
     return previous
         .then((_) async {
+          cancellation?.throwIfCancelled();
           // SQLite calls are synchronous, so nothing else runs between this
           // point and BEGIN: queries outside the transaction see the token
           // before the transaction has written anything.

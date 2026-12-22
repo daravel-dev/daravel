@@ -48,6 +48,35 @@ void transactionTimeoutTests(DatabaseOpener open) {
       row['name']! as String,
   ];
 
+  test('what waits behind a nested call that hangs fails at the timeout, '
+      'not when that one ends', () async {
+    final hung = Completer<void>();
+    late Future<void> query;
+    late Future<void> nested;
+    await expectLater(
+      db.transaction(() async {
+        final open = db.transaction(() => hung.future)..ignore();
+        query = db.table('tt_items').insert({'name': 'query'})..ignore();
+        // Until it waits, behind the hanging call and nothing else.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        nested = db.transaction(
+          () => db.table('tt_items').insert({'name': 'nested'}),
+        )..ignore();
+        await open;
+      }, timeout: timeout),
+      throwsA(isA<TransactionTimeoutException>()),
+    );
+    const soon = Duration(seconds: 2);
+    for (final waiting in [query, nested]) {
+      await expectLater(
+        waiting.timeout(soon),
+        throwsA(isA<TransactionTimeoutException>()),
+      );
+    }
+    hung.complete();
+    expect(await names(), isEmpty);
+  });
+
   test('a body past the timeout rolls back and throws', () async {
     final late = Completer<Object>();
     await expectLater(

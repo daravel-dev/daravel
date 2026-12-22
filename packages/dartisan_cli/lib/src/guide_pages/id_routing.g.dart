@@ -175,7 +175,16 @@ butuh akses internet; JSON-nya tidak.
 `rulesToJsonSchema(rules)` adalah konversi yang dipakai untuk schema
 request: key bertitik menjadi bersarang, `*` menjadi item array, `nullable`
 menambahkan `null`, dan `min`/`max`/`between`/`size` dipetakan ke batas
-yang sesuai dengan tipenya.
+yang sesuai dengan tipenya. Bila `address.city` wajib, `address` juga wajib:
+tanpanya, server menjawab 422. Di bawah `*` hanya elemen yang dikirim yang
+diperiksa, jadi `items.*.id` tidak membuat `items` wajib.
+`required|nullable` tidak membolehkan null, karena server menolaknya.
+
+Field yang hanya dibutuhkan sebagian request bersifat opsional di schema, dan
+`description`-nya menyebutkan syaratnya: `required_if:kind,company`
+menghasilkan "Required when `kind` is `company`.", sedangkan
+`exclude_unless:kind,company|required` menghasilkan "Ignored unless `kind` is
+`company`. Required otherwise."
 
 ## Membaca input
 
@@ -441,17 +450,25 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | Request | Jawaban |
 | :-- | :-- |
 | tanpa key | berjalan seperti tanpa opsi ini; `400` dengan `.idempotent(required: true)` |
-| key yang bentuknya salah: bukan 1 sampai 255 karakter ASCII yang terlihat, atau berisi koma, backslash, atau tanda kutip (tanda kutip pembungkus dari draft boleh ada, boleh tidak) | `400` |
+| key yang bentuknya salah: bukan 1 sampai 255 karakter ASCII yang terlihat, atau berisi koma, backslash, atau tanda kutip (tanda kutip pembungkus dari draft boleh ada, boleh tidak); atau header yang dikirim dua kali | `400` |
 | key yang sama saat request pertama masih berjalan | `409` dengan `Retry-After` |
 | key yang sama dengan path, query, atau body lain | `422` |
 | key yang sama setelah jawaban di bawah 400 | jawaban itu |
-| key yang sama setelah 4xx atau 5xx | dijalankan lagi |
+| key yang sama setelah handler menjawab 4xx atau 5xx | dijalankan lagi |
+| key yang sama setelah handler menjawab di bawah 400, lalu sesuatu sesudahnya gagal (middleware, penyimpanan session, timeout route) | jawaban dari handler |
 | cache store tidak bisa dihubungi, atau terlalu lambat untuk menjaga key tetap terkunci | `503` dengan `Retry-After`; handler tidak dijalankan |
 
 **Siapa yang meminta.** Sebuah jawaban milik satu route, method, host, dan user,
 jadi key yang kebetulan sama atau ditebak oleh user lain tidak pernah
-menampilkannya. Tamu dibedakan dengan alamat kliennya, seperti pada
-`throttle`. Ponsel yang pindah dari Wi-Fi ke jaringan seluler berganti
+menampilkannya. User-nya adalah user dari guard yang diloloskan `auth` (tanpa
+`auth`, dari guard default), dan user 7 di dua guard adalah dua user:
+pengulangan yang masuk lewat guard lain dijalankan lagi. Handler yang
+bertanya sendiri ke sebuah guard (`request.user(guard: 'admins')`) harus
+memasang `auth:admins` di route-nya. Tanpa itu, jawabannya menjadi milik user dari
+guard default, atau milik tamu.
+Tamu dibedakan dengan alamat kliennya, seperti pada
+`throttle`; di belakang proxy yang tidak ada di `TRUSTED_PROXIES`, semua tamu
+beralamat sama. Ponsel yang pindah dari Wi-Fi ke jaringan seluler berganti
 alamat, dan pengulangannya dijalankan lagi: taruh route yang pengulangannya
 penting di balik `auth`.
 
@@ -467,11 +484,29 @@ router
     .idempotent(scope: (request) => request.header('X-Tenant'));
 ```
 
+Middleware yang mengenali tenant juga bisa mengatakannya sekali untuk semua
+route:
+
+```dart
+IdempotentMiddleware.tellApart(request, 'tenant', tenant.id);
+```
+
+Team aktif dari [permission](permissions.md#teams) sudah dibedakan tanpa
+keduanya, asalkan ditetapkan di middleware: di form request dan handler sudah
+terlambat.
+
 **Di mana ia berjalan.** Setelah semua middleware lain di route itu, di mana
 pun Anda menulis `.idempotent()`: user yang sudah tidak berhak mendapat `401`
 atau `403`, bukan jawaban yang tersimpan. Ia berjalan sebelum validasi yang
 dideklarasikan, karena bisa jadi request pertamalah yang membuat
-pengulangannya tidak valid (rule `unique` pada nomor pesanan).
+pengulangannya tidak valid (rule `unique` pada nomor pesanan). Dari form
+request yang dideklarasikan dengan `.validates()`, hanya `authorize()` yang
+ditanya lagi sebelum pengulangan mendapat jawaban tersimpan, dan jawaban
+"tidak" menghasilkan `403`: pakailah untuk menentukan siapa yang berhak, bukan
+apakah hal itu sudah pernah dilakukan. Pemeriksaan di dalam handler
+(`Gate.authorize`, atau form request yang Anda jalankan sendiri) tidak
+ditanya, karena handler tidak berjalan: taruh hak yang bisa dicabut di
+middleware seperti `can:`, atau di `authorize()`.
 [Model binding](#route-model-binding) berjalan lebih awal: bila handler
 menghapus model yang di-bind route, seperti pada `DELETE /orders/{order}`,
 pengulangannya mendapat `404` dari binding, bukan jawaban yang tersimpan.
@@ -479,13 +514,26 @@ Handler tidak berjalan dua kali, jadi client boleh menganggap `404` itu
 sebagai sudah selesai. Bila pengulangan harus mendapat jawaban yang sama
 dengan request pertama, cari modelnya di dalam handler, jangan lewat binding.
 
+**Bukan untuk login.** Jawaban tersimpan tidak bisa memuat session:
+pengulangan `POST /login` akan berkata "berhasil masuk" tanpa cookie yang
+membuatnya benar, dan selama 24 jam key itu tidak bisa dipakai untuk login.
+Jangan pasang `.idempotent()` di route yang hasilnya adalah session: login,
+logout, langkah two-factor. Mengulang ketiganya sudah aman tanpa opsi ini.
+Package session mencatat peringatan saat pertama kali handler route seperti
+itu melakukan login atau logout, atau memberi session id baru, di bawah sebuah
+key. Jawabannya tetap disimpan, karena checkout yang sekaligus login tidak
+boleh berjalan dua kali. Nilai lain yang ditaruh handler di session, termasuk
+flash, juga tidak ditaruh lagi oleh pengulangan.
+
 **Yang tidak disimpan.** 4xx dan 5xx tidak disimpan, agar request yang sudah
 diperbaiki atau dikirim belakangan bisa berhasil. Apa pun yang sudah ditulis
 handler sebelum jawaban seperti itu akan ditulis lagi oleh request
 berikutnya: menulislah di dalam transaksi. `Set-Cookie`, header milik
 koneksi, stream, dan body di atas 256 KiB juga tidak disimpan. Pengulangan
 request yang jawabannya berupa stream atau terlalu besar mendapat `409`
-tanpa `Retry-After` dan tidak dijalankan.
+tanpa `Retry-After` dan tidak dijalankan. Pengulangan membawa cookie yang
+dipasang middleware session untuk pengirimnya, tetapi halaman di dalam
+jawaban tersimpan masih memuat token CSRF dari jawaban pertama.
 
 **Store-nya.** Jawaban disimpan selama 24 jam (`ttl:`) di `CACHE_STORE`, atau
 di store yang Anda sebut dengan `store:`. Isinya adalah jawaban handler, jadi
@@ -514,6 +562,15 @@ memberi peringatan untuk dua yang terakhir. Server memberi peringatan untuk
 store yang tidak dibagi antar-isolate, dan menolak menyala dengan store yang
 tidak dibagi antarproses bila `APP_PROCESSES` di atas 1 atau `APP_CLUSTERED`
 aktif. `cache:clear` juga menghapus jawaban-jawaban ini.
+
+**Key memakan tempat.** Key dibuat oleh client, dan setiap key baru menyimpan
+satu jawaban sampai 256 KiB (sekitar 350 KiB dalam bentuk tersimpan) selama
+`ttl:` penuh. Framework tidak memasang batas sendiri, juga untuk tamu: 1.000
+jawaban seperti itu memakan sekitar 370 MiB di store `process`, dan client
+yang memenuhinya menggusur jawaban milik orang lain. Pasang `throttle` di
+route yang boleh dipanggil tamu. Ia berjalan lebih dulu, jadi yang ditolaknya
+tidak menyimpan apa pun. Di production, `dartisan doctor` menyebutkan route
+yang tidak punya `throttle` maupun `auth`.
 
 **Bila store-nya gagal.** Catatan yang tidak bisa dibaca menghasilkan `503`,
 bukan eksekusi kedua, termasuk saat hanya data di Redis yang tidak terjangkau
@@ -545,6 +602,15 @@ unique index. Handler yang lambat bukan masalah: lock-nya diperpanjang selama
 ia berjalan. Buka transaksi di dalam handler, bukan di middleware yang
 membungkusnya: dengan store `database`, lock-nya akan ikut transaksi itu dan
 tidak terlihat oleh yang lain sampai commit.
+
+**Kapan ia dianggap request lain.** Yang dibandingkan adalah path, query,
+media type, dan body (untuk form dengan file: field-nya serta nama, tipe, dan
+isi tiap file). [Signed URL](#signed-url) yang dibuat ulang punya tanda tangan
+lain dan menghasilkan `422`; kirim lagi URL yang pertama, dan bila URL itu
+sudah kedaluwarsa, pengulangannya mendapat `403` dari `signed`. Header lain
+tidak dibandingkan: pengulangan dengan `Accept` atau `If-Match` yang berbeda
+tetap mendapat jawaban tersimpan. `GET`, `HEAD`, dan `OPTIONS` di route yang
+sama mengabaikan key.
 
 **Body-nya.** Request yang membawa key dibandingkan dengan request pertama,
 jadi body-nya dibaca sebelum handler berjalan. Body apa pun selain form
