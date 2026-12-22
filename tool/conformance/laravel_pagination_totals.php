@@ -92,6 +92,9 @@ $cases = [
     '["sum-having-limited",[["selectRaw","kind, sum(n) as total"],["groupBy",["kind"]],["havingRaw","sum(n) > ?",[5]],["orderBy","kind"],["limit",1]],["sum","total"]]',
     '["sum-having-unselected",[["selectRaw","kind, count(*) as items"],["groupBy",["kind"]],["havingRaw","sum(n) > ?",[5]]],["sum","items.n"]]',
 
+    '["sum-having-join",[["join","parts","parts.item_id","=","items.id"],["groupBy",["items.id","parts.id"]],["havingRaw","count(*) > ?",[0]]],["sum","item_id"]]',
+    '["count-having-join",[["join","parts","parts.item_id","=","items.id"],["groupBy",["items.id","parts.id"]],["havingRaw","count(*) > ?",[0]]],["count"]]',
+
     // The aggregates of a distinct query.
     '["count-distinct",[["select",["kind"]],["distinct"]],["count"]]',
     '["count-distinct-column",[["distinct"]],["count","kind"]]',

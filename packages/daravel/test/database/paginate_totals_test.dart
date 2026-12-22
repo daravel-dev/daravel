@@ -168,13 +168,21 @@ void paginationTotalTests(DatabaseOpener open) {
     test('a grouped query over a join, without a selection', () async {
       // `id` is a column of both tables: MySQL refuses the two in a
       // subquery.
-      final page = await items()
-          .join('total_parts', 'total_parts.item_id', '=', 'total_items.id')
-          .groupBy(['total_items.id', 'total_parts.id'])
-          .orderBy('total_items.id')
-          .paginate(perPage: 3);
-      expect(page.total, 4);
-      expect(page.items, hasLength(3));
+      for (final (query, name) in [
+        (db.table('total_items'), 'total_items'),
+        (db.table('total_items as i'), 'i'),
+        (db.table('total_items AS i'), 'i'),
+        (db.table('x').from('total_items', alias: 'i'), 'i'),
+      ]) {
+        query
+            .join('total_parts', 'total_parts.item_id', '=', '$name.id')
+            .groupBy(['$name.id', 'total_parts.id'])
+            .orderBy('$name.id');
+        final page = await query.paginate(perPage: 3);
+        expect(page.total, 4);
+        expect(page.items, hasLength(3));
+        expect(await query.havingRaw('count(*) > ?', [0]).count(), 4);
+      }
     });
 
     test('a selection with two columns of one name, except where the '
@@ -256,10 +264,15 @@ void paginationTotalTests(DatabaseOpener open) {
       expect(await query.pluck('kind'), ['b']);
     });
 
-    test('a derived table', () async {
-      final grouped = items().select(['kind']).groupBy(['kind']);
-      final query = db.table('x').fromSub(grouped, 'g').orderBy('kind');
-      await expectPages(query, 'kind', ['a', 'b', 'c']);
+    test('the groups of a derived table, joined', () async {
+      final query = db
+          .table('x')
+          .fromSub(items().select(['id', 'kind']), 'i')
+          .join('total_parts', 'total_parts.item_id', '=', 'i.id')
+          .select(['i.kind'])
+          .groupBy(['i.kind'])
+          .orderBy('i.kind');
+      await expectPages(query, 'kind', ['a', 'b'], perPage: 1);
     });
 
     test('paginateJson() of a grouped and of a distinct query', () async {
@@ -374,6 +387,16 @@ void paginationTotalTests(DatabaseOpener open) {
       expect(await kept().orderByRaw('sum(n)').limit(1).sum('total'), 6);
       expect(await kept().where('n', '>', 1000).count(), 0);
       expect(await kept().where('n', '>', 1000).sum('total'), 0);
+    });
+
+    test('with HAVING may read a column of a joined table', () async {
+      final query = items()
+          .join('total_parts', 'total_parts.item_id', '=', 'total_items.id')
+          .groupBy(['total_items.id', 'total_parts.id'])
+          .havingRaw('count(*) > ?', [0]);
+      expect(await query.sum('item_id'), 8);
+      expect(await query.max('item_id'), 4);
+      expect(await query.count('item_id'), 4);
     });
 
     test('count() of a distinct query is its number of rows', () async {

@@ -2116,7 +2116,7 @@ time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
 `time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
-<!-- sha256:7eddd80efc54 -->
+<!-- sha256:27da33e1f03f -->
 
 `paginate()`, `simplePaginate()`, dan `cursorPaginate()` membaca halaman
 (atau cursor) dan path absolut dari request saat ini, seperti Laravel, dan
@@ -2143,7 +2143,8 @@ Totalnya adalah jumlah baris yang dihasilkan query di semua halaman. Untuk
 untuk `distinct` atau union baris yang tersisa: semuanya dihitung sebagai
 `SELECT COUNT(*) FROM (<query-nya>)`. MySQL dan MariaDB menolak subquery
 seperti itu bila memilih dua kolom dengan nama yang sama (`posts.id` dan
-`users.id`): beri alias pada salah satunya. SQL mentah yang mengubah jumlah
+`users.id`, atau `*` pada join): pilih kolomnya satu per satu, dengan alias
+untuk salah satunya. SQL mentah yang mengubah jumlah
 baris tidak terdeteksi, jadi tulis `distinct()`, bukan
 `selectRaw('DISTINCT kind')`. Dengan `lockForUpdate()` atau `sharedLock()`,
 PostgreSQL hanya mengunci baris di halaman itu; MySQL dan MariaDB mengunci

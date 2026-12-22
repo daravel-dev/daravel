@@ -2008,7 +2008,8 @@ The total is the number of rows the query returns over all pages. For
 `distinct` or a union the rows that are left: these are counted as
 `SELECT COUNT(*) FROM (<the query>)`. MySQL and MariaDB refuse such a
 subquery when it selects two columns of one name (`posts.id` and
-`users.id`): give one an alias. Raw SQL that changes the number of rows is
+`users.id`, or `*` over a join): select the columns, with an alias for one
+of the two. Raw SQL that changes the number of rows is
 not seen, so write `distinct()`, not `selectRaw('DISTINCT kind')`. With
 `lockForUpdate()` or `sharedLock()` PostgreSQL locks the rows of the page
 only; MySQL and MariaDB lock every row they count, as in Laravel.

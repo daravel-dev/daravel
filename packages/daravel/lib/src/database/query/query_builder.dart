@@ -1447,20 +1447,27 @@ final class QueryBuilder {
     ..limit = null
     ..offset = null;
 
+  static final RegExp _asAlias = RegExp(r'\s+as\s+', caseSensitive: false);
+
   /// [aggregate] over the rows that [rows] returns, as a subquery.
   static QueryAst _over(QueryAst rows, AggregateClause aggregate) {
-    if (rows.columns.isEmpty &&
-        rows.joins.isNotEmpty &&
-        rows.unions.isEmpty &&
-        !rows.distinct) {
+    final column = aggregate.column;
+    if (rows.columns.isEmpty && rows.unions.isEmpty) {
       // `*` would select the joined tables' columns too, and MySQL refuses
-      // a subquery with two columns of one name (Laravel's
-      // `runPaginationCountQuery`).
-      rows.columns.add('${rows.tableAlias ?? rows.table}.*');
+      // a subquery with two columns of one name. As in Laravel, an
+      // aggregate of a column selects that one, and the count of a page
+      // (here `count()` too) the columns of the query's own table.
+      if (column is String && column != '*') {
+        rows.columns.add(column);
+      } else if (rows.joins.isNotEmpty && !rows.distinct) {
+        // The alias may be in the table's name: `posts as p`.
+        final name = rows.tableAlias ?? rows.table.split(_asAlias).last.trim();
+        rows.columns.add('$name.*');
+      }
     }
     return QueryAst('aggregate_table')
       ..fromSubQuery = rows
-      ..distinct = rows.distinct && aggregate.column != '*'
+      ..distinct = rows.distinct && column != '*'
       ..aggregate = aggregate;
   }
 
