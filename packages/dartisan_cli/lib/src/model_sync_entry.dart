@@ -10,6 +10,7 @@ import 'dart:io';
 
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import 'project_commands.dart';
@@ -70,6 +71,21 @@ String modelSyncEntrySource({required bool registry, required bool mysql}) {
   return lines.join('\n');
 }
 
+/// Writes the program into the project at [root] and returns its path.
+@internal
+String writeModelSyncEntry(String root) {
+  final drivers = projectDrivers(root);
+  return (File(p.join(root, modelSyncEntryPath))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          modelSyncEntrySource(
+            registry: drivers.registry,
+            mysql: drivers.mysql,
+          ),
+        ))
+      .path;
+}
+
 /// Writes the program into the project at [root] and runs it with [args]
 /// (the arguments of `model:sync`), the output going to this terminal.
 /// `dart run` resolves `daravel` and `dartisan_cli` through the project's
@@ -83,14 +99,9 @@ Future<int> spawnModelSync(String root, List<String> args) async {
       'explicitly.',
     );
   }
-  final entry = File(p.join(root, modelSyncEntryPath))
-    ..createSync(recursive: true)
-    ..writeAsStringSync(
-      modelSyncEntrySource(registry: drivers.registry, mysql: drivers.mysql),
-    );
   final process = await Process.start(
     dartExecutable(),
-    ['run', entry.path, ...args],
+    ['run', writeModelSyncEntry(root), ...args],
     workingDirectory: root,
     mode: ProcessStartMode.inheritStdio,
   );

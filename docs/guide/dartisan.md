@@ -26,12 +26,86 @@ options.
 | `adopt <laravel-path> [--check]` | Shares the database and keys of a Laravel app, see [Migrating from Laravel](migrating-from-laravel.md) |
 | `down [--secret] [--retry]`, `up` | Maintenance mode, see [Deployment](deployment.md#maintenance-mode) |
 | `stub:publish` | Copies the generator templates into `stubs/` |
+| `check [--fix] [--json] [--no-tests]` | Everything a change must pass, see [below](#checking-a-change) |
 | `lint [--json] [--enable=rule] [--disable=rule] [--fix [--dry-run] [--force]]` | `daravel_lints` rules and registry checks; opt-in rules from `diagnostics:` in `analysis_options.yaml`. `--fix` applies the fixes the rules offer (the editor quick fixes), formats the files it changed, and undoes a file the fix broke; `--dry-run` prints the changes; it refuses files with uncommitted changes, or a project outside git, without `--force` |
 | `security:audit [--target] [--format=terminal\|json\|sarif] [--output] [--severity] [--only] [--json-path]` | Black-box audit of a running server for deployment mistakes, see [Security](security.md#auditing-a-running-server) |
 | `mcp:serve [--allow-write]`, `mcp:install` | Project context for AI coding agents over MCP, see [below](#ai-coding-agents-mcp) |
 | `upgrade [--check] [--to] [--no-global] [--no-get]`, `self-update` | Move the project and the global CLI to a release, see [below](#upgrading) |
 | `pub:list [--json]`, `pub:search <term> [--online]`, `pub:add <package...> [--yes] [--no-get]` | Find and install first-party packages, see [below](#packages) |
 | `--version` (`-V`) | The version of the CLI or, in a project, of its framework |
+
+### Checking a change
+
+`dartisan check` runs what a change must pass, in this order, and exits 0
+only when every step does:
+
+| Step | What it runs |
+| :-- | :-- |
+| `request:sync`, `model:sync` | The typed input of form requests and the typed members of models are up to date (`--check` of each command) |
+| `lint` | The rules and registry checks of `dartisan lint` |
+| `format`, `analyze` | `dart format` (nothing is written) and `dart analyze --fatal-infos` |
+| `names:sync` | `lib/app/names.dart` is up to date |
+| `test` | `dart test`; `--no-tests` leaves it out |
+
+```text
+request:sync  passed   0.3s
+model:sync    passed   6.1s
+lint          passed   0.2s
+format        failed   0.1s
+  lib/app/http/controllers/post_controller.dart: not formatted
+  Fix: dart format .
+analyze       passed   3.0s
+names:sync    skipped  no lib/app/names.dart (dartisan names:sync writes it from the routes)
+test          passed   9.4s
+
+Check failed: format.
+```
+
+A step that does not apply is skipped, with the reason: a project without
+form requests, a database without the tables of the models (run
+`dartisan migrate` first), or code that does not compile, which
+`analyze` reports and which would stop `names:sync` and the tests. A
+skipped step does not fail the check. `names:sync` compares with the routes
+of this machine's environment, so run the check with the same `APP_ENV`
+everywhere.
+
+`--fix` runs the safe fixer of a step that failed and checks it again: the
+three sync commands, `lint --fix` (only files without uncommitted changes)
+and `dart format`. `dart fix` edits code you wrote, so it is named in the
+finding and not run.
+
+`--json` prints one document for scripts and AI agents:
+
+```json
+{
+  "passed": false,
+  "durationMs": 19100,
+  "steps": [
+    {
+      "step": "format",
+      "status": "failed",
+      "durationMs": 143,
+      "findings": [
+        {
+          "file": "lib/app/http/controllers/post_controller.dart",
+          "line": null,
+          "message": "not formatted",
+          "fix": "dart format ."
+        }
+      ]
+    }
+  ]
+}
+```
+
+`status` is `passed`, `failed` or `skipped`. A step also has `note` when
+there is more to say (why it was skipped, for one) and `"fixed": true` when
+`--fix` repaired it. `fix` is null when no command repairs the finding.
+
+The global `dartisan` runs the check without compiling the application, so
+code that does not compile is a finding with its file and line. The CI file
+of a new project runs `dart run bin/dartisan.dart check` after
+`cp .env.example .env` and `migrate`.
 
 ### Packages
 
@@ -189,8 +263,8 @@ command line (global flags, `--` and aliases included):
   `migrate:status`, `schedule:list`, `queue:failed`, `security:audit`,
   every `make:*`, `model:sync`, `request:sync`, `names:sync`,
   `openapi:generate`, `stub:publish`, `lint`, and `migrate` (without `--seed` when `APP_ENV=production`);
-- outside production: `test` (the tests use the database their setup
-  picks), `migrate:fresh`, `migrate:reset`, `migrate:rollback`, `db:seed`,
+- outside production: `test` and `check` (the tests use the database their
+  setup picks), `migrate:fresh`, `migrate:reset`, `migrate:rollback`, `db:seed`,
   `cache:clear`, `storage:link`, `queue:retry`, `queue:forget`.
 
 Options that would take an offered command outside the project are

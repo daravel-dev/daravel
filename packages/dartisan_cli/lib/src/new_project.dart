@@ -612,6 +612,7 @@ A [Daravel](https://github.com/daravel-dev/daravel) application.
 ```bash
 dartisan migrate --seed
 dartisan serve --watch           # hot reload, http://127.0.0.1:8000
+dartisan check                   # all a change must pass; --fix repairs what it can
 dartisan test                    # = dart test
 dartisan test --conformance      # Laravel wire-format contract
 dartisan build --docker          # native bundle + Dockerfile
@@ -1625,9 +1626,14 @@ jobs:
         with:
           path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
           key: sqlite3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
-      - run: dart format --output=none --set-exit-if-changed .
-      - run: dart analyze --fatal-infos
-      - run: dart test
+      # The environment and the database of a development machine:
+      # model:sync compares the models with the migrated tables, and
+      # names:sync the names with the routes of that environment.
+      - run: cp .env.example .env
+      - run: dart run bin/dartisan.dart migrate
+      # Generated code, lints, format, analysis and tests: what
+      # `dartisan check` runs on your machine.
+      - run: dart run bin/dartisan.dart check
       - name: Laravel conformance
         run: dart run bin/dartisan.dart test --conformance
       - name: Native bundle

@@ -25,6 +25,9 @@ ctor CacheClearCommand.new generative
 ctor CacheClearCommand.new(0) required Application Function()
 ctor CachePruneExpiredCommand.new generative
 ctor CachePruneExpiredCommand.new(0) required Application Function()
+ctor CheckCommand.new generative
+ctor CheckCommand.new(createApp:) optional Application Function()?
+ctor CheckCommand.new(dart:) optional Future<ProcessResult> Function(List<String>, String)?
 ctor ClientFlutterCommand.new generative
 ctor ClientFlutterCommand.new(0) required Application Function()
 ctor ClientWatcher.new generative
@@ -405,6 +408,7 @@ lib dartisan_cli.dart AuditSeverity
 lib dartisan_cli.dart BuildCommand
 lib dartisan_cli.dart CacheClearCommand
 lib dartisan_cli.dart CachePruneExpiredCommand
+lib dartisan_cli.dart CheckCommand
 lib dartisan_cli.dart CheckStatus
 lib dartisan_cli.dart ClientFlutterCommand
 lib dartisan_cli.dart ClientWatcher
@@ -796,6 +800,11 @@ member CacheClearCommand.run method -> Future<int>
 member CachePruneExpiredCommand.description getter -> String
 member CachePruneExpiredCommand.name getter -> String
 member CachePruneExpiredCommand.run method -> Future<int>
+member CheckCommand.createApp field final Application Function()?
+member CheckCommand.dart field final Future<ProcessResult> Function(List<String>, String)?
+member CheckCommand.description getter -> String
+member CheckCommand.name getter -> String
+member CheckCommand.run method -> Future<int>
 member CheckStatus.error value
 member CheckStatus.notice value
 member CheckStatus.ok value
@@ -2180,6 +2189,7 @@ type AuditSeverity enum
 type BuildCommand final class extends Command<int>
 type CacheClearCommand final class extends DaravelCommand
 type CachePruneExpiredCommand final class extends DaravelCommand
+type CheckCommand final class extends Command<int>
 type CheckStatus enum
 type ClientFlutterCommand final class extends DaravelCommand
 type ClientWatcher final class

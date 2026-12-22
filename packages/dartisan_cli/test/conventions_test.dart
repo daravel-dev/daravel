@@ -21,7 +21,7 @@ void main() {
       ).allMatches(daravelConventions))
         match[1]!,
     };
-    expect(named, containsAll(['make:model', 'model:sync', 'lint', 'test']));
+    expect(named, containsAll(['make:model', 'model:sync', 'check']));
     expect(named.difference(runner.commands.keys.toSet()), isEmpty);
   });
 

@@ -47,7 +47,9 @@
   as a 500 in production ([Validation](validation.md#typed-input)).
   `make:request` writes one such test.
 
-Run the suite with `dartisan test` (`--coverage` writes `coverage/`).
+Run the suite with `dartisan test` (`--coverage` writes `coverage/`), or
+with everything else a change must pass, format and analysis included,
+through [`dartisan check`](dartisan.md#checking-a-change).
 
 ### A test application
 

@@ -1,0 +1,591 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:args/command_runner.dart';
+import 'package:daravel/daravel.dart';
+import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+/// `dartisan check`: its steps in order, what each finds, what it skips and
+/// why, and the exit code. `dart` itself is a stand-in here ([_Dart]); the
+/// lint, request:sync and names:sync steps are the commands' own code.
+void main() {
+  late Directory root;
+  late _Dart dart;
+
+  File file(String path) => File(p.join(root.path, path));
+  void write(String path, String content) => file(path)
+    ..createSync(recursive: true)
+    ..writeAsStringSync(content);
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('dartisan_check');
+    write('pubspec.yaml', 'name: demo\n');
+    Directory(p.join(root.path, 'bootstrap')).createSync();
+    dart = _Dart();
+  });
+  tearDown(() => root.deleteSync(recursive: true));
+
+  Future<(int, String)> check(
+    List<String> args, {
+    void Function(Router router)? routes,
+  }) async {
+    // ignore: close_sinks (stdout of the zone, never opened)
+    final out = _Capture();
+    final runner = CommandRunner<int>('dartisan', 'test')
+      ..addCommand(
+        CheckCommand(
+          createApp: () =>
+              Application.configure(basePath: root.path)
+                  .withEnv(const {'APP_ENV': 'testing'})
+                  .withRouting(api: routes ?? (_) {})
+                  .create(),
+          dart: dart.run,
+        ),
+      );
+    final code = await IOOverrides.runZoned(
+      () => runner.run(['check', ...args]),
+      getCurrentDirectory: () => root,
+      stdout: () => out,
+      stderr: () => out,
+    );
+    return (code!, out.buffer.toString());
+  }
+
+  Future<(int, Map<String, Map<String, Object?>>)> checkJson([
+    List<String> args = const [],
+    void Function(Router router)? routes,
+  ]) async {
+    final (code, output) = await check(['--json', ...args], routes: routes);
+    final document = jsonDecode(output) as Map<String, Object?>;
+    expect(document['passed'], code == 0);
+    return (
+      code,
+      {
+        for (final step
+            in (document['steps']! as List).cast<Map<String, Object?>>())
+          step['step']! as String: step,
+      },
+    );
+  }
+
+  List<Map<String, Object?>> findings(Map<String, Object?>? step) =>
+      (step!['findings']! as List).cast<Map<String, Object?>>();
+
+  test(
+    'a project without the parts names each step it skips, and passes',
+    () async {
+      final (code, steps) = await checkJson();
+      expect(code, 0);
+      expect(steps.keys, [
+        'request:sync',
+        'model:sync',
+        'lint',
+        'format',
+        'analyze',
+        'names:sync',
+        'test',
+      ]);
+      expect(
+        {for (final s in steps.entries) s.key: s.value['status']},
+        {
+          'request:sync': 'skipped',
+          'model:sync': 'skipped',
+          'lint': 'passed',
+          'format': 'passed',
+          'analyze': 'passed',
+          'names:sync': 'skipped',
+          'test': 'skipped',
+        },
+      );
+      expect(steps['request:sync']!['note'], 'no form requests');
+      expect(steps['model:sync']!['note'], 'no models');
+      expect(steps['names:sync']!['note'], startsWith('no lib/app/names.dart'));
+      expect(steps['test']!['note'], 'no test directory');
+      for (final step in steps.values) {
+        expect(step['durationMs'], isA<int>());
+        expect(step['findings'], isEmpty);
+      }
+    },
+  );
+
+  test('passing steps are one line each, without their output', () async {
+    write('test/a_test.dart', '');
+    dart.on('test', output: 'noise of the tests');
+    final (code, output) = await check([]);
+    expect(code, 0);
+    expect(output, isNot(contains('noise')));
+    expect(output, matches(RegExp(r'^format +passed +\d', multiLine: true)));
+    expect(
+      output,
+      matches(RegExp(r'^model:sync +skipped +no models$', multiLine: true)),
+    );
+    expect(output.trimRight(), endsWith('Check passed.'));
+  });
+
+  test('format: each file, and the command that formats', () async {
+    dart.on(
+      'format',
+      code: 1,
+      output: 'Changed lib/a.dart\nChanged bin/b.dart\nFormatted 2 files.\n',
+    );
+    final (code, steps) = await checkJson();
+    expect(code, 1);
+    expect(steps['format']!['status'], 'failed');
+    expect(findings(steps['format']), [
+      {
+        'file': 'lib/a.dart',
+        'line': null,
+        'message': 'not formatted',
+        'fix': 'dart format .',
+      },
+      {
+        'file': 'bin/b.dart',
+        'line': null,
+        'message': 'not formatted',
+        'fix': 'dart format .',
+      },
+    ]);
+    expect(dart.calls.first, [
+      'format',
+      '--output=none',
+      '--set-exit-if-changed',
+      '.',
+    ]);
+  });
+
+  test(
+    'analyze: file, line and message, and dart fix where it has one',
+    () async {
+      dart
+        ..on(
+          'analyze',
+          code: 2,
+          output: jsonEncode({
+            'version': 1,
+            'diagnostics': [
+              _diagnostic(root, 'lib/a.dart', 3, 'unused_import', 'WARNING'),
+              _diagnostic(root, 'lib/a.dart', 9, 'no_fix_for_it', 'INFO'),
+            ],
+          }),
+        )
+        ..on(
+          'fix',
+          output:
+              'Computing fixes in demo (dry run)...\n\n1 proposed fix in 1 '
+              'file.\n\nlib/a.dart\n  unused_import - 1 fix\n',
+        );
+      write('test/a_test.dart', '');
+      final (code, steps) = await checkJson();
+      expect(code, 1);
+      expect(findings(steps['analyze']), [
+        {
+          'file': 'lib/a.dart',
+          'line': 3,
+          'message': 'About unused_import. (unused_import)',
+          'fix': 'dart fix --apply --code=unused_import',
+        },
+        {
+          'file': 'lib/a.dart',
+          'line': 9,
+          'message': 'About no_fix_for_it. (no_fix_for_it)',
+          'fix': null,
+        },
+      ]);
+      // Warnings still compile, so the tests ran.
+      expect(steps['test']!['status'], 'passed');
+    },
+  );
+
+  test('a compile error skips what needs the code to compile', () async {
+    dart.on(
+      'analyze',
+      code: 3,
+      output: jsonEncode({
+        'version': 1,
+        'diagnostics': [
+          _diagnostic(root, 'lib/a.dart', 1, 'undefined_method', 'ERROR'),
+        ],
+      }),
+    );
+    write('test/a_test.dart', '');
+    write('lib/app/names.dart', '');
+    final (code, steps) = await checkJson();
+    expect(code, 1);
+    for (final step in ['names:sync', 'test']) {
+      expect(steps[step]!['status'], 'skipped');
+      expect(steps[step]!['note'], 'the code does not compile (analyze)');
+    }
+    expect(dart.calls.where((c) => c.first == 'test'), isEmpty);
+  });
+
+  test('a tool that fails without a report shows what it said', () async {
+    dart.on('analyze', code: 64, output: 'no such option', error: 'usage');
+    final (code, steps) = await checkJson();
+    expect(code, 1);
+    final finding = findings(steps['analyze']).single;
+    expect(finding['file'], isNull);
+    expect(
+      finding['message'],
+      allOf(contains('no such option'), contains('usage')),
+    );
+  });
+
+  test('lint: the rule in the message, --fix where the rule has one', () async {
+    write(
+      'analysis_options.yaml',
+      'daravel_lints:\n  diagnostics:\n    string_validation_rule: true\n',
+    );
+    write('lib/app/a.dart', '''
+import 'package:daravel/daravel.dart';
+
+Future<Object?> f(Request request) =>
+    request.validate({'email': 'required|email'});
+void g() => print('x');
+''');
+    final (code, steps) = await checkJson();
+    expect(code, 1);
+    final found = {for (final f in findings(steps['lint'])) f['line']: f};
+    expect(found[4]!['file'], 'lib/app/a.dart');
+    expect(found[4]!['message'], endsWith('(string_validation_rule)'));
+    expect(found[4]!['fix'], 'dartisan lint --fix');
+    expect(found[5]!['message'], endsWith('(no_print_in_app)'));
+    expect(found[5]!['fix'], isNull);
+  });
+
+  group('request:sync', () {
+    const request = '''
+import 'package:daravel/daravel.dart';
+
+final class StorePostRequest extends FormRequest<StorePostRequestInput> {
+  const StorePostRequest();
+
+  static const title = Field<String>('title');
+
+  @override
+  Map<String, Object> rules(Request request) => {title: 'required'};
+}
+''';
+
+    test('names the file and the command', () async {
+      write('lib/app/http/requests/store_post_request.dart', request);
+      final (code, steps) = await checkJson();
+      expect(code, 1);
+      expect(findings(steps['request:sync']), [
+        {
+          'file': 'lib/app/http/requests/store_post_request.dart',
+          'line': null,
+          'message': 'the typed input is out of date',
+          'fix': 'dartisan request:sync',
+        },
+      ]);
+      expect(
+        file('lib/app/http/requests/store_post_request.dart')
+            .readAsStringSync(),
+        request,
+      );
+    });
+
+    test('--fix writes it, says so and passes', () async {
+      write('lib/app/http/requests/store_post_request.dart', request);
+      final (code, steps) = await checkJson(['--fix']);
+      expect(code, 0);
+      expect(steps['request:sync']!['status'], 'passed');
+      expect(steps['request:sync']!['fixed'], isTrue);
+      expect(steps['format']!.containsKey('fixed'), isFalse);
+      expect(
+        file('lib/app/http/requests/store_post_request.dart')
+            .readAsStringSync(),
+        contains('extension type const StorePostRequestInput'),
+      );
+    });
+  });
+
+  group('model:sync', () {
+    setUp(
+      () => write('lib/app/models/post.dart', '''
+import 'package:daravel/daravel.dart';
+
+final class Post extends Model {
+  static final ModelDefinition<Post> definition = ModelDefinition<Post>(
+    table: 'posts',
+    factory: Post.new,
+  );
+
+  @override
+  ModelDefinition<Post> get modelDefinition => Post.definition;
+
+  // <dartisan:accessors>
+  // </dartisan:accessors>
+}
+'''),
+    );
+
+    test('a stale model by its file', () async {
+      dart.on(
+        'run',
+        code: 1,
+        output: 'Post: out of date; run dartisan model:sync.\n',
+      );
+      final (code, steps) = await checkJson();
+      expect(code, 1);
+      expect(findings(steps['model:sync']), [
+        {
+          'file': 'lib/app/models/post.dart',
+          'line': null,
+          'message': 'Post is out of date with the database schema',
+          'fix': 'dartisan model:sync',
+        },
+      ]);
+      expect(dart.calls.first.last, '--check');
+    });
+
+    test('no table at all is a skipped step, not a passed one', () async {
+      dart.on(
+        'run',
+        output:
+            'Post: table [posts] does not exist; run migrate first.\n'
+            'No models synced.\n',
+      );
+      final (code, steps) = await checkJson();
+      expect(code, 0);
+      expect(steps['model:sync']!['status'], 'skipped');
+      expect(
+        steps['model:sync']!['note'],
+        'the database has no table of the models; run dartisan migrate',
+      );
+    });
+
+    test('one table that is missing is said', () async {
+      dart.on(
+        'run',
+        output:
+            'Post: table [posts] does not exist; run migrate first.\n'
+            'User: up to date.\n',
+      );
+      final (code, steps) = await checkJson();
+      expect(code, 0);
+      expect(steps['model:sync']!['status'], 'passed');
+      expect(
+        steps['model:sync']!['note'],
+        'not compared, no table (run dartisan migrate): Post',
+      );
+    });
+  });
+
+  group('names:sync', () {
+    void routes(Router router) =>
+        router.get('/posts', (request) => null).name('posts.index');
+
+    test('a stale file, with the names that differ', () async {
+      write('lib/app/names.dart', '');
+      final (code, steps) = await checkJson(const [], routes);
+      expect(code, 1);
+      final finding = findings(steps['names:sync']).single;
+      expect(finding['file'], 'lib/app/names.dart');
+      expect(finding['message'], startsWith('out of date'));
+      expect(finding['fix'], 'dartisan names:sync');
+    });
+
+    test('--fix writes it and analyzes again', () async {
+      write('lib/app/names.dart', '');
+      final (code, steps) = await checkJson(['--fix'], routes);
+      expect(code, 0);
+      expect(steps['names:sync']!['fixed'], isTrue);
+      expect(file('lib/app/names.dart').readAsStringSync(), contains('posts'));
+      expect(dart.calls.where((c) => c.first == 'analyze'), hasLength(2));
+    });
+  });
+
+  group('test', () {
+    setUp(() => write('test/a_test.dart', ''));
+
+    test('each failure with its file, line and error', () async {
+      dart.on(
+        'test',
+        code: 1,
+        report: [
+          {
+            'type': 'suite',
+            'suite': {'id': 1, 'path': 'test/a_test.dart'},
+          },
+          {
+            'type': 'testStart',
+            'test': {
+              'id': 2,
+              'name': 'adds',
+              'suiteID': 1,
+              'line': 7,
+              'url': 'file:///x/test/a_test.dart',
+            },
+          },
+          {
+            'type': 'error',
+            'testID': 2,
+            'error': 'Expected: <2>\n  Actual: <1>\n',
+            'isFailure': true,
+          },
+        ],
+      );
+      final (code, steps) = await checkJson();
+      expect(code, 1);
+      expect(findings(steps['test']), [
+        {
+          'file': 'test/a_test.dart',
+          'line': 7,
+          'message': 'adds: Expected: <2>\n  Actual: <1>',
+          'fix': null,
+        },
+      ]);
+      // Its report is not left behind.
+      expect(
+        Directory(p.join(root.path, '.dart_tool'))
+            .listSync(recursive: true)
+            .whereType<File>(),
+        isEmpty,
+      );
+    });
+
+    test('--no-tests skips them', () async {
+      final (code, steps) = await checkJson(['--no-tests']);
+      expect(code, 0);
+      expect(steps['test']!['status'], 'skipped');
+      expect(steps['test']!['note'], '--no-tests');
+      expect(dart.calls.where((c) => c.first == 'test'), isEmpty);
+    });
+
+    test('a test directory without tests is skipped', () async {
+      dart.on('test', code: 79, output: 'No tests ran.');
+      final (code, steps) = await checkJson();
+      expect(code, 0);
+      expect(steps['test']!['status'], 'skipped');
+    });
+  });
+
+  test('--fix formats; what it cannot fix still fails', () async {
+    dart
+      ..on('format', code: 1, output: 'Changed lib/a.dart\n', times: 1)
+      ..on('analyze', code: 1, output: 'broken');
+    final (code, steps) = await checkJson(['--fix']);
+    expect(code, 1);
+    expect(steps['format']!['fixed'], isTrue);
+    expect(dart.calls, contains(equals(['format', '.'])));
+    expect(steps['analyze']!['status'], 'failed');
+  });
+
+  test('a failed step prints its findings and the fix once', () async {
+    dart.on(
+      'format',
+      code: 1,
+      output: 'Changed lib/a.dart\nChanged lib/b.dart\n',
+    );
+    final (code, output) = await check([]);
+    expect(code, 1);
+    expect(output, contains('  lib/a.dart: not formatted\n'));
+    expect('Fix: dart format .'.allMatches(output), hasLength(1));
+    expect(output.trimRight(), endsWith('Check failed: format.'));
+  });
+
+  test('the global dartisan runs it without compiling the application', () {
+    expect(
+      GlobalDartisanRunner.runsFromSource(['check'], inProject: true),
+      isTrue,
+    );
+    expect(GlobalDartisanRunner.delegates(['check'], inProject: true), isFalse);
+    expect(GlobalDartisanRunner().commands, contains('check'));
+    expect(
+      DartisanRunner(() => Application.configure(basePath: root.path).create())
+          .commands,
+      contains('check'),
+    );
+  });
+}
+
+Map<String, Object?> _diagnostic(
+  Directory root,
+  String file,
+  int line,
+  String code,
+  String severity,
+) => {
+  'code': code,
+  'severity': severity,
+  'location': {
+    'file': p.join(root.path, file),
+    'range': {
+      'start': {'line': line, 'column': 1},
+    },
+  },
+  'problemMessage': 'About $code.',
+};
+
+/// Stands in for `dart`: answers by the first argument; what nothing was
+/// said of succeeds. `analyze` answers with an empty report then.
+final class _Dart {
+  final List<List<String>> calls = [];
+  final Map<
+    String,
+    ({int code, String output, String error, List<Object>? report, int? times})
+  >
+  _answers = {};
+
+  void on(
+    String command, {
+    int code = 0,
+    String output = '',
+    String error = '',
+    List<Object>? report,
+    int? times,
+  }) => _answers[command] = (
+    code: code,
+    output: output,
+    error: error,
+    report: report,
+    times: times,
+  );
+
+  Future<ProcessResult> run(List<String> args, String root) async {
+    calls.add(args);
+    final answer = _answers[args.first];
+    final before = calls.where((c) => c.first == args.first).length - 1;
+    if (answer == null || (answer.times != null && before >= answer.times!)) {
+      return ProcessResult(
+        0,
+        0,
+        args.first == 'analyze' ? '{"version":1,"diagnostics":[]}' : '',
+        '',
+      );
+    }
+    if (answer.report case final report?) {
+      final path = args
+          .singleWhere((a) => a.startsWith('--file-reporter=json:'))
+          .substring('--file-reporter=json:'.length);
+      File(p.join(root, path))
+          .writeAsStringSync(report.map(jsonEncode).join('\n'));
+    }
+    return ProcessResult(0, answer.code, answer.output, answer.error);
+  }
+}
+
+final class _Capture implements Stdout {
+  final StringBuffer buffer = StringBuffer();
+
+  @override
+  void write(Object? object) => buffer.write(object);
+
+  @override
+  void writeln([Object? object = '']) => buffer.writeln(object);
+
+  @override
+  bool get hasTerminal => false;
+
+  @override
+  bool get supportsAnsiEscapes => false;
+
+  @override
+  Future<void> flush() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}

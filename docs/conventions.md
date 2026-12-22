@@ -134,7 +134,8 @@ db.test('a user stores a post', () async {
 ```
 <!-- /include -->
 
-`dartisan test` runs all tests, `dart test test/feature/post_test.dart` one
-file. Before you finish: `dart format .`, `dart analyze --fatal-infos`,
-`dartisan lint` and `dartisan test`. A lint finding that is wrong is
+`dart test test/feature/post_test.dart` runs one file. Before you finish,
+`dartisan check --fix` must exit 0: it runs the sync commands, `dartisan lint`,
+`dart format`, `dart analyze` and all tests, and names the command that fixes
+a finding (`--json` for one document). A lint finding that is wrong is
 silenced with `// daravel-lint-ignore: <rule>`.

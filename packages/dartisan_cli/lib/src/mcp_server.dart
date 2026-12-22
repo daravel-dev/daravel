@@ -58,10 +58,11 @@ const Set<String> mcpOfferedCommands = {
   'migrate',
 };
 
-/// Commands `run_command` offers an agent outside production only. `test`
-/// is one: the project's tests run with the database their setup picks,
+/// Commands `run_command` offers an agent outside production only. `test`,
+/// and `check`, which runs the tests, are: the project's tests run with the database their setup picks,
 /// which on a production machine is production's.
 const Set<String> mcpOfferedOutsideProduction = {
+  'check',
   'test',
   'migrate:fresh',
   'migrate:reset',
@@ -287,6 +288,13 @@ const Map<String, Map<String, McpArgumentUse>> mcpArgumentUses = {
     mcpPositional: .value,
   },
   'migrate': {'seed': .value, 'force': .value, mcpPositional: .value},
+  // Checks (and with --fix rewrites) the project's own files.
+  'check': {
+    'json': .value,
+    'fix': .value,
+    'tests': .value,
+    mcpPositional: .value,
+  },
   // Outside production only: the positional arguments go to `dart test`,
   // which runs the files named, so each is a path inside the project; an
   // option of `dart test` (it starts with `-`) is refused here.
