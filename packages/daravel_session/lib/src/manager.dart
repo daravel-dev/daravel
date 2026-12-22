@@ -57,8 +57,10 @@ final class SessionManager {
         connection: config.connection,
         lifetime: config.lifetime,
       ),
+      // Past the near copy of each isolate (CACHE_PROCESS_L1_TTL): a
+      // logout or a new session id in another isolate is seen at once.
       'cache' => CacheSessionHandler(
-        Cache.store(config.store),
+        Cache.store(config.store).withoutNearCache(),
         lifetime: config.lifetime,
       ),
       'array' => ArraySessionHandler(lifetime: config.lifetime),

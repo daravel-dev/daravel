@@ -773,8 +773,9 @@ final class McpServer {
             'default': config.defaultConnection,
             'driver': config.connections[config.defaultConnection]?.driver,
           },
-          'queue': app.env.string('QUEUE_CONNECTION', 'sync'),
-          'cache': app.env.string('CACHE_STORE', 'memory'),
+          // As the application resolved them, defaults included.
+          'queue': app.config.section<QueueConfig>().defaultConnection,
+          'cache': app.config.section<CacheConfig>().defaultStore,
           'routes': app.router.routes.length,
         };
       case 'routes':

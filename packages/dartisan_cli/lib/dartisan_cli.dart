@@ -601,7 +601,9 @@ final class ServeCommand extends DaravelCommand {
       ..addOption('port', help: 'Port to bind (default: APP_PORT or 8000).')
       ..addOption(
         'isolates',
-        help: 'HTTP worker isolates (default: APP_ISOLATES or 1).',
+        help:
+            'HTTP worker isolates (default: APP_ISOLATES, or auto: one per '
+            'usable processor, as the start line says).',
       )
       ..addOption(
         'processes',

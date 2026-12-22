@@ -278,7 +278,7 @@ atau `Cast.dateIn` accessor `DateTime`, dan membiarkan map `casts:` seperti
 ditulis.
 
 ## Driver dan koneksi
-<!-- sha256:638ca9d7b0de -->
+<!-- sha256:e4bc39c1bebd -->
 
 Setiap client database adalah sebuah paket. MySQL dan MariaDB sudah bekerja
 dengan cara ini. Untuk SQLite (`daravel_sqlite`) dan PostgreSQL
@@ -301,7 +301,7 @@ dart run bin/dartisan.dart db:install pgsql     # atau sqlite, mysql, mariadb
 | :-- | :-- |
 | `pubspec.yaml` | `daravel_postgres: ^<version>` (lalu `dart pub get`; `--no-get` melewatinya) |
 | `bootstrap/app.dart` | import dan `.withPostgres()` (`.withSqlite()`, atau baris `withDatabaseDriver` untuk MySQL) setelah `Application.configure(...)` |
-| `.env.example` | blok berkomentar dengan key `DB_*` dari driver; untuk PostgreSQL juga catatan bahwa `DB_POOL_SIZE` yang kosong berarti 10 per isolate, atau disesuaikan untuk `APP_ISOLATES=auto` ([Operasional](operations.md#koneksi-database)) |
+| `.env.example` | blok berkomentar dengan key `DB_*` dari driver; untuk PostgreSQL juga catatan bahwa `DB_POOL_SIZE` yang kosong disesuaikan untuk isolate bila `APP_ISOLATES` bernilai `auto` atau tidak diisi, dan 10 per isolate dengan angka ([Operasional](operations.md#koneksi-database)) |
 
 Menjalankannya lagi tidak mengubah apa pun.
 
@@ -1199,7 +1199,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:186a176ecea0 -->
+<!-- sha256:63a142084cec -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -1223,6 +1223,23 @@ Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
 callback after-commit (`App.make<DatabaseManager>().afterCommit(...)`, yang
 dipakai job di queue dan `Event.dispatchAfterCommit`) hanya berjalan saat
 transaksi terluar di-commit.
+
+`DB.transactionLevel()` menyebutkan berapa level yang sedang terbuka
+(`DB::transactionLevel()` dari Laravel: 0 di luar, 1 di dalam transaksi,
+bertambah satu untuk setiap savepoint). Seperti di Laravel, transaksi
+tempat `refreshDatabase` menjalankan setiap test ikut dihitung, begitu pula
+oleh `DB.inTransaction`. `DB.applicationTransactionLevel()` dan
+`DB.inApplicationTransaction` tidak menghitung transaksi itu: 0 dan false
+di dalam body test, sama seperti di production. Kode yang harus memiliki
+transaksinya sendiri, dan tidak boleh menjadi savepoint dari transaksi
+pemanggilnya (tempat `attempts:` tidak mengulang), bisa memeriksanya dan
+diuji dari kedua sisi:
+
+```dart
+if (DB.inApplicationTransaction) {
+  throw StateError('reserve must not run inside a transaction');
+}
+```
 
 Dart bisa menjalankan beberapa hal sekaligus di dalam satu transaksi, hal
 yang tidak bisa dilakukan PHP, jadi dua aturan menjaganya tetap aman:

@@ -288,7 +288,7 @@ dart run bin/dartisan.dart db:install pgsql     # or sqlite, mysql, mariadb
 | :-- | :-- |
 | `pubspec.yaml` | `daravel_postgres: ^<version>` (then `dart pub get`; `--no-get` skips it) |
 | `bootstrap/app.dart` | the import and `.withPostgres()` (`.withSqlite()`, or the MySQL `withDatabaseDriver` lines) after `Application.configure(...)` |
-| `.env.example` | a commented block with the driver's `DB_*` keys; for PostgreSQL also a note that `DB_POOL_SIZE` unset is 10 for each isolate, or sized for `APP_ISOLATES=auto` ([Operations](operations.md#database-connections)) |
+| `.env.example` | a commented block with the driver's `DB_*` keys; for PostgreSQL also a note that `DB_POOL_SIZE` unset is sized for the isolates when `APP_ISOLATES` is `auto` or unset, and 10 for each with a number ([Operations](operations.md#database-connections)) |
 
 Running it again changes nothing.
 
@@ -1156,6 +1156,22 @@ Transactions follow the zone: nested calls become savepoints, and
 after-commit callbacks (`App.make<DatabaseManager>().afterCommit(...)`, used
 by queued jobs and `Event.dispatchAfterCommit`) run only when the outer
 transaction commits.
+
+`DB.transactionLevel()` says how many levels are open (Laravel's
+`DB::transactionLevel()`: 0 outside, 1 in a transaction, one more per
+savepoint). As in Laravel, it counts the transaction `refreshDatabase` runs
+each test in, and so does `DB.inTransaction`.
+`DB.applicationTransactionLevel()` and `DB.inApplicationTransaction` leave
+that transaction out: 0 and false in a test body, as in production. Code
+that must own its transaction, and not become a savepoint of a caller's
+(where `attempts:` does not retry), can guard on them and be tested both
+ways:
+
+```dart
+if (DB.inApplicationTransaction) {
+  throw StateError('reserve must not run inside a transaction');
+}
+```
 
 Dart can run several things at once inside one transaction, which PHP
 cannot, so two rules keep it safe:

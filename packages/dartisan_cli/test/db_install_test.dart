@@ -166,8 +166,8 @@ dev_dependencies:
           '# DB_SSLMODE=disable\n'
           // A note, still one once its line is uncommented: a line without
           // a value would stop the boot.
-          '# # DB_POOL_SIZE unset: 10 connections for each isolate, or sized '
-          'for the isolates of APP_ISOLATES auto\n',
+          '# # DB_POOL_SIZE unset: sized for the isolates when APP_ISOLATES '
+          'is auto or unset, 10 connections for each with a number\n',
         ),
       );
       for (final driver in driverPackages.values) {

@@ -1605,6 +1605,7 @@ ctor OrderClause.new(0) required Object
 ctor OrderClause.new(1) required String
 ctor OrderClause.new(raw:) optional RawExpression?
 ctor OwnershipQueueDriver.new generative
+ctor PackageSourceLocator.new const generative
 ctor Pagination.new generative
 ctor PasswordRule.new const generative
 ctor PasswordRule.new(letters:) optional bool = false
@@ -1741,6 +1742,7 @@ ctor ProcessTimedOutException.new(1) required Duration
 ctor ProhibitedRule.new const generative
 ctor ProhibitsRule.new const generative
 ctor ProhibitsRule.new(0) required List<String>
+ctor ProvidesSolution.new generative
 ctor PrunableCacheStore.new generative
 ctor PusherFrameLog.new const generative
 ctor PusherFrameLog.new(0) required void Function(String)
@@ -2356,7 +2358,13 @@ ctor SmtpTransport.new generative
 ctor SmtpTransport.new(0) required MailConfig
 ctor SmtpTransport.new(onBadCertificate:) optional bool Function(X509Certificate)?
 ctor SmtpTransport.new(securityContext:) optional SecurityContext?
+ctor Solution.new const generative
+ctor Solution.new(0) required String
+ctor Solution.new(command:) optional String?
+ctor Solution.new(description:) required String
+ctor Solution.new(docs:) optional Uri?
 ctor SometimesRule.new const generative
+ctor SourceLocator.new generative
 ctor SqlIdentifier.new factory
 ctor SqlIdentifier.new(0) required String
 ctor SqlTextException.new const generative
@@ -3304,6 +3312,7 @@ lib daravel.dart ObjectSchema
 lib daravel.dart OperationCancelledException
 lib daravel.dart OrderClause
 lib daravel.dart OwnershipQueueDriver
+lib daravel.dart PackageSourceLocator
 lib daravel.dart Pagination
 lib daravel.dart PasswordRule
 lib daravel.dart Patch
@@ -3336,6 +3345,7 @@ lib daravel.dart ProcessStore
 lib daravel.dart ProcessSupervisor
 lib daravel.dart ProhibitedRule
 lib daravel.dart ProhibitsRule
+lib daravel.dart ProvidesSolution
 lib daravel.dart PrunableCacheStore
 lib daravel.dart PusherFrameLog
 lib daravel.dart PusherObserver
@@ -3493,7 +3503,10 @@ lib daravel.dart SkippedFailedJob
 lib daravel.dart SlowClients
 lib daravel.dart SmtpException
 lib daravel.dart SmtpTransport
+lib daravel.dart Solution
+lib daravel.dart SolutionProvider
 lib daravel.dart SometimesRule
+lib daravel.dart SourceLocator
 lib daravel.dart SqlBindings
 lib daravel.dart SqlDialect
 lib daravel.dart SqlFragment
@@ -4128,11 +4141,13 @@ lib http.dart MultipartLimits
 lib http.dart Mw
 lib http.dart Next
 lib http.dart NotFoundHttpException
+lib http.dart PackageSourceLocator
 lib http.dart PayloadTooLargeHttpException
 lib http.dart PendingRequest
 lib http.dart PreparedResponsable
 lib http.dart PreventRequestsDuringMaintenance
 lib http.dart ProcessRateLimitStore
+lib http.dart ProvidesSolution
 lib http.dart RadixTree
 lib http.dart RateLimitAlgorithm
 lib http.dart RateLimitGrant
@@ -4180,6 +4195,9 @@ lib http.dart ShadowDrift
 lib http.dart ShadowParityDrift
 lib http.dart ShadowParityRunner
 lib http.dart SlowClients
+lib http.dart Solution
+lib http.dart SolutionProvider
+lib http.dart SourceLocator
 lib http.dart SseEvent
 lib http.dart SseStateChannel
 lib http.dart StaticAssets
@@ -6424,8 +6442,11 @@ member CustomCast.set method -> Object?
 member CustomCast.set(0) required Object?
 member DB.afterRollback static method -> void
 member DB.afterRollback(0) required FutureOr<void> Function()
+member DB.applicationTransactionLevel static method -> int
+member DB.applicationTransactionLevel(connection:) optional String?
 member DB.connection static method -> Future<DatabaseDriver>
 member DB.connection(0) optional String?
+member DB.inApplicationTransaction static getter -> bool
 member DB.inTransaction static getter -> bool
 member DB.insertGetId static method -> Future<Object?>
 member DB.insertGetId(0) required String
@@ -6453,6 +6474,8 @@ member DB.transaction(0) required Future<T> Function()
 member DB.transaction(attempts:) optional int = 1
 member DB.transaction(connection:) optional String?
 member DB.transaction(timeout:) optional Duration?
+member DB.transactionLevel static method -> int
+member DB.transactionLevel(connection:) optional String?
 member DB.unprepared static method -> Future<bool>
 member DB.unprepared(0) required String
 member DB.whenQueryingForLongerThan static method -> void Function()
@@ -6803,6 +6826,8 @@ member DatabaseManager.afterCommitKey field static const Object
 member DatabaseManager.afterRollback method -> void
 member DatabaseManager.afterRollback(0) required FutureOr<void> Function()
 member DatabaseManager.afterRollbackKey field static const Object
+member DatabaseManager.applicationTransactionLevel method -> int
+member DatabaseManager.applicationTransactionLevel(connection:) optional String?
 member DatabaseManager.baselineKey field static const Object
 member DatabaseManager.captureQueries method <T> -> Future<(T, List<QueryExecuted>)>
 member DatabaseManager.captureQueries(0) required FutureOr<T> Function()
@@ -6826,6 +6851,7 @@ member DatabaseManager.grammarFor(0) optional String?
 member DatabaseManager.hasOpenConnections getter -> bool
 member DatabaseManager.holdsTransactionOn method -> bool
 member DatabaseManager.holdsTransactionOn(0) optional String?
+member DatabaseManager.inApplicationTransaction getter -> bool
 member DatabaseManager.inTransaction getter -> bool
 member DatabaseManager.inTransactionOn method -> bool
 member DatabaseManager.inTransactionOn(0) optional String?
@@ -6891,6 +6917,8 @@ member DatabaseManager.transaction(connection:) optional String?
 member DatabaseManager.transaction(timeout:) optional Duration?
 member DatabaseManager.transactionDepth getter -> int
 member DatabaseManager.transactionKey field static const Symbol
+member DatabaseManager.transactionLevel method -> int
+member DatabaseManager.transactionLevel(connection:) optional String?
 member DatabaseManager.transactionUsableOn method -> bool
 member DatabaseManager.transactionUsableOn(0) optional String?
 member DatabaseManager.unprepared method -> Future<void>
@@ -7462,6 +7490,9 @@ member ExceptionHandler.render(0) required FutureOr<Response?> Function(T, Reque
 member ExceptionHandler.report method <T extends Object> -> void
 member ExceptionHandler.report(0) required FutureOr<void> Function(T, StackTrace, Request)
 member ExceptionHandler.rethrowAttribute field static const String
+member ExceptionHandler.solution method <T extends Object> -> void
+member ExceptionHandler.solution(0) required List<Solution> Function(T, Request)
+member ExceptionHandler.sourceLocator field var SourceLocator
 member ExcludeRule.implicit getter -> bool
 member ExcludeRule.name field final String
 member ExcludeRule.names field static const Set<String>
@@ -10739,6 +10770,8 @@ member OwnershipQueueDriver.deleteOwned abstract method -> Future<bool>
 member OwnershipQueueDriver.deleteOwned(0) required QueuedJob
 member OwnershipQueueDriver.owns abstract method -> Future<bool>
 member OwnershipQueueDriver.owns(0) required QueuedJob
+member PackageSourceLocator.lines method -> List<String>?
+member PackageSourceLocator.lines(0) required Uri
 member Pagination.maxOffset field static const int
 member Pagination.maxPerPage field static const int
 member Pagination.resolveCursor static method -> Cursor?
@@ -11285,6 +11318,7 @@ member ProhibitsRule.parametersFor method -> Map<String, Object?>
 member ProhibitsRule.parametersFor(0) required ValidationContext
 member ProhibitsRule.passes method -> String?
 member ProhibitsRule.passes(0) required ValidationContext
+member ProvidesSolution.solutions abstract getter -> List<Solution>
 member PrunableCacheStore.pruneExpired abstract method -> Future<int>
 member PusherFrameLog.connectionClosed method -> void
 member PusherFrameLog.connectionClosed(0) required String
@@ -14726,9 +14760,16 @@ member SmtpTransport.securityContext field final SecurityContext?
 member SmtpTransport.send method -> Future<void>
 member SmtpTransport.send(0) required MailMessage
 member SmtpTransport.send(1) required String
+member Solution.command field final String?
+member Solution.description field final String
+member Solution.docs field final Uri?
+member Solution.title field final String
+member Solution.toJson method -> Map<String, Object?>
 member SometimesRule.name getter -> String
 member SometimesRule.passes method -> String?
 member SometimesRule.passes(0) required ValidationContext
+member SourceLocator.lines abstract method -> List<String>?
+member SourceLocator.lines(0) required Uri
 member SqlBindings.expand static method -> (String, List<Object?>)
 member SqlBindings.expand(0) required String
 member SqlBindings.expand(1) required Object?
@@ -16873,6 +16914,7 @@ type ObjectSchema final class extends SchemaType
 type OperationCancelledException final class extends DaravelException
 type OrderClause final class
 type OwnershipQueueDriver abstract interface class implements QueueDriver
+type PackageSourceLocator final class implements SourceLocator
 type Pagination abstract final class
 type PasswordRule final class extends Rule
 type Patch <T> extension type (Object?)
@@ -16911,6 +16953,7 @@ type ProcessSupervisor final class
 type ProcessTimedOutException final class extends DaravelException
 type ProhibitedRule final class extends Rule
 type ProhibitsRule final class extends Rule
+type ProvidesSolution abstract interface class
 type PrunableCacheStore abstract interface class implements CacheStore
 type PusherFrameLog final class extends PusherObserver
 type PusherObserver class
@@ -17070,7 +17113,10 @@ type SkippedFailedJob typedef ({Object id, String reason, String uuid})
 type SlowClients final class
 type SmtpException final class implements Exception
 type SmtpTransport final class implements MailTransport
+type Solution final class
+type SolutionProvider <T extends Object> typedef List<Solution> Function(T, Request)
 type SometimesRule final class extends Rule
+type SourceLocator abstract interface class
 type SqlBindings final class
 type SqlDialect enum
 type SqlFragment extension type (String) implements String

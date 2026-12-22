@@ -29,7 +29,10 @@
   (`assertAuthenticated`, `assertGuest`).
 - `refreshDatabase(() => createApp(...))` runs each test in a transaction
   that is rolled back (Laravel's `RefreshDatabase`); `assertDatabaseHas` /
-  `assertDatabaseMissing` / `assertDatabaseCount`.
+  `assertDatabaseMissing` / `assertDatabaseCount`. `DB.inTransaction` and
+  `DB.transactionLevel()` count that transaction, as in Laravel;
+  `DB.inApplicationTransaction` and `DB.applicationTransactionLevel()` do
+  not ([Database](database.md#querying)).
 - Fakes: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, with
   `assertDispatched`, `assertPushed`, ...
 - Time: `freezeTime()`, `travel(duration)`, `travelTo(time)`; domain time

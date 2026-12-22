@@ -131,6 +131,31 @@ void main() {
     expect(Welcome.handled, 1);
   });
 
+  db.test('a test body is outside any application transaction (#532): '
+      'a guard on DB.inApplicationTransaction holds both ways', () async {
+    // A service that must own its transaction.
+    Future<void> reserve() async {
+      if (DB.inApplicationTransaction) {
+        throw StateError('reserve must not run inside a transaction');
+      }
+      await DB.transaction(() async {
+        expect(DB.applicationTransactionLevel(), 1);
+      });
+    }
+
+    expect(DB.inTransaction, isTrue, reason: 'the wrapper is open');
+    expect(DB.transactionLevel(), 1);
+    expect(DB.applicationTransactionLevel(), 0);
+    expect(DB.transactionLevel(connection: 'other'), 0);
+    await reserve();
+    await expectLater(DB.transaction(reserve), throwsStateError);
+    await DB.transaction(() async {
+      expect(DB.transactionLevel(), 2);
+      expect(DB.applicationTransactionLevel(), 1);
+      expect(DB.inApplicationTransaction, isTrue);
+    });
+  });
+
   db.test('second test starts from a clean database', () async {
     await assertDatabaseEmpty('members');
     await assertDatabaseMissing('members', {'email': 'ana@x.io'});
