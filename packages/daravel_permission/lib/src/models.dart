@@ -107,7 +107,7 @@ final class Role extends Model {
   /// With [locked], also a role committed since the transaction began: on
   /// MySQL and MariaDB a plain read keeps to the transaction's first one
   /// (`REPEATABLE READ`), and a locking read does not. The lock is a shared
-  /// one, which the refused insert holds already.
+  /// one, which an insert refused for the name holds already.
   static Future<Role?> _find(
     String name,
     String guard, {
