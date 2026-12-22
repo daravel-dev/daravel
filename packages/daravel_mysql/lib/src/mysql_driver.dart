@@ -845,6 +845,10 @@ final class MySqlDriver
       return;
     }
     final server = await _serverOf(connection);
+    _origins[connection] = (
+      id: id,
+      server: server == _noTag ? await _hostOf(connection) : server,
+    );
     var tag = _noTag;
     if (connection.connectAttributes[sessionTagAttribute] case final sent?) {
       // Listed only when the server shows it back: performance_schema is on
@@ -884,6 +888,33 @@ final class MySqlDriver
         _tags.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ].join(),
   };
+
+  /// The id of each open connection's session, and the server that gave it.
+  final Expando<({int id, String server})> _origins =
+      Expando<({int id, String server})>('origins');
+
+  /// Whether a `KILL QUERY` of [threadId] sent over [killer] stops the
+  /// statement of [connection], and not one of another client: behind a
+  /// load balancer or a proxy the second connection may reach another
+  /// server, which gives the same numbers to its own sessions. On the same
+  /// server the number is [connection]'s for as long as it is open.
+  Future<bool> _mayKill(
+    my.MySQLConnection connection,
+    my.MySQLConnection killer,
+    int threadId,
+  ) async {
+    final origin = _origins[connection];
+    if (origin == null || origin.id != threadId) {
+      return false;
+    }
+    final server = await _serverOf(killer);
+    return origin.server == (server == _noTag ? await _hostOf(killer) : server);
+  }
+
+  /// The server's host name and port, for one that has no other identity
+  /// ([_serverOf]).
+  static Future<String> _hostOf(my.MySQLConnection connection) async =>
+      '${(await connection.execute("SELECT CONCAT(@@hostname, ':', @@port) AS s")).rows.firstOrNull?.assoc()['s']}';
 
   /// Which statement reads the server's identity: `@@server_uuid` on
   /// MySQL, `@@server_uid` on MariaDB, none on a server with neither;
@@ -1507,6 +1538,7 @@ final class MySqlDriver
     connection,
     queryTimeout,
     dialect,
+    mayKill: (killer, threadId) => _mayKill(connection, killer, threadId),
     serverSide: serverSideTimeouts,
     inTransaction: inTransaction,
   );
@@ -1525,11 +1557,15 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     this._connection,
     this._queryTimeout,
     this.dialect, {
+    required this.mayKill,
     this.serverSide = false,
     this.inTransaction = false,
   });
 
   final my.MySQLConnection _connection;
+
+  /// Whether another connection reaches this one's session.
+  final my.MayKill mayKill;
   final Duration? _queryTimeout;
 
   /// The server bounds statements (`max_execution_time`).
@@ -1820,7 +1856,13 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       return;
     }
     try {
-      final statement = await _bounded(_connection.prepare(sql));
+      final statement = await (_limit() == null
+          ? _bounded(_connection.prepare(sql))
+          : _connection.prepareWithin(
+              sql,
+              () => _limit() ?? _queryTimeout,
+              mayKill,
+            ));
       await statement.deallocate();
     } on MySQLServerException catch (error) {
       // Several statements fail here with 1064 (a syntax error), which
@@ -1920,6 +1962,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
         sql,
         mysqlBindings(bindings),
         () => _limit() ?? timeout,
+        mayKill,
       );
     }
     if (!serverSide || timeout == null) {

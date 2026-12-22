@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -51,6 +52,82 @@ final class _Sleeps extends Job {
 Future<void> _note(String body) =>
     DB.table('cancel_notes').insert({'body': body});
 
+/// Passes connections on to the test server, and stops answering or poses
+/// as another server when told to.
+final class _Proxy {
+  _Proxy._(this._listener, this._server);
+
+  static Future<_Proxy> start(Uri server) async {
+    final proxy = _Proxy._(
+      await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
+      server,
+    );
+    proxy._listener.listen(proxy._pass);
+    addTearDown(proxy.close);
+    return proxy;
+  }
+
+  final ServerSocket _listener;
+  final Uri _server;
+  final List<Socket> _sockets = [];
+
+  /// Nothing passes any more, on open connections and new ones.
+  bool silent = false;
+
+  /// The server's identity, given as another one to connections opened
+  /// from now on.
+  String? disguise;
+
+  /// Whether a client sent `KILL QUERY`.
+  bool killed = false;
+
+  int get port => _listener.port;
+
+  Future<void> _pass(Socket client) async {
+    final identity = disguise;
+    final server = await Socket.connect(_server.host, _server.port);
+    _sockets.addAll([client, server]);
+    for (final socket in [client, server]) {
+      unawaited(socket.done.catchError((Object _) {}));
+    }
+    client.listen(
+      (bytes) {
+        killed |= latin1.decode(bytes).contains('KILL QUERY');
+        if (!silent) {
+          server.add(bytes);
+        }
+      },
+      onError: (Object _) {},
+      onDone: server.destroy,
+    );
+    server.listen(
+      (bytes) {
+        if (silent) {
+          return;
+        }
+        client.add(
+          identity == null
+              ? bytes
+              : latin1.encode(
+                  latin1
+                      .decode(bytes)
+                      .replaceAll(identity, 'x' * identity.length),
+                ),
+        );
+      },
+      onError: (Object _) {},
+      onDone: client.destroy,
+    );
+  }
+
+  Future<void> close() async {
+    for (final socket in _sockets) {
+      socket.destroy();
+    }
+    await _listener.close();
+  }
+}
+
 /// The MySQL and MariaDB run of `daravel`'s
 /// `test/database/postgres_cancel_test.dart`: the statement a request runs
 /// at its timeout is stopped with `KILL QUERY` (#845).
@@ -70,6 +147,7 @@ void main() {
 
     Future<Application> start({
       int pool = 1,
+      int? port,
       void Function(Router router)? routes,
     }) async {
       final uri = Uri.parse(_url!);
@@ -87,7 +165,7 @@ void main() {
                 'mysql': ConnectionConfig(
                   driver: 'mysql',
                   host: uri.host,
-                  port: uri.port,
+                  port: port ?? uri.port,
                   database: uri.pathSegments.first,
                   username: Uri.decodeComponent(user.first),
                   password: Uri.decodeComponent(user.last),
@@ -294,6 +372,120 @@ void main() {
       },
       timeout: const Timeout(Duration(minutes: 1)),
     );
+
+    test('a statement that waits for a table lock is stopped too', () async {
+      app = await start(
+        routes: (router) {
+          router
+              .get(
+                '/bound',
+                (_) => DB.table('cancel_notes').where('body', 'x').get(),
+              )
+              .timeout(short);
+          router
+              .get(
+                '/bound-in-transaction',
+                (_) => DB.transaction(
+                  () => DB.table('cancel_notes').where('body', 'y').get(),
+                ),
+              )
+              .timeout(short);
+          router
+              .get('/text', (_) => DB.select('select * from cancel_notes'))
+              .timeout(short);
+          router.get('/session', (_) async => {'id': await _session()});
+        },
+      );
+      expect(await status('/session'), 200);
+      await other.run(
+        () => DB.transaction(() async {
+          await DB.unprepared('lock tables cancel_notes write');
+          try {
+            var ended = 0;
+            for (final path in ['/bound', '/bound-in-transaction', '/text']) {
+              expect(await status(path), 503);
+              ended++;
+              await within(soon, () => overruns() == ended);
+              // The one connection is free.
+              expect(await status('/session').timeout(soon), 200);
+            }
+          } finally {
+            await DB.unprepared('unlock tables');
+          }
+        }),
+      );
+      expect(await status('/bound'), 200);
+    });
+
+    test('a server that stops answering keeps the connection for a few '
+        'seconds more, not for ever', () async {
+      final proxy = await _Proxy.start(Uri.parse(_url!));
+      app = await start(
+        port: proxy.port,
+        routes: (router) {
+          router
+              .get(
+                '/bound',
+                (_) => DB.table('cancel_notes').where('body', 'x').get(),
+              )
+              .timeout(short);
+          router.get('/text', (_) => DB.select('select 1 as n')).timeout(short);
+          router.get('/session', (_) async => {'id': await _session()});
+        },
+      );
+      // Both are prepared first, one to bind and one to check.
+      for (final (ended, path) in ['/bound', '/text'].indexed) {
+        expect(await status('/session'), 200);
+        proxy.silent = true;
+        expect(await status(path), 503);
+        await within(const Duration(seconds: 8), () => overruns() == ended + 1);
+        proxy.silent = false;
+      }
+      expect(await status('/session').timeout(soon), 200);
+    });
+
+    test('the cancel does not reach another server behind the same address: '
+        'the connection is closed instead', () async {
+      final proxy = await _Proxy.start(Uri.parse(_url!));
+      app = await start(
+        port: proxy.port,
+        routes: (router) {
+          router.get('/sleep', (_) => _sleep(3)).timeout(short);
+          router.get('/session', (_) async => {'id': await _session()});
+        },
+      );
+      expect(await status('/session'), 200);
+      proxy.disguise = await other.run(() async {
+        for (final name in ['server_uuid', 'server_uid']) {
+          try {
+            return (await DB.select('select @@$name as s')).single['s']!
+                as String;
+          } on QueryException {
+            // The other of MySQL and MariaDB.
+          }
+        }
+        fail('a server without an identity');
+      });
+      expect(await status('/sleep'), 503);
+      await within(soon, () => overruns() == 1);
+      expect(proxy.killed, isFalse);
+      expect(await status('/session').timeout(soon), 200);
+
+      // The next connection is of that other server, and the one after it
+      // of the first again, whose KILL arrives where it should.
+      proxy.disguise = null;
+      for (var ended = 2; ended <= 3; ended++) {
+        expect(proxy.killed, isFalse);
+        expect(await status('/sleep'), 503);
+        await within(soon, () => overruns() == ended);
+      }
+      expect(proxy.killed, isTrue);
+      // The price of closing: the server runs those two to their end.
+      await within(
+        const Duration(seconds: 5),
+        () => other.run(() async => await _busy() == 0),
+      );
+    });
 
     test('a request cancelled while it waits for a connection runs nothing '
         'once it gets one', () async {

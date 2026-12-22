@@ -54,6 +54,10 @@ class AutoPreparedStatementCacheStats {
   });
 }
 
+/// Daravel: whether a KILL sent over [killer] reaches the session [threadId]
+/// of the connection that asks ([MySQLConnection.executeWithin]).
+typedef MayKill = Future<bool> Function(MySQLConnection killer, int threadId);
+
 /// Main class to interact with MySQL database
 ///
 /// Use [MySQLConnection.createConnection] to create connection
@@ -970,14 +974,34 @@ class MySQLConnection {
       _serialized(() => _execute(query, params, iterable, queryTimeout));
 
   /// Daravel: [execute] with a time limit asked for when the command's turn
-  /// comes, after those queued before it. [limit] may throw instead: the
-  /// command is then not sent.
+  /// comes, after those queued before it, and again once it is prepared.
+  /// [limit] may throw instead: the command is then not sent.
+  ///
+  /// The limit covers the prepare too. Past it the command is stopped with
+  /// `KILL QUERY` when [mayKill] says so of the connection that would send
+  /// it, given this one's thread id; otherwise, or when the server does not
+  /// answer within [_stopGrace], this connection is closed.
   Future<IResultSet> executeWithin(
     String query,
     Object? params,
     Duration? Function() limit,
+    MayKill mayKill,
   ) =>
-      _serialized(() => _execute(query, params, false, limit()));
+      _serialized(() => _execute(query, params, false, null,
+          limit: limit, mayKill: mayKill));
+
+  /// Daravel: [prepare], bounded as [executeWithin].
+  Future<PreparedStmt> prepareWithin(
+    String query,
+    Duration? Function() limit,
+    MayKill mayKill,
+  ) =>
+      _serialized(() => _applyQueryTimeout(
+          _prepareMakingRoom(query, false), limit(), mayKill));
+
+  /// Daravel: how long the KILL of [executeWithin], and then the reply to
+  /// the command it stopped, may each take.
+  static const _stopGrace = Duration(seconds: 5);
 
   /// Daravel: runs [query], a statement without parameters, only when
   /// [send] answers true, asked right before the command is written, with
@@ -999,6 +1023,8 @@ class MySQLConnection {
     bool iterable,
     Duration? queryTimeout, {
     bool Function()? send,
+    Duration? Function()? limit,
+    MayKill? mayKill,
   }) async {
     if (!_connected) {
       throw MySQLClientException("Can not execute query: connection closed");
@@ -1017,8 +1043,11 @@ class MySQLConnection {
     }
 
     if (plan.usePrepared) {
-      final stmt = await _getOrCreateAutoPreparedStmt(
+      final preparing = _getOrCreateAutoPreparedStmt(
           plan.query, iterable, plan.positionalParams);
+      final stmt = limit == null
+          ? await preparing
+          : await _applyQueryTimeout(preparing, limit(), mayKill);
       // As in PreparedStmt.execute: extra parameters were silently ignored,
       // missing ones sent a malformed packet.
       if (stmt.numOfParams != plan.positionalParams.length) {
@@ -1026,12 +1055,17 @@ class MySQLConnection {
           "Can not execute query: number of passed params != number of prepared params",
         );
       }
+      // Before it is sent: it may throw.
+      final timeout = limit == null ? queryTimeout : limit();
       final futureResult =
           _executePreparedStmt(stmt, plan.positionalParams, iterable);
-      return _applyQueryTimeout(futureResult, queryTimeout);
+      return _applyQueryTimeout(futureResult, timeout, mayKill);
     }
 
     query = plan.query;
+    if (limit != null) {
+      queryTimeout = limit();
+    }
 
     if (_autoPreparedStmtCache.isNotEmpty && _schemaChange.hasMatch(query)) {
       _invalidateAutoPreparedStmts();
@@ -1361,7 +1395,7 @@ class MySQLConnection {
 
     _socket.add(encodedPacket);
 
-    return _applyQueryTimeout(completer.future, queryTimeout);
+    return _applyQueryTimeout(completer.future, queryTimeout, mayKill);
   }
 
   /// Execute [callback] inside database transaction
@@ -1714,10 +1748,11 @@ class MySQLConnection {
     }
   }
 
-  Future<IResultSet> _applyQueryTimeout(
-    Future<IResultSet> future,
-    Duration? queryTimeout,
-  ) async {
+  Future<T> _applyQueryTimeout<T>(
+    Future<T> future,
+    Duration? queryTimeout, [
+    MayKill? mayKill,
+  ]) async {
     if (queryTimeout == null) {
       return future;
     }
@@ -1727,8 +1762,12 @@ class MySQLConnection {
       // The statement kept running on the server and the connection stayed
       // "busy" until it finished. Interrupt it and wait for its reply, so the
       // connection is ready for the next command when the error is thrown.
-      await _killRunningQuery();
       try {
+        if (mayKill == null) {
+          await _killRunningQuery();
+        } else if (!await _killRunningQuery(mayKill).timeout(_stopGrace)) {
+          throw MySQLClientException("Query not stopped");
+        }
         await _waitForState(_MySQLConnectionState.connectionEstablished)
             .timeout(const Duration(seconds: 5));
       } catch (_) {
@@ -1740,8 +1779,11 @@ class MySQLConnection {
 
   /// `KILL QUERY <thread id>` through a short-lived second connection (the
   /// MySQL protocol has no in-band cancel). Errors are ignored.
-  Future<void> _killRunningQuery() async {
-    if (_serverConnectionId == 0) return;
+  ///
+  /// Daravel: false when it was not sent or failed; after a timeout of this
+  /// future it may still be sent, so the connection must be closed then.
+  Future<bool> _killRunningQuery([MayKill? mayKill]) async {
+    if (_serverConnectionId == 0) return false;
     MySQLConnection? killer;
     try {
       // The host as given, not the resolved address: the certificate names
@@ -1761,9 +1803,14 @@ class MySQLConnection {
         socketTimeout: _socketTimeout,
       );
       await killer.connect();
+      if (mayKill != null && !await mayKill(killer, _serverConnectionId)) {
+        return false;
+      }
       await killer.execute('KILL QUERY $_serverConnectionId');
+      return true;
     } catch (_) {
       // Best effort: the caller still gets the timeout.
+      return false;
     } finally {
       try {
         await killer?.close();

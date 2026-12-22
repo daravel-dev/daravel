@@ -222,6 +222,10 @@ final class McpServerDefinition {
       );
     }
     final token = CancellationToken();
+    // The HTTP request that carries the call, past its timeout with
+    // HTTP_CANCEL_ON_TIMEOUT=enforce.
+    final outer = CancellationToken.current;
+    final following = outer?.onCancel(() => token.cancel(outer.reason));
     final key = _flightKey(session, id);
     if (key != null) {
       _inFlight[key] = token;
@@ -255,6 +259,7 @@ final class McpServerDefinition {
         data: _debugData(error),
       );
     } finally {
+      following?.remove();
       if (key != null && identical(_inFlight[key], token)) {
         _inFlight.remove(key);
         exchange.onRequestDone?.call(id);
