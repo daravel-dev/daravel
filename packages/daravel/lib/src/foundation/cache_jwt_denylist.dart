@@ -30,11 +30,28 @@ final class CacheJwtDenylist implements JwtDenylist {
   Future<void> add(String jti, DateTime expiresAt) async {
     final left = expiresAt.difference(Clock.now().toUtc());
     if (left > Duration.zero) {
+      final store = this.store;
+      if (store is FileStore) {
+        // On the disk before the logout is answered.
+        return store.putRevocation('$prefix$jti', left);
+      }
       await store.put('$prefix$jti', true, ttl: left);
     }
   }
 
+  /// Whether [jti] is revoked. An entry of the `file` store that is damaged
+  /// is a revocation, since only [add] writes one; one that is there and
+  /// cannot be read is a [ServiceUnavailableHttpException].
   @override
-  Future<bool> contains(String jti) async =>
-      await store.get('$prefix$jti') != null;
+  Future<bool> contains(String jti) async {
+    final store = this.store;
+    if (store is! FileStore) {
+      return await store.get('$prefix$jti') != null;
+    }
+    try {
+      return await store.isRevoked('$prefix$jti');
+    } on FileSystemException catch (_, stack) {
+      Error.throwWithStackTrace(const ServiceUnavailableHttpException(), stack);
+    }
+  }
 }

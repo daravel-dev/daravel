@@ -39,6 +39,7 @@ import '../http/client.dart';
 import '../http/exception_handler.dart';
 import '../http/handler_concurrency.dart';
 import '../http/headers.dart';
+import '../http/http_exceptions.dart';
 import '../http/middleware/body_limits.dart';
 import '../http/proxy/shadow_parity.dart';
 import '../http/proxy/upstream_proxy.dart';
