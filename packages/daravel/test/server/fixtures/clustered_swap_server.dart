@@ -8,7 +8,8 @@ import 'package:daravel/daravel.dart';
 ///
 /// Its settings are the `.env` of the environment's `SERVED_DIRECTORY`,
 /// which each process reads when it starts: a swap after that file changed
-/// starts the configuration of another release.
+/// starts the configuration of another release. It binds `SERVED_HOST`, or
+/// 127.0.0.1.
 Application createApp() =>
     Application.configure(basePath: Platform.environment['SERVED_DIRECTORY']!)
         // Its tables are not there: only the configuration counts here.
@@ -19,7 +20,7 @@ Application createApp() =>
 Future<void> main(List<String> arguments) async {
   exitCode = await Application.serveWith(
     createApp,
-    host: '127.0.0.1',
+    host: Platform.environment['SERVED_HOST'] ?? '127.0.0.1',
     port: int.parse(arguments.first),
     processes: 2,
     childArguments: arguments,

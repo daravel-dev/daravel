@@ -1007,9 +1007,7 @@ final class ProcessSupervisor {
     if (path == null) {
       return _accepts(port);
     }
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 1)
-      ..idleTimeout = Duration.zero;
+    final client = _probe();
     try {
       final request = await client
           .get(options.host, port, path)
@@ -1057,9 +1055,7 @@ final class ProcessSupervisor {
     Duration left() => options.readyTimeout - watch.elapsed;
     final path = readinessPath;
     String? last;
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 1)
-      ..idleTimeout = Duration.zero;
+    final client = _probe();
     try {
       while (!failed.isCompleted) {
         try {
@@ -1123,6 +1119,14 @@ final class ProcessSupervisor {
       client.close(force: true);
     }
   }
+
+  /// The client that asks a child for its readiness: the child itself, never
+  /// through an `HTTP_PROXY` of the environment, which would answer for it and
+  /// get its token.
+  static HttpClient _probe() => HttpClient()
+    ..connectionTimeout = const Duration(seconds: 1)
+    ..idleTimeout = Duration.zero
+    ..findProxy = (_) => 'DIRECT';
 
   /// [wait], or the time [left] when that is shorter.
   static Duration _atMost(Duration wait, Duration left) =>
