@@ -337,14 +337,15 @@ do not hold. No finding is no proof for these:
   moves to another guard is not a finding. Neither is a middleware that is
   not recognised by its alias.
 - **Most rules.** The document holds the types, `required`, `present`,
-  `accepted`, `declined`, `nullable`, `in` and enums, `regex`, `digits` and
-  `digits_between`, the formats of `email`, `url`, `uuid`, `date` and
-  passwords, and `min`, `max`, `between` and `size` of a field whose type is
-  known (for a plain `array` it is not). Any other rule that is added or
-  made stricter is no finding: the conditional ones (`required_if`,
+  `accepted`, `declined`, `sometimes`, `nullable`, `confirmed`, `in` and
+  enums, `regex`, `digits` and `digits_between` (added: `BREAKING`, changed:
+  `UNKNOWN`), the formats of `email`, `url`, `uuid`, `date` and passwords,
+  that a field is a file, and `min`, `max`, `between` and `size` of a
+  string, a number, a list or a file (there `UNKNOWN`). Any other rule that
+  is added or made stricter is no finding: the conditional ones (`required_if`,
   `required_with`, `exclude_if`, `Rules.when`), `prohibited`, comparisons
-  (`after`, `gt`, `same`), `starts_with`, `not_in`, `mimes`, `exists`,
-  `unique`, closures and rules of your own without a `schemaHint`.
+  (`after`, `gt`, `same`), `starts_with`, `not_in`, the types that
+  `mimes` allows, `exists`, `unique`, closures and rules of your own without a `schemaHint`.
 - **WebSocket routes.** They are not in the document, so one that is removed
   or changed is no finding.
 - **Validation in the handler.** `request.validate(...)` is not in the

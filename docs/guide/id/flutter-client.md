@@ -351,7 +351,7 @@ mengambil tag-nya dulu:
 ```
 
 ### Yang tidak terlihat
-<!-- sha256:d769cfae7005 -->
+<!-- sha256:16eb325878ad -->
 
 Command ini membandingkan dua dokumen OpenAPI, jadi ia diam soal hal yang
 tidak ada di dalamnya. Untuk hal-hal berikut, tidak ada temuan bukan berarti
@@ -361,14 +361,16 @@ aman:
   pindah ke guard lain bukan temuan. Begitu juga middleware yang tidak
   dikenali dari aliasnya.
 - **Sebagian besar rule.** Yang tercatat di dokumen adalah tipe, `required`,
-  `present`, `accepted`, `declined`, `nullable`, `in` dan enum, `regex`,
-  `digits` dan `digits_between`, format dari `email`, `url`, `uuid`, `date`,
-  dan password, serta `min`, `max`, `between`, dan `size` pada field yang
-  tipenya diketahui (untuk `array` polos tidak). Rule lain yang ditambahkan
+  `present`, `accepted`, `declined`, `sometimes`, `nullable`, `confirmed`,
+  `in` dan enum, `regex`, `digits` dan `digits_between` (ditambahkan:
+  `BREAKING`, diubah: `UNKNOWN`), format dari `email`, `url`, `uuid`, `date`,
+  dan password, apakah sebuah field berupa file, serta `min`, `max`,
+  `between`, dan `size` pada string, angka, list, atau file (untuk file:
+  `UNKNOWN`). Rule lain yang ditambahkan
   atau diperketat tidak menjadi temuan: rule bersyarat (`required_if`,
   `required_with`, `exclude_if`, `Rules.when`), `prohibited`, perbandingan
-  (`after`, `gt`, `same`), `starts_with`, `not_in`, `mimes`, `exists`,
-  `unique`, closure, dan rule buatan Anda sendiri yang tidak punya
+  (`after`, `gt`, `same`), `starts_with`, `not_in`, tipe yang
+  diizinkan `mimes`, `exists`, `unique`, closure, dan rule buatan Anda sendiri yang tidak punya
   `schemaHint`.
 - **Route WebSocket.** Route ini tidak ada di dokumen, jadi yang dihapus atau
   berubah tidak menjadi temuan.
