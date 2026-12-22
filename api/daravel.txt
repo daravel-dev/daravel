@@ -1388,6 +1388,12 @@ ctor MemoryStore.new generative
 ctor MemoryStore.new(clock:) optional DateTime Function()?
 ctor MemoryStore.new(maxEntries:) optional int = 10000
 ctor MemoryStore.new(onLiveEviction:) optional void Function(String)?
+ctor MemoryThresholds.fromEnv factory
+ctor MemoryThresholds.fromEnv(0) required Env
+ctor MemoryThresholds.new const generative
+ctor MemoryThresholds.new(failReadiness:) optional bool = false
+ctor MemoryThresholds.new(restartPercent:) optional int?
+ctor MemoryThresholds.new(warnPercent:) optional int? = 80
 ctor MergeValue.new const generative
 ctor MergeValue.new(0) required Map<String, Object?>
 ctor MethodNotAllowedHttpException.new generative
@@ -2268,6 +2274,7 @@ ctor ServeOptions.new(maxHeaderLineBytes:) optional int? = defaultMaxHeaderLineB
 ctor ServeOptions.new(maxHeaders:) optional int? = defaultMaxHeaders
 ctor ServeOptions.new(maxInFlight:) optional int?
 ctor ServeOptions.new(maxQueueDelay:) optional Duration?
+ctor ServeOptions.new(memory:) optional MemoryThresholds = const MemoryThresholds()
 ctor ServeOptions.new(port:) optional int = 8000
 ctor ServeOptions.new(readyTimeout:) optional Duration = const Duration(seconds: 30)
 ctor ServeOptions.new(requestTimeout:) optional Duration? = const Duration(seconds: 30)
@@ -3262,6 +3269,7 @@ lib daravel.dart MemoryJwtDenylist
 lib daravel.dart MemoryQueue
 lib daravel.dart MemoryRateLimitStore
 lib daravel.dart MemoryStore
+lib daravel.dart MemoryThresholds
 lib daravel.dart MergeValue
 lib daravel.dart MethodNotAllowedHttpException
 lib daravel.dart MethodOverrideMiddleware
@@ -4163,6 +4171,7 @@ lib http.dart MaintenanceMode
 lib http.dart MaintenanceModeDriver
 lib http.dart MatchPredicate
 lib http.dart MemoryRateLimitStore
+lib http.dart MemoryThresholds
 lib http.dart MergeValue
 lib http.dart MethodNotAllowedHttpException
 lib http.dart MethodOverrideMiddleware
@@ -9564,6 +9573,11 @@ member MemoryStore.tags(prefix:) optional String = ''
 member MemoryStore.touch method -> Future<bool>
 member MemoryStore.touch(0) required String
 member MemoryStore.touch(1) required Duration
+member MemoryThresholds.exitCode field static const int
+member MemoryThresholds.failReadiness field final bool
+member MemoryThresholds.never field static const MemoryThresholds
+member MemoryThresholds.restartPercent field final int?
+member MemoryThresholds.warnPercent field final int?
 member MergeValue.values field final Map<String, Object?>
 member MethodNotAllowedHttpException.allowedMethods field final List<String>
 member MethodOverrideMiddleware.allowed field static const Set<String>
@@ -14651,6 +14665,7 @@ member ServeOptions.maxHeaderLineBytes field final int?
 member ServeOptions.maxHeaders field final int?
 member ServeOptions.maxInFlight field final int?
 member ServeOptions.maxQueueDelay field final Duration?
+member ServeOptions.memory field final MemoryThresholds
 member ServeOptions.parseMaxQueueDelay static method -> Duration?
 member ServeOptions.parseMaxQueueDelay(0) required String
 member ServeOptions.port field final int
@@ -16956,6 +16971,7 @@ type MemoryJwtDenylist final class implements JwtDenylist
 type MemoryQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, NonDatabaseQueueDriver, WakeableQueueDriver
 type MemoryRateLimitStore final class implements RateLimitStore
 type MemoryStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TaggableCacheStore, TouchableCacheStore
+type MemoryThresholds final class
 type MergeValue final class
 type MethodNotAllowedHttpException final class extends HttpException
 type MethodOverrideMiddleware final class implements Middleware

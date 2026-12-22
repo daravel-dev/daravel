@@ -500,6 +500,11 @@ const Map<String, (int, String)> _knownLongLived = {
     'the coordinator and its lag probe (_probeLag), created at boot; the '
         "channels' timeout sweep runs detached",
   ),
+  'server/memory_watch.dart': (
+    1,
+    'reads the memory of the server from the time it listens until it '
+        'stops, in the main isolate',
+  ),
   'server/process_supervisor.dart': (
     6,
     'the process supervisor: children output, SIGINT, SIGTERM, SIGHUP '
