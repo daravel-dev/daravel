@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
 import 'support/free_port.dart';
 
 /// A provider whose boot throws: the worker reports WorkerFailed and
@@ -410,7 +411,7 @@ void main() {
         // What serveWith logs last can open the daily file again; Windows
         // refuses to delete an open file.
         await badShutdownApp?.logger.close();
-        if (logs.existsSync()) logs.deleteSync(recursive: true);
+        await deleteTempDirectory(logs);
       });
       await expectLater(
         Application.serveWith(

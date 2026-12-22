@@ -17,10 +17,11 @@ const _lastPause = 3200;
 /// or a virus scanner on a file just written (#742). A file deleted while
 /// such a handle is open stays pending delete for that moment, and its
 /// directory cannot be deleted yet (errno 145). On Windows a delete that
-/// fails with one of these three is tried again after 50 ms, and after twice as long each time
-/// up to 3.2 s. A directory still held after that stays where it is and
-/// one line names it: the test does not fail for it. Any other error is
-/// thrown, as is any error off Windows, where an open file can be deleted.
+/// fails with one of these three is tried again after 50 ms, and after
+/// twice as long each time up to 3.2 s. A directory still held after that
+/// stays where it is and one line names it: what is left on a machine says
+/// nothing about the test's subject. Any other error is thrown, as is any
+/// error off Windows, where an open file can be deleted.
 ///
 /// A directory that is gone already is no error.
 ///

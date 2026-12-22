@@ -30,12 +30,96 @@ sebuah command.
 | `adopt <laravel-path> [--check]` | Berbagi database dan kunci dengan aplikasi Laravel, lihat [Migrasi dari Laravel](migrating-from-laravel.md) |
 | `down [--secret] [--retry]`, `up` | Mode maintenance, lihat [Deployment](deployment.md#mode-maintenance) |
 | `stub:publish` | Menyalin template generator ke `stubs/` |
+| `check [--fix [--force]] [--json] [--no-tests]` | Semua yang harus dilewati sebuah perubahan, lihat [di bawah](#memeriksa-perubahan) |
 | `lint [--json] [--enable=rule] [--disable=rule] [--fix [--dry-run] [--force]]` | Rule `daravel_lints` dan pengecekan registry; rule opt-in dari `diagnostics:` di `analysis_options.yaml`. `--fix` menerapkan fix yang ditawarkan rule (quick fix editor), memformat berkas yang diubahnya, dan membatalkan berkas yang rusak karena fix; `--dry-run` mencetak perubahannya; tanpa `--force` ia menolak berkas dengan perubahan yang belum di-commit, atau proyek di luar git |
 | `security:audit [--target] [--format=terminal\|json\|sarif] [--output] [--severity] [--only] [--json-path]` | Audit black-box server yang sedang berjalan untuk kesalahan deployment, lihat [Keamanan](security.md#mengaudit-server-yang-sedang-berjalan) |
 | `mcp:serve [--allow-write]`, `mcp:install` | Konteks proyek untuk agen AI coding lewat MCP, lihat [di bawah](#agen-ai-coding-mcp) |
 | `upgrade [--check] [--to] [--no-global] [--no-get]`, `self-update` | Memindahkan proyek dan CLI global ke sebuah rilis, lihat [di bawah](#upgrade) |
 | `pub:list [--json]`, `pub:search <kata> [--online]`, `pub:add <paket...> [--yes] [--no-get]` | Mencari dan memasang paket first-party, lihat [di bawah](#paket) |
 | `--version` (`-V`) | Versi CLI atau, di dalam proyek, versi framework-nya |
+
+### Memeriksa perubahan
+
+`dartisan check` menjalankan semua yang harus dilewati sebuah perubahan,
+dengan urutan ini, dan keluar dengan kode 0 hanya bila setiap langkah lolos:
+
+| Langkah | Yang dijalankan |
+| :-- | :-- |
+| `request:sync`, `model:sync` | Input bertipe form request dan anggota bertipe model masih mutakhir (`--check` dari tiap command) |
+| `lint` | Rule dan pengecekan registry dari `dartisan lint` |
+| `format`, `analyze` | `dart format` (tidak ada yang ditulis) dan `dart analyze --fatal-infos` |
+| `names:sync` | `lib/app/names.dart` masih mutakhir |
+| `test` | `dart test`; `--no-tests` melewatinya |
+
+```text
+request:sync  passed   0.3s
+model:sync    passed   6.1s
+lint          passed   0.2s
+format        failed   0.1s
+  lib/app/http/controllers/post_controller.dart: not formatted
+  Fix: dart format .
+analyze       passed   3.0s
+names:sync    skipped  no lib/app/names.dart (dartisan names:sync writes it from the routes)
+test          passed   9.4s
+
+Check failed: format.
+```
+
+Langkah yang tidak berlaku dilewati, beserta alasannya: proyek tanpa form
+request, database yang belum punya tabel untuk model (jalankan
+`dartisan migrate` dulu), atau kode yang tidak bisa dikompilasi, yang
+dilaporkan `analyze` dan akan menghentikan `names:sync` serta test. Langkah
+yang dilewati tidak menggagalkan pemeriksaan. Begitu satu model sudah punya
+tabel, model yang belum punya membuat `model:sync` gagal, dan tabelnya
+disebut: jalankan `dartisan migrate`, atau periksa `table:` di model itu.
+(Model tanpa region `<dartisan:accessors>`, atau dengan `connection:` sendiri,
+hanya disebut dan tidak menggagalkan.)
+`names:sync` membandingkan dengan route di environment mesin ini, jadi
+jalankan pemeriksaan dengan `APP_ENV` yang sama di mana pun.
+
+`--fix` menjalankan perbaikan yang aman untuk langkah yang gagal, lalu
+memeriksanya lagi: ketiga command sync, `lint --fix`, dan `dart format`. File
+dengan perubahan yang belum di-commit tidak pernah diubah, begitu juga apa pun
+di luar work tree git, karena `git checkout` tidak bisa membatalkannya:
+langkah itu tetap gagal, tidak ada bagiannya yang ditulis, dan barisnya
+menyebut file-file tersebut. Commit atau stash dulu, atau tambahkan `--force`
+untuk tetap mengubahnya. Yang ditulis langkah sebelumnya dalam run yang sama
+tidak dihitung. `dart fix` mengubah kode yang Anda tulis, jadi ia hanya
+disebut di temuan dan tidak dijalankan.
+
+`--json` mencetak satu dokumen untuk skrip dan agen AI:
+
+```json
+{
+  "passed": false,
+  "durationMs": 19100,
+  "steps": [
+    {
+      "step": "format",
+      "status": "failed",
+      "durationMs": 143,
+      "findings": [
+        {
+          "file": "lib/app/http/controllers/post_controller.dart",
+          "line": null,
+          "message": "not formatted",
+          "fix": "dart format ."
+        }
+      ]
+    }
+  ]
+}
+```
+
+`status` berisi `passed`, `failed`, atau `skipped`. Sebuah langkah juga
+punya `note` bila ada yang perlu dijelaskan (misalnya alasan dilewati) dan
+`"fixed": true` bila `--fix` memperbaikinya. `fix` berisi null bila tidak ada
+command yang memperbaiki temuan itu.
+
+`dartisan` global menjalankan pemeriksaan ini tanpa mengompilasi aplikasi,
+sehingga kode yang tidak bisa dikompilasi menjadi temuan dengan file dan
+barisnya. File CI proyek baru menjalankan `dart run bin/dartisan.dart check`
+setelah `cp .env.example .env` dan `migrate`.
 
 ### Paket
 
@@ -111,6 +195,7 @@ menemukan sisanya.
 | `route:list` | Tabel route |
 | `route:explain <METHOD> <path> [--host] [--json]` | Mengapa sebuah request cocok dengan sebuah route, meleset (`404`, `405`) atau menjalankan middleware yang dijalankannya, tanpa server ([Routing](routing.md#menjelaskan-sebuah-request)) |
 | `openapi:generate [--output]` | OpenAPI 3.1 dari route dan metadata yang dideklarasikan |
+| `api:breaking --against=<ref\|file> [--allow] [--strict] [--json]` | Perubahan API yang merusak client yang dibuat untuk versi lama; exit 1 bila ada, 2 bila tidak bisa membandingkan ([Client Flutter](flutter-client.md#aplikasi-versi-lama)) |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | Paket client Dart/Flutter bertipe dari route, dengan rule validasi milik server ([Client Flutter](flutter-client.md)) |
 
 ## Database
@@ -155,6 +240,14 @@ menemukan sisanya.
 `make:test`. Masing-masing menulis file dari template dan menambahkannya ke
 registry yang sesuai di `bootstrap/`.
 
+`dartisan` global menjalankannya, juga `stub:publish`, di `dartisan_cli`
+milik proyek tanpa mengompilasi aplikasi Anda. Karena itu generator selesai
+dalam sekitar satu detik (run pertama mengompilasi CLI-nya) dan tetap bisa
+dipakai saat aplikasi sedang tidak bisa dikompilasi. Tanpa `dartisan` global,
+`dart run dartisan_cli:dartisan make:policy ...` melakukan hal yang sama;
+`dart run bin/dartisan.dart make:policy ...` mengompilasi aplikasi setiap
+kali.
+
 Model bisa disimpan di dalam folder. `make:model Billing/Invoice` menulis
 `lib/app/models/billing/invoice.dart`, seperti Laravel menulis
 `app/Models/Billing/Invoice.php`, dan `make:model Payment
@@ -192,7 +285,7 @@ aplikasi sebagaimana adanya, bukan tebakan:
 | `models` | Model yang terdaftar beserta relasinya, atau atribut, key, dan relasi satu model |
 | `db_query` | Satu statement `SELECT`/`WITH`/`EXPLAIN`, paling banyak 100 baris secara default; selalu di-rollback, read-only di level database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL dan MariaDB `START TRANSACTION READ ONLY`) dan dihentikan setelah 10 detik; `GET_LOCK` ditolak di MySQL. Pada database bersama, beri koneksinya user yang hanya bisa membaca |
 | `read_logs`, `last_error` | Record terbaru dari file log harian (`LOG_STACK` dengan `daily`), atau error terbaru |
-| `conventions` | Registry, generator, pola model, waktu, format Laravel yang dikunci, rule lint |
+| `conventions` | Registry dan generator, model, query, validasi, waktu, format Laravel yang dikunci, test dan pemeriksaan; kodenya dikompilasi dan diuji bersama framework |
 | `docs_search` | Bagian paling relevan dari panduan ini, untuk versi yang terpasang. Bila tidak ada bagian yang memuat semua kata dari query, bagian yang paling dekat, masing-masing dengan kata yang tidak dimuatnya di bawah `missing`. Bagian yang panjang dipotong di tempat query cocok |
 | `run_command` | Menjalankan command dartisan (hanya dengan `--allow-write`) |
 
@@ -206,7 +299,8 @@ alias):
   `migrate:status`, `schedule:list`, `queue:failed`, `security:audit`,
   semua `make:*`, `model:sync`, `request:sync`, `names:sync`,
   `openapi:generate`, `stub:publish`, `lint`, dan `migrate` (tanpa `--seed` bila `APP_ENV=production`);
-- di luar production: `test` (test memakai database yang dipilih setup-nya),
+- di luar production: `test` dan `check` (test memakai database yang
+  dipilih setup-nya),
   `migrate:fresh`, `migrate:reset`, `migrate:rollback`, `db:seed`,
   `cache:clear`, `storage:link`, `queue:retry`, `queue:forget`.
 
@@ -258,6 +352,10 @@ dart run bin/dartisan.dart mcp:install                          # .mcp.json + AG
 dart run bin/dartisan.dart mcp:install --guidelines=CLAUDE.md   # pedoman di file lain
 dartisan new blog --mcp                                         # sama, untuk proyek baru
 ```
+
+`dartisan new` juga menulis `AGENTS.md` tanpa `--mcp`, dengan konvensi yang
+sama dan alamat server MCP panduan ini; `mcp:install` kelak menambahkan
+server milik proyek itu sendiri dan memperbarui bagian tersebut.
 
 Command ini menambahkan server `daravel` ke `.mcp.json` (server lain
 dipertahankan; `--force` mengganti entri `daravel` yang sudah ada) dan

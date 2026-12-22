@@ -9,6 +9,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// A command that fails as `serve --processes` fails when a child never
 /// listens: with the supervisor's [TimeoutException].
 final class _NeverReadyCommand extends Command<int> {
@@ -212,7 +214,7 @@ void main() {
           final project = await Directory.systemTemp.createTemp(
             'dartisan_watch_',
           );
-          addTearDown(() => project.delete(recursive: true));
+          addTearDown(() => deleteTempDirectory(project));
           await File(p.join(project.path, 'pubspec.yaml'))
               .writeAsString('name: demo\nenvironment:\n  sdk: ^3.14.0\n');
           await Directory(p.join(project.path, 'bootstrap')).create();

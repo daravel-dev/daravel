@@ -5,6 +5,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// Every option and the positional arguments of every command
 /// `run_command` offers is classified in [mcpArgumentUses], so a new one
 /// cannot reach a path unchecked; and [mcpProjectPath], the check of the
@@ -93,7 +95,7 @@ void main() {
       File(p.join(root, 'docs', 'existing.json')).writeAsStringSync('{}');
       real = Directory(root).resolveSymbolicLinksSync();
     });
-    tearDown(() => parent.deleteSync(recursive: true));
+    tearDown(() => deleteTempDirectory(parent));
 
     String check(String value, {bool write = false, String? writeDefault}) =>
         mcpProjectPath(root, value, write: write, writeDefault: writeDefault);

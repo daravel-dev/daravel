@@ -116,6 +116,93 @@ final class EmbeddedQueueWorkers {
       '${queues.join(',')}${processes == 1 ? '' : '*$processes'}';
 }
 
+/// When a server that nears the memory limit of its container warns, and
+/// when it restarts (`SERVER_MEMORY_*`), in percent of the limit.
+///
+/// At the limit the kernel kills the process: every isolate, and every
+/// request in flight. `Application.serveWith` and [Supervisor] read the
+/// memory in use (without the page cache, which the kernel drops first)
+/// every five seconds, and act on five readings in a row. Without a limit
+/// of a cgroup (another system than Linux, a server that may use the whole
+/// machine) nothing is read.
+final class MemoryThresholds {
+  /// Warns at [warnPercent] and restarts at [restartPercent]; null is never.
+  const MemoryThresholds({
+    this.warnPercent = 80,
+    this.restartPercent,
+    this.failReadiness = false,
+  }) : assert(
+         !failReadiness || (warnPercent != null && restartPercent != null),
+         'failReadiness needs warnPercent and restartPercent',
+       );
+
+  /// Reads `SERVER_MEMORY_WARN_PERCENT` (80), `SERVER_MEMORY_RESTART_PERCENT`
+  /// (off) and `SERVER_MEMORY_FAIL_READINESS` (false); `0` is never. A child
+  /// of `APP_PROCESSES` watches nothing: its supervisor does, for all.
+  factory MemoryThresholds.fromEnv(Env env) {
+    if (env.has('DARAVEL_PROCESS_INDEX')) {
+      return never;
+    }
+    const warnAt = 'SERVER_MEMORY_WARN_PERCENT';
+    const restartAt = 'SERVER_MEMORY_RESTART_PERCENT';
+    const unready = 'SERVER_MEMORY_FAIL_READINESS';
+    int? percent(String name, int fallback) {
+      final value = env.integer(name, fallback);
+      if (value < 0 || value > 100) {
+        throw ArgumentError.value(value, name, 'must be from 0 (off) to 100');
+      }
+      return value == 0 ? null : value;
+    }
+
+    final warn = percent(warnAt, 80);
+    final restart = percent(restartAt, 0);
+    final failReadiness = env.boolean(unready);
+    if (warn != null && restart != null && restart <= warn) {
+      throw ArgumentError.value(
+        restart,
+        restartAt,
+        'must be above $warnAt ($warn)',
+      );
+    }
+    if (failReadiness && (warn == null || restart == null)) {
+      // With no requests its memory need not fall again: only the restart
+      // brings the instance back.
+      throw ArgumentError.value(true, unready, 'needs $warnAt and $restartAt');
+    }
+    return MemoryThresholds(
+      warnPercent: warn,
+      restartPercent: restart,
+      failReadiness: failReadiness,
+    );
+  }
+
+  /// Watches nothing.
+  static const MemoryThresholds never = MemoryThresholds(warnPercent: null);
+
+  /// The exit code of a server that stopped at [restartPercent], for its
+  /// process manager to start it again: that of `queue:work --memory`.
+  static const int exitCode = 12;
+
+  /// Logs one warning from this part of the limit on.
+  final int? warnPercent;
+
+  /// Drains as on `SIGTERM` and exits with [exitCode] from this part on; the
+  /// supervisor of `APP_PROCESSES` replaces the process that holds the most
+  /// memory instead, one at a time.
+  final int? restartPercent;
+
+  /// Whether `/up/ready` fails from [warnPercent] on, so that a load
+  /// balancer stops sending requests before the restart, which then comes
+  /// after a minute at the latest. Only with other instances to take them.
+  /// The processes of `APP_PROCESSES` ignore it: one at a time fails its
+  /// readiness, while it drains.
+  final bool failReadiness;
+
+  /// The first of the two, or null when neither is set.
+  @internal
+  int? get first => warnPercent ?? restartPercent;
+}
+
 /// Options for [Application.serve].
 final class ServeOptions {
   /// Options for serving; the defaults come from `.env` through
@@ -145,6 +232,7 @@ final class ServeOptions {
     this.accessLog = true,
     this.drainGrace = const Duration(milliseconds: 250),
     this.drainDelay = Duration.zero,
+    this.memory = const MemoryThresholds(),
   });
 
   /// The body limit a request starts with: [Request.defaultMaxBodyBytes]
@@ -215,6 +303,7 @@ final class ServeOptions {
         const Duration(seconds: 30),
       ),
       drainDelay: env.duration('SHUTDOWN_DRAIN_DELAY', Duration.zero),
+      memory: MemoryThresholds.fromEnv(env),
       readyTimeout: _readyTimeoutFromEnv(env),
       requestTimeout: env.duration(
         'HTTP_REQUEST_TIMEOUT',
@@ -439,6 +528,12 @@ final class ServeOptions {
   /// requests in flight have within [shutdownTimeout], so it takes at most
   /// half of it (a longer one is cut, with a warning at the start).
   final Duration drainDelay;
+
+  /// When the server warns of its memory, and when it restarts
+  /// (`SERVER_MEMORY_WARN_PERCENT`, `SERVER_MEMORY_RESTART_PERCENT`).
+  /// `Application.serveWith` and the supervisors read it; a
+  /// [ServerEngine] on its own does not.
+  final MemoryThresholds memory;
 
   /// Default handler timeout (routes may override with `RouteEntry.timeout`);
   /// `null` disables it.
@@ -2206,7 +2301,14 @@ final class ServerEngine {
     }
   }
 
+  /// Whether `SIGINT` or `SIGTERM` stopped this server: its process is to
+  /// end.
+  @internal
+  bool get stoppedBySignal => _stoppedBySignal;
+  bool _stoppedBySignal = false;
+
   void _onSignal(String name) {
+    _stoppedBySignal = true;
     logger.info('Received $name, shutting down gracefully...');
     unawaited(stop());
   }

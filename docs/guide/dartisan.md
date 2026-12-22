@@ -26,12 +26,93 @@ options.
 | `adopt <laravel-path> [--check]` | Shares the database and keys of a Laravel app, see [Migrating from Laravel](migrating-from-laravel.md) |
 | `down [--secret] [--retry]`, `up` | Maintenance mode, see [Deployment](deployment.md#maintenance-mode) |
 | `stub:publish` | Copies the generator templates into `stubs/` |
+| `check [--fix [--force]] [--json] [--no-tests]` | Everything a change must pass, see [below](#checking-a-change) |
 | `lint [--json] [--enable=rule] [--disable=rule] [--fix [--dry-run] [--force]]` | `daravel_lints` rules and registry checks; opt-in rules from `diagnostics:` in `analysis_options.yaml`. `--fix` applies the fixes the rules offer (the editor quick fixes), formats the files it changed, and undoes a file the fix broke; `--dry-run` prints the changes; it refuses files with uncommitted changes, or a project outside git, without `--force` |
 | `security:audit [--target] [--format=terminal\|json\|sarif] [--output] [--severity] [--only] [--json-path]` | Black-box audit of a running server for deployment mistakes, see [Security](security.md#auditing-a-running-server) |
 | `mcp:serve [--allow-write]`, `mcp:install` | Project context for AI coding agents over MCP, see [below](#ai-coding-agents-mcp) |
 | `upgrade [--check] [--to] [--no-global] [--no-get]`, `self-update` | Move the project and the global CLI to a release, see [below](#upgrading) |
 | `pub:list [--json]`, `pub:search <term> [--online]`, `pub:add <package...> [--yes] [--no-get]` | Find and install first-party packages, see [below](#packages) |
 | `--version` (`-V`) | The version of the CLI or, in a project, of its framework |
+
+### Checking a change
+
+`dartisan check` runs what a change must pass, in this order, and exits 0
+only when every step does:
+
+| Step | What it runs |
+| :-- | :-- |
+| `request:sync`, `model:sync` | The typed input of form requests and the typed members of models are up to date (`--check` of each command) |
+| `lint` | The rules and registry checks of `dartisan lint` |
+| `format`, `analyze` | `dart format` (nothing is written) and `dart analyze --fatal-infos` |
+| `names:sync` | `lib/app/names.dart` is up to date |
+| `test` | `dart test`; `--no-tests` leaves it out |
+
+```text
+request:sync  passed   0.3s
+model:sync    passed   6.1s
+lint          passed   0.2s
+format        failed   0.1s
+  lib/app/http/controllers/post_controller.dart: not formatted
+  Fix: dart format .
+analyze       passed   3.0s
+names:sync    skipped  no lib/app/names.dart (dartisan names:sync writes it from the routes)
+test          passed   9.4s
+
+Check failed: format.
+```
+
+A step that does not apply is skipped, with the reason: a project without
+form requests, a database without the tables of the models (run
+`dartisan migrate` first), or code that does not compile, which
+`analyze` reports and which would stop `names:sync` and the tests. A
+skipped step does not fail the check. As soon as one model has its table, a
+model without one fails `model:sync`, with its table named: run
+`dartisan migrate`, or check the `table:` of the model. (A model without the
+`<dartisan:accessors>` region, or on a `connection:` of its own, is named and
+does not fail.) `names:sync` compares with the routes of this machine's environment, so run the check with the same
+`APP_ENV` everywhere.
+
+`--fix` runs the safe fixer of a step that failed and checks it again: the
+three sync commands, `lint --fix` and `dart format`. It never changes a file
+with uncommitted changes, or anything outside a git work tree, because
+`git checkout` could not undo that: the step stays failed, nothing of it is
+written, and its line names the files. Commit or stash them, or add
+`--force` to change them all the same. What an earlier step of the same run
+wrote does not count. `dart fix` edits code you wrote, so it is named in the
+finding and not run.
+
+`--json` prints one document for scripts and AI agents:
+
+```json
+{
+  "passed": false,
+  "durationMs": 19100,
+  "steps": [
+    {
+      "step": "format",
+      "status": "failed",
+      "durationMs": 143,
+      "findings": [
+        {
+          "file": "lib/app/http/controllers/post_controller.dart",
+          "line": null,
+          "message": "not formatted",
+          "fix": "dart format ."
+        }
+      ]
+    }
+  ]
+}
+```
+
+`status` is `passed`, `failed` or `skipped`. A step also has `note` when
+there is more to say (why it was skipped, for one) and `"fixed": true` when
+`--fix` repaired it. `fix` is null when no command repairs the finding.
+
+The global `dartisan` runs the check without compiling the application, so
+code that does not compile is a finding with its file and line. The CI file
+of a new project runs `dart run bin/dartisan.dart check` after
+`cp .env.example .env` and `migrate`.
 
 ### Packages
 
@@ -106,6 +187,7 @@ mechanical, and `dart analyze` finds the rest.
 | `route:list` | The route table |
 | `route:explain <METHOD> <path> [--host] [--json]` | Why a request matches a route, misses (`404`, `405`) or runs the middleware it runs, without a server ([Routing](routing.md#explaining-a-request)) |
 | `openapi:generate [--output]` | OpenAPI 3.1 from the routes and their declared metadata |
+| `api:breaking --against=<ref\|file> [--allow] [--strict] [--json]` | The API changes that break clients built for an older version; exits 1 when there are any, 2 when it could not compare ([Flutter client](flutter-client.md#old-versions-of-the-app)) |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | A typed Dart/Flutter client package from the routes, with the server's validation rules ([Flutter client](flutter-client.md)) |
 
 ## Database
@@ -149,6 +231,13 @@ mechanical, and `dart analyze` finds the rest.
 `make:provider`, `make:command` and `make:test`. Each one writes the file
 from a template and adds it to the matching registry in `bootstrap/`.
 
+The global `dartisan` runs them, and `stub:publish`, in the project's own
+`dartisan_cli` without compiling your application, so they take about a
+second (the first run compiles the CLI) and also work while the application
+does not compile. Without a global `dartisan`, `dart run
+dartisan_cli:dartisan make:policy ...` does the same; `dart run
+bin/dartisan.dart make:policy ...` compiles the application each time.
+
 Models can live in folders. `make:model Billing/Invoice` writes
 `lib/app/models/billing/invoice.dart`, as Laravel writes
 `app/Models/Billing/Invoice.php`, and `make:model Payment
@@ -182,7 +271,7 @@ application, so agents see the application as it is, not a guess:
 | `models` | The registered models and their relations, or one model's attributes, keys and relations |
 | `db_query` | One `SELECT`/`WITH`/`EXPLAIN` statement, at most 100 rows by default; always rolled back, read-only in the database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL and MariaDB `START TRANSACTION READ ONLY`) and stopped after 10 seconds; `GET_LOCK` is refused on MySQL. On a shared database, give the connection a user that can only read |
 | `read_logs`, `last_error` | The newest records of the daily log files (`LOG_STACK` with `daily`), or the newest error |
-| `conventions` | Registries, generators, the model pattern, time, locked Laravel formats, lint rules |
+| `conventions` | Registries and generators, models, queries, validation, time, locked Laravel formats, tests and checks; its code is compiled and tested with the framework |
 | `docs_search` | The best sections of this guide, for the installed version. When no section has every word of the query, the closest sections, each with the words it lacks under `missing`. A long section is cut where the query matches |
 | `run_command` | Runs a dartisan command (`--allow-write` only) |
 
@@ -195,8 +284,8 @@ command line (global flags, `--` and aliases included):
   `migrate:status`, `schedule:list`, `queue:failed`, `security:audit`,
   every `make:*`, `model:sync`, `request:sync`, `names:sync`,
   `openapi:generate`, `stub:publish`, `lint`, and `migrate` (without `--seed` when `APP_ENV=production`);
-- outside production: `test` (the tests use the database their setup
-  picks), `migrate:fresh`, `migrate:reset`, `migrate:rollback`, `db:seed`,
+- outside production: `test` and `check` (the tests use the database their
+  setup picks), `migrate:fresh`, `migrate:reset`, `migrate:rollback`, `db:seed`,
   `cache:clear`, `storage:link`, `queue:retry`, `queue:forget`.
 
 Options that would take an offered command outside the project are
@@ -245,6 +334,10 @@ dart run bin/dartisan.dart mcp:install                          # .mcp.json + AG
 dart run bin/dartisan.dart mcp:install --guidelines=CLAUDE.md   # guidelines elsewhere
 dartisan new blog --mcp                                         # the same, for a new project
 ```
+
+`dartisan new` writes `AGENTS.md` without `--mcp` too, with the same
+conventions and the address of the guide's MCP server; `mcp:install` adds
+the project's own server later and refreshes that section.
 
 It adds a `daravel` server to `.mcp.json` (other servers are kept; `--force`
 replaces an existing `daravel` entry) and writes the Daravel conventions

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// Adds [handler] to the application's logger once it is booted.
 final class _SpyProvider extends ServiceProvider {
   const _SpyProvider(this.handler);
@@ -142,7 +144,7 @@ void main() {
   });
   tearDown(() async {
     Container.setRoot(null);
-    await _base.delete(recursive: true);
+    await deleteTempDirectory(_base);
   });
 
   group('APP_CLUSTERED=true (#734)', () {
@@ -206,6 +208,28 @@ void main() {
         outcome.refused?.message,
         contains('between them: CACHE_LIMITER=file.'),
       );
+    });
+
+    test('refuses a store only a route names in idempotent(), with '
+        'APP_PROCESSES too', () async {
+      for (final (env, processes) in [
+        (const {'APP_CLUSTERED': 'true'}, null),
+        (const <String, String>{}, 2),
+      ]) {
+        final outcome = await _serve(
+          {...env, ..._shared},
+          processes: processes,
+          configure: (builder) => builder.withRouting(
+            api: (r) => r
+              ..post('/a', (_) => 'a').idempotent(store: 'process')
+              ..post('/b', (_) => 'b').idempotent(store: 'database'),
+          ),
+        );
+        expect(
+          outcome.refused?.message,
+          contains('between them: idempotent(store: process).'),
+        );
+      }
     });
 
     test('refuses with several isolates too, before they start', () async {

@@ -63,15 +63,19 @@ final class _SolutionProvider<T extends Object> {
 /// Default rendering produces Laravel-compatible JSON:
 /// `{"message": "..."}` for [HttpException]s and
 /// `{"message": "Server Error"}` for everything else, but for a
-/// [PoolExhaustedException]: no database connection became free in time, so
-/// the server is busy and nothing is wrong with the request. It is answered
-/// as load shedding answers, `503` with `Retry-After` and
-/// `{"message": "Service Unavailable"}`.
+/// [PoolExhaustedException] (no database connection became free in time) and
+/// the errors named with [unavailable] (the application names the cache's
+/// `CacheUnreachableException`): something is busy or gone, and nothing is
+/// wrong with the request. They are answered as load shedding answers,
+/// `503` with `Retry-After` and `{"message": "Service Unavailable"}`.
 ///
 /// With [debug] (`APP_DEBUG`), everything but an [HttpException] gets the
-/// error page (Ignition's), a full pool with its `503` too (a query awaited
-/// outside its transaction fills a small one without any load): for a browser ([Request.acceptsHtml], not
-/// [Request.expectsJson]) an HTML page with the exception, the frames with
+/// error page (Ignition's). So do those errors, also as the cause of a
+/// [ServiceUnavailableHttpException] (a session, a denylist), and stay a
+/// `503`: a query awaited outside its transaction fills a small pool without
+/// any load, and a developer whose Redis does not run reads why. For a
+/// browser ([Request.acceptsHtml], not [Request.expectsJson]) it is an HTML
+/// page with the exception, the frames with
 /// the source around each line ([sourceLocator]), the request with its
 /// sensitive headers masked, the route, the request's queries, the
 /// application, the [solution]s, and the whole as Markdown to copy; for
@@ -94,6 +98,9 @@ final class ExceptionHandler {
 
   final List<_Renderer<Object>> _renderers = <_Renderer<Object>>[];
   final List<_Reporter<Object>> _reporters = <_Reporter<Object>>[];
+  final List<bool Function(Object error)> _unavailable = [
+    (error) => error is PoolExhaustedException,
+  ];
   final List<bool Function(Object error)> _dontReport =
       <bool Function(Object)>[];
   final List<_SolutionProvider<Object>> _solutions =
@@ -121,6 +128,14 @@ final class ExceptionHandler {
   /// that throws is left out.
   void solution<T extends Object>(SolutionProvider<T> provider) =>
       _solutions.add(_SolutionProvider<T>(provider));
+
+  /// Answers exceptions of type [T] that nobody caught with `503` and
+  /// `Retry-After` instead of `500`: what the application needs (a search
+  /// server, an API) is gone for now. A renderer registered with [render]
+  /// comes first. They are logged once a second per type, with the number
+  /// of the others (`suppressed`); a reporter hears of each.
+  void unavailable<T extends Object>() =>
+      _unavailable.add((error) => error is T);
 
   /// Excludes exceptions of type [T] from default logging.
   void dontReport<T extends Object>() => _dontReport.add((error) => error is T);
@@ -176,19 +191,19 @@ final class ExceptionHandler {
     if (error is HttpException && error.status < 500) {
       return;
     }
-    // One line a second for a full pool, as for load shedding: every request
-    // of the spike fails alike, and a log line with a trace for each is work
-    // the worker does not have to spare.
+    // One line a second for a full pool or a cache that is gone, as for load
+    // shedding: every request of the spike fails alike, and a log line with a
+    // trace for each is work the worker does not have to spare.
     var suppressed = 0;
-    if (_poolExhausted(error)) {
+    if (_unavailableCause(error) case final cause?) {
       final now = DateTime.now().millisecondsSinceEpoch;
-      if ((now - _lastPoolLogMs).abs() < 1000) {
-        _poolSuppressed++;
+      final last = _logged[cause.runtimeType];
+      if (last != null && (now - last.ms).abs() < 1000) {
+        _logged[cause.runtimeType] = (ms: last.ms, since: last.since + 1);
         return;
       }
-      _lastPoolLogMs = now;
-      suppressed = _poolSuppressed;
-      _poolSuppressed = 0;
+      _logged[cause.runtimeType] = (ms: now, since: 0);
+      suppressed = last?.since ?? 0;
     }
     _logger?.error(
       'Unhandled exception while handling ${request.methodText} '
@@ -202,15 +217,25 @@ final class ExceptionHandler {
     );
   }
 
-  /// When a full pool was last logged, and how many came since.
-  int _lastPoolLogMs = 0;
-  int _poolSuppressed = 0;
+  /// When an error that means [unavailable] was last logged, and how many
+  /// came since, by its type.
+  final Map<Type, ({int ms, int since})> _logged = {};
 
-  /// Whether [error] is a [PoolExhaustedException], or a package's error
-  /// around one.
-  static bool _poolExhausted(Object error) =>
-      (error is TransactionFailure ? error.cause : error)
-          is PoolExhaustedException;
+  /// The error that means [unavailable]: [error], or what a package's error
+  /// or a 503 of the framework (a session, a denylist) is around.
+  Object? _unavailableCause(Object error) {
+    final cause = switch (error) {
+      TransactionFailure(:final cause) => cause,
+      ServiceUnavailableHttpException(:final cause?) => cause,
+      _ => error,
+    };
+    return _unavailable.any((means) => means(cause)) ? cause : null;
+  }
+
+  static Map<String, String> _busyHeaders() => <String, String>{
+    'retry-after': RetryAfterSpread.next(),
+    'cache-control': 'no-store',
+  };
 
   Response _defaultRender(
     Object error,
@@ -220,33 +245,31 @@ final class ExceptionHandler {
     if (error is ValidationException) {
       return Response.json(error.toJson(), status: 422);
     }
-    if (error is HttpException) {
-      // Laravel's renderable exceptions: one that renders itself.
-      if (error.render(request) case final response?) {
-        return response;
-      }
+    final http = error is HttpException ? error : null;
+    // Laravel's renderable exceptions: one that renders itself.
+    if (http?.render(request) case final response?) {
+      return response;
+    }
+    final busy = _unavailableCause(error) != null;
+    if (error is HttpException && !(busy && debug)) {
       final body = <String, Object?>{'message': error.message};
+      final headers = busy
+          ? {..._busyHeaders(), ...error.headers}
+          : error.headers;
       // Laravel answers `AuthenticationException` with a plain
       // response()->json (Handler::unauthenticated); every other HTTP
       // exception goes through prepareJsonResponse.
       return !error.prettyJson
           ? Response.json(body, status: 401, headers: error.headers)
-          : laravelErrorResponse(
-              body,
-              status: error.status,
-              headers: error.headers,
-            );
+          : laravelErrorResponse(body, status: error.status, headers: headers);
     }
-    final busy = _poolExhausted(error);
     final status = busy ? 503 : 500;
     final headers = busy
-        ? <String, String>{
-            'retry-after': RetryAfterSpread.next(),
-            'cache-control': 'no-store',
-          }
+        ? {..._busyHeaders(), ...?http?.headers}
         : const <String, String>{};
     final payload = <String, Object?>{
-      'message': busy ? 'Service Unavailable' : 'Server Error',
+      'message':
+          http?.message ?? (busy ? 'Service Unavailable' : 'Server Error'),
     };
     if (!debug) {
       return laravelErrorResponse(payload, status: status, headers: headers);

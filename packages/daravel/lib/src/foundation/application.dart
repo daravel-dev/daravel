@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import 'clock.dart';
+import 'lock_extensions.dart';
 import 'maintenance_mode.dart';
 
 import '../auth/auth_manager.dart';
@@ -24,6 +25,7 @@ import '../concurrency/concurrency.dart';
 import '../database/database_manager.dart';
 import '../database/orphaned_session_ender.dart';
 import '../database/query_executor.dart';
+import '../database/orm/discarded_attributes.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../database/orm/model_registry.dart';
@@ -40,6 +42,7 @@ import '../translation/translator.dart';
 import '../storage/storage.dart';
 import '../events/events.dart';
 import '../http/client.dart';
+import '../http/client_breaker.dart';
 import '../http/exception_handler.dart';
 import '../http/error_report.dart';
 import '../http/handler_concurrency.dart';
@@ -50,6 +53,8 @@ import '../http/proxy/upstream_proxy.dart';
 import '../http/middleware/maintenance_mode.dart';
 import '../http/middleware/method_override.dart';
 import '../http/middleware/validate_signature.dart';
+import '../http/cancel_on_timeout.dart';
+import '../http/http_exceptions.dart';
 import '../http/kernel.dart';
 import '../http/realtime.dart';
 import '../features/feature.dart';
@@ -57,6 +62,7 @@ import '../http/middleware.dart';
 import '../http/middleware/trust_proxies.dart';
 import '../http/multipart.dart';
 import '../http/middleware/cache_headers.dart';
+import '../http/middleware/compression_metrics.dart';
 import '../http/rate_limiter.dart';
 import '../http/request.dart';
 import '../http/response.dart';
@@ -87,6 +93,8 @@ import '../broadcasting/pusher_observer.dart';
 import '../broadcasting/pusher_server.dart';
 import '../server/broadcast.dart';
 import '../server/coordinator.dart';
+import '../server/exit_backstop.dart';
+import '../server/memory_watch.dart';
 import '../server/process_supervisor.dart';
 import '../server/supervisor.dart';
 import '../validation/auth_rules.dart';
@@ -154,7 +162,8 @@ final class Application {
       container = Container(),
       router = Router(),
       middleware = MiddlewareRegistry(),
-      exceptions = ExceptionHandler();
+      // Named here: `http` does not know `cache`.
+      exceptions = ExceptionHandler()..unavailable<CacheUnreachableException>();
 
   /// Starts fluent configuration (`Application.configure(basePath: ...)`).
   static ApplicationBuilder configure({String? basePath}) =>
@@ -1140,6 +1149,7 @@ final class Application {
           ),
         ),
       )
+      ..instance<LockExtensions>(LockExtensions())
       ..instance<Router>(router)
       ..instance<MiddlewareRegistry>(middleware)
       ..instance<ExceptionHandler>(exceptions)
@@ -1241,7 +1251,33 @@ final class Application {
           ..onHashAboveMemoryBound = _memoryBoundWarning(c),
       )
       ..singleton<Encrypter>((c) => _encrypter(c.make<Env>()))
-      ..singleton<HttpClientFactory>((_) => HttpClientFactory())
+      ..singleton<HttpClientFactory>((_) {
+        final http = HttpClientFactory();
+        // A line a minute at most: a full service refuses call after call,
+        // and http_client_breaker_refused_total counts them.
+        final full = ThrottledReporter(
+          (refusal, skipped) => logger.warning(
+            '$refusal'
+            '${skipped == 0 ? '' : ' ($skipped more since the last warning)'}',
+          ),
+          interval: const Duration(minutes: 1),
+        );
+        http.breakers
+          ..onChange = (service, state, message) {
+            metrics.recordBreaker(service, state);
+            final context = {'service': service, 'state': state.label};
+            state == BreakerState.open
+                ? logger.warning(message, context)
+                : logger.info(message, context);
+          }
+          ..onRefused = (refusal) {
+            metrics.recordBreakerRefusal(refusal);
+            if (refusal.isFull) {
+              full(refusal);
+            }
+          };
+        return http;
+      })
       ..instance<RateLimiter>(rateLimiter)
       ..instance<AuthorizationGate>(gate)
       ..instance<AuthManager>(auth)
@@ -1348,6 +1384,9 @@ final class Application {
       ..instance<SlowClients>(
         SlowClients(onSlowClient: metrics.recordSlowClient),
       )
+      ..instance<CompressionMetrics>(
+        CompressionMetrics(metrics.recordUncompressed),
+      )
       ..singleton<StorageManager>(
         (c) => StorageManager(
           c.make<ConfigRepository>().section<StorageConfig>(),
@@ -1386,6 +1425,12 @@ final class Application {
         }
         return manager;
       });
+
+    if (appConfig.debug || appConfig.isTesting) {
+      container.instance<DiscardedAttributes>(
+        DiscardedAttributes(logger.warning),
+      );
+    }
 
     middleware
       ..aliasFactory('auth', AuthenticateMiddleware.new)
@@ -1471,6 +1516,8 @@ final class Application {
     if (_liveDoctor != null) {
       middleware.prepend(FunctionalMiddleware(_liveDoctorGate));
     }
+    // The change of the breaker is logged, not every call it refuses.
+    exceptions.dontReport<HttpBreakerException>();
     _builder._exceptionsConfig?.call(exceptions);
 
     for (final configure in _builder._bindings) {
@@ -1583,6 +1630,11 @@ final class Application {
       jsonBodyLimit: BodyLimits.jsonFromEnv(env),
       formBodyLimit: BodyLimits.formFromEnv(env),
       requestIdTrustHeader: RequestId.trustHeaderFromEnv(env),
+      cancelOnTimeout: CancelOnTimeout.fromEnv(env),
+      onTimeout: (mode, waitingOn) =>
+          container.make<AppMetrics>().recordTimeout(mode, waitingOn),
+      onOverrun: (mode, overrun) =>
+          container.make<AppMetrics>().recordOverrun(mode, overrun),
     );
     container.instance<HttpKernel>(kernel);
     final upstream = _builder._upstream;
@@ -1685,6 +1737,7 @@ final class Application {
     container.make<AppMetrics>().watchResources(
       pools: () => container.resolved<DatabaseManager>()?.poolUsage() ?? {},
       caches: () => container.resolved<CacheManager>()?.statistics ?? {},
+      health: () => _healthChecker.last,
     );
 
     _checkMaintenanceStore(appConfig);
@@ -2318,6 +2371,19 @@ final class Application {
         headers: headers,
       );
     }
+    if (_memoryHigh) {
+      // At once, over a cached result: the checks themselves may pass.
+      return Response.json(
+        const <String, Object?>{
+          'status': 'failing',
+          'checks': {
+            'memory': {'ok': false},
+          },
+        },
+        status: 503,
+        headers: headers,
+      );
+    }
     final result = await _readiness();
     final debug = config.section<AppConfig>().debug;
     return Response.json(
@@ -2395,10 +2461,11 @@ final class Application {
   late final HealthChecker _healthChecker = HealthChecker(<HealthCheck>[
     if (_builder._defaultHealthChecks) ...[
       DatabaseHealthCheck(() => container.make<DatabaseManager>()),
-      CacheHealthCheck(() => container.make<CacheManager>()),
+      // By its store: Redis gone is not a reason to take out every server.
+      CacheHealthCheck(() => container.make<CacheManager>(), critical: null),
     ],
     ..._builder._healthChecks,
-  ]);
+  ], coordinator: container.make<CoordinatorChannel>());
 
   /// Starts the measurements of `dartisan doctor --live` (event loop lag,
   /// and publishing this isolate's report) when `DOCTOR_LIVE_TOKEN` is set;
@@ -2770,6 +2837,10 @@ final class Application {
   /// all of these checks. The checks run once, in the process that calls
   /// this (the parent of [processes], not its children); [serve] on its
   /// own does not check.
+  ///
+  /// Returns the exit code for `exitCode`: 0 after a stop, 1 after a crash
+  /// loop, and [MemoryThresholds.exitCode] when the server stopped near its
+  /// memory limit (`SERVER_MEMORY_RESTART_PERCENT`) to be started again.
   static Future<int> serveWith(
     ApplicationFactory factory, {
     String? host,
@@ -3014,14 +3085,18 @@ final class Application {
       // It watches the signals from the moment it runs.
       final running = supervisor.run();
       starting.handOver();
+      var code = 0;
       try {
-        return await running;
+        code = await running;
       } on StateError {
-        if (supervisor.stoppedWhileStarting) {
-          return 0;
+        if (!supervisor.stoppedWhileStarting) {
+          rethrow;
         }
-        rethrow;
       }
+      if (supervisor.stoppedBySignal) {
+        probe._limitExit(options, code);
+      }
+      return code;
     }
     if (!child) {
       // A child of APP_PROCESSES leaves it to its parent, which checked.
@@ -3220,11 +3295,35 @@ final class Application {
       };
       if (options.isolates <= 1) {
         probeShutDown = Future<void>.value();
-        await probe.serve(
-          options: options,
-          onStarted: (_) => starting.handOver(),
+        var code = 0;
+        final memory = MemoryWatch(
+          thresholds: options.memory,
+          logger: probe.logger,
+          restart: () async {
+            code = MemoryThresholds.exitCode;
+            await probe._engine?.stop();
+          },
+          setReady: (ready) => probe.markMemoryHigh(!ready),
         );
-        return 0;
+        // Not while it drains for another reason: that has its own code.
+        probe.drainSignal.onDrain(memory.stop);
+        probe._onServed = (engine) {
+          if (engine.stoppedBySignal || code == MemoryThresholds.exitCode) {
+            probe._limitExit(options, code);
+          }
+        };
+        try {
+          await probe.serve(
+            options: options,
+            onStarted: (_) {
+              starting.handOver();
+              memory.start();
+            },
+          );
+        } finally {
+          memory.stop();
+        }
+        return code;
       }
       final logger = probe.logger;
       final hooks = probe._builder._supervisorHooks;
@@ -3245,6 +3344,14 @@ final class Application {
         ownsCoordinator: false,
         onStopping: embedded == null ? null : () => unawaited(stopEmbedded()),
         terminateSession: sessionEnder?.terminate,
+      );
+      unawaited(
+        started.done.then((_) {
+          if (started.stoppedBySignal ||
+              started.exitCode == MemoryThresholds.exitCode) {
+            probe._limitExit(options, started.exitCode);
+          }
+        }),
       );
       Future<void> startWorkers() async {
         // It watches the signals from the moment it starts.
@@ -3520,6 +3627,7 @@ final class Application {
     }
     stopWatchingPools?.call();
     _engine = null;
+    _onServed?.call(engine);
     await _closeResources();
   }
 
@@ -3729,7 +3837,8 @@ final class Application {
 
   /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [local], as
-  /// `NAME=store`. An unset `CACHE_LIMITER` is the `process` store.
+  /// `NAME=store`. An unset `CACHE_LIMITER` is the `process` store. With
+  /// them the stores routes name in `idempotent(store:)`.
   List<String> _unsharedStores(Set<String> local) {
     final cache = config.section<CacheConfig>();
     final queue = config.section<QueueConfig>();
@@ -3740,6 +3849,8 @@ final class Application {
         'CACHE_LIMITER=${cache.limiter ?? 'process'}',
       if (local.contains(queue.uniqueLockStore))
         'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
+      for (final store in _idempotencyStores(router.routes))
+        if (local.contains(store)) 'idempotent(store: $store)',
     ];
   }
 
@@ -4056,6 +4167,10 @@ final class Application {
   /// [markDraining] (serveWith stops the embedded workers there).
   void Function()? _onServerStopping;
 
+  /// Called once a server of this application has stopped, before the
+  /// release (serveWith limits what follows there).
+  void Function(ServerEngine engine)? _onServed;
+
   /// Tells this application its server has started to stop: marks it
   /// draining, then calls what serveWith registered. For the server.
   @internal
@@ -4070,6 +4185,14 @@ final class Application {
     drainSignal.signal();
   }
 
+  bool _memoryHigh = false;
+
+  /// Makes `/up/ready` fail while the memory of the server is near its limit
+  /// ([MemoryThresholds.failReadiness]); `/up` still passes: the server is
+  /// alive, and answers what it gets.
+  @internal
+  void markMemoryHigh(bool high) => _memoryHigh = high;
+
   /// Completes when this application starts draining (long-lived responses
   /// such as server-sent events end on it).
   final DrainSignal drainSignal = DrainSignal();
@@ -4083,6 +4206,36 @@ final class Application {
   /// The one release of this application, once it has begun. It never
   /// fails: the first failure of a step is its value.
   Future<(Object, StackTrace)?>? _releasing;
+
+  /// What the release is waiting for, null when for nothing.
+  String? _releasingStep;
+
+  /// Ends the process with [code] when something still keeps it running
+  /// after its server, told to end, has stopped: what is left has as long as
+  /// the requests had (two seconds more, as a worker of the supervisor).
+  void _limitExit(ServeOptions options, int code) {
+    final limit = options.shutdownTimeout + const Duration(seconds: 2);
+    unawaited(
+      ExitBackstop.arm(limit, code, () async {
+        final step = _releasingStep;
+        final held = step == null
+            ? 'its process still runs: something of the application (a '
+                  'timer, a listener, an open connection) keeps it'
+            : 'it is still releasing $step';
+        logger.error(
+          'The server has stopped, but ${limit.inSeconds} s later $held. '
+          'The process ends now.',
+        );
+        await logger.close();
+      }).catchError(
+        (Object error, StackTrace stackTrace) => logger.error(
+          'The time the process has to end is not limited',
+          error: error,
+          stackTrace: stackTrace,
+        ),
+      ),
+    );
+  }
 
   /// Releases what the application holds, once, and returns the first
   /// failure; the others are logged. What works on its own stops first,
@@ -4106,6 +4259,7 @@ final class Application {
     final clock = Stopwatch()..start();
     (Object, StackTrace)? first;
     Future<void> step(String what, FutureOr<void> Function() body) async {
+      _releasingStep = what;
       try {
         final done = Future<void>.sync(body);
         if (within == null) {
@@ -4123,6 +4277,7 @@ final class Application {
           _reportReleaseFailure(what, error, stackTrace);
         }
       }
+      _releasingStep = null;
     }
 
     Future<void> runHooks(ShutdownPhase phase) async {
@@ -4184,6 +4339,11 @@ final class Application {
       () => container.resolved<HttpClientFactory>()?.close(),
     );
     await runHooks(ShutdownPhase.close);
+    // Not earlier: what a provider or a hook still writes out may hold one.
+    await step(
+      'the lock extensions',
+      () => container.resolved<LockExtensions>()?.stop(),
+    );
     await step(
       'the hashing isolates',
       () => container.resolved<HashManager>()?.close(),

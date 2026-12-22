@@ -6,6 +6,11 @@ tags:
   security:
   # Needs a database server (DARAVEL_TEST_PG); skipped without it.
   integration:
+  # How the framework recovers when something fails, on real drivers (#993):
+  # these files are tagged `integration` too, so the same variables gate
+  # them and CI's database jobs run them. A scenario that is not handled yet
+  # is skipped with its issue; `--run-skipped` shows how it fails.
+  resilience:
   # Analyzer checks that misspelt or mistyped uses of the typed API (wave 9)
   # do not compile (test/typed_api/).
   typed-api:

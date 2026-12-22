@@ -9,6 +9,8 @@ import 'package:dartisan_cli/src/runner_environment.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 final class CreateNotes extends Migration {
   const CreateNotes();
 
@@ -69,7 +71,7 @@ void main() {
     Directory(p.join(root.path, 'bootstrap')).createSync();
     ProbeCommand.runs.clear();
   });
-  tearDown(() => root.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(root));
 
   Application project({String env = 'production'}) =>
       Application.configure(basePath: root.path)

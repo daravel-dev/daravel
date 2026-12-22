@@ -4,6 +4,8 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// A table shared with a Laravel application whose `app.timezone` is
 /// `Asia/Makassar`: `starts_at` (DATETIME) and `day` (DATE) hold its wall
 /// clock, `created_at` (TIMESTAMP) an instant.
@@ -232,7 +234,7 @@ void main() {
         // A time in New York's spring gap, read and written in Makassar,
         // in a process whose own zone is New York.
         final dir = await Directory.systemTemp.createTemp('wall_clock_');
-        addTearDown(() => dir.delete(recursive: true));
+        addTearDown(() => deleteTempDirectory(dir));
         final script = File('${dir.path}/probe.dart')
           ..writeAsStringSync('''
 import 'package:daravel/daravel.dart';
@@ -248,7 +250,6 @@ void main() {
         final result = await Process.run(
           Platform.resolvedExecutable,
           [
-            'run',
             '--packages=${Isolate.packageConfigSync!.toFilePath()}',
             script.path,
           ],

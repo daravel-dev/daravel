@@ -7,6 +7,8 @@ import 'package:daravel_test/daravel_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 final class Owner extends Model {
   static final ModelDefinition<Owner> definition = ModelDefinition<Owner>(
     table: 'bct_owners',
@@ -190,27 +192,14 @@ void main() {
       expect(of('uuid').parse('abc'), 'abc');
     });
 
-    test('reading a long value takes time in proportion to it', () {
-      Duration time(String value) {
-        final integer = of('bigint');
-        final decimal = of('numeric');
-        final watch = Stopwatch()..start();
-        for (var i = 0; i < 5; i++) {
-          integer.parse(value);
-          decimal.parse(value);
-        }
-        return watch.elapsed;
+    test('reading a long value takes time in proportion to it', () async {
+      for (final type in ['bigint', 'numeric']) {
+        final column = of(type);
+        await expectLinear(1000, (n) {
+          final zeros = '0' * n;
+          return () => column.parse(zeros);
+        });
       }
-
-      final n = '0' * 200000;
-      time(n); // Warm up.
-      final small = time(n);
-      final large = time('0' * 1600000);
-      expect(
-        large.inMicroseconds,
-        lessThan(32 * (small.inMicroseconds + 1000)),
-        reason: '8x the length took $large against $small',
-      );
     });
   });
 

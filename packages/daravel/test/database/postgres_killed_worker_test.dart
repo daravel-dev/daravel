@@ -2,7 +2,7 @@
 // row lock inside a transaction. Killing an isolate leaves its sockets
 // open for as long as the process lives, so its session kept the
 // transaction and the lock until the supervisor ended it.
-@Tags(['integration'])
+@Tags(['integration', 'resilience'])
 library;
 
 import 'dart:async';

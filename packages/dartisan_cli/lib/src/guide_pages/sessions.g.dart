@@ -168,6 +168,39 @@ isolate, and a server of several warns of them; with `APP_PROCESSES` above
 each process keeps ([Operations](operations.md#app_isolatesauto)). Laravel offers the same handler (`CacheBasedSessionHandler`) through
 its `apc`, `memcached`, `dynamodb` and `redis` drivers.
 
+#### When the store is gone
+
+While the store of the `redis` or `cache` driver cannot be read, what a
+session holds is not known, and it is not taken for an empty one. A request
+that reads or changes its session (`Auth.check()`, the `auth` middleware, a
+CSRF token in a form, every `POST` behind `csrf`) gets
+`503 Service Unavailable`. A page of the `web` group that never touches it
+is served, and a warning is logged. Neither writes to the store or sets a
+cookie, so everyone is still logged in once the store is back.
+`request.session.isUnavailable` lets a page do without:
+
+```dart
+router.get('/', (request) async => {
+  'name': request.session.isUnavailable
+      ? null
+      : request.session.get<String>('name'),
+});
+```
+
+When the store is lost between the read and the save at the end of the
+request, the route has run. A request that changed its session (a login, a
+cart, a flashed message) then gets `503` without a cookie, since the change
+is lost and the route's answer says otherwise; what the route did elsewhere,
+in the database, stays done. So does a new visitor, whose session was never
+stored. A request that left its session as it was gets its answer, and a
+warning is logged. Behind a store that takes no writes (a Redis replica),
+this is what every request sees.
+
+Behind a load balancer, none of this is reached while `/up/ready` fails:
+with sessions in Redis, a server leaves the rotation when Redis is down
+([Redis](redis.md)). Set `REDIS_HEALTH_CRITICAL=false` to go on serving the
+pages that do without a session.
+
 ## The session
 
 ```dart

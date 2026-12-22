@@ -212,9 +212,8 @@ abstract final class DB {
   static bool get inApplicationTransaction => manager.inApplicationTransaction;
 
   /// Runs [callback] after rollback, or starts it immediately if the level
-  /// already rolled back. This includes a child abandoned by a committing
-  /// parent, even though its writes stay. Outside a transaction it does
-  /// nothing. See [DatabaseManager.afterRollback].
+  /// already rolled back. Outside a transaction it does nothing. See
+  /// [DatabaseManager.afterRollback].
   static void afterRollback(FutureOr<void> Function() callback) =>
       manager.afterRollback(callback);
 

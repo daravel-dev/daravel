@@ -45,6 +45,7 @@ export 'src/foundation/server_sizing.dart'
 export 'src/foundation/php_serialize.dart';
 export 'src/foundation/version.dart';
 export 'src/foundation/xxh128.dart';
+export 'src/http/cancel_on_timeout.dart';
 export 'src/http/client.dart';
 export 'src/http/error_report.dart'
     show
@@ -100,6 +101,7 @@ export 'src/support/brand.dart';
 export 'src/support/dashboard_gate.dart';
 export 'src/support/collection.dart';
 export 'src/support/helpers.dart';
+export 'src/support/idempotent_middleware.dart';
 export 'src/support/request_id.dart';
 export 'src/support/trace_context.dart';
 export 'src/support/number.dart';
@@ -164,6 +166,7 @@ export 'src/auth/contracts.dart';
 export 'src/auth/encryption.dart';
 export 'src/auth/env_encryption.dart';
 export 'src/auth/hashing.dart';
+export 'src/auth/jwks.dart';
 export 'src/auth/jwt.dart';
 export 'src/auth/tokens.dart';
 export 'src/http/rate_limiter.dart';

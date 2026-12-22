@@ -58,6 +58,11 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     _ => 0,
   };
 
+  /// A store that cannot be read is an error, as the other limiters' is: a
+  /// miss would say that nobody has used the limit.
+  static Future<Object?> _read(CacheStore store, String key) =>
+      store is StrictReadCacheStore ? store.getStrict(key) : store.get(key);
+
   /// Where a [WindowCounterStore] keeps the window of [key]: a key of its
   /// own, since its value format differs from the two-key algorithm's.
   String _windowKey(String key) => '$prefix$key:window';
@@ -159,7 +164,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
         await store.put(hitsKey, 1, ttl: decay);
       }
     }
-    final resetAtMs = _int(await store.get(timerKey));
+    final resetAtMs = _int(await _read(store, timerKey));
     final resetAt = DateTime.fromMillisecondsSinceEpoch(
       resetAtMs == 0 ? _nowMs + decay.inMilliseconds : resetAtMs,
       isUtc: true,
@@ -240,7 +245,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     if (store is WindowCounterStore) {
       return (await store.currentWindow(_windowKey(key)))?.hits ?? 0;
     }
-    return _int(await store.get('$prefix$key'));
+    return _int(await _read(store, '$prefix$key'));
   }
 
   @override
@@ -259,7 +264,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     if (await attempts(key, decay) < maxAttempts) {
       return Duration.zero;
     }
-    final resetAtMs = _int(await store.get('$prefix$key:timer'));
+    final resetAtMs = _int(await _read(store, '$prefix$key:timer'));
     return resetAtMs == 0
         ? Duration.zero
         : _until(DateTime.fromMillisecondsSinceEpoch(resetAtMs, isUtc: true));

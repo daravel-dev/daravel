@@ -31,7 +31,9 @@ name, so a file may import both.
 > with this package
 > ([`apps/docs_mcp`](https://github.com/daravel-dev/daravel/tree/main/apps/docs_mcp)),
 > and `dartisan mcp:serve` is its local counterpart that also knows your
-> project.
+> project. An agent without MCP starts at
+> [daravel.dev/llms.txt](https://daravel.dev/llms.txt), which lists every
+> page as Markdown.
 
 ```bash
 dart pub add daravel_mcp          # or: dartisan pub:add mcp
@@ -150,8 +152,10 @@ accept `text/event-stream` gets JSON and no notifications.
 
 `notifications/cancelled` cancels `context.cancellation`, Daravel's
 `CancellationToken`: `isCancelled` turns true, `throwIfCancelled()` throws,
-and a `DB.transaction` rolls back instead of committing. No response is
-sent for a cancelled request. When the cancellation reaches another isolate
+a query does not start, and a `DB.transaction` rolls back instead of
+committing. No response is sent for a cancelled request. The same happens to a
+call whose HTTP request passes its timeout before the answer has begun, with
+`HTTP_CANCEL_ON_TIMEOUT=enforce`; the client gets the `503`. When the cancellation reaches another isolate
 than the one running the tool, it goes through the session store and is
 seen within `MCP_STREAM_POLL`.
 
@@ -283,6 +287,8 @@ one handlers see.
   `MCP_SESSION_TTL` after its last request. It is bound to the user who
   started it: another user's request with it is a 403. A request without the
   header is a 400, with an expired one a 404 (the client starts again).
+  While the store cannot be reached (Redis is down) it is a 503: the session
+  is still there, and the client tries again later.
   `GET` opens the session's stream of server messages, `DELETE` ends it.
 - **Stateless** (`stateless: true`): nothing is kept, `GET` and `DELETE`
   are 405. For public read-only servers behind a CDN or on several

@@ -15,6 +15,12 @@ import 'changelog.dart';
 ///   (`packages/<pkg>/lib/*.dart`) also adds an upgrade note, under the
 ///   upgrade label or under `### Upgrade notes` of a fragment, since a new
 ///   public name can break an application that declares the same name;
+/// - every name that `api/<package>.txt` lists as exported (its `lib` lines)
+///   and did not at the last release is in backticks in an upgrade note
+///   written since: this sees a name added to a file that is exported
+///   whole too, and a note about another name does not do. The last release
+///   is the tag `v<version>` of the version the base is at. The files are as
+///   fresh as `tool/api/surface.dart --check` keeps them;
 /// - with `--fragments-only`, the change leaves no more notes written by
 ///   hand under `## Unreleased` of CHANGELOG.md than the base has: new
 ///   notes go in `changelog.d/`. Correcting or removing a note there is
@@ -24,7 +30,14 @@ import 'changelog.dart';
 /// dart run tool/changelog_check.dart               # against origin/main
 /// dart run tool/changelog_check.dart --base=HEAD^1 # CI: the PR merge commit
 /// dart run tool/changelog_check.dart --fragments-only
+/// dart run tool/changelog_check.dart --fetch-release
 /// ```
+///
+/// `--fetch-release` is for CI, whose checkout has neither tags nor history:
+/// it fetches the commit of the last release's tag from `origin` when the
+/// tag is not there. In a full clone use `git fetch --tags`: this fetch is
+/// shallow. Without the tag (between the merge of a release and its tag, say)
+/// the names are not compared, and the last line says so.
 ///
 /// On Windows, through the `fvm` shim (a batch file), write `--base=HEAD~1`:
 /// the caret of `HEAD^1` is the shell's escape character there and never
@@ -38,7 +51,7 @@ Future<void> main(List<String> args) async {
 
 /// `dart run tool/changelog_check.dart` with [args], in the repository
 /// under [root]; the exit code. 64 for an argument other than
-/// `--base=<commit>` and `--fragments-only`.
+/// `--base=<commit>`, `--fragments-only` and `--fetch-release`.
 Future<int> checkCommand(
   List<String> args, {
   String root = '.',
@@ -49,6 +62,7 @@ Future<int> checkCommand(
   final unknown = [
     for (final a in args)
       if (a != '--fragments-only' &&
+          a != '--fetch-release' &&
           !(a.startsWith('--base=') && a.length > '--base='.length))
         a,
   ];
@@ -56,7 +70,7 @@ Future<int> checkCommand(
     errors.writeln(
       'Unknown argument ${unknown.join(', ')}.\n'
       'Usage: dart run tool/changelog_check.dart [--base=<commit>] '
-      '[--fragments-only]',
+      '[--fragments-only] [--fetch-release]',
     );
     return 64;
   }
@@ -69,6 +83,7 @@ Future<int> checkCommand(
     out ?? stdout,
     errors,
     fragmentsOnly: args.contains('--fragments-only'),
+    fetchRelease: args.contains('--fetch-release'),
   );
 }
 
@@ -77,12 +92,15 @@ Future<int> checkCommand(
 /// the problems to [err]. The exit code: 1 with problems, 2 when git
 /// fails. With [fragmentsOnly], a change that leaves more notes by hand
 /// under `## Unreleased` of CHANGELOG.md than [base] has is a problem.
+/// With [fetchRelease], the tag of the last release is fetched when it is
+/// not there.
 Future<int> checkChangelog(
   String root,
   String? base,
   StringSink out,
   StringSink err, {
   bool fragmentsOnly = false,
+  bool fetchRelease = false,
 }) async {
   try {
     final problems = <String>[];
@@ -91,6 +109,7 @@ Future<int> checkChangelog(
       base ?? (await _git(root, ['merge-base', 'origin/main', 'HEAD'])).trim(),
       problems,
       fragmentsOnly: fragmentsOnly,
+      fetchRelease: fetchRelease,
     );
     if (problems.isEmpty) {
       out.writeln(summary);
@@ -112,6 +131,7 @@ Future<String> _check(
   String base,
   List<String> problems, {
   required bool fragmentsOnly,
+  required bool fetchRelease,
 }) async {
   // What `--preview` and tool/release.dart refuse, this refuses too.
   final input = readReleaseInput(root: root);
@@ -179,9 +199,125 @@ Future<String> _check(
       ),
     );
   }
+  final names = await _checkNewNames(
+    root,
+    base,
+    input,
+    problems,
+    fetchRelease: fetchRelease,
+  );
   return 'CHANGELOG.md is in order'
       '${headFragments.isEmpty ? '' : ', ${headFragments.length} fragment(s)'}'
-      '${exports.isEmpty ? '' : ' (${exports.length} new export line(s), upgrade note present)'}.';
+      '${exports.isEmpty ? '' : ' (${exports.length} new export line(s), upgrade note present)'}$names.';
+}
+
+/// Adds to [problems] the public names that are new since the last release
+/// ([newPublicNames]) and in no upgrade note ([namesInUpgradeNotes]); what to
+/// add to the summary.
+///
+/// The last release is the version the workspace is at in [base]: a release
+/// commit changes the version, and its names are new since the one before.
+Future<String> _checkNewNames(
+  String root,
+  String base,
+  ReleaseInput input,
+  List<String> problems, {
+  required bool fetchRelease,
+}) async {
+  final directory = Directory('$root/$_surfaceDirectory');
+  final version = daravelVersionIn(
+    await _git(root, ['show', '$base:$versionFile']),
+  );
+  if (!directory.existsSync() || version == null) {
+    return '';
+  }
+  final tag = 'refs/tags/v$version';
+  if (!await _hasCommit(root, tag)) {
+    if (!fetchRelease || !await _fetchTag(root, tag)) {
+      return '; public names not compared: there is no tag v$version'
+          '${fetchRelease ? '' : ' here (git fetch --tags)'}';
+    }
+  }
+  // Read once: the files of the tag, none before `api/` existed.
+  final atRelease = {
+    for (final path in (await _git(root, [
+      'ls-tree',
+      '--name-only',
+      tag,
+      '$_surfaceDirectory/',
+    ])).split('\n'))
+      if (path.endsWith('.txt')) path.split('/').last,
+  };
+  if (atRelease.isEmpty) {
+    return '; public names not compared: v$version has no $_surfaceDirectory/';
+  }
+  final named = namesInUpgradeNotes(
+    input.changelog,
+    input.fragments,
+    releasedVersion: version,
+  );
+  var count = 0;
+  final missing = <String>[];
+  final files = [
+    for (final file in directory.listSync().whereType<File>())
+      if (atRelease.contains(file.uri.pathSegments.last)) file,
+  ]..sort((a, b) => a.path.compareTo(b.path));
+  for (final file in files) {
+    final name = file.uri.pathSegments.last;
+    final package = name.substring(0, name.length - '.txt'.length);
+    for (final (library, publicName) in newPublicNames(
+      await _git(root, ['show', '$tag:$_surfaceDirectory/$name']),
+      file.readAsStringSync(),
+    )) {
+      count++;
+      if (!named.contains(publicName)) {
+        missing.add('  $publicName (package:$package/$library)');
+      }
+    }
+  }
+  if (missing.isNotEmpty) {
+    problems.add(
+      'These public names are new since v$version, and no upgrade note names '
+      'them:\n${missing.join('\n')}\n'
+      'Name each in backticks under "### Upgrade notes" of your fragment in '
+      '$fragmentsDirectory/, so an application with a class of the same name '
+      'knows to hide it in the import (see docs/guide/releases.md).',
+    );
+  }
+  return count == 0 ? '' : ' ($count new public name(s) since v$version)';
+}
+
+/// Where tool/api/surface.dart writes the public API of each package.
+const String _surfaceDirectory = 'api';
+
+/// Whether [ref] is a commit of the repository under [root].
+Future<bool> _hasCommit(String root, String ref) async {
+  final result = await Process.run('git', [
+    'rev-parse',
+    '--quiet',
+    '--verify',
+    '$ref^{commit}',
+  ], workingDirectory: root);
+  return result.exitCode == 0;
+}
+
+/// Fetches the commit of [tag] from `origin`, without its history; false when
+/// `origin` has no such tag. Any other failure is one of the check: it must
+/// not pass because the network did not answer.
+Future<bool> _fetchTag(String root, String tag) async {
+  final listed = await _git(root, ['ls-remote', '--tags', 'origin', tag]);
+  if (listed.trim().isEmpty) {
+    return false;
+  }
+  await _git(root, [
+    'fetch',
+    '--quiet',
+    '--no-tags',
+    '--depth=1',
+    'origin',
+    '$tag:$tag',
+  ]);
+  return true;
 }
 
 /// The valid fragments of `changelog.d/` at commit [ref] (none before the

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
 import 'support/tls.dart';
 
 /// A generous bound for what is to happen at once: only a client that
@@ -432,7 +433,7 @@ void main() {
         '$certificates/cert.pem',
       );
     });
-    tearDownAll(() => Directory(certificates).deleteSync(recursive: true));
+    tearDownAll(() => deleteTempDirectory(Directory(certificates)));
 
     Future<(_TlsServer, RedisClient)> connecting({String? password}) async {
       final server = await _TlsServer.start(certificates);

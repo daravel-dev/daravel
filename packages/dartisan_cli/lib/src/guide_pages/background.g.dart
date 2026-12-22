@@ -89,6 +89,18 @@ is seen at once in the others.
 default did before 1.30; `APP_ISOLATES=auto` then holds the server to one
 isolate ([Operations](operations.md#app_isolatesauto)).
 
+What `get`, `remember`, `rememberForever` and `flexible` give you is yours
+alone to change on a store that keeps JSON (`redis`, `file`, `database`, and
+`process` for a JSON-shaped value), whether it was stored, you computed it or
+you waited for another caller that did; `memory`, `tiered`, and `process` for
+any other value may give every caller the one object they keep, so copy it
+before you change it.
+Who waited gets a copy with the types the callback gave it, objects of your
+own included, made as a message to another isolate is: a model in it uses the
+database of the application, also when it was loaded through another
+`DatabaseManager`. A value that cannot be sent to another isolate (it holds a
+socket) stays one object for all who waited.
+
 `Cache.flexible` serves the stale value while one background refresh per
 key runs. When that refresh fails, the error is logged (the caller already
 has its value) and the key is not refreshed again for 5 seconds, so a
@@ -99,8 +111,10 @@ reaches the caller.
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
 stored or the lock timeout passes, which throws `LockTimeoutException`.
-`Cache.flexible` computes a missing value in the same way; Laravel's runs
-the callback in every caller that misses. The lock timeout is 10 seconds
+`Cache.flexible` computes a missing value in the same way, except that a
+caller inside `DB.transaction` computes for itself: the one it would wait for
+may need the connection its transaction holds. Laravel's runs the callback in
+every caller that misses. The lock timeout is 10 seconds
 (`Cache.store().remember(..., lockTimeout: 30.seconds)`, `flexible` too):
 give it the time the callback needs. While the callback runs its lock is
 extended, up to 30 times the timeout, so a slow one is not started a
@@ -258,13 +272,25 @@ keep the isolate busy with microtasks, so a timer around that loop (a
 - Dart cannot stop a running future, so a handler past its `timeout` keeps
   running. Its `ctx.cancelled` is set, and it runs with `ctx.cancellation` as
   `CancellationToken.current`: a `DB.transaction` it is still in rolls back
-  with `OperationCancelledException` instead of committing, and
+  with `OperationCancelledException` instead of committing. Its next query,
+  `Cache.lock`, `Http` request or dispatch throws that exception and does
+  nothing. The query it is in is stopped on PostgreSQL, MySQL and MariaDB, and
+  the connection of its `Http` request is closed.
+  `token.remaining` is the time left, for a client with a timeout of its own.
   `WithoutOverlapping` keeps its lock until `expiresAfter`. A worker whose job
   timed out and was released stops with exit code 1 (`queue:work` ends the
   process), so the process manager starts a fresh one.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
+- Cancelled work still finishes what must be finished: `lock.release()`, the
+  callbacks of `DB.afterRollback`, those of a transaction that has committed,
+  and work others wait for (the `compute` of `Cache.remember`, the background
+  refresh of `Cache.flexible`). Wrap clean-up of your own that runs a query:
+  `await CancellationToken.uncancellable(() => row.delete())`.
+- A job of the `sync` queue dispatched by cancelled work is cancelled with
+  it, and is then recorded as failed; dispatched after the cancel, it is
+  refused with `OperationCancelledException`.
 - Code that waits can give up as soon as the token is cancelled rather
   than at its own timeout. `token.whenCancelled` is a future that
   completes on `cancel()`, or at once for a token that is already
@@ -402,7 +428,12 @@ does not stop:
   (`DatabaseQueue(listenRetry:)`); meanwhile the worker polls.
 - A push that fails releases the unique-job lock it took and puts back the
   debounce owner it replaced, so the next dispatch of the unique job is not
-  skipped and the debounced dispatch already queued still runs.
+  skipped and the debounced dispatch already queued still runs. When the
+  lock store is down at that moment too (the queue and the locks in one
+  database that goes away just after the commit), the order is stored, its
+  job is not queued, and its unique lock stays until `uniqueFor` has passed:
+  a later dispatch for that order is skipped until then, for a year when
+  the job sets no `uniqueFor`.
 - On the Redis queue, as on the database queue, a job whose payload does not
   decode is removed and recorded in `failed_jobs`.
 - `serve` refuses `QUEUE_UNIQUE_LOCK_STORE=memory` with several isolates or

@@ -707,7 +707,10 @@ error 1205, which is retried (see below).
 | `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
 
 Inside a transaction only the server bounds a statement: a client timeout
-would leave the `ROLLBACK` queued behind it. Each connection also sets
+would leave the `ROLLBACK` queued behind it. The timeout of the job or request
+a statement belongs to works in both modes, inside a transaction too: `KILL
+QUERY` through a second connection stops the statement
+([Operations](operations.md#requests-past-their-timeout)). Each connection also sets
 `innodb_lock_wait_timeout` (the server's default is 50 s), so a statement
 waiting for a row lock, a write or a locking read (`lockForUpdate`,
 `sharedLock`), fails with error 1205, which `transaction(attempts:)`
@@ -1129,6 +1132,10 @@ application no longer accepts, say an accessor whose type changed, is
 repaired by syncing again.
 
 - `--check` writes nothing and exits 1 when a model is out of date (CI).
+- A model whose table does not exist cannot be synced: the run says so,
+  writes the others and exits 1, so run `dartisan migrate` first, in CI too.
+  It reads the default connection; a model with a `connection:` of its own
+  is skipped when its table is not there, and that is no failure.
 - A generated column (`ColumnInfo.generation`) gets a getter and a `cols`
   entry, but no setter and no `createWith`, `makeWith`, `fillWith` or
   `updateWith` parameter: the database computes it and refuses a value
@@ -1305,6 +1312,10 @@ cannot, so two rules keep it safe:
   `await` every query inside `DB.transaction`; `dartisan lint`
   (`unawaited_in_db_transaction`) points out the ones that are not,
   including `unawaited(...)` and `.ignore()`.
+  A nested `DB.transaction` still open when the body around it returns
+  rolls that body back too: `DB.transaction` throws a `StateError` naming
+  the open savepoint, runs the rollback callbacks and sends no job, because
+  the nested work has no outcome yet.
 
 A transaction holds its connection until it ends, so a body waiting on a
 slow external call can empty the pool. `DB.transaction(fn, timeout:
@@ -1409,6 +1420,42 @@ final same = await Post.query()
     .get();
 ```
 <!-- /include -->
+
+### Selling the last one once
+
+Two buyers who read `stock` at the same moment both see 1, so a check in
+Dart before the update sells the product twice. Put the condition into the
+`UPDATE`: the database checks and subtracts in one step, one buyer after the
+other.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#conditional-decrement -->
+```dart
+Future<Order> placeOrder(User user, Product product, int quantity) =>
+    DB.transaction(() async {
+      final changed = await Product.query()
+          .where(Product.cols.id.eq(product.id))
+          .where(Product.cols.stock.gte(quantity))
+          .decrement(Product.cols.stock, quantity);
+      abortIf(changed == 0, 409, 'Not enough in stock.');
+
+      return Order.create({
+        'user_id': user.id,
+        'total': product.price * quantity,
+      });
+    });
+```
+<!-- /include -->
+
+`increment` and `decrement` on a query return the number of rows they
+changed, as in Laravel: here 1 when the stock was enough, and 0 when it was
+not (or the product is gone). `abortIf` throws, so the transaction rolls
+back and no order is written. Three more things to know:
+
+- Validate that `quantity` is at least 1 (`Rules.required().integer().min(1)`):
+  a negative one passes the condition and adds stock.
+- `product.decrement('stock')` on a model has no such condition.
+- `product.stock` still holds the value read before; `await
+  product.refresh()` reads the new one.
 
 ## Matching a pattern
 
@@ -1865,6 +1912,15 @@ such a pooler a killed worker's id can name a session that serves another
 client by then. PgBouncer in session mode keeps a server session for one
 client and is safe.
 
+A PostgreSQL server may refuse one of the two statements that identify a
+session (`set_config('application_name', ...)` and a read of its own row in
+`pg_stat_activity`), for example to a role that may not execute
+`set_config`. The connection is used all the same, and a line on standard
+error, once per SQLSTATE for a connection name in each isolate (five at
+most), says that such a session is not known: nothing ends it after a crash or a kill, since nothing proves
+which session it is. Give the role the privilege, or rely on
+`DB_IDLE_TRANSACTION_TIMEOUT`.
+
 ## Listening to queries
 
 `DB.listen((QueryExecuted query) { ... })` is called after every query of
@@ -2048,6 +2104,15 @@ with Laravel's sliding window and `page` numbers, `current_page_url` for
 simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
+
+`paginate()` runs `COUNT(*)` for the total only when it has to. It reads
+the first page before it counts, and a first page that is not full (an
+empty one too) is every row there is, so its count is left out. Later pages
+are counted first, and so is a query whose count may differ from its number
+of rows, or that locks them: one with `groupBy`, `having`, raw SQL in the
+selection or the order, or a row lock. Laravel always counts first; the
+JSON is the same. A test that expects an exact number of
+queries (`DB.withQueryCount`) sees one less for such a first page.
 
 For a read endpoint that serves raw columns, return
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.

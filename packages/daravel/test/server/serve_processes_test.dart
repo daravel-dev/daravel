@@ -6,11 +6,25 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/compiled_program.dart';
+import '../support/temp_directory.dart';
+
 /// `Application.serveWith` with two processes, run as a project runs it
-/// (fixtures/served_processes.dart): the children it starts are this same
-/// script with the same arguments, a port among them.
+/// (fixtures/served_processes.dart, compiled once for all of them): the
+/// children it starts are this same program with the same arguments, a port
+/// among them.
 void main() {
-  final script = p.join('test', 'server', 'fixtures', 'served_processes.dart');
+  late Directory programs;
+  late String program;
+
+  setUpAll(() async {
+    programs = await Directory.systemTemp.createTemp('daravel_served_');
+    program = await compileProgram(
+      p.join('test', 'server', 'fixtures', 'served_processes.dart'),
+      programs,
+    );
+  });
+  tearDownAll(() => deleteTempDirectory(programs));
 
   /// A port whose next one is free too, below every ephemeral range (see
   /// process_supervisor_test.dart).
@@ -53,7 +67,7 @@ void main() {
     final directory = await Directory.systemTemp.createTemp('daravel_procs_');
     final process = await Process.start(
       Platform.resolvedExecutable,
-      [script, '$port'],
+      [program, '$port'],
       environment: {'SERVED_DIRECTORY': directory.path},
     );
     final served = _Served(process);
@@ -67,7 +81,7 @@ void main() {
       }
       // The children leave once they see the parent gone.
       await Future<void>.delayed(const Duration(seconds: 1));
-      await directory.delete(recursive: true);
+      await deleteTempDirectory(directory);
     });
     await Future.any([
       served.listening.future,

@@ -5,6 +5,8 @@ import 'package:dartisan_cli/src/client_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `dispositionFilename` in the generated client's runtime gives a name to
 /// save under, never a path: the part after the last `/` or `\`, without
 /// control characters, and `null` when nothing safe is left.
@@ -50,7 +52,7 @@ void main() {
     expect(start, greaterThan(0));
     expect(end, greaterThan(start));
     final dir = Directory.systemTemp.createTempSync('disposition');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(dir));
     final script = File(p.join(dir.path, 'main.dart'))
       ..writeAsStringSync('''
 import 'dart:convert';
@@ -64,7 +66,6 @@ void main() {
 }
 ''');
     final process = await Process.start(Platform.resolvedExecutable, [
-      'run',
       script.path,
     ]);
     process.stdin.writeln(jsonEncode(headers));

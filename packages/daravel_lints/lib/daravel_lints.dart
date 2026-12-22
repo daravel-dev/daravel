@@ -19,6 +19,7 @@
 library;
 
 import 'dart:io';
+import 'dart:math' show max, min;
 
 import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
@@ -1902,6 +1903,53 @@ final class InvalidValidationRule extends LintRule {
     );
   }
 
+  /// The rule [written] most likely means, or null when none is near:
+  /// letter case and separators do not count (`requiredIf`, `starts-with`),
+  /// and one typing slip in three letters is forgiven.
+  static String? _nearest(String written) {
+    final wanted = _plain(written);
+    // Longer than any rule by more than the slips forgiven.
+    if (wanted.length < 2 || wanted.length > 40) {
+      return null;
+    }
+    String? best;
+    var least = max(1, wanted.length ~/ 3) + 1;
+    for (final name in knownRules) {
+      final distance = _distance(wanted, _plain(name));
+      if (distance < least) {
+        least = distance;
+        best = name;
+      }
+    }
+    return best;
+  }
+
+  static String _plain(String name) =>
+      name.toLowerCase().replaceAll(RegExp('[_ -]'), '');
+
+  /// Insertions, deletions, replacements and swaps of neighbours between
+  /// [a] and [b].
+  static int _distance(String a, String b) {
+    var beforeLast = List<int>.filled(b.length + 1, 0);
+    var last = List<int>.generate(b.length + 1, (i) => i);
+    for (var i = 1; i <= a.length; i++) {
+      final row = List<int>.filled(b.length + 1, i);
+      for (var j = 1; j <= b.length; j++) {
+        final same = a[i - 1] == b[j - 1];
+        row[j] = min(
+          min(row[j - 1], last[j]) + 1,
+          last[j - 1] + (same ? 0 : 1),
+        );
+        if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
+          row[j] = min(row[j], beforeLast[j - 2] + 1);
+        }
+      }
+      beforeLast = last;
+      last = row;
+    }
+    return last[b.length];
+  }
+
   /// The first problem in [dsl], or null when every segment parses.
   static String? problemIn(String dsl) {
     for (final raw in dsl.split('|')) {
@@ -1918,7 +1966,9 @@ final class InvalidValidationRule extends LintRule {
                 if (a.trim().isNotEmpty) a.trim(),
             ];
       if (!knownRules.contains(rule)) {
-        return 'Unknown validation rule "$rule" in "$dsl".';
+        final meant = _nearest(rule);
+        return 'Unknown validation rule "$rule" in "$dsl"'
+            '${meant == null ? '' : ' (did you mean "$meant"?)'}.';
       }
       final needed = requiredArguments[rule] ?? 0;
       if (arguments.length < needed) {

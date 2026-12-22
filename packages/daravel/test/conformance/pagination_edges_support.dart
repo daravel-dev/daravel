@@ -81,13 +81,24 @@ final class EdgeCase {
   ].join('&');
 
   /// Laravel's statements with [grammar], in the common form.
-  List<(String, List<Object?>)> laravelStatements(String grammar) => [
-    for (final statement in sql[grammar]! as List<Object?>)
-      laravelForm(
-        (statement! as List<Object?>)[0]! as String,
-        (statement as List<Object?>)[1]! as List<Object?>,
-      ),
-  ];
+  List<(String, List<Object?>)> laravelStatements(String grammar) {
+    final statements = [
+      for (final statement in sql[grammar]! as List<Object?>)
+        laravelForm(
+          (statement! as List<Object?>)[0]! as String,
+          (statement as List<Object?>)[1]! as List<Object?>,
+        ),
+    ];
+    final result = outcome['page'] as Map<String, Object?>?;
+    if (method != 'paginate' ||
+        result?['current_page'] != 1 ||
+        statements.length < 2) {
+      return statements;
+    }
+    final [count, rows] = statements;
+    final full = answers[1].length >= (result!['per_page']! as int);
+    return [rows, if (full) count];
+  }
 }
 
 /// A cursor text of a row as the `cursor` query value: its backticks are
@@ -97,7 +108,7 @@ String encodeCursorText(String text) => base64Url
     .encode(utf8.encode(text.replaceAll('`', '"')))
     .replaceAll('=', '');
 
-// The statements of the two frameworks are compared in a common form. Four
+// The statements of the two frameworks are compared in a common form. Five
 // things are written differently by design and are brought together here;
 // everything else (the columns, the quoting of names and aliases, the
 // conditions, their order, their brackets and their bindings) is compared as
@@ -114,6 +125,12 @@ String encodeCursorText(String text) => base64Url
 // 4. `offset 0`: Laravel writes it on the first page of `paginate` and
 //    `simplePaginate`, Daravel writes no offset there. [laravelForm] drops
 //    a closing `offset 0`.
+// 5. The first page of `paginate`: Laravel counts, then reads the page.
+//    Daravel reads the page first, and counts only when it is full: the
+//    rows of one that is not are the total. [EdgeCase.laravelStatements]
+//    puts the page first and drops the count of one that is not full. One
+//    without rows is a known difference: Laravel runs the count alone,
+//    Daravel the page alone.
 
 /// A statement of Laravel in the common form (4 above).
 (String, List<Object?>) laravelForm(String sql, List<Object?> bindings) => (
@@ -204,10 +221,16 @@ final class RecordingDriver implements DatabaseDriver {
     List<Object?> bindings = const <Object?>[],
   ]) async {
     statements.add((sql, List<Object?>.of(bindings)));
-    if (_answers.isEmpty) {
+    // A count is given the next count, any other statement the next rows:
+    // `paginate` may read its page first (5 above).
+    final counts = sql.startsWith('SELECT COUNT(');
+    final next = _answers.indexWhere(
+      (rows) => (rows.firstOrNull?.containsKey('aggregate') ?? false) == counts,
+    );
+    if (next < 0) {
       return [];
     }
-    return [for (final row in _answers.removeAt(0)) Map.of(row)];
+    return [for (final row in _answers.removeAt(next)) Map.of(row)];
   }
 
   @override
@@ -321,6 +344,9 @@ const _listOrMap =
 const _offsetBeyond =
     'Laravel computes the offset in floating point, beyond 64 bits here, '
     'and reads it back as 0; Daravel\'s offset is Pagination.maxOffset';
+const _emptyFirstPage =
+    'Laravel counts, and reads no page when the count is 0; Daravel reads '
+    'the first page, and does not count one that is not full';
 const _sizeBelowOne =
     'Laravel takes the size as it is (LIMIT 0 for 0, no LIMIT for a '
     'negative one); Daravel reads a size below 1 as 1';
@@ -335,6 +361,8 @@ const knownDifferences = <String, String>{
   'builder-paginate-page-9223372036854775807': _offsetBeyond,
   'builder-simplePaginate-page-9223372036854775807': _offsetBeyond,
   'model-paginate-page-9223372036854775807': _offsetBeyond,
+  'builder-paginate-first-page-empty': _emptyFirstPage,
+  'model-paginate-first-page-empty': _emptyFirstPage,
   'builder-paginate-per-page-0': _sizeBelowOne,
   'builder-paginate-per-page--5': _sizeBelowOne,
   'builder-paginate-per-page-largest': _sizeBeyond,

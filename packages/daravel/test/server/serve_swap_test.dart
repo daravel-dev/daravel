@@ -9,6 +9,9 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/compiled_program.dart';
+import '../support/temp_directory.dart';
+
 /// #447: a server of two processes (fixtures/swap_server.dart) swapped to
 /// new code with `SIGHUP` while clients keep sending requests through a
 /// proxy that balances over both banks of ports, checking `/up/ready` as
@@ -19,8 +22,6 @@ import 'package:test/test.dart';
 /// drains. A swap to code that never gets ready rolls back, and the
 /// clients see nothing of it.
 void main() {
-  final script = p.join('test', 'server', 'fixtures', 'swap_server.dart');
-
   Future<int> freePorts() async {
     final random = Random();
     while (true) {
@@ -50,9 +51,13 @@ void main() {
       final version = File(p.join(directory.path, 'version'))
         ..writeAsStringSync('1');
       final port = await freePorts();
+      final program = await compileProgram(
+        p.join('test', 'server', 'fixtures', 'swap_server.dart'),
+        directory,
+      );
       final server = await Process.start(
         Platform.resolvedExecutable,
-        [script, '$port'],
+        [program, '$port'],
         environment: {'SERVED_DIRECTORY': directory.path},
       );
       final output = <String>[];
@@ -73,7 +78,7 @@ void main() {
           server.kill(ProcessSignal.sigkill);
           await server.exitCode.timeout(const Duration(seconds: 20));
         }
-        await directory.delete(recursive: true);
+        await deleteTempDirectory(directory);
       });
 
       Future<String> logged(String text, Duration within) async {
@@ -109,9 +114,9 @@ void main() {
 
       // New code at the launcher's path, then SIGHUP.
       version.writeAsStringSync('2');
-      // On a slow runner the new processes, which compile from source under
-      // the load, can miss the 30 seconds they have to get ready: the swap
-      // rolls back, as it should, and is asked for again.
+      // On a slow runner the new processes can miss the 30 seconds they have
+      // to get ready under the load: the swap rolls back, as it should, and
+      // is asked for again.
       for (var attempt = 1; ; attempt++) {
         output.removeWhere((line) => line.contains(_rolledBack));
         server.kill(ProcessSignal.sighup);
@@ -172,6 +177,62 @@ void main() {
       expect(load.requests, greaterThan(100));
       expect(slow.requests, greaterThan(4));
 
+      server.kill(ProcessSignal.sigterm);
+      expect(await server.exitCode.timeout(const Duration(seconds: 30)), 0);
+    },
+  );
+
+  test(
+    'SIGHUP swaps a server whose stdin is /dev/null, as systemd and '
+    'docker run start it',
+    timeout: const Timeout(Duration(minutes: 5)),
+    () async {
+      final directory = await Directory.systemTemp.createTemp('daravel_swap_');
+      File(p.join(directory.path, 'version')).writeAsStringSync('1');
+      final port = await freePorts();
+      final program = await compileProgram(
+        p.join('test', 'server', 'fixtures', 'swap_server.dart'),
+        directory,
+      );
+      // Process.start gives a pipe, which nobody takes for a terminal.
+      final server = await Process.start(
+        '/bin/sh',
+        [
+          '-c',
+          r'exec "$0" "$@" </dev/null',
+          Platform.resolvedExecutable,
+          program,
+          '$port',
+        ],
+        environment: {'SERVED_DIRECTORY': directory.path},
+      );
+      final output = StringBuffer();
+      for (final stream in [server.stdout, server.stderr]) {
+        stream.transform(utf8.decoder).listen(output.write);
+      }
+      int? code;
+      unawaited(server.exitCode.then((value) => code = value));
+      addTearDown(() async {
+        if (code == null) {
+          server.kill(ProcessSignal.sigkill);
+          await server.exitCode.timeout(const Duration(seconds: 20));
+        }
+        await deleteTempDirectory(directory);
+      });
+
+      Future<void> logged(String text) async {
+        final waited = Stopwatch()..start();
+        while (!'$output'.contains(text)) {
+          if (code != null || waited.elapsed > const Duration(minutes: 2)) {
+            fail('no "$text", exit code $code:\n$output');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+
+      await logged('processes listening');
+      server.kill(ProcessSignal.sighup);
+      await logged('Swapped to generation 1');
       server.kill(ProcessSignal.sigterm);
       expect(await server.exitCode.timeout(const Duration(seconds: 30)), 0);
     },

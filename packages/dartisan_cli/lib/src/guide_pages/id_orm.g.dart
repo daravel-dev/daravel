@@ -48,7 +48,24 @@ Opsi lain: `primaryKey`, `keyType` (auto-increment, UUID, ULID, string, atau `ma
 nama kolom `createdAt` / `updatedAt` / `deletedAt`, `perPage`, `touches`,
 `withRelations` (`$with` dari Eloquent), dan `morphClass` (nama kelas
 Laravel yang disimpan di kolom polimorfik, `App\Models\User` secara
-default).
+default). Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
+kecuali model sudah men-set-nya, seperti Laravel: yang di-set ke `null`
+tetap `null`.
+
+### Mass assignment
+
+`create`, `update`, dan `fill` hanya menulis yang disebut `fillable` (atau
+semua selain yang disebut `guarded`) dan membuang sisanya, seperti di
+Laravel. Dalam mode debug dan di test (`APP_ENV=testing`), sebuah peringatan
+di log menyebut apa yang dibuang, sekali per model dan atribut. Jalan
+keluarnya bergantung pada siapa yang mengisi nilainya:
+
+- boleh diisi oleh request: tambahkan ke `fillable`;
+- hanya diisi oleh kode Anda (role, pemilik): isi langsung,
+  `user['role'] = 'admin'`, atau pakai `forceFill`.
+
+`Model.preventSilentlyDiscardingAttributes = true` saat boot melempar
+`MassAssignmentException` sebagai gantinya.
 
 ### Kolom generated
 
@@ -147,7 +164,71 @@ baru dibuat sampai `refresh()` (Laravel memberi `null` di sana).
 hanya-baca yang tetap seperti saat dikembalikan, seperti array PHP yang
 dikembalikan `getAttributes()` Laravel. Membacanya tidak menyalin apa pun:
 model berbagi map-nya dengan map tersebut dan baru menyalinnya saat penulisan
-berikutnya.
+berikutnya. List, map, atau byte yang dibaca dari model yang sudah dimuat
+adalah salinan, begitu pula nilai default yang dibaca dari model baru, jadi
+ubah lalu set kembali:
+
+```dart
+final meta = post.getAttr<Map<String, Object?>>('meta');
+meta['views'] = 2;
+post.setAttr('meta', meta); // without this, nothing is saved
+await post.save();
+```
+
+Setiap kali atribut JSON atau biner dibaca, seluruh nilainya disalin atau
+teksnya di-decode, jadi baca sekali ke variabel lokal sebelum perulangan.
+Nilai default dengan tipe yang lebih sempit, seperti `<String, int>{}`, yang
+dibaca dengan tipe itu adalah objek milik definisi sendiri, karena tidak ada
+salinan yang bertipe sama: set map baru, jangan mengubah objek itu.
+
+### Status dirty
+
+`isDirty()`, `getDirty()`, dan `isClean()` membandingkan atribut dengan
+nilai yang dibaca seperti `originalIsEquivalent` milik Laravel, sehingga
+nilai yang dibaca dalam bentuk lain bukan perubahan:
+
+- Cast tanggal dibandingkan seperti cast itu menulisnya:
+  `2026-01-02T03:04:05Z` yang dibaca dan instan yang sama yang di-set
+  sama, dalam detik yang sama, atau dalam pecahan detik yang ditulis
+  `dateFormat` milik model. `created_at`, `updated_at`, dan `deleted_at`
+  (dengan soft delete) tanpa cast dibandingkan sebagai instan, sampai
+  mikrodetik bila tidak ada `dateFormat`.
+- `Cast.json` dibandingkan setelah di-decode, seperti array PHP:
+  `{"a": 1}` yang dibaca dan `{'a': 1}` yang di-set sama, tetapi key dalam
+  urutan lain atau `1.0` untuk `1` adalah perubahan, seperti di Laravel.
+- `Cast.decimal` dibandingkan dalam `4 * PHP_FLOAT_EPSILON` (untuk nilai
+  di bawah 1, dalam bagian yang sebanding dari nilainya), dan
+  `Cast.decimalString` pada skalanya (`1.5` dibaca, `"1.50"` di-set).
+- `Cast.integer`, `boolean`, `string`, dan `vector` membandingkan apa yang
+  dibaca cast (`1` dibaca, `true` di-set).
+- Tanpa cast, angka dibandingkan lewat teksnya: `5` dan `"5"` sama, `"05"`,
+  `" 5"`, dan `"5.0"` tidak. `Cast.enumeration` dan `Cast.custom`
+  membandingkan apa yang disimpannya dengan cara yang sama.
+- Nilai yang tidak bisa dibaca cast (`"soon"` pada tanggal) adalah
+  perubahan.
+
+Karena cast membandingkan apa yang dibaca atau ditulisnya, seperti di
+Laravel, nilai tersimpan yang memuat lebih dari yang dipertahankan cast
+dianggap sama dengan nilai tanpa kelebihan itu dan tidak ditulis ulang:
+`Cast.integer` atas nilai tersimpan `5.5` sama dengan `5`,
+`Cast.decimalString(2)` atas `1.501` sama dengan `1.5`, dan `Cast.date`
+atas `2026-01-02 10:00:00` sama dengan jam berapa pun di hari itu.
+
+`getChanges()` dan `wasChanged()` melaporkan update terakhir: `save()`
+tanpa yang dirty mempertahankannya, dan insert membiarkannya kosong pada
+model baru, sehingga observer `created` membaca `attributes` (atau
+`wasRecentlyCreated`). Seperti `finishSave()` Laravel, `save()` memicu
+`created` atau `updated`, lalu `saved`, lalu menyentuh pemilik `touches`
+bila ia menulis sesuatu, dan baru setelah itu menyelaraskan original:
+observer itu melihat `isDirty()` true untuk yang ditulis save dan
+`original` seperti sebelum save. Hanya yang ditulis save yang menjadi
+original, jadi nilai yang di-set observer itu tetap dirty dan ditulis oleh
+`save()` berikutnya. `save()` di dalam observer hanya menulis yang belum ada
+di baris. Bila observer `updating` tidak menyisakan apa pun yang dirty,
+tidak ada yang ditulis dan `updated` tidak dipicu.
+`replicate()` menyalin atribut kecuali key dan
+timestamp (dan `deleted_at` dengan soft delete), serta relasi yang sudah
+dimuat: model terkait yang sama, dalam map milik salinan sendiri.
 
 ### Serialisasi
 
@@ -684,7 +765,9 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   (bukan `saving` dan `saved`), seperti di Laravel, dan menulis baris
   berdasarkan key saat model dibaca atau terakhir disimpan (key yang
   sekarang bila model dibaca tanpa key), tanpa global scope; model yang
-  belum ada ditulis tanpa event.
+  belum ada ditulis berdasarkan key yang dipegangnya, tanpa event, dan
+  model tanpa key melempar `StateError` (simpan dulu) di mana Laravel akan
+  menaikkan setiap baris tabelnya.
   `model.withoutEvents(() => model.increment('views'))` membuatnya senyap.
   Observer `updating` atau `updated` yang meng-increment model yang
   diamatinya perlu bentuk itu, karena tanpa itu ia berjalan lagi untuk
@@ -743,6 +826,53 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   observer, sedangkan `DB.table(...)` dan query builder di bawah query
   model (`query.builder.update(...)`) bukan query model: semuanya tidak
   menjalankan guard. Laravel tidak punya padanannya.
+
+## Perbedaan dari Laravel
+
+Status model mengikuti Eloquent, dicek terhadap Laravel 12 oleh test
+konformansi. Perbedaan berikut disengaja:
+
+- **Cast berlaku saat nilai di-set.** Atribut menyimpan apa yang diberikan
+  cast (`'5'` yang di-set pada `Cast.integer` disimpan sebagai `5`, `1.5`
+  pada `Cast.decimalString(2)` sebagai `"1.50"`), dan itulah yang
+  dicantumkan `getDirty()` dan ditulis `save()`; Laravel menyimpan nilai
+  apa adanya dan meng-cast-nya saat membaca dan membandingkan.
+- **Tanggal dengan offset disimpan sebagai instannya dalam UTC**; Laravel
+  menyimpan jam dindingnya dalam offset itu. `Cast.date` menyimpan
+  `Y-m-d`, sedangkan Laravel `Y-m-d H:i:s`.
+- **Timestamp disimpan sebagai `DateTime`.** `created_at`, `updated_at`,
+  `deleted_at`, dan `DateTime` yang di-set pada kolom tanpa cast tanggal
+  tetap `DateTime` sampai baris dibaca lagi; Laravel menyimpan teksnya.
+- **JSON mempertahankan `1.0`.** Laravel menulis float tanpa pecahan
+  sebagai integer (`1.0` menjadi `1`); Daravel menulis `1.0`.
+- **String yang berupa teks JSON tetap apa adanya** pada `Cast.json`
+  (lihat [Atribut](#atribut)); Laravel meng-encode setiap string.
+- **Perubahan tidak dianggap tersimpan bila belum ditulis.** Laravel
+  kehilangan perubahan berikut; Daravel menulisnya:
+  - nilai yang di-set observer `created`, `updated`, atau `saved` tetap
+    dirty, sedangkan `finishSave()` Laravel menyelaraskannya seolah sudah
+    disimpan (juga kolom yang dinaikkan `increment()`);
+  - save di dalam observer itu membandingkan dengan isi baris, sehingga
+    nilai yang dikembalikan ke nilai sebelum save tetap ditulis, dan save
+    itu menemukan baris yang key-nya baru diubah;
+  - setelah save yang observer-nya melempar error, save berikutnya menulis
+    kolom yang sama lagi, juga nilai yang dikembalikan ke nilai sebelumnya.
+    Tidak demikian bila save itu mengubah key: seperti di Laravel, save
+    berikutnya mencari key sebelumnya, jadi baca ulang model dengan key
+    barunya;
+  - `Cast.decimal` melihat perubahan di dekat nol (`0.0` ke `1e-16`), dan
+    angka tanpa cast dibandingkan dengan semua digitnya, sedangkan teks PHP
+    hanya menyimpan 14.
+- **`increment()` dan `decrement()`** hanya mencantumkan di `getChanges()`
+  kolom yang ditulisnya, men-set `updated_at` pada model, dan menandainya
+  tersimpan; Laravel menyinkronkan setiap atribut yang dirty dan menulis
+  `updated_at` ke baris saja. Pada model yang belum ada dan tanpa key,
+  keduanya melempar `StateError`, sedangkan Laravel akan menaikkan setiap
+  baris tabel. Jumlah `Cast.decimalString` disimpan seperti yang ditulis
+  cast (`"2.50"`).
+- **`replicate()` pada model dengan soft delete** tidak menyalin
+  `deleted_at`, sehingga salinannya tidak lahir dalam keadaan terhapus;
+  Laravel menyalinnya.
 
 ## Padanan Laravel
 

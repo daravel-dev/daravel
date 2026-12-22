@@ -288,6 +288,7 @@ ctor CacheHeadersMiddleware.new const generative
 ctor CacheHeadersMiddleware.new(0) required Map<String, String?>
 ctor CacheHealthCheck.new const generative
 ctor CacheHealthCheck.new(0) required CacheManager Function()
+ctor CacheHealthCheck.new(critical:) optional bool? = true
 ctor CacheHealthCheck.new(store:) optional String?
 ctor CacheHit.new const generative
 ctor CacheHit.new(0) required String?
@@ -330,6 +331,7 @@ ctor CacheTypeException.new generative
 ctor CacheTypeException.new(0) required String
 ctor CacheTypeException.new(1) required Type
 ctor CacheTypeException.new(2) required Type
+ctor CacheUnreachableException.new generative
 ctor CallQueuedListener.new const generative
 ctor CallQueuedListener.new(0) required EventDispatcher
 ctor CallQueuedListener.new(1) required String
@@ -339,6 +341,7 @@ ctor CallbackAction.new(0) required FutureOr<void> Function()
 ctor CallbackHealthCheck.new const generative
 ctor CallbackHealthCheck.new(0) required String
 ctor CallbackHealthCheck.new(1) required FutureOr<HealthResult> Function()
+ctor CallbackHealthCheck.new(critical:) optional bool = true
 ctor CanRule.new const generative
 ctor CanRule.new(0) required String
 ctor CanRule.new(1) optional List<Object?> = const []
@@ -603,6 +606,7 @@ ctor DatabaseConfig.fromEnv(basePath:) required String
 ctor DatabaseConfig.new const generative
 ctor DatabaseConfig.new(connections:) required Map<String, ConnectionConfig>
 ctor DatabaseConfig.new(defaultConnection:) required String
+ctor DatabaseConfig.new(logConnections:) optional bool = false
 ctor DatabaseDateTime.new generative
 ctor DatabaseDateTime.new(0) required DateTime
 ctor DatabaseDateTime.new(1) required String
@@ -940,6 +944,7 @@ ctor HealthCheck.new generative
 ctor HealthChecker.new generative
 ctor HealthChecker.new(0) required List<HealthCheck>
 ctor HealthChecker.new(abandonAfter:) optional Duration?
+ctor HealthChecker.new(coordinator:) optional CoordinatorChannel?
 ctor HealthChecker.new(timeout:) optional Duration = const Duration(seconds: 2)
 ctor HealthResult.failed const generative
 ctor HealthResult.failed(0) required String?
@@ -961,6 +966,10 @@ ctor HtmlDocument.new(lang:) optional String = 'en'
 ctor HtmlDocument.new(title:) optional String = ''
 ctor HtmlNode.new const generative
 ctor Http.new generative
+ctor HttpBreakerException.new generative
+ctor HttpBreakerException.new(0) required String
+ctor HttpBreakerException.new(1) required Duration
+ctor HttpBreakerException.new(isFull:) optional bool = false
 ctor HttpClientFactory.new generative
 ctor HttpClientFactory.new(clientFactory:) optional HttpClient Function()?
 ctor HttpClientFactory.new(random:) optional Random?
@@ -970,6 +979,7 @@ ctor HttpException.new(0) required int
 ctor HttpException.new(1) required String
 ctor HttpException.new(headers:) optional Map<String, String> = const <String, String>{}
 ctor HttpKernel.new generative
+ctor HttpKernel.new(cancelOnTimeout:) optional CancelOnTimeout = CancelOnTimeout.observe
 ctor HttpKernel.new(exceptions:) required ExceptionHandler
 ctor HttpKernel.new(formBodyLimit:) optional int? = BodyLimits.form
 ctor HttpKernel.new(jsonBodyLimit:) optional int? = BodyLimits.json
@@ -978,12 +988,20 @@ ctor HttpKernel.new(logger:) optional Logger?
 ctor HttpKernel.new(maxInputVars:) optional int? = Request.defaultMaxInputVars
 ctor HttpKernel.new(middleware:) required MiddlewareRegistry
 ctor HttpKernel.new(multipartLimits:) optional MultipartLimits = const MultipartLimits()
+ctor HttpKernel.new(onOverrun:) optional void Function(String, Duration)?
+ctor HttpKernel.new(onTimeout:) optional void Function(String, String)?
 ctor HttpKernel.new(requestIdTrustHeader:) optional String?
 ctor HttpKernel.new(router:) required Router
 ctor IdParsers.new generative
 ctor IdType.new const generative
 ctor IdType.new(fromRow:) required I Function(Object?)
 ctor IdType.new(parse:) required I Function(String)
+ctor IdempotentMiddleware.new const generative
+ctor IdempotentMiddleware.new(lockFor:) optional Duration = const Duration(seconds: 30)
+ctor IdempotentMiddleware.new(required:) optional bool = false
+ctor IdempotentMiddleware.new(scope:) optional FutureOr<String?> Function(Request)?
+ctor IdempotentMiddleware.new(store:) optional String?
+ctor IdempotentMiddleware.new(ttl:) optional Duration = const Duration(hours: 24)
 ctor ImageRule.new const generative
 ctor ImageRule.new(allowSvg:) optional bool = false
 ctor InArrayRule.new const generative
@@ -1143,6 +1161,12 @@ ctor JsonSerializable.new generative
 ctor JsonStructuralDiffer.new generative
 ctor JsonStructuralDiffer.new(ignoreKeys:) optional Iterable<String> = const []
 ctor JsonStructuralDiffer.new(limit:) optional int = 5
+ctor JsonWebKeySet.fromJson factory
+ctor JsonWebKeySet.fromJson(0) required Map<String, Object?>
+ctor JsonWebKeySet.new generative
+ctor JsonWebKeySet.new(0) required List<JwtKey>
+ctor JsonWebKeySet.parse factory
+ctor JsonWebKeySet.parse(0) required String
 ctor JsonWhere.new const generative
 ctor JsonWhere.new(0) required String
 ctor JsonWhere.new(1) required String
@@ -1150,6 +1174,32 @@ ctor JsonWhere.new(2) required String
 ctor JsonWhere.new(3) required Object?
 ctor JsonWhere.new(boolean:) optional String = 'AND'
 ctor JsonWhere.new(not:) optional bool = false
+ctor JwksVerifier.firebase factory
+ctor JwksVerifier.firebase(0) required String
+ctor JwksVerifier.firebase(clock:) optional DateTime Function()?
+ctor JwksVerifier.firebase(elapsed:) optional Duration Function()?
+ctor JwksVerifier.firebase(fetch:) optional Future<ClientResponse> Function(Uri)?
+ctor JwksVerifier.google factory
+ctor JwksVerifier.google(0) required String
+ctor JwksVerifier.google(clock:) optional DateTime Function()?
+ctor JwksVerifier.google(elapsed:) optional Duration Function()?
+ctor JwksVerifier.google(fetch:) optional Future<ClientResponse> Function(Uri)?
+ctor JwksVerifier.new generative
+ctor JwksVerifier.new(0) required Uri
+ctor JwksVerifier.new(algorithms:) optional Set<JwtAlgorithm> = const <JwtAlgorithm>{JwtAlgorithm.rs256, JwtAlgorithm.es256, JwtAlgorithm.eddsa}
+ctor JwksVerifier.new(allowHttp:) optional bool = false
+ctor JwksVerifier.new(audience:) required String?
+ctor JwksVerifier.new(clock:) optional DateTime Function()?
+ctor JwksVerifier.new(defaultCacheFor:) optional Duration = const Duration(hours: 1)
+ctor JwksVerifier.new(elapsed:) optional Duration Function()?
+ctor JwksVerifier.new(fetch:) optional Future<ClientResponse> Function(Uri)?
+ctor JwksVerifier.new(fetchTimeout:) optional Duration = const Duration(seconds: 10)
+ctor JwksVerifier.new(issuers:) required Set<String>
+ctor JwksVerifier.new(leeway:) optional Duration = const Duration(seconds: 30)
+ctor JwksVerifier.new(maxStale:) optional Duration = const Duration(days: 1)
+ctor JwksVerifier.new(refetchInterval:) optional Duration = const Duration(minutes: 1)
+ctor JwksVerifier.new(requiredClaims:) optional List<String> = const <String>['exp']
+ctor JwksVerifier.new(validate:) optional FutureOr<void> Function(JwtClaims)?
 ctor JwtClaims.new const generative
 ctor JwtClaims.new(0) required Map<String, Object?>
 ctor JwtClaims.new(header:) optional Map<String, Object?> = const <String, Object?>{}
@@ -1181,6 +1231,8 @@ ctor JwtGuard.new(subjectClass:) optional String?
 ctor JwtGuard.new(ttl:) optional Duration = const Duration(minutes: 60)
 ctor JwtKey.new const generative
 ctor JwtKey.new(kid:) optional String?
+ctor JwtKeysUnavailableException.new const generative
+ctor JwtKeysUnavailableException.new(0) required String
 ctor KeyGenerator.new generative
 ctor Lang.new generative
 ctor LegacyKey.new generative
@@ -1193,6 +1245,7 @@ ctor LengthAwarePaginator.new(path:) optional String = '/'
 ctor LengthAwarePaginator.new(perPage:) required int
 ctor LengthAwarePaginator.new(query:) optional Map<String, String> = const <String, String>{}
 ctor LengthAwarePaginator.new(total:) required int
+ctor LeveledHealthCheck.new generative
 ctor Limit.new const generative
 ctor Limit.new(algorithm:) optional RateLimitAlgorithm = RateLimitAlgorithm.fixedWindow
 ctor Limit.new(decay:) required Duration
@@ -1220,6 +1273,7 @@ ctor ListeningQueryExecutor.new generative
 ctor ListeningQueryExecutor.new(0) required QueryExecutor
 ctor ListeningQueryExecutor.new(1) required String
 ctor ListeningQueryExecutor.new(2) required List<void Function(QueryExecuted)>
+ctor ListeningQueryExecutor.new(before:) optional Future<void> Function()?
 ctor LiveDoctor.new generative
 ctor LiveDoctor.new(channel:) required CoordinatorChannel?
 ctor LiveDoctor.new(errors:) optional RecentErrors?
@@ -1397,6 +1451,12 @@ ctor MemoryStore.new generative
 ctor MemoryStore.new(clock:) optional DateTime Function()?
 ctor MemoryStore.new(maxEntries:) optional int = 10000
 ctor MemoryStore.new(onLiveEviction:) optional void Function(String)?
+ctor MemoryThresholds.fromEnv factory
+ctor MemoryThresholds.fromEnv(0) required Env
+ctor MemoryThresholds.new const generative
+ctor MemoryThresholds.new(failReadiness:) optional bool = false
+ctor MemoryThresholds.new(restartPercent:) optional int?
+ctor MemoryThresholds.new(warnPercent:) optional int? = 80
 ctor MergeValue.new const generative
 ctor MergeValue.new(0) required Map<String, Object?>
 ctor MethodNotAllowedHttpException.new generative
@@ -2177,6 +2237,12 @@ ctor RouteResponse.new(shape:) optional ResponseShape = ResponseShape.item
 ctor RouteResponse.new(status:) optional int?
 ctor Router.new generative
 ctor RoutesNotifications.new generative
+ctor RsaJwtKey.fromJwk factory
+ctor RsaJwtKey.fromJwk(0) required Map<String, Object?>
+ctor RsaJwtKey.new generative
+ctor RsaJwtKey.new(exponent:) required BigInt
+ctor RsaJwtKey.new(kid:) optional String?
+ctor RsaJwtKey.new(modulus:) required BigInt
 ctor Rule.new const generative
 ctor RuleBuilder.new generative
 ctor RuleBuilder.new(0) optional Iterable<Rule> = const []
@@ -2279,6 +2345,7 @@ ctor ServeOptions.new(maxHeaderLineBytes:) optional int? = defaultMaxHeaderLineB
 ctor ServeOptions.new(maxHeaders:) optional int? = defaultMaxHeaders
 ctor ServeOptions.new(maxInFlight:) optional int?
 ctor ServeOptions.new(maxQueueDelay:) optional Duration?
+ctor ServeOptions.new(memory:) optional MemoryThresholds = const MemoryThresholds()
 ctor ServeOptions.new(port:) optional int = 8000
 ctor ServeOptions.new(readyTimeout:) optional Duration = const Duration(seconds: 30)
 ctor ServeOptions.new(requestTimeout:) optional Duration? = const Duration(seconds: 30)
@@ -2315,6 +2382,7 @@ ctor ServerSizing.new(value:) optional String = ''
 ctor ServiceProvider.new const generative
 ctor ServiceUnavailableHttpException.new const generative
 ctor ServiceUnavailableHttpException.new(0) optional String = 'Service Unavailable'
+ctor ServiceUnavailableHttpException.new(1) optional Object?
 ctor SessionReassignedException.new const generative
 ctor SessionReassignedException.new(0) required String
 ctor SessionStore.new generative
@@ -2458,6 +2526,7 @@ ctor StrayRequestException.new(0) required ClientRequest
 ctor StreamBody.new const generative
 ctor StreamBody.new(0) required Stream<List<int>>
 ctor StreamBody.new(contentLength:) optional int?
+ctor StrictReadCacheStore.new generative
 ctor StringCast.new const generative
 ctor StringRule.new const generative
 ctor StringSchema.new generative
@@ -2778,6 +2847,8 @@ lib auth.dart HashInfo
 lib auth.dart HashManager
 lib auth.dart HashingSaturatedException
 lib auth.dart HmacJwtKey
+lib auth.dart JsonWebKeySet
+lib auth.dart JwksVerifier
 lib auth.dart JwtAlgorithm
 lib auth.dart JwtClaims
 lib auth.dart JwtCodec
@@ -2785,6 +2856,7 @@ lib auth.dart JwtDenylist
 lib auth.dart JwtException
 lib auth.dart JwtGuard
 lib auth.dart JwtKey
+lib auth.dart JwtKeysUnavailableException
 lib auth.dart MemoryJwtDenylist
 lib auth.dart ModelUserProvider
 lib auth.dart NewAccessToken
@@ -2792,6 +2864,7 @@ lib auth.dart PersonalAccessToken
 lib auth.dart Policy
 lib auth.dart RequestAuth
 lib auth.dart RequestGuard
+lib auth.dart RsaJwtKey
 lib auth.dart StatefulGuard
 lib auth.dart TokenGuard
 lib auth.dart UserProvider
@@ -2908,10 +2981,12 @@ lib daravel.dart CacheRepository
 lib daravel.dart CacheStats
 lib daravel.dart CacheStore
 lib daravel.dart CacheTypeException
+lib daravel.dart CacheUnreachableException
 lib daravel.dart CallQueuedListener
 lib daravel.dart CallbackAction
 lib daravel.dart CallbackHealthCheck
 lib daravel.dart CanRule
+lib daravel.dart CancelOnTimeout
 lib daravel.dart CancellationListener
 lib daravel.dart CancellationToken
 lib daravel.dart Cast
@@ -3026,6 +3101,7 @@ lib daravel.dart DatabaseFeatureStore
 lib daravel.dart DatabaseHealthCheck
 lib daravel.dart DatabaseManager
 lib daravel.dart DatabaseNotification
+lib daravel.dart DatabaseObstacle
 lib daravel.dart DatabaseQueue
 lib daravel.dart DatabaseStore
 lib daravel.dart DateCast
@@ -3155,12 +3231,14 @@ lib daravel.dart HexColorRule
 lib daravel.dart Histogram
 lib daravel.dart HmacJwtKey
 lib daravel.dart Http
+lib daravel.dart HttpBreakerException
 lib daravel.dart HttpClientFactory
 lib daravel.dart HttpException
 lib daravel.dart HttpFake
 lib daravel.dart HttpKernel
 lib daravel.dart IdParsers
 lib daravel.dart IdType
+lib daravel.dart IdempotentMiddleware
 lib daravel.dart ImageRule
 lib daravel.dart InArrayRule
 lib daravel.dart InRule
@@ -3205,7 +3283,9 @@ lib daravel.dart JsonRule
 lib daravel.dart JsonSchema
 lib daravel.dart JsonSerializable
 lib daravel.dart JsonStructuralDiffer
+lib daravel.dart JsonWebKeySet
 lib daravel.dart JsonWhere
+lib daravel.dart JwksVerifier
 lib daravel.dart JwtAlgorithm
 lib daravel.dart JwtClaims
 lib daravel.dart JwtCodec
@@ -3213,12 +3293,14 @@ lib daravel.dart JwtDenylist
 lib daravel.dart JwtException
 lib daravel.dart JwtGuard
 lib daravel.dart JwtKey
+lib daravel.dart JwtKeysUnavailableException
 lib daravel.dart KeyGenerator
 lib daravel.dart KeyType
 lib daravel.dart LabelledHistogram
 lib daravel.dart Lang
 lib daravel.dart LegacyKey
 lib daravel.dart LengthAwarePaginator
+lib daravel.dart LeveledHealthCheck
 lib daravel.dart Lifetime
 lib daravel.dart Limit
 lib daravel.dart LimitResolver
@@ -3276,6 +3358,7 @@ lib daravel.dart MemoryJwtDenylist
 lib daravel.dart MemoryQueue
 lib daravel.dart MemoryRateLimitStore
 lib daravel.dart MemoryStore
+lib daravel.dart MemoryThresholds
 lib daravel.dart MergeValue
 lib daravel.dart MethodNotAllowedHttpException
 lib daravel.dart MethodOverrideMiddleware
@@ -3490,6 +3573,7 @@ lib daravel.dart RouteRejection
 lib daravel.dart RouteResponse
 lib daravel.dart Router
 lib daravel.dart RoutesNotifications
+lib daravel.dart RsaJwtKey
 lib daravel.dart Rule
 lib daravel.dart RuleBuilder
 lib daravel.dart RuleChain
@@ -3577,6 +3661,7 @@ lib daravel.dart StorageManager
 lib daravel.dart Str
 lib daravel.dart StrayRequestException
 lib daravel.dart StreamBody
+lib daravel.dart StrictReadCacheStore
 lib daravel.dart StringCast
 lib daravel.dart StringRule
 lib daravel.dart StringSchema
@@ -3769,6 +3854,7 @@ lib daravel.dart routeUrl
 lib daravel.dart rulesToJsonSchema
 lib daravel.dart runDetached
 lib daravel.dart runDetachedAsync
+lib daravel.dart secretUrlPaths
 lib daravel.dart secureRandomString
 lib daravel.dart selfArguments
 lib daravel.dart sensitiveKeyNames
@@ -3826,6 +3912,7 @@ lib database.dart DatabaseConfig
 lib database.dart DatabaseDriver
 lib database.dart DatabaseDriverFactory
 lib database.dart DatabaseManager
+lib database.dart DatabaseObstacle
 lib database.dart DateCast
 lib database.dart DatePartWhere
 lib database.dart DateTimeCast
@@ -4070,6 +4157,7 @@ lib foundation.dart redactUrlInText
 lib foundation.dart redactUrlPassword
 lib foundation.dart runDetached
 lib foundation.dart runDetachedAsync
+lib foundation.dart secretUrlPaths
 lib foundation.dart sensitiveKeyNames
 lib foundation.dart setApplicationLocale
 lib foundation.dart setCurrentLocale
@@ -4137,6 +4225,7 @@ lib http.dart BodyLimitsMiddleware
 lib http.dart BytesBody
 lib http.dart CacheBasedMaintenanceMode
 lib http.dart CacheHeadersMiddleware
+lib http.dart CancelOnTimeout
 lib http.dart Cidr
 lib http.dart ClientDisconnectedException
 lib http.dart ClientPart
@@ -4163,6 +4252,7 @@ lib http.dart Handler
 lib http.dart HandlerConcurrency
 lib http.dart Headers
 lib http.dart Http
+lib http.dart HttpBreakerException
 lib http.dart HttpClientFactory
 lib http.dart HttpException
 lib http.dart HttpFake
@@ -4181,6 +4271,7 @@ lib http.dart MaintenanceMode
 lib http.dart MaintenanceModeDriver
 lib http.dart MatchPredicate
 lib http.dart MemoryRateLimitStore
+lib http.dart MemoryThresholds
 lib http.dart MergeValue
 lib http.dart MethodNotAllowedHttpException
 lib http.dart MethodOverrideMiddleware
@@ -4440,6 +4531,7 @@ member AcceptanceRule.parametersFor method -> Map<String, Object?>
 member AcceptanceRule.parametersFor(0) required ValidationContext
 member AcceptanceRule.passes method -> String?
 member AcceptanceRule.passes(0) required ValidationContext
+member AcceptanceRule.schemaHint getter -> Map<String, Object?>
 member AcceptanceRule.values field final List<String>
 member ActiveUrlRule.name getter -> String
 member ActiveUrlRule.passes method -> Future<String?>
@@ -4538,6 +4630,7 @@ member AppMetrics.jobs field late final Counter
 member AppMetrics.knownMethods field static const Set<String>
 member AppMetrics.methodLabel static method -> String
 member AppMetrics.methodLabel(0) required String
+member AppMetrics.overrun field late final Histogram
 member AppMetrics.poolWait static method -> LabelledHistogram
 member AppMetrics.poolWait(0) required MetricsRegistry
 member AppMetrics.poolWait(1) required String
@@ -4546,6 +4639,9 @@ member AppMetrics.recordBroadcastShed method -> void
 member AppMetrics.recordBroadcastShed(0) required String
 member AppMetrics.recordHandlerLimit method -> void
 member AppMetrics.recordHandlerLimit(0) required int
+member AppMetrics.recordOverrun method -> void
+member AppMetrics.recordOverrun(0) required String
+member AppMetrics.recordOverrun(1) required Duration
 member AppMetrics.recordRequest method -> void
 member AppMetrics.recordRequest(0) required String
 member AppMetrics.recordRequest(1) required String
@@ -4570,7 +4666,12 @@ member AppMetrics.recordReverbSubscription(2) required int
 member AppMetrics.recordShed method -> void
 member AppMetrics.recordSlowClient method -> void
 member AppMetrics.recordSlowClient(0) required String
+member AppMetrics.recordTimeout method -> void
+member AppMetrics.recordTimeout(0) required String
+member AppMetrics.recordTimeout(1) required String
 member AppMetrics.recordUncaughtError method -> void
+member AppMetrics.recordUncompressed method -> void
+member AppMetrics.recordUncompressed(0) required String
 member AppMetrics.recordWaiting method -> void
 member AppMetrics.recordWaiting(0) required int
 member AppMetrics.recordWriteFailure method -> void
@@ -4588,7 +4689,9 @@ member AppMetrics.slowClients field late final Counter
 member AppMetrics.startPublishing method -> Timer?
 member AppMetrics.startPublishing(every:) optional Duration = const Duration(seconds: 1)
 member AppMetrics.startPublishing(heartbeat:) optional int = 15
+member AppMetrics.timeouts field late final Counter
 member AppMetrics.uncaughtErrors field late final Counter
+member AppMetrics.uncompressed field late final Counter
 member AppMetrics.waiting field late final Gauge
 member AppMetrics.writeFailures field late final Counter
 member Application.basePath field final String
@@ -5638,6 +5741,7 @@ member CacheHeadersMiddleware.options field final Map<String, String?>
 member CacheHeadersMiddleware.parseOptions static method -> Map<String, String?>
 member CacheHeadersMiddleware.parseOptions(0) required String
 member CacheHealthCheck.check method -> Future<HealthResult>
+member CacheHealthCheck.critical getter -> bool
 member CacheHealthCheck.name getter -> String
 member CacheHealthCheck.store field final String?
 member CacheHit.value field final Object
@@ -5711,6 +5815,9 @@ member CacheRepository.forget(0) required String
 member CacheRepository.get method <T> -> Future<T?>
 member CacheRepository.get(0) required String
 member CacheRepository.get(1) optional T?
+member CacheRepository.getStrict method <T> -> Future<T?>
+member CacheRepository.getStrict(0) required String
+member CacheRepository.getStrict(1) optional T?
 member CacheRepository.has method -> Future<bool>
 member CacheRepository.has(0) required String
 member CacheRepository.increment method -> Future<int>
@@ -5723,6 +5830,8 @@ member CacheRepository.lock(ttl:) optional Duration = const Duration(seconds: 10
 member CacheRepository.lockStore field final CacheStore?
 member CacheRepository.many method -> Future<Map<String, Object?>>
 member CacheRepository.many(0) required List<String>
+member CacheRepository.manyStrict method -> Future<Map<String, Object?>>
+member CacheRepository.manyStrict(0) required List<String>
 member CacheRepository.missing method -> Future<bool>
 member CacheRepository.missing(0) required String
 member CacheRepository.name field final String?
@@ -5812,12 +5921,17 @@ member CallQueuedListener.toJson method -> Map<String, Object?>
 member CallQueuedListener.tries getter -> int
 member CallbackAction.callback field final FutureOr<void> Function()
 member CallbackHealthCheck.check method -> Future<HealthResult>
+member CallbackHealthCheck.critical field final bool
 member CallbackHealthCheck.name field final String
 member CanRule.ability field final String
 member CanRule.arguments field final List<Object?>
 member CanRule.name getter -> String
 member CanRule.passes method -> Future<String?>
 member CanRule.passes(0) required ValidationContext
+member CancelOnTimeout.enforce value
+member CancelOnTimeout.fromEnv static method -> CancelOnTimeout
+member CancelOnTimeout.fromEnv(0) required Env
+member CancelOnTimeout.observe value
 member CancellationListener.remove method -> void
 member CancellationToken.cancel method -> void
 member CancellationToken.cancel(0) optional Object?
@@ -5826,9 +5940,12 @@ member CancellationToken.isCancelled getter -> bool
 member CancellationToken.onCancel method -> CancellationListener
 member CancellationToken.onCancel(0) required void Function()
 member CancellationToken.reason getter -> Object?
+member CancellationToken.remaining getter -> Duration?
 member CancellationToken.run method <R> -> R
 member CancellationToken.run(0) required R Function()
 member CancellationToken.throwIfCancelled method -> void
+member CancellationToken.uncancellable static method <R> -> R
+member CancellationToken.uncancellable(0) required R Function()
 member CancellationToken.whenCancelled getter -> Future<void>
 member Cast.boolean field static const Cast
 member Cast.custom static method <T> -> Cast
@@ -6828,6 +6945,7 @@ member DatabaseConfig.check(1) required ConfigRepository
 member DatabaseConfig.connections field final Map<String, ConnectionConfig>
 member DatabaseConfig.defaultConnection field final String
 member DatabaseConfig.key getter -> String
+member DatabaseConfig.logConnections field final bool
 member DatabaseConfig.poolSizeOption static method -> int?
 member DatabaseConfig.poolSizeOption(0) required Object?
 member DatabaseConfig.poolSizeOption(connection:) required String
@@ -6970,6 +7088,8 @@ member DatabaseManager.notify method -> Future<void>
 member DatabaseManager.notify(0) required String
 member DatabaseManager.notify(1) optional String = ''
 member DatabaseManager.notify(2) optional String?
+member DatabaseManager.obstruct method -> void Function()
+member DatabaseManager.obstruct(0) required Future<void> Function(String, {required bool holdsConnection})
 member DatabaseManager.openSessions method -> Map<String, List<String>>
 member DatabaseManager.openSqliteFiles method -> List<String>
 member DatabaseManager.poolUsage method -> Map<String, PoolUsage>
@@ -7234,11 +7354,13 @@ member DigitsBetweenRule.name getter -> String
 member DigitsBetweenRule.parameters getter -> Map<String, Object?>
 member DigitsBetweenRule.passes method -> String?
 member DigitsBetweenRule.passes(0) required ValidationContext
+member DigitsBetweenRule.schemaHint getter -> Map<String, Object?>
 member DigitsRule.length field final int
 member DigitsRule.name getter -> String
 member DigitsRule.parameters getter -> Map<String, Object?>
 member DigitsRule.passes method -> String?
 member DigitsRule.passes(0) required ValidationContext
+member DigitsRule.schemaHint getter -> Map<String, Object?>
 member DimensionsRule.constraints field final Map<String, String?>
 member DimensionsRule.name getter -> String
 member DimensionsRule.passes method -> Future<String?>
@@ -7588,6 +7710,7 @@ member ExceptionHandler.rethrowAttribute field static const String
 member ExceptionHandler.solution method <T extends Object> -> void
 member ExceptionHandler.solution(0) required List<Solution> Function(T, Request)
 member ExceptionHandler.sourceLocator field var SourceLocator
+member ExceptionHandler.unavailable method <T extends Object> -> void
 member ExcludeRule.implicit getter -> bool
 member ExcludeRule.name field final String
 member ExcludeRule.names field static const Set<String>
@@ -7818,6 +7941,8 @@ member FileStore.forget method -> Future<bool>
 member FileStore.forget(0) required String
 member FileStore.get method -> Future<Object?>
 member FileStore.get(0) required String
+member FileStore.getStrict method -> Future<Object?>
+member FileStore.getStrict(0) required String
 member FileStore.increment method -> Future<int>
 member FileStore.increment(0) required String
 member FileStore.increment(1) optional int = 1
@@ -7827,6 +7952,8 @@ member FileStore.lockOwner method -> Future<String?>
 member FileStore.lockOwner(0) required String
 member FileStore.many method -> Future<Map<String, Object?>>
 member FileStore.many(0) required List<String>
+member FileStore.manyStrict method -> Future<Map<String, Object?>>
+member FileStore.manyStrict(0) required List<String>
 member FileStore.pruneExpired method -> Future<int>
 member FileStore.pruneInterval field final Duration?
 member FileStore.pruning getter -> Future<int>?
@@ -8160,8 +8287,10 @@ member HealthCheck.check abstract method -> Future<HealthResult>
 member HealthCheck.name abstract getter -> String
 member HealthChecker.abandonAfter field final Duration
 member HealthChecker.checks field final List<HealthCheck>
+member HealthChecker.coordinator field final CoordinatorChannel?
 member HealthChecker.defaultAbandonAfter static method -> Duration
 member HealthChecker.defaultAbandonAfter(0) required Duration
+member HealthChecker.last getter -> Map<String, ({bool critical, bool ok})>
 member HealthChecker.run method -> Future<({Map<String, Object?> body, bool healthy})>
 member HealthChecker.timeout field final Duration
 member HealthResult.error field final String?
@@ -8212,6 +8341,13 @@ member Http.backoffSequence static method -> Duration Function(int)
 member Http.backoffSequence(0) required List<Duration>
 member Http.baseUrl static method -> PendingRequest
 member Http.baseUrl(0) required String
+member Http.breaker static method -> PendingRequest
+member Http.breaker(coolDown:) optional Duration = const Duration(seconds: 30)
+member Http.breaker(failures:) optional int = 5
+member Http.breaker(maxConcurrent:) optional int?
+member Http.breaker(service:) optional String?
+member Http.breaker(share:) optional double = 0.5
+member Http.breaker(within:) optional Duration = const Duration(minutes: 1)
 member Http.delete static method -> Future<ClientResponse>
 member Http.delete(0) required String
 member Http.delete(json:) optional Object?
@@ -8284,9 +8420,22 @@ member Http.withHeaders(0) required Map<String, String>
 member Http.withToken static method -> PendingRequest
 member Http.withToken(0) required String
 member Http.withToken(type:) optional String = 'Bearer'
+member Http.withoutRedirecting static method -> PendingRequest
+member HttpBreakerException.headers getter -> Map<String, String>
+member HttpBreakerException.isFull field final bool
+member HttpBreakerException.prettyJson getter -> bool
+member HttpBreakerException.render method -> Response?
+member HttpBreakerException.render(0) required Request
+member HttpBreakerException.retryAfter field final Duration
+member HttpBreakerException.service field final String
+member HttpBreakerException.status getter -> int
+member HttpBreakerException.toString method -> String
 member HttpClientFactory.close method -> void
 member HttpClientFactory.connectTimeout field var Duration
 member HttpClientFactory.defaultMaxResponseBytes field static const int
+member HttpClientFactory.divert method -> void Function()
+member HttpClientFactory.divert(0) required String
+member HttpClientFactory.divert(1) required Uri
 member HttpClientFactory.fake method -> HttpFake
 member HttpClientFactory.fake(0) required Map<String, Object>
 member HttpClientFactory.maxConnectionsPerHost field var int?
@@ -8310,6 +8459,7 @@ member HttpFake.assertSentCount(0) required int
 member HttpFake.recorded field final List<ClientRequest>
 member HttpFake.sent method -> Iterable<ClientRequest>
 member HttpFake.sent(0) optional bool Function(ClientRequest)?
+member HttpKernel.cancelOnTimeout field final CancelOnTimeout
 member HttpKernel.defaultTimeout field var Duration?
 member HttpKernel.exceptions field final ExceptionHandler
 member HttpKernel.explain method -> RouteExplanation
@@ -8326,6 +8476,8 @@ member HttpKernel.maxInputVars field final int?
 member HttpKernel.middleware field final MiddlewareRegistry
 member HttpKernel.multipartLimits field final MultipartLimits
 member HttpKernel.observeRoute field var void Function(Request, Response)?
+member HttpKernel.onOverrun field final void Function(String, Duration)?
+member HttpKernel.onTimeout field final void Function(String, String)?
 member HttpKernel.requestIdTrustHeader field final String?
 member HttpKernel.router field final Router
 member HttpKernel.terminate method -> Future<void>
@@ -8348,6 +8500,17 @@ member IdType.integer(0) required I Function(int)
 member IdType.parse field final I Function(String)
 member IdType.string static method <I extends Object> -> IdType<I>
 member IdType.string(0) required I Function(String)
+member IdempotentMiddleware.handle method -> Future<Response>
+member IdempotentMiddleware.handle(0) required Request
+member IdempotentMiddleware.handle(1) required Future<Response> Function(Request)
+member IdempotentMiddleware.header field static const String
+member IdempotentMiddleware.lockFor field final Duration
+member IdempotentMiddleware.maxStoredBytes field static const int
+member IdempotentMiddleware.replayedHeader field static const String
+member IdempotentMiddleware.required field final bool
+member IdempotentMiddleware.scope field final FutureOr<String?> Function(Request)?
+member IdempotentMiddleware.store field final String?
+member IdempotentMiddleware.ttl field final Duration
 member ImageRule.parameters getter -> Map<String, Object?>
 member InArrayRule.name getter -> String
 member InArrayRule.other field final String
@@ -8708,17 +8871,37 @@ member JsonStructuralDiffer.compare(0) required Object?
 member JsonStructuralDiffer.compare(1) required Object?
 member JsonStructuralDiffer.ignoreKeys field final Set<String>
 member JsonStructuralDiffer.limit field final int
+member JsonWebKeySet.keys field final List<JwtKey>
+member JsonWebKeySet.withKid method -> List<JwtKey>
+member JsonWebKeySet.withKid(0) required String
 member JsonWhere.column field final String
 member JsonWhere.kind field final String
 member JsonWhere.not field final bool
 member JsonWhere.operator field final String
 member JsonWhere.value field final Object?
+member JwksVerifier.algorithms field final Set<JwtAlgorithm>
+member JwksVerifier.audience field final String?
+member JwksVerifier.defaultCacheFor field final Duration
+member JwksVerifier.fetchTimeout field final Duration
+member JwksVerifier.firebaseKeysUri field static final Uri
+member JwksVerifier.flush method -> void
+member JwksVerifier.googleKeysUri field static final Uri
+member JwksVerifier.issuers field final Set<String>
+member JwksVerifier.leeway field final Duration
+member JwksVerifier.maxStale field final Duration
+member JwksVerifier.refetchInterval field final Duration
+member JwksVerifier.requiredClaims field final List<String>
+member JwksVerifier.uri field final Uri
+member JwksVerifier.validate field final FutureOr<void> Function(JwtClaims)?
+member JwksVerifier.verify method -> Future<JwtClaims>
+member JwksVerifier.verify(0) required String
 member JwtAlgorithm.eddsa value
 member JwtAlgorithm.es256 value
 member JwtAlgorithm.header field final String
 member JwtAlgorithm.hs256 value
 member JwtAlgorithm.parse static method -> JwtAlgorithm
 member JwtAlgorithm.parse(0) required String
+member JwtAlgorithm.rs256 value
 member JwtClaims.[] operator -> Object?
 member JwtClaims.[](0) required String
 member JwtClaims.audience getter -> Object?
@@ -8830,6 +9013,7 @@ member LengthAwarePaginator.total field final int
 member LengthAwarePaginator.url method -> String
 member LengthAwarePaginator.url(0) required int
 member LengthAwarePaginator.withQueryString method -> LengthAwarePaginator<T>
+member LeveledHealthCheck.critical abstract getter -> bool
 member Lifetime.scoped value
 member Lifetime.singleton value
 member Lifetime.transient value
@@ -9593,6 +9777,11 @@ member MemoryStore.tags(prefix:) optional String = ''
 member MemoryStore.touch method -> Future<bool>
 member MemoryStore.touch(0) required String
 member MemoryStore.touch(1) required Duration
+member MemoryThresholds.exitCode field static const int
+member MemoryThresholds.failReadiness field final bool
+member MemoryThresholds.never field static const MemoryThresholds
+member MemoryThresholds.restartPercent field final int?
+member MemoryThresholds.warnPercent field final int?
 member MergeValue.values field final Map<String, Object?>
 member MethodNotAllowedHttpException.allowedMethods field final List<String>
 member MethodOverrideMiddleware.allowed field static const Set<String>
@@ -10945,6 +11134,13 @@ member PendingRequest.attach(headers:) optional Map<String, String> = const {}
 member PendingRequest.attach(length:) optional int?
 member PendingRequest.baseUrl method -> PendingRequest
 member PendingRequest.baseUrl(0) required String
+member PendingRequest.breaker method -> PendingRequest
+member PendingRequest.breaker(coolDown:) optional Duration = const Duration(seconds: 30)
+member PendingRequest.breaker(failures:) optional int = 5
+member PendingRequest.breaker(maxConcurrent:) optional int?
+member PendingRequest.breaker(service:) optional String?
+member PendingRequest.breaker(share:) optional double = 0.5
+member PendingRequest.breaker(within:) optional Duration = const Duration(minutes: 1)
 member PendingRequest.delete method -> Future<ClientResponse>
 member PendingRequest.delete(0) required String
 member PendingRequest.delete(json:) optional Object?
@@ -11004,6 +11200,7 @@ member PendingRequest.withToken(0) required String
 member PendingRequest.withToken(type:) optional String = 'Bearer'
 member PendingRequest.withUserAgent method -> PendingRequest
 member PendingRequest.withUserAgent(0) required String
+member PendingRequest.withoutRedirecting method -> PendingRequest
 member PersonalAccessToken.abilities field final List<String>
 member PersonalAccessToken.abilitiesOf static method -> List<String>
 member PersonalAccessToken.abilitiesOf(0) required Object?
@@ -11234,6 +11431,7 @@ member PresentRule.implicit getter -> bool
 member PresentRule.name getter -> String
 member PresentRule.passes method -> String?
 member PresentRule.passes(0) required ValidationContext
+member PresentRule.schemaHint getter -> Map<String, Object?>
 member PresignedPost.fields field final Map<String, String>
 member PresignedPost.toJson method -> Map<String, Object?>
 member PresignedPost.url field final String
@@ -12695,6 +12893,7 @@ member Request.boolean method -> Future<bool>
 member Request.boolean(0) required String
 member Request.boolean(1) optional bool = false
 member Request.bytes method -> Future<List<int>>
+member Request.cancellation getter -> CancellationToken
 member Request.contentLength getter -> int?
 member Request.cookie method -> String?
 member Request.cookie(0) required String
@@ -13126,6 +13325,13 @@ member RouteEntry.domainPattern getter -> DomainPattern?
 member RouteEntry.enforcesScopedBindings getter -> bool
 member RouteEntry.formRequest getter -> FormRequest<ValidatedData>?
 member RouteEntry.handler field final FutureOr<Object?> Function(Request)
+member RouteEntry.idempotency getter -> IdempotentMiddleware?
+member RouteEntry.idempotent method -> RouteEntry
+member RouteEntry.idempotent(lockFor:) optional Duration = const Duration(seconds: 30)
+member RouteEntry.idempotent(required:) optional bool = false
+member RouteEntry.idempotent(scope:) optional FutureOr<String?> Function(Request)?
+member RouteEntry.idempotent(store:) optional String?
+member RouteEntry.idempotent(ttl:) optional Duration = const Duration(hours: 24)
 member RouteEntry.includesTrashed getter -> bool
 member RouteEntry.isFallback getter -> bool
 member RouteEntry.isWebSocket getter -> bool
@@ -13394,6 +13600,10 @@ member Router.ws(slowClientCode:) optional int = 1008
 member RoutesNotifications.routeNotificationFor abstract method -> Object?
 member RoutesNotifications.routeNotificationFor(0) required String
 member RoutesNotifications.routeNotificationFor(1) required Notification
+member RsaJwtKey.algorithm getter -> JwtAlgorithm
+member RsaJwtKey.exponent field final BigInt
+member RsaJwtKey.length getter -> int
+member RsaJwtKey.modulus field final BigInt
 member Rule.implicit getter -> bool
 member Rule.name abstract getter -> String
 member Rule.parameters getter -> Map<String, Object?>
@@ -14673,6 +14883,7 @@ member ServeOptions.maxHeaderLineBytes field final int?
 member ServeOptions.maxHeaders field final int?
 member ServeOptions.maxInFlight field final int?
 member ServeOptions.maxQueueDelay field final Duration?
+member ServeOptions.memory field final MemoryThresholds
 member ServeOptions.parseMaxQueueDelay static method -> Duration?
 member ServeOptions.parseMaxQueueDelay(0) required String
 member ServeOptions.port field final int
@@ -14742,6 +14953,10 @@ member ServiceProvider.register method -> FutureOr<void>
 member ServiceProvider.register(0) required Container
 member ServiceProvider.shutdown method -> FutureOr<void>
 member ServiceProvider.shutdown(0) required Container
+member ServiceUnavailableHttpException.cause field final Object?
+member ServiceUnavailableHttpException.guard static method <T> -> Future<T>
+member ServiceUnavailableHttpException.guard(0) required Future<T> Function()
+member ServiceUnavailableHttpException.toString method -> String
 member SessionReassignedException.message field final String
 member SessionReassignedException.toString method -> String
 member SessionStore.all abstract getter -> Map<String, Object?>
@@ -15257,6 +15472,10 @@ member Str.words(1) optional int = 100
 member Str.words(2) optional String = '...'
 member StreamBody.contentLength field final int?
 member StreamBody.stream field final Stream<List<int>>
+member StrictReadCacheStore.getStrict abstract method -> Future<Object?>
+member StrictReadCacheStore.getStrict(0) required String
+member StrictReadCacheStore.manyStrict abstract method -> Future<Map<String, Object?>>
+member StrictReadCacheStore.manyStrict(0) required List<String>
 member StringCast.get method -> Object?
 member StringCast.get(0) required Object?
 member StringCast.set method -> Object?
@@ -15347,6 +15566,8 @@ member TagSetCacheStore.forget method -> Future<bool>
 member TagSetCacheStore.forget(0) required String
 member TagSetCacheStore.get method -> Future<Object?>
 member TagSetCacheStore.get(0) required String
+member TagSetCacheStore.getStrict method -> Future<Object?>
+member TagSetCacheStore.getStrict(0) required String
 member TagSetCacheStore.increment method -> Future<int>
 member TagSetCacheStore.increment(0) required String
 member TagSetCacheStore.increment(1) optional int = 1
@@ -15356,6 +15577,8 @@ member TagSetCacheStore.lockOwner method -> Future<String?>
 member TagSetCacheStore.lockOwner(0) required String
 member TagSetCacheStore.many method -> Future<Map<String, Object?>>
 member TagSetCacheStore.many(0) required List<String>
+member TagSetCacheStore.manyStrict method -> Future<Map<String, Object?>>
+member TagSetCacheStore.manyStrict(0) required List<String>
 member TagSetCacheStore.names field final List<String>
 member TagSetCacheStore.prefix field final String
 member TagSetCacheStore.put method -> Future<void>
@@ -16332,9 +16555,11 @@ top redactUrl function -> String
 top redactUrl(0) required String
 top redactUrl(loneUserIsPassword:) optional bool = false
 top redactUrl(names:) optional List<String> = sensitiveKeyNames
+top redactUrl(secretPaths:) optional List<String> = secretUrlPaths
 top redactUrlInText function -> String
 top redactUrlInText(0) required String
 top redactUrlInText(names:) optional List<String> = sensitiveKeyNames
+top redactUrlInText(secretPaths:) optional List<String> = secretUrlPaths
 top redactUrlPassword function -> String
 top redactUrlPassword(0) required String
 top redactUrlPassword(loneUserIsPassword:) optional bool = false
@@ -16385,6 +16610,7 @@ top script(integrity:) optional String?
 top script(module:) optional bool = false
 top script(nonce:) optional String?
 top script(src:) optional String?
+top secretUrlPaths const List<String>
 top section function -> Element
 top section(0) required List<Object?>
 top section(attributes:) optional Map<String, Object?> = const {}
@@ -16601,7 +16827,7 @@ type CacheBasedMaintenanceMode final class implements MaintenanceModeDriver
 type CacheConfig final class implements ConfigSection
 type CacheEvent sealed class
 type CacheHeadersMiddleware final class implements Middleware
-type CacheHealthCheck final class implements HealthCheck
+type CacheHealthCheck final class implements LeveledHealthCheck
 type CacheHit final class extends CacheEvent
 type CacheJwtDenylist final class implements JwtDenylist
 type CacheManager final class
@@ -16612,10 +16838,12 @@ type CacheRepository final class
 type CacheStats final class
 type CacheStore abstract interface class
 type CacheTypeException final class extends DaravelException
+type CacheUnreachableException abstract interface class implements Exception
 type CallQueuedListener final class extends Job
 type CallbackAction final class extends ScheduledAction
-type CallbackHealthCheck final class implements HealthCheck
+type CallbackHealthCheck final class implements LeveledHealthCheck
 type CanRule final class extends Rule
+type CancelOnTimeout enum
 type CancellationListener final class
 type CancellationToken final class
 type Cast sealed class
@@ -16730,6 +16958,7 @@ type DatabaseFeatureStore final class implements FeatureStore
 type DatabaseHealthCheck final class implements HealthCheck
 type DatabaseManager final class
 type DatabaseNotification final class
+type DatabaseObstacle typedef Future<void> Function(String, {required bool holdsConnection})
 type DatabaseQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
 type DatabaseStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TouchableCacheStore, WindowCounterStore
 type DateCast final class extends Cast
@@ -16820,7 +17049,7 @@ type FeatureStore abstract interface class
 type Field <T> extension type (String) implements String
 type FileBasedMaintenanceMode final class implements MaintenanceModeDriver
 type FileRule final class extends Rule
-type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TouchableCacheStore
+type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, StrictReadCacheStore, TouchableCacheStore
 type FilledRule final class extends Rule
 type ForEachItem typedef ({String attribute, Map<String, Object?> input, Object? parent, Object? value})
 type ForEachRule final class extends ExpandingRule
@@ -16864,12 +17093,14 @@ type HtmlDocument final class extends HtmlNode
 type HtmlNode abstract base class implements Responsable
 type HtmxRequest extension on Request
 type Http abstract final class
+type HttpBreakerException final class extends ConnectionException implements HttpException
 type HttpClientFactory final class
 type HttpException class extends DaravelException
 type HttpFake final class
 type HttpKernel final class
 type IdParsers final class
 type IdType <I extends Object> final class
+type IdempotentMiddleware final class implements Middleware
 type ImageRule final class extends MimesRule
 type InArrayRule final class extends Rule
 type InRule final class extends Rule
@@ -16914,7 +17145,9 @@ type JsonRule final class extends Rule
 type JsonSchema abstract final class
 type JsonSerializable abstract interface class
 type JsonStructuralDiffer final class
+type JsonWebKeySet final class
 type JsonWhere final class extends WhereClause
+type JwksVerifier final class
 type JwtAlgorithm enum
 type JwtClaims final class
 type JwtCodec final class
@@ -16922,12 +17155,14 @@ type JwtDenylist abstract interface class
 type JwtException final class extends DaravelException
 type JwtGuard <T extends Authenticatable> final class extends RequestGuard<T>
 type JwtKey sealed class
+type JwtKeysUnavailableException final class extends JwtException
 type KeyGenerator abstract final class
 type KeyType enum
 type LabelledHistogram final class
 type Lang abstract final class
 type LegacyKey abstract final class
 type LengthAwarePaginator <T> final class implements JsonSerializable, Responsable
+type LeveledHealthCheck abstract interface class implements HealthCheck
 type Lifetime enum
 type Limit final class
 type LimitResolver typedef FutureOr<Object?> Function(Request)
@@ -16985,6 +17220,7 @@ type MemoryJwtDenylist final class implements JwtDenylist
 type MemoryQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, NonDatabaseQueueDriver, WakeableQueueDriver
 type MemoryRateLimitStore final class implements RateLimitStore
 type MemoryStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TaggableCacheStore, TouchableCacheStore
+type MemoryThresholds final class
 type MergeValue final class
 type MethodNotAllowedHttpException final class extends HttpException
 type MethodOverrideMiddleware final class implements Middleware
@@ -17207,6 +17443,7 @@ type RouteRejection enum
 type RouteResponse final class
 type Router final class
 type RoutesNotifications abstract interface class
+type RsaJwtKey final class extends JwtKey
 type Rule abstract class
 type RuleBuilder final class
 type RuleChain extension on Rule
@@ -17294,6 +17531,7 @@ type StorageManager final class
 type Str abstract final class
 type StrayRequestException final class extends DaravelException
 type StreamBody final class extends ResponseBody
+type StrictReadCacheStore abstract interface class implements CacheStore
 type StringCast final class extends Cast
 type StringRule final class extends Rule
 type StringSchema final class extends SchemaType
@@ -17305,7 +17543,7 @@ type SwapRolledBack final class extends SwapOutcome
 type Swapped final class extends SwapOutcome
 type SyncQueue final class implements NonDatabaseQueueDriver
 type SystemDnsResolver final class implements DnsResolver
-type TagSetCacheStore final class implements LockRefreshingCacheStore, TaggedCacheStore
+type TagSetCacheStore final class implements LockRefreshingCacheStore, StrictReadCacheStore, TaggedCacheStore
 type TaggableCacheStore abstract interface class implements CacheStore
 type TaggedCacheStore abstract interface class implements CacheStore
 type TaskRunResult final class

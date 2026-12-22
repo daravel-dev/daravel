@@ -33,6 +33,7 @@ dart format --output=none --set-exit-if-changed .
 dart analyze --fatal-infos
 dart run tool/docs/generate.dart --check
 (cd packages/daravel && dart test)        # includes conformance, security, parity, architecture
+(cd packages/daravel_redis && dart test --tags storm)   # answers in an outage, with what it measured
 (cd packages/daravel_lints && dart test)
 (cd packages/daravel_test && dart test)
 (cd packages/dartisan_cli && dart test)
@@ -41,6 +42,20 @@ dart run tool/docs/generate.dart --check
 
 Run tests from inside each package directory. `DARAVEL_E2E=1` enables the
 `dartisan new` end-to-end test in `packages/dartisan_cli`.
+
+A test that starts a script of the workspace as a process of its own uses
+`dart <script>` or `runDartScript`, not `dart run`: `dart run` points the
+workspace's `.dart_tool/native_assets.yaml` at a copy of the SQLite library
+that it deletes when it ends, so every process started after it fails to
+load SQLite. For the same reason, do not start a `dart run` or a second
+`dart test` in the same checkout while a suite runs.
+
+Recovery scenarios on real drivers (a cancelled wait for a connection, a
+worker that is killed) carry the tag `resilience` beside `integration`:
+`DARAVEL_TEST_PG=postgres://… dart test --tags resilience` in
+`packages/daravel`, `DARAVEL_TEST_MYSQL=mysql://…` in
+`packages/daravel_mysql`. A scenario that is not handled yet is skipped
+with its issue; `--run-skipped` shows how it fails.
 
 ### CPU per request
 
@@ -80,6 +95,23 @@ request adds. Keep the workload buildable on the base (use the new API in
 it in a later pull request), or add the label. Callgrind's dumps are in
 the job's artifact; `callgrind_annotate callgrind.out.1` lists the
 functions a route's instructions went to (`.1` is the first route).
+
+### A test that fails now and then
+
+`tool/release/repeat.dart` runs the tests of a package again and again and
+lists which failed, how often and in which rounds. What follows the package
+goes to `dart test`:
+
+```bash
+dart run tool/release/repeat.dart --times=20 packages/daravel test/server/serve_swap_test.dart
+dart run tool/release/repeat.dart --load=16 packages/daravel test/http   # beside 16 busy processes
+```
+
+`--limit=<minutes>` ends it early, `--shard=2/4` takes a part of the
+package's test files, `--json` gives one document. On a machine shared with
+others, start it with `taskset -c 0-3`: the number of suites at once
+follows from the processors it may use, unless the package's
+`dart_test.yaml` sets it.
 
 ### Secrets and local files
 
@@ -163,10 +195,9 @@ out of the history comes second.
   a package's public API changes that file: run
   `dart run tool/api/surface.dart --write` and commit it with the change,
   so reviewers see what the API gains or loses in the diff. CI runs
-  `--check`, which prints the lines that differ, as a warning and in the
-  step summary (report only until 1.30.0 is released, then it fails the
-  build); the generator's self-test (`tool/api/surface_selftest.dart`)
-  already fails it.
+  `--check`, which prints the lines that differ, as an error annotation
+  and in the step summary, and fails the build, as the generator's
+  self-test (`tool/api/surface_selftest.dart`) does.
 
   Two known limits: a public type that no top-level library exports gets
   no lines of its own, even when an exported signature names it, so a
@@ -211,10 +242,14 @@ out of the history comes second.
 - Add a line to the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md) for
   user-visible changes, under `### Added`, `### Changed` or `### Fixed`
   (the section and its headers stay on `main`; do not add them again).
-  A change that adds an `export` to a package's top-level library also
-  names the new public names under "Upgrading can change what an
-  application sees", since they can clash with an application's own
-  classes; CI checks this (`dart run tool/changelog_check.dart`).
+  A change that makes a name public also names it, in backticks, under
+  "Upgrading can change what an application sees" (`### Upgrade notes` of
+  a fragment), since it can clash with an application's own classes. CI
+  checks this (`dart run tool/changelog_check.dart`): it compares the
+  `lib` lines of `api/*.txt` with those at the tag of the last release, so
+  the surface files have to be up to date, and the tag present
+  (`git fetch --tags`). Names of a new package or a new library of one are
+  exempt: no application imports it yet.
 
 ## Branches and releases
 
@@ -242,6 +277,18 @@ Daravel follows Laravel's branch model, one branch per major version:
   and `tool/release.dart` (and its preview) refuses a patch release while
   a fragment in `changelog.d/` or a note under `## Unreleased` of
   CHANGELOG.md holds one, naming the file and line.
+- Before a minor release, `dart run tool/release/gates.dart` checks what a
+  release has to hold (`--list` names each gate): `pass`, `fail` or
+  `not-run`, with its number, and the exit code 0 only when every gate
+  passes. What could not run (no `valgrind`, a skipped or missing test, the
+  time limit) is never a pass. It takes hours, so it works in parts:
+  `--only=perf,swap`, `--shard=2/4` for the suites, `--rounds=1`,
+  `--limit=<minutes>`. The results of a commit are kept in `build/gates/`
+  and not run again, so the same command goes on where it stopped; copy the
+  files of a macOS and a Windows machine there, and `--report` shows the
+  whole. A failure stays until `--fresh`, and the report mentions both that
+  and the rounds that were stopped or interrupted. The suites skip what needs a server unless
+  its variable is set (`DARAVEL_TEST_PG` and the others in ci.yml).
 - Never publish a package by hand before the versions it depends on are on
   pub.dev: pub.dev analyses a package as soon as it is published, and one
   whose dependencies cannot be resolved keeps a 50/160 score until its next

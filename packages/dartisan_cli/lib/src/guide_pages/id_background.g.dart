@@ -96,6 +96,20 @@ isolate langsung terlihat di isolate lain.
 bawaan sebelum 1.30; `APP_ISOLATES=auto` lalu menahan server pada satu
 isolate ([Operasional](operations.md#app_isolatesauto)).
 
+Nilai yang Anda dapat dari `get`, `remember`, `rememberForever`, dan
+`flexible` boleh Anda ubah tanpa terlihat pemanggil lain pada store yang
+menyimpan JSON (`redis`, `file`, `database`, dan `process` untuk nilai
+berbentuk JSON), baik nilai itu sudah tersimpan, Anda yang menghitungnya,
+maupun Anda menunggu pemanggil lain yang menghitungnya; `memory`, `tiered`,
+dan `process` untuk nilai lain bisa memberi semua pemanggil satu objek yang
+disimpannya, jadi salin dulu sebelum mengubahnya.
+Pemanggil yang menunggu mendapat salinan dengan tipe yang sama seperti hasil
+callback, termasuk objek dari kelas Anda sendiri, dibuat seperti pesan ke
+isolate lain: model di dalamnya memakai database aplikasi, juga bila dimuat
+lewat `DatabaseManager` lain. Nilai yang tidak bisa dikirim ke isolate lain
+(misalnya karena memegang socket) tetap menjadi satu objek bagi semua yang
+menunggu.
+
 `Cache.flexible` menyajikan nilai stale sementara satu refresh di latar
 belakang per key berjalan. Jika refresh itu gagal, error-nya dicatat di log
 (pemanggil sudah mendapat nilainya) dan key tersebut tidak di-refresh lagi
@@ -107,7 +121,9 @@ menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya
 (awalnya setiap 10 ms, hingga setiap 100 ms) sampai nilai itu tersimpan
 atau batas waktu lock habis, yang melempar `LockTimeoutException`.
-`Cache.flexible` menghitung nilai yang hilang dengan cara yang sama; di
+`Cache.flexible` menghitung nilai yang hilang dengan cara yang sama, kecuali
+bahwa pemanggil di dalam `DB.transaction` menghitungnya sendiri: pemanggil yang
+akan ditunggunya bisa saja membutuhkan koneksi yang dipegang transaksi itu. Di
 Laravel, callback-nya dijalankan oleh setiap pemanggil yang mengalami miss.
 Batas waktu lock adalah 10 detik
 (`Cache.store().remember(..., lockTimeout: 30.seconds)`, begitu juga
@@ -278,6 +294,15 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.
+- Pekerjaan yang dibatalkan tetap menuntaskan hal yang wajib tuntas:
+  `lock.release()`, callback `DB.afterRollback`, callback milik transaksi
+  yang sudah di-commit, dan pekerjaan yang ditunggu pihak lain (`compute`
+  milik `Cache.remember`, penyegaran latar belakang `Cache.flexible`).
+  Bungkus pembersihan milik Anda sendiri yang menjalankan query:
+  `await CancellationToken.uncancellable(() => row.delete())`.
+- Job di antrean `sync` yang di-dispatch oleh pekerjaan yang kemudian
+  dibatalkan ikut dibatalkan, lalu dicatat sebagai gagal. Bila di-dispatch
+  setelah pembatalan, job itu ditolak dengan `OperationCancelledException`.
 - Kode yang menunggu bisa berhenti begitu token dibatalkan, tanpa menunggu
   timeout-nya sendiri. `token.whenCancelled` adalah future yang selesai
   saat `cancel()` dipanggil, atau langsung bila token sudah dibatalkan.
@@ -290,10 +315,15 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   yang melewati `timeout`-nya tetap berjalan. `ctx.cancelled`-nya di-set, dan
   handler itu berjalan dengan `ctx.cancellation` sebagai
   `CancellationToken.current`: `DB.transaction` yang masih dijalankannya
-  di-rollback dengan `OperationCancelledException` alih-alih di-commit, dan
-  `WithoutOverlapping` menahan lock-nya sampai `expiresAfter`. Worker yang
-  job-nya timeout lalu di-release berhenti dengan exit code 1 (`queue:work`
-  mengakhiri prosesnya), sehingga process manager menjalankan worker baru.
+  di-rollback dengan `OperationCancelledException` alih-alih di-commit.
+  Query, `Cache.lock`, request `Http`, atau dispatch berikutnya melempar
+  exception itu dan tidak melakukan apa pun. Query yang sedang berjalan
+  dihentikan di PostgreSQL, MySQL, dan MariaDB, dan koneksi request `Http`-nya
+  ditutup. `token.remaining` adalah sisa waktunya, untuk klien yang punya
+  timeout sendiri. `WithoutOverlapping` menahan lock-nya sampai
+  `expiresAfter`. Worker yang job-nya timeout lalu di-release berhenti dengan
+  exit code 1 (`queue:work` mengakhiri prosesnya), sehingga process manager
+  menjalankan worker baru.
 - Handler yang mengerjakan kerja sinkron panjang (membuat PDF, meng-encode
   JSON besar) memblok isolate-nya: timeout-nya sendiri tidak bisa terpicu
   sampai handler selesai. Di `daravel_horizon`, master menilai worker yang
@@ -433,7 +463,11 @@ berhenti:
 - Push yang gagal melepas unique lock yang diambilnya dan mengembalikan
   pemilik debounce yang digantikannya, sehingga dispatch berikutnya dari
   unique job tidak dilewati dan dispatch debounced yang sudah ada di queue
-  tetap berjalan.
+  tetap berjalan. Bila penyimpanan lock saat itu juga mati (queue dan lock
+  berada di satu database yang hilang tepat setelah commit), order-nya
+  tersimpan, job-nya tidak masuk queue, dan unique lock-nya tetap ada sampai
+  `uniqueFor` lewat: dispatch berikutnya untuk order itu dilewati sampai saat
+  itu, selama setahun bila job tidak menetapkan `uniqueFor`.
 - Di queue Redis, seperti di queue database, job yang payload-nya tidak bisa
   di-decode dihapus dan dicatat di `failed_jobs`.
 - `serve` menolak `QUEUE_UNIQUE_LOCK_STORE=memory` dengan beberapa isolate

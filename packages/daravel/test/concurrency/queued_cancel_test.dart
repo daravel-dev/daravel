@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/concurrency/compute_pool.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// A task still waiting for a worker when its [CancellationToken] is
 /// cancelled fails with [OperationCancelledException] and never starts
 /// (#157); one already running is left alone.
@@ -65,7 +67,7 @@ void main() {
     gate = '${dir.path}/release';
     ran = '${dir.path}/ran';
   });
-  tearDown(() => dir.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(dir));
 
   void release() => File(gate).writeAsStringSync('go');
 

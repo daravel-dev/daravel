@@ -49,6 +49,11 @@ final class Assessment extends Model with LogsActivity {
   @override
   LogOptions get activitylogOptions => options;
 
+  static void Function(Assessment)? onTap;
+
+  @override
+  void tapActivity(Activity activity, String eventName) => onTap?.call(this);
+
   int get id => getAttr<num>('id').toInt();
 }
 
@@ -433,6 +438,54 @@ void activitylogTests({String? databaseUrl}) {
       final deleted = (await activities()).last;
       expect(deleted.event, 'deleted');
       expect(deleted.getAttr<Object?>('subject_id'), firstKey);
+    });
+  });
+
+  test('a save that changes the key is logged as the row it is now, and '
+      'taps the model itself', () async {
+    final before = Assessment.options;
+    addTearDown(() => Assessment.options = before);
+    Assessment? tapped;
+    addTearDown(() => Assessment.onTap = null);
+    Assessment.options = LogOptions.defaults().logAll();
+    final app = await migrated();
+    await app.run(() async {
+      final model = await assessment({'title': 'First'});
+      final author = User();
+      model
+        ..setRelation('author', author)
+        ..forceFill({'id': 77, 'title': 'Moved'});
+      Assessment.onTap = (model) {
+        tapped = model;
+        expect(model.getChanges().keys, containsAll(['id', 'title']));
+      };
+      await model.save();
+      expect(tapped, same(model));
+      expect(tapped!.related<User>('author'), same(author));
+      final updated = (await activities()).last;
+      expect(updated.event, 'updated');
+      expect(updated.getAttr<Object?>('subject_id'), 77);
+      final attributes =
+          updated.properties['attributes']! as Map<String, Object?>;
+      expect(attributes['id'], 77);
+      expect(attributes['title'], 'Moved');
+    });
+  });
+
+  test('an increment of a model whose key was changed and not saved is '
+      'logged as the row it wrote', () async {
+    final before = Assessment.options;
+    addTearDown(() => Assessment.options = before);
+    Assessment.options = LogOptions.defaults().logAll();
+    final app = await migrated();
+    await app.run(() async {
+      final model = await assessment({'title': 'First', 'score': 1});
+      final key = model.key;
+      model.setAttr('id', 77);
+      await model.increment('score');
+      final updated = (await activities()).last;
+      expect(updated.event, 'updated');
+      expect(updated.getAttr<Object?>('subject_id'), key);
     });
   });
 

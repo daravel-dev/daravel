@@ -18,6 +18,7 @@ import 'broadcast.dart';
 import 'channels.dart';
 import 'coordinator.dart';
 import 'crash_window.dart';
+import 'memory_watch.dart';
 import 'ready_timeout.dart';
 import 'worker_reports.dart';
 
@@ -35,12 +36,17 @@ typedef SupervisorHook = FutureOr<void Function()?> Function(
   Supervisor supervisor,
 );
 
+/// The key `IdempotentMiddleware` keeps an answer under, after the prefix.
+final RegExp _idempotencyRecord = RegExp(r'idempotency:[0-9a-f]{64}$');
+
 /// Builds the standard coordinator: rate limiting, process cache, merged
 /// metrics (with the coordinator's own counters), broadcast fan-out,
 /// channel membership and worker reports.
 ///
 /// [processCacheMaxEntries] bounds the `process` cache store
 /// (`CACHE_PROCESS_MAX_ENTRIES`); the least recently used entries go first.
+/// [onWarning] is told once when that is the stored answer of a
+/// `RouteEntry.idempotent` route: a repeat of its request runs again.
 ///
 /// Revoked JWT ids, when the cache store is in memory, live in a store of
 /// their own ([ProcessCacheService.jwtDenylistServiceName]) of
@@ -60,10 +66,27 @@ Coordinator createStandardCoordinator({
   // are gone when its members are announced as removed.
   final broadcast = BroadcastService();
   var warned = false;
+  var warnedOfAnswer = false;
   return coordinator
     ..register(RateLimitService())
     ..register(
-      ProcessCacheService(MemoryStore(maxEntries: processCacheMaxEntries)),
+      ProcessCacheService(
+        MemoryStore(
+          maxEntries: processCacheMaxEntries,
+          onLiveEviction: (key) {
+            if (!warnedOfAnswer && _idempotencyRecord.hasMatch(key)) {
+              warnedOfAnswer = true;
+              onWarning?.call(
+                'Idempotent routes: the process cache store is full '
+                '($processCacheMaxEntries entries), so a stored answer was '
+                'dropped before its time and a repeat of its request runs '
+                'again. Raise CACHE_PROCESS_MAX_ENTRIES, or use a database '
+                'or Redis cache store (CACHE_STORE, or store: of the route).',
+              );
+            }
+          },
+        ),
+      ),
     )
     ..register(
       ProcessCacheService(
@@ -369,6 +392,26 @@ final class Supervisor {
   bool get stoppedWhileStarting => _stoppedWhileStarting;
   bool _stoppedWhileStarting = false;
 
+  /// Restarts the whole process: the isolates share one heap and one limit.
+  late final MemoryWatch _memory = MemoryWatch(
+    thresholds: options.memory,
+    logger: logger,
+    restart: () {
+      _exitCode = MemoryThresholds.exitCode;
+      return stop();
+    },
+    setReady: (ready) {
+      _unready = !ready;
+      for (final worker in _workers) {
+        worker.control?.send(ready ? 'ready' : 'unready');
+      }
+    },
+  );
+
+  /// Whether the memory makes readiness fail; a worker spawned meanwhile is
+  /// told once it is ready.
+  bool _unready = false;
+
   /// The session endings still running ([_endSessions]): [done] waits for
   /// them, so that what ends them (serveWith's database manager) is not
   /// closed under them, nor opened again after its close.
@@ -387,7 +430,8 @@ final class Supervisor {
   /// those that were killed or died have been ended.
   Future<void> get done => _done.future;
 
-  /// Exit code to use after [done] (1 on crash loop).
+  /// Exit code to use after [done]: 1 on a crash loop,
+  /// [MemoryThresholds.exitCode] when it stopped for its memory.
   int get exitCode => _exitCode;
 
   /// Ports reported by ready workers (all equal with `shared: true`).
@@ -443,6 +487,7 @@ final class Supervisor {
       'Daravel supervisor: ${options.isolates} workers listening on '
       'http://${options.host}:${ports.isEmpty ? options.port : ports.first}',
     );
+    _memory.start();
   }
 
   /// Boots, serves until stopped and returns the exit code.
@@ -597,6 +642,9 @@ final class Supervisor {
         }
         worker.control = message.control;
         worker.port = message.port;
+        if (_unready) {
+          message.control.send('unready');
+        }
         ready.complete();
         worker.replaced?.complete(true);
         worker.replaced = null;
@@ -921,6 +969,7 @@ final class Supervisor {
       return done;
     }
     _stopping = true;
+    _memory.stop();
     // A timer left would keep the program running after [done].
     for (final timer in _respawns) {
       timer.cancel();
@@ -1197,7 +1246,14 @@ final class Supervisor {
     }
   }
 
+  /// Whether `SIGINT` or `SIGTERM` stopped the server: its process is to
+  /// end.
+  @internal
+  bool get stoppedBySignal => _stoppedBySignal;
+  bool _stoppedBySignal = false;
+
   void _onSignal(String name) {
+    _stoppedBySignal = true;
     logger.info('Received $name, draining ${_workers.length} workers...');
     _stoppedWhileStarting = _starting && !_stopping;
     unawaited(stop());
@@ -1290,9 +1346,12 @@ final class Supervisor {
       drainDelay: spawn.options.drainDelay,
     );
     control.listen((Object? message) {
-      if (message == 'drain') {
-        // serve() below ends with it, and reports its failure.
-        app.shutdown().ignore();
+      switch (message) {
+        case 'drain':
+          // serve() below ends with it, and reports its failure.
+          app.shutdown().ignore();
+        case 'unready' || 'ready':
+          app.markMemoryHigh(message == 'unready');
       }
     });
     try {

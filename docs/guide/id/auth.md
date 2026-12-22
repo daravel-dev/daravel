@@ -126,7 +126,7 @@ dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
-<!-- sha256:3b5c909c681b -->
+<!-- sha256:9b5ee380cc4f -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
@@ -136,8 +136,12 @@ klaim di `JWT_REQUIRED_CLAIMS` (dipisah koma, `exp` secara bawaan, seperti
 `required_claims` di tymon/jwt-auth; kosongkan agar tidak ada yang
 diwajibkan): token tanpa klaim itu ditolak seperti token tidak sah lainnya,
 sehingga token tanpa `exp` tidak lagi berlaku selamanya. `exp`, `nbf`, atau
-`iat` yang bukan NumericDate terbatas dalam rentang `DateTime` selalu
-ditolak. Guard menulis `exp`, `iat`, `sub`,
+`iat` yang bukan NumericDate terbatas dalam rentang `DateTime`, termasuk
+`null`, selalu ditolak, begitu juga token dengan header `crit`, karena Daravel
+tidak mengenal ekstensi kritis apa pun (RFC 7515 §4.1.11). Token hanya dibaca
+persis seperti penulisan di RFC: base64url tanpa padding, `alg` dengan huruf
+besar-kecil sesuai nama terdaftarnya (`HS256`, bukan `hs256`), dan, bila
+`JWT_AUDIENCE` diisi, `aud` berupa teks atau daftar teks. Guard menulis `exp`, `iat`, `sub`,
 dan `jti` ke token buatannya sendiri, serta `nbf` dan `iss` bila keduanya
 diwajibkan; saat boot muncul peringatan untuk klaim wajib yang tidak ditulis
 guard.
@@ -151,7 +155,17 @@ menggusurnya. Store itu menyimpan `JWT_DENYLIST_MAX_ENTRIES` id (100.000):
 id yang kedaluwarsa dibuang lebih dulu, dan bila id yang masih berlaku
 harus dibuang, server mencatat peringatan satu kali. Tentukan ukurannya
 dari masa berlaku token dikali jumlah logout per detik, atau pakai
-`database` atau Redis.
+`database` atau Redis. Id token tanpa `exp`, yang hanya lolos bila
+`JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya (paling lama sepuluh tahun di
+store `database`), jadi id semacam itu terus bertambah.
+
+Selama store itu tidak bisa dibaca (Redis atau database mati), request yang
+membawa token dijawab `503 Service Unavailable`: tidak diketahui apakah token
+itu sudah dicabut, jadi token tidak diterima, dan jawabannya bukan `401`,
+yang membuat client membuang token yang masih sah. Request tanpa token dan
+route tanpa guard tetap berjalan. Logout (`Auth.jwtGuard().invalidate()`)
+yang tidak diterima store juga dijawab `503`: token-nya masih berlaku, jadi
+client menyimpannya dan logout lagi nanti.
 
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
@@ -159,6 +173,97 @@ puluh kali lebih cepat daripada implementasi Dart (sekitar 0,05 ms untuk
 menandatangani token dan 0,1 ms untuk memverifikasinya, bukan 2 ms). Jika library itu tidak ada (image container slim mungkin tidak
 menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`,
 implementasi Dart yang menandatangani dan memverifikasi.
+
+### Register, login, dan logout dengan JWT
+<!-- sha256:f047f541db44 -->
+
+Proyek baru login dengan personal access token. Untuk memakai JWT sebagai
+gantinya, daftarkan guard-nya dan jadikan guard default, sehingga `Mw.auth()`
+dan `Auth.user()` memakainya (`shouldUse` mengalahkan `AUTH_GUARD` di `.env`):
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-guard -->
+```dart
+.withAuth((auth) {
+  auth
+    ..jwt<User>('jwt', ModelUserProvider(User.definition))
+    ..shouldUse('jwt'); // the guard of Mw.auth() and Auth.user()
+})
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-controller -->
+```dart
+// lib/app/http/controllers/auth_controller.dart
+final class AuthController {
+  Future<Object?> register(Request request) async {
+    final data = await request.validate({
+      'name': Rules.required().string().max(255),
+      'email': Rules.required().email().unique('users'),
+      'password': Rules.required().string().min(8).confirmed(),
+    });
+    final user = await User.create({
+      'name': data.string('name'),
+      'email': data.string('email'),
+      'password': await Hash.make(data.string('password')),
+    });
+    return Response.created(await _token(user));
+  }
+
+  Future<Object?> login(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    final user = await Auth.retrieveByCredentials<User>({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (user == null) {
+      throw ValidationException.withMessages({
+        'email': ['These credentials do not match our records.'],
+      });
+    }
+    return _token(user);
+  }
+
+  Future<Object?> logout(Request request) async {
+    await Auth.jwtGuard().invalidate(); // the token of this request
+    return Response.noContent();
+  }
+
+  Future<Map<String, Object?>> _token(User user) async => {
+    'token': await Auth.issueJwt(user),
+    'token_type': 'Bearer',
+  };
+}
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-routes -->
+```dart
+// routes/api.dart
+void apiRoutes(Router router) {
+  final auth = AuthController();
+
+  router.post('/auth/register', auth.register).middleware([
+    Mw.throttle('register'),
+  ]);
+  router.post('/auth/login', auth.login).middleware([Mw.throttle('login')]);
+  router.post('/auth/logout', auth.logout).middleware([Mw.auth()]);
+}
+```
+<!-- /include -->
+
+Di proyek dari `dartisan new`, controller dan route-nya sudah ada: ganti
+`Auth.issueToken(user, 'api')` dengan `Auth.issueJwt(user)` dan pakai
+hasilnya langsung sebagai token (berupa string, tanpa `.plainTextToken`),
+lalu ganti `Auth.tokenGuard().revokeCurrent()` dengan
+`Auth.jwtGuard().invalidate()`. Hapus juga tugas `tokens:prune` dari
+`routes/console.dart`: tugas itu menghapus personal access token yang
+kedaluwarsa dan gagal bila tidak ada guard token yang terdaftar. Setelah itu
+satu test dari template tidak berlaku lagi: hapus `tokens are Sanctum tokens`
+di `test/conformance/api_contract_test.dart`, karena JWT bukan token Sanctum.
+`test/feature/auth_test.dart` tetap seperti adanya.
 
 ### ES256
 <!-- sha256:2b4db4be98c2 -->
@@ -280,6 +385,118 @@ token ber-`kid` itu dan token tanpa `kid`. Aturan panjang di atas milik
 guard: codec seperti itu hanya mendapat penolakan dari `HmacJwtKey`, yang
 melempar error untuk secret yang kosong atau seluruhnya byte nol.
 
+### Token dari identity provider (RS256, JWKS)
+<!-- sha256:48d263fd5765 -->
+
+Google, Firebase Authentication, Auth0, Okta, Keycloak dan sejenisnya
+menandatangani token dengan RS256 dan menerbitkan kunci publiknya sebagai
+JSON Web Key Set. `JwksVerifier` memeriksa token dengan kunci tersebut:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwks -->
+```dart
+// ID tokens of Firebase Authentication (Google, email, ...).
+final firebase = JwksVerifier.firebase('my-project');
+
+// ID tokens of Google Sign-In, for one OAuth client.
+final google = JwksVerifier.google('123.apps.googleusercontent.com');
+
+// Any other provider: here the access tokens Auth0 issues for an API.
+final auth0 = JwksVerifier(
+  Uri.parse('https://tenant.eu.auth0.com/.well-known/jwks.json'),
+  issuers: {'https://tenant.eu.auth0.com/'},
+  audience: 'https://api.example.com',
+  algorithms: {JwtAlgorithm.rs256},
+);
+
+Future<String?> firebaseUid(String idToken) async {
+  try {
+    return (await firebase.verify(idToken)).subject;
+  } on JwtKeysUnavailableException {
+    abort(503); // Google's keys could not be loaded: not the token's fault
+  } on JwtException {
+    return null; // refused
+  }
+}
+```
+<!-- /include -->
+
+**Token milik siapa.** `issuers` dan `audience` wajib diisi. Provider
+menandatangani token semua pelanggannya dengan kunci yang sama, jadi token
+yang diterbitkan untuk aplikasi orang lain pun bertanda tangan sah, dan hanya
+`aud` yang membedakannya. `algorithms` mempersempit RS256, ES256 dan EdDSA
+yang diterima secara default; kedua preset hanya menerima RS256. `validate:`
+adalah tempat memeriksa klaim lainnya: boleh asinkron, dan melempar
+`JwtException` untuk menolak.
+
+**Jenis tokennya.** ID token memberi tahu aplikasi siapa yang login, dan
+`aud`-nya adalah OAuth client. Access token membuka sebuah API, dan `aud`-nya
+adalah API itu. Jangan menerima yang satu sebagai yang lain: `verify`
+memeriksa siapa yang menandatangani token dan untuk siapa, bukan jenisnya.
+Bila keduanya bisa membawa audience yang sama, periksa penanda yang
+didokumentasikan provider, misalnya header `typ` (`at+jwt`) di
+`claims.header` atau sebuah klaim. Access token Amazon Cognito, contohnya,
+hanya membawa `aud` bila sebuah resource diminta: beri `audience: null`, lalu
+periksa `token_use` (`access`), `client_id` dan scope-nya di `validate:`.
+
+**User yang mana.** `sub` hanya unik di dalam issuer-nya: simpan keduanya
+bersama bila Anda menerima beberapa issuer. Bila ada tenant, kunci proyek
+menandatangani token semua tenant, jadi periksa juga tenant-nya
+(`firebase.tenant` di token Firebase). Google menandatangani token service
+account dengan kunci dan issuer yang sama dengan Google Sign-In, untuk `aud`
+apa pun yang diminta pemilik akunnya: bila hanya orang yang boleh login,
+periksa di klaimnya bahwa `azp` adalah salah satu client id Anda sendiri, dan
+percayai `email` hanya bila `email_verified` bernilai true. Di Microsoft Entra ID, pakai URL dan
+issuer satu tenant, bukan milik `common`: issuer yang boleh ditandatangani
+tiap kunci di sana tertulis di key set, dan `JwksVerifier` tidak membacanya.
+Verifier juga tidak menanyakan token ke provider, jadi user yang
+dinonaktifkan setelah login tetap lolos sampai `exp`.
+
+**Kuncinya** diambil saat pertama dipakai dan disimpan selama sisa
+`Cache-Control: max-age`-nya atau, bila tidak ada, sampai `Expires`-nya
+(dikurangi `Age`), paling lama satu hari, atau selama satu menit (`refetchInterval`) bila ada `no-store` atau `no-cache`.
+Token dengan `kid` yang tidak dikenal memicu pengambilan ulang, karena
+provider merotasi kunci, paling banyak sekali per menit siapa pun
+pengirimnya. Jadi kunci baru bisa ditolak sampai satu menit bila pengambilan
+baru saja terjadi, dan kunci yang diganti dengan `kid` yang sama baru
+diketahui setelah masa simpan key set habis. `flush()` langsung melupakan
+kuncinya, di isolate yang memanggilnya. Gunanya untuk kunci yang diketahui
+sudah dicabut, bukan untuk dipanggil di alur request: setelah setiap
+panggilan, provider ditanyai lagi.
+
+Bila pengambilan gagal, kunci yang sudah ada tetap dipakai selama satu hari
+(`maxStale`) dan sebuah peringatan dicatat di log. Request yang mengalami
+kegagalan pertama menunggunya, paling lama `fetchTimeout` (10 detik);
+percobaan berikutnya berjalan di latar belakang dan tidak menahan siapa pun.
+Setelah satu hari itu, bila belum ada kunci, atau untuk `kid` yang tidak ada
+di antara kunci yang dipegang, `verify` langsung melempar
+`JwtKeysUnavailableException`, sampai ada request setelah pengambilan yang
+berhasil. Ini sebuah `JwtException`,
+jadi kode yang menangkap `JwtException` menolak tokennya; tangkap yang ini
+lebih dulu untuk menjawab `503`. Guard JWT (`auth.jwt`) tidak pernah
+mengalaminya: guard itu memeriksa tokennya sendiri dengan kuncinya sendiri.
+
+Pengambilannya ketat, karena key set menentukan siapa yang dipercaya
+aplikasi: hanya https (`allowHttp: true` mengizinkan http, ke host mana pun:
+pakai untuk provider di mesin lokal), redirect tidak diikuti, paling lama
+`fetchTimeout`, paling besar 512 KiB, dan paling banyak 100 kunci. Kunci atau URL di
+header token itu sendiri (`jwk`, `jku`, `x5u`) diabaikan, dan token tanpa
+`kid` ditolak bila ada beberapa kunci yang mungkin dimaksud.
+
+Simpan satu verifier per provider, sebagai `final` top-level atau singleton
+di container: kuncinya disimpan di dalamnya, satu salinan per isolate dan per
+container aplikasi.
+
+Kunci RS256 (`RsaJwtKey`: 2048 sampai 8192 bit, eksponen 65537 atau lebih)
+hanya memverifikasi: `JwtCodec` menolak menandatangani dengannya, dan
+`JWT_ALGO=RS256` menghentikan boot, karena guard JWT menandatangani tokennya
+sendiri, dengan HS256, EdDSA atau ES256. Verifikasinya murni Dart dan berjalan
+di isolate request: setelah dikompilasi, sekitar 0,1 ms dengan kunci 2048 bit
+dan 0,6 ms dengan 4096 bit di server yang kami ukur. `JsonWebKeySet.parse`
+membaca dokumen JWKS secara mandiri (kunci tanda tangan RS256, ES256 dan
+EdDSA; selain itu dilewati), untuk kunci yang Anda muat sendiri dan sebuah
+`JwtCodec`, yang kemudian Anda beri `issuer`, `audience` dan
+`requiredClaims: ['exp']`.
+
 ## Hashing
 <!-- sha256:a8050920adaa -->
 
@@ -348,7 +565,7 @@ PHP tiba sebagai `PhpObject`). Payload buatan Daravel 1.17 atau sebelumnya,
 yang berisi JSON, tetap bisa didekripsi.
 
 ## Otorisasi
-<!-- sha256:ef97dd8442c8 -->
+<!-- sha256:cc3d4a58a6b0 -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-policy -->
 ```dart
@@ -357,8 +574,17 @@ final class PostPolicy extends Policy<Post> {
   const PostPolicy();
 
   @override
+  bool create(Authenticatable? user) => user is User && user.isEditor;
+
+  @override
   bool update(Authenticatable? user, Post post) =>
       user is User && user.id == post.userId;
+
+  @override
+  AuthResponse delete(Authenticatable? user, Post post) =>
+      user is User && user.isEditor
+      ? const AuthResponse.allow()
+      : const AuthResponse.deny('Only an editor deletes a post.');
 }
 ```
 <!-- /include -->
@@ -379,7 +605,28 @@ void registerPolicies(AuthorizationGate gate) {
 `Gate.allows`, `Gate.denies`, `Gate.authorize` (403 dengan `This action is
 unauthorized.`), dan middleware `Mw.can('update', ['post'])`
 (`can:update,post`) bekerja seperti di Laravel. Method policy default-nya
-`false`.
+`false`, dan method yang ditulis `make:policy --model` menjawab `false`
+sampai Anda mengubahnya.
+
+`viewAny` dan `create` hanya menerima user, method lain menerima user dan
+model; user bernilai `null` untuk tamu. Method policy, juga callback
+`gate.define`, menjawab `true`, `false`, atau `AuthResponse` dengan sebuah
+pesan, atau `Future` dari salah satunya; jawaban lain, termasuk `null`,
+berarti menolak. Tulis tipe yang Anda kembalikan (`bool`, `Future<bool>`,
+`AuthResponse`), seperti di atas. Ability tanpa model, seperti `create`,
+ditanyakan dengan class-nya:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-gate-calls -->
+```dart
+final bool may = await Gate.allows('create', [Post]);
+final AuthResponse answer = await Gate.inspect('delete', [post]);
+await Gate.authorize('create', [Post]); // or a 403
+```
+<!-- /include -->
+
+`allows` dan `denies` mengembalikan `Future<bool>`, jadi pakai `await`;
+`authorize` dan `inspect` mengembalikan `Future<AuthResponse>`. `Mw.can`
+hanya meneruskan parameter route, jadi periksa `create` di handler.
 
 ## Padanan Laravel
 <!-- sha256:5fe6dbabfffe -->

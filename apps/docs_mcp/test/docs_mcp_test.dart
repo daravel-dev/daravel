@@ -8,8 +8,9 @@ import 'package:daravel_mcp/testing.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:dartisan_cli/dartisan_cli.dart'
     show daravelConventions, guidePages, searchGuide;
+import 'package:docs_mcp/build_info.dart';
 import 'package:docs_mcp/mcp/docs_server.dart';
-import 'package:docs_mcp/mcp/guide.dart' show guideLocales;
+import 'package:docs_mcp/mcp/guide.dart' show guideLocales, mainGuide;
 import 'package:docs_mcp/mcp/search.dart';
 import 'package:docs_mcp/web/home_page.dart';
 import 'package:test/test.dart';
@@ -21,13 +22,33 @@ void main() {
   late TestClient http;
   late McpTestClient mcp;
 
-  Future<void> boot([Map<String, String> env = const {}]) async {
+  Future<void> boot([
+    Map<String, String> env = const {},
+    BuildInfo build = buildInfo,
+  ]) async {
     app = await bootTestApp(
-      createApp,
-      env: {'APP_URL': 'https://mcp.daravel.dev', ...env},
+      ({basePath, env}) =>
+          createApp(basePath: basePath, env: env, build: build),
+      env: {
+        'APP_URL': 'https://mcp.daravel.dev',
+        'DOCS_MCP_VERSIONS_DIR': '',
+        ...env,
+      },
     );
     http = TestClient(app);
     mcp = McpTestClient(http);
+  }
+
+  Future<void> expectVersions(List<String> versions) async {
+    final tools = (await mcp.listTools()).result!['tools'] as List;
+    for (final tool in tools.cast<Map<String, Object?>>()) {
+      if (tool['name'] == 'conventions') continue;
+      final input = tool['inputSchema'] as Map;
+      expect(input['required'] ?? const <String>[], isNot(contains('version')));
+      final properties = input['properties'] as Map;
+      expect((properties['version'] as Map)['enum'], versions);
+      expect((tool['outputSchema'] as Map)['required'], contains('version'));
+    }
   }
 
   group('/mcp', () {
@@ -42,11 +63,17 @@ void main() {
       final info = mcp.serverInfo!;
       expect(info['serverInfo'], containsPair('name', 'daravel-docs'));
       expect(info['serverInfo'], containsPair('version', daravelVersion));
+      expect(info['instructions'], isNot(contains('Revision:')));
+      expect(info['instructions'], isNot(contains('Built at')));
       expect(info['instructions'], contains('docs_search'));
       expect(info['instructions'], contains('from its main branch'));
     });
 
     test('tools/list: four read-only, idempotent tools', () async {
+      await expectVersions(['main']);
+      (await mcp.callTool('docs_pages', {'version': '1.29'}))
+        ..assertToolFailed()
+        ..assertTextContains('Choose one of: main.');
       final list = await mcp.listTools();
       list.assertSuccessful();
       expect(list.toolNames, [
@@ -87,7 +114,10 @@ void main() {
       });
       english
         ..assertToolSucceeded()
-        ..assertStructured({'results': searchGuide('rate limit', limit: 3)});
+        ..assertStructured({
+          'version': 'main',
+          'results': searchGuide('rate limit', limit: 3),
+        });
       final results = english.structured!['results']! as List;
       expect(results, hasLength(3));
       expect(english.text, contains('## '));
@@ -155,7 +185,10 @@ void main() {
             'title': 'Routing',
             'markdown': guidePages['routing.md'],
           });
-        expect(read.text, guidePages['routing.md']);
+        expect(
+          read.text,
+          'Daravel guide (main)\n\n${guidePages['routing.md']}',
+        );
 
         (await mcp.callTool('docs_read', {
           'page': 'routing.md',
@@ -275,17 +308,17 @@ void main() {
           ((index.result!['contents']! as List).single as Map)['text']!
               as String;
       expect(indexText, contains('(daravel://guide/en/routing) (`routing`)'));
-      expect(
-        indexText,
-        startsWith('# Daravel guide (the latest, from the main branch)'),
-      );
+      expect(indexText, startsWith('# Daravel guide (main)'));
       expect(indexText, isNot(contains(daravelVersion)));
       expect(indexText, isNot(contains('daravel://guide/en/id/')));
 
       final page = await mcp.readResource('daravel://guide/id/routing');
       page.assertSuccessful();
       final contents = (page.result!['contents']! as List).single as Map;
-      expect(contents['text'], guidePages['id/routing.md']);
+      expect(
+        contents['text'],
+        'Daravel guide (main)\n\n${guidePages['id/routing.md']}',
+      );
       expect(contents['mimeType'], 'text/markdown');
 
       (await mcp.readResource('daravel://guide/en/nope'))
@@ -300,6 +333,172 @@ void main() {
         headers: {'accept': 'text/event-stream'},
       );
       expect(get.status, 405);
+    });
+  });
+
+  test('build metadata agrees across JSON, HTML and MCP', () async {
+    const revision = '0123456789abcdef0123456789abcdef01234567';
+    const builtAt = '2026-12-01T01:02:03Z';
+    await boot({}, (revision: revision, builtAt: builtAt));
+    addTearDown(app.shutdown);
+    final json = (await http.get('/')).jsonMap;
+    expect(json['revision'], revision);
+    expect(json['built_at'], builtAt);
+    final html = (await http.get('/', headers: {'accept': 'text/html'})).body;
+    expect(
+      html,
+      contains(
+        'https://github.com/daravel-dev/daravel/commit/$revision">01234567</a>',
+      ),
+    );
+    expect(html, contains(builtAt));
+    await mcp.initialize();
+    expect(
+      mcp.serverInfo!['instructions'],
+      allOf(contains(revision), contains(builtAt)),
+    );
+  });
+
+  group('guide versions', () {
+    late Directory dir;
+    File write(String path, String text) => File('${dir.path}/$path')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(text);
+
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('docs_versions_');
+      write('1.29/routing.md', '# Old routing\n## Example\noldmarker\n');
+      write('1.29/id/routing.md', '# Rute lama\npenandalama\n');
+      write('1.29/nested/hidden.md', '# Nested');
+      write('1.29/extra.dart', 'no code');
+      write('main/routing.md', '# Wrong main');
+      write('invalid/page.md', '# Invalid version');
+      if (!Platform.isWindows) {
+        Link('${dir.path}/1.29/link.md')
+            .createSync('${dir.path}/main/routing.md');
+        Link('${dir.path}/2.0').createSync('${dir.path}/main');
+      }
+    });
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    Future<void> start() async {
+      await boot({'DOCS_MCP_VERSIONS_DIR': dir.path});
+      addTearDown(app.shutdown);
+      // No request (including initialize) should need the files again.
+      Directory('${dir.path}/1.29').deleteSync(recursive: true);
+      await mcp.initialize();
+    }
+
+    test('tools isolate releases, locales and main at startup', () async {
+      await start();
+      await expectVersions(['main', '1.29']);
+      final pages = await mcp.callTool('docs_pages', {'version': '1.29'});
+      expect(pages.structured, {
+        'version': '1.29',
+        'locale': 'en',
+        'pages': [
+          {'page': 'routing', 'title': 'Old routing'},
+        ],
+      });
+      expect(pages.text, contains('1.29'));
+      (await mcp.callTool('docs_read', {
+          'version': '1.29',
+          'page': 'routing',
+          'section': 'Example',
+        }))
+        ..assertStructured({
+          'version': '1.29',
+          'markdown': '## Example\noldmarker',
+        })
+        ..assertTextContains('1.29');
+      (await mcp.callTool('docs_read', {
+        'version': '1.29',
+        'page': 'id/routing.md',
+      })).assertStructured({'version': '1.29', 'title': 'Rute lama'});
+      (await mcp.callTool('docs_read', {
+        'version': '1.29',
+        'page': 'mcp',
+      })).assertToolFailed();
+      (await mcp.callTool('docs_read', {'page': 'routing'})).assertStructured({
+        'version': 'main',
+        'markdown': guidePages['routing.md'],
+      });
+      (await mcp.callTool('docs_search', {
+        'version': 'main',
+        'query': 'oldmarker',
+      })).assertStructured({'version': 'main', 'results': []});
+      final found = await mcp.callTool('docs_search', {
+        'version': '1.29',
+        'query': 'penandalama',
+        'locale': 'id',
+      });
+      found
+        ..assertTextContains('1.29')
+        ..assertTextContains('id/routing.md');
+      expect(found.structured!['version'], '1.29');
+      (await mcp.callTool('docs_search', {
+        'version': '1.29',
+        'query': 'penandalama',
+      })).assertStructured({'version': '1.29', 'results': []});
+    });
+
+    test('unknown versions list the choices and never fall back', () async {
+      await start();
+      for (final version in ['1.28', '../main', '', 1.29]) {
+        for (final tool in ['docs_search', 'docs_read', 'docs_pages']) {
+          (await mcp.callTool(tool, {
+              'version': version,
+              if (tool == 'docs_search') 'query': 'routing',
+              if (tool == 'docs_read') 'page': 'routing',
+            }))
+            ..assertToolFailed()
+            ..assertTextContains('main, 1.29');
+        }
+      }
+    });
+
+    test('resource links keep the version and validate each lookup', () async {
+      await start();
+      const root = 'daravel://guide';
+      const suffix = '?version=1.29';
+      final templates = await mcp.listResourceTemplates();
+      expect(
+        templates.result.toString(),
+        contains('$root/index?version={version}'),
+      );
+      expect(
+        templates.result.toString(),
+        contains('$root/{locale}/{page}?version={version}'),
+      );
+      final index = await mcp.readResource('$root/index$suffix');
+      expect(index.result.toString(), contains('($root/en/routing$suffix)'));
+      final page = await mcp.readResource('$root/id/routing$suffix');
+      final text = ((page.result!['contents'] as List).single as Map)['text'];
+      expect(text, allOf(contains('1.29'), contains('Rute lama')));
+      (await mcp.readResource('$root/en/routing?version=main'))
+          .assertSuccessful();
+      (await mcp.readResource('$root/en/mcp$suffix'))
+          .assertError(McpErrorCode.resourceNotFound);
+      (await mcp.readResource('$root/en/..%2Frouting$suffix'))
+          .assertError(McpErrorCode.invalidParams);
+      for (final uri in ['$root/index', '$root/en/routing']) {
+        final bad = await mcp.readResource('$uri?version=1.28');
+        bad.assertError(McpErrorCode.invalidParams);
+        expect(bad.error!['message'], contains('main, 1.29'));
+      }
+    });
+
+    test('the total size limit spans releases and locales', () {
+      final halfMiB = 'x' * (512 * 1024);
+      for (var i = 0; i < 32; i++) {
+        write('1.28/id/page$i.md', halfMiB);
+      }
+      expect(() => docsServer(versionsDir: dir.path), throwsStateError);
+    });
+
+    test('oversized Markdown fails startup', () {
+      write('1.29/big.md', 'x' * (512 * 1024 + 1));
+      expect(() => docsServer(versionsDir: dir.path), throwsStateError);
     });
   });
 
@@ -372,6 +571,7 @@ void main() {
       expect(response.headers.first('vary'), 'Accept');
       expect(response.headers.first('cache-control'), 'no-cache');
       final html = response.body;
+      expect(html, isNot(contains('<dt>Build</dt>')));
       expect(html, contains('Daravel documentation over MCP'));
       expect(html, contains('<code id="endpoint">https://mcp.daravel.dev/mcp'));
       expect(
@@ -633,7 +833,7 @@ void main() {
     });
   });
 
-  group('searchSections', () {
+  group('GuideSearch', () {
     // The app's prepared index answers as dartisan_cli's searchGuide.
     const queries = [
       'rate limit',
@@ -658,7 +858,7 @@ void main() {
       for (final query in queries) {
         test('$locale: $query', () {
           expect(
-            searchSections(query, limit: 10, locale: locale),
+            mainGuide.search(query, limit: 10, locale: locale),
             searchGuide(query, limit: 10, locale: locale),
           );
         });
@@ -666,13 +866,13 @@ void main() {
     }
 
     test('every excerpt is at most excerptLength and the markers', () {
-      for (final result in searchSections('database', limit: 10)) {
+      for (final result in mainGuide.search('database', limit: 10)) {
         expect(
           (result['text']! as String).length,
           lessThanOrEqualTo(excerptLength + '[...]\n\n[...]'.length),
         );
       }
-      for (final result in searchSections('makevisible', limit: 10)) {
+      for (final result in mainGuide.search('makevisible', limit: 10)) {
         expect(
           (result['text']! as String).length,
           lessThanOrEqualTo(excerptLength + '[...]\n\n[...]'.length),

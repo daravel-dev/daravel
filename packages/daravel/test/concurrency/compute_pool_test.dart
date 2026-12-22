@@ -5,6 +5,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/concurrency/compute_pool.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// Holds its worker until [path] exists: the test decides when it ends, so
 /// nothing depends on how long anything takes.
 int holdUntil(String path) {
@@ -40,7 +42,7 @@ void main() {
     dir = Directory.systemTemp.createTempSync('daravel_pool_');
     gate = '${dir.path}/release';
   });
-  tearDown(() => dir.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(dir));
 
   void release() => File(gate).writeAsStringSync('go');
 

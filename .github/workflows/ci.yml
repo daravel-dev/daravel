@@ -90,6 +90,9 @@ jobs:
           dart run tool/docs/guide_pages_selftest.dart
           dart run tool/docs/includes_selftest.dart
           dart run tool/docs/i18n_selftest.dart
+          dart run tool/docs/llms_selftest.dart
+          dart run tool/docs_mcp_fresh_selftest.dart
+          dart run tool/docs_mcp_image_selftest.dart
           dart run tool/docs/generate.dart --check
 
       # The generated files match their generators: a case added to the
@@ -112,6 +115,11 @@ jobs:
           dart run tool/publish_checks.dart
           dart run tool/release_workflows_selftest.dart
 
+      # The gates themselves run before a release, by hand (CONTRIBUTING.md).
+      - name: Self-test of the release gates
+        if: env.DARAVEL_CI_SHARD == '1'
+        run: dart run tool/release/gates_selftest.dart
+
       # Blueprint #136: every package has a sample app (or a planned one) and
       # apps/README.md is the generated matrix.
       - name: Sample applications
@@ -129,7 +137,9 @@ jobs:
           dart run tool/tracked_files_selftest.dart
           dart run tool/tracked_files_check.dart
 
-      # `## Unreleased` stays on main; a new export needs an upgrade note.
+      # `## Unreleased` stays on main; a new export needs an upgrade note,
+      # and so does a name in api/*.txt that is new since the last release,
+      # whose tag this checkout does not have (--fetch-release).
       # On a pull request, HEAD is GitHub's merge commit and HEAD^1 the base;
       # in a merge queue, HEAD is the group's commit and HEAD^1 its base.
       - name: Changelog
@@ -137,29 +147,27 @@ jobs:
         run: |
           dart run tool/changelog_selftest.dart
           case "${{ github.event_name }}" in pull_request|merge_group)
-            dart run tool/changelog_check.dart --base=HEAD^1
+            dart run tool/changelog_check.dart --base=HEAD^1 --fetch-release
             ;;
           *)
-            dart run tool/changelog_check.dart --base=HEAD
+            dart run tool/changelog_check.dart --base=HEAD --fetch-release
             ;;
           esac
 
       # The generator of api/<package>.txt (tool/api/model.dart) gives the
-      # lines its self-test expects. Blocking: a broken generator fails the
-      # build even while the check below only reports.
+      # lines its self-test expects.
       - name: API surface self-test
         if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
         run: dart run tool/api/surface_selftest.dart
 
       # api/<package>.txt lists each package's public API, so that a pull
-      # request shows what it changes there (tool/api/surface.dart). Report
-      # only for now: a stale file is a warning annotation and its diff is
-      # in the step summary; this step becomes blocking (no
-      # continue-on-error) after 1.30.0 final. Once, on Linux with the
-      # stable SDK, the SDK the files are written with.
-      - name: API surface (report only)
+      # request shows what it changes there (tool/api/surface.dart). A
+      # stale file fails the job (its diff is in the step summary): run
+      # `dart run tool/api/surface.dart --write` and commit what it
+      # changes. Once, on Linux with the stable SDK, the SDK the files are
+      # written with.
+      - name: API surface
         if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
-        continue-on-error: true
         run: dart run tool/api/surface.dart --check
 
       # The example applications are what users copy, so they pass the same

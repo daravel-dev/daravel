@@ -10,6 +10,8 @@ import 'package:dartisan_cli/src/region_format.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `dartisan names:sync` (W9.6): the registered names as constants and URL
 /// builders, read from an application booted for inspection.
 void main() {
@@ -230,7 +232,7 @@ final String missing = Routes.postsShow();
       Directory(p.join(project.path, 'bootstrap')).createSync();
     });
 
-    tearDown(() => project.deleteSync(recursive: true));
+    tearDown(() => deleteTempDirectory(project));
 
     Application Function() app({bool extra = false}) =>
         () => Application.configure(basePath: project.path)
@@ -328,7 +330,6 @@ Future<void> main(List<String> args) async {
 ''');
       // No exit() in the script: it must end once main returns.
       final result = await Process.run(Platform.resolvedExecutable, [
-        'run',
         script.path,
         project.path,
       ]).timeout(const Duration(minutes: 2));
@@ -340,12 +341,6 @@ Future<void> main(List<String> args) async {
       );
     },
     timeout: const Timeout(Duration(minutes: 3)),
-    // dart run in the child bundles sqlite3.dll into .dart_tool/lib, which
-    // Windows refuses while this test process (which loaded it for the
-    // tests above) holds it; Linux and macOS run the check.
-    skip: Platform.isWindows
-        ? 'the child dart run cannot replace sqlite3.dll held by this process'
-        : false,
   );
 }
 

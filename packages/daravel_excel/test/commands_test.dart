@@ -6,6 +6,8 @@ import 'package:daravel_excel/commands.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 void main() {
   late Directory project;
   // The package directory: no test moves the working directory.
@@ -18,7 +20,7 @@ void main() {
     Directory(p.join(project.path, 'bootstrap')).createSync();
   });
 
-  tearDown(() => project.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(project));
 
   // The project is this zone's working directory, never the process's:
   // `dart test` runs the test files as isolates of one process.
@@ -66,7 +68,7 @@ void main() {
     await run(['make:export', 'Totals']);
     await run(['make:import', 'Rows']);
     final out = Directory(p.join(package, 'test', '_generated'))..createSync();
-    addTearDown(() => out.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(out));
     for (final path in [
       'exports/students_export.dart',
       'imports/students_import.dart',

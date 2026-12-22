@@ -162,7 +162,7 @@ mendokumentasikan keduanya:
   (`x-daravel-action` di OpenAPI).
 
 ### Referensi API langsung
-<!-- sha256:dcf3605936cd -->
+<!-- sha256:b62262c9c500 -->
 
 Secara lokal (`APP_ENV=local`), `GET /docs/api` menyajikan referensi
 interaktif untuk setiap route (Scalar, seperti Laravel Scramble atau `/docs`
@@ -177,7 +177,16 @@ butuh akses internet; JSON-nya tidak.
 `rulesToJsonSchema(rules)` adalah konversi yang dipakai untuk schema
 request: key bertitik menjadi bersarang, `*` menjadi item array, `nullable`
 menambahkan `null`, dan `min`/`max`/`between`/`size` dipetakan ke batas
-yang sesuai dengan tipenya.
+yang sesuai dengan tipenya. Bila `address.city` wajib, `address` juga wajib:
+tanpanya, server menjawab 422. Di bawah `*` hanya elemen yang dikirim yang
+diperiksa, jadi `items.*.id` tidak membuat `items` wajib.
+`required|nullable` tidak membolehkan null, karena server menolaknya.
+
+Field yang hanya dibutuhkan sebagian request bersifat opsional di schema, dan
+`description`-nya menyebutkan syaratnya: `required_if:kind,company`
+menghasilkan "Required when `kind` is `company`.", sedangkan
+`exclude_unless:kind,company|required` menghasilkan "Ignored unless `kind` is
+`company`. Required otherwise."
 
 ## Membaca input
 <!-- sha256:9244074d2954 -->
@@ -420,6 +429,156 @@ key yang dihitung middleware (nama limiter, titik dua, lalu nilai
 yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
+## Percobaan ulang yang aman
+<!-- sha256:f195a25273d9 -->
+
+Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
+jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
+gagal, dan mengirim ulang bisa menghasilkan pesanan kedua. `.idempotent()`
+membuat pengiriman ulang aman:
+
+```dart
+router
+    .post('/orders', orders.store)
+    .middleware([Mw.auth(['token'])])
+    .rules({'product_id': 'required|integer'})
+    .idempotent();
+```
+
+Klien mengirim key pilihannya sendiri di header `Idempotency-Key`: key baru
+untuk setiap pesanan, dan key yang sama setiap kali pesanan itu dikirim
+ulang. Request pertama dijalankan; pengulangannya mendapat status, header,
+dan body yang sama dengan tambahan `Idempotency-Replayed: true`, dan handler
+tidak dijalankan. [Client Flutter](flutter-client.md#percobaan-ulang-yang-aman)
+melakukannya sendiri. Laravel tidak punya opsi seperti ini di core-nya.
+Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
+
+| Request | Jawaban |
+| :-- | :-- |
+| tanpa key | berjalan seperti tanpa opsi ini; `400` dengan `.idempotent(required: true)` |
+| key yang bentuknya salah: bukan 1 sampai 255 karakter ASCII yang terlihat, atau berisi koma, backslash, atau tanda kutip (tanda kutip pembungkus dari draft boleh ada, boleh tidak) | `400` |
+| key yang sama saat request pertama masih berjalan | `409` dengan `Retry-After` |
+| key yang sama dengan path, query, atau body lain | `422` |
+| key yang sama setelah jawaban di bawah 400 | jawaban itu |
+| key yang sama setelah 4xx atau 5xx | dijalankan lagi |
+| cache store tidak bisa dihubungi, atau terlalu lambat untuk menjaga key tetap terkunci | `503` dengan `Retry-After`; handler tidak dijalankan |
+
+**Siapa yang meminta.** Sebuah jawaban milik satu route, method, host, dan user,
+jadi key yang kebetulan sama atau ditebak oleh user lain tidak pernah
+menampilkannya. Tamu dibedakan dengan alamat kliennya, seperti pada
+`throttle`. Ponsel yang pindah dari Wi-Fi ke jaringan seluler berganti
+alamat, dan pengulangannya dijalankan lagi: taruh route yang pengulangannya
+penting di balik `auth`.
+
+**Tenant.** Bagi framework, user 7 milik satu tenant dan user 7 milik tenant
+lain adalah user yang sama. Tenant yang dibedakan lewat host sudah aman.
+Aplikasi yang mengenali tenant dengan cara lain, misalnya lewat header, harus
+memasukkannya ke scope. Tanpa itu, satu tenant bisa mendapat jawaban milik
+tenant lain:
+
+```dart
+router
+    .post('/orders', orders.store)
+    .idempotent(scope: (request) => request.header('X-Tenant'));
+```
+
+**Di mana ia berjalan.** Setelah semua middleware lain di route itu, di mana
+pun Anda menulis `.idempotent()`: user yang sudah tidak berhak mendapat `401`
+atau `403`, bukan jawaban yang tersimpan. Ia berjalan sebelum validasi yang
+dideklarasikan, karena bisa jadi request pertamalah yang membuat
+pengulangannya tidak valid (rule `unique` pada nomor pesanan).
+[Model binding](#route-model-binding) berjalan lebih awal: bila handler
+menghapus model yang di-bind route, seperti pada `DELETE /orders/{order}`,
+pengulangannya mendapat `404` dari binding, bukan jawaban yang tersimpan.
+Handler tidak berjalan dua kali, jadi client boleh menganggap `404` itu
+sebagai sudah selesai. Bila pengulangan harus mendapat jawaban yang sama
+dengan request pertama, cari modelnya di dalam handler, jangan lewat binding.
+
+**Yang tidak disimpan.** 4xx dan 5xx tidak disimpan, agar request yang sudah
+diperbaiki atau dikirim belakangan bisa berhasil. Apa pun yang sudah ditulis
+handler sebelum jawaban seperti itu akan ditulis lagi oleh request
+berikutnya: menulislah di dalam transaksi. `Set-Cookie`, header milik
+koneksi, stream, dan body di atas 256 KiB juga tidak disimpan. Pengulangan
+request yang jawabannya berupa stream atau terlalu besar mendapat `409`
+tanpa `Retry-After` dan tidak dijalankan.
+
+**Store-nya.** Jawaban disimpan selama 24 jam (`ttl:`) di `CACHE_STORE`, atau
+di store yang Anda sebut dengan `store:`. Isinya adalah jawaban handler, jadi
+store itu harus sama tertutupnya dengan database Anda. Semua proses yang
+melayani route tersebut harus berbagi store yang sama: `database` atau
+`redis`.
+
+Tidak semua store menyimpan jawaban selama itu, dan pengulangan yang
+jawabannya sudah hilang dijalankan lagi:
+
+- `database` menyimpannya selama `ttl:` penuh.
+- `redis` juga, kecuali bila Redis membuang key saat memorinya penuh
+  (`maxmemory-policy` selain `noeviction`) atau restart tanpa persistence.
+- `process`, yang menjadi default, tidak menjanjikannya. Store ini dibagi
+  oleh isolate dalam satu proses, melupakan semuanya saat restart, berarti di
+  setiap deployment, dan bila sudah berisi `CACHE_PROCESS_MAX_ENTRIES`
+  (10 000) entri jenis apa pun, ia membuang yang paling lama tidak dipakai.
+  Server mencatat peringatan saat pertama kali yang terbuang adalah jawaban
+  tersimpan.
+- `memory` sama seperti itu untuk tiap isolate sendiri, tanpa peringatan
+  tersebut.
+
+Di production pakailah salah satu dari dua yang pertama, untuk seluruh
+aplikasi atau dengan `store:` untuk route itu saja; di sana `dartisan doctor`
+memberi peringatan untuk dua yang terakhir. Server memberi peringatan untuk
+store yang tidak dibagi antar-isolate, dan menolak menyala dengan store yang
+tidak dibagi antarproses bila `APP_PROCESSES` di atas 1 atau `APP_CLUSTERED`
+aktif. `cache:clear` juga menghapus jawaban-jawaban ini.
+
+**Bila store-nya gagal.** Catatan yang tidak bisa dibaca menghasilkan `503`,
+bukan eksekusi kedua, termasuk saat hanya data di Redis yang tidak terjangkau
+sementara lock-nya masih bekerja. Semua store bawaan framework melaporkan
+error seperti itu. Store buatan Anda sendiri yang `get`-nya menganggap error
+sebagai key yang tidak ada harus mengimplementasikan `StrictReadCacheStore`:
+tanpa itu middleware tidak bisa melihat kegagalannya, dan pengulangan
+menjalankan handler lagi.
+
+Store yang menggantung tanpa error menunda request selama batas waktu store
+itu sendiri. Pada Redis, sebuah perintah menunggu paling lama
+`REDIS_COMMAND_TIMEOUT` (1 detik), didahului paling lama
+`REDIS_CONNECT_TIMEOUT` (2 detik) bila perlu koneksi baru. Pada `database`,
+batasnya `DB_QUERY_TIMEOUT` (30 detik) dan `DB_CONNECT_TIMEOUT` (10 detik).
+Kegagalan pertama mengakhiri request, jadi sebelum handler hanya ada satu
+kali tunggu seperti itu, atau dua bila store mulai menggantung tepat setelah
+memberikan lock. Setelah handler, jawaban dicoba ditulis sampai tiga kali
+dengan total jeda 1,2 detik: store yang mulai menggantung di tengah jalan
+menunda jawaban yang sudah selesai sekitar 4 detik pada Redis yang koneksinya
+terbuka.
+
+**Ini bukan exactly-once.** Yang dicegah adalah request yang diulang. Jawaban
+disimpan setelah handler selesai, bukan di dalam transaksi penulisan
+database-nya. Bila proses mati di antara keduanya, key tetap terkunci selama
+`lockFor:` (default 30 detik, paling sedikit 2), lalu pengulangannya
+menjalankan handler lagi.
+Bila itu sama sekali tidak boleh terjadi, simpan juga key-nya di kolom dengan
+unique index. Lock milik handler yang lambat diperpanjang selama ia berjalan,
+paling lama 30 kali `lockFor:` (default 15 menit) atau selama timeout
+request-nya, mana yang lebih lama. Handler yang setelah itu masih berjalan,
+karena yang ditunggunya tidak pernah menjawab, kehilangan key-nya, log
+mencatatnya, dan pengulangan berjalan di sampingnya: naikkan `lockFor:` untuk
+handler yang butuh waktu lebih lama. Buka transaksi di dalam handler, bukan di middleware yang
+membungkusnya: dengan store `database`, lock-nya akan ikut transaksi itu dan
+tidak terlihat oleh yang lain sampai commit.
+
+**Body-nya.** Request yang membawa key dibandingkan dengan request pertama,
+jadi body-nya dibaca sebelum handler berjalan. Body apa pun selain form
+multipart ditampung utuh di memori, sampai batas body route tersebut: jangan
+menaikkan batas itu terlalu tinggi di route seperti ini, juga bila handler-nya
+membaca `request.bodyStream()`. File dalam form multipart dibaca seperti pada
+`request.file(...)`; pakai itu, karena `request.bodyStream()` sudah kosong
+setelahnya.
+
+Untuk aplikasi browser
+di origin lain, buka `Retry-After` di pengaturan CORS Anda
+(`exposedHeaders`). Tanpa itu client tidak bisa melihatnya dan menganggap
+`409` dari request yang masih berjalan sebagai jawaban akhir. Bila Anda
+mendaftar `allowedHeaders` satu per satu, tambahkan `Idempotency-Key`.
+
 ## Subdomain
 <!-- sha256:8d6c057a9c96 -->
 
@@ -532,7 +691,7 @@ tanggal, atau boolean yang diberi nilai berbentuk lain juga menjadi 404, begitu
 pula primary key uuid.
 
 ## Menjelaskan sebuah request
-<!-- sha256:12f2793ccc03 -->
+<!-- sha256:e33e02102b4e -->
 
 `route:explain` menjawab mengapa satu request sampai ke sebuah route,
 meleset darinya, atau menjalankan middleware yang dijalankannya, tanpa
@@ -571,7 +730,10 @@ perintah ini menjelaskan method, constraint, atau domain yang membuatnya
 tidak cocok. Respons `OPTIONS` otomatis, route fallback (hanya `GET` dan
 `HEAD`), dan penerusan oleh `withUpstream` juga ditampilkan. Exit code
 bernilai 0 jika route cocok, sekalipun binding akan gagal. Semua hasil
-lainnya, termasuk fallback, menghasilkan exit code 1.
+lainnya, termasuk fallback, menghasilkan exit code 1. Bila aplikasi gagal
+boot, atau gagal saat menjelaskan request, exit code-nya 2 dan tidak ada
+laporan yang ditulis: file yang ditulis `--output` pada run sebelumnya tetap
+seperti semula.
 
 `--host` mengesampingkan host dari URL absolut, yang diutamakan atas
 `APP_URL`. Path yang diawali `//` tetap memakai kedua garis miring.

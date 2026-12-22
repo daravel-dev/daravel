@@ -531,6 +531,24 @@ void main() {
       },
     );
 
+    test('a call whose HTTP request ran past its timeout is stopped with '
+        'enforce, and not without it', () async {
+      for (final mode in ['enforce', 'observe']) {
+        slowStarted = Completer<void>();
+        slowFinished = Completer<bool>();
+        final app = buildApp(env: {'HTTP_CANCEL_ON_TIMEOUT': mode});
+        await app.boot();
+        app.kernel.defaultTimeout = const Duration(milliseconds: 300);
+        addTearDown(app.shutdown);
+        // In one answer: a call that streams has answered at once.
+        final json = McpTestClient(TestClient(app), path: '/mcp/json');
+        await json.initialize();
+        final response = await json.callTool('slow', {'ms': 900});
+        expect(response.status, 503);
+        expect(await slowFinished.future, mode == 'enforce', reason: mode);
+      }
+    });
+
     test('a cancellation from another isolate reaches the call', () async {
       final call = mcp.callTool('slow');
       await slowStarted.future;

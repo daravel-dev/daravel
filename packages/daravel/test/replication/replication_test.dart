@@ -370,7 +370,6 @@ void main() {
       final app = openApp(path);
       insert(app, 1);
       final child = await Process.start(Platform.resolvedExecutable, [
-        'run',
         p.join('test', 'replication', 'support', 'replicate_main.dart'),
         path,
         disk.root,
@@ -420,9 +419,9 @@ void main() {
       expectPrefix(ids(restored()), atLeast: confirmed);
     },
     timeout: const Timeout(Duration(minutes: 3)),
-    // `dart run` in the child copies the SQLite library, which this
-    // process holds open on Windows. The isolate test below runs there.
-    skip: Platform.isWindows ? 'the child cannot share the SQLite DLL' : false,
+    // Windows has no SIGKILL, and `dart` may start the VM as a process of
+    // its own there. The isolate test below runs there.
+    skip: Platform.isWindows ? 'kill -9 of a child is for POSIX' : false,
   );
 
   test(

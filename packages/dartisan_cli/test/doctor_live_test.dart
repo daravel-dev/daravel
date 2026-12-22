@@ -9,6 +9,7 @@ import 'package:dartisan_cli/src/live_report.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
 import 'fixtures/doctor_tls.dart';
 
 /// `dartisan doctor --live` (#448): the checks read from a server's
@@ -160,6 +161,24 @@ void main() {
       expect(titles(list, CheckStatus.error), [
         'Readiness check [database] fails',
         'Database [pgsql]: SELECT 1 failed',
+      ]);
+    });
+
+    test('a failing check that is not critical is a warning', () {
+      final list = checks(
+        answer(
+          readiness: {
+            'status': 'degraded',
+            'checks': {
+              'database': {'ok': true},
+              'redis': {'ok': false, 'critical': false, 'error': 'refused'},
+            },
+          },
+        ),
+      );
+      expect(titles(list, CheckStatus.error), isEmpty);
+      expect(titles(list, CheckStatus.warning), [
+        'Readiness check [redis] fails',
       ]);
     });
 
@@ -320,7 +339,7 @@ http_requests_in_flight{worker="c"} 0
     tearDown(() async {
       await engine.stop();
       await server.shutdown();
-      root.deleteSync(recursive: true);
+      await deleteTempDirectory(root);
     });
 
     /// `dartisan doctor [args]` in the project, with [env] as its
@@ -631,7 +650,7 @@ http_requests_in_flight{worker="c"} 0
 
       setUpAll(() async {
         certificates = Directory.systemTemp.createTempSync('doctor_tls_');
-        addTearDown(() => certificates.deleteSync(recursive: true));
+        addTearDown(() => deleteTempDirectory(certificates));
         await makeDoctorCertificates(certificates);
       });
 

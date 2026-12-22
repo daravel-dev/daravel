@@ -1464,6 +1464,16 @@ request fails. Keep a different `CACHE_PREFIX` for each on a shared table.
   instead of failing readiness until the server restarts. Without `APP_DEBUG` the `/up/ready` body leaves
   out what a failing check said (a host, a connection string): it goes to
   the log.
+- A failing check answers `503`, unless it is not critical: then, once it
+  has passed in one of the server's isolates, the answer stays `200` with
+  `"status": "degraded"` and the check marked `"critical": false`. Use that
+  for a service every instance shares and requests can do without: a `503`
+  from all of them at once helps nobody. The checks of a cache in Redis and
+  of Redis itself work so ([Redis](redis.md#configuration)); one of your own
+  is critical unless it says otherwise:
+  `CallbackHealthCheck('search', ping, critical: false)` in
+  `withHealthChecks`, or a class that implements `LeveledHealthCheck`. Alert
+  on the metric `health_check_up`, which has both kinds.
 - Run `queue:work` and `schedule:work` as separate processes.
 - Several replicas: `APP_CLUSTERED=true`, with `CACHE_STORE`,
   `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE` on `database` or Redis

@@ -9,6 +9,8 @@ import 'package:dartisan_cli/src/address_in_use.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `doctor`: the tuning notices (worker count, log level, SQLite under
 /// several isolates, the PostgreSQL pool) and that a notice never fails
 /// `doctor --production`, which deployments use as a gate.
@@ -21,7 +23,7 @@ void main() {
     Directory(p.join(root.path, 'bootstrap')).createSync();
     File(p.join(root.path, '.env')).writeAsStringSync('');
   });
-  tearDown(() => root.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(root));
 
   AppFactory appWith(Map<String, String> env) =>
       () => Application.configure(basePath: root.path).withEnv({
@@ -42,6 +44,28 @@ void main() {
     for (final c in checks)
       if (c.status == CheckStatus.notice) c.title,
   ];
+
+  group('HTTP_CANCEL_ON_TIMEOUT', () {
+    Future<List<String>> noticesWith(
+      String? mode, {
+      String env = 'production',
+    }) async => notices(
+      await diagnose({'APP_ENV': env, 'HTTP_CANCEL_ON_TIMEOUT': ?mode}),
+    ).where((title) => title.startsWith('HTTP_CANCEL_ON_TIMEOUT')).toList();
+
+    test('observe, set or not, is noted in production', () async {
+      for (final mode in [null, '', 'observe']) {
+        expect(await noticesWith(mode), [
+          'HTTP_CANCEL_ON_TIMEOUT=enforce is not set',
+        ], reason: '$mode');
+      }
+    });
+
+    test('enforce is not, nor is anything elsewhere', () async {
+      expect(await noticesWith('enforce'), isEmpty);
+      expect(await noticesWith(null, env: 'local'), isEmpty);
+    });
+  });
 
   group('HTTP_MAX_QUEUE_DELAY in production', () {
     Future<List<String>> noticesWith(String? delay) async => notices(
@@ -750,6 +774,7 @@ void main() {
       final script = File(p.join(root.path, 'hold_port.dart'))
         ..writeAsStringSync('''
 import 'dart:io';
+
 Future<void> main() async {
   final socket = await ServerSocket.bind('127.0.0.1', 0, shared: true);
   stdout.writeln(socket.port);
@@ -1450,6 +1475,51 @@ Future<void> main() async {
     expect(
       titled(await diagnose({'APP_ENV': 'production'}), CheckStatus.warning),
       isNot(contains(startsWith('JWT denylist'))),
+    );
+  });
+
+  test('production: answers of idempotent routes in a volatile cache store '
+      'warn', () async {
+    Future<List<String>> warnings(
+      Map<String, String> env, {
+      String? store,
+    }) async => [
+      for (final title in titled(
+        await inProject(
+          () => DoctorCommand(
+            () => Application.configure(basePath: root.path)
+                .withEnv({
+                  'APP_ENV': 'production',
+                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_PORT': '0',
+                  'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+                  ...env,
+                })
+                .withRouting(
+                  api: (r) => r
+                      .post('/orders', (_) => Response.noContent())
+                      .idempotent(store: store),
+                )
+                .create(),
+          ).diagnose(),
+        ),
+        CheckStatus.warning,
+      ))
+        if (title.startsWith('Idempotent')) title,
+    ];
+    // Unset is the process store.
+    expect(await warnings(const {}), [
+      'Idempotent routes in the process cache store in production',
+    ]);
+    expect(await warnings(const {'CACHE_STORE': 'database'}), isEmpty);
+    expect(await warnings(const {}, store: 'database'), isEmpty);
+    expect(await warnings(const {'CACHE_STORE': 'database'}, store: 'memory'), [
+      'Idempotent routes in the memory cache store in production',
+    ]);
+    // Without such a route the store does not matter.
+    expect(
+      titled(await diagnose({'APP_ENV': 'production'}), CheckStatus.warning),
+      isNot(contains(startsWith('Idempotent'))),
     );
   });
 
@@ -2314,7 +2384,7 @@ Future<void> main() async {
     setUp(() {
       elsewhere = Directory.systemTemp.createTempSync('dartisan_doctor_cwd');
     });
-    tearDown(() => elsewhere.deleteSync(recursive: true));
+    tearDown(() => deleteTempDirectory(elsewhere));
 
     /// What `dartisan build --with-cli` leaves in [directory]: compiled
     /// executables and no sources.

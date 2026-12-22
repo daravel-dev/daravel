@@ -743,7 +743,10 @@ berakhir lebih dulu, dengan error 1205, yang diulang (lihat di bawah).
 | `client` | `KILL QUERY` lewat koneksi kedua, seperti sebelumnya | Untuk user database yang tidak boleh `SET SESSION` variabel ini; driver juga kembali ke mode ini, dengan satu peringatan, bila server menolak |
 
 Di dalam transaksi hanya server yang membatasi statement: timeout di sisi
-client akan membuat `ROLLBACK` mengantre di belakangnya. Setiap koneksi
+client akan membuat `ROLLBACK` mengantre di belakangnya. Timeout milik job
+atau request yang menjalankan statement itu berlaku di kedua mode, juga di
+dalam transaksi: `KILL QUERY` lewat koneksi kedua menghentikan statement-nya
+([Operasional](operations.md#request-yang-melewati-timeout)). Setiap koneksi
 juga memasang `innodb_lock_wait_timeout` (default server 50 detik), jadi
 statement yang menunggu lock baris, baik statement tulis maupun locking
 read (`lockForUpdate`, `sharedLock`), gagal dengan error 1205, yang diulang
@@ -1190,6 +1193,11 @@ diperbaiki dengan sync ulang.
 
 - `--check` tidak menulis apa pun dan keluar dengan kode 1 bila ada model
   yang usang (CI).
+- Model yang tabelnya belum ada tidak bisa disinkronkan: perintah ini
+  menyebutkannya, tetap menulis model lain, lalu keluar dengan kode 1. Jadi
+  jalankan `dartisan migrate` dulu, juga di CI. Yang dibaca adalah koneksi
+  default; model dengan `connection:` sendiri dilewati bila tabelnya tidak
+  ada di sana, dan itu bukan kegagalan.
 - Kolom generated (`ColumnInfo.generation`) mendapat getter dan entri
   `cols`, tetapi tidak mendapat setter maupun parameter `createWith`,
   `makeWith`, `fillWith`, atau `updateWith`: database yang menghitungnya
@@ -1370,6 +1378,11 @@ yang tidak bisa dilakukan PHP, jadi dua aturan menjaganya tetap aman:
   `await` setiap query di dalam `DB.transaction`; `dartisan lint`
   (`unawaited_in_db_transaction`) menunjukkan yang tidak, termasuk
   `unawaited(...)` dan `.ignore()`.
+  `DB.transaction` bersarang yang masih terbuka saat body di sekitarnya
+  selesai ikut membatalkan body itu: `DB.transaction` melempar `StateError`
+  yang menyebut savepoint yang masih terbuka, menjalankan callback rollback,
+  dan tidak mengirim job apa pun, karena pekerjaan bersarangnya belum punya
+  hasil akhir.
 
 Transaksi menahan koneksinya sampai selesai, sehingga body yang menunggu
 panggilan eksternal yang lambat bisa menghabiskan pool.
@@ -1478,6 +1491,45 @@ final same = await Post.query()
     .get();
 ```
 <!-- /include -->
+
+### Menjual barang terakhir satu kali saja
+
+Dua pembeli yang membaca `stock` pada saat yang sama sama-sama melihat 1,
+jadi pengecekan di Dart sebelum update menjual barang itu dua kali. Taruh
+syaratnya di dalam `UPDATE`: database memeriksa dan mengurangi dalam satu
+langkah, pembeli demi pembeli.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#conditional-decrement -->
+```dart
+Future<Order> placeOrder(User user, Product product, int quantity) =>
+    DB.transaction(() async {
+      final changed = await Product.query()
+          .where(Product.cols.id.eq(product.id))
+          .where(Product.cols.stock.gte(quantity))
+          .decrement(Product.cols.stock, quantity);
+      abortIf(changed == 0, 409, 'Not enough in stock.');
+
+      return Order.create({
+        'user_id': user.id,
+        'total': product.price * quantity,
+      });
+    });
+```
+<!-- /include -->
+
+`increment` dan `decrement` pada sebuah query mengembalikan jumlah baris yang
+diubah, seperti di Laravel: di sini 1 bila stok cukup, dan 0 bila tidak
+cukup (atau produknya sudah tidak ada). `abortIf` melempar exception,
+sehingga transaksinya di-rollback dan tidak ada order yang tertulis. Tiga hal
+lagi yang perlu diketahui:
+
+- Validasi bahwa `quantity` minimal 1
+  (`Rules.required().integer().min(1)`): angka negatif lolos dari syarat itu
+  dan justru menambah stok.
+- `product.decrement('stock')` pada sebuah model tidak punya syarat seperti
+  itu.
+- `product.stock` masih berisi nilai yang dibaca sebelumnya; `await
+  product.refresh()` membaca nilai yang baru.
 
 ## Mencocokkan pola
 
@@ -1964,6 +2016,15 @@ itu id milik worker yang dibunuh bisa menunjuk sesi yang saat itu melayani
 klien lain. PgBouncer dalam mode session menyimpan satu sesi server untuk
 satu klien dan aman.
 
+Server PostgreSQL bisa menolak salah satu dari dua statement yang mengenali
+sebuah sesi (`set_config('application_name', ...)` dan pembacaan barisnya
+sendiri di `pg_stat_activity`), misalnya untuk role yang tidak boleh
+menjalankan `set_config`. Koneksinya tetap dipakai, dan satu baris di
+standard error, sekali per SQLSTATE untuk sebuah nama koneksi di setiap
+isolate (paling banyak lima), memberi tahu bahwa sesi itu tidak dikenal: tidak ada yang mengakhirinya setelah worker
+crash atau dibunuh, karena tidak ada bukti sesi mana yang miliknya. Beri
+role itu hak aksesnya, atau andalkan `DB_IDLE_TRANSACTION_TIMEOUT`.
+
 ## Mendengarkan query
 
 `DB.listen((QueryExecuted query) { ... })` dipanggil setelah setiap query
@@ -2151,6 +2212,17 @@ seperti `Cursor::encode()` dari Laravel, sehingga cursor yang diterbitkan
 salah satu framework bekerja di framework lainnya. Pakai
 `withQueryString()` atau `appends({...})` untuk mempertahankan parameter
 query tambahan.
+
+`paginate()` menjalankan `COUNT(*)` untuk total hanya bila perlu. Halaman
+pertama dibaca sebelum dihitung, dan halaman pertama yang tidak penuh
+(termasuk yang kosong) sudah memuat semua baris, jadi hitungannya
+dilewati. Halaman berikutnya tetap dihitung lebih dulu, begitu juga query
+yang hasil hitungannya bisa berbeda dari jumlah barisnya atau yang mengunci
+barisnya: query dengan `groupBy`, `having`, SQL mentah di pilihan kolom
+atau urutannya, atau kunci baris. Laravel selalu
+menghitung lebih dulu; JSON-nya sama. Test yang mengharapkan jumlah query
+yang persis (`DB.withQueryCount`) melihat satu query lebih sedikit untuk
+halaman pertama seperti itu.
 
 Untuk endpoint baca yang menyajikan kolom mentah, kembalikan
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.
