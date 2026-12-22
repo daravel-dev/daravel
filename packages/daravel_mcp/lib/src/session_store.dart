@@ -15,6 +15,10 @@ import 'server.dart';
 /// keeps the messages its `GET` stream sends (numbered, the last
 /// [replay] kept for `Last-Event-ID`), the owner of that stream, and the
 /// cancellations of requests running in another isolate.
+///
+/// A store that fails is a [ServiceUnavailableHttpException] for what a
+/// request asks of it: "no such session" (404) has the client give up a
+/// session that is still there.
 final class McpSessionStore {
   /// The sessions of [server] in [cache], idle for at most [ttl]. They are
   /// read past the near copy a store keeps in each isolate
@@ -63,22 +67,28 @@ final class McpSessionStore {
     if (id == null) {
       return;
     }
-    await cache.put(
-      _key(id, 'session'),
-      jsonEncode(session.toJson()),
-      ttl: ttl,
+    await ServiceUnavailableHttpException.guard(
+      () => cache.put(
+        _key(id, 'session'),
+        jsonEncode(session.toJson()),
+        ttl: ttl,
+      ),
     );
     session.markSaved();
   }
 
+  Future<Object?> _read(String key) =>
+      ServiceUnavailableHttpException.guard(() => cache.getStrict<Object>(key));
+
   /// The session [id], renewed for another [ttl]; null when it does not
-  /// exist or expired.
+  /// exist or expired. A store that is read but takes no writes gives it
+  /// all the same, not renewed.
   Future<McpSession?> find(String id) async {
     if (!plausibleId(id)) {
       return null;
     }
     final key = _key(id, 'session');
-    final raw = await cache.get<Object>(key);
+    final raw = await _read(key);
     if (raw is! String) {
       return null;
     }
@@ -91,7 +101,11 @@ final class McpSessionStore {
     if (json is! Map<String, Object?> || json['protocolVersion'] is! String) {
       return null;
     }
-    await cache.touch(key, ttl);
+    try {
+      await cache.touch(key, ttl);
+    } on CacheUnreachableException {
+      // The next request renews it.
+    }
     return McpSession.fromJson(id, json);
   }
 
@@ -100,10 +114,12 @@ final class McpSessionStore {
     if (!plausibleId(id)) {
       return false;
     }
-    final existed = await cache.forget(_key(id, 'session'));
-    await cache.forget(_key(id, 'seq'));
-    await cache.forget(_key(id, 'stream'));
-    return existed;
+    return ServiceUnavailableHttpException.guard(() async {
+      final existed = await cache.forget(_key(id, 'session'));
+      await cache.forget(_key(id, 'seq'));
+      await cache.forget(_key(id, 'stream'));
+      return existed;
+    });
   }
 
   /// Queues [message] for the `GET` stream of session [id] and returns its
@@ -118,7 +134,7 @@ final class McpSessionStore {
 
   /// The number of the last message queued for session [id] (0 for none).
   Future<int> lastEvent(String id) async {
-    final value = await cache.get<Object>(_key(id, 'seq'));
+    final value = await _read(_key(id, 'seq'));
     return switch (value) {
       final int n => n,
       final String text => int.tryParse(text) ?? 0,
@@ -140,7 +156,7 @@ final class McpSessionStore {
     final first = max(after + 1, last - replay + 1);
     final events = <(int, String)>[];
     for (var n = first; n <= last; n++) {
-      final text = await cache.get<Object>(_key(id, 'ev.$n'));
+      final text = await _read(_key(id, 'ev.$n'));
       if (text is! String) {
         if (skipGaps) {
           continue;
@@ -155,11 +171,13 @@ final class McpSessionStore {
   /// Makes [owner] the session's `GET` stream; an older one sees it and
   /// ends, so a message is never sent on two streams.
   Future<void> claimStream(String id, String owner) =>
-      cache.put(_key(id, 'stream'), owner, ttl: ttl);
+      ServiceUnavailableHttpException.guard(
+        () => cache.put(_key(id, 'stream'), owner, ttl: ttl),
+      );
 
   /// The stream that owns session [id], or null.
   Future<String?> streamOwner(String id) async {
-    final owner = await cache.get<Object>(_key(id, 'stream'));
+    final owner = await _read(_key(id, 'stream'));
     return owner is String ? owner : null;
   }
 
@@ -175,9 +193,7 @@ final class McpSessionStore {
   /// The reason request [requestId] was cancelled from another isolate,
   /// or null.
   Future<String?> cancelFlag(String id, Object? requestId) async {
-    final reason = await cache.get<Object>(
-      _key(id, 'cancel.${jsonEncode(requestId)}'),
-    );
+    final reason = await _read(_key(id, 'cancel.${jsonEncode(requestId)}'));
     return reason is String ? reason : null;
   }
 }

@@ -287,6 +287,8 @@ one handlers see.
   `MCP_SESSION_TTL` after its last request. It is bound to the user who
   started it: another user's request with it is a 403. A request without the
   header is a 400, with an expired one a 404 (the client starts again).
+  While the store cannot be reached (Redis is down) it is a 503: the session
+  is still there, and the client tries again later.
   `GET` opens the session's stream of server messages, `DELETE` ends it.
 - **Stateless** (`stateless: true`): nothing is kept, `GET` and `DELETE`
   are 405. For public read-only servers behind a CDN or on several
