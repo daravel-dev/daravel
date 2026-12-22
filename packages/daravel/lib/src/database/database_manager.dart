@@ -833,11 +833,12 @@ final class DatabaseManager {
     final token = CancellationToken.current;
     token?.throwIfCancelled();
     final result = await body();
+    Stopwatch? waited; // One limit for all of it, from here.
     // A nested call of the application may be what that work waits behind,
     // and may never end: not waited for, but refused below.
     while (scope._pending == 0 && scope._held.isNotEmpty && !scope.isClosed) {
       try {
-        await scope._held.first.ended;
+        await scope._held.first.ended(waited ??= Stopwatch()..start());
       } on Object catch (error) {
         scope.close(error);
         rethrow;
@@ -1415,11 +1416,12 @@ final class _HeldWork {
   final String? _orFail;
   final Completer<void> _done = Completer<void>();
 
-  /// Completes when the work has ended, however it did.
-  Future<void> get ended => switch (_orFail) {
+  /// Completes when the work has ended, however it did; with [_orFail], it
+  /// fails once [waited] passes the limit.
+  Future<void> ended(Stopwatch waited) => switch (_orFail) {
     null => _done.future,
     final message => _done.future.timeout(
-      _limit,
+      waited.elapsed < _limit ? _limit - waited.elapsed : Duration.zero,
       onTimeout: () => throw StateError(message),
     ),
   };

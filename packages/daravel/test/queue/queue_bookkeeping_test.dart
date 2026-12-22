@@ -17,7 +17,8 @@ final class Plain extends Job {
   @override
   String get jobName => 'plain';
   @override
-  String? get uniqueId => name == 'unique' ? 'u' : null;
+  String? get uniqueId =>
+      name.startsWith('unique') ? name.replaceFirst('unique', 'u') : null;
   @override
   Map<String, Object?> toJson() => {'name': name, 'fail': fail};
   @override
@@ -502,13 +503,51 @@ void main() {
             createTimer: (self, parent, zone, duration, callback) =>
                 parent.createTimer(
                   zone,
-                  duration == const Duration(seconds: 10)
+                  duration > const Duration(seconds: 9)
                       ? const Duration(milliseconds: 20)
                       : duration,
                   callback,
                 ),
           ),
         );
+      });
+    });
+
+    test('waits ten seconds for all its locks, not for each', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        const slow = Duration(milliseconds: 300);
+        final waits = <Duration>[];
+        var asked = 0;
+        flaky.beforeAcquire = () => switch (++asked) {
+          1 => Future<void>.delayed(slow),
+          2 => Completer<void>().future, // The other job.
+          _ => Future<void>.value(),
+        };
+        await runZoned(
+          () => expectLater(
+            DB.transaction(() async {
+              Queue.dispatch(const Plain('unique')).ignore();
+              Queue.dispatch(const Plain('unique two')).ignore();
+            }),
+            throwsStateError,
+          ),
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) {
+              if (duration < const Duration(seconds: 5)) {
+                return parent.createTimer(zone, duration, callback);
+              }
+              waits.add(duration);
+              return parent.createTimer(
+                zone,
+                waits.length == 2 ? const Duration(milliseconds: 20) : duration,
+                callback,
+              );
+            },
+          ),
+        );
+        expect(waits, hasLength(2));
+        expect(waits.last, lessThan(waits.first - slow ~/ 2));
       });
     });
   }, timeout: const Timeout(Duration(seconds: 20)));
