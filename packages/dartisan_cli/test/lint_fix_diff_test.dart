@@ -176,7 +176,7 @@ void main() {
       return (before.join('\n'), after.join('\n'));
     }
 
-    await expectLinear(250, (n) {
+    await expectLinear(20000, within: const Duration(seconds: 1), (n) {
       final (before, after) = versions(n);
       return () => lintFixDiff('a.dart', before, after);
     });

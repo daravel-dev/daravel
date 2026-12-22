@@ -754,7 +754,7 @@ void main() {
     ]) {
       test(
         'a chain of $name: linear in its depth',
-        () => expectLinear(1000, (n) {
+        () => expectLinear(16000, (n) {
           final a = chain(n);
           final b = chain(n);
           return () => same(a, b);
@@ -776,7 +776,7 @@ void main() {
       ]) {
         test(
           '$name of a wide $shape: linear in its size',
-          () => expectLinear(2000, (n) {
+          () => expectLinear(32000, (n) {
             final a = wide(n);
             final b = wide(n);
             return () => equal(a, b);

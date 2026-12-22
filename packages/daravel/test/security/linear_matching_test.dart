@@ -66,7 +66,7 @@ void main() {
 
     // It took over 100 s on 8 000 characters.
     test('a long host against *.*.*.example.com: linear', () async {
-      await expectLinear(100, (n) {
+      await expectLinear(64000, within: const Duration(seconds: 1), (n) {
         final host = '${'a.' * (n ~/ 2)}x';
         expect(globMatches('*.*.*.example.com', host), isFalse);
         return () => globMatches('*.*.*.example.com', host);
@@ -109,7 +109,7 @@ void main() {
 
     // It took 79 s on 64 000 letters.
     test('letters without "=": linear', () async {
-      await expectLinear(250, (n) {
+      await expectLinear(64000, within: const Duration(seconds: 1), (n) {
         final header = 'a' * n;
         expect(dispositionParameters(header), isEmpty);
         return () => dispositionParameters(header).length;

@@ -336,7 +336,7 @@ void main() {
         (n) => utf8.encode('[${'"\\"[{",' * n}1]'),
         (n) => utf8.encode('${'{"a":[' * n}1${']}' * n}'),
       ]) {
-        await expectLinear(2000, (n) {
+        await expectLinear(1000000, (n) {
           final bytes = shape(n);
           return () => jsonNesting(bytes);
         });

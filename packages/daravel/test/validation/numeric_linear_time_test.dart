@@ -22,7 +22,7 @@ void main() {
   ]) {
     test(
       '$rule on ${value(10)}: linear in the length',
-      () => expectLinear(1000, (n) {
+      () => expectLinear(50000, within: const Duration(seconds: 1), (n) {
         final data = {'v': value(n)};
         return () => Validator(data, {'v': rule}).run();
       }),

@@ -10,7 +10,7 @@ void main() {
 
   test('quadratic work is over the limit, a regular expression', () async {
     final trailing = RegExp(r'/+$');
-    final (:ratio, :spans) = await measureGrowth(200, (n) {
+    final (:ratio, large: _, :spans) = await measureGrowth(3200, (n) {
       final text = 'x${'/' * n}y';
       return () => trailing.hasMatch(text);
     }, patience: patience);
@@ -18,7 +18,7 @@ void main() {
   });
 
   test('quadratic work is over the limit, asynchronous', () async {
-    final (:ratio, :spans) = await measureGrowth(100, (n) {
+    final (:ratio, large: _, :spans) = await measureGrowth(1600, (n) {
       final items = [for (var i = 0; i < n; i++) i];
       return () async {
         await null;
@@ -29,7 +29,7 @@ void main() {
   });
 
   test('linear work is under it, also one too short to time once', () async {
-    for (final n in [10, 10000]) {
+    for (final n in [160, 160000]) {
       await expectLinear(n, (n) {
         final items = [for (var i = 0; i < n; i++) i];
         return () => items.fold<int>(0, (sum, item) => sum ^ item);

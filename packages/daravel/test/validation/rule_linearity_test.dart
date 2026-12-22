@@ -271,9 +271,13 @@ void main() {
         final over = <_Cell, String>{};
         if (timed) {
           final cell = (name, _valueLength, _valueLength, _Measure.time.name);
-          final (:ratio, :spans) = await _timeGrowth(entry, environment);
+          final (:ratio, large: _, :spans) = await _timeGrowth(
+            entry,
+            environment,
+            length: _lengthOf(name),
+          );
           report.ratios[cell] = ratio;
-          if (ratio > growthLimit) {
+          if (ratio > _lengthOf(name).limit) {
             over[cell] = '$spans, ${_times(ratio)}';
           }
         } else {
@@ -297,12 +301,12 @@ void main() {
 
     // What the timed tests above would miss, they would miss without a word.
     test('the timed measure finds a rule quadratic in its value', () async {
-      final (:ratio, :spans) = await _timeGrowth(
+      final (:ratio, large: _, :spans) = await _timeGrowth(
         RuleCase(_Quadratic(), long: (length) => 'a' * length),
         environment,
         patience: const Duration(seconds: 2),
       );
-      expect(ratio, greaterThan(growthLimit), reason: spans);
+      expect(ratio, greaterThan(_length.limit), reason: spans);
     });
   });
 }
@@ -322,10 +326,36 @@ const double _bound = 4.5;
 /// every item: below it the count is not looking at the items at all.
 const double _seen = _factor * 0.75;
 
-/// The characters of the shorter timed value; the longer one has
-/// [growthFactor] times as many. Long enough for reading the value to
-/// outweigh what validating an item costs whatever its length.
-const int _characters = 4000;
+/// How the time of a rule is measured: from an eighth of [characters] to
+/// all of them, and the most it may grow over that step (linear 8,
+/// quadratic 64).
+typedef _Length = ({int characters, double limit});
+
+/// Both values are larger than a processor's cache, so that reading one
+/// character costs the same in each. A rule that reads its value again only
+/// once for every 256 000 characters is over the limit.
+const _Length _length = (characters: 4000000, limit: 16);
+
+/// For the rules that match the value with a repeated class: the engine
+/// keeps a stack that grows with the text, and past a million characters
+/// that alone takes longer for each of them.
+const _Length _patternLength = (characters: 1024000, limit: 12);
+
+const Set<String> _patternRules = {
+  'alpha',
+  'alpha_num',
+  'alpha_dash',
+  'regex',
+  'date',
+  'date_equals',
+  'before',
+  'before_or_equal',
+  'after',
+  'after_or_equal',
+};
+
+_Length _lengthOf(String name) =>
+    _patternRules.contains(name) ? _patternLength : _length;
 
 /// The variants of the input.
 enum _Variant {
@@ -483,34 +513,47 @@ Map<String, Object?> _longInput(RuleCase entry, int length) => {
   ...entry.root(1),
 };
 
-/// How many times longer validating a string of [growthFactor] times the
-/// characters takes: the rule fails when that is over [growthLimit].
+/// How many times longer validating the longer value of [_lengthOf] takes:
+/// the rule fails when that is over the limit.
 Future<Growth> _timeGrowth(
   RuleCase entry,
   RuleEnvironment environment, {
+  _Length length = _length,
   Duration patience = const Duration(seconds: 10),
-}) => measureGrowth(_characters, patience: patience, (length) {
-  final data = _longInput(entry, length);
-  return () async {
-    final validator = Validator(data, {
-      ruleKey: entry.rules,
-    }, container: environment.container);
-    await validator.run();
-    return validator.validated();
-  };
-});
+}) => measureGrowth(
+  length.characters,
+  factor: 8,
+  limit: length.limit,
+  patience: patience,
+  (length) {
+    final data = _longInput(entry, length);
+    return () async {
+      final validator = Validator(data, {
+        ruleKey: entry.rules,
+      }, container: environment.container);
+      await validator.run();
+      return validator.validated();
+    };
+  },
+);
 
-/// A rule that reads its whole value once for every 100 characters of it.
+/// A rule that reads its value with a pattern and then again, whole, once
+/// for every 64 000 characters of it: quadratic work that costs little.
 final class _Quadratic extends Rule {
+  static final RegExp _letters = RegExp(r'^[a-z]*$');
+
   @override
   String get name => 'quadratic';
 
   @override
   String? passes(ValidationContext context) {
     final value = context.value! as String;
-    for (var i = 0; i < value.length; i += 100) {
+    if (!_letters.hasMatch(value)) {
+      return name;
+    }
+    for (var i = 0; i < value.length; i += 64000) {
       if (value.contains('b')) {
-        return 'never';
+        return name;
       }
     }
     return null;

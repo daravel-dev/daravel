@@ -86,9 +86,7 @@ void main() {
       test(label, () async {
         final compiled = ChannelPattern(pattern);
         expect(compiled.match(name(10)), isNull);
-        // Both sizes are small enough for the matcher's table to be an ordinary
-        // allocation: past that threshold, linear work jumps by a few times.
-        await expectLinear(500, (n) {
+        await expectLinear(800000, within: const Duration(seconds: 5), (n) {
           final long = name(n);
           return () => compiled.match(long);
         });
