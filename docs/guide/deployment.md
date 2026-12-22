@@ -417,9 +417,11 @@ processes for new ones without a refused request:
    `SHUTDOWN_TIMEOUT`. From here, a process that exits is restarted from
    the new release, and the crash count starts again.
 
-When a new process exits, or is not ready in time, the new generation is
-killed and the old one serves on: `Swap rolled back: <reason>` is logged,
-with what the readiness last answered. A port of the other bank already in
+When a new process exits, or is not ready in time, the old generation
+serves on, and the new one is stopped as `SIGTERM` does: a process of it
+that was ready may have requests in progress, which finish. Then
+`Swap rolled back: <reason>` is logged, with what the readiness last
+answered. A port of the other bank already in
 use (another application on `APP_PORT + N`) refuses the swap before
 anything starts, and a new process counts as ready only when it answers
 with its generation's token, so another server on its port is never

@@ -40,7 +40,7 @@ import 'supervisor.dart' show Supervisor;
 /// the other bank of ports (`APP_PORT + N`, ...): the old generation
 /// serves until every new child answers [readinessPath] with 200, then
 /// drains as on a stop; a new generation that does not get ready within
-/// [ServeOptions.readyTimeout] is killed, and the old one serves on.
+/// [ServeOptions.readyTimeout] drains instead, and the old one serves on.
 /// Generations alternate between the two banks, which [upstreamBlock]
 /// both lists: the proxy sends requests to the bank that answers.
 final class ProcessSupervisor {
@@ -162,7 +162,8 @@ final class ProcessSupervisor {
   /// The children of the generation a [swap] is starting.
   final Map<int, Process> _incoming = <int, Process>{};
 
-  /// The children of the generation a [swap] replaced, until they exit.
+  /// The children of the generation a [swap] replaced or gave up, until
+  /// they exit.
   final Set<Process> _outgoing = <Process>{};
 
   /// Completed with the reason when a child of the incoming generation
@@ -501,7 +502,7 @@ final class ProcessSupervisor {
         Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
       );
     }
-    // A generation a swap is starting never served: the swap kills it.
+    // The swap stops the generation it is starting.
     final failed = _incomingFailed;
     if (failed != null && !failed.isCompleted) {
       failed.complete('the server is stopping');
@@ -566,8 +567,9 @@ final class ProcessSupervisor {
   /// with 200 (within [ServeOptions.readyTimeout]), then stops the old
   /// generation as [stop] would, within [ServeOptions.shutdownTimeout].
   /// When a new child exits or is not ready in time, the new generation is
-  /// killed and the old one serves on ([SwapRolledBack]). A swap asked
-  /// for while one runs, or during a stop, is refused, not queued.
+  /// stopped in the same way and the old one serves on ([SwapRolledBack]).
+  /// A swap asked for while one runs, or during a stop, is refused, not
+  /// queued.
   ///
   /// A refused swap is logged as a warning and not given to [onSwap]:
   /// nothing was tried.
@@ -655,17 +657,18 @@ final class ProcessSupervisor {
       }
     } on Object catch (error) {
       _incomingFailed = null;
-      final killed = [..._incoming.values];
-      _incoming.clear();
-      for (final child in killed) {
-        child.kill(ProcessSignal.sigkill);
-      }
-      _finishIfStopped();
-      return SwapRolledBack(switch (error) {
+      final reason = switch (error) {
         StateError(:final message) => message,
         TimeoutException(:final message) => message ?? '$error',
         _ => '$error',
-      });
+      };
+      logger.warning('Stopping generation $generation: $reason.');
+      final rejected = [..._incoming.values];
+      _incoming.clear();
+      // The proxy may have sent requests to those that were ready: they
+      // finish them, as on a stop. The next swap needs their ports.
+      await _retire(rejected);
+      return SwapRolledBack(reason);
     }
     _incomingFailed = null;
     // The flip: crashes and restarts follow the new generation from here.
@@ -678,23 +681,37 @@ final class ProcessSupervisor {
     _executable = executable;
     _token = token;
     _crashes.clear();
-    _outgoing.addAll(old);
-    for (final child in old) {
+    await _retire(old);
+    return Swapped(generation, watch.elapsed);
+  }
+
+  /// Stops [children], which no longer count as this server's, and waits
+  /// for them to exit: up to the shutdown timeout, then they are killed.
+  Future<void> _retire(List<Process> children) async {
+    _outgoing.addAll(children);
+    for (final child in children) {
       child.kill(
-        Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
+        // Once [done] has completed nothing waits for them any more.
+        Platform.isWindows || _done.isCompleted
+            ? ProcessSignal.sigkill
+            : ProcessSignal.sigterm,
       );
     }
-    await Future.wait([for (final child in old) child.exitCode]).timeout(
+    _finishIfStopped();
+    await Future.wait([for (final child in children) child.exitCode]).timeout(
       options.shutdownTimeout + const Duration(seconds: 2),
       onTimeout: () {
-        for (final child in [..._outgoing]) {
-          logger.warning('Process ${child.pid} did not stop in time; killing.');
-          child.kill(ProcessSignal.sigkill);
+        for (final child in children) {
+          if (_outgoing.contains(child)) {
+            logger.warning(
+              'Process ${child.pid} did not stop in time; killing.',
+            );
+            child.kill(ProcessSignal.sigkill);
+          }
         }
         return const <int>[];
       },
     );
-    return Swapped(generation, watch.elapsed);
   }
 
   /// Whether something accepts a connection on [port].

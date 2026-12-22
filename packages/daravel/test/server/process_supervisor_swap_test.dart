@@ -271,7 +271,7 @@ void main() {
     expect(manager.generation, 0);
   });
 
-  test('a generation that is not ready in time is killed and the old one '
+  test('a generation that is not ready in time is stopped and the old one '
       'serves on', () async {
     final manager = await started(
       readyTimeout: const Duration(milliseconds: 800),
@@ -286,8 +286,8 @@ void main() {
       result.reason,
       contains('(/up/ready) within 0.8s (SERVER_READY_TIMEOUT)'),
     );
-    expect(children[2].signals, [ProcessSignal.sigkill]);
-    expect(children[3].signals, [ProcessSignal.sigkill]);
+    expect(children[2].signals, [_stopSignal]);
+    expect(children[3].signals, [_stopSignal]);
     expect(children[0].signals, isEmpty);
     expect(manager.generation, 0);
     expect(manager.ports, [port, port + 1]);
@@ -296,6 +296,37 @@ void main() {
     expect(await manager.swap(), isA<Swapped>());
     expect(manager.generation, 1);
   });
+
+  test('a rollback lets a new process that listens finish its requests, '
+      'and ends once it has', () async {
+    final manager = await started(
+      readyTimeout: const Duration(milliseconds: 800),
+    );
+    // The proxy sends requests to a process that answers its readiness,
+    // while another one of the generation is not ready.
+    ready[port + 3] = 503;
+    stubborn = true;
+    var over = false;
+    final outcome = manager.swap().whenComplete(() => over = true);
+    await pumpUntil(
+      () => children.length == 4 && children[2].signals.isNotEmpty,
+      timeout: 10,
+    );
+    expect(children[2].signals, [_stopSignal]);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(over, isFalse, reason: 'its port is not free yet');
+    expect(
+      (await manager.swap() as SwapRolledBack).reason,
+      contains('already'),
+    );
+    children[2].exit();
+    // The other one ignores the signal: killed after the shutdown timeout.
+    expect(await outcome, isA<SwapRolledBack>());
+    expect(children[2].signals, [_stopSignal]);
+    expect(children[3].signals, [_stopSignal, ProcessSignal.sigkill]);
+    expect(children[0].signals, isEmpty);
+    expect(manager.generation, 0);
+  }, testOn: '!windows');
 
   test(
     'a new child that exits before it is ready rolls back at once',

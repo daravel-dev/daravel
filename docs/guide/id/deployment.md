@@ -434,7 +434,7 @@ melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
 
 ### Berganti ke rilis baru
-<!-- sha256:e31959c9cc57 -->
+<!-- sha256:f413af32fde5 -->
 
 Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
 prosesnya dengan proses baru tanpa satu request pun ditolak:
@@ -455,9 +455,11 @@ prosesnya dengan proses baru tanpa satu request pun ditolak:
    yang mati dijalankan ulang dari rilis baru, dan hitungan crash mulai
    dari nol.
 
-Bila proses baru mati, atau tidak siap tepat waktu, generasi baru
-dimatikan dan generasi lama tetap melayani: log mencatat
-`Swap rolled back: <alasan>`, beserta jawaban terakhir dari readiness-nya.
+Bila proses baru mati, atau tidak siap tepat waktu, generasi lama tetap
+melayani dan generasi baru dihentikan seperti oleh `SIGTERM`: prosesnya yang
+sudah siap mungkin sedang melayani request, dan request itu diselesaikan.
+Setelah itu log mencatat `Swap rolled back: <alasan>`, beserta jawaban
+terakhir dari readiness-nya.
 Port bank lain yang sudah dipakai (aplikasi lain di `APP_PORT + N`)
 menolak swap sebelum apa pun dijalankan, dan proses baru baru dianggap
 siap bila menjawab dengan token generasinya, sehingga server lain di
