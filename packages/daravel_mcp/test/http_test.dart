@@ -538,11 +538,13 @@ void main() {
         slowFinished = Completer<bool>();
         final app = buildApp(env: {'HTTP_CANCEL_ON_TIMEOUT': mode});
         await app.boot();
-        app.kernel.defaultTimeout = const Duration(milliseconds: 300);
         addTearDown(app.shutdown);
         // In one answer: a call that streams has answered at once.
         final json = McpTestClient(TestClient(app), path: '/mcp/json');
         await json.initialize();
+        // After the first request: over a socket that one starts the server,
+        // which gives the kernel its own HTTP_REQUEST_TIMEOUT.
+        app.kernel.defaultTimeout = const Duration(milliseconds: 300);
         final response = await json.callTool('slow', {'ms': 900});
         expect(response.status, 503);
         expect(await slowFinished.future, mode == 'enforce', reason: mode);
