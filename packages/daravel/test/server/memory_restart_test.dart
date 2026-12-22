@@ -84,7 +84,7 @@ void main() {
         });
         memory.percent = 85;
         late String body;
-        // The restart comes twelve readings later: the first answer that
+        // The restart comes eleven readings later: the first answer that
         // fails takes the memory down before it.
         await until('readiness failing', () async {
           final answer = await get(port, '/up/ready');
@@ -207,9 +207,9 @@ void main() {
 
     test('asks every process for a collection first', () async {
       await start([30, 30, 30]);
-      memory.percent = 95;
-      await until('the collection', () => memory.collections == 1);
-      memory.percent = 85;
+      memory
+        ..onCollect = (() => memory.percent = 85)
+        ..percent = 95;
       await until(
         'the warning',
         () => log.records.any((r) => r.message.startsWith('Memory: 85%')),
