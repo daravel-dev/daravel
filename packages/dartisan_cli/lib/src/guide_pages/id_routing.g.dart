@@ -448,12 +448,24 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | key yang sama setelah 4xx atau 5xx | dijalankan lagi |
 | cache store tidak bisa dihubungi | `503` dengan `Retry-After`; handler tidak dijalankan |
 
-**Siapa yang meminta.** Sebuah jawaban milik satu route, method, dan user,
+**Siapa yang meminta.** Sebuah jawaban milik satu route, method, host, dan user,
 jadi key yang kebetulan sama atau ditebak oleh user lain tidak pernah
 menampilkannya. Tamu dibedakan dengan alamat kliennya, seperti pada
 `throttle`. Ponsel yang pindah dari Wi-Fi ke jaringan seluler berganti
 alamat, dan pengulangannya dijalankan lagi: taruh route yang pengulangannya
 penting di balik `auth`.
+
+**Tenant.** Bagi framework, user 7 milik satu tenant dan user 7 milik tenant
+lain adalah user yang sama. Tenant yang dibedakan lewat host sudah aman.
+Aplikasi yang mengenali tenant dengan cara lain, misalnya lewat header, harus
+memasukkannya ke scope. Tanpa itu, satu tenant bisa mendapat jawaban milik
+tenant lain:
+
+```dart
+router
+    .post('/orders', orders.store)
+    .idempotent(scope: (request) => request.header('X-Tenant'));
+```
 
 **Di mana ia berjalan.** Setelah semua middleware lain di route itu, di mana
 pun Anda menulis `.idempotent()`: user yang sudah tidak berhak mendapat `401`
@@ -479,18 +491,46 @@ sendiri. Server memberi peringatan untuk store seperti itu, dan menolak
 menyala dengannya bila `APP_PROCESSES` di atas 1 atau `APP_CLUSTERED` aktif.
 `cache:clear` juga menghapus jawaban-jawaban ini.
 
+**Bila store-nya gagal.** Catatan yang tidak bisa dibaca menghasilkan `503`,
+bukan eksekusi kedua, termasuk saat hanya data di Redis yang tidak terjangkau
+sementara lock-nya masih bekerja. Semua store bawaan framework melaporkan
+error seperti itu. Store buatan Anda sendiri yang `get`-nya menganggap error
+sebagai key yang tidak ada harus mengimplementasikan `StrictReadCacheStore`:
+tanpa itu middleware tidak bisa melihat kegagalannya, dan pengulangan
+menjalankan handler lagi.
+
+Store yang menggantung tanpa error menunda request selama batas waktu store
+itu sendiri. Pada Redis, sebuah perintah menunggu paling lama
+`REDIS_COMMAND_TIMEOUT` (1 detik), didahului paling lama
+`REDIS_CONNECT_TIMEOUT` (2 detik) bila perlu koneksi baru. Pada `database`,
+batasnya `DB_QUERY_TIMEOUT` (30 detik) dan `DB_CONNECT_TIMEOUT` (10 detik).
+Kegagalan pertama mengakhiri request, jadi sebelum handler hanya ada satu
+kali tunggu seperti itu, atau dua bila store mulai menggantung tepat setelah
+memberikan lock. Setelah handler, jawaban dicoba ditulis sampai tiga kali
+dengan total jeda 1,2 detik: store yang mulai menggantung di tengah jalan
+menunda jawaban yang sudah selesai sekitar 4 detik pada Redis yang koneksinya
+terbuka.
+
 **Ini bukan exactly-once.** Yang dicegah adalah request yang diulang. Jawaban
 disimpan setelah handler selesai, bukan di dalam transaksi penulisan
 database-nya. Bila proses mati di antara keduanya, key tetap terkunci selama
-`lockFor:` (default 30 detik), lalu pengulangannya menjalankan handler lagi.
+`lockFor:` (default 30 detik, paling sedikit 2), lalu pengulangannya
+menjalankan handler lagi.
 Bila itu sama sekali tidak boleh terjadi, simpan juga key-nya di kolom dengan
 unique index. Handler yang lambat bukan masalah: lock-nya diperpanjang selama
 ia berjalan. Buka transaksi di dalam handler, bukan di middleware yang
 membungkusnya: dengan store `database`, lock-nya akan ikut transaksi itu dan
 tidak terlihat oleh yang lain sampai commit.
 
-Form multipart dibaca untuk dibandingkan, jadi `request.bodyStream()` kosong
-di route seperti ini; pakai `request.file(...)`. Untuk aplikasi browser
+**Body-nya.** Request yang membawa key dibandingkan dengan request pertama,
+jadi body-nya dibaca sebelum handler berjalan. Body apa pun selain form
+multipart ditampung utuh di memori, sampai batas body route tersebut: jangan
+menaikkan batas itu terlalu tinggi di route seperti ini, juga bila handler-nya
+membaca `request.bodyStream()`. File dalam form multipart dibaca seperti pada
+`request.file(...)`; pakai itu, karena `request.bodyStream()` sudah kosong
+setelahnya.
+
+Untuk aplikasi browser
 di origin lain, buka `Retry-After` di pengaturan CORS Anda
 (`exposedHeaders`). Tanpa itu client tidak bisa melihatnya dan menganggap
 `409` dari request yang masih berjalan sebagai jawaban akhir. Bila Anda

@@ -417,11 +417,22 @@ Laravel has no such option in its core. The header follows the IETF draft
 | the same key after a 4xx or 5xx | runs again |
 | the cache store cannot be reached | `503` with `Retry-After`; the handler does not run |
 
-**Who asks.** An answer belongs to one route, method and user, so a key
+**Who asks.** An answer belongs to one route, method, host and user, so a key
 another user happens to send, or guesses, never shows it. A guest is told
 apart by the client address, as `throttle` does. A phone that moves from
 Wi-Fi to the mobile network has another address, and its repeat runs again:
 put a route whose repeats matter behind `auth`.
+
+**Tenants.** User 7 of one tenant and user 7 of another are the same user to
+the framework. Tenants told apart by the host are safe as they are. An
+application that finds its tenant in another way, such as a header, must put
+it into the scope, or one tenant can be shown the answer of another:
+
+```dart
+router
+    .post('/orders', orders.store)
+    .idempotent(scope: (request) => request.header('X-Tenant'));
+```
 
 **Where it runs.** After every other middleware of the route, wherever you
 write `.idempotent()`: a user who may no longer do this gets the `401` or
@@ -445,18 +456,42 @@ isolates of one process and forgets at a restart, or earlier when it is full;
 refuses to start with one under `APP_PROCESSES` above 1 or `APP_CLUSTERED`.
 `cache:clear` forgets the answers too.
 
+**When the store fails.** A record that cannot be read is a `503`, never a
+second run, also when only the values of Redis are gone and its locks still
+work. The stores of the framework report such an error. A store of your own
+whose `get` takes an error for a missing key must implement
+`StrictReadCacheStore`: without it the middleware cannot see the failure, and
+a repeat runs the handler again.
+
+A store that hangs without an error delays the request by the store's own
+timeouts. With Redis a command waits up to `REDIS_COMMAND_TIMEOUT` (1
+second), after up to `REDIS_CONNECT_TIMEOUT` (2 seconds) when it needs a new
+connection. With `database` those are `DB_QUERY_TIMEOUT` (30 seconds) and
+`DB_CONNECT_TIMEOUT` (10 seconds). The first failure ends the request, so
+before the handler that is one such wait, or two when the store begins to
+hang just after it gave the lock. After the handler the answer is written up
+to three times, with 1.2 seconds of pauses: a store that began to hang
+meanwhile delays a finished answer by about 4 seconds on an open Redis.
+
 **It is not exactly-once.** This protects against a request that is repeated.
 The answer is stored after the handler, not in the transaction of its
 database writes. If the process dies between the two, the key stays locked for
-`lockFor:` (30 seconds by default) and then a repeat runs the handler again.
+`lockFor:` (30 seconds by default, at least 2) and then a repeat runs the
+handler again.
 Where that must never happen, keep the key in a column with a unique index as
 well. A slow handler is no problem: it extends its lock while it runs. Open
 the transaction in the handler, not in a middleware around it: with the
 `database` store the lock would be part of that transaction, unseen by
 others until the commit.
 
-A multipart form is read to compare it, so `request.bodyStream()` is empty
-in such a route; use `request.file(...)`. For a browser app
+**The body.** A request with a key is compared with the first one, so its
+body is read before the handler runs. Any body but a multipart form is held
+in memory whole, up to the body limit of the route: do not raise that limit
+far on such a route, also when its handler reads `request.bodyStream()`. The
+files of a multipart form are read as for `request.file(...)`; use that,
+since `request.bodyStream()` is empty after it.
+
+For a browser app
 on another origin, expose `Retry-After` in your CORS settings
 (`exposedHeaders`), or the client cannot see it and takes the `409` of a
 running request as final; when you list `allowedHeaders`, add

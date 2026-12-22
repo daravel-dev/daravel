@@ -90,7 +90,7 @@ try {
 ```
 
 ## Percobaan ulang yang aman
-<!-- sha256:47a5470b7cda -->
+<!-- sha256:f5e032ab06b0 -->
 
 Ponsel sering kehilangan koneksi, dan sering kali setelah server
 menyelesaikan pekerjaannya. Karena itu operasi tulis ke route dengan
@@ -106,7 +106,11 @@ Request dikirim ulang setelah koneksi terputus, tidak ada jawaban dalam 60
 detik, `502`, `503`, atau `504`, dan `409` dengan `Retry-After` (percobaan
 pertama masih berjalan di server). Jedanya berlipat dua dari setengah detik
 sampai paling lama 30 detik, sebagian acak, dan tidak pernah lebih pendek
-dari `Retry-After`. Setelah percobaan terakhir, error-nya dilempar.
+dari `Retry-After`. Setelah percobaan terakhir, error-nya dilempar. Percobaan
+yang kehabisan waktu dibatalkan sebelum percobaan berikutnya mulai, sehingga
+satu pemanggilan tidak pernah meng-upload dua kali bersamaan. `httpClient:`
+milik Anda sendiri yang tidak bisa membatalkan request tidak mendapat
+percobaan lagi begitu upload-nya sudah mulai.
 
 Operasi tulis ke route tanpa opsi ini tidak pernah dikirim ulang: client tidak
 bisa tahu apakah pekerjaannya sudah dilakukan. `GET` aman diulang, tetapi
@@ -121,12 +125,17 @@ final api = AppClient(
     maxDelay: Duration(seconds: 10),
     timeout: Duration(seconds: 20),
     reads: true, // GET juga
+    maxBytes: 32 * 1024 * 1024, // form berisi file, default 16 MiB
   ),
 );
 ```
 
 `timeout` berlaku untuk satu percobaan utuh, termasuk upload: naikkan untuk
-file besar. `RetryPolicy.none` mematikan percobaan ulang, untuk seluruh client
+file besar. Form berisi file ditampung di memori agar bisa dikirim ulang,
+karena `package:http` hanya memberikan isi sebuah file satu kali. Di atas
+`maxBytes` (16 MiB bila tidak Anda atur) form dibaca langsung dari file-nya
+selama dikirim: satu kali, tanpa percobaan ulang dan tanpa `timeout`.
+`RetryPolicy.none` mematikan percobaan ulang, untuk seluruh client
 atau, sebagai `retry:`, untuk satu pemanggilan.
 
 Saat semua percobaan gagal, pesanannya bisa saja sudah ada. Untuk
