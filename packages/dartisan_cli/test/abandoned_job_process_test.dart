@@ -167,6 +167,25 @@ void main() {
     );
   }
 
+  for (final command in ['schedule:run', 'schedule:work']) {
+    test(
+      '$command releases the overlap lock of its worker before it ends so: '
+      'the next one takes the task',
+      timeout: const Timeout(Duration(minutes: 4)),
+      () async {
+        for (var i = 0; i < 2; i++) {
+          final (exit, output) = await run('locked', [command]);
+          expect(exit, 1, reason: output.join('\n'));
+          expect(
+            output.where((line) => line == 'handling'),
+            hasLength(1),
+            reason: 'run ${i + 1}:\n${output.join('\n')}',
+          );
+        }
+      },
+    );
+  }
+
   for (final (job, command, code) in [
     ('hang', ['queue:work', '--once'], 0),
     ('again', ['queue:work', '--once'], 1),

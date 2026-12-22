@@ -27,14 +27,38 @@ final class CommandRun {
 
   static final Object _scheduledKey = Object();
 
-  /// Runs [body], a command of `schedule:work` or `schedule:run`.
-  static Future<int> scheduled(Future<int> Function() body) =>
-      runZoned(body, zoneValues: {_scheduledKey: true});
+  /// Runs [body], a command of [scheduler] under `schedule:work` or
+  /// `schedule:run`.
+  static Future<int> scheduled(
+    Scheduler scheduler,
+    Future<int> Function() body,
+  ) => runZoned(body, zoneValues: {_scheduledKey: scheduler});
 
-  /// Whether [end] may end this process for a worker its scheduler runs: the
-  /// process was started for that scheduler.
+  static Future<void>? _ending;
+
+  /// Ends the process of the scheduler that runs this command with 1, once
+  /// the overlap locks of its tasks are released, for which it has
+  /// [Scheduler.releaseTimeout].
+  static Future<Never> endScheduler() async {
+    final scheduler = Zone.current[_scheduledKey] as Scheduler;
+    scheduler.stop(drain: Duration.zero);
+    await (_ending ??= scheduler.finish().then((_) {}, onError: (Object _) {}));
+    return end(1);
+  }
+
+  /// Never completes while [endScheduler] ends the process: the scheduler's
+  /// command must not close the application under it, nor end first with a
+  /// code of its own.
+  static Future<void> unlessEnding() async {
+    if (_ending != null) {
+      await Completer<void>().future;
+    }
+  }
+
+  /// Whether [endScheduler] may end this process for a worker its scheduler
+  /// runs: the process was started for that scheduler.
   static bool get isScheduler =>
-      Zone.current[_key] != null && Zone.current[_scheduledKey] == true;
+      Zone.current[_key] != null && Zone.current[_scheduledKey] != null;
 
   /// Whether this command runs in a process that was started for a command,
   /// which ends with it: not in an isolate a program started, such as the

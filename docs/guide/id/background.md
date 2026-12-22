@@ -774,7 +774,7 @@ melempar exception saat boot, dan `dartisan lint` melaporkannya
 (`invalid_timezone`).
 
 ### Task sub-menit
-<!-- sha256:0a3d5e8e0686 -->
+<!-- sha256:7a38267eb903 -->
 
 Seperti di Laravel 10.x ke atas, sebuah task bisa berjalan lebih dari sekali
 per menit: `everySecond()`, `everyTwoSeconds()`, `everyFiveSeconds()`,
@@ -901,8 +901,8 @@ langsung mengakhiri proses `schedule:work` atau `schedule:run` dengan exit
 code 1, termasuk task lainnya, dan scheduler tertanam
 (`serve --embed-scheduler`) hanya mencatat peringatan di log, karena
 percobaan ulangnya bisa berjalan di samping handler pertama. Lock overlap
-(`withoutOverlapping`) milik task yang berakhir dengan cara itu tetap ada
-sampai kedaluwarsa atau dilepas oleh `dartisan schedule:clear-cache`.
+(`withoutOverlapping`) milik task yang berakhir dengan cara itu dilepas
+lebih dulu.
 
 Di test, bekukan jam: dengan `Clock.fake(...)` dan tanpa `clock:` yang
 diberikan ke `Scheduler`, `run()` memajukan waktu beku dari tick ke tick

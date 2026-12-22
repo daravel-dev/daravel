@@ -823,9 +823,9 @@ Run `queue:work` as a process of its own when its jobs can time out: when a
 scheduled one releases a job whose handler still runs, it ends the process of
 `schedule:work` or `schedule:run` at once with exit code 1, other tasks
 included, and the embedded scheduler (`serve --embed-scheduler`) only logs a
-warning, because the retry may then run beside the first handler. An overlap
-lock (`withoutOverlapping`) of a task that ended that way stays until it
-expires or `dartisan schedule:clear-cache` releases it.
+warning, because the retry may then run beside the first handler. The
+overlap locks (`withoutOverlapping`) of the tasks that ended that way are
+released first.
 
 In a test, freeze the clock: with `Clock.fake(...)` and no `clock:` given to
 the `Scheduler`, `run()` travels the frozen time from tick to tick instead of
