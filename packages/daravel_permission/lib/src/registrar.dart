@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 
@@ -11,11 +12,13 @@ typedef Access = ({Set<String> roles, Set<String> permissions});
 /// Keeps every model's roles and permissions in this isolate's memory, so a
 /// check is a set lookup instead of a join per request.
 ///
-/// A version number in a shared cache store invalidates them: the default
-/// store when it spans servers (`database`, `redis`), else the `file` store,
+/// A version in a shared cache store invalidates them: the default store
+/// when it spans servers (`database`, `redis`), else the `file` store,
 /// which every process of the machine reads (a `dartisan permission:*`
-/// command included). Any change made through Daravel bumps it: this
-/// isolate reloads at once, the others within [versionCheck]. Entries also
+/// command included). Any change made through Daravel gives it a value it
+/// never had: this isolate reloads at once, the others within
+/// [versionCheck]. A version that is missing (`cache:clear`, an eviction, a
+/// restart of the store) gets a new value too. Entries also
 /// expire after [PermissionConfig.cacheTtl], which bounds how long a change
 /// made by a Laravel application sharing the tables takes to show.
 final class PermissionRegistrar {
@@ -61,6 +64,53 @@ final class PermissionRegistrar {
   final Map<String, ({int version, DateTime expires, Set<String> names})>
   _allPermissions = {};
 
+  /// The smallest version. A version is random, as a count starts over when
+  /// the store is cleared. It is a number, as a server of an earlier
+  /// release, which adds one for each change, goes on with it during a
+  /// rolling deploy; its sum is a new value as well. Anything smaller is a
+  /// count such a server started from nothing.
+  static const int _firstVersion = 1 << 52;
+
+  static final Random _random = Random.secure();
+
+  /// A version no server had before.
+  static int _newVersion() =>
+      _firstVersion +
+      (_random.nextInt(1 << 26) << 26) +
+      _random.nextInt(1 << 26);
+
+  /// The versions this isolate saw replaced, oldest first, at most
+  /// [_maxReplaced]. One that is read again comes from a store that lost its
+  /// last writes (Redis restarted from a snapshot), and is replaced too.
+  final Set<int> _replaced = {};
+  static const int _maxReplaced = 1000;
+
+  /// Counts the changes this isolate made or was told of.
+  int _changes = 0;
+
+  /// The last of them that the shared store was not told of, as it could
+  /// not be reached; 0 for none. Until it is, [_version] writes a new
+  /// version instead of reading the one there.
+  int _unannounced = 0;
+
+  /// Takes [version] for the current one, and drops what is cached under
+  /// another.
+  void _know(int version) {
+    final known = _knownVersion;
+    if (known == version) {
+      return;
+    }
+    _local.clear();
+    _allPermissions.clear();
+    if (known != null) {
+      _replaced.add(known);
+      if (_replaced.length > _maxReplaced) {
+        _replaced.remove(_replaced.first);
+      }
+    }
+    _knownVersion = version;
+  }
+
   Future<int> _version() async {
     // Wall clock: a polling interval, not domain time.
     final now = DateTime.now();
@@ -69,25 +119,118 @@ final class PermissionRegistrar {
       return known;
     }
     _checkedAt = now;
-    return _knownVersion = await _shared().get<int>(_versionKey) ?? 0;
+    final change = _changes;
+    final version = await _sharedVersion();
+    // A change made meanwhile has set a later one.
+    if (change == _changes) {
+      _know(version);
+    }
+    return _knownVersion!;
+  }
+
+  /// The version in the shared store, or a new one, written there, when it
+  /// has none (the first of several servers to add one sets it for all),
+  /// when what it has may have been used before, and when it was not told of
+  /// a change yet.
+  ///
+  /// When the store does not answer, a new one as well: what is cached
+  /// cannot be told from what another server has changed meanwhile, so it is
+  /// read again. The next read of the version tries the store again.
+  Future<int> _sharedVersion() async {
+    final store = _shared();
+    final change = _changes;
+    final fresh = _newVersion();
+    try {
+      if (_unannounced == 0) {
+        var found = await store.get<int>(_versionKey);
+        if (found == null) {
+          if (await store.add(_versionKey, fresh)) {
+            return fresh;
+          }
+          found = await store.get<int>(_versionKey);
+        }
+        if (found != null && _usable(found)) {
+          return found;
+        }
+      }
+      await _write(store, fresh, change);
+    } on Object {
+      // Down. The Redis store reads as one without the key then, and fails
+      // the write. That write may still arrive, after one of another server
+      // that it then replaces, so its version is not the one to know.
+      return _newVersion();
+    }
+    return fresh;
+  }
+
+  bool _usable(int version) =>
+      version >= _firstVersion && !_replaced.contains(version);
+
+  /// Writes [version], which tells the other servers of every change up to
+  /// [change].
+  Future<void> _write(CacheRepository store, int version, int change) async {
+    await store.forever(_versionKey, version);
+    if (_unannounced <= change) {
+      _unannounced = 0;
+    }
+  }
+
+  /// Whether a transaction is open on the default connection: a change
+  /// is not committed yet.
+  static bool _inTransaction() {
+    try {
+      return DB.inTransaction;
+    } on Object {
+      return false;
+    }
   }
 
   /// Forgets every cached role and permission, on every isolate: this one
   /// at once, the others as soon as the coordinator relays the
   /// invalidation ([listen]), and in any case within [versionCheck].
+  ///
+  /// When the shared store cannot be reached, its error is thrown: the other
+  /// servers do not know of the change yet. This server's isolates do, and
+  /// the first of them to check a role or permission once the store is back
+  /// tells the others.
+  ///
+  /// Inside a transaction, this isolate's cache is dropped at once, and the
+  /// others are told once it commits: told before, they would read what is
+  /// committed then, without the change, and keep it. A rollback tells
+  /// nobody.
   Future<void> forgetCachedPermissions() async {
-    _local.clear();
-    _allPermissions.clear();
-    _knownVersion = await _shared().increment(_versionKey);
+    if (_inTransaction()) {
+      _local.clear();
+      _allPermissions.clear();
+      await DB.manager.afterCommit(_forget);
+      return;
+    }
+    await _forget();
+  }
+
+  Future<void> _forget() async {
+    final change = _unannounced = ++_changes;
+    final version = _newVersion();
+    _know(version);
     _checkedAt = DateTime.now();
-    final broadcaster = _broadcaster;
-    if (broadcaster != null) {
-      try {
-        await broadcaster.publish(invalidationChannel, '$_knownVersion');
-      } on Object {
-        // The version in the shared store still reaches every isolate
-        // within versionCheck.
-      }
+    var written = false;
+    try {
+      await _write(_shared(), version, change);
+      written = true;
+    } finally {
+      await _publish(written ? version : null);
+    }
+  }
+
+  /// Tells the other isolates of this server of a change: its [version], or
+  /// null when it is not in the shared store, which each of them then
+  /// writes too.
+  Future<void> _publish(int? version) async {
+    try {
+      await _broadcaster?.publish(invalidationChannel, '${version ?? ''}');
+    } on Object {
+      // The version in the shared store still reaches every isolate
+      // within versionCheck.
     }
   }
 
@@ -105,11 +248,17 @@ final class PermissionRegistrar {
     _broadcaster = broadcaster;
     final subscription = await broadcaster.subscribe(invalidationChannel);
     _subscription = subscription;
-    subscription.messages.listen((version) {
-      _local.clear();
-      _allPermissions.clear();
-      // Re-read the shared version on the next check, whatever the poll.
-      _knownVersion = int.tryParse(version) ?? _knownVersion;
+    subscription.messages.listen((message) {
+      final version = int.tryParse(message);
+      if (version != null &&
+          (version == _knownVersion || _replaced.contains(version))) {
+        return; // its own, or one this isolate has read already
+      }
+      _changes++;
+      if (version == null) {
+        _unannounced = _changes;
+      }
+      _know(version ?? _newVersion());
       _checkedAt = DateTime.now();
     });
   }
@@ -319,6 +468,11 @@ final class PermissionRegistrar {
   /// [type] / [id] for [guard].
   Future<Access> accessOf(String type, Object id, String guard) async {
     startGuardCheck(guard);
+    if (_inTransaction()) {
+      // What the transaction wrote, and may still roll back, is neither
+      // cached nor read from the cache.
+      return _load(type, id, guard);
+    }
     final key = '$type#$id#$guard';
     final version = await _version();
     final now = Clock.now();
@@ -358,6 +512,16 @@ final class PermissionRegistrar {
   /// one the model lacks).
   Future<Set<String>> permissionNames(String guard) async {
     startGuardCheck(guard);
+    Future<Set<String>> load() async => {
+      for (final row
+          in await DB.table('permissions').where('guard_name', guard).select([
+            'name',
+          ]).get())
+        '${row['name']}',
+    };
+    if (_inTransaction()) {
+      return load();
+    }
     final version = await _version();
     final now = Clock.now();
     final cached = _allPermissions[guard];
@@ -366,13 +530,7 @@ final class PermissionRegistrar {
         cached.expires.isAfter(now)) {
       return cached.names;
     }
-    final names = {
-      for (final row
-          in await DB.table('permissions').where('guard_name', guard).select([
-            'name',
-          ]).get())
-        '${row['name']}',
-    };
+    final names = await load();
     _allPermissions[guard] = (
       version: version,
       expires: now.add(config.cacheTtl),
