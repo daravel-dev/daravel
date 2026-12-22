@@ -1450,15 +1450,17 @@ yang tidak bisa dilakukan PHP, jadi tiga aturan menjaganya tetap aman:
   dan tidak mengirim job apa pun, karena pekerjaan bersarangnya belum punya
   hasil akhir.
 - Callback milik transaksi bersarang (`DB.afterRollback`, dan `afterCommit`
-  dalam test dengan `refreshDatabase`) berjalan lebih dulu: query dan
-  transaksi bersarang berikutnya dari body di sekitarnya menunggu sampai
-  callback itu selesai. Karena itu, di dalam callback, atau di dalam
-  transaksi yang dimulainya, jangan menunggu pekerjaan body tersebut (query,
-  `Cache.remember` yang sudah dimulainya, transaksi bersarang, atau server
-  yang dijalankan test dan membaca database): keduanya akan saling menunggu,
-  sampai `timeout:` transaksi atau selamanya. `await` transaksi yang dimulai
-  callback, dan kerjakan apa yang membutuhkan body itu setelah
-  `DB.transaction` bersarang selesai.
+  dalam test dengan `refreshDatabase`) berjalan sebelum transaksi bersarang
+  berikutnya di level yang sama dimulai. Karena itu, di dalam callback
+  jangan menunggu transaksi berikutnya itu, atau query yang dipanggil
+  setelahnya: keduanya akan saling menunggu, sampai `timeout:` transaksi di
+  sekitarnya atau selamanya. Kerjakan hal seperti itu setelah keduanya
+  selesai. Query lain di level itu tidak menunggu callback, hanya transaksi
+  yang sedang dibuka callback itu. `await` transaksi yang dimulai di dalam
+  callback, dan jangan menunggu pekerjaan transaksi di sekitarnya dari dalam
+  transaksi itu: bila sepuluh detik tidak menjalankan query sementara
+  pekerjaan di luar callback menunggunya, transaksi itu di-rollback dengan
+  `StateError`.
 
 Transaksi menahan koneksinya sampai selesai, sehingga body yang menunggu
 panggilan eksternal yang lambat bisa menghabiskan pool.
