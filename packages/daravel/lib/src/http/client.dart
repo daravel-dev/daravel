@@ -356,7 +356,9 @@ final class HttpClientFactory {
         );
         rethrow;
       }
-      outgoing.followRedirects = followRedirects;
+      if (!followRedirects) {
+        outgoing.followRedirects = false;
+      }
       for (final MapEntry(:key, :value) in request.headers.entries) {
         for (final item in value) {
           outgoing.headers.add(key, item);
