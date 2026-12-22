@@ -7,8 +7,10 @@ import '../auth/auth_manager.dart';
 import '../auth/contracts.dart';
 import '../cache/cache.dart';
 import '../foundation/container.dart';
+import '../foundation/lock_extensions.dart';
 import '../http/headers.dart';
 import '../http/http_exceptions.dart';
+import '../http/kernel.dart';
 import '../http/middleware.dart';
 import '../http/multipart.dart';
 import '../http/request.dart';
@@ -44,7 +46,8 @@ final class IdempotentMiddleware implements Middleware {
   final Duration ttl;
 
   /// How long the key stays locked after the process that ran the handler
-  /// died. A running handler extends its lock, however long it takes.
+  /// died. A running handler extends its lock, for 30 times this at most, or
+  /// for the timeout of its request when that is longer.
   final Duration lockFor;
 
   /// The cache store of the locks and the answers; the default one
@@ -153,10 +156,15 @@ final class IdempotentMiddleware implements Middleware {
     var release = true;
     var running = false;
     // From here on: the read below may take longer than the lock lasts.
-    final heartbeat = _keepAlive(lock, () {
+    final timeout =
+        request.route?.timeoutDuration ??
+        container.tryMake<HttpKernel>()?.defaultTimeout ??
+        Duration.zero;
+    final longest = timeout > lockFor * 30 ? timeout : lockFor * 30;
+    final heartbeat = _keepAlive(lock, longest, (why) {
       if (running) {
         logger?.warning(
-          'Idempotency: the lock of a running request expired; a repeat '
+          'Idempotency: the lock of a running request expired$why; a repeat '
           'of it can run beside it.',
         );
       }
@@ -309,20 +317,36 @@ final class IdempotentMiddleware implements Middleware {
   /// How often a held lock is extended: three times per [lockFor].
   Duration get _beat => lockFor ~/ 3;
 
-  /// Extends [lock] at each [_beat] until it is cancelled. An error is tried
-  /// again at the next one; a lock that is gone (the isolate stood still for
-  /// longer than [lockFor]) cannot be taken back, and [onLost] is told.
-  Timer _keepAlive(Lock lock, void Function() onLost) =>
-      Timer.periodic(_beat, (timer) async {
-        try {
-          if (!await lock.refresh() && timer.isActive) {
-            timer.cancel();
-            onLost();
-          }
-        } on Object {
-          // The next beat.
+  /// Extends [lock] at each [_beat] until it is cancelled, for [longest] at
+  /// most: a handler that never ends must not keep its key for ever. An
+  /// error is tried again at the next one; a lock that is gone (the isolate
+  /// stood still for longer than [lockFor]) cannot be taken back, and
+  /// [onLost] is told why.
+  Timer _keepAlive(
+    Lock lock,
+    Duration longest,
+    void Function(String why) onLost,
+  ) {
+    final held = Stopwatch()..start();
+    return LockExtensions.periodic(_beat, (timer) async {
+      if (held.elapsed >= longest) {
+        timer.cancel();
+        onLost(
+          ', since its handler has run for longer than '
+          '${longest.inSeconds} s',
+        );
+        return;
+      }
+      try {
+        if (!await lock.refresh() && timer.isActive) {
+          timer.cancel();
+          onLost('');
         }
-      });
+      } on Object {
+        // The next beat.
+      }
+    });
+  }
 
   /// Whether [response] ends the matter. A refusal (4xx, also the redirect
   /// of a validation error) or a failure is not kept: nothing was done, and

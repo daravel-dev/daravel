@@ -481,8 +481,9 @@ const Map<String, (int, String)> _knownLongLived = {
   'foundation/embedded_workers.dart': (4, 'embedded workers, at boot'),
   'foundation/lock_extensions.dart': (
     1,
-    'extends the lock of one computation of the cache, in the zone that runs '
-        'it; cancelled when it ends or the application shuts down',
+    'extends the lock of one computation of the cache or one idempotent '
+        'request, in the zone that runs it; cancelled when it ends or the '
+        'application shuts down',
   ),
   'http/buffered_web_socket.dart': (
     3,
@@ -553,10 +554,6 @@ const Map<String, (int, String)> _knownLongLived = {
   'server/supervisor.dart': (
     8,
     'the isolate supervisor; a worker\'s session reports until it drains',
-  ),
-  'support/idempotent_middleware.dart': (
-    1,
-    'extends the lock of a running request; cancelled when its handler ends',
   ),
   'support/facades.dart': (1, 'DB.listen, a call'),
   'validation/dns.dart': (

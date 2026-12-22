@@ -10,7 +10,7 @@ import 'package:daravel/src/server/memory_watch.dart';
 ///     held_server <port> [memory|hook|stuck|supervised|processes]...
 ///
 /// `GET /flexible` keeps a value that is stale after 50 ms; its second
-/// computation never ends. `GET /remember` never ends.
+/// computation never ends. `GET /remember` and `POST /idempotent` never end.
 /// `GET /timer` leaves a periodic timer running. With `hook`, a
 /// `withShutdown` hook never ends, with `stuck` one never even returns; with
 /// `supervised`, two isolates serve and a hook of the supervisor leaves a
@@ -66,6 +66,9 @@ Future<void> main(List<String> arguments) async {
         .withRouting(
           apiPrefix: '',
           api: (router) {
+            router
+                .post('/idempotent', (_) => Completer<Response>().future)
+                .idempotent();
             router
               ..get('/flexible', (_) async {
                 final value = await Cache.flexible(

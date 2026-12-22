@@ -66,7 +66,13 @@ void main() {
     }
     final client = HttpClient();
     for (final path in requests) {
-      final request = await client.get('127.0.0.1', port, path);
+      final request = await client.open(
+        path == '/idempotent' ? 'POST' : 'GET',
+        '127.0.0.1',
+        port,
+        path,
+      );
+      request.headers.set('idempotency-key', 'key-1');
       await (await request.close()).drain<void>();
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
@@ -94,6 +100,12 @@ void main() {
 
   test('a computation of Cache.remember that never ends', () async {
     final (code, output) = await stopped(['/remember']);
+    expect(code, 0);
+    expect(output, isNot(contains(held)), reason: 'its timer was cancelled');
+  });
+
+  test('an idempotent request whose handler never ends', () async {
+    final (code, output) = await stopped(['/idempotent']);
     expect(code, 0);
     expect(output, isNot(contains(held)), reason: 'its timer was cancelled');
   });
