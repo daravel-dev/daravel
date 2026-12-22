@@ -1241,38 +1241,53 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
         // from a column; typed, it goes out as a bytea everywhere. A plain
         // List<int> stays an array, for int[] columns and `= ANY(?)`.
         Uint8List() => pg.TypedValue(pg.Type.byteArray, value),
-        List<Object?>() when _mixesDates(value) => [
-          for (final item in value)
-            item is DateTime ? timestampText(item) : item,
-        ],
+        List<Object?>() => _utcDates(value) ?? value,
         _ => value,
       },
   ];
 
-  /// Whether [list] holds dates and nothing but dates and nulls, yet not only
-  /// plain [DateTime]s: `[date, 'infinity']`, as an array column is
-  /// read, or the [DatabaseDateTime]s of rows. `package:postgres` takes only
-  /// a list of one class for an array of dates.
-  static bool _mixesDates(List<Object?> list) {
+  /// A list of dates as an array of what each would be alone, in UTC; null
+  /// when [list] is another one, or goes out like that by itself.
+  ///
+  /// `package:postgres` writes a local [DateTime] in a list with its wall
+  /// clock and offset, and a `timestamp` or `date` ignores the offset. It
+  /// refuses a list of another class, such as the [DatabaseDateTime]s of rows,
+  /// and one of several, such as `[date, 'infinity']` read from an array.
+  static List<Object?>? _utcDates(List<Object?> list) {
     if (list is List<String?> || list is List<num?>) {
-      return false;
+      return null;
     }
     var dates = false;
-    var others = false;
+    var plain = true;
+    var texts = false;
     for (final item in list) {
       switch (item) {
         case null:
           break;
         case DateTime():
           dates = true;
-          others |= item is DatabaseDateTime;
+          plain &= item.isUtc && item.runtimeType == DateTime;
         case final String text when isOutsideDateTime(text):
-          others = true;
+          texts = true;
         default:
-          return false;
+          return null;
       }
     }
-    return dates && others;
+    if (!dates || plain && !texts) {
+      return null;
+    }
+    return [
+      for (final item in list)
+        if (item is! DateTime)
+          item
+        else if (texts)
+          timestampText(item)
+        else
+          DateTime.fromMicrosecondsSinceEpoch(
+            item.microsecondsSinceEpoch,
+            isUtc: true,
+          ),
+    ];
   }
 
   @override
