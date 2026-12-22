@@ -1386,8 +1386,7 @@ Future<void> main() async {
     });
 
     test('names the stores that serveWith refuses, store by store', () async {
-      // doctor keeps its own list (Application's is private): the two
-      // must agree on every setting and store.
+      // The two must agree on every setting and store.
       for (final setting in shared.keys) {
         for (final store in [
           'memory',
@@ -1437,6 +1436,229 @@ Future<void> main() async {
             expect(refused, contains('between them: $setting=$named.'));
           }
         }
+      }
+    });
+  });
+
+  group('what serve refuses, by the rule of the server:', () {
+    const shared = {
+      'CACHE_STORE': 'database',
+      'CACHE_LIMITER': 'database',
+      'QUEUE_UNIQUE_LOCK_STORE': 'database',
+    };
+    final names = RegExp(r'between them: (.*?)\. Point them');
+    final own = <String, CacheStore Function(Container c)>{
+      'shared': (c) => DatabaseStore(c.make<DatabaseManager>()),
+      'of each isolate': (_) => MemoryStore(),
+    };
+
+    AppFactory app(
+      Map<String, String> env, {
+      Map<String, CacheStore Function(Container c)> stores = const {},
+      String? idempotent,
+    }) => () {
+      var builder = Application.configure(basePath: root.path).withEnv({
+        'APP_ENV': 'local',
+        'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+        'APP_PORT': '0',
+        'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+        ...env,
+      });
+      for (final MapEntry(key: name, value: make) in stores.entries) {
+        builder = builder.withCacheStore(name, make);
+      }
+      return builder
+          .withRouting(
+            api: (r) {
+              final route = r.post('/orders', (_) => Response.noContent());
+              if (idempotent != null) {
+                route.idempotent(store: idempotent);
+              }
+            },
+          )
+          .create();
+    };
+
+    /// What `serveWith` throws for the application, which it never serves:
+    /// two isolates over an in-memory database are refused after the stores.
+    Future<String> served(
+      Map<String, String> env, {
+      Map<String, CacheStore Function(Container c)> stores = const {},
+      String? idempotent,
+    }) async {
+      try {
+        await Application.serveWith(
+          app(
+            {...env, 'DB_DATABASE': ':memory:', 'LOG_CHANNEL': 'null'},
+            stores: stores,
+            idempotent: idempotent,
+          ),
+          host: '127.0.0.1',
+          port: 0,
+          isolates: 2,
+        );
+      } on ConfigException catch (error) {
+        return error.message;
+      } finally {
+        Container.setRoot(null);
+      }
+      fail('serveWith was to refuse the in-memory database');
+    }
+
+    test('the stores of APP_PROCESSES and APP_CLUSTERED', () async {
+      final seen = <String>{};
+      final wrong = <String>[];
+      for (final (mode, title) in [
+        ({'APP_PROCESSES': '2'}, 'APP_PROCESSES=2 with per-process state: '),
+        (
+          {'APP_CLUSTERED': 'true'},
+          'APP_CLUSTERED=true with state other instances would not see: ',
+        ),
+      ]) {
+        for (final name in ['memory', 'array', 'process', 'file']) {
+          for (final MapEntry(key: kind, value: make) in {
+            'built in': null,
+            ...own,
+          }.entries) {
+            for (final setting in [...shared.keys, 'idempotent']) {
+              final env = {
+                ...mode,
+                ...shared,
+                if (setting != 'idempotent') setting: name,
+              };
+              final stores = {name: ?make};
+              final idempotent = setting == 'idempotent' ? name : null;
+              final refused = names.firstMatch(
+                await served(env, stores: stores, idempotent: idempotent),
+              )?[1];
+              final checks = await inProject(
+                () => DoctorCommand(
+                  app(env, stores: stores, idempotent: idempotent),
+                ).diagnose(),
+              );
+              final said = [
+                for (final c in checks)
+                  if (c.status == CheckStatus.error &&
+                      c.title.startsWith(title))
+                    c.title.substring(title.length),
+              ].join();
+              if (said != (refused ?? '')) {
+                wrong.add(
+                  '${mode.keys.single} $setting=$name, $kind: '
+                  'serve [$refused], doctor [$said]',
+                );
+              }
+              seen.add('$kind: ${refused != null}');
+            }
+          }
+        }
+      }
+      expect(wrong, isEmpty);
+      expect(
+        seen,
+        containsAll(['built in: true', 'built in: false', 'shared: false']),
+      );
+    });
+
+    test('a store of your own called file that each isolate keeps is noted, '
+        'as serve warns', () async {
+      Future<List<String>> noted(
+        CacheStore Function(Container c)? make, [
+        Map<String, String> env = const {},
+      ]) async => notices(
+        await inProject(
+          () => DoctorCommand(
+            app(
+              {'APP_PROCESSES': '2', ...shared, 'CACHE_STORE': 'file', ...env},
+              stores: {'file': ?make},
+            ),
+          ).diagnose(production: true),
+        ),
+      ).where((title) => title.startsWith('APP_PROCESSES=2')).toList();
+
+      expect(await noted(own['of each isolate']), [
+        'APP_PROCESSES=2 with a cache store of your own called file',
+      ]);
+      expect(await noted(own['shared']), isEmpty);
+      expect(await noted(null), isEmpty);
+      expect(
+        await noted(own['of each isolate'], {
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+        }),
+        isEmpty,
+      );
+      expect(
+        await noted(own['of each isolate'], {'CACHE_LIMITER': 'process'}),
+        isEmpty,
+        reason: 'serve refuses, and does not come to the warning',
+      );
+    });
+
+    test('an in-memory SQLite database with an embedded worker', () async {
+      const title = 'In-memory SQLite cannot be shared across isolates';
+      for (final (env, refused) in [
+        (const <String, String>{}, false),
+        (const {'SERVER_EMBED_QUEUE': 'true'}, true),
+        (const {'SERVER_EMBED_SCHEDULER': 'true'}, true),
+      ]) {
+        final checks = await diagnose({
+          'APP_ISOLATES': '1',
+          'DB_DATABASE': ':memory:',
+          ...env,
+        });
+        expect(
+          titled(checks, CheckStatus.error).contains(title),
+          refused,
+          reason: '$env',
+        );
+      }
+    });
+
+    test('an embedded worker nothing registered', () async {
+      final checks = await diagnose({'SERVER_EMBED_WORKERS': 'nobody'});
+      final check = checks.singleWhere(
+        (c) => c.title == 'The embedded workers are refused',
+      );
+      expect(check.status, CheckStatus.error);
+      expect(check.detail, contains('Unknown embedded worker [nobody]'));
+    });
+
+    test('a shared store of your own called memory keeps what a JWT guard '
+        'and an idempotent route need', () async {
+      for (final MapEntry(key: kind, value: make) in own.entries) {
+        final checks = await inProject(
+          () => DoctorCommand(
+            () => Application.configure(basePath: root.path)
+                .withEnv({
+                  'APP_ENV': 'production',
+                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_PORT': '0',
+                  'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+                  'CACHE_STORE': 'memory',
+                })
+                .withCacheStore('memory', make)
+                .withAuth(
+                  (auth) => auth.jwt<DoctorUser>(
+                    'jwt',
+                    ModelUserProvider<DoctorUser>(DoctorUser.definition),
+                  ),
+                )
+                .withRouting(
+                  api: (r) => r
+                      .post('/orders', (_) => Response.noContent())
+                      .idempotent(),
+                )
+                .create(),
+          ).diagnose(),
+        );
+        expect(
+          titled(
+            checks,
+            CheckStatus.warning,
+          ).where((title) => title.contains('memory cache store')),
+          hasLength(kind == 'shared' ? 0 : 2),
+          reason: kind,
+        );
       }
     });
   });

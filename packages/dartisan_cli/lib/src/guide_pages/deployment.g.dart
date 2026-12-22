@@ -561,7 +561,7 @@ warning, since a swap can start one with another `.env`; otherwise before
 the embedded queue and scheduler start.
 `queue:work`, `schedule:run` and the other commands do not run it, so give
 them the environment of the replicas. `dartisan doctor` reports what
-`APP_CLUSTERED=true` refuses as an error; it leaves out the warning, which
+`APP_CLUSTERED=true` or `APP_PROCESSES` refuses as an error; it leaves out the warning, which
 would fail `doctor --production`. Laravel has no such check (its default
 `CACHE_STORE` is `database`): it is a Daravel addition.
 
