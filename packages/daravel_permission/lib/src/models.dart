@@ -81,6 +81,18 @@ final class Role extends Model {
     } on UniqueConstraintViolationException {
       // Made by another request since the check above, which the unique
       // indexes of the names stop (a partial or generated one for global roles, made by the migrations).
+      // Any other index can refuse the row too (the primary key, with a
+      // PostgreSQL sequence left behind by an import): not a taken name.
+      final blind = await _seesOnlySnapshot();
+      final made = await _find(
+        name,
+        guardName,
+        owner: _Owner(owner),
+        locked: !blind,
+      );
+      if (made == null && !blind) {
+        rethrow;
+      }
       throw RoleAlreadyExists(name, guardName);
     }
     await registrar.forgetCachedPermissions();
@@ -91,9 +103,26 @@ final class Role extends Model {
   /// null): with `PERMISSION_TEAMS` on, the team's own role first, then a
   /// global one, so that a lookup never depends on the order the database
   /// returns rows in. A null team sees the global roles only.
-  static Future<Role?> _find(String name, String guard, {_Owner? owner}) async {
-    ModelQuery<Role> named() =>
-        query().where('name', name).where('guard_name', guard);
+  ///
+  /// With [locked], also a role committed since the transaction began: on
+  /// MySQL and MariaDB a plain read keeps to the transaction's first one
+  /// (`REPEATABLE READ`), and a locking read does not. The lock is a shared
+  /// one, which the refused insert holds already.
+  static Future<Role?> _find(
+    String name,
+    String guard, {
+    _Owner? owner,
+    bool locked = false,
+  }) async {
+    ModelQuery<Role> named() {
+      final named = query().where('name', name).where('guard_name', guard);
+      // Not on PostgreSQL: it reads what is committed anyway, and a lock
+      // there wants a right to update the table.
+      return locked && DB.manager.dialectOf() != SqlDialect.postgres
+          ? named.sharedLock()
+          : named;
+    }
+
     final registrar = _registrar();
     if (registrar == null || !registrar.teams) {
       return named().first();
@@ -107,6 +136,25 @@ final class Role extends Model {
       }
     }
     return named().whereNull(key).orderBy('id').first();
+  }
+
+  /// Whether no read of the current transaction may look past its snapshot:
+  /// with `innodb_snapshot_isolation` (on by default since MariaDB 11.6) a
+  /// locking read of a newer row fails with error 1020 and the server rolls
+  /// the whole transaction back, the application's writes included.
+  static Future<bool> _seesOnlySnapshot() async {
+    if (!DB.manager.inTransaction) {
+      return false;
+    }
+    switch (DB.manager.dialectOf()) {
+      case SqlDialect.mysql || SqlDialect.mariadb:
+        final rows = await DB.select(
+          "SHOW VARIABLES LIKE 'innodb_snapshot_isolation'",
+        );
+        return rows.any((row) => row.values.contains('ON'));
+      default:
+        return false;
+    }
   }
 
   /// The registrar, when there is one: a lookup with a guard needs none
@@ -184,7 +232,12 @@ final class Role extends Model {
       );
     } on RoleAlreadyExists {
       // Another request made it since the read above: that one.
-      final made = await _find(name, guardName, owner: _Owner(team));
+      final made = await _find(
+        name,
+        guardName,
+        owner: _Owner(team),
+        locked: !await _seesOnlySnapshot(),
+      );
       if (made != null) {
         return made;
       }

@@ -259,7 +259,10 @@ reaches a query. Map each tenant to an integer key (its row id) for now.
   be taken by another global role; a team may keep a role of its own by
   that name. The tables hold to it when two requests create the role at
   once: the second `Role.create` throws `RoleAlreadyExists`, and
-  `findOrCreate` returns the role the other made.
+  `findOrCreate` returns the role the other made. The one exception is a
+  transaction on MariaDB 11.6 or later (`innodb_snapshot_isolation`),
+  which cannot read a role committed after it began: `findOrCreate` throws
+  `RoleAlreadyExists` there, so call it before the transaction.
 - When the team has a role of its own by the name of a global one,
   `findByName`, `findOrCreate` and a name given to `assignRole` take the
   team's; other teams get the global one. Spatie takes whichever of the
