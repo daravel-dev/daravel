@@ -327,7 +327,9 @@ final class NewCommand extends Command<int> {
       ..addFlag(
         'mcp',
         negatable: false,
-        help: 'Also write .mcp.json and AGENTS.md for AI coding agents.',
+        help:
+            'Also register the MCP server for AI coding agents (.mcp.json); '
+            'AGENTS.md is always written.',
       )
       ..addFlag(
         'force',
@@ -434,8 +436,10 @@ or create the project with the published CLI
     }
     if (r['mcp'] as bool) {
       installMcp(directory);
+    } else {
+      writeAgentGuidelines(directory);
     }
-    stdout.writeln('Created ${files.length} files in ${r.rest.first}.');
+    stdout.writeln('Created ${files.length + 1} files in ${r.rest.first}.');
     if (!(r['no-pub'] as bool)) {
       final pub = await Process.run(dartExecutable(), const [
         'pub',
@@ -507,6 +511,12 @@ daravel_lints:
     string_validation_rule: true
     string_column_name: true
     prefer_sql_identifier: true
+
+# The same rules in the editor, as you type, come from a plugin:
+# https://pub.dev/packages/daravel_lints_plugin. It is not on by default:
+# `dart analyze` takes several seconds more with it, reports nothing when
+# the plugin cannot be downloaded, and takes its version apart from
+# pubspec.lock. `dartisan check` runs the rules without it.
 ''';
 
 const String _gitignore = r'''

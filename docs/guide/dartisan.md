@@ -314,6 +314,10 @@ dart run bin/dartisan.dart mcp:install --guidelines=CLAUDE.md   # guidelines els
 dartisan new blog --mcp                                         # the same, for a new project
 ```
 
+`dartisan new` writes `AGENTS.md` without `--mcp` too, with the same
+conventions and the address of the guide's MCP server; `mcp:install` adds
+the project's own server later and refreshes that section.
+
 It adds a `daravel` server to `.mcp.json` (other servers are kept; `--force`
 replaces an existing `daravel` entry) and writes the Daravel conventions
 between `<!-- daravel:guidelines -->` markers in `AGENTS.md`. Running it

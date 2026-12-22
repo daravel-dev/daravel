@@ -252,7 +252,7 @@ meng-import model dengan `import '{{ modelImport }}';`; stub dengan
 milik sebuah modul.
 
 ## Agen AI coding (MCP)
-<!-- sha256:a475cc27233f -->
+<!-- sha256:f7a67ea2bfe3 -->
 
 `dartisan mcp:serve` adalah server [Model Context
 Protocol](https://modelcontextprotocol.io) lewat stdio, padanan Laravel
@@ -334,6 +334,10 @@ dart run bin/dartisan.dart mcp:install                          # .mcp.json + AG
 dart run bin/dartisan.dart mcp:install --guidelines=CLAUDE.md   # pedoman di file lain
 dartisan new blog --mcp                                         # sama, untuk proyek baru
 ```
+
+`dartisan new` juga menulis `AGENTS.md` tanpa `--mcp`, dengan konvensi yang
+sama dan alamat server MCP panduan ini; `mcp:install` kelak menambahkan
+server milik proyek itu sendiri dan memperbarui bagian tersebut.
 
 Command ini menambahkan server `daravel` ke `.mcp.json` (server lain
 dipertahankan; `--force` mengganti entri `daravel` yang sudah ada) dan

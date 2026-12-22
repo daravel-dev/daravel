@@ -83,7 +83,7 @@ export 'src/route_explain.dart' show RouteExplainCommand;
 export 'src/schema_diff.dart';
 export 'src/stress.dart';
 export 'src/e2e.dart';
-export 'src/mcp_server.dart';
+export 'src/mcp_server.dart' hide writeAgentGuidelines;
 export 'src/guide_pages.g.dart' show guidePages;
 export 'src/redis_install.dart';
 export 'src/shutdown_scope.dart';

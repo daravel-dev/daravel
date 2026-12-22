@@ -84,6 +84,7 @@ Tata letaknya mengikuti Laravel 12:
 | `lib/app/models`, `jobs`, `events`, `listeners`, `policies` | domain |
 | `database/migrations`, `seeders`, `factories` | skema dan data |
 | `test/feature`, `test/unit`, `test/conformance` | test |
+| `AGENTS.md` | Konvensi Daravel untuk coding agent AI ([dartisan](dartisan.md#agen-ai-coding-mcp)) |
 
 Daravel tidak memakai reflection maupun code generation saat build. Apa yang
 ditemukan Laravel secara otomatis dicantumkan secara eksplisit di

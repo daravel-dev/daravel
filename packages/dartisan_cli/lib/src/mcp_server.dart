@@ -1662,24 +1662,63 @@ const String _guidelinesStart = '<!-- daravel:guidelines -->';
 const String _guidelinesEnd = '<!-- /daravel:guidelines -->';
 
 /// The Daravel section of the agent guidelines (`AGENTS.md`); [server] is
-/// how the MCP server is started.
-String agentGuidelines({String server = 'dart $mcpLauncherPath'}) {
+/// how the project's MCP server is started, null when it has none.
+String agentGuidelines({String? server = 'dart $mcpLauncherPath'}) {
   final conventions = daravelConventions
       .replaceFirst(RegExp(r'^# .*\n\n'), '')
       .replaceAll(RegExp(r'^## ', multiLine: true), '### ');
+  final tools = server == null
+      ? '''
+for Dart. Its guide is an MCP server, `https://mcp.daravel.dev/mcp`, and
+Markdown, listed in https://daravel.dev/llms.txt. `dartisan mcp:install`
+adds a server that also knows this project's routes, schema and models.'''
+      : '''
+for Dart. The `daravel` MCP server (`$server`)
+answers with the application as it is: call `conventions` first, `routes`,
+`models` and `schema` before changing code, `docs_search` for framework
+APIs, and `db_query`, `read_logs` and `last_error` while debugging.''';
   return '''
 $_guidelinesStart
 ## Daravel
 
 This project uses Daravel $daravelVersion, a Laravel-style backend framework
-for Dart. The `daravel` MCP server (`$server`)
-answers with the application as it is: call `conventions` first, `routes`,
-`models` and `schema` before changing code, `docs_search` for framework
-APIs, and `db_query`, `read_logs` and `last_error` while debugging.
+$tools
 
 $conventions$_guidelinesEnd
 ''';
 }
+
+/// Writes [section] ([agentGuidelines]) into [file]: in place of the
+/// Daravel section when it has one, else at its end. Whether the file
+/// changed.
+bool _writeGuidelines(File file, String section) {
+  final current = file.existsSync() ? file.readAsStringSync() : null;
+  final String next;
+  if (current == null) {
+    next = '# Agent guidelines\n\n$section';
+  } else {
+    final start = current.indexOf(_guidelinesStart);
+    final end = current.indexOf(_guidelinesEnd);
+    next = start != -1 && end > start
+        ? current.substring(0, start) +
+              section.trimRight() +
+              current.substring(end + _guidelinesEnd.length)
+        : '${current.trimRight()}\n\n$section';
+  }
+  if (next == current) {
+    return false;
+  }
+  file.writeAsStringSync(next);
+  return true;
+}
+
+/// Writes the Daravel section of [root]`/AGENTS.md` for a project without
+/// an MCP server (`dartisan new`); [installMcp] refreshes it with one.
+@internal
+void writeAgentGuidelines(String root) => _writeGuidelines(
+  File(p.join(root, 'AGENTS.md')),
+  agentGuidelines(server: null),
+);
 
 /// Registers the `daravel` MCP server in [root]`/.mcp.json` (other servers
 /// are kept) and writes the Daravel section of [root]`/`[guidelines]
@@ -1753,24 +1792,8 @@ List<String> installMcp(
   }
 
   final file = File(p.join(root, guidelines));
-  final section = agentGuidelines(
-    server: ddev ? 'ddev dartisan mcp:serve' : 'dart $mcpLauncherPath',
-  );
-  final current = file.existsSync() ? file.readAsStringSync() : null;
-  final String next;
-  if (current == null) {
-    next = '# Agent guidelines\n\n$section';
-  } else {
-    final start = current.indexOf(_guidelinesStart);
-    final end = current.indexOf(_guidelinesEnd);
-    next = start != -1 && end > start
-        ? current.substring(0, start) +
-              section.trimRight() +
-              current.substring(end + _guidelinesEnd.length)
-        : '${current.trimRight()}\n\n$section';
-  }
-  if (next != current) {
-    file.writeAsStringSync(next);
+  final server = ddev ? 'ddev dartisan mcp:serve' : 'dart $mcpLauncherPath';
+  if (_writeGuidelines(file, agentGuidelines(server: server))) {
     changed.add(file.path);
   }
   return changed;
