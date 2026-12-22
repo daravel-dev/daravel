@@ -3454,7 +3454,8 @@ final class Application {
 
   /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [local], as
-  /// `NAME=store`. An unset `CACHE_LIMITER` is the `process` store.
+  /// `NAME=store`. An unset `CACHE_LIMITER` is the `process` store. With
+  /// them the stores routes name in `idempotent(store:)`.
   List<String> _unsharedStores(Set<String> local) {
     final cache = config.section<CacheConfig>();
     final queue = config.section<QueueConfig>();
@@ -3465,6 +3466,8 @@ final class Application {
         'CACHE_LIMITER=${cache.limiter ?? 'process'}',
       if (local.contains(queue.uniqueLockStore))
         'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
+      for (final store in _idempotencyStores(router.routes))
+        if (local.contains(store)) 'idempotent(store: $store)',
     ];
   }
 

@@ -208,6 +208,28 @@ void main() {
       );
     });
 
+    test('refuses a store only a route names in idempotent(), with '
+        'APP_PROCESSES too', () async {
+      for (final (env, processes) in [
+        (const {'APP_CLUSTERED': 'true'}, null),
+        (const <String, String>{}, 2),
+      ]) {
+        final outcome = await _serve(
+          {...env, ..._shared},
+          processes: processes,
+          configure: (builder) => builder.withRouting(
+            api: (r) => r
+              ..post('/a', (_) => 'a').idempotent(store: 'process')
+              ..post('/b', (_) => 'b').idempotent(store: 'database'),
+          ),
+        );
+        expect(
+          outcome.refused?.message,
+          contains('between them: idempotent(store: process).'),
+        );
+      }
+    });
+
     test('refuses with several isolates too, before they start', () async {
       final outcome = await _serve({
         'APP_CLUSTERED': 'true',

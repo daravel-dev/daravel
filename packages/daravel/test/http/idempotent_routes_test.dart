@@ -1,0 +1,670 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// `RouteEntry.idempotent()`: what an application sees when a request with
+/// an `Idempotency-Key` comes again.
+
+base class _Account implements Authenticatable {
+  const _Account(this.authIdentifier);
+
+  @override
+  final Object authIdentifier;
+
+  @override
+  String get authIdentifierName => 'id';
+
+  @override
+  String? get authPassword => null;
+
+  @override
+  String get authPasswordName => 'password';
+
+  @override
+  String? get rememberToken => null;
+}
+
+final class _User extends _Account {
+  const _User(super.authIdentifier);
+}
+
+final class _Admin extends _Account {
+  const _Admin(super.authIdentifier);
+}
+
+final class _Refused implements Exception {
+  const _Refused();
+}
+
+/// A memory store that can be taken away, and that says which locks it was
+/// asked for.
+final class _BreakableStore implements LockRefreshingCacheStore {
+  final MemoryStore _memory = MemoryStore();
+
+  /// The locks asked for.
+  final Set<String> locks = {};
+
+  bool down = false;
+
+  /// How many of the next records are refused: the handler has run by then.
+  int failingAdds = 0;
+
+  T _up<T>(T Function() call) =>
+      down ? throw const SocketException('connection refused') : call();
+
+  @override
+  StateScope get scope => StateScope.cluster;
+
+  @override
+  Future<Object?> get(String key) async => _up(() => _memory.get(key));
+
+  @override
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async =>
+      failingAdds-- > 0
+      ? throw const SocketException('connection reset')
+      : _up(() => _memory.add(key, value, ttl: ttl));
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) async {
+    locks.add(name);
+    return _up(() => _memory.acquireLock(name, owner, ttl));
+  }
+
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async =>
+      _up(() => _memory.refreshLock(name, owner, ttl));
+
+  @override
+  Future<bool> releaseLock(String name, String owner) async =>
+      _up(() => _memory.releaseLock(name, owner));
+
+  @override
+  Future<void> forceReleaseLock(String name) => _memory.forceReleaseLock(name);
+
+  @override
+  Future<String?> lockOwner(String name) => _memory.lockOwner(name);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  late Application app;
+  late _BreakableStore store;
+
+  /// How often the handler ran.
+  late int runs;
+
+  /// What the handler waits for.
+  Completer<void>? gate;
+
+  Future<Application> boot(void Function(Router r) routes) async {
+    store = _BreakableStore();
+    runs = 0;
+    gate = null;
+    app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'AUTH_GUARD': 'users',
+          'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=',
+        })
+        .withLogLevel(LogLevel.emergency)
+        .withCacheStore('breakable', (_) => store)
+        .withAuth(
+          (auth) => auth
+            ..viaRequest<_User>('users', (r) {
+              final id = r.header('x-user');
+              return id == null ? null : _User(id);
+            })
+            ..viaRequest<_Admin>('admins', (r) {
+              final id = r.header('x-admin');
+              return id == null ? null : _Admin(id);
+            }),
+        )
+        .withExceptions(
+          (e) => e.render<_Refused>((_, _) async => Response.redirect('/form')),
+        )
+        .withRouting(apiPrefix: '', api: routes)
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    return app;
+  }
+
+  Future<Response> create(Request request) async {
+    final run = ++runs;
+    await gate?.future;
+    return Response.created({'order': run}, location: '/orders/$run');
+  }
+
+  Future<Response> send(
+    String path, {
+    String? key = 'key-1',
+    Object? body = const {'item': 'tea'},
+    Map<String, String> headers = const {},
+    String method = 'POST',
+    String ip = '10.0.0.1',
+  }) => app.handle(
+    Request.fake(
+      method: method,
+      path: path,
+      json: body,
+      ip: ip,
+      headers: {
+        'accept': 'application/json',
+        'idempotency-key': ?key,
+        ...headers,
+      },
+    ),
+  );
+
+  Future<Object?> json(Response response) async =>
+      jsonDecode(await response.bodyText());
+
+  group('the key', () {
+    setUp(
+      () => boot((r) {
+        r.post('/orders', create).idempotent();
+        r.post('/strict', create).idempotent(required: true);
+      }),
+    );
+
+    test('a second request answers what the first did, without running it '
+        'again', () async {
+      final first = await send('/orders');
+      expect(first.status, 201);
+      expect(first.headers.has('idempotency-replayed'), isFalse);
+      final second = await send('/orders');
+      expect(second.status, 201);
+      expect(second.headers['idempotency-replayed'], 'true');
+      expect(second.headers['location'], '/orders/1');
+      expect(second.headers.contentType, first.headers.contentType);
+      expect(await json(second), {'order': 1});
+      expect(runs, 1);
+    });
+
+    test('is optional, and without one every request runs', () async {
+      await send('/orders', key: null);
+      await send('/orders', key: null);
+      expect(runs, 2);
+    });
+
+    test('required: a request without one is a 400', () async {
+      final response = await send('/strict', key: null);
+      expect(response.status, 400);
+      expect(
+        (await json(response))! as Map,
+        containsPair('message', isA<String>()),
+      );
+      expect(runs, 0);
+      expect((await send('/strict')).status, 201);
+    });
+
+    test('in the quotes of the draft is the same key', () async {
+      await send('/orders', key: '"key-1"');
+      expect((await send('/orders')).headers['idempotency-replayed'], 'true');
+      expect(runs, 1);
+    });
+
+    test('malformed is a 400', () async {
+      for (final key in ['', '""', 'a b', 'a"b', '"a', 'é', 'a,b', 'x' * 256]) {
+        expect((await send('/orders', key: key)).status, 400, reason: key);
+      }
+      expect(runs, 0);
+      expect((await send('/orders', key: 'x' * 255)).status, 201);
+    });
+  });
+
+  group('who asks', () {
+    setUp(
+      () => boot((r) {
+        // The option named first: it still runs after authentication.
+        r.post('/orders', create).idempotent().middleware(const ['auth']);
+        r.post('/both', create).idempotent().middleware(const [
+          'auth:users,admins',
+        ]);
+        r.post('/open', create).idempotent();
+        r.post('/other', create).idempotent();
+        r.put('/open', create).idempotent();
+        r.post('/on-tenant', create)
+          ..domain('{tenant}.example.com')
+          ..idempotent();
+      }),
+    );
+
+    test('another user with the same key and body runs the handler', () async {
+      await send('/orders', headers: const {'x-user': '1'});
+      final other = await send('/orders', headers: const {'x-user': '2'});
+      expect(other.headers.has('idempotency-replayed'), isFalse);
+      expect(await json(other), {'order': 2});
+      final own = await send('/orders', headers: const {'x-user': '1'});
+      expect(await json(own), {'order': 1});
+    });
+
+    test('an unauthenticated repeat gets the 401, not the answer', () async {
+      await send('/orders', headers: const {'x-user': '1'});
+      expect((await send('/orders')).status, 401);
+    });
+
+    test('a user and an admin of one id are two', () async {
+      await send('/both', headers: const {'x-user': '1'});
+      final admin = await send('/both', headers: const {'x-admin': '1'});
+      expect(await json(admin), {'order': 2});
+    });
+
+    test('a guest is its address', () async {
+      await send('/open');
+      expect(await json(await send('/open')), {'order': 1});
+      expect(await json(await send('/open', ip: '10.0.0.2')), {'order': 2});
+    });
+
+    test('a guest and a user are two', () async {
+      await send('/open');
+      final user = await send('/open', headers: const {'x-user': '10.0.0.1'});
+      expect(await json(user), {'order': 2});
+    });
+
+    test('another route, method or tenant is another record', () async {
+      await send('/open');
+      expect(await json(await send('/other')), {'order': 2});
+      expect(await json(await send('/open', method: 'PUT')), {'order': 3});
+      for (final (tenant, order) in [('a', 4), ('b', 5), ('a', 4)]) {
+        final response = await send(
+          '/on-tenant',
+          headers: {'host': '$tenant.example.com'},
+        );
+        expect(await json(response), {'order': order}, reason: tenant);
+      }
+    });
+  });
+
+  group('the same key with another request is a 422', () {
+    setUp(
+      () => boot((r) {
+        r.post('/orders/{id}', create).idempotent();
+        r.post('/upload', (request) async {
+          final file = await request.file('photo');
+          return Response.json({'size': file!.size, 'run': ++runs});
+        }).idempotent();
+      }),
+    );
+
+    test('another body, query, or path', () async {
+      await send('/orders/1');
+      for (final other in [
+        () => send('/orders/1', body: const {'item': 'coffee'}),
+        () => send('/orders/2'),
+        () => app.handle(
+          Request.fake(
+            method: 'POST',
+            path: '/orders/1',
+            query: const {'draft': '1'},
+            json: const {'item': 'tea'},
+            ip: '10.0.0.1',
+            headers: const {'idempotency-key': 'key-1'},
+          ),
+        ),
+      ]) {
+        final response = await other();
+        expect(response.status, 422);
+        expect(response.headers.has('idempotency-replayed'), isFalse);
+      }
+      expect(runs, 1);
+      expect(await json(await send('/orders/1')), {'order': 1});
+    });
+
+    test(
+      'a multipart form is compared by its parts, not its boundary',
+      () async {
+        Future<Response> upload(String boundary, String content) => app.handle(
+          Request.fake(
+            method: 'POST',
+            path: '/upload',
+            ip: '10.0.0.1',
+            headers: {
+              'idempotency-key': 'key-1',
+              'content-type': 'multipart/form-data; boundary=$boundary',
+            },
+            body:
+                '--$boundary\r\n'
+                'content-disposition: form-data; name="photo"; '
+                'filename="a.txt"\r\n'
+                'content-type: text/plain\r\n\r\n'
+                '$content\r\n--$boundary--\r\n',
+          ),
+        );
+        expect(await json(await upload('one', 'abc')), {'size': 3, 'run': 1});
+        expect(await json(await upload('two', 'abc')), {'size': 3, 'run': 1});
+        expect((await upload('two', 'abd')).status, 422);
+      },
+    );
+  });
+
+  group('while the first runs', () {
+    test('the same key is a 409 with Retry-After, then the answer', () async {
+      await boot((r) => r.post('/orders', create).idempotent());
+      gate = Completer();
+      final first = send('/orders');
+      await pumpEventQueue();
+      final second = await send('/orders');
+      expect(second.status, 409);
+      expect(int.parse(second.headers['retry-after']!), greaterThan(0));
+      gate!.complete();
+      expect((await first).status, 201);
+      expect(await json(await send('/orders')), {'order': 1});
+      expect(runs, 1);
+    });
+
+    test('a handler slower than its lock keeps it', () async {
+      await boot(
+        (r) => r
+            .post('/orders', create)
+            .idempotent(lockFor: const Duration(seconds: 1)),
+      );
+      gate = Completer();
+      final first = send('/orders');
+      for (var i = 0; i < 5; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        expect((await send('/orders')).status, 409, reason: '$i');
+      }
+      gate!.complete();
+      expect((await first).status, 201);
+      expect(await json(await send('/orders')), {'order': 1});
+      expect(runs, 1);
+    });
+
+    test('a request that timed out is still running, and its answer is kept '
+        'when it ends', () async {
+      await boot(
+        (r) => r
+            .post('/orders', create)
+            .timeout(const Duration(milliseconds: 100))
+            .idempotent(),
+      );
+      gate = Completer();
+      expect((await send('/orders')).status, 503);
+      expect((await send('/orders')).status, 409);
+      gate!.complete();
+      await pumpEventQueue();
+      final answer = await send('/orders');
+      expect(answer.status, 201);
+      expect(await json(answer), {'order': 1});
+      expect(runs, 1);
+    });
+
+    test('a lock another owner took meanwhile is not freed', () async {
+      await boot(
+        (r) => r.post('/orders', create).idempotent(store: 'breakable'),
+      );
+      gate = Completer();
+      final first = send('/orders');
+      await pumpEventQueue();
+      final name = store.locks.single;
+      await store.forceReleaseLock(name);
+      expect(
+        await store.acquireLock(name, 'other', const Duration(minutes: 1)),
+        isTrue,
+      );
+      gate!.complete();
+      await first;
+      expect(await store.lockOwner(name), 'other');
+    });
+  });
+
+  group('what is kept', () {
+    test('no cookie and no header of the connection', () async {
+      await boot(
+        (r) => r
+            .post(
+              '/orders',
+              (_) => Response.json({'run': ++runs})
+                  .withCookie('session', 'secret')
+                  .withHeaders({
+                    'x-order': '7',
+                    'connection': 'x-hop',
+                    'x-hop': '1',
+                    'keep-alive': 'timeout=5',
+                  }),
+            )
+            .idempotent(),
+      );
+      expect((await send('/orders')).headers.has('set-cookie'), isTrue);
+      final second = await send('/orders');
+      expect(second.headers['idempotency-replayed'], 'true');
+      expect(second.headers['x-order'], '7');
+      for (final name in ['set-cookie', 'connection', 'x-hop', 'keep-alive']) {
+        expect(second.headers.has(name), isFalse, reason: name);
+      }
+    });
+
+    test('no refusal or failure: the next request runs', () async {
+      late int status;
+      await boot((r) {
+        r
+            .post(
+              '/orders',
+              (_) => Response.json({'run': ++runs}, status: status),
+            )
+            .idempotent();
+        r
+            .post('/throws', (_) => runs++ == 0 ? throw StateError('x') : 'ok')
+            .idempotent();
+        // Rendered as a redirect, as a browser's validation error is with
+        // sessions: a refusal all the same.
+        r
+            .post(
+              '/form',
+              (_) => runs++ == 0 ? throw const _Refused() : 'saved',
+            )
+            .idempotent();
+      });
+      for (status in [400, 404, 408, 409, 422, 429, 500, 503]) {
+        final key = 'key-$status';
+        final before = runs;
+        await send('/orders', key: key);
+        final again = await send('/orders', key: key);
+        expect(again.headers.has('idempotency-replayed'), isFalse);
+        expect(runs, before + 2, reason: '$status');
+      }
+      runs = 0;
+      expect((await send('/throws')).status, 500);
+      expect((await send('/throws')).status, 200);
+      runs = 0;
+      expect((await send('/form')).status, 302);
+      expect(await (await send('/form')).bodyText(), 'saved');
+    });
+
+    test('a finished request whose answer is a stream or too large is not run '
+        'again: a 409 without Retry-After', () async {
+      await boot((r) {
+        r
+            .post(
+              '/stream',
+              (_) => Response.stream(
+                Stream.value(utf8.encode('${++runs}')),
+                contentType: 'text/plain',
+              ),
+            )
+            .idempotent();
+        r.post('/large', (_) {
+          runs++;
+          return 'x' * (IdempotentMiddleware.maxStoredBytes + 1);
+        }).idempotent();
+      });
+      for (final path in ['/stream', '/large']) {
+        runs = 0;
+        expect((await send(path)).status, 200);
+        final again = await send(path);
+        expect(again.status, 409, reason: path);
+        expect(again.headers.has('retry-after'), isFalse);
+        expect(runs, 1);
+      }
+    });
+
+    test('for ttl', () async {
+      await boot(
+        (r) => r
+            .post('/orders', create)
+            .idempotent(ttl: const Duration(minutes: 5)),
+      );
+      addTearDown(Clock.restore);
+      Clock.freeze();
+      await send('/orders');
+      Clock.travel(const Duration(minutes: 4));
+      await send('/orders');
+      expect(runs, 1);
+      Clock.travel(const Duration(minutes: 2));
+      await send('/orders');
+      expect(runs, 2);
+    });
+  });
+
+  group('the store', () {
+    setUp(
+      () =>
+          boot((r) => r.post('/orders', create).idempotent(store: 'breakable')),
+    );
+
+    test('out of reach is a 503 before the handler runs', () async {
+      await send('/orders');
+      store.down = true;
+      final response = await send('/orders');
+      expect(response.status, 503);
+      expect(response.headers['retry-after'], isNotNull);
+      expect((await send('/orders', key: 'key-2')).status, 503);
+      expect(runs, 1);
+      store.down = false;
+      expect(await json(await send('/orders')), {'order': 1});
+    });
+
+    test('that refuses the record once is asked again', () async {
+      store.failingAdds = 1;
+      expect((await send('/orders')).status, 201);
+      expect(await json(await send('/orders')), {'order': 1});
+      expect(runs, 1);
+    });
+
+    test('that never takes the record keeps the lock: no second run while it '
+        'lasts, and the client has its answer', () async {
+      store.failingAdds = 100;
+      expect((await send('/orders')).status, 201);
+      expect((await send('/orders')).status, 409);
+      expect(runs, 1);
+    });
+  });
+
+  group('the route', () {
+    test('a retry after a unique rule took the value gets the answer: before '
+        'validation, after bindings', () async {
+      final taken = <Object?>{};
+      await boot(
+        (r) => r
+            .post('/orders', (request) {
+              taken.add(request.validated().toMap()['number']);
+              return create(request);
+            })
+            .rules({
+              'number': [
+                Rules.required(),
+                ClosureRule(
+                  (c) => taken.contains(c.value) ? 'taken' : null,
+                  name: 'free',
+                ),
+              ],
+            })
+            .idempotent(),
+      );
+      const body = {'number': 7};
+      expect((await send('/orders', body: body)).status, 201);
+      expect(await json(await send('/orders', body: body)), {'order': 1});
+      expect((await send('/orders', key: 'new', body: body)).status, 422);
+    });
+
+    test('route:explain and the route itself show it last', () async {
+      await boot(
+        (r) => r.post('/orders', create).idempotent().middleware(const [
+          'auth',
+          'throttle:60,1',
+        ]),
+      );
+      final explained = app.kernel.explain('POST', '/orders');
+      final last = explained.middleware.last;
+      expect(last.label, 'IdempotentMiddleware');
+      expect(last.origin, MiddlewareOrigin.route);
+      expect(last.status, MiddlewareStatus.runs);
+      final route = explained.route!;
+      expect(route.idempotency, isNotNull);
+      expect(route.activeMiddlewareEntries.last, isA<IdempotentMiddleware>());
+      expect(route.resolvedMiddleware.last, isA<IdempotentMiddleware>());
+    });
+
+    test('OpenAPI documents the header and the answers', () async {
+      await boot((r) {
+        r.post('/orders/{id}', create).idempotent();
+        r.post('/strict', create).idempotent(required: true);
+        r.post('/plain', create);
+      });
+      final document = buildOpenApi(app.router.routes);
+      Map<String, Object?> post(String path) =>
+          ((document['paths']! as Map)[path] as Map)['post']
+              as Map<String, Object?>;
+      Map<String, Object?> header(String path) =>
+          (post(path)['parameters']! as List<Object?>)
+              .cast<Map<String, Object?>>()
+              .singleWhere((p) => p['in'] == 'header');
+      expect(header('/orders/{id}')['name'], 'Idempotency-Key');
+      expect(header('/orders/{id}')['required'], isFalse);
+      expect(header('/strict')['required'], isTrue);
+      final responses = post('/strict')['responses']! as Map<String, Object?>;
+      expect(responses.keys, containsAll(['400', '409', '422', '503']));
+      expect(post('/plain').containsKey('parameters'), isFalse);
+      expect(
+        (post('/plain')['responses']! as Map).keys,
+        isNot(contains('409')),
+      );
+    });
+
+    test('a route of reads refuses the option', () {
+      final router = Router();
+      expect(
+        () => router.get('/orders', create).idempotent(),
+        throwsArgumentError,
+      );
+      expect(
+        () => router.post('/a', create).idempotent(ttl: Duration.zero),
+        throwsArgumentError,
+      );
+      expect(
+        () => router
+            .post('/b', create)
+            .idempotent(lockFor: const Duration(milliseconds: 1)),
+        throwsArgumentError,
+      );
+    });
+  });
+
+  test('a store of its own that the isolates or processes do not share is '
+      'named', () async {
+    await boot((r) {
+      r.post('/a', create).idempotent(store: 'memory');
+      r.post('/b', create).idempotent(store: 'memory');
+      r.post('/c', create).idempotent(store: 'process');
+      r.post('/d', create).idempotent();
+      r.post('/e', create).idempotent(store: 'file');
+    });
+    List<String> named(List<IsolateScopedSetting> kept) => [
+      for (final one in kept)
+        if (one.setting.startsWith('idempotent')) one.setting,
+    ];
+    expect(named(app.isolateLocalState(4)), ['idempotent(store: memory)']);
+    expect(named(app.isolateLocalState(1)), isEmpty);
+    expect(named(app.processLocalState(2)), [
+      'idempotent(store: memory)',
+      'idempotent(store: process)',
+    ]);
+  });
+}

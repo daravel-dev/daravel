@@ -99,6 +99,7 @@ export 'src/support/brand.dart';
 export 'src/support/dashboard_gate.dart';
 export 'src/support/collection.dart';
 export 'src/support/helpers.dart';
+export 'src/support/idempotent_middleware.dart';
 export 'src/support/request_id.dart';
 export 'src/support/trace_context.dart';
 export 'src/support/number.dart';
