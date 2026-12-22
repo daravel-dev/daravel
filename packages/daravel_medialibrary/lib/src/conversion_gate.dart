@@ -8,18 +8,25 @@ import 'package:daravel/daravel.dart' show HttpException;
 /// Nothing was converted. An upload is refused before it is stored, so
 /// nothing of it is left; the conversions of a stored media (a job,
 /// `media:regenerate`) are refused before its original is read. Answered
-/// as `503 Service Unavailable` with `Retry-After: 1`, as hashing's full
+/// as `503 Service Unavailable` with a `Retry-After` of 1 to 3 seconds, so
+/// that refused clients do not return in the same second, as hashing's full
 /// queue is (`HashingSaturatedException`); [reason] is logged, not sent.
 /// Spatie's media library has no such limit: PHP's own worker count
 /// bounds its conversions.
 final class ConversionQueueFullException extends HttpException {
   /// The conversions were refused for [reason].
   const ConversionQueueFullException(this.reason)
-    : super(
-        503,
-        'Service Unavailable',
-        headers: const <String, String>{'Retry-After': '1'},
-      );
+    : super(503, 'Service Unavailable');
+
+  static const List<Map<String, String>> _retryAfter = <Map<String, String>>[
+    <String, String>{'Retry-After': '1'},
+    <String, String>{'Retry-After': '2'},
+    <String, String>{'Retry-After': '3'},
+  ];
+
+  /// By identity: spread between exceptions, the same for one of them.
+  @override
+  Map<String, String> get headers => _retryAfter[identityHashCode(this) % 3];
 
   /// Why the conversions were refused.
   final String reason;

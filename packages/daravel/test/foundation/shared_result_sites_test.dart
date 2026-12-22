@@ -118,7 +118,7 @@ void main() {
     ]).timeout(const Duration(seconds: 5));
     for (final response in responses) {
       expect(response.status, 503);
-      expect(response.headers['Retry-After'], '1');
+      expect(response.headers['Retry-After'], anyOf('1', '2', '3'));
     }
     expect(
       await responses[0].bodyText(),

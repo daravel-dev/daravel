@@ -336,7 +336,7 @@ wrong choice for production with several isolates (see
 
 Without a limit an overloaded worker queues every request until all of them
 time out together. Two per-worker limits refuse the excess with `503` and
-`Retry-After: 1` instead ([Load shedding](deployment.md#load-shedding)):
+a `Retry-After` of 1 to 3 seconds instead ([Load shedding](deployment.md#load-shedding)):
 
 - `HTTP_MAX_QUEUE_DELAY` (`500ms` in production unless set, `0` or `off`
   turns it off) refuses while the worker's event loop runs that late, or

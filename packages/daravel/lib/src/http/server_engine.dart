@@ -10,6 +10,7 @@ import '../database/connection_waits.dart';
 import '../foundation/application.dart';
 import '../foundation/env.dart';
 import '../foundation/processors.dart';
+import '../foundation/retry_after.dart';
 import '../foundation/shared_result.dart';
 import '../logging/logger.dart';
 import 'direct_local_request.dart';
@@ -467,7 +468,7 @@ final class ServeOptions {
 
   /// Load shedding (`HTTP_MAX_IN_FLIGHT`, `serve --max-in-flight`): the
   /// most requests one worker isolate handles at once. Beyond it a request
-  /// is refused at once with `503 Service Unavailable` and `Retry-After: 1`,
+  /// is refused at once with `503 Service Unavailable` and `Retry-After`,
   /// before routing, middleware or a request scope run, so an overloaded
   /// worker fails fast instead of queueing until every client times out.
   /// The health probes are never refused. `null` (the default) sets no
@@ -1501,9 +1502,9 @@ final class ServerEngine {
     if (body != null) {
       final refusal = Response(
         status: HttpStatus.serviceUnavailable,
-        headers: Headers(const <String, Object>{
+        headers: Headers(<String, Object>{
           'content-type': 'application/json',
-          'retry-after': '1',
+          'retry-after': RetryAfterSpread.next(),
           'cache-control': 'no-store',
         }),
         body: BytesBody(utf8.encode('{"message":"Service Unavailable"}')),
@@ -1518,7 +1519,7 @@ final class ServerEngine {
     final response = httpRequest.response
       ..statusCode = HttpStatus.serviceUnavailable
       ..headers.contentType = ContentType.json
-      ..headers.set(HttpHeaders.retryAfterHeader, '1')
+      ..headers.set(HttpHeaders.retryAfterHeader, RetryAfterSpread.next())
       ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
     response.write('{"message":"Service Unavailable"}');
     unawaited(

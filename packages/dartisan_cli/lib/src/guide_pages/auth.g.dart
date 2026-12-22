@@ -293,7 +293,7 @@ instead of starting an isolate per attempt (with argon2id at 64 MiB each,
 enough to run out of memory). Up to `HASH_QUEUE` hashes (1024; `0` for no
 limit) wait, each for at most `HASH_QUEUE_TIMEOUT` (`30s`); past either
 `Hash.make` and `Hash.check` throw `HashingSaturatedException`, answered as
-`503` with `Retry-After: 1`.
+`503` with a `Retry-After` of 1 to 3 seconds.
 
 On Linux, bcrypt runs in the system's C library (libxcrypt's `crypt_rn`,
 the implementation PHP uses), so a login costs what it costs in Laravel; on

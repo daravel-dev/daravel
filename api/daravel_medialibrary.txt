@@ -147,6 +147,7 @@ member Conversion.shouldBeQueued method -> bool
 member Conversion.shouldBeQueued(0) required bool
 member Conversion.width method -> Conversion
 member Conversion.width(0) required int
+member ConversionQueueFullException.headers getter -> Map<String, String>
 member ConversionQueueFullException.reason field final String
 member ConversionQueueFullException.toString method -> String
 member CreateMediaTable.down method -> Future<void>

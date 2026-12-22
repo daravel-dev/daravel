@@ -8089,6 +8089,7 @@ member HashManager.needsRehash(0) required String
 member HashManager.onHashAboveMemoryBound field var void Function(int, int)?
 member HashManager.onRefusedHash field var void Function(HashDriver, HashDriver)?
 member HashManager.waiting getter -> int
+member HashingSaturatedException.headers getter -> Map<String, String>
 member HashingSaturatedException.reason field final String
 member HashingSaturatedException.toString method -> String
 member HavingClause.boolean field final String

@@ -141,6 +141,17 @@ void main() {
       expect(hashed, startsWith(r'$2y$04$'));
     });
 
+    test('refused hashes spread Retry-After, and one exception keeps its '
+        'value', () {
+      final seen = <String?>{};
+      for (var i = 0; i < 300; i++) {
+        final error = HashingSaturatedException('full $i');
+        seen.add(error.headers['Retry-After']);
+        expect(error.headers, same(error.headers));
+      }
+      expect(seen, {'1', '2', '3'});
+    });
+
     test('a full queue is a 503, and checkAgainstDummy runs again after a '
         'refused check', () async {
       final hash = manager(concurrency: 1, maxQueue: 1);
@@ -152,7 +163,11 @@ void main() {
         throwsA(
           isA<HashingSaturatedException>()
               .having((e) => e.status, 'status', 503)
-              .having((e) => e.headers['Retry-After'], 'Retry-After', '1'),
+              .having(
+                (e) => e.headers['Retry-After'],
+                'Retry-After',
+                anyOf('1', '2', '3'),
+              ),
         ),
       );
       // The check against the dummy hash is refused too, and the next runs.

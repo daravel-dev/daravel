@@ -839,13 +839,15 @@ Yang perlu diketahui tentangnya:
   bisa berbeda.
 
 ## Load shedding
-<!-- sha256:2c5aa8b510da -->
+<!-- sha256:5d9b6450c020 -->
 
 Tanpa batas, worker yang kelebihan beban menerima setiap koneksi yang
 diberikan `dart:io` dan menjawabnya makin lama makin lambat, sampai semua
 klien kena timeout sekaligus. Dua batas per worker menolak request seketika
-sebagai gantinya, dengan `503 Service Unavailable`, `Retry-After: 1` dan
+sebagai gantinya, dengan `503 Service Unavailable`, `Retry-After` dan
 body JSON, sebelum routing, middleware, atau request scope berjalan.
+`Retry-After` bergantian 1, 2, atau 3 detik, sehingga klien yang ditolak
+dalam detik yang sama tidak kembali serentak di satu detik berikutnya.
 Request tanpa body mempertahankan koneksi keep-alive-nya; yang body-nya
 tidak terbaca ditutup. Health probe (`/up`, `/up/ready`) tidak pernah ditolak,
 sehingga worker yang sibuk tidak di-restart karena sibuk, begitu pula

@@ -358,11 +358,11 @@ pilihan yang tepat untuk production dengan beberapa isolate (lihat
 [Database](database.md#sqlite-atau-postgresql)).
 
 ## Load shedding
-<!-- sha256:3bc56da1011d -->
+<!-- sha256:e358bcfbd456 -->
 
 Tanpa batas, worker yang kelebihan beban mengantrekan setiap request sampai
 semuanya timeout bersamaan. Dua batas per worker menolak kelebihannya dengan
-`503` dan `Retry-After: 1` sebagai gantinya
+`503` dan `Retry-After` 1 sampai 3 detik sebagai gantinya
 ([Load shedding](deployment.md#load-shedding)):
 
 - `HTTP_MAX_QUEUE_DELAY` (`500ms` di production bila tidak di-set, `0`
