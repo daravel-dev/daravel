@@ -510,6 +510,23 @@ void main() {
     expect((result as SwapRolledBack).reason, contains('stopping'));
     expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
   });
+
+  test('stop() during a swap does not wait for a new process that does not '
+      'answer its readiness: the ready one drains', () async {
+    final manager = await started(readyTimeout: const Duration(seconds: 30));
+    ready[port + 3] = -1;
+    final outcome = manager.swap();
+    await pumpUntil(
+      () => hits.containsKey(port + 2) && hits.containsKey(port + 3),
+    );
+    final watch = Stopwatch()..start();
+    await manager.stop();
+    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    expect([
+      for (final child in children) child.signals,
+    ], everyElement([_stopSignal]));
+    expect(await outcome, isA<SwapRolledBack>());
+  });
   test('a port of the other bank already in use refuses the swap before '
       'anything starts', () async {
     final manager = await started();
@@ -607,12 +624,13 @@ void main() {
     'a stop that times out kills the generation a swap is starting',
     () async {
       final manager = await started(readyTimeout: const Duration(seconds: 30));
-      // Its readiness never answers: the swap waits on it.
+      // Its readiness never answers, and it ignores the signal.
       ready[port + 2] = -1;
+      stubborn = true;
       final outcome = manager.swap();
       await pumpUntil(() => (hits[port + 2] ?? 0) >= 1);
       await manager.stop();
-      expect(children[2].signals, contains(ProcessSignal.sigkill));
+      expect(children[2].signals, [_stopSignal, ProcessSignal.sigkill]);
       expect(await outcome, isA<SwapRolledBack>());
     },
     timeout: const Timeout(Duration(seconds: 30)),

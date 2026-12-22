@@ -823,16 +823,20 @@ final class ProcessSupervisor {
       }
       final ready = Future.wait([
         for (var i = 0; i < processes; i++)
-          _waitAnswering(portOf(i, bank: bank), i, token),
+          _waitAnswering(portOf(i, bank: bank), i, token, failed),
       ]);
       // A new child that exits, or a stop, completes [failed]: the waits
-      // end at their next try.
-      await ready;
+      // end at their next try, and one for an answer is not waited for,
+      // since the children that are ready are to drain now.
+      await Future.any([ready, failed.future]);
       if (failed.isCompleted) {
         throw StateError(await failed.future);
       }
     } on Object catch (error) {
       _incomingFailed = null;
+      if (!failed.isCompleted) {
+        failed.complete('$error');
+      }
       final reason = switch (error) {
         StateError(:final message) => message,
         TimeoutException(:final message) => message ?? '$error',
@@ -901,8 +905,13 @@ final class ProcessSupervisor {
   /// Waits until [port] answers [readinessPath] with 200 and the
   /// generation's [token] (or accepts a connection, without a path),
   /// within [ServeOptions.readyTimeout]. The timeout names what it last
-  /// answered.
-  Future<void> _waitAnswering(int port, int index, String token) async {
+  /// answered. It gives up once the generation has [failed].
+  Future<void> _waitAnswering(
+    int port,
+    int index,
+    String token,
+    Completer<String> failed,
+  ) async {
     final watch = Stopwatch()..start();
     Duration left() => options.readyTimeout - watch.elapsed;
     final path = readinessPath;
@@ -911,7 +920,7 @@ final class ProcessSupervisor {
       ..connectionTimeout = const Duration(seconds: 1)
       ..idleTimeout = Duration.zero;
     try {
-      while (_incomingFailed?.isCompleted == false) {
+      while (!failed.isCompleted) {
         try {
           if (path == null) {
             final socket = await Socket.connect(
