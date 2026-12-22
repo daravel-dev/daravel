@@ -463,7 +463,11 @@ berhenti:
 - Push yang gagal melepas unique lock yang diambilnya dan mengembalikan
   pemilik debounce yang digantikannya, sehingga dispatch berikutnya dari
   unique job tidak dilewati dan dispatch debounced yang sudah ada di queue
-  tetap berjalan.
+  tetap berjalan. Bila penyimpanan lock saat itu juga mati (queue dan lock
+  berada di satu database yang hilang tepat setelah commit), order-nya
+  tersimpan, job-nya tidak masuk queue, dan unique lock-nya tetap ada sampai
+  `uniqueFor` lewat: dispatch berikutnya untuk order itu dilewati sampai saat
+  itu, selama setahun bila job tidak menetapkan `uniqueFor`.
 - Di queue Redis, seperti di queue database, job yang payload-nya tidak bisa
   di-decode dihapus dan dicatat di `failed_jobs`.
 - `serve` menolak `QUEUE_UNIQUE_LOCK_STORE=memory` dengan beberapa isolate
