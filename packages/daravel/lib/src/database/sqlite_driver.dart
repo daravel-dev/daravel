@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'advisory_lock.dart';
 import 'column_rows.dart';
 import 'database_config.dart';
 import 'orm/casts.dart' show formatDateTime;
@@ -29,6 +30,7 @@ final class SqliteDriver
         ColumnSelect,
         QueryErrors,
         RetryableErrors,
+        AdvisoryLockingDriver,
         UnpreparedExecutor {
   /// SQLITE_CONSTRAINT_UNIQUE (2067) and SQLITE_CONSTRAINT_PRIMARYKEY
   /// (1555), as Laravel matches "UNIQUE constraint failed".
@@ -224,6 +226,68 @@ final class SqliteDriver
   Future<void> close() async {
     _db?.close();
     _db = null;
+  }
+
+  /// The lock of a second SQLite file beside the database,
+  /// `<path>-<name>`, held by an open `BEGIN EXCLUSIVE` on it.
+  ///
+  /// SQLite has no named locks, and its write lock on the database itself
+  /// would shut out the work this one guards. SQLite's own locking does for
+  /// the second file what a file lock of `dart:io` does not: it also holds
+  /// between two connections of one process. The operating system drops it
+  /// with the process. The file stays, empty: deleting it could leave two
+  /// holders, one on the deleted file and one on the next.
+  ///
+  /// An in-memory database, and one opened through a `file:` URI, has no
+  /// such file: its lock is always free.
+  @override
+  Future<AdvisoryLock?> advisoryLock(
+    String name, {
+    required Duration wait,
+    void Function()? onWait,
+  }) async {
+    AdvisoryLock.checkedName(name);
+    if (!_setsFilePragmas) {
+      return AdvisoryLock(
+        check: () async => true,
+        release: () async {},
+        keepAlive: null,
+      );
+    }
+    // The file behind a link: two paths to one database are one lock.
+    final file = File(path);
+    final target = file.existsSync() ? file.resolveSymbolicLinksSync() : path;
+    final lock = sqlite3.open('$target-$name');
+    try {
+      final taken = await AdvisoryLock.poll(
+        () async {
+          try {
+            // Without a busy timeout, which would stop the isolate.
+            lock.execute('BEGIN EXCLUSIVE');
+            return true;
+          } on SqliteException catch (error) {
+            if (isRetryableError(error)) {
+              return false;
+            }
+            rethrow;
+          }
+        },
+        wait: wait,
+        onWait: onWait,
+      );
+      if (!taken) {
+        lock.close();
+        return null;
+      }
+    } catch (_) {
+      lock.close();
+      rethrow;
+    }
+    return AdvisoryLock(
+      check: () async => true,
+      release: () async => lock.close(),
+      keepAlive: null,
+    );
   }
 
   Database get _database {

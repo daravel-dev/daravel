@@ -100,12 +100,22 @@ isolate ([Operasional](operations.md#app_isolatesauto)).
 belakang per key berjalan. Jika refresh itu gagal, error-nya dicatat di log
 (pemanggil sudah mendapat nilainya) dan key tersebut tidak di-refresh lagi
 selama 5 detik, sehingga loader yang gagal tidak dijalankan di setiap
-request; setelah jendela stale berakhir, nilainya dihitung inline dan
-error-nya sampai ke pemanggil. `Cache.remember` membiarkan satu pemanggil
+request; setelah jendela stale berakhir, atau bila belum ada yang
+tersimpan, nilainya dihitung inline dan error-nya sampai ke pemanggil.
+`Cache.remember` membiarkan satu pemanggil
 menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya
 (awalnya setiap 10 ms, hingga setiap 100 ms) sampai nilai itu tersimpan
-atau batas waktu lock habis.
+atau batas waktu lock habis, yang melempar `LockTimeoutException`.
+`Cache.flexible` menghitung nilai yang hilang dengan cara yang sama; di
+Laravel, callback-nya dijalankan oleh setiap pemanggil yang mengalami miss.
+Batas waktu lock adalah 10 detik
+(`Cache.store().remember(..., lockTimeout: 30.seconds)`, begitu juga
+`flexible`): sesuaikan dengan waktu yang dibutuhkan callback. Selama callback
+berjalan, lock-nya diperpanjang, paling lama 30 kali batas waktu itu,
+sehingga callback yang lambat tidak dijalankan untuk kedua kalinya di tempat
+lain, kecuali bila ia membuat isolate-nya sibuk lebih lama dari batas waktu
+itu tanpa meng-await apa pun.
 
 Setiap store menghitung pembacaan yang menemukan nilai atau tidak, key
 yang ditulis, dan key yang dilupakan (`cache_operations_total{store,result}`

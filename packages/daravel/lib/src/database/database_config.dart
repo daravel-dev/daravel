@@ -606,8 +606,15 @@ final class DatabaseConfig implements ConfigSection {
       final value => p.join(basePath, value),
     };
 
+    // Seconds, or `off`; `Migrator` reads it.
+    final migrationLock = env.maybeString('DB_MIGRATION_LOCK_TIMEOUT');
+
     final connections = <String, ConnectionConfig>{
-      'sqlite': ConnectionConfig(driver: 'sqlite', database: sqlitePath),
+      'sqlite': ConnectionConfig(
+        driver: 'sqlite',
+        database: sqlitePath,
+        options: <String, Object?>{'migration_lock_timeout': ?migrationLock},
+      ),
       'pgsql': ConnectionConfig(
         driver: 'pgsql',
         database: database ?? 'daravel',
@@ -627,6 +634,7 @@ final class DatabaseConfig implements ConfigSection {
           // Seconds; 0 for none. The drivers' defaults apply when unset.
           'connect_timeout': env.maybeString('DB_CONNECT_TIMEOUT'),
           'query_timeout': env.maybeString('DB_QUERY_TIMEOUT'),
+          'migration_lock_timeout': ?migrationLock,
           // Seconds; unset or 0 for none (the server's setting).
           'idle_transaction_timeout': env.maybeString(
             'DB_IDLE_TRANSACTION_TIMEOUT',
@@ -657,6 +665,7 @@ final class DatabaseConfig implements ConfigSection {
                 env.maybeString('MYSQL_ATTR_SSL_CA'),
             'connect_timeout': env.maybeString('DB_CONNECT_TIMEOUT'),
             'query_timeout': env.maybeString('DB_QUERY_TIMEOUT'),
+            'migration_lock_timeout': ?migrationLock,
             'idle_transaction_timeout': env.maybeString(
               'DB_IDLE_TRANSACTION_TIMEOUT',
             ),

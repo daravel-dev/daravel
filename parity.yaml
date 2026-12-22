@@ -421,6 +421,7 @@ sections:
       - { php: "$table->timestamps() / softDeletes() / rememberToken()", dart: "table.timestamps() / softDeletes() / rememberToken()", symbol: Blueprint.softDeletes }
       - { php: "$table->integer('n')->virtualAs($expression) / storedAs($expression)", dart: "table.integer('n').virtualAs(expression) / storedAs(expression)", symbol: ColumnDefinition.storedAs, note: "PostgreSQL gets storedAs only, as in Laravel; MariaDB needs nullable() on a generated column." }
       - { php: "return new class extends Migration { up / down }", dart: "final class CreateX extends Migration { up / down }", symbol: Migration }
+      - { php: "php artisan migrate --isolated", dart: "dartisan migrate", symbol: Migrator.locked, note: "Always on, for migrate:rollback, migrate:reset and migrate:fresh too, and held in the database itself (PostgreSQL advisory lock, MySQL GET_LOCK, a lock file beside SQLite) instead of the cache. The second command waits up to DB_MIGRATION_LOCK_TIMEOUT seconds (60) for the first to finish, then finds nothing to migrate, or fails with exit code 1; Laravel's ends at once with exit code 0 (or the one given to --isolated) while the first still runs." }
       - { php: "class DatabaseSeeder extends Seeder", dart: "final class DatabaseSeeder extends Seeder", symbol: Seeder }
       - { php: "User::factory()->count(3)->create()", dart: "UserFactory().count(3).create()", symbol: ModelFactory }
 
@@ -454,7 +455,7 @@ sections:
     symbols:
       - { php: "Cache::get / put / forget / has", dart: "await Cache.get / put / forget / has", symbol: Cache.put, async: true }
       - { php: "Cache::remember($key, $ttl, fn)", dart: "await Cache.remember(key, ttl, () async {...})", symbol: Cache.remember, async: true }
-      - { php: "Cache::flexible($key, [$fresh, $stale], fn)", dart: "await Cache.flexible(...)", symbol: Cache.flexible, async: true }
+      - { php: "Cache::flexible($key, [$fresh, $stale], fn)", dart: "await Cache.flexible(...)", symbol: Cache.flexible, async: true, note: "With nothing stored one caller computes and the others wait for its value, as remember does; Laravel runs the callback in every caller that misses." }
       - { php: "Event::listen(CacheHit::class / CacheMissed::class, fn)", dart: "Event.listen<CacheHit>(fn) / Event.listen<CacheMissed>(fn)", symbol: CacheHit, note: "Dispatched by every read (get, has, many, remember, flexible) while one of them, or CacheEvent, is listened to; a read nobody listens to dispatches nothing. KeyWritten and KeyForgotten are not dispatched: cache_operations_total on /metrics counts writes and forgets by store." }
       - { php: "Cache::tags(['people'])->put($key, $value, $ttl)", dart: "await Cache.tags(['people']).put(key, value, ttl: ttl)", symbol: Cache.tags, async: true, note: "memory, process and redis stores (Laravel's layout on Redis); file and database cannot tag, as in Laravel." }
       - { php: "Cache::lock('name', 10)->get(fn)", dart: "await Cache.lock('name', ...)", symbol: Cache.lock, note: "On the file store the lock holds across processes sharing the directory (a lock file) and across each process's isolates (the coordinator), both taken and released together." }

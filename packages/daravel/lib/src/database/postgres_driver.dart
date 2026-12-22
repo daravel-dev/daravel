@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha1;
 import 'package:meta/meta.dart';
 
 import 'package:postgres/postgres.dart' as pg;
@@ -11,6 +12,7 @@ import 'package:postgres/postgres.dart' as pg;
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
+import 'advisory_lock.dart';
 import 'connection_waits.dart';
 import 'database_config.dart';
 import 'query_executor.dart';
@@ -46,6 +48,7 @@ final class PostgresDriver
         NotifyingDriver,
         PoolReportingDriver,
         SessionTerminatingDriver,
+        AdvisoryLockingDriver,
         QueryErrors,
         UnpreparedExecutor {
   /// SQLSTATE 23505 (`unique_violation`), as Laravel checks it.
@@ -795,6 +798,94 @@ final class PostgresDriver
     );
     return out.stream;
   }
+
+  /// PostgreSQL's advisory lock of a transaction
+  /// (`pg_try_advisory_xact_lock`) that stays open on a connection of its
+  /// own until the lock is released.
+  ///
+  /// Not the lock of a session (`pg_advisory_lock`): behind PgBouncer in
+  /// transaction mode that one is taken on whatever server connection the
+  /// statement got, stays on it after it went back to the pooler, and is
+  /// released on another. A transaction keeps its server connection until it
+  /// ends, in every mode that has transactions, so its lock is held as long
+  /// as it should be and never longer.
+  ///
+  /// The transaction is idle and `READ COMMITTED`, so it holds no snapshot:
+  /// it does not hold back vacuum, and a `CREATE INDEX CONCURRENTLY` does
+  /// not wait for it.
+  @override
+  Future<AdvisoryLock?> advisoryLock(
+    String name, {
+    required Duration wait,
+    void Function()? onWait,
+  }) async {
+    final key = advisoryKey(AdvisoryLock.checkedName(name));
+    final connection = await pg.Connection.open(
+      _endpoint,
+      settings: pg.ConnectionSettings(
+        sslMode: _pgSslMode,
+        securityContext: securityContext,
+        connectTimeout: connectTimeout,
+        queryTimeout: queryTimeout,
+        applicationName: applicationName,
+      ),
+    );
+    // The simple protocol: no prepared statement for a pooler to lose.
+    Future<pg.Result> run(String sql) =>
+        connection.execute(sql, queryMode: pg.QueryMode.simple);
+    try {
+      final taken = await AdvisoryLock.poll(
+        () async {
+          await run('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY');
+          // The server's limits on a transaction that is idle or long (17
+          // has the second), for this one: it is both by design.
+          await run(
+            "SELECT set_config(name, '0', true) FROM pg_settings WHERE name "
+            "IN ('idle_in_transaction_session_timeout', "
+            "'transaction_timeout')",
+          );
+          final rows = await run(
+            'SELECT pg_try_advisory_xact_lock($key)::int AS taken',
+          );
+          if ('${rows.first.first}' == '1') {
+            return true;
+          }
+          await run('ROLLBACK');
+          return false;
+        },
+        wait: wait,
+        onWait: onWait,
+      );
+      if (!taken) {
+        await connection.close();
+        return null;
+      }
+    } catch (_) {
+      await connection.close(force: true);
+      rethrow;
+    }
+    return AdvisoryLock(
+      check: () async {
+        await run('SELECT 1');
+        return true;
+      },
+      release: () async {
+        try {
+          await run('ROLLBACK');
+        } finally {
+          await connection.close();
+        }
+      },
+    );
+  }
+
+  /// The key of the advisory lock [name]: the first 56 bits of its SHA-1,
+  /// one namespace per database in PostgreSQL.
+  static int advisoryKey(String name) => sha1
+      .convert(utf8.encode('daravel:$name'))
+      .bytes
+      .take(7)
+      .fold(0, (key, byte) => key << 8 | byte);
 
   pg.Pool<Object?> get _session {
     final pool = _pool;

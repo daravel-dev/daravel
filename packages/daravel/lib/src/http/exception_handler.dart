@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import '../database/query_executor.dart';
 import '../foundation/php.dart';
+import '../foundation/retry_after.dart';
 import '../logging/logger.dart';
 import 'debug_error_page.dart';
 import 'error_report.dart';
@@ -60,7 +62,11 @@ final class _SolutionProvider<T extends Object> {
 ///
 /// Default rendering produces Laravel-compatible JSON:
 /// `{"message": "..."}` for [HttpException]s and
-/// `{"message": "Server Error"}` for everything else.
+/// `{"message": "Server Error"}` for everything else, but for a
+/// [PoolExhaustedException]: no database connection became free in time, so
+/// the server is busy and nothing is wrong with the request. It is answered
+/// as load shedding answers, `503` with `Retry-After` and
+/// `{"message": "Service Unavailable"}`, also with [debug].
 ///
 /// With [debug] (`APP_DEBUG`), everything else gets the error page
 /// (Ignition's): for a browser ([Request.acceptsHtml], not
@@ -169,14 +175,41 @@ final class ExceptionHandler {
     if (error is HttpException && error.status < 500) {
       return;
     }
+    // One line a second for a full pool, as for load shedding: every request
+    // of the spike fails alike, and a log line with a trace for each is work
+    // the worker does not have to spare.
+    var suppressed = 0;
+    if (_poolExhausted(error)) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if ((now - _lastPoolLogMs).abs() < 1000) {
+        _poolSuppressed++;
+        return;
+      }
+      _lastPoolLogMs = now;
+      suppressed = _poolSuppressed;
+      _poolSuppressed = 0;
+    }
     _logger?.error(
       'Unhandled exception while handling ${request.methodText} '
       '${request.path}',
       error: error,
       stackTrace: stackTrace,
-      context: <String, Object?>{'request_id': request.id},
+      context: <String, Object?>{
+        'request_id': request.id,
+        if (suppressed > 0) 'suppressed': suppressed,
+      },
     );
   }
+
+  /// When a full pool was last logged, and how many came since.
+  int _lastPoolLogMs = 0;
+  int _poolSuppressed = 0;
+
+  /// Whether [error] is a [PoolExhaustedException], or a package's error
+  /// around one.
+  static bool _poolExhausted(Object error) =>
+      (error is TransactionFailure ? error.cause : error)
+          is PoolExhaustedException;
 
   Response _defaultRender(
     Object error,
@@ -202,6 +235,16 @@ final class ExceptionHandler {
               status: error.status,
               headers: error.headers,
             );
+    }
+    if (_poolExhausted(error)) {
+      return laravelErrorResponse(
+        const <String, Object?>{'message': 'Service Unavailable'},
+        status: 503,
+        headers: <String, String>{
+          'retry-after': RetryAfterSpread.next(),
+          'cache-control': 'no-store',
+        },
+      );
     }
     final payload = <String, Object?>{'message': 'Server Error'};
     if (!debug) {

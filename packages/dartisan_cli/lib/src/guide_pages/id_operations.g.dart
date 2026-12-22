@@ -362,7 +362,7 @@ pilihan yang tepat untuk production dengan beberapa isolate (lihat
 
 Tanpa batas, worker yang kelebihan beban mengantrekan setiap request sampai
 semuanya timeout bersamaan. Dua batas per worker menolak kelebihannya dengan
-`503` dan `Retry-After: 1` sebagai gantinya
+`503` dan `Retry-After` 1 sampai 3 detik sebagai gantinya
 ([Load shedding](deployment.md#load-shedding)):
 
 - `HTTP_MAX_QUEUE_DELAY` (`500ms` di production bila tidak di-set, `0`

@@ -93,11 +93,19 @@ isolate ([Operations](operations.md#app_isolatesauto)).
 key runs. When that refresh fails, the error is logged (the caller already
 has its value) and the key is not refreshed again for 5 seconds, so a
 failing loader does not run on every request; once the stale window is
-over, the value is computed inline and its error reaches the caller.
+over, or with nothing stored, the value is computed inline and its error
+reaches the caller.
 `Cache.remember` lets one caller compute a missing value: concurrent
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
-stored or the lock timeout passes.
+stored or the lock timeout passes, which throws `LockTimeoutException`.
+`Cache.flexible` computes a missing value in the same way; Laravel's runs
+the callback in every caller that misses. The lock timeout is 10 seconds
+(`Cache.store().remember(..., lockTimeout: 30.seconds)`, `flexible` too):
+give it the time the callback needs. While the callback runs its lock is
+extended, up to 30 times the timeout, so a slow one is not started a
+second time elsewhere, unless it keeps its isolate busy for longer than
+the timeout without awaiting anything.
 
 Every store counts its reads that found a value or none, the keys written
 and the keys forgotten (`cache_operations_total{store,result}` on

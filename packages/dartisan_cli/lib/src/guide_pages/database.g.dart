@@ -829,6 +829,43 @@ and a Daravel app can share one ledger. Commands: `migrate`,
 row, unless it overrides `bool get withinTransaction` with false
 (Laravel's `$withinTransaction`).
 
+Only one process at a time migrates a database. `migrate`,
+`migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the
+database from beginning to end, so when two releases start at once, or every
+container runs `migrate` as it starts, the second waits and then finds
+nothing to migrate. It waits up to `DB_MIGRATION_LOCK_TIMEOUT` seconds (60);
+then the command fails with exit code 1 and has changed nothing. Give it more
+than your longest migration takes, `0` to fail at once, or `off` for no lock.
+In code the lock is in `Migrator`; `migrator.locked(...)` keeps it between
+several steps. Seeding (`--seed`) runs after the lock is released.
+
+| Database | The lock |
+| --- | --- |
+| PostgreSQL | An advisory lock (`pg_try_advisory_xact_lock`) in a transaction that stays open, idle, on a connection of its own |
+| MySQL, MariaDB | `GET_LOCK` on a connection of its own, one name per database |
+| SQLite | An exclusive lock on an empty file beside the database, `database.sqlite-migrate`, which stays there; an in-memory database needs none |
+
+- The lock's connection comes on top of `DB_POOL_SIZE`: a migration works with
+  a pool of one, and the server has to accept one connection more.
+- A process that is killed leaves no lock behind: the lock ends with its
+  connection. The server may still be running the last statement of the killed
+  process, though; look before you start a long `CREATE INDEX` again.
+- When the lock's connection breaks during a migration, that migration
+  finishes and the command stops before the next one.
+- PgBouncer in transaction mode is safe, because the lock belongs to a
+  transaction and not to a session; its `idle_transaction_timeout`, when set,
+  has to be longer than your migrations, and its pool needs two server
+  connections. In statement mode no transaction works, the lock's included:
+  migrate past PgBouncer.
+- `GET_LOCK` is known to one server only: migrate through one node of a
+  Galera cluster. A cluster that refuses it (`pxc_strict_mode=ENFORCING`)
+  needs `off`. Migrate against the primary, never a read replica: a replica
+  has locks of its own.
+
+Laravel's `migrate --isolated` is opt-in, covers `migrate` only, keeps its
+lock in the cache (which the servers must share) for an hour at most, and
+the second command ends at once, with success, while the first still works.
+
 On SQLite, a change `ALTER TABLE` cannot make (`change()`, a new unique
 column or foreign key, ...) rebuilds the table: Daravel copies the rows
 aside, drops the table, creates it again and copies the rows back. With
@@ -1853,7 +1890,15 @@ the isolate. `DB.listen`, `DB.listenTransactions` and
 When every pooled connection stays busy for `DB_CONNECT_TIMEOUT`, a query or
 transaction throws `PoolExhaustedException` (a `QueryException`) on
 PostgreSQL, MySQL and MariaDB: the pool is too small for the load, or
-transactions hold their connections too long, not a slow query.
+transactions hold their connections too long, not a slow query. A request
+that does not catch it is answered as [load
+shedding](deployment.md#load-shedding) answers, `503` with `Retry-After` and
+`{"message": "Service Unavailable"}`, and the log gets one line a second at
+most, which counts the others (`suppressed`). A client that retries a `503`
+by itself may repeat what the request did before the query that found no
+connection, as it may after any `5xx`: keep such writes in one transaction,
+which gets its connection first. In a job or a command it is an error like
+any other.
 
 For a time budget rather than single slow queries, Laravel's
 `whenQueryingForLongerThan` adds up the queries of each request, job or

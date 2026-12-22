@@ -780,8 +780,10 @@ What to know about it:
 Without a limit, an overloaded worker accepts every connection `dart:io`
 hands it and answers them later and later, until every client times out at
 once. Two per-worker limits refuse a request at once instead, with
-`503 Service Unavailable`, `Retry-After: 1` and a JSON body, before routing,
-middleware or a request scope run. A body-less request keeps its keep-alive
+`503 Service Unavailable`, `Retry-After` and a JSON body, before routing,
+middleware or a request scope run. `Retry-After` is 1, 2 or 3 seconds in
+turn, so the clients refused in one second do not all return in the same
+later one. A body-less request keeps its keep-alive
 connection; one whose body was not read has it closed. The health
 probes (`/up`, `/up/ready`) are never refused, so a worker under load is not
 restarted for being busy, and neither is `/metrics` when it is served

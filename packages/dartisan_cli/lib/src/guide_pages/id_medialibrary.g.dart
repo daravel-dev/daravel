@@ -775,7 +775,7 @@ koneksi queue default: `Queue.route` untuk `PerformConversionsJob` ke
 koneksi lain tidak terlihat, dan worker queue menjalankan job yang
 ditandai untuk queue `sync` seperti job lain. Dalam request,
 `ConversionQueueFullException` dijawab `503 Service Unavailable` dengan
-`Retry-After: 1`, seperti antrean hashing yang penuh
+`Retry-After` 1 sampai 3 detik, seperti antrean hashing yang penuh
 (`HashingSaturatedException`); 503 dari sebuah upload berarti tidak ada
 apa pun darinya yang disimpan, dan client bisa mengirimnya lagi. Media
 library Spatie tidak punya kedua pengaturan ini (satu-satunya timeout-nya,

@@ -385,7 +385,7 @@ EdDSA; selain itu dilewati), untuk kunci yang Anda muat sendiri dan sebuah
 `requiredClaims: ['exp']`.
 
 ## Hashing
-<!-- sha256:96db12ff1de6 -->
+<!-- sha256:a8050920adaa -->
 
 `Hash.make` / `Hash.check` berjalan di compute isolate. Driver: `bcrypt`
 (default, cost 12, `$2y$` seperti Laravel), `argon2id`, dan `pbkdf2`.
@@ -420,7 +420,7 @@ percobaan (dengan argon2id, 64 MiB per hash, cukup untuk menghabiskan
 memori). Sampai `HASH_QUEUE` hash (1024; `0` untuk tanpa batas) menunggu,
 masing-masing paling lama `HASH_QUEUE_TIMEOUT` (`30s`); lewat dari salah
 satunya `Hash.make` dan `Hash.check` melempar `HashingSaturatedException`,
-yang dijawab `503` dengan `Retry-After: 1`.
+yang dijawab `503` dengan `Retry-After` 1 sampai 3 detik.
 
 Di Linux, bcrypt dijalankan oleh library C milik sistem (`crypt_rn` dari
 libxcrypt, implementasi yang juga dipakai PHP), sehingga biaya sebuah login

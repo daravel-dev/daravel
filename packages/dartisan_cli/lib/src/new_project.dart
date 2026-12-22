@@ -581,6 +581,9 @@ DB_DATABASE=database/database.sqlite
 # (0 for none).
 # DB_CONNECT_TIMEOUT=10
 # DB_QUERY_TIMEOUT=30
+# Seconds `dartisan migrate` waits while another release migrates this
+# database (0 to fail at once, off for no lock).
+# DB_MIGRATION_LOCK_TIMEOUT=60
 # MySQL and MariaDB: prepared statements each pooled connection keeps (32).
 # More saves preparing a hot path's statements again, but the server holds
 # them all, and every connection of every process and instance shares its

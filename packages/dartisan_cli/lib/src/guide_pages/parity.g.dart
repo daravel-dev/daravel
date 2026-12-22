@@ -460,6 +460,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$table->timestamps() / softDeletes() / rememberToken()` | `table.timestamps() / softDeletes() / rememberToken()` |  |
 | `$table->integer('n')->virtualAs($expression) / storedAs($expression)` | `table.integer('n').virtualAs(expression) / storedAs(expression)` | PostgreSQL gets storedAs only, as in Laravel; MariaDB needs nullable() on a generated column. |
 | `return new class extends Migration { up / down }` | `final class CreateX extends Migration { up / down }` |  |
+| `php artisan migrate --isolated` | `dartisan migrate` | Always on, for migrate:rollback, migrate:reset and migrate:fresh too, and held in the database itself (PostgreSQL advisory lock, MySQL GET_LOCK, a lock file beside SQLite) instead of the cache. The second command waits up to DB_MIGRATION_LOCK_TIMEOUT seconds (60) for the first to finish, then finds nothing to migrate, or fails with exit code 1; Laravel's ends at once with exit code 0 (or the one given to --isolated) while the first still runs. |
 | `class DatabaseSeeder extends Seeder` | `final class DatabaseSeeder extends Seeder` |  |
 | `User::factory()->count(3)->create()` | `UserFactory().count(3).create()` |  |
 
@@ -497,7 +498,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | :-- | :-- | :-- |
 | `Cache::get / put / forget / has` | `await Cache.get / put / forget / has` | **async** |
 | `Cache::remember($key, $ttl, fn)` | `await Cache.remember(key, ttl, () async {...})` | **async** |
-| `Cache::flexible($key, [$fresh, $stale], fn)` | `await Cache.flexible(...)` | **async** |
+| `Cache::flexible($key, [$fresh, $stale], fn)` | `await Cache.flexible(...)` | **async**; With nothing stored one caller computes and the others wait for its value, as remember does; Laravel runs the callback in every caller that misses. |
 | `Event::listen(CacheHit::class / CacheMissed::class, fn)` | `Event.listen<CacheHit>(fn) / Event.listen<CacheMissed>(fn)` | Dispatched by every read (get, has, many, remember, flexible) while one of them, or CacheEvent, is listened to; a read nobody listens to dispatches nothing. KeyWritten and KeyForgotten are not dispatched: cache_operations_total on /metrics counts writes and forgets by store. |
 | `Cache::tags(['people'])->put($key, $value, $ttl)` | `await Cache.tags(['people']).put(key, value, ttl: ttl)` | **async**; memory, process and redis stores (Laravel's layout on Redis); file and database cannot tag, as in Laravel. |
 | `Cache::lock('name', 10)->get(fn)` | `await Cache.lock('name', ...)` | On the file store the lock holds across processes sharing the directory (a lock file) and across each process's isolates (the coordinator), both taken and released together. |

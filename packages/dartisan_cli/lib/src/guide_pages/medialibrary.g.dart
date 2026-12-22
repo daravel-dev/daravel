@@ -735,7 +735,7 @@ from the default queue connection: a `Queue.route` of
 `PerformConversionsJob` to another connection is not seen, and a queue
 worker runs a job marked for the `sync` queue as any other. In a request,
 `ConversionQueueFullException` is answered `503 Service Unavailable` with
-`Retry-After: 1`, as hashing's full queue is
+a `Retry-After` of 1 to 3 seconds, as hashing's full queue is
 (`HashingSaturatedException`); a 503 from an upload means nothing of it
 was stored, and the client can send it again. Spatie's media library has
 neither setting (its only timeout, `ffmpeg_timeout`, is for video

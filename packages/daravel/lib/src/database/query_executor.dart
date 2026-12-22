@@ -516,7 +516,8 @@ final class UniqueConstraintViolationException extends QueryException {
 /// (`DB_CONNECT_TIMEOUT`): every connection is held by a query or a
 /// transaction. Distinct from a slow query; raise `DB_POOL_SIZE` or keep
 /// transactions short (`DB.transaction(timeout:)`). [sql] is empty when
-/// the connection was wanted for a transaction.
+/// the connection was wanted for a transaction. A request that does not
+/// catch it is answered `503` with `Retry-After`.
 final class PoolExhaustedException extends QueryException {
   /// The pool of [connectionName] had no free connection for [waited].
   PoolExhaustedException(

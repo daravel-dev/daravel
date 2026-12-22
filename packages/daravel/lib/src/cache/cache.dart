@@ -525,6 +525,11 @@ final class CacheRepository {
   static final Expando<Map<String, SharedResult<Object?>>> _remembering =
       Expando<Map<String, SharedResult<Object?>>>('remember');
 
+  /// The same for the misses of [flexible], apart: the two store a value in
+  /// different shapes, so one cannot take the other's.
+  static final Expando<Map<String, SharedResult<Object?>>> _flexing =
+      Expando<Map<String, SharedResult<Object?>>>('flexible miss');
+
   /// Per isolate and store: the keys whose [flexible] refresh is running
   /// in this isolate, which skips the lock round trip for them.
   static final Expando<Set<String>> _refreshing = Expando<Set<String>>(
@@ -815,6 +820,14 @@ final class CacheRepository {
   /// with jitter, and take the lock over when its holder released it
   /// without storing a value; after [lockTimeout] they throw
   /// [LockTimeoutException].
+  ///
+  /// The lock is taken for [lockTimeout] and extended while [compute] runs
+  /// (up to 30 times that long, so one that never ends does not keep the
+  /// key for good), so a slow [compute] is not started a second time. Two
+  /// cases remain where it can be: a [compute] that keeps its isolate busy
+  /// without a pause for longer than [lockTimeout], and a lock store that
+  /// is no [LockRefreshingCacheStore]. Give [lockTimeout] the time
+  /// [compute] needs: a caller that waits longer throws.
   Future<T> remember<T>(
     String key,
     Duration? ttl,
@@ -825,7 +838,20 @@ final class CacheRepository {
     if (cached != null) {
       return cached;
     }
-    final inFlight = _remembering[store] ??= <String, SharedResult<Object?>>{};
+    return _shareMiss<T>(
+      _remembering,
+      key,
+      () => _rememberMiss<T>(key, ttl, compute, lockTimeout),
+    );
+  }
+
+  /// [miss], or the one of [key] already running in this isolate.
+  Future<T> _shareMiss<T>(
+    Expando<Map<String, SharedResult<Object?>>> misses,
+    String key,
+    Future<T> Function() miss,
+  ) async {
+    final inFlight = misses[store] ??= <String, SharedResult<Object?>>{};
     final full = _key(key);
     final shared = inFlight[full];
     if (shared != null) {
@@ -834,9 +860,7 @@ final class CacheRepository {
         return value;
       }
     }
-    final mine = SharedResult<Object?>(
-      () => _rememberMiss<T>(key, ttl, compute, lockTimeout),
-    );
+    final mine = SharedResult<Object?>(miss);
     inFlight[full] = mine;
     try {
       return await mine.value as T;
@@ -847,27 +871,32 @@ final class CacheRepository {
     }
   }
 
+  /// [usable] says whether a value found meanwhile will do (any, unless
+  /// given).
   Future<T> _rememberMiss<T>(
     String key,
     Duration? ttl,
     FutureOr<T> Function() compute,
-    Duration lockTimeout,
-  ) async {
+    Duration lockTimeout, {
+    bool Function(T value)? usable,
+  }) async {
     final guard = lock('remember:$key', ttl: lockTimeout);
     // Wall time, not `Clock`: a frozen clock must not make waiting endless.
     final waited = Stopwatch()..start();
     var interval = 10;
     while (true) {
       if (await guard.acquire()) {
+        final extending = _extend(guard);
         try {
           final again = await _recheck<T>(key);
-          if (again != null) {
+          if (again != null && (usable == null || usable(again))) {
             return again;
           }
           final value = await compute();
           await put(key, value, ttl: ttl);
           return value;
         } finally {
+          extending?.cancel();
           await guard.release();
         }
       }
@@ -882,10 +911,49 @@ final class CacheRepository {
       );
       interval = min(interval * 2, 100);
       final value = await _recheck<T>(key);
-      if (value != null) {
+      if (value != null && (usable == null || usable(value))) {
         return value;
       }
     }
+  }
+
+  /// How many times its TTL a lock is held at most by [_extend].
+  static const int _maxExtension = 30;
+
+  /// Extends [guard], just taken, until the timer is cancelled: three times
+  /// per TTL, so one refresh that fails or is late does not lose it. Null
+  /// when its store cannot. Safe against a lock lost meanwhile (this isolate
+  /// stood still): a refresh checks the owner in the same step and never
+  /// takes a lock back, and one that arrives after the release finds none.
+  static Timer? _extend(Lock guard) {
+    final every = guard.ttl ~/ 3;
+    if (guard._store is! LockRefreshingCacheStore ||
+        every < const Duration(milliseconds: 1)) {
+      return null;
+    }
+    // Wall time, as the wait for the lock.
+    final held = Stopwatch()..start();
+    var asking = false;
+    return Timer.periodic(every, (timer) async {
+      if (held.elapsed >= guard.ttl * _maxExtension) {
+        timer.cancel();
+        return;
+      }
+      if (asking) {
+        return;
+      }
+      asking = true;
+      try {
+        if (!await guard.refresh()) {
+          timer.cancel();
+        }
+      } on Object {
+        // The store did not answer: the next turn asks again, and the lock
+        // expires as it would have.
+      } finally {
+        asking = false;
+      }
+    });
   }
 
   static final Random _jitter = Random();
@@ -898,6 +966,11 @@ final class CacheRepository {
   /// `fresh`, served stale and refreshed in the background until `stale`,
   /// recomputed inline afterwards.
   ///
+  /// With nothing stored, or a value past `stale`, one caller computes and
+  /// the others wait for its value, as in [remember]: the same lock,
+  /// [lockTimeout] and errors. Unlike there, a null is a value: it is stored
+  /// and served.
+  ///
   /// The background refresh runs once at a time per key (a lock across
   /// isolates, and no lock call at all while this isolate already refreshes
   /// it). Its error goes to [onRefreshError], never to the zone (where it
@@ -907,33 +980,49 @@ final class CacheRepository {
   Future<T> flexible<T>(
     String key,
     (Duration fresh, Duration stale) window,
-    FutureOr<T> Function() compute,
-  ) async {
+    FutureOr<T> Function() compute, {
+    Duration lockTimeout = const Duration(seconds: 10),
+  }) async {
     final (fresh, stale) = window;
     final raw = await store.get(_key(key));
     if (_counted(raw)) {
       // The value, not the map that keeps it with the time it was made.
       await _dispatchRead(key, raw is Map<String, Object?> ? raw['v'] : raw);
     }
-    final now = Clock.now().toUtc().millisecondsSinceEpoch;
-    if (raw is Map<String, Object?> && raw['v'] is T && raw['c'] is int) {
-      final age = Duration(milliseconds: now - (raw['c'] as int));
-      if (age < fresh) {
-        return raw['v'] as T;
-      }
-      if (age < stale) {
+    final age = _flexibleAge<T>(raw);
+    if (age != null && age < stale) {
+      if (age >= fresh) {
         _scheduleRefresh(key, stale, compute);
-        return raw['v'] as T;
       }
+      return (raw! as Map<String, Object?>)['v'] as T;
     }
-    final value = await compute();
-    await store.put(_key(key), <String, Object?>{
-      'v': value,
-      'c': now,
-    }, ttl: stale);
-    stats._writes++;
-    return value;
+    return _shareMiss<T>(_flexing, key, () async {
+      final entry = await _rememberMiss<Map<String, Object?>>(
+        key,
+        stale,
+        () async => <String, Object?>{
+          'v': await compute(),
+          'c': Clock.now().toUtc().millisecondsSinceEpoch,
+        },
+        lockTimeout,
+        usable: (entry) => switch (_flexibleAge<T>(entry)) {
+          final age? => age < stale,
+          null => false,
+        },
+      );
+      return entry['v'] as T;
+    });
   }
+
+  /// How long ago [flexible] stored [raw], or null when it is not an entry
+  /// of its with a [T].
+  static Duration? _flexibleAge<T>(Object? raw) =>
+      raw is Map<String, Object?> && raw['v'] is T && raw['c'] is int
+      ? Duration(
+          milliseconds:
+              Clock.now().toUtc().millisecondsSinceEpoch - (raw['c']! as int),
+        )
+      : null;
 
   void _scheduleRefresh<T>(
     String key,
