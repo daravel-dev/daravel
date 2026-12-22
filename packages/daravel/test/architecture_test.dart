@@ -430,6 +430,10 @@ const Map<String, (int, String)> _knownLongLived = {
     'the relay loop\'s notifications; the loop starts detached',
   ),
   'broadcasting/pusher_server.dart': (1, 'per WebSocket connection'),
+  'concurrency/kept_timer.dart': (
+    1,
+    'at the entry of an isolate, where no request runs',
+  ),
   'database/database_manager.dart': (1, 'NotifyingDriver.listen, a call'),
   'database/postgres_driver.dart': (
     1,
