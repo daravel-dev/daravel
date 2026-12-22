@@ -243,6 +243,17 @@ void main() {
         'redis://host:port is wrong: deploy@box/srv',
         "redis://host:port refused 'app'@box:22",
         'redis://host:port refused <deploy@box:22>',
+        for (final phrase in [
+          '[down]', '(down)', '*down*', '_down_', '`down`', "'down'", //
+          '“down”', '‘down’', 'down!', 'down?', '– down', '— down', '… down',
+        ])
+          'redis://host:port $phrase for deploy@box:22',
+        // A path or a variable after the `:`.
+        r'file://C:\data\app.db locked by svc@db01:1433',
+        r'redis://$HOST:$PORT unreachable from worker@node-3:6379',
+        // A name that starts with `@`, and a version.
+        'git://host:org/repo.git cloned for @acme/web',
+        'docker://nginx:latest react@18.2.0',
         // The words could be a password, what follows the `@` is an address.
         'redis://host:port refused ask ops@example.com',
         'redis://host:port ops@example.com',
@@ -265,6 +276,8 @@ void main() {
         ('pgsql://u:a b $secret@[::1]:5432/s', 'pgsql://u:***@[::1]:5432/s'),
         ('pgsql://u:a b $secret@/s?host=/run', 'pgsql://u:***@/s?host=/run'),
         ('pgsql://u:a  b\t$secret@h_1/s', 'pgsql://u:***@h_1/s'),
+        ('pgsql://u:a b $secret@x@h/s', 'pgsql://u:***@h/s'),
+        ('pgsql://u:a b $secret@:5432/s', 'pgsql://u:***@:5432/s'),
         // A bare name or IP address, after one space.
         ('pgsql://u:one $secret@db refused', 'pgsql://u:***@db refused'),
         ("'pgsql://u:one $secret@db', x", "'pgsql://u:***@db', x"),
@@ -510,6 +523,14 @@ void main() {
       'pgsql://u:1-a $secret@h/db',
       'pgsql://u: $secret@h',
       'pgsql://u:/one $secret@h/db',
+      'pgsql://u:?one $secret@h/db',
+      'pgsql://u:#one $secret@h/db',
+      r'pgsql://u:\one S3cr3tPW@h/db',
+      r'pgsql://u:$one S3cr3tPW@h/db',
+      // What cuts a text besides a space, and a list of bare hosts.
+      'pgsql://u:o{ne $secret@h/db',
+      'pgsql://u:one "$secret@h/db',
+      'mongodb://u:one two $secret@a,b/db',
       // Punctuation beside a space: a sentence.
       'pgsql://u:one, $secret@h/db',
       'pgsql://u:one ($secret@h/db',

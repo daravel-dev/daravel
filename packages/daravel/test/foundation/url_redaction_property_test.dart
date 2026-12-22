@@ -308,7 +308,10 @@ void main() {
         '*$server*',
       ]);
       final words = one(['refused', 'is down', 'timed out after 5 s', 'gone']);
+      // `redis://host:port gone for deploy@box:22` reads as a password.
+      final port = !server.endsWith(':port');
       final address = one([
+        if (port) ...['deploy@box:22', 'deploy@box/srv', 'root@localhost'],
         'ops@example.com',
         'ops@example.com.',
         '<ops@example.com>',

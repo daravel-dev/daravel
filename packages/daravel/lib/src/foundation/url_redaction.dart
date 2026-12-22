@@ -1154,13 +1154,20 @@ List<_Span> _pairSpans(
 ///   (`…horse@db`) or an IP address;
 /// - no punctuation (`.,;:!?`, a bracket, a quote, `*`, `_`, a dash) stands
 ///   beside a space of the password, as in a sentence;
-/// - the password does not start with `/`, a space, or digits with anything
-///   but a letter after them, which are a port.
+/// - the password does not start with `/`, `?`, `#`, `\`, `$`, a space, or
+///   digits with anything but a letter after them, which are a port;
+/// - none of `"`, `{`, `}`, `<` and `>`, which cut a text too, stands in it,
+///   and no space before the `@`.
+///
+/// So a line with a word after the `:` instead of a port, and then
+/// `user@machine:port`, loses what is between them (`redis://host:port failed
+/// for app@db:22`), and so does `docker://nginx:latest root@node1`.
 ///
 /// Known limits, besides those of [redactUrl]: a password with a space that
 /// one of these rules leaves out (`pgsql://u:1234 x@h/db`,
 /// `pgsql://u:1,a b@h/db`, `pgsql://u:one, two@h/db`,
-/// `pgsql://u:one two@db.example.com`) or that has an `@` before the space
+/// `pgsql://u:one two@db.example.com`), that a list of hosts without ports
+/// follows (`mongodb://u:a b c@h1,h2/db`) or that has an `@` before the space
 /// (`pgsql://u:p@x y@h`), a user without a password that holds a space, and
 /// a password with a space in a web URL are not masked past the space.
 /// Matrix parameters before a query and text without a scheme remain
@@ -1297,6 +1304,9 @@ List<(int, int)> _spacedPasswords(String text) {
     for (var at = token; at < limit; at++) {
       final c = text.codeUnitAt(at);
       if (c == 0x40) {
+        if (_isTextBoundary(text.codeUnitAt(at - 1))) {
+          break; // a name that starts with it (`@acme/web`)
+        }
         var last = at;
         for (var j = at + 1; j < limit; j++) {
           final c = text.codeUnitAt(j);
@@ -1332,9 +1342,14 @@ bool _isSpaceInLine(int c) => c <= 0x20 && c != 0x0a && c != 0x0d;
 
 /// Whether what follows a `:` at `text[from, end)`, in an authority that
 /// ends at [end], is no password: nothing (`redis://cache: refused`,
-/// `file://C:/a.txt`), or the digits of a port with no letter after them
-/// (`a:27017,b:27017`, `(redis://cache:6379),`).
+/// `file://C:/a.txt`), a `\` or a `$` (`file://C:\a.txt`, `redis://h:$PORT`),
+/// or the digits of a port with no letter after them (`a:27017,b:27017`,
+/// `(redis://cache:6379),`).
 bool _isPortInProse(String text, int from, int end) {
+  if (from < end &&
+      (text.codeUnitAt(from) == 0x5c || text.codeUnitAt(from) == 0x24)) {
+    return true;
+  }
   var i = from;
   while (i < end && _isPort(text, i, i + 1)) {
     i++;
@@ -1360,30 +1375,30 @@ bool _serverFollows(
 }) {
   var end = from;
   var letters = false;
-  var dots = false;
+  var dots = 0;
+  var bareHost = false;
   if (from < limit && text.codeUnitAt(from) == 0x5b) {
     end = _firstIn(text, 0x5d, from, limit) + 1;
     if (end == 0) {
       return false;
     }
+    bareHost = true;
   } else {
     for (; end < limit; end++) {
       final c = text.codeUnitAt(end);
-      dots = dots || c == 0x2e;
-      letters = letters || _isLetter(c);
       // A `_` is in the names of containers.
-      if (c == 0x2b || c != 0x5f && !_isSchemeCharacter(c)) {
+      if (c != 0x5f && !_isSchemeCharacter(c)) {
         break;
       }
+      dots += c == 0x2e ? 1 : 0;
+      letters = letters || _isLetter(c);
     }
+    bareHost = letters ? dots == 0 : dots == 3;
   }
   int at(int i) => i < limit ? text.codeUnitAt(i) : 0x20;
   final next = at(end);
   if (next == 0x2f) {
     return true; // also without a host: a socket (`@/shop?host=/run`)
-  }
-  if (end == from) {
-    return false;
   }
   final after = at(end + 1);
   final digit = after >= 0x30 && after <= 0x39;
@@ -1391,7 +1406,7 @@ bool _serverFollows(
       (next == 0x3f && (digit || _isLetter(after)))) {
     return true;
   }
-  return twoWords && !(dots && letters);
+  return twoWords && bareHost;
 }
 
 bool _isLetter(int c) => (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7a;
