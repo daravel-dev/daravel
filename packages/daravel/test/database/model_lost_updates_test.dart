@@ -24,6 +24,11 @@ final class Doc extends Model {
         get: (raw) => raw is String ? jsonDecode(raw) as Object? : raw,
         set: (value) => value == null ? null : jsonEncode(value),
       ),
+      // One that leaves the encoding to the driver.
+      'handed': Cast.custom<Object>(
+        get: (raw) => raw is String ? jsonDecode(raw) as Object? : raw,
+        set: (value) => value,
+      ),
     },
     accessors: {'raw_free': (model) => model.attributes['free']},
     observers: const [DocObserver()],
@@ -60,6 +65,39 @@ final class DocObserver extends ModelObserver<Doc> {
   FutureOr<bool?> deleted(Doc model) => _run('deleted', model);
 }
 
+/// A default of a type no copy has, and casts that read it by that type.
+final class TypedDefaults extends Model {
+  static final ModelDefinition<TypedDefaults> definition =
+      ModelDefinition<TypedDefaults>(
+        table: _table,
+        factory: TypedDefaults.new,
+        attributes: {
+          'meta': <String, int>{'n': 1},
+          'custom': <String, int>{'n': 1},
+          'free': <String, int>{'n': 1},
+          'handed': <String, dynamic>{'n': 1},
+        },
+        casts: {
+          'meta': Cast.json,
+          'custom': Cast.custom<Map<String, int>>(
+            get: (raw) => raw as Map<String, int>?,
+            set: (value) => value,
+          ),
+        },
+      );
+
+  @override
+  ModelDefinition<TypedDefaults> get modelDefinition => definition;
+}
+
+/// The types of [value] and of all it holds.
+String typesOf(Object? value) => switch (value) {
+  final List<Object?> list => '${list.runtimeType}${list.map(typesOf)}',
+  final Map<Object?, Object?> map =>
+    '${map.runtimeType}${map.values.map(typesOf)}',
+  _ => '${value.runtimeType}',
+};
+
 void modelLostUpdateTests(DatabaseOpener open) {
   late DatabaseManager db;
   late List<String> writes;
@@ -75,6 +113,7 @@ void modelLostUpdateTests(DatabaseOpener open) {
       t.json('meta').nullable();
       t.json('free').nullable();
       t.json('custom').nullable();
+      t.json('handed').nullable();
       t.binary('data').nullable();
       t.timestamps(precision: 3);
     });
@@ -291,6 +330,177 @@ void modelLostUpdateTests(DatabaseOpener open) {
     });
   });
 
+  group('a list or map of a type its copy cannot have:', () {
+    // Each made anew: the tests edit them.
+    final values = <String, Object Function(int n)>{
+      'a list of maps': (n) => [
+        {'n': n},
+      ],
+      'lists of lists of maps': (n) => [
+        [
+          {'n': n},
+        ],
+        <Map<String, int>>[],
+      ],
+      'a list of maps in a map': (n) => {
+        'lines': [
+          {'n': n},
+        ],
+      },
+      'the same in a map as jsonDecode gives': (n) => <String, dynamic>{
+        'lines': [
+          {'n': n},
+        ],
+        'map': {'n': n},
+      },
+      'typed_data in a map': (n) => <String, dynamic>{
+        'doubles': [
+          Float64List.fromList([n + .5]),
+        ],
+        'ints': Int32List.fromList([n]),
+        'bytes': Uint8List.fromList([n]).asUnmodifiableView(),
+      },
+      'a list of constant maps': (n) => <String, dynamic>{
+        'lines': <Map<String, dynamic>>[const {}, const {}],
+        'n': n,
+      },
+    };
+    for (final MapEntry(key: name, value: of) in values.entries) {
+      for (final column in ['free', 'handed']) {
+        test('$name, $column', () async {
+          if (of(1) is List && db.dialectOf() == SqlDialect.postgres) {
+            return; // The driver sends a list as an array, never as JSON.
+          }
+          // As JSON gives it back, whatever the types.
+          Object? json(int n) => jsonDecode(jsonEncode(of(n)));
+          void readsAs(Doc doc, int n) {
+            final read = doc.getAttr<Object?>(column);
+            expect(read, of(n));
+            expect(typesOf(read), typesOf(of(n)));
+          }
+
+          final doc = Doc()..attachDatabase(db);
+          doc.setAttr(column, of(1));
+          expect(doc.getDirty()[column], of(1));
+          await doc.save();
+          expect(await stored(doc, column), json(1));
+          expect(doc.isDirty(), isFalse);
+          readsAs(doc, 1);
+
+          doc.setAttr(column, of(2));
+          expect(doc.getDirty()[column], of(2));
+          await doc.save();
+          expect(doc.getChanges()[column], of(2));
+          expect(await stored(doc, column), json(2));
+          expect(doc.isDirty(), isFalse);
+          readsAs(doc, 2);
+
+          doc.setAttr(column, of(3));
+          doc.syncOriginal();
+          expect(doc.isDirty(), isFalse);
+          expect(doc.original[column], of(3));
+          readsAs(doc, 3);
+
+          // The caller's own object, edited and set again.
+          final value = of(4);
+          doc.setAttr(column, value);
+          await doc.save();
+          if (value is Map<String, dynamic> && value['map'] is Map) {
+            (value['map'] as Map)['n'] = 5;
+            doc.setAttr(column, value);
+            await doc.save();
+            expect(await stored(doc, column), value);
+          }
+        });
+      }
+    }
+
+    test('a set, which no driver stores, is kept as it is', () {
+      final doc = Doc()
+        ..setAttr('free', {
+          'tags': [
+            {'a'},
+          ],
+        });
+      expect(doc.getDirty()['free'], {
+        'tags': [
+          {'a'},
+        ],
+      });
+      doc.syncOriginal();
+      expect(doc.isDirty(), isFalse);
+      expect(doc.getAttr<Map<String, List<Set<String>>>>('free')['tags'], [
+        {'a'},
+      ]);
+    });
+
+    test('a default read by its type', () {
+      final model = TypedDefaults();
+      for (final column in ['meta', 'custom', 'free']) {
+        expect(model.getAttr<Map<String, int>>(column), {'n': 1});
+      }
+    });
+
+    test('bytes a driver gives as a view, under a custom cast', () {
+      final buffer = Uint8List.fromList([0, 1, 2]);
+      final doc = Doc()
+        ..hydrateFrom({'id': 1, 'handed': Uint8List.sublistView(buffer, 1)});
+      final bytes = doc.getAttr<Uint8List>('handed');
+      bytes[0] = 9;
+      doc.setAttr('handed', bytes);
+      expect(doc.getDirty(), {
+        'handed': [9, 2],
+      });
+    });
+
+    test('a default edited in place is saved once it is set back', () async {
+      Future<void> saves(int n, void Function(TypedDefaults) edit) async {
+        final model = TypedDefaults()..attachDatabase(db);
+        edit(model);
+        await model.save();
+        final row = (await db.table(_table).where('id', model.key).first())!;
+        final value = row['handed'];
+        expect(value is String ? jsonDecode(value) : value, {'n': n});
+      }
+
+      await saves(1, (m) => m.getAttr<Map<String, dynamic>>('handed')['n'] = 2);
+      await saves(2, (m) {
+        final value = m.getAttr<Map<String, dynamic>>('handed');
+        value['n'] = 2;
+        m.setAttr('handed', value);
+      });
+      // The definition's own is as it was.
+      expect(TypedDefaults()['handed'], {'n': 1});
+    });
+
+    test('jsonb[] on PostgreSQL gets the maps as they were set', () async {
+      if (db.dialectOf() != SqlDialect.postgres) {
+        return;
+      }
+      await db.statement('ALTER TABLE $_table ADD COLUMN docs jsonb[]');
+      final doc = Doc()..attachDatabase(db);
+      // package:postgres encodes maps of two types, not of one.
+      doc.setAttr('docs', [
+        {'n': 1},
+        {'s': 'a'},
+      ]);
+      await doc.save();
+      expect(await stored(doc, 'docs'), [
+        {'n': 1},
+        {'s': 'a'},
+      ]);
+      doc.setAttr('docs', [
+        {'n': 2},
+        {'s': 'b'},
+      ]);
+      await doc.save();
+      expect(await stored(doc, 'docs'), [
+        {'n': 2},
+        {'s': 'b'},
+      ]);
+    });
+  });
+
   test('a value read and edited in place, but not set back, is not saved, '
       'on every database', () async {
     final doc = await make({
@@ -419,19 +629,18 @@ void modelLostUpdateTests(DatabaseOpener open) {
       expect(await stored(doc, 'hits'), 50);
     });
 
-    test('while the write is awaited stays dirty', () async {
+    test('while the statement runs stays dirty', () async {
       final doc = await make({'title': 'a'});
+      db.listen((event) {
+        if (event.sql.toLowerCase().startsWith('update')) {
+          doc.setAttr('slug', 'late');
+        }
+      });
       doc.setAttr('title', 'b');
-      final saving = doc.save();
-      // Past the events, up to the statement.
-      while (writes.isEmpty && doc.isDirty()) {
-        doc.setAttr('slug', 'late');
-        await Future<void>.delayed(Duration.zero);
-      }
-      await saving;
-      if (await stored(doc, 'slug') == null) {
-        expect(doc.isDirty('slug'), isTrue);
-      }
+      await doc.save();
+      expect(writes.single, isNot(contains('slug')));
+      expect(doc.isDirty('slug'), isTrue);
+      expect(await stored(doc, 'slug'), isNull);
       await doc.save();
       expect(await stored(doc, 'slug'), 'late');
     });

@@ -158,16 +158,25 @@ bool _isMutable(Object? value) =>
     value is! String && value is! num && (value is List || value is Map);
 
 /// [value], or its copy when it can be edited in place, at any depth. A
-/// list keeps its type (bytes stay a [Uint8List]); a map becomes one of
-/// string keys as `jsonDecode` gives, or of any keys.
+/// map becomes one of string keys as `jsonDecode` gives, or of any keys:
+/// nothing copies a map with its type. A list keeps its type (bytes stay a
+/// [Uint8List]), or becomes a `List<Object?>` when it cannot hold the copy
+/// of an element, as a `List<Map<String, int>>` cannot.
 Object? _copied(Object? value) {
   switch (value) {
     case final List<Object?> list:
-      final copy = list.sublist(0);
+      var copy = list.sublist(0);
       if (list is! TypedData) {
         for (var i = 0; i < copy.length; i++) {
           if (_isMutable(copy[i])) {
-            copy[i] = _copied(copy[i]);
+            final element = _copied(copy[i]);
+            // Nothing tells what a list can hold but storing it.
+            try {
+              copy[i] = element;
+            } on TypeError {
+              copy = List<Object?>.of(copy);
+              copy[i] = element;
+            }
           }
         }
       }
@@ -194,6 +203,36 @@ Object? _copied(Object? value) {
 /// reach the row (#851).
 Object? _lent(Object? value, Object? original) =>
     _isMutable(value) && identical(value, original) ? _copied(value) : value;
+
+/// Whether [copy], from [_copied], equals [value] and has its types, at
+/// any depth: whether code that reads [value] by its type can be given it.
+bool _isTwin(Object? value, Object? copy) {
+  if (!_isMutable(value)) {
+    return value == copy;
+  }
+  if (value.runtimeType != copy.runtimeType) {
+    return false;
+  }
+  if (value is List && copy is List) {
+    if (value.length != copy.length) {
+      return false;
+    }
+    for (var i = 0; i < value.length; i++) {
+      if (!_isTwin(value[i], copy[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return value is Map &&
+      copy is Map &&
+      value.length == copy.length &&
+      value.entries.every(
+        (entry) =>
+            copy.containsKey(entry.key) &&
+            _isTwin(entry.value, copy[entry.key]),
+      );
+}
 
 /// Attributes for a caller, read-only: each value as [_lent] gives it.
 final class _LentAttributes extends UnmodifiableMapBase<String, Object?> {
@@ -350,7 +389,8 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   // Columns written by a save whose observer then threw: the row holds
   // the value or, when a transaction rolled back, the one before. The next
-  // save writes them whatever they are.
+  // save writes them whatever they are, to the row of the key from before:
+  // when the key is one of them and the write stands, it finds none.
   Set<String> _unsure = const {};
   // The same for [relations]: [_writableRelations] copies a shared map.
   Map<String, Object?> _relations = <String, Object?>{};
@@ -475,8 +515,17 @@ abstract base class Model implements JsonSerializable, Responsable {
     // A vector cast builds a list of its own.
     if (_isMutable(raw) && cast is! VectorCast) {
       final lent = _lent(raw, _original[key]);
-      // A map of a type of its own, given to [hydrateFrom], stays that.
-      raw = cast != null || lent is R ? lent : raw;
+      // No copy has the type of a `Map<String, int>`, which a default of
+      // the definition or a row given to [hydrateFrom] can hold (no driver
+      // gives one). Code that reads it by that type, a custom cast too,
+      // gets the object itself, as [_original] holds it: an edit in place
+      // that is set back is no change then.
+      final fits = cast == null || cast is JsonCast
+          ? lent is R
+          // The copy of bytes always fits; a view of them has a type of its
+          // own.
+          : raw is TypedData || lent.runtimeType == raw.runtimeType;
+      raw = fits ? lent : raw;
     }
     final value = cast == null ? raw : cast.get(raw);
     // Laravel's getDates and `datetime` casts give a Carbon; only an uncast
@@ -619,6 +668,20 @@ abstract base class Model implements JsonSerializable, Responsable {
           entry.key: _copied(entry.value),
     };
   }
+
+  /// [copies] of attributes for a statement: with the list or map the
+  /// model holds where its copy lost a type, for a driver that goes by the
+  /// types, as `package:postgres` does for an array of maps.
+  Map<String, Object?> _forDriver(Map<String, Object?> copies) => _forWrite(
+    copies.values.any(_isMutable)
+        ? {
+            for (final MapEntry(:key, :value) in copies.entries)
+              key: _isMutable(value) && !_isTwin(_attributes[key], value)
+                  ? _attributes[key]
+                  : value,
+          }
+        : copies,
+  );
 
   /// Whether [key], an attribute the model holds, differs from [state]
   /// ([_original] or [_row]); [definition] is the [modelDefinition], read
@@ -837,17 +900,14 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// Makes [row], whose lists and maps are the model's own, the original.
   /// The attributes take those too, so an edit in place of the object an
   /// application set is no change once it is saved, as none is of one that
-  /// was read. (A map of another type than [_copied] gives stays, for the
-  /// code that reads it by that type; an edit of it is a change.)
+  /// was read. (One with a list or map in it of another type than [_copied]
+  /// gives stays, for the code that reads it by that type; an edit of it is
+  /// a change.)
   void _takeAsOriginal(Map<String, Object?> row) {
     _original = row;
     for (final MapEntry(:key, :value) in row.entries) {
-      if (_isMutable(value)) {
-        final held = _attributes[key];
-        if (held.runtimeType == value.runtimeType &&
-            const DeepCollectionEquality().equals(held, value)) {
-          _writableAttributes[key] = value;
-        }
+      if (_isMutable(value) && _isTwin(_attributes[key], value)) {
+        _writableAttributes[key] = value;
       }
     }
   }
@@ -868,6 +928,10 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// go by it, so a key changed on the model and not yet saved is written
   /// to that row, never used to pick another one. Code that cleans up
   /// after a delete (pivot rows, files, logs) should name the row by it.
+  ///
+  /// After a save that changed the key and whose observer threw it is the
+  /// key from before, as in Laravel. Unless a transaction rolled the write
+  /// back, no row has that one: read the model again by its new key.
   Object? get keyForSaveQuery => _row[modelDefinition.primaryKey] ?? key;
 
   /// Inserts or updates the model. Returns `false` when an observer cancels.
@@ -909,7 +973,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         await _query()
             .whereKey(keyForSaveQuery)
             .builder
-            .update(_forWrite(changes));
+            .update(_forDriver(changes));
         _changes = changes;
         return _afterWrite(changes, ModelEvent.updated);
       }
@@ -958,9 +1022,10 @@ abstract base class Model implements JsonSerializable, Responsable {
         values[key] = _copied(value);
       }
     }
+    final row = _forDriver(values);
     if (modelDefinition.keyType == .autoInt) {
       final id = await _query().builder.insertGetId(
-        _forWrite(values),
+        row,
         idColumn: modelDefinition.primaryKey,
       );
       if (id != null) {
@@ -968,7 +1033,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         values[modelDefinition.primaryKey] = id;
       }
     } else {
-      await _query().builder.insert(_forWrite(values));
+      await _query().builder.insert(row);
     }
     exists = true;
     wasRecentlyCreated = true;

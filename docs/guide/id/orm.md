@@ -90,7 +90,7 @@ ditulis, juga bila ditulis dengan tabelnya (`people.full_name`) atau path
 JSON (`meta->x`). Query builder (`DB.table`) tidak mengenal daftar ini.
 
 ## Atribut
-<!-- sha256:634a28aded53 -->
+<!-- sha256:d34e5b012237 -->
 
 Cast: `Cast.integer`, `decimal`, `boolean`, `string`, `dateTime`, `date`,
 `json`, `Cast.enumeration(MyEnum.values)`, dan `Cast.custom(...)`.
@@ -151,7 +151,8 @@ hanya-baca yang tetap seperti saat dikembalikan, seperti array PHP yang
 dikembalikan `getAttributes()` Laravel. Membacanya tidak menyalin apa pun:
 model berbagi map-nya dengan map tersebut dan baru menyalinnya saat penulisan
 berikutnya. List, map, atau byte yang dibaca dari model yang sudah dimuat
-adalah salinan, jadi ubah lalu set kembali:
+adalah salinan, begitu pula nilai default yang dibaca dari model baru, jadi
+ubah lalu set kembali:
 
 ```dart
 final meta = post.getAttr<Map<String, Object?>>('meta');
@@ -159,6 +160,12 @@ meta['views'] = 2;
 post.setAttr('meta', meta); // without this, nothing is saved
 await post.save();
 ```
+
+Setiap kali atribut JSON atau biner dibaca, seluruh nilainya disalin atau
+teksnya di-decode, jadi baca sekali ke variabel lokal sebelum perulangan.
+Nilai default dengan tipe yang lebih sempit, seperti `<String, int>{}`, yang
+dibaca dengan tipe itu adalah objek milik definisi sendiri, karena tidak ada
+salinan yang bertipe sama: set map baru, jangan mengubah objek itu.
 
 ### Status dirty
 <!-- sha256:b40658e48535 -->
@@ -819,7 +826,7 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   menjalankan guard. Laravel tidak punya padanannya.
 
 ## Perbedaan dari Laravel
-<!-- sha256:4d45578e1aac -->
+<!-- sha256:7f5070d5279b -->
 
 Status model mengikuti Eloquent, dicek terhadap Laravel 12 oleh test
 konformansi. Perbedaan berikut disengaja:
@@ -848,7 +855,10 @@ konformansi. Perbedaan berikut disengaja:
     nilai yang dikembalikan ke nilai sebelum save tetap ditulis, dan save
     itu menemukan baris yang key-nya baru diubah;
   - setelah save yang observer-nya melempar error, save berikutnya menulis
-    kolom yang sama lagi, juga nilai yang dikembalikan ke nilai sebelumnya;
+    kolom yang sama lagi, juga nilai yang dikembalikan ke nilai sebelumnya.
+    Tidak demikian bila save itu mengubah key: seperti di Laravel, save
+    berikutnya mencari key sebelumnya, jadi baca ulang model dengan key
+    barunya;
   - `Cast.decimal` melihat perubahan di dekat nol (`0.0` ke `1e-16`), dan
     angka tanpa cast dibandingkan dengan semua digitnya, sedangkan teks PHP
     hanya menyimpan 14.

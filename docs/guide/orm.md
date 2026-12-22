@@ -142,7 +142,8 @@ columns.
 maps that stay as they were when returned, like the PHP array Laravel's
 `getAttributes()` returns. Reading them copies nothing: the model shares
 its map with them and copies it at its next write. A list, map or bytes
-read from a loaded model is a copy, so edit it and set it back:
+read from a loaded model is a copy, and so is a default read from a new
+one, so edit it and set it back:
 
 ```dart
 final meta = post.getAttr<Map<String, Object?>>('meta');
@@ -150,6 +151,12 @@ meta['views'] = 2;
 post.setAttr('meta', meta); // without this, nothing is saved
 await post.save();
 ```
+
+Each read of a JSON or binary attribute copies the whole value, or decodes
+its text, so read it once into a local variable before a loop. A default of
+a narrower type, such as `<String, int>{}`, that is read by that type is the
+definition's own object, since no copy has its type: set a new map instead
+of editing it.
 
 ### Dirty state
 
@@ -791,7 +798,9 @@ conformance test. These differences are deliberate:
     value put back to the one before the save is written, and it finds the
     row of a save that changed the key;
   - after a save whose observer threw, the next one writes the same columns
-    again, also a value put back to the one before;
+    again, also a value put back to the one before. Not when it changed the
+    key: as in Laravel, the next one looks for the key from before, so read
+    the model again by its new key;
   - `Cast.decimal` sees a change near zero (`0.0` to `1e-16`), and numbers
     without a cast compare by all their digits, where PHP's text keeps 14.
 - **`increment()` and `decrement()`** name in `getChanges()` only the
