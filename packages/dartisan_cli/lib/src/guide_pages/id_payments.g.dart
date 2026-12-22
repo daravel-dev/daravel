@@ -109,9 +109,10 @@ Yang terjadi pada checkout yang tidak berakhir baik:
 - **Pelanggan meminta lagi** setelah checkout yang berhasil: `redirect_url` yang
   sama selama sehari, tanpa bertanya ke gateway, juga bila item, metode, atau
   URL-nya sekarang berbeda. Klik kedua saat gateway masih ditanya menunggu
-  jawaban itu, paling lama 40 detik; di dalam transaksi,
-  `UniqueConstraintViolationException` langsung dilempar. Panggilan yang bertanya
-  lebih lama dari itu bisa didahului: hasilnya checkout dari panggilan yang lain,
+  jawaban itu, paling lama 40 detik (80 bila panggilan itu lebih dulu mencari
+  invoice sebelumnya di Xendit); di dalam transaksi,
+  `UniqueConstraintViolationException` langsung dilempar. Panggilan yang satu
+  request-nya lebih lama dari 40 detik bisa didahului: hasilnya checkout dari panggilan yang lain,
   atau `DaravelException` bila yang lain itu tidak punya checkout dengan jumlah
   yang sama. Bila order sudah dibayar atau
   berakhir, bila sehari itu sudah lewat, atau bila jumlahnya berbeda,
@@ -218,7 +219,8 @@ Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/
    dibandingkan.
 4. **Hanya bergerak maju.** `pending` → `paid`, `failed`, `expired`;
    `failed` atau `expired` → `paid` (pelunasan yang terlambat); `paid` →
-   `refunded`. `pending` yang terlambat setelah `paid` diabaikan.
+   `refunded`. `pending` yang terlambat setelah `paid` diabaikan,
+   begitu juga berakhirnya invoice Xendit yang bukan invoice di catatan Anda.
 
 Id order dan event dibatasi 255 karakter Unicode. Webhook yang melampaui
 batas dijawab 400; `Payment.checkout` dan `Payment.manager.apply` dari

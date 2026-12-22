@@ -104,9 +104,10 @@ What becomes of a checkout that does not end well:
 - **The customer asks again** after a checkout that went well: the same
   `redirect_url` for a day, without asking the gateway, also when the items, the
   methods or the URLs are others now. A second click while the gateway is being
-  asked waits for that answer, up to 40 seconds; inside a transaction it throws
-  `UniqueConstraintViolationException` at once. A call that asks for longer than
-  that can be overtaken: it gives the other call's checkout, or throws a
+  asked waits for that answer, up to 40 seconds (80 when that call first searches
+  Xendit for an earlier invoice); inside a transaction it throws
+  `UniqueConstraintViolationException` at once. A call whose request takes longer
+  than 40 seconds can be overtaken: it gives the other call's checkout, or throws a
   `DaravelException` when that has none of its amount. When the order is paid
   or over, when that day has passed or when the amount is another one,
   `UniqueConstraintViolationException` is thrown before the gateway is asked:
@@ -203,7 +204,8 @@ Set each gateway's notification URL to `https://<your app>/payments/webhook/<gat
    compared.
 4. **Moved forward only.** `pending` → `paid`, `failed`, `expired`;
    `failed` or `expired` → `paid` (a late settlement); `paid` →
-   `refunded`. A late `pending` after `paid` is ignored.
+   `refunded`. A late `pending` after `paid` is ignored,
+   and so is the end of a Xendit invoice other than the one on record.
 
 Order and event identifiers are limited to 255 Unicode characters:
 webhooks receive 400 when they exceed this, while application calls to

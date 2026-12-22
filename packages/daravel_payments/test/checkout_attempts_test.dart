@@ -549,6 +549,138 @@ void _tests(Map<String, String> env) {
     expect(asked.last.uri.queryParameters, {'external_id': 'ORDER-1'});
   });
 
+  group('Xendit, asked again: ', () {
+    /// The requests that would make an invoice.
+    int made() => asked.where((one) => one.method == 'POST').length;
+
+    setUp(() async {
+      Clock.fake(DateTime.utc(2026, 12, 23, 8));
+      answer = (_, _) => null;
+      await expectLater(checkout(gateway: 'xendit'), throwsA(anything));
+    });
+
+    test('the search does not use up the time of the invoice', () async {
+      final making = Completer<void>();
+      final free = Completer<void>();
+      answer = (n, request) async {
+        if (request.method == 'GET') {
+          Clock.travel(const Duration(seconds: 25));
+          return (200, <Object?>[]);
+        }
+        if (!making.isCompleted) {
+          making.complete();
+          await free.future;
+        }
+        return (200, invoice(n));
+      };
+      final first = checkout(gateway: 'xendit');
+      await making.future;
+      Clock.travel(const Duration(seconds: 16));
+      final second = checkout(gateway: 'xendit');
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      free.complete();
+      expect((await first).reference, (await second).reference);
+      expect(made(), 2, reason: 'one without an answer, and one');
+    });
+
+    test('a search that another call overtakes makes no invoice', () async {
+      final searching = Completer<void>();
+      final free = Completer<void>();
+      answer = (n, request) async {
+        if (request.method == 'GET') {
+          if (!searching.isCompleted) {
+            searching.complete();
+            await free.future;
+          }
+          return (200, <Object?>[]);
+        }
+        return (200, invoice(n));
+      };
+      final first = checkout(gateway: 'xendit');
+      await searching.future;
+      Clock.travel(const Duration(seconds: 41));
+      final second = await checkout(gateway: 'xendit');
+      free.complete();
+      expect((await first).reference, second.reference);
+      expect(made(), 2, reason: 'one without an answer, and one');
+    });
+  });
+
+  test('the end of an invoice that is not on record is not that of the '
+      'payment', () async {
+    answer = (n, _) => (200, invoice(7));
+    await checkout(gateway: 'xendit');
+    Future<PaymentOutcome> tell(PaymentStatus status, String reference) =>
+        app.run(
+          () => Payment.manager.apply(
+            PaymentEvent(
+              gateway: 'xendit',
+              eventId: '$reference:$status',
+              orderId: 'ORDER-1',
+              status: status,
+              amount: 50000,
+              currency: 'IDR',
+              reference: reference,
+            ),
+          ),
+        );
+    expect(await tell(PaymentStatus.expired, 'inv-6'), PaymentOutcome.ignored);
+    expect((await find())!.status, PaymentStatus.pending);
+    expect(await tell(PaymentStatus.expired, 'inv-7'), PaymentOutcome.applied);
+    // Money that came is money that came.
+    expect(await tell(PaymentStatus.paid, 'inv-6'), PaymentOutcome.applied);
+  });
+
+  /// A checkout that is cancelled once its first transaction has committed.
+  Future<void> cancelled({bool inTransaction = false}) => app.run(() async {
+    final token = CancellationToken();
+    final remove = DB.listenTransactions((event) {
+      if (event is DbTransactionCommitted) {
+        token.cancel();
+      }
+    });
+    try {
+      await expectLater(
+        token.run(() {
+          Future<PaymentCheckout> start() => Payment.checkout(
+            PaymentRequest(orderId: 'ORDER-1', amount: 50000),
+            gateway: 'stripe',
+          );
+          return inTransaction ? DB.transaction(start) : start();
+        }),
+        throwsA(isA<OperationCancelledException>()),
+      );
+    } finally {
+      remove();
+    }
+  });
+
+  for (final inTransaction in [false, true]) {
+    test('cancelled before the gateway is asked'
+        '${inTransaction ? ', in a transaction' : ''}: no record', () async {
+      final log = MemoryHandler();
+      app.container.make<Logger>().addHandler(log);
+      await cancelled(inTransaction: inTransaction);
+      expect(asked, isEmpty);
+      expect(await find(), isNull);
+      expect([
+        for (final record in log.records)
+          if (record.message.contains('payment')) record.message,
+      ], isEmpty);
+    });
+  }
+
+  test('cancelled before the gateway is asked again: nobody waits', () async {
+    answer = (_, _) => null;
+    await expectLater(checkout(), throwsA(anything));
+    await cancelled();
+    expect(asked, hasLength(1));
+    expect((await find())!.starting, isTrue);
+    answer = (n, _) => session(n);
+    await checkout().timeout(const Duration(seconds: 5));
+    expect({for (final one in asked) one.key}, hasLength(1));
+  });
+
   test(
     'payment:check finds the invoice of a payment without an answer',
     () async {

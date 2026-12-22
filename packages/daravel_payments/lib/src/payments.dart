@@ -221,7 +221,8 @@ final class _Attempt {
   static const Duration life = Duration(hours: 24);
 
   /// How long one call may ask the gateway before another takes its turn:
-  /// longer than a request of `Http` takes (30 seconds).
+  /// longer than a request of `Http` takes (30 seconds). A call that asks
+  /// twice takes a turn for each.
   static const Duration ask = Duration(seconds: 40);
 
   /// The reference made here, before the gateway has given its own.
@@ -340,8 +341,9 @@ enum PaymentOutcome {
   /// The payment is in that status already.
   unchanged,
 
-  /// A move that cannot happen (a late `pending` after `paid`), or an
-  /// event that says nothing about the status.
+  /// A move that cannot happen (a late `pending` after `paid`), an event
+  /// that says nothing about the status, or the end of another payment that
+  /// a [PaymentLookup] gateway made for the order.
   ignored,
 
   /// No payment with that order id and gateway.
@@ -438,14 +440,15 @@ final class PaymentManager {
   /// answer, the same checkout for a day (without [PaymentCheckout.raw]),
   /// also when the items, methods or URLs are others, since two pages can be
   /// paid twice; while it still asks, this one waits for its answer, up to
-  /// 40 seconds (in a transaction it throws
-  /// [UniqueConstraintViolationException] at once); when it has none (the gateway did not answer, the process
+  /// 40 seconds, and as long again when that call first looks for an earlier
+  /// payment ([PaymentLookup]); in a transaction it throws
+  /// [UniqueConstraintViolationException] at once; when it has none (the gateway did not answer, the process
   /// ended), the gateway is asked again in a way that makes no second
   /// payment where it can tell. An order that is paid, has ended, or has a
   /// payment of another amount throws [UniqueConstraintViolationException]
   /// before the gateway is asked. When the gateway refuses the payment (a
   /// 4xx other than 408, 409 and 425) no record is left, unless an earlier
-  /// attempt had no answer. A call that asks for longer than 40 seconds can
+  /// attempt had no answer. A call whose request takes longer than 40 seconds can
   /// be overtaken by another: it gives the other's checkout, or throws a
   /// [DaravelException] with the reference it does not use when there is
   /// none of its amount.
@@ -476,18 +479,36 @@ final class PaymentManager {
     final caller = CancellationToken.current;
     caller?.throwIfCancelled();
     final inTransaction = DB.inTransaction;
-    final (attempt, :again) = await _start(request, target.name);
+    var (attempt, :again) = await _start(request, target.name);
     if (attempt.checkout case final checkout?) {
       return checkout;
     }
-    // Unbroken: once the request is sent the payment may be made, whether
-    // its answer is read or not.
-    return CancellationToken.unbroken(() async {
+    final cancelled = caller?.isCancelled ?? false;
+    // Not cancelled from here: once the request is sent the payment may be
+    // made, whether its answer is read or not.
+    return CancellationToken.uncancellable(() async {
+      if (cancelled) {
+        // Nobody waits for a gateway that is not asked.
+        await _notStarted(request, target.name, attempt, null, again: again);
+        caller!.throwIfCancelled();
+      }
       final PaymentCheckout checkout;
       try {
-        final known = again && target is PaymentLookup
-            ? await (target as PaymentLookup).findCheckout(request)
-            : null;
+        PaymentCheckout? known;
+        if (again && target is PaymentLookup) {
+          known = await (target as PaymentLookup).findCheckout(request);
+          if (known == null) {
+            final next = await _anotherTurn(request, target.name, attempt);
+            if (next == null) {
+              // Another call has the turn, or a notification came. Nothing
+              // was made here, so a cancel counts again.
+              Future<PaymentCheckout> anew() =>
+                  this.checkout(request, gateway: gateway);
+              return await (caller == null ? anew() : caller.run(anew));
+            }
+            attempt = next;
+          }
+        }
         checkout =
             known ??
             await target.create(request.withIdempotencyKey(attempt.key));
@@ -684,8 +705,30 @@ final class PaymentManager {
     return (row, next);
   }
 
-  /// After [create] threw [error]. A gateway that refused a first attempt
-  /// has no payment: the row goes, and the order can be sent again. One that
+  /// A new turn for the call that has that of [attempt], so that its next
+  /// question has the whole time; null when it has lost the turn, or there is
+  /// nothing left to ask for.
+  Future<_Attempt?> _anotherTurn(
+    PaymentRequest request,
+    String gateway,
+    _Attempt attempt,
+  ) => DB.transaction(() async {
+    final row = await _row(gateway, request.orderId).lockForUpdate().first();
+    if (row == null ||
+        _Attempt.of(row)?.turn != attempt.turn ||
+        !_unanswered(row)) {
+      return null;
+    }
+    final next = attempt.next();
+    await DB.table(transactionsTable).where('id', row['id']).update({
+      'metadata': next.metadata(request.metadata),
+    });
+    return next;
+  });
+
+  /// After [PaymentGateway.create] threw [error], or a cancel came before the
+  /// gateway was asked (null). A gateway that refused a first attempt, or was
+  /// not asked, has no payment: the row goes, and the order can be sent again. One that
   /// answered otherwise is asked with a new key next time, since Stripe
   /// repeats an error too for a key it knows. Without an answer the payment
   /// may be there: the row and its key stay.
@@ -693,17 +736,19 @@ final class PaymentManager {
     PaymentRequest request,
     String gateway,
     _Attempt attempt,
-    Object error, {
+    Object? error, {
     required bool again,
   }) async {
     final status = error is PaymentGatewayException ? error.status : null;
     final refused =
+        error == null ||
         error is ArgumentError ||
         status != null &&
             status >= 400 &&
             status < 500 &&
             !const {408, 409, 425}.contains(status);
-    final answered = refused || status != null && status >= 500;
+    final answered =
+        error != null && (refused || status != null && status >= 500);
     try {
       await DB.transaction(() async {
         final row = await _row(
@@ -725,6 +770,9 @@ final class PaymentManager {
         }
       });
     } on Object catch (failure) {
+      if (error == null && failure is OperationCancelledException) {
+        return; // The transaction around this is cancelled: it has no row.
+      }
       // [error] is what the caller has to know; payment:check ends the row.
       Container.currentOrNull?.tryMake<Logger>()?.warning(
         'The record of a payment that did not start stays: $failure',
@@ -1068,6 +1116,15 @@ final class PaymentManager {
                   toMinorUnits(payment.amount, payment.currency))) {
         await Event.dispatchAfterCommit(PaymentAmountMismatch(payment, event));
         return PaymentOutcome.amountMismatch;
+      }
+      if ((next == PaymentStatus.expired || next == PaymentStatus.failed) &&
+          _gateways[event.gateway] is PaymentLookup &&
+          payment.reference != null &&
+          event.reference != null &&
+          payment.reference != event.reference) {
+        // Such a gateway can have made two for the order: the other one ended,
+        // and the customer still has this one's page.
+        return PaymentOutcome.ignored;
       }
       if (payment.starting && event.reference != null) {
         // What the checkout's answer would have told.

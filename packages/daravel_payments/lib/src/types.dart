@@ -274,7 +274,10 @@ abstract interface class PaymentGateway {
 }
 
 /// A [PaymentGateway] that can find a payment it made by the order, for one
-/// that would make a second payment when it is asked twice.
+/// that would make a second payment when it is asked twice. The
+/// [PaymentCheckout.reference] it gives must be the [PaymentEvent.reference]
+/// of that payment's notifications: `expired` or `failed` with another one is
+/// not about the payment on record, and is ignored.
 abstract interface class PaymentLookup {
   /// The payment for [request] that can still be paid, or null. Asked before
   /// [PaymentGateway.create] when an earlier attempt has no known end.

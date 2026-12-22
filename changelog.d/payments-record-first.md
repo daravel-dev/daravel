@@ -5,13 +5,14 @@
 
 ### Changed
 
-- `Payment.checkout` for an order that has a `pending` checkout of the same amount, less than a day old, returns that checkout, also when its items, methods or URLs are others; one that comes while the gateway is still asked waits for the answer, up to 40 seconds, or throws at once inside a transaction. It asked the gateway for a second payment before, and then threw `UniqueConstraintViolationException`. For an order that is paid or over, or has another amount, it still throws that, now before the gateway is asked.
+- `Payment.checkout` for an order that has a `pending` checkout of the same amount, less than a day old, returns that checkout, also when its items, methods or URLs are others; one that comes while the gateway is still asked waits for the answer, up to 40 seconds (80 when that call first searches Xendit for an earlier invoice), or throws at once inside a transaction. It asked the gateway for a second payment before, and then threw `UniqueConstraintViolationException`. For an order that is paid or over, or has another amount, it still throws that, now before the gateway is asked.
 
 - `Payment.find` and `PaymentManager.find` without a gateway prefer, of several payments of one order, one that its gateway answered.
 
 ### Fixed
 
 - `Payment.checkout` records the payment before it asks the gateway, and not only after the answer. A process that ended in between, or a gateway that answered too late, left a payment without a record, and its notifications were answered 409. A second attempt for such an order no longer makes a second Stripe session or Xendit invoice.
+- An `EXPIRED` callback of a Xendit invoice that is not the one on record no longer makes the payment `expired`: the customer may still have the page of the other. The same goes for `failed`, and for every gateway that is a `PaymentLookup`.
 
 ### Upgrade notes
 
