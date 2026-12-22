@@ -989,6 +989,12 @@ ctor IdParsers.new generative
 ctor IdType.new const generative
 ctor IdType.new(fromRow:) required I Function(Object?)
 ctor IdType.new(parse:) required I Function(String)
+ctor IdempotentMiddleware.new const generative
+ctor IdempotentMiddleware.new(lockFor:) optional Duration = const Duration(seconds: 30)
+ctor IdempotentMiddleware.new(required:) optional bool = false
+ctor IdempotentMiddleware.new(scope:) optional FutureOr<String?> Function(Request)?
+ctor IdempotentMiddleware.new(store:) optional String?
+ctor IdempotentMiddleware.new(ttl:) optional Duration = const Duration(hours: 24)
 ctor ImageRule.new const generative
 ctor ImageRule.new(allowSvg:) optional bool = false
 ctor InArrayRule.new const generative
@@ -3216,6 +3222,7 @@ lib daravel.dart HttpFake
 lib daravel.dart HttpKernel
 lib daravel.dart IdParsers
 lib daravel.dart IdType
+lib daravel.dart IdempotentMiddleware
 lib daravel.dart ImageRule
 lib daravel.dart InArrayRule
 lib daravel.dart InRule
@@ -8434,6 +8441,17 @@ member IdType.integer(0) required I Function(int)
 member IdType.parse field final I Function(String)
 member IdType.string static method <I extends Object> -> IdType<I>
 member IdType.string(0) required I Function(String)
+member IdempotentMiddleware.handle method -> Future<Response>
+member IdempotentMiddleware.handle(0) required Request
+member IdempotentMiddleware.handle(1) required Future<Response> Function(Request)
+member IdempotentMiddleware.header field static const String
+member IdempotentMiddleware.lockFor field final Duration
+member IdempotentMiddleware.maxStoredBytes field static const int
+member IdempotentMiddleware.replayedHeader field static const String
+member IdempotentMiddleware.required field final bool
+member IdempotentMiddleware.scope field final FutureOr<String?> Function(Request)?
+member IdempotentMiddleware.store field final String?
+member IdempotentMiddleware.ttl field final Duration
 member ImageRule.parameters getter -> Map<String, Object?>
 member InArrayRule.name getter -> String
 member InArrayRule.other field final String
@@ -13234,6 +13252,13 @@ member RouteEntry.domainPattern getter -> DomainPattern?
 member RouteEntry.enforcesScopedBindings getter -> bool
 member RouteEntry.formRequest getter -> FormRequest<ValidatedData>?
 member RouteEntry.handler field final FutureOr<Object?> Function(Request)
+member RouteEntry.idempotency getter -> IdempotentMiddleware?
+member RouteEntry.idempotent method -> RouteEntry
+member RouteEntry.idempotent(lockFor:) optional Duration = const Duration(seconds: 30)
+member RouteEntry.idempotent(required:) optional bool = false
+member RouteEntry.idempotent(scope:) optional FutureOr<String?> Function(Request)?
+member RouteEntry.idempotent(store:) optional String?
+member RouteEntry.idempotent(ttl:) optional Duration = const Duration(hours: 24)
 member RouteEntry.includesTrashed getter -> bool
 member RouteEntry.isFallback getter -> bool
 member RouteEntry.isWebSocket getter -> bool
@@ -16996,6 +17021,7 @@ type HttpFake final class
 type HttpKernel final class
 type IdParsers final class
 type IdType <I extends Object> final class
+type IdempotentMiddleware final class implements Middleware
 type ImageRule final class extends MimesRule
 type InArrayRule final class extends Rule
 type InRule final class extends Rule

@@ -1,0 +1,418 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import '../auth/auth_manager.dart';
+import '../auth/contracts.dart';
+import '../cache/cache.dart';
+import '../foundation/container.dart';
+import '../http/headers.dart';
+import '../http/http_exceptions.dart';
+import '../http/middleware.dart';
+import '../http/multipart.dart';
+import '../http/request.dart';
+import '../http/response.dart';
+import '../http/uploaded_file.dart';
+import '../logging/logger.dart';
+
+/// Answers a request that comes again with the same `Idempotency-Key` with
+/// what the first one answered, instead of running it again (the model is
+/// the IETF draft `draft-ietf-httpapi-idempotency-key-header`). A route has
+/// it through `RouteEntry.idempotent`, which places it after every other
+/// middleware of the route.
+///
+/// It protects against a request that is repeated; it does not make the
+/// handler run exactly once. The record is written after the handler, not
+/// in the transaction of its database writes: when the process dies between
+/// the two, the lock of the key expires after [lockFor] and a repeat runs
+/// the handler again.
+final class IdempotentMiddleware implements Middleware {
+  /// See `RouteEntry.idempotent` for the arguments.
+  const IdempotentMiddleware({
+    this.required = false,
+    this.ttl = const Duration(hours: 24),
+    this.lockFor = const Duration(seconds: 30),
+    this.store,
+    this.scope,
+  });
+
+  /// Whether a request without the header is refused with a 400.
+  final bool required;
+
+  /// How long an answer is kept.
+  final Duration ttl;
+
+  /// How long the key stays locked after the process that ran the handler
+  /// died. A running handler extends its lock, however long it takes.
+  final Duration lockFor;
+
+  /// The cache store of the locks and the answers; the default one
+  /// (`CACHE_STORE`) when null.
+  final String? store;
+
+  /// What else tells two requests apart, such as a tenant named by a header.
+  final FutureOr<String?> Function(Request request)? scope;
+
+  /// The largest body kept: 256 KiB. A larger one, or a stream, is not:
+  /// a repeat of that request gets a 409 and does not run.
+  static const int maxStoredBytes = 256 * 1024;
+
+  /// The request header.
+  static const String header = 'Idempotency-Key';
+
+  /// The header of an answer that is the stored one.
+  static const String replayedHeader = 'Idempotency-Replayed';
+
+  /// 1 to 255 visible ASCII characters without a quote, a backslash (the
+  /// draft's string would escape them) or a comma (two headers in one),
+  /// with or without the quotes of the draft.
+  static final RegExp _form = RegExp(
+    r'^(?:"([!#-+\--\[\]-~]{1,255})"|([!#-+\--\[\]-~]{1,255}))$',
+  );
+
+  /// Not part of an answer: they belong to one connection or one client.
+  static const Set<String> _neverStored = {
+    'set-cookie',
+    'connection',
+    'keep-alive',
+    'proxy-authenticate',
+    'proxy-authorization',
+    'proxy-connection',
+    'te',
+    'trailer',
+    'transfer-encoding',
+    'upgrade',
+    'content-length',
+    'date',
+  };
+
+  @override
+  Future<Response> handle(Request request, Next next) async {
+    if (const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method)) {
+      return next(request);
+    }
+    final key = _keyOf(request);
+    if (key == null) {
+      return next(request);
+    }
+    final container = Container.current;
+    final logger = container.tryMake<Logger>();
+    // Past the copy each isolate may keep of the `process` store: a record
+    // another isolate wrote must be seen at once.
+    final cache = container
+        .make<CacheManager>()
+        .store(store)
+        .withoutNearCache();
+    final locks = cache.lockStore ?? cache.store;
+    if (locks is! LockRefreshingCacheStore) {
+      throw UnsupportedError(
+        'RouteEntry.idempotent() needs a cache store whose locks can be '
+        'extended: ${locks.runtimeType} does not implement '
+        'LockRefreshingCacheStore.',
+      );
+    }
+    final id = await _identify(request, key, container);
+    final fingerprint = await _fingerprint(request);
+    final record = 'idempotency:$id';
+
+    Future<T> reach<T>(Future<T> Function() call) async {
+      try {
+        return await call();
+      } on Object catch (error, stackTrace) {
+        logger?.error(
+          'Idempotency: the cache store could not be reached; the request '
+          'was refused before it ran.',
+          error: error,
+          stackTrace: stackTrace,
+        );
+        throw const HttpException(
+          503,
+          'Service Unavailable',
+          headers: {'retry-after': '1'},
+        );
+      }
+    }
+
+    // Strictly, both times: a store may take an error for a miss (Redis
+    // does), and here a miss runs the handler.
+    final known = await reach(() => cache.getStrict<String>(record));
+    if (known != null) {
+      return _replay(known, fingerprint);
+    }
+    // A name of its own: Redis keeps locks and values in one key space.
+    final lock = cache.lock('idempotency:lock:$id', ttl: lockFor);
+    final held = Stopwatch()..start();
+    if (!await reach(lock.acquire)) {
+      throw const HttpException(
+        409,
+        'A request with this Idempotency-Key is still running.',
+        headers: {'retry-after': '1'},
+      );
+    }
+    var release = true;
+    var running = false;
+    // From here on: the read below may take longer than the lock lasts.
+    final heartbeat = _keepAlive(lock, () {
+      if (running) {
+        logger?.warning(
+          'Idempotency: the lock of a running request expired; a repeat '
+          'of it can run beside it.',
+        );
+      }
+    });
+    try {
+      // The holder before this one may have finished since the first look.
+      final finished = await reach(() => cache.getStrict<String>(record));
+      if (finished != null) {
+        return _replay(finished, fingerprint);
+      }
+      // After a slow read the lock may be gone all the same (the isolate
+      // stood still, or the locks could not be reached). Nothing has run
+      // yet, so refuse. Not a 409: whether another request holds the key
+      // now is not known.
+      if (held.elapsed >= _beat && !await reach(lock.refresh)) {
+        logger?.warning(
+          'Idempotency: the cache store was so slow that the lock of a '
+          'request expired before it ran; it was refused.',
+        );
+        throw const HttpException(
+          503,
+          'Service Unavailable',
+          headers: {'retry-after': '1'},
+        );
+      }
+      running = true;
+      final response = await next(request);
+      if (_isFinal(response)) {
+        // From here a second run would be a second order: until the record
+        // is written, the lock stays and only time ends it.
+        release = await _store(
+          cache,
+          record,
+          _encode(response, fingerprint),
+          logger,
+        );
+      }
+      return response;
+    } finally {
+      heartbeat.cancel();
+      if (release) {
+        try {
+          await lock.release();
+        } on Object {
+          // It expires after [lockFor].
+        }
+      }
+    }
+  }
+
+  /// The key of [request], `null` without one.
+  String? _keyOf(Request request) {
+    final values = request.headers.all(header);
+    if (values.isEmpty) {
+      if (required) {
+        throw const BadRequestHttpException('The $header header is required.');
+      }
+      return null;
+    }
+    final match = values.length == 1 ? _form.firstMatch(values.single) : null;
+    if (match == null) {
+      throw const BadRequestHttpException(
+        'The $header header must be one key of 1 to 255 visible ASCII '
+        'characters.',
+      );
+    }
+    return match[1] ?? match[2];
+  }
+
+  /// What the record and the lock are kept under: the route, the host (it may
+  /// be the tenant, and users of two tenants can share an id), the method,
+  /// [scope], who asks and the key. The cache store adds the prefix of the
+  /// application.
+  Future<String> _identify(
+    Request request,
+    String key,
+    Container container,
+  ) async {
+    final route = request.route;
+    return _hash(
+      utf8.encode(
+        jsonEncode([
+          route?.path ?? request.path,
+          request.host.toLowerCase(),
+          request.method,
+          await scope?.call(request),
+          ...await _who(request, container.tryMake<AuthManager>()),
+          key,
+        ]),
+      ),
+    );
+  }
+
+  /// The user, with its class (a user and an admin can share an id), or
+  /// for a guest the client's address, as the `throttle` middleware counts.
+  static Future<List<String>> _who(Request request, AuthManager? auth) async {
+    final Guard<Authenticatable>? guard;
+    try {
+      guard = auth?.guard();
+    } on StateError {
+      return ['guest', request.ip]; // No guard is registered.
+    }
+    final user = await guard?.user();
+    return user == null
+        ? ['guest', request.ip]
+        : ['user', '${user.runtimeType}', '${user.authIdentifier}'];
+  }
+
+  /// A hash of the path, the query and the body. A multipart body is
+  /// hashed by its fields and files: its boundary differs in each attempt
+  /// of most clients.
+  static Future<String> _fingerprint(Request request) async {
+    final type = request.headers.contentType;
+    final Object body;
+    if (multipartBoundary(type) != null) {
+      body = await _parts(await request.body()) ?? '';
+    } else {
+      body = _hash(await request.bytes());
+    }
+    return _hash(
+      utf8.encode(
+        jsonEncode([
+          request.path,
+          request.uri.query,
+          type?.split(';').first.trim().toLowerCase(),
+          body,
+        ]),
+      ),
+    );
+  }
+
+  static Future<Object?> _parts(Object? value) async => switch (value) {
+    Map<Object?, Object?>() => [
+      for (final MapEntry(:key, value: item) in value.entries)
+        ['$key', await _parts(item)],
+    ],
+    List<Object?>() => {
+      'list': [for (final item in value) await _parts(item)],
+    },
+    UploadedFile() => {
+      'file': value.clientName,
+      'type': value.clientMimeType,
+      'hash': '${await sha256.bind(value.openRead()).first}',
+    },
+    _ => value,
+  };
+
+  static String _hash(List<int> bytes) => '${sha256.convert(bytes)}';
+
+  /// How often a held lock is extended: three times per [lockFor].
+  Duration get _beat => lockFor ~/ 3;
+
+  /// Extends [lock] at each [_beat] until it is cancelled. An error is tried
+  /// again at the next one; a lock that is gone (the isolate stood still for
+  /// longer than [lockFor]) cannot be taken back, and [onLost] is told.
+  Timer _keepAlive(Lock lock, void Function() onLost) =>
+      Timer.periodic(_beat, (timer) async {
+        try {
+          if (!await lock.refresh() && timer.isActive) {
+            timer.cancel();
+            onLost();
+          }
+        } on Object {
+          // The next beat.
+        }
+      });
+
+  /// Whether [response] ends the matter. A refusal (4xx, also the redirect
+  /// of a validation error) or a failure is not kept: nothing was done, and
+  /// a corrected or later request must be able to succeed.
+  static bool _isFinal(Response response) =>
+      response.status < 400 &&
+      response.exception == null &&
+      response.webSocket == null;
+
+  /// Writes the record, unless a request that ran after this one lost its
+  /// lock was first. Whether it is written; three tries, since the handler
+  /// is done and nothing else keeps it from running again.
+  Future<bool> _store(
+    CacheRepository cache,
+    String record,
+    String value,
+    Logger? logger,
+  ) async {
+    for (final wait in const [200, 1000, null]) {
+      try {
+        await cache.add(record, value, ttl: ttl);
+        return true;
+      } on Object catch (error, stackTrace) {
+        if (wait == null) {
+          logger?.error(
+            'Idempotency: the answer of a finished request could not be '
+            'stored; a repeat of it after ${lockFor.inSeconds} s runs again.',
+            error: error,
+            stackTrace: stackTrace,
+          );
+          break;
+        }
+        await Future<void>.delayed(Duration(milliseconds: wait));
+      }
+    }
+    return false;
+  }
+
+  /// The record of [response] as one JSON string, which every store keeps
+  /// alike. Without a body (`b`) when it is a stream or too large.
+  static String _encode(Response response, String fingerprint) {
+    final headers = response.headers;
+    final left = {
+      ..._neverStored,
+      for (final value in headers.all('connection'))
+        for (final name in value.split(',')) name.trim().toLowerCase(),
+    };
+    final bytes = switch (response.body) {
+      EmptyBody() => const <int>[],
+      BytesBody(:final bytes) => bytes,
+      StreamBody() => null,
+    };
+    return jsonEncode({
+      'f': fingerprint,
+      's': response.status,
+      if (bytes != null && bytes.length <= maxStoredBytes) ...{
+        'h': {
+          for (final name in headers.names)
+            if (!left.contains(name)) name: headers.all(name),
+        },
+        'b': base64.encode(bytes),
+      },
+    });
+  }
+
+  static Response _replay(String record, String fingerprint) {
+    final stored = jsonDecode(record) as Map<String, Object?>;
+    if (stored['f'] != fingerprint) {
+      throw const HttpException(
+        422,
+        'This Idempotency-Key was used for another request.',
+      );
+    }
+    final body = stored['b'] as String?;
+    if (body == null) {
+      // Without Retry-After: coming back later changes nothing.
+      throw const HttpException(
+        409,
+        'This request was completed before; its answer was not stored.',
+      );
+    }
+    final headers = Headers({
+      for (final MapEntry(:key, :value)
+          in (stored['h']! as Map<String, Object?>).entries)
+        key: (value! as List<Object?>).cast<String>().toList(),
+    })..set(replayedHeader, 'true');
+    return Response(
+      status: stored['s']! as int,
+      headers: headers,
+      body: body.isEmpty ? const EmptyBody() : BytesBody(base64.decode(body)),
+    );
+  }
+}

@@ -33,6 +33,7 @@ sections:
       - { php: "->whereUuid('id')", dart: ".whereUuid('id')", symbol: RouteEntry.whereUuid }
       - { php: "public function store(StorePostRequest $request)", dart: ".validates(const StorePostRequest())", symbol: RouteEntry.validates, note: "Validated before the handler; read with request.validated()." }
       - { php: "$request->validated()", dart: "request.validated()", symbol: Request.validated }
+      - { php: "(none in core; third-party packages)", dart: ".idempotent()", symbol: RouteEntry.idempotent, note: "Daravel only: a request repeated with the same Idempotency-Key gets the first answer and does not run again." }
       - { php: "(Scribe / Scramble response annotations)", dart: ".returns(schema, name:, shape:)", symbol: RouteEntry.returns, note: "Used by dartisan openapi:generate." }
       - { php: "route('users.show', ['id' => 1])", dart: "router.url('users.show', {'id': 1})", symbol: Router.url }
       - { php: "route('users.show', $user) (names checked by the IDE plugin)", dart: "Routes.usersShow(user: user), written by dartisan names:sync", symbol: routeUrl, note: "names:sync boots the application for inspection (Application.bootForInspection): no connection, nothing sent." }

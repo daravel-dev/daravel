@@ -31,6 +31,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->whereUuid('id')` | `.whereUuid('id')` |  |
 | `public function store(StorePostRequest $request)` | `.validates(const StorePostRequest())` | Validated before the handler; read with request.validated(). |
 | `$request->validated()` | `request.validated()` |  |
+| `(none in core; third-party packages)` | `.idempotent()` | Daravel only: a request repeated with the same Idempotency-Key gets the first answer and does not run again. |
 | `(Scribe / Scramble response annotations)` | `.returns(schema, name:, shape:)` | Used by dartisan openapi:generate. |
 | `route('users.show', ['id' => 1])` | `router.url('users.show', {'id': 1})` |  |
 | `route('users.show', $user) (names checked by the IDE plugin)` | `Routes.usersShow(user: user), written by dartisan names:sync` | names:sync boots the application for inspection (Application.bootForInspection): no connection, nothing sent. |

@@ -1621,6 +1621,25 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
+    // The answers of idempotent routes are lost in the same two ways, and
+    // then a repeated request runs again.
+    final volatile = {
+      for (final route in app.router.routes)
+        if (route.idempotency case final idempotency?)
+          idempotency.store ?? cacheStore,
+    }.intersection(const {'memory', 'process'});
+    for (final store in volatile) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.warning,
+          'Idempotent routes in the $store cache store in production',
+          'Stored answers are forgotten on restart and when the store is '
+              'full, and a repeated request then runs again. Set '
+              'CACHE_STORE=database or redis, or name such a store in '
+              'idempotent(store:).',
+        ),
+      );
+    }
     final hashing = app.config.section<HashConfig>();
     if (!hashing.verify) {
       checks.add(

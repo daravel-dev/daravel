@@ -89,6 +89,73 @@ try {
 }
 ```
 
+## Percobaan ulang yang aman
+
+Ponsel sering kehilangan koneksi, dan sering kali setelah server
+menyelesaikan pekerjaannya. Karena itu operasi tulis ke route dengan
+[`.idempotent()`](routing.md#percobaan-ulang-yang-aman) dikirim ulang oleh
+client, dengan satu `Idempotency-Key` acak untuk semua percobaan dalam satu
+pemanggilan, sehingga server menjalankannya satu kali:
+
+```dart
+final order = await api.orders.store(productId: 7); // sampai 6 percobaan, 1 pesanan
+```
+
+Request dikirim ulang setelah koneksi terputus, tidak ada jawaban dalam 60
+detik, `502`, `503`, atau `504`, dan `409` dengan `Retry-After` (percobaan
+pertama masih berjalan di server). Jedanya berlipat dua dari setengah detik
+sampai paling lama 30 detik, sebagian acak, dan tidak pernah lebih pendek
+dari `Retry-After`. Setelah percobaan terakhir, error-nya dilempar. Percobaan
+yang kehabisan waktu diminta batal sebelum percobaan berikutnya mulai, dan
+HTTP client bawaan lalu menghentikan upload-nya. `httpClient:` milik Anda
+sendiri yang tidak bisa membatalkan request tidak mendapat percobaan lagi
+begitu ia mulai membaca body sebagai stream. Client yang mengambil seluruh
+body sekaligus tidak bisa dikenali: ia mungkin masih meng-upload percobaan
+lama bersamaan dengan yang berikutnya, dan server hanya menjalankan salah
+satunya karena key-nya sama.
+
+Operasi tulis ke route tanpa opsi ini tidak pernah dikirim ulang: client tidak
+bisa tahu apakah pekerjaannya sudah dilakukan. `GET` aman diulang, tetapi
+client hanya melakukannya bila Anda minta, agar layar tanpa jaringan
+langsung memberi tahu:
+
+```dart
+final api = AppClient(
+  retry: const RetryPolicy(
+    retries: 3,
+    delay: Duration(milliseconds: 250),
+    maxDelay: Duration(seconds: 10),
+    timeout: Duration(seconds: 20),
+    reads: true, // GET juga
+    maxBytes: 32 * 1024 * 1024, // form berisi file, default 16 MiB
+  ),
+);
+```
+
+`timeout` berlaku untuk satu percobaan utuh, termasuk upload: naikkan untuk
+file besar. Form berisi file ditampung di memori agar bisa dikirim ulang,
+karena `package:http` hanya memberikan isi sebuah file satu kali. Di atas
+`maxBytes` (16 MiB bila tidak Anda atur) form dibaca langsung dari file-nya
+selama dikirim: satu kali, tanpa percobaan ulang dan tanpa `timeout`.
+`RetryPolicy.none` mematikan percobaan ulang, untuk seluruh client
+atau, sebagai `retry:`, untuk satu pemanggilan.
+
+Saat semua percobaan gagal, pesanannya bisa saja sudah ada. Untuk
+mengirimnya nanti tanpa membuat pesanan kedua, buat sendiri key-nya dan
+simpan bersama pesanannya, seperti yang dilakukan antrean offline:
+
+```dart
+final key = newIdempotencyKey(); // disimpan bersama pesanan, sebelum dikirim
+await api.orders.store(productId: 7, idempotencyKey: key);
+```
+
+Server mengingat sebuah key selama 24 jam, kecuali route menentukan lain, dan
+hanya di [store yang menyimpannya selama itu](routing.md#percobaan-ulang-yang-aman):
+`database` atau `redis`, bukan `process` yang menjadi default. Antrean yang
+mengirim berjam-jam kemudian membutuhkan salah satunya.
+Kirim nilai yang sama setiap kali: nilai lain dengan key yang sama menjadi
+`422`, yang dilempar sebagai `ValidationException` tanpa error per field.
+
 ## Validasi di perangkat
 
 Setiap kelas input menyimpan rule server sebagai `static const rules`,

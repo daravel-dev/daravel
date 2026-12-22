@@ -1456,6 +1456,51 @@ Future<void> main() async {
     );
   });
 
+  test('production: answers of idempotent routes in a volatile cache store '
+      'warn', () async {
+    Future<List<String>> warnings(
+      Map<String, String> env, {
+      String? store,
+    }) async => [
+      for (final title in titled(
+        await inProject(
+          () => DoctorCommand(
+            () => Application.configure(basePath: root.path)
+                .withEnv({
+                  'APP_ENV': 'production',
+                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_PORT': '0',
+                  'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+                  ...env,
+                })
+                .withRouting(
+                  api: (r) => r
+                      .post('/orders', (_) => Response.noContent())
+                      .idempotent(store: store),
+                )
+                .create(),
+          ).diagnose(),
+        ),
+        CheckStatus.warning,
+      ))
+        if (title.startsWith('Idempotent')) title,
+    ];
+    // Unset is the process store.
+    expect(await warnings(const {}), [
+      'Idempotent routes in the process cache store in production',
+    ]);
+    expect(await warnings(const {'CACHE_STORE': 'database'}), isEmpty);
+    expect(await warnings(const {}, store: 'database'), isEmpty);
+    expect(await warnings(const {'CACHE_STORE': 'database'}, store: 'memory'), [
+      'Idempotent routes in the memory cache store in production',
+    ]);
+    // Without such a route the store does not matter.
+    expect(
+      titled(await diagnose({'APP_ENV': 'production'}), CheckStatus.warning),
+      isNot(contains(startsWith('Idempotent'))),
+    );
+  });
+
   test('production: header and multipart limits turned off warn', () async {
     final checks = await diagnose({
       'APP_ENV': 'production',

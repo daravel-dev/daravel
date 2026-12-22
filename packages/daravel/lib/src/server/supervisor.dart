@@ -35,12 +35,17 @@ typedef SupervisorHook = FutureOr<void Function()?> Function(
   Supervisor supervisor,
 );
 
+/// The key `IdempotentMiddleware` keeps an answer under, after the prefix.
+final RegExp _idempotencyRecord = RegExp(r'idempotency:[0-9a-f]{64}$');
+
 /// Builds the standard coordinator: rate limiting, process cache, merged
 /// metrics (with the coordinator's own counters), broadcast fan-out,
 /// channel membership and worker reports.
 ///
 /// [processCacheMaxEntries] bounds the `process` cache store
 /// (`CACHE_PROCESS_MAX_ENTRIES`); the least recently used entries go first.
+/// [onWarning] is told once when that is the stored answer of a
+/// `RouteEntry.idempotent` route: a repeat of its request runs again.
 ///
 /// Revoked JWT ids, when the cache store is in memory, live in a store of
 /// their own ([ProcessCacheService.jwtDenylistServiceName]) of
@@ -60,10 +65,27 @@ Coordinator createStandardCoordinator({
   // are gone when its members are announced as removed.
   final broadcast = BroadcastService();
   var warned = false;
+  var warnedOfAnswer = false;
   return coordinator
     ..register(RateLimitService())
     ..register(
-      ProcessCacheService(MemoryStore(maxEntries: processCacheMaxEntries)),
+      ProcessCacheService(
+        MemoryStore(
+          maxEntries: processCacheMaxEntries,
+          onLiveEviction: (key) {
+            if (!warnedOfAnswer && _idempotencyRecord.hasMatch(key)) {
+              warnedOfAnswer = true;
+              onWarning?.call(
+                'Idempotent routes: the process cache store is full '
+                '($processCacheMaxEntries entries), so a stored answer was '
+                'dropped before its time and a repeat of its request runs '
+                'again. Raise CACHE_PROCESS_MAX_ENTRIES, or use a database '
+                'or Redis cache store (CACHE_STORE, or store: of the route).',
+              );
+            }
+          },
+        ),
+      ),
     )
     ..register(
       ProcessCacheService(

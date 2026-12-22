@@ -549,6 +549,10 @@ const Map<String, (int, String)> _knownLongLived = {
     8,
     'the isolate supervisor; a worker\'s session reports until it drains',
   ),
+  'support/idempotent_middleware.dart': (
+    1,
+    'extends the lock of a running request; cancelled when its handler ends',
+  ),
   'support/facades.dart': (1, 'DB.listen, a call'),
   'validation/dns.dart': (
     1,
