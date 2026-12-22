@@ -86,7 +86,7 @@ route itu, yang menjawab `419`. Bebaskan route itu dengan
 itu, atau `webMiddleware:`.
 
 ## Pengaturan
-<!-- sha256:d91137eae64e -->
+<!-- sha256:25dd71e80ee1 -->
 
 | Variabel | Default | Fungsi |
 | :-- | :-- | :-- |
@@ -97,10 +97,21 @@ itu, atau `webMiddleware:`.
 | `SESSION_TABLE`, `SESSION_CONNECTION` | `sessions`, default | Tabel dan koneksi driver `database`; `SESSION_CONNECTION` juga koneksi Redis untuk driver `redis` |
 | `SESSION_STORE` | `CACHE_STORE` | Penyimpanan cache untuk driver `cache`, `session.store` dari Laravel |
 | `SESSION_PATH`, `SESSION_DOMAIN` | `/`, tidak ada | Cakupan cookie |
-| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `false`, `true`, `lax` | Flag cookie; `SESSION_SAME_SITE=none` butuh flag secure, dan dengan `APP_ENV=production` `APP_URL` `https` tanpa `SESSION_SECURE_COOKIE=true` mencatat peringatan saat boot (kegagalan `doctor --production`) |
+| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `true` dengan `APP_URL` `https`, selain itu `false`; `true`; `lax` | Flag cookie; `SESSION_SAME_SITE=none` butuh flag secure, dan dengan `APP_ENV=production` `APP_URL` `https` dengan `SESSION_SECURE_COOKIE=false` mencatat peringatan saat boot (kegagalan `doctor --production`) |
 | `SESSION_ENCRYPT` | `false` | Simpan payload terenkripsi dengan `Crypt`, seperti `EncryptedStore` Laravel (`Crypt::encrypt(serialize($attributes))`) |
 | `SESSION_PARTITIONED_COOKIE` | `false` | `Partitioned` (CHIPS) pada cookie session dan `XSRF-TOKEN`, untuk aplikasi yang disematkan di situs lain |
 | `SESSION_SERIALIZATION` | `php`, `json` dengan `COMPAT_LARAVEL_VERSION=13` | Format session baru, `session.serialization` dari Laravel |
+
+Tanpa `SESSION_SECURE_COOKIE`, cookie session, `XSRF-TOKEN`, dan remember-me
+bersifat Secure bila `APP_URL` diawali `https://` (sebelum 1.31 tidak). Browser membuang cookie
+Secure yang datang lewat `http` biasa, jadi situs yang dibuka lewat `http`
+padahal `APP_URL`-nya `https` memulai session baru di setiap request, dan
+form-nya dijawab `419`: layani situs itu lewat `https` saja, atau isi
+`SESSION_SECURE_COOKIE=false`. Yang menentukan adalah skema yang dipakai
+browser: di belakang proxy yang mengakhiri TLS, browser tetap memakai `https`,
+dan cookie-nya berfungsi. Sebelum 1.31, `dartisan install session` menulis
+`SESSION_SECURE_COOKIE=false` ke `.env`: hapus baris itu di tempat situsnya
+berjalan dengan `https`.
 
 Kedua format selalu dibaca, dan session yang tersimpan ditulis kembali dalam
 format aslinya, sehingga Daravel tidak pernah me-logout pengguna dari aplikasi

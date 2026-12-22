@@ -48,7 +48,8 @@ await session.invalidate();        // logout
 ```
 
 - `SESSION_DRIVER=database|file|array` (default `database`), `SESSION_LIFETIME=120`,
-  `SESSION_COOKIE` (`<app name>_session`), `SESSION_SECURE_COOKIE`,
+  `SESSION_COOKIE` (`<app name>_session`), `SESSION_SECURE_COOKIE` (`true`
+  when it is not set and `APP_URL` is `https`),
   `SESSION_SAME_SITE=lax`, as Laravel's `config/session.php`.
 - Cookies are encrypted with `Crypt` and Laravel's value prefix; a cookie
   that fails to decrypt is dropped.

@@ -56,8 +56,6 @@ ctor CoordinatorReport.parse factory
 ctor CoordinatorReport.parse(0) required String
 ctor CoordinatorStatsCommand.new generative
 ctor CoordinatorStatsCommand.new(0) required Application Function()
-ctor DaragicExportCommand.new generative
-ctor DaragicExportCommand.new(0) required Application Function()
 ctor DaravelCommand.new generative
 ctor DaravelCommand.new(0) required Application Function()
 ctor DartisanRunner.new generative
@@ -415,7 +413,6 @@ lib dartisan_cli.dart ConsolePrompts
 lib dartisan_cli.dart ConstraintRewrite
 lib dartisan_cli.dart CoordinatorReport
 lib dartisan_cli.dart CoordinatorStatsCommand
-lib dartisan_cli.dart DaragicExportCommand
 lib dartisan_cli.dart DaravelCommand
 lib dartisan_cli.dart DartRunner
 lib dartisan_cli.dart DartisanConsole
@@ -581,7 +578,6 @@ lib dartisan_cli.dart bodyLimitsCheck
 lib dartisan_cli.dart bootFailureHints
 lib dartisan_cli.dart buildBundleRoot
 lib dartisan_cli.dart buildCliArguments
-lib dartisan_cli.dart buildDam
 lib dartisan_cli.dart buildOpenApi (from daravel)
 lib dartisan_cli.dart buildTargetArchitectures
 lib dartisan_cli.dart buildTargetOses
@@ -597,10 +593,6 @@ lib dartisan_cli.dart columnType
 lib dartisan_cli.dart composeFiles
 lib dartisan_cli.dart connectionFromSpec
 lib dartisan_cli.dart countAnalyzeErrors
-lib dartisan_cli.dart damLock
-lib dartisan_cli.dart damSections
-lib dartisan_cli.dart damUnsupported
-lib dartisan_cli.dart damVersion
 lib dartisan_cli.dart daravelCheckoutOf
 lib dartisan_cli.dart daravelConventions
 lib dartisan_cli.dart daravelPackages
@@ -660,10 +652,8 @@ lib dartisan_cli.dart mcpOfferedOutsideProduction
 lib dartisan_cli.dart mcpPositional
 lib dartisan_cli.dart mcpProductionOnlyInTerminal
 lib dartisan_cli.dart mcpProductionRefusal
-lib dartisan_cli.dart mcpProductionRefused
 lib dartisan_cli.dart mcpProjectPath
 lib dartisan_cli.dart mcpProtocolVersions
-lib dartisan_cli.dart mcpRefusedCommands
 lib dartisan_cli.dart mcpRunCommandVariable
 lib dartisan_cli.dart mcpServerEntry
 lib dartisan_cli.dart mcpServerEntryFor
@@ -875,10 +865,6 @@ member CoordinatorReport.slowQueueLag field static const Duration
 member CoordinatorStatsCommand.description getter -> String
 member CoordinatorStatsCommand.name getter -> String
 member CoordinatorStatsCommand.run method -> Future<int>
-member DaragicExportCommand.description getter -> String
-member DaragicExportCommand.hidden getter -> bool
-member DaragicExportCommand.name getter -> String
-member DaragicExportCommand.run method -> Future<int>
 member DaravelCommand.createApp field final Application Function()
 member DaravelCommand.withApp method -> Future<int>
 member DaravelCommand.withApp(0) required FutureOr<int> Function(Application)
@@ -1731,17 +1717,13 @@ top buildCliArguments(output:) required String
 top buildCliArguments(target:) required String
 top buildCliArguments(targetArch:) optional String?
 top buildCliArguments(targetOs:) optional String?
-top buildDam function -> Future<Map<String, Object?>> [deprecated]
-top buildDam(0) required Application
-top buildDam(only:) optional Set<String>?
-top buildDam(projectRoot:) optional String?
 top buildTargetArchitectures const List<String>
 top buildTargetOses const List<String>
 top builtInStubs const Map<String, String>
 top bundleExecutableName function -> String
 top bundleExecutableName(0) required String
 top bundleExecutableName(1) required String?
-top canonical function -> Object?
+top canonical function -> Object? [deprecated]
 top canonical(0) required Object?
 top ciVariables const List<String>
 top cleanImportPaths function -> String
@@ -1771,11 +1753,6 @@ top countAnalyzeErrors(0) required String
 top countAnalyzeErrors(1) required String
 top countAnalyzeErrors(2) required List<String>
 top countAnalyzeErrors(exitCode:) optional int = 0
-top damLock function -> Map<String, Object?> [deprecated]
-top damLock(0) required Map<String, Object?>
-top damSections const List<String> [deprecated]
-top damUnsupported const List<String> [deprecated]
-top damVersion const String [deprecated]
 top daravelCheckoutOf function -> String?
 top daravelCheckoutOf(executable:) optional String?
 top daravelCheckoutOf(packageRoot:) optional String?
@@ -1914,14 +1891,12 @@ top mcpProductionOnlyInTerminal const Set<String>
 top mcpProductionRefusal function -> String?
 top mcpProductionRefusal(0) required String
 top mcpProductionRefusal(1) required ArgResults
-top mcpProductionRefused const Set<String> [deprecated]
 top mcpProjectPath function -> String
 top mcpProjectPath(0) required String
 top mcpProjectPath(1) required String
 top mcpProjectPath(write:) required bool
 top mcpProjectPath(writeDefault:) optional String?
 top mcpProtocolVersions const List<String>
-top mcpRefusedCommands const Set<String> [deprecated]
 top mcpRunCommandVariable const String
 top mcpServerEntry const Map<String, Object?>
 top mcpServerEntryFor function -> Map<String, Object?>
@@ -2190,7 +2165,6 @@ type ConsolePrompts mixin
 type ConstraintRewrite typedef ({List<String> local, String pubspec, List<String> updated})
 type CoordinatorReport final class
 type CoordinatorStatsCommand final class extends DaravelCommand
-type DaragicExportCommand final class extends DaravelCommand [deprecated]
 type DaravelCommand abstract class extends Command<int> with ConsolePrompts
 type DartRunner typedef Future<int> Function(List<String>, {String? workingDirectory})
 type DartisanConsole mixin on CommandRunner<int>

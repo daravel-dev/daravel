@@ -195,11 +195,6 @@ final class ApiPage<T> {
   bool get hasMorePages => currentPage < lastPage;
 }
 
-/// The old name of [ApiPage], kept so code written against an earlier
-/// client still compiles. It clashes with Flutter's `Page`.
-@Deprecated("Use ApiPage, which does not clash with Flutter's Page.")
-typedef Page<T> = ApiPage<T>;
-
 /// A page from Laravel's `simplePaginate()` (no total).
 final class SimplePage<T> {
   SimplePage._(this.items, Map<String, Object?> meta, Map<String, Object?> links)

@@ -56,9 +56,35 @@ final class SendInvoiceNamed extends Job {
   Future<void> handle(JobContext ctx) async {}
 }
 
-/// ADR-041: the unique, overlap and debounce keys are Laravel's, and during
-/// the transition the previous release's keys are taken too, so an
-/// instance of either release refuses the other's dispatch.
+/// A debounced job.
+final class SyncStock extends Job {
+  const SyncStock(this.product);
+
+  final String product;
+
+  static int runs = 0;
+
+  @override
+  String get jobName => 'sync-stock';
+
+  @override
+  String get displayName => r'App\Jobs\SyncStock';
+
+  @override
+  Duration? get debounceFor => const Duration(seconds: 30);
+
+  @override
+  String get debounceId => product;
+
+  @override
+  Map<String, Object?> toJson() => {'product': product};
+
+  @override
+  Future<void> handle(JobContext ctx) async => runs++;
+}
+
+/// ADR-041: the unique, overlap and debounce keys are Laravel's, and since
+/// 1.31 the only ones (#842).
 void main() {
   group("Laravel's key formats", () {
     test('unique: laravel_unique_job:<class>:<id> (UniqueLock::getKey)', () {
@@ -104,54 +130,14 @@ void main() {
         LaravelContract.uniqueJobLockHashedSample,
       );
     });
-
-    test('a worker releases the hashed key and the previous release\'s', () {
-      expect(
-        QueueLockKeys.uniqueKeysOf(
-          'laravel_unique_job:fea1a00a16e1af75dea119255a9a933a:42',
-          displayName: 'Send invoice to customer #42',
-          jobName: 'send-invoice-named',
-        ),
-        [
-          'laravel_unique_job:fea1a00a16e1af75dea119255a9a933a:42',
-          'unique:send-invoice-named:42',
-        ],
-      );
-    });
-
-    test('a worker releases both formats, whichever release dispatched '
-        'the job', () {
-      expect(
-        QueueLockKeys.uniqueKeysOf(
-          r'laravel_unique_job:App\Jobs\SendInvoice:42',
-          displayName: r'App\Jobs\SendInvoice',
-          jobName: 'send-invoice',
-        ),
-        [
-          r'laravel_unique_job:App\Jobs\SendInvoice:42',
-          'unique:send-invoice:42',
-        ],
-      );
-      expect(
-        QueueLockKeys.uniqueKeysOf(
-          'unique:send-invoice:42',
-          displayName: r'App\Jobs\SendInvoice',
-          jobName: 'send-invoice',
-        ),
-        [
-          r'laravel_unique_job:App\Jobs\SendInvoice:42',
-          // The previous release could not know which form this one takes.
-          'laravel_unique_job:${Xxh128.hex(r'App\Jobs\SendInvoice')}:42',
-          'unique:send-invoice:42',
-        ],
-      );
-    });
   });
 
-  group('transition: both keys taken (ADR-041)', () {
+  group('the lock store sees one key per lock, Laravel\'s (#842)', () {
     late Application app;
+    late _RecordingStore store;
 
     setUp(() async {
+      store = _RecordingStore();
       app =
           Application.configure(
                 basePath: Directory.systemTemp
@@ -162,7 +148,10 @@ void main() {
                 'APP_ENV': 'testing',
                 'DB_DATABASE': ':memory:',
                 'QUEUE_CONNECTION': 'memory',
+                'QUEUE_UNIQUE_LOCK_STORE': 'recorded',
+                'CACHE_PREFIX': '',
               })
+              .withCacheStore('recorded', (_) => store)
               .withJobs([
                 JobDefinition(
                   'send-invoice',
@@ -172,116 +161,250 @@ void main() {
                   'send-invoice-named',
                   (j) => SendInvoiceNamed(j['invoice']! as String),
                 ),
+                JobDefinition(
+                  'sync-stock',
+                  (j) => SyncStock(j['product']! as String),
+                ),
               ])
               .create();
       await app.boot();
+      store.clearKeys();
     });
     tearDown(() => app.shutdown());
 
-    CacheRepository locks() => app.container.make<CacheManager>().store(
-      app.container
-          .make<ConfigRepository>()
-          .section<QueueConfig>()
-          .uniqueLockStore,
-    );
-    Future<int> size() =>
-        app.container.make<QueueManager>().connection('memory').size('default');
+    QueueManager queues() => app.container.make<QueueManager>();
+    Future<int> size() => queues().connection('memory').size('default');
+    Future<void> work() =>
+        QueueWorker(queues())
+            .runNextJob(queues().connection('memory'), const WorkerOptions());
 
-    test('a job with uniqueKeyHashesDisplayName locks under the hashed key '
-        "(Laravel's for its class), and a worker frees both keys", () async {
+    test('unique: taken at dispatch, given back by the worker', () async {
+      const key = r'laravel_unique_job:App\Jobs\SendInvoice:42';
       await app.run(() async {
-        final queues = app.container.make<QueueManager>();
-        await queues.push(const SendInvoiceNamed('42'));
-        expect(await size(), 1);
-        final hashed = locks().lock(
-          'laravel_unique_job:fea1a00a16e1af75dea119255a9a933a:42',
-          ttl: const Duration(minutes: 1),
-        );
-        expect(await hashed.acquire(), isFalse, reason: 'held by the job');
-        await queues.push(const SendInvoiceNamed('42'));
+        await queues().push(const SendInvoice('42'));
+        expect(store.held, {key});
+        await queues().push(const SendInvoice('42'));
         expect(await size(), 1, reason: 'a second dispatch is refused');
-        await QueueWorker(queues)
-            .runNextJob(queues.connection('memory'), const WorkerOptions());
-        expect(await hashed.acquire(), isTrue, reason: 'freed');
-        final old = locks().lock(
-          'unique:send-invoice-named:42',
-          ttl: const Duration(minutes: 1),
-        );
-        expect(await old.acquire(), isTrue, reason: 'the old key freed too');
+        expect(store.held, {key});
+        await work();
+        expect(store.held, isEmpty);
+        await queues().push(const SendInvoice('42'));
+        expect(await size(), 1, reason: 'accepted again');
+        expect(store.lockKeys, {key});
       });
     });
 
-    test('an instance of the previous release holding the old key refuses '
-        "this release's dispatch", () async {
+    test('unique with uniqueKeyHashesDisplayName: the hashed key', () async {
+      const key = 'laravel_unique_job:fea1a00a16e1af75dea119255a9a933a:42';
       await app.run(() async {
-        final old = locks().lock(
-          'unique:send-invoice:42',
-          ttl: const Duration(minutes: 1),
-        );
-        expect(await old.acquire(), isTrue);
-        await app.container.make<QueueManager>().push(const SendInvoice('42'));
-        expect(await size(), 0, reason: 'refused');
-        // Not left holding Laravel's key either.
-        final current = locks().lock(
-          r'laravel_unique_job:App\Jobs\SendInvoice:42',
-          ttl: const Duration(minutes: 1),
-        );
-        expect(await current.acquire(), isTrue);
+        await queues().push(const SendInvoiceNamed('42'));
+        expect(store.held, {key});
+        await work();
+        expect(store.held, isEmpty);
+        expect(store.lockKeys, {key});
       });
     });
 
-    test('a job this release dispatched and a worker of the previous '
-        'release finished: the old key it leaves behind lapses after '
-        'legacyWindow, not after uniqueFor', () async {
+    test('unique: a push that fails gives the one key back', () async {
+      await app.run(() async {
+        await expectLater(
+          queues().push(const SendInvoice('43'), connection: 'missing'),
+          throwsA(anything),
+        );
+        expect(store.held, isEmpty);
+        expect(
+          store.lockKeys.difference({
+            r'laravel_unique_job:App\Jobs\SendInvoice:43',
+          }),
+          isEmpty,
+        );
+      });
+    });
+
+    test('unique: a job still queued by 1.27 or earlier gives back the key '
+        'its payload names', () async {
+      const old = 'unique:send-invoice:44';
+      await app.run(() async {
+        await store.acquireLock(old, 'release-1.27', const Duration(days: 1));
+        await queues()
+            .connection('memory')
+            .push(
+              JobPayload.forJob(const SendInvoice('44'), uniqueKey: old),
+              queue: 'default',
+            );
+        await work();
+        expect(store.held, isEmpty);
+      });
+    });
+
+    test('unique: a lock under the old name refuses nothing', () async {
+      await app.run(() async {
+        await store.acquireLock(
+          'unique:send-invoice:45',
+          'release-1.27',
+          const Duration(days: 1),
+        );
+        await queues().push(const SendInvoice('45'));
+        expect(await size(), 1);
+      });
+    });
+
+    test('overlap: own and shared', () async {
+      Future<bool> runs(WithoutOverlapping middleware) async {
+        var ran = false;
+        await middleware.handle(
+          JobContext(
+            id: '1',
+            attempt: 1,
+            queue: 'default',
+            connection: 'memory',
+            payload: const {},
+            maxTries: null,
+          ),
+          const SendInvoice('1'),
+          () async => ran = true,
+        );
+        return ran;
+      }
+
+      await app.run(() async {
+        expect(await runs(const WithoutOverlapping('k')), isTrue);
+        expect(store.lockKeys, {
+          r'laravel-queue-overlap:App\Jobs\SendInvoice:k',
+        });
+        store.clearKeys();
+        expect(await runs(const WithoutOverlapping('k', shared: true)), isTrue);
+        expect(store.lockKeys, {'laravel-queue-overlap:k'});
+        expect(store.held, isEmpty);
+      });
+    });
+
+    test('debounce: only the last dispatch runs, under one owner', () async {
+      const key = r'laravel_debounced_job:App\Jobs\SyncStock:7';
+      SyncStock.runs = 0;
       Clock.freeze();
       addTearDown(Clock.restore);
       await app.run(() async {
-        await app.container.make<QueueManager>().push(const SendInvoice('44'));
-        // The previous release's worker releases only payload.uniqueKey
-        // (Laravel's key): it does not know uniqueKeysOf.
-        await locks()
-            .lock(LaravelContract.uniqueJobLock(r'App\Jobs\SendInvoice', '44'))
-            .forceRelease();
-        // Within the window the old key still refuses the id.
-        Clock.travel(QueueLockKeys.legacyWindow - const Duration(minutes: 1));
-        await app.container.make<QueueManager>().push(const SendInvoice('44'));
-        expect(await size(), 1, reason: 'refused within the window');
-        // Past it the id is accepted again (SendInvoice has uniqueFor 0:
-        // 365 days before this bound).
-        Clock.travel(const Duration(minutes: 2));
-        await app.container.make<QueueManager>().push(const SendInvoice('44'));
-        expect(await size(), 2, reason: 'accepted after the window');
-      });
-    });
-
-    test('the debounce owner under the old key lapses after legacyWindow '
-        "too; Laravel's key keeps its own TTL", () async {
-      expect(
-        QueueLockKeys.legacyTtl(const Duration(days: 365)),
-        QueueLockKeys.legacyWindow,
-      );
-      expect(
-        QueueLockKeys.legacyTtl(const Duration(minutes: 5)),
-        const Duration(minutes: 5),
-      );
-    });
-
-    test("this release's dispatch holds the old key, so the previous "
-        'release (and Laravel, on the new key) refuse theirs', () async {
-      await app.run(() async {
-        await app.container.make<QueueManager>().push(const SendInvoice('43'));
-        expect(await size(), 1);
-        final old = locks().lock(
-          'unique:send-invoice:43',
-          ttl: const Duration(minutes: 1),
-        );
-        expect(await old.acquire(), isFalse);
-        final laravel = locks().lock(
-          LaravelContract.uniqueJobLock(r'App\Jobs\SendInvoice', '43'),
-          ttl: const Duration(minutes: 1),
-        );
-        expect(await laravel.acquire(), isFalse);
+        await queues().push(const SyncStock('7'));
+        await queues().push(const SyncStock('7'));
+        Clock.travel(const Duration(minutes: 1));
+        await work();
+        await work();
+        expect(SyncStock.runs, 1);
+        expect(store.lockKeys, {key, '$key:first_dispatched_at'});
       });
     });
   });
+}
+
+/// A [MemoryStore] that keeps every key it was asked about.
+final class _RecordingStore implements CacheStore {
+  final MemoryStore _inner = MemoryStore();
+
+  /// Every key and lock name read or written.
+  final Set<String> keys = {};
+
+  /// [keys] without the flag of a paused queue, which a worker reads.
+  Set<String> get lockKeys => {
+    for (final key in keys)
+      if (!key.startsWith('daravel:queue:paused:')) key,
+  };
+
+  void clearKeys() => keys.clear();
+
+  /// The locks held now.
+  final Set<String> held = {};
+
+  @override
+  StateScope get scope => _inner.scope;
+
+  @override
+  Future<Object?> get(String key) {
+    keys.add(key);
+    return _inner.get(key);
+  }
+
+  @override
+  Future<Map<String, Object?>> many(List<String> keys) {
+    this.keys.addAll(keys);
+    return _inner.many(keys);
+  }
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) {
+    keys.add(key);
+    return _inner.put(key, value, ttl: ttl);
+  }
+
+  @override
+  Future<void> putMany(Map<String, Object?> values, {Duration? ttl}) {
+    keys.addAll(values.keys);
+    return _inner.putMany(values, ttl: ttl);
+  }
+
+  @override
+  Future<bool> add(String key, Object? value, {Duration? ttl}) {
+    keys.add(key);
+    return _inner.add(key, value, ttl: ttl);
+  }
+
+  @override
+  Future<int> increment(String key, [int by = 1]) {
+    keys.add(key);
+    return _inner.increment(key, by);
+  }
+
+  @override
+  Future<int> decrement(String key, [int by = 1]) {
+    keys.add(key);
+    return _inner.decrement(key, by);
+  }
+
+  @override
+  Future<void> forever(String key, Object? value) {
+    keys.add(key);
+    return _inner.forever(key, value);
+  }
+
+  @override
+  Future<bool> forget(String key) {
+    keys.add(key);
+    return _inner.forget(key);
+  }
+
+  @override
+  Future<void> flush() => _inner.flush();
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) async {
+    keys.add(name);
+    final taken = await _inner.acquireLock(name, owner, ttl);
+    if (taken) {
+      held.add(name);
+    }
+    return taken;
+  }
+
+  @override
+  Future<bool> releaseLock(String name, String owner) async {
+    keys.add(name);
+    final released = await _inner.releaseLock(name, owner);
+    if (released) {
+      held.remove(name);
+    }
+    return released;
+  }
+
+  @override
+  Future<void> forceReleaseLock(String name) {
+    keys.add(name);
+    held.remove(name);
+    return _inner.forceReleaseLock(name);
+  }
+
+  @override
+  Future<String?> lockOwner(String name) {
+    keys.add(name);
+    return _inner.lockOwner(name);
+  }
 }

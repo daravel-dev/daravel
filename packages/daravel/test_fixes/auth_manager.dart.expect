@@ -1,0 +1,8 @@
+import 'package:daravel/daravel.dart';
+
+void main() {
+  final warnings = <String>[];
+  AuthManager(const AuthConfig());
+  AuthManager(const AuthConfig(), appKey: 'key');
+  AuthManager(const AuthConfig(), appKey: 'key');
+}

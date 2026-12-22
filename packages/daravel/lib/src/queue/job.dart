@@ -338,33 +338,17 @@ final class WithoutOverlapping implements JobMiddleware {
               .section<QueueConfig>()
               .uniqueLockStore,
     );
-    // The previous release's key first, then Laravel's (ADR-041): an
-    // instance of either release excludes the other during a deploy.
-    final locks = [
-      if (QueueLockKeys.legacyKeys)
-        cache.lock(
-          QueueLockKeys.legacyOverlap(job.jobName, key, shared: shared),
-          ttl: expiresAfter,
-        ),
-      cache.lock(
-        QueueLockKeys.overlap(job.displayName, key, shared: shared),
-        ttl: expiresAfter,
-      ),
-    ];
-    final held = <Lock>[];
-    for (final lock in locks) {
-      if (!await lock.acquire()) {
-        for (final taken in held.reversed) {
-          await taken.release();
-        }
-        if (dontRelease) {
-          ctx.delete();
-        } else {
-          ctx.release(releaseAfter);
-        }
-        return;
+    final lock = cache.lock(
+      QueueLockKeys.overlap(job.displayName, key, shared: shared),
+      ttl: expiresAfter,
+    );
+    if (!await lock.acquire()) {
+      if (dontRelease) {
+        ctx.delete();
+      } else {
+        ctx.release(releaseAfter);
       }
-      held.add(lock);
+      return;
     }
     try {
       await next();
@@ -373,9 +357,7 @@ final class WithoutOverlapping implements JobMiddleware {
       // [expiresAfter], as when Laravel kills the worker, so the retry does
       // not run next to it.
       if (!ctx.cancelled) {
-        for (final lock in held.reversed) {
-          await lock.release();
-        }
+        await lock.release();
       }
     }
   }
@@ -467,31 +449,7 @@ final class ModelRef<T extends Model> {
 /// [Job.uniqueKeyHashesDisplayName]: the unique lock is then
 /// [unique] with `hashed: true`, named by the XXH3-128 hex of the display
 /// name.
-///
-/// Until [legacyKeys] is removed (ADR-041: the minor release after 1.28.0),
-/// the keys Daravel used before (`unique:<jobName>:<id>`,
-/// `overlap:[<jobName>:]<key>`, `debounced_job:<jobName>:<id>`) are taken
-/// and written too, so an instance of the previous release, still running
-/// during a rolling deploy, and a new one exclude each other in both
-/// directions.
 abstract final class QueueLockKeys {
-  /// Whether the keys of the previous release are taken and written too
-  /// (the transition of ADR-041). Removed in the minor release after
-  /// 1.28.0.
-  static const bool legacyKeys = true;
-
-  /// How long a previous-release key taken by this release lives at most
-  /// (its own TTL when shorter). Such a key only refuses the previous
-  /// release's dispatches during a deploy; a worker of the previous release
-  /// does not know it and leaves it behind when it finishes a job this
-  /// release dispatched, so without this bound the id stayed refused for
-  /// the job's `uniqueFor` (365 days for 0). ADR-041.
-  static const Duration legacyWindow = Duration(hours: 1);
-
-  /// [ttl] bounded by [legacyWindow].
-  static Duration legacyTtl(Duration ttl) =>
-      ttl < legacyWindow ? ttl : legacyWindow;
-
   /// The unique lock of [displayName] with [uniqueId]; [hashed] names the
   /// job by the XXH3-128 hex of [displayName], as Laravel does for a job
   /// class that defines `displayName()` ([Job.uniqueKeyHashesDisplayName]).
@@ -503,10 +461,6 @@ abstract final class QueueLockKeys {
       'laravel_unique_job:${hashed ? Xxh128.hex(displayName) : displayName}'
       ':$uniqueId';
 
-  /// The unique lock of the previous release.
-  static String legacyUnique(String jobName, String uniqueId) =>
-      'unique:$jobName:$uniqueId';
-
   /// The `WithoutOverlapping` lock of [key]: shared across job classes, or
   /// of [displayName] only.
   static String overlap(
@@ -517,51 +471,7 @@ abstract final class QueueLockKeys {
       ? 'laravel-queue-overlap:$key'
       : 'laravel-queue-overlap:$displayName:$key';
 
-  /// The `WithoutOverlapping` lock of the previous release.
-  static String legacyOverlap(
-    String jobName,
-    String key, {
-    bool shared = false,
-  }) => shared ? 'overlap:$key' : 'overlap:$jobName:$key';
-
   /// The debounce owner of [displayName] with [debounceId].
   static String debounce(String displayName, String debounceId) =>
       'laravel_debounced_job:$displayName:$debounceId';
-
-  /// The debounce owner of the previous release.
-  static String legacyDebounce(String jobName, String debounceId) =>
-      'debounced_job:$jobName:$debounceId';
-
-  /// Both unique-lock keys of a queued job from its payload's
-  /// [uniqueKey] (in either format), [displayName] and [jobName]: what a
-  /// worker releases, whichever release dispatched it. The current format
-  /// names the job by [displayName] or by its XXH3-128 hex
-  /// ([Job.uniqueKeyHashesDisplayName]); a key of the previous release
-  /// releases both current forms, as that release could not tell which
-  /// one this one takes. Just [uniqueKey] when it is in no known format.
-  static List<String> uniqueKeysOf(
-    String uniqueKey, {
-    required String displayName,
-    required String jobName,
-  }) {
-    final legacy = 'unique:$jobName:';
-    for (final current in [
-      'laravel_unique_job:$displayName:',
-      'laravel_unique_job:${Xxh128.hex(displayName)}:',
-    ]) {
-      if (uniqueKey.startsWith(current)) {
-        final id = uniqueKey.substring(current.length);
-        return [uniqueKey, if (legacyKeys) legacyUnique(jobName, id)];
-      }
-    }
-    if (uniqueKey.startsWith(legacy)) {
-      final id = uniqueKey.substring(legacy.length);
-      return [
-        unique(displayName, id),
-        unique(displayName, id, hashed: true),
-        uniqueKey,
-      ];
-    }
-    return [uniqueKey];
-  }
 }
