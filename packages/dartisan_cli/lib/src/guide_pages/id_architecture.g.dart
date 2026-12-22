@@ -101,14 +101,19 @@ dengan urutan ini, apa pun urutan pemanggilan di `bootstrap/app.dart`:
    selagi semua client masih terbuka;
 3. client milik framework (broadcasting, mail, HTTP), lalu hook
    `ShutdownPhase.close`, yang menutup sebuah client;
-4. koneksi database, lalu logger.
+4. koneksi database, lalu logger. Sebuah log handler masih boleh menulis
+   baris-baris terakhirnya ke database saat ditutup: koneksi yang dibukanya
+   untuk itu ditutup sesudahnya, dalam batas `SHUTDOWN_TIMEOUT`. Ini tidak
+   berlaku setelah boot gagal dan koneksinya ditutup: log yang ditulis sesudah
+   itu tidak sampai ke database.
 
 Pekerjaan yang masih berjalan sesudahnya, misalnya job yang melewati
 timeout-nya, mendapat `StateError` ("the application has shut down") saat
 meminta koneksi database atau Redis: koneksi itu tidak akan ditutup oleh siapa
 pun lagi. Untuk Redis ini berlaku sejak langkah 3, saat
 `withRedis()` menutupnya, jadi hook yang menulis ke Redis tempatnya di
-langkah 2.
+langkah 2, dan log handler yang menulis ke Redis memerlukan hook seperti itu
+untuk baris-baris terakhirnya.
 
 Di dalam satu fase, hook yang ditambahkan terakhir berjalan lebih dulu. Ini
 penting untuk dua hook fase pertama yang saling memakai: dengan `withPulse()`

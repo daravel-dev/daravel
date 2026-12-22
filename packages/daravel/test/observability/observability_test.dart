@@ -532,6 +532,20 @@ void main() {
       expect(critical('shared'), isFalse);
       expect(CacheHealthCheck(() => manager, store: 'shared').critical, isTrue);
     });
+
+    test('servers that check one shared store in the same microsecond do not '
+        'take away each other\'s cache probe', () async {
+      final store = _ProbedByOthers();
+      final manager = CacheManager(
+        config: const CacheConfig(defaultStore: 'shared'),
+        prefix: '',
+      )..extend('shared', () => store);
+      final checker = HealthChecker([
+        CacheHealthCheck(() => manager, critical: null),
+      ]);
+      expect((await checker.run()).body['status'], 'ok');
+      expect(store.values, isEmpty, reason: 'the probe is removed');
+    });
   });
 
   group('HTTP endpoints', () {
@@ -540,8 +554,15 @@ void main() {
     Future<void> boot(
       Map<String, String> env, {
       List<HealthCheck> checks = const [],
+      Map<String, CacheStore> stores = const {},
     }) async {
-      app = Application.configure(basePath: Directory.systemTemp.path)
+      final builder = Application.configure(
+        basePath: Directory.systemTemp.path,
+      );
+      stores.forEach(
+        (name, store) => builder.withCacheStore(name, (_) => store),
+      );
+      app = builder
           .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:', ...env})
           .withLogLevel(LogLevel.warning)
           .withHealthChecks(checks)
@@ -560,6 +581,20 @@ void main() {
     }
 
     tearDown(() => app.shutdown());
+
+    for (final (kind, store) in [
+      ('is critical (database)', _ProbedByOthers.new),
+      ('is not critical (redis)', _StrictProbedByOthers.new),
+    ]) {
+      test('/up/ready stays ok while other servers check the same store, '
+          'where the cache check $kind', () async {
+        await boot({'CACHE_STORE': 'shared'}, stores: {'shared': store()});
+        final response = await app.handle(Request.fake(path: '/up/ready'));
+        final body = await response.bodyText();
+        expect(response.status, 200, reason: body);
+        expect((jsonDecode(body) as Map)['status'], 'ok', reason: body);
+      });
+    }
 
     test('/metrics exposes route-labelled HTTP metrics behind a token', () async {
       await boot({'METRICS_ENABLED': 'true', 'METRICS_TOKEN': 's3cret'});
@@ -801,6 +836,44 @@ final class _SharedStore implements StrictReadCacheStore {
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
+
+/// A store of the cluster on which other servers run the same health check
+/// in every microsecond of the test: before a value is read, theirs has
+/// deleted each key that a name made of the time alone can have.
+class _ProbedByOthers implements CacheStore {
+  final Map<String, Object?> values = {};
+  final int _since = DateTime.now().microsecondsSinceEpoch;
+
+  @override
+  StateScope get scope => StateScope.cluster;
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) async =>
+      values[key] = value;
+
+  @override
+  Future<Object?> get(String key) async {
+    final now = DateTime.now().microsecondsSinceEpoch;
+    values.removeWhere((key, _) {
+      final time = int.tryParse(key.split(':').last);
+      return time != null && time >= _since && time <= now;
+    });
+    return values[key];
+  }
+
+  @override
+  Future<bool> forget(String key) async {
+    final had = values.containsKey(key);
+    values.remove(key);
+    return had;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _StrictProbedByOthers extends _ProbedByOthers
+    implements StrictReadCacheStore {}
 
 final class _DeadChannel implements CoordinatorChannel {
   @override

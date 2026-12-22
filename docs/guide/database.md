@@ -1383,10 +1383,10 @@ cannot, so three rules keep it safe:
   that one, or for a query called after it: each waits for the other, until
   the `timeout:` of the transaction around both or for ever. Do such work
   after both have returned. Other queries of the level do not wait for
-  callbacks, only for transactions the callbacks have open. `await` a transaction that a
-  callback starts, and do not wait in it for work of the transaction around
-  it: once it has run no query for ten seconds while work outside the
-  callback waits for it, it rolls back with a `StateError`.
+  callbacks, only for transactions the callbacks have open. `await` a
+  transaction that a callback starts, and do not wait in it for work of the
+  transaction around it: once it has run no query for ten seconds while work
+  outside the callback waits for it, it rolls back with a `StateError`.
 
 A transaction holds its connection until it ends, so a body waiting on a
 slow external call can empty the pool. `DB.transaction(fn, timeout:

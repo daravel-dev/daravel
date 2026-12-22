@@ -1456,11 +1456,11 @@ yang tidak bisa dilakukan PHP, jadi tiga aturan menjaganya tetap aman:
   setelahnya: keduanya akan saling menunggu, sampai `timeout:` transaksi di
   sekitarnya atau selamanya. Kerjakan hal seperti itu setelah keduanya
   selesai. Query lain di level itu tidak menunggu callback, hanya transaksi
-  yang sedang dibuka callback itu. `await`
-  transaksi yang dimulai di dalam callback, dan jangan menunggu pekerjaan
-  transaksi di sekitarnya dari dalam transaksi itu: bila sepuluh detik tidak
-  menjalankan query sementara pekerjaan di luar callback menunggunya,
-  transaksi itu di-rollback dengan `StateError`.
+  yang sedang dibuka callback itu. `await` transaksi yang dimulai di dalam
+  callback, dan jangan menunggu pekerjaan transaksi di sekitarnya dari dalam
+  transaksi itu: bila sepuluh detik tidak menjalankan query sementara
+  pekerjaan di luar callback menunggunya, transaksi itu di-rollback dengan
+  `StateError`.
 
 Transaksi menahan koneksinya sampai selesai, sehingga body yang menunggu
 panggilan eksternal yang lambat bisa menghabiskan pool.

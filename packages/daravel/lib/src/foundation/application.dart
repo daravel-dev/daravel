@@ -209,6 +209,10 @@ final class Application {
   bool _draining = false;
   ServerEngine? _engine;
 
+  /// The shutdown timeout [serve] ran with: the release comes once [_engine]
+  /// is null again.
+  Duration? _servedTimeout;
+
   /// Channel to the process coordinator (`process`-scope rate limits, locks,
   /// cache). Set by the [Supervisor] before boot; in-process otherwise.
   CoordinatorChannel? coordinator;
@@ -912,6 +916,24 @@ final class Application {
     }
   }
 
+  /// The shutdown timeout: [given] by the code, else `SHUTDOWN_TIMEOUT`.
+  Duration _shutdownTimeout(Duration? given) {
+    if (given != null) {
+      return given;
+    }
+    final unset = const ServeOptions().shutdownTimeout;
+    if (!_hasLogger) {
+      // The boot has not read the environment yet.
+      return unset;
+    }
+    try {
+      return env.duration('SHUTDOWN_TIMEOUT', unset);
+    } on Object {
+      // Refused by the server once it has booted.
+      return unset;
+    }
+  }
+
   /// What stops this application while it starts, on its own or under
   /// [serveWith] ([StartStop]); [given] is the shutdown timeout that the
   /// code set, which the environment does not change.
@@ -926,22 +948,7 @@ final class Application {
         shutdown().ignore();
       }
     },
-    within: () {
-      if (given != null) {
-        return given;
-      }
-      final unset = const ServeOptions().shutdownTimeout;
-      if (!_hasLogger) {
-        // The boot has not read the environment yet.
-        return unset;
-      }
-      try {
-        return env.duration('SHUTDOWN_TIMEOUT', unset);
-      } on Object {
-        // Refused by the server once it has booted.
-        return unset;
-      }
-    },
+    within: () => _shutdownTimeout(given),
     onOverdue: (within) async {
       if (_hasLogger) {
         logger.warning(
@@ -3682,6 +3689,7 @@ final class Application {
       final resolved = options ?? ServeOptions.fromEnv(env);
       _ensureServeable(resolved);
       final metrics = container.make<AppMetrics>();
+      _servedTimeout = resolved.shutdownTimeout;
       final serving = engine = _engine = ServerEngine(
         this,
         resolved,
@@ -4293,11 +4301,14 @@ final class Application {
   /// database and the logger. The providers and the hooks of a phase go in
   /// reverse order, the last one added first.
   ///
-  /// The database opens no connection afterwards: work that still runs and
-  /// asks for one gets a [StateError].
+  /// A log handler may still write to the database when it closes: what is
+  /// opened for that is closed again, within the shutdown timeout
+  /// (`SHUTDOWN_TIMEOUT`). The database opens no connection afterwards: work
+  /// that still runs and asks for one gets a [StateError].
   ///
   /// Each of these runs also when one before it fails. The first failure is
-  /// thrown once all have run, and any other is logged.
+  /// thrown once all have run, and any other is logged, or written to stderr
+  /// once the log has closed.
   ///
   /// An application is released once: calls at the same time or later get
   /// the result of that release. A call during [boot] ends it after the step
@@ -4442,6 +4453,7 @@ final class Application {
     final hooks = [..._builder._shutdownHooks.reversed];
     final clock = Stopwatch()..start();
     (Object, StackTrace)? first;
+    var logClosed = false;
     Future<void> step(String what, FutureOr<void> Function() body) async {
       _releasingStep = what;
       try {
@@ -4450,15 +4462,13 @@ final class Application {
           await done;
         } else {
           // At least a moment, also for the steps after a slow one.
-          final left = within - clock.elapsed;
-          const moment = Duration(milliseconds: 500);
-          await done.timeout(left > moment ? left : moment);
+          await done.timeout(_atLeastAMoment(within - clock.elapsed));
         }
       } on Object catch (error, stackTrace) {
         if (within == null && first == null) {
           first = (error, stackTrace);
         } else {
-          _reportReleaseFailure(what, error, stackTrace);
+          _reportReleaseFailure(what, error, stackTrace, logClosed: logClosed);
         }
       }
       _releasingStep = null;
@@ -4536,36 +4546,68 @@ final class Application {
       _holdsWorkers = false;
       return Concurrency.releaseApplication(held: held);
     });
-    await step('the database connections', () {
+    await step(
+      'the database connections',
+      () => container.resolved<DatabaseManager>()?.closeAll(),
+    );
+    Container.removeRoot(container);
+    // After the others, whose failures it takes; its own go to stderr. A
+    // handler may still write to the database, over a new connection.
+    await step('the logger', () {
+      logClosed = true;
+      return _hasLogger ? logger.close() : null;
+    });
+    await step('the database connections opened since', () async {
       // Work that outlives the application (a job past its timeout) may
       // still ask for one, also from a manager made only then: nothing
       // would close it, and its socket would keep the process alive.
       container.extend<DatabaseManager>(
-        (manager, _) =>
-            manager..refuseConnections('the application has shut down'),
+        (manager, _) => manager
+          ..refuseConnections('the application has shut down')
+          ..onCloseWarning = _writeToStderr,
       );
-      return container.resolved<DatabaseManager>()?.closeAll();
+      // That work may also hold one it got meanwhile: a stop that waited for
+      // it is no failure.
+      final limit = _atLeastAMoment(_shutdownTimeout(_servedTimeout));
+      await container.resolved<DatabaseManager>()?.closeAll().timeout(
+        limit,
+        onTimeout: () => _writeToStderr(
+          'Shutdown: a database connection opened while the log closed is '
+          'still in use after ${limit.inMilliseconds / 1000}s; leaving it '
+          'behind.',
+        ),
+      );
     });
-    Container.removeRoot(container);
-    // Last: it takes the failures of all the others.
-    await step('the logger', () => _hasLogger ? logger.close() : null);
     return first;
   }
 
-  void _reportReleaseFailure(String what, Object error, StackTrace stackTrace) {
+  /// [left], or a moment when there is less.
+  static Duration _atLeastAMoment(Duration left) {
+    const moment = Duration(milliseconds: 500);
+    return left > moment ? left : moment;
+  }
+
+  void _reportReleaseFailure(
+    String what,
+    Object error,
+    StackTrace stackTrace, {
+    required bool logClosed,
+  }) {
     final message = 'Shutdown: releasing $what failed';
     try {
-      if (_hasLogger) {
+      if (_hasLogger && !logClosed) {
         logger.error(message, error: error, stackTrace: stackTrace);
       } else {
-        // The boot failed before it read how to log.
-        stderr.writeln('$message: $error');
+        // The boot failed before it read how to log, or the log has closed.
+        _writeToStderr('$message: $error');
       }
     } on Object {
       // A log that fails, or an error that cannot say what it is, keeps
       // nothing from being released.
     }
   }
+
+  static void _writeToStderr(String message) => stderr.writeln(message);
 }
 
 /// When a hook of [ApplicationBuilder.withShutdown] runs, which says what it

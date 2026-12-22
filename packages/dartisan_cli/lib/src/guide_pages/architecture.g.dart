@@ -101,13 +101,18 @@ whatever the order of the calls in `bootstrap/app.dart`:
    is left while every client is open;
 3. the framework's own clients (broadcasting, mail, HTTP), then the hooks of
    `ShutdownPhase.close`, which close a client;
-4. the database connections, then the logger.
+4. the database connections, then the logger. A log handler may still write its
+   last lines to the database when it closes: what it opens for that is closed
+   after it, within `SHUTDOWN_TIMEOUT`. Not so once a boot has failed and its
+   connections are closed: what is logged after that does not reach the
+   database.
 
 Work that still runs after that, such as a job past its timeout, gets a
 `StateError` ("the application has shut down") when it asks for a database or a
 Redis connection: nothing would close that one any more. For Redis this begins
 in step 3, where `withRedis()` closes it, so a hook that writes to Redis
-belongs in step 2.
+belongs in step 2, and a log handler that writes to Redis needs such a hook for
+its last lines.
 
 Within a phase, the hook added last runs first. That matters for two hooks of
 the first phase that use each other: `withPulse()` before `withHorizon()`
