@@ -101,6 +101,13 @@ void main() {
     )).assertUnprocessable();
   });
 
+  test('the login limit is not lifted while its store is down', () async {
+    final limits = await app.run(
+      () => App.make<RateLimiter>().limitsFor('login', Request.fake()),
+    );
+    expect(limits.single.failClosed, isTrue);
+  });
+
   test('the login throttle ignores the case and the spaces of the email '
       '(one allowance per address)', () async {
     for (final email in [

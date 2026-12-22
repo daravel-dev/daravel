@@ -22,7 +22,7 @@ atau `middleware.redirectGuestsTo('/login')`, sama seperti Laravel (lihat
 [Session](sessions.md)).
 
 ## Personal access token (Sanctum)
-<!-- sha256:03c4def03f25 -->
+<!-- sha256:d752af9c2d0c -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-token -->
 ```dart
@@ -52,6 +52,12 @@ final class TokenController {
 `Auth.retrieveByCredentials` mencari user lalu memeriksa password
 terhadap hash yang tersimpan, dan menjawab `null` bila salah satunya gagal;
 method provider Laravel dengan nama itu hanya mencari user.
+
+Pasang limiter di setiap route yang memeriksa password atau kode: proyek dari
+`dartisan new` punya `Mw.throttle('login')`, 5 percobaan per menit untuk satu
+alamat email dan satu klien. Akhiri dengan `.failsClosed()` seperti di proyek
+baru: selama batas tidak bisa dihitung, login
+[ditolak, bukan diloloskan](routing.md#rate-limiting).
 
 Token memakai format dan tabel Sanctum 4: client menerima
 `{id}|{40 karakter acak}{checksum crc32b}`, baris di `personal_access_tokens`

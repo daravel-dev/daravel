@@ -54,6 +54,12 @@ final class TokenController {
 against the stored hash, and answers `null` when either fails; Laravel's
 provider method of that name only looks the user up.
 
+Put a limiter on every route that checks a password or a code: a project from
+`dartisan new` has `Mw.throttle('login')`, 5 attempts a minute for an e-mail
+address and a client. End it with `.failsClosed()`, as new projects do: while
+the limits cannot be counted a login is then
+[refused, not let through](routing.md#rate-limiting).
+
 Tokens use Sanctum 4's format and table: the client receives
 `{id}|{40 random characters}{crc32b checksum}`, the `personal_access_tokens`
 row stores the SHA-256 of everything after the `|`, and `tokenable_type` is
