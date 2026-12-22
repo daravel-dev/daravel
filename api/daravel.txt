@@ -5944,6 +5944,8 @@ member CancellationToken.remaining getter -> Duration?
 member CancellationToken.run method <R> -> R
 member CancellationToken.run(0) required R Function()
 member CancellationToken.throwIfCancelled method -> void
+member CancellationToken.unbroken static method <R> -> R
+member CancellationToken.unbroken(0) required R Function()
 member CancellationToken.uncancellable static method <R> -> R
 member CancellationToken.uncancellable(0) required R Function()
 member CancellationToken.whenCancelled getter -> Future<void>

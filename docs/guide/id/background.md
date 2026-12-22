@@ -259,7 +259,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:84b77129d835 -->
+<!-- sha256:ddd47d89b1b3 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -300,6 +300,11 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   milik `Cache.remember`, penyegaran latar belakang `Cache.flexible`).
   Bungkus pembersihan milik Anda sendiri yang menjalankan query:
   `await CancellationToken.uncancellable(() => row.delete())`.
+- Langkah yang harus terjadi bersama dibungkus `CancellationToken.unbroken`,
+  misalnya menagih pembayaran lalu menyimpan barisnya: pembatalan di antara
+  dua langkah tidak lagi menghentikan sisanya, dan pekerjaan yang sudah
+  dibatalkan tidak menjalankan satu pun. `syncRoles`, dispatch, dan perubahan
+  lain di Daravel yang terdiri dari beberapa langkah berjalan dengan cara ini.
 - Job di antrean `sync` yang di-dispatch oleh pekerjaan yang kemudian
   dibatalkan ikut dibatalkan, lalu dicatat sebagai gagal. Bila di-dispatch
   setelah pembatalan, job itu ditolak dengan `OperationCancelledException`.
