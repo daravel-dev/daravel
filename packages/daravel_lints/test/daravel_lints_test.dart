@@ -174,7 +174,7 @@ Future<void> f(Request request, Map<String, Object?> data) async {
     expect(
       issues[0].message,
       'Unknown validation rule "emial" in '
-      '"required|emial|max:255".',
+      '"required|emial|max:255" (did you mean "email"?).',
     );
     expect(issues[1].message, contains('"max" needs 1 argument ("max:...")'));
     expect(issues[2].message, contains('"between" needs 2 arguments'));

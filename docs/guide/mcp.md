@@ -31,7 +31,9 @@ name, so a file may import both.
 > with this package
 > ([`apps/docs_mcp`](https://github.com/daravel-dev/daravel/tree/main/apps/docs_mcp)),
 > and `dartisan mcp:serve` is its local counterpart that also knows your
-> project.
+> project. An agent without MCP starts at
+> [daravel.dev/llms.txt](https://daravel.dev/llms.txt), which lists every
+> page as Markdown.
 
 ```bash
 dart pub add daravel_mcp          # or: dartisan pub:add mcp

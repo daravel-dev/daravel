@@ -72,7 +72,7 @@ commit-nya sendiri; `--path-deps` ditolak di sana, karena `dart pub cache
 clean` menghapus pub cache.
 
 ## Struktur proyek
-<!-- sha256:80beca35cc2e -->
+<!-- sha256:e8f18d2cc211 -->
 
 Tata letaknya mengikuti Laravel 12:
 
@@ -85,6 +85,7 @@ Tata letaknya mengikuti Laravel 12:
 | `lib/app/models`, `jobs`, `events`, `listeners`, `policies` | domain |
 | `database/migrations`, `seeders`, `factories` | skema dan data |
 | `test/feature`, `test/unit`, `test/conformance` | test |
+| `AGENTS.md` | Konvensi Daravel untuk coding agent AI ([dartisan](dartisan.md#agen-ai-coding-mcp)) |
 
 Daravel tidak memakai reflection maupun code generation saat build. Apa yang
 ditemukan Laravel secara otomatis dicantumkan secara eksplisit di

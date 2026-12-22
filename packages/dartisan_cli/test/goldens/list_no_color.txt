@@ -11,6 +11,7 @@ Available commands:
   about                 Display basic information about your application.
   adopt                 Share the database and keys of an existing Laravel application.
   build                 Build the application as a native bundle.
+  check                 Run what a change must pass: lints, format, analysis, tests.
   doctor                Diagnose the environment and configuration.
   down                  Put the application into maintenance mode.
   lint                  Check the project with the Daravel lint rules and registries.

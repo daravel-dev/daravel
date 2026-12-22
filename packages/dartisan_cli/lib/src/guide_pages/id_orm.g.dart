@@ -52,6 +52,21 @@ default). Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
 kecuali model sudah men-set-nya, seperti Laravel: yang di-set ke `null`
 tetap `null`.
 
+### Mass assignment
+
+`create`, `update`, dan `fill` hanya menulis yang disebut `fillable` (atau
+semua selain yang disebut `guarded`) dan membuang sisanya, seperti di
+Laravel. Dalam mode debug dan di test (`APP_ENV=testing`), sebuah peringatan
+di log menyebut apa yang dibuang, sekali per model dan atribut. Jalan
+keluarnya bergantung pada siapa yang mengisi nilainya:
+
+- boleh diisi oleh request: tambahkan ke `fillable`;
+- hanya diisi oleh kode Anda (role, pemilik): isi langsung,
+  `user['role'] = 'admin'`, atau pakai `forceFill`.
+
+`Model.preventSilentlyDiscardingAttributes = true` saat boot melempar
+`MassAssignmentException` sebagai gantinya.
+
 ### Kolom generated
 
 `generated:` menyebut kolom yang dihitung database (`virtualAs` dan
