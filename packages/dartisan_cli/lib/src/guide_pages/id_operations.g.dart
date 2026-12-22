@@ -409,8 +409,9 @@ menghitung cache yang baru dipakai. Dart membiarkan sampah memori sampai
 heap-nya cukup besar dan tidak mengetahui batas itu, jadi angka di sebuah
 peringatan bisa memuat sampah. Sebelum restart, dan sebelum readiness gagal,
 server membersihkannya, paling sering sekali semenit, lalu membaca lagi. Itu
-menghentikan isolate sesaat (sekitar 200 ms untuk heap 500 MiB), jadi tidak
-dilakukan untuk peringatan saja.
+menghentikan isolate sesaat (sekitar 200 ms untuk heap 500 MiB, lebih lama
+untuk heap yang lebih besar, dan setelah itu load shedding bisa menolak
+request yang sempat menunggu), jadi tidak dilakukan untuk peringatan saja.
 
 **Aktifkan restart bila ada yang menjalankan server kembali**: Kubernetes,
 `restart: unless-stopped` atau `on-failure`, `Restart=on-failure` pada

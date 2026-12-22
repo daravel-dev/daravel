@@ -91,10 +91,10 @@ final class MemoryWatch {
   /// ones still see is in use.
   static const int _collectAt = 3;
 
-  /// Readings with readiness failing before the restart comes, also below
-  /// its threshold: with no requests the memory need not grow to it, and
-  /// the instance would stay out of rotation.
-  static const int _unreadyReadings = 12;
+  /// Readings from the first threshold on after which the restart comes when
+  /// readiness fails, also below its own threshold: with no requests the
+  /// memory need not grow to it, and the instance would stay out of rotation.
+  static const int _failingReadings = 16;
 
   /// Percentage points under the first threshold at which it is over.
   static const int _slack = 5;
@@ -104,8 +104,10 @@ final class MemoryWatch {
   final Stopwatch _collected = Stopwatch();
   Timer? _timer;
   int _high = 0;
+  int _over = 0;
   int _critical = 0;
-  int _unready = 0;
+  int _failing = 0;
+  bool _ready = true;
   bool _warned = false;
   bool _restarting = false;
   String? _kept;
@@ -134,7 +136,6 @@ final class MemoryWatch {
     final percent = use == null ? 0 : use.used * 100 / use.limit;
     final first = thresholds.first!;
     final restartAt = thresholds.restartPercent;
-    _critical = restartAt != null && percent >= restartAt ? _critical + 1 : 0;
     if (percent >= first) {
       _high++;
     } else if (!_warned || percent < first - _slack) {
@@ -144,14 +145,7 @@ final class MemoryWatch {
       _calm();
       return;
     }
-    if (_critical == _collectAt ||
-        thresholds.failReadiness && _high == _collectAt) {
-      _collect();
-    }
-    if (_high < _readings) {
-      return;
-    }
-    if (!_warned) {
+    if (_high >= _readings && !_warned) {
       _warned = true;
       if (thresholds.warnPercent != null) {
         logger.warning(
@@ -165,16 +159,24 @@ final class MemoryWatch {
     if (restartAt == null) {
       return;
     }
+    // Only readings that a restart can follow count towards one, and towards
+    // the collection before it.
     final kept = _whyNot(use);
-    _setUnready(thresholds.failReadiness && kept == null);
-    if (_critical < _readings && _unready < _unreadyReadings) {
-      return;
+    final over = percent >= restartAt;
+    _over = over ? _over + 1 : 0;
+    _critical = over && kept == null ? _critical + 1 : 0;
+    _failing = thresholds.failReadiness && setReady != null && kept == null
+        ? _failing + 1
+        : 0;
+    if (_critical == _collectAt || _failing == _collectAt) {
+      _collect();
     }
-    if (kept != null) {
-      if (kept != _kept) {
-        _kept = kept;
-        logger.warning('Memory: ${_describe(use)}, but no restart: $kept.');
-      }
+    _setReady(_failing < _readings);
+    if (kept != null && _over >= _readings && kept != _kept) {
+      _kept = kept;
+      logger.warning('Memory: ${_describe(use)}, but no restart: $kept.');
+    }
+    if (_critical < _readings && _failing < _failingReadings) {
       return;
     }
     logger.warning(
@@ -201,24 +203,20 @@ final class MemoryWatch {
 
   /// The memory is down again.
   void _calm() {
-    _high = 0;
+    _high = _over = _critical = _failing = 0;
     _kept = null;
-    _setUnready(false);
+    _setReady(true);
     if (_warned) {
       _warned = false;
       logger.info('Memory: back under ${thresholds.first! - _slack}%.');
     }
   }
 
-  void _setUnready(bool unready) {
-    final setReady = this.setReady;
-    if (setReady == null) {
-      return;
+  void _setReady(bool ready) {
+    if (ready != _ready) {
+      _ready = ready;
+      setReady?.call(ready);
     }
-    if (unready != _unready > 0) {
-      setReady(!unready);
-    }
-    _unready = unready ? _unready + 1 : 0;
   }
 
   /// Why a restart would not help, or null.

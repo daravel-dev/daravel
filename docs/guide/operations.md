@@ -380,7 +380,8 @@ Dart lets garbage lie until its heap has grown enough, and does not know
 the limit, so the number in a warning can hold garbage. Before a restart, and
 before readiness fails, the server collects it, at most once a minute, and
 reads again. That stops the isolates for a moment (about 200 ms for a heap of
-500 MiB), so it is not done for a warning alone.
+500 MiB, longer for a larger one, after which load shedding may refuse
+requests that waited), so it is not done for a warning alone.
 
 **Turn the restart on when something starts the server again**: Kubernetes,
 `restart: unless-stopped` or `on-failure`, systemd's `Restart=on-failure`.

@@ -123,6 +123,9 @@ void main() {
   }
 
   group('APP_PROCESSES', () {
+    final graceful = Platform.isWindows
+        ? ProcessSignal.sigkill
+        : ProcessSignal.sigterm;
     late MemoryHandler log;
     late List<_FakeChild> started;
     late ProcessSupervisor supervisor;
@@ -183,7 +186,7 @@ void main() {
       );
       memory.percent = 95;
       await until('the replacement', () => started.length == 4);
-      expect(started[1].signals, [ProcessSignal.sigterm]);
+      expect(started[1].signals, [graceful]);
       expect(started[3].index, 1);
       final reads = memory.reads;
       await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -194,13 +197,13 @@ void main() {
       memory.held![1003] = 5;
       slow.complete();
       await until('the second replacement', () => started.length == 5);
-      expect(started[2].signals, [ProcessSignal.sigterm]);
+      expect(started[2].signals, [graceful]);
       expect(started[0].signals, isEmpty);
       memory.percent = 10;
       // Not crashes: five of them would stop the server.
       expect(supervisor.exitCode, 0);
       expect(log.records.where((r) => r.message.contains('exited')), isEmpty);
-    }, testOn: '!windows');
+    });
 
     test('asks every process for a collection first', () async {
       await start([30, 30, 30]);
@@ -247,7 +250,7 @@ void main() {
       await until('the others', () => started[0].exited && started[2].exited);
       expect(done, isFalse);
       // A second signal would end it at once: it no longer listens for one.
-      expect(child.signals, [ProcessSignal.sigterm]);
+      expect(child.signals, [graceful]);
       child.end();
       await stopping.timeout(const Duration(seconds: 10));
       expect(started, hasLength(3));
@@ -261,7 +264,7 @@ void main() {
       await until('the new generation', () => started.length == 6);
       await until('the flip', () => supervisor.generation == 1);
       await pumpEventQueue();
-      expect(child.signals, [ProcessSignal.sigterm]);
+      expect(child.signals, [graceful]);
       child.end();
       expect(await swapping, isA<Swapped>());
       memory.percent = 10;
@@ -288,6 +291,10 @@ void main() {
       expect(started.where((child) => !child.exited), hasLength(3));
       final reads = memory.reads;
       await until('a reading', () => memory.reads > reads);
+      expect(
+        log.records.where((r) => r.message.contains('did not listen')),
+        isEmpty,
+      );
     });
 
     test('a crash of another meanwhile is a crash still, and is started '

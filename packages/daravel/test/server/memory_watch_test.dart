@@ -34,6 +34,7 @@ void main() {
     int? warn = 80,
     int? restart = 90,
     bool failReadiness = false,
+    bool offersReadiness = true,
     List<int> children = const [],
   }) {
     final watch = MemoryWatch(
@@ -47,7 +48,7 @@ void main() {
         restarts++;
         return onRestart();
       },
-      setReady: ready.add,
+      setReady: offersReadiness ? ready.add : null,
       cannotRestart: () => cannot,
       children: () => children,
     );
@@ -273,7 +274,10 @@ void main() {
         messages().where((m) => m.contains('no restart: a swap is running')),
         hasLength(1),
       );
+      expect(memory.collections, 0, reason: 'nothing could follow it');
       cannot = null;
+      read(95, count: 4);
+      expect((restarts, memory.collections), (0, 1));
       read(95);
       expect(restarts, 1);
     });
@@ -291,6 +295,12 @@ void main() {
       read(60);
       expect(ready, [false, true]);
       expect(restarts, 0);
+    });
+
+    test('is left alone, without a collection, where it is not offered', () {
+      watch(failReadiness: true, offersReadiness: false);
+      read(85, count: 40);
+      expect((memory.collections, restarts), (0, 0));
     });
 
     test('that goes on failing ends in the restart, also below its '
