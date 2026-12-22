@@ -34,16 +34,17 @@ void main() {
 
     setUp(() async {
       db = postgresFromUrl(url!);
+      await db.statement('DROP TABLE IF EXISTS dates_corrected_132');
       await db.statement('DROP TABLE IF EXISTS pg_shifts');
       await db.statement(
         'CREATE TABLE pg_shifts (id serial, starts timestamp[], '
-        'notes text[], tags varchar(40)[], note text, short varchar(40), '
-        'updated_at timestamp)',
+        'ends timestamp[], '
+        'notes text[], tags varchar(40)[], note text, short varchar(40))',
       );
     });
     tearDown(() async {
+      await db.statement('DROP TABLE IF EXISTS dates_corrected_132');
       await db.statement('DROP TABLE IF EXISTS pg_shifts');
-      await db.statement('DROP FUNCTION IF EXISTS pg_shifts_touch');
       await db.closeAll();
     });
 
@@ -53,17 +54,19 @@ void main() {
 
     /// What 1.29.2 stored for [summer] and [winter] as local dates in Berlin.
     Future<void> writtenBefore() => db.statement(
-      'INSERT INTO pg_shifts (starts, notes, tags, note, short, updated_at) '
-      "VALUES ('{2024-07-02 01:30,2024-01-02 00:30:00.0015,NULL}', "
+      'INSERT INTO pg_shifts (starts, ends, notes, tags, note, short) '
+      "VALUES ('{2024-07-02 01:30,2024-01-02 00:30:00.0015,NULL}', NULL, "
       "'{2024-07-02T01:30:00.000+02:00,2024-01-02T00:30:00.001500+01:00,"
-      "NULL}', '{2024-07-02T01:30:00.000+02:00}', ?, ?, '2026-05-01'), "
-      "('{}', ?::text[], NULL, 'it''s', '', NULL), "
-      '(NULL, NULL, NULL, NULL, NULL, NULL)',
+      "NULL}', '{2024-07-02T01:30:00.000+02:00}', ?, ?), "
+      "('{}', '{2024-07-02 01:30}', "
+      "?::text[], NULL, 'it''s', ''), "
+      "(NULL, '{}', '{0044-03-15T12:00:00.000+00:53 BC,"
+      "010000-01-01T00:00:00.000+01:00}', NULL, NULL, NULL)",
       ["'2024-07-01T23:30:00.000Z'", "'2024-01-01T23:30:00.001500Z'", plain],
     );
 
     Future<List<Map<String, Object?>>> rows() => db.select(
-      'SELECT starts::text, notes::text, tags::text, note, short '
+      'SELECT starts::text, ends::text, notes::text, tags::text, note, short '
       'FROM pg_shifts ORDER BY id',
     );
 
@@ -78,52 +81,57 @@ void main() {
           'note': summer,
           'short': winter,
         },
-        {'starts': <DateTime>[], 'notes': plain, 'note': "it's", 'short': ''},
-        {'note': null},
+        {
+          'starts': <DateTime>[],
+          'ends': [summer],
+          'notes': plain,
+          'note': "it's",
+          'short': '',
+        },
+        {
+          'ends': <DateTime>[],
+          // Left as they are, as the guide says.
+          'notes': [
+            '0044-03-15T12:00:00.000+00:53 BC',
+            '010000-01-01T00:00:00.000+01:00',
+          ],
+        },
       ]) {
         await db.table('pg_shifts').insert(row);
       }
       return rows();
     }
 
-    for (final trigger in [false, true]) {
-      test('the script makes old rows what is written now, and may run again'
-          '${trigger ? ', with a trigger for updated_at' : ''}', () async {
-        await writtenBefore();
-        if (trigger) {
-          await db.unprepared(r'''
-            CREATE FUNCTION pg_shifts_touch() RETURNS trigger LANGUAGE plpgsql
-            AS $$ BEGIN
-              NEW.updated_at = now() AT TIME ZONE 'UTC'; RETURN NEW;
-            END $$;
-            CREATE TRIGGER touch BEFORE UPDATE ON pg_shifts
-            FOR EACH ROW EXECUTE FUNCTION pg_shifts_touch();''');
-        }
-        final stopped = (await db.select(
-          "SELECT (now() AT TIME ZONE 'UTC')::text AS t",
-        )).single['t'];
-        final script = _script('upgrading.md')
-            .replaceAll('shifts', 'pg_shifts')
-            .replaceAll('2027-01-10 07:00', '$stopped');
-        await db.unprepared(script);
-        final once = await rows();
-        // The other column of each kind, by the same statements.
-        await db.unprepared(
-          script
-              .replaceAll(RegExp(r'\bnotes\b'), 'tags')
-              .replaceAll(RegExp(r'\bnote\b'), 'short'),
+    test('the script makes old rows what is written now, once', () async {
+      await writtenBefore();
+      final script = _script('upgrading.md').replaceAll('shifts', 'pg_shifts');
+      // Each statement a second time, for the other column of its kind.
+      final updates = script.substring(
+        script.indexOf('UPDATE'),
+        script.indexOf('COMMIT'),
+      );
+      final others = updates
+          .replaceAll(RegExp(r'\bstarts\b'), 'ends')
+          .replaceAll(RegExp(r'\bnotes\b'), 'tags')
+          .replaceAll(RegExp(r'\bnote\b'), 'short');
+      final whole = script.replaceFirst(updates, '$updates$others');
+      await db.unprepared(whole);
+      final corrected = await rows();
+      for (final again in [whole, script]) {
+        await expectLater(
+          db.unprepared(again),
+          throwsA(
+            isA<QueryException>().having(
+              (e) => '$e',
+              'message',
+              contains('dates_corrected_132'),
+            ),
+          ),
         );
-        final corrected = await rows();
-        await db.unprepared(script);
         expect(await rows(), corrected);
-        expect(
-          [for (final row in corrected) row['starts']],
-          [for (final row in once) row['starts']],
-          reason: 'shifted once',
-        );
-        expect(corrected, await writtenNow());
-      });
-    }
+      }
+      expect(corrected, await writtenNow());
+    });
 
     test('an infinity, a null and dates of three zones in one list', () async {
       final list = <Object?>[

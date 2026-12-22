@@ -407,6 +407,17 @@ void paginationTotalTests(DatabaseOpener open) {
       );
     });
 
+    test('of a distinct query with HAVING and a limit', () async {
+      final query = items()
+          .distinct()
+          .groupBy(['id', 'kind'])
+          .havingRaw('count(*) > ?', [0])
+          .limit(3);
+      // The limit is of the distinct values.
+      expect(await query.count('kind'), 3);
+      expect(await query.count(DB.raw('kind')), 3);
+    });
+
     test('with HAVING may read a JSON path that the query does not '
         'select', () async {
       final schema = await freshSchema(db, ['total_metas']);

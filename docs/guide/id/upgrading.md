@@ -93,26 +93,24 @@ Tiga hal ini berlaku juga tanpa argumen tersebut, di semua versi:
   lagi mengirim remember cookie. Sebelumnya cookie itu me-login user kembali.
 
 ### PostgreSQL: tanggal di array dan di kolom teks
-<!-- sha256:f03c80a98c45 -->
+<!-- sha256:645e4af53cf6 -->
 
 Menyangkut Anda bila aplikasi mengikat `DateTime` ke kolom `text` atau
 `varchar`, atau list-nya ke `timestamp[]`, `text[]`, atau `varchar[]`. Catatan
 upgrade di changelog menjelaskan cara mendaftar kolom-kolomnya dan apa isi
-masing-masing. Perbaiki baris lama selagi aplikasi dihentikan untuk upgrade,
-semua jenis kolom dalam satu transaksi dan dengan urutan ini:
+masing-masing. Perbaiki baris lama selagi aplikasi dihentikan, sebelum versi
+baru dijalankan, semua tabel dan kolom dalam satu transaksi:
 
 ```sql
 BEGIN;
-UPDATE shifts SET
-  starts = ARRAY(
-    SELECT d AT TIME ZONE 'Europe/Berlin' AT TIME ZONE 'UTC'
-    FROM unnest(starts) WITH ORDINALITY AS u(d, n) ORDER BY n),
-  updated_at = now() AT TIME ZONE 'UTC'
-WHERE array_ndims(starts) = 1
-  AND (updated_at IS NULL OR updated_at < '2027-01-10 07:00');
+CREATE TABLE dates_corrected_132 AS SELECT now() AS corrected_at;
+UPDATE shifts SET starts = ARRAY(
+  SELECT d AT TIME ZONE 'Europe/Berlin' AT TIME ZONE 'UTC'
+  FROM unnest(starts) WITH ORDINALITY AS u(d, n) ORDER BY n)
+WHERE array_ndims(starts) = 1;
 UPDATE shifts SET notes = ARRAY(
   SELECT CASE
-    WHEN d ~ '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}[+-]\d\d:\d\d$'
+    WHEN d ~ '^[1-9]\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}[+-]\d\d:\d\d$'
     THEN to_char(d::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS')
       || substring(d FROM '\.\d+') || 'Z'
     ELSE d END
@@ -125,17 +123,20 @@ WHERE note::text ~
 COMMIT;
 ```
 
+- `UPDATE` yang pertama harus mengubah sebuah baris satu kali saja, dan tidak
+  boleh mengenai baris yang ditulis versi baru: keduanya akan membuat waktunya
+  bergeser. Karena itu script ini diawali dengan membuat tabelnya sendiri. Bila
+  script dijalankan lagi, tabel itu sudah ada, sehingga script gagal dan tidak
+  mengubah apa pun. Hapus tabel itu setelah upgrade selesai.
 - `starts` adalah `timestamp[]` dari proses yang tidak berjalan di UTC: ganti
-  `Europe/Berlin` dengan zona proses itu. Lewati statement ini untuk proses di
-  UTC, dan kecualikan baris yang list-nya memang sudah UTC.
-- Statement itu harus mengubah sebuah baris satu kali saja: bila dijalankan lagi,
-  waktunya bergeser lagi. Waktu penghentian, dalam UTC seperti `updated_at`, dan
-  `updated_at` yang baru mencegahnya. Karena itu pula ia berada paling depan dan
-  memperbaiki semua kolom `timestamp[]` sebuah tabel dalam satu `UPDATE`: trigger
-  Anda yang mengisi `updated_at` akan menyembunyikan baris-baris itu darinya.
-- `notes` adalah `text[]` atau `varchar[]`, `note` kolom teks. Dua statement ini
-  hanya menemukan tanggal seperti yang ditulis versi lama, dan boleh dijalankan
-  lagi.
+  `Europe/Berlin` dengan zona proses itu, dan ulangi statement-nya untuk setiap
+  kolom seperti itu. Lewati untuk proses di UTC, dan kecualikan baris yang
+  list-nya memang sudah UTC.
+- `notes` adalah `text[]` atau `varchar[]`, `note` kolom teks: juga satu
+  statement untuk setiap kolom. Tanggal dikenali dari bentuk yang ditulis versi
+  lama. Di dalam list bentuk itu adalah ISO 8601 dengan offset, jadi teks Anda
+  sendiri yang bentuknya persis sama ikut menjadi waktu yang sama dalam UTC.
+  Tahun sebelum 1000 atau sesudah 9999 di dalam list dibiarkan apa adanya.
 - `date[]` tetap menyimpan harinya. Tanggal yang dimasukkan SQL Anda sendiri ke
   JSON atau ke teks yang lebih panjang (`jsonb_build_object('at', ?::text)`)
   tetap bertanda kutip: perbaiki di tempatnya.
