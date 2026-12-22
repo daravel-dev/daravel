@@ -377,6 +377,26 @@ void main() {
         },
       );
       expect(expired.jsonMap['name'], isNull);
+
+      // So does a row whose last_activity is no number.
+      Future<Object?> nameWith(Object lastActivity) async {
+        await app.run(
+          () => DB.table('sessions').where('id', laravelId).update({
+            'last_activity': lastActivity,
+          }),
+        );
+        final read = await client.get(
+          '/get',
+          headers: {
+            'cookie': 'my_app_session=${Uri.encodeComponent(laravelCookie)}',
+          },
+        );
+        return read.jsonMap['name'];
+      }
+
+      final now = Clock.now().millisecondsSinceEpoch ~/ 1000;
+      expect(await nameWith('$now'), 'Joe');
+      expect(await nameWith('soon'), isNull);
     });
 
     test('an unchanged session in the same second is updated, not inserted '

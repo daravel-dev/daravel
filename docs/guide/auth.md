@@ -56,7 +56,9 @@ row stores the SHA-256 of everything after the `|`, and `tokenable_type` is
 the model's Laravel class (`App\Models\User`). A token created by Laravel
 authenticates in Daravel and the other way round. `SANCTUM_TOKEN_PREFIX`
 adds Sanctum's `token_prefix`; `AUTH_TOKEN_EXPIRATION` (minutes) sets a
-global lifetime. `tokenCan`, `revokeCurrent`, `revokeAll` and
+global lifetime. A token whose `expires_at` is `NULL` (or PostgreSQL's
+`infinity`) never expires; one whose `expires_at` is no date counts as
+expired. `tokenCan`, `revokeCurrent`, `revokeAll` and
 `sanctum:prune-expired` are available on `Auth.tokenGuard()`.
 
 Each guard keeps the token it authenticated the request with, and answers

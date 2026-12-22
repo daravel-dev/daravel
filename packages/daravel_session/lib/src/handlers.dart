@@ -276,8 +276,11 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
     if (row == null) {
       return null;
     }
+    // One that is there and is no number counts as over.
     final lastActivity = _int(row['last_activity']);
-    if (lastActivity != null && lastActivity < _now - lifetime.inSeconds) {
+    if (lastActivity == null
+        ? row['last_activity'] != null
+        : lastActivity < _now - lifetime.inSeconds) {
       return null;
     }
     final payload = row['payload'];

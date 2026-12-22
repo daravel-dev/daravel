@@ -49,10 +49,17 @@ final class PersonalAccessToken {
       tokenHash: row['token'] as String? ?? '',
       abilities: abilitiesOf(row['abilities']),
       lastUsedAt: parseDbDateTime(row['last_used_at']),
-      expiresAt: parseDbDateTime(row['expires_at']),
-      createdAt: parseDbDateTime(row['created_at']),
+      expiresAt: _limitOf(row['expires_at']),
+      createdAt: _limitOf(row['created_at']),
     );
   }
+
+  /// A date the life of a token hangs on, failing closed: null, for no
+  /// limit, only for `NULL` and PostgreSQL's `infinity`. Any other value that
+  /// is no date, `-infinity` among them, is the year 1, past any lifetime.
+  static DateTime? _limitOf(Object? raw) => raw == null || raw == 'infinity'
+      ? null
+      : parseDbDateTime(raw) ?? DateTime.utc(1);
 
   /// The abilities in a token row's `abilities` column, failing closed: a
   /// JSON list of strings as Daravel and Sanctum write it (`["*"]` for a
@@ -103,10 +110,12 @@ final class PersonalAccessToken {
   /// When the token was last used.
   final DateTime? lastUsedAt;
 
-  /// When the token expires; null for never.
+  /// When the token expires; null for never. An `expires_at` that is there
+  /// and is no date counts as expired: the year 1.
   final DateTime? expiresAt;
 
-  /// When the token was created.
+  /// When the token was created: the year 1 for a `created_at` that is there
+  /// and is no date.
   final DateTime? createdAt;
 
   /// Whether the token grants [ability] (`*` grants everything).
