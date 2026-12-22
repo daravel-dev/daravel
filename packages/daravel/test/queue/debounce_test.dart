@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -49,14 +50,16 @@ final class Sync extends Job {
   }
 }
 
-/// Stops in the middle of a dispatch: the key under the old name fails.
-/// While [down] nothing answers; while [mute] reads are misses and writes
+/// While [keeps] it forgets nothing; while [down] nothing answers; while [mute] reads are misses and writes
 /// fail, as on Redis without a connection.
 final class _Failing implements CacheStore {
   final MemoryStore _inner = MemoryStore();
-  bool fails = false;
+  bool keeps = false;
   bool down = false;
   bool mute = false;
+
+  /// Called once the owner is written.
+  void Function()? afterKey;
 
   @override
   StateScope get scope => _inner.scope;
@@ -67,19 +70,62 @@ final class _Failing implements CacheStore {
       ? null
       : await _inner.get(key);
   @override
-  Future<void> put(String key, Object? value, {Duration? ttl}) =>
-      fails &&
-          key.endsWith('debounced_job:sync:stock') &&
-          !key.contains('laravel_')
-      ? throw StateError('out of reach')
-      : _inner.put(key, value, ttl: ttl);
+  Future<void> put(String key, Object? value, {Duration? ttl}) async {
+    if (down || mute) {
+      throw const SocketException('Connection refused');
+    }
+    await _inner.put(key, value, ttl: ttl);
+    if (key.contains('laravel_debounced_job:') && key.endsWith(':stock')) {
+      afterKey?.call();
+    }
+  }
+
   @override
-  Future<bool> forget(String key) async => down || mute
+  Future<bool> forget(String key) async => down || mute || keeps
       ? throw const SocketException('Connection refused')
       : await _inner.forget(key);
   @override
   Object? noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
+}
+
+/// A memory queue whose [push] first waits for [inserting], which may throw.
+final class _Gated implements QueueDriver {
+  final MemoryQueue _inner = MemoryQueue();
+  Future<void> Function(JobPayload payload)? inserting;
+
+  /// Once the job is on the queue, before the dispatch hears of it.
+  Future<void> Function(JobPayload payload)? inserted;
+
+  @override
+  String get name => 'gated';
+  @override
+  StateScope get scope => _inner.scope;
+  @override
+  Future<Object> push(
+    JobPayload payload, {
+    required String queue,
+    Duration? delay,
+  }) async {
+    await inserting?.call(payload);
+    final id = await _inner.push(payload, queue: queue, delay: delay);
+    await inserted?.call(payload);
+    return id;
+  }
+
+  @override
+  Future<QueuedJob?> pop(String queue) => _inner.pop(queue);
+  @override
+  Future<void> release(QueuedJob job, Duration delay) =>
+      _inner.release(job, delay);
+  @override
+  Future<void> delete(QueuedJob job) => _inner.delete(job);
+  @override
+  Future<int> size(String queue) => _inner.size(queue);
+  @override
+  Future<Duration?> oldestWait(String queue) => _inner.oldestWait(queue);
+  @override
+  Future<int> clear(String queue) => _inner.clear(queue);
 }
 
 /// Of the dispatches of one debounced job only the newest runs, also when
@@ -273,6 +319,7 @@ void main() {
     String database,
     CacheStore store, {
     String queue = 'database',
+    QueueDriver? gated,
   }) async {
     final app = Application.configure(basePath: '.')
         .withEnv({
@@ -285,6 +332,7 @@ void main() {
           'DB_DATABASE': database,
         })
         .withCacheStore('given', (_) => store)
+        .withQueueDriver('gated', (_) => gated!)
         .withJobs([
           JobDefinition('sync', (json) => Sync(json['number']! as int)),
         ])
@@ -324,18 +372,153 @@ void main() {
     expect(ran, [1, 2]);
   });
 
-  test('a dispatch whose debounce keys fail half way leaves the one before '
-      'the owner', () async {
+  group('no dispatch makes an older one disappear before it is on the queue '
+      'itself:', () {
+    late _Failing store;
+    late _Gated queue;
+    late Application app;
+
+    setUp(() async {
+      ran.clear();
+      ends.clear();
+      Clock.fake(DateTime.utc(2026, 12, 22, 8));
+      addTearDown(Clock.restore);
+      store = _Failing();
+      queue = _Gated();
+      app = await boot(':memory:', store, queue: 'gated', gated: queue);
+    });
+
+    Future<void> push(int number, [Duration? delay]) =>
+        app.run(() => Queue.push(Sync(number), delay: delay));
+
+    test('one released while the insert of a newer one, which then fails, is '
+        'under way runs again', () async {
+      ends[1] = ['release'];
+      await push(1, Duration.zero);
+      final releasing = Completer<void>();
+      final inserting = Completer<void>();
+      queue.inserting = (_) {
+        inserting.complete();
+        return releasing.future.then((_) => throw StateError('refused'));
+      };
+      final newer = expectLater(push(2), throwsStateError);
+      await inserting.future;
+      await work(app);
+      expect(ran, [1]);
+      releasing.complete();
+      await newer;
+      Clock.travel(const Duration(hours: 4));
+      await work(app);
+      expect(ran, [1, 1]);
+    });
+
+    for (final how in ['refuses', 'answers reads as misses']) {
+      test('the store goes down between the two writes of the newer one '
+          '($how)', () async {
+        await push(1);
+        store.afterKey = () =>
+            how == 'refuses' ? store.down = true : store.mute = true;
+        try {
+          await push(2);
+        } on Object {
+          // Whether the dispatch hears of it is not asked here.
+        }
+        store
+          ..afterKey = null
+          ..down = false
+          ..mute = false;
+        Clock.travel(const Duration(minutes: 1));
+        await work(app);
+        expect(ran, isNotEmpty);
+      });
+    }
+
+    test('one that a worker takes before its dispatch has returned runs, and '
+        'the older one does not follow', () async {
+      await push(1);
+      queue.inserted = (_) => work(app);
+      await push(2, Duration.zero);
+      queue.inserted = null;
+      expect(ran, [2]);
+      Clock.travel(const Duration(minutes: 1));
+      await work(app);
+      expect(ran, [2]);
+    });
+
+    test('one that it dispatches itself, before its own dispatch has '
+        'returned, is the newest', () async {
+      ends[1] = ['dispatch'];
+      queue.inserted = (_) {
+        queue.inserted = null;
+        return work(app);
+      };
+      await push(1, Duration.zero);
+      expect(ran, [1]);
+      Clock.travel(const Duration(minutes: 1));
+      await work(app);
+      expect(ran, [1, 2]);
+    });
+
+    test('a store that fails once the job is queued: the dispatch does not '
+        'throw, and the newest runs', () async {
+      await push(1);
+      queue.inserted = (_) async => store.down = true;
+      await push(2);
+      queue.inserted = null;
+      store.down = false;
+      Clock.travel(const Duration(minutes: 1));
+      await work(app);
+      expect(ran, contains(2));
+    });
+  });
+
+  test('a job that an earlier release queued runs, unless a dispatch of this '
+      'one replaced it', () async {
+    for (final replaced in [false, true]) {
+      ran.clear();
+      final app = await boot(':memory:', _Failing());
+      await app.run(() async {
+        await const CreateJobsTable().up(await Schema.builder());
+        await Queue.push(const Sync(1), delay: Duration.zero);
+        // Its owner is a random part alone.
+        final row = (await DB.table('jobs').first())!;
+        final payload = row['payload']! as String;
+        final owner = RegExp(r'"debounceOwner":"(\d+:([^"]+))"')
+            .firstMatch(payload)!;
+        await DB.table('jobs').update({
+          'payload': payload.replaceAll(owner[1]!, owner[2]!),
+        });
+        await Queue.manager.processor.debounceStore!()!.put(
+          JobProcessor.debounceKey(const Sync(1)),
+          owner[2],
+        );
+        if (replaced) {
+          await Queue.push(const Sync(2), delay: Duration.zero);
+        }
+      });
+      await work(app);
+      expect(ran, [replaced ? 2 : 1]);
+    }
+  });
+
+  test('a push inside a transaction that rolls back leaves the older one '
+      'the newest', () async {
     ran.clear();
-    final store = _Failing();
-    final app = await boot(':memory:', store, queue: 'memory');
-    await app.run(() => Queue.push(const Sync(1), delay: Duration.zero));
-    store.fails = true;
-    await expectLater(
-      app.run(() => Queue.push(const Sync(2))),
-      throwsA(anything),
-    );
-    store.fails = false;
+    final app = await boot(':memory:', _Failing());
+    Clock.fake(DateTime.utc(2026, 12, 22, 8));
+    addTearDown(Clock.restore);
+    await app.run(() async {
+      await const CreateJobsTable().up(await Schema.builder());
+      await Queue.push(const Sync(1));
+      await expectLater(
+        DB.transaction(() async {
+          await Queue.manager.push(const Sync(2), afterCommit: false);
+          throw StateError('abort');
+        }),
+        throwsStateError,
+      );
+      Clock.travel(const Duration(minutes: 1));
+    });
     await work(app);
     expect(ran, [1]);
   });
@@ -437,7 +620,7 @@ void main() {
     test('a job of the sync queue, which has one try, runs', () async {
       window = const Duration(minutes: 10);
       await start('sync');
-      store.mute = true;
+      store.keeps = true;
       await app.run(() => Queue.push(const Sync(1)));
       expect(ran, [1]);
     });

@@ -1653,7 +1653,7 @@ final class QueueManager {
       }
       // Laravel's PendingDispatch::shouldDispatch and Queue::enqueueUsing:
       // the unique lock is taken now, at dispatch (the debounce owner only
-      // at the push, after the commit: [_takeLocks]),
+      // after the push, after the commit: [_takeLocks]),
       // so a second transaction dispatching the same id is refused here and
       // not after its commit; a rollback gives it back, before a retry of
       // `transaction(attempts:)` runs the body again; the push itself waits
@@ -1736,7 +1736,7 @@ final class QueueManager {
 
   /// Takes [job]'s unique lock: null when it is held by a dispatch still
   /// pending (the job is skipped). The debounce owner is not taken here but
-  /// at the push ([_pushHeld]): taken at a dispatch inside a transaction, it
+  /// after the push ([_pushHeld]): taken at a dispatch inside a transaction, it
   /// would make the job still queued drop itself while the transaction is
   /// open, and a rollback would then lose both.
   ///
@@ -1917,8 +1917,8 @@ final class QueueManager {
     );
   }
 
-  /// Pushes [job] holding [locks], taking its debounce owner first; a
-  /// failed push gives both back.
+  /// Pushes [job] holding [locks], and makes a debounced one the newest once
+  /// it is queued; a failed push gives back what was taken.
   Future<Object?> _pushHeld(
     Job job,
     String queue,
@@ -1944,20 +1944,27 @@ final class QueueManager {
         if (store == null) {
           throw const ConfigException('Debounced jobs need a cache store.');
         }
+        final keys = _Debounce(store, job);
         // Whole, or a cancel in the middle would lose [undo].
         final (token, overdue, undo) = await CancellationToken.uncancellable(
-          () => _Debounce(store, job).acquire(locks.wait ?? debounce),
+          () => keys.prepare(locks.wait ?? debounce),
         );
         locks
           ..owner = token
           ..undoDebounce = undo
           ..wait ??= overdue ? Duration.zero : debounce;
-        if (driver is! SyncQueue) {
-          // Also in cancelled work: a worker that met the new owner has
-          // dropped the job queued before, and neither would run. The sync
-          // queue runs the job here, and a cancel must reach it.
-          return await CancellationToken.uncancellable(pushed);
+        // The sync queue runs the job here, and a cancel must reach it.
+        final id = driver is SyncQueue
+            ? await pushed()
+            : await CancellationToken.uncancellable(pushed);
+        final db = database;
+        if (driver is DatabaseQueue && db != null) {
+          // The row is there once the transaction around it commits.
+          await db.afterCommit(() => _own(keys, locks));
+        } else {
+          await _own(keys, locks);
         }
+        return id;
       }
       // The unique lock was taken whole, and a queue outside the database
       // does not look at the token.
@@ -1965,12 +1972,28 @@ final class QueueManager {
       return await pushed();
     } catch (_) {
       // Nothing was queued: a unique lock left behind would skip every
-      // dispatch of this id for `uniqueFor` (a year by default), and a
-      // debounce owner left behind would drop the dispatch still queued.
+      // dispatch of this id for `uniqueFor` (a year by default), and the
+      // burst of a debounced one would be counted from this dispatch.
       await locks.release();
       rethrow;
     }
   }
+
+  /// Makes the debounced dispatch of [locks], which is queued, the newest. A
+  /// store that fails now does not fail the dispatch: its job runs, and the
+  /// ones before it may too.
+  Future<void> _own(_Debounce debounce, _DispatchLocks locks) =>
+      CancellationToken.uncancellable(() async {
+        try {
+          await debounce.own(locks.owner!, locks.wait!);
+        } on Object catch (error) {
+          logger?.warning(
+            'The debounced job ${debounce.job.displayName} is queued, but the '
+            'store could not note that it replaces the ones before it: they '
+            'may run too: $error',
+          );
+        }
+      });
 
   /// Pushes after [delay].
   Future<Object?> later(
@@ -2633,8 +2656,31 @@ final class _Debounce {
   Future<bool> isSuperseded(String owner) async {
     final current =
         await store.get<String>(key) ?? await store.get<String>(_oldKey);
-    return current != null && current != owner;
+    return current != null && _isNewer(current, owner);
   }
+
+  /// Whether the dispatch [current] is newer than [owner]. An older one can
+  /// still have the key when a worker takes the job of [owner]: that is
+  /// written after the push ([own]).
+  ///
+  /// A dispatch of an earlier release, or of Laravel, says nothing of when it
+  /// was. Such an [owner] had the key before its push, so any other is newer.
+  static bool _isNewer(String current, String owner) {
+    if (current == owner) {
+      return false;
+    }
+    final own = _momentOf(owner);
+    final other = _momentOf(current);
+    return own == null || other != null && other > own;
+  }
+
+  static int? _momentOf(String? owner) {
+    final colon = owner?.indexOf(':') ?? -1;
+    return colon < 0 ? null : int.tryParse(owner!.substring(0, colon));
+  }
+
+  /// The moment of the last dispatch of this isolate, in microseconds.
+  static int _lastMoment = 0;
 
   /// The job runs: a dispatch from now on is the first of a new burst.
   Future<void> endBurst() => store.forget(_firstKey);
@@ -2650,77 +2696,74 @@ final class _Debounce {
     }
   }
 
-  /// Makes a dispatch that waits for [wait] the owner. Answers the token,
-  /// whether the burst passed [Job.debounceMaxWait], and how to undo both
-  /// when the push then fails (the previous owner, still queued, must stay
-  /// the one that runs).
-  Future<(String, bool, Future<void> Function())> acquire(Duration wait) async {
-    final owner = const Uuid().v4();
-    final previous = await store.get<String>(key);
+  /// Prepares a dispatch that waits for [wait]. Answers its name as an owner
+  /// (the moment it was made, and a random part), whether the burst passed
+  /// [Job.debounceMaxWait], and how to undo what that wrote when the push
+  /// then fails. It owns the key only once it is queued ([own]).
+  Future<(String, bool, Future<void> Function()?)> prepare(
+    Duration wait,
+  ) async {
+    String? current;
+    try {
+      // Strictly: a dispatch without the store throws, on Redis too.
+      current = await store.getStrict<String>(key);
+    } on DamagedCacheEntryException {
+      // Nobody can own it: the next one writes it anew.
+    }
+    // Later than the owner, also when that came from a machine whose clock
+    // is ahead. Not [Clock], which a test may turn back.
+    final moment = _lastMoment = [
+      DateTime.now().microsecondsSinceEpoch,
+      _lastMoment + 1,
+      (_momentOf(current) ?? 0) + 1,
+    ].reduce(math.max);
+    final owner = '$moment:${const Uuid().v4()}';
     // Before the owner is written: whoever writes one after this reads it.
     await expect(wait);
-    var ttl = (wait > _debounce ? wait : _debounce) + _grace;
-    int? restoreFirst;
-    var forgetFirst = false;
-    Future<void> undo() async {
-      for (final name in [key, _oldKey]) {
-        if (await store.get<String>(name) == owner) {
-          if (previous == null) {
-            await store.forget(name);
-          } else {
-            await store.put(name, previous, ttl: ttl);
-          }
-        }
-      }
-      if (forgetFirst) {
-        await store.forget(_firstKey);
-      } else if (restoreFirst case final first?) {
-        await store.put(_firstKey, first, ttl: ttl);
-      }
+    final maxWait = job.debounceMaxWait;
+    if (maxWait == null) {
+      return (owner, false, null);
     }
+    final ttl = _lifeAfter(wait);
+    final first = await store.get<int>(_firstKey);
+    if (first == null) {
+      await store.put(_firstKey, _now, ttl: ttl);
+      return (owner, false, () => store.forget(_firstKey));
+    }
+    if (_now - first >= maxWait.inMilliseconds) {
+      await store.forget(_firstKey);
+      return (owner, true, () => store.put(_firstKey, first, ttl: ttl));
+    }
+    return (owner, false, null);
+  }
 
-    try {
+  Duration _lifeAfter(Duration wait) =>
+      (wait > _debounce ? wait : _debounce) + _grace;
+
+  /// Makes the dispatch [owner], which waits for [wait] and is on the queue
+  /// by now, the owner, unless a newer one is already. From here on the
+  /// older ones do not run; had it been so before the push, a push that
+  /// failed, or a process that ended, would have lost them for nothing.
+  Future<void> own(String owner, Duration wait) async {
+    final ttl = _lifeAfter(wait);
+    final current = await store.get<String>(key);
+    if (current == null || _isNewer(owner, current)) {
       await store.put(key, owner, ttl: ttl);
       await store.put(_oldKey, owner, ttl: ttl);
-      final due = await store.get<int>(_dueKey);
-      if (due != null) {
-        final needed = Duration(milliseconds: due - _now) + _grace;
-        if (needed > ttl) {
-          ttl = needed;
-          // Not written again: a newer dispatch may own them by now.
-          await store.touch(key, ttl);
-          await store.touch(_oldKey, ttl);
-        }
+    }
+    final due = await store.get<int>(_dueKey);
+    if (due != null) {
+      final needed = Duration(milliseconds: due - _now) + _grace;
+      if (needed > ttl) {
+        // Not written again: a newer dispatch may own them by now.
+        await store.touch(key, needed);
+        await store.touch(_oldKey, needed);
       }
-      final maxWait = job.debounceMaxWait;
-      if (maxWait == null) {
-        return (owner, false, undo);
-      }
-      final first = await store.get<int>(_firstKey);
-      if (first == null) {
-        await store.put(_firstKey, _now, ttl: ttl);
-        forgetFirst = true;
-        return (owner, false, undo);
-      }
-      if (_now - first >= maxWait.inMilliseconds) {
-        await store.forget(_firstKey);
-        restoreFirst = first;
-        return (owner, true, undo);
-      }
-      return (owner, false, undo);
-    } on Object {
-      // The dispatch is not queued: as its owner nothing would run.
-      try {
-        await undo();
-      } on Object {
-        // The store is gone, and the first error says so.
-      }
-      rethrow;
     }
   }
 }
 
-/// The unique lock and debounce owner one dispatch holds until its push
+/// The unique lock one dispatch holds until its push, and its debounce owner
 /// (G1.5): given back when the push fails or its transaction rolls back.
 final class _DispatchLocks {
   _DispatchLocks(this.uniqueKey, this.unique, this.wait, this.job, this.logger);
