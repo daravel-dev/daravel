@@ -374,6 +374,7 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     // stopped as well (a `break` out of `await for`): it held the process
     // for up to two intervals after the server had stopped. The close has
     // its own limits.
+    final ping = _inner.pingInterval;
     _inner.pingInterval = null;
     onClosing?.call();
     if (!_listened && _drain == null) {
@@ -405,6 +406,11 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     }
     try {
       await _closeWhenUnbound(code, reason, drop: drop);
+    } on WebSocketException {
+      // A code that `dart:io` refuses: nothing was closed, and only the
+      // pings find out that the client is gone.
+      _inner.pingInterval = ping;
+      rethrow;
     } finally {
       _onTaken.remove(restart);
       giveUp.cancel();
