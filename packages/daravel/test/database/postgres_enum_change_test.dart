@@ -358,6 +358,41 @@ void main() {
     }
   });
 
+  for (final (what, names, define)
+      in <(String, List<String>, void Function(Blueprint))>[
+        (
+          'a chain of renames',
+          ['status', 'state', 'phase'],
+          (t) => t
+            ..renameColumn('status', 'state')
+            ..renameColumn('state', 'phase'),
+        ),
+        (
+          'names that change places',
+          ['status', 'kind'],
+          (t) => t
+            ..renameColumn('status', 'tmp')
+            ..renameColumn('kind', 'status')
+            ..renameColumn('tmp', 'kind'),
+        ),
+      ]) {
+    test('the list is found through $what', () async {
+      await posts();
+      await schema.table('enum_posts', (t) => t.string('kind').nullable());
+      if (names.last != 'kind') {
+        await schema.table('enum_posts', (t) => t.dropColumn('kind'));
+      }
+      final lines = await told((t) {
+        define(t);
+        t.enumeration(names.last, ['draft', 'archived']).change();
+      });
+      expect(lines, isEmpty);
+      await insert('archived', column: names.last);
+      await expectLater(insert('published', column: names.last), refused);
+      expect((await checks()).keys, ['enum_posts_${names.last}_check']);
+    });
+  }
+
   test('a list dropped with a rename is told under the new names', () async {
     await posts();
     final told = <String>[];

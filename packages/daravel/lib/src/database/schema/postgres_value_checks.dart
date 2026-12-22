@@ -46,7 +46,11 @@ final class PostgresValueChecks {
   /// before the change, while a column renamed by it still has the name its
   /// check was made from.
   Future<List<String>> plan(Blueprint blueprint) async {
-    final before = {for (final (from, to) in blueprint.renameColumns) to: from};
+    final before = <String, String>{};
+    for (final (from, to) in blueprint.renameColumns) {
+      // One after another: `from` may be a name this change gave itself.
+      before[to] = before.remove(from) ?? from;
+    }
     final table = grammar.wrap(blueprint.table);
     final statements = <String>[];
     final taken = blueprint.changedColumns.isEmpty
