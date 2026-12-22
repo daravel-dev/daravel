@@ -1324,7 +1324,10 @@ final class QueueManager {
 
   Future<void> _push(FailedJob failed, JobPayload payload) async {
     await connection(failed.connection).push(payload, queue: failed.queue);
-    await processor.failedJobs.forget(failed.id);
+    // It is queued again: a record left behind would be retried once more.
+    await CancellationToken.uncancellable(
+      () => processor.failedJobs.forget(failed.id),
+    );
   }
 
   /// The connection named [name] (default: `QUEUE_CONNECTION`).

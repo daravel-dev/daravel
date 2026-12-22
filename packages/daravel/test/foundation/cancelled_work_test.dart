@@ -538,6 +538,23 @@ void main() {
     }
 
     test(
+      'of a failed job, cancelled once it is queued, takes it off the '
+      'failed jobs',
+      () => app.run(() async {
+        _work = (_) => throw StateError('failed');
+        await Queue.push(const _Works());
+        await work();
+        final failed = (await Queue.manager.processor.failedJobs.all()).single;
+        final token = CancellationToken();
+        cancelAfter(token, 'insert into "jobs"');
+        await token.run(() => Queue.manager.retryFailed(failed.id));
+        expect(token.isCancelled, isTrue);
+        expect(await Queue.manager.connection().size('default'), 1);
+        expect(await Queue.manager.processor.failedJobs.all(), isEmpty);
+      }),
+    );
+
+    test(
       'late, after its transaction has committed, is pushed',
       () => app.run(() async {
         final token = CancellationToken();

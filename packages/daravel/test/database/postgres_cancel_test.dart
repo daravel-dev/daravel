@@ -412,6 +412,31 @@ void main() {
       expect(committed, inExclusiveRange(5, rounds - 5), reason: 'both');
     }, timeout: const Timeout(Duration(minutes: 1)));
 
+    // The insert and its NOTIFY are two statements: with the job in the
+    // table, a dispatch that throws would be made again by its caller.
+    test('a dispatch cancelled right after its row is written is a dispatch '
+        'all the same', () async {
+      app = await start();
+      await app.run(() async {
+        final schema = await Schema.builder();
+        await const CreateJobsTable().down(schema);
+        await const CreateJobsTable().up(schema);
+        final token = CancellationToken();
+        final stop = DB.listen((event) {
+          if (event.sql.toLowerCase().contains('insert into "jobs"')) {
+            token.cancel('timeout');
+          }
+        });
+        final id = await token.run(
+          () => Queue.manager.push(const _Sleeps(), connection: 'database'),
+        );
+        stop();
+        expect(token.isCancelled, isTrue);
+        expect(await DB.table('jobs').pluck('id'), [id]);
+        await const CreateJobsTable().down(schema);
+      });
+    });
+
     test('what follows the answer has no limit of the request: a stream, '
         'work left running and an after-commit callback', () async {
       final left = Completer<void>();
