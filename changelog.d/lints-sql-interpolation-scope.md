@@ -1,3 +1,0 @@
-### Fixed
-
-- `no_sql_string_interpolation` judges an interpolated or concatenated name by the declaration it refers to, as `prefer_sql_identifier` does (#737): in `dartisan lint` the declaration in scope where it is used, in the editor plugin the resolved element. A `String` parameter or local in raw SQL is now reported when another function or class in the file declares a `const` of the same name, or when it hides an outer `const`, and `Paths.status` counts only when `Paths` is a class whose `status` is a `const`. The editor plugin also accepts a `const` imported from another library; `dartisan lint`, which reads one file at a time, does not (#875).

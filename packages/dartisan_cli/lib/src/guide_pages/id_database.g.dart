@@ -1804,12 +1804,106 @@ di atas jeda terlama yang dibuat kode Anda sendiri di dalam transaksi, karena
 server juga memutus transaksi sah yang menganggur lebih lama dari itu.
 
 Supervisor yang membunuh isolate sendiri dapat langsung mengakhiri session
-isolate itu: `DB.manager.openSessions()` mendaftar id server dari koneksi
-yang terbuka (pid backend, id koneksi), yang dilaporkan worker sebelumnya, dan
-driver yang mengimplementasikan `SessionTerminatingDriver` (PostgreSQL, MySQL,
-dan MariaDB) mengakhirinya dengan `terminateSession(id)`
-(`pg_terminate_backend`, `KILL CONNECTION`) dari koneksinya sendiri.
-`daravel_horizon` melakukan keduanya.
+isolate itu: `DB.manager.openSessions()` mendaftar sesi dari koneksi yang
+terbuka, yang dilaporkan worker sebelumnya, dan driver yang
+mengimplementasikan `SessionTerminatingDriver` (PostgreSQL, MySQL, dan
+MariaDB) mengakhirinya dengan `terminateSession(id)` (`pg_terminate_backend`,
+`KILL CONNECTION`) dari koneksinya sendiri. `daravel_horizon` melakukan
+keduanya.
+
+Sebuah id hanya diakhiri selama masih menunjuk sesi yang dilaporkan, karena
+server memberikan nomor yang sama lagi setelah sesinya selesai:
+
+- PostgreSQL: setiap koneksi menambahkan tag pada `application_name`-nya
+  (`daravel #1f2e3d4c5b6a`, setelah `applicationName`), yang tetap sama
+  selama koneksi hidup (reset sesi memasangnya lagi), dan sebuah id memuat
+  pid backend, waktu mulai backend, dan nama itu, seperti yang dibaca
+  kembali tepat setelah tag dipasang: koneksi yang backend-nya terbaca
+  dengan nama lain (pooler transaction menyerahkan pembacaan itu ke backend
+  lain) tidak didaftar, dan tidak pernah diakhiri. Satu statement mengakhiri
+  backend hanya bila ketiganya masih cocok. Backend yang mulai pada waktu
+  itu tetapi kini membawa nama lain sedang melayani klien lain, seperti di
+  belakang pooler semacam PgBouncer: tidak ada sesi koneksi itu yang
+  diakhiri, saat itu maupun sesudahnya, dan supervisor mencatat satu
+  peringatan tentangnya. Statement itu juga membaca nama yang kini dibawa
+  backend, sehingga tidak ada statement kedua yang bisa menahan peringatan
+  itu.
+- MySQL dan MariaDB: sebuah id memuat id koneksi, identitas server
+  (`@@server_uuid`, di MariaDB `@@server_uid`), tag koneksi, dan user seperti yang ditampilkan process list (user bernama
+  `service@tenant` dibandingkan utuh). Setiap koneksi mengirim tag-nya
+  sebagai connection attribute `daravel_tag`. Pemeriksaan dan
+  `KILL CONNECTION` berjalan pada satu koneksi, dipegang dari pemeriksaan
+  pertama hingga `KILL`, dan identitas server dibaca di koneksi itu tepat
+  sebelum `KILL`: ada koneksi user itu yang memegang id tersebut, koneksi
+  itu membawa tag-nya, dan servernya sama. Tag hanya bisa diperiksa bila
+  server menampilkan connection attribute kepada akun itu
+  (`performance_schema`, aktif secara default di MySQL, nonaktif di
+  MariaDB): di tempat lain id berisi `-` sebagai ganti tag, dan sesi
+  seperti itu tidak pernah di-kill, karena setelah server restart id, user,
+  dan server yang sama bisa menunjuk koneksi klien lain; driver memberi
+  peringatan bahwa sesi itu dibiarkan karena kepemilikannya tidak bisa
+  dibuktikan. Di MariaDB, aktifkan `performance_schema` (dan izinkan akun
+  membacanya) agar sesi worker yang dibunuh bisa diakhiri. `KILL` dikirim
+  sebagai teks, tanpa prepare, dan `proceed` ditanyakan sekali lagi saat
+  statement itu ditulis; setiap pemeriksaan dan `KILL` menunggu paling lama
+  timeout statement (`DB_QUERY_TIMEOUT`) ditambah 5 detik, lalu koneksinya
+  ditutup alih-alih diinterupsi dari koneksi lain.
+
+Supervisor server (`APP_ISOLATES` lebih dari 1) juga melakukannya. Setiap
+worker HTTP melaporkan sesinya kira-kira sekali per detik. Saat supervisor
+membunuh worker (worker tidak siap dalam ready timeout, atau drain-nya pada
+rolling restart atau saat berhenti melewati `SHUTDOWN_TIMEOUT`) atau worker
+crash, isolate utama meminta server mengakhiri sesi-sesi itu dari koneksinya
+sendiri, yang dibuka saat itu dari konfigurasi aplikasi: satu koneksi per
+database, dan sesi-sesinya diakhiri satu per satu, juga lintas worker yang
+dibunuh bersamaan, jadi sediakan satu koneksi lebih banyak daripada yang
+dipakai worker. Koneksi yang tidak menjawab dalam 5 detik membiarkan sesi
+lain dari database-nya, dan pengakhiran berikutnya di koneksi itu menunggu
+hingga 10 detik lagi: jawaban pada waktu itu, termasuk reassignment, tetap
+diperhitungkan; setelahnya tidak ada lagi yang diakhiri di koneksi itu,
+dengan peringatan. `done` milik supervisor (dan stop-nya) selesai setelah
+semuanya selesai; pengakhiran yang masih berjalan saat itu diminta tidak
+mengakhiri apa pun, dan ditunggu 5 detik lagi. Pengakhiran MySQL atau
+MariaDB menanyakannya tepat saat `KILL`-nya ditulis; pengakhiran PostgreSQL
+ditanya sebelum statement-nya diserahkan ke client, yang bisa mengirimnya
+sesaat kemudian, setelah `done`. Statement itu memeriksa
+backend milik worker yang dibunuh saat membacanya (pid, waktu mulai, dan
+tag-nya harus cocok semua), jadi backend yang mulai sesudahnya tidak
+diakhiri. Hanya pid yang dipakai ulang tepat di antara pembacaan itu dan
+sinyalnya yang masih bisa kena, celah yang dibiarkan terbuka oleh
+PostgreSQL sendiri. Saat
+serving berakhir, tidak ada lagi yang
+diakhiri, dan koneksinya ditutup setelah pengakhiran yang sedang berjalan
+selesai (paling lama 10 detik). Worker melapor sekali lagi saat berhenti,
+setelah koneksinya ditutup, sehingga yang sudah tertutup saat drain tidak
+diakhiri; koneksi `LISTEN` PostgreSQL tetap dilaporkan sampai
+langganannya dibatalkan. Koneksi yang dibuka kurang dari satu laporan
+sebelum worker dibunuh tidak diketahui, dan lock file SQLite hanya lepas
+saat proses di-restart (supervisor mencatat peringatan yang menyebut
+koneksinya), jadi `DB_IDLE_TRANSACTION_TIMEOUT` tetap berguna sebagai jaring
+pengaman. `Supervisor` yang Anda buat sendiri melakukannya jika diberi
+`terminateSession`; teruskan `proceed`-nya, agar pengakhiran yang masih
+berjalan saat supervisor berhenti tidak mengakhiri apa pun:
+
+```dart
+Supervisor(
+  factory,
+  options,
+  terminateSession: (connection, id, proceed) =>
+      db.terminateSession(connection, id, proceed: proceed),
+);
+```
+
+Tanpanya, ia mencatat peringatan.
+
+`DB_TERMINATE_ORPHANED_SESSIONS=false` mematikannya (default `true`).
+Atur ini bila ada pooler di antara aplikasi dan database yang bisa
+menyerahkan sesi server kepada klien lain di antara dua statement: ProxySQL,
+MaxScale, atau PgBouncer dalam mode transaction atau statement. Id sesi
+menunjuk sesi server, bukan klien aplikasi, jadi di belakang pooler seperti
+itu id milik worker yang dibunuh bisa menunjuk sesi yang saat itu melayani
+klien lain. PgBouncer dalam mode session menyimpan satu sesi server untuk
+satu klien dan aman.
 
 ## Mendengarkan query
 

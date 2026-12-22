@@ -22,6 +22,7 @@ import '../cache/stores.dart';
 import '../database/database_config.dart';
 import '../concurrency/concurrency.dart';
 import '../database/database_manager.dart';
+import '../database/orphaned_session_ender.dart';
 import '../database/query_executor.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
@@ -2906,6 +2907,20 @@ final class Application {
                   ),
             );
     Supervisor? supervisor;
+    // Ends the database sessions of a worker the supervisor kills (#207):
+    // a manager of this isolate's own, opened when first needed. Off with
+    // DB_TERMINATE_ORPHANED_SESSIONS=false (a pooler in between).
+    final sessionEnder =
+        probe.config.hasSection<DatabaseConfig>() &&
+            probe.env.boolean('DB_TERMINATE_ORPHANED_SESSIONS', true)
+        ? OrphanedSessionEnder(
+            () => DatabaseManager(
+              probe.config.section<DatabaseConfig>(),
+              logger: probe.logger,
+              drivers: probe._builder._databaseDrivers,
+            ),
+          )
+        : null;
     Future<void> Function()? stopWatchingParent;
     // The probe is shut down once, whichever way serving ends; serve()
     // closes it itself.
@@ -2996,6 +3011,7 @@ final class Application {
         // closed below.
         ownsCoordinator: false,
         onStopping: embedded == null ? null : () => unawaited(stopEmbedded()),
+        terminateSession: sessionEnder?.terminate,
       );
       if (hooks.isEmpty) {
         return await started.run();
@@ -3083,6 +3099,16 @@ final class Application {
       } on Object catch (error, stackTrace) {
         probe.logger.error(
           'Stopping the supervisor failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      try {
+        await sessionEnder?.close();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Closing the connections that end killed workers\' sessions '
+          'failed',
           error: error,
           stackTrace: stackTrace,
         );

@@ -130,6 +130,7 @@ member MySqlDriver.sessionOffsetWarning(1) required int
 member MySqlDriver.sessionOffsetWarning(timeZone:) optional String?
 member MySqlDriver.sessionStatements method -> List<String>
 member MySqlDriver.sessionStatements(0) required String?
+member MySqlDriver.sessionTagAttribute field static const String
 member MySqlDriver.sessionTimeZone getter -> String
 member MySqlDriver.sessionTimeoutStatement static method -> String
 member MySqlDriver.sessionTimeoutStatement(0) required Duration
@@ -155,6 +156,7 @@ member MySqlDriver.statementTimeoutMode field final StatementTimeoutMode
 member MySqlDriver.strict field final bool?
 member MySqlDriver.terminateSession method -> Future<bool>
 member MySqlDriver.terminateSession(0) required String
+member MySqlDriver.terminateSession(proceed:) optional bool Function()?
 member MySqlDriver.timeZone field final String?
 member MySqlDriver.timeZoneOption static method -> String?
 member MySqlDriver.timeZoneOption(0) required Object?

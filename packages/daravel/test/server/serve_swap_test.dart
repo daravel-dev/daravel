@@ -109,12 +109,24 @@ void main() {
 
       // New code at the launcher's path, then SIGHUP.
       version.writeAsStringSync('2');
-      server.kill(ProcessSignal.sighup);
-      final swapped = await logged(
-        'Swapped to generation 1',
-        const Duration(minutes: 4),
-      );
-      expect(swapped, contains('generation 1'));
+      // On a slow runner the new processes, which compile from source under
+      // the load, can miss the 30 seconds they have to get ready: the swap
+      // rolls back, as it should, and is asked for again.
+      for (var attempt = 1; ; attempt++) {
+        output.removeWhere((line) => line.contains(_rolledBack));
+        server.kill(ProcessSignal.sighup);
+        final outcome = await Future.any([
+          logged('Swapped to generation 1', const Duration(minutes: 2)),
+          logged(_rolledBack, const Duration(minutes: 2)),
+        ]);
+        if (outcome.contains('Swapped to generation 1')) {
+          break;
+        }
+        if (attempt == 3 || !outcome.contains('was not ready')) {
+          fail('$outcome\n${output.join('\n')}');
+        }
+      }
+      output.removeWhere((line) => line.contains(_rolledBack));
       await slow.until((seen) => seen.contains('2'));
       slow.stop();
       await slowRunning;
@@ -137,10 +149,7 @@ void main() {
       // Code that never gets ready: rolled back, the clients unaware.
       version.writeAsStringSync('unready');
       server.kill(ProcessSignal.sighup);
-      final rolledBack = await logged(
-        'Swap rolled back',
-        const Duration(minutes: 4),
-      );
+      final rolledBack = await logged(_rolledBack, const Duration(minutes: 4));
       expect(
         rolledBack,
         matches(RegExp('port ($port|${port + 1}) was not ready')),
@@ -168,6 +177,9 @@ void main() {
     },
   );
 }
+
+/// What the supervisor logs when a new generation did not get ready.
+const String _rolledBack = 'Swap rolled back';
 
 /// A balancer over [upstreams] as Caddy's `reverse_proxy` with
 /// `health_uri /up/ready` and `lb_try_duration`: requests go to the
@@ -288,7 +300,9 @@ final class _Proxy {
   }
 }
 
-/// Clients sending `GET` [path] one after the other until [stop].
+/// Clients sending `GET` [path] one after the other until [stop], with a
+/// short pause: without one they take every processor of a small runner from
+/// the generation that starts.
 final class _Load {
   _Load(this.port, {this.path = '/version'});
 
@@ -325,6 +339,7 @@ final class _Load {
         } on Object catch (error) {
           failures.add('$error');
         }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
       }
     } finally {
       client.close(force: true);

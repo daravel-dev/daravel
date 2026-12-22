@@ -264,7 +264,7 @@ ctor CacheBasedMaintenanceMode.new(key:) optional String = laravelKey
 ctor CacheConfig.fromEnv factory
 ctor CacheConfig.fromEnv(0) required Env
 ctor CacheConfig.new const generative
-ctor CacheConfig.new(defaultStore:) optional String = 'memory'
+ctor CacheConfig.new(defaultStore:) optional String = 'process'
 ctor CacheConfig.new(jwtDenylistMaxEntries:) optional int = 100000
 ctor CacheConfig.new(limiter:) optional String?
 ctor CacheConfig.new(lockTable:) optional String = 'cache_locks'
@@ -1731,11 +1731,16 @@ ctor ProcessSupervisor.new(arguments:) required List<String>
 ctor ProcessSupervisor.new(environment:) optional Map<String, String> = const <String, String>{}
 ctor ProcessSupervisor.new(executable:) required String
 ctor ProcessSupervisor.new(handleSignals:) optional bool = true
+ctor ProcessSupervisor.new(hasTerminal:) optional bool Function()?
 ctor ProcessSupervisor.new(logger:) required Logger
 ctor ProcessSupervisor.new(maxCrashesPerMinute:) optional int = 5
+ctor ProcessSupervisor.new(nextExecutable:) optional String Function()?
+ctor ProcessSupervisor.new(onSwap:) optional void Function(SwapOutcome)?
 ctor ProcessSupervisor.new(options:) required ServeOptions
 ctor ProcessSupervisor.new(processes:) required int
+ctor ProcessSupervisor.new(readinessPath:) optional String?
 ctor ProcessSupervisor.new(startProcess:) optional Future<Process> Function(String, List<String>, {Map<String, String>? environment})?
+ctor ProcessSupervisor.new(watchSignal:) optional Stream<ProcessSignal> Function(ProcessSignal)?
 ctor ProcessTimedOutException.new generative
 ctor ProcessTimedOutException.new(0) required List<String>
 ctor ProcessTimedOutException.new(1) required Duration
@@ -2246,6 +2251,7 @@ ctor ServeOptions.fromEnv(port:) optional int?
 ctor ServeOptions.new const generative
 ctor ServeOptions.new(accessLog:) optional bool = true
 ctor ServeOptions.new(concurrency:) optional HandlerConcurrency?
+ctor ServeOptions.new(drainDelay:) optional Duration = Duration.zero
 ctor ServeOptions.new(drainGrace:) optional Duration = const Duration(milliseconds: 250)
 ctor ServeOptions.new(embedQueue:) optional bool = false
 ctor ServeOptions.new(embedQueueWorkers:) optional List<EmbeddedQueueWorkers> = const <EmbeddedQueueWorkers>[]
@@ -2282,6 +2288,7 @@ ctor ServerEngine.new(webSocketCloseGrace:) optional Duration?
 ctor ServerSizing.new const generative
 ctor ServerSizing.new(embedded:) optional int = 0
 ctor ServerSizing.new(heldBy:) optional SizingLimit?
+ctor ServerSizing.new(isolateState:) optional List<String> = const []
 ctor ServerSizing.new(isolates:) optional int?
 ctor ServerSizing.new(memory:) optional int?
 ctor ServerSizing.new(owners:) optional int = 1
@@ -2291,11 +2298,14 @@ ctor ServerSizing.new(processes:) optional int = 1
 ctor ServerSizing.new(processors:) optional int = 1
 ctor ServerSizing.new(server:) optional bool = false
 ctor ServerSizing.new(serving:) optional int = 1
+ctor ServerSizing.new(sizedFor:) optional int?
 ctor ServerSizing.new(sqlite:) optional bool = false
 ctor ServerSizing.new(value:) optional String = ''
 ctor ServiceProvider.new const generative
 ctor ServiceUnavailableHttpException.new const generative
 ctor ServiceUnavailableHttpException.new(0) optional String = 'Service Unavailable'
+ctor SessionReassignedException.new const generative
+ctor SessionReassignedException.new(0) required String
 ctor SessionStore.new generative
 ctor SessionTerminatingDriver.new generative
 ctor SetLocaleMiddleware.new const generative
@@ -2453,6 +2463,13 @@ ctor Supervisor.new(logger:) optional Logger?
 ctor Supervisor.new(maxCrashesPerMinute:) optional int = 5
 ctor Supervisor.new(onStopping:) optional void Function()?
 ctor Supervisor.new(ownsCoordinator:) optional bool = true
+ctor Supervisor.new(terminateSession:) optional Future<bool> Function(String, String, bool Function())?
+ctor SwapOutcome.new const generative
+ctor SwapRolledBack.new const generative
+ctor SwapRolledBack.new(0) required String
+ctor Swapped.new const generative
+ctor Swapped.new(0) required int
+ctor Swapped.new(1) required Duration
 ctor SyncQueue.new generative
 ctor SystemDnsResolver.new generative
 ctor SystemDnsResolver.new(bind:) optional Future<RawDatagramSocket> Function(InternetAddress, int)?
@@ -2696,6 +2713,11 @@ ctor WorkerRestartOutcome.new(1) required WorkerRestartStatus
 ctor WorkerRestartOutcome.new(2) required Duration
 ctor WorkerRestarting.new const generative
 ctor WorkerRestarting.new(0) required int
+ctor WorkerSessions.new const generative
+ctor WorkerSessions.new(0) required int
+ctor WorkerSessions.new(1) required int
+ctor WorkerSessions.new(2) required Map<String, List<String>>
+ctor WorkerSessions.new(sqliteFiles:) optional List<String> = const []
 ctor WorkersRestarted.new const generative
 ctor WorkersRestarted.new(0) required RollingRestart
 ctor WriteOptionsDisk.new generative
@@ -3134,6 +3156,9 @@ lib daravel.dart IntegerRule
 lib daravel.dart IntegerSchema
 lib daravel.dart IpRule
 lib daravel.dart IsolatePayload
+lib daravel.dart IsolateScopedSetting
+lib daravel.dart IsolateStateCheck
+lib daravel.dart IsolateStateQuery
 lib daravel.dart Job
 lib daravel.dart JobAction
 lib daravel.dart JobContext
@@ -3484,6 +3509,7 @@ lib daravel.dart ServerEngine
 lib daravel.dart ServerSizing
 lib daravel.dart ServiceProvider
 lib daravel.dart ServiceUnavailableHttpException
+lib daravel.dart SessionReassignedException
 lib daravel.dart SessionStore
 lib daravel.dart SessionTerminatingDriver
 lib daravel.dart SetLocaleMiddleware
@@ -3539,6 +3565,9 @@ lib daravel.dart StringSchema
 lib daravel.dart SubSelect
 lib daravel.dart Supervisor
 lib daravel.dart SupervisorHook
+lib daravel.dart SwapOutcome
+lib daravel.dart SwapRolledBack
+lib daravel.dart Swapped
 lib daravel.dart SyncQueue
 lib daravel.dart SystemDnsResolver
 lib daravel.dart TagSetCacheStore
@@ -3615,6 +3644,7 @@ lib daravel.dart WorkerReports
 lib daravel.dart WorkerRestartOutcome
 lib daravel.dart WorkerRestartStatus
 lib daravel.dart WorkerRestarting
+lib daravel.dart WorkerSessions
 lib daravel.dart WorkersRestarted
 lib daravel.dart WriteOptionsDisk
 lib daravel.dart Xxh128
@@ -3882,6 +3912,7 @@ lib database.dart SchemaGrammar
 lib database.dart ScopeFn
 lib database.dart Seeder
 lib database.dart SeederRegistry
+lib database.dart SessionReassignedException
 lib database.dart SessionTerminatingDriver
 lib database.dart SimplePaginator
 lib database.dart SqlBindings
@@ -3962,6 +3993,9 @@ lib foundation.dart EnvException
 lib foundation.dart Factory
 lib foundation.dart IdParsers
 lib foundation.dart IdType
+lib foundation.dart IsolateScopedSetting
+lib foundation.dart IsolateStateCheck
+lib foundation.dart IsolateStateQuery
 lib foundation.dart JsonHandler
 lib foundation.dart Lifetime
 lib foundation.dart Log
@@ -4546,9 +4580,11 @@ member Application.handle(0) required Request
 member Application.handle(prepare:) optional FutureOr<void> Function()?
 member Application.healthChecker getter -> HealthChecker
 member Application.healthPath getter -> String?
+member Application.holdForIsolateState method -> List<String>
 member Application.inspecting getter -> bool
-member Application.isolateLocalState method -> List<({String advice, String setting})>
+member Application.isolateLocalState method -> List<({String advice, StateScope scope, String setting})>
 member Application.isolateLocalState(0) required int
+member Application.isolateScopedSettings method -> List<String>
 member Application.kernel field late final HttpKernel
 member Application.localDisksAcrossInstances method -> List<({String advice, String setting})>
 member Application.logger field late final Logger
@@ -4558,6 +4594,10 @@ member Application.markSupervised method -> void
 member Application.middleware field final MiddlewareRegistry
 member Application.overrideEnv method -> void
 member Application.overrideEnv(0) required Map<String, String>
+member Application.processLocalState method -> List<({String advice, StateScope scope, String setting})>
+member Application.processLocalState(0) required int
+member Application.queueRefusal method -> String?
+member Application.queueRefusal(0) required ServeOptions
 member Application.readinessCacheTtl field static const Duration
 member Application.restart method -> Future<void>
 member Application.restartRequested getter -> bool
@@ -4643,6 +4683,9 @@ member ApplicationBuilder.withHealthChecks(0) required List<HealthCheck>
 member ApplicationBuilder.withHealthChecks(defaults:) optional bool?
 member ApplicationBuilder.withIds method -> ApplicationBuilder
 member ApplicationBuilder.withIds(0) required void Function(IdParsers)
+member ApplicationBuilder.withIsolateState method -> ApplicationBuilder
+member ApplicationBuilder.withIsolateState(0) required Iterable<({String advice, StateScope scope, String setting})> Function(IsolateStateQuery)
+member ApplicationBuilder.withIsolateState(settings:) optional Iterable<String> = const []
 member ApplicationBuilder.withJobs method -> ApplicationBuilder
 member ApplicationBuilder.withJobs(0) required List<JobDefinition>
 member ApplicationBuilder.withJobs(configure:) optional void Function(JobRegistry)?
@@ -5678,6 +5721,7 @@ member CacheRepository.tags(0) required List<String>
 member CacheRepository.touch method -> Future<bool>
 member CacheRepository.touch(0) required String
 member CacheRepository.touch(1) required Duration
+member CacheRepository.withoutNearCache method -> CacheRepository
 member CacheStats.forgets getter -> int
 member CacheStats.hits getter -> int
 member CacheStats.misses getter -> int
@@ -6891,6 +6935,7 @@ member DatabaseManager.notify(0) required String
 member DatabaseManager.notify(1) optional String = ''
 member DatabaseManager.notify(2) optional String?
 member DatabaseManager.openSessions method -> Map<String, List<String>>
+member DatabaseManager.openSqliteFiles method -> List<String>
 member DatabaseManager.poolUsage method -> Map<String, PoolUsage>
 member DatabaseManager.raw method -> RawExpression
 member DatabaseManager.raw(0) required String
@@ -6920,6 +6965,10 @@ member DatabaseManager.statement(2) optional String?
 member DatabaseManager.table method -> QueryBuilder
 member DatabaseManager.table(0) required String
 member DatabaseManager.table(connection:) optional String?
+member DatabaseManager.terminateSession method -> Future<bool>
+member DatabaseManager.terminateSession(0) required String
+member DatabaseManager.terminateSession(1) required String
+member DatabaseManager.terminateSession(proceed:) optional bool Function()?
 member DatabaseManager.totalQueryDuration getter -> Duration
 member DatabaseManager.transaction method <T> -> Future<T>
 member DatabaseManager.transaction(0) required Future<T> Function()
@@ -8311,6 +8360,11 @@ member IsolatePayload.fromWire static method -> Object
 member IsolatePayload.fromWire(0) required Object
 member IsolatePayload.toWire abstract method -> Object
 member IsolatePayload.transferThreshold field static const int
+member IsolateStateQuery.app field final Application?
+member IsolateStateQuery.cacheStoreScope method -> StateScope?
+member IsolateStateQuery.cacheStoreScope(0) required String?
+member IsolateStateQuery.cacheStoreScope(locks:) optional bool = false
+member IsolateStateQuery.env field final Env
 member Job.backoff getter -> List<Duration>
 member Job.connection getter -> String?
 member Job.debounceFor getter -> Duration?
@@ -11043,6 +11097,7 @@ member PostgresDriver.sslModeOf static method -> ({PostgresSslMode mode, String?
 member PostgresDriver.sslModeOf(0) required Object?
 member PostgresDriver.terminateSession method -> Future<bool>
 member PostgresDriver.terminateSession(0) required String
+member PostgresDriver.terminateSession(proceed:) optional bool Function()?
 member PostgresDriver.timeoutOption static method -> Duration?
 member PostgresDriver.timeoutOption(0) required Object?
 member PostgresDriver.timeoutOption(1) required Duration
@@ -11272,6 +11327,9 @@ member ProcessStore.get(0) required String
 member ProcessStore.increment method -> Future<int>
 member ProcessStore.increment(0) required String
 member ProcessStore.increment(1) optional int = 1
+member ProcessStore.isJsonShaped static method -> bool
+member ProcessStore.isJsonShaped(0) required Object?
+member ProcessStore.jsonShapedValues field static const int
 member ProcessStore.l1MaxEntries field final int
 member ProcessStore.l1Ttl field final Duration?
 member ProcessStore.lockOwner method -> Future<String?>
@@ -11300,22 +11358,37 @@ member ProcessStore.tags method -> TaggedCacheStore
 member ProcessStore.tags(0) required List<String>
 member ProcessStore.tags(prefix:) optional String = ''
 member ProcessStore.timeout field final Duration
+member ProcessStore.touch method -> Future<bool>
+member ProcessStore.touch(0) required String
+member ProcessStore.touch(1) required Duration
+member ProcessStore.withoutNearCache method -> ProcessStore
+member ProcessSupervisor.allPorts getter -> List<int>
 member ProcessSupervisor.arguments field final List<String>
 member ProcessSupervisor.done getter -> Future<void>
 member ProcessSupervisor.environment field final Map<String, String>
 member ProcessSupervisor.executable field final String
 member ProcessSupervisor.exitCode getter -> int
+member ProcessSupervisor.generation getter -> int
 member ProcessSupervisor.handleSignals field final bool
+member ProcessSupervisor.launcherPath static method -> String
+member ProcessSupervisor.launcherPath(launchedAs:) required String
+member ProcessSupervisor.launcherPath(logger:) required Logger
+member ProcessSupervisor.launcherPath(resolved:) required String
 member ProcessSupervisor.logger field final Logger
 member ProcessSupervisor.maxCrashesPerMinute field final int
+member ProcessSupervisor.nextExecutable field final String Function()?
+member ProcessSupervisor.onSwap field final void Function(SwapOutcome)?
 member ProcessSupervisor.options field final ServeOptions
 member ProcessSupervisor.portOf method -> int
 member ProcessSupervisor.portOf(0) required int
+member ProcessSupervisor.portOf(bank:) optional int?
 member ProcessSupervisor.ports getter -> List<int>
 member ProcessSupervisor.processes field final int
+member ProcessSupervisor.readinessPath field final String?
 member ProcessSupervisor.run method -> Future<int>
 member ProcessSupervisor.start method -> Future<void>
 member ProcessSupervisor.stop method -> Future<void>
+member ProcessSupervisor.swap method -> Future<SwapOutcome>
 member ProcessSupervisor.upstreamBlock method -> String
 member ProcessTimedOutException.command field final List<String>
 member ProcessTimedOutException.timeout field final Duration
@@ -14554,6 +14627,7 @@ member ServeOptions.defaultMaxHeaderBytes field static const int
 member ServeOptions.defaultMaxHeaderLineBytes field static const int
 member ServeOptions.defaultMaxHeaders field static const int
 member ServeOptions.defaultMaxQueueDelay field static const Duration
+member ServeOptions.drainDelay field final Duration
 member ServeOptions.drainGrace field final Duration
 member ServeOptions.embedQueue field final bool
 member ServeOptions.embedQueueWorkers field final List<EmbeddedQueueWorkers>
@@ -14617,8 +14691,13 @@ member ServerSizing.describe method -> String?
 member ServerSizing.describe(defaultPool:) optional int?
 member ServerSizing.embedded field final int
 member ServerSizing.environment getter -> Map<String, String>
+member ServerSizing.heldAfterBoot method -> ServerSizing
+member ServerSizing.heldAfterBoot(0) required List<String>
+member ServerSizing.heldAfterBoot(sqlite:) optional bool = false
 member ServerSizing.heldBy field final SizingLimit?
+member ServerSizing.isolateState field final List<String>
 member ServerSizing.isolates field final int?
+member ServerSizing.isolatesByDefault getter -> bool
 member ServerSizing.memory field final int?
 member ServerSizing.owners field final int
 member ServerSizing.pool field final int?
@@ -14627,12 +14706,15 @@ member ServerSizing.processes field final int
 member ServerSizing.processors field final int
 member ServerSizing.server field final bool
 member ServerSizing.serving field final int
+member ServerSizing.sizedFor field final int?
 member ServerSizing.sqlite field final bool
 member ServerSizing.value field final String
 member ServiceProvider.boot method -> FutureOr<void>
 member ServiceProvider.boot(0) required Container
 member ServiceProvider.register method -> FutureOr<void>
 member ServiceProvider.register(0) required Container
+member SessionReassignedException.message field final String
+member SessionReassignedException.toString method -> String
 member SessionStore.all abstract getter -> Map<String, Object?>
 member SessionStore.attribute field static const String
 member SessionStore.errors abstract getter -> Map<String, Object?>
@@ -14655,6 +14737,7 @@ member SessionStore.token abstract getter -> String?
 member SessionTerminatingDriver.sessionIds abstract method -> List<String>
 member SessionTerminatingDriver.terminateSession abstract method -> Future<bool>
 member SessionTerminatingDriver.terminateSession(0) required String
+member SessionTerminatingDriver.terminateSession(proceed:) optional bool Function()?
 member SetLocaleMiddleware.handle method -> Future<Response>
 member SetLocaleMiddleware.handle(0) required Request
 member SetLocaleMiddleware.handle(1) required Future<Response> Function(Request)
@@ -14748,6 +14831,7 @@ member SizeRule.parameters getter -> Map<String, Object?>
 member SizeRule.passes method -> String?
 member SizeRule.passes(0) required ValidationContext
 member SizeRule.size field final num
+member SizingLimit.isolateState value
 member SizingLimit.maximum value
 member SizingLimit.memory value
 member SizingLimit.processors value
@@ -15172,8 +15256,13 @@ member Supervisor.ports getter -> List<int>
 member Supervisor.rollingRestart method -> Future<RollingRestart>
 member Supervisor.rollingRestart(readyTimeout:) optional Duration = const Duration(seconds: 30)
 member Supervisor.run method -> Future<int>
+member Supervisor.sessionReportInterval field static const Duration
 member Supervisor.start method -> Future<void>
 member Supervisor.stop method -> Future<void>
+member Supervisor.terminateSession field final Future<bool> Function(String, String, bool Function())?
+member SwapRolledBack.reason field final String
+member Swapped.elapsed field final Duration
+member Swapped.generation field final int
 member SyncQueue.clear method -> Future<int>
 member SyncQueue.clear(0) required String
 member SyncQueue.delete method -> Future<void>
@@ -15774,6 +15863,10 @@ member WorkerRestartStatus.restarted value
 member WorkerRestartStatus.skipped value
 member WorkerRestartStatus.timedOut value
 member WorkerRestarting.index field final int
+member WorkerSessions.generation field final int
+member WorkerSessions.index field final int
+member WorkerSessions.sessions field final Map<String, List<String>>
+member WorkerSessions.sqliteFiles field final List<String>
 member WorkersRestarted.result field final RollingRestart
 member WriteOptionsDisk.copyWithOptions abstract method -> Future<void>
 member WriteOptionsDisk.copyWithOptions(0) required String
@@ -16175,6 +16268,7 @@ top planServerSizing function -> ServerSizing
 top planServerSizing(budget:) required int
 top planServerSizing(embedded:) optional int = 0
 top planServerSizing(hashing:) optional int = 1
+top planServerSizing(isolateState:) optional List<String> = const []
 top planServerSizing(isolates:) required String?
 top planServerSizing(memory:) optional int?
 top planServerSizing(pool:) required String?
@@ -16747,6 +16841,9 @@ type IntegerRule final class extends Rule
 type IntegerSchema final class extends SchemaType
 type IpRule final class extends Rule
 type IsolatePayload sealed class
+type IsolateScopedSetting typedef ({String advice, StateScope scope, String setting})
+type IsolateStateCheck typedef Iterable<({String advice, StateScope scope, String setting})> Function(IsolateStateQuery)
+type IsolateStateQuery final class
 type Job abstract class
 type JobAction final class extends ScheduledAction
 type JobContext final class
@@ -16959,7 +17056,7 @@ type ProcessFake final class
 type ProcessOutputType enum
 type ProcessRateLimitStore final class implements RateLimitStore
 type ProcessResultData final class
-type ProcessStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TaggableCacheStore
+type ProcessStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TaggableCacheStore, TouchableCacheStore
 type ProcessSupervisor final class
 type ProcessTimedOutException final class extends DaravelException
 type ProhibitedRule final class extends Rule
@@ -17105,6 +17202,7 @@ type ServerEngine final class
 type ServerSizing final class
 type ServiceProvider abstract class
 type ServiceUnavailableHttpException final class extends HttpException
+type SessionReassignedException final class implements Exception
 type SessionStore abstract interface class
 type SessionTerminatingDriver abstract interface class implements DatabaseDriver
 type SetLocaleMiddleware final class implements Middleware
@@ -17160,6 +17258,9 @@ type StringSchema final class extends SchemaType
 type SubSelect final class
 type Supervisor final class
 type SupervisorHook typedef FutureOr<void Function()?> Function(Application, Supervisor)
+type SwapOutcome sealed class
+type SwapRolledBack final class extends SwapOutcome
+type Swapped final class extends SwapOutcome
 type SyncQueue final class implements NonDatabaseQueueDriver
 type SystemDnsResolver final class implements DnsResolver
 type TagSetCacheStore final class implements LockRefreshingCacheStore, TaggedCacheStore
@@ -17237,6 +17338,7 @@ type WorkerReports final class
 type WorkerRestartOutcome final class
 type WorkerRestartStatus enum
 type WorkerRestarting final class
+type WorkerSessions final class
 type WorkersRestarted final class
 type WriteOptionsDisk abstract interface class implements Disk
 type Xxh128 abstract final class

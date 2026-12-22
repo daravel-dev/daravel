@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:math' show Random;
 import 'dart:io' show SecurityContext, stderr;
 
 import 'package:daravel/daravel.dart';
@@ -611,8 +612,9 @@ final class MySqlDriver
   /// `null` keeps the server's setting.
   final Duration? idleTransactionTimeout;
 
-  /// MySQL connection ids of the pool's open connections, for [sessionIds].
-  final Map<my.MySQLConnection, int> _sessions = <my.MySQLConnection, int>{};
+  /// The session ids of the pool's open connections, for [sessionIds].
+  final Map<my.MySQLConnection, String> _sessions =
+      <my.MySQLConnection, String>{};
 
   /// Statements run on every new connection, after the session settings
   /// (time zone, lock wait, isolation level, `sql_mode`,
@@ -824,9 +826,96 @@ final class MySqlDriver
         onWarning: onWarning,
       );
     }
-    final result = await connection.execute('SELECT CONNECTION_ID() AS id');
-    _sessions[connection] = int.parse('${result.rows.first.colByName('id')}');
+    await _identify(connection);
+  }
+
+  /// Lists [connection]'s session ([sessionIds]): its id, the server's
+  /// identity, its tag and its user. A server that does not say
+  /// them (a proxy, a fake) leaves the session unlisted, and so never
+  /// ended; the connection is used all the same.
+  Future<void> _identify(my.MySQLConnection connection) async {
+    final row = (await connection.execute(
+      'SELECT CONNECTION_ID() AS id, (SELECT USER '
+      'FROM information_schema.PROCESSLIST WHERE ID = CONNECTION_ID()) '
+      'AS user',
+    )).rows.firstOrNull?.assoc();
+    final id = int.tryParse('${row?['id']}');
+    final user = row?['user'];
+    if (id == null || user == null) {
+      return;
+    }
+    final server = await _serverOf(connection);
+    var tag = _noTag;
+    if (connection.connectAttributes[sessionTagAttribute] case final sent?) {
+      // Listed only when the server shows it back: performance_schema is on
+      // (MySQL's default, not MariaDB's) and the account may read it.
+      try {
+        final shown = (await connection.execute(
+          'SELECT ATTR_VALUE AS v FROM '
+          'performance_schema.session_account_connect_attrs WHERE '
+          "PROCESSLIST_ID = CONNECTION_ID() AND ATTR_NAME = '"
+          "$sessionTagAttribute'",
+        )).rows.firstOrNull?.assoc()['v'];
+        if (shown == sent) {
+          tag = sent;
+        }
+      } on MySQLServerException {
+        // Not readable: the session is listed, and never ended.
+      }
+    }
+    _sessions[connection] = '$id:$server:$tag:$user';
     connection.onClose(() => _sessions.remove(connection));
+  }
+
+  /// The connection attribute that carries each connection's tag (12 hex
+  /// digits), shown in `performance_schema.session_connect_attrs`: with
+  /// it, [terminateSession] ends the session of that connection only.
+  static const String sessionTagAttribute = 'daravel_tag';
+
+  /// The tag part of a session id when the server does not show the tag.
+  static const String _noTag = '-';
+
+  static final Random _tags = Random.secure();
+
+  /// A new connection's attributes: its tag ([sessionTagAttribute]).
+  static Map<String, String> _connectAttributes() => {
+    sessionTagAttribute: [
+      for (var i = 0; i < 6; i++)
+        _tags.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ].join(),
+  };
+
+  /// Which statement reads the server's identity: `@@server_uuid` on
+  /// MySQL, `@@server_uid` on MariaDB, none on a server with neither;
+  /// found on the first connection.
+  String? _serverQuery;
+  bool _serverQueryFound = false;
+
+  /// The server's identity ([_serverQuery]), or `-` for none: a session id
+  /// is ended only on the server that gave it.
+  Future<String> _serverOf(my.MySQLConnection connection) async {
+    if (!_serverQueryFound) {
+      for (final query in [
+        'SELECT @@server_uuid AS s',
+        'SELECT @@server_uid AS s',
+      ]) {
+        try {
+          await connection.execute(query);
+          _serverQuery = query;
+          break;
+        } on MySQLServerException {
+          // Unknown system variable: the other one, or none.
+        }
+      }
+      _serverQueryFound = true;
+    }
+    final query = _serverQuery;
+    if (query == null) {
+      return _noTag;
+    }
+    final value = (await connection.execute(query)).rows.firstOrNull
+        ?.assoc()['s'];
+    return value == null || '$value'.isEmpty ? _noTag : '$value';
   }
 
   /// A `SET` whose first assignment is the session's lock wait:
@@ -856,29 +945,142 @@ final class MySqlDriver
     }
   }
 
+  /// The sessions of the open connections:
+  /// `<id>:<server>:<tag>:<user>`, the connection id, the server's
+  /// `@@server_uuid` (MariaDB: `@@server_uid`), the connection's tag ([sessionTagAttribute], `-` when
+  /// the server does not show it) and the user as the process list shows
+  /// it (`service@tenant` for that user, whatever the host).
   @override
   List<String> sessionIds() => [
     for (final entry in _sessions.entries)
-      if (entry.key.connected) '${entry.value}',
+      if (entry.key.connected) entry.value,
   ];
 
-  /// `KILL CONNECTION` of [id], from another connection of the pool;
-  /// `false` for an id the server does not know (`ER_NO_SUCH_THREAD`).
+  /// `KILL CONNECTION` of the session [id] ([sessionIds]), only while it is
+  /// still that session, as its tag proves. The checks and the `KILL` run
+  /// on one connection of the pool, held from the first check to the
+  /// `KILL`, and the server's identity is read on it right before the
+  /// `KILL`:
+  ///
+  /// - a connection of the same user holds the id;
+  /// - that connection carries the id's tag
+  ///   (`performance_schema.session_account_connect_attrs`);
+  /// - the server is the one that gave the id.
+  ///
+  /// An id without a tag (the server does not show connection attributes
+  /// to the account: performance_schema is off, MariaDB's default) is
+  /// never killed: after a restart the same id, user and server may name
+  /// another client's connection. [onWarning] says so.
+  ///
+  /// `false` for an id the server does not know, or that names another
+  /// session. Each check and the `KILL` are bounded by [queryTimeout] (and
+  /// [backstopGrace]) by closing this connection, never by a `KILL QUERY`
+  /// from another one. A pooler in between (ProxySQL, MaxScale) can hand
+  /// the connection to another client while it keeps its id: set
+  /// `DB_TERMINATE_ORPHANED_SESSIONS=false` there.
   @override
-  Future<bool> terminateSession(String id) async {
-    final connectionId = int.tryParse(id);
+  Future<bool> terminateSession(String id, {bool Function()? proceed}) async {
+    final parts = id.split(':');
+    if (parts.length < 4) {
+      return false;
+    }
+    final connectionId = int.tryParse(parts[0]);
+    final server = parts[1];
+    final tag = parts[2];
+    final user = parts.skip(3).join(':');
     if (connectionId == null) {
       return false;
     }
-    try {
-      await execute('KILL CONNECTION $connectionId');
-      return true;
-    } on MySQLServerException catch (error) {
-      if (error.errorCode == 1094) {
+    if (tag == _noTag) {
+      // Without the tag, nothing proves the id still names this session: a
+      // server restarted since gives the id again, to the same user.
+      final void Function(String) warn = onWarning ?? stderr.writeln;
+      warn(
+        '[$name] Session $connectionId of a killed worker is left: its '
+        'ownership could not be proven (the server does not show the '
+        "connection's tag: performance_schema is off, or the account may "
+        'not read it).',
+      );
+      return false;
+    }
+    // A whole number, written in the statement: sent as text, with no
+    // prepare between the last check and the KILL.
+    final kill = 'KILL CONNECTION $connectionId';
+    return _withConnection((connection) async {
+      if (proceed != null && !proceed()) {
         return false;
       }
-      rethrow;
-    }
+      final holder = (await _bounded(
+        connection,
+        () => connection.execute(
+          'SELECT USER AS user FROM information_schema.PROCESSLIST '
+          'WHERE ID = $connectionId',
+        ),
+      )).rows.firstOrNull?.assoc()['user'];
+      if (holder == null || holder != user) {
+        return false;
+      }
+      final shown = (await _bounded(
+        connection,
+        () => connection.execute(
+          'SELECT ATTR_VALUE AS v FROM '
+          'performance_schema.session_account_connect_attrs WHERE '
+          "PROCESSLIST_ID = $connectionId AND ATTR_NAME = '"
+          "$sessionTagAttribute'",
+        ),
+      )).rows.firstOrNull?.assoc()['v'];
+      if (shown != tag) {
+        return false;
+      }
+      // The same server, read on this connection right before the KILL.
+      if (await _bounded(connection, () => _serverOf(connection)) != server) {
+        return false;
+      }
+      if (proceed != null && !proceed()) {
+        return false;
+      }
+      try {
+        // Asked once more as the KILL is written, with nothing awaited in
+        // between: a close while it waited for its turn ends nothing.
+        return await _bounded(
+          connection,
+          () => connection.executeIf(kill, () => proceed == null || proceed()),
+        );
+      } on MySQLServerException catch (error) {
+        if (error.errorCode == 1094) {
+          return false;
+        }
+        rethrow;
+      }
+    }, sql: kill);
+  }
+
+  /// [run] on [connection] for [terminateSession], bounded as a statement
+  /// ([queryTimeout] and [backstopGrace], 30 s without a timeout): past
+  /// it the connection is closed, and the pool replaces it. No `KILL QUERY`
+  /// is sent from a second connection, as the client's own timeout would:
+  /// nothing of an ending that outlived its supervisor reaches the server
+  /// later.
+  Future<T> _bounded<T>(
+    my.MySQLConnection connection,
+    Future<T> Function() run,
+  ) {
+    final timeout = queryTimeout;
+    final limit =
+        (timeout == null || timeout <= Duration.zero
+            ? const Duration(seconds: 30)
+            : timeout) +
+        backstopGrace;
+    return run().timeout(
+      limit,
+      onTimeout: () {
+        connection.getSocket().destroy();
+        throw TimeoutException(
+          'No answer while ending a session; the connection was closed.',
+          limit,
+        );
+      },
+    );
   }
 
   @override
@@ -984,6 +1186,7 @@ final class MySqlDriver
       serverPublicKey: serverPublicKey,
       timeZone: sessionTimeZone,
       onConnectionOpen: _configure,
+      connectAttributes: _connectAttributes,
       autoPreparedStatementCacheCapacity: statementCacheSize,
     );
     _opening = pool;

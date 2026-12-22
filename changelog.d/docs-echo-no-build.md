@@ -1,3 +1,0 @@
-### Added
-
-- The broadcasting guide shows Echo on a page without a build step (htmx, Alpine): the script tags of pinned Pusher and Echo builds with their `integrity`, `withBroadcasting(authMiddleware: ['web', 'auth:web'])` for a page logged in with a session, the CSRF token in Echo's auth headers, `X-Socket-ID` on htmx requests for `toOthers()`, a private channel whose event makes htmx fetch a row that swaps itself in with `hx-swap-oob`, and a presence list in Alpine. The browser build of `laravel-echo` is a module object, so the class is `Echo.default`. A test of `daravel_session` serves the page, and it was run in headless Chromium (#474).
