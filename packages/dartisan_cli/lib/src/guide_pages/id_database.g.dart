@@ -1909,8 +1909,8 @@ Server PostgreSQL bisa menolak salah satu dari dua statement yang mengenali
 sebuah sesi (`set_config('application_name', ...)` dan pembacaan barisnya
 sendiri di `pg_stat_activity`), misalnya untuk role yang tidak boleh
 menjalankan `set_config`. Koneksinya tetap dipakai, dan satu baris di
-standard error, sekali per nama koneksi di setiap isolate, memberi tahu
-bahwa sesinya tidak dikenal: tidak ada yang mengakhirinya setelah worker
+standard error, sekali per SQLSTATE untuk sebuah nama koneksi di setiap
+isolate (paling banyak lima), memberi tahu bahwa sesi itu tidak dikenal: tidak ada yang mengakhirinya setelah worker
 crash atau dibunuh, karena tidak ada bukti sesi mana yang miliknya. Beri
 role itu hak aksesnya, atau andalkan `DB_IDLE_TRANSACTION_TIMEOUT`.
 

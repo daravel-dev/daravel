@@ -108,7 +108,7 @@ final class PostgresDriver
   /// `DB_SSLMODE` is read by [sslModeFor]; a value it does not know exactly
   /// is reported once, at boot, through [onWarning] (standard error by
   /// default), and so is a server that refuses to identify a session
-  /// ([sessionIds]), when a connection opens. `DB_SSLROOTCERT`,
+  /// ([sessionIds]), once per SQLSTATE, when a connection opens. `DB_SSLROOTCERT`,
   /// `DB_SSLCERT` and `DB_SSLKEY` (or `?sslrootcert=`, `?sslcert=`,
   /// `?sslkey=` in `DB_URL`) are read by [securityContextOf], as Laravel's
   /// `PostgresConnector` passes them to libpq.
@@ -404,37 +404,54 @@ final class PostgresDriver
   /// backend pid, the backend's start and the name, as the server keeps
   /// them, so that [terminateSession] ends that session only.
   ///
-  /// A server that refuses one of the statements (a role without the
-  /// privilege, a proxy) leaves the session unlisted, and so never ended;
-  /// the connection is used all the same, and the first refusal is told.
+  /// A server that refuses one of the statements, with whatever SQLSTATE (a
+  /// role without the privilege, a proxy, a statement cancelled in time),
+  /// leaves the session unlisted, and so never ended; the connection is
+  /// used all the same, and [_tellRefusal] says so.
   Future<void> _identify(pg.Connection connection) async {
     try {
       await _tagAndRead(connection);
     } on pg.ServerException catch (error) {
-      if (error.severity != pg.Severity.error || !connection.isOpen) {
-        // The server closed the connection: there is none to use.
+      if (error.severity != pg.Severity.error ||
+          !connection.isOpen ||
+          connection.transactionStatus != pg.TransactionStatus.idle) {
+        // Closed, or left inside a transaction: not one to use.
         rethrow;
       }
       _backends.remove(connection);
-      if (_refusalTold) {
-        return;
-      }
-      _refusalTold = true;
+      _tellRefusal(error);
+    }
+  }
+
+  /// Where [_tellRefusal] writes: [PostgresDriver.fromConfig]'s
+  /// `onWarning`. Not the application's log: a connection may open in a
+  /// request's zone (the class says more).
+  void Function(String message) _warn = stderr.writeln;
+
+  /// The SQLSTATEs [_tellRefusal] told, at most [_maxRefusalsTold].
+  final Set<String?> _refusalsTold = <String?>{};
+  static const int _maxRefusalsTold = 5;
+
+  /// Tells a refusal of [_identify], once per SQLSTATE: a statement
+  /// cancelled once must not hide a missing privilege found later.
+  void _tellRefusal(pg.ServerException error) {
+    if (_refusalsTold.length >= _maxRefusalsTold ||
+        !_refusalsTold.add(error.code)) {
+      return;
+    }
+    final reason = const LineSplitter().convert(error.message).firstOrNull;
+    try {
       _warn(
         '[$name] PostgreSQL refused a statement that identifies the session '
-        '(${error.code}: ${error.message}). The connection works without it, '
+        '(${error.code}: ${reason ?? ''}). The connection works without it, '
         'but a session that is not identified is not ended when its worker '
         'crashes or is killed: its transactions and locks stay until the '
         'server ends it (DB_IDLE_TRANSACTION_TIMEOUT) or the process exits.',
       );
+    } catch (_) {
+      // Nobody to tell: advice only, the connection works.
     }
   }
-
-  /// Where [_identify] tells a refusal, once for this driver:
-  /// [PostgresDriver.fromConfig]'s `onWarning`. Not the application's log:
-  /// a connection may open in a request's zone (the class says more).
-  void Function(String message) _warn = stderr.writeln;
-  bool _refusalTold = false;
 
   Future<void> _tagAndRead(pg.Connection connection) async {
     final tagged = _names[connection] ??= _taggedName();
@@ -762,6 +779,11 @@ final class PostgresDriver
           );
         } catch (error, stackTrace) {
           out.addError(error, stackTrace);
+          // Closed here, not by the onCancel that the end of the stream
+          // brings: a paused listener has that only once it resumes.
+          final opened = connection;
+          connection = null;
+          await opened?.close(force: true);
           await out.close();
         }
       },
