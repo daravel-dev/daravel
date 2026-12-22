@@ -66,7 +66,11 @@ void main() {
             router.post('/session-key', Teobiefy.handshake);
             router.group(middleware: const ['teobiefy'], (r) {
               r
-                ..get('/me', (_) => Teobiefy.api(200, 'ok', {'id': 1}))
+                ..get('/me', (_) {
+                  hits++;
+                  return Teobiefy.api(200, 'ok', {'id': 1});
+                })
+                ..get('/none', (_) => Response.json({'status': 'ok'}))
                 ..post('/me', (_) {
                   hits++;
                   return Teobiefy.api(200, 'ok', {'id': 1});
@@ -98,7 +102,7 @@ void main() {
     final body = await sealed();
     final refused = await send('POST', '/me', session: session, body: body);
     expect(refused.status, 503);
-    expect(hits, 0);
+    expect(hits, 1, reason: 'the first request only');
     expect(
       (await send(
         'POST',
@@ -113,7 +117,35 @@ void main() {
     // The refused body was not spent.
     final again = await send('POST', '/me', session: session, body: body);
     expect(again.status, 200);
-    expect(hits, 1);
+    expect(hits, 3);
+  });
+
+  test('the 503 comes before the handler, also for a request without a body: '
+      'the client sends it again', () async {
+    store.down = true;
+    for (final method in ['GET', 'POST']) {
+      final refused = await send(method, '/me', session: session);
+      expect(refused.status, 503, reason: method);
+      expect(hits, 0, reason: method);
+    }
+    store.down = false;
+    for (final method in ['GET', 'POST']) {
+      hits = store.reads = 0;
+      final answer = await send(method, '/me', session: session);
+      expect(answer.status, 200);
+      expect(await answer.bodyText(), contains('data_enc'));
+      expect(hits, 1);
+      expect(store.reads, 1, reason: 'one look-up for both ways');
+    }
+  });
+
+  test('a request without a session id does not ask the cache', () async {
+    store
+      ..reads = 0
+      ..writes = 0;
+    expect((await send('GET', '/none')).status, 200);
+    expect((await send('GET', '/me')).status, 409);
+    expect((store.reads, store.writes), (0, 0));
   });
 
   test('a cache that takes no writes: an answer is still encrypted, and a '
@@ -123,7 +155,7 @@ void main() {
     final body = await sealed();
     final refused = await send('POST', '/me', session: session, body: body);
     expect(refused.status, 503);
-    expect(hits, 0);
+    expect(hits, 1, reason: 'the GET only');
   });
 
   test('without a session, or with one that is not there, it is a 409 as '
@@ -160,24 +192,36 @@ final class _Flaky implements StrictReadCacheStore {
   final MemoryStore _store = MemoryStore();
   bool down = false;
   bool readOnly = false;
+  int reads = 0;
+  int writes = 0;
 
   @override
   StateScope get scope => StateScope.cluster;
 
   @override
-  Future<Object?> get(String key) async => down ? null : _store.get(key);
+  Future<Object?> get(String key) async {
+    reads++;
+    return down ? null : _store.get(key);
+  }
 
   @override
-  Future<Object?> getStrict(String key) async =>
-      down ? throw const _Gone() : _store.get(key);
+  Future<Object?> getStrict(String key) async {
+    reads++;
+    return down ? throw const _Gone() : _store.get(key);
+  }
+
+  Future<T> _write<T>(Future<T> Function() write) async {
+    writes++;
+    return down || readOnly ? throw const _Gone() : await write();
+  }
 
   @override
-  Future<void> put(String key, Object? value, {Duration? ttl}) async =>
-      down || readOnly ? throw const _Gone() : _store.put(key, value, ttl: ttl);
+  Future<void> put(String key, Object? value, {Duration? ttl}) =>
+      _write(() async => _store.put(key, value, ttl: ttl));
 
   @override
-  Future<bool> add(String key, Object? value, {Duration? ttl}) async =>
-      down || readOnly ? throw const _Gone() : _store.add(key, value, ttl: ttl);
+  Future<bool> add(String key, Object? value, {Duration? ttl}) =>
+      _write(() async => _store.add(key, value, ttl: ttl));
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

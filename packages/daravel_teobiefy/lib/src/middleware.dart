@@ -24,7 +24,8 @@ import 'zstd_encoder.dart';
 ///   answer is `409` with `type: SESSION_KEY_REQUIRED`, never plain data;
 ///   a body that does not decrypt is `406 Invalid payload`.
 /// - While the cache of the sessions cannot be read, a request with a
-///   session is `503`: its keys are still good, so the client keeps them.
+///   session is `503` before its handler runs: its keys are still good, so
+///   the client keeps them and may send the request again.
 ///
 /// Put it on the routes whose payloads are encrypted, as the Laravel
 /// application lists them; not on the handshake (`Teobiefy.handshake`).
@@ -106,6 +107,13 @@ final class TeobiefyMiddleware implements Middleware {
         return pick(found);
       }
       return sessionId == null ? service.legacyKey : null;
+    }
+
+    if (sessionId != null) {
+      // Before the handler, for a request without a body too: a cache that
+      // cannot be read is then a 503 for a request that did not run, which
+      // the client may send again. The answer uses the same look-up.
+      await session();
     }
 
     final body = await request.body();
