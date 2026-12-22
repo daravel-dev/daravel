@@ -1,0 +1,408 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:daravel/daravel.dart';
+import 'package:daravel_teobiefy/daravel_teobiefy.dart';
+import 'package:test/test.dart';
+
+/// What a request gets whose client has no key the server knows, and whether
+/// its handler ran. A client answers `409 SESSION_KEY_REQUIRED` with a
+/// handshake and the same request again, so work done before that 409 is
+/// done twice.
+void main() {
+  final key = base64.encode(List<int>.generate(32, (i) => i));
+  const required =
+      '{"status":409,"message":"Sesi enkripsi tidak tersedia atau telah '
+      'kedaluwarsa.","data":null,"type":"SESSION_KEY_REQUIRED"}';
+
+  late _Store store;
+  late Application app;
+  late int runs;
+  late String session;
+  late ({List<int> rx, List<int> tx}) keys;
+
+  bool named(Request request) =>
+      !Teobiefy.routeIs(request, const ['clear', 'clear.*']);
+
+  Future<void> boot({
+    Map<String, String> env = const {},
+    bool Function(Request request)? encryptResponse = _unset,
+    List<Middleware> global = const [],
+  }) async {
+    runs = 0;
+    store = _Store();
+    Response work(Request request) {
+      runs++;
+      return Teobiefy.api(200, 'ok', {'run': runs});
+    }
+
+    app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'APP_KEY': 'base64:$key',
+          'CACHE_STORE': 'own',
+          'OPENSSL_KEY': key,
+          'TEOBIEFY_ENCRYPTION_KEY': key,
+          'TEOBIEFY_SIGNING_KEY': key,
+          ...env,
+        })
+        .withLogLevel(LogLevel.emergency)
+        .withCacheStore('own', (_) => store)
+        .withTeobiefy(
+          encryptResponse: identical(encryptResponse, _unset)
+              ? named
+              : encryptResponse,
+        )
+        .withTeobiefyAesCbc()
+        .withTeobiefyProfiles()
+        .withMiddleware((middleware) => middleware.use(global))
+        .withRouting(
+          apiPrefix: '',
+          api: (r) {
+            if (global.isNotEmpty) {
+              r.any('/global', work).name('global');
+              r.any('/global/clear', work).name('clear');
+              return;
+            }
+            r.group(middleware: const ['teobiefy'], (r) {
+              r.any('/sealed', work).name('sealed');
+              r.any('/clear', work).name('clear');
+              // Nothing to seal, which only the answer shows.
+              r.any('/empty', (request) {
+                work(request);
+                return Response.noContent();
+              });
+              r.post('/flagged', (request) {
+                request.attributes[Teobiefy.handshakeAttribute] = true;
+                return work(request);
+              });
+            });
+            r.any('/aes', work).middleware(const ['teobiefy.aes:decrypt']);
+            for (final profile in TeobiefyProfile.values) {
+              r.any('/profile/${profile.label}', work).middleware([
+                'teobiefy.profile:${profile.label},plain',
+              ]);
+              r.any('/both/${profile.label}', work).middleware([
+                'teobiefy.profile:${profile.label}',
+              ]);
+            }
+          },
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    addTearDown(Clock.restore);
+  }
+
+  Future<void> handshake() async {
+    final client = await X25519().newKeyPair();
+    final made = await app.run(
+      () async => Teobiefy.service.sessions.establish(
+        base64.encode((await client.extractPublicKey()).bytes),
+      ),
+    );
+    session = made.sessionId;
+    keys = await TeobiefyCrypto.clientSessionKeys(
+      client,
+      base64.decode(made.serverPublicKey),
+    );
+  }
+
+  Future<Object> sealed() async {
+    final nonce = TeobiefyCrypto.nonce();
+    return {
+      'data_enc': base64.encode(
+        await TeobiefyCrypto.seal(
+          utf8.encode(jsonEncode({'name': 'Ana'})),
+          keys.tx,
+          nonce,
+        ),
+      ),
+      'nonce': base64.encode(nonce),
+    };
+  }
+
+  /// The status, `sealed` or `clear` for an answer with data, and `ran` when
+  /// the handler did.
+  Future<String> outcome(
+    String method,
+    String path, {
+    String? id,
+    Object? body,
+  }) async {
+    runs = 0;
+    final response = await app.handle(
+      Request.fake(
+        method: method,
+        path: path,
+        headers: {
+          TeobiefySessions.header: ?id,
+          if (body != null) 'content-type': 'application/json',
+        },
+        body: body == null ? null : jsonEncode(body),
+      ),
+    );
+    final text = await response.bodyText();
+    if (response.status == 409) {
+      expect(text, required, reason: 'the 409 the clients know');
+      expect(response.headers.first('content-type'), contains('json'));
+    }
+    expect(runs, lessThan(2));
+    return [
+      response.status,
+      if (response.status == 200)
+        text.contains('data_enc') || text.contains('data_comp')
+            ? 'sealed'
+            : 'clear',
+      if (runs == 1) 'ran',
+    ].join(' ');
+  }
+
+  /// [outcome] for each session a client can come with.
+  Future<Map<String, String>> outcomes(
+    String method,
+    String path, {
+    Future<Object?> Function()? body,
+  }) async {
+    await handshake();
+    Future<String> one(String? id) async =>
+        outcome(method, path, id: id, body: await body?.call());
+    final result = {
+      'valid': await one(session),
+      'absent': await one(null),
+      'empty': await one(''),
+      'malformed': await one('nope'),
+      'unknown': await one('a' * 64),
+    };
+    store.down = true;
+    result['down'] = await one(session);
+    result['down, absent'] = await one(null);
+    store.down = false;
+    Clock.travelTo(Clock.now().add(const Duration(seconds: 1801)));
+    result['expired'] = await one(session);
+    Clock.restore();
+    return result;
+  }
+
+  /// The rows of a table: one outcome with a key, one without, one for a
+  /// cache that is down.
+  Map<String, String> row(
+    String valid,
+    String keyless, {
+    String down = '503',
+    String? absent,
+  }) => {
+    'valid': valid,
+    'absent': absent ?? keyless,
+    'empty': absent ?? keyless,
+    'malformed': keyless,
+    'unknown': keyless,
+    'down': down,
+    'down, absent': absent ?? keyless,
+    'expired': keyless,
+  };
+
+  const writes = ['POST', 'PUT', 'PATCH', 'DELETE'];
+  const reads = ['GET', 'OPTIONS'];
+
+  for (final env in const [
+    <String, String>{},
+    {'LIBSODIUM_PAYLOAD_V2_ENABLED': 'true'},
+    {'LIBSODIUM_STRICT_PAYLOAD': 'true'},
+  ]) {
+    group('teobiefy ${env.keys.join()}', () {
+      setUp(() => boot(env: env));
+
+      test('a write without a body whose answer is sealed', () async {
+        for (final method in writes) {
+          expect(
+            await outcomes(method, '/sealed'),
+            row('200 sealed ran', '409 ran'),
+            reason: method,
+          );
+        }
+      });
+
+      test('a write whose body is no JSON object with fields', () async {
+        for (final body in [<String, Object?>{}, <Object?>[], 'text', 1]) {
+          expect(
+            await outcomes('POST', '/sealed', body: () async => body),
+            row('200 sealed ran', '409 ran'),
+            reason: '$body',
+          );
+        }
+      });
+
+      test('a write with a clear or a sealed body', () async {
+        for (final path in ['/sealed', '/clear', '/empty']) {
+          final answer = switch (path) {
+            '/sealed' => '200 sealed ran',
+            '/clear' => '200 clear ran',
+            _ => '204 ran',
+          };
+          final strict = env.containsKey('LIBSODIUM_STRICT_PAYLOAD');
+          expect(
+            await outcomes('POST', path, body: () async => {'a': 1}),
+            row(strict ? '406' : answer, '409'),
+            reason: path,
+          );
+          expect(
+            await outcomes('POST', path, body: sealed),
+            row(answer, '409'),
+            reason: path,
+          );
+        }
+      });
+
+      test('a write on a route that answers in clear', () async {
+        for (final method in writes) {
+          expect(
+            await outcomes(method, '/clear'),
+            row('200 clear ran', '200 clear ran'),
+            reason: method,
+          );
+        }
+      });
+
+      test('a write whose answer has nothing to seal', () async {
+        for (final method in writes) {
+          expect(
+            await outcomes(method, '/empty'),
+            row('204 ran', '204 ran'),
+            reason: method,
+          );
+        }
+      });
+
+      test('a read', () async {
+        for (final method in reads) {
+          expect(
+            await outcomes(method, '/sealed'),
+            row('200 sealed ran', '409 ran'),
+            reason: method,
+          );
+          expect(
+            await outcomes(method, '/clear'),
+            row('200 clear ran', '200 clear ran'),
+            reason: method,
+          );
+          expect(
+            await outcomes(method, '/empty'),
+            row('204 ran', '204 ran'),
+            reason: method,
+          );
+        }
+      });
+    });
+  }
+
+  test('without encryptResponse every route seals', () async {
+    await boot(encryptResponse: null);
+    expect(
+      await outcomes('DELETE', '/clear'),
+      row('200 sealed ran', '409 ran'),
+    );
+  });
+
+  test('the legacy key is the key of a client without a session id', () async {
+    await boot(
+      env: {
+        'LIBSODIUM_LEGACY_KEY_ENABLED': 'true',
+        'LIBSODIUM_LEGACY_KEY': key,
+      },
+    );
+    expect(
+      await outcomes('POST', '/sealed'),
+      row('200 sealed ran', '409 ran', absent: '200 sealed ran'),
+    );
+  });
+
+  test('a handler that says itself that the client has no key yet', () async {
+    await boot();
+    expect(
+      await outcomes('POST', '/flagged'),
+      row('200 clear ran', '200 clear ran'),
+    );
+  });
+
+  test('as global middleware', () async {
+    await boot(global: [TeobiefyMiddleware(encryptResponse: named)]);
+    expect(await outcomes('POST', '/global'), row('200 sealed ran', '409 ran'));
+    expect(
+      await outcomes('POST', '/global/clear'),
+      row('200 clear ran', '200 clear ran'),
+    );
+  });
+
+  group('the static keys know no session', () {
+    setUp(boot);
+
+    test('teobiefy.aes', () async {
+      for (final method in [...writes, ...reads]) {
+        expect(
+          await outcomes(method, '/aes'),
+          row('200 sealed ran', '200 sealed ran', down: '200 sealed ran'),
+          reason: method,
+        );
+      }
+    });
+
+    for (final profile in TeobiefyProfile.values) {
+      test('teobiefy.profile:${profile.label}', () async {
+        final answer = profile == TeobiefyProfile.plain
+            ? '200 clear ran'
+            : '200 sealed ran';
+        for (final method in [...writes, ...reads]) {
+          expect(
+            await outcomes(method, '/profile/${profile.label}'),
+            row(answer, answer, down: answer),
+            reason: method,
+          );
+          // Without its fields a body does not open, before the handler.
+          final both = profile == TeobiefyProfile.plain ? answer : '406';
+          expect(
+            await outcomes(method, '/both/${profile.label}'),
+            row(both, both, down: both),
+            reason: method,
+          );
+        }
+      });
+    }
+  });
+}
+
+bool _unset(Request request) => true;
+
+/// A cache that can be lost.
+final class _Store implements StrictReadCacheStore {
+  final MemoryStore _store = MemoryStore();
+  bool down = false;
+
+  T _ask<T>(T Function() call) => down ? throw const _Gone() : call();
+
+  @override
+  StateScope get scope => StateScope.cluster;
+
+  @override
+  Future<Object?> get(String key) async => down ? null : _store.get(key);
+
+  @override
+  Future<Object?> getStrict(String key) async => _ask(() => _store.get(key));
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) async =>
+      _ask(() => _store.put(key, value, ttl: ttl));
+
+  @override
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async =>
+      _ask(() => _store.add(key, value, ttl: ttl));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _Gone implements CacheUnreachableException {
+  const _Gone();
+}
