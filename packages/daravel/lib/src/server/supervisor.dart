@@ -91,7 +91,7 @@ Coordinator createStandardCoordinator({
 /// Sent by a worker once its server is bound.
 final class WorkerReady {
   /// Worker [index] listens on [port] and takes orders on [control].
-  const WorkerReady(this.index, this.port, this.control);
+  const WorkerReady(this.index, this.port, this.control, {this.transport});
 
   /// The worker's index.
   final int index;
@@ -101,6 +101,20 @@ final class WorkerReady {
 
   /// Where the supervisor sends it orders.
   final SendPort control;
+
+  /// The HTTP engine other than `dart:io` it serves through
+  /// ([ServerEngine.engineName]), or null.
+  final String? transport;
+}
+
+/// Sent by a worker that serves through a [ServerTransport] once that has
+/// let go of its connections: a worker lost before it leaves them, and its
+/// share of the new ones, with the transport ([Supervisor._lostTransport]).
+final class _TransportClosed {
+  const _TransportClosed(this.index, this.generation);
+
+  final int index;
+  final int generation;
 }
 
 /// Sent by a worker when the server sessions of its database connections
@@ -205,6 +219,10 @@ final class _Worker {
   SendPort? control;
   int? port;
   bool drained = false;
+
+  /// The [ServerTransport] it serves through, from its [WorkerReady] until
+  /// its [_TransportClosed]; null on `dart:io`.
+  String? transport;
 
   /// Whether the supervisor killed it: its server may have drained, but
   /// what it still held (a request in a transaction) stays open.
@@ -423,6 +441,7 @@ final class Supervisor {
     worker.restarting = false;
     worker.report = null;
     worker.killed = false;
+    worker.transport = null;
     final generation = ++worker.generation;
     final exitPort = ReceivePort();
     final errorPort = ReceivePort();
@@ -541,11 +560,17 @@ final class Supervisor {
         final ready = _ready.remove(message.index);
         if (worker == null || ready == null) {
           // Nobody is waiting: a worker killed after its ready timeout
-          // whose message was already in flight. Its ports are dead.
+          // whose message was already in flight. Its ports are dead, but a
+          // transport goes on with it.
+          final transport = message.transport;
+          if (worker != null && transport != null && !_stopping) {
+            _lostTransport(worker, transport);
+          }
           return;
         }
         worker.control = message.control;
         worker.port = message.port;
+        worker.transport = message.transport;
         ready.complete();
         worker.replaced?.complete(true);
         worker.replaced = null;
@@ -589,6 +614,11 @@ final class Supervisor {
         }
       case WorkerRestarting():
         workerAt(message.index)?.restarting = true;
+      case _TransportClosed():
+        final worker = workerAt(message.index);
+        if (worker != null && worker.generation == message.generation) {
+          worker.transport = null;
+        }
     }
   }
 
@@ -627,6 +657,10 @@ final class Supervisor {
       _checkAllStopped();
       return;
     }
+    if (worker.transport case final transport?) {
+      _lostTransport(worker, transport);
+      return;
+    }
     if (ready != null) {
       // The readiness future reports it (start() throws, a respawn
       // counts it).
@@ -657,6 +691,30 @@ final class Supervisor {
       '${backoff.inSeconds}s.',
     );
     unawaited(Future<void>.delayed(backoff, () => _respawn(worker)));
+  }
+
+  /// Stops the server, with exit code 1 as after a crash loop, when
+  /// [worker] is gone without [transport] having let go of it.
+  ///
+  /// The isolates of a process share one native server there, and it is
+  /// not told of an isolate's end: it goes on handing the lost worker its
+  /// share of the new connections, and nobody ever answers those, a
+  /// replacement notwithstanding. `dart:io` hands them to the isolates
+  /// left. Only the end of the process clears it, so the process manager
+  /// starts the server again.
+  void _lostTransport(_Worker worker, String transport) {
+    logger.error(
+      'Worker ${worker.index} ended without closing the $transport engine, '
+      'which goes on handing it connections that nobody answers: shutting '
+      'down with exit code 1, for the process manager to start the server '
+      'again.',
+    );
+    worker
+      ..transport = null
+      ..replaced?.complete(false)
+      ..replaced = null;
+    _exitCode = 1;
+    unawaited(stop());
   }
 
   Future<void> _respawn(_Worker worker) async {
@@ -1182,6 +1240,7 @@ final class Supervisor {
       accessLog: spawn.options.accessLog,
       drainGrace: spawn.options.drainGrace,
       drainDelay: spawn.options.drainDelay,
+      engine: spawn.options.engine,
     );
     control.listen((Object? message) {
       if (message == 'drain') {
@@ -1191,13 +1250,28 @@ final class Supervisor {
     try {
       await app.serve(
         options: engineOptions,
-        onStarted: (engine) => spawn.supervisor.send(
-          WorkerReady(
-            spawn.index,
-            engine.port ?? spawn.options.port,
-            control.sendPort,
-          ),
-        ),
+        onStarted: (engine) {
+          final transport = engine.engineName == ServeOptions.ioEngine
+              ? null
+              : engine.engineName;
+          spawn.supervisor.send(
+            WorkerReady(
+              spawn.index,
+              engine.port ?? spawn.options.port,
+              control.sendPort,
+              transport: transport,
+            ),
+          );
+          if (transport != null) {
+            unawaited(
+              engine.done.then(
+                (_) => spawn.supervisor.send(
+                  _TransportClosed(spawn.index, spawn.generation),
+                ),
+              ),
+            );
+          }
+        },
       );
       if (app.restartRequested) {
         spawn.supervisor.send(WorkerRestarting(spawn.index));

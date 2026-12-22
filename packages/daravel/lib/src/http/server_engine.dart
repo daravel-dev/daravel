@@ -26,7 +26,10 @@ import 'request.dart';
 import 'request_framing.dart';
 import 'realtime.dart';
 import 'response.dart';
+import 'server_transport.dart';
 import 'websocket_guard.dart';
+
+part 'transport_serving.dart';
 
 /// A group of embedded queue workers (`SERVER_EMBED_QUEUE_WORKERS`):
 /// [processes] isolates beside the HTTP server, each a `queue:work` on
@@ -144,7 +147,11 @@ final class ServeOptions {
     this.accessLog = true,
     this.drainGrace = const Duration(milliseconds: 250),
     this.drainDelay = Duration.zero,
+    this.engine,
   });
+
+  /// The [engine] that is `dart:io`'s, the default.
+  static const String ioEngine = 'io';
 
   /// The body limit a request starts with: [Request.defaultMaxBodyBytes]
   /// (50 MiB, the widest limit `BodyLimitsMiddleware` applies).
@@ -264,6 +271,7 @@ final class ServeOptions {
       ),
       maxHeaders: _limitFromEnv(env, 'HTTP_MAX_HEADERS', defaultMaxHeaders),
       accessLog: env.boolean('HTTP_ACCESS_LOG', true),
+      engine: env.maybeString('DARAVEL_ENGINE'),
       handleSignals: handleSignals,
     );
   }
@@ -581,6 +589,17 @@ final class ServeOptions {
   /// request, and `LOG_LEVEL=notice` would hide application `info` logs
   /// too.
   final bool accessLog;
+
+  /// The HTTP engine (`DARAVEL_ENGINE`): [ioEngine] (`dart:io`, the
+  /// default), or the name an application registered a [ServerTransport]
+  /// under with `ApplicationBuilder.withHttpEngine`, such as `relic`,
+  /// which `withRelicEngine()` of `package:daravel_relic_native` registers
+  /// (experimental). `null` reads `DARAVEL_ENGINE` from the process
+  /// environment, so a server started with these options directly (the
+  /// testing toolkit's socket transport) follows it too. A name no
+  /// transport was registered under, or a transport that cannot serve in
+  /// this process, logs a warning once and serves with `dart:io`.
+  final String? engine;
 }
 
 /// Why a production server with one HTTP isolate on a machine with several
@@ -870,6 +889,14 @@ final class ServerEngine {
   }
 
   GracefulServerSocket? _socket;
+
+  /// What a [ServerTransport] listens with, when one serves (#762).
+  ServerTransportListener? _listener;
+  String? _transportName;
+
+  /// The engine warnings logged in this isolate ([ServeOptions.engine]),
+  /// each once however many servers it runs.
+  static final Set<String> _engineWarnings = <String>{};
   final Completer<void> _done = Completer<void>();
   final List<StreamSubscription<ProcessSignal>> _signals =
       <StreamSubscription<ProcessSignal>>[];
@@ -1289,16 +1316,22 @@ final class ServerEngine {
   /// would get the worker restarted, which is the opposite of help) or
   /// `/metrics`.
   bool _mustShed(HttpRequest httpRequest) {
-    final limit = options.maxInFlight;
-    final delay = options.maxQueueDelay;
-    final overloaded =
-        (limit != null && _inFlight >= limit) ||
-        (delay != null && _queueDelayUs() > delay.inMicroseconds);
+    if (!_overloaded) {
+      return false;
+    }
     final path = httpRequest.uri.path;
-    return overloaded &&
-        !_neverShed.contains(path) &&
+    return !_neverShed.contains(path) &&
         !_isPublish(path) &&
         !_doctorAsked(httpRequest);
+  }
+
+  /// Whether [ServeOptions.maxInFlight] or [ServeOptions.maxQueueDelay] is
+  /// reached.
+  bool get _overloaded {
+    final limit = options.maxInFlight;
+    final delay = options.maxQueueDelay;
+    return (limit != null && _inFlight >= limit) ||
+        (delay != null && _queueDelayUs() > delay.inMicroseconds);
   }
 
   /// A broadcast another server is publishing through this one
@@ -1457,6 +1490,40 @@ final class ServerEngine {
       httpRequest.response.persistentConnection = false;
     }
     final body = _discardBody(httpRequest);
+    _countShed(httpRequest.method, httpRequest.uri.path);
+    if (body != null) {
+      final refusal = Response(
+        status: HttpStatus.serviceUnavailable,
+        headers: Headers(const <String, Object>{
+          'content-type': 'application/json',
+          'retry-after': '1',
+          'cache-control': 'no-store',
+        }),
+        body: BytesBody(utf8.encode('{"message":"Service Unavailable"}')),
+      );
+      unawaited(
+        _writeClosing(httpRequest, refusal).catchError((Object _) {
+          // Client gone.
+        }),
+      );
+      return;
+    }
+    final response = httpRequest.response
+      ..statusCode = HttpStatus.serviceUnavailable
+      ..headers.contentType = ContentType.json
+      ..headers.set(HttpHeaders.retryAfterHeader, '1')
+      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+    response.write('{"message":"Service Unavailable"}');
+    unawaited(
+      response.close().catchError((Object _) {
+        // Client gone.
+      }),
+    );
+  }
+
+  /// Counts a request refused by load shedding and logs why, once a second
+  /// at most.
+  void _countShed(String method, String path) {
     _shed++;
     onShed?.call();
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -1493,47 +1560,28 @@ final class ServerEngine {
       }
       logger.warning(
         'Load shedding: $reason; refused '
-        '${Request.methodTextOf(httpRequest.method)} '
-        '${httpRequest.uri.path} with 503 '
+        '${Request.methodTextOf(method)} '
+        '$path with 503 '
         '($_shed refused so far).',
       );
     }
-    if (body != null) {
-      final refusal = Response(
-        status: HttpStatus.serviceUnavailable,
-        headers: Headers(const <String, Object>{
-          'content-type': 'application/json',
-          'retry-after': '1',
-          'cache-control': 'no-store',
-        }),
-        body: BytesBody(utf8.encode('{"message":"Service Unavailable"}')),
-      );
-      unawaited(
-        _writeClosing(httpRequest, refusal).catchError((Object _) {
-          // Client gone.
-        }),
-      );
-      return;
-    }
-    final response = httpRequest.response
-      ..statusCode = HttpStatus.serviceUnavailable
-      ..headers.contentType = ContentType.json
-      ..headers.set(HttpHeaders.retryAfterHeader, '1')
-      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-    response.write('{"message":"Service Unavailable"}');
-    unawaited(
-      response.close().catchError((Object _) {
-        // Client gone.
-      }),
-    );
   }
 
   /// The bound port (useful when `port: 0` was requested).
-  int? get port => _server?.port;
+  int? get port => _server?.port ?? _listener?.port;
+
+  /// The engine serving: [ServeOptions.ioEngine] for `dart:io`, or the
+  /// name of the [ServerTransport] (`relic`); `null` before [start].
+  String? get engineName => _listener != null
+      ? _transportName
+      : _server != null
+      ? ServeOptions.ioEngine
+      : null;
 
   /// How many connections this engine accepted since [start]: it only
   /// grows, and is not the number of connections open now (a connection
-  /// closed long ago still counts). For metrics and tests.
+  /// closed long ago still counts). For metrics and tests. Always 0 on a
+  /// [ServerTransport], which does not report it.
   int get acceptedConnections => _socket?.accepted ?? 0;
 
   /// Binds and starts listening.
@@ -1614,8 +1662,13 @@ final class ServerEngine {
   }
 
   Future<void> _start() async {
-    if (_server != null) {
+    if (_server != null || _listener != null) {
       throw StateError('ServerEngine is already running.');
+    }
+    if (_selectTransport() case (final name, final transport)?) {
+      if (await _startTransport(name, transport)) {
+        return;
+      }
     }
     // Through a socket whose stream outlives its accepting, so a drain can
     // stop new connections and still answer those just accepted.
@@ -2050,6 +2103,7 @@ final class ServerEngine {
           in _sockets.entries.toList()) {
         _closeGoingAway(socket, spread);
       }
+      await _stopTransport(force: force);
       final server = _server;
       if (server != null) {
         // Readiness already fails (markDraining above). After drainDelay,
@@ -2225,18 +2279,28 @@ final class ServerEngine {
   /// [ServeOptions.maxHeaderLineBytes] (the largest header's name and size,
   /// never its value), or `null` within both. One pass over what `dart:io`
   /// parsed already; header strings hold one character per byte received.
-  String? _headersTooLarge(HttpRequest httpRequest) {
+  String? _headersTooLarge(HttpRequest httpRequest) => _headersOverLimit(
+    httpRequest.method.length + httpRequest.uri.toString().length,
+    httpRequest.headers.forEach,
+  );
+
+  /// [_headersTooLarge] for a request line of [lineBytes] (the method and
+  /// the target) and the headers [forEach] goes through.
+  String? _headersOverLimit(
+    int lineBytes,
+    void Function(void Function(String name, List<String> values)) forEach,
+  ) {
     final total = options.maxHeaderBytes;
     final line = options.maxHeaderLineBytes;
     final count = options.maxHeaders;
     if (total == null && line == null && count == null) {
       return null;
     }
-    var size = httpRequest.method.length + httpRequest.uri.toString().length;
+    var size = lineBytes;
     var headers = 0;
     var largest = '';
     var largestSize = 0;
-    httpRequest.headers.forEach((name, values) {
+    forEach((name, values) {
       for (final value in values) {
         headers++;
         final header = name.length + value.length;
@@ -2279,17 +2343,7 @@ final class ServerEngine {
   /// large headers in a loop does not fill the log.
   void _refuseHeaders(HttpRequest httpRequest, String reason) {
     _discardBody(httpRequest);
-    _headerRefusals++;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - _lastHeaderLogMs >= 1000) {
-      _lastHeaderLogMs = now;
-      logger.warning(
-        'Request headers too large: $reason; refused '
-        '${loggable(httpRequest.method)} ${loggable(httpRequest.uri.path)} '
-        'with 431 '
-        '($_headerRefusals refused so far).',
-      );
-    }
+    _countHeaderRefusal(httpRequest.method, httpRequest.uri.path, reason);
     try {
       final response = httpRequest.response
         ..statusCode = HttpStatus.requestHeaderFieldsTooLarge
@@ -2308,6 +2362,21 @@ final class ServerEngine {
       );
     } on Object {
       // The socket is gone: nothing left to do.
+    }
+  }
+
+  /// Counts a `431` and logs it, once a second at most.
+  void _countHeaderRefusal(String method, String path, String reason) {
+    _headerRefusals++;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastHeaderLogMs >= 1000) {
+      _lastHeaderLogMs = now;
+      logger.warning(
+        'Request headers too large: $reason; refused '
+        '${loggable(method)} ${loggable(path)} '
+        'with 431 '
+        '($_headerRefusals refused so far).',
+      );
     }
   }
 

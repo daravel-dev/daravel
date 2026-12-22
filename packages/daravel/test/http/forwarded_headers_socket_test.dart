@@ -8,6 +8,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../http/support/engine.dart';
+
 /// Through a real socket (the test client never goes through `dart:io`):
 /// a request's scheme, host and URL come from the request line, the `Host`
 /// header and the listener. `X-Forwarded-Proto` and `X-Forwarded-Host`,
@@ -214,6 +216,13 @@ void main() {
   test('of two Host headers the last counts (dart:io keeps only it); '
       "HTTP/1.0 without Host gets the listener's address; IPv6 literals "
       'and ports are kept', () async {
+    if (dartIoOnly(
+          'relic_native refuses two Host fields and a Host with an empty port (400)',
+        )
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final (engine, _, _) = await serve();
     final twice = await send(
       engine,
@@ -282,6 +291,13 @@ void main() {
 
     test('accepted: underscores, a final dot, IPv4, IPv6 with a port, an '
         'empty port', () async {
+      if (dartIoOnly(
+            'relic_native refuses two Host fields and a Host with an empty port (400)',
+          )
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
       final (engine, _, _) = await serve();
       for (final (hostHeader, host) in [
         ('my_host.example', 'my_host.example'),

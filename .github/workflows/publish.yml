@@ -47,6 +47,7 @@ jobs:
       daravel_reverb_client: ${{ steps.published.outputs.daravel_reverb_client }}
       daravel_payments: ${{ steps.published.outputs.daravel_payments }}
       daravel_medialibrary: ${{ steps.published.outputs.daravel_medialibrary }}
+      daravel_relic_native: ${{ steps.published.outputs.daravel_relic_native }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
@@ -78,7 +79,7 @@ jobs:
         id: published
         run: |
           version="${GITHUB_REF_NAME#v}"
-          for package in daravel_lints daravel_lints_plugin daravel daravel_test daravel_mysql daravel_sqlite daravel_postgres dartisan_cli daravel_teorion daravel_permission daravel_activitylog daravel_redis daravel_livekit daravel_google daravel_teobiefy daravel_s3 daravel_scout daravel_session daravel_mcp daravel_excel daravel_log_viewer daravel_pulse daravel_horizon daravel_reverb daravel_reverb_client daravel_payments daravel_medialibrary; do
+          for package in daravel_lints daravel_lints_plugin daravel daravel_test daravel_mysql daravel_sqlite daravel_postgres dartisan_cli daravel_teorion daravel_permission daravel_activitylog daravel_redis daravel_livekit daravel_google daravel_teobiefy daravel_s3 daravel_scout daravel_session daravel_mcp daravel_excel daravel_log_viewer daravel_pulse daravel_horizon daravel_reverb daravel_reverb_client daravel_payments daravel_medialibrary daravel_relic_native; do
             # A package not on pub.dev at all cannot be published by this
             # workflow (automated publishing is enabled per package, after
             # a first manual publish): skip it instead of failing the run.
@@ -235,4 +236,8 @@ jobs:
       - name: daravel_reverb
         if: needs.verify.outputs.daravel_reverb != 'published'
         working-directory: packages/daravel_reverb
+        run: bash ../../tool/ci/pub_publish.sh
+      - name: daravel_relic_native
+        if: needs.verify.outputs.daravel_relic_native != 'published'
+        working-directory: packages/daravel_relic_native
         run: bash ../../tool/ci/pub_publish.sh

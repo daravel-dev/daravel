@@ -1,0 +1,6 @@
+# Local artefacts never published.
+build/
+coverage/
+.dart_tool/
+# Imports Daravel's tests by relative path.
+test/daravel_http_suite_test.dart

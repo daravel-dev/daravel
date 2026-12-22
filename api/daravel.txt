@@ -2257,6 +2257,7 @@ ctor ServeOptions.new(embedQueue:) optional bool = false
 ctor ServeOptions.new(embedQueueWorkers:) optional List<EmbeddedQueueWorkers> = const <EmbeddedQueueWorkers>[]
 ctor ServeOptions.new(embedScheduler:) optional bool = false
 ctor ServeOptions.new(embedWorkers:) optional List<String> = const <String>[]
+ctor ServeOptions.new(engine:) optional String?
 ctor ServeOptions.new(handleSignals:) optional bool = true
 ctor ServeOptions.new(host:) optional String = '127.0.0.1'
 ctor ServeOptions.new(idleTimeout:) optional Duration = const Duration(seconds: 60)
@@ -2301,6 +2302,19 @@ ctor ServerSizing.new(serving:) optional int = 1
 ctor ServerSizing.new(sizedFor:) optional int?
 ctor ServerSizing.new(sqlite:) optional bool = false
 ctor ServerSizing.new(value:) optional String = ''
+ctor ServerTransport.new generative
+ctor ServerTransportExchange.new generative
+ctor ServerTransportListener.new generative
+ctor ServerTransportResponse.new const generative
+ctor ServerTransportResponse.new(bytes:) optional List<int>?
+ctor ServerTransportResponse.new(close:) optional bool = false
+ctor ServerTransportResponse.new(contentLength:) optional int?
+ctor ServerTransportResponse.new(hasBody:) optional bool = true
+ctor ServerTransportResponse.new(headers:) required Headers
+ctor ServerTransportResponse.new(status:) required int
+ctor ServerTransportResponse.new(stream:) optional Stream<List<int>>?
+ctor ServerTransportUnavailable.new const generative
+ctor ServerTransportUnavailable.new(0) required String
 ctor ServiceProvider.new const generative
 ctor ServiceUnavailableHttpException.new const generative
 ctor ServiceUnavailableHttpException.new(0) optional String = 'Service Unavailable'
@@ -2703,6 +2717,7 @@ ctor WorkerReady.new const generative
 ctor WorkerReady.new(0) required int
 ctor WorkerReady.new(1) required int
 ctor WorkerReady.new(2) required SendPort
+ctor WorkerReady.new(transport:) optional String?
 ctor WorkerReportService.new generative
 ctor WorkerReports.new generative
 ctor WorkerReports.new(0) required CoordinatorChannel
@@ -3507,6 +3522,11 @@ lib daravel.dart SentMessage
 lib daravel.dart ServeOptions
 lib daravel.dart ServerEngine
 lib daravel.dart ServerSizing
+lib daravel.dart ServerTransport
+lib daravel.dart ServerTransportExchange
+lib daravel.dart ServerTransportListener
+lib daravel.dart ServerTransportResponse
+lib daravel.dart ServerTransportUnavailable
 lib daravel.dart ServiceProvider
 lib daravel.dart ServiceUnavailableHttpException
 lib daravel.dart SessionReassignedException
@@ -4220,6 +4240,11 @@ lib http.dart RunsBeforeBindings
 lib http.dart SecurityHeadersMiddleware
 lib http.dart ServeOptions
 lib http.dart ServerEngine
+lib http.dart ServerTransport
+lib http.dart ServerTransportExchange
+lib http.dart ServerTransportListener
+lib http.dart ServerTransportResponse
+lib http.dart ServerTransportUnavailable
 lib http.dart ServiceUnavailableHttpException
 lib http.dart SessionStore
 lib http.dart SetLocaleMiddleware
@@ -4681,6 +4706,9 @@ member ApplicationBuilder.withExceptions(0) required void Function(ExceptionHand
 member ApplicationBuilder.withHealthChecks method -> ApplicationBuilder
 member ApplicationBuilder.withHealthChecks(0) required List<HealthCheck>
 member ApplicationBuilder.withHealthChecks(defaults:) optional bool?
+member ApplicationBuilder.withHttpEngine method -> ApplicationBuilder [experimental]
+member ApplicationBuilder.withHttpEngine(0) required String
+member ApplicationBuilder.withHttpEngine(1) required ServerTransport Function(Env)
 member ApplicationBuilder.withIds method -> ApplicationBuilder
 member ApplicationBuilder.withIds(0) required void Function(IdParsers)
 member ApplicationBuilder.withIsolateState method -> ApplicationBuilder
@@ -14635,9 +14663,11 @@ member ServeOptions.embedScheduler field final bool
 member ServeOptions.embedWorkers field final List<String>
 member ServeOptions.embeddedIsolates getter -> int
 member ServeOptions.embeddedQueueIsolates getter -> int
+member ServeOptions.engine field final String?
 member ServeOptions.handleSignals field final bool
 member ServeOptions.host field final String
 member ServeOptions.idleTimeout field final Duration
+member ServeOptions.ioEngine field static const String
 member ServeOptions.isolates field final int
 member ServeOptions.maxBodyBytes field final int?
 member ServeOptions.maxConcurrency field final int?
@@ -14657,6 +14687,7 @@ member ServerEngine.acceptedConnections getter -> int
 member ServerEngine.app field final Application
 member ServerEngine.done getter -> Future<void>
 member ServerEngine.drainGreeting field static const Duration
+member ServerEngine.engineName getter -> String?
 member ServerEngine.handlerLimit getter -> int?
 member ServerEngine.handlerLimitDecreases getter -> int
 member ServerEngine.inFlight getter -> int
@@ -14709,6 +14740,32 @@ member ServerSizing.serving field final int
 member ServerSizing.sizedFor field final int?
 member ServerSizing.sqlite field final bool
 member ServerSizing.value field final String
+member ServerTransport.bind abstract method -> Future<ServerTransportListener>
+member ServerTransport.bind(0) required ServeOptions
+member ServerTransport.bind(1) required void Function(ServerTransportExchange)
+member ServerTransportExchange.abort abstract method -> void
+member ServerTransportExchange.body abstract getter -> List<int>?
+member ServerTransportExchange.bodyStream abstract getter -> Stream<List<int>>?
+member ServerTransportExchange.headers abstract getter -> Headers
+member ServerTransportExchange.method abstract getter -> String
+member ServerTransportExchange.protocolVersion abstract getter -> String
+member ServerTransportExchange.remoteAddress abstract getter -> String
+member ServerTransportExchange.respond abstract method -> Future<void>
+member ServerTransportExchange.respond(0) required ServerTransportResponse
+member ServerTransportExchange.target abstract getter -> Uri
+member ServerTransportListener.address abstract getter -> InternetAddress
+member ServerTransportListener.close abstract method -> Future<void>
+member ServerTransportListener.forceClose abstract method -> Future<void>
+member ServerTransportListener.port abstract getter -> int
+member ServerTransportResponse.bytes field final List<int>?
+member ServerTransportResponse.close field final bool
+member ServerTransportResponse.contentLength field final int?
+member ServerTransportResponse.hasBody field final bool
+member ServerTransportResponse.headers field final Headers
+member ServerTransportResponse.status field final int
+member ServerTransportResponse.stream field final Stream<List<int>>?
+member ServerTransportUnavailable.reason field final String
+member ServerTransportUnavailable.toString method -> String
 member ServiceProvider.boot method -> FutureOr<void>
 member ServiceProvider.boot(0) required Container
 member ServiceProvider.register method -> FutureOr<void>
@@ -15836,6 +15893,7 @@ member WorkerOptions.tries field final int?
 member WorkerReady.control field final SendPort
 member WorkerReady.index field final int
 member WorkerReady.port field final int
+member WorkerReady.transport field final String?
 member WorkerReportService.bulkOperations getter -> Set<String>
 member WorkerReportService.forgetWorker method -> void
 member WorkerReportService.forgetWorker(0) required String
@@ -17200,6 +17258,11 @@ type SentMessage final class
 type ServeOptions final class
 type ServerEngine final class
 type ServerSizing final class
+type ServerTransport abstract interface class [experimental]
+type ServerTransportExchange abstract interface class [experimental]
+type ServerTransportListener abstract interface class [experimental]
+type ServerTransportResponse final class [experimental]
+type ServerTransportUnavailable final class implements Exception [experimental]
 type ServiceProvider abstract class
 type ServiceUnavailableHttpException final class extends HttpException
 type SessionReassignedException final class implements Exception

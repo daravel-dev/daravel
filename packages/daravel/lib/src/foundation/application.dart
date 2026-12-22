@@ -61,6 +61,7 @@ import '../http/rate_limiter.dart';
 import '../http/request.dart';
 import '../http/response.dart';
 import '../http/server_engine.dart';
+import '../http/server_transport.dart';
 import '../http/static_files.dart';
 import '../notifications/notification_manager.dart';
 import '../mail/mail_config.dart';
@@ -220,6 +221,12 @@ final class Application {
 
   /// The running server engine, if any.
   ServerEngine? get engine => _engine;
+
+  /// The HTTP engine registered as [name] with
+  /// [ApplicationBuilder.withHttpEngine], made from [env], or `null`.
+  @internal
+  ServerTransport? httpEngine(String name) =>
+      _builder._httpEngines[name]?.call(env);
 
   /// The prefixes the broadcasting HTTP API is served under (`''` for the
   /// application's own routes): load shedding never refuses a broadcast
@@ -3829,6 +3836,7 @@ final class ApplicationBuilder {
   final List<Migration> _migrations = <Migration>[];
   final Map<String, DatabaseDriverFactory> _databaseDrivers = {};
   final Map<String, CacheStore Function(Container c)> _cacheStores = {};
+  final Map<String, ServerTransport Function(Env env)> _httpEngines = {};
   final List<
     ({
       String setting,
@@ -4299,6 +4307,21 @@ final class ApplicationBuilder {
   /// Registers the [migrations] (`bootstrap/migrations.dart`).
   ApplicationBuilder withMigrations(List<Migration> migrations) {
     _migrations.addAll(migrations);
+    return this;
+  }
+
+  /// Registers the HTTP engine [name] (`DARAVEL_ENGINE=[name]`,
+  /// experimental, #762): [factory] makes the [ServerTransport] a server
+  /// of this application serves through, from its environment. A
+  /// package's extension does it for you, as package:daravel_relic_native's
+  /// `withRelicEngine()`. `io` is `dart:io`'s, and not a name to register.
+  @experimental
+  ApplicationBuilder withHttpEngine(
+    String name,
+    ServerTransport Function(Env env) factory,
+  ) {
+    ServerTransport.checkName(name);
+    _httpEngines[name] = factory;
     return this;
   }
 

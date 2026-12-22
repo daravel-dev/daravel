@@ -11,6 +11,8 @@ import 'package:daravel/src/auth/bearer.dart';
 import 'package:daravel/src/foundation/regexp_chars.dart';
 import 'package:test/test.dart';
 
+import '../http/support/engine.dart';
+
 final class Member extends Model with AuthenticatableModel {
   static final ModelDefinition<Member> definition = ModelDefinition<Member>(
     table: 'members',
@@ -254,6 +256,13 @@ void main() {
       test(
         '$target: a long run of spaces inside the token answers at once',
         () async {
+          if (dartIoOnly(
+                'relic_native refuses a request head over 16 KiB or 128 header fields itself (431)',
+              )
+              case final why?) {
+            markTestSkipped(why);
+            return;
+          }
           final (status, ms) = await get(
             target,
             'Bearer $token${' ' * 32768}b',

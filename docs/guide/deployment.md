@@ -919,6 +919,231 @@ and give it time to take the server out of rotation before the signal
 (Kubernetes: a short `preStop` sleep; systemd and Caddy: Caddy's active
 health check). The server speaks plain HTTP; TLS is ended in front of it.
 
+## Relic HTTP engine (experimental)
+
+Daravel serves HTTP with `dart:io`. From 1.31 the package
+`daravel_relic_native` adds a second engine, experimental, on Serverpod's
+[`relic_native`](https://pub.dev/packages/relic_native): a native library
+accepts the connections, parses HTTP/1.1 and writes the responses in
+native code instead of `dart:io`. Routing, middleware, the request scope,
+body and header limits and the access log stay Daravel's. `dart:io` stays
+the default, and the engine may change in a minor release while it is
+experimental.
+
+**Run it only behind a reverse proxy that frames request bodies again**
+(nginx with `proxy_request_buffering on`, its default; Caddy; HAProxy),
+never with clients connecting to it directly. relic_native's request
+framing differs from `dart:io`'s in ways a proxy in front may not share:
+the engine refuses what it can recognise (below), but a proxy that passes
+a request's bytes through unchanged could still read a request otherwise
+than relic_native does.
+
+```yaml
+# pubspec.yaml
+dependencies:
+  daravel_relic_native: ^1.31.0
+```
+
+```dart
+Application createApp() => Application.configure(basePath: '.')
+    .withRelicEngine() // from package:daravel_relic_native
+    .withRouting(api: apiRoutes)
+    .create();
+```
+
+```bash
+dart run bin/dartisan.dart build      # dart build cli: bundles the library
+DARAVEL_ENGINE=relic build/server/bundle/bin/server
+```
+
+`DARAVEL_ENGINE` takes `io` (or nothing) for `dart:io` and `relic` for this
+engine. The server's first line says which one serves:
+`Daravel server listening on http://0.0.0.0:8000 (relic engine,
+experimental)`. Build with `dart build cli` (`dartisan build`) or run with
+`dart run`; `dart compile exe` refuses packages with build hooks, and
+relic_native has one. The server serves with `dart:io`, after one warning
+that says why, when:
+
+- `DARAVEL_ENGINE` names an engine the application did not register
+  (`withRelicEngine()` missing);
+- the platform has no library: relic_native ships Linux (glibc 2.28 or
+  newer), macOS and Windows, each on x64 and arm64. Alpine (musl) and an
+  older glibc are refused before the library is loaded; on another target
+  (32-bit, another operating system) the library does not load, which is
+  caught;
+- the CPU lacks what the library is compiled for: on Linux, checked from
+  `/proc/cpuinfo`, x86-64-v2 with AES, PCLMUL and AVX on x64, AES and SHA2
+  on arm64; on macOS x64, `hw.optional.avx1_0` and `hw.optional.aes`
+  (`sysctlbyname`), so an x64 build under Rosetta 2 without AVX falls back;
+  on Windows, AVX on x64 and the ARMv8 crypto extension on arm64
+  (`IsProcessorFeaturePresent`). The AVX check needs Windows 10 2004 or
+  later; older Windows (Windows Server 2016 and 2019 among them) falls back
+  to `dart:io`. Windows has no feature for AES or PCLMUL, so a CPU with AVX
+  but without AES-NI (some Core i3 of the Sandy Bridge and Ivy Bridge
+  generations) passes the check, and the library then stops the process
+  with an illegal instruction: on such a CPU, set `DARAVEL_ENGINE=io`.
+
+`APP_ISOLATES` isolates share one relic_native server on the port; the
+engine asks for a slot for each of them, past relic_native's default of
+64. That server is not told when an isolate ends without closing (an
+`OutOfMemoryError`, a stack overflow, a worker killed because its loop
+hung): it goes on handing the lost worker its share of the new
+connections, which nobody answers. So a server that loses a worker on this
+engine says so at `error`, drains the others and ends with exit code 1,
+where on `dart:io` the supervisor replaces the worker. Run it under
+something that starts it again (systemd `Restart=always`, a container's
+restart policy, `APP_PROCESSES`).
+
+| Variable | Default | |
+|---|---|---|
+| `HTTP_RELIC_CHUNKED_BODIES` | `false` | Takes request bodies in chunked transfer coding. Off, such a request is answered `411 Length Required` and its connection closed. Turn it on only behind a proxy that frames request bodies again (above), never with direct client access. |
+| `HTTP_RELIC_INLINE_BODY` | `1048576` | The largest request body read before the request reaches the route (never more than `HTTP_MAX_BODY`); `0` streams every body to the route. |
+| `HTTP_RELIC_MAX_CONNECTIONS` | `0` | The most connections relic_native keeps open at once; `0` sets no cap. |
+
+Not served on this engine yet:
+
+- WebSockets: a WebSocket handshake is answered `501` at once, with one
+  warning. Serve WebSocket routes (Reverb, `router.ws`) with
+  `DARAVEL_ENGINE=io`.
+- `ServerEngine.acceptedConnections` stays 0.
+
+### What differs from dart:io
+
+The same application gives the same responses on both engines; these are
+the differences on the wire, as the tests of `packages/daravel_relic_native`
+and probes of both engines found them:
+
+- **Request framing.** A request whose transfer coding does not end in
+  `chunked`, names `chunked` twice, or comes with a `Content-Length`, and
+  a `Content-Length` that is not plain digits, is 2^53 or more, or holds
+  two different values, is refused with `400` and its connection closed,
+  by relic_native or by the engine. `dart:io` refuses them all too, most
+  by closing the connection without an answer. A transfer coding spelt `Chunked` gets relic_native's `400` too. A chunked
+  body is refused with `411` unless `HTTP_RELIC_CHUNKED_BODIES` is on.
+- **Header limits.** relic_native refuses a request head (the request line
+  and the header fields) over 16 KiB, or with more than 128 fields, itself:
+  `431` with no body, the connection closed, no log line, not counted.
+  Below that, `HTTP_MAX_HEADER_BYTES`, `HTTP_MAX_HEADER_LINE_BYTES` and
+  `HTTP_MAX_HEADERS` apply as on `dart:io`, with Daravel's JSON `431` and
+  its log line; a limit set higher has no effect past relic_native's.
+- **Load shedding and the handler limit.** `HTTP_MAX_IN_FLIGHT`,
+  `HTTP_MAX_QUEUE_DELAY` and `HTTP_MAX_CONCURRENCY` apply as on `dart:io`,
+  from the moment relic_native hands a request over: one whose body (up to
+  1 MiB) still arrives is not in flight yet, and a refused one has had its
+  body read. relic_native hands over up to 64 requests it read in one go
+  together, before the first of them has run, so a burst of slow
+  synchronous work is admitted whole where `dart:io` refuses its last
+  requests; those that come after it are refused.
+- **Requests relic cannot read** get a `400` of relic's, without
+  Daravel's JSON body and without a log line, where `dart:io` routes them
+  or answers with Daravel's `400`:
+  - a method other than the nine standard ones (`GET`, `HEAD`, `POST`,
+    `PUT`, `DELETE`, `PATCH`, `OPTIONS`, `TRACE`, `CONNECT`), and a method
+    not in capitals (`get`, `PURGE`, `QUERY`): an empty `400`, and the
+    connection closes;
+  - a head that does not parse (a NUL byte in a field, two
+    `Content-Type` fields): an empty `400`, and the connection closes;
+  - two `Host` fields (`dart:io` takes the last): the same;
+  - a `Host` with an empty port (`app.example:`), a target with a
+    `#fragment`, `OPTIONS *`, a target in authority form (`CONNECT
+    host:443`), a path or query whose `%` escapes are not UTF-8
+    (`?q=%FF`), and a `Content-Type` that does not parse on a request with
+    a body: `400 Bad Request` in plain text. This `400` keeps the
+    connection open, and the next request on it is answered; after a body
+    relic_native streams (over 1 MiB) the next request is lost instead,
+    and the connection closes when `HTTP_REQUEST_TIMEOUT` passes.
+- **`Expect`.** `Expect: 100-continue` is answered `100 Continue` by
+  relic_native before the route runs, so also when the route then refuses
+  the body (a `404`, a `413` for a length declared over `HTTP_MAX_BODY`):
+  the client starts sending it, and gets the answer while it does.
+  `dart:io` sends none, and the client sends its body after a short wait.
+  Any other `Expect` gets relic_native's `417` and the connection closes,
+  where `dart:io` routes the request.
+- **Request bodies.** A body up to 1 MiB (`HTTP_RELIC_INLINE_BODY`, or
+  `HTTP_MAX_BODY` when lower) is read whole before the request reaches the
+  route; `dart:io` hands the request over at once. While it arrives no
+  route runs, so a client that goes away mid-body leaves no log line, and
+  a client that stops sending gets `408` once `HTTP_REQUEST_TIMEOUT`
+  passes without a byte. That timeout bounds each wait, not the whole
+  body: a client that sends a byte now and then holds its connection and
+  up to 1 MiB of memory for as long as it goes on. The proxy in front
+  bounds that (nginx `client_body_timeout`, and its buffering of the
+  body). A larger body, or a chunked one, streams to the route in pieces of
+  64 KiB, or less once it ends: a route that reads a body as it arrives
+  sees nothing of the first 64 KiB before they are complete.
+  `HTTP_MAX_BODY` refuses it with `413` as on `dart:io`. A body declared
+  over `HTTP_MAX_BODY` is refused with `413` when the route reads it, before a byte of it is read,
+  and the connection closes after the lingering close below.
+- **A body left unread or refused.** When the route leaves a streamed body
+  unread (a `401`, a `404`), or it is refused (`HTTP_MAX_BODY`, framing
+  refused before routing), the engine reads the rest of the body and
+  throws it away, for up to 2 seconds (`HTTP_REQUEST_TIMEOUT`, when
+  shorter) and 64 MiB, and then closes the connection, so a client still
+  sending reads the answer instead of a reset. An answer with a body goes
+  at once, before that read; a client that sends nothing more keeps its
+  connection for those 2 seconds after it. An answer without a body waits
+  for the read, up to those 2 seconds, since relic_native closes the
+  connection as soon as it has written one: a `204` or a `304`, the answer
+  to a `HEAD` request, and an empty answer (a redirect, a `202` with no
+  body). `dart:io` answers first and reads on for up to a second. A
+  client still sending past those bounds may get a reset after the
+  answer. relic_native 2.0.1 can read and drop such a body itself and
+  keep the connection, but a request sent right after the response was
+  then sometimes lost, so the engine closes instead.
+- **A chunked body that does not decode** (with
+  `HTTP_RELIC_CHUNKED_BODIES` on) fails the route's read as on `dart:io`:
+  a `400` (`Malformed request body.`), and the connection closes. That
+  `400` reaches the client, where `dart:io` closes the connection without
+  an answer. relic_native reports a client that goes away in the middle
+  of a chunked body the same way, so it is logged with that `400` too,
+  where `dart:io` logs `499`.
+- **Responses.** relic_native adds a `Date` field, writes the fields in an
+  order of its own and uses its own reason phrases (`418` has none,
+  `dart:io` writes `Status 418`). It answers an HTTP/1.0 request with
+  `HTTP/1.1`; one that asks for `Connection: keep-alive` keeps its
+  connection, any other is answered with `Connection: close`, where
+  `dart:io` answers `HTTP/1.0` and closes. `Content-Type` goes out as the
+  response has it, as on `dart:io`. A response field value with a control
+  character (DEL included, which `dart:io` sends), or a body longer or
+  shorter than its `Content-Length`, is a failed write: logged, counted,
+  and the connection is dropped. A response body held in memory (text,
+  JSON) is handed to relic_native whole, so a client that resets the
+  connection before reading it is not a failed write; `dart:io` counts it
+  as one.
+- **Timeouts.** relic_native gives a client 10 seconds to send the request
+  head (`408` past it). `ServeOptions.idleTimeout` closes idle keep-alive
+  connections as on `dart:io`.
+- **The drain.** On `SIGTERM` relic_native keeps accepting during
+  `SHUTDOWN_DRAIN_DELAY` and `drainGrace` (every response carries `Connection: close`), then stops
+  accepting and closes idle connections; a request that arrives on a
+  connection still open after that gets relic_native's `503`. A
+  connection accepted near the end of the grace whose request relic_native
+  has not read yet is closed without an answer: its client sees the
+  connection close before a response, which a client that retries an
+  idempotent request takes as a reason to retry. `dart:io` stops accepting
+  first. `/up/ready` answers `503` from the start of the drain on both, so
+  point the load balancer at it as above.
+- **Logs.** relic's own log lines are dropped: they name the path and
+  query, which may carry a signed URL's signature. The application's
+  `print` goes where it goes on `dart:io`.
+
+### Licences
+
+`daravel_relic_native` is MIT-licensed, like the rest of Daravel. It is
+built on relic_native (BSD-3-Clause), part of Serverpod's Relic, and is an
+independent Daravel package, not affiliated with, sponsored by or endorsed
+by Serverpod AB or the Relic authors. `dart build cli` adds relic_native's
+prebuilt library to the bundle, and that library statically includes
+AWS-LC (Apache-2.0/ISC, with MIT and MIT-0 parts), zio and ztls (MIT), the
+Zig runtime (MIT) and, on Windows, parts of mingw-w64; on Linux it also
+holds a few objects of glibc's `libc_nonshared` (LGPL-2.1-or-later, with
+glibc's exception for linking them into any program). An application
+distributed to others (a Docker image, an installer, a customer's server)
+ships the package's
+[THIRD_PARTY_NOTICES.md](https://github.com/daravel-dev/daravel/blob/main/packages/daravel_relic_native/THIRD_PARTY_NOTICES.md)
+with it. Apache-2.0 does not go with GPL-2.0-only: an application under
+that licence should not distribute the library.
+
 ## Topology
 
 Run Daravel behind a reverse proxy (Caddy, nginx) that terminates TLS and
@@ -932,6 +1157,10 @@ TRUSTED_HEADERS=for,proto
 ```
 
 Without it, `X-Forwarded-*` headers are ignored.
+
+On the [relic engine](#relic-http-engine-experimental) the proxy is not
+optional: it has to frame request bodies again (nginx's default request
+buffering, Caddy, HAProxy), and no client reaches the engine directly.
 
 ### Behind a load balancer
 

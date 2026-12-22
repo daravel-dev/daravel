@@ -1,0 +1,34 @@
+name: daravel_relic_native
+description: An experimental native HTTP engine for Daravel (DARAVEL_ENGINE=relic), on Serverpod's relic_native. dart:io stays the default.
+version: 1.30.0-rc.1
+homepage: https://daravel.dev
+repository: https://github.com/daravel-dev/daravel/tree/main/packages/daravel_relic_native
+issue_tracker: https://github.com/daravel-dev/daravel/issues
+funding:
+  - https://github.com/sponsors/daravel-dev
+documentation: https://daravel.dev/deployment.html
+topics: [server, http, performance, backend]
+
+platforms:
+  linux:
+  macos:
+  windows:
+
+environment:
+  sdk: ^3.14.0
+resolution: workspace
+
+dependencies:
+  daravel: ^1.30.0-rc.1
+  ffi: ^2.1.0
+  meta: ^1.16.0
+  # Below 2.1: relic_native 2.1 links more into its native library (zlib,
+  # AWS-LC's libssl, perhaps libc++), so THIRD_PARTY_NOTICES.md must be
+  # audited again before the bound moves. relic_core is the server the
+  # engine runs under; the relic framework package is not a dependency.
+  relic_core: '>=2.0.1 <2.1.0'
+  relic_native: '>=2.0.1 <2.1.0'
+
+dev_dependencies:
+  daravel_test: ^1.30.0-rc.1
+  test: ^1.33.0

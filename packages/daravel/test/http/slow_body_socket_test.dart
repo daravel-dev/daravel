@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../http/support/engine.dart';
+
 /// A client that sends its headers and then trickles (or withholds) the
 /// body it declared holds a request slot. The handler's read of that body
 /// runs under the route timeout (`HTTP_REQUEST_TIMEOUT`), so the slot is
@@ -11,6 +13,13 @@ import 'package:test/test.dart';
 /// because the body was never read in full.
 void main() {
   test('a withheld body is cut off by the request timeout', () async {
+    if (dartIoOnly(
+          'relic_native reads a body up to 1 MiB before the request reaches the route',
+        )
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
