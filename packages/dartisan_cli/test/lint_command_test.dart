@@ -520,6 +520,10 @@ Future<void> store(Form form) => form.validate({'email': 'required'});
           locked,
         ]),
       );
+      if (!Platform.isWindows && _canWriteInto(locked)) {
+        markTestSkipped('this user can write into a read-only directory');
+        return;
+      }
       final (code, _) = await lint(['--fix']);
       expect(code, 1);
       expect(
@@ -639,4 +643,17 @@ final class _Capture implements Stdout {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+/// Whether this user can create a file in [dir] whatever its mode, as root
+/// can: a read-only directory fails no write there.
+bool _canWriteInto(String dir) {
+  final probe = File(p.join(dir, '.write_probe'));
+  try {
+    probe.writeAsStringSync('');
+    probe.deleteSync();
+    return true;
+  } on FileSystemException {
+    return false;
+  }
 }
