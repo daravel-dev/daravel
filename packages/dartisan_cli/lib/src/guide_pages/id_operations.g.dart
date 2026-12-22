@@ -436,6 +436,10 @@ bahwa request-nya gagal:
 | callback after-commit | callback berjalan sampai selesai: transaksinya sudah di-commit |
 | selain itu | terus berjalan sampai query, lock, atau dispatch berikutnya, yang melempar exception |
 
+Panggilan yang sudah dimulai oleh payment gateway atau driver antrean buatan
+Anda sendiri tidak diakhiri oleh pembatalan, jadi beri klien-nya timeout.
+Gateway milik `daravel_payments` memakai timeout klien `Http` (30 detik).
+
 Query dihentikan dengan cancel request PostgreSQL, atau dengan `KILL QUERY`
 lewat koneksi kedua di MySQL dan MariaDB, sehingga kedua server itu perlu
 ruang untuk satu koneksi tambahan saat itu. Di belakang load balancer, koneksi

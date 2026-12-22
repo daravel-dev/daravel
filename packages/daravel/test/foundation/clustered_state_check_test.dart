@@ -300,6 +300,90 @@ void main() {
       }
     });
 
+    test('a store of the application called `memory` counts by what it is '
+        'where `array` names it too', () async {
+      for (final (env, processes) in [
+        (const {'APP_CLUSTERED': 'true'}, null),
+        (const <String, String>{}, 2),
+      ]) {
+        for (final shared in [true, false]) {
+          final outcome = await _serve(
+            {
+              ...env,
+              ..._shared,
+              'CACHE_LIMITER': 'array',
+              'QUEUE_UNIQUE_LOCK_STORE': 'array',
+            },
+            processes: processes,
+            configure: (builder) => builder
+                .withCacheStore(
+                  'memory',
+                  (c) => shared
+                      ? DatabaseStore(c.make<DatabaseManager>())
+                      : MemoryStore(),
+                )
+                .withRouting(
+                  api: (r) =>
+                      r.post('/a', (_) => 'a').idempotent(store: 'array'),
+                ),
+          );
+          expect(
+            outcome.refused?.message,
+            shared
+                ? isNull
+                : contains(
+                    'between them: CACHE_LIMITER=array, '
+                    'QUEUE_UNIQUE_LOCK_STORE=array, idempotent(store: array).',
+                  ),
+            reason: '$env',
+          );
+        }
+      }
+    });
+
+    test('APP_PROCESSES warns about a store of the application called `file` '
+        'that each isolate keeps for itself', () async {
+      Future<List<String>> warnings(
+        CacheStore Function(Container c)? own, [
+        Map<String, String> env = const {},
+      ]) async {
+        final outcome = await _serve(
+          {
+            ..._shared,
+            'CACHE_STORE': 'file',
+            'QUEUE_UNIQUE_LOCK_STORE': 'file',
+            ...env,
+          },
+          processes: 2,
+          configure: (builder) =>
+              own == null ? builder : builder.withCacheStore('file', own),
+          warnedOf: 'APP_PROCESSES',
+        );
+        // It starts, as it did before the warning.
+        expect(outcome.refused, isNull);
+        return outcome.warnings;
+      }
+
+      expect(await warnings((_) => MemoryStore()), [
+        allOf(
+          startsWith('APP_PROCESSES=2'),
+          contains('CACHE_STORE=file, QUEUE_UNIQUE_LOCK_STORE=file'),
+        ),
+      ]);
+      expect(
+        await warnings((_) => MemoryStore(), {
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+        }),
+        isEmpty,
+      );
+      expect(await warnings(null), isEmpty);
+      expect(await warnings((_) => FileStore('${_base.path}/own')), isEmpty);
+      expect(
+        await warnings((c) => DatabaseStore(c.make<DatabaseManager>())),
+        isEmpty,
+      );
+    });
+
     test('refuses with several isolates too, before they start', () async {
       final outcome = await _serve({
         'APP_CLUSTERED': 'true',

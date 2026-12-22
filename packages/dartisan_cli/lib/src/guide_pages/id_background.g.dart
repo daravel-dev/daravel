@@ -359,10 +359,12 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   `CancellationToken.current`: `DB.transaction` yang masih dijalankannya
   di-rollback dengan `OperationCancelledException` alih-alih di-commit.
   Query, `Cache.lock`, request `Http`, atau dispatch berikutnya melempar
-  exception itu dan tidak melakukan apa pun. Query yang sedang berjalan
-  dihentikan di PostgreSQL, MySQL, dan MariaDB, dan koneksi request `Http`-nya
-  ditutup. `token.remaining` adalah sisa waktunya, untuk klien yang punya
-  timeout sendiri. `WithoutOverlapping` menahan lock-nya sampai
+  exception itu dan tidak melakukan apa pun. Hanya dispatch dari
+  `DB.transaction` yang sudah di-commit yang tetap masuk antrean, karena
+  perubahan yang menyertainya memang sudah tersimpan. Query yang sedang
+  berjalan dihentikan di PostgreSQL, MySQL, dan MariaDB, dan koneksi request
+  `Http`-nya ditutup. `token.remaining` adalah sisa waktunya, untuk klien
+  yang punya timeout sendiri. `WithoutOverlapping` menahan lock-nya sampai
   `expiresAfter`. Worker yang job-nya timeout lalu di-release berhenti dengan
   exit code 1, sehingga process manager menjalankan worker baru. Worker yang
   berakhir karena alasan lain (`--max-time`, sinyal stop) juga tidak menunggu

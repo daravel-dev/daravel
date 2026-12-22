@@ -399,6 +399,37 @@ void paginationTotalTests(DatabaseOpener open) {
       expect(await query.count('item_id'), 4);
     });
 
+    test('with HAVING may read a JSON path that the query does not '
+        'select', () async {
+      final schema = await freshSchema(db, ['total_metas']);
+      await schema.create('total_metas', (t) {
+        t.integer('id').primary();
+        t.integer('item_id');
+        t.json('meta');
+      });
+      await db.table('total_metas').insert([
+        for (final (i, views) in [3, 40, 5].indexed)
+          {'id': i + 1, 'item_id': i + 1, 'meta': '{"views": $views}'},
+      ]);
+      QueryBuilder kept() => db
+          .table('total_metas')
+          .groupBy(['total_metas.id'])
+          .havingRaw('total_metas.id > ?', [1]);
+      expect(await kept().count('meta->views'), 2);
+      expect(await kept().max('meta->views'), isIn([40, '5']));
+      expect(
+        await kept()
+            .join('total_items', 'total_items.id', '=', 'total_metas.item_id')
+            .count('total_metas.meta->views'),
+        2,
+      );
+      // PostgreSQL has no sum of a text, with or without HAVING.
+      if (dialect != SqlDialect.postgres) {
+        expect(await kept().sum('meta->views'), 45);
+        expect(await kept().select(['id', 'meta']).sum('meta->views'), 45);
+      }
+    });
+
     test('count() of a distinct query is its number of rows', () async {
       final query = items().select(['kind']).distinct();
       expect(await query.count(), 3);

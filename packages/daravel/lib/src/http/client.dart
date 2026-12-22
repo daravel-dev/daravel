@@ -395,14 +395,17 @@ final class HttpClientFactory {
     // One deadline for the whole request: each phase gets what is left, or
     // what the work this request belongs to has left.
     final elapsed = Stopwatch()..start();
+    var limitedByWork = false;
     Duration left() {
+      limitedByWork = false;
       token?.throwIfCancelled();
       final remaining = timeout - elapsed.elapsed;
       if (remaining <= Duration.zero) {
         throw TimeoutException('The request ran out of time.', timeout);
       }
       final work = token?.remaining;
-      return work != null && work < remaining ? work : remaining;
+      limitedByWork = work != null && work < remaining;
+      return limitedByWork ? work! : remaining;
     }
 
     io.HttpClientRequest? outgoing;
@@ -434,18 +437,21 @@ final class HttpClientFactory {
         // Streamed part by part: addStream waits for the socket, so a file
         // is never held in memory. Without every length, chunked.
         outgoing.contentLength = bodyLength ?? -1;
+        final time = left();
         await _unlessCancelled(
-          outgoing.addStream(multipart.body()).timeout(left()),
+          outgoing.addStream(multipart.body()).timeout(time),
           token,
         );
       } else if (request.body.isNotEmpty) {
+        left(); // As below: a large body goes out at once.
         final bytes = utf8.encode(request.body);
         outgoing
           ..contentLength = bytes.length
           ..add(bytes);
       }
+      final time = left(); // First: past it, nothing is sent.
       final incoming = await _unlessCancelled(
-        outgoing.close().timeout(left()),
+        outgoing.close().timeout(time),
         token,
       );
       final Duration rest;
@@ -516,6 +522,12 @@ final class HttpClientFactory {
       // more of the body is read into memory.
       outgoing?.abort();
       token?.throwIfCancelled(); // The time was that of the work.
+      if (limitedByWork) {
+        // Work that has ended meanwhile, and left this call running.
+        throw OperationCancelledException(
+          const PastDeadline('the time of the work that sent it was up'),
+        );
+      }
       throw ConnectionException(
         'Request to ${_shown(request.url)} timed out after '
         '${_duration(timeout)}.',
