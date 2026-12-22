@@ -1,0 +1,3 @@
+### Fixed
+
+- A long path no longer costs its length once for each route it is compared with, when many routes at one place name their parameters differently (`/tree/{a}/{rest*}`, `/tree/{b}/{rest*}`) and refuse it. The path is decoded, and the rest for a wildcard joined, once per lookup: with 1,000 such routes and a constraint on the first parameter, a lookup of a path of 16,000 characters held the isolate for 0.3 to 0.5 s, and a 404 makes several. It takes about 1 ms now. A constraint on the wildcard itself still reads the rest once for each route. Which route answers, and its parameters, stay the same.
