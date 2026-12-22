@@ -7,6 +7,8 @@ import 'package:dartisan_cli/src/client_runtime.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `boolean:strict` accepts only `true` and `false` on the server, so the
 /// generated client must not let `1`, `'1'` or `'true'` through its own
 /// pre-check, while plain `boolean` stays as lenient as the server's.
@@ -78,7 +80,7 @@ void main() {
       final start = source.indexOf('/// One server validation rule');
       expect(start, greaterThan(0));
       final dir = Directory.systemTemp.createTempSync('bool_strict');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirectory(dir));
       // The validation part sizes an `http.MultipartFile`: a stand-in.
       File(p.join(dir.path, 'http.dart'))
           .writeAsStringSync('class MultipartFile { int get length => 0; }\n');
@@ -155,7 +157,7 @@ void main() {
       final start = source.indexOf('/// One server validation rule');
       expect(start, greaterThan(0));
       final dir = Directory.systemTemp.createTempSync('unknown_kind');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirectory(dir));
       // The validation part sizes an `http.MultipartFile`: a stand-in.
       File(p.join(dir.path, 'http.dart'))
           .writeAsStringSync('class MultipartFile { int get length => 0; }\n');

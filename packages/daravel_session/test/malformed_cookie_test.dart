@@ -5,6 +5,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_session/daravel_session.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// A cookie whose encrypted payload has a field of the wrong type (a
 /// number for its `mac`), as one planted by another application on the
 /// parent domain may be, is ignored like any cookie that does not decrypt:
@@ -50,7 +52,7 @@ void main() {
   tearDown(() async {
     await engine.stop();
     await app.shutdown();
-    base.deleteSync(recursive: true);
+    await deleteTempDirectory(base);
   });
 
   Future<(int, String)> send(

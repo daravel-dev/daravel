@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 
 import '../database/support/test_databases.dart';
 import '../http/support/websocket_counts.dart';
+import '../support/temp_directory.dart';
 
 const appId = 'app1';
 const appKey = 'key1';
@@ -98,7 +99,7 @@ void scalingTests({
       await app.shutdown();
     }
     servers.clear();
-    dir.deleteSync(recursive: true);
+    await deleteTempDirectory(dir);
   });
 
   Future<_Client> connect(int index) => _Client.connect(

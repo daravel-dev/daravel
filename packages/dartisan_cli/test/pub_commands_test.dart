@@ -7,6 +7,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// Answers the questions `pub:add` asks.
 final class FakePrompter implements Prompter {
   FakePrompter({
@@ -195,7 +197,7 @@ dependency_overrides:
     });
 
     tearDown(() async {
-      await project.delete(recursive: true);
+      await deleteTempDirectory(project);
     });
 
     String read(String path) =>
@@ -493,7 +495,7 @@ dependency_overrides:
     () async {
       final repo = p.normalize(p.join(Directory.current.path, '..', '..'));
       final root = await Directory.systemTemp.createTemp('pub_add_e2e_');
-      addTearDown(() => root.delete(recursive: true));
+      addTearDown(() => deleteTempDirectory(root));
       final target = p.join(root.path, 'shop');
       expect(
         await GlobalDartisanRunner().execute(['new', target, '--path=$repo']),

@@ -5,6 +5,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// The diff `dartisan lint --fix --dry-run` prints (#360): Myers' shortest
 /// edit script, checked against random edits and a plain LCS.
 void main() {
@@ -81,7 +83,7 @@ void main() {
         ..createSync(recursive: true)
         ..writeAsStringSync('x\n');
     });
-    tearDown(() => root.deleteSync(recursive: true));
+    tearDown(() => deleteTempDirectory(root));
 
     /// One `--format=machine` error line for [file].
     String error(String file) {

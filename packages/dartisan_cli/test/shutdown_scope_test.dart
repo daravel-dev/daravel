@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// A generous bound for what is to happen at once.
 const Duration _bound = Duration(seconds: 10);
 
@@ -193,7 +195,7 @@ void main() {
       dir = Directory.systemTemp.createTempSync('shutdown_scope_');
       events = [];
     });
-    tearDown(() => dir.deleteSync(recursive: true));
+    tearDown(() => deleteTempDirectory(dir));
 
     Application app({
       String timeout = '10s',

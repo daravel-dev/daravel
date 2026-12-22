@@ -7,6 +7,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 const _pubspec = '''
 name: shop
 environment:
@@ -438,7 +440,7 @@ packages:
           .writeAsStringSync('// app');
     });
 
-    tearDown(() => project.deleteSync(recursive: true));
+    tearDown(() => deleteTempDirectory(project));
 
     test('--check changes nothing', () async {
       expect(await run(['upgrade', '--check']), 0);

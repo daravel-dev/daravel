@@ -5,6 +5,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `build --docker` writes the Dockerfile and `.dockerignore` only where
 /// they are new (or with `--force`), and `coordinator:stats` sends the
 /// application's `METRICS_TOKEN` on its own only to `APP_URL`'s host or a
@@ -17,7 +19,7 @@ void main() {
     File(p.join(root.path, 'pubspec.yaml')).writeAsStringSync('name: demo\n');
     Directory(p.join(root.path, 'bootstrap')).createSync();
   });
-  tearDown(() => root.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(root));
 
   Application project() => Application.configure(basePath: root.path)
       .withEnv({

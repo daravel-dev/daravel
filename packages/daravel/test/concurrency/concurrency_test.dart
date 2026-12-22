@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 String where() => Isolate.current.debugName ?? '';
 
 int boom() => throw const FormatException('boom');
@@ -51,7 +53,7 @@ void main() {
 
   test('tasks run on workers, at once', () async {
     final dir = Directory.systemTemp.createTempSync('daravel_conc').path;
-    addTearDown(() => Directory(dir).deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(Directory(dir)));
     // Each waits for the other, so run in turn they would both time out.
     final results = await Concurrency.run<String>([
       () => meet('$dir/a', '$dir/b'),
@@ -97,7 +99,7 @@ void main() {
     final file = File(
       '${Directory.systemTemp.createTempSync('daravel_conc').path}/x',
     );
-    addTearDown(() => file.parent.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(file.parent));
     final path = file.path;
     await expectLater(
       Concurrency.run<void>([
@@ -286,7 +288,7 @@ void main() {
   group('defer', () {
     test('outside a request it runs soon', () async {
       final dir = Directory.systemTemp.createTempSync('daravel_defer');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirectory(dir));
       final path = '${dir.path}/x';
       await Concurrency.defer([() => File(path).writeAsStringSync('ran')]);
       expect(File(path).existsSync(), isFalse, reason: 'not yet');
@@ -299,7 +301,7 @@ void main() {
 
     test('in a request it waits for the response', () async {
       final dir = Directory.systemTemp.createTempSync('daravel_defer');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirectory(dir));
       final path = '${dir.path}/x';
       final app = Application.configure(basePath: dir.path)
           .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -330,7 +332,7 @@ void main() {
 
   test('an application stops the workers', () async {
     final dir = Directory.systemTemp.createTempSync('daravel_conc');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(dir));
     final app = Application.configure(basePath: dir.path)
         .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)

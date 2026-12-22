@@ -7,6 +7,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// Reads its `--tag` only after [release] completes.
 final class TagCommand extends Command<int> {
   TagCommand(AppFactory _) {
@@ -49,7 +51,7 @@ void main() {
     File(p.join(root.path, 'pubspec.yaml')).writeAsStringSync('name: demo\n');
     Directory(p.join(root.path, 'bootstrap')).createSync();
   });
-  tearDown(() => root.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(root));
 
   Application createApp(
     String cacheStore, {

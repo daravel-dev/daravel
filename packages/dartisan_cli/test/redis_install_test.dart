@@ -5,6 +5,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 void main() {
   group('addRedisService', () {
     test('a new compose file with Valkey and its volume', () {
@@ -62,9 +64,7 @@ void main() {
           ..writeAsStringSync(files[path]!);
       }
     });
-    tearDown(() {
-      project.deleteSync(recursive: true);
-    });
+    tearDown(() => deleteTempDirectory(project));
 
     // The project is the cwd of the command's zone only: the process cwd
     // is shared with the other test files, which run at the same time.

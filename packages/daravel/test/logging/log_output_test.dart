@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 LogRecord record(DateTime time, String message) => LogRecord(
   time: time,
   level: LogLevel.info,
@@ -26,7 +28,7 @@ void main() {
   });
   tearDown(() async {
     if (dir.existsSync()) {
-      await dir.delete(recursive: true);
+      await deleteTempDirectory(dir);
     }
   });
 

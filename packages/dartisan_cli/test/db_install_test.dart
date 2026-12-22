@@ -6,6 +6,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// The `bootstrap/app.dart` of a new `api` project.
 Map<String, String> _newFiles() => newProjectFiles(
   package: 'shop',
@@ -205,7 +207,7 @@ dev_dependencies:
     });
 
     tearDown(() async {
-      await project.delete(recursive: true);
+      await deleteTempDirectory(project);
     });
 
     // The project is the cwd of the command's zone only: the process cwd

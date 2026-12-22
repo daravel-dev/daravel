@@ -9,6 +9,8 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// #447: a server of two processes (fixtures/swap_server.dart) swapped to
 /// new code with `SIGHUP` while clients keep sending requests through a
 /// proxy that balances over both banks of ports, checking `/up/ready` as
@@ -73,7 +75,7 @@ void main() {
           server.kill(ProcessSignal.sigkill);
           await server.exitCode.timeout(const Duration(seconds: 20));
         }
-        await directory.delete(recursive: true);
+        await deleteTempDirectory(directory);
       });
 
       Future<String> logged(String text, Duration within) async {

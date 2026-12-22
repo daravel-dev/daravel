@@ -7,6 +7,8 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// `sink` and `sinkToFile` (#475): a response body streamed to a disk or
 /// a file, never held whole in memory.
 void main() {
@@ -22,7 +24,7 @@ void main() {
   });
   tearDown(() async {
     await app.shutdown();
-    temp.deleteSync(recursive: true);
+    await deleteTempDirectory(temp);
   });
 
   /// The files left in [dir], by path, with `/` between the parts on every
