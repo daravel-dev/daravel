@@ -40,6 +40,7 @@ abstract interface class TaggedCacheStore implements CacheStore {
 final class TagSetCacheStore
     implements
         TaggedCacheStore,
+        ReplacingCacheStore,
         LockRefreshingCacheStore,
         StrictReadCacheStore {
   /// The values of [store] tagged with every one of [names].
@@ -144,6 +145,11 @@ final class TagSetCacheStore
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async =>
       store.add(await itemKey(key), value, ttl: ttl);
+
+  /// In one step where [store] can ([ReplacingCacheStore]).
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async =>
+      CacheRepository(store).replace(await itemKey(key), value, ttl: ttl);
 
   @override
   Future<int> increment(String key, [int by = 1]) async =>
