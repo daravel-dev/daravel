@@ -445,8 +445,8 @@ query itu selesai.
 
 Handler yang menjawab tepat waktu bisa meninggalkan pekerjaan yang tidak
 ditunggunya. Yang dimulai pekerjaan itu setelah jawaban tidak lagi dibatasi
-waktu request, tetapi query yang sudah berjalan tetap memakai sisa waktu
-request-nya. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
+waktu request, tetapi query atau request `Http` yang sudah berjalan tetap
+memakai sisa waktu request-nya. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
 `CancellationToken.uncancellable`.
 
 Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu
