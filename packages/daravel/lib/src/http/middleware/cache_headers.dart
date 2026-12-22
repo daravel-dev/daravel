@@ -247,8 +247,9 @@ final class CompressResponseMiddleware implements Middleware {
 
   static const Duration _defaultOffloadWait = Duration(seconds: 2);
 
-  /// `HTTP_COMPRESS_OFFLOAD_WAIT` of [env], 2 s when unset. The application reads it at boot too, so that a value that is
-  /// no duration stops the boot and not the first large response.
+  /// `HTTP_COMPRESS_OFFLOAD_WAIT` of [env], 2 s when unset. The application
+  /// reads it at boot too, so that a value that is no duration stops the
+  /// boot and not the first large response.
   @internal
   static Duration offloadWaitFromEnv(Env env) =>
       env.duration('HTTP_COMPRESS_OFFLOAD_WAIT', _defaultOffloadWait);
