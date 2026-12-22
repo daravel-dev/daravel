@@ -71,7 +71,8 @@ final class Session implements SessionStore {
   bool _lost = false;
   bool _gone = false;
 
-  /// The `login_*` keys (Laravel's `SessionGuard::getName`) [start] read.
+  /// The `login_<guard>_<sha1>` keys (Laravel's `SessionGuard::getName`)
+  /// [start] read.
   Set<String> _users = const {};
 
   /// Those a login of this request put.
@@ -176,7 +177,9 @@ final class Session implements SessionStore {
     _started = true;
   }
 
-  static bool _isLogin(String key) => key.startsWith('login_');
+  static bool _isLogin(String key) => _login.hasMatch(key);
+
+  static final RegExp _login = RegExp(r'^login_.+_[0-9a-f]{40}$');
 
   /// Ages the flash data and writes the attributes back. A read-only
   /// session ([isReadOnly]) is not saved, and neither is one that ended while
