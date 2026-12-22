@@ -365,7 +365,12 @@ void permissionTests({String? databaseUrl}) {
           .rollbackAfter(() async {
             final user = await User.definition.query().create({'name': 'Ann'});
             await Role.findOrCreate('editor');
+            Future<Object?> version() =>
+                Cache.store().get('daravel_permission:version');
+            final before = await version();
             await DB.transaction(() => user.assignRole(['editor']));
+            // The other servers hear of the change by this.
+            expect(await version(), isNot(before));
             expect(await user.hasRole('editor'), isTrue);
           })
           .timeout(const Duration(seconds: 10));
