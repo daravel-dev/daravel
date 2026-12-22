@@ -101,6 +101,29 @@ void main() {
     expect(running, 0);
   });
 
+  test('a close with a code that is refused keeps the pings', () async {
+    final interval = Completer<Duration?>();
+    await withServer(
+      (app) => app.withRouting(
+        web: (router) => router.ws('/reserved', (socket, _) async {
+          socket.pingInterval = ping;
+          await socket.first;
+          await expectLater(
+            socket.close(1012, 'restart'),
+            throwsA(isA<WebSocketException>()),
+          );
+          interval.complete(socket.pingInterval);
+        }),
+      ),
+      (port) async {
+        final client = await WebSocket.connect('ws://127.0.0.1:$port/reserved');
+        client.add('hello');
+        expect(await interval.future, ping);
+        await client.close();
+      },
+    );
+  });
+
   test('a Pusher client refused because the channel state fails', () async {
     final running = await pingTimersAfter(
       () => withServer((app) => app.withBroadcasting(), (port) async {
