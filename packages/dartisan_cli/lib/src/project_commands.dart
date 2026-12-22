@@ -14,7 +14,7 @@ import 'address_in_use.dart';
 import 'bundle_include.dart';
 import 'live_report.dart';
 import 'names_sync.dart';
-import 'pinned_socket.dart';
+import 'pinned_connection.dart';
 import 'region_format.dart';
 import 'runner_environment.dart' show mcpBuildLockVariable;
 
@@ -794,7 +794,7 @@ final class DoctorCommand extends DaravelCommand {
       ..findProxy = (_) => 'DIRECT';
     if (pinned case final addresses?) {
       client.connectionFactory = (uri, _, _) =>
-          _pinnedConnection(uri, addresses);
+          pinnedConnection(uri, addresses, timeout: _connectTimeout);
     }
     var failed = 0;
     var incomplete = false;
@@ -912,94 +912,6 @@ final class DoctorCommand extends DaravelCommand {
   }
 
   static const _connectTimeout = Duration(seconds: 5);
-
-  /// A connection to [uri]'s port at the first of [addresses] that takes
-  /// it, with TLS over it for https (the certificate checked against
-  /// [uri]'s host): `localhost` is not looked up again, so the token goes
-  /// only to an address that was checked.
-  static Future<ConnectionTask<Socket>> _pinnedConnection(
-    Uri uri,
-    List<InternetAddress> addresses,
-  ) async {
-    var cancelled = false;
-    void Function()? cancelTcp;
-    RawSocket? handshaking;
-
-    void cancel() {
-      if (cancelled) {
-        return;
-      }
-      cancelled = true;
-      cancelTcp?.call();
-      handshaking?.close().ignore();
-    }
-
-    Future<T> connect<T>(
-      Future<ConnectionTask<T>> Function(InternetAddress, int) open,
-    ) async {
-      SocketException? failure;
-      for (final address in addresses) {
-        if (cancelled) {
-          break;
-        }
-        try {
-          final task = await open(address, uri.port);
-          cancelTcp = task.cancel;
-          if (cancelled) {
-            task.cancel();
-          }
-          return await task.socket;
-        } on SocketException catch (error) {
-          failure = error;
-        } finally {
-          cancelTcp = null;
-        }
-      }
-      throw failure ?? const SocketException('Connection cancelled');
-    }
-
-    Future<Socket> start() async {
-      if (!uri.isScheme('https')) {
-        final socket = await connect(Socket.startConnect);
-        if (cancelled) {
-          socket.destroy();
-          throw const SocketException('Connection cancelled');
-        }
-        return socket;
-      }
-
-      // SecureSocket.secure detaches the transport. Keep the raw socket
-      // reachable until TLS finishes so cancellation can close it.
-      final raw = await connect(RawSocket.startConnect);
-      handshaking = raw;
-      try {
-        if (cancelled) {
-          throw const SocketException('Connection cancelled');
-        }
-        final secure = await RawSecureSocket.secure(raw, host: uri.host);
-        if (cancelled) {
-          secure.close().ignore();
-          throw const SocketException('Connection cancelled');
-        }
-        return PinnedSecureSocket(secure);
-      } on Object {
-        raw.close().ignore();
-        rethrow;
-      } finally {
-        handshaking = null;
-      }
-    }
-
-    // One deadline covers all TCP attempts and the TLS handshake.
-    final socket = start().timeout(
-      _connectTimeout,
-      onTimeout: () {
-        cancel();
-        throw TimeoutException('Connection timed out', _connectTimeout);
-      },
-    );
-    return ConnectionTask.fromSocket(socket, cancel);
-  }
 
   /// What went wrong asking a server, without the exception's text.
   static String _askFailure(Object error) => switch (error) {

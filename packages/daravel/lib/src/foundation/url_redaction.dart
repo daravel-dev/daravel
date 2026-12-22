@@ -29,7 +29,10 @@
 /// (`mailto:***@b`) is accepted; less is not.
 ///
 /// With [loneUserIsPassword], user info without a `:` is masked whole,
-/// for schemes such as `redis://secret@host` where it is the password.
+/// for schemes such as `redis://secret@host` where it is the password. When
+/// another `@` follows the host's port (`redis://secret@h:6379|to=a@b`), the
+/// `:` separates a port or a password, and both readings are masked
+/// (`redis://***@h:***@b`).
 ///
 /// Known limits:
 /// - A password that starts with digits and holds a `?`, a `#` or a second
@@ -63,11 +66,14 @@ String redactUrlPassword(String url, {bool loneUserIsPassword = false}) {
   final start = separator > 0 && _isScheme(url, separator)
       ? separator + 3
       : (url.startsWith('//') ? 2 : 0);
-  return _maskPasswords(
+  return _replaceSpans(
     url,
-    start,
-    const [],
-    loneUser: loneUserIsPassword ? .password : .keep,
+    _urlSpans(
+      url,
+      start,
+      const [],
+      loneUser: loneUserIsPassword ? .password : .keep,
+    ),
   );
 }
 
@@ -94,9 +100,15 @@ int _userInfoEnd(String url, int at, int limit) {
   return last;
 }
 
-// Free-form text masks lone users only in the authority. A known
-// password-only DSN also admits an unescaped delimiter before the @.
-enum _LoneUser { keep, authority, password }
+/// A part of a text to replace: where it starts, where it ends, and what is
+/// shown instead.
+typedef _Span = (int, int, String);
+
+/// What becomes of user info without a `:`. Free-form text masks it in the
+/// [authority] only, and [nested] in a query it may end where the next pair
+/// begins ([_nestedUserEnd]). A known password-only DSN ([password]) also
+/// admits an unescaped delimiter before the `@`.
+enum _LoneUser { keep, authority, nested, password }
 
 /// The spans of [url] that [redactUrlPassword] masks for the URL whose
 /// authority starts at [start] and which ends at [limit] (where the next
@@ -109,7 +121,7 @@ void _passwordSpans(
   String url,
   int start,
   int limit,
-  List<(int, int)> spans, {
+  List<_Span> spans, {
   required _LoneUser loneUser,
 }) {
   // The authority runs to the first `/`, `?` or `#` (RFC 3986 §3.2).
@@ -117,10 +129,16 @@ void _passwordSpans(
   while (end < limit && !_endsAuthority(url.codeUnitAt(end))) {
     end++;
   }
-  final user = _userInfoSpan(url, start, end, limit, loneUser: loneUser);
+  final lone = _loneUserSpan(url, start, end, limit, loneUser);
+  if (lone != null) {
+    spans.add((lone.$1, lone.$2, '***'));
+  }
+  final user = _userInfoSpan(url, start, end, limit) ?? lone;
   var path = end;
   if (user != null) {
-    spans.add(user);
+    if (user != lone) {
+      spans.add((user.$1, user.$2, '***'));
+    }
     // The host after the user info a row admits, then the path.
     path = user.$2;
     while (path < limit && !_endsAuthority(url.codeUnitAt(path))) {
@@ -129,27 +147,18 @@ void _passwordSpans(
   }
   final segment = _pathSegmentSpan(url, path, limit);
   if (segment != null) {
-    spans.add(segment);
+    spans.add((segment.$1, segment.$2, '***'));
   }
 }
 
 /// The user info span rows 1 to 4 of [redactUrlPassword]'s table admit in
 /// the URL whose authority is `url[start, end)`, or null.
-(int, int)? _userInfoSpan(
-  String url,
-  int start,
-  int end,
-  int limit, {
-  required _LoneUser loneUser,
-}) {
+(int, int)? _userInfoSpan(String url, int start, int end, int limit) {
   // Row 1: user info in the authority, up to its last `@`.
   final at = _lastIn(url, 0x40, start, end);
   if (at >= 0) {
     final colon = _firstIn(url, 0x3a, start, at);
-    if (colon >= 0) {
-      return (colon + 1, at);
-    }
-    return loneUser != _LoneUser.keep && at > start ? (start, at) : null;
+    return colon >= 0 ? (colon + 1, at) : null;
   }
   final colon = _authorityColon(url, start, end);
   if (colon >= 0) {
@@ -178,16 +187,116 @@ void _passwordSpans(
     // Row 4: a port otherwise.
     return null;
   }
-  if (start < end && url.codeUnitAt(start) == 0x5b) {
-    // An IPv6 literal, matched or not, is a host, never a lone user.
-    return null;
-  }
-  if (loneUser == _LoneUser.password) {
-    final first = _firstIn(url, 0x40, end, limit);
-    return first < 0 ? null : (start, _userInfoEnd(url, first, limit));
-  }
   return null;
 }
+
+/// The user info without a `:` of the URL whose authority is
+/// `url[start, end)`, or null: it is masked whole unless [loneUser] keeps
+/// it.
+///
+/// It ends at the last `@` before the first `:`. When another `@` follows
+/// that `:`, both readings are masked: `redis://secret@cache:6379|to=a@b`
+/// is a lone user and a port, or a user `secret@cache` and its password.
+(int, int)? _loneUserSpan(
+  String url,
+  int start,
+  int end,
+  int limit,
+  _LoneUser loneUser,
+) {
+  if (loneUser == _LoneUser.keep) {
+    return null;
+  }
+  final last = _lastIn(url, 0x40, start, end);
+  if (last >= 0) {
+    final colon = _firstIn(url, 0x3a, start, last);
+    final at = colon >= 0
+        ? _lastIn(url, 0x40, start, colon)
+        : loneUser == _LoneUser.nested
+        ? _nestedUserEnd(url, start, last, end)
+        : last;
+    return at > start ? (start, at) : null;
+  }
+  if (loneUser != _LoneUser.password ||
+      _authorityColon(url, start, end) >= 0 ||
+      // An IPv6 literal, matched or not, is a host, never a lone user.
+      (start < end && url.codeUnitAt(start) == 0x5b)) {
+    return null;
+  }
+  final first = _firstIn(url, 0x40, end, limit);
+  return first < 0 ? null : (start, _userInfoEnd(url, first, limit));
+}
+
+/// The `@` that ends a lone user in the authority `url[start, end)` of a
+/// URL nested in a query, or -1. [last] is the authority's last `@`, with no
+/// `:` before it.
+///
+/// It is [last], unless an `&` or `;` before it begins the next pair of the
+/// query (`https://b&email=a@b.com`): then only what stands before that
+/// pair is user info. `name=value@host` reads both ways, and is a pair only
+/// after a web URL, and only when neither a port nor a path follows the
+/// host ([_portOrPathFollows]): a DSN (`redis://pa&x=secret@cache`) or `…@cache:6379` is user info.
+int _nestedUserEnd(String url, int start, int last, int end) {
+  if (!_isWebScheme(url, start) || _portOrPathFollows(url, last + 1, end)) {
+    return last;
+  }
+  // The `&` or `;` read last, whether an `=` followed it, and whether more
+  // than another `=` (the padding of Base64) followed that.
+  var separator = -1;
+  var equals = false;
+  for (var i = start; i < last; i++) {
+    final c = url.codeUnitAt(i);
+    if (c == 0x26 || c == 0x3b) {
+      separator = i;
+      equals = false;
+    } else if (separator >= 0) {
+      final encoded = _isEncodedEquals(url, i);
+      if (c == 0x3d || encoded) {
+        equals = true;
+        i += encoded ? 2 : 0;
+      } else if (equals && c != 0x40) {
+        return _lastIn(url, 0x40, start, separator);
+      }
+    }
+  }
+  return last;
+}
+
+/// Whether the scheme before the authority at [start] is of the web, whose
+/// URLs are what a redirect parameter holds. It is read whole, as
+/// [_urlStarts] does: `git+https` is another scheme.
+bool _isWebScheme(String url, int start) {
+  final from = _schemeStart(url, start - 3);
+  return const {
+    'http',
+    'https',
+    'ws',
+    'wss',
+  }.contains(url.substring(from, start - 3).toLowerCase());
+}
+
+/// Whether the host at [from] is followed by `:` and a digit, or by the `/`
+/// of a path, which ends the authority at [end]; or is an IPv6 literal,
+/// which no e-mail address in a pair has.
+bool _portOrPathFollows(String url, int from, int end) {
+  if (from < end && url.codeUnitAt(from) == 0x5b) {
+    return true;
+  }
+  for (var i = from; i < end; i++) {
+    final c = url.codeUnitAt(i);
+    if (_isParameterCharacter(c)) {
+      return false;
+    }
+    if (c == 0x3a) {
+      return i + 1 < end && _isPort(url, i + 1, i + 2);
+    }
+  }
+  return end < url.length && url.codeUnitAt(end) == 0x2f;
+}
+
+/// Whether `%3D`, an encoded `=`, is at [i].
+bool _isEncodedEquals(String url, int i) =>
+    url.startsWith('%3D', i) || url.startsWith('%3d', i);
 
 /// Row 5 of [redactUrlPassword]'s table: the first `@` of the path from [from]
 /// (before any `?` or `#`) whose segment holds a `:` and no `&`, `=` or
@@ -342,6 +451,11 @@ const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 ///   holding `://` has its own user info masked. A sensitive value runs on
 ///   to the next `&` or `#`, as `Uri.queryParameters` reads it, so
 ///   `?token=abc;s` and `?token=abc?s` are masked whole.
+/// - An `&` or `;` in the user info of a nested URL may be part of a password
+///   or begin the next pair (`?next=https://b:443&password=u@secret`). What
+///   either reading takes for a secret is masked: here `https://b:***`, the
+///   name `password` with it. So `?next=https://b:443&email=a@b.com`, a port
+///   without a path and then an `@`, is masked up to that `@`.
 /// - A name is sensitive when it contains one of [names]
 ///   ([isSensitiveKeyName]) or is one of `sig`, `key`, `code`, `auth`,
 ///   `pass` whole; so does a bracketed name's base or the name in any of
@@ -361,7 +475,7 @@ const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 ///   so a name needing different counts (`to%Zke%n`) is not recognised.
 ///   The limits of [redactUrlPassword] apply to the user info and path.
 ///
-/// One pass over the text; like [redactUrlPassword], it needs no valid
+/// Time linear in the text; like [redactUrlPassword], it needs no valid
 /// URL and throws on none.
 String redactUrl(
   String url, {
@@ -372,13 +486,31 @@ String redactUrl(
   final start = separator > 0 && _isScheme(url, separator)
       ? separator + 3
       : (url.startsWith('//') ? 2 : 0);
-  final masked = _maskPasswords(
+  final passwords = _urlSpans(
     url,
     start,
     _urlStarts(url),
     loneUser: loneUserIsPassword ? .password : .keep,
   );
-  return _maskPairs(masked, names);
+  return _replaceSpans(url, [
+    ...passwords,
+    ..._pairSpans(url, 0, names),
+    if (_holdSeparator(url, passwords))
+      ..._pairSpans(url, 0, names, passwords: passwords),
+  ]);
+}
+
+/// Where the scheme that ends at [separator] starts: the first letter among
+/// the scheme characters before it, or [separator] when there is none.
+int _schemeStart(String text, int separator) {
+  var start = separator;
+  while (start > 0 && _isSchemeCharacter(text.codeUnitAt(start - 1))) {
+    start--;
+  }
+  while (start < separator && !_isLetter(text.codeUnitAt(start))) {
+    start++;
+  }
+  return start;
 }
 
 /// Each `scheme://` in [text]: where its scheme starts (the scheme
@@ -388,15 +520,7 @@ List<(int, int)> _urlStarts(String text) {
   final starts = <(int, int)>[];
   var separator = text.indexOf('://');
   while (separator >= 0) {
-    var schemeStart = separator;
-    while (schemeStart > 0 &&
-        _isSchemeCharacter(text.codeUnitAt(schemeStart - 1))) {
-      schemeStart--;
-    }
-    while (schemeStart < separator &&
-        !_isLetter(text.codeUnitAt(schemeStart))) {
-      schemeStart++;
-    }
+    final schemeStart = _schemeStart(text, separator);
     if (schemeStart < separator) {
       starts.add((schemeStart, separator + 3));
     }
@@ -405,14 +529,15 @@ List<(int, int)> _urlStarts(String text) {
   return starts;
 }
 
-/// [text] with the password masked of the URL whose authority starts at
-/// [start] and of every URL in [starts] after it, each read up to the
-/// next one. A `scheme://` that starts exactly where a URL's authority
+/// The spans of [text] that hold the password of the URL whose authority
+/// starts at [start] and of every URL in [starts] after it, each read up to
+/// the next one. A `scheme://` that starts exactly where a URL's authority
 /// starts (`redis://se://PASS@h`) is that URL's user info, not a URL of
 /// its own: the URL is read on past it. [_LoneUser.password] applies to
 /// the URL at [start] only. [_LoneUser.authority] applies to every URL of
-/// free-form text before its first `?` or `#`. One pass over [text].
-String _maskPasswords(
+/// free-form text, as [_LoneUser.nested] after its first `?` or `#` that is
+/// in no password (`pgsql://u:p?q@h`). Time linear in [text].
+List<_Span> _urlSpans(
   String text,
   int start,
   List<(int, int)> starts, {
@@ -420,16 +545,6 @@ String _maskPasswords(
 }) {
   // The URLs: where each authority starts; each is read up to the scheme
   // of the next one that does not start at its own authority.
-  var query = -1;
-  if (loneUser == .authority) {
-    for (var i = start; i < text.length; i++) {
-      final c = text.codeUnitAt(i);
-      if (c == 0x3f || c == 0x23) {
-        query = i;
-        break;
-      }
-    }
-  }
   final authorities = <int>[start];
   final limits = <int>[];
   for (final (schemeStart, authority) in starts) {
@@ -443,8 +558,10 @@ String _maskPasswords(
     authorities.add(authority);
   }
   limits.add(text.length);
-  final spans = <(int, int)>[];
+  final spans = <_Span>[];
+  var inQuery = false;
   for (var i = 0; i < authorities.length; i++) {
+    final own = spans.length;
     _passwordSpans(
       text,
       authorities[i],
@@ -452,14 +569,27 @@ String _maskPasswords(
       spans,
       loneUser: switch (loneUser) {
         .password when i > 0 => .keep,
-        // A URL nested in a query or fragment keeps a lone user: there an
-        // `&` or `;` may end its user info or begin the next pair, and
-        // reading it either way has shown secrets (#997).
-        .authority when query >= 0 && authorities[i] > query => .keep,
+        .authority when inQuery => .nested,
         _ => loneUser,
       },
     );
+    if (loneUser == .authority && !inQuery) {
+      // What this URL has outside its passwords, whose spans are in order.
+      var from = authorities[i];
+      for (final (start, end, _) in spans.skip(own)) {
+        inQuery = inQuery || _queryStart(text, from, start) >= 0;
+        from = end;
+      }
+      inQuery = inQuery || _queryStart(text, from, limits[i]) >= 0;
+    }
   }
+  return spans;
+}
+
+/// [text] with each of [spans] replaced. Spans that overlap or touch are
+/// one, shown as `***` unless they agree on another text: the name of
+/// `token=***` may be part of a password in the other reading.
+String _replaceSpans(String text, List<_Span> spans) {
   if (spans.isEmpty) {
     return text;
   }
@@ -468,68 +598,121 @@ String _maskPasswords(
   var copied = 0;
   var i = 0;
   while (i < spans.length) {
-    final from = spans[i].$1;
-    var to = spans[i].$2;
+    var (from, to, shown) = spans[i];
     for (i++; i < spans.length && spans[i].$1 <= to; i++) {
       if (spans[i].$2 > to) {
         to = spans[i].$2;
       }
+      if (spans[i].$3 != shown) {
+        shown = '***';
+      }
     }
     out
       ..write(text.substring(copied, from))
-      ..write('***');
+      ..write(shown);
     copied = to;
   }
   out.write(text.substring(copied));
   return out.toString();
 }
 
-/// [masked] with the value of every sensitive pair after its first `?` or
-/// `#` replaced by `***` ([redactUrl]).
-String _maskPairs(String masked, List<String> names) {
-  var first = -1;
-  for (var i = 0; i < masked.length; i++) {
-    final c = masked.codeUnitAt(i);
+/// Where the first `?` or `#` of `text[from, to)` is, or -1.
+int _queryStart(String text, int from, int to) {
+  for (var i = from; i < to; i++) {
+    final c = text.codeUnitAt(i);
     if (c == 0x3f || c == 0x23) {
-      first = i;
-      break;
+      return i;
     }
   }
-  if (first < 0) {
-    return masked;
+  return -1;
+}
+
+/// Whether one of [passwords] holds a separator of pairs. Without one, both
+/// readings of [_pairSpans] are the same.
+bool _holdSeparator(String text, List<_Span> passwords) {
+  for (final (from, to, _) in passwords) {
+    for (var i = from; i < to; i++) {
+      final c = text.codeUnitAt(i);
+      if (c == 0x26 || c == 0x3b || c == 0x3f || c == 0x23) {
+        return true;
+      }
+    }
   }
-  final out = StringBuffer(masked.substring(0, first + 1));
-  var pairStart = first + 1;
-  for (var i = first + 1; i <= masked.length; i++) {
-    final c = i < masked.length ? masked.codeUnitAt(i) : -1;
-    if (c == -1 || c == 0x3f || c == 0x26 || c == 0x3b || c == 0x23) {
-      final (pair, sensitive) = _maskPair(
-        masked.substring(pairStart, i),
-        names,
-      );
-      out.write(pair);
-      if (sensitive) {
-        // A sensitive value runs on to the next `&` or `#`, as
-        // `Uri.queryParameters` reads it: a `;` or `?` is part of it.
-        while (i < masked.length &&
-            masked.codeUnitAt(i) != 0x26 &&
-            masked.codeUnitAt(i) != 0x23) {
+  return false;
+}
+
+/// The value of every sensitive pair after the first `?` or `#` of [text]
+/// from [from], and the passwords of the URLs in the other values
+/// ([redactUrl]).
+///
+/// The pairs are read twice, and what either reading takes for a secret is
+/// masked. In `?next=https://b:443&password=user@secret` the `&` may be part
+/// of a password (`443&password=user`) or begin the next pair, whose value
+/// is `user@secret`: that is found in the text as it was written. In
+/// `?dsn=redis://u:pa&ss@h/0` the value goes on after the password: that is
+/// found with [passwords], the spans of [_urlSpans], in which nothing
+/// separates pairs.
+List<_Span> _pairSpans(
+  String text,
+  int from,
+  List<String> names, {
+  List<_Span> passwords = const [],
+}) {
+  final spans = <_Span>[];
+  final password = passwords.iterator;
+  var more = password.moveNext();
+  // Whether [i], which only grows, is a separator outside the passwords.
+  bool separates(int i, {required bool inValue}) {
+    final c = text.codeUnitAt(i);
+    // A sensitive value runs on to the next `&` or `#`, as
+    // `Uri.queryParameters` reads it: a `;` or `?` is part of it.
+    if (c != 0x26 && c != 0x23 && (inValue || (c != 0x3f && c != 0x3b))) {
+      return false;
+    }
+    while (more && password.current.$2 <= i) {
+      more = password.moveNext();
+    }
+    return !more || i < password.current.$1;
+  }
+
+  var pairStart = -1;
+  for (var i = from; i <= text.length; i++) {
+    if (i < text.length && !separates(i, inValue: false)) {
+      continue;
+    }
+    if (pairStart >= 0) {
+      final pair = text.substring(pairStart, i);
+      final sensitive = _sensitivePair(pair, names);
+      if (sensitive != null) {
+        while (i < text.length && !separates(i, inValue: true)) {
           i++;
         }
+        final (offset, shown) = sensitive;
+        spans.add((pairStart + offset, i, shown));
+      } else if (pair.contains('://')) {
+        final offset = pairStart + pair.indexOf('=') + 1;
+        for (final (start, end, shown) in _valueSpans(
+          text.substring(offset, i),
+        )) {
+          spans.add((offset + start, offset + end, shown));
+        }
       }
-      if (i < masked.length) {
-        out.writeCharCode(masked.codeUnitAt(i));
-      }
-      pairStart = i + 1;
+    } else if (i < text.length &&
+        (text.codeUnitAt(i) == 0x26 || text.codeUnitAt(i) == 0x3b)) {
+      continue; // the pairs begin at the first `?` or `#`
     }
+    pairStart = i + 1;
   }
-  return out.toString();
+  return spans;
 }
 
 /// Masks every URL in free-form [text] as [redactUrl] does, also masking
 /// user info without a colon. It may be a password (`redis://secret@host`).
-/// A URL nested in a query or fragment keeps such user info, as
-/// [redactUrl] does: there an `&` or `;` may end it or begin the next pair.
+/// That holds for a URL nested in a query or fragment too, where an `&` or
+/// `;` may be part of it or begin the next pair: `redis://pa&x=secret@host`
+/// is masked, and so is `https://…@host` with a port or a path after the
+/// host. Without either, `https://b&x=a@host` is a web URL and a pair
+/// (`&email=a@b.com`), and stays.
 ///
 /// The text is cut into tokens at whitespace, `"`, braces and angle
 /// brackets. `'`, `(` and `)` are valid raw in user info and query values
@@ -541,7 +724,7 @@ String _maskPairs(String masked, List<String> names) {
 /// URL, which ends where the next `scheme://` starts. Then the pairs of the
 /// token after its first `?` or `#` are masked as in [redactUrl]. Text
 /// before the first URL stays, and so does every URL without credentials.
-/// One pass per token.
+/// Time linear in the text.
 /// Percent-encoded nested URLs, matrix parameters before a query, and text
 /// without a scheme remain outside the redactor's contract.
 String redactUrlInText(String text, {List<String> names = sensitiveKeyNames}) {
@@ -568,14 +751,18 @@ String _redactTextToken(String token, List<String> names) {
   }
   // Text before the first URL stays; every span lies after it.
   final first = starts.first.$1;
-  final masked = _maskPasswords(
+  final passwords = _urlSpans(
     token,
     starts.first.$2,
     starts,
     loneUser: .authority,
   );
-  return '${token.substring(0, first)}'
-      '${_maskPairs(masked.substring(first), names)}';
+  return _replaceSpans(token, [
+    ...passwords,
+    ..._pairSpans(token, first, names),
+    if (_holdSeparator(token, passwords))
+      ..._pairSpans(token, first, names, passwords: passwords),
+  ]);
 }
 
 bool _isLetter(int c) => (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7a;
@@ -596,33 +783,24 @@ bool _isSchemeCharacter(int c) {
 bool _isTextBoundary(int c) =>
     c <= 0x20 || c == 0x22 || c == 0x7b || c == 0x7d || c == 0x3c || c == 0x3e;
 
-/// [pair] with its value masked when its name is sensitive, and whether
-/// it was.
-(String, bool) _maskPair(String pair, List<String> names) {
+/// Where the value of [pair] starts and what is shown instead when its name
+/// is sensitive, or null. An `=` that shows only once decoded
+/// (`token%3Dvalue`) gives the whole pair, shown as `token=***`, also when
+/// the value holds a raw one (`token%3Dvalue==`).
+(int, String)? _sensitivePair(String pair, List<String> names) {
   final equals = pair.indexOf('=');
-  if (equals < 0) {
-    // `token%3Dvalue`: the `=` only shows once decoded.
-    for (final skip in _brokenSkips(pair)) {
-      final decoded = _decodedName(pair, skip);
-      final inner = decoded.indexOf('=');
-      if (inner > 0 &&
-          _isSensitiveUrlName(decoded.substring(0, inner), names)) {
-        return ('${decoded.substring(0, inner)}=***', true);
-      }
-    }
-    return (pair, false);
-  }
-  final raw = pair.substring(0, equals);
+  final raw = equals < 0 ? pair : pair.substring(0, equals);
   for (final skip in _brokenSkips(raw)) {
-    if (_isSensitiveUrlName(_decodedName(raw, skip), names)) {
-      return ('$raw=***', true);
+    final decoded = _decodedName(raw, skip);
+    final inner = decoded.indexOf('=');
+    if (inner > 0 && _isSensitiveUrlName(decoded.substring(0, inner), names)) {
+      return (0, '${decoded.substring(0, inner)}=***');
+    }
+    if (equals >= 0 && _isSensitiveUrlName(decoded, names)) {
+      return (equals + 1, '***');
     }
   }
-  final value = pair.substring(equals + 1);
-  return (
-    value.contains('://') ? '$raw=${_maskAllPasswords(value)}' : pair,
-    false,
-  );
+  return null;
 }
 
 /// Whether [name] is sensitive: whole, by its base (the text before its
@@ -723,12 +901,12 @@ bool _isNameCharacter(int c) =>
 bool _isHex(int c) =>
     (c >= 0x30 && c <= 0x39) || ((c | 0x20) >= 0x61 && (c | 0x20) <= 0x66);
 
-/// [value] with the password of every URL in it masked, each read up to
-/// the next ([_maskPasswords]): a pair value may hold several URLs.
-String _maskAllPasswords(String value) {
+/// The spans of the password of every URL in [value], each read up to the
+/// next ([_urlSpans]): a pair value may hold several URLs.
+List<_Span> _valueSpans(String value) {
   final separator = value.indexOf('://');
   final start = separator > 0 && _isScheme(value, separator)
       ? separator + 3
       : (value.startsWith('//') ? 2 : 0);
-  return _maskPasswords(value, start, _urlStarts(value));
+  return _urlSpans(value, start, _urlStarts(value));
 }

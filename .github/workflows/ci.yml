@@ -130,7 +130,9 @@ jobs:
           dart run tool/tracked_files_selftest.dart
           dart run tool/tracked_files_check.dart
 
-      # `## Unreleased` stays on main; a new export needs an upgrade note.
+      # `## Unreleased` stays on main; a new export needs an upgrade note,
+      # and so does a name in api/*.txt that is new since the last release,
+      # whose tag this checkout does not have (--fetch-release).
       # On a pull request, HEAD is GitHub's merge commit and HEAD^1 the base;
       # in a merge queue, HEAD is the group's commit and HEAD^1 its base.
       - name: Changelog
@@ -138,10 +140,10 @@ jobs:
         run: |
           dart run tool/changelog_selftest.dart
           case "${{ github.event_name }}" in pull_request|merge_group)
-            dart run tool/changelog_check.dart --base=HEAD^1
+            dart run tool/changelog_check.dart --base=HEAD^1 --fetch-release
             ;;
           *)
-            dart run tool/changelog_check.dart --base=HEAD
+            dart run tool/changelog_check.dart --base=HEAD --fetch-release
             ;;
           esac
 
