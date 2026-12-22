@@ -494,6 +494,8 @@ A patch: fixes for logout, with JWT and with sessions, and for the shared cache 
 - An after-commit callback that uses the database (a role change with `CACHE_STORE=database`, a job pushed after the commit to the `database` queue) no longer waits for itself without end in a `refreshDatabase` test, and one that throws there no longer makes the test's later queries fail. (On PostgreSQL they still fail after a query of the callback that the server refused, until the test's transaction ends.) In an application the same held for an `afterRollback` callback of a nested transaction that rolls back, such as the release of the lock of a unique job dispatched after the commit, with `CACHE_STORE=database`.
 - A transaction that such a callback starts runs before the next nested transaction of the same level, also when the callback does not wait for it; it ran after the ones already waiting. A callback's own queries do not wait for those either: they could wait for each other without end. Await a transaction you start in a callback: one that is not awaited can wait without end, for example for a nested transaction queued behind it, or for a query that was already waiting.
 - `Cache.forget` on the `file` store answers true only to the call that deleted the entry; of two at once both said so.
+- daravel_session: a session that cannot be read is not taken for a missing one, with the `redis` and `cache` drivers, and with the `file` driver when the directory of the sessions cannot be entered (a 500).
+- The `file` cache store implements `StrictReadCacheStore`, as in 1.30, and `Cache.replace` on it reports a file that cannot be read instead of answering false.
 
 ### Added
 
@@ -527,6 +529,8 @@ A patch: fixes for logout, with JWT and with sessions, and for the shared cache 
 - `Session(id: x)` takes another id at `start()` when the store holds no session `x`; read `session.id` after it.
 - A session whose lifetime runs out in Redis or the cache while its last request runs is over; that request brought it back before.
 - `DatabaseSessionHandler.write` inserts without looking first and updates the row with the same `id` when there is one, so `sessions.id` must be the primary key or unique, as in Laravel's migration and in `CreateSessionsTable`.
+- While the store of a `redis` or `cache` session cannot be read (Redis is down, a file of the `file` cache store cannot be read), a request with a session cookie is answered with 503 where it asks a session guard for the user (`auth`, `Auth.user()`, `Auth.check()`, a feature flag, an MCP request), logs out, calls `session.invalidate()`, or changed its session. A page that does none of these is served, writes nothing and sets no session or `XSRF-TOKEN` cookie, so its visitor is still logged in afterwards. Before, such a request ran without a user and failed with a 500 when the session was saved, or got a new, empty session if the store was back by then. A visitor without a session cookie is a guest as before, and one with a remember cookie is known by it.
+- `CacheSessionHandler.read` throws a `ServiceUnavailableHttpException` then, where it answered null. A `SessionHandler` of your own that throws one from `read` gets the same treatment; any other error fails the request, as before.
 
 ## 1.29.2
 
