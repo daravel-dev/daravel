@@ -985,7 +985,14 @@ that says why, when:
 
 `APP_ISOLATES` isolates share one relic_native server on the port; the
 engine asks for a slot for each of them, past relic_native's default of
-64.
+64. That server is not told when an isolate ends without closing (an
+`OutOfMemoryError`, a stack overflow, a worker killed because its loop
+hung): it goes on handing the lost worker its share of the new
+connections, which nobody answers. So a server that loses a worker on this
+engine says so at `error`, drains the others and ends with exit code 1,
+where on `dart:io` the supervisor replaces the worker. Run it under
+something that starts it again (systemd `Restart=always`, a container's
+restart policy, `APP_PROCESSES`).
 
 | Variable | Default | |
 |---|---|---|
@@ -998,9 +1005,6 @@ Not served on this engine yet:
 - WebSockets: a WebSocket handshake is answered `501` at once, with one
   warning. Serve WebSocket routes (Reverb, `router.ws`) with
   `DARAVEL_ENGINE=io`.
-- [Load shedding](#load-shedding) (#753, pending): `HTTP_MAX_IN_FLIGHT` and
-  `HTTP_MAX_QUEUE_DELAY` are not applied; the server warns when either is
-  set.
 - `ServerEngine.acceptedConnections` stays 0.
 
 ### What differs from dart:io
@@ -1013,8 +1017,8 @@ and probes of both engines found them:
   `chunked`, names `chunked` twice, or comes with a `Content-Length`, and
   a `Content-Length` that is not plain digits, is 2^53 or more, or holds
   two different values, is refused with `400` and its connection closed,
-  by relic_native or by the engine; `dart:io` takes some of them. A
-  transfer coding spelt `Chunked` gets relic_native's `400` too. A chunked
+  by relic_native or by the engine. `dart:io` refuses them all too, most
+  by closing the connection without an answer. A transfer coding spelt `Chunked` gets relic_native's `400` too. A chunked
   body is refused with `411` unless `HTTP_RELIC_CHUNKED_BODIES` is on.
 - **Header limits.** relic_native refuses a request head (the request line
   and the header fields) over 16 KiB, or with more than 128 fields, itself:
@@ -1022,6 +1026,14 @@ and probes of both engines found them:
   Below that, `HTTP_MAX_HEADER_BYTES`, `HTTP_MAX_HEADER_LINE_BYTES` and
   `HTTP_MAX_HEADERS` apply as on `dart:io`, with Daravel's JSON `431` and
   its log line; a limit set higher has no effect past relic_native's.
+- **Load shedding and the handler limit.** `HTTP_MAX_IN_FLIGHT`,
+  `HTTP_MAX_QUEUE_DELAY` and `HTTP_MAX_CONCURRENCY` apply as on `dart:io`,
+  from the moment relic_native hands a request over: one whose body (up to
+  1 MiB) still arrives is not in flight yet, and a refused one has had its
+  body read. relic_native hands over up to 64 requests it read in one go
+  together, before the first of them has run, so a burst of slow
+  synchronous work is admitted whole where `dart:io` refuses its last
+  requests; those that come after it are refused.
 - **Requests relic cannot read** get a `400` of relic's, without
   Daravel's JSON body and without a log line, where `dart:io` routes them
   or answers with Daravel's `400`:
@@ -1056,9 +1068,11 @@ and probes of both engines found them:
   body: a client that sends a byte now and then holds its connection and
   up to 1 MiB of memory for as long as it goes on. The proxy in front
   bounds that (nginx `client_body_timeout`, and its buffering of the
-  body). A larger body streams to the route, and `HTTP_MAX_BODY` refuses
-  it with `413` as on `dart:io`. A body declared over `HTTP_MAX_BODY` is
-  refused with `413` when the route reads it, before a byte of it is read,
+  body). A larger body, or a chunked one, streams to the route in pieces of
+  64 KiB, or less once it ends: a route that reads a body as it arrives
+  sees nothing of the first 64 KiB before they are complete.
+  `HTTP_MAX_BODY` refuses it with `413` as on `dart:io`. A body declared
+  over `HTTP_MAX_BODY` is refused with `413` when the route reads it, before a byte of it is read,
   and the connection closes after the lingering close below.
 - **A body left unread or refused.** When the route leaves a streamed body
   unread (a `401`, a `404`), or it is refused (`HTTP_MAX_BODY`, framing
@@ -1100,7 +1114,7 @@ and probes of both engines found them:
   head (`408` past it). `ServeOptions.idleTimeout` closes idle keep-alive
   connections as on `dart:io`.
 - **The drain.** On `SIGTERM` relic_native keeps accepting during
-  `drainGrace` (every response carries `Connection: close`), then stops
+  `SHUTDOWN_DRAIN_DELAY` and `drainGrace` (every response carries `Connection: close`), then stops
   accepting and closes idle connections; a request that arrives on a
   connection still open after that gets relic_native's `503`. A
   connection accepted near the end of the grace whose request relic_native
