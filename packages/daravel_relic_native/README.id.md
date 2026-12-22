@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:8d051a9f1e4d -->
+<!-- sha256:180e63353d55 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_relic_native
@@ -48,11 +48,13 @@ DARAVEL_ENGINE=relic build/server/bundle/bin/server
   melayani dengan `dart:io`) dan tidak bisa melihat AES: di CPU dengan AVX
   tetapi tanpa AES-NI, set `DARAVEL_ENGINE=io`.
 - Route WebSocket dijawab 501 di engine ini: layani dengan
-  `DARAVEL_ENGINE=io`.
+  `DARAVEL_ENGINE=io`. `dartisan reverb:start` melayani dengan `dart:io`,
+  apa pun isi `DARAVEL_ENGINE`.
 - Dengan beberapa isolate, worker yang hilang (misalnya karena
   `OutOfMemoryError`) mengakhiri server dengan exit code 1, bukan diganti:
   relic_native akan terus memberinya koneksi. Jalankan server di bawah
-  sesuatu yang menyalakannya lagi.
+  sesuatu yang menyalakannya lagi setelah gagal (`Restart=on-failure` di
+  systemd, `--restart unless-stopped` di Docker).
 
 Perbedaan dengan `dart:io` (framing request, batas header, `Expect`,
 method, body yang tidak dibaca, header `Date`, drain saat shutdown) dan
@@ -60,7 +62,7 @@ setelan `HTTP_RELIC_*` ada di panduan:
 <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/deployment.md#engine-http-relic-eksperimental>.
 
 ## Lisensi
-<!-- sha256:dccb30120f23 -->
+<!-- sha256:0a73ff8f896f -->
 
 daravel_relic_native berlisensi MIT, seperti bagian Daravel lainnya.
 Package ini dibangun di atas relic_native (BSD-3-Clause), bagian dari
@@ -70,8 +72,8 @@ Serverpod AB maupun penulis Relic.
 
 `dart build cli` menambahkan library native prebuilt dari relic_native ke
 bundle Anda. Library itu secara statis memuat AWS-LC (Apache-2.0/ISC,
-dengan bagian MIT dan MIT-0), zio dan ztls (MIT), runtime Zig (MIT), dan,
-di Windows, sebagian mingw-w64. Tidak satu pun bersifat copyleft, dan
+dengan bagian MIT dan MIT-0), zlib (lisensi Zlib), zio dan ztls (MIT),
+runtime Zig (MIT, dengan kode dari musl), dan, di Windows, sebagian mingw-w64. Tidak satu pun bersifat copyleft, dan
 tidak ada yang meminta pencantuman dalam iklan (gdtoa, di mingw-w64,
 hanya melarang nama Lucent dipakai di dalamnya). Di Linux library itu juga memuat
 beberapa objek `libc_nonshared` dari glibc (LGPL-2.1-or-later, dengan

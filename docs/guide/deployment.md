@@ -983,16 +983,18 @@ that says why, when:
   generations) passes the check, and the library then stops the process
   with an illegal instruction: on such a CPU, set `DARAVEL_ENGINE=io`.
 
-`APP_ISOLATES` isolates share one relic_native server on the port; the
-engine asks for a slot for each of them, past relic_native's default of
-64. That server is not told when an isolate ends without closing (an
+`APP_ISOLATES` isolates (up to 1024) share one relic_native server on the
+port. That server is not told when an isolate ends without closing (an
 `OutOfMemoryError`, a stack overflow, a worker killed because its loop
 hung): it goes on handing the lost worker its share of the new
 connections, which nobody answers. So a server that loses a worker on this
 engine says so at `error`, drains the others and ends with exit code 1,
 where on `dart:io` the supervisor replaces the worker. Run it under
-something that starts it again (systemd `Restart=always`, a container's
-restart policy, `APP_PROCESSES`).
+something that starts it again after a failure: systemd's
+`Restart=on-failure` (or `always`, as in the units below), Docker's
+`--restart on-failure` or `unless-stopped` (`restart:` in Compose),
+Kubernetes' `restartPolicy: Always`, or `APP_PROCESSES`. Without one, the
+server stays down.
 
 | Variable | Default | |
 |---|---|---|
@@ -1002,9 +1004,10 @@ restart policy, `APP_PROCESSES`).
 
 Not served on this engine yet:
 
-- WebSockets: a WebSocket handshake is answered `501` at once, with one
-  warning. Serve WebSocket routes (Reverb, `router.ws`) with
-  `DARAVEL_ENGINE=io`.
+- WebSockets: a WebSocket handshake is answered `501`, with one warning.
+  Serve WebSocket routes (`router.ws`) with `DARAVEL_ENGINE=io`.
+  `dartisan reverb:start` serves with `dart:io` whatever `DARAVEL_ENGINE`
+  says.
 - `ServerEngine.acceptedConnections` stays 0.
 
 ### What differs from dart:io
@@ -1018,8 +1021,8 @@ and probes of both engines found them:
   a `Content-Length` that is not plain digits, is 2^53 or more, or holds
   two different values, is refused with `400` and its connection closed,
   by relic_native or by the engine. `dart:io` refuses them all too, most
-  by closing the connection without an answer. A transfer coding spelt `Chunked` gets relic_native's `400` too. A chunked
-  body is refused with `411` unless `HTTP_RELIC_CHUNKED_BODIES` is on.
+  by closing the connection without an answer. A chunked body is refused
+  with `411` unless `HTTP_RELIC_CHUNKED_BODIES` is on.
 - **Header limits.** relic_native refuses a request head (the request line
   and the header fields) over 16 KiB, or with more than 128 fields, itself:
   `431` with no body, the connection closed, no log line, not counted.
@@ -1049,9 +1052,8 @@ and probes of both engines found them:
     host:443`), a path or query whose `%` escapes are not UTF-8
     (`?q=%FF`), and a `Content-Type` that does not parse on a request with
     a body: `400 Bad Request` in plain text. This `400` keeps the
-    connection open, and the next request on it is answered; after a body
-    relic_native streams (over 1 MiB) the next request is lost instead,
-    and the connection closes when `HTTP_REQUEST_TIMEOUT` passes.
+    connection open, and the next request on it is answered, unless more
+    than 4 MiB of a body is still to come: then the connection closes.
 - **`Expect`.** `Expect: 100-continue` is answered `100 Continue` by
   relic_native before the route runs, so also when the route then refuses
   the body (a `404`, a `413` for a length declared over `HTTP_MAX_BODY`):
@@ -1072,24 +1074,11 @@ and probes of both engines found them:
   64 KiB, or less once it ends: a route that reads a body as it arrives
   sees nothing of the first 64 KiB before they are complete.
   `HTTP_MAX_BODY` refuses it with `413` as on `dart:io`. A body declared
-  over `HTTP_MAX_BODY` is refused with `413` when the route reads it, before a byte of it is read,
-  and the connection closes after the lingering close below.
-- **A body left unread or refused.** When the route leaves a streamed body
-  unread (a `401`, a `404`), or it is refused (`HTTP_MAX_BODY`, framing
-  refused before routing), the engine reads the rest of the body and
-  throws it away, for up to 2 seconds (`HTTP_REQUEST_TIMEOUT`, when
-  shorter) and 64 MiB, and then closes the connection, so a client still
-  sending reads the answer instead of a reset. An answer with a body goes
-  at once, before that read; a client that sends nothing more keeps its
-  connection for those 2 seconds after it. An answer without a body waits
-  for the read, up to those 2 seconds, since relic_native closes the
-  connection as soon as it has written one: a `204` or a `304`, the answer
-  to a `HEAD` request, and an empty answer (a redirect, a `202` with no
-  body). `dart:io` answers first and reads on for up to a second. A
-  client still sending past those bounds may get a reset after the
-  answer. relic_native 2.0.1 can read and drop such a body itself and
-  keep the connection, but a request sent right after the response was
-  then sometimes lost, so the engine closes instead.
+  over `HTTP_MAX_BODY` is refused with `413` when the route reads it,
+  before a byte of it is read, and the connection closes. A body left
+  unread is treated as on `dart:io`: the answer goes at once, what the
+  client still sends is read and thrown away for up to a second, and the
+  connection closes.
 - **A chunked body that does not decode** (with
   `HTTP_RELIC_CHUNKED_BODIES` on) fails the route's read as on `dart:io`:
   a `400` (`Malformed request body.`), and the connection closes. That
@@ -1113,6 +1102,10 @@ and probes of both engines found them:
 - **Timeouts.** relic_native gives a client 10 seconds to send the request
   head (`408` past it). `ServeOptions.idleTimeout` closes idle keep-alive
   connections as on `dart:io`.
+- **Timers.** With no request in flight, relic_native may hold the
+  isolate for up to a millisecond to wait for the next request, for at
+  most about an eighth of the time. A timer, a job of an embedded queue
+  worker or a message from another isolate can be late by that much.
 - **The drain.** On `SIGTERM` relic_native keeps accepting during
   `SHUTDOWN_DRAIN_DELAY` and `drainGrace` (every response carries `Connection: close`), then stops
   accepting and closes idle connections; a request that arrives on a
@@ -1125,7 +1118,10 @@ and probes of both engines found them:
   point the load balancer at it as above.
 - **Logs.** relic's own log lines are dropped: they name the path and
   query, which may carry a signed URL's signature. The application's
-  `print` goes where it goes on `dart:io`.
+  `print` goes where it goes on `dart:io`. The native library writes to
+  standard error itself, past the logger and its format: a client that
+  resets its connection can leave a line such as `warning(zio): unexpected
+  error: .PIPE (32)`, which asks for nothing.
 
 ### Licences
 
@@ -1134,8 +1130,8 @@ built on relic_native (BSD-3-Clause), part of Serverpod's Relic, and is an
 independent Daravel package, not affiliated with, sponsored by or endorsed
 by Serverpod AB or the Relic authors. `dart build cli` adds relic_native's
 prebuilt library to the bundle, and that library statically includes
-AWS-LC (Apache-2.0/ISC, with MIT and MIT-0 parts), zio and ztls (MIT), the
-Zig runtime (MIT) and, on Windows, parts of mingw-w64; on Linux it also
+AWS-LC (Apache-2.0/ISC, with MIT and MIT-0 parts), zlib (Zlib licence), zio
+and ztls (MIT), the Zig runtime (MIT, with code from musl) and, on Windows, parts of mingw-w64; on Linux it also
 holds a few objects of glibc's `libc_nonshared` (LGPL-2.1-or-later, with
 glibc's exception for linking them into any program). An application
 distributed to others (a Docker image, an installer, a customer's server)

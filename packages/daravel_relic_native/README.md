@@ -44,11 +44,13 @@ DARAVEL_ENGINE=relic build/server/bundle/bin/server
   (older Windows serves with `dart:io`) and cannot see AES: on a CPU with
   AVX but without AES-NI, set `DARAVEL_ENGINE=io`.
 - WebSocket routes answer 501 on this engine: serve them with
-  `DARAVEL_ENGINE=io`.
+  `DARAVEL_ENGINE=io`. `dartisan reverb:start` serves with `dart:io`
+  whatever `DARAVEL_ENGINE` says.
 - With several isolates, a worker that is lost (an `OutOfMemoryError`, say)
   ends the server with exit code 1 instead of being replaced: relic_native
   would go on handing it connections. Run the server under something that
-  starts it again.
+  starts it again after a failure (systemd's `Restart=on-failure`, Docker's
+  `--restart unless-stopped`).
 
 What differs from `dart:io` (request framing, header limits, `Expect`,
 methods, unread bodies, the `Date` header, the drain on shutdown) and the
@@ -64,8 +66,8 @@ by Serverpod AB or the Relic authors.
 
 `dart build cli` adds a prebuilt native library from relic_native to your
 bundle. That library statically includes AWS-LC (Apache-2.0/ISC, with MIT
-and MIT-0 parts), zio and ztls (MIT), the Zig runtime (MIT) and, on
-Windows, parts of mingw-w64. None of these is copyleft, and none asks for
+and MIT-0 parts), zlib (Zlib licence), zio and ztls (MIT), the Zig runtime
+(MIT, with code from musl) and, on Windows, parts of mingw-w64. None of these is copyleft, and none asks for
 an acknowledgement in advertising (gdtoa, in mingw-w64, only forbids
 using Lucent's name in it). On Linux it also holds a few objects of glibc's
 `libc_nonshared` (LGPL-2.1-or-later, with glibc's exception for linking
