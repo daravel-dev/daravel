@@ -726,17 +726,17 @@ final class DatabaseManager {
 
     // They run before the next savepoint of the parent starts: it may need
     // what they give back (the lock of a unique job).
-    return parent.runChild(() async {
+    return parent.runChild((callbacks) async {
       final T result;
       try {
         result = await run();
       } finally {
         if (rolledBack.isNotEmpty) {
-          await parent.runCallbacks(() => _runRollbackCallbacks(rolledBack));
+          await callbacks(() => _runRollbackCallbacks(rolledBack));
         }
       }
       if (committed.isNotEmpty) {
-        await parent.runCallbacks(() => _runAfterCommitCallbacks(committed));
+        await callbacks(() => _runAfterCommitCallbacks(committed));
       }
       return result;
     });
@@ -1056,7 +1056,7 @@ final class DatabaseManager {
 }
 
 /// Internal: with a [_TransactionScope], the zone key of the queue that
-/// scope's callbacks use ([_TransactionScope.runCallbacks]).
+/// scope's callbacks use ([_TransactionScope.runChild]).
 const Object _queueKey = #daravelCallbackQueue;
 
 /// Internal: forces [DatabaseManager.rollbackAfter] to roll back.
@@ -1105,21 +1105,6 @@ final class _TransactionScope {
     return queue ?? _children;
   }
 
-  /// Runs the callbacks of a savepoint that has just ended, in its turn
-  /// ([runChild]). The savepoints queued after it wait for them. So their
-  /// own queries and savepoints get a queue apart: in the level's they would
-  /// wait for those, and so for themselves.
-  Future<void> runCallbacks(Future<void> Function() callbacks) async {
-    final queue = _SavepointQueue(
-      Zone.current[(_queueKey, this)] as _SavepointQueue?,
-    );
-    try {
-      await runZoned(callbacks, zoneValues: {(_queueKey, this): queue});
-    } finally {
-      await queue.end();
-    }
-  }
-
   /// Child savepoints still open: they end with this level.
   final Set<_TransactionScope> _open = <_TransactionScope>{};
 
@@ -1156,7 +1141,37 @@ final class _TransactionScope {
     }
   }
 
-  Future<T> runChild<T>(Future<T> Function() body) => _queue.run(body);
+  /// Runs a savepoint, [body], when those queued before it have ended.
+  ///
+  /// [body] runs its callbacks with the function it is given. The savepoints
+  /// queued after it wait for them. So what the callbacks ask of this level
+  /// gets a queue apart: in the level's it would wait for those savepoints,
+  /// and so for itself.
+  Future<T> runChild<T>(
+    Future<T> Function(Future<void> Function(Future<void> Function()) callbacks)
+    body,
+  ) {
+    final queue = _queue;
+    final previous = queue.last;
+    final done = Completer<void>();
+    queue.last = done.future;
+    _SavepointQueue? apart;
+    return previous
+        .then(
+          (_) => body((callbacks) {
+            final own = apart ??= _SavepointQueue(queue);
+            return runZoned(callbacks, zoneValues: {(_queueKey, this): own});
+          }),
+        )
+        .whenComplete(() {
+          // The turn lasts until the savepoints that callbacks began and did
+          // not await have ended; the caller does not wait for those.
+          final own = apart;
+          own == null
+              ? done.complete()
+              : unawaited(own.end().whenComplete(done.complete));
+        });
+  }
 
   /// Checks that the level is open (failing at once when it has ended),
   /// waits for open child savepoints, then checks again: the level may
@@ -1173,7 +1188,7 @@ final class _TransactionScope {
 final class _SavepointQueue {
   _SavepointQueue([this.outer]);
 
-  /// For callbacks inside other callbacks: the queue of those.
+  /// For the queue of callbacks: the one their savepoint is in.
   final _SavepointQueue? outer;
 
   /// Completes when the savepoints queued so far have ended.
@@ -1182,15 +1197,8 @@ final class _SavepointQueue {
   /// Whether nothing may be queued any more ([end]).
   bool ended = false;
 
-  Future<T> run<T>(Future<T> Function() body) {
-    final previous = last;
-    final done = Completer<void>();
-    last = done.future;
-    return previous.then((_) => body()).whenComplete(done.complete);
-  }
-
-  /// Waits for the savepoints nobody awaited, then ends the queue: what
-  /// comes later belongs in the level's own.
+  /// Ends the queue once its savepoints have ended: what comes later belongs
+  /// in the one around it.
   Future<void> end() async {
     for (Future<void>? seen; !identical(seen, last);) {
       await (seen = last);
