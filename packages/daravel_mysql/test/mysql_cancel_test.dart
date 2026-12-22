@@ -81,6 +81,9 @@ final class _Proxy {
   /// Whether a client sent `KILL QUERY`.
   bool killed = false;
 
+  /// What the clients sent.
+  final StringBuffer sent = StringBuffer();
+
   int get port => _listener.port;
 
   Future<void> _pass(Socket client) async {
@@ -92,7 +95,9 @@ final class _Proxy {
     }
     client.listen(
       (bytes) {
-        killed |= latin1.decode(bytes).contains('KILL QUERY');
+        final text = latin1.decode(bytes);
+        sent.write(text);
+        killed |= text.contains('KILL QUERY');
         if (!silent) {
           server.add(bytes);
         }
@@ -442,6 +447,34 @@ void main() {
         proxy.silent = false;
       }
       expect(await status('/session').timeout(soon), 200);
+    });
+
+    test('a statement whose turn comes after the timeout is not even '
+        'prepared', () async {
+      final proxy = await _Proxy.start(Uri.parse(_url!));
+      app = await start(
+        port: proxy.port,
+        routes: (router) {
+          router
+              .get(
+                '/together',
+                (_) => DB.transaction(
+                  () => Future.wait([
+                    // Bound, so prepared and run in one turn.
+                    DB.select('select sleep(?)', [10]),
+                    _note('too late'),
+                    DB.select("select 'too late as text'"),
+                  ]),
+                ),
+              )
+              .timeout(short);
+        },
+      );
+      expect(await status('/together'), 503);
+      await within(soon, () => overruns() == 1);
+      expect('${proxy.sent}', contains('sleep(?)'));
+      expect('${proxy.sent}', isNot(contains('cancel_notes')));
+      expect('${proxy.sent}', isNot(contains('too late')));
     });
 
     test('the cancel does not reach another server behind the same address: '

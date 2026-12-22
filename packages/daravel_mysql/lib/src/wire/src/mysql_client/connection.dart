@@ -996,8 +996,12 @@ class MySQLConnection {
     Duration? Function() limit,
     MayKill mayKill,
   ) =>
-      _serialized(() => _applyQueryTimeout(
-          _prepareMakingRoom(query, false), limit(), mayKill));
+      _serialized(() {
+        // Before it is sent: it may throw.
+        final timeout = limit();
+        return _applyQueryTimeout(
+            _prepareMakingRoom(query, false), timeout, mayKill);
+      });
 
   /// Daravel: how long the KILL of [executeWithin], and then the reply to
   /// the command it stopped, may each take.
@@ -1043,11 +1047,13 @@ class MySQLConnection {
     }
 
     if (plan.usePrepared) {
+      // Before anything is sent: it may throw.
+      final prepareTimeout = limit?.call();
       final preparing = _getOrCreateAutoPreparedStmt(
           plan.query, iterable, plan.positionalParams);
       final stmt = limit == null
           ? await preparing
-          : await _applyQueryTimeout(preparing, limit(), mayKill);
+          : await _applyQueryTimeout(preparing, prepareTimeout, mayKill);
       // As in PreparedStmt.execute: extra parameters were silently ignored,
       // missing ones sent a malformed packet.
       if (stmt.numOfParams != plan.positionalParams.length) {
@@ -1055,7 +1061,6 @@ class MySQLConnection {
           "Can not execute query: number of passed params != number of prepared params",
         );
       }
-      // Before it is sent: it may throw.
       final timeout = limit == null ? queryTimeout : limit();
       final futureResult =
           _executePreparedStmt(stmt, plan.positionalParams, iterable);
