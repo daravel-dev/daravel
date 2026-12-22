@@ -24,26 +24,49 @@ enum GateStatus {
 /// What one round of a gate found: the number of its condition, or, when
 /// it could not run, the reason.
 final class Outcome {
-  const Outcome.pass(this.number)
+  const Outcome.pass(this.number, {this.tests, this.skipped = 0})
     : status = GateStatus.pass,
+      begun = true,
       findings = const {};
 
   const Outcome.fail(this.number, [this.findings = const {}])
-    : status = GateStatus.fail;
+    : status = GateStatus.fail,
+      begun = true,
+      tests = null,
+      skipped = 0;
 
   const Outcome.notRun(this.number)
     : status = GateStatus.notRun,
+      begun = false,
+      tests = null,
+      skipped = 0,
+      findings = const {};
+
+  /// A round that began and gave no result. It is kept with the others, so
+  /// that the passes after it do not hide it.
+  const Outcome.lost(this.number)
+    : status = GateStatus.notRun,
+      begun = true,
+      tests = null,
+      skipped = 0,
       findings = const {};
 
   final GateStatus status;
   final String number;
+
+  /// Whether the round began.
+  final bool begun;
+
+  /// The tests that passed and that were skipped, to add up over shards.
+  final int? tests;
+  final int skipped;
 
   /// What failed (a test, a file, a route), each with its error or ''.
   final Map<String, String> findings;
 }
 
 /// [what] ended as [ended] and gives no number.
-Outcome unreadable(String what, Ended ended) => Outcome.notRun(
+Outcome unreadable(String what, Ended ended) => Outcome.lost(
   ended.code == null
       ? 'stopped at the time limit'
       : '$what ended with ${ended.code}: ${lastLine(ended.output)}',
@@ -91,27 +114,33 @@ Outcome analyzeOutcome(Ended ended) {
   });
 }
 
-/// Why the [workflow] does not fail when [command] does, or null when it
-/// does.
+/// Why the [workflow] does not fail when `dart run` [command] does, or null
+/// when it does: a step runs it on a line of its own, and nothing there
+/// lets it fail.
 String? reportOnly(String workflow, String command) {
-  var found = false;
   if (loadYaml(workflow) case {'jobs': final YamlMap jobs}) {
     for (final job in jobs.values.whereType<YamlMap>()) {
       for (final step in job['steps'] as YamlList? ?? const <Object?>[]) {
-        if (step is! YamlMap || !'${step['run']}'.contains(command)) {
+        if (step is! YamlMap ||
+            !const LineSplitter()
+                .convert('${step['run']}')
+                .any((line) => line.trim() == 'dart run $command')) {
           continue;
         }
-        found = true;
         for (final part in [job, step]) {
           final allowed = part['continue-on-error'];
           if (allowed != null && allowed != false) {
             return 'the step of `$command` has continue-on-error';
           }
+          if (part['if'] == false) {
+            return 'the step of `$command` is switched off';
+          }
         }
+        return null;
       }
     }
   }
-  return found ? null : 'no step runs `$command`';
+  return 'no step runs `dart run $command` on a line of its own';
 }
 
 /// Reads what `tool/api/surface.dart --check` says.
@@ -167,12 +196,14 @@ Outcome testOutcome(TestReport report, {bool skips = false}) {
       report.failures,
     );
   }
+  if (report.problem case final problem?) {
+    return Outcome.lost(problem);
+  }
   if (!report.clean) {
     return Outcome.notRun(
-      report.problem ??
-          (report.skipped > 0
-              ? 'all ${report.skipped} tests are skipped$because'
-              : 'no test ran'),
+      report.skipped > 0
+          ? 'all ${report.skipped} tests are skipped$because'
+          : 'no test ran',
     );
   }
   if (report.skipped > 0 && !skips) {
@@ -182,10 +213,15 @@ Outcome testOutcome(TestReport report, {bool skips = false}) {
     );
   }
   return Outcome.pass(
-    '0 of $total tests failed'
-    '${report.skipped > 0 ? ', ${report.skipped} skipped' : ''}',
+    testNumber(total, report.skipped),
+    tests: total,
+    skipped: report.skipped,
   );
 }
+
+/// The number of [tests] that passed, with those [skipped].
+String testNumber(int tests, int skipped) =>
+    '0 of $tests tests failed${skipped > 0 ? ', $skipped skipped' : ''}';
 
 /// The warnings and errors `dart pub publish --dry-run` counts, or null
 /// when it did not come so far.
@@ -352,13 +388,3 @@ bool hasTag(String source, String tag) => RegExp(
   r'(?:@Tags\(\s*(?:const\s*)?\[|\btags:\s*(?:const\s*)?\[?)'
   '''[^\\])]*?['"]$tag['"]''',
 ).hasMatch(source);
-
-/// Whether the `dart_test.yaml` in [settings] skips the tests of [tag].
-bool skipsTag(String settings, String tag) {
-  if (loadYaml(settings) case {'tags': final YamlMap tags}) {
-    if (tags[tag] case {'skip': final Object skip}) {
-      return skip != false;
-    }
-  }
-  return false;
-}

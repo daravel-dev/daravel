@@ -20,7 +20,8 @@ import 'test_runs.dart';
 /// - `--times=10`: the rounds.
 /// - `--limit=<minutes>`: stops then, and reports the rounds that ended.
 /// - `--jobs=<n>`: the suites at once (`dart test --concurrency`); half of
-///   the processors this process may use (`taskset` counts) by default.
+///   the processors this process may use (`taskset` counts) by default, or
+///   what the package's `dart_test.yaml` sets.
 /// - `--shard=2/4`: only that part of the package's test files.
 /// - `--load=<n>`: `n` busy processes beside the tests, on the same
 ///   processors: a test that only fails on a busy machine fails here.
@@ -106,7 +107,7 @@ Future<int> repeatCommand(
   final count = FailureCount();
   final watch = Stopwatch()..start();
   var started = 0;
-  await withLoad(load, () async {
+  Future<void> repeat() async {
     while (started < times) {
       final left = limit == null
           ? const Duration(days: 1)
@@ -118,7 +119,7 @@ Future<int> repeatCommand(
       final round = Stopwatch()..start();
       final report = await runTests(
         package,
-        jobs: jobs ?? defaultJobs(allowedProcessors().length),
+        jobs: jobs,
         limit: left,
         arguments: rest,
         test: test,
@@ -131,7 +132,15 @@ Future<int> repeatCommand(
         '${report.problem == null ? '' : ' (${report.problem})'}',
       );
     }
-  });
+  }
+
+  try {
+    await withLoad(load, repeat);
+  } on UsageError catch (error) {
+    // Not the load that was asked for: nothing is known of these rounds.
+    errors.writeln(error);
+    return 2;
+  }
 
   if (json) {
     output.writeln(
@@ -153,7 +162,10 @@ Future<int> repeatCommand(
       }),
     );
   } else {
-    output.writeln('\n${count.clean} of $times rounds passed.');
+    output.writeln(
+      '\n${count.clean} of $times rounds passed.'
+      '${count.problem == null ? '' : ' Without a result: ${count.problem}.'}',
+    );
     for (final line in failureLines(count)) {
       output.writeln(line);
     }

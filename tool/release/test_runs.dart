@@ -125,6 +125,12 @@ Future<Ended> runLimited(
 /// gate removes its worktree), and kills what is left of it and of the
 /// processes below it after 15 seconds.
 Future<void> _stopTree(Process process) async {
+  if (Platform.isWindows) {
+    // No signal to ask with, and the tree is lost once its root is gone.
+    await Process.run('taskkill', ['/T', '/F', '/PID', '${process.pid}']);
+    process.kill();
+    return;
+  }
   final tree = await _descendants(process.pid);
   process.kill(ProcessSignal.sigint);
   final ended = await process.exitCode
@@ -133,9 +139,6 @@ Future<void> _stopTree(Process process) async {
   if (!ended) {
     // Those started meanwhile too.
     tree.addAll(await _descendants(process.pid));
-    if (Platform.isWindows) {
-      await Process.run('taskkill', ['/T', '/F', '/PID', '${process.pid}']);
-    }
     process.kill(ProcessSignal.sigkill);
   }
   // Not a process that got the number of one that ended.
@@ -147,8 +150,7 @@ Future<void> _stopTree(Process process) async {
   }
 }
 
-/// The processes below [root], with the time each started. Empty on
-/// Windows, where `taskkill /T` follows the tree.
+/// The processes below [root], with the time each started.
 Future<Map<int, String>> _descendants(int root) async {
   final all = await _processes();
   final found = <int, String>{};
@@ -167,9 +169,6 @@ Future<Map<int, String>> _descendants(int root) async {
 
 /// Every process: its parent and when it started.
 Future<Map<int, (int, String)>> _processes() async {
-  if (Platform.isWindows) {
-    return {};
-  }
   final listed = await Process.run('ps', ['-axo', 'pid=,ppid=,lstart=']);
   return {
     for (final line in const LineSplitter().convert('${listed.stdout}'))
@@ -181,7 +180,8 @@ Future<Map<int, (int, String)>> _processes() async {
 
 /// Runs [body] while [count] processes keep a processor busy each. They
 /// run on the processors of [prefix] (`taskset -c ...`), or on those this
-/// process may use, and end by themselves when this process is gone.
+/// process may use, and end by themselves when this process is gone. An
+/// error when one of them ended before [body] did: that was another load.
 Future<T> withLoad<T>(
   int count,
   Future<T> Function() body, {
@@ -194,12 +194,21 @@ Future<T> withLoad<T>(
   const burn =
       r'while kill -0 "$0" 2>/dev/null; do '
       r'i=0; while [ "$i" -lt 100000 ]; do i=$((i+1)); done; done';
+  var stopped = false;
+  var lost = 0;
   try {
     for (var i = 0; i < count; i++) {
       final command = [...prefix, 'sh', '-c', burn, '$pid'];
-      _burners.add(await Process.start(command.first, command.sublist(1)));
+      final burner = await Process.start(command.first, command.sublist(1));
+      _burners.add(burner);
+      unawaited(burner.exitCode.then((_) => stopped ? 0 : lost++));
     }
-    return await body();
+    final result = await body();
+    stopped = true;
+    if (lost > 0) {
+      throw UsageError('$lost of $count busy processes ended too early');
+    }
+    return result;
   } finally {
     _stopBurners();
   }
@@ -241,6 +250,17 @@ List<int> parseProcessorList(String list) => [
 /// The suites `dart test` runs at once on [processors] processors: half of
 /// them, its own default.
 int defaultJobs(int processors) => processors < 4 ? 1 : processors ~/ 2;
+
+/// Whether the `dart_test.yaml` of the package in [directory] says how many
+/// suites run at once: packages whose test files share one server do.
+bool _setsConcurrency(String directory) {
+  final settings = File('$directory/dart_test.yaml');
+  return settings.existsSync() &&
+      RegExp(
+        r'^concurrency:',
+        multiLine: true,
+      ).hasMatch(settings.readAsStringSync());
+}
 
 /// One part of the test files: `2/4` is the second of four.
 final class Shard {
@@ -421,18 +441,31 @@ final class TestReport {
   }
 }
 
+/// How long a run can be silent before it hangs: longer than the longest
+/// timeout of a single test (10 minutes).
+const Duration silence = Duration(minutes: 15);
+
+/// The name of a failure that is of the run and not of one test.
+const String theRun = 'dart test itself';
+
 /// Runs `dart test` in [directory] with [arguments] (files, options) and
-/// reads its report. [prefix] goes before the command (`taskset -c 0-3`);
+/// reads its report. [jobs] are the suites at once; when null, what the
+/// package sets, or half of the processors this process may use.
+///
+/// A run that crashes, or that hangs (stopped at the limit after a long
+/// [silence]), has failed; one that was still at work at the limit has a
+/// [TestReport.problem]. [prefix] goes before the command (`taskset -c 0-3`);
 /// [test] is the command itself, for the self-test. With [name], the
 /// package's, the failures and the problem say it.
 Future<TestReport> runTests(
   String directory, {
-  required int jobs,
   required Duration limit,
+  int? jobs,
   List<String> arguments = const [],
   List<String> prefix = const [],
   List<String>? test,
   String? name,
+  Duration hangsAfter = silence,
   Map<String, String> environment = const {},
 }) => withTemporaryDirectory((temporary) async {
   final report = File('${temporary.path}/report.json');
@@ -444,11 +477,13 @@ Future<TestReport> runTests(
       : const [];
   // What fails because the run is being stopped is not a failure.
   List<String>? before;
+  var silent = Duration.zero;
   final ended = await runLimited(
     [
       ...prefix,
       ...test ?? [Platform.resolvedExecutable, 'test'],
-      '--concurrency=$jobs',
+      if (jobs != null || !_setsConcurrency(absolute))
+        '--concurrency=${jobs ?? defaultJobs(allowedProcessors().length)}',
       '--reporter=failures-only',
       '--file-reporter=json:${report.path}',
       ...arguments,
@@ -456,24 +491,39 @@ Future<TestReport> runTests(
     directory: absolute,
     limit: limit,
     environment: environment,
-    onLimit: () => before = lines(),
+    onLimit: () {
+      before = lines();
+      if (report.existsSync()) {
+        silent = DateTime.now().difference(report.lastModifiedSync());
+      }
+    },
   );
   final read = TestReport.parse(before ?? lines(), directory: absolute);
   // 79: no test ran (all of them are for another platform, or have another
   // tag). That is no problem of the run; `clean` is false without a test.
-  final problem = switch (ended.code) {
-    null => 'stopped at the time limit',
-    0 || 79 when read.finished || ended.code == 79 => null,
-    1 when read.failures.isNotEmpty => null,
-    final code =>
-      'dart test ended with $code and no result: ${lastLine(ended.output)}',
-  };
+  String? problem;
+  String? failure;
+  switch (ended.code) {
+    case null when silent >= hangsAfter:
+      failure = 'hung: silent for ${silent.inMinutes} minutes, then stopped';
+    case null:
+      problem = 'stopped at the time limit';
+    case 79:
+    case 0 when read.finished:
+    case 1 when read.failures.isNotEmpty:
+      break;
+    case 0 || 127:
+      problem = 'dart test gave no result: ${lastLine(ended.output)}';
+    case final code:
+      failure = 'ended with $code: ${lastLine(ended.output)}';
+  }
   return TestReport(
     passed: read.passed,
     skipped: read.skipped,
     failures: {
       for (final MapEntry(key: test, value: error) in read.failures.entries)
         '${name == null ? '' : '$name/'}$test': error,
+      '${name == null ? '' : '$name: '}$theRun': ?failure,
     },
     finished: read.finished || ended.code == 79,
     problem: problem == null || name == null ? problem : '$name: $problem',

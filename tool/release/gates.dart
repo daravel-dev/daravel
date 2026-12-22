@@ -33,8 +33,15 @@ import 'test_runs.dart';
 /// number has it. A failure stays: a suite that failed once in six rounds
 /// is not stable because the other five passed. `--fresh` sets the results
 /// of the chosen gates aside, those of other shards too, and the report
-/// says how many failures that hides. With uncommitted changes nothing is
-/// stored or read.
+/// says how many failures that hides. A round that began and gave no
+/// result (stopped at the limit) is no failure, but the report counts it. A
+/// run that crashes, or is silent for [silence], has failed. With
+/// uncommitted changes nothing is stored or read.
+///
+/// **What the suites leave out.** The tests that need a server are skipped
+/// without its variable (`DARAVEL_TEST_PG` and the others in ci.yml); the
+/// number says how many. CI also runs them over a real socket and
+/// `daravel_reverb_client` in a browser; no gate does.
 ///
 /// Options: `--only=<gate>,...`, `--report` (run nothing), `--fresh`,
 /// `--shard=<i>/<n>`, `--rounds=<n>` (at most so many rounds of a repeated
@@ -46,8 +53,8 @@ import 'test_runs.dart';
 ///
 /// It ends with 0 only when every gate passes (with `--only`, every chosen
 /// one: the report says that the others were not looked at), 1 when one
-/// fails, 2 when none fails but one did not run, 64 for a wrong command
-/// line.
+/// fails, 2 when none fails but one did not run, or when all of them pass
+/// on a tree with uncommitted changes, 64 for a wrong command line.
 Future<void> main(List<String> args) async {
   final signals = stopOnSignals();
   try {
@@ -64,14 +71,16 @@ final class GateContext {
   GateContext({
     required this.root,
     this.shard = Shard.whole,
-    int? jobs,
+    this.jobs,
     this.base,
     this.limit = const Duration(days: 1),
-  }) : jobs = jobs ?? defaultJobs(allowedProcessors().length);
+  });
 
   final String root;
   final Shard shard;
-  final int jobs;
+
+  /// The suites at once, or null for what [runTests] chooses.
+  final int? jobs;
 
   /// The commit the performance gate compares with, by name.
   final String? base;
@@ -272,6 +281,8 @@ final class Evidence {
       'cores': final int cores,
       'seconds': final int seconds,
       'findings': final Map<String, Object?> findings,
+      'tests': final int? tests,
+      'skipped': final int skipped,
     }) {
       return Evidence(
         gate: gate,
@@ -283,7 +294,8 @@ final class Evidence {
         cores: cores,
         seconds: seconds,
         outcome: switch (status) {
-          'pass' => Outcome.pass(number),
+          'pass' => Outcome.pass(number, tests: tests, skipped: skipped),
+          'not-run' => Outcome.lost(number),
           'fail' => Outcome.fail(number, {
             for (final MapEntry(key: name, value: error) in findings.entries)
               name: '$error',
@@ -321,6 +333,8 @@ final class Evidence {
     'cores': cores,
     'seconds': seconds,
     'findings': outcome?.findings ?? const <String, String>{},
+    'tests': outcome?.tests,
+    'skipped': outcome?.skipped ?? 0,
   };
 }
 
@@ -346,7 +360,17 @@ Judged judge(
     for (final round in rounds)
       if (round.outcome!.status == GateStatus.fail) round,
   ];
-  final details = [if (aside > 0) '$aside failure(s) set aside by --fresh'];
+  final lost = <String, int>{};
+  for (final round in rounds) {
+    if (round.outcome!.status == GateStatus.notRun) {
+      lost.update(round.outcome!.number, (n) => n + 1, ifAbsent: () => 1);
+    }
+  }
+  final details = [
+    if (aside > 0) '$aside failure(s) set aside by --fresh',
+    for (final MapEntry(key: reason, value: count) in lost.entries)
+      '$count round(s) without a result: $reason',
+  ];
   if (failed.isNotEmpty) {
     details.addAll(_findings(failed, counted: gate.rounds > 1));
     return (
@@ -366,18 +390,19 @@ Judged judge(
       status: GateStatus.pass,
       number: [
         if (gate.rounds > 1) '$passes of ${gate.rounds} rounds passed',
-        if (shards == 1)
-          rounds.last.outcome!.number
-        else
-          '0 tests failed in $shards shards',
+        _passedNumber(rounds, shards),
       ].join('; '),
       details: details,
     );
   }
   if (rounds.isNotEmpty) {
+    final todo = [
+      for (var i = 1; i <= shards; i++)
+        if (_passes(rounds, Shard(i, shards)) <= passes) i,
+    ];
     details.add(
-      'passed so far, of ${gate.rounds}: '
-      '${[for (var i = 1; i <= shards; i++) '${shards > 1 ? 'shard $i/$shards ' : ''}${_passes(rounds, Shard(i, shards))}'].join(', ')}',
+      '$passes of ${gate.rounds} rounds passed'
+      '${shards > 1 ? '; the next one lacks shard ${ranges(todo)} of $shards' : ''}',
     );
   }
   return (
@@ -386,6 +411,40 @@ Judged judge(
     number: notRun ?? (rounds.isEmpty ? 'no result yet' : 'not all rounds yet'),
     details: details,
   );
+}
+
+/// `[1, 2, 3, 5]` as `1-3, 5`.
+String ranges(List<int> numbers) {
+  final out = <String>[];
+  for (var i = 0; i < numbers.length; i++) {
+    final first = numbers[i];
+    while (i + 1 < numbers.length && numbers[i + 1] == numbers[i] + 1) {
+      i++;
+    }
+    out.add(first == numbers[i] ? '$first' : '$first-${numbers[i]}');
+  }
+  return out.join(', ');
+}
+
+/// The number of the last round that passed, added up over its [shards].
+String _passedNumber(List<Evidence> rounds, int shards) {
+  final last = [
+    for (var i = 1; i <= shards; i++)
+      rounds
+          .lastWhere(
+            (round) =>
+                round.shard.index == i &&
+                round.shard.count == shards &&
+                round.outcome!.status == GateStatus.pass,
+          )
+          .outcome!,
+  ];
+  if (shards == 1) {
+    return last.single.number;
+  }
+  final tests = last.fold(0, (sum, outcome) => sum + (outcome.tests ?? 0));
+  final skipped = last.fold(0, (sum, outcome) => sum + outcome.skipped);
+  return '${testNumber(tests, skipped)} in $shards shards';
 }
 
 /// What the [failed] rounds found, the most frequent first, with the first
@@ -651,16 +710,18 @@ Future<int> gatesCommand(
         outcome = await gate.run(context);
       } on Object catch (error) {
         // Whatever it is, the other gates still have an answer to give.
-        outcome = Outcome.notRun('$error');
+        outcome = Outcome.lost('$error');
       }
       // The result has to be of the tree it is stored for.
       if (await currentRevision() != tree) {
         outcome = const Outcome.notRun('the tree changed while it ran');
       }
+      if (outcome.begun) {
+        store(line(outcome, watch.elapsed.inSeconds));
+      }
       if (outcome.status == GateStatus.notRun) {
         return outcome.number;
       }
-      store(line(outcome, watch.elapsed.inSeconds));
     }
     return null;
   }
@@ -752,7 +813,7 @@ int _summary(
   }
   return fail > 0
       ? 1
-      : notRun > 0
+      : notRun > 0 || (others == 0 && !ready)
       ? 2
       : 0;
 }
@@ -1033,19 +1094,12 @@ Future<Outcome> _storm(GateContext context) async {
     )) {
       continue;
     }
-    final settings = File('$directory/dart_test.yaml');
     reports.add(
       await runTests(
         directory,
-        arguments: [
-          '--tags=storm',
-          // A package can keep them out of its normal run, as it does the
-          // tests tagged memory. Any other skip has a reason of its own
-          // (no server to test with) and is reported.
-          if (settings.existsSync() &&
-              skipsTag(settings.readAsStringSync(), 'storm'))
-            '--run-skipped',
-        ],
+        // Not --run-skipped: it would also run, and pass, the empty bodies
+        // of tests that are skipped because their server is not there.
+        arguments: const ['--tags=storm'],
         // Each loads the machine by itself.
         jobs: 1,
         limit: context.left,
@@ -1082,6 +1136,19 @@ Future<Outcome> _suites(GateContext context) async {
     reports.add(report);
     if (report.problem != null) {
       break;
+    }
+    if (package == 'packages/daravel' && context.shard.index == 1) {
+      // They load the machine, so the run above skips them (dart_test.yaml)
+      // and CI, too, runs them alone.
+      reports.add(
+        await runTests(
+          directory,
+          name: '$package (memory)',
+          arguments: const ['--tags=memory', '--run-skipped'],
+          jobs: 1,
+          limit: context.left,
+        ),
+      );
     }
   }
   return testOutcome(TestReport.merge(reports), skips: true);

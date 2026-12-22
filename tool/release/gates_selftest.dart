@@ -203,27 +203,56 @@ Future<void> main() async {
   );
 
   // -- Is CI's step blocking?
-  String workflow(String extra) =>
-      '''
+  const command = 'tool/x.dart --check';
+  for (final (name, step, expected) in [
+    ('blocking', '- run: dart run $command', 'null'),
+    (
+      'blocking, among other lines',
+      '- run: |\n          echo a\n          dart run $command',
+      'null',
+    ),
+    (
+      'one that only reports',
+      '- run: dart run $command\n        continue-on-error: true',
+      'the step of `$command` has continue-on-error',
+    ),
+    (
+      'one that is off',
+      '- run: dart run $command\n        if: false',
+      'the step of `$command` is switched off',
+    ),
+    (
+      'one that hides the exit code',
+      '- run: dart run $command || true',
+      'no step runs `dart run $command` on a line of its own',
+    ),
+    (
+      'a comment',
+      '- run: |\n          # dart run $command\n          echo a',
+      'no step runs `dart run $command` on a line of its own',
+    ),
+  ]) {
+    check(
+      "CI's step: $name",
+      reportOnly('''
 jobs:
   test:
     steps: &steps
       - uses: a
-      - run: dart run tool/x.dart --check
-$extra
+      $step
   again:
     steps: *steps
-''';
-  check('a blocking step', reportOnly(workflow(''), 'tool/x.dart'), null);
+''', command),
+      expected,
+    );
+  }
   check(
-    'a step that only reports',
-    reportOnly(workflow('        continue-on-error: true'), 'tool/x.dart'),
-    'the step of `tool/x.dart` has continue-on-error',
-  );
-  check(
-    'no step',
-    reportOnly(workflow(''), 'tool/y.dart'),
-    'no step runs `tool/y.dart`',
+    "this repository's step is blocking",
+    reportOnly(
+      File('.github/workflows/ci.yml').readAsStringSync(),
+      'tool/api/surface.dart --check',
+    ),
+    null,
   );
 
   // -- What the performance gate compares with.
@@ -251,13 +280,6 @@ $extra
   ]) {
     check('hasTag in $source', hasTag(source, 'storm'), expected);
   }
-  check(
-    'skipsTag',
-    skipsTag('tags:\n  storm:\n    skip: alone', 'storm'),
-    true,
-  );
-  check('skipsTag: not skipped', skipsTag('tags:\n  storm:', 'storm'), false);
-  check('skipsTag: no settings', skipsTag('', 'storm'), false);
 
   // -- Processors and shards.
   check('a processor list', parseProcessorList('0-2,8'), [0, 1, 2, 8]);
@@ -402,7 +424,7 @@ $extra
   check(
     'four of five rounds are not enough',
     verdict(judge(five, [for (var i = 0; i < 4; i++) round('five')])),
-    'not-run: not all rounds yet [passed so far, of 5: 4]',
+    'not-run: not all rounds yet [4 of 5 rounds passed]',
   );
   check(
     'five of five',
@@ -431,22 +453,39 @@ $extra
     'pass: 5 of 5 rounds passed; 0 failed [1 failure(s) set aside by --fresh]',
   );
   check(
+    'a round without a result is told beside the passes',
+    verdict(
+      judge(five, [
+        round('five', outcome: const Outcome.lost('stopped')),
+        for (var i = 0; i < 5; i++) round('five'),
+      ]),
+    ),
+    'pass: 5 of 5 rounds passed; 0 failed '
+        '[1 round(s) without a result: stopped]',
+  );
+  check(
     'one shard five times is not the suite',
     verdict(
       judge(five, [for (var i = 0; i < 5; i++) round('five', shard: '1/2')]),
     ),
     'not-run: not all rounds yet '
-        '[passed so far, of 5: shard 1/2 5, shard 2/2 0]',
+        '[0 of 5 rounds passed; the next one lacks shard 2 of 2]',
   );
+  check('ranges', ranges([1, 2, 3, 5, 7, 8]), '1-3, 5, 7-8');
   check(
     'every shard five times is',
     verdict(
       judge(five, [
         for (var i = 0; i < 5; i++)
-          for (final shard in ['1/2', '2/2']) round('five', shard: shard),
+          for (final shard in ['1/2', '2/2'])
+            round(
+              'five',
+              shard: shard,
+              outcome: const Outcome.pass('', tests: 7, skipped: 1),
+            ),
       ]),
     ),
-    'pass: 5 of 5 rounds passed; 0 tests failed in 2 shards',
+    'pass: 5 of 5 rounds passed; 0 of 14 tests failed, 2 skipped in 2 shards',
   );
   check(
     'shards of different numbers do not add up',
@@ -473,12 +512,20 @@ $extra
     judge(one, [round('one', key: 'v1')], key: 'v2').status.label,
     'not-run',
   );
-  final stored = round('five', outcome: bad, shard: '2/3', key: 'v1');
-  check(
-    'a line of evidence is read as it was written',
-    jsonEncode(Evidence.parse(jsonEncode(stored.toJson())).toJson()),
-    jsonEncode(stored.toJson()),
-  );
+  for (final outcome in [
+    bad,
+    null,
+    const Outcome.lost('stopped'),
+    const Outcome.pass('0', tests: 3, skipped: 1),
+  ]) {
+    final stored = round('five', outcome: outcome, shard: '2/3', key: 'v1');
+    check(
+      'a line of evidence is read as it was written: '
+      '${outcome?.status.label ?? 'fresh'}',
+      jsonEncode(Evidence.parse(jsonEncode(stored.toJson())).toJson()),
+      jsonEncode(stored.toJson()),
+    );
+  }
 
   await withTemporaryDirectory((temporary) async {
     // -- The command.
@@ -595,6 +642,34 @@ $extra
       2,
     );
 
+    check(
+      'changes: a whole that passes is not a release, so no 0',
+      await gatesCommand(
+        const [],
+        root: temporary.path,
+        out: StringBuffer(),
+        available: [fake.first],
+        revision: () async => tree,
+      ),
+      2,
+    );
+
+    tree = (commit: 'lost', dirty: false);
+    answers = [
+      const Outcome.lost('stopped at the time limit'),
+      for (var i = 0; i < 3; i++) const Outcome.pass('0'),
+    ];
+    check('a lost round ends with 2', (await command(['--only=told'])).$1, 2);
+    final (kept, told) = await command(['--only=told']);
+    check(
+      'three rounds later it is still told',
+      (
+        kept,
+        told.contains('1 round(s) without a result: stopped at the time limit'),
+      ),
+      (0, true),
+    );
+
     tree = (commit: 'def', dirty: false);
     answers = [bad];
     check('a failure ends with 1', (await command(['--only=told'])).$1, 1);
@@ -661,8 +736,14 @@ Future<void> main(List<String> args) async {
     });
   }
   await out.flush();
+  if (args[1] == 'crash') {
+    await out.close();
+    exit(134);
+  }
   if (args[1] == '$round') {
-    File('child').writeAsStringSync('$pid');
+    // Told nothing when this program is asked to end.
+    final child = await Process.start('sleep', ['300']);
+    File('child').writeAsStringSync('${child.pid}');
     await Future<void>.delayed(const Duration(minutes: 5));
   }
   event({'type': 'done', 'success': !bad});
@@ -720,7 +801,21 @@ Future<void> main(List<String> args) async {
       64,
     );
 
-    // The time limit: what hangs is stopped, and is no pass.
+    check(
+      'a run that crashes has failed, though no test did',
+      say(
+        testOutcome(
+          await runTests(
+            package.path,
+            limit: const Duration(minutes: 1),
+            test: dartTest('0', 'crash'),
+          ),
+        ),
+      ),
+      'fail: 1 of 3 tests failed',
+    );
+
+    // The time limit: what runs too long is stopped, and is no pass.
     final report = await runTests(
       package.path,
       jobs: 1,
@@ -735,9 +830,23 @@ Future<void> main(List<String> args) async {
     if (!Platform.isWindows) {
       final child = File('${package.path}/child').readAsStringSync();
       check(
-        'and its process is gone',
+        'and the process it started is gone',
         Process.runSync('sh', ['-c', 'kill -0 $child']).exitCode == 0,
         false,
+      );
+      check(
+        'a run that was silent for long has failed',
+        say(
+          testOutcome(
+            await runTests(
+              package.path,
+              limit: const Duration(seconds: 6),
+              hangsAfter: const Duration(seconds: 1),
+              test: dartTest('0', '1'),
+            ),
+          ),
+        ),
+        'fail: 1 of 3 tests failed',
       );
       check(
         'the load runs beside the body and ends with it',
@@ -750,6 +859,21 @@ Future<void> main(List<String> args) async {
         }),
         2,
       );
+      var refused = false;
+      try {
+        await withLoad(1, () async {
+          final list = await Process.run('ps', ['-axo', 'pid=,ppid=,args=']);
+          final burner = RegExp(
+            '^\\s*(\\d+)\\s+$pid\\s+sh -c while',
+            multiLine: true,
+          ).firstMatch('${list.stdout}')!;
+          Process.killPid(int.parse(burner[1]!), ProcessSignal.sigkill);
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+        });
+      } on UsageError {
+        refused = true;
+      }
+      check('a load that went away is an error', refused, true);
     }
     check(
       'a program that is not there gives no result',
