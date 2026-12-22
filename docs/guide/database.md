@@ -1355,7 +1355,7 @@ if (DB.inApplicationTransaction) {
 ```
 
 Dart can run several things at once inside one transaction, which PHP
-cannot, so two rules keep it safe:
+cannot, so three rules keep it safe:
 
 - Nested transactions started together (`Future.wait([DB.transaction(...),
   DB.transaction(...)])`) run one after the other, because savepoints on a
@@ -1374,6 +1374,15 @@ cannot, so two rules keep it safe:
   rolls that body back too: `DB.transaction` throws a `StateError` naming
   the open savepoint, runs the rollback callbacks and sends no job, because
   the nested work has no outcome yet.
+- The callbacks of a nested transaction (`DB.afterRollback`, and
+  `afterCommit` in a `refreshDatabase` test) run first: later queries and
+  nested transactions of the body around it wait until they have ended. So
+  do not wait in a callback, or in a transaction it starts, for work of that
+  body (a query, a `Cache.remember` it has begun, a nested transaction, a
+  server the test started that reads the database): each waits for the
+  other, until the `timeout:` of the transaction or for ever. `await` a
+  transaction that a callback starts, and do what needs the body after the
+  nested `DB.transaction` has returned.
 
 A transaction holds its connection until it ends, so a body waiting on a
 slow external call can empty the pool. `DB.transaction(fn, timeout:
