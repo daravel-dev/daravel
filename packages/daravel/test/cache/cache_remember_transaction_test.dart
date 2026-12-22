@@ -46,6 +46,33 @@ void main() {
     });
   }
 
+  test('a rollback callback can ask for what the transaction around it is '
+      'computing', () async {
+    await boot(const {});
+    final seen = await app
+        .run(
+          () => DB.transaction(() async {
+            Object? inCallback;
+            await Future.wait([
+              DB
+                  .transaction<void>(() async {
+                    DB.afterRollback(() async => inCallback = await _count());
+                    await Future<void>.delayed(
+                      const Duration(milliseconds: 20),
+                    );
+                    throw const FormatException();
+                  })
+                  .onError<FormatException>((_, _) {}),
+              // Computes first; its query waits for the savepoint.
+              _count(),
+            ]);
+            return inCallback;
+          }),
+        )
+        .timeout(const Duration(seconds: 6));
+    expect(seen, 0);
+  });
+
   test('a caller in a transaction does not wait for one whose query waits '
       'for that transaction', () async {
     await boot(const {});

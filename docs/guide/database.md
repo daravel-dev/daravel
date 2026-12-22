@@ -264,10 +264,11 @@ written.
 
 PostgreSQL's `infinity` and `-infinity`, in a `date`, `timestamp` or
 `timestamptz`, are not dates a `DateTime` can hold. A row gives them as text,
-`'infinity'`, as PDO does, also inside an array beside its `DateTime`s. A date
-cast throws a `FormatException` for them, as Carbon does in Laravel, and so
-does `toJson` of that model. For a column that holds them, leave the cast out,
-or say what they mean to the application:
+`'infinity'`, as PDO does, also inside an array beside its `DateTime`s. The
+same holds for a date past September 275760, where `DateTime` ends
+(`'5874897-01-01'`). A date cast throws a `FormatException` for them, as Carbon
+does in Laravel, and so does `toJson` of that model. For a column that holds
+them, leave the cast out, or say what they mean to the application:
 
 ```dart
 // Never ends: null.
@@ -276,6 +277,11 @@ or say what they mean to the application:
   set: Cast.dateTime.set,
 ),
 ```
+
+A `daterange`, `tsrange` or `tstzrange` with such a bound is the text of the
+whole range (`'[2024-01-01,infinity)'`), which can be written back as it is. Any
+other, also an open one (`[2024-01-01,)`), is a `DateRange` or `DateTimeRange`
+of `package:postgres`.
 
 ## Drivers and connections
 
@@ -960,8 +966,8 @@ migration dated before the change
 (`ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known`),
 or add it again in a new one after a change that has run. Editing a migration
 that production has run helps new databases only. When a list goes and none
-takes its place, `migrate` prints the constraint and the statement that puts
-it back. More in [Upgrading](upgrading.md#postgresql).
+takes its place, or a second list of the column goes with the one that is
+replaced, `migrate` prints the constraint and the statement that puts it back. More in [Upgrading](upgrading.md#postgresql).
 
 ### Generated columns
 
@@ -1378,14 +1384,15 @@ cannot, so three rules keep it safe:
   the open savepoint, runs the rollback callbacks and sends no job, because
   the nested work has no outcome yet.
 - The callbacks of a nested transaction (`DB.afterRollback`, and
-  `afterCommit` in a `refreshDatabase` test) run first: later queries and
-  nested transactions of the body around it wait until they have ended. So
-  do not wait in a callback, or in a transaction it starts, for work of that
-  body (a query, a `Cache.remember` it has begun, a nested transaction, a
-  server the test started that reads the database): each waits for the
-  other, until the `timeout:` of the transaction or for ever. `await` a
-  transaction that a callback starts, and do what needs the body after the
-  nested `DB.transaction` has returned.
+  `afterCommit` in a `refreshDatabase` test) run before the next nested
+  transaction of the same level starts. So do not wait in a callback for
+  that one, or for a query called after it: each waits for the other, until
+  the `timeout:` of the transaction around both or for ever. Do such work
+  after both have returned. Other queries of the level do not wait for
+  callbacks, only for transactions the callbacks have open. `await` a
+  transaction that a callback starts, and do not wait in it for work of the
+  transaction around it: once it has run no query for ten seconds while work
+  outside the callback waits for it, it rolls back with a `StateError`.
 
 A transaction holds its connection until it ends, so a body waiting on a
 slow external call can empty the pool. `DB.transaction(fn, timeout:

@@ -485,7 +485,7 @@ logout lagi. Panggil logout di luar `DB.transaction`: di dalamnya, pembatalan
 itu me-rollback logout atau menghentikannya di tengah jalan.
 
 ## Mendekati batas memori
-<!-- sha256:f02afd8e6fd3 -->
+<!-- sha256:77aca514188e -->
 
 Pada batas memori container-nya (`docker run --memory`, limit Kubernetes,
 `MemoryMax=` systemd) kernel mematikan proses: semua isolate beserta semua
@@ -544,7 +544,11 @@ Dengan `APP_PROCESSES`, batas itu milik semua proses bersama-sama.
 Supervisor-nya yang memantau, dan alih-alih mengakhiri server ia melakukan
 drain pada proses yang memegang memori terbanyak lalu menjalankannya lagi,
 sementara yang lain tetap melayani; proses berikutnya baru menyusul setelah
-proses itu menerima koneksi lagi dan memori masih terlalu tinggi.
+proses itu menerima koneksi lagi dan memori masih terlalu tinggi. Bila
+boot-nya macet, proses itu dihentikan dan dicoba lagi
+([Deployment](deployment.md#beberapa-proses)); memori tetap dipantau, tetapi
+tidak ada proses lain yang diambil sampai proses itu menerima koneksi, dan hal
+itu dicatat satu kali di log sebagai `no restart`.
 `SERVER_MEMORY_FAIL_READINESS` tidak berpengaruh di sana. Dengan
 `APP_ISOLATES`, semua isolate berbagi satu heap, jadi seluruh proses yang
 restart.

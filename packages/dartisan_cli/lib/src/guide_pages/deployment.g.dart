@@ -396,8 +396,11 @@ unexpectedly is started again as a worker isolate is, after 1, 2, 4 and
 processes, stops the server with exit code 1. While another process still
 serves, the server stays up instead: it logs the crash loop as an error and
 starts the one that exits again after 32 seconds. One that is started again
-and does not listen within `SERVER_READY_TIMEOUT` is killed, which is one
-more such exit. Each process keeps its
+and does not listen within `SERVER_READY_TIMEOUT` (its boot hangs) is stopped
+as by `SIGTERM`, and killed when it still runs after `SHUTDOWN_TIMEOUT` (on
+Windows it is killed at once). That is one more such exit, and the wait before
+the next try grows with such starts in a row, up to 32 seconds. The others serve on, and a
+[swap](#swapping-to-a-new-release) takes over at any time. Each process keeps its
 own `process` cache store, rate limits and locks, so the server refuses to
 start until `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE`
 point at `database` or Redis (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`

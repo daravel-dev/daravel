@@ -280,10 +280,11 @@ ditulis.
 `infinity` dan `-infinity` PostgreSQL, di kolom `date`, `timestamp`, atau
 `timestamptz`, bukan tanggal yang bisa disimpan `DateTime`. Baris hasil query
 memberikannya sebagai teks, `'infinity'`, seperti PDO, juga di dalam array di
-samping `DateTime` lainnya. Cast tanggal melempar `FormatException` untuk nilai
-itu, seperti Carbon di Laravel, dan begitu juga `toJson` model tersebut. Untuk
-kolom yang berisi nilai itu, jangan pakai cast tanggal, atau tentukan artinya
-bagi aplikasi:
+samping `DateTime` lainnya. Hal yang sama berlaku untuk tanggal setelah
+September 275760, batas akhir `DateTime` (`'5874897-01-01'`). Cast tanggal
+melempar `FormatException` untuk nilai itu, seperti Carbon di Laravel, dan
+begitu juga `toJson` model tersebut. Untuk kolom yang berisi nilai itu, jangan
+pakai cast tanggal, atau tentukan artinya bagi aplikasi:
 
 ```dart
 // Tidak pernah berakhir: null.
@@ -292,6 +293,11 @@ bagi aplikasi:
   set: Cast.dateTime.set,
 ),
 ```
+
+`daterange`, `tsrange`, atau `tstzrange` dengan batas seperti itu dibaca sebagai
+teks seluruh range (`'[2024-01-01,infinity)'`), yang bisa ditulis kembali apa
+adanya. Range lainnya, juga yang terbuka (`[2024-01-01,)`), adalah `DateRange`
+atau `DateTimeRange` dari `package:postgres`.
 
 ## Driver dan koneksi
 
@@ -1010,7 +1016,8 @@ perubahan itu
 (`ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known`),
 atau tambahkan lagi di migration baru sesudah perubahan yang sudah
 dijalankan. Mengedit migration yang sudah dijalankan di production hanya
-membantu database baru. Bila sebuah daftar dihapus tanpa pengganti, `migrate`
+membantu database baru. Bila sebuah daftar dihapus tanpa pengganti, atau daftar
+kedua pada kolom itu ikut terhapus bersama daftar yang diganti, `migrate`
 mencetak constraint itu beserta statement untuk mengembalikannya.
 Selengkapnya di [Upgrade](upgrading.md#postgresql).
 
@@ -1450,15 +1457,17 @@ yang tidak bisa dilakukan PHP, jadi tiga aturan menjaganya tetap aman:
   dan tidak mengirim job apa pun, karena pekerjaan bersarangnya belum punya
   hasil akhir.
 - Callback milik transaksi bersarang (`DB.afterRollback`, dan `afterCommit`
-  dalam test dengan `refreshDatabase`) berjalan lebih dulu: query dan
-  transaksi bersarang berikutnya dari body di sekitarnya menunggu sampai
-  callback itu selesai. Karena itu, di dalam callback, atau di dalam
-  transaksi yang dimulainya, jangan menunggu pekerjaan body tersebut (query,
-  `Cache.remember` yang sudah dimulainya, transaksi bersarang, atau server
-  yang dijalankan test dan membaca database): keduanya akan saling menunggu,
-  sampai `timeout:` transaksi atau selamanya. `await` transaksi yang dimulai
-  callback, dan kerjakan apa yang membutuhkan body itu setelah
-  `DB.transaction` bersarang selesai.
+  dalam test dengan `refreshDatabase`) berjalan sebelum transaksi bersarang
+  berikutnya di level yang sama dimulai. Karena itu, di dalam callback
+  jangan menunggu transaksi berikutnya itu, atau query yang dipanggil
+  setelahnya: keduanya akan saling menunggu, sampai `timeout:` transaksi di
+  sekitarnya atau selamanya. Kerjakan hal seperti itu setelah keduanya
+  selesai. Query lain di level itu tidak menunggu callback, hanya transaksi
+  yang sedang dibuka callback itu. `await` transaksi yang dimulai di dalam
+  callback, dan jangan menunggu pekerjaan transaksi di sekitarnya dari dalam
+  transaksi itu: bila sepuluh detik tidak menjalankan query sementara
+  pekerjaan di luar callback menunggunya, transaksi itu di-rollback dengan
+  `StateError`.
 
 Transaksi menahan koneksinya sampai selesai, sehingga body yang menunggu
 panggilan eksternal yang lambat bisa menghabiskan pool.
