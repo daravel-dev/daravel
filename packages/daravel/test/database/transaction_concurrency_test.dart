@@ -248,4 +248,114 @@ void transactionConcurrencyTests(DatabaseOpener open) {
     await expectLater(second, throwsStateError);
     expect(await names(), isEmpty);
   });
+
+  group("the framework's own savepoints, started by work the application "
+      'cannot await', () {
+    late CacheRepository cache;
+    final failed = <Object>[];
+
+    setUp(() async {
+      failed.clear();
+      final schema = await freshSchema(db, ['tx_cache', 'tx_cache_locks']);
+      await schema.create('tx_cache', (t) {
+        t.string('key').primary();
+        t.mediumText('value');
+        t.integer('expiration').index();
+      });
+      await schema.create('tx_cache_locks', (t) {
+        t.string('key').primary();
+        t.string('owner');
+        t.integer('expiration').index();
+      });
+      cache = CacheRepository(
+        DatabaseStore(
+          db,
+          table: 'tx_cache',
+          lockTable: 'tx_cache_locks',
+          pruneLottery: (0, 1),
+        ),
+        onRefreshError: (_, error, _) => failed.add(error),
+      );
+    });
+
+    test('Cache.flexible refreshes outside the transaction, which '
+        'commits', () async {
+      const window = (Duration.zero, Duration(minutes: 5));
+      // One turn later each time, to return at every point of the refresh.
+      for (var turns = 0; turns < 40; turns++) {
+        await db.table('tx_cache_locks').delete();
+        await cache.flexible('k$turns', window, () => 'old');
+        await db
+            .transaction(() async {
+              await insert('row $turns');
+              expect(
+                await cache.flexible(
+                  'k$turns',
+                  window,
+                  // Of the refresh alone: the transaction must not wait for it
+                  // or roll back over it.
+                  () => db.transaction(() async {
+                    await insert('refreshed $turns');
+                    return 'new';
+                  }),
+                ),
+                'old',
+              );
+              for (var i = 0; i < turns; i++) {
+                await null;
+              }
+            })
+            .timeout(limit);
+      }
+      const hour = (Duration(hours: 1), Duration(hours: 2));
+      for (var turns = 0; turns < 40; turns++) {
+        while (await cache.flexible('k$turns', hour, () => 'gone') != 'new') {
+          expect(failed, isEmpty);
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      }
+      expect(failed, isEmpty);
+      expect(await names(), hasLength(80));
+    });
+
+    test('a cache write nobody awaits is committed too', () async {
+      for (var turns = 0; turns < 30; turns++) {
+        await db
+            .transaction(() async {
+              cache.add('a$turns', turns).ignore();
+              for (var i = 0; i < turns; i++) {
+                await null;
+              }
+            })
+            .timeout(limit);
+        expect(await cache.get<int>('a$turns'), turns);
+      }
+    });
+
+    test('do not make it wait for a nested call left open', () async {
+      final resume = Completer<void>();
+      late Future<void> child;
+      final watch = Stopwatch()..start();
+      await expectLater(
+        db
+            .transaction(() async {
+              final ready = Completer<void>();
+              child = db.transaction(() async {
+                await insert('child');
+                ready.complete();
+                await resume.future;
+              });
+              child.ignore();
+              await ready.future;
+              // Waits behind the child.
+              cache.add('k', 1).ignore();
+            })
+            .timeout(limit),
+        throwsA(namesTheChild),
+      );
+      expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+      resume.complete();
+      await expectLater(child, throwsStateError);
+    });
+  });
 }

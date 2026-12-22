@@ -945,8 +945,16 @@ final class CacheRepository {
     if (!refreshing.add(full)) {
       return; // Already refreshing in this isolate.
     }
-    unawaited(
-      _refresh(key, stale, compute).whenComplete(() => refreshing.remove(full)),
+    // No part of a transaction the caller is in: that one would end without
+    // waiting for it, or roll back over a transaction [compute] still runs.
+    DatabaseManager.outsideTransactions.run(
+      () => unawaited(
+        _refresh(
+          key,
+          stale,
+          compute,
+        ).whenComplete(() => refreshing.remove(full)),
+      ),
     );
   }
 

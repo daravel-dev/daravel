@@ -1391,7 +1391,17 @@ final class QueueManager {
       // on its way back ([_rolledBackTakes]).
       final take = _LockTake();
       db.afterRollback(take.rollBack);
-      final locks = await _takeLocks(job, delay, take);
+      // Nobody has to await a dispatch, and a lock store in the database
+      // takes its locks inside this transaction: its end waits for them.
+      final locks = job.uniqueId == null
+          ? await _takeLocks(job, delay)
+          : await db.holdOpen(
+              () => _takeLocks(job, delay, take),
+              orFail:
+                  'The transaction was rolled back: its body returned while '
+                  'the unique lock of the job ${job.displayName} was being '
+                  'taken, and the lock store has not answered.',
+            );
       if (locks == null) {
         if (take.rolledBack) {
           _logDropped(job);
@@ -1572,12 +1582,17 @@ final class QueueManager {
         delay,
       );
       if (take.rolledBack) {
-        // Through the database manager, which runs it at once in a zone
-        // whose queries still work (a lock store in the database): those of
-        // this push ended with its transaction.
-        Future<void>? releasing;
-        database?.afterRollback(() => releasing = locks?.release());
-        await releasing;
+        if (locks != null) {
+          // Through the database manager, which runs it in a zone whose
+          // queries still work (a lock store in the database), at once or
+          // when the transaction around the failed one has ended. A push
+          // that waits for the lock waits for that too.
+          final released = Completer<void>();
+          database!.afterRollback(
+            () => locks.release().whenComplete(released.complete),
+          );
+          await released.future;
+        }
         return null;
       }
       return take.locks = locks;

@@ -227,16 +227,63 @@ final class FakeNotifying implements NotifyingDriver {
       throw UnimplementedError();
 }
 
+/// SQLite in memory that waits before each COMMIT for [beforeCommit].
+final class _GatedCommit implements DatabaseDriver {
+  _GatedCommit(this._inner);
+
+  final SqliteDriver _inner;
+  Future<void> Function()? beforeCommit;
+
+  @override
+  SqlDialect get dialect => _inner.dialect;
+  @override
+  String get name => _inner.name;
+  @override
+  bool get isConnected => _inner.isConnected;
+  @override
+  Future<void> connect() => _inner.connect();
+  @override
+  Future<void> close() => _inner.close();
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.select(sql, bindings);
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.execute(sql, bindings);
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.insertGetId(sql, bindings);
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      _inner.transaction((tx) async {
+        final result = await body(tx);
+        final wait = beforeCommit;
+        beforeCommit = null;
+        await wait?.call();
+        return result;
+      });
+}
+
 void main() {
   Application? app;
+  _GatedCommit? gated;
   late FlakyStore flaky;
   late Unreliable unreliable;
 
-  Future<void> boot([Map<String, String> env = const {}]) async {
+  Future<void> boot([
+    Map<String, String> env = const {},
+    bool gateCommits = false,
+  ]) async {
     log.clear();
     flaky = FlakyStore();
     unreliable = Unreliable();
-    app =
+    final builder =
         Application.configure(
               basePath: Directory.systemTemp
                   .createTempSync('daravel_bookkeeping_')
@@ -251,8 +298,15 @@ void main() {
             .withCacheStore('flaky', (_) => flaky)
             .withQueueDriver('unreliable', (_) => unreliable)
             .withMigrations(const [CreateCacheTable()])
-            .withJobs(definitions)
-            .create();
+            .withJobs(definitions);
+    if (gateCommits) {
+      builder.withDatabaseDriver(
+        'sqlite',
+        (name, connection) =>
+            gated = _GatedCommit(SqliteDriver.fromConfig(name, connection)),
+      );
+    }
+    app = builder.create();
     await app!.boot();
   }
 
@@ -397,6 +451,67 @@ void main() {
       expect(await Queue.push(job), isNotNull);
     });
   }, timeout: const Timeout(Duration(seconds: 6)));
+
+  group('a dispatch nobody awaits, its lock being taken when the body '
+      'returns', () {
+    test('is queued by the commit, with the locks in the database', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'database'});
+      await app!.run(() async {
+        await App.make<Migrator>().run();
+        final spy = Log.spy();
+        // One turn later each time, to return at every point of the take.
+        for (var turns = 0; turns < 120; turns++) {
+          await Queue.manager.connection('memory').clear('default');
+          await DB.table('cache_locks').delete();
+          await DB.transaction(() async {
+            unawaited(Queue.dispatch(const Plain('unique')));
+            for (var i = 0; i < turns; i++) {
+              await null;
+            }
+          });
+          await Future<void>.delayed(Duration.zero);
+          expect(await Queue.size(), 1, reason: '$turns turns');
+        }
+        expect(spy.matching(LogLevel.error), isEmpty);
+      });
+    });
+
+    test('rolls back when the store never answers', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        final asked = Completer<void>();
+        flaky.beforeAcquire = () {
+          asked.complete();
+          return Completer<void>().future;
+        };
+        await runZoned(
+          () => expectLater(
+            DB.transaction(() async {
+              Queue.dispatch(const Plain('unique')).ignore();
+              await asked.future;
+            }),
+            throwsA(
+              isA<StateError>().having(
+                (e) => e.message,
+                'message',
+                contains('Plain'),
+              ),
+            ),
+          ),
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) =>
+                parent.createTimer(
+                  zone,
+                  duration == const Duration(seconds: 10)
+                      ? const Duration(milliseconds: 20)
+                      : duration,
+                  callback,
+                ),
+          ),
+        );
+      });
+    });
+  }, timeout: const Timeout(Duration(seconds: 20)));
 
   // Issue #1025: a timer started in a body that rolled back loses every
   // push of its own; the log says so.
@@ -644,6 +759,40 @@ void main() {
         },
       );
     }
+
+    test('its release waiting for the COMMIT of the parent', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'}, true);
+      await app!.run(() async {
+        final (taken, answer) = holdFirstAnswer(skip: 1);
+        final committing = Completer<void>();
+        final commit = Completer<void>();
+        late Future<void> first;
+        final parent = DB.transaction(() async {
+          await expectLater(
+            DB.transaction(() async {
+              first = Queue.manager.push(job, afterCommit: true);
+              await taken;
+              throw StateError('abort');
+            }),
+            throwsStateError,
+          );
+          gated!.beforeCommit = () {
+            committing.complete();
+            return commit.future;
+          };
+        });
+        // Another request.
+        final other = committing.future.then((_) => Queue.push(job));
+        await committing.future;
+        answer.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        commit.complete();
+        await parent;
+        await first;
+        expect(await other, isNotNull);
+        expect(await Queue.size(), 1);
+      });
+    });
 
     test('a store that never answers: the next push fails instead of '
         'waiting for ever or being skipped', () async {
