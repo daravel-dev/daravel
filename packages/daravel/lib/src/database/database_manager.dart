@@ -493,6 +493,15 @@ final class DatabaseManager {
   bool get transactionLost =>
       _activeScope(null)?.callbackScope.outcome == _Outcome.rolledBack;
 
+  /// Whether the default connection's transaction of this zone, or the one a
+  /// released savepoint of it went into, was ended by something else than its
+  /// body throwing: its timeout, a callback's transaction that held up other
+  /// work, a nested one left open. For work outside the database that is
+  /// done all the same, and whose record must not go with the transaction.
+  @internal
+  bool get transactionGivenUp =>
+      _activeScope(null)?.callbackScope._closedBy != null;
+
   /// Whether this manager still counts the transaction of the current zone
   /// on [connection] (the default connection when `null`) as open: false
   /// outside one, and once it ended under the zone (PostgreSQL refused a

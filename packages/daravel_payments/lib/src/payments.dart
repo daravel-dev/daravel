@@ -454,11 +454,11 @@ final class PaymentManager {
   /// the gateway is asked does not, so that the payment is recorded.
   ///
   /// Call it after a transaction, not inside: a process that ends there
-  /// leaves no record. When one around it is given up by a cancel, or by its
-  /// own `timeout` before `checkout` returns, the payment is recorded once
-  /// that transaction has rolled back, and a warning names it: the rest of
-  /// the transaction, such as the order, is gone. A transaction that its
-  /// body rolls back takes the record with it.
+  /// leaves no record. When one around it is given up, by a cancel, by its
+  /// own `timeout` or by a rule of `DB.transaction`, the payment is recorded
+  /// once that transaction has rolled back, and a warning names it: the rest
+  /// of the transaction, such as the order, is gone. A transaction whose body
+  /// throws takes the record with it.
   Future<PaymentCheckout> checkout(
     PaymentRequest request, {
     String? gateway,
@@ -514,12 +514,19 @@ final class PaymentManager {
         );
       } finally {
         // The payment is there whatever becomes of a transaction around
-        // this. A cancel or a timeout rolls that back in the middle of its
-        // body: the row is then written once more, after the rollback.
+        // this. When that rolls back and its body did not ask for it (a
+        // cancel, a timeout, a rule of the framework), the row is written
+        // once more, after the rollback.
         if (!DB.inTransaction) {
           DB.afterRollback(save); // None, or given up already.
-        } else if (caller != null) {
-          DB.afterRollback(() => caller.isCancelled ? save() : null);
+        } else {
+          final db = DB.manager;
+          final body = Zone.current;
+          // ignore: invalid_use_of_internal_member (asked for payments)
+          bool givenUp() => body.run(() => db.transactionGivenUp);
+          DB.afterRollback(
+            () => (caller?.isCancelled ?? false) || givenUp() ? save() : null,
+          );
         }
       }
       return checkout;

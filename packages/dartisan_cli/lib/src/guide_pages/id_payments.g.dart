@@ -122,9 +122,11 @@ Yang terjadi pada checkout yang tidak berakhir baik:
 Di dalam transaksi, catatan itu hanya bertahan bila transaksinya bertahan:
 
 - **Transaksi dihentikan**, karena pembatalan (request yang melewati batas
-  waktunya dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`) atau karena `timeout`
-  transaksi itu habis sebelum checkout selesai: pembayaran dicatat setelah
-  rollback, disertai peringatan di log. Ini tidak terjadi bila prosesnya berakhir
+  waktunya dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`), karena `timeout` transaksi
+  itu habis, atau karena [aturan `DB.transaction`](database.md#query) (transaksi
+  milik callback yang menahan pekerjaan lain selama sepuluh detik, atau transaksi
+  bersarang yang dibiarkan terbuka), juga setelah checkout selesai: pembayaran
+  dicatat setelah rollback, disertai peringatan di log. Ini tidak terjadi bila prosesnya berakhir
   lebih dulu, seperti `queue:work` setelah job yang habis waktunya dan masih punya
   sisa percobaan. Order
   dan semua yang ditulis transaksi itu hilang. Notifikasi `paid` tetap dijawab
@@ -135,7 +137,7 @@ Di dalam transaksi, catatan itu hanya bertahan bila transaksinya bertahan:
   `Payment made at the gateway but not recorded` di log memuat gateway, id order,
   dan referensi dari gateway. Notifikasinya dijawab 409.
 - **Kode Anda sendiri membatalkan transaksi** setelah checkout, dengan melempar
-  exception, atau `timeout`-nya baru habis saat itu: catatannya ikut hilang, dan notifikasi untuk order itu dijawab 409.
+  exception: catatannya ikut hilang, dan notifikasi untuk order itu dijawab 409.
 
 ## Notifikasi
 
