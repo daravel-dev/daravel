@@ -454,11 +454,12 @@ final class PaymentManager {
   /// the gateway is asked does not, so that the payment is recorded.
   ///
   /// Call it after a transaction, not inside: a process that ends there
-  /// leaves no record. When one around it is given up, by a cancel, by its
-  /// own `timeout` or by a rule of `DB.transaction`, the payment is recorded
-  /// once that transaction has rolled back, and a warning names it: the rest
-  /// of the transaction, such as the order, is gone. A transaction whose body
-  /// throws takes the record with it.
+  /// leaves no record. When one around it is given up (by a cancel, by its
+  /// own `timeout`, by a rule of `DB.transaction`) or its commit fails, the
+  /// payment is recorded once that transaction has rolled back, and a
+  /// warning names it: the rest of the transaction, such as the order, is
+  /// gone. A transaction whose body throws, also the error of a nested one,
+  /// takes the record with it.
   Future<PaymentCheckout> checkout(
     PaymentRequest request, {
     String? gateway,
@@ -515,7 +516,7 @@ final class PaymentManager {
       } finally {
         // The payment is there whatever becomes of a transaction around
         // this. When that rolls back and its body did not ask for it (a
-        // cancel, a timeout, a rule of the framework), the row is written
+        // cancel, a timeout, a failed COMMIT), the row is written
         // once more, after the rollback.
         if (!DB.inTransaction) {
           DB.afterRollback(save); // None, or given up already.

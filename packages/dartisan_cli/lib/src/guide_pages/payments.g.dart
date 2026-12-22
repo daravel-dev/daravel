@@ -117,7 +117,7 @@ In a transaction the record is only as good as the transaction:
 - **The transaction is given up**, by a cancel (a request past its timeout with
   `HTTP_CANCEL_ON_TIMEOUT=enforce`), by its `timeout`, or by a [rule of
   `DB.transaction`](database.md#querying) (a callback's transaction that holds up
-  other work for ten seconds, a nested one left open), also after the checkout has
+  other work for ten seconds, a nested one left open), or its commit fails, also after the checkout has
   returned: the payment is recorded after the rollback, with a warning in the
   log. Not when the process ends first, as `queue:work` does after a job that
   timed out and has tries left. The order and everything else the transaction wrote are
@@ -127,8 +127,8 @@ In a transaction the record is only as good as the transaction:
 - **That record cannot be written** (the database is gone): an error in the log,
   `Payment made at the gateway but not recorded`, has the gateway, the order id
   and the gateway's reference. Notifications for it are answered 409.
-- **Your own code rolls the transaction back** after the checkout, by throwing:
-  the record goes with it, and notifications for the order are answered 409.
+- **Your own code rolls the transaction back** after the checkout, by throwing,
+  which includes an error of a nested `DB.transaction` that it does not catch: the record goes with it, and notifications for the order are answered 409.
 
 ## Notifications
 

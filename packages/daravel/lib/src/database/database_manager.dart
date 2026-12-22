@@ -493,14 +493,17 @@ final class DatabaseManager {
   bool get transactionLost =>
       _activeScope(null)?.callbackScope.outcome == _Outcome.rolledBack;
 
-  /// Whether the default connection's transaction of this zone, or the one a
-  /// released savepoint of it went into, was ended by something else than its
-  /// body throwing: its timeout, a callback's transaction that held up other
-  /// work, a nested one left open. For work outside the database that is
-  /// done all the same, and whose record must not go with the transaction.
+  /// For a callback of [afterRollback], in the zone that registered it:
+  /// whether that transaction, or the one a released savepoint went into,
+  /// rolled back though its body did not throw: its timeout, a callback's
+  /// transaction that held up other work, a nested one left open, a COMMIT
+  /// that failed. For work outside the database that is done all the same,
+  /// and whose record must not go with the transaction.
   @internal
-  bool get transactionGivenUp =>
-      _activeScope(null)?.callbackScope._closedBy != null;
+  bool get transactionGivenUp {
+    final scope = _activeScope(null)?.callbackScope;
+    return scope != null && (scope.returned || scope._closedBy != null);
+  }
 
   /// Whether this manager still counts the transaction of the current zone
   /// on [connection] (the default connection when `null`) as open: false
@@ -988,7 +991,9 @@ final class DatabaseManager {
       throw error;
     }
     // In the same turn as the check: late work must not open one now.
-    scope.close();
+    scope
+      ..returned = true
+      ..close();
     return result;
   };
 
@@ -1720,6 +1725,9 @@ final class _TransactionScope {
   late final QueryExecutor executor;
   bool _closed = false;
   Object? _closedBy;
+
+  /// Whether the body returned, and only the end of the level was to come.
+  bool returned = false;
   final _SavepointQueue _children = _SavepointQueue();
 
   /// The queue for a query or savepoint of the current zone: that of the

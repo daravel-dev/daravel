@@ -462,6 +462,36 @@ void _tests(
     });
   }
 
+  test('the commit fails: recorded', () async {
+    answer.complete();
+    await app.run(() async {
+      if ((await DB.manager.executor()).dialect == SqlDialect.mysql) {
+        markTestSkipped('MySQL checks no constraint at the commit');
+        return;
+      }
+      await DB.statement('DROP TABLE IF EXISTS shop_lines');
+      await DB.statement('DROP TABLE IF EXISTS shop_items');
+      await DB.statement('CREATE TABLE shop_items (id INTEGER PRIMARY KEY)');
+      await DB.statement(
+        'CREATE TABLE shop_lines (item INTEGER REFERENCES shop_items (id) '
+        'DEFERRABLE INITIALLY DEFERRED)',
+      );
+      await expectLater(
+        DB.transaction(() async {
+          await checkout();
+          await DB.table('shop_lines').insert({'item': 7});
+        }),
+        throwsA(anything),
+      );
+      expect(await ended.future, isNull);
+      expect(await DB.table('shop_lines').count(), 0);
+      await until(() => lines(.warning).isNotEmpty, 3);
+      expect((await find())?.reference, 'inv-1');
+      await DB.statement('DROP TABLE shop_lines');
+      await DB.statement('DROP TABLE shop_items');
+    });
+  });
+
   test('the transaction ran past its timeout before the checkout: the '
       'gateway is not asked', () async {
     answer.complete();
