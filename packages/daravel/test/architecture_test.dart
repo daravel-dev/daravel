@@ -460,6 +460,10 @@ const Map<String, (int, String)> _knownLongLived = {
     'the relay loop\'s notifications; the loop starts detached',
   ),
   'broadcasting/pusher_server.dart': (1, 'per WebSocket connection'),
+  'concurrency/kept_timer.dart': (
+    1,
+    'started as the first thing of an isolate that serves no request',
+  ),
   'database/advisory_lock.dart': (
     1,
     'keeps the session of one lock alive while its holder works (the '
