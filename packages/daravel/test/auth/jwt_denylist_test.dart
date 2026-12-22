@@ -160,6 +160,22 @@ void main() {
       final row = await DB.table('cache').first();
       expect(row!['expiration'], 0x7fffffff);
       expect(await guard.denylist!.contains('a'), isTrue);
+
+      // Past that second the cap would write an id that has expired
+      // already. A wider column, as SQLite's, holds ten years from now; a
+      // narrow one refuses them, so the revocation fails and says so.
+      for (final now in [
+        DateTime.fromMillisecondsSinceEpoch(0x7fffffff * 1000, isUtc: true),
+        DateTime.utc(2039),
+      ]) {
+        Clock.fake(now);
+        final jti = 'at $now';
+        await guard.invalidate(
+          await guard.codec.sign({'sub': '1', 'jti': jti}),
+        );
+        Clock.travelTo(now.add(const Duration(days: 3000)));
+        expect(await guard.denylist!.contains(jti), isTrue, reason: jti);
+      }
     });
   });
 

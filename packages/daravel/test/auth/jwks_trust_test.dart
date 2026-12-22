@@ -313,7 +313,8 @@ void main() {
       },
     );
 
-    test('a clock set forward and back prolongs no life', () async {
+    test('a clock set forward during the fetch and back after it prolongs '
+        'no life while the machine runs', () async {
       final v = verifier(maxStale: Duration.zero);
       // Set forward by a year during the fetch, and back after it.
       answer = () async {

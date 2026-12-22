@@ -1920,9 +1920,14 @@ final class DatabaseStore
 
   /// The `expiration` written by [forever] right now: ten years from now,
   /// or the last second the column holds (2038-01-19), which is nearer from
-  /// 2028-01-22 on.
-  static int get foreverExpiration =>
-      min(_now + foreverTtlSeconds, _maxExpiration);
+  /// 2028-01-22 on. Once that second has come it would be an entry expired
+  /// already: ten years again then, which only a wider column holds, and
+  /// a narrow one refuses.
+  static int get foreverExpiration {
+    final now = _now;
+    final end = now + foreverTtlSeconds;
+    return now < _maxExpiration ? min(end, _maxExpiration) : end;
+  }
 
   /// The largest value of a 32-bit `integer` column.
   static const int _maxExpiration = 0x7fffffff;
