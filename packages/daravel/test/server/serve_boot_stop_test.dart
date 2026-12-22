@@ -69,6 +69,23 @@ void main() {
   );
 
   test(
+    'a timer that a provider left does not keep the process running after a '
+    'stop during the boot',
+    timeout: const Timeout(Duration(minutes: 6)),
+    () async {
+      final server = await start(const {
+        'BOOT_LEAVES_TIMER': '1',
+        'SHUTDOWN_TIMEOUT': '3s',
+      });
+      await server.seen('booting main');
+      server.process.kill(ProcessSignal.sigterm);
+      expect(await server.exit(), 0, reason: server.log);
+      expect(server.output, contains('served'), reason: server.log);
+      expect(server.log, contains('its process still runs'));
+    },
+  );
+
+  test(
     'SIGTERM while the worker isolates boot releases them, before the '
     'shutdown timeout',
     timeout: const Timeout(Duration(minutes: 6)),

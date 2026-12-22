@@ -15,7 +15,8 @@ import 'package:daravel/daravel.dart';
 /// that `BOOT_SLOW` names (`main`, or `worker`
 /// for the HTTP isolates and the processes of `APP_PROCESSES`). The process
 /// prints `served` once serveWith returned, or `Application.serve` with
-/// `BOOT_SERVE=alone`. The environment gives
+/// `BOOT_SERVE=alone`. With `BOOT_LEAVES_TIMER` the first provider leaves a
+/// timer running. The environment gives
 /// `APP_ISOLATES`, `APP_PROCESSES`, `APP_PORT` and `SHUTDOWN_TIMEOUT`.
 Application createApp() {
   final environment = Platform.environment;
@@ -37,7 +38,12 @@ String get _name {
 
 final class _Traced extends ServiceProvider {
   @override
-  void boot(Container container) => stdout.writeln('up $_name');
+  void boot(Container container) {
+    if (Platform.environment.containsKey('BOOT_LEAVES_TIMER')) {
+      Timer.periodic(const Duration(seconds: 1), (_) {});
+    }
+    stdout.writeln('up $_name');
+  }
 
   @override
   Future<void> shutdown(Container container) async {

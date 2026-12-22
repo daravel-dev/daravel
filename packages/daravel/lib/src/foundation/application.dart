@@ -2901,6 +2901,15 @@ final class Application {
     final starting = probe._startStop()
       ..watchSignals()
       ..watchParent(Platform.environment);
+    // Closed once, whichever way it ends; then the process of a server that
+    // was told to stop has a limit, as one that served.
+    Future<void> ended() async {
+      await starting.close();
+      if (starting.asked) {
+        probe._limitExit(ServeOptions(shutdownTimeout: starting.within()), 0);
+      }
+    }
+
     try {
       // Releases what it started when it fails.
       await probe._bootGuarded(guard);
@@ -2909,11 +2918,11 @@ final class Application {
         // A failure of the release is thrown, as after serving.
         await probe.shutdown();
       } finally {
-        await starting.close();
+        await ended();
       }
       return 0;
     } on Object {
-      await starting.close();
+      await ended();
       rethrow;
     }
     try {
@@ -2941,7 +2950,7 @@ final class Application {
       await probe._releaseFailedStart();
       rethrow;
     } finally {
-      await starting.close();
+      await ended();
     }
   }
 
