@@ -4,7 +4,8 @@ import 'dart:io';
 import '../support/test_databases.dart';
 
 /// What PostgreSQL stores for dates bound one by one and in lists, in the
-/// zone of this process (`TZ`), as JSON: `{type: {what: text}}`.
+/// zone of this process (`TZ`), as JSON: `{type: {what: text}}`, with the
+/// `offset` in minutes on a summer day.
 Future<void> main(List<String> args) async {
   final db = postgresFromUrl(args.single);
   // Half past one in summer, half past midnight in winter, and the hour that
@@ -24,7 +25,9 @@ Future<void> main(List<String> args) async {
     return row['texts']! as List<Object?>;
   }
 
-  final result = <String, Object?>{};
+  final result = <String, Object?>{
+    'offset': dates.first.timeZoneOffset.inMinutes,
+  };
   for (final type in ['timestamp', 'timestamptz', 'date']) {
     result[type] = {
       'alone': [

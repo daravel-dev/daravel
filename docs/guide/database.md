@@ -2111,9 +2111,10 @@ is sent in UTC, and so is each one in a list for a PostgreSQL array. In a
 `DateTime(2024, 1, 2)` is January 1st, so write a day as
 `DateTime.utc(2024, 1, 2)`. On SQLite and MySQL a `DateTime` is written as
 Laravel's `Grammar::getDateFormat()` writes it, `Y-m-d H:i:s` without
-fractions of a second, which is also what model casts and timestamps store: SQLite compares
-dates as text, so one format keeps `where('ends_at', '>=', now)` right.
-Daravel 1.26 and earlier bound ISO 8601 on SQLite
+fractions of a second, which is also what model casts and timestamps store:
+SQLite compares dates as text, so one format keeps
+`where('ends_at', '>=', now)` right. Daravel 1.26 and earlier bound ISO 8601
+on SQLite
 (`2026-11-05T17:40:36.052371Z`), which sorts after any value of the same day.
 Such values still read back as dates; to make them compare correctly,
 rewrite them once per column:

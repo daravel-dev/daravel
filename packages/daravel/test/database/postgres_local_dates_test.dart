@@ -3,11 +3,13 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
 import 'support/test_databases.dart';
 
 /// A list of dates bound to an array stores what each date would store
@@ -16,6 +18,23 @@ void main() {
   final url = Platform.environment['DARAVEL_TEST_PG'];
   group('PostgreSQL', () {
     late DatabaseManager db;
+    late Directory dir;
+    late String kernel;
+
+    setUpAll(() async {
+      dir = await Directory.systemTemp.createTemp('local_dates_');
+      kernel = p.join(dir.path, 'local_dates.dill');
+      final compiled = await Process.run(Platform.resolvedExecutable, [
+        'compile',
+        'kernel',
+        '--packages=${Isolate.packageConfigSync!.toFilePath()}',
+        '-o',
+        kernel,
+        p.join('test', 'database', 'fixtures', 'local_dates.dart'),
+      ]);
+      expect(compiled.exitCode, 0, reason: '${compiled.stderr}');
+    });
+    tearDownAll(() => deleteTempDirectory(dir));
 
     setUp(() async {
       db = postgresFromUrl(url!);
@@ -30,19 +49,22 @@ void main() {
       await db.closeAll();
     });
 
-    for (final (zone, times, days) in const [
+    for (final (zone, offset, times, days) in const [
       (
         'Asia/Makassar',
+        480,
         ['2024-07-01 17:30:00', '2024-01-01 16:30:00', '2026-10-24 18:30:00'],
         ['2024-07-01', '2024-01-01', '2026-10-24'],
       ),
       (
         'Europe/Berlin',
+        120,
         ['2024-07-01 23:30:00', '2024-01-01 23:30:00', '2026-10-25 00:30:00'],
         ['2024-07-01', '2024-01-01', '2026-10-25'],
       ),
       (
         'UTC',
+        0,
         ['2024-07-02 01:30:00', '2024-01-02 00:30:00', '2026-10-25 02:30:00'],
         ['2024-07-02', '2024-01-02', '2026-10-25'],
       ),
@@ -51,11 +73,15 @@ void main() {
         // The zone of a process is read when it starts.
         final process = await Process.run(
           Platform.resolvedExecutable,
-          [p.join('test', 'database', 'fixtures', 'local_dates.dart'), url!],
+          [kernel, url!],
           environment: {'TZ': zone},
         );
         expect(process.exitCode, 0, reason: '${process.stderr}');
         final stored = jsonDecode('${process.stdout}') as Map<String, Object?>;
+        if (stored.remove('offset') != offset) {
+          markTestSkipped('this platform does not read TZ=$zone');
+          return;
+        }
         for (final (type, expected) in [
           ('timestamp', times),
           ('timestamptz', [for (final time in times) '$time+00']),
@@ -101,13 +127,14 @@ void main() {
         'stored into UTC', () async {
       await db.statement(
         'INSERT INTO pg_local_dates ("timestamp") VALUES '
-        "('{2024-07-02 01:30,NULL,2024-01-02 00:30,infinity}'), ('{}'), (NULL)",
+        "('{2024-07-02 01:30,NULL,2024-01-02 00:30,infinity}'), ('{}'), "
+        "(NULL), ('{{2024-07-02 01:30},{2024-01-02 00:30}}')",
       );
       await db.statement('''
         UPDATE pg_local_dates SET "timestamp" = ARRAY(
           SELECT d AT TIME ZONE 'Europe/Berlin' AT TIME ZONE 'UTC'
           FROM unnest("timestamp") WITH ORDINALITY AS u(d, n) ORDER BY n)
-        WHERE cardinality("timestamp") > 0''');
+        WHERE array_ndims("timestamp") = 1''');
       final rows = await db.select(
         'SELECT "timestamp"::text AS v FROM pg_local_dates ORDER BY id',
       );
@@ -115,6 +142,7 @@ void main() {
         '{"2024-07-01 23:30:00",NULL,"2024-01-01 23:30:00",infinity}',
         '{}',
         null,
+        '{{"2024-07-02 01:30:00"},{"2024-01-02 00:30:00"}}',
       ]);
     });
 
