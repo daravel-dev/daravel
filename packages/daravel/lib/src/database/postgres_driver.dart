@@ -1235,7 +1235,9 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
   static List<Object?> _normalize(List<Object?> bindings) => [
     for (final value in bindings)
       switch (value) {
-        DateTime() => value.toUtc(),
+        // As text: package:postgres puts quotes around a single date, which a
+        // date type reads past and a text column kept.
+        DateTime() => dateParameter(value),
         Enum() => value.name,
         // A typed float8 goes out in binary, where Infinity and NaN are plain
         // values; untyped, package:postgres sends them as text.
@@ -1285,7 +1287,7 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
         if (item is! DateTime)
           item
         else if (texts)
-          timestampText(item)
+          dateParameter(item)
         else
           DateTime.fromMicrosecondsSinceEpoch(
             item.microsecondsSinceEpoch,
