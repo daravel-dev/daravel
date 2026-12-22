@@ -6743,7 +6743,7 @@ member DB.withQueryCount(0) required FutureOr<T> Function()
 member DailyFileHandler.close method -> Future<void>
 member DailyFileHandler.closeTimeout field final Duration
 member DailyFileHandler.days field final int
-member DailyFileHandler.directory field final String
+member DailyFileHandler.directory getter -> String
 member DailyFileHandler.dropped getter -> int
 member DailyFileHandler.flush method -> Future<void>
 member DailyFileHandler.handle method -> void

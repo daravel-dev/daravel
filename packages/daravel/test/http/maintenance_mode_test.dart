@@ -16,7 +16,9 @@ void main() {
         .withRouting(
           apiPrefix: '/api',
           health: '/up',
-          api: (r) => r.get('/ping', (_) => {'ok': true}),
+          api: (r) => r
+            ..get('/ping', (_) => {'ok': true})
+            ..get('/busy', (_) => throw const HttpException(503, 'Busy')),
         )
         .create();
     await created.boot();
@@ -54,6 +56,21 @@ void main() {
       (await app.handle(Request.fake(path: '/api/status'))).status,
       isNot(503),
     );
+  });
+
+  test('a request refused for maintenance is no error in the log; another 503 '
+      'is', () async {
+    app = await boot();
+    final log = MemoryHandler();
+    app.logger.addHandler(log);
+    mode.activate();
+    expect((await app.handle(Request.fake(path: '/api/ping'))).status, 503);
+    expect(log.records.where((r) => r.level == LogLevel.error), isEmpty);
+    mode.deactivate();
+    // The state is read once a second.
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    expect((await app.handle(Request.fake(path: '/api/busy'))).status, 503);
+    expect(log.hasLogged(LogLevel.error, 'Unhandled exception'), isTrue);
   });
 
   test('the secret path sets a bypass cookie that lets requests in', () async {

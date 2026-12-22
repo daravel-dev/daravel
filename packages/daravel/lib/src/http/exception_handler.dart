@@ -11,6 +11,7 @@ import 'debug_error_page.dart';
 import 'error_report.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
+import 'maintenance_exception.dart';
 import '../validation/validation_exception.dart';
 import 'request.dart';
 import 'response.dart';
@@ -205,7 +206,8 @@ final class ExceptionHandler {
       );
       return;
     }
-    if (error is HttpException && error.status < 500) {
+    if (error is MaintenanceHttpException ||
+        (error is HttpException && error.status < 500)) {
       return;
     }
     // One line a second for a full pool or a cache that is gone, as for load

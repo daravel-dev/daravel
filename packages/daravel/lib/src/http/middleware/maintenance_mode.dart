@@ -10,7 +10,7 @@ import '../../foundation/glob.dart';
 import '../../foundation/maintenance_mode.dart';
 import '../../logging/logger.dart';
 import '../headers.dart';
-import '../http_exceptions.dart';
+import '../maintenance_exception.dart';
 import '../middleware.dart';
 import '../request.dart';
 import '../response.dart';
@@ -208,7 +208,7 @@ final class PreventRequestsDuringMaintenance implements Middleware {
     final retry = retryAfter(state['retry']);
     final refresh = refreshAfter(state['refresh']);
     return Future.error(
-      HttpException(
+      MaintenanceHttpException(
         state['status'] is int ? state['status']! as int : 503,
         'Service Unavailable',
         headers: <String, String>{'retry-after': ?retry, 'refresh': ?refresh},

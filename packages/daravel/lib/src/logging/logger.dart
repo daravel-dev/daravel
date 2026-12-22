@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../foundation/config.dart';
@@ -450,7 +451,7 @@ final class JsonHandler implements LogHandler {
 final class DailyFileHandler implements LogHandler {
   /// Writes to one file per day in [directory], keeping [days] of them.
   DailyFileHandler(
-    this.directory, {
+    this._directory, {
     this.name = 'daravel',
     this.days = 14,
     int maxPendingBytes = LogLineQueue.defaultMaxPendingBytes,
@@ -465,7 +466,12 @@ final class DailyFileHandler implements LogHandler {
   }
 
   /// The directory of the log files.
-  final String directory;
+  String get directory => _directory;
+  String _directory;
+
+  /// Writes the lines logged from now on in [directory].
+  @internal
+  void moveTo(String directory) => _directory = directory;
 
   /// The file name prefix.
   final String name;
@@ -521,7 +527,7 @@ final class DailyFileHandler implements LogHandler {
       // The previous day's file is flushed and closed before the next opens.
       await _closeFile();
       try {
-        await Directory(directory).create(recursive: true);
+        await Directory(p.dirname(path)).create(recursive: true);
         file = await File(path).open(mode: FileMode.append);
       } catch (error) {
         _fail(path, error);
@@ -534,7 +540,7 @@ final class DailyFileHandler implements LogHandler {
         _failing = false;
         _notice('[daravel] Writing log file $path again.');
       }
-      _prune();
+      _prune(p.dirname(path));
     }
     try {
       await file.writeFrom(bytes);
@@ -567,7 +573,7 @@ final class DailyFileHandler implements LogHandler {
     }
   }
 
-  void _prune() {
+  void _prune(String directory) {
     if (days <= 0) {
       return;
     }

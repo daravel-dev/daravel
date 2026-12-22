@@ -239,6 +239,35 @@ final class ProcessSupervisor {
     return bundle;
   }
 
+  /// The directory of the release the log files of this process are in.
+  late String? _logsIn = _startedIn;
+
+  /// Writes the log files of this process in the release of [executable] when
+  /// they were in that of the release before: a deploy may delete that one,
+  /// and the next day's file would make its directory again.
+  void _moveLogs(String executable) {
+    final startedIn = _startedIn, from = _logsIn;
+    if (startedIn == null || from == null || !p.isAbsolute(executable)) {
+      return;
+    }
+    final to = releaseDirectory(
+      startedIn: startedIn,
+      startedFrom: _startedFrom,
+      program: executable,
+    );
+    if (to == from || !Directory(to).existsSync()) {
+      return;
+    }
+    _logsIn = to;
+    // Not the default context: it asks for the current directory.
+    final paths = p.Context(style: p.style, current: from);
+    for (final file in logger.handlers.whereType<DailyFileHandler>()) {
+      if (paths.isWithin(from, file.directory)) {
+        file.moveTo(paths.join(to, paths.relative(file.directory, from: from)));
+      }
+    }
+  }
+
   final Map<int, Process> _children = <int, Process>{};
 
   /// The children of the generation a [swap] is starting.
@@ -971,6 +1000,7 @@ final class ProcessSupervisor {
     _executable = executable;
     _token = token;
     _crashes.clear();
+    _moveLogs(executable);
     await _retire(old);
     return Swapped(generation, watch.elapsed);
   }
