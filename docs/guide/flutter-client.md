@@ -271,7 +271,7 @@ WARNING POST /api/orders (OrderController@store): response 201: field "data.stat
 
 | Finding | What it means | Examples |
 | :-- | :-- | :-- |
-| `BREAKING` | The old client fails, or loses something it reads | a route removed; a new required field; a stricter rule; a login now needed; a response field removed, retyped or now nullable |
+| `BREAKING` | The old client fails, or loses something it reads | a route removed; a new required field; a stricter rule (of [those it sees](#what-it-does-not-see)); a login now needed; a response field removed, retyped or now nullable |
 | `WARNING` | The generated client goes on, the app around it may not expect this | a new enum value; `200` that became `201` with a body old clients read; a request field that is now ignored |
 | `UNKNOWN` | The two versions differ and the documents do not say enough to judge | a response that no longer has `.returns(...)`; a changed `pattern` |
 
@@ -295,7 +295,8 @@ and that version's own `openapi:generate` there with a copy of your current
 Ctrl-C. The last lines say which of the two it was. The old application
 boots with your current settings, so its database is the one in your
 `.env`. When it does not boot, what it printed is not shown, because it can
-hold values of the `.env`. To save the time this takes, remove
+hold values of the `.env`. Each step has ten minutes; one that waits for
+something longer is stopped, with exit code 2. To save the time this takes, remove
 `openapi.json` from `.gitignore` and commit it with each release.
 
 ### Accepting a change
@@ -335,13 +336,26 @@ do not hold. No finding is no proof for these:
 - **Guards.** `auth` and `auth:<guard>` are documented alike: a route that
   moves to another guard is not a finding. Neither is a middleware that is
   not recognised by its alias.
-- **Database rules.** `exists` and `unique`, closures and other rules that
-  need the server.
+- **Most rules.** The document holds the types, `required`, `present`,
+  `accepted`, `declined`, `nullable`, `in` and enums, `regex`, `digits` and
+  `digits_between`, the formats of `email`, `url`, `uuid`, `date` and
+  passwords, and `min`, `max`, `between` and `size` of a field whose type is
+  known (for a plain `array` it is not). Any other rule that is added or
+  made stricter is no finding: the conditional ones (`required_if`,
+  `required_with`, `exclude_if`, `Rules.when`), `prohibited`, comparisons
+  (`after`, `gt`, `same`), `starts_with`, `not_in`, `mimes`, `exists`,
+  `unique`, closures and rules of your own without a `schemaHint`.
+- **WebSocket routes.** They are not in the document, so one that is removed
+  or changed is no finding.
 - **Validation in the handler.** `request.validate(...)` is not in the
   document; `.validates(...)` and `.rules(...)` are.
 - **Bodies that nobody declared.** A response without `.returns(...)` and a
   request without rules. The last line counts them, and `--json` lists them.
 - **Behaviour.** The same field with another meaning, order or unit.
 
-A committed document written by an older Daravel can also differ because
-`openapi:generate` itself has learned to say more since.
+A document written by an older Daravel, committed or generated from the old
+ref, can also differ because `openapi:generate` itself has learned to say
+more since. Before 1.31 it called `address` optional when `address.city` is
+required, and did not know `present`, `accepted`, `declined` and `digits`:
+compared with such a version these are `BREAKING`, although the server
+always refused the request. Accept those findings with that reason.

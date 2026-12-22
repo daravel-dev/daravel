@@ -282,7 +282,7 @@ WARNING POST /api/orders (OrderController@store): response 201: field "data.stat
 
 | Temuan | Artinya | Contoh |
 | :-- | :-- | :-- |
-| `BREAKING` | Client lama gagal, atau kehilangan sesuatu yang dibacanya | route dihapus; field wajib baru; rule lebih ketat; kini harus login; field response dihapus, berganti tipe, atau kini bisa null |
+| `BREAKING` | Client lama gagal, atau kehilangan sesuatu yang dibacanya | route dihapus; field wajib baru; rule lebih ketat ([yang terlihat](#yang-tidak-terlihat)); kini harus login; field response dihapus, berganti tipe, atau kini bisa null |
 | `WARNING` | Client hasil generate tetap jalan, tetapi aplikasi di sekitarnya mungkin tidak menduganya | nilai enum baru; `200` menjadi `201` dengan body yang masih terbaca client lama; field request yang kini diabaikan |
 | `UNKNOWN` | Kedua versi berbeda dan dokumennya tidak cukup untuk menilai | response yang tidak lagi punya `.returns(...)`; `pattern` yang berubah |
 
@@ -308,7 +308,8 @@ beserta salinannya, juga setelah error atau Ctrl-C. Baris-baris terakhir
 menyebutkan mana dari keduanya yang dipakai. Aplikasi lama itu boot dengan
 pengaturan Anda yang sekarang, jadi database-nya adalah yang ada di `.env`
 Anda. Bila gagal boot, keluarannya tidak ditampilkan karena bisa memuat
-nilai dari `.env`. Untuk menghemat waktunya, hapus `openapi.json` dari
+nilai dari `.env`. Setiap langkah diberi waktu sepuluh menit; yang menunggu
+lebih lama dihentikan, dengan exit code 2. Untuk menghemat waktunya, hapus `openapi.json` dari
 `.gitignore` dan commit file itu di setiap rilis.
 
 ### Menerima sebuah perubahan
@@ -350,8 +351,18 @@ aman:
 - **Guard.** `auth` dan `auth:<guard>` didokumentasikan sama: route yang
   pindah ke guard lain bukan temuan. Begitu juga middleware yang tidak
   dikenali dari aliasnya.
-- **Rule database.** `exists` dan `unique`, closure, dan rule lain yang
-  membutuhkan server.
+- **Sebagian besar rule.** Yang tercatat di dokumen adalah tipe, `required`,
+  `present`, `accepted`, `declined`, `nullable`, `in` dan enum, `regex`,
+  `digits` dan `digits_between`, format dari `email`, `url`, `uuid`, `date`,
+  dan password, serta `min`, `max`, `between`, dan `size` pada field yang
+  tipenya diketahui (untuk `array` polos tidak). Rule lain yang ditambahkan
+  atau diperketat tidak menjadi temuan: rule bersyarat (`required_if`,
+  `required_with`, `exclude_if`, `Rules.when`), `prohibited`, perbandingan
+  (`after`, `gt`, `same`), `starts_with`, `not_in`, `mimes`, `exists`,
+  `unique`, closure, dan rule buatan Anda sendiri yang tidak punya
+  `schemaHint`.
+- **Route WebSocket.** Route ini tidak ada di dokumen, jadi yang dihapus atau
+  berubah tidak menjadi temuan.
 - **Validasi di dalam handler.** `request.validate(...)` tidak ada di
   dokumen; `.validates(...)` dan `.rules(...)` ada.
 - **Body yang tidak dideklarasikan.** Response tanpa `.returns(...)` dan
@@ -360,6 +371,11 @@ aman:
 - **Perilaku.** Field yang sama dengan arti, urutan, atau satuan yang
   berbeda.
 
-Dokumen yang di-commit dari Daravel yang lebih lama juga bisa berbeda karena
-`openapi:generate` sendiri kini mencatat lebih banyak hal.
+Dokumen dari Daravel yang lebih lama, baik yang di-commit maupun yang
+dibangkitkan dari ref lama, juga bisa berbeda karena `openapi:generate`
+sendiri kini mencatat lebih banyak hal. Sebelum 1.31, `address` disebut
+opsional padahal `address.city` wajib, dan `present`, `accepted`, `declined`,
+serta `digits` belum dikenal. Bila dibandingkan dengan versi seperti itu,
+semuanya muncul sebagai `BREAKING`, meskipun server memang selalu menolak
+request tersebut. Terima temuan itu dengan alasan ini.
 ''';
