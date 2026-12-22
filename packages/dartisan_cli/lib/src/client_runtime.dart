@@ -295,6 +295,7 @@ final class RetryPolicy {
     this.maxDelay = const Duration(seconds: 30),
     this.timeout = const Duration(seconds: 60),
     this.reads = false,
+    this.maxBytes = 16 * 1024 * 1024,
   });
 
   /// Every request is sent once.
@@ -311,11 +312,18 @@ final class RetryPolicy {
   final Duration maxDelay;
 
   /// How long one try may take, with its upload and answer (`null`: no
-  /// limit). Only for requests that may be sent again.
+  /// limit). Only for requests that may be sent again. The try is aborted
+  /// before the next one starts; with an HTTP client that cannot abort, there
+  /// is no next one once its upload began.
   final Duration? timeout;
 
   /// Whether a GET or HEAD is sent again too.
   final bool reads;
+
+  /// The largest form with files that may be sent again: it is held in
+  /// memory for that, since `package:http` gives the bytes of a file once.
+  /// A larger one is read from its files while it is sent, once.
+  final int maxBytes;
 
   /// The wait before retry [number] (from 0), at least [retryAfter].
   Duration _wait(int number, Duration? retryAfter) {
@@ -339,6 +347,53 @@ String newIdempotencyKey() {
     for (var i = 0; i < 16; i++)
       random.nextInt(256).toRadixString(16).padLeft(2, '0'),
   ].join();
+}
+
+/// One try of a request that may be sent again.
+final class _Try extends http.Request with http.Abortable {
+  _Try(http.BaseRequest request, Uint8List bytes)
+      : super(request.method, request.url) {
+    headers.addAll(request.headers);
+    bodyBytes = bytes;
+  }
+
+  final Completer<void> _stopped = Completer<void>();
+  bool _uploading = false;
+
+  @override
+  Future<void> get abortTrigger => _stopped.future;
+
+  /// Aborts this try, which would give [answer]. Whether the next one may
+  /// start: a client that cannot abort may still send this body.
+  Future<bool> stop(Future<Object?> answer) async {
+    _stopped.complete();
+    // `dart:io` cannot abort a connection that is still opening: [_body]
+    // sends nothing on it later.
+    return !_uploading ||
+        await answer.then((_) => true, onError: (_) => true).timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => false,
+            );
+  }
+
+  @override
+  http.ByteStream finalize() {
+    super.finalize();
+    return http.ByteStream(_body());
+  }
+
+  Stream<List<int>> _body() async* {
+    var at = 0;
+    do {
+      if (_stopped.isCompleted) {
+        throw http.RequestAbortedException(url);
+      }
+      _uploading = true;
+      final end = min(at + 64 * 1024, bodyBytes.length);
+      yield Uint8List.sublistView(bodyBytes, at, end);
+      at = end;
+    } while (at < bodyBytes.length);
+  }
 }
 
 /// The HTTP layer of a generated client: JSON in and out, the bearer token
@@ -487,7 +542,9 @@ class DaravelClient {
     final policy = retry ?? _retry;
     final repeatable = idempotencyKey != null ||
         (policy.reads && (method == 'GET' || method == 'HEAD'));
-    if (!repeatable || policy.retries <= 0) {
+    if (!repeatable ||
+        policy.retries <= 0 ||
+        (files.isNotEmpty && request.contentLength! > policy.maxBytes)) {
       return http.Response.fromStream(await _http.send(request));
     }
     return _repeat(request, policy);
@@ -504,8 +561,12 @@ class DaravelClient {
     for (var number = 0;; number++) {
       final last = number >= policy.retries;
       Duration? retryAfter;
+      final attempt = _Try(request, bytes);
+      final answer = _answer(attempt);
       try {
-        final response = await _attempt(request, bytes, policy.timeout);
+        final timeout = policy.timeout;
+        final response =
+            await (timeout == null ? answer : answer.timeout(timeout));
         final seconds = int.tryParse(response.headers['retry-after'] ?? '');
         retryAfter = seconds == null ? null : Duration(seconds: seconds);
         final again = switch (response.statusCode) {
@@ -522,33 +583,23 @@ class DaravelClient {
       } on http.ClientException {
         if (last) rethrow;
       } on TimeoutException {
-        if (last) rethrow;
+        final ended = attempt.stop(answer);
+        if (last || !await ended) rethrow;
       }
       await Future<void>.delayed(policy._wait(number, retryAfter));
     }
   }
 
-  Future<http.Response> _attempt(
-    http.BaseRequest request,
-    Uint8List bytes,
-    Duration? timeout,
-  ) {
-    final attempt = http.Request(request.method, request.url)
-      ..headers.addAll(request.headers)
-      ..bodyBytes = bytes;
-    Future<http.Response> exchange() async {
-      final answer = await _http.send(attempt);
-      try {
-        return await http.Response.fromStream(answer);
-      } on http.ClientException {
-        rethrow;
-      } on Exception catch (error) {
-        // `package:http` lets a socket error in the body through as it is.
-        throw http.ClientException('$error', request.url);
-      }
+  Future<http.Response> _answer(http.BaseRequest attempt) async {
+    final answer = await _http.send(attempt);
+    try {
+      return await http.Response.fromStream(answer);
+    } on http.ClientException {
+      rethrow;
+    } on Exception catch (error) {
+      // `package:http` lets a socket error in the body through as it is.
+      throw http.ClientException('$error', attempt.url);
     }
-
-    return timeout == null ? exchange() : exchange().timeout(timeout);
   }
 
   static Object? _decode(http.Response response) {

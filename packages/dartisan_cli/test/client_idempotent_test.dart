@@ -22,6 +22,9 @@ enum _Fate {
 
   /// As [loseAnswer], in the middle of the answer.
   cutAnswer,
+
+  /// The request is read and never answered, until the client gives up.
+  silence,
 }
 
 /// A TCP proxy before the application: a phone on a bad network. Each
@@ -46,8 +49,26 @@ final class _BadNetwork {
 
   int get port => _server.port;
 
+  /// The silent connections the client has not closed, and how many of them
+  /// there were when each connection came.
+  int _silent = 0;
+  final List<int> stillOpen = [];
+
   Future<void> _carry(Socket client) async {
+    stillOpen.add(_silent);
     final fate = fates.isEmpty ? _Fate.pass : fates.removeAt(0);
+    if (fate == _Fate.silence) {
+      _silent++;
+      client.listen(
+        (_) {},
+        onError: (_) {},
+        onDone: () {
+          _silent--;
+          client.destroy();
+        },
+      );
+      return;
+    }
     final server = await Socket.connect('127.0.0.1', _target);
     unawaited(
       client
@@ -235,8 +256,29 @@ void main() {
     test('no new dependency', () {
       expect(
         client.files['pubspec.yaml'],
-        endsWith('dependencies:\n  bloc: ^9.0.0\n  http: ^1.2.0\n'),
+        // 1.5.0 is the first that can abort a request.
+        endsWith('dependencies:\n  bloc: ^9.0.0\n  http: ^1.5.0\n'),
       );
+    });
+
+    test('a kept pubspec that allows an older http gets a note', () async {
+      final dir = await Directory.systemTemp.createTemp('client_pubspec_');
+      addTearDown(() => dir.delete(recursive: true));
+      GeneratedClient again() => generateClient(
+        routesUnder(app.router.routes, '/api'),
+        packageName: 'app_client',
+        baseUrl: 'http://127.0.0.1:8000',
+      );
+      final first = again();
+      await writeClient(first, dir.path);
+      expect(first.notes.where((note) => note.contains('http')), isEmpty);
+      final pubspec = File(p.join(dir.path, 'pubspec.yaml'));
+      await pubspec.writeAsString(
+        (await pubspec.readAsString()).replaceFirst('^1.5.0', '^1.2.0'),
+      );
+      final second = again();
+      await writeClient(second, dir.path);
+      expect(second.notes, contains(startsWith('raise `http` to `^1.5.0`')));
     });
   });
 
@@ -393,11 +435,39 @@ void main() {
       expect(keys['/api/orders'], ['"queue-7"']);
     });
 
-    test('an answer that does not come in time is asked for again', () async {
-      final (answer, took) = await run('timeout');
-      expect(answer, 'ok {"order":1}');
+    test('a try that timed out is closed before the next one starts', () async {
+      network
+        ..stillOpen.clear()
+        ..fates.addAll([_Fate.silence, _Fate.silence]);
+      final (answer, _) = await run('photo-timeout');
+      expect(answer, 'ok {"size":3,"run":1}');
+      expect(network.stillOpen, [0, 0, 0]);
+    });
+
+    test('a try that hangs before its upload (a connection that does not '
+        'open) is followed by the next, and never uploads', () async {
+      final (answer, took) = await run('connecting');
+      expect(answer, 'ok [{"order":1},"no upload"]');
       expect(took, lessThan(const Duration(seconds: 5)));
     });
+
+    test('an HTTP client that cannot abort gets no second try while the '
+        'first may still upload', () async {
+      expect((await run('stubborn')).$1, 'timeout after 1');
+    });
+
+    test(
+      'a form with files above maxBytes is streamed and sent once',
+      () async {
+        network.fates.add(_Fate.loseAnswer);
+        expect((await run('photo-large')).$1, startsWith('lost'));
+        expect(runs['/api/photos'], 1);
+        expect(keys['/api/photos']!.single, isNotNull);
+        runs.clear();
+        network.fates.add(_Fate.loseAnswer);
+        expect((await run('photo-at-bound')).$1, 'ok {"size":3,"run":1}');
+      },
+    );
   });
 }
 
@@ -412,32 +482,68 @@ import 'package:http/http.dart' as http;
 
 import '../lib/app_client.dart';
 
-/// The first request never gets an answer.
-final class Stuck extends http.BaseClient {
+/// Its first request waits for a connection: the body is not read yet.
+final class Connecting extends http.BaseClient {
   final http.Client inner = http.Client();
-  bool first = true;
+  final Completer<void> connected = Completer<void>();
+  late final Future<String> first;
+  int sends = 0;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    if (first) {
-      first = false;
-      return Completer<http.StreamedResponse>().future;
+    if (sends++ > 0) {
+      return inner.send(request);
     }
-    return inner.send(request);
+    final body = request.finalize();
+    first = connected.future
+        .then((_) => body.toBytes())
+        .then((_) => 'upload', onError: (_) => 'no upload');
+    return Completer<http.StreamedResponse>().future;
   }
 }
 
+/// Reads each request and never answers, nor knows how to abort.
+final class Stubborn extends http.BaseClient {
+  int sends = 0;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    sends++;
+    await request.finalize().toBytes();
+    return Completer<http.StreamedResponse>().future;
+  }
+}
+
+http.MultipartFile photo() =>
+    http.MultipartFile('photo', Stream.value([1, 2, 3]), 3, filename: 'a.bin');
+
+/// The size of the form [photo] makes.
+int get formSize => (http.MultipartRequest('POST', Uri())
+      ..files.add(photo()))
+    .contentLength;
+
 Future<void> main(List<String> args) async {
   const quick = RetryPolicy(retries: 3, delay: Duration(milliseconds: 20));
+  const impatient = RetryPolicy(
+    delay: Duration(milliseconds: 20),
+    timeout: Duration(milliseconds: 500),
+  );
   final api = AppClient(baseUrl: args[0], retry: quick);
+  final connecting = Connecting();
+  final stubborn = Stubborn();
   final watch = Stopwatch()..start();
   String outcome;
   try {
     final answer = await switch (args[1]) {
       'order' => api.orders.store(item: 'tea'),
-      'photo' => api.photos.store(
-          photo: http.MultipartFile('photo', Stream.value([1, 2, 3]), 3,
-              filename: 'a.bin'),
+      'photo' => api.photos.store(photo: photo()),
+      'photo-timeout' => api.photos.store(photo: photo(), retry: impatient),
+      'photo-large' || 'photo-at-bound' => api.photos.store(
+          photo: photo(),
+          retry: RetryPolicy(
+            delay: const Duration(milliseconds: 20),
+            maxBytes: args[1] == 'photo-large' ? formSize - 1 : formSize,
+          ),
         ),
       'plain' => api.plain.store(item: 'tea'),
       'list' => api.list.index(),
@@ -454,13 +560,18 @@ Future<void> main(List<String> args) async {
           idempotencyKey: 'queue-7',
           retry: RetryPolicy.none,
         ),
-      'timeout' => AppClient(
+      'connecting' => AppClient(
           baseUrl: args[0],
-          httpClient: Stuck(),
-          retry: const RetryPolicy(
-            delay: Duration(milliseconds: 20),
-            timeout: Duration(milliseconds: 500),
-          ),
+          httpClient: connecting,
+          retry: impatient,
+        ).orders.store(item: 'late').then((answer) async {
+          connecting.connected.complete();
+          return [answer, await connecting.first];
+        }),
+      'stubborn' => AppClient(
+          baseUrl: args[0],
+          httpClient: stubborn,
+          retry: impatient,
         ).orders.store(item: 'late'),
       _ => throw StateError(args[1]),
     };
@@ -469,6 +580,8 @@ Future<void> main(List<String> args) async {
     outcome = 'api ${e.status}';
   } on http.ClientException {
     outcome = 'lost';
+  } on TimeoutException {
+    outcome = 'timeout after ${stubborn.sends}';
   }
   print(outcome);
   print(watch.elapsedMilliseconds);

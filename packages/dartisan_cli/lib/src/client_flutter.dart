@@ -189,6 +189,12 @@ Future<void> writeClient(GeneratedClient client, String root) async {
         client.notes.add('add `$name` to ${pubspec.path}');
       }
     }
+    if (RegExp(r'^  http: \^1\.[0-4]\.', multiLine: true).hasMatch(text)) {
+      client.notes.add(
+        'raise `http` to `^1.5.0` in ${pubspec.path}: the client aborts a '
+        'request that timed out',
+      );
+    }
   }
   for (final MapEntry(key: path, value: content) in client.files.entries) {
     final file = File(p.join(root, path));
@@ -1290,7 +1296,7 @@ final class _Generator {
       '  sdk: ^3.6.0\n\n'
       'dependencies:\n'
       '${_stateDependencies.map((d) => '  $d\n').join()}'
-      '  http: ^1.2.0\n';
+      '  http: ^1.5.0\n';
 
   /// The packages the state adapters need, as pubspec lines.
   List<String> get _stateDependencies => [
