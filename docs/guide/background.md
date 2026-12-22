@@ -853,13 +853,28 @@ runs take turns on that runner. Give it as a factory
 (`DartisanRunner(createApp, commands: [ReportsCommand.new])`) for its runs
 to overlap.
 
-Run `queue:work` as a process of its own when its jobs can time out: when a
-scheduled one releases a job whose handler still runs, it ends the process of
-`schedule:work` or `schedule:run` at once with exit code 1, other tasks
-included, and the embedded scheduler (`serve --embed-scheduler`) only logs a
-warning, because the retry may then run beside the first handler. The
-overlap locks (`withoutOverlapping`) of the tasks that ended that way are
-released first.
+Run `queue:work` as a process of its own when its jobs can time out. Dart
+cannot stop a handler that ran past its timeout, only the end of its process or
+isolate does, and a scheduled worker shares that with the scheduler. When it has
+to release such a job, the scheduler ends too, so that the next try does not
+run beside the first:
+
+- The other tasks of the minute under way still run, for up to 30 seconds after
+  it. No new minute begins, and no scheduled worker takes another job.
+- Then `schedule:work` ends with exit code 1, for its process manager to start
+  it again, and so does `schedule:run`, as soon as its tasks are done. The
+  embedded scheduler (`serve --embed-scheduler`) is started again by the server,
+  which serves on.
+- The job waits two minutes for its next try, or its backoff when that is
+  longer. By then the first handler has ended, so a worker in another process
+  does not run beside it either.
+
+One warning in the log says so. A task that runs longer than those 30 seconds is
+cut off, as on `SIGTERM`. When the queue does not take the job back (its store is
+down), nothing would hold it for two minutes: the scheduler then ends at once,
+the embedded one too, and a second warning says so. Tasks under way are cut off,
+and one started again within the minute runs the tasks of that minute again when
+it cannot read which have begun.
 
 In a test, freeze the clock: with `Clock.fake(...)` and no `clock:` given to
 the `Scheduler`, `run()` travels the frozen time from tick to tick instead of

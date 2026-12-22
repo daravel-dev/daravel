@@ -12,10 +12,13 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 ///
 /// The handler of the job goes on for an hour, whatever its timeout. `hang`
 /// has one try and `again` two. `none` pushes no job. The schedule runs
-/// `queue:work --stop-when-empty` twice a minute, one after the other. `limit`
+/// `queue:work --stop-when-empty` twice a minute, one after the other, and
+/// then a task that takes a second and prints `other done`. `limit`
 /// is `again` under a schedule whose workers pass their `--memory`, and
 /// `throws` is `again` in an application whose shutdown fails; `locked` is
-/// `again` under a schedule without overlapping. The jobs with
+/// `again` under a schedule without overlapping; `background` is `again` with
+/// its workers in the background, and `unreleased` on a queue that cannot
+/// release a job. The jobs with
 /// two tries are pushed once, on a queue the applications of the process
 /// share.
 ///
@@ -50,10 +53,21 @@ Future<int> _execute(String folder, String job, List<String> command) {
         'QUEUE_UNIQUE_LOCK_STORE': 'file',
         'QUEUE_CONNECTION': _once(job) ? 'shared' : 'memory',
       })
-      .withQueueDriver('shared', (_) => _shared)
+      .withQueueDriver(
+        'shared',
+        (_) => job == 'unreleased' ? _Unreleased(_shared) : _shared,
+      )
       .withLogLevel(LogLevel.warning)
       .withJobs([
-        for (final name in const ['hang', 'again', 'limit', 'throws', 'locked'])
+        for (final name in const [
+          'hang',
+          'again',
+          'limit',
+          'throws',
+          'locked',
+          'background',
+          'unreleased',
+        ])
           JobDefinition(name, (_) => _Job(name)),
       ])
       .withProviders([_Pushes(job)])
@@ -66,7 +80,17 @@ Future<int> _execute(String folder, String job, List<String> command) {
           if (job == 'locked') {
             task.withoutOverlapping();
           }
+          if (job == 'background') {
+            task.runInBackground();
+          }
         }
+        schedule
+            .call(() async {
+              await Future<void>.delayed(const Duration(seconds: 1));
+              stdout.writeln('other done');
+            })
+            .everyMinute()
+            .named('other');
       })
       .withShutdown((_) async {
         stdout.writeln('closed');
@@ -80,6 +104,36 @@ Future<int> _execute(String folder, String job, List<String> command) {
     create,
     commands: [_HangInline.new, _Outer.new],
   ).execute(command);
+}
+
+/// [_shared] when its store is down: a release fails.
+final class _Unreleased implements QueueDriver {
+  _Unreleased(this.jobs);
+
+  final MemoryQueue jobs;
+
+  @override
+  String get name => jobs.name;
+
+  @override
+  StateScope get scope => jobs.scope;
+
+  @override
+  Future<Object> push(
+    JobPayload payload, {
+    required String queue,
+    Duration? delay,
+  }) => jobs.push(payload, queue: queue, delay: delay);
+
+  @override
+  Future<QueuedJob?> pop(String queue) => jobs.pop(queue);
+
+  @override
+  Future<void> release(QueuedJob job, Duration delay) async =>
+      throw StateError('no store');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// Whether [job] has two tries.
