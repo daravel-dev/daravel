@@ -1866,7 +1866,7 @@ berjalan di test, tetapi query jarak melempar error di sana. Di MySQL, `vector` 
 menambah kolom: index dan query jarak tidak didukung.
 
 ## Satu statement per panggilan, dan skrip
-<!-- sha256:e955219dbebe -->
+<!-- sha256:3fda2ded8238 -->
 
 `DB.select`, `DB.statement`, dan `DB.insertGetId` menjalankan tepat satu
 statement, dengan atau tanpa binding, di setiap driver. SQL yang memuat
@@ -1892,13 +1892,13 @@ tempat lain.
 
 Transaksi yang dimulai skrip atau procedure (`CALL`) harus berakhir di
 panggilan yang sama; untuk transaksi yang mencakup beberapa panggilan, pakai
-`DB.transaction`. Di luar `DB.transaction`, PostgreSQL me-rollback transaksi
-yang dibiarkan terbuka, dan panggilannya gagal. MySQL dan MariaDB
-me-rollback-nya hanya bila skrip `DB.unprepared` gagal. Skrip yang selesai
-tanpa `COMMIT`, atau procedure yang selesai atau gagal sebelum `COMMIT`-nya,
-membiarkan transaksinya terbuka di koneksi pool, untuk query mana pun yang
-mendapat koneksi itu berikutnya. Di SQLite, yang
-punya satu koneksi, transaksinya tetap terbuka untuk query berikutnya.
+`DB.transaction`. Di luar `DB.transaction`, di PostgreSQL, MySQL, dan
+MariaDB, panggilan yang membiarkan transaksi terbuka gagal, dan transaksinya
+di-rollback: koneksinya ditutup dan tidak kembali ke pool. Di MySQL dan
+MariaDB, query yang hanya mematikan autocommit berhasil, tetapi koneksinya
+juga ditutup, dan log menyebutnya satu kali. Kecualinya koneksi yang sejak
+dibuka autocommit-nya mati, misalnya lewat `init_commands`. SQLite punya satu
+koneksi, dan di sana transaksinya tetap terbuka untuk query berikutnya.
 
 Placeholder di SQL mentah yang memakai binding (`?`, `:name`) dicari dengan
 pemindaian yang mengenal tanda kutip, tetapi tidak mengenal escape backslash

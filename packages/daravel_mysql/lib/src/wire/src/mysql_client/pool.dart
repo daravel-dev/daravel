@@ -339,6 +339,7 @@ class MySQLConnectionPool {
         await onConnectionOpen!(conn);
       }
 
+      conn.openedInAutocommit = conn.autocommit;
       final pooled = _PooledConnection(conn)..markBorrowed();
       _activeConnections.add(pooled);
 
@@ -370,6 +371,16 @@ class MySQLConnectionPool {
 
     // Still active (counted) while the SELECT 1 decides its fate.
     if (hadError && !await _canReuseAfterError(pooled)) {
+      await _retireConnection(pooled);
+      _wakeNextWaiter();
+      return;
+    }
+
+    // As the server's last answer said, which after an error is the one to
+    // the SELECT 1 above: the server rolls back when the connection ends.
+    // With autocommit off, the next one's first write would open one.
+    if (pooled.connection.openedInAutocommit &&
+        (pooled.connection.transactionOpen || !pooled.connection.autocommit)) {
       await _retireConnection(pooled);
       _wakeNextWaiter();
       return;

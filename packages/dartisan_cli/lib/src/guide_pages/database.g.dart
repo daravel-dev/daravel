@@ -1776,12 +1776,13 @@ Nothing is bound in `DB.unprepared`, so never put input in its SQL;
 
 A transaction that a script or a procedure (`CALL`) starts must end in the
 same call; `DB.transaction` is the way to spread one over several. Outside
-`DB.transaction`, PostgreSQL rolls back one left open, and the call fails.
-MySQL and MariaDB roll it back only when a `DB.unprepared` script fails. A
-script that ends without its `COMMIT`, or a procedure that returns or fails
-before its own, leaves the transaction open on the pooled connection, for
-whichever query gets that connection next. On
-SQLite, which has one connection, it stays open for the queries that follow.
+`DB.transaction`, on PostgreSQL, MySQL and MariaDB, the call that leaves one
+open fails, and the transaction is rolled back: its connection is closed
+instead of going back to the pool. On MySQL and MariaDB a query that only
+turns autocommit off succeeds, but its connection is closed too, and the log
+says so once. The exception is a connection that opens with autocommit off,
+as `init_commands` can ask. SQLite has one connection, where the transaction
+stays open for the queries that follow.
 
 The placeholders of raw SQL with bindings (`?`, `:name`) are found by a
 scan that knows quotes but not MySQL's backslash escape (`'it\'s'`) or
