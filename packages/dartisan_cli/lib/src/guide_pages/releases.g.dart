@@ -13,6 +13,7 @@ publisher `framework.daravel.dev`.
 
 | Version | Highlights |
 | :-- | :-- |
+| `1.29.3` | A session that ended while a request ran stays ended; a JWT request gets 503 while the store of the denylist cannot be read; a logout with the file store is on the disk before it is answered; a permission change reaches every server after a cleared cache too |
 | `1.29.2` | TrustProxiesMiddleware with trustAll takes the client from the hop nearest the peer; IPv4-mapped peers match IPv4 ranges |
 | `1.29.1` | A provider's timer that throws after boot no longer ends the worker; dartisan upgrade keeps an exact pin exact; guide notes on the embedded queue worker's queues and on mcp:serve on Windows |
 | `1.29.0` | Daravel 1.29.0. Load shedding on by default in production, a stop that waits for the requests in flight and stops embedded workers within one SHUTDOWN_TIMEOUT, a handler limit per worker while the database pool is busy, the api and web middleware groups on the routes of their file, maintenance mode in a shared cache store, W3C Trace Context, direct S3 uploads in the media library, and EdDSA through libcrypto on Linux |
