@@ -3,6 +3,7 @@ import 'dart:io' show ProcessInfo;
 import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import 'auto_scaler.dart';
 import 'config.dart';
@@ -132,7 +133,6 @@ final class HorizonMaster {
     this.signals,
     this.name = 'horizon',
     this.onTerminate,
-    this.shutdownTimeout = const Duration(seconds: 30),
     this.restartAfterKill,
     this.onRestartNeeded,
     this.terminateSession,
@@ -187,7 +187,8 @@ final class HorizonMaster {
   /// How long `horizon:terminate` waits for running jobs before it kills
   /// their workers: the timeout it gives [stop]
   /// (`HORIZON_SHUTDOWN_TIMEOUT` for `dartisan horizon`).
-  final Duration shutdownTimeout;
+  @internal
+  Duration shutdownTimeout = const Duration(seconds: 30);
 
   /// Why a kill needs a fresh process, or null when it does not: `sqlite_lock`
   /// for a SQLite file queue ([HorizonConfig.onSqliteFile]), whose write

@@ -202,7 +202,6 @@ final class HorizonCommand extends DaravelCommand {
             done.complete();
           }
         },
-        shutdownTimeout: config.shutdownTimeout,
         restartAfterKill: policy.restartAfterKill,
         terminateSession: policy.terminate,
         workerIdleTransactionTimeout: policy.idleTransactionTimeout,
@@ -217,7 +216,7 @@ final class HorizonCommand extends DaravelCommand {
             done.complete();
           }
         },
-      );
+      )..shutdownTimeout = config.shutdownTimeout;
       await master.start();
       stdout.writeln(
         'Horizon started: ${[for (final p in config.plans) p.name.value].join(', ')}.',

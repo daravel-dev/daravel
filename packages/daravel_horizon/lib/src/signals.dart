@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 /// Commands to a running Horizon from another process (`horizon:pause`,
 /// `horizon:continue`, `horizon:terminate`), through the cache store the
@@ -160,6 +161,7 @@ abstract final class HorizonSignals {
 
   /// The commands sent to Horizon [name] later than [after] (the moment of
   /// one, as [read] gives it), oldest first.
+  @internal
   static Future<List<(String, int)>> readSince(
     CacheRepository? store,
     String name,
