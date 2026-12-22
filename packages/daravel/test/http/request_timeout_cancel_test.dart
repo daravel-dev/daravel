@@ -275,6 +275,22 @@ void main() {
     expect(await notes(), isEmpty);
   });
 
+  test('a handler that cancels its own work has not timed out', () async {
+    app = await boot((router) {
+      router
+          .get('/gives-up', (request) async {
+            request.cancellation.cancel('no longer needed');
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            return 'done';
+          })
+          .timeout(const Duration(seconds: 5));
+    });
+    final answer = await get('/gives-up');
+    expect(answer.status, 200);
+    expect(await answer.bodyText(), 'done');
+    expect(timeouts('handler'), 0);
+  });
+
   test('a wait for a lock ends, and a held one is given back', () async {
     app = await boot((router) {
       router

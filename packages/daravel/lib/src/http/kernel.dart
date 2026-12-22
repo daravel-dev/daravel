@@ -285,7 +285,7 @@ final class HttpKernel {
       // Around the route only: the global middleware, `terminate()` and the
       // deferred callbacks belong to the answer, which the client gets.
       final token = timeout != null && cancelOnTimeout == .enforce
-          ? (request.cancellation..expireIn(timeout, _pastTimeout(timeout)))
+          ? request.cancellation
           : null;
       Future<Response> run() => MiddlewarePipeline.run(
         _routeMiddleware(route, request.routeParams),
@@ -307,12 +307,7 @@ final class HttpKernel {
       );
       final response = timeout == null
           ? await run()
-          : await _deadlines.guard(
-              token == null ? run() : token.run(run),
-              timeout,
-              request,
-              token,
-            );
+          : await _deadlines.guard(run, timeout, request, token);
       observeRoute?.call(request, response);
       return response;
     } catch (error, stackTrace) {
@@ -707,13 +702,14 @@ final class _Deadlines {
   Timer? _sweeper;
 
   Future<Response> guard(
-    Future<Response> work,
+    Future<Response> Function() run,
     Duration timeout,
     Request request,
     CancellationToken? token,
   ) {
     final short = timeout < _coarseFrom;
     if (short && token == null) {
+      final work = run();
       return work.timeout(
         timeout,
         onTimeout: () {
@@ -738,9 +734,10 @@ final class _Deadlines {
     } else {
       _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
     }
-    // A query stopped at the deadline says so before the sweep looks.
-    token?.onCancel(() => _expire([deadline]));
-    work.then(
+    // Before the handler starts, whose first query needs to know the time
+    // it has. One stopped at the deadline says so before the sweep looks.
+    token?.expireIn(timeout, null, onPassed: () => _expire([deadline]));
+    (token == null ? run() : token.run(run)).then(
       (response) {
         if (_finished(deadline)) {
           deadline.result.complete(response);

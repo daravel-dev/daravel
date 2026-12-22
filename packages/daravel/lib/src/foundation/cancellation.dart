@@ -39,6 +39,7 @@ final class CancellationToken {
   /// [reason] is then.
   int? _deadline;
   Object? _deadlineReason;
+  void Function()? _onPassed;
   bool _expired = false;
 
   /// The token of the work around this one ([follow]).
@@ -61,11 +62,13 @@ final class CancellationToken {
   /// Gives the work [after] from now: once that has passed, the next check
   /// ([throwIfCancelled]) cancels the token because of [reason], and a
   /// query is stopped at that moment ([remaining]). No timer: who made the
-  /// token still cancels it.
+  /// token still cancels it. [onPassed], when given, is called in place of
+  /// the cancel, and cancels the token itself.
   @internal
-  void expireIn(Duration after, Object reason) {
+  void expireIn(Duration after, Object? reason, {void Function()? onPassed}) {
     _deadline = _clock.elapsedMicroseconds + after.inMicroseconds;
     _deadlineReason = reason;
+    _onPassed = onPassed;
   }
 
   /// Takes the time limit away: the work ended within it, and what it left
@@ -188,7 +191,8 @@ final class CancellationToken {
         !_cancelled &&
         _clock.elapsedMicroseconds >= deadline) {
       _expired = true;
-      cancel(_deadlineReason);
+      final onPassed = _onPassed;
+      onPassed == null ? cancel(_deadlineReason) : onPassed();
     }
   }
 
