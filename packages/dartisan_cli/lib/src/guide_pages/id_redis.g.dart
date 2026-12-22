@@ -317,7 +317,11 @@ tidak ikut mengompilasi CLI.
 ## Jaminan
 
 - **Pembacaan cache fail-open:** saat Redis mati, pembacaan dianggap miss
-  dan aplikasi menjawab dari sumber aslinya. Penulisan melempar exception.
+  dan aplikasi menjawab dari sumber aslinya. `Cache.remember`,
+  `rememberForever`, dan `flexible` menghitung tanpa lock dan tidak menyimpan
+  apa pun: satu per satu per isolate untuk sebuah key, jadi beban sumbernya
+  lebih besar dari biasanya. Penulisan Anda sendiri (`Cache.put`) melempar
+  exception.
   Bila sebuah miss menentukan sesuatu (apakah token ini sudah dicabut?),
   baca dengan `Cache.store().getStrict(key)` atau `manyStrict(keys)`, yang
   melempar exception; denylist JWT memakainya, dan guard-nya lalu menjawab

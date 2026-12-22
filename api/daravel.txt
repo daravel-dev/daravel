@@ -322,6 +322,7 @@ ctor CacheRepository.new(refreshBackoff:) optional Duration = const Duration(sec
 ctor CacheRepository.new(stats:) optional CacheStats?
 ctor CacheStats.new generative
 ctor CacheStore.new generative
+ctor CacheUnreachableException.new generative
 ctor CallQueuedListener.new const generative
 ctor CallQueuedListener.new(0) required EventDispatcher
 ctor CallQueuedListener.new(1) required String
@@ -2894,6 +2895,7 @@ lib daravel.dart CacheRateLimitStore
 lib daravel.dart CacheRepository
 lib daravel.dart CacheStats
 lib daravel.dart CacheStore
+lib daravel.dart CacheUnreachableException
 lib daravel.dart CallQueuedListener
 lib daravel.dart CallbackAction
 lib daravel.dart CallbackHealthCheck
@@ -16594,6 +16596,7 @@ type CacheRateLimitStore final class implements AlgorithmRateLimitStore
 type CacheRepository final class
 type CacheStats final class
 type CacheStore abstract interface class
+type CacheUnreachableException abstract interface class implements Exception
 type CallQueuedListener final class extends Job
 type CallbackAction final class extends ScheduledAction
 type CallbackHealthCheck final class implements HealthCheck

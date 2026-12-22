@@ -883,7 +883,7 @@ type RedisConcurrencyLimiter final class
 type RedisConfig final class implements ConfigSection
 type RedisConnection final class
 type RedisConnectionConfig final class
-type RedisConnectionException final class implements Exception
+type RedisConnectionException final class implements CacheUnreachableException
 type RedisDurationLimiter final class
 type RedisEventStream final class
 type RedisFunnelBuilder final class

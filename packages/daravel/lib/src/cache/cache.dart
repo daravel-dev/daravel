@@ -93,6 +93,14 @@ abstract interface class StrictReadCacheStore implements CacheStore {
   Future<Map<String, Object?>> manyStrict(List<String> keys);
 }
 
+/// What a store throws, from [StrictReadCacheStore.getStrict], a write or a
+/// lock, when it cannot be reached (daravel_redis's
+/// `RedisConnectionException`), as opposed to one that answered with an
+/// error. [CacheRepository.remember] and [CacheRepository.flexible] then
+/// compute without the store; a store of your own gets the same by throwing
+/// an exception that implements this.
+abstract interface class CacheUnreachableException implements Exception {}
+
 /// A store whose locks live apart from its values, so `flush()` keeps them
 /// (Laravel's `ArrayStore` and `DatabaseStore` flush keep their locks):
 /// [flushLocks] releases every lock, whoever holds it.
@@ -543,6 +551,10 @@ final class CacheRepository {
   static final Expando<Map<String, SharedResult<Object?>>> _remembering =
       Expando<Map<String, SharedResult<Object?>>>('remember');
 
+  /// The same for a [flexible] that computes because the store is gone.
+  static final Expando<Map<String, SharedResult<Object?>>> _flexing =
+      Expando<Map<String, SharedResult<Object?>>>('flexible, store gone');
+
   /// Per isolate and store: the keys whose [flexible] refresh is running
   /// in this isolate, which skips the lock round trip for them.
   static final Expando<Set<String>> _refreshing = Expando<Set<String>>(
@@ -684,6 +696,63 @@ final class CacheRepository {
   Future<T?> _recheck<T>(String key) async {
     final value = await store.get(_key(key));
     return value is T ? value : null;
+  }
+
+  /// The read of [remember] and [flexible]: as [get], a store that cannot
+  /// be read is a miss, and `down` says that it cannot be reached.
+  Future<({Object? value, bool down})> _probe(String key) async {
+    final full = _key(key);
+    final store = this.store;
+    Object? value;
+    var down = false;
+    if (store is StrictReadCacheStore) {
+      try {
+        value = await store.getStrict(full);
+      } on CacheUnreachableException {
+        down = true;
+      } on Exception {
+        value = await store.get(full); // What the store makes of it.
+      }
+    } else {
+      value = await store.get(full);
+    }
+    return (value: value, down: down);
+  }
+
+  /// Stores what [remember] or [flexible] computed; a store that is gone
+  /// by now keeps nothing, and the caller has its value.
+  Future<void> _keep(String key, Object? value, Duration? ttl) async {
+    try {
+      await put(key, value, ttl: ttl);
+    } on CacheUnreachableException {
+      // The next call computes again.
+    }
+  }
+
+  /// [run] once at a time per [full] key of this store in this isolate:
+  /// callers that come meanwhile get its result.
+  Future<T> _shared<T>(
+    Expando<Map<String, SharedResult<Object?>>> running,
+    String full,
+    Future<T> Function() run,
+  ) async {
+    final inFlight = running[store] ??= <String, SharedResult<Object?>>{};
+    final shared = inFlight[full];
+    if (shared != null) {
+      final value = await shared.value;
+      if (value is T) {
+        return value;
+      }
+    }
+    final mine = SharedResult<Object?>(run);
+    inFlight[full] = mine;
+    try {
+      return await mine.value as T;
+    } finally {
+      if (identical(inFlight[full], mine)) {
+        inFlight.remove(full);
+      }
+    }
   }
 
   /// Whether [key] holds a value.
@@ -867,36 +936,30 @@ final class CacheRepository {
   /// with jitter, and take the lock over when its holder released it
   /// without storing a value; after [lockTimeout] they throw
   /// [LockTimeoutException].
+  ///
+  /// While the store cannot be reached ([CacheUnreachableException]), the
+  /// value is computed without the lock and is not stored: once at a time
+  /// per isolate, and at the same time in several.
   Future<T> remember<T>(
     String key,
     Duration? ttl,
     FutureOr<T> Function() compute, {
     Duration lockTimeout = const Duration(seconds: 10),
   }) async {
-    final cached = await get<T>(key);
-    if (cached != null) {
-      return cached;
+    final (value: cached, :down) = await _probe(key);
+    if (_counted(cached)) {
+      await _dispatchRead(key, cached);
     }
-    final inFlight = _remembering[store] ??= <String, SharedResult<Object?>>{};
-    final full = _key(key);
-    final shared = inFlight[full];
-    if (shared != null) {
-      final value = await shared.value;
-      if (value is T) {
-        return value;
-      }
+    if (cached case final T hit when hit != null) {
+      return hit;
     }
-    final mine = SharedResult<Object?>(
-      () => _rememberMiss<T>(key, ttl, compute, lockTimeout),
+    return _shared<T>(
+      _remembering,
+      _key(key),
+      () async => down
+          ? await compute()
+          : await _rememberMiss<T>(key, ttl, compute, lockTimeout),
     );
-    inFlight[full] = mine;
-    try {
-      return await mine.value as T;
-    } finally {
-      if (identical(inFlight[full], mine)) {
-        inFlight.remove(full);
-      }
-    }
   }
 
   Future<T> _rememberMiss<T>(
@@ -910,17 +973,31 @@ final class CacheRepository {
     final waited = Stopwatch()..start();
     var interval = 10;
     while (true) {
-      if (await guard.acquire()) {
+      final bool acquired;
+      try {
+        acquired = await guard.acquire();
+      } on CacheUnreachableException {
+        // Nobody can hold the lock. The values may be on another server
+        // than the locks, so what is computed is still offered to them.
+        final value = await compute();
+        await _keep(key, value, ttl);
+        return value;
+      }
+      if (acquired) {
         try {
           final again = await _recheck<T>(key);
           if (again != null) {
             return again;
           }
           final value = await compute();
-          await put(key, value, ttl: ttl);
+          await _keep(key, value, ttl);
           return value;
         } finally {
-          await guard.release();
+          try {
+            await guard.release();
+          } on CacheUnreachableException {
+            // It ends with its time to live.
+          }
         }
       }
       if (waited.elapsed >= lockTimeout) {
@@ -955,14 +1032,15 @@ final class CacheRepository {
   /// it). Its error goes to [onRefreshError], never to the zone (where it
   /// would end a script or an isolate), and the key is not refreshed again
   /// for [refreshBackoff], so a failing loader is not run on every stale
-  /// hit.
+  /// hit. While the store cannot be reached, the value is computed as
+  /// [remember] does then.
   Future<T> flexible<T>(
     String key,
     (Duration fresh, Duration stale) window,
     FutureOr<T> Function() compute,
   ) async {
     final (fresh, stale) = window;
-    final raw = await store.get(_key(key));
+    final (value: raw, :down) = await _probe(key);
     if (_counted(raw)) {
       // The value, not the map that keeps it with the time it was made.
       await _dispatchRead(key, raw is Map<String, Object?> ? raw['v'] : raw);
@@ -978,12 +1056,11 @@ final class CacheRepository {
         return raw['v'] as T;
       }
     }
+    if (down) {
+      return _shared<T>(_flexing, _key(key), () async => await compute());
+    }
     final value = await compute();
-    await store.put(_key(key), <String, Object?>{
-      'v': value,
-      'c': now,
-    }, ttl: stale);
-    stats._writes++;
+    await _keep(key, <String, Object?>{'v': value, 'c': now}, stale);
     return value;
   }
 

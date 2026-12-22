@@ -300,7 +300,10 @@ CLI.
 ## Guarantees
 
 - **Cache reads fail open:** with Redis down, a read is a miss and the
-  application answers from the source. Writes throw. Where a miss decides
+  application answers from the source. `Cache.remember`, `rememberForever`
+  and `flexible` compute without the lock and store nothing: once at a time
+  per isolate for a key, so the source gets more load than usual. Writes of
+  your own (`Cache.put`) throw. Where a miss decides
   something (is this token revoked?), read with
   `Cache.store().getStrict(key)` or `manyStrict(keys)`, which throw
   instead; the JWT denylist does, and its guard then answers `503`
