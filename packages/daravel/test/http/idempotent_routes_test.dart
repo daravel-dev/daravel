@@ -158,16 +158,20 @@ void main() {
   /// What the handler waits for.
   Completer<void>? gate;
 
-  Future<Application> boot(void Function(Router r) routes) async {
+  Future<Application> boot(
+    void Function(Router r) routes, {
+    Map<String, String> env = const {},
+  }) async {
     store = _BreakableStore();
     runs = 0;
     gate = null;
     app = Application.configure(basePath: Directory.systemTemp.path)
-        .withEnv(const {
+        .withEnv({
           'APP_ENV': 'testing',
           'DB_DATABASE': ':memory:',
           'AUTH_GUARD': 'users',
           'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=',
+          ...env,
         })
         .withLogLevel(LogLevel.emergency)
         .withCacheStore('breakable', (_) => store)
@@ -746,6 +750,61 @@ void main() {
       expect(await json(answer), {'order': 1});
       expect(runs, 1);
     });
+
+    // The records are queries here, and the request that writes them has been
+    // cancelled.
+    test('a request cancelled at its timeout, with the database store: the '
+        'key stays locked while its handler runs, and its answer is kept '
+        'when it ends', () async {
+      await boot(
+        (r) => r
+            .post('/orders', create)
+            .timeout(const Duration(milliseconds: 100))
+            .idempotent(store: 'database', lockFor: const Duration(seconds: 2)),
+        env: const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
+      );
+      await const CreateCacheTable().up(
+        SchemaBuilder(await app.container.make<DatabaseManager>().executor()),
+      );
+      final late_ = gate = Completer();
+      expect((await send('/orders')).status, 503);
+      // Longer than the lock lasts by itself.
+      await Future<void>.delayed(const Duration(milliseconds: 3200));
+      expect((await send('/orders')).status, 409);
+      late_.complete();
+      await pumpEventQueue();
+      final answer = await send('/orders');
+      expect(answer.status, 201);
+      expect(await json(answer), {'order': 1});
+      expect(runs, 1);
+    });
+
+    test(
+      'a handler that the cancel ended gives the key back at once',
+      () async {
+        await boot(
+          (r) => r
+              .post('/orders', (request) async {
+                runs++;
+                await gate?.future;
+                await DB.select('select 1');
+                return Response.created({'order': runs});
+              })
+              .timeout(const Duration(milliseconds: 100))
+              .idempotent(store: 'database'),
+          env: const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
+        );
+        await const CreateCacheTable().up(
+          SchemaBuilder(await app.container.make<DatabaseManager>().executor()),
+        );
+        final late_ = gate = Completer();
+        expect((await send('/orders')).status, 503);
+        late_.complete();
+        await pumpEventQueue();
+        expect((await send('/orders')).status, 201);
+        expect(runs, 2);
+      },
+    );
 
     test('a lock another owner took meanwhile is not freed', () async {
       await boot(
