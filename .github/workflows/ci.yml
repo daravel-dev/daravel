@@ -560,6 +560,9 @@ jobs:
           (cd packages/daravel_scout && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_horizon && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_pulse && dart test --tags integration --reporter=expanded)
+          # Last: its sweep test migrates the database afresh, and leaves
+          # `sessions` and `migrations` behind.
+          (cd packages/daravel_session && dart test --tags integration --reporter=expanded)
 
   redis:
     # Blueprint #41: Redis and Valkey on every commit.
