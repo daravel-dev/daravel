@@ -1884,18 +1884,24 @@ keduanya bisa membaca payload itu
 Pada store `database` yang berbagi tabel `cache` dan `CACHE_PREFIX` dengan
 Laravel, dengan `APP_MAINTENANCE_DRIVER=cache` di kedua sisi, hanya satu arah
 yang berfungsi. Daravel membaca apa yang ditulis `php artisan down`: ia ikut
-down dengan opsi yang sama, termasuk secret-nya (cookie bypass tetap milik
-masing-masing aplikasi), sampai ada `up` di salah satu sisi. Laravel tidak
-bisa membaca apa yang ditulis `dartisan down` di sana: setiap request Laravel
-lalu gagal, begitu juga `php artisan up`, sampai `dartisan up` dijalankan.
-Matikan keduanya dengan `php artisan down`, atau pisahkan keduanya: store lain
-di `APP_MAINTENANCE_STORE`, atau `CACHE_PREFIX` yang berbeda untuk
-masing-masing. Dengan prefix saja, `cache:clear` di salah satu sisi tetap
-mengosongkan seluruh tabel dan mengakhiri maintenance keduanya.
+down dengan opsi yang sama, sampai ada `up` di salah satu sisi. Secret-nya
+satu untuk keduanya, cookie bypass-nya milik masing-masing aplikasi. Path yang
+dikecualikan middleware Laravel dari maintenance mode (misalnya `api/*`)
+termasuk dalam yang ditulisnya, jadi path itu tetap terbuka di Daravel juga.
+
+Laravel tidak bisa membaca apa yang ditulis `dartisan down` di sana. Sampai
+`dartisan up` dijalankan, semua yang menanyakan ke Laravel apakah ia sedang
+down akan gagal: request, queue worker, dan tugas terjadwalnya, juga
+`php artisan down` dan `php artisan up`. Jadi matikan keduanya dengan
+`php artisan down`, atau pisahkan keduanya: store lain di
+`APP_MAINTENANCE_STORE`, atau `CACHE_PREFIX` yang berbeda untuk masing-masing.
+Dengan prefix saja, `cache:clear` di salah satu sisi tetap mengosongkan
+seluruh tabel dan mengakhiri maintenance keduanya.
 
 Entri yang ada tetapi tidak bisa dibaca, misalnya karena rusak, berarti down
 tanpa opsi: tidak ada yang bisa melewatinya, hanya route health yang menjawab,
-dan log mencatat satu peringatan. `dartisan up` menghapusnya.
+dan setiap isolate server mencatat satu peringatan di log. `dartisan up`
+menghapusnya.
 
 ## Daftar periksa produksi
 

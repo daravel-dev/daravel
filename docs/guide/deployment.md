@@ -1768,18 +1768,23 @@ the same `REDIS_PREFIX` and `CACHE_PREFIX` (Laravel's `cache.prefix`,
 On a `database` store that shares the `cache` table and the
 `CACHE_PREFIX` with Laravel, and with `APP_MAINTENANCE_DRIVER=cache` on
 both sides, only one direction works. Daravel reads what
-`php artisan down` wrote: it is down with the same options, the secret
-among them (each application has a bypass cookie of its own), until `up`
-on either side. Laravel cannot read what `dartisan down` writes there:
-every Laravel request then fails, `php artisan up` too, until
-`dartisan up`. Take both down with `php artisan down`, or keep them
-apart: another store in `APP_MAINTENANCE_STORE`, or a different
+`php artisan down` wrote: it is down with the same options, until `up`
+on either side. The secret is one for both, the bypass cookie each
+application's own. The paths that Laravel's middleware excepts from
+maintenance mode (`api/*`, say) are part of what it wrote, so they stay
+open in Daravel too.
+
+Laravel cannot read what `dartisan down` writes there. Until
+`dartisan up`, whatever asks Laravel whether it is down fails: its
+requests, its queue workers and scheduled tasks, `php artisan down` and
+`php artisan up`. So take both down with `php artisan down`, or keep
+them apart: another store in `APP_MAINTENANCE_STORE`, or a different
 `CACHE_PREFIX` for each. With a prefix alone, a `cache:clear` on either
 side still empties the whole table and ends the maintenance of both.
 
 An entry that is there and cannot be read, a damaged one, means down
 without options: nobody gets past it, only the health routes answer, and
-the log has one warning. `dartisan up` removes it.
+each server isolate logs one warning. `dartisan up` removes it.
 
 ## Production checklist
 
