@@ -37,6 +37,15 @@ final class _Users implements UserProvider<_User> {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+Set<String> _cookieNames(Response response) => {
+  for (final line in response.headers.all('set-cookie')) line.split('=').first,
+};
+
+/// The id in the encrypted session cookie [value].
+Future<String> _sessionId(String value) async => CookieValuePrefix.remove(
+  await Crypt.decryptString(Uri.decodeComponent(value)),
+);
+
 void main() {
   late Application app;
   late MemoryHandler logs;
@@ -45,7 +54,11 @@ void main() {
   SessionGuard<_User> guard() =>
       App.make<AuthManager>().guard('web') as SessionGuard<_User>;
 
-  Future<Response> post(String path, {String? key = 'key-1'}) async {
+  Future<Response> post(
+    String path, {
+    String? key = 'key-1',
+    String? token,
+  }) async {
     final response = await app.handle(
       Request.fake(
         method: 'POST',
@@ -54,6 +67,7 @@ void main() {
         headers: {
           'accept': 'application/json',
           'idempotency-key': ?key,
+          'x-csrf-token': ?token,
           if (jar.isNotEmpty)
             'cookie': [
               for (final MapEntry(:key, :value) in jar.entries) '$key=$value',
@@ -89,7 +103,16 @@ void main() {
           'AUTH_GUARD': 'web',
         })
         .withLogLevel(LogLevel.warning)
-        .withSession(csrfExcept: const ['*'])
+        .withSession(
+          csrfExcept: const [
+            'login',
+            'plain-login',
+            'logout',
+            'two-factor',
+            'orders',
+            'me',
+          ],
+        )
         .withAuth((auth) => auth.session<_User>('web', const _Users()))
         .withRouting(
           web: (router) {
@@ -112,6 +135,10 @@ void main() {
             router.post('/orders', (request) {
               request.session.put('last_order', 1);
               return {'order': 1};
+            }).idempotent();
+            router.post('/form', (request) {
+              return Response.json({'token': request.session.token})
+                  .withCookie('of_first', '1');
             }).idempotent();
             router.post('/me', (request) async => {'id': await guard().id()});
           },
@@ -144,6 +171,26 @@ void main() {
     expect(warnings(), [contains('POST /two-factor')]);
     await post('/logout');
     expect(warnings().last, contains('POST /logout'));
+  });
+
+  test('a repeat passes the CSRF check first, and has the cookies of its own '
+      'session, not those of the stored answer', () async {
+    await post('/login', key: null);
+    final token = await app.run(() async {
+      final manager = App.make<SessionManager>();
+      final id = await _sessionId(jar[manager.config.cookie]!);
+      final session = manager.session(id);
+      await session.start();
+      return session.token;
+    });
+    final first = await post('/form', token: token);
+    expect(await json(first), {'token': token});
+    expect(_cookieNames(first), contains('of_first'));
+    expect((await post('/form')).status, 419);
+    final repeat = await post('/form', token: token);
+    expect(repeat.headers['idempotency-replayed'], 'true');
+    expect(_cookieNames(repeat), isNot(contains('of_first')));
+    expect(_cookieNames(repeat), contains('XSRF-TOKEN'));
   });
 
   test('nothing is said without a key, without idempotent(), or when the '

@@ -410,7 +410,7 @@ Laravel has no such option in its core. The header follows the IETF draft
 | Request | Answer |
 | :-- | :-- |
 | no key | runs as without the option; `400` with `.idempotent(required: true)` |
-| a malformed key: not 1 to 255 visible ASCII characters, or with a comma, a backslash or a quote inside (the draft's quotes around it are optional) | `400` |
+| a malformed key: not 1 to 255 visible ASCII characters, or with a comma, a backslash or a quote inside (the draft's quotes around it are optional); or the header sent twice | `400` |
 | the same key while the first request still runs | `409` with `Retry-After` |
 | the same key with another path, query or body | `422` |
 | the same key after an answer below 400 | that answer |
@@ -425,7 +425,8 @@ and user 7 of two guards is two users: a repeat that signs in through another
 guard runs again. A handler that asks a guard itself
 (`request.user(guard: 'admins')`) must put `auth:admins` on the route, or the
 answer belongs to a guest. A guest is told
-apart by the client address, as `throttle` does. A phone that moves from
+apart by the client address, as `throttle` does; behind a proxy that is not
+in `TRUSTED_PROXIES` all guests have one address. A phone that moves from
 Wi-Fi to the mobile network has another address, and its repeat runs again:
 put a route whose repeats matter behind `auth`.
 
@@ -481,7 +482,9 @@ request can succeed. Whatever the handler wrote before such an answer is
 written again by the next one: write in a transaction. `Set-Cookie`, headers
 of the connection, a stream and a body above 256 KiB are not kept
 either. A repeat of a request whose answer was a stream or too large gets a
-`409` without `Retry-After` and does not run.
+`409` without `Retry-After` and does not run. A repeat has the cookies that
+the session middleware sets for the one who sends it, but a page in a stored
+answer still holds the CSRF token of the first.
 
 **The store.** Answers are kept for 24 hours (`ttl:`) in `CACHE_STORE`, or
 in the store you name with `store:`. They hold what the handler answered, so
@@ -543,6 +546,14 @@ well. A slow handler is no problem: it extends its lock while it runs. Open
 the transaction in the handler, not in a middleware around it: with the
 `database` store the lock would be part of that transaction, unseen by
 others until the commit.
+
+**What makes it another request.** The path, the query, the media type and
+the body (of a form with files: its fields and the name, type and content of
+each file). A [signed URL](#signed-urls) made anew has another signature and
+is a `422`; send the first URL again, and once that has expired the repeat
+gets the `403` of `signed`. Other headers are not compared: a repeat with
+another `Accept` or `If-Match` gets the stored answer. `GET`, `HEAD` and
+`OPTIONS` of the same route ignore the key.
 
 **The body.** A request with a key is compared with the first one, so its
 body is read before the handler runs. Any body but a multipart form is held

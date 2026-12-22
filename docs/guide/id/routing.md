@@ -421,7 +421,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:5e594d7bbd2d -->
+<!-- sha256:312510440934 -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -447,7 +447,7 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | Request | Jawaban |
 | :-- | :-- |
 | tanpa key | berjalan seperti tanpa opsi ini; `400` dengan `.idempotent(required: true)` |
-| key yang bentuknya salah: bukan 1 sampai 255 karakter ASCII yang terlihat, atau berisi koma, backslash, atau tanda kutip (tanda kutip pembungkus dari draft boleh ada, boleh tidak) | `400` |
+| key yang bentuknya salah: bukan 1 sampai 255 karakter ASCII yang terlihat, atau berisi koma, backslash, atau tanda kutip (tanda kutip pembungkus dari draft boleh ada, boleh tidak); atau header yang dikirim dua kali | `400` |
 | key yang sama saat request pertama masih berjalan | `409` dengan `Retry-After` |
 | key yang sama dengan path, query, atau body lain | `422` |
 | key yang sama setelah jawaban di bawah 400 | jawaban itu |
@@ -463,7 +463,8 @@ pengulangan yang masuk lewat guard lain dijalankan lagi. Handler yang
 bertanya sendiri ke sebuah guard (`request.user(guard: 'admins')`) harus
 memasang `auth:admins` di route-nya. Tanpa itu, jawabannya menjadi milik tamu.
 Tamu dibedakan dengan alamat kliennya, seperti pada
-`throttle`. Ponsel yang pindah dari Wi-Fi ke jaringan seluler berganti
+`throttle`; di belakang proxy yang tidak ada di `TRUSTED_PROXIES`, semua tamu
+beralamat sama. Ponsel yang pindah dari Wi-Fi ke jaringan seluler berganti
 alamat, dan pengulangannya dijalankan lagi: taruh route yang pengulangannya
 penting di balik `auth`.
 
@@ -525,7 +526,9 @@ handler sebelum jawaban seperti itu akan ditulis lagi oleh request
 berikutnya: menulislah di dalam transaksi. `Set-Cookie`, header milik
 koneksi, stream, dan body di atas 256 KiB juga tidak disimpan. Pengulangan
 request yang jawabannya berupa stream atau terlalu besar mendapat `409`
-tanpa `Retry-After` dan tidak dijalankan.
+tanpa `Retry-After` dan tidak dijalankan. Pengulangan membawa cookie yang
+dipasang middleware session untuk pengirimnya, tetapi halaman di dalam
+jawaban tersimpan masih memuat token CSRF dari jawaban pertama.
 
 **Store-nya.** Jawaban disimpan selama 24 jam (`ttl:`) di `CACHE_STORE`, atau
 di store yang Anda sebut dengan `store:`. Isinya adalah jawaban handler, jadi
@@ -594,6 +597,15 @@ unique index. Handler yang lambat bukan masalah: lock-nya diperpanjang selama
 ia berjalan. Buka transaksi di dalam handler, bukan di middleware yang
 membungkusnya: dengan store `database`, lock-nya akan ikut transaksi itu dan
 tidak terlihat oleh yang lain sampai commit.
+
+**Kapan ia dianggap request lain.** Yang dibandingkan adalah path, query,
+media type, dan body (untuk form dengan file: field-nya serta nama, tipe, dan
+isi tiap file). [Signed URL](#signed-url) yang dibuat ulang punya tanda tangan
+lain dan menghasilkan `422`; kirim lagi URL yang pertama, dan bila URL itu
+sudah kedaluwarsa, pengulangannya mendapat `403` dari `signed`. Header lain
+tidak dibandingkan: pengulangan dengan `Accept` atau `If-Match` yang berbeda
+tetap mendapat jawaban tersimpan. `GET`, `HEAD`, dan `OPTIONS` di route yang
+sama mengabaikan key.
 
 **Body-nya.** Request yang membawa key dibandingkan dengan request pertama,
 jadi body-nya dibaca sebelum handler berjalan. Body apa pun selain form

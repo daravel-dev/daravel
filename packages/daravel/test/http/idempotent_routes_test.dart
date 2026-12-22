@@ -280,6 +280,19 @@ void main() {
     });
   });
 
+  test('the header sent twice is a 400, also with one key', () async {
+    await boot((r) => r.post('/orders', create).idempotent());
+    for (final second in ['key-1', 'key-2', '']) {
+      final request = Request.fake(
+        method: 'POST',
+        path: '/orders',
+        headers: const {'idempotency-key': 'key-1'},
+      )..headers.add('idempotency-key', second);
+      expect((await app.handle(request)).status, 400, reason: second);
+    }
+    expect(runs, 0);
+  });
+
   group('who asks', () {
     setUp(
       () => boot((r) {
@@ -703,6 +716,62 @@ void main() {
       await first;
       expect(await store.lockOwner(name), 'other');
     });
+  });
+
+  test('a signed URL made anew is another request, and an expired one gets '
+      'the 403 of the signature', () async {
+    await boot(
+      (r) => r.post('/orders', create).name('orders').middleware(const [
+        'signed',
+      ]).idempotent(),
+    );
+    Future<Response> post(String url) => app.handle(
+      Request.fake(
+        method: 'POST',
+        path: '/orders',
+        query: Uri.parse(url).queryParameters,
+        ip: '10.0.0.1',
+        headers: const {'idempotency-key': 'key-1'},
+      ),
+    );
+    String url(Duration expires) =>
+        app.router.signedUrl('orders', expires: expires, absolute: false);
+    Clock.freeze();
+    addTearDown(Clock.restore);
+    final first = url(const Duration(minutes: 5));
+    expect((await post(first)).status, 201);
+    expect((await post(first)).headers['idempotency-replayed'], 'true');
+    expect((await post(url(const Duration(minutes: 9)))).status, 422);
+    Clock.travel(const Duration(minutes: 6));
+    expect((await post(first)).status, 403);
+    expect(runs, 1);
+  });
+
+  test('other headers are not compared, and a read of the same route ignores '
+      'the key', () async {
+    await boot((r) {
+      Object? handle(Request request) {
+        final run = ++runs;
+        return Response.json({'run': run}).withHeader('etag', '"$run"');
+      }
+
+      r.put('/page', handle).idempotent();
+      r.match(['GET', 'HEAD', 'POST'], '/both', handle).idempotent();
+    });
+    Future<Response> put(String etag) =>
+        send('/page', method: 'PUT', headers: {'if-match': etag});
+    expect((await put('"0"')).headers['etag'], '"1"');
+    final repeat = await put('"1"');
+    expect(repeat.headers['etag'], '"1"');
+    expect(repeat.headers['idempotency-replayed'], 'true');
+    expect(runs, 1);
+    await send('/both');
+    for (final method in ['GET', 'HEAD', 'GET']) {
+      final read = await send('/both', method: method, body: null);
+      expect(read.status, 200);
+      expect(read.headers.has('idempotency-replayed'), isFalse);
+    }
+    expect(runs, 5);
   });
 
   group('what is kept', () {
