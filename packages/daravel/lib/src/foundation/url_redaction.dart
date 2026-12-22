@@ -477,7 +477,7 @@ const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 ///   so a name needing different counts (`to%Zke%n`) is not recognised.
 ///   The limits of [redactUrlPassword] apply to the user info and path.
 ///
-/// One pass over the text; like [redactUrlPassword], it needs no valid
+/// Time linear in the text; like [redactUrlPassword], it needs no valid
 /// URL and throws on none.
 String redactUrl(
   String url, {
@@ -497,7 +497,8 @@ String redactUrl(
   return _replaceSpans(url, [
     ...passwords,
     ..._pairSpans(url, 0, names),
-    ..._pairSpans(url, 0, names, passwords: passwords),
+    if (_holdSeparator(url, passwords))
+      ..._pairSpans(url, 0, names, passwords: passwords),
   ]);
 }
 
@@ -613,6 +614,20 @@ int _queryStart(String text, int from) {
   return -1;
 }
 
+/// Whether one of [passwords] holds a separator of pairs. Without one, both
+/// readings of [_pairSpans] are the same.
+bool _holdSeparator(String text, List<_Span> passwords) {
+  for (final (from, to, _) in passwords) {
+    for (var i = from; i < to; i++) {
+      final c = text.codeUnitAt(i);
+      if (c == 0x26 || c == 0x3b || c == 0x3f || c == 0x23) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /// The value of every sensitive pair after the first `?` or `#` of [text]
 /// from [from], and the passwords of the URLs in the other values
 /// ([redactUrl]).
@@ -696,7 +711,7 @@ List<_Span> _pairSpans(
 /// URL, which ends where the next `scheme://` starts. Then the pairs of the
 /// token after its first `?` or `#` are masked as in [redactUrl]. Text
 /// before the first URL stays, and so does every URL without credentials.
-/// One pass per token.
+/// Time linear in the text.
 /// Percent-encoded nested URLs, matrix parameters before a query, and text
 /// without a scheme remain outside the redactor's contract.
 String redactUrlInText(String text, {List<String> names = sensitiveKeyNames}) {
@@ -732,7 +747,8 @@ String _redactTextToken(String token, List<String> names) {
   return _replaceSpans(token, [
     ...passwords,
     ..._pairSpans(token, first, names),
-    ..._pairSpans(token, first, names, passwords: passwords),
+    if (_holdSeparator(token, passwords))
+      ..._pairSpans(token, first, names, passwords: passwords),
   ]);
 }
 
