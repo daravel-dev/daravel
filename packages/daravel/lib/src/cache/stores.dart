@@ -1476,12 +1476,16 @@ final class FileStore
   /// Windows refuses for the moment another process replaces it is tried
   /// again, as [_delete] does.
   @override
-  Future<Object?> getStrict(String key) async {
+  Future<Object?> getStrict(String key) async => (await _readStrict(key))?['v'];
+
+  /// The entry of [key]: null only when it has none, and the error of a file
+  /// that cannot be read, where [_read] is null too.
+  Future<Map<String, Object?>?> _readStrict(String key) async {
     final file = File(_path(key));
     final waited = Stopwatch()..start();
     for (var wait = 1; ; wait = min(wait * 2, 20)) {
       try {
-        return (await _entry(file))?['v'];
+        return await _entry(file);
       } on PathNotFoundException {
         return null;
       } on FileSystemException catch (error) {
@@ -1543,7 +1547,7 @@ final class FileStore
   @override
   Future<bool> replace(String key, Object? value, {Duration? ttl}) =>
       _exclusive(key, () async {
-        if (await _read(key) == null) {
+        if (await _readStrict(key) == null) {
           return false;
         }
         await _write(key, value, ttl);

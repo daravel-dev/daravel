@@ -152,8 +152,8 @@ Redis.
 
 While that store cannot be read (Redis or the database is down), a request
 with a valid token gets `503 Service Unavailable` where its user is asked
-for: behind `auth`, by `request.user()`, or by a `throttle` limit without a
-key of its own, which counts by user. Whether the token was revoked is not
+for: behind `auth`, by `request.user()`, a feature flag or an MCP session, or
+by a `throttle` limit without a key of its own, which counts by user. Whether the token was revoked is not
 known, so it is not admitted, and it is not a `401`, on which a client would
 throw a good token away. A request without a token, and a route that never
 asks for the user, go on.

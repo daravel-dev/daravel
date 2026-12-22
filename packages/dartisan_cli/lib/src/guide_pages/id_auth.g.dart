@@ -161,8 +161,9 @@ dari masa berlaku token dikali jumlah logout per detik, atau pakai
 
 Selama store itu tidak bisa dibaca (Redis atau database mati), request yang
 membawa token yang sah dijawab `503 Service Unavailable` di tempat user-nya
-ditanyakan: di balik `auth`, oleh `request.user()`, atau oleh limit
-`throttle` tanpa kunci sendiri, yang menghitung per user. Tidak diketahui
+ditanyakan: di balik `auth`, oleh `request.user()`, feature flag, atau sesi
+MCP, atau oleh limit `throttle` tanpa kunci sendiri, yang menghitung per
+user. Tidak diketahui
 apakah token itu sudah dicabut, jadi token tidak diterima, dan jawabannya
 bukan `401`, yang membuat client membuang token yang masih sah. Request tanpa
 token dan route yang tidak pernah menanyakan user tetap berjalan.
