@@ -890,6 +890,37 @@ void main() {
     });
   });
 
+  test('a full process store that drops an answer before its time says so '
+      'once', () async {
+    await boot((r) => r.post('/orders', create).idempotent());
+    final warnings = <String>[];
+    final process = ProcessStore(
+      LocalCoordinatorChannel(
+        createStandardCoordinator(
+          processCacheMaxEntries: 2,
+          onWarning: warnings.add,
+        ),
+      ),
+    );
+    app.container.make<CacheManager>().extend('process', () => process);
+    Future<void> fill() async {
+      for (var i = 0; i < 3; i++) {
+        await process.put('page:$i', i, ttl: const Duration(hours: 1));
+      }
+    }
+
+    await fill();
+    expect(warnings, isEmpty, reason: 'only pages were dropped');
+    await send('/orders');
+    expect(await json(await send('/orders')), {'order': 1});
+    expect(warnings, isEmpty);
+    await fill();
+    expect(warnings.single, contains('CACHE_PROCESS_MAX_ENTRIES'));
+    expect(await json(await send('/orders')), {'order': 2});
+    await fill();
+    expect(warnings, hasLength(1));
+  });
+
   test('a store of its own that the isolates or processes do not share is '
       'named', () async {
     await boot((r) {
