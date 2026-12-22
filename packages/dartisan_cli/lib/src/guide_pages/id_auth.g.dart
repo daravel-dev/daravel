@@ -54,6 +54,13 @@ final class TokenController {
 terhadap hash yang tersimpan, dan menjawab `null` bila salah satunya gagal;
 method provider Laravel dengan nama itu hanya mencari user.
 
+Pasang limiter di setiap route yang memeriksa password atau kode: proyek dari
+`dartisan new` punya `Mw.throttle('login')`, 5 percobaan per menit untuk satu
+alamat email dan satu klien. Akhiri dengan `.failsClosed()` seperti di proyek
+baru: selama store limit-nya mati, login lalu ditolak. Tanpa itu,
+[setiap server menghitung sendiri](routing.md#rate-limiting) selama store
+mati.
+
 Token memakai format dan tabel Sanctum 4: client menerima
 `{id}|{40 karakter acak}{checksum crc32b}`, baris di `personal_access_tokens`
 menyimpan SHA-256 dari semua bagian setelah `|`, dan `tokenable_type` adalah
@@ -172,12 +179,16 @@ semacam itu terus bertambah. Store `database` menyimpan id paling lama sampai
 > `JWT_TTL` yang pendek membuat jangka waktu itu singkat.
 
 Selama store itu tidak bisa dibaca (Redis atau database mati), request yang
-membawa token dijawab `503 Service Unavailable`: tidak diketahui apakah token
-itu sudah dicabut, jadi token tidak diterima, dan jawabannya bukan `401`,
-yang membuat client membuang token yang masih sah. Request tanpa token dan
-route tanpa guard tetap berjalan. Logout (`Auth.jwtGuard().invalidate()`)
-yang tidak diterima store juga dijawab `503`: token-nya masih berlaku, jadi
-client menyimpannya dan logout lagi nanti.
+membawa token yang sah dijawab `503 Service Unavailable` di tempat user-nya
+ditanyakan: di balik `auth`, oleh `request.user()`, feature flag, atau sesi
+MCP, atau oleh limit `throttle` tanpa kunci sendiri, yang menghitung per
+user. Tidak diketahui
+apakah token itu sudah dicabut, jadi token tidak diterima, dan jawabannya
+bukan `401`, yang membuat client membuang token yang masih sah. Request tanpa
+token dan route yang tidak pernah menanyakan user tetap berjalan. Logout
+(`Auth.jwtGuard().invalidate()`) yang tidak diterima store juga dijawab
+`503`: token-nya masih berlaku, jadi client menyimpannya dan logout lagi
+nanti.
 
 Dengan `CACHE_STORE=file`, pencabutan sudah tersimpan di disk sebelum
 `invalidate()` selesai, sehingga listrik yang padam tepat setelah logout

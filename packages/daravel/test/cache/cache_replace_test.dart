@@ -95,6 +95,28 @@ void main() {
     expect(await cache.replace('k', 3), isFalse);
   });
 
+  test(
+    'nor does the file store take a file it cannot read for a missing one',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('cache_replace_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final store = FileStore(dir.path, pruneInterval: null);
+      await store.put('k', 1);
+      // A directory in its place: there, and not readable, for root too.
+      final file = dir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .singleWhere((f) => f.path.endsWith('.json'));
+      file.deleteSync();
+      Directory(file.path).createSync();
+      await expectLater(
+        store.replace('k', 2),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await store.replace('none', 2), isFalse);
+    },
+  );
+
   test('a store that cannot be read has not lost the key', () async {
     await expectLater(
       CacheRepository(_Gone()).replace('k', 1),

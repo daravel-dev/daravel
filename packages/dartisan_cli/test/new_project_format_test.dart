@@ -48,6 +48,13 @@ void main() {
         ]),
         0,
       );
+      if (template == 'api') {
+        expect(
+          File(p.join(target, 'bootstrap', 'app.dart')).readAsStringSync(),
+          contains(r".by('$email|${request.ip}').failsClosed();"),
+          reason: 'the login limit holds while its store is down',
+        );
+      }
       // Without `pub get` there is no package config: the language version
       // is the one `pub get` would give the project, its `sdk:` floor.
       final version = RegionFormatter.forProject(target).languageVersion;

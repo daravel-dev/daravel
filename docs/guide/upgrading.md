@@ -1094,6 +1094,14 @@ application sees" ([Versioning](releases.md#versioning)).
   `redis`, `tiered` or `file` store must implement `StrictReadCacheStore`
   and pass `getStrict` and `manyStrict` on
   ([Authentication](auth.md#jwt)).
+- `daravel_session` with `SESSION_DRIVER=database` writes a session with one
+  `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`): `sessions.id` must be the
+  primary key or unique, as in Laravel's migration.
+- `guard.logout()` changes `session.id`: what you keep under that id
+  elsewhere must move with it.
+- `Response.back(previous:)` follows only a path of this site, with its
+  leading `/`, or a URL of its origin.
+- A request with more than one `Host` line, equal ones too, gets `400`.
 - On MySQL and MariaDB, a `DB.transaction` whose body catches a deadlock and
   goes on now fails with that error, or runs again with `attempts:`. It
   returned normally, although the server had undone what was written before

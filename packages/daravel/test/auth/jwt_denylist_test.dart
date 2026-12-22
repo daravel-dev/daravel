@@ -108,7 +108,7 @@ void main() {
     },
   );
 
-  for (final store in ['process', 'database']) {
+  for (final store in ['process', 'database', 'file']) {
     test(
       'a revoked token without exp stays refused ($store)',
       tags: 'security',

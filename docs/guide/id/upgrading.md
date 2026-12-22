@@ -1216,7 +1216,7 @@ Changelog mencantumkan setiap nama baru di bawah "Upgrading can change what
 an application sees" ([Versioning](releases.md#versioning)).
 
 ### Yang juga perlu diketahui untuk 1.30
-<!-- sha256:0d40eeee9653 -->
+<!-- sha256:ccdd57972464 -->
 
 - Selama cache store yang menyimpan denylist JWT tidak bisa dibaca, request
   yang membawa JWT yang sah dijawab `503 Service Unavailable` di tempat
@@ -1224,6 +1224,15 @@ an application sees" ([Versioning](releases.md#versioning)).
   membungkus store `redis`, `tiered`, atau `file` harus mengimplementasikan
   `StrictReadCacheStore` dan meneruskan `getStrict` dan `manyStrict`
   ([Autentikasi](auth.md#jwt)).
+- `daravel_session` dengan `SESSION_DRIVER=database` menulis sesi dengan satu
+  `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`): `sessions.id` harus primary
+  key atau unik, seperti di migration Laravel.
+- `guard.logout()` mengganti `session.id`: apa pun yang Anda simpan di tempat
+  lain dengan id itu harus ikut dipindahkan.
+- `Response.back(previous:)` hanya mengikuti path di situs ini, dengan `/` di
+  depannya, atau URL dari origin yang sama.
+- Request dengan lebih dari satu baris `Host`, meski isinya sama, dijawab
+  `400`.
 - Di MySQL dan MariaDB, `DB.transaction` yang callback-nya menangkap deadlock
   lalu melanjutkan kini gagal dengan error itu, atau dijalankan ulang dengan
   `attempts:`. Dulu ia selesai seperti biasa, padahal server sudah

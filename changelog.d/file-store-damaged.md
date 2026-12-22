@@ -1,7 +1,7 @@
 ### Added
 
 - `DamagedCacheEntryException`: `getStrict` and `manyStrict` of the `file` store throw it for an entry whose file is empty, cut off or not one of the store, as a power failure can leave it. It names the file, not the key. `get` and `many` still take such an entry for a miss, and `remember` computes and stores it again.
-- `FileStore.putDurably`: a `put` that waits until the entry is on the disk. The JWT denylist uses it with `CACHE_STORE=file`, so a logout is not undone by a power failure right after it; other writes stay as fast as they were.
+- `FileStore.putDurably`: a `put` that waits until the entry is on the disk. The JWT denylist writes a revocation this way since 1.30.0; other writes stay as fast as they were.
 
 ### Changed
 
@@ -11,9 +11,7 @@
 
 ### Upgrade notes
 
-- With `CACHE_STORE=file`, a token whose entry in the JWT denylist is damaged counts as revoked (401), since only a logout writes that entry; one that cannot be read (its permissions) is a 503. Sessions in the cache (`SESSION_DRIVER=cache`), of MCP and of Teobiefy whose entry is damaged count as ended.
-- A logout with `CACHE_STORE=file` waits for the disk (`fsync`, some milliseconds on a slow one).
-- `CacheJwtDenylist.add` answers a store that does not take the id of a token without `exp` with a `ServiceUnavailableHttpException` too, as it did for the others.
+- With `CACHE_STORE=file`, sessions in the cache (`SESSION_DRIVER=cache`), of MCP and of Teobiefy whose entry is damaged count as ended.
 - New public names: `DamagedCacheEntryException`, `FileStore.putDurably`.
 
 ### Fixed
