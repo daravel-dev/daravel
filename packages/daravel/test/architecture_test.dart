@@ -462,7 +462,7 @@ const Map<String, (int, String)> _knownLongLived = {
   'broadcasting/pusher_server.dart': (1, 'per WebSocket connection'),
   'concurrency/kept_timer.dart': (
     1,
-    'started as the first thing of an isolate that serves no request',
+    'at the entry of an isolate, where no request runs',
   ),
   'database/advisory_lock.dart': (
     1,
