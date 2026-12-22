@@ -396,7 +396,7 @@ connection back and does not write after the client was told it failed:
 | At the timeout the work is in | What happens to it |
 | :-- | :-- |
 | `DB.transaction`, no query running | it rolls back at once; what its body still tries throws `OperationCancelledException` |
-| a query | PostgreSQL, MySQL and MariaDB stop it, its transaction rolls back, and the connection goes back to the pool. SQLite runs a statement in one go, so none is running at the timeout |
+| a query | PostgreSQL, MySQL and MariaDB stop it, its transaction rolls back, and the connection goes back to the pool. SQLite runs a statement in one go, so none is running at the timeout. A query of a logout (below) or of `CancellationToken.uncancellable` runs on, within `DB_QUERY_TIMEOUT` |
 | a wait for a connection of the pool | nothing runs on the connection it gets later |
 | a request of the `Http` client, or its wait before a retry | its connection is closed, and it is not tried again |
 | `Cache.lock(...).block` | the wait ends, and the lock is not taken |
@@ -439,7 +439,8 @@ written.
 A logout that has begun (`guard.logout()`, `session.invalidate()`,
 `Auth.jwtGuard().invalidate()`, the `revoke` methods of a token guard) runs to
 its end by itself. Its client gets the `503` all the same, and may log out
-again.
+again. Call it outside `DB.transaction`: inside one, the cancel rolls it back or
+stops it halfway.
 
 ## Near the memory limit
 

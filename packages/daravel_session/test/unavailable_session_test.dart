@@ -208,6 +208,11 @@ void main() {
                   await guard('web').logout();
                   return 'out';
                 })
+                ..get('/login-and-invalidate', (request) async {
+                  await guard('web').login(const _Member(2));
+                  await request.session.invalidate();
+                  return 'out';
+                })
                 ..get('/login-and-look', (request) async {
                   await guard('web').login(const _Member(2));
                   final cart = request.session.get<int>('cart');
@@ -295,9 +300,12 @@ void main() {
       await get('/login?id=1');
       await get('/put');
       final old = cookies[session];
-      store.failingReads = 1;
-      expect(await get('/login-and-out'), startsWith('503'));
-      expect(await get('/who'), '200 2');
+      for (final path in ['/login-and-out', '/login-and-invalidate']) {
+        cookies[session] = old!;
+        store.failingReads = 1;
+        expect(await get(path), startsWith('503'));
+        expect(await get('/who'), '200 2', reason: path);
+      }
       cookies[session] = old!;
       store.failingReads = 1;
       expect(await get('/login-and-look'), '200 false null');

@@ -107,6 +107,7 @@ cluster is down), an application answers like this:
 | asks who is logged in through a session kept in Redis, logs out or changes the session | `503` (`419` for a `POST` behind the CSRF check), and everybody is still signed in afterwards | `503`, for the `POST` too |
 | only reads such a session | as if it were empty | `503` |
 | has a remember cookie, or logs in and Redis takes the new session | known by the cookie, logged in | the same |
+| logs in that way and then logs out in the same request | logged out | `503`, and the new login stands |
 | a page of the `web` group that never touches its session | served to a visitor with a session cookie, `500` to one without | served |
 | carries a JWT whose denylist is in Redis | `503` | the same |
 | arrives while the site is `down`, kept with `APP_MAINTENANCE_DRIVER=cache` | served, as if the site were up | the maintenance page; a server that starts during the outage answers `503` on every route, also when the site is up |

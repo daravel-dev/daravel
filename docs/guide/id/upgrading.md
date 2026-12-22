@@ -109,7 +109,7 @@ diketahui:
   yang Anda tambahkan mungkin menanyakannya.
 
 ## Saat Redis mati
-<!-- sha256:1ebfb8c5b5a1 -->
+<!-- sha256:f6ddcea5d4eb -->
 
 Yang terdampak: aplikasi dengan `daravel_redis`, dan setiap alert, dashboard,
 atau klien yang menghitung jawaban `500`. Selama Redis tidak bisa dihubungi,
@@ -124,6 +124,7 @@ replica, atau cluster-nya mati), aplikasi menjawab seperti ini:
 | menanyakan siapa yang login lewat session yang disimpan di Redis, logout, atau mengubah session itu | `503` (`419` untuk `POST` di balik pemeriksaan CSRF), dan semua orang tetap login sesudahnya | `503`, juga untuk `POST` itu |
 | hanya membaca session itu | seolah session-nya kosong | `503` |
 | membawa cookie remember, atau login dan Redis menerima session barunya | dikenali dari cookie-nya, dan berhasil login | sama |
+| login seperti itu lalu logout dalam request yang sama | logout | `503`, dan login yang baru tetap berlaku |
 | halaman di grup `web` yang tidak pernah menyentuh session-nya | dilayani untuk pengunjung dengan cookie session, `500` untuk yang tanpa cookie | dilayani |
 | membawa JWT yang denylist-nya ada di Redis | `503` | sama |
 | datang saat situs sedang `down`, yang disimpan dengan `APP_MAINTENANCE_DRIVER=cache` | dilayani, seolah situsnya aktif | halaman maintenance; server yang start selama gangguan menjawab `503` di semua route, juga bila situsnya aktif |
