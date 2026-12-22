@@ -1946,13 +1946,21 @@ final class QueueManager {
         }
         final keys = _Debounce(store, job);
         // Whole, or a cancel in the middle would lose [undo].
-        final (token, overdue, undo) = await CancellationToken.uncancellable(
+        final (
+          token,
+          replaced,
+          overdue,
+          undo,
+        ) = await CancellationToken.uncancellable(
           () => keys.prepare(locks.wait ?? debounce),
         );
+        final wait = locks.wait ??= overdue ? Duration.zero : debounce;
         locks
-          ..owner = token
-          ..undoDebounce = undo
-          ..wait ??= overdue ? Duration.zero : debounce;
+          ..owner = wait < const Duration(seconds: 1)
+              ? '$token${JobPayload.debouncedAtOnce}'
+              : token
+          ..replaced = replaced
+          ..undoDebounce = undo;
         // The sync queue runs the job here, and a cancel must reach it.
         final id = driver is SyncQueue
             ? await pushed()
@@ -1985,7 +1993,7 @@ final class QueueManager {
   Future<void> _own(_Debounce debounce, _DispatchLocks locks) =>
       CancellationToken.uncancellable(() async {
         try {
-          await debounce.own(locks.owner!, locks.wait!);
+          await debounce.own(locks.owner!, locks.replaced, locks.wait!);
         } on Object catch (error) {
           logger?.warning(
             'The debounced job ${debounce.job.displayName} is queued, but the '
@@ -2679,8 +2687,25 @@ final class _Debounce {
     return colon < 0 ? null : int.tryParse(owner!.substring(0, colon));
   }
 
-  /// The moment of the last dispatch of this isolate, in microseconds.
-  static int _lastMoment = 0;
+  /// Counts the dispatches of this key, for all machines: their clocks and
+  /// what they have read may differ by more than two dispatches lie apart.
+  String get _countKey => '$key:dispatches';
+
+  /// The place of a new dispatch in the order of all, above [current]. A
+  /// counter that is new, or that the store lost, starts at the time in
+  /// microseconds, which is above all that were counted from an earlier time.
+  Future<int> _nextMoment(String? current) async {
+    await store.add(
+      _countKey,
+      DateTime.now().microsecondsSinceEpoch,
+      ttl: _grace * 2,
+    );
+    final next = await store.increment(_countKey);
+    final last = _momentOf(current) ?? 0;
+    return next > last
+        ? next
+        : await store.increment(_countKey, last + 1 - next);
+  }
 
   /// The job runs: a dispatch from now on is the first of a new burst.
   Future<void> endBurst() => store.forget(_firstKey);
@@ -2697,10 +2722,10 @@ final class _Debounce {
   }
 
   /// Prepares a dispatch that waits for [wait]. Answers its name as an owner
-  /// (the moment it was made, and a random part), whether the burst passed
-  /// [Job.debounceMaxWait], and how to undo what that wrote when the push
-  /// then fails. It owns the key only once it is queued ([own]).
-  Future<(String, bool, Future<void> Function()?)> prepare(
+  /// (its place in the order, and a random part), the owner of now, whether
+  /// the burst passed [Job.debounceMaxWait], and how to undo what that wrote
+  /// when the push then fails. It owns the key only once it is queued ([own]).
+  Future<(String, String?, bool, Future<void> Function()?)> prepare(
     Duration wait,
   ) async {
     String? current;
@@ -2710,44 +2735,45 @@ final class _Debounce {
     } on DamagedCacheEntryException {
       // Nobody can own it: the next one writes it anew.
     }
-    // Later than the owner, also when that came from a machine whose clock
-    // is ahead. Not [Clock], which a test may turn back.
-    final moment = _lastMoment = [
-      DateTime.now().microsecondsSinceEpoch,
-      _lastMoment + 1,
-      (_momentOf(current) ?? 0) + 1,
-    ].reduce(math.max);
-    final owner = '$moment:${const Uuid().v4()}';
+    final owner = '${await _nextMoment(current)}:${const Uuid().v4()}';
     // Before the owner is written: whoever writes one after this reads it.
     await expect(wait);
     final maxWait = job.debounceMaxWait;
     if (maxWait == null) {
-      return (owner, false, null);
+      return (owner, current, false, null);
     }
     final ttl = _lifeAfter(wait);
     final first = await store.get<int>(_firstKey);
     if (first == null) {
       await store.put(_firstKey, _now, ttl: ttl);
-      return (owner, false, () => store.forget(_firstKey));
+      return (owner, current, false, () => store.forget(_firstKey));
     }
     if (_now - first >= maxWait.inMilliseconds) {
       await store.forget(_firstKey);
-      return (owner, true, () => store.put(_firstKey, first, ttl: ttl));
+      return (
+        owner,
+        current,
+        true,
+        () => store.put(_firstKey, first, ttl: ttl),
+      );
     }
-    return (owner, false, null);
+    return (owner, current, false, null);
   }
 
   Duration _lifeAfter(Duration wait) =>
       (wait > _debounce ? wait : _debounce) + _grace;
 
-  /// Makes the dispatch [owner], which waits for [wait] and is on the queue
-  /// by now, the owner, unless a newer one is already. From here on the
-  /// older ones do not run; had it been so before the push, a push that
-  /// failed, or a process that ended, would have lost them for nothing.
-  Future<void> own(String owner, Duration wait) async {
+  /// Makes the dispatch [owner], which waits for [wait] and is on the queue by
+  /// now, the owner, unless a newer one is already: one that says nothing of
+  /// its place is, when it is not [replaced], who had the key before. From
+  /// here on the older ones do not run; had it been so before the push, a push
+  /// that failed, or a process that ended, would have lost them for nothing.
+  Future<void> own(String owner, String? replaced, Duration wait) async {
     final ttl = _lifeAfter(wait);
     final current = await store.get<String>(key);
-    if (current == null || _isNewer(owner, current)) {
+    if (current == null ||
+        current == replaced ||
+        _momentOf(current) != null && _isNewer(owner, current)) {
       await store.put(key, owner, ttl: ttl);
       await store.put(_oldKey, owner, ttl: ttl);
     }
@@ -2774,6 +2800,9 @@ final class _DispatchLocks {
   final Job job;
   final Logger? logger;
   String? owner;
+
+  /// Who had the debounce key when [owner] was named.
+  String? replaced;
   Future<void> Function()? undoDebounce;
 
   bool _released = false;

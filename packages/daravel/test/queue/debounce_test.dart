@@ -85,6 +85,15 @@ final class _Failing implements CacheStore {
       ? throw const SocketException('Connection refused')
       : await _inner.forget(key);
   @override
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async =>
+      down || mute
+      ? throw const SocketException('Connection refused')
+      : await _inner.add(key, value, ttl: ttl);
+  @override
+  Future<int> increment(String key, [int by = 1]) async => down || mute
+      ? throw const SocketException('Connection refused')
+      : await _inner.increment(key, by);
+  @override
   Object? noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
 }
@@ -429,7 +438,7 @@ void main() {
           ..mute = false;
         Clock.travel(const Duration(minutes: 1));
         await work(app);
-        expect(ran, isNotEmpty);
+        expect(ran, [2]);
       });
     }
 
@@ -459,6 +468,71 @@ void main() {
       expect(ran, [1, 2]);
     });
 
+    /// What a worker of 1.30 or 1.31.0 does with [payload]: it drops the job
+    /// when the key names any other dispatch.
+    Future<bool> earlierWorkerDrops(Map<String, Object?> payload) =>
+        app.run(() async {
+          final owner = payload['debounceOwner'];
+          final current = await Queue.manager.processor.debounceStore!()!
+              .get<Object>(JobProcessor.debounceKey(const Sync(0)));
+          return owner != null && current != null && current != owner;
+        });
+
+    test('one without a wait is not dropped by a worker of an earlier '
+        'release that takes it before its dispatch has returned', () async {
+      await push(1);
+      bool? dropped;
+      queue.inserted = (payload) async =>
+          dropped = await earlierWorkerDrops(payload.toJson());
+      await push(2, Duration.zero);
+      expect(dropped, isFalse);
+    });
+
+    test('an earlier release still drops one that was replaced', () async {
+      final payloads = <Map<String, Object?>>[];
+      queue.inserted = (payload) async => payloads.add(payload.toJson());
+      await push(1);
+      await push(2);
+      expect(await earlierWorkerDrops(payloads.first), isTrue);
+      expect(await earlierWorkerDrops(payloads.last), isFalse);
+    });
+
+    test('one of an earlier release, made while the push of this one is '
+        'under way, keeps the key', () async {
+      await push(1);
+      final key = JobProcessor.debounceKey(const Sync(0));
+      Future<CacheRepository> keys() =>
+          app.run(() async => Queue.manager.processor.debounceStore!()!);
+      queue.inserted = (_) async => (await keys()).put(key, 'random');
+      await push(2);
+      expect(await (await keys()).get<Object>(key), 'random');
+    });
+
+    test('the order does not come from the clocks: a counter that the store '
+        'lost starts above the owner it still has', () async {
+      final key = JobProcessor.debounceKey(const Sync(0));
+      final keys = await app.run(
+        () async => Queue.manager.processor.debounceStore!()!,
+      );
+      // From a machine whose clock is a day ahead.
+      final ahead = DateTime.now()
+          .add(const Duration(days: 1))
+          .microsecondsSinceEpoch;
+      await keys.put(key, '$ahead:random');
+      final names = <String>[];
+      queue.inserted = (payload) async => names.add(payload.debounceOwner!);
+      await push(1);
+      await push(2);
+      final moments = [
+        for (final name in names) int.parse(name.split(':').first),
+      ];
+      expect(moments.first, greaterThan(ahead));
+      expect(moments.last, greaterThan(moments.first));
+      Clock.travel(const Duration(minutes: 1));
+      await work(app);
+      expect(ran, [2]);
+    });
+
     test('a store that fails once the job is queued: the dispatch does not '
         'throw, and the newest runs', () async {
       await push(1);
@@ -472,14 +546,39 @@ void main() {
     });
   });
 
+  test('a push inside a transaction that commits replaces the older one, '
+      'and not before', () async {
+    ran.clear();
+    final app = await boot(':memory:', _Failing());
+    Clock.fake(DateTime.utc(2026, 12, 22, 8));
+    addTearDown(Clock.restore);
+    await app.run(() async {
+      await const CreateJobsTable().up(await Schema.builder());
+      final keys = Queue.manager.processor.debounceStore!()!;
+      final key = JobProcessor.debounceKey(const Sync(0));
+      await Queue.push(const Sync(1));
+      final before = await keys.get<Object>(key);
+      await DB.transaction(() async {
+        await Queue.manager.push(const Sync(2), afterCommit: false);
+        expect(await keys.get<Object>(key), before);
+      });
+      expect(await keys.get<Object>(key), isNot(before));
+      Clock.travel(const Duration(minutes: 1));
+    });
+    await work(app);
+    expect(ran, [2]);
+  });
+
   test('a job that an earlier release queued runs, unless a dispatch of this '
       'one replaced it', () async {
+    Clock.fake(DateTime.utc(2026, 12, 22, 8));
+    addTearDown(Clock.restore);
     for (final replaced in [false, true]) {
       ran.clear();
       final app = await boot(':memory:', _Failing());
       await app.run(() async {
         await const CreateJobsTable().up(await Schema.builder());
-        await Queue.push(const Sync(1), delay: Duration.zero);
+        await Queue.push(const Sync(1));
         // Its owner is a random part alone.
         final row = (await DB.table('jobs').first())!;
         final payload = row['payload']! as String;
@@ -493,8 +592,9 @@ void main() {
           owner[2],
         );
         if (replaced) {
-          await Queue.push(const Sync(2), delay: Duration.zero);
+          await Queue.push(const Sync(2));
         }
+        Clock.travel(const Duration(minutes: 1));
       });
       await work(app);
       expect(ran, [replaced ? 2 : 1]);

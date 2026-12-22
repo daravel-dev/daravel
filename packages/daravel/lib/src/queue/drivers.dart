@@ -94,7 +94,8 @@ final class JobPayload {
     retryUntil: (json['retryUntil'] as num?)?.toInt(),
     uniqueKey: json['uniqueKey'] as String?,
     uniqueOwner: json['uniqueOwner'] as String?,
-    debounceOwner: json['debounceOwner'] as String?,
+    debounceOwner:
+        (json['debounceOwner'] ?? json['debounceOwnerAtOnce']) as String?,
     tags: [
       for (final tag in (json['tags'] as List<Object?>?) ?? const <Object?>[])
         if (tag is String) tag,
@@ -166,6 +167,13 @@ final class JobPayload {
   /// The dispatch this payload belongs to; see [Job.debounceFor].
   final String? debounceOwner;
 
+  /// How a [debounceOwner] ends whose job a worker can take before the
+  /// dispatch has noted it as the newest. The workers up to 1.31.0 would then
+  /// drop it as replaced, so it goes under a name they do not read: they run
+  /// the job. Remove it in the minor release after 1.31.
+  @internal
+  static const String debouncedAtOnce = ':at-once';
+
   /// Monitoring tags ([Job.tags]; Laravel Horizon's `tags` payload key).
   /// The dispatching scope's `Context` (visible and hidden entries).
   final Map<String, Object?>? context;
@@ -187,7 +195,10 @@ final class JobPayload {
     'pushedAt': pushedAt,
     'uniqueKey': uniqueKey,
     if (uniqueOwner != null) 'uniqueOwner': uniqueOwner,
-    if (debounceOwner != null) 'debounceOwner': debounceOwner,
+    (debounceOwner?.endsWith(debouncedAtOnce) ?? false)
+            ? 'debounceOwnerAtOnce'
+            : 'debounceOwner':
+        ?debounceOwner,
     'tags': tags,
     if (context != null) 'context': context,
     'data': data,
