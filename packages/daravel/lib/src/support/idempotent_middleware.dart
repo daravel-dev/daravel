@@ -131,6 +131,10 @@ final class IdempotentMiddleware implements Middleware {
 
   static const String _bodyAttribute = 'daravel.idempotent.body';
 
+  /// Before the fingerprint of a request whose body a middleware streamed
+  /// away: it tells the path and the query, not the body.
+  static const String _unread = 'unread:';
+
   /// Compares [request] with a repeat by [body] instead of by the bytes that
   /// came. For a middleware that opens a sealed body: a client seals it anew
   /// for each try, so the bytes differ and what is in them does not. [body]
@@ -366,12 +370,16 @@ final class IdempotentMiddleware implements Middleware {
 
   /// A hash of the path, the query and the body. A multipart body is
   /// hashed by its fields and files: its boundary differs in each attempt
-  /// of most clients. What [compareBody] was given goes before both.
+  /// of most clients. What [compareBody] was given goes before both. A body
+  /// that a middleware streamed away is not in it: see [_unread].
   static Future<String> _fingerprint(Request request) async {
     final type = request.headers.contentType;
     final opened = request.attributes[_bodyAttribute];
     final Object body;
-    if (opened != null) {
+    final unread = opened == null && request.bodyStreamedAway;
+    if (unread) {
+      body = '';
+    } else if (opened != null) {
       body = {
         'opened': await _parts(opened),
         // The handler has them, whether [compareBody] was given them or not.
@@ -382,7 +390,7 @@ final class IdempotentMiddleware implements Middleware {
     } else {
       body = _hash(await request.bytes());
     }
-    return _hash(
+    final hash = _hash(
       utf8.encode(
         jsonEncode([
           request.path,
@@ -392,6 +400,7 @@ final class IdempotentMiddleware implements Middleware {
         ]),
       ),
     );
+    return unread ? '$_unread$hash' : hash;
   }
 
   static Future<Object?> _parts(Object? value) async => switch (value) {
@@ -593,6 +602,20 @@ final class IdempotentMiddleware implements Middleware {
     final form = request.route?.formRequest;
     if (form != null && !await form.authorize(request)) {
       throw ForbiddenHttpException(form.forbiddenMessage);
+    }
+    if (fingerprint.startsWith(_unread)) {
+      Container.current.tryMake<Logger>()?.warning(
+        'Idempotency: a repeat of ${request.method} ${request.path} was '
+        'refused, since a middleware read its body with request.bodyStream() '
+        'and it cannot be compared. Give what was read to '
+        'IdempotentMiddleware.compareBody in that middleware.',
+      );
+      throw const HttpException(
+        409,
+        'This Idempotency-Key was used before, and the body of this request '
+        'cannot be compared.',
+        headers: {replayedHeader: 'true'},
+      );
     }
     final body = stored['b'] as String?;
     if (body == null) {
