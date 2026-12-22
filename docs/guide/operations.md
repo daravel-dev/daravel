@@ -646,7 +646,7 @@ of every worker are merged.
 | `coordinator_rejected_total`, `coordinator_in_flight_peak` against `coordinator_max_queue` | any refusal, or a peak near the limit |
 | `coordinator_call_timeouts_total{service}` | any steady rate |
 | `metrics_series_dropped_total{metric}` | anything above zero: a label of that metric takes unbounded values |
-| `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | above about 25 ms: messages wait that long in the coordinator's event loop (synchronous services such as rate limits and locks included, which `coordinator_in_flight` does not count), and rate limits, which wait 50 ms, start to fail open |
+| `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | above about 25 ms: messages wait that long in the coordinator's event loop (synchronous services such as rate limits and locks included, which `coordinator_in_flight` does not count), and rate limits, which wait 50 ms, start to be counted per isolate |
 | `coordinator_expired_total` | any steady rate: the coordinator dropped rate-limit attempts and lock acquisitions whose callers had already timed out, instead of counting or granting them for nobody |
 | `coordinator_health{state}` | `lagging` or `saturated` for more than a moment: see [How much the coordinator carries](#how-much-the-coordinator-carries) |
 | `coordinator_deferred`, `coordinator_shed_total{service}` | calls the coordinator holds back now (cache and presence calls while it is saturated, broadcasts, metrics publishes and worker reports while it lags), and calls refused while it is saturated |

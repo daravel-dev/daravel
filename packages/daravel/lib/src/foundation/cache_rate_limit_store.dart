@@ -15,10 +15,11 @@ part of 'application.dart';
 /// A [RateCounterStore] (daravel_redis) also counts [Limit.slidingWindow]
 /// and [Limit.gcra], each under a key of its own.
 ///
-/// Like [ProcessRateLimitStore], it fails **open** when the cache store
-/// throws (the attempt goes through uncounted, [RateLimitResult.degraded],
-/// and [onError] is told), unless [failClosed] or the limit's own
-/// [Limit.failClosed].
+/// While the cache store throws, the attempts are counted in [fallback], on
+/// this server alone, and [onError] is told: an outage neither takes a page
+/// down nor lifts a limit. [failClosed], or the limit's own
+/// [Limit.failClosed], refuses them instead. Either way the result is
+/// [RateLimitResult.degraded].
 final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// [store] is resolved on first use (the cache is built after the
   /// limiter at boot).
@@ -27,14 +28,21 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     this.prefix = 'rate_limiter:',
     this.onError,
     this.failClosed = false,
-  });
+    RateLimitStore? fallback,
+  }) : fallback = fallback ?? MemoryRateLimitStore();
+
+  /// Counts while the cache store cannot: this isolate's memory by default,
+  /// the coordinator (all isolates of the server) in an application. Its
+  /// counts are its own, so the shared ones go on where they were
+  /// afterwards.
+  final RateLimitStore fallback;
 
   /// Called when the cache store fails while counting an attempt.
   final void Function(Object error)? onError;
 
   /// Whether every attempt the cache store cannot count is refused, for
-  /// every limit, instead of let through. [Limit.failClosed] does it for
-  /// one limit only.
+  /// every limit, instead of counted in [fallback]. [Limit.failClosed] does
+  /// it for one limit only.
   final bool failClosed;
 
   final CacheStore Function() _store;
@@ -79,9 +87,9 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// Bounded, oldest first.
   final Set<String> _unreadable = <String>{};
 
-  /// Runs [count], failing open (or closed, with [failClosed]) when the
-  /// cache store throws: a database or Redis blip must not turn every
-  /// throttled route into a 500. The result is then
+  /// Runs [count], and counts in [fallback] (or refuses, with [failClosed])
+  /// when the cache store throws: a database or Redis blip must not turn
+  /// every throttled route into a 500. The result is then
   /// [RateLimitResult.degraded], so a [Limit.failClosed] limit refuses it.
   ///
   /// A counter the database cannot convert to a number (PostgreSQL's
@@ -108,13 +116,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
       }
       return failClosed
           ? RateLimitResult.refusedUncounted(maxAttempts)
-          : RateLimitResult(
-              allowed: true,
-              limit: maxAttempts,
-              remaining: maxAttempts - 1,
-              resetAt: Clock.now().toUtc().add(decay),
-              degraded: true,
-            );
+          : (await fallback.attempt(key, maxAttempts, decay)).asDegraded();
     }
   }
 
@@ -273,6 +275,11 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   @override
   Future<void> clear(String key) async {
     _unreadable.remove(key);
+    try {
+      await fallback.clear(key);
+    } on CoordinatorException {
+      // What counts in an outage must not fail while there is none.
+    }
     await store.forget('$prefix$key');
     await store.forget('$prefix$key:timer');
     await store.forget(_windowKey(key));

@@ -175,7 +175,7 @@ menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`,
 implementasi Dart yang menandatangani dan memverifikasi.
 
 ### Register, login, dan logout dengan JWT
-<!-- sha256:f047f541db44 -->
+<!-- sha256:ee087ee4308f -->
 
 Proyek baru login dengan personal access token. Untuk memakai JWT sebagai
 gantinya, daftarkan guard-nya dan jadikan guard default, sehingga `Mw.auth()`
@@ -253,6 +253,12 @@ void apiRoutes(Router router) {
 }
 ```
 <!-- /include -->
+
+`Mw.throttle('login')` adalah limiter `login` dari `withRateLimits`: di proyek
+dari `dartisan new`, 5 percobaan per menit untuk satu alamat email dan satu
+klien. Pasang limiter di setiap route yang memeriksa password atau kode. Batas
+ini tetap berlaku saat store penyimpan batas tidak tersedia, dan dihitung oleh
+[setiap server sendiri](routing.md#rate-limiting).
 
 Di proyek dari `dartisan new`, controller dan route-nya sudah ada: ganti
 `Auth.issueToken(user, 'api')` dengan `Auth.issueJwt(user)` dan pakai

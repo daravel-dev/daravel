@@ -196,7 +196,7 @@ dengan barrel, sehingga `hide` pada import penuh juga bisa dipakai:
 `import 'package:daravel/daravel.dart' hide JwtException;`.
 
 ## Konkurensi
-<!-- sha256:96b22be8b8a1 -->
+<!-- sha256:04e9633087c1 -->
 
 Dengan `APP_ISOLATES=N` (atau `serve --isolates=N`), supervisor menjalankan
 N worker isolate yang berbagi satu port. Supervisor menunggu setiap worker
@@ -210,7 +210,8 @@ mengiriminya pesan: rate limit (`throttle:60,1` berarti 60 per menit untuk
 seluruh server, bukan per worker), penyimpanan cache `process`, atomic
 lock, dan metrik yang digabung. Setiap store
 mendeklarasikan scope-nya (`isolate`, `process`, atau `cluster`); rate
-limiting gagal terbuka, lock gagal tertutup.
+limit yang store-nya tidak tersedia dihitung sendiri oleh server, lock gagal
+tertutup.
 
 State itu milik satu proses. `StateScope.process` cocok untuk satu server
 atau container yang diskalakan dengan `APP_ISOLATES=N`: setiap worker

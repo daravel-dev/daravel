@@ -206,7 +206,8 @@ mengiriminya pesan: rate limit (`throttle:60,1` berarti 60 per menit untuk
 seluruh server, bukan per worker), penyimpanan cache `process`, atomic
 lock, dan metrik yang digabung. Setiap store
 mendeklarasikan scope-nya (`isolate`, `process`, atau `cluster`); rate
-limiting gagal terbuka, lock gagal tertutup.
+limit yang store-nya tidak tersedia dihitung sendiri oleh server, lock gagal
+tertutup.
 
 State itu milik satu proses. `StateScope.process` cocok untuk satu server
 atau container yang diskalakan dengan `APP_ISOLATES=N`: setiap worker

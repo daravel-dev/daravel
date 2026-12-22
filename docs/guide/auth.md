@@ -240,6 +240,12 @@ void apiRoutes(Router router) {
 ```
 <!-- /include -->
 
+`Mw.throttle('login')` is the limiter `login` of `withRateLimits`, 5 attempts a
+minute for an e-mail address and a client in a project from `dartisan new`.
+Keep one on every route that checks a password or a code. It holds while the
+store of the limits is down too, then on [each server by
+itself](routing.md#rate-limiting).
+
 In a project from `dartisan new` the controller and the routes are there
 already: write `Auth.issueJwt(user)` for `Auth.issueToken(user, 'api')` and
 use its result as the token (it is a string, without `.plainTextToken`), and

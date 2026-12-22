@@ -389,21 +389,24 @@ seluruh batas sebagai burst setelah periode sepi). Keduanya membutuhkan
 `CACHE_LIMITER=redis` dengan [daravel_redis](redis.md#algoritma-rate-limit);
 store lain menghitungnya sebagai fixed window.
 
-Saat coordinator tidak menjawab tepat waktu (misalnya proses sedang
-kelebihan beban), rate limiting bersifat fail-open: request diloloskan
-tanpa dihitung dan sebuah peringatan dicatat di log (paling banyak sekali
-per detik, beserta jumlah percobaan yang tidak dicatat), sehingga
-coordinator yang lambat tidak pernah menjatuhkan situs. Hal yang sama
-berlaku saat cache store di balik `CACHE_LIMITER=database` atau `redis`
-gagal: request diloloskan alih-alih gagal dengan `500`. Batas yang menjaga kredensial
-(login, OTP, reset password) sebaiknya fail-closed, agar membanjiri server
-tidak mencabut batas tersebut: request seperti itu justru mendapat `429`
-dengan `Retry-After: 1`.
+Saat store penyimpan batas tidak bisa menghitung, server menghitung sendiri:
+batas login 5 kali per menit menjadi 5 kali per menit di setiap server,
+sehingga gangguan tidak mencabut batas itu dan tidak pula mengunci semua
+orang. Dengan `CACHE_LIMITER=database` atau `redis`, penghitungnya adalah
+coordinator, untuk semua isolate bersama-sama; selama coordinator tidak
+menjawab tepat waktu (misalnya proses sedang kelebihan beban), penghitungnya
+setiap isolate. Sebuah peringatan dicatat di log, paling banyak sekali per
+detik, beserta jumlah yang dilewati. Hitungan bersama berlanjut dari angka
+terakhirnya begitu store kembali.
+
+Batas yang harus berlaku di semua server apa pun yang terjadi bisa
+fail-closed: selama store-nya tidak bisa menghitung, setiap request mendapat
+`429` dengan `Retry-After: 1`, termasuk request user Anda sendiri.
 
 ```dart
 limiter.define(
-  'login',
-  (request) => Limit.perMinute(5).by(request.ip).failsClosed(),
+  'sms',
+  (request) => Limit.perHour(3).by(request.ip).failsClosed(),
 );
 ```
 
