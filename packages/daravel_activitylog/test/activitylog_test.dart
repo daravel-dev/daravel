@@ -49,6 +49,11 @@ final class Assessment extends Model with LogsActivity {
   @override
   LogOptions get activitylogOptions => options;
 
+  static void Function(Assessment)? onTap;
+
+  @override
+  void tapActivity(Activity activity, String eventName) => onTap?.call(this);
+
   int get id => getAttr<num>('id').toInt();
 }
 
@@ -436,15 +441,27 @@ void activitylogTests({String? databaseUrl}) {
     });
   });
 
-  test('a save that changes the key is logged as the row it is now', () async {
+  test('a save that changes the key is logged as the row it is now, and '
+      'taps the model itself', () async {
     final before = Assessment.options;
     addTearDown(() => Assessment.options = before);
+    Assessment? tapped;
+    addTearDown(() => Assessment.onTap = null);
     Assessment.options = LogOptions.defaults().logAll();
     final app = await migrated();
     await app.run(() async {
       final model = await assessment({'title': 'First'});
-      model.forceFill({'id': 77, 'title': 'Moved'});
+      final author = User();
+      model
+        ..setRelation('author', author)
+        ..forceFill({'id': 77, 'title': 'Moved'});
+      Assessment.onTap = (model) {
+        tapped = model;
+        expect(model.getChanges().keys, containsAll(['id', 'title']));
+      };
       await model.save();
+      expect(tapped, same(model));
+      expect(tapped!.related<User>('author'), same(author));
       final updated = (await activities()).last;
       expect(updated.event, 'updated');
       expect(updated.getAttr<Object?>('subject_id'), 77);

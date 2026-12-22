@@ -141,9 +141,8 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
     if (!_shouldLogEvent(logging, event, options)) {
       return null;
     }
-    final subject = _asWritten(model, event);
     final changes = await attributeValuesToBeLogged(
-      subject,
+      model,
       event,
       options,
       oldAttributes: old ?? const {},
@@ -159,21 +158,11 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
     }
     await activity(options.logName)
         .event(event)
-        .performedOn(subject)
+        .performedOn(model)
         .withProperties(changes)
         .log(description);
     return null;
   }
-
-  /// [model], or when its `updated` event follows a save that changed its
-  /// key, a copy saved as the row it is now: until the save syncs the
-  /// original, [Model.keyForSaveQuery] names the row as it was. (An
-  /// increment leaves a changed key unsaved, and out of the changes.)
-  static Model _asWritten(Model model, String event) =>
-      event == 'updated' && model.wasChanged(model.modelDefinition.primaryKey)
-      ? (model.modelDefinition.factory()
-          ..hydrateFrom(model.attributes, db: model.database))
-      : model;
 
   static bool _isEmpty(Object? value) =>
       value == null || (value is Map && value.isEmpty);

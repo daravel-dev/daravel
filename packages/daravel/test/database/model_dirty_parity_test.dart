@@ -73,6 +73,7 @@ final class Typed extends Model {
       'meta': Cast.json,
       'seen_at': Cast.dateTime,
       'day': Cast.date,
+      'vec': Cast.vector,
     },
   );
 
@@ -179,6 +180,10 @@ void main() {
     await db.statement(
       'CREATE TABLE stamped (id INTEGER PRIMARY KEY AUTOINCREMENT, name, '
       'created_at, updated_at)',
+    );
+    await db.statement(
+      'CREATE TABLE typed (id INTEGER PRIMARY KEY AUTOINCREMENT, price, '
+      'created_at, updated_at, deleted_at)',
     );
   });
 
@@ -433,14 +438,14 @@ void main() {
       expect(model.isDirty(), isFalse);
       expect(model.original['hits'], 2);
 
-      // A save that writes nothing syncs the original all the same: the
-      // value set in another form is the original now.
+      // A save that writes nothing leaves the original as the row holds it,
+      // where Laravel takes the other form for it.
       orderSaw.clear();
       model.setAttr('hits', '2');
       await model.save();
       expect(orderSaw.single['event'], 'saved');
       expect(orderSaw.single['isDirty'], isFalse);
-      expect(model.original['hits'], '2');
+      expect(model.original['hits'], 2);
     });
 
     test('that inserts stamps a timestamp only when it was not set, as '
@@ -563,7 +568,7 @@ void main() {
       expect(model.isDirty(), dirty, reason: 'isDirty()');
     }
 
-    test('without a cast, numbers compare by their PHP text', () {
+    test('without a cast, numbers compare by their text', () {
       expectDirty('hits', 5, '5', false);
       expectDirty('hits', 5, 5.0, false);
       expectDirty('hits', 5, '5.0', true);
@@ -571,12 +576,18 @@ void main() {
       expectDirty('hits', 5, '05', true);
       expectDirty('hits', 1.5, '1.5', false);
       expectDirty('hits', 1.5, '1.50', true);
-      // PHP writes a float from 1e15 on, or under 1e-4, with an exponent.
+      // A float is written with an exponent from 1e15 on and under 1e-4, as
+      // PHP's (string) does.
       expectDirty('hits', 1e15, '1.0E+15', false);
       expectDirty('hits', 1e15, '1000000000000000', true);
       expectDirty('hits', 0.00001, '1.0E-5', false);
       expectDirty('hits', 0.0001, '0.0001', false);
+      // Laravel answers dirty for this one, and clean for the next two:
+      // PHP's (string) keeps 14 digits. Every digit counts here, so a
+      // change is never taken for none.
       expectDirty('hits', 1e14, '100000000000000', false);
+      expectDirty('hits', 0.1 + 0.2, '0.3', true);
+      expectDirty('hits', 12345678901234.5, 12345678901234, true);
       // INF and NAN are floats to PHP, but not numeric text.
       expectDirty('hits', double.infinity, 'INF', true);
       // Text that is not a number compares as it is.
@@ -605,6 +616,29 @@ void main() {
       expectDirty('price', '1.50', 1.5, false);
       expectDirty('price', null, 0, true);
       expectDirty('price', null, null, false);
+      expectDirty('price', 0.0, -0.0, false);
+    });
+
+    test('a float cast sees a change near zero, which Laravel loses', () {
+      expectDirty('price', 0.0, 1e-16, true);
+      expectDirty('price', 1e-16, 0, true);
+      expectDirty('price', '0.000000000000000001', 5e-18, true);
+      expectDirty('price', '0.000000000000000001', 1e-18, false);
+    });
+
+    test('changes of a float under the tolerance add up to one that is '
+        'written', () async {
+      await db.table('typed').insert({'id': 1, 'price': 1.0});
+      final model = (await Typed.definition.query(db: db).find(1))!;
+      const step = 2.220446049250313e-16;
+      for (var i = 1; i <= 8; i++) {
+        model.setAttr('price', 1.0 + i * step);
+        await model.save();
+      }
+      final row = await db.table('typed').first();
+      final written = row!['price']! as double;
+      expect(written, isNot(1.0));
+      expect((1.0 + 8 * step) - written, lessThan(4 * step));
     });
 
     test('a decimal cast compares at its scale', () {
@@ -636,6 +670,8 @@ void main() {
       expectDirty('meta', '[1, 2]', [1, 2], false);
       expectDirty('meta', '[1,2]', [2, 1], true);
       expectDirty('meta', 'null', null, true);
+      expectDirty('meta', null, 'null', true);
+      expectDirty('meta', '{', '[', true);
     });
 
     test('a date compares as the column stores it', () {
@@ -685,8 +721,43 @@ void main() {
           true,
         );
       }
-      // Text that is no date is a change, not an error.
+      // Text that is no date is a change, not an error, on either side or
+      // on both.
       expectDirty('seen_at', 'soon', DateTime.utc(2026), true);
+      expectDirty('seen_at', DateTime.utc(2026), 'soon', true);
+      expectDirty('seen_at', 'soon', 'later', true);
+      expectDirty('day', 'soon', 'later', true);
+      expectDirty('updated_at', 'soon', 'later', true);
+      expectDirty('seen_at', 'soon', 'soon', false);
+    });
+
+    test('a timestamp without a cast compares to the microsecond', () {
+      final instant = DateTime.utc(2026, 1, 2, 3, 4, 5, 123, 456);
+      final next = instant.add(const Duration(microseconds: 1));
+      expectDirty('updated_at', instant, next, true);
+      expectDirty('updated_at', instant, instant.toLocal(), false);
+      expectDirty('updated_at', instant, '2026-01-02 03:04:05', true);
+      expectDirty('updated_at', '2026-01-02 03:04:05.123456', instant, false);
+    });
+
+    test('numbers in a date column compare as numbers', () {
+      for (final key in ['seen_at', 'updated_at', 'deleted_at']) {
+        // The same second, were they epochs in milliseconds.
+        expectDirty(key, 1767323045000, 1767323045999, true);
+        expectDirty(key, 1767323045000, '1767323045000', false);
+        expectDirty(key, 1.5, 2.5, true);
+        expectDirty(key, 1767323045000, '2026-01-02 03:04:05', true);
+      }
+    });
+
+    test('a value the cast cannot read is a change, not an error', () async {
+      for (final stored in ['{}', 'null', '["a"]', 'x']) {
+        final model = Typed.definition.hydrate({'id': 1, 'vec': stored}, db: db)
+          ..setAttr('vec', [1.0]);
+        expect(model.isDirty(), isTrue, reason: stored);
+        expect(model.getDirty().keys, ['vec'], reason: stored);
+      }
+      expectDirty('amount', 'x', 1, true);
     });
 
     test("a date compares in the model's dateFormat", () {
