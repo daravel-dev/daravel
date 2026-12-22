@@ -434,8 +434,11 @@ bahwa request-nya gagal:
 
 Query dihentikan dengan cancel request PostgreSQL, atau dengan `KILL QUERY`
 lewat koneksi kedua di MySQL dan MariaDB, sehingga kedua server itu perlu
-ruang untuk satu koneksi tambahan saat itu. Bila gagal, pool menutup koneksi
-query tersebut.
+ruang untuk satu koneksi tambahan saat itu. Di belakang load balancer, koneksi
+kedua itu bisa sampai ke server lain: `KILL` hanya dikirim di server yang
+menjalankan query-nya. Bila tidak bisa dikirim, atau server tidak menjawab
+dalam 5 detik, koneksi query itu sendiri ditutup, pool membuka yang baru, dan
+server mungkin menjalankan statement-nya sampai selesai.
 
 Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu
 detik atau lebih. Exception yang mengakhiri handler yang dibatalkan tidak

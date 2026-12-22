@@ -707,7 +707,10 @@ error 1205, which is retried (see below).
 | `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
 
 Inside a transaction only the server bounds a statement: a client timeout
-would leave the `ROLLBACK` queued behind it. Each connection also sets
+would leave the `ROLLBACK` queued behind it. The timeout of the job or request
+a statement belongs to works in both modes, inside a transaction too: `KILL
+QUERY` through a second connection stops the statement
+([Operations](operations.md#requests-past-their-timeout)). Each connection also sets
 `innodb_lock_wait_timeout` (the server's default is 50 s), so a statement
 waiting for a row lock, a write or a locking read (`lockForUpdate`,
 `sharedLock`), fails with error 1205, which `transaction(attempts:)`

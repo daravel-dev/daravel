@@ -402,7 +402,11 @@ connection back and does not write after the client was told it failed:
 
 A query is stopped with PostgreSQL's cancel request, or with `KILL QUERY` over
 a second connection on MySQL and MariaDB, so those servers need room for one
-more connection then. When that fails, the pool closes the query's connection.
+more connection then. Behind a load balancer that second connection may reach
+another server: the `KILL` is sent only on the server that runs the query. When
+it cannot be sent, or the server does not answer within 5 s, the query's own
+connection is closed, the pool opens another, and the server may run the
+statement to its end.
 
 The second warning then comes only for work that ran on for a second or more.
 The exception that ends a cancelled handler is not reported as an error, and

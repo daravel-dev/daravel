@@ -387,7 +387,7 @@ Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
 ## Request yang melewati timeout
-<!-- sha256:fcebc5d41184 -->
+<!-- sha256:b4f61cfe3f43 -->
 
 Request yang handler-nya belum menjawab dalam `HTTP_REQUEST_TIMEOUT` (30 detik,
 atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
@@ -438,8 +438,11 @@ bahwa request-nya gagal:
 
 Query dihentikan dengan cancel request PostgreSQL, atau dengan `KILL QUERY`
 lewat koneksi kedua di MySQL dan MariaDB, sehingga kedua server itu perlu
-ruang untuk satu koneksi tambahan saat itu. Bila gagal, pool menutup koneksi
-query tersebut.
+ruang untuk satu koneksi tambahan saat itu. Di belakang load balancer, koneksi
+kedua itu bisa sampai ke server lain: `KILL` hanya dikirim di server yang
+menjalankan query-nya. Bila tidak bisa dikirim, atau server tidak menjawab
+dalam 5 detik, koneksi query itu sendiri ditutup, pool membuka yang baru, dan
+server mungkin menjalankan statement-nya sampai selesai.
 
 Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu
 detik atau lebih. Exception yang mengakhiri handler yang dibatalkan tidak
