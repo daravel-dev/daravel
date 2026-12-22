@@ -201,4 +201,23 @@ void main() {
       'session closed',
     ], reason: 'it is not killed while it closes');
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a rolling restart leaves a worker alone that still closes what its '
+      'failed boot had opened (#1040)', () async {
+    final server = await supervisor();
+    await server.start();
+    File(brokenFile).writeAsStringSync('');
+    File(slowFile).writeAsStringSync('');
+    WorkerRestartStatus status(RollingRestart round) =>
+        round.workers.single.status;
+    expect(status(await server.rollingRestart()), WorkerRestartStatus.failed);
+    // Its replacement failed and takes three seconds to close.
+    expect(status(await server.rollingRestart()), WorkerRestartStatus.skipped);
+    // Its failure still counts, and waits before the next start.
+    final waited = Stopwatch()..start();
+    while (!log.hasLogged(LogLevel.warning, 'exited unexpectedly')) {
+      expect(waited.elapsed, lessThan(const Duration(seconds: 20)));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

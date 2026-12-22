@@ -876,6 +876,8 @@ final class Supervisor {
       if (stopped ||
           _stopping ||
           isolate == null ||
+          // Failed to start, and closes what it had opened.
+          worker.releasing != null ||
           _ready.containsKey(worker.index)) {
         outcomes.add(outcome(WorkerRestartStatus.skipped));
         continue;
