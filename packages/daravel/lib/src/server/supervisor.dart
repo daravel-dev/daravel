@@ -17,6 +17,7 @@ import '../observability/metrics.dart';
 import 'broadcast.dart';
 import 'channels.dart';
 import 'coordinator.dart';
+import 'ready_timeout.dart';
 import 'worker_reports.dart';
 
 /// Creates an unbooted [Application]. Must be a top-level function (or a
@@ -516,7 +517,8 @@ final class Supervisor {
       if (error is TimeoutException) {
         throw StateError(
           'Worker ${worker.index} did not become ready within '
-          '${options.readyTimeout.inSeconds}s.',
+          '${readyTimeoutText(options.readyTimeout)}. Set SERVER_READY_TIMEOUT to '
+          'a longer time when its boot needs it.',
         );
       }
       rethrow;
@@ -689,8 +691,8 @@ final class Supervisor {
   ///
   /// A worker's drain is bounded as at shutdown
   /// ([ServeOptions.shutdownTimeout], then the isolate is killed, as
-  /// [stop] does); [readyTimeout] counts from the moment the old worker
-  /// exited. A replacement that is not ready within it, or that fails,
+  /// [stop] does); [readyTimeout] ([ServeOptions.readyTimeout] when null)
+  /// counts from the moment the old worker exited. A replacement that is not ready within it, or that fails,
   /// ends the round there ([WorkerRestartStatus.timedOut] or
   /// [WorkerRestartStatus.failed]): the workers left keep serving the old
   /// code, and the usual respawn and backoff take care of the failed one.
@@ -701,13 +703,11 @@ final class Supervisor {
   /// One round at a time: called during a round, it runs one more round
   /// after it (however many calls came meanwhile), whose result the later
   /// calls get.
-  Future<RollingRestart> rollingRestart({
-    Duration readyTimeout = const Duration(seconds: 30),
-  }) {
+  Future<RollingRestart> rollingRestart({Duration? readyTimeout}) {
     if (_rolling != null) {
       return (_pendingRoll ??= Completer<RollingRestart>()).future;
     }
-    final round = _roll(readyTimeout);
+    final round = _roll(readyTimeout ?? options.readyTimeout);
     _rolling = round;
     unawaited(
       round.whenComplete(() {
@@ -797,7 +797,7 @@ final class Supervisor {
         logger.error(
           'Rolling restart stopped: the replacement of worker '
           '${worker.index} '
-          '${timedOut ? 'was not ready within ${readyTimeout.inSeconds}s' : 'failed'}; '
+          '${timedOut ? 'was not ready within ${readyTimeoutText(readyTimeout)} (SERVER_READY_TIMEOUT)' : 'failed'}; '
           'the other workers keep serving.',
         );
         stopped = true;

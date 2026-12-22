@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 
 import '../http/server_engine.dart';
 import '../logging/logger.dart';
+import 'ready_timeout.dart';
 
 /// Runs the server as several operating-system processes on consecutive
 /// ports, for a reverse proxy to balance (ADR-027): `APP_PROCESSES=N` or
@@ -380,7 +381,8 @@ final class ProcessSupervisor {
           throw TimeoutException(
             'Process $index did not listen on port '
             '${portOf(index, bank: 0)} within '
-            '${options.readyTimeout.inSeconds}s.',
+            '${readyTimeoutText(options.readyTimeout)}. Set '
+            'SERVER_READY_TIMEOUT to a longer time when its boot needs it.',
           );
         }
         await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -718,7 +720,8 @@ final class ProcessSupervisor {
           throw TimeoutException(
             'process $index on port $port was not ready'
             '${path == null ? '' : ' ($path)'} within '
-            '${options.readyTimeout.inMilliseconds / 1000}s'
+            '${readyTimeoutText(options.readyTimeout)} '
+            '(SERVER_READY_TIMEOUT)'
             '${last == null ? '' : '; last: $last'}',
           );
         }

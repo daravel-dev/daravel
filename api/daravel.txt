@@ -15254,7 +15254,7 @@ member Supervisor.options field final ServeOptions
 member Supervisor.ownsCoordinator field final bool
 member Supervisor.ports getter -> List<int>
 member Supervisor.rollingRestart method -> Future<RollingRestart>
-member Supervisor.rollingRestart(readyTimeout:) optional Duration = const Duration(seconds: 30)
+member Supervisor.rollingRestart(readyTimeout:) optional Duration?
 member Supervisor.run method -> Future<int>
 member Supervisor.sessionReportInterval field static const Duration
 member Supervisor.start method -> Future<void>

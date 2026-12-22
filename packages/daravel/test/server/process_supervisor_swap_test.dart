@@ -257,6 +257,10 @@ void main() {
     expect((result as SwapRolledBack).reason, contains('${port + 2}'));
     // What it last answered: a readiness path behind authentication, say.
     expect(result.reason, contains('401'));
+    expect(
+      result.reason,
+      contains('(/up/ready) within 0.8s (SERVER_READY_TIMEOUT)'),
+    );
     expect(children[2].signals, [ProcessSignal.sigkill]);
     expect(children[3].signals, [ProcessSignal.sigkill]);
     expect(children[0].signals, isEmpty);

@@ -279,8 +279,12 @@ untuk production dengan `APP_ISOLATES` lebih dari 1
 isolate, koneksi, dan batas ada di [Operasional](operations.md).
 
 Server mulai melayani setelah semua worker siap. Worker yang melaporkan
-error, berhenti, atau belum siap dalam 30 detik menggagalkan start, dan
-worker yang sudah siap dihentikan. Worker yang kemudian berhenti tanpa
+error, berhenti, atau belum siap dalam `SERVER_READY_TIMEOUT` (30 detik)
+menggagalkan start, dan worker yang sudah siap dihentikan. Semua worker
+melakukan boot pada saat yang sama, jadi pekerjaan provider saat boot
+memakan waktu lebih lama daripada di satu isolate: naikkan batas waktunya
+bila memang perlu, atau pindahkan pekerjaan itu dari boot. Worker yang
+kemudian berhenti tanpa
 diminta dijalankan lagi setelah 1 detik, lalu setelah 2, 4, dan 8 detik
 seiring bertambahnya henti seperti itu dalam satu menit. Henti tak terduga
 yang kelima dalam satu menit adalah crash loop: server berhenti, dan
@@ -428,8 +432,9 @@ prosesnya dengan proses baru tanpa satu request pun ditolak:
    berikutnya. Blok `upstream` yang dicetak mencantumkan kedua bank.
 2. Supervisor menunggu sampai setiap proses baru menjawab `/up/ready`
    dengan `200` (health path dari `withRouting`, ditambah `/ready`; port
-   yang menerima koneksi bila tidak ada), dalam
-   `ServeOptions.readyTimeout` (30 detik).
+   yang menerima koneksi bila tidak ada), dalam `SERVER_READY_TIMEOUT`
+   (30 detik). Itu mencakup seluruh start sebuah proses, termasuk
+   isolate-isolatenya.
 3. Lalu generasi lama dihentikan seperti oleh `SIGTERM`: `/up/ready`
    menjawab `503`, proses berhenti menerima koneksi, dan request yang
    sedang berjalan selesai dalam `SHUTDOWN_TIMEOUT`. Sejak itu proses

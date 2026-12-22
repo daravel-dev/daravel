@@ -267,8 +267,11 @@ production with `APP_ISOLATES` greater than 1
 limits is in [Operations](operations.md).
 
 The server starts serving once every worker is ready. A worker that
-reports an error, exits, or is not ready within 30 seconds fails the
-start, and the workers already ready are stopped. A worker that exits
+reports an error, exits, or is not ready within `SERVER_READY_TIMEOUT`
+(30 seconds) fails the start, and the workers already ready are stopped.
+The workers boot at the same time, so what a provider does at boot takes
+longer than in one isolate: raise the timeout when it needs more, or move
+the work out of the boot. A worker that exits
 unexpectedly later is started again after 1 second, then after 2, 4 and
 8 seconds as such exits add up within one minute. The fifth unexpected
 exit within a minute is a crash loop: the server shuts down, and
@@ -404,8 +407,8 @@ processes for new ones without a refused request:
    both banks.
 2. It waits until each new process answers `/up/ready` with `200`
    (the health path of `withRouting`, with `/ready`; a port that accepts
-   connections when there is none), within `ServeOptions.readyTimeout`
-   (30 s).
+   connections when there is none), within `SERVER_READY_TIMEOUT` (30 s).
+   That covers the whole start of a process, its isolates included.
 3. Then it stops the old generation as `SIGTERM` does: `/up/ready` answers
    `503`, it stops accepting, and requests in progress finish within
    `SHUTDOWN_TIMEOUT`. From here, a process that exits is restarted from
