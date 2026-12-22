@@ -156,8 +156,17 @@ id yang kedaluwarsa dibuang lebih dulu, dan bila id yang masih berlaku
 harus dibuang, server mencatat peringatan satu kali. Tentukan ukurannya
 dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `database` atau Redis. Id token tanpa `exp`, yang hanya lolos bila
-`JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya (paling lama sepuluh tahun di
-store `database`), jadi id semacam itu terus bertambah.
+`JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya, jadi id
+semacam itu terus bertambah. Store `database` menyimpan id paling lama sampai
+18 Januari 2038, mendekati batas kolom `expiration`-nya.
+
+> **`dartisan cache:clear` dan `Cache.flush()` juga menghapus id yang sudah
+> dicabut** bila `CACHE_STORE` adalah `file`, `database`, `redis`, atau
+> `tiered`. Setelah itu token yang sudah dicabut berlaku lagi sampai
+> kedaluwarsa, dan token tanpa `exp` berlaku lagi untuk seterusnya. Bila itu
+> tidak boleh terjadi, ganti sekaligus kunci penanda tangannya dan jangan
+> cantumkan kunci lama di `JWT_PREVIOUS_SECRETS`; semua token lalu berakhir.
+> `JWT_TTL` yang pendek membuat jangka waktu itu singkat.
 
 Selama store itu tidak bisa dibaca (Redis atau database mati), request yang
 membawa token dijawab `503 Service Unavailable`: tidak diketahui apakah token

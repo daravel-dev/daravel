@@ -158,7 +158,11 @@ void main() {
       final guard = Auth.jwtGuard();
       await guard.invalidate(await guard.codec.sign({'sub': '1', 'jti': 'a'}));
       final row = await DB.table('cache').first();
-      expect(row!['expiration'], 0x7fffffff);
+      const twoDays = 2 * 24 * 60 * 60;
+      expect(
+        row!['expiration'],
+        inInclusiveRange(0x7fffffff - twoDays, 0x7fffffff),
+      );
       expect(await guard.denylist!.contains('a'), isTrue);
 
       // Past that second the cap would write an id that has expired

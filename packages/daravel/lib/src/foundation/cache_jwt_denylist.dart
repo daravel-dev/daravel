@@ -16,8 +16,8 @@ part of 'application.dart';
 /// [add] returns ([FileStore.putDurably]), so that a power failure seldom
 /// takes it back.
 ///
-/// The id of a token without `exp` is stored with `forever`, which is ten
-/// years in the database store, as in Laravel, and to 2038 at most.
+/// The id of a token without `exp` is stored with `forever`. The database
+/// store keeps an id to 2038-01-18 at most, near the end of its column.
 ///
 /// It lives in the composition root because it joins the auth and cache
 /// modules, which may not import each other.
@@ -32,6 +32,10 @@ final class CacheJwtDenylist implements JwtDenylist {
   final String prefix;
   CacheStore? _resolved;
 
+  /// As late as the 32 bits of the cache table's `expiration` can say
+  /// (2038-01-19, less a day).
+  static final DateTime _databaseEnd = DateTime.utc(2038, 1, 18);
+
   /// The cache store holding them.
   CacheStore get store => _resolved ??= _store();
 
@@ -40,15 +44,22 @@ final class CacheJwtDenylist implements JwtDenylist {
   /// answer as if it were done: the client tries again.
   @override
   Future<void> add(String jti, DateTime expiresAt) async {
-    // A token without `exp`: a time to live that long overflows the
-    // `expiration` column of the database store.
-    final forever = expiresAt.year >= 9999;
-    final left = expiresAt.difference(Clock.now().toUtc());
+    final store = this.store;
+    final now = Clock.now().toUtc();
+    // A token without `exp`.
+    var forever = expiresAt.year >= 9999;
+    var left = expiresAt.difference(now);
+    if (store is DatabaseStore &&
+        expiresAt.isAfter(_databaseEnd) &&
+        now.isBefore(_databaseEnd)) {
+      // Later than `forever`, which is ten years there.
+      forever = false;
+      left = _databaseEnd.difference(now);
+    }
     if (!forever && left <= Duration.zero) {
       return;
     }
     final key = '$prefix$jti';
-    final store = this.store;
     await ServiceUnavailableHttpException.guard(
       () => switch (store) {
         FileStore() => store.putDurably(key, true, ttl: forever ? null : left),
