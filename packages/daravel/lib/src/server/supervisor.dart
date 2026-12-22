@@ -1291,7 +1291,8 @@ final class Supervisor {
     );
     control.listen((Object? message) {
       if (message == 'drain') {
-        unawaited(app.shutdown());
+        // serve() below ends with it, and reports its failure.
+        app.shutdown().ignore();
       }
     });
     try {

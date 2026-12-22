@@ -1,6 +1,7 @@
 // What a boot started is released when a later step of it fails, in the
 // reverse order, and a shutdown goes on past what fails in it (#995).
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -601,6 +602,71 @@ void main() {
         failsAs('The application was shut down before it had booted.'),
       );
       expect(trace, isEmpty);
+    });
+  });
+
+  group('shutdown() while the application serves', () {
+    late Application app;
+    late Future<void> serving;
+    late int port;
+
+    Future<void> serve({bool fails = false}) async {
+      app = build([_Provider('A')])
+          .withShutdown((_) async {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            trace.add('hook');
+            if (fails) {
+              throw StateError('the hook fails');
+            }
+          })
+          .withRouting(
+            apiPrefix: '',
+            api: (router) => router.get('/stop', (_) async {
+              await App.make<Application>().shutdown();
+              trace.add('request goes on');
+              return 'ok';
+            }),
+          )
+          .create();
+      final listening = Completer<int>();
+      serving = app.serve(
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          drainGrace: Duration.zero,
+        ),
+        onStarted: (engine) => listening.complete(engine.port),
+      );
+      port = await listening.future;
+    }
+
+    test('waits for the release, so that an exit after it loses '
+        'nothing', () async {
+      await serve();
+      await app.shutdown();
+      expect(trace, ['A shut down', 'log shut down', 'hook', 'log closed']);
+      await serving;
+    });
+
+    test('throws what the release could not do, as serve() does', () async {
+      await serve(fails: true);
+      final served = expectLater(serving, failsAs('the hook fails'));
+      await expectLater(app.shutdown(), failsAs('the hook fails'));
+      await served;
+    });
+
+    test('from a request returns before it, since the release waits for the '
+        'request', () async {
+      await serve();
+      final client = HttpClient();
+      final request = await client.get('127.0.0.1', port, '/stop');
+      final response = await request.close();
+      expect(await response.transform(utf8.decoder).join(), 'ok');
+      client.close();
+      await serving;
+      expect(trace.first, 'request goes on');
+      expect(trace, contains('hook'));
     });
   });
 

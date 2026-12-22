@@ -2023,11 +2023,12 @@ final class ServerEngine {
       _idle?.complete();
       _idle = null;
     }
-    return _askedFromRequest() ? _closed.future : done;
+    return askedFromRequest ? _closed.future : done;
   }
 
   /// Whether the code running now belongs to a request in flight here.
-  bool _askedFromRequest() {
+  @internal
+  bool get askedFromRequest {
     if (_requestZones.isEmpty) {
       return false;
     }

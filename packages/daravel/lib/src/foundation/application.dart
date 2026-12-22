@@ -4009,7 +4009,9 @@ final class Application {
   /// that runs, with a [StateError], and waits for what had booted to be
   /// released. A call from inside a boot step, a provider's
   /// [ServiceProvider.shutdown] or a hook returns at once, since the release
-  /// comes after it or is what called it. After a [boot] that failed, which
+  /// comes after it or is what called it; one from inside a request returns
+  /// once the server accepts no more connections, since the release waits
+  /// for that request. After a [boot] that failed, which
   /// released all of this itself, it waits for that and writes out the log.
   Future<void> shutdown() async {
     if (identical(Zone.current[_releaseKey], this)) {
@@ -4038,10 +4040,16 @@ final class Application {
     }
     final engine = _engine;
     if (engine != null) {
+      // The release comes once the requests have ended: one that waited for
+      // it would wait for itself.
+      final fromRequest = engine.askedFromRequest;
       await engine.stop();
-    } else {
-      await _closeResources();
+      if (fromRequest) {
+        return;
+      }
     }
+    // The one release: [serve], which returns after it, gets it too.
+    await _closeResources();
   }
 
   /// Called once a server serving this application starts to stop, after
