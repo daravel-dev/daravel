@@ -152,7 +152,11 @@ void main() {
         handleSignals: false,
         startProcess: (executable, arguments, {environment}) async {
           final index = int.parse(environment!['DARAVEL_PROCESS_INDEX']!);
-          final child = _FakeChild(1000 + started.length, index);
+          final child = _FakeChild(
+            1000 + started.length,
+            index,
+            int.parse(environment['DARAVEL_PROCESS_GENERATION']!),
+          );
           started.add(child);
           memory.held![child.pid] = held[index];
           unawaited(() async {
@@ -222,6 +226,70 @@ void main() {
       expect(started, hasLength(3));
     });
 
+    /// Until the heaviest child of three has been told to drain, which it
+    /// does only when the test ends it.
+    Future<_FakeChild> draining() async {
+      await start([20, 50, 25]);
+      final child = started[1]..drains = true;
+      memory.percent = 95;
+      await until('the drain', () => child.signals.isNotEmpty);
+      return child;
+    }
+
+    test('a stop while one drains waits for it and starts none', () async {
+      final child = await draining();
+      var done = false;
+      final stopping = supervisor.stop().then((_) => done = true);
+      await until('the others', () => started[0].exited && started[2].exited);
+      expect(done, isFalse);
+      child.end();
+      await stopping.timeout(const Duration(seconds: 10));
+      expect(started, hasLength(3));
+      expect(supervisor.exitCode, 0);
+    });
+
+    test('a swap while one drains takes over: each process of the new '
+        'generation runs once, and none of the old', () async {
+      final child = await draining();
+      final swapping = supervisor.swap();
+      await until('the new generation', () => started.length == 6);
+      child.end();
+      expect(await swapping, isA<Swapped>());
+      memory.percent = 10;
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final running = started.where((child) => !child.exited).toList();
+      expect(running.map((child) => child.generation), everyElement(1));
+      expect(running.map((child) => child.index).toList()..sort(), [0, 1, 2]);
+    });
+
+    test('a swap once the replacement starts takes over too', () async {
+      final child = await draining();
+      child.end();
+      await until('the replacement', () => started.length == 4);
+      expect(await supervisor.swap(), isA<Swapped>());
+      memory.percent = 10;
+      await until(
+        'the old generation',
+        () => started.every((c) => c.exited == (c.generation == 0)),
+      );
+      expect(started.where((child) => !child.exited), hasLength(3));
+    });
+
+    test('a crash of another meanwhile is a crash still, and is started '
+        'again', () async {
+      final child = await draining();
+      started[0].end();
+      await until('its restart', () => started.length == 4);
+      expect(started[3].index, 0);
+      child.end();
+      await until('the replacement', () => started.length == 5);
+      expect(started[4].index, 1);
+      expect(
+        log.records.where((r) => r.message.contains('exited')),
+        hasLength(1),
+      );
+    });
+
     test('takes none away while another does not listen', () async {
       await start([30, 40, 30]);
       await started[2].close();
@@ -239,7 +307,7 @@ void main() {
 }
 
 final class _FakeChild implements Process {
-  _FakeChild(this.pid, this.index) {
+  _FakeChild(this.pid, this.index, this.generation) {
     _stdin.stream.listen((bytes) => input.add(utf8.decode(bytes)));
   }
 
@@ -247,6 +315,12 @@ final class _FakeChild implements Process {
   final int pid;
 
   final int index;
+  final int generation;
+
+  /// Whether a signal only makes it drain, until [end].
+  bool drains = false;
+
+  bool get exited => _exit.isCompleted;
 
   final List<ProcessSignal> signals = [];
   final List<String> input = [];
@@ -277,6 +351,8 @@ final class _FakeChild implements Process {
   @override
   Stream<List<int>> get stderr => const Stream.empty();
 
+  void end() => unawaited(_end());
+
   Future<void> _end() async {
     await close();
     await stdin.close();
@@ -289,7 +365,9 @@ final class _FakeChild implements Process {
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     signals.add(signal);
-    unawaited(_end());
+    if (!drains) {
+      end();
+    }
     return true;
   }
 }
