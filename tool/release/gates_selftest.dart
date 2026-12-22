@@ -402,6 +402,8 @@ jobs:
     String shard = '1/1',
     String? key,
     String os = 'linux',
+    String id = '',
+    bool began = false,
   }) => Evidence(
     gate: gate,
     commit: 'c',
@@ -410,6 +412,8 @@ jobs:
     outcome: outcome,
     shard: Shard.parse(shard),
     key: key,
+    round: id,
+    began: began,
   );
   const bad = Outcome.fail('1 failed', {'x: y': 'boom'});
   String verdict(Judged judged) =>
@@ -462,6 +466,49 @@ jobs:
     ),
     'pass: 5 of 5 rounds passed; 0 failed '
         '[1 round(s) without a result: stopped]',
+  );
+  const beginning = Outcome.lost('began and never ended');
+  check(
+    'a round that ended is not told as one that began',
+    verdict(
+      judge(one, [
+        round('one', outcome: beginning, id: 'a', began: true),
+        round('one', id: 'a'),
+      ]),
+    ),
+    'pass: 0 failed',
+  );
+  check(
+    'an interrupted one is, after the next has passed',
+    verdict(
+      judge(one, [
+        round('one', outcome: beginning, id: 'a', began: true),
+        round('one', outcome: beginning, id: 'b', began: true),
+        round('one', id: 'b'),
+      ]),
+    ),
+    'pass: 0 failed [1 round(s) without a result: began and never ended]',
+  );
+  check(
+    'one that could not begin is forgotten',
+    verdict(
+      judge(one, [
+        round('one', outcome: beginning, id: 'a', began: true),
+        round('one', outcome: const Outcome.notRun('no valgrind'), id: 'a'),
+      ]),
+    ),
+    'not-run: no result yet',
+  );
+  check(
+    '--fresh tells the rounds without a result it hides',
+    verdict(
+      judge(one, [
+        round('one', outcome: const Outcome.lost('stopped')),
+        round('one', outcome: null),
+        round('one'),
+      ]),
+    ),
+    'pass: 0 failed [1 round(s) without a result set aside by --fresh]',
   );
   check(
     'one shard five times is not the suite',
@@ -516,6 +563,7 @@ jobs:
     bad,
     null,
     const Outcome.lost('stopped'),
+    const Outcome.notRun('no valgrind'),
     const Outcome.pass('0', tests: 3, skipped: 1),
   ]) {
     final stored = round('five', outcome: outcome, shard: '2/3', key: 'v1');
@@ -694,6 +742,28 @@ jobs:
       2,
     );
 
+    // What a Ctrl-C leaves: the line is there while the round runs.
+    tree = (commit: 'mno', dirty: false);
+    var meanwhile = '';
+    await gatesCommand(
+      const [],
+      root: temporary.path,
+      out: StringBuffer(),
+      available: [
+        Gate('looks', 'reads its own evidence', (_) async {
+          meanwhile = File('${temporary.path}/build/gates/mno.jsonl')
+              .readAsStringSync();
+          return const Outcome.pass('0');
+        }, minutes: 1),
+      ],
+      revision: () async => tree,
+    );
+    check(
+      'a round is stored when it begins',
+      meanwhile.contains('"status":"began"'),
+      true,
+    );
+
     final other = File('${temporary.path}/build/gates/other.jsonl')
       ..writeAsStringSync('{"commit":"old","format":"of then"}\n');
     check(
@@ -748,8 +818,10 @@ Future<void> main(List<String> args) async {
   }
   if (args[1] == '$round') {
     // Told nothing when this program is asked to end.
-    final child = await Process.start('sleep', ['300']);
-    File('child').writeAsStringSync('${child.pid}');
+    if (!Platform.isWindows) {
+      final child = await Process.start('sleep', ['300']);
+      File('child').writeAsStringSync('${child.pid}');
+    }
     await Future<void>.delayed(const Duration(minutes: 5));
   }
   event({'type': 'done', 'success': !bad});
@@ -846,8 +918,8 @@ Future<void> main(List<String> args) async {
           testOutcome(
             await runTests(
               package.path,
-              limit: const Duration(seconds: 6),
-              hangsAfter: const Duration(seconds: 1),
+              limit: const Duration(minutes: 5),
+              hangsAfter: const Duration(seconds: 6),
               test: dartTest('0', '1'),
             ),
           ),
@@ -856,30 +928,25 @@ Future<void> main(List<String> args) async {
       );
       check(
         'the load runs beside the body and ends with it',
-        await withLoad(2, () async {
+        (await withLoad(2, () async {
           final list = await Process.run('ps', ['-axo', 'ppid=,args=']);
           return RegExp(
             '^\\s*$pid\\s+sh -c while',
             multiLine: true,
           ).allMatches('${list.stdout}').length;
-        }),
+        })).result,
         2,
       );
-      var refused = false;
-      try {
-        await withLoad(1, () async {
-          final list = await Process.run('ps', ['-axo', 'pid=,ppid=,args=']);
-          final burner = RegExp(
-            '^\\s*(\\d+)\\s+$pid\\s+sh -c while',
-            multiLine: true,
-          ).firstMatch('${list.stdout}')!;
-          Process.killPid(int.parse(burner[1]!), ProcessSignal.sigkill);
-          await Future<void>.delayed(const Duration(milliseconds: 500));
-        });
-      } on UsageError {
-        refused = true;
-      }
-      check('a load that went away is an error', refused, true);
+      final (result: _, :lost) = await withLoad(1, () async {
+        final list = await Process.run('ps', ['-axo', 'pid=,ppid=,args=']);
+        final burner = RegExp(
+          '^\\s*(\\d+)\\s+$pid\\s+sh -c while',
+          multiLine: true,
+        ).firstMatch('${list.stdout}')!;
+        Process.killPid(int.parse(burner[1]!), ProcessSignal.sigkill);
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      });
+      check('a load that went away is told', lost, 1);
     }
     check(
       'a program that is not there gives no result',

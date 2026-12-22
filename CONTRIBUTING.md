@@ -274,8 +274,8 @@ Daravel follows Laravel's branch model, one branch per major version:
   `--limit=<minutes>`. The results of a commit are kept in `build/gates/`
   and not run again, so the same command goes on where it stopped; copy the
   files of a macOS and a Windows machine there, and `--report` shows the
-  whole. A failure stays until `--fresh`, which the report mentions, and so
-  are rounds that gave no result. The suites skip what needs a server unless
+  whole. A failure stays until `--fresh`, and the report mentions both that
+  and the rounds that were stopped or interrupted. The suites skip what needs a server unless
   its variable is set (`DARAVEL_TEST_PG` and the others in ci.yml).
 - Never publish a package by hand before the versions it depends on are on
   pub.dev: pub.dev analyses a package as soon as it is published, and one

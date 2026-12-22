@@ -134,12 +134,9 @@ Future<int> repeatCommand(
     }
   }
 
-  try {
-    await withLoad(load, repeat);
-  } on UsageError catch (error) {
-    // Not the load that was asked for: nothing is known of these rounds.
-    errors.writeln(error);
-    return 2;
+  final (result: _, :lost) = await withLoad(load, repeat);
+  if (lost > 0) {
+    errors.writeln('$lost of $load busy processes ended too early.');
   }
 
   if (json) {
@@ -173,7 +170,8 @@ Future<int> repeatCommand(
   if (count.failures.isNotEmpty) {
     return 1;
   }
-  return count.clean == times ? 0 : 2;
+  // With less than the load asked for, a pass has not shown it.
+  return count.clean == times && lost == 0 ? 0 : 2;
 }
 
 /// Each failing test with how often and when it failed, and the first

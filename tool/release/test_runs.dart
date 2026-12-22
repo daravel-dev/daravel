@@ -54,7 +54,7 @@ void _remove(Directory directory) {
 }
 
 /// On Ctrl-C and SIGTERM: stops what runs, removes what was made and ends
-/// with 130 or 143. The caller cancels the subscriptions when it is done.
+/// with 130 or 143. (Not SIGHUP: listening to it would undo `nohup`.) The caller cancels the subscriptions when it is done.
 List<StreamSubscription<ProcessSignal>> stopOnSignals() => [
   for (final (signal, code) in [
     (ProcessSignal.sigint, 130),
@@ -72,13 +72,15 @@ List<StreamSubscription<ProcessSignal>> stopOnSignals() => [
 ];
 
 /// Runs [command] in [directory] and stops it, with every process it
-/// started, when it takes longer than [limit]; [onLimit] runs before that.
+/// started, when it takes longer than [limit] or when [hangs], asked every
+/// second, says so; [onStop] runs before that.
 Future<Ended> runLimited(
   List<String> command, {
   required String directory,
   required Duration limit,
   Map<String, String> environment = const {},
-  void Function()? onLimit,
+  bool Function()? hangs,
+  void Function()? onStop,
 }) async {
   if (limit <= Duration.zero) {
     return (code: null, output: '');
@@ -102,21 +104,28 @@ Future<Ended> runLimited(
           .transform(const Utf8Decoder(allowMalformed: true))
           .forEach(output.write),
   ]);
+  final gone = Completer<void>();
+  final over = Timer(limit, () => gone.isCompleted ? null : gone.complete());
+  final watch = Timer.periodic(const Duration(seconds: 1), (_) {
+    if (!gone.isCompleted && (hangs?.call() ?? false)) {
+      gone.complete();
+    }
+  });
   try {
-    var ended = true;
-    final code = await process.exitCode.timeout(
-      limit,
-      onTimeout: () async {
-        ended = false;
-        onLimit?.call();
-        await _stopTree(process);
-        return -1;
-      },
-    );
+    final code = await Future.any<int?>([
+      process.exitCode,
+      gone.future.then((_) => null),
+    ]);
+    if (code == null) {
+      onStop?.call();
+      await _stopTree(process);
+    }
     // A process it left behind can hold the pipes open for ever.
     await read.timeout(const Duration(seconds: 5), onTimeout: () => const []);
-    return (code: ended ? code : null, output: '$output');
+    return (code: code, output: '$output');
   } finally {
+    over.cancel();
+    watch.cancel();
     _running = null;
   }
 }
@@ -180,9 +189,9 @@ Future<Map<int, (int, String)>> _processes() async {
 
 /// Runs [body] while [count] processes keep a processor busy each. They
 /// run on the processors of [prefix] (`taskset -c ...`), or on those this
-/// process may use, and end by themselves when this process is gone. An
-/// error when one of them ended before [body] did: that was another load.
-Future<T> withLoad<T>(
+/// process may use, and end by themselves when this process is gone.
+/// `lost` are those that ended before [body] did: it had another load.
+Future<({T result, int lost})> withLoad<T>(
   int count,
   Future<T> Function() body, {
   List<String> prefix = const [],
@@ -205,10 +214,7 @@ Future<T> withLoad<T>(
     }
     final result = await body();
     stopped = true;
-    if (lost > 0) {
-      throw UsageError('$lost of $count busy processes ended too early');
-    }
-    return result;
+    return (result: result, lost: lost);
   } finally {
     _stopBurners();
   }
@@ -442,8 +448,8 @@ final class TestReport {
 }
 
 /// How long a run can be silent before it hangs: longer than the longest
-/// timeout of a single test (10 minutes).
-const Duration silence = Duration(minutes: 15);
+/// timeout of a single test (30 minutes).
+const Duration silence = Duration(minutes: 35);
 
 /// The name of a failure that is of the run and not of one test.
 const String theRun = 'dart test itself';
@@ -452,9 +458,9 @@ const String theRun = 'dart test itself';
 /// reads its report. [jobs] are the suites at once; when null, what the
 /// package sets, or half of the processors this process may use.
 ///
-/// A run that crashes, or that hangs (stopped at the limit after a long
-/// [silence]), has failed; one that was still at work at the limit has a
-/// [TestReport.problem]. [prefix] goes before the command (`taskset -c 0-3`);
+/// A run that crashes, or that hangs (no test began or ended for
+/// [hangsAfter]: it is stopped then), has failed; one that was stopped at
+/// the limit has a [TestReport.problem]. [prefix] goes before the command (`taskset -c 0-3`);
 /// [test] is the command itself, for the self-test. With [name], the
 /// package's, the failures and the problem say it.
 Future<TestReport> runTests(
@@ -478,6 +484,7 @@ Future<TestReport> runTests(
   // What fails because the run is being stopped is not a failure.
   List<String>? before;
   var silent = Duration.zero;
+  final started = DateTime.now();
   final ended = await runLimited(
     [
       ...prefix,
@@ -491,12 +498,12 @@ Future<TestReport> runTests(
     directory: absolute,
     limit: limit,
     environment: environment,
-    onLimit: () {
-      before = lines();
-      if (report.existsSync()) {
-        silent = DateTime.now().difference(report.lastModifiedSync());
-      }
+    hangs: () {
+      final last = report.existsSync() ? report.lastModifiedSync() : started;
+      silent = DateTime.now().difference(last);
+      return silent >= hangsAfter;
     },
+    onStop: () => before = lines(),
   );
   final read = TestReport.parse(before ?? lines(), directory: absolute);
   // 79: no test ran (all of them are for another platform, or have another
@@ -505,9 +512,11 @@ Future<TestReport> runTests(
   String? failure;
   switch (ended.code) {
     case null when silent >= hangsAfter:
-      failure = 'hung: silent for ${silent.inMinutes} minutes, then stopped';
+      failure = 'hung: silent for ${silent.inMinutes} min, then stopped';
     case null:
-      problem = 'stopped at the time limit';
+      problem =
+          'stopped at the time limit'
+          '${silent.inMinutes > 0 ? ', silent for ${silent.inMinutes} min' : ''}';
     case 79:
     case 0 when read.finished:
     case 1 when read.failures.isNotEmpty:

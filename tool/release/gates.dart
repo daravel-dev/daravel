@@ -34,8 +34,8 @@ import 'test_runs.dart';
 /// is not stable because the other five passed. `--fresh` sets the results
 /// of the chosen gates aside, those of other shards too, and the report
 /// says how many failures that hides. A round that began and gave no
-/// result (stopped at the limit) is no failure, but the report counts it. A
-/// run that crashes, or is silent for [silence], has failed. With
+/// result (stopped at the limit, interrupted) is no failure, but the report
+/// counts it. Tests that crash, or are silent for [silence], have failed. With
 /// uncommitted changes nothing is stored or read.
 ///
 /// **What the suites leave out.** The tests that need a server are skipped
@@ -263,6 +263,8 @@ final class Evidence {
     this.key,
     this.cores = 0,
     this.seconds = 0,
+    this.round = '',
+    this.began = false,
   });
 
   /// Reads one [line]; a [FormatException] or a [UsageError] when it is
@@ -283,6 +285,7 @@ final class Evidence {
       'findings': final Map<String, Object?> findings,
       'tests': final int? tests,
       'skipped': final int skipped,
+      'round': final String round,
     }) {
       return Evidence(
         gate: gate,
@@ -293,9 +296,12 @@ final class Evidence {
         key: key,
         cores: cores,
         seconds: seconds,
+        round: round,
+        began: status == 'began',
         outcome: switch (status) {
           'pass' => Outcome.pass(number, tests: tests, skipped: skipped),
-          'not-run' => Outcome.lost(number),
+          'began' || 'lost' => Outcome.lost(number),
+          'none' => Outcome.notRun(number),
           'fail' => Outcome.fail(number, {
             for (final MapEntry(key: name, value: error) in findings.entries)
               name: '$error',
@@ -321,12 +327,26 @@ final class Evidence {
   final int cores;
   final int seconds;
 
+  /// The round this line is of: one line when it begins, one when it ends.
+  final String round;
+
+  /// Whether this is the line of its beginning. A round without the other
+  /// one was interrupted, or runs still.
+  final bool began;
+
   Map<String, Object?> toJson() => {
     'gate': gate,
     'commit': commit,
     'os': os,
     'at': at.toUtc().toIso8601String(),
-    'status': outcome?.status.label ?? 'fresh',
+    'status': switch (outcome) {
+      null => 'fresh',
+      _ when began => 'began',
+      Outcome(status: GateStatus.notRun, :final begun) =>
+        begun ? 'lost' : 'none',
+      Outcome(:final status) => status.label,
+    },
+    'round': round,
     'number': outcome?.number ?? '',
     'shard': '$shard',
     'key': key,
@@ -355,7 +375,7 @@ Judged judge(
   String? key,
   String? notRun,
 }) {
-  final (:rounds, :aside) = _rounds(gate, evidence, key);
+  final (:rounds, :aside, :asideLost) = _rounds(gate, evidence, key);
   final failed = [
     for (final round in rounds)
       if (round.outcome!.status == GateStatus.fail) round,
@@ -368,6 +388,8 @@ Judged judge(
   }
   final details = [
     if (aside > 0) '$aside failure(s) set aside by --fresh',
+    if (asideLost > 0)
+      '$asideLost round(s) without a result set aside by --fresh',
     for (final MapEntry(key: reason, value: count) in lost.entries)
       '$count round(s) without a result: $reason',
   ];
@@ -471,9 +493,9 @@ List<String> _findings(List<Evidence> failed, {required bool counted}) {
   ];
 }
 
-/// The rounds of [gate] that count, oldest first, and how many failed ones
-/// a `--fresh` set aside.
-({List<Evidence> rounds, int aside}) _rounds(
+/// The rounds of [gate] that count, oldest first, and how many a `--fresh`
+/// set aside: failed ones, and those without a result.
+({List<Evidence> rounds, int aside, int asideLost}) _rounds(
   Gate gate,
   Iterable<Evidence> evidence,
   String? key,
@@ -485,13 +507,22 @@ List<String> _findings(List<Evidence> failed, {required bool counted}) {
           round.key == key)
         round,
   ]..sort((a, b) => a.at.compareTo(b.at));
+  final ended = {
+    for (final round in own)
+      if (!round.began) round.round,
+  };
+  own.removeWhere(
+    (round) =>
+        (round.began && ended.contains(round.round)) ||
+        round.outcome?.begun == false,
+  );
   final from = own.lastIndexWhere((round) => round.outcome == null) + 1;
+  int aside(GateStatus status) =>
+      own.take(from).where((r) => r.outcome?.status == status).length;
   return (
     rounds: own.sublist(from),
-    aside: own
-        .take(from)
-        .where((round) => round.outcome?.status == GateStatus.fail)
-        .length,
+    aside: aside(GateStatus.fail),
+    asideLost: aside(GateStatus.notRun),
   );
 }
 
@@ -678,7 +709,12 @@ Future<int> gatesCommand(
       return 'needs ${gate.os}: run it there and copy its '
           'build/gates/${tree.commit}.jsonl here';
     }
-    Evidence line(Outcome? outcome, [int seconds = 0]) => Evidence(
+    Evidence line(
+      Outcome? outcome, {
+      String round = '',
+      bool began = false,
+      int seconds = 0,
+    }) => Evidence(
       gate: gate.name,
       commit: tree.commit,
       os: system,
@@ -688,6 +724,8 @@ Future<int> gatesCommand(
       key: key,
       cores: allowedProcessors().length,
       seconds: seconds,
+      round: round,
+      began: began,
     );
     if (options.fresh && _rounds(gate, evidence, key).rounds.isNotEmpty) {
       store(line(null));
@@ -707,6 +745,15 @@ Future<int> gatesCommand(
         '${context.shard.count > 1 ? ', shard ${context.shard}' : ''}',
       );
       final watch = Stopwatch()..start();
+      // Its end can be a Ctrl-C, or the machine's: then this line stays.
+      final round = '$pid-${DateTime.now().microsecondsSinceEpoch}';
+      store(
+        line(
+          const Outcome.lost('began and never ended'),
+          round: round,
+          began: true,
+        ),
+      );
       Outcome outcome;
       try {
         outcome = await gate.run(context);
@@ -716,11 +763,11 @@ Future<int> gatesCommand(
       }
       // The result has to be of the tree it is stored for.
       if (await currentRevision() != tree) {
-        outcome = const Outcome.notRun('the tree changed while it ran');
+        outcome = Outcome.lost(
+          'the tree changed while it ran (${outcome.number})',
+        );
       }
-      if (outcome.begun) {
-        store(line(outcome, watch.elapsed.inSeconds));
-      }
+      store(line(outcome, round: round, seconds: watch.elapsed.inSeconds));
       if (outcome.status == GateStatus.notRun) {
         return outcome.number;
       }
@@ -1142,15 +1189,26 @@ Future<Outcome> _suites(GateContext context) async {
     if (package == 'packages/daravel' && context.shard.index == 1) {
       // They load the machine, so the run above skips them (dart_test.yaml)
       // and CI, too, runs them alone.
-      reports.add(
-        await runTests(
-          directory,
-          name: '$package (memory)',
-          arguments: const ['--tags=memory', '--run-skipped'],
-          jobs: 1,
-          limit: context.left,
-        ),
+      final memory = await runTests(
+        directory,
+        name: '$package (memory)',
+        arguments: const ['--tags=memory', '--run-skipped'],
+        jobs: 1,
+        limit: context.left,
       );
+      reports.add(memory);
+      if (memory.passed + memory.failures.length == 0 &&
+          memory.problem == null) {
+        reports.add(
+          TestReport(
+            passed: 0,
+            skipped: 0,
+            failures: const {},
+            finished: false,
+            problem: '$package: no test tagged memory ran',
+          ),
+        );
+      }
     }
   }
   return testOutcome(TestReport.merge(reports), skips: true);
@@ -1170,20 +1228,22 @@ Future<Outcome> _loadedCore(GateContext context) async {
   // What `dart test` chooses on such a machine.
   final jobs = defaultJobs(loadedProcessors);
   final directory = '${context.root}/packages/daravel';
-  return withLoad(
+  final (:result, :lost) = await withLoad(
     machineLoad - jobs,
     prefix: prefix,
-    () async => testOutcome(
-      await runTests(
-        directory,
-        arguments: context.shard.count == 1
-            ? const []
-            : context.shard.of(testFiles(directory)),
-        prefix: prefix,
-        jobs: jobs,
-        limit: context.left,
-      ),
-      skips: true,
+    () => runTests(
+      directory,
+      arguments: context.shard.count == 1
+          ? const []
+          : context.shard.of(testFiles(directory)),
+      prefix: prefix,
+      jobs: jobs,
+      limit: context.left,
     ),
   );
+  final outcome = testOutcome(result, skips: true);
+  // A failure under less than the load is one all the same.
+  return lost > 0 && outcome.status == GateStatus.pass
+      ? Outcome.lost('$lost of the busy processes ended too early')
+      : outcome;
 }
