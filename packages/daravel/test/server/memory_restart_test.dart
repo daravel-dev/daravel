@@ -140,6 +140,7 @@ void main() {
       Duration minUptime = Duration.zero,
       Future<void> Function(_FakeChild child)? beforeListening,
       String executable = 'unused',
+      Duration readyTimeout = const Duration(seconds: 30),
     }) async {
       memory = FakeMemory(minUptime: minUptime)
         ..held = {}
@@ -153,6 +154,7 @@ void main() {
           host: '127.0.0.1',
           port: await freePort(),
           memory: const MemoryThresholds(restartPercent: 90),
+          readyTimeout: readyTimeout,
         ),
         processes: held.length,
         logger: Logger(handlers: [log]),
@@ -208,6 +210,58 @@ void main() {
       // Not crashes: five of them would stop the server.
       expect(supervisor.exitCode, 0);
       expect(log.records.where((r) => r.message.contains('exited')), isEmpty);
+    });
+
+    test('goes on reading when the replacement hangs, and takes no other away '
+        'until one listens', () async {
+      final hangs = Completer<void>();
+      final held = [20, 50, 25];
+      await start(
+        held,
+        readyTimeout: const Duration(milliseconds: 600),
+        beforeListening: (child) async {
+          if (child.pid >= 1003) {
+            await hangs.future;
+          }
+        },
+      );
+      memory.percent = 95;
+      await until('its end', () => started.length > 3 && started[3].exited);
+      expect(started[3].signals, [graceful]);
+      final reads = memory.reads;
+      await until('more readings', () => memory.reads > reads + 20);
+      const refusal = 'no restart: process 1 exited and does not listen';
+      await until(
+        'the next try',
+        () => started.length > 4 && started[4].signals.isNotEmpty,
+      );
+      expect(
+        log.records.where((r) => r.message.contains(refusal)),
+        hasLength(1),
+      );
+      // The memory falls meanwhile, and rises again.
+      memory.percent = 10;
+      await until(
+        'the all-clear',
+        () => log.records.any((r) => r.message.contains('back under')),
+      );
+      expect(started[0].signals.followedBy(started[2].signals), isEmpty);
+      // The next one that starts holds little.
+      held[1] = held[2] = 5;
+      hangs.complete();
+      final last = started.length;
+      await until('process 1', () => started.length > last);
+      memory.percent = 95;
+      await until('the next one', () => started[2].signals.isNotEmpty);
+      memory.percent = 10;
+      expect(started[2].signals, [graceful]);
+      expect(started[0].signals, isEmpty);
+      expect(supervisor.exitCode, 0);
+      // Each hang is told once.
+      expect(
+        log.records.where((r) => r.message.contains('did not listen')).length,
+        started.where((c) => c.index == 1 && c.signals.isNotEmpty).length - 1,
+      );
     });
 
     test('asks every process for a collection first', () async {

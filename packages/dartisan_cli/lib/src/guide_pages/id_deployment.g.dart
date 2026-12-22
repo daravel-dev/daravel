@@ -416,8 +416,13 @@ berhenti tanpa diminta dijalankan lagi seperti worker isolate, setelah 1, 2,
 dari semua proses, menghentikan server dengan exit code 1. Selama masih ada
 proses lain yang melayani, server tetap berjalan: crash loop itu dicatat di
 log sebagai error, dan proses yang mati dijalankan lagi setelah 32 detik.
-Proses yang dijalankan lagi tetapi tidak listen dalam `SERVER_READY_TIMEOUT` dimatikan,
-dan itu juga dihitung sebagai henti seperti itu. Setiap proses punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
+Proses yang dijalankan lagi tetapi tidak listen dalam `SERVER_READY_TIMEOUT`
+(boot-nya macet) dihentikan seperti oleh `SIGTERM`, dan dimatikan paksa bila
+masih berjalan setelah `SHUTDOWN_TIMEOUT` (di Windows langsung dimatikan
+paksa). Itu juga dihitung sebagai henti seperti itu, dan jeda sebelum percobaan
+berikutnya makin panjang bila start macet berturut-turut, paling lama 32 detik. Proses lain tetap melayani, dan
+[swap](#berganti-ke-rilis-baru) bisa mengambil alih kapan saja. Setiap
+proses punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
 (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` menerima state per proses).
