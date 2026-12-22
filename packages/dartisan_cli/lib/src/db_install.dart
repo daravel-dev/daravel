@@ -73,11 +73,12 @@ const DriverPackage _postgres = DriverPackage(
     'DB_PASSWORD=',
     'DB_SSLMODE=disable',
     // Not a number: copied, DB_POOL_SIZE=10 turned off the pool sizing of
-    // APP_ISOLATES=auto (and HTTP_MAX_QUEUE_DELAY, on in production by
-    // default since 1.29.0, sheds load without an in-flight limit). A
-    // comment within the comment, so uncommenting the block leaves it one.
-    '# DB_POOL_SIZE unset: 10 connections for each isolate, or sized for the '
-        'isolates of APP_ISOLATES auto',
+    // APP_ISOLATES=auto, also an unset one (and HTTP_MAX_QUEUE_DELAY, on in
+    // production by default since 1.29.0, sheds load without an in-flight
+    // limit). A comment within the comment, so uncommenting the block
+    // leaves it one.
+    '# DB_POOL_SIZE unset: sized for the isolates when APP_ISOLATES is auto '
+        'or unset, 10 connections for each with a number',
   ],
 );
 

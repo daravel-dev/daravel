@@ -10,10 +10,13 @@ numbers. Measure on your own hardware before settling on any of them
 
 `APP_ISOLATES=N` runs a supervisor and N worker isolates on one port. Each
 worker has its own event loop, so a worker uses at most one core; one
-isolate leaves the other cores idle.
+isolate leaves the other cores idle. Unset, `APP_ISOLATES` is
+[`auto`](#app_isolatesauto): one isolate per usable processor, held to 1
+where the configuration only works in one isolate.
 
 - Start with one isolate per core (or vCPU) the server may use, and measure.
-  `dartisan doctor` notes `APP_ISOLATES=1: you are using 1 of N cores`.
+  `dartisan doctor` notes `APP_ISOLATES=1: you are using 1 of N cores`
+  when you set 1 yourself.
 - On a container platform the number of cores is the container's CPU
   limit, not the host's: two vCPUs means `APP_ISOLATES=2`. On Linux the
   defaults that depend on the processors (`HASH_CONCURRENCY`,
@@ -61,9 +64,25 @@ isolate leaves the other cores idle.
   sender. Measured round trip to another isolate and back (Dart 3.13 AOT,
   `bench/bin/isolate_payload.dart`): a 888 KB document as a `Map` takes
   9 ms, as a JSON `String` 6 µs, as a `Uint8List` 0.9 ms and as a
-  `TransferableTypedData` 0.25 ms. The `process` store therefore sends
-  values as JSON strings and keeps them so in the coordinator; numbers
-  cross as numbers, so `increment` works. Application code that sends
+  `TransferableTypedData` 0.25 ms. The `process` store therefore sends a
+  JSON-shaped value (maps and lists exactly as `jsonDecode` builds them,
+  `Map<String, dynamic>` and `List<dynamic>`) as a JSON string and keeps
+  it so in the coordinator; numbers cross as numbers, so `increment`
+  works. A typed collection (`Map<String, int>`, `List<String>`) crosses
+  as the object, copied, and is copied again on every read from another
+  isolate: JSON would give it back as `Map<String, dynamic>`, and
+  `Cache.get<Map<String, int>>` and `remember` would miss it. A
+  fixed-length or unmodifiable `List<dynamic>` cannot be told from a
+  growable one by its type and comes back growable. A tree that reaches
+  one collection twice crosses as the object too (JSON would make two
+  copies; so the two places stay one object), and so does one of more than
+  1 048 576 values (`ProcessStore.jsonShapedValues`). Telling them apart is
+  one walk that visits each value once, checks the runtime type of every
+  map and list against an allowlist and stops at the first other one: for
+  a 1 MB document about 7 ms against 13 ms to encode it (Dart 3.14 AOT),
+  which a JSON-shaped value pays on every write. For a large
+  value read often, build it as `Map<String, dynamic>` (or `toJson()` it)
+  to keep the shared string. Application code that sends
   its own messages between isolates (a custom coordinator service, a
   compute task) should do the same: a string for anything JSON can
   express, `TransferableTypedData` for large binary data, a map only for
@@ -71,11 +90,22 @@ isolate leaves the other cores idle.
 
 ### `APP_ISOLATES=auto`
 
-`APP_ISOLATES=auto` lets the server choose the number when it starts: one
-HTTP isolate for each usable processor, shared by the processes of
-`APP_PROCESSES`, and held to
+`APP_ISOLATES=auto`, and an unset (or empty) `APP_ISOLATES`, lets the
+server choose the number when it starts: one HTTP isolate for each usable
+processor, shared by the processes of `APP_PROCESSES`, and held to
 
 - 1 with SQLite (one isolate writes),
+- 1 with state that several isolates would split: `QUEUE_CONNECTION=memory`
+  (jobs), a `QUEUE_UNIQUE_LOCK_STORE` whose values or locks are kept in
+  each isolate (unique-job and scheduler locks, the queue's signals), a
+  `CACHE_STORE` or `CACHE_LIMITER` whose store keeps its state in each
+  isolate (`memory`, `array`, or a store of `withCacheStore` whose scope is
+  the isolate), `PENNANT_STORE=array` (features; the default with
+  `APP_ENV=testing`), and what packages name with `withIsolateState`:
+  `SESSION_DRIVER=array` and the `cache` driver on such a store
+  (daravel_session: a login in one isolate would be unknown to the
+  others), `MCP_SESSION_STORE=memory` and a stateful `router.mcp`
+  endpoint whose `sessionStore` is such a store (daravel_mcp),
 - the memory limit of the container, counting 256 MiB for each isolate (a
   rule of thumb, not a promise that they fit),
 - the isolates the Dart VM runs at a time (the flags of `DART_VM_OPTIONS`,
@@ -85,13 +115,92 @@ HTTP isolate for each usable processor, shared by the processes of
 Each process still gets at least one HTTP isolate, even with more
 processes than processors or a small memory limit. Otherwise `auto` never
 starts more than that (`auto:MAX` only lowers it): write a number to get
-more. The default stays `1`. The server logs what it chose
-and why; `dartisan doctor` shows the same line for its environment and
+more. The server logs what it chose
+and why, and says `(the default)` when `APP_ISOLATES` is unset;
+`dartisan doctor` shows the same line for its environment and
 `DART_VM_OPTIONS`, without the options given to `serve`:
 
 ```text
 APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
+APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=memory keeps its state in each isolate). Database pool: 10 each, 10 connections at most.
 ```
+
+The default `CACHE_STORE` is `process`, which `dartisan new` writes too:
+the isolates of a server share it, so `auto` is not held for it (see
+[Cache](background.md#cache) for what changes against `memory`). A number
+is the opt-out: `APP_ISOLATES=1` keeps one isolate, and any number runs
+that many, with the warning or refusal the stores above give it.
+`CACHE_STORE=memory` with `APP_ISOLATES=1` is the behaviour of 1.29.
+`serve --isolates=N` wins over both, and `serve --watch` runs one isolate.
+A console command reads an unset `APP_ISOLATES` as 1.
+
+A store that only the booted application shows (one a provider registers,
+or one of `withCacheStore` named like a built-in) is seen after boot. The
+server, and `dartisan doctor`, then hold the number to 1 without booting
+the application again, so its providers run once; what the boot sized for
+the number chosen stays (the database pool, the hashing isolates, the
+`APP_ISOLATES` that `env()` reads), and the line says so:
+`(CACHE_STORE=local keeps its state in each isolate; seen once booted, so
+the database pool and hashing were sized for 7)`. So is a default
+connection that is SQLite only in the configuration (`withDatabaseConnection`
+or `withConfig`): `(SQLite: one isolate writes; seen once booted, …)`,
+where a number of isolates with SQLite in memory is still refused.
+
+A package whose state is kept in each isolate, or in each process, says
+so with `withIsolateState`, rather than the framework naming its
+settings:
+
+```dart
+builder.withIsolateState(
+  (query) {
+    final store = query.env.maybeString('WIDGET_STORE');
+    return [
+      if (query.cacheStoreScope(store) case final scope?
+          when scope != StateScope.cluster)
+        (
+          setting: 'WIDGET_STORE=$store',
+          advice: 'WIDGET_STORE=$store keeps widgets in each ${scope.name}. '
+              'Use database or redis.',
+          scope: scope,
+        ),
+    ];
+  },
+  settings: const ['WIDGET_STORE'],
+);
+```
+
+What it names with `scope: StateScope.isolate` holds `auto` to 1, and a
+number of isolates logs its advice when the server starts; with
+`APP_PROCESSES` above 1 the process that starts the others logs, once, the
+advice of both scopes, as the processes then differ (`dartisan doctor`
+notes the first and warns of the second). A check is a pure query: it may
+be asked before boot from the environment (`query.app` is null), once
+booted, several times or not at all, as the settings and the command
+require, so it must not start or set up anything. One that throws holds
+the server to one isolate, as if it named a setting of each isolate, and
+the start line names it with what it threw:
+`(withIsolateState check for WIDGET_STORE (threw …) keeps its state in each
+isolate)`. `settings` are the variables the check answers for: the core
+reads `SESSION_DRIVER`, `SESSION_STORE` and `MCP_SESSION_STORE` from the
+environment itself while no check answers for them, so an older
+daravel_session or daravel_mcp, which registers none, is held too (from
+the environment only: upgrade them together with daravel).
+
+Before an application relies on `auto` (any `APP_ISOLATES` above 1), check:
+
+- The `ApplicationFactory` given to `serveWith` must be sendable to a
+  worker isolate: a top-level or static function that captures nothing
+  (no socket, `ReceivePort` or open file), or the workers fail to start.
+- What `main` registers outside `createApp` (a dashboard's authorization
+  callback, a static set before `serveWith`) exists in the main isolate
+  only: register it inside `createApp`, which every isolate runs.
+- A provider runs in every isolate: a timer or periodic task it starts runs
+  once per isolate, and a singleton or static holds a value per isolate.
+  Use the scheduler, an embedded worker or a coordinator service for what
+  must run once.
+- Limits are per isolate: `HTTP_MAX_IN_FLIGHT=40` admits 40 requests in each,
+  280 with seven isolates; `DB_POOL_SIZE` is per isolate too (unset, `auto`
+  shares about 40).
 
 `auto` reads the environment only, after `.env` is expanded: `DB_*`,
 `HASH_CONCURRENCY`, `SERVER_EMBED_*` and the options of `serve`,
@@ -131,12 +240,13 @@ isolates instead of 7, but
   either way; with the flag above, 10 ms).
 - Memory grows with the isolates, which is why the memory limit of the
   container holds the number.
-- State kept in each isolate is split between them. With the `memory`
-  cache store (the default) or a `CACHE_LIMITER` in memory, a server with
-  several isolates warns when it starts and `dartisan doctor` notes it: a
-  value cached in one isolate is not seen by another, two of them can hold
-  the same `Cache.lock()`, and a rate limit counted in each lets a client
-  make up to N times its limit. In one process, use `CACHE_STORE=process` and leave
+- State kept in each isolate is split between them. That is why `auto`
+  holds to 1 with the `memory` cache store, a `CACHE_LIMITER` in
+  memory, `PENNANT_STORE=array` or sessions in memory. With a number above
+  1, a server warns when it
+  starts and `dartisan doctor` notes it: a value cached in one isolate is
+  not seen by another, two of them can hold the same `Cache.lock()`, and a
+  rate limit counted in each lets a client make up to N times its limit. In one process, use `CACHE_STORE=process` and leave
   `CACHE_LIMITER` unset (the coordinator counts for every isolate); with
   several processes or machines, use the `database` or Redis store for
   both.
@@ -198,7 +308,7 @@ MariaDB). `dartisan doctor` computes one instance's product for
 PostgreSQL, MySQL and MariaDB, compares it with the server's
 `max_connections` and warns above 80%.
 
-With `APP_ISOLATES=auto`, an unset `DB_POOL_SIZE` is sized for those
+With `APP_ISOLATES=auto` (or unset), an unset `DB_POOL_SIZE` is sized for those
 isolates (unless the default connection is SQLite): about 40 connections
 shared by every isolate that holds a pool, 5 to 10 each, so more than 40
 from 9 such isolates, which the start line and `dartisan doctor` say.

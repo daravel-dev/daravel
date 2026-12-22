@@ -82,9 +82,12 @@ router.get('/api/v2/scores', scores.index).middleware([
 <!-- /include -->
 
 ## Penyimpanan
-<!-- sha256:33d6e8ebba8f -->
+<!-- sha256:64081b1fb6a5 -->
 
 `PENNANT_STORE` (variabel dari Laravel) memilih `database` (default;
 tambahkan `CreateFeaturesTable()` ke `bootstrap/migrations.dart`, yang sudah
 disertakan di proyek baru) atau `array` (memori, per isolate; default saat
-`APP_ENV=testing`).
+`APP_ENV=testing`). Dengan `array`, `APP_ISOLATES` yang tidak diisi menahan
+server pada satu isolate, dan server dengan beberapa isolate memberi
+warning: fitur yang diaktifkan di satu isolate bisa tidak aktif di isolate
+lain.

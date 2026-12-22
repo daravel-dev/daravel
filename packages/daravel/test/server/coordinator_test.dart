@@ -197,6 +197,46 @@ void main() {
     },
   );
 
+  test('a call whose arguments cannot be sent fails at once, and leaves no '
+      'call to time out later', () async {
+    final own = createStandardCoordinator();
+    addTearDown(own.close);
+    final channel = RemoteCoordinatorChannel(own.listen());
+    addTearDown(channel.close);
+    final port = ReceivePort();
+    addTearDown(port.close);
+    expect(
+      () => channel.call(ProcessCacheService.serviceName, 'put', {
+        'key': 'k',
+        'value': port,
+      }, timeout: const Duration(milliseconds: 30)),
+      throwsArgumentError,
+    );
+    expect(channel.pending, 0);
+    // Past the timeout: an orphaned call would fail here, unhandled.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(
+      await channel.call(ProcessCacheService.serviceName, 'get', {'key': 'k'}),
+      isNull,
+    );
+  });
+
+  test('the process store passes on that failure', () async {
+    final own = createStandardCoordinator();
+    addTearDown(own.close);
+    final channel = RemoteCoordinatorChannel(own.listen());
+    addTearDown(channel.close);
+    final port = ReceivePort();
+    addTearDown(port.close);
+    final store = ProcessStore(
+      channel,
+      timeout: const Duration(milliseconds: 30),
+    );
+    await expectLater(store.put('k', <Object>[port]), throwsArgumentError);
+    expect(channel.pending, 0);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+  });
+
   test('metrics snapshots reach the coordinator as JSON text', () async {
     final spy = _SpyService(MetricsService(), 'snapshot');
     final own = Coordinator()..register(spy);

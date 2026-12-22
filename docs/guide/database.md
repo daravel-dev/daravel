@@ -284,7 +284,7 @@ dart run bin/dartisan.dart db:install pgsql     # or sqlite, mysql, mariadb
 | :-- | :-- |
 | `pubspec.yaml` | `daravel_postgres: ^<version>` (then `dart pub get`; `--no-get` skips it) |
 | `bootstrap/app.dart` | the import and `.withPostgres()` (`.withSqlite()`, or the MySQL `withDatabaseDriver` lines) after `Application.configure(...)` |
-| `.env.example` | a commented block with the driver's `DB_*` keys; for PostgreSQL also a note that `DB_POOL_SIZE` unset is 10 for each isolate, or sized for `APP_ISOLATES=auto` ([Operations](operations.md#database-connections)) |
+| `.env.example` | a commented block with the driver's `DB_*` keys; for PostgreSQL also a note that `DB_POOL_SIZE` unset is sized for the isolates when `APP_ISOLATES` is `auto` or unset, and 10 for each with a number ([Operations](operations.md#database-connections)) |
 
 Running it again changes nothing.
 
@@ -1158,7 +1158,12 @@ cannot, so two rules keep it safe:
 
 - Nested transactions started together (`Future.wait([DB.transaction(...),
   DB.transaction(...)])`) run one after the other, because savepoints on a
-  connection form a stack. One failing rolls back only its own work.
+  connection form a stack. A failed callback normally rolls back only
+  its own work. If the rollback to its savepoint fails, or PostgreSQL
+  refuses to create the savepoint, the enclosing level also fails.
+  Even if you catch the error and return normally, that level attempts
+  rollback, runs its rollback callbacks, skips `afterCommit` and throws
+  a `StateError`.
 - A query that runs after its transaction has finished (a missing `await`)
   throws a `StateError` instead of running outside the transaction.
   `await` every query inside `DB.transaction`; `dartisan lint`
@@ -1413,10 +1418,14 @@ Laravel's builder binds neither (PDO takes no arrays), so Laravel code passes
 
 A binary column holds bytes and reads as a `Uint8List`, as Laravel's PDO returns
 it: `binary()` (`BLOB`, `BYTEA`), and on MySQL and MariaDB also `BINARY(n)` and
-`VARBINARY(n)`, such as a UUID kept in 16 bytes. Bind bytes as a `Uint8List`:
+`VARBINARY(n)`, such as a UUID kept in 16 bytes. Bind bytes as a `Uint8List`: it
+is a `BLOB` or `BYTEA` on every driver. On PostgreSQL that holds anywhere in a
+query, also where no column tells the server the type, as in `length(?)`.
 
 ```dart
-final row = await DB.table('devices').where('uuid', uuidBytes).first();
+final id = Uint8List.fromList(uuidBytes);
+await DB.table('devices').insert({'uuid': id});
+final row = await DB.table('devices').where('uuid', id).first();
 final bytes = row!['uuid']! as Uint8List;
 ```
 
@@ -1425,8 +1434,9 @@ Expressions in MySQL's binary character set read as bytes too
 `BIN_TO_UUID(uuid)`, `HEX(uuid)` or `CAST(col AS CHAR)`.
 
 Only a `Uint8List` is bytes. A plain `List<int>` is a list: on MySQL and MariaDB
-it is sent as JSON text, as other lists are. Copy bytes from a list with
-`Uint8List.fromList` first.
+it is sent as JSON text, as other lists are. On PostgreSQL it is an array, as an
+`int[]` column or `= ANY(?)` needs; bound to a `bytea` column, it is stored as
+the text `{1,2,200}`. Copy bytes from a list with `Uint8List.fromList` first.
 
 ## Tables without a sequence
 
@@ -1602,7 +1612,8 @@ await DB.transaction(() async {
 ```
 
 Deadlocks and serialization failures (and SQLite's busy and locked
-errors) run the whole callback again. Between
+errors) run the whole callback again. When an exception implements
+`TransactionFailure`, Daravel checks its `cause` for these errors. Between
 attempts it waits a random 2 to 250 ms, holding no connection, so isolates that
 collided do not collide again. A frozen test clock retries at once.
 

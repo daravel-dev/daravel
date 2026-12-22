@@ -181,6 +181,15 @@ void main() {
     );
   });
 
+  test('about reports the resolved default cache store and queue', () async {
+    final about = (await tool(server(), 'about'))! as Map<String, Object?>;
+    // CACHE_STORE is unset: the default store is process.
+    expect(app.env.maybeString('CACHE_STORE'), isNull);
+    expect(about['cache'], app.config.section<CacheConfig>().defaultStore);
+    expect(about['cache'], 'process');
+    expect(about['queue'], app.config.section<QueueConfig>().defaultConnection);
+  });
+
   test('routes carry rules, request schema, response and action', () async {
     final routes =
         (await tool(server(), 'routes', {'method': 'post'}))! as List;

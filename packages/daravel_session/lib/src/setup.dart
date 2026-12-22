@@ -149,6 +149,61 @@ Object? _forgetPath(Object? value, List<String> parts) {
   }
 }
 
+/// The session settings that keep sessions in each isolate, for
+/// `APP_ISOLATES=auto` (held to one isolate) and a server of several
+/// (its advice): the `array` driver, and the `cache` driver on a store of
+/// one isolate (`SESSION_STORE=memory`, or `CACHE_STORE=memory` when
+/// `SESSION_STORE` is unset); and in each process, for a server of
+/// several processes (its advice): the `cache` driver on the `process`
+/// store. A driver of [SessionManager.extend] is its own to say.
+Iterable<IsolateScopedSetting> _sessionsInEachIsolate(
+  IsolateStateQuery query,
+) sync* {
+  final config =
+      query.app?.config.section<SessionConfig>() ??
+      SessionConfig.fromEnv(query.env);
+  const lost =
+      'a login handled by one is unknown to the others, which log the user '
+      'out and refuse its CSRF token.';
+  switch (config.driver) {
+    case 'array':
+      yield (
+        setting: 'SESSION_DRIVER=array',
+        advice:
+            'SESSION_DRIVER=array keeps sessions in each isolate: $lost Use '
+            'the database, file or redis driver, or cache on a store the '
+            'isolates share (process, the default).',
+        scope: StateScope.isolate,
+      );
+    case 'cache':
+      final setting = config.store == null
+          ? 'SESSION_DRIVER=cache'
+          : 'SESSION_STORE=${config.store}';
+      switch (query.cacheStoreScope(config.store)) {
+        case StateScope.isolate:
+          yield (
+            setting: setting,
+            advice:
+                '$setting keeps sessions in a cache store of each isolate: '
+                '$lost Use SESSION_STORE=process (or database or redis), or '
+                'another driver.',
+            scope: StateScope.isolate,
+          );
+        case StateScope.process:
+          yield (
+            setting: setting,
+            advice:
+                '$setting keeps sessions in a cache store of each process: '
+                '$lost Use SESSION_STORE=database or redis, or another '
+                'driver.',
+            scope: StateScope.process,
+          );
+        case StateScope.cluster || null:
+          break;
+      }
+  }
+}
+
 /// `withSession()` on the application builder.
 extension SessionApplicationBuilder on ApplicationBuilder {
   /// Adds Laravel-compatible sessions (`SESSION_*` settings):
@@ -174,6 +229,10 @@ extension SessionApplicationBuilder on ApplicationBuilder {
     List<String> dontFlash = const <String>[],
   }) => withConfig<SessionConfig>(SessionConfig.fromEnv)
       .withConfigCheck(SessionConfig.check)
+      .withIsolateState(
+        _sessionsInEachIsolate,
+        settings: const ['SESSION_DRIVER', 'SESSION_STORE'],
+      )
       .withBindings((container) {
         container.singleton<SessionManager>(
           (c) => SessionManager(

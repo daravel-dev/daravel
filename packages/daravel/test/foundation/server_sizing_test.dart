@@ -17,6 +17,7 @@ ServerSizing plan({
   int budget = 16,
   bool sqlite = false,
   bool urlPool = false,
+  List<String> isolateState = const [],
 }) => planServerSizing(
   isolates: isolates,
   pool: pool,
@@ -29,6 +30,7 @@ ServerSizing plan({
   budget: budget,
   sqlite: sqlite,
   urlPool: urlPool,
+  isolateState: isolateState,
 );
 
 void main() {
@@ -119,8 +121,69 @@ void main() {
 
     test('a number is left as it is', () {
       expect(plan(isolates: '3').isolates, isNull);
-      expect(plan(isolates: null).isolates, isNull);
+      expect(plan(isolates: '1').isolates, isNull);
       expect(plan(isolates: '3').environment, isEmpty);
+    });
+
+    group('unset or empty, for a server, is auto:', () {
+      for (final value in [null, '', '  ']) {
+        test('"$value"', () {
+          expect(plan(isolates: value).isolates, 7);
+          expect(plan(isolates: value).heldBy, SizingLimit.vm);
+          expect(plan(isolates: value).isolatesByDefault, isTrue);
+          expect(plan(isolates: value, sqlite: true).isolates, 1);
+        });
+      }
+
+      test('a command leaves it unset: it reads 1', () {
+        expect(plan(isolates: null, server: false).isolates, isNull);
+        expect(plan(isolates: '', server: false).environment, isEmpty);
+      });
+
+      test('a number, 1 among them, is not', () {
+        expect(plan(isolates: '1').isolatesByDefault, isFalse);
+        expect(plan(isolates: 'auto').isolatesByDefault, isFalse);
+      });
+    });
+
+    group('state kept in each isolate: one isolate', () {
+      test('for one setting', () {
+        final sizing = plan(isolateState: ['CACHE_STORE=memory']);
+        expect(sizing.isolates, 1);
+        expect(sizing.heldBy, SizingLimit.isolateState);
+        expect(sizing.isolateState, ['CACHE_STORE=memory']);
+      });
+
+      test('written or by default', () {
+        for (final value in [null, 'auto', 'auto:4']) {
+          expect(
+            plan(
+              isolates: value,
+              isolateState: ['QUEUE_CONNECTION=memory'],
+            ).isolates,
+            1,
+            reason: value,
+          );
+        }
+      });
+
+      test('SQLite is said first', () {
+        expect(
+          plan(sqlite: true, isolateState: ['CACHE_STORE=memory']).heldBy,
+          SizingLimit.sqlite,
+        );
+      });
+
+      test('a number is left as it is', () {
+        expect(
+          plan(isolates: '4', isolateState: ['CACHE_STORE=memory']).isolates,
+          isNull,
+        );
+      });
+
+      test('none: not held', () {
+        expect(plan(isolateState: const []).isolates, 7);
+      });
     });
   });
 
@@ -191,7 +254,13 @@ void main() {
 
     test('unset with a number of isolates: the default stays', () {
       expect(plan(isolates: '4').pool, isNull);
-      expect(plan(isolates: null).pool, isNull);
+      expect(plan(isolates: '1').pool, isNull);
+    });
+
+    test('unset with APP_ISOLATES unset: sized, as with auto', () {
+      expect(plan(isolates: null).pool, 5);
+      expect(plan(isolates: '', processors: 4).pool, 10);
+      expect(plan(isolates: null, sqlite: true).pool, isNull);
     });
   });
 
@@ -261,6 +330,36 @@ void main() {
       );
     });
 
+    test('auto by default', () {
+      expect(
+        plan(isolates: null, processors: 4).describe(),
+        'APP_ISOLATES=auto (the default): 4 HTTP isolates (4 usable '
+        'processors). Database pool: 10 each, 40 connections at most.',
+      );
+      expect(
+        plan(isolates: '', sqlite: true).describe(),
+        'APP_ISOLATES=auto (the default): 1 HTTP isolate (SQLite: one '
+        'isolate writes).',
+      );
+    });
+
+    test('state kept in each isolate', () {
+      expect(
+        plan(isolates: null, isolateState: ['CACHE_STORE=memory']).describe(),
+        'APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=memory '
+        'keeps its state in each isolate). Database pool: 10 each, 10 '
+        'connections at most.',
+      );
+      expect(
+        plan(
+          isolateState: ['CACHE_STORE=memory', 'QUEUE_CONNECTION=memory'],
+          pool: '4',
+        ).describe(),
+        'APP_ISOLATES=auto: 1 HTTP isolate (CACHE_STORE=memory and '
+        'QUEUE_CONNECTION=memory keep their state in each isolate).',
+      );
+    });
+
     test('processes', () {
       expect(
         plan(processes: 2).describe(),
@@ -327,6 +426,8 @@ void main() {
 
     test('nothing sized, nothing said', () {
       expect(plan(isolates: '4').describe(), isNull);
+      expect(plan(isolates: '1').describe(), isNull);
+      expect(plan(isolates: null, server: false).describe(), isNull);
       expect(plan(server: false, pool: 'auto').describe(), isNull);
     });
   });

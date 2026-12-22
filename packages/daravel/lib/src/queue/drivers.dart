@@ -265,6 +265,13 @@ final class QueuedJob {
   final DateTime? reservedUntil;
 }
 
+/// A [QueueDriver] that keeps its jobs outside the application's
+/// databases (Redis, this isolate's memory): reading it runs no query on
+/// a database connection. Pulse's dashboard reads such a queue with its
+/// deadline even inside a transaction of the application; another driver
+/// it cannot tell from one that uses that transaction's connection.
+abstract interface class NonDatabaseQueueDriver implements QueueDriver {}
+
 /// Queue backend (BLUEPRINT_V2 §7.9.1).
 abstract interface class QueueDriver {
   /// The connection's name.
@@ -568,7 +575,8 @@ final class MemoryQueue
     implements
         WakeableQueueDriver,
         BrowsableQueueDriver,
-        AttemptReclaimableQueueDriver {
+        AttemptReclaimableQueueDriver,
+        NonDatabaseQueueDriver {
   /// A queue in this isolate's memory; [clock] is for tests.
   MemoryQueue({DateTime Function()? clock}) : _clock = clock ?? _utcNow;
 
@@ -1500,7 +1508,7 @@ final class DatabaseQueue
 
 /// Runs jobs inline at push time (dev/test). [processor] is wired by the
 /// queue manager.
-final class SyncQueue implements QueueDriver {
+final class SyncQueue implements NonDatabaseQueueDriver {
   /// A queue that runs each job as soon as it is pushed.
   SyncQueue();
 
