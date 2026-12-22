@@ -845,6 +845,31 @@ the child rows first, or write that test with `test` and
 `migrateFresh()` (Laravel's `DatabaseMigrations`), which wraps no
 transaction.
 
+A rebuild changes what the migration names and keeps the rest of the table
+as it was written, where Laravel keeps the columns, the primary key, the
+foreign keys and the columns of the indexes:
+
+- Indexes are created again from their own SQL, with their `WHERE`,
+  expressions, `DESC` and `COLLATE`; triggers too. Views stay.
+- `CHECK` (the values of an `enumeration` too), `COLLATE`, `UNIQUE`,
+  composite primary keys, foreign keys with their actions, `STRICT` and
+  `WITHOUT ROWID` stay, and so do rowids and the `AUTOINCREMENT` counter.
+- `change()` states the type, `nullable()`, the default and
+  `autoIncrement` of a column again, as in Laravel. Its primary key,
+  `UNIQUE`, foreign key, collation and `CHECK`s stay; only the list of an
+  `enumeration` is replaced.
+- `renameColumn` renames the column in indexes, triggers, views and the
+  foreign keys of other tables. In a rebuild it needs SQLite 3.25.
+- `dropColumn` drops the indexes, `UNIQUE`s and foreign keys that have the
+  column. When an index reads it in its `WHERE` or in an expression, or a
+  trigger or a view reads it, the change fails with a `StateError` that
+  names the object and changes nothing: drop that object first (an index
+  also in the same change), and create it again afterwards. A column of a
+  composite primary key cannot be dropped.
+
+When a rebuild fails, for example on a row the new table refuses, the
+table is as it was before. Virtual tables cannot be rebuilt.
+
 ### Generated columns
 
 `virtualAs` and `storedAs` make a column generated, as in Laravel: the

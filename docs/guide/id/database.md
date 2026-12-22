@@ -844,7 +844,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:fefae523bda7 -->
+<!-- sha256:2e94d6e28f55 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -897,6 +897,33 @@ baris dengan aksi `ON DELETE` sekarang mendapat `StateError`, padahal
 dulu lolos sementara baris-baris itu hilang. Hapus dulu baris anaknya,
 atau tulis test itu dengan `test` dan `migrateFresh()` (`DatabaseMigrations`
 dari Laravel), yang tidak membungkus transaksi.
+
+Rebuild hanya mengubah apa yang disebut migrasi dan membiarkan bagian lain
+tabel seperti aslinya, sedangkan Laravel hanya mempertahankan kolom,
+primary key, foreign key, dan kolom-kolom di dalam index:
+
+- Index dibuat lagi dari SQL aslinya, lengkap dengan `WHERE`, ekspresi,
+  `DESC`, dan `COLLATE`-nya; begitu juga trigger. View tidak berubah.
+- `CHECK` (termasuk daftar nilai `enumeration`), `COLLATE`, `UNIQUE`,
+  primary key gabungan, foreign key beserta aksinya, `STRICT`, dan
+  `WITHOUT ROWID` tetap ada, begitu juga rowid dan penghitung
+  `AUTOINCREMENT`.
+- `change()` menyatakan ulang tipe, `nullable()`, default, dan
+  `autoIncrement` sebuah kolom, seperti di Laravel. Primary key, `UNIQUE`,
+  foreign key, collation, dan `CHECK` kolom itu tetap ada; hanya daftar
+  nilai `enumeration` yang diganti.
+- `renameColumn` ikut mengganti nama kolom di index, trigger, view, dan
+  foreign key tabel lain. Di dalam rebuild, ini butuh SQLite 3.25.
+- `dropColumn` menghapus index, `UNIQUE`, dan foreign key yang memuat kolom
+  itu. Bila sebuah index membaca kolom itu di `WHERE` atau di ekspresinya,
+  atau sebuah trigger atau view membacanya, perubahan gagal dengan
+  `StateError` yang menyebut nama objeknya dan tidak mengubah apa pun:
+  hapus objek itu lebih dulu (index boleh dalam perubahan yang sama), lalu
+  buat lagi sesudahnya. Kolom yang menjadi bagian primary key gabungan
+  tidak bisa dihapus.
+
+Bila rebuild gagal, misalnya karena ada baris yang ditolak tabel baru,
+tabel tetap seperti semula. Virtual table tidak bisa dibangun ulang.
 
 ### Kolom generated
 <!-- sha256:f27003ab84fe -->
