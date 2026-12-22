@@ -791,9 +791,14 @@ final class DatabaseManager {
     return result;
   };
 
-  Future<T> _savepoint<T>(Future<T> Function() body, Duration? timeout) {
+  Future<T> _savepoint<T>(Future<T> Function() body, Duration? timeout) async {
     final parent = Zone.current[_scopeKey]! as _TransactionScope;
-    return parent.runChild(() async {
+    // The callbacks to run once the savepoint has ended. Not inside
+    // runChild: queries of the level around it wait for that to end, and
+    // so a query or transaction of a callback would wait for itself.
+    var committed = <FutureOr<void> Function()>[];
+    var rolledBack = <FutureOr<void> Function()>[];
+    Future<T> run() async {
       // The level this savepoint would live in has ended (timed out, or its
       // body returned without awaiting this call): a SAVEPOINT now would
       // run outside any transaction, or in the one around it, and commit.
@@ -851,7 +856,7 @@ final class DatabaseManager {
         if (pending != null && identical(pending, Zone.current[baselineKey])) {
           // The app-level transaction "committed" inside a test baseline:
           // its rollback callbacks are dropped with it.
-          await _runAfterCommitCallbacks(callbacks);
+          committed = callbacks;
         } else {
           pending?.addAll(callbacks);
           // Released, not committed: a rollback of the level around it
@@ -891,10 +896,19 @@ final class DatabaseManager {
             error,
           ),
         );
-        await _runRollbackCallbacks(rollbacks);
+        rolledBack = rollbacks;
         Error.throwWithStackTrace(error, stack);
       }
-    });
+    }
+
+    final T result;
+    try {
+      result = await parent.runChild(run);
+    } finally {
+      await _runRollbackCallbacks(rolledBack);
+    }
+    await _runAfterCommitCallbacks(committed);
+    return result;
   }
 
   /// Runs [callback] once the active transaction (and its savepoints)
