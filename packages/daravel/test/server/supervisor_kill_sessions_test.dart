@@ -120,6 +120,29 @@ DatabaseConfig _databases(Env _) => DatabaseConfig(
   },
 );
 
+/// Deletes [liteFile] and what SQLite wrote beside it. Windows refuses while
+/// a handle is open, and that of a killed isolate can close only after the
+/// kill: tried again for 10 seconds, then left to the temporary directory.
+Future<void> deleteLiteFile() async {
+  final deadline = DateTime.now().add(const Duration(seconds: 10));
+  for (final suffix in ['', '-wal', '-shm']) {
+    final file = File('$liteFile$suffix');
+    while (file.existsSync()) {
+      try {
+        file.deleteSync();
+      } on FileSystemException {
+        if (!Platform.isWindows) {
+          rethrow;
+        }
+        if (DateTime.now().isAfter(deadline)) {
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
+  }
+}
+
 /// Opens the connection while it boots, then never finishes booting.
 final class _HangingBoot extends ServiceProvider {
   @override
@@ -482,14 +505,7 @@ void main() {
 
   test('a worker killed with a SQLite file open is named in a warning: '
       'only a restart releases the file lock', () async {
-    addTearDown(() {
-      for (final suffix in ['', '-wal', '-shm']) {
-        final file = File('$liteFile$suffix');
-        if (file.existsSync()) {
-          file.deleteSync();
-        }
-      }
-    });
+    addTearDown(deleteLiteFile);
     final supervisor = makeSupervisor();
     await supervisor.start();
     request('/lite');
@@ -513,14 +529,7 @@ void main() {
 
   test('a worker killed before it was ready with only a SQLite file open '
       'is named in a warning', () async {
-    addTearDown(() {
-      for (final suffix in ['', '-wal', '-shm']) {
-        final file = File('$liteFile$suffix');
-        if (file.existsSync()) {
-          file.deleteSync();
-        }
-      }
-    });
+    addTearDown(deleteLiteFile);
     final supervisor = makeSupervisor(
       factory: hangingLiteApp,
       readyTimeout: const Duration(seconds: 3),
@@ -648,14 +657,7 @@ void main() {
 
   test('a worker that closed its connections at the drain and was killed '
       'afterwards has none of them ended, and no SQLite warning', () async {
-    addTearDown(() {
-      for (final suffix in ['', '-wal', '-shm']) {
-        final file = File('$liteFile$suffix');
-        if (file.existsSync()) {
-          file.deleteSync();
-        }
-      }
-    });
+    addTearDown(deleteLiteFile);
     final supervisor = makeSupervisor();
     await supervisor.start();
     request('/linger');
