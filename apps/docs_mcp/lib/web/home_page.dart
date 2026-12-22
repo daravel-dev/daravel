@@ -4,7 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mcp/daravel_mcp.dart';
 
-import '../mcp/docs_server.dart' show DocsSearch;
+import '../mcp/docs_server.dart' show BuildInfo, DocsSearch;
 import '../mcp/guide.dart' show guideLocales, localeName;
 import '../mcp/search.dart' show maxQueryLength, maxQueryWords, minQueryLength;
 import 'aurora_css.dart';
@@ -134,6 +134,7 @@ String _e(Object? value) => _escape.convert('$value');
 /// escaped.
 String homePage({
   required McpServerDefinition server,
+  required BuildInfo build,
   required String endpoint,
   required int rateLimit,
   required int maxBatchSize,
@@ -143,6 +144,13 @@ String homePage({
 }) {
   final protocol = protocolVersion ?? mcpServerProtocolVersions.first;
   final version = _e(server.version);
+  final revision = build.revision;
+  final provenance = [
+    if (revision.isNotEmpty)
+      '<a href="https://github.com/daravel-dev/daravel/commit/${_e(revision)}">'
+          '${_e(revision.substring(0, revision.length.clamp(0, 8)))}</a>',
+    if (build.builtAt.isNotEmpty) _e(build.builtAt),
+  ].join(' · ');
   final name = _e(server.name);
   final url = _e(endpoint);
   final json = _e(
@@ -196,7 +204,7 @@ String homePage({
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${_e(server.title ?? server.name)} over MCP</title>
-<meta name="description" content="Search and read the latest Daravel guide, from the main branch, from any MCP client at $url.">
+<meta name="description" content="Search and read the Daravel guide from any MCP client at $url.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0B0712">
 <link rel="icon" type="image/png" href="${_e(assets.logo.url)}">
@@ -221,7 +229,7 @@ String homePage({
   <section class="hero" aria-labelledby="title">
     <p class="eyebrow">Model Context Protocol · Streamable HTTP · read-only</p>
     <h1 id="title" class="gradient">Daravel documentation over MCP</h1>
-    <p class="lead">Search and read the latest Daravel guide, from the main branch, in $languages, from any MCP client. No account and no key: add the endpoint and ask.</p>
+    <p class="lead">Search and read the Daravel guide in $languages, from any MCP client. No account and no key: add the endpoint and ask.</p>
     <div class="card endpoint">
       <span class="label">Endpoint</span>
       <code id="endpoint">$url</code>
@@ -283,7 +291,8 @@ String homePage({
     <h2 id="limits-title" class="gradient">Version and limits</h2>
     <div class="card">
       <dl class="facts">
-        <div><dt>Guide</dt><dd>The latest, from the <strong>main</strong> branch, $languages${otherLocales.isEmpty ? '' : ' ($otherLocales)'}</dd></div>
+        <div><dt>Guide</dt><dd>By default from the <strong>main</strong> branch, $languages${otherLocales.isEmpty ? '' : ' ($otherLocales)'}</dd></div>
+        ${provenance.isEmpty ? '' : '<div><dt>Build</dt><dd>$provenance</dd></div>'}
         <div><dt>Rate limit</dt><dd>${_e(rateLimit)} requests a minute per client on <code>${_e(mcpPath)}</code> (an IPv4 address, or an IPv6 /64), then <code>429</code></dd></div>
         <div><dt>Messages</dt><dd>$messages</dd></div>
         <div><dt>Searches</dt><dd>${_e(minQueryLength)} to ${_e(maxQueryLength)} characters and at most ${_e(maxQueryWords)} distinct words a query</dd></div>

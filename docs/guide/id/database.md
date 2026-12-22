@@ -1817,7 +1817,7 @@ sendiri, dan di SQLite; `query.poolWaitMeasured` bernilai true hanya bila
 driver ber-pool mengukurnya.
 
 ## Transaksi yang tertinggal terbuka
-<!-- sha256:198016dcb747 -->
+<!-- sha256:8f94e586f6a0 -->
 
 Koneksi yang pemiliknya berhenti di tengah transaksi tetap terbuka di server,
 menganggur di dalam transaksi itu, dan tetap memegang lock barisnya: server
@@ -1935,6 +1935,15 @@ menunjuk sesi server, bukan klien aplikasi, jadi di belakang pooler seperti
 itu id milik worker yang dibunuh bisa menunjuk sesi yang saat itu melayani
 klien lain. PgBouncer dalam mode session menyimpan satu sesi server untuk
 satu klien dan aman.
+
+Server PostgreSQL bisa menolak salah satu dari dua statement yang mengenali
+sebuah sesi (`set_config('application_name', ...)` dan pembacaan barisnya
+sendiri di `pg_stat_activity`), misalnya untuk role yang tidak boleh
+menjalankan `set_config`. Koneksinya tetap dipakai, dan satu baris di
+standard error, sekali per SQLSTATE untuk sebuah nama koneksi di setiap
+isolate (paling banyak lima), memberi tahu bahwa sesi itu tidak dikenal: tidak ada yang mengakhirinya setelah worker
+crash atau dibunuh, karena tidak ada bukti sesi mana yang miliknya. Beri
+role itu hak aksesnya, atau andalkan `DB_IDLE_TRANSACTION_TIMEOUT`.
 
 ## Mendengarkan query
 <!-- sha256:28010b4b0ce9 -->
