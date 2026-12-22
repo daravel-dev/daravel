@@ -82,7 +82,7 @@ void main() {
       expect(runs, 2);
       expect(
         log.records.map((record) => record.message),
-        contains(contains('its handler has run for longer than 3 s')),
+        contains(contains('it has run for longer than 3 s')),
       );
     }),
   );

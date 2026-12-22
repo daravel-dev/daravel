@@ -10,6 +10,7 @@ import 'package:test/test.dart';
 /// around the route: the answer is one only once that transaction committed.
 void main() {
   late Application app;
+  late MemoryHandler log;
   late int runs;
 
   /// What the middleware around the route does with the next request.
@@ -17,7 +18,9 @@ void main() {
 
   Future<void> boot({
     String store = 'process',
-    Object? Function()? answer,
+    FutureOr<Object?> Function()? answer,
+    FutureOr<void> Function()? before,
+    Duration timeout = const Duration(milliseconds: 400),
     Map<String, String> env = const {},
   }) async {
     runs = 0;
@@ -40,15 +43,17 @@ void main() {
               .post('/orders', (_) async {
                 runs++;
                 await DB.table('orders').insertGetId({'id': null});
-                return answer?.call() ?? Response.created({'run': runs});
+                return await answer?.call() ?? Response.created({'run': runs});
               })
               .middleware([_Around((route) => around(route))])
-              .timeout(const Duration(milliseconds: 400))
-              .idempotent(),
+              .validates(_Form(() => before?.call()))
+              .timeout(timeout)
+              .idempotent(lockFor: const Duration(seconds: 2)),
         )
         .create();
     await app.boot();
     addTearDown(app.shutdown);
+    log = await app.run(() async => Log.spy());
     await app.run(() async {
       await DB.statement('create table orders (id integer primary key)');
       await DB.statement(
@@ -176,6 +181,116 @@ void main() {
     expect(await orders(), 1);
   });
 
+  test('a second try that fails before the handler is not kept for the first '
+      'one', () async {
+    var tries = 0;
+    await boot(
+      before: () => ++tries == 2
+          ? throw PoolExhaustedException('sqlite', const Duration(seconds: 1))
+          : null,
+    );
+    around = (route) => DB.transaction(() async {
+      final response = await route();
+      if (tries == 1) {
+        throw SqliteException(extendedResultCode: 5, message: 'busy');
+      }
+      return response;
+    }, attempts: 2);
+    expect((await send()).status, 503);
+    expect(runs, 1);
+    expect(await orders(), 0);
+    await runsAgain();
+  });
+
+  test('a handler that ends after the rollback leaves nothing', () async {
+    final end = Completer<void>();
+    await boot(
+      answer: () async {
+        await end.future;
+        return null;
+      },
+    );
+    late Future<Response> late;
+    around = (route) => DB.transaction(() async {
+      late = route();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      throw const HttpException(500, 'before the handler ended');
+    });
+    expect((await send()).status, 500);
+    around = (route) => route();
+    expect((await send()).status, 409, reason: 'it still runs');
+    end.complete();
+    expect((await late).status, 201);
+    await runsAgain();
+  });
+
+  test('the answer of one that ends after the commit is kept', () async {
+    final end = Completer<void>();
+    await boot(
+      answer: () async {
+        await end.future;
+        return null;
+      },
+    );
+    around = (route) async {
+      late Future<Response> late;
+      await DB.transaction(() async {
+        late = route();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      end.complete();
+      return late;
+    };
+    expect((await send()).status, 201);
+    around = (route) => route();
+    final again = await send();
+    expect(again.headers['idempotency-replayed'], 'true');
+    expect(runs, 1);
+    expect(await orders(), 1);
+  });
+
+  test('a key that is lost before the commit is in the log', () async {
+    await boot(timeout: const Duration(seconds: 10));
+    around = (route) => DB.transaction(() async {
+      final response = await route();
+      final store = app.container.make<CacheManager>().store();
+      await ((store.lockStore ?? store.store) as LockFlushingCacheStore)
+          .flushLocks();
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      return response;
+    });
+    expect((await send()).status, 201);
+    expect(
+      log.records.map((record) => record.message),
+      contains(contains('the lock of a running request expired')),
+    );
+  });
+
+  test('the key stays taken while the store does not take the answer after '
+      'the commit', () async {
+    await boot(store: 'database', timeout: const Duration(seconds: 10));
+    around = (route) => DB.transaction(() async {
+      final response = await route();
+      await DB.statement('alter table cache rename to cache_gone');
+      return response;
+    });
+    expect((await send()).status, 201);
+    // Longer than the lock lasts by itself.
+    await Future<void>.delayed(const Duration(milliseconds: 3000));
+    final lock = await app.run(() => DB.table('cache_locks').first());
+    expect(
+      lock?['expiration'],
+      greaterThan(DateTime.now().millisecondsSinceEpoch ~/ 1000),
+    );
+    await app.run(() => DB.statement('alter table cache_gone rename to cache'));
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    around = (route) => route();
+    final again = await send();
+    expect(again.headers['idempotency-replayed'], 'true');
+    expect(runs, 1);
+    expect(await app.run(() => DB.table('cache_locks').count()), 0);
+  });
+
   test('a savepoint counts with the transaction around it', () async {
     await boot();
     around = (route) => DB.transaction(() async {
@@ -253,4 +368,20 @@ final class _Around implements Middleware {
   @override
   Future<Response> handle(Request request, Next next) =>
       _around(() => next(request));
+}
+
+/// Declared validation that asks something first.
+final class _Form extends FormRequest {
+  _Form(this._before);
+
+  final FutureOr<void> Function() _before;
+
+  @override
+  Future<bool> authorize(Request request) async {
+    await _before();
+    return true;
+  }
+
+  @override
+  Map<String, Object> rules(Request request) => const {};
 }

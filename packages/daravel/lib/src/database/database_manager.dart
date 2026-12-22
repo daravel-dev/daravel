@@ -967,6 +967,20 @@ final class DatabaseManager {
     return zone;
   }
 
+  /// The zone around the transactions of the current one that have committed
+  /// or rolled back: for work begun in one that goes on after it (a timer).
+  /// One that is still ending counts as open.
+  @internal
+  static Zone get outsideEndedTransactions {
+    var zone = Zone.current;
+    var scope = zone[_scopeKey] as _TransactionScope?;
+    while (scope != null && !scope.isBaseline && scope.outcome != null) {
+      zone = scope.calledIn;
+      scope = zone[_scopeKey] as _TransactionScope?;
+    }
+    return zone;
+  }
+
   /// Runs [work] of the framework that an application need not, or cannot,
   /// await (a dispatch, one insert of the database cache), so that the
   /// transaction it runs in waits for it: a body that returns meanwhile
