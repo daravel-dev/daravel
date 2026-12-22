@@ -51,12 +51,17 @@ Json api(Json paths, {Json schemas = const {}, Json? schemes}) => {
   'components': {'schemas': schemas, 'securitySchemes': ?schemes},
 };
 
+/// As read from a file: no const maps shared by two documents.
+Json fresh(Json document) => jsonDecode(jsonEncode(document)) as Json;
+
 /// The findings between two documents, as the command prints them.
-List<String> diff(Json old, Json now) {
-  // As read from a file: no const maps shared by the two documents.
-  Json fresh(Json document) => jsonDecode(jsonEncode(document)) as Json;
-  return [for (final f in compareApis(fresh(old), fresh(now))) '$f'];
-}
+List<String> diff(Json old, Json now) => [
+  for (final f in compareApis(fresh(old), fresh(now)).findings) '$f',
+];
+
+/// What neither document declares.
+List<String> unseen(Json old, Json now) =>
+    compareApis(fresh(old), fresh(now)).unseen;
 
 /// A `POST /x` whose body goes from [old] to [now].
 List<String> body(Json old, Json now, {Json schemas = const {}}) => [
@@ -223,6 +228,14 @@ void main() {
         'BREAKING GET /x: authentication changed',
       ]);
       expect(diff(secured(token, bearer), secured(null, {})), isEmpty);
+      // A scope an old token may not have; one no longer asked for.
+      Json scoped(List<String> scopes) => secured([
+        {'bearerAuth': scopes},
+      ], bearer);
+      expect(diff(scoped(['read']), scoped(['read', 'write'])), [
+        'BREAKING GET /x: authentication changed',
+      ]);
+      expect(diff(scoped(['read', 'write']), scoped(['read'])), isEmpty);
       // `{}` in the list: a token is accepted, not needed.
       expect(
         diff(
@@ -392,16 +405,48 @@ void main() {
       ]);
     });
 
+    test('a body where there was none', () {
+      List<String> added({required bool required}) => diff(
+        api({
+          '/x': {'post': op()},
+        }),
+        api({
+          '/x': {
+            'post': {
+              ...op(),
+              'requestBody': {
+                'required': required,
+                'content': {
+                  'application/json': {
+                    'schema': object({'a': string}, ['a']),
+                  },
+                },
+              },
+            },
+          },
+        }),
+      );
+      expect(added(required: false), isEmpty);
+      expect(added(required: true), [
+        'BREAKING POST /x: request body: field "a" new and required',
+      ]);
+    });
+
     test('a body without documented fields is not judged', () {
       const open = {'type': 'object'};
-      expect(body(open, open), [
-        'UNKNOWN no rules declared, so a change is not seen',
-      ]);
+      expect(body(open, open), isEmpty);
+      final document = api({
+        '/x': {'post': op(body: open)},
+      });
+      expect(unseen(document, document), ['POST /x: request body']);
       expect(body(object({'a': string}), open), [
         'UNKNOWN fields no longer documented',
       ]);
       expect(body(open, object({'a': string}, ['a'])), [
         'BREAKING field "a" new and required',
+      ]);
+      expect(body(open, object({'a': string})), [
+        'UNKNOWN rules newly declared, the old ones are not known',
       ]);
     });
   });
@@ -497,12 +542,29 @@ void main() {
       ];
       final ok = answer(string);
       const empty = {'description': 'ok'};
+      // The generated client accepts any 2xx.
       expect(statuses({'200': ok}, {'201': ok}), [
-        'BREAKING response 200: status is now 201',
+        'WARNING response 200: status is now 201, with a body old clients read',
+      ]);
+      expect(statuses({'200': ok}, {'201': answer(integer)}), [
+        'BREAKING response 200: removed, and 201 has another body',
+        'BREAKING response 200: type changed from string to integer',
       ]);
       expect(statuses({'200': ok}, {'204': empty}), [
-        'BREAKING response 200: status is now 204',
+        'BREAKING response 200: removed, and 204 has another body',
         'BREAKING response 200: body removed',
+      ]);
+      expect(statuses({'204': empty}, {'302': empty}), [
+        'BREAKING response 204: status is now 302',
+      ]);
+      // Both new ones are named.
+      expect(statuses({'200': ok}, {'201': ok, '202': ok}), [
+        'WARNING response 200: status is now 201, with a body old clients read',
+        'UNKNOWN response 202: new next to the one old clients know',
+      ]);
+      // A second one: which of the two answers is not in the document.
+      expect(statuses({'200': ok}, {'200': ok, '202': ok}), [
+        'UNKNOWN response 202: new next to the one old clients know',
       ]);
       expect(statuses({'200': ok, '202': ok}, {'200': ok}), [
         'BREAKING response 202: removed',
@@ -516,11 +578,20 @@ void main() {
         'UNKNOWN response 201: status is now 200, and the old one was not '
             'declared',
       ]);
-      expect(statuses({'200': empty}, {'200': empty}), [
-        'UNKNOWN response 200: body not declared, so a change is not seen',
+      expect(statuses({'200': empty}, {'200': ok}), [
+        'UNKNOWN response 200: body newly declared, so it cannot be compared',
       ]);
+      expect(statuses({'200': empty}, {'200': empty}), isEmpty);
+      final document = api({
+        '/x': {
+          'get': op(responses: {'200': empty}),
+          'delete': op(responses: {'204': empty}),
+        },
+      });
+      expect(unseen(document, document), ['GET /x: response 200']);
       expect(statuses({'200': ok}, {'200': empty}), [
-        'UNKNOWN response 200: body no longer declared',
+        'UNKNOWN response 200: body no longer declared, so it cannot be '
+            'compared',
       ]);
       expect(statuses({'200': ok}, {'200': answer(string, type: 'text/csv')}), [
         'BREAKING response 200: application/json is now text/csv',
@@ -529,6 +600,125 @@ void main() {
   });
 
   group('references and combinations', () {
+    test('a map: the values of additionalProperties', () {
+      Json map(Object? values) => {
+        'type': 'object',
+        'additionalProperties': values,
+      };
+      expect(output(map(string), map(integer)), [
+        'BREAKING field "*" type changed from string to integer',
+      ]);
+      expect(output(map(string), map(string)), isEmpty);
+      expect(input(map(string), map(integer)), [
+        'BREAKING field "f.*" type changed from string to integer',
+      ]);
+      expect(input(map(string), map({'type': 'string', 'maxLength': 5})), [
+        'BREAKING field "f.*" maxLength is now 5 (was none)',
+      ]);
+      // A documented field becomes one of the map's.
+      expect(body(object({'a': string}), map(integer)), [
+        'BREAKING field "a" type changed from string to integer',
+      ]);
+      expect(output(map(string), map(true)), [
+        'UNKNOWN other fields than the documented ones changed',
+      ]);
+    });
+
+    test('deeper than 200 levels: unknown, unless nothing changed', () {
+      Json nested(Json inside) {
+        var schema = inside;
+        for (var i = 0; i < 250; i++) {
+          schema = object({'a': schema});
+        }
+        return schema;
+      }
+
+      expect(output(nested(string), nested(string)), isEmpty);
+      final found = output(nested(string), nested(integer));
+      expect(found, hasLength(1));
+      expect(found.single, startsWith('UNKNOWN field "a.a.'));
+      expect(found.single, endsWith('nested too deep'));
+
+      // Through references: the words are the same, the end is not.
+      Json chain(Json end) => {
+        for (var i = 0; i < 250; i++) 'S$i': object({'a': ref('S${i + 1}')}),
+        'S250': end,
+      };
+      expect(output(ref('S0'), ref('S0'), was: chain(string)), isEmpty);
+      expect(
+        output(ref('S0'), ref('S0'), was: chain(string), then: chain(integer)),
+        [endsWith('nested too deep')],
+      );
+    });
+
+    test('an oneOf that meets itself: judged once, in each place', () {
+      Json document(Json leaf) => api(
+        {
+          '/a': {'get': op(ok: ref('Tree'))},
+          '/b': {'get': op(ok: ref('Tree'))},
+        },
+        schemas: {
+          'Tree': object(
+            {
+              'child': {
+                'oneOf': [ref('Tree'), leaf],
+              },
+            },
+            ['child'],
+          ),
+        },
+      );
+      final found = diff(document(string), document(integer));
+      expect(found, hasLength(2));
+      expect(found.first, startsWith('BREAKING GET /a: response 200: field'));
+      expect(found.last, startsWith('BREAKING GET /b: response 200: field'));
+      expect(diff(document(string), document(string)), isEmpty);
+    });
+
+    test('an unchanged document has no finding, whatever is in it', () {
+      final odd = api(
+        {
+          '/x': {
+            'post': op(
+              body: {
+                'oneOf': [ref('Node'), ref('Gone'), string],
+              },
+              ok: object(
+                {
+                  'elsewhere': {r'$ref': 'other.json#/User'},
+                  'loop': ref('Loop'),
+                  'not': {'type': 'string', 'not': ref('Node')},
+                  'if': {'if': ref('Node'), 'then': ref('Loop')},
+                  'any': true,
+                  'none': false,
+                  'map': {
+                    'type': 'object',
+                    'additionalProperties': ref('Node'),
+                  },
+                },
+                ['elsewhere', 'undocumented'],
+              ),
+            ),
+          },
+        },
+        schemas: {
+          'Loop': ref('Loop'),
+          'Node': object({
+            'next': {
+              'anyOf': [
+                ref('Node'),
+                {'type': 'null'},
+              ],
+            },
+            'either': {
+              'oneOf': [ref('Node'), integer],
+            },
+          }),
+        },
+      );
+      expect(diff(odd, odd), isEmpty);
+    });
+
     test(r'$ref: each operation that uses the schema is named', () {
       Json document(Json user) => api(
         {

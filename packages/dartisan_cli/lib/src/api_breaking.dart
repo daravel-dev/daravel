@@ -50,14 +50,21 @@ final class ApiFinding {
 /// on a `null` or a missing field the old schema promised, parse dates, and
 /// read a missing optional field as null (a paginator's `total` too). So a
 /// request may only become wider and a response only narrower.
-List<ApiFinding> compareApis(
+///
+/// `unseen` names the bodies neither document declares (`GET /x: response
+/// 200`): no difference to report, and none that could be seen.
+({List<ApiFinding> findings, List<String> unseen}) compareApis(
   Map<String, Object?> old,
   Map<String, Object?> now,
 ) {
-  final findings = _Comparison(_Document(old), _Document(now)).run();
-  return [
-    for (final risk in ApiRisk.values) ...findings.where((f) => f.risk == risk),
-  ];
+  final comparison = _Comparison(_Document(old), _Document(now));
+  final found = comparison.run();
+  return (
+    findings: [
+      for (final risk in ApiRisk.values) ...found.where((f) => f.risk == risk),
+    ],
+    unseen: comparison._unseen,
+  );
 }
 
 typedef _Json = Map<String, Object?>;
@@ -73,7 +80,14 @@ const _upper = ['maxLength', 'maxItems', 'maxProperties', 'maximum'];
 /// other one is reported as unknown.
 const Set<String> _known = {
   ..._lower, ..._upper, //
-  'type', 'nullable', 'format', 'enum', 'pattern', 'properties', 'required',
+  r'$ref',
+  'type',
+  'nullable',
+  'format',
+  'enum',
+  'pattern',
+  'properties',
+  'required',
   'items', 'additionalProperties', 'alternatives', 'description', 'title',
   'summary', 'example', 'examples', 'deprecated', r'$comment', 'externalDocs',
 };
@@ -275,6 +289,8 @@ final class _Comparison {
   final _Document _old;
   final _Document _now;
   List<(ApiRisk, String)> _found = [];
+  final List<String> _unseen = [];
+  String _route = '';
 
   /// The schema pairs being compared (a recursive schema meets itself) and
   /// those that gave no finding.
@@ -290,10 +306,8 @@ final class _Comparison {
       _found.add((risk, '$place$what'));
 
   List<ApiFinding> run() {
-    final (before, after) = (
-      _map(_old.root['paths']),
-      _map(_now.root['paths']),
-    );
+    final before = _map(_old.root['paths']);
+    final after = _map(_now.root['paths']);
     // A path parameter's name is not part of the URL.
     String shape(String path) => path.replaceAll(_name, '{}');
     final byShape = {for (final path in after.keys) shape(path): path};
@@ -302,27 +316,37 @@ final class _Comparison {
       final newPath = after.containsKey(path) ? path : byShape[shape(path)];
       final (was, now) = (_map(before[path]), _map(after[newPath]));
       for (final verb in _verbs.where(was.containsKey)) {
-        final operation = _map(was[verb]);
-        final found = _collect(() {
-          if (now[verb] is! _Json) {
-            _say(
-              .breaking,
-              '',
-              '${newPath == null ? 'route' : 'method'} removed',
-            );
-          } else {
-            _operation(path, newPath!, was, now, verb);
-          }
-        });
-        final action = operation['x-daravel-action'] as String?;
-        for (final (risk, message) in found) {
-          result.add(
-            ApiFinding(risk, verb.toUpperCase(), path, action, message),
-          );
-        }
+        final method = verb.toUpperCase();
+        final action = _map(was[verb])['x-daravel-action'] as String?;
+        _route = '$method $path';
+        final found = now[verb] is _Json
+            ? _collect(() => _operation(path, newPath!, was, now, verb))
+            : [
+                (
+                  ApiRisk.breaking,
+                  '${newPath == null ? 'route' : 'method'} removed',
+                ),
+              ];
+        result.addAll([
+          for (final (risk, message) in found)
+            ApiFinding(risk, method, path, action, message),
+        ]);
       }
     }
     return result;
+  }
+
+  static final RegExp _reference = RegExp(r'"\$ref":("(?:[^"\\]|\\.)*")');
+
+  /// Whether [o] and [n] have the same words, and those they refer to too.
+  bool _means(Object? o, Object? n, [Set<Object?>? followed]) {
+    final seen = followed ?? {};
+    return _same(o, n) &&
+        _reference
+            .allMatches(_text(o))
+            .map((match) => jsonDecode(match[1]!) as String)
+            .where(seen.add)
+            .every((ref) => _means(_old._follow(ref), _now._follow(ref), seen));
   }
 
   /// What [body] finds. Pairs found fine count as such afterwards only when
@@ -356,13 +380,10 @@ final class _Comparison {
   void _security(_Json o, _Json n) {
     // Each way in, as the definitions of the schemes it needs together.
     List<Set<String>> ways(_Document document, _Json operation) {
-      final schemes = _map(
-        _map(document.root['components'])['securitySchemes'],
-      );
+      final root = document.root;
+      final schemes = _map(_map(root['components'])['securitySchemes']);
       return [
-        for (final way in _list(
-          operation['security'] ?? document.root['security'],
-        ))
+        for (final way in _list(operation['security'] ?? root['security']))
           {
             for (final MapEntry(:key, :value) in _map(way).entries) ...{
               _text({...document.object(schemes[key])}..remove('description')),
@@ -408,17 +429,13 @@ final class _Comparison {
     String place(_Json p) => '${p['in']} parameter "${p['name']}": ';
     for (final MapEntry(:key, value: n) in now.entries) {
       final o = was[key];
-      final required = n['required'] == true;
-      if (o == null) {
-        if (required) {
-          _say(.breaking, place(n), 'new and required');
-        }
-        continue;
+      if (n['required'] == true && o?['required'] != true) {
+        final what = o == null ? 'new and required' : 'now required';
+        _say(.breaking, place(o ?? n), what);
       }
-      if (required && o['required'] != true) {
-        _say(.breaking, place(o), 'now required');
+      if (o != null) {
+        _schema(place(o), '', o['schema'], n['schema'], request: true);
       }
-      _schema(place(o), '', o['schema'], n['schema'], request: true);
     }
     for (final MapEntry(:key, value: o) in was.entries) {
       if (!now.containsKey(key)) {
@@ -433,16 +450,15 @@ final class _Comparison {
     const place = 'request body: ';
     // Daravel reads these into one input: a `file` rule turns a documented
     // JSON body into a multipart one, and JSON is still read.
-    String kind(String type) => switch (_mime(type)) {
+    String kind(String type) => switch (type) {
       'multipart/form-data' ||
       'application/x-www-form-urlencoded' => 'application/json',
       final other => other,
     };
-    Map<String, Object?> contents(_Json body) => {
-      for (final MapEntry(:key, :value) in _map(body['content']).entries)
-        kind(key): _map(value)['schema'],
-    };
-    final (was, now) = (contents(o), contents(n));
+    final (was, now) = (_contents(o, kind), _contents(n, kind));
+    if (o.isEmpty && n['required'] != true) {
+      return;
+    }
     if (was.isEmpty && now.isNotEmpty) {
       was[now.keys.first] = const <String, Object?>{'type': 'object'};
     }
@@ -454,13 +470,22 @@ final class _Comparison {
         _say(.unknown, place, 'no longer documented');
       } else if (!now.containsKey(type)) {
         _say(.breaking, place, '$type no longer accepted');
-      } else if (_open_(_old.flat(schema)) && _open_(_now.flat(now[type]))) {
-        _say(.unknown, place, 'no rules declared, so a change is not seen');
       } else {
+        final open = _open_(_old.flat(schema));
+        if (open && o.isNotEmpty && _open_(_now.flat(now[type]))) {
+          _unseen.add('$_route: request body');
+          continue;
+        }
+        final before = _found.length;
         _schema(place, '', schema, now[type], request: true);
+        if (open && _found.length == before) {
+          _say(.unknown, place, 'rules newly declared, $_before');
+        }
       }
     }
   }
+
+  static const _before = 'the old ones are not known';
 
   /// `{"type": "object"}`, which a route without rules documents.
   bool _open_(_Json schema) =>
@@ -468,8 +493,11 @@ final class _Comparison {
       schema['type'] is Set &&
       _names(schema['type']) == 'object';
 
-  static String _mime(String type) =>
-      type.split(';').first.trim().toLowerCase();
+  /// The schemas of a request or response [body] by media type.
+  Map<String, Object?> _contents(_Json body, String Function(String) kind) => {
+    for (final MapEntry(:key, :value) in _map(body['content']).entries)
+      kind(key.split(';').first.trim().toLowerCase()): _map(value)['schema'],
+  };
 
   // --- Responses ----------------------------------------------------------
 
@@ -480,67 +508,69 @@ final class _Comparison {
     bool declared(String status, _Json response) =>
         _map(response['content']).isNotEmpty ||
         RegExp('^(20[45]|3)').hasMatch(status);
-    final added = [
-      for (final status in now.keys)
-        if (success(status) && !was.containsKey(status)) status,
-    ];
+    final added = [...now.keys.where((s) => success(s) && !was.containsKey(s))];
+    final instead = <String>{};
     for (final status in was.keys) {
-      final place = 'response $status: ';
+      void say(ApiRisk risk, String what) =>
+          _say(risk, 'response $status: ', what);
       final o = _old.object(was[status]);
-      if (!success(status)) {
-        if (!now.containsKey(status)) {
-          // The client throws by the status it gets: it misses nothing.
-          _say(.warning, place, 'removed');
-        } else {
-          _content(place, o, _now.object(now[status]));
-        }
-        continue;
-      }
-      final target = now.containsKey(status) ? status : added.firstOrNull;
+      final target = now.containsKey(status)
+          ? status
+          : success(status)
+          ? added.firstOrNull
+          : null;
       if (target == null) {
-        _say(.breaking, place, 'removed');
+        // The client throws by the status of an error: it misses nothing.
+        say(success(status) ? .breaking : .warning, 'removed');
         continue;
       }
+      instead.add(target);
       final n = _now.object(now[target]);
       final (known, stays) = (declared(status, o), declared(target, n));
-      if (target != status) {
-        known && stays
-            ? _say(.breaking, place, 'status is now $target')
-            : _say(
-                .unknown,
-                place,
-                'status is now $target, and the ${known ? 'new' : 'old'} one '
-                'was not declared',
-              );
-      }
-      if (!known) {
-        if (target == status) {
-          _say(.unknown, place, 'body not declared, so a change is not seen');
+      if (known && stays || !success(status)) {
+        final found = _collect(() => _content('response $status: ', o, n));
+        if (target != status) {
+          // The client takes any 2xx for a success, and only those.
+          if (found.isNotEmpty) {
+            say(.breaking, 'removed, and $target has another body');
+          } else if (status[0] == '2' && target[0] == '2') {
+            say(
+              .warning,
+              'status is now $target, with a body old clients read',
+            );
+          } else {
+            say(.breaking, 'status is now $target');
+          }
         }
-      } else if (!stays) {
-        _say(.unknown, place, 'body no longer declared');
+        _found.addAll(found);
+      } else if (target != status) {
+        final one = known ? 'new' : 'old';
+        say(
+          .unknown,
+          'status is now $target, and the $one one was not declared',
+        );
+      } else if (known || stays) {
+        final change = known ? 'no longer' : 'newly';
+        say(.unknown, 'body $change declared, so it cannot be compared');
       } else {
-        _content(place, o, n);
+        _unseen.add('$_route: response $status');
       }
     }
-    for (final status in now.keys) {
-      final place = 'response $status: ';
-      if (!was.containsKey(status) && !success(status) && status != '401') {
-        _say(.warning, place, 'new, so a request that worked can be refused');
-      } else if (added.contains(status) && was.keys.any(now.containsKey)) {
-        if (was.keys.where(success).every(now.containsKey)) {
-          _say(.unknown, place, 'new next to the one old clients know');
-        }
+    for (final status in now.keys.where((s) => !was.containsKey(s))) {
+      if (success(status) ? !instead.contains(status) : status != '401') {
+        success(status)
+            ? _say(.unknown, 'response $status: ', _second)
+            : _say(.warning, 'response $status: ', _refused);
       }
     }
   }
 
+  static const _second = 'new next to the one old clients know';
+  static const _refused = 'new, so a request that worked can be refused';
+
   void _content(String place, _Json o, _Json n) {
-    Map<String, Object?> contents(_Json response) => {
-      for (final MapEntry(:key, :value) in _map(response['content']).entries)
-        _mime(key): _map(value)['schema'],
-    };
-    final (was, now) = (contents(o), contents(n));
+    String same(String type) => type;
+    final (was, now) = (_contents(o, same), _contents(n, same));
     for (final MapEntry(key: type, value: schema) in was.entries) {
       if (now.isEmpty) {
         _say(.breaking, place, 'body removed');
@@ -577,19 +607,18 @@ final class _Comparison {
   void _compare(String place, String path, _Json o, _Json n, bool request) {
     final at = path.isEmpty ? place : '${place}field "$path" ';
     void say(ApiRisk risk, String what) => _say(risk, at, what);
-    if (o[r'$ref'] ?? n[r'$ref'] case final ref?) {
-      return say(.unknown, '$ref cannot be followed');
+    if (o[r'$ref'] != n[r'$ref']) {
+      return say(.unknown, '${o[r'$ref'] ?? n[r'$ref']} cannot be followed');
     }
     if (_open.length > 200) {
-      return say(.unknown, 'nested too deep');
+      return _means(o, n) ? null : say(.unknown, 'nested too deep');
     }
     if (o['alternatives'] != null || n['alternatives'] != null) {
       return _alternatives(at, path, o, n, request);
     }
     for (final key in {...o.keys, ...n.keys}) {
       if (!_known.contains(key) && !key.startsWith('x-')) {
-        // The same reference can name another schema now.
-        if (!_same(o[key], n[key]) || _text(o[key]).contains(r'"$ref"')) {
+        if (!_means(o[key], n[key])) {
           say(.unknown, '"$key" changed, which is not judged');
         }
       }
