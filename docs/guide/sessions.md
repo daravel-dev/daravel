@@ -153,6 +153,14 @@ isolate, and a server of several warns of them; with `APP_PROCESSES` above
 each process keeps ([Operations](operations.md#app_isolatesauto)). Laravel offers the same handler (`CacheBasedSessionHandler`) through
 its `apc`, `memcached`, `dynamodb` and `redis` drivers.
 
+While that store cannot be read, a visitor who sent a session cookie is not
+taken for a guest. A request that asks a session guard for the user (`auth`,
+`Auth.user()`, a feature flag, an MCP request), logs out, or changed its
+session gets `503 Service Unavailable`. Any other page is served without a
+user, writes nothing and leaves the browser's cookies alone, so its visitor
+is still logged in once the store is back. A `POST` behind the CSRF check is
+refused with a `419`, since the token cannot be compared.
+
 ## The session
 
 ```dart

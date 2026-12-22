@@ -324,15 +324,17 @@ tidak ikut mengompilasi CLI.
 | `cache:prune-stale-tags [--store]` | Membuang key yang sudah kedaluwarsa dari daftar tag |
 
 ## Jaminan
-<!-- sha256:b06ce0a88d91 -->
+<!-- sha256:1a5dbec6a0d3 -->
 
 - **Pembacaan cache fail-open:** saat Redis mati, pembacaan dianggap miss
   dan aplikasi menjawab dari sumber aslinya. Penulisan melempar exception.
   Bila sebuah miss menentukan sesuatu (apakah token ini sudah dicabut?),
   baca dengan `Cache.store().getStrict(key)` atau `manyStrict(keys)`, yang
-  melempar exception; denylist JWT memakainya, dan guard-nya lalu menjawab
-  `503` ([Autentikasi](auth.md#jwt)). Store buatan sendiri yang membungkus
-  store lain mengimplementasikan `StrictReadCacheStore` untuk meneruskannya.
+  melempar exception. Denylist JWT dan session memakainya, dan guard-nya lalu
+  menjawab `503` ([Autentikasi](auth.md#jwt),
+  [Session](sessions.md#driver-redis-dan-cache)). Store buatan sendiri yang
+  membungkus store lain mengimplementasikan `StrictReadCacheStore` untuk
+  meneruskannya.
 - **Lock fail-closed** dan dimiliki pemiliknya, seperti `RedisLock` dari
   Laravel. Ini lock satu instance, bukan Redlock: failover dengan replikasi
   asinkron bisa menghilangkannya. Untuk pekerjaan yang tidak boleh berjalan

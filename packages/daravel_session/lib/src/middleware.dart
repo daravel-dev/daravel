@@ -46,6 +46,11 @@ import 'session.dart';
 /// ([Session.isGone]). An id the store does not know is never taken from the
 /// cookie: the visitor gets a session with a new one.
 ///
+/// While the store of the sessions cannot be read, a page runs without a
+/// user, and the guard throws a 503 where the user is asked for. The stored
+/// session and the browser's cookies stay as they are; a page that changed
+/// its session gets the 503 too, since the change is lost.
+///
 /// A change to a read-only session stays in the request; in debug mode
 /// (`APP_DEBUG`) it throws a [StateError], so a route is not marked
 /// read-only by mistake, and otherwise the first one is logged as a
@@ -122,7 +127,8 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     // The session ended while this request ran: its cookies are of no use,
     // and would put out those of the request that ended it. The CSRF
     // middleware could not know.
-    var result = session.isGone ? _withoutXsrfCookie(response) : response;
+    final keepsCookies = session.isGone || session.isLeftAlone;
+    var result = keepsCookies ? _withoutXsrfCookie(response) : response;
     for (final MapEntry(key: name, value: (value, maxAge))
         in session.queuedCookies.entries) {
       result = value == null
@@ -139,7 +145,7 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
               partitioned: config.partitioned,
             );
     }
-    if (session.isGone) {
+    if (keepsCookies) {
       return result;
     }
     return result.withCookie(
