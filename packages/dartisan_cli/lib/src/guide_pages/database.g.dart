@@ -1815,6 +1815,15 @@ such a pooler a killed worker's id can name a session that serves another
 client by then. PgBouncer in session mode keeps a server session for one
 client and is safe.
 
+A PostgreSQL server may refuse one of the two statements that identify a
+session (`set_config('application_name', ...)` and a read of its own row in
+`pg_stat_activity`), for example to a role that may not execute
+`set_config`. The connection is used all the same, and a line on standard
+error, once per SQLSTATE for a connection name in each isolate (five at
+most), says that such a session is not known: nothing ends it after a crash or a kill, since nothing proves
+which session it is. Give the role the privilege, or rely on
+`DB_IDLE_TRANSACTION_TIMEOUT`.
+
 ## Listening to queries
 
 `DB.listen((QueryExecuted query) { ... })` is called after every query of

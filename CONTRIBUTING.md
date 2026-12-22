@@ -49,6 +49,13 @@ that it deletes when it ends, so every process started after it fails to
 load SQLite. For the same reason, do not start a `dart run` or a second
 `dart test` in the same checkout while a suite runs.
 
+Recovery scenarios on real drivers (a cancelled wait for a connection, a
+worker that is killed) carry the tag `resilience` beside `integration`:
+`DARAVEL_TEST_PG=postgres://… dart test --tags resilience` in
+`packages/daravel`, `DARAVEL_TEST_MYSQL=mysql://…` in
+`packages/daravel_mysql`. A scenario that is not handled yet is skipped
+with its issue; `--run-skipped` shows how it fails.
+
 ### CPU per request
 
 A pull request that touches `packages/daravel`, `packages/daravel_mysql`,
