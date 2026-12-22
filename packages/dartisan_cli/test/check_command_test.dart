@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
-import 'package:dartisan_cli/src/lint_fix_command.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
