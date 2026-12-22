@@ -7,6 +7,7 @@ import 'package:daravel_mcp/daravel_mcp.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/growth.dart';
 import 'support.dart';
 
 void main() {
@@ -49,13 +50,15 @@ void main() {
       }
     });
 
-    test('hostile URIs match in linear time', () {
+    test('hostile URIs match in linear time', () async {
       final template = McpUriTemplate('x://{a}-{b}-{c}-{d}.json');
-      final hostile = 'x://${'-' * 200000}';
-      final watch = Stopwatch()..start();
-      expect(template.match(hostile), isNull);
-      expect(template.match('$hostile.jso'), isNull);
-      expect(watch.elapsedMilliseconds, lessThan(500));
+      for (final tail in ['', '.jso']) {
+        await expectLinear(1000, (n) {
+          final hostile = 'x://${'-' * n}$tail';
+          expect(template.match(hostile), isNull);
+          return () => template.match(hostile);
+        });
+      }
     });
   });
 
