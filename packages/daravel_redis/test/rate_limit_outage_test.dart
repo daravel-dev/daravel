@@ -2,8 +2,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
-/// `CACHE_LIMITER=redis` with no Redis: the login limit of the template holds
-/// on this server, for each e-mail address and client by itself.
+/// `CACHE_LIMITER=redis` with no Redis: a login limit without `failsClosed()`
+/// holds on this server, for each e-mail address and client by itself.
 void main() {
   test('five guesses a minute, not more and not none', () async {
     final app = Application.configure(basePath: '.')

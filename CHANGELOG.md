@@ -21,6 +21,72 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ### Fixed
 
+## 1.30.0
+
+These are the changes since `1.30.0-rc.1`. The notes of 1.30.0 are these together with those of its release candidate, below (`1.30.0-rc.1`). 1.30.0 has every fix of [1.29.3](#1293), so some notes stand in both. To upgrade, name `^1.30.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses, or run `dartisan self-update` and then `dartisan upgrade` in the project. 1.30 requires Dart 3.14 or later, as 1.29 does.
+
+1.30 sizes a server by itself: without `APP_ISOLATES` it starts one HTTP isolate for each processor it may use (at most 8, and one with SQLite or with a store it knows to live in one isolate; state in your own static fields it cannot see), and those isolates share the default cache. A server of several processes (`APP_PROCESSES`) can swap to a new release on `SIGHUP`. A guest who opens a page behind `auth` is sent to the login page, as in Laravel; `APP_DEBUG=true` shows an error page with the source, when it is there to read; and a limit in an eager load applies to each parent. New: ES256 for JWTs, `dartisan route:explain`, `dartisan schema:diff` and `dartisan doctor --live`, roles per team in `daravel_permission`, `.xls` workbooks and cell styles in `daravel_excel`, Pulse data of every server in one database, file uploads and streamed downloads in the HTTP client, `TRUSTED_PROXIES`, and schedules that run every few seconds.
+
+Since the release candidate: the answer to a JWT is `503` while the store of its denylist cannot be read; an error of the guard reaches the caller where feature flags, MCP and the activity log went on without a user; every server sees a change of roles and permissions after the cache was cleared; a session that ended while a request ran stays ended; `SIGHUP` swaps a server that systemd or `docker run` started; nothing more of a MySQL or MariaDB transaction is written once the server has undone it at a deadlock; and the conventions that `dartisan mcp:serve` and `AGENTS.md` give coding agents hold only code that compiles.
+
+Before upgrading an application, read [Upgrading to 1.30](docs/guide/upgrading.md#upgrading-to-130). Its first part, "Before you deploy", lists what reaches a production server without a change to the code: the number of isolates and the shared cache (`APP_ISOLATES=1` with `CACHE_STORE=memory` keeps those two as in 1.29), the redirect of guests, `request.ip` behind a proxy, settings that now stop the boot, and a connection that ends the database sessions of a killed worker (behind ProxySQL, MaxScale, or PgBouncer in transaction or statement mode, set `DB_TERMINATE_ORPHANED_SESSIONS=false`). A MySQL login without TLS needs a setting of yours: see Security under `1.30.0-rc.1`.
+
+### Added
+
+- `StrictReadCacheStore` (`getStrict`, `manyStrict`), implemented by the Redis, `tiered` and `file` stores and by tagged ones, and `CacheRepository.getStrict` and `manyStrict`: reads that throw when the store cannot be read, where `get` and `many` take that for a miss. A store that does not implement it is read with `get`, so stores of other packages keep working. `ServiceUnavailableHttpException` takes the `cause`, which the log names and the response does not.
+- `AuthManager.optionalUser({guard})`: the user, for code that also runs where there is nobody to ask. It is null for a guest, without a guard of that name and outside a request; an error of the guard (its store is down) goes on to the caller.
+- `CacheRepository.replace(key, value, ttl:)` (`Cache.store().replace`): stores a value only where the key holds one, the opposite of `add`; in one step in the `redis` (`SET ... XX`), `tiered`, `database`, `memory` and `process` stores.
+
+### Changed
+
+- `Response.back` follows its `previous:` URL (after a failed validation, the session's previous URL) only when it is a path of this site or a URL of its origin, as it does the `Referer`, and goes to `fallback` otherwise.
+- The `login` limiter of a new project (`dartisan new`) ends with `.failsClosed()`: while the store of the limits is down, a login is answered with 429 and `Retry-After: 1`.
+- A request with more than one `Host` line is answered with 400 and its connection closed, as RFC 9112 §3.2 asks and nginx does; the last line was taken before.
+- A session that ends while another request runs (a logout, a login that gives it a new id, a row deleted from the store) stays ended: the slower request's session is not saved and its response sets no session or `XSRF-TOKEN` cookie. `request.session.isGone` tells so after the save.
+- `guard.logout()` gives the session a new id and deletes the old one; what else it holds is kept, as before.
+- A session that changes its id while a user is logged in leaves an entry at the place of the old id that names the new one, so that two such requests at once (a form sent twice) both keep the user. It is no session to a visitor, and stays until the lifetime of a session is over; in the `sessions` table it is a row without a `user_id`. A logout that finds its session moved ends it under the new id, unless a user of another guard is logged in there.
+- `guard.logout()` replaces the remember token before it ends the session, not after it.
+- A session id in the cookie that the store does not know is not used for the new session; the visitor gets a new id.
+
+**Upgrading can change what an application sees:**
+
+- While the store of the JWT denylist cannot be read (Redis, the database or the coordinator is down or does not answer), a request with a valid JWT gets 503 where its user is asked for (behind `auth`, by `request.user()`, or by a `throttle` limit without a key of its own), not 401, on which clients would throw good tokens away. Requests without a token, and routes that never ask for the user, go on.
+- A cache store of your own that wraps a Redis or `file` store must implement `StrictReadCacheStore` and pass `getStrict` and `manyStrict` on: the JWT denylist reads with them.
+- A logout with `CACHE_STORE=file` waits for the disk (`fsync`), some milliseconds on a slow one.
+- While a user cannot be read, `Feature.active`, `Feature.activate`, the `feature:` middleware and the other calls without `forScope`, and MCP requests, fail with the guard's error: 503 for a JWT whose denylist is down; a database that is down stays a 500. Flags went on without the user, and MCP answered 200 or 403. Requests without a token go on.
+- The observer of daravel_activitylog looks the causer up before a model that logs its changes is written (in `creating`, `updating`, `deleting` and `restoring`), and that causer is the one logged: a user logged in or out by a later observer of the same write does not change it. While the user cannot be read the write fails and nothing is written.
+- A `StateError` from inside a guard (a closed connection, a bug in a guard of your own) goes on, a 500, also where the gate, a `throttle` limit without a key of its own, the activity log and the audit of query filters ask for the user. No guard, and no request, still mean no user there.
+- Breaking: on MySQL and MariaDB, a `DB.transaction` whose body catches a deadlock (1213, or 1020 on MariaDB 11.6 and newer) and goes on now fails with that error, and with `attempts:` runs again. It returned normally before, although the server had already undone everything written before it. Catch the error around `DB.transaction`, not inside it.
+- `Response.back(request, previous: 'https://another-site.example/')` goes to `fallback` now: use `Response.redirect` for a URL of another site. So does a relative URL without a leading `/` (`previous: 'dashboard'`): write `/dashboard`.
+- In an existing project, end the limiters of your login, OTP and password-reset routes with `.failsClosed()` in `bootstrap/app.dart`: `Limit.perMinute(5).by('$email|${request.ip}').failsClosed()`.
+- Two equal `Host` lines are refused too: a proxy or client that sends the line twice must send it once.
+- A `SessionHandler` or a `CacheStore` of your own works as it is, with one more read before a save; implement `ReplacingSessionHandler` or `ReplacingCacheStore` to do it in one step.
+- `guard.logout()` changes `session.id`, as `session.invalidate()` always did: what you keep under that id elsewhere (a guest's cart, say) must move with it.
+- `Session(id: x)` takes another id at `start()` when the store holds no session `x`; read `session.id` after it.
+- A session whose lifetime runs out in Redis or the cache while its last request runs is over; that request brought it back before.
+- `DatabaseSessionHandler.write` is one `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`) statement, so `sessions.id` must be the primary key or unique, as in Laravel's migration and in `CreateSessionsTable`.
+- New public names: `AuthManager.optionalUser`, `CacheRepository.replace`, `ReplacingCacheStore`, `ReplacingSessionHandler`, `Session.isGone`, `StrictReadCacheStore`.
+
+### Fixed
+
+- The `conventions` tool of `dartisan mcp:serve` and of mcp.daravel.dev, and the Daravel section `mcp:install` writes to `AGENTS.md`, taught `.validates(StorePostRequest.new)`, which does not compile (`RouteEntry.validates` takes a form request, not its constructor), and said that `dartisan lint` reports a policy or a listener left out of its registry, which it does not. Their code now comes from a test that is compiled and run with the framework, and they teach what agents got wrong most: `await` on queries and writes, typed columns and relations, form requests with typed input, and how to test. Run `dartisan mcp:install` again to refresh `AGENTS.md`.
+- The README of `daravel_test` taught `refreshDatabase(createApp)` with a plain `test(...)`. In a project made by `dartisan new` that migrates the database of `.env`, and what the test writes stays there. It is `refreshDatabase(() => createApp(env: testEnv()))` with `db.test(...)` now, in the testing guide and the parity table too: correct a test you copied from it.
+- The JWT guard answers 503 when the store of its denylist cannot be read, for every store.
+- The JWT denylist with `CACHE_STORE=file`: a revocation is on the disk before the logout returns (`fsync`), and one whose file is damaged stays a revocation (401). One whose file cannot be read (its permissions) is a 503, as before. No other entry of the store changes.
+- `Auth.jwtGuard().invalidate()` keeps the id of a token without `exp` until 2038, where it kept it for 365 days. Only a guard whose `JWT_REQUIRED_CLAIMS` leaves `exp` out accepts such tokens. An id revoked before the upgrade still leaves after its 365 days: revoke the token again.
+- `Auth.jwtGuard().invalidate()` with `CACHE_STORE=database` works for a token whose `exp` is later than 19 January 2038: its id is kept until 18 January 2038. On MySQL and PostgreSQL the call failed, because the time did not fit the `expiration` column of the cache table.
+- Feature flags, MCP sessions, the gate and the `throttle` key report an error of the guard where they went on without a user.
+- daravel_activitylog looked the causer up after the model's row was written: while the user could not be read, `POST /orders` answered with an error and left the order behind, without an activity, and a client that tried again made a second one. The same held for updates, deletes, restores and `increment`.
+- daravel_session (`SESSION_DRIVER=database`) leaves `user_id` as it is in the row of a session when the user cannot be read at the end of the request; it wrote null.
+- `daravel_permission`: a permission change is seen by every server although the cache was cleared. The version the servers share is a random number now, not a count, and gets a new value when it is missing from the cache store. A change made while the store cannot be reached still throws the store's error, but the other isolates of the server hear of it at once, and the other servers once the store is back. Servers of an earlier release can run beside this one during a rolling deploy.
+- An after-commit callback that uses the database (a role change with `CACHE_STORE=database`, a job pushed after the commit to the `database` queue) no longer waits for itself without end in a `refreshDatabase` test, and one that throws there no longer makes the test's later queries fail. In an application the same held for an `afterRollback` callback of a nested transaction that rolls back, such as the release of the lock of a unique job dispatched after the commit, with `CACHE_STORE=database`.
+- A transaction that such a callback starts runs before the next nested transaction of the same level, also when the callback does not wait for it; it ran after the ones already waiting.
+- `SIGHUP` to a server of `APP_PROCESSES` above 1 whose stdin is `/dev/null`, as systemd and `docker run` without `-i` start it, stopped the server with exit code 0 instead of swapping to the new release: `/dev/null` was taken for a terminal. A server that already runs `1.30.0-rc.1` there still stops on `SIGHUP`, so the deploy that brings this version needs a restart.
+- MySQL and MariaDB: after a deadlock (1213) inside `DB.transaction`, statements the body still sent, or had waiting behind the failed one, ran outside the transaction and stayed in the table, whether the transaction then succeeded or failed. They are no longer sent: they fail with the error that ended the transaction, which then rolls back, drops its `afterCommit` callbacks and runs its `afterRollback` ones. The same goes for MariaDB's error 1020, "Record has changed since last read".
+- MariaDB 11.6 and newer (`innodb_snapshot_isolation` is on by default there): error 1020 is retried by `DB.transaction(..., attempts:)`, as a deadlock is.
+- A deadlock in a nested transaction, caught by the outer one, is retried by the `attempts:` of the outermost; it failed with a `StateError`.
+- `RateLimiter.tooManyAttempts`, `attempts`, `remaining` and `availableIn` with `CACHE_LIMITER=redis` or `tiered` throw a `RedisConnectionException` while Redis is down, as the rest of the cache does; it was a `ParallelWaitError` around two of them, which no `on RedisConnectionException` caught.
+
 ## 1.30.0-rc.1
 
 A release candidate of 1.30.0, for trying it before the release. To try it, name the version in `pubspec.yaml`: `^1.30.0-rc.1` for `daravel` and for every other Daravel package the application uses. These are the notes of 1.30.0 as they stand.
@@ -398,6 +464,53 @@ The security fixes come first; the note on MySQL logins without TLS needs a sett
 - What the server holds for a WebSocket handler that does not read stays within its bound (64 KiB, or the route's `maxPayloadBytes` if smaller, plus one message or 64 KiB of frames) whatever the size of one read from the connection: the server stops parsing there, and the rest of the last read waits unparsed until the handler reads (one read per connection, as large as the system's receive buffer lets it be), while TCP holds the client back.
 - However a WebSocket session ends (the client's close or its going away, the server's close, a slow client, a protocol violation, the server stopping), nothing it held stays held once its `done` completed, also while its handler is paused, and its connection is destroyed at the latest after the close grace. A handler that resumes after the server's close ended the session gets none of the messages it had not read, and `closeCode` no longer turns into `1006` when the connection ends after this side closed.
 - From the moment the server starts closing a WebSocket (the application's `close()`, a slow client, a shutdown), the client breaks the protocol, or the session ended, what the client still sends is counted once, never started again, and read for at most 4 MiB more (about what can be in flight), instead of being read and parsed at the client's rate. Past that, while the server is closing or after a violation, it stops reading: what waits to be sent and the close frame still go out, and the connection ends with the close's grace, at most 11 seconds after the close. Once the session ended it stops reading too, and the connection ends with the grace (one second): until then a client that sent past the 4 MiB can still read what the server sent, the close frame included; after it the connection is reset and what it had not read is lost. After the session ended nothing is parsed at all. A client that goes away while a session ends is seen at once, also after a protocol violation and after the handler cancelled its subscription during the close, so no timer or connection of the session is left for the grace.
+
+## 1.29.3
+
+A patch: fixes for logout, with JWT and with sessions, and for the shared cache of `daravel_permission`. A session that ended while a request ran stays ended. A JWT request gets 503 while the store of the denylist cannot be read, and so do feature flags and MCP requests with such a token. A changed role reaches every server after the cache was cleared too. It has a few new public names, for stores and session handlers of your own; read "Upgrading can change what an application sees" below.
+
+### Fixed
+
+- The JWT denylist with `CACHE_STORE=file`: a revocation is on the disk before the logout returns (`fsync`), one whose file is damaged stays a revocation (401), and one whose file cannot be read (its permissions) is a 503. No other entry of the store changes.
+- `Auth.jwtGuard().invalidate()` keeps the id of a token without `exp` until 2038, where it kept it for 365 days. Only a guard whose `JWT_REQUIRED_CLAIMS` leaves `exp` out accepts such tokens. An id revoked before the upgrade still leaves after its 365 days: revoke the token again.
+- The JWT guard answers 503 while the store of the JWT denylist cannot be read.
+- Feature flags and MCP sessions report an error of the guard where they went on without a user.
+- daravel_session (`SESSION_DRIVER=database`) leaves `user_id` as it is in the row of a session when the user cannot be read at the end of the request; it wrote null.
+- `daravel_permission`: a permission change is seen by every server although the cache was cleared. The version the servers share is a random number now, not a count, and gets a new value when it is missing from the cache store. A change made while the store cannot be reached still throws the store's error, but the other isolates of the server hear of it at once, and the other servers once the store is back. Servers of 1.29.2 or earlier can run beside this one during a rolling deploy.
+- `daravel_permission`: a permission change made inside `DB.transaction` is announced to the other isolates and servers once the transaction commits, and not when it rolls back. Checks inside a transaction read the database, not the cache, so that a change that is rolled back is never kept.
+- An after-commit callback that uses the database (a role change with `CACHE_STORE=database`, a job pushed after the commit to the `database` queue) no longer waits for itself without end in a `refreshDatabase` test, and one that throws there no longer makes the test's later queries fail. In an application the same held for an `afterRollback` callback of a nested transaction that rolls back, such as the release of the lock of a unique job dispatched after the commit, with `CACHE_STORE=database`.
+
+### Added
+
+- `StrictReadCacheStore` (`getStrict`, `manyStrict`), implemented by the Redis and `tiered` stores and by tagged ones: reads that throw when the store cannot be read, where `get` and `many` take that for a miss. A store that does not implement it is read with `get`, so stores of other packages keep working. `ServiceUnavailableHttpException` takes the `cause`, which the log names and the response does not.
+- `CacheRepository.replace(key, value, ttl:)` (`Cache.store().replace`): stores a value only where the key holds one, the opposite of `add`; in one step in the `redis` (`SET ... XX`), `tiered`, `database`, `memory` and `process` stores.
+
+### Changed
+
+- `Response.back` follows its `previous:` URL (after a failed validation, the session's previous URL) only when it is a path of this site or a URL of its origin, as it does the `Referer`, and goes to `fallback` otherwise.
+- A request with more than one `Host` line is answered with 400 and its connection closed, as RFC 9112 §3.2 asks and nginx does; the last line was taken before.
+- A session that ends while another request runs (a logout, a login that gives it a new id, a row deleted from the store) stays ended: the slower request's session is not saved and its response sets no session or `XSRF-TOKEN` cookie. `request.session.isGone` tells so after the save.
+- `guard.logout()` gives the session a new id and deletes the old one; what else it holds is kept, as before.
+- A session that changes its id while a user is logged in leaves an entry at the place of the old id that names the new one, so that two such requests at once (a form sent twice) both keep the user. It is no session to a visitor, and stays until the lifetime of a session is over; in the `sessions` table it is a row without a `user_id`. A logout that finds its session moved ends it under the new id, unless a user of another guard is logged in there.
+- `guard.logout()` replaces the remember token before it ends the session, not after it.
+- A session id in the cookie that the store does not know is not used for the new session; the visitor gets a new id.
+
+**Upgrading can change what an application sees:**
+
+- `Response.back(request, previous: 'https://another-site.example/')` goes to `fallback` now: use `Response.redirect` for a URL of another site. So does a relative URL without a leading `/` (`previous: 'dashboard'`): write `/dashboard`.
+- A logout with `CACHE_STORE=file` waits for the disk (`fsync`), some milliseconds on a slow one. While the server's user cannot read the cache directory, every request that carries a valid JWT gets 503.
+- While the store of the JWT denylist cannot be read (Redis, the database or the coordinator is down or does not answer), every request that carries a valid JWT gets 503. Requests without a token go on.
+- A cache store of your own that wraps a Redis store must implement `StrictReadCacheStore` and pass `getStrict` and `manyStrict` on, so that the denylist hears of an outage of Redis.
+- New public name, the same as in 1.30: `StrictReadCacheStore`.
+- Nothing changes in rate limits, but one choice is yours to make in an existing project: whether the limiters of login, OTP and password reset let an attempt through while the store of the limits is down, as every limit does by default, or refuse it. With `Limit.perMinute(5).by('$email|${request.ip}').failsClosed()` in `bootstrap/app.dart` the answer is 429 with `Retry-After: 1` until the store is back.
+- Two equal `Host` lines are refused too: a proxy or client that sends the line twice must send it once.
+- While a user cannot be read, `Feature.active`, `Feature.activate`, the `feature:` middleware and the other calls without `forScope`, and MCP requests, fail with the guard's error: 503 for a JWT whose denylist is down; a database that is down stays a 500. Flags went on without the user, and MCP answered 200 or 403. Requests without a token go on. A guard of your own that throws for a bad token, instead of answering null, now fails these calls too, also on a public route.
+- `daravel_permission`: while the cache store cannot be reached, a role or permission change inside `DB.transaction` is committed, and `DB.transaction` then throws the store's error. In 1.29.2 the error came inside the transaction and rolled it back.
+- New public names: `ReplacingSessionHandler`, `Session.isGone`, `ReplacingCacheStore`, `CacheRepository.replace`. A `SessionHandler` or a `CacheStore` of your own works as it is, with one more read before a save; implement `ReplacingSessionHandler` or `ReplacingCacheStore` to do it in one step.
+- `guard.logout()` changes `session.id`, as `session.invalidate()` always did: what you keep under that id elsewhere (a guest's cart, say) must move with it.
+- `Session(id: x)` takes another id at `start()` when the store holds no session `x`; read `session.id` after it.
+- A session whose lifetime runs out in Redis or the cache while its last request runs is over; that request brought it back before.
+- `DatabaseSessionHandler.write` is one `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`) statement, so `sessions.id` must be the primary key or unique, as in Laravel's migration and in `CreateSessionsTable`.
 
 ## 1.29.2
 

@@ -31,9 +31,10 @@ const String pageIdTesting = r'''# Testing
   `assertJsonValidationErrors`, header, cookie, `assertRedirect`, session
   (`assertSessionHas`, `assertSessionHasErrors`), dan guard
   (`assertAuthenticated`, `assertGuest`).
-- `refreshDatabase(() => createApp(...))` menjalankan setiap test di dalam
-  transaksi yang di-rollback (`RefreshDatabase` dari Laravel); `assertDatabaseHas` /
-  `assertDatabaseMissing` / `assertDatabaseCount`. `DB.inTransaction` dan
+- `refreshDatabase(() => createApp(env: testEnv()))` menjalankan setiap
+  `db.test` di dalam transaksi yang di-rollback (`RefreshDatabase` dari
+  Laravel); `assertDatabaseHas` / `assertDatabaseMissing` /
+  `assertDatabaseCount`. `DB.inTransaction` dan
   `DB.transactionLevel()` menghitung transaksi itu, seperti di Laravel;
   `DB.inApplicationTransaction` dan `DB.applicationTransactionLevel()`
   tidak ([Database](database.md#query)).

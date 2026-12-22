@@ -436,6 +436,75 @@ void main() {
     expect(ran, isEmpty);
   });
 
+  // The callbacks ran while the level around still waited for the savepoint,
+  // so a query of theirs waited for itself. The limit turns that into a
+  // failure.
+  Future<void> limited(Future<void> Function() body) =>
+      body().timeout(const Duration(seconds: 5));
+
+  Future<List<Object?>> items() async => [
+    for (final row in await db.select('SELECT name FROM items ORDER BY rowid'))
+      row['name'],
+  ];
+
+  test('an after-commit callback inside a test baseline can query and open a '
+      'transaction', () async {
+    await limited(
+      () => db.rollbackAfter(() async {
+        await db.transaction(() async {
+          await db.statement("INSERT INTO items VALUES ('body')");
+          await db.afterCommit(() async {
+            expect(db.inApplicationTransaction, isFalse);
+            await db.statement("INSERT INTO items VALUES ('query')");
+            await db.transaction(
+              () => db.statement("INSERT INTO items VALUES ('transaction')"),
+            );
+          });
+        });
+        // The caller has the transaction back once they have run.
+        expect(await items(), ['body', 'query', 'transaction']);
+      }),
+    );
+    expect(await items(), isEmpty);
+  });
+
+  test('an after-commit callback that throws inside a test baseline leaves '
+      'the committed rows and the baseline usable', () async {
+    await limited(
+      () => db.rollbackAfter(() async {
+        await expectLater(
+          db.transaction(() async {
+            await db.statement("INSERT INTO items VALUES ('body')");
+            await db.afterCommit(() => throw StateError('push fails'));
+          }),
+          throwsA(
+            isA<StateError>().having((e) => e.message, 'message', 'push fails'),
+          ),
+        );
+        expect(await items(), ['body']);
+      }),
+    );
+  });
+
+  test('a rollback callback of a savepoint can query', () async {
+    await limited(
+      () => db.transaction(() async {
+        await expectLater(
+          db.transaction(() async {
+            await db.statement("INSERT INTO items VALUES ('undone')");
+            db.afterRollback(
+              () => db.statement("INSERT INTO items VALUES ('undo')"),
+            );
+            throw ArgumentError('the cause');
+          }),
+          throwsArgumentError,
+        );
+        expect(await items(), ['undo']);
+      }),
+    );
+    expect(await items(), ['undo']);
+  });
+
   test('a retried transaction runs the callbacks of its savepoints for each attempt, '
       'before the next savepoint', () async {
     final events = <String>[];

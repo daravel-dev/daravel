@@ -1,6 +1,5 @@
 ### Fixed
 
-- `Auth.jwtGuard().invalidate()` keeps the id of a token without `exp` until 2038, where it kept it for 365 days. Only a guard whose `JWT_REQUIRED_CLAIMS` leaves `exp` out accepts such tokens. An id revoked before the upgrade still leaves after its 365 days: revoke the token again (#1030).
 - `Cache.forever` in the `database` cache store writes 2038-01-19 as its latest expiration until that day. From 2028-01-22 on, its ten years would no longer have fitted the 32-bit `expiration` column, and MySQL and PostgreSQL would have refused the write (#1030).
 
 ### Upgrade notes
@@ -9,4 +8,4 @@
 - Breaking: `JwtCodec.verify` refuses a token whose `alg` header is not the registered name in its exact case (`HS256`, `EdDSA`, `ES256`, `RS256`; RFC 7518 §3.1), such as `hs256`, which it accepted before. `JWT_ALGO` may still be written in lower case (#1030).
 - Breaking: `JwtCodec.verify` refuses a token whose `exp`, `nbf` or `iat` is `null`, as it refuses any other value that is not a number. Before, `null` counted as absent, so a token with `"exp": null` never expired where `exp` was not required. `Auth.jwtGuard().issue(user, claims: {'exp': null})`, with an empty `JWT_REQUIRED_CLAIMS`, now makes a token the guard refuses, and those issued that way before are refused too: to issue one without `exp`, sign the claims yourself and leave it out, `Auth.jwtGuard().codec.sign({'sub': ..., 'jti': ...})` (#1030).
 - Breaking: a `JwtCodec` with an `audience` refuses a token whose `aud` is a list with an entry that is not a text (RFC 7519 §4.1.3), even when another entry is the audience. Before, one match was enough (#1030).
-- Breaking: `JwtGuard.invalidate` gives a `JwtDenylist` of your own `9999-12-31T23:59:59Z` as `expiresAt` for a token without `exp`, where it gave the time in 365 days. Storage that ends before that (a MySQL `TIMESTAMP` column, in 2038) must hold it to its latest time, or the revocation fails with an error. The default denylist needs nothing (#1030).
+- Breaking: `JwtGuard.invalidate` gives a `JwtDenylist` of your own `9999-12-31T23:59:59Z` as `expiresAt` for a token without `exp`, where 1.30.0 gave 18 January 2038 and earlier releases the time in 365 days. Storage that ends before that (a MySQL `TIMESTAMP` column, in 2038) must hold it to its latest time, or the revocation fails with an error. The default denylist needs nothing: it keeps such an id for good, and until 18 January 2038 with `CACHE_STORE=database` (#1030).
