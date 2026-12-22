@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../../daravel/test/support/temp_directory.dart';
@@ -33,6 +34,11 @@ final class QueryAtBoot extends ServiceProvider {
     final rows = await DB.select('SELECT 1 AS ready');
     Zone.current.print('provider ready: ${rows.single['ready']}');
   }
+}
+
+final class FailsAtBoot extends ServiceProvider {
+  @override
+  void boot(Container container) => throw StateError('no boot today');
 }
 
 final class NeedsFullBoot extends ServiceProvider {
@@ -166,27 +172,144 @@ void main() {
     }
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  /// An application that writes while it boots and shuts down.
+  Application talkingApp() =>
+      Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withMiddleware((registry) => registry.group('web', const [Stamp()]))
+          .withRouting(
+            web: (router) {
+              router.get('/explicit', (_) => 'ok').middleware(['web']);
+            },
+          )
+          .withShutdown((_) async => stdout.writeln('shutdown complete'))
+          .create();
+
   test('--json keeps boot notices and shutdown output off stdout', () async {
-    final (code, out, err) = await explain(
-      ['GET', '/explicit', '--json'],
-      createApp: () =>
-          Application.configure(basePath: Directory.systemTemp.path)
-              .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
-              .withMiddleware(
-                (registry) => registry.group('web', const [Stamp()]),
-              )
-              .withRouting(
-                web: (router) {
-                  router.get('/explicit', (_) => 'ok').middleware(['web']);
-                },
-              )
-              .withShutdown((_) async => stdout.writeln('shutdown complete'))
-              .create(),
-    );
+    final (code, out, err) = await explain([
+      'GET',
+      '/explicit',
+      '--json',
+    ], createApp: talkingApp);
     expect(code, 0, reason: err);
     expect(jsonDecode(out), containsPair('outcome', 'matched'));
     expect(err, contains("The web routes name the 'web' middleware group"));
     expect(err, contains('shutdown complete'));
+  });
+
+  group('--output', () {
+    test('without a path is a usage error, before the application '
+        'boots', () async {
+      final (code, out, err) = await explain([
+        'GET',
+        '/posts/12',
+        '--output=',
+      ], createApp: () => throw StateError('built the application'));
+      expect(code, 64);
+      expect(out, isEmpty);
+      expect(err, contains('--output needs the path of a file'));
+    });
+
+    late Directory dir;
+    late String file;
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('route_explain_');
+      file = p.join(dir.path, 'report');
+      addTearDown(() => dir.deleteSync(recursive: true));
+    });
+
+    test('with --json: what the application writes goes to stderr, as '
+        'without a file', () async {
+      final (code, out, err) = await explain([
+        'GET',
+        '/explicit',
+        '--json',
+        '--output=$file',
+      ], createApp: talkingApp);
+      expect(code, 0, reason: err);
+      expect(out, isEmpty);
+      expect(err, contains("The web routes name the 'web' middleware group"));
+      expect(err, contains('shutdown complete'));
+      expect(
+        jsonDecode(File(file).readAsStringSync()),
+        containsPair('outcome', 'matched'),
+      );
+    });
+
+    test(
+      'without --json: it stays on stdout, the report in the file',
+      () async {
+        final (code, out, err) = await explain([
+          'GET',
+          '/explicit',
+          '--output=$file',
+        ], createApp: talkingApp);
+        expect(code, 0, reason: err);
+        expect(out, contains('shutdown complete'));
+        expect(out, isNot(contains('Matched')));
+        expect(File(file).readAsStringSync(), contains('Matched'));
+      },
+    );
+
+    test('a miss writes the report too, in place of an older one, and '
+        'exits 1', () async {
+      for (final json in [true, false]) {
+        File(file).writeAsStringSync('an older, longer report ' * 200);
+        final (code, out, _) = await explain([
+          'GET',
+          '/nothing',
+          if (json) '--json',
+          '--output=$file',
+        ]);
+        expect(code, 1);
+        expect(out, isEmpty);
+        final report = File(file).readAsStringSync();
+        if (json) {
+          expect(jsonDecode(report), containsPair('outcome', 'notFound'));
+        } else {
+          expect(report, startsWith('GET /nothing'));
+          expect(report, contains('404 Not Found'));
+          expect(report, isNot(contains('older')));
+        }
+      }
+    });
+
+    test('a file that cannot be written: the command fails, naming it, and '
+        'not with the 1 of a miss', () async {
+      final missing = p.join(dir.path, 'no-such-directory', 'report');
+      final result = await Process.run(Platform.resolvedExecutable, [
+        'test/fixtures/route_explain_detached.dart',
+        'route:explain',
+        'GET',
+        '/ready',
+        '--output=$missing',
+      ]);
+      expect(result.exitCode, isNot(anyOf(0, 1)));
+      expect(result.stderr, contains('no-such-directory'));
+      expect(result.stdout, isNot(contains('/ready')));
+      expect(File(missing).existsSync(), isFalse);
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('a usage error or a boot that fails leaves the file as it '
+        'was', () async {
+      File(file).writeAsStringSync('the report of before');
+      final (usage, _, usageErr) = await explain(['GET', '--output=$file']);
+      expect(usage, 64);
+      expect(usageErr, contains('Give a method and a path'));
+      expect(File(file).readAsStringSync(), 'the report of before');
+
+      final (boot, _, bootErr) = await explain(
+        ['GET', '/posts/12', '--output=$file'],
+        createApp: () =>
+            Application.configure(basePath: Directory.systemTemp.path)
+                .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+                .withProviders([FailsAtBoot()])
+                .create(),
+      );
+      expect(boot, 1);
+      expect(bootErr, contains('no boot today'));
+      expect(File(file).readAsStringSync(), 'the report of before');
+    });
   });
 
   test(

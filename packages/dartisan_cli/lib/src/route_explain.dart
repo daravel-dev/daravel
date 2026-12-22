@@ -65,6 +65,9 @@ final class RouteExplainCommand extends DaravelCommand {
     }
     final asJson = r['json'] as bool;
     final file = r['output'] as String?;
+    if (file != null && file.isEmpty) {
+      usageException('--output needs the path of a file.');
+    }
     final report = StringBuffer();
     Future<int> explain() => withApp((app) {
       final option = r['host'] as String?;
@@ -88,8 +91,9 @@ final class RouteExplainCommand extends DaravelCommand {
     });
 
     final int code;
-    if (asJson && file == null) {
-      // Keep stdout for the document, including during boot and shutdown.
+    if (asJson) {
+      // Keep stdout for the document, including during boot and shutdown;
+      // with --output too, so that --json means the same with a file.
       // Detached work forks from the root zone and is not redirected:
       // --output is the file that holds the report alone.
       final diagnostics = stderr;
