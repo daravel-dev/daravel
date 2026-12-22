@@ -17,6 +17,7 @@ ctor FileSessionHandler.new(gcBatch:) optional int = 2000
 ctor FileSessionHandler.new(gcBudget:) optional Duration = const Duration(milliseconds: 250)
 ctor FileSessionHandler.new(lifetime:) required Duration
 ctor ReadOnlySessionMiddleware.new const generative
+ctor ReplacingSessionHandler.new generative
 ctor Session.new generative
 ctor Session.new(encrypter:) optional Encrypter?
 ctor Session.new(handler:) required SessionHandler
@@ -69,6 +70,7 @@ lib daravel_session.dart DatabaseSessionHandler
 lib daravel_session.dart EncryptCookiesMiddleware
 lib daravel_session.dart FileSessionHandler
 lib daravel_session.dart ReadOnlySessionMiddleware
+lib daravel_session.dart ReplacingSessionHandler
 lib daravel_session.dart RequestSession
 lib daravel_session.dart Session
 lib daravel_session.dart SessionApplicationBuilder
@@ -86,7 +88,7 @@ lib daravel_session.dart defaultDontFlash
 lib daravel_session.dart flashableInput
 lib daravel_session.dart redirectInvalidRequest
 lib daravel_session.dart rememberIntendedUrl
-member ArraySessionHandler.destroy method -> Future<void>
+member ArraySessionHandler.destroy method -> Future<bool>
 member ArraySessionHandler.destroy(0) required String
 member ArraySessionHandler.gc method -> Future<void>
 member ArraySessionHandler.gc(0) required Duration
@@ -94,18 +96,26 @@ member ArraySessionHandler.lifetime field final Duration
 member ArraySessionHandler.payloads getter -> Map<String, String>
 member ArraySessionHandler.read method -> Future<String?>
 member ArraySessionHandler.read(0) required String
+member ArraySessionHandler.replace method -> Future<bool>
+member ArraySessionHandler.replace(0) required String
+member ArraySessionHandler.replace(1) required String
+member ArraySessionHandler.replace(request:) optional Request?
 member ArraySessionHandler.write method -> Future<void>
 member ArraySessionHandler.write(0) required String
 member ArraySessionHandler.write(1) required String
 member ArraySessionHandler.write(request:) optional Request?
 member CacheSessionHandler.cache field final CacheRepository
-member CacheSessionHandler.destroy method -> Future<void>
+member CacheSessionHandler.destroy method -> Future<bool>
 member CacheSessionHandler.destroy(0) required String
 member CacheSessionHandler.gc method -> Future<void>
 member CacheSessionHandler.gc(0) required Duration
 member CacheSessionHandler.lifetime field final Duration
 member CacheSessionHandler.read method -> Future<String?>
 member CacheSessionHandler.read(0) required String
+member CacheSessionHandler.replace method -> Future<bool>
+member CacheSessionHandler.replace(0) required String
+member CacheSessionHandler.replace(1) required String
+member CacheSessionHandler.replace(request:) optional Request?
 member CacheSessionHandler.write method -> Future<void>
 member CacheSessionHandler.write(0) required String
 member CacheSessionHandler.write(1) required String
@@ -125,13 +135,17 @@ member CreateSessionsTable.name getter -> String
 member CreateSessionsTable.up method -> Future<void>
 member CreateSessionsTable.up(0) required SchemaBuilder
 member DatabaseSessionHandler.connection field final String?
-member DatabaseSessionHandler.destroy method -> Future<void>
+member DatabaseSessionHandler.destroy method -> Future<bool>
 member DatabaseSessionHandler.destroy(0) required String
 member DatabaseSessionHandler.gc method -> Future<void>
 member DatabaseSessionHandler.gc(0) required Duration
 member DatabaseSessionHandler.lifetime field final Duration
 member DatabaseSessionHandler.read method -> Future<String?>
 member DatabaseSessionHandler.read(0) required String
+member DatabaseSessionHandler.replace method -> Future<bool>
+member DatabaseSessionHandler.replace(0) required String
+member DatabaseSessionHandler.replace(1) required String
+member DatabaseSessionHandler.replace(request:) optional Request?
 member DatabaseSessionHandler.table field final String
 member DatabaseSessionHandler.write method -> Future<void>
 member DatabaseSessionHandler.write(0) required String
@@ -141,7 +155,7 @@ member EncryptCookiesMiddleware.except field final List<String>
 member EncryptCookiesMiddleware.handle method -> Future<Response>
 member EncryptCookiesMiddleware.handle(0) required Request
 member EncryptCookiesMiddleware.handle(1) required Future<Response> Function(Request)
-member FileSessionHandler.destroy method -> Future<void>
+member FileSessionHandler.destroy method -> Future<bool>
 member FileSessionHandler.destroy(0) required String
 member FileSessionHandler.directory field final String
 member FileSessionHandler.gc method -> Future<void>
@@ -152,10 +166,20 @@ member FileSessionHandler.gcPosition getter -> int
 member FileSessionHandler.lifetime field final Duration
 member FileSessionHandler.read method -> Future<String?>
 member FileSessionHandler.read(0) required String
+member FileSessionHandler.replace method -> Future<bool>
+member FileSessionHandler.replace(0) required String
+member FileSessionHandler.replace(1) required String
+member FileSessionHandler.replace(request:) optional Request?
 member FileSessionHandler.write method -> Future<void>
 member FileSessionHandler.write(0) required String
 member FileSessionHandler.write(1) required String
 member FileSessionHandler.write(request:) optional Request?
+member ReplacingSessionHandler.destroy abstract method -> Future<bool>
+member ReplacingSessionHandler.destroy(0) required String
+member ReplacingSessionHandler.replace abstract method -> Future<bool>
+member ReplacingSessionHandler.replace(0) required String
+member ReplacingSessionHandler.replace(1) required String
+member ReplacingSessionHandler.replace(request:) optional Request?
 member RequestSession.redirectIntended method -> Response
 member RequestSession.redirectIntended(fallback:) optional String = '/'
 member RequestSession.redirectIntended(status:) optional int = 302
@@ -196,6 +220,7 @@ member Session.increment(1) optional int = 1
 member Session.intendedUrl getter -> String?
 member Session.intendedUrl= setter String?
 member Session.invalidate method -> Future<void>
+member Session.isGone getter -> bool
 member Session.isReadOnly getter -> bool
 member Session.isStarted getter -> bool
 member Session.isUnavailable getter -> bool
@@ -282,6 +307,8 @@ member SessionGuard.attempt(remember:) optional bool = false
 member SessionGuard.hashKey field final String?
 member SessionGuard.hashPasswordForCookie method -> String
 member SessionGuard.hashPasswordForCookie(0) required String
+member SessionGuard.isSessionKey static method -> bool
+member SessionGuard.isSessionKey(0) required String
 member SessionGuard.login method -> Future<void>
 member SessionGuard.login(0) required T
 member SessionGuard.login(remember:) optional bool = false
@@ -292,6 +319,8 @@ member SessionGuard.rememberDuration field static const Duration
 member SessionGuard.resolveUser method -> Future<T?>
 member SessionGuard.resolveUser(0) required Request
 member SessionGuard.sessionKey getter -> String
+member SessionGuard.sessionKeyOf static method -> String
+member SessionGuard.sessionKeyOf(0) required String
 member SessionGuard.viaRemember getter -> bool
 member SessionHandler.destroy abstract method -> Future<void>
 member SessionHandler.destroy(0) required String
@@ -331,14 +360,15 @@ top redirectInvalidRequest(1) required Request
 top rememberIntendedUrl function -> Future<Response?>
 top rememberIntendedUrl(0) required AuthenticationException
 top rememberIntendedUrl(1) required Request
-type ArraySessionHandler final class implements SessionHandler
-type CacheSessionHandler final class implements SessionHandler
+type ArraySessionHandler final class implements ReplacingSessionHandler
+type CacheSessionHandler final class implements ReplacingSessionHandler
 type CookieValuePrefix abstract final class
 type CreateSessionsTable final class extends Migration
-type DatabaseSessionHandler final class implements SessionHandler
+type DatabaseSessionHandler final class implements ReplacingSessionHandler
 type EncryptCookiesMiddleware final class implements RunsBeforeBindings
-type FileSessionHandler final class implements SweepsInRounds
+type FileSessionHandler final class implements ReplacingSessionHandler, SweepsInRounds
 type ReadOnlySessionMiddleware final class extends StartSessionMiddleware
+type ReplacingSessionHandler abstract interface class implements SessionHandler
 type RequestSession extension on Request
 type Session final class implements SessionStore
 type SessionApplicationBuilder extension on ApplicationBuilder

@@ -73,8 +73,8 @@ final class Request {
   /// see `parseHostAuthority`), userinfo in an absolute-form target, or a
   /// header value [Headers] refuses (control characters). The path and
   /// query always come from the request line. (Of several `Host` headers `dart:io` keeps the
-  /// last; RFC 9112 §3.2 asks for 400, which it does not give.) The
-  /// engine answers 400; without this the error would escape the server's
+  /// last; the server engine refuses such a request before, as RFC 9112 §3.2
+  /// asks.) The engine answers 400; without this the error would escape the server's
   /// listen callback and take the serving isolate down.
   factory Request.fromHttpRequest(
     HttpRequest httpRequest, {

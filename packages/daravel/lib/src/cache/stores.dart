@@ -33,6 +33,7 @@ final class _Entry {
 final class MemoryStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         TaggableCacheStore,
         LockFlushingCacheStore,
         LockRefreshingCacheStore,
@@ -163,6 +164,15 @@ final class MemoryStore
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
     if (_live(key) != null) {
+      return false;
+    }
+    _store(key, value, ttl);
+    return true;
+  }
+
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    if (_live(key) == null) {
       return false;
     }
     _store(key, value, ttl);
@@ -362,6 +372,8 @@ final class ProcessCacheService
         return null;
       case CacheAdd(:final key, :final value, :final ttlMs):
         return store.add(key, value, ttl: _duration(ttlMs));
+      case CacheReplace(:final key, :final value, :final ttlMs):
+        return store.replace(key, value, ttl: _duration(ttlMs));
       case CacheIncrement(:final key, :final by):
         return store.increment(key, by);
       case CacheTouch(:final key, :final ttlMs):
@@ -492,6 +504,7 @@ final class ProcessStore
     implements
         TaggableCacheStore,
         TouchableCacheStore,
+        ReplacingCacheStore,
         LockFlushingCacheStore,
         LockRefreshingCacheStore,
         PrunableCacheStore {
@@ -840,6 +853,16 @@ final class ProcessStore
       ) as bool;
 
   @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async =>
+      await _keyed(
+        key,
+        () => _call(
+          CacheReplace(key, encodeWire(value), ttlMs: ttl?.inMilliseconds),
+        ),
+        write: true,
+      ) as bool;
+
+  @override
   Future<int> increment(String key, [int by = 1]) async =>
       await _keyed(key, () => _call(CacheIncrement(key, by)), write: true)
           as int;
@@ -962,6 +985,7 @@ final class ProcessStore
 final class FileStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         LockFlushingCacheStore,
         LockRefreshingCacheStore,
         PrunableCacheStore,
@@ -1583,6 +1607,19 @@ final class FileStore
         return true;
       });
 
+  /// In turn with the other writes that read first. A [forget] waits for
+  /// none of them: one that lands between the read and the write here is
+  /// undone.
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) =>
+      _exclusive(key, () async {
+        if (await _readStrict(key) == null) {
+          return false;
+        }
+        await _write(key, value, ttl);
+        return true;
+      });
+
   /// Atomic across processes and the calls of this isolate: no increment is
   /// lost to one made at the same time.
   @override
@@ -2001,6 +2038,7 @@ final class FileStore
 final class DatabaseStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         WindowCounterStore,
         LockFlushingCacheStore,
         LockRefreshingCacheStore,
@@ -2235,6 +2273,21 @@ final class DatabaseStore
         });
     return updated > 0;
   }
+
+  /// One UPDATE. MySQL counts the rows it changed, so the same value in the
+  /// same second counts none: then the row is looked up.
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async =>
+      await db
+              .table(table, connection: connection)
+              .where('key', key)
+              .where('expiration', '>', _now)
+              .update(<String, Object?>{
+                'value': _encode(value),
+                'expiration': _expiration(ttl),
+              }) >
+          0 ||
+      await _row(key) != null;
 
   /// The longest key the `cache` and `cache_locks` tables hold (Laravel's
   /// `string('key')`, 255 characters).

@@ -198,7 +198,8 @@ coordinator in the supervisor's main isolate, and the workers send it
 messages: rate limits (`throttle:60,1` means 60 per minute for the whole
 server, not per worker), the `process` cache store, atomic locks and merged
 metrics. Every store declares its scope (`isolate`, `process` or
-`cluster`); rate limiting fails open, locks fail closed.
+`cluster`); a rate limit whose store is gone is counted
+by the server itself, locks fail closed.
 
 That state is one process's. `StateScope.process` fits one server or
 container scaled up with `APP_ISOLATES=N`: every worker shares the rate

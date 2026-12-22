@@ -78,6 +78,16 @@ abstract interface class TouchableCacheStore implements CacheStore {
   Future<bool> touch(String key, Duration ttl);
 }
 
+/// A store that can write a value only where it still holds one, in one step
+/// (Redis `SET ... XX`), so that a [CacheStore.forget] at the same moment is
+/// not undone. [CacheRepository.replace] of a store without it asks first
+/// and writes then.
+abstract interface class ReplacingCacheStore implements CacheStore {
+  /// Stores [value] under [key] for [ttl], or forever, if [key] holds a
+  /// value; `false`, and nothing stored, when it is missing or expired.
+  Future<bool> replace(String key, Object? value, {Duration? ttl});
+}
+
 /// A store that can say that it could not be read. `get` and `many` of a
 /// store may take an error for a miss, so that a page is computed rather
 /// than refused while the cache is gone (daravel_redis's stores, the `file`
@@ -891,6 +901,31 @@ final class CacheRepository {
       stats._writes++;
     }
     return added;
+  }
+
+  /// Stores [value] only when [key] holds one already, the opposite of
+  /// [add]; returns whether it did. What was forgotten meanwhile stays
+  /// forgotten: see [ReplacingCacheStore].
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    final target = store;
+    final bool replaced;
+    if (target is ReplacingCacheStore) {
+      replaced = await target.replace(_key(key), value, ttl: ttl);
+    } else {
+      // Not in one step: a forget can slip in between. Read strictly: a
+      // store that is gone has not lost the key.
+      final held = target is StrictReadCacheStore
+          ? await target.getStrict(_key(key))
+          : await target.get(_key(key));
+      replaced = held != null;
+      if (replaced) {
+        await target.put(_key(key), value, ttl: ttl);
+      }
+    }
+    if (replaced) {
+      stats._writes++;
+    }
+    return replaced;
   }
 
   /// Adds [by] to the integer under [key].

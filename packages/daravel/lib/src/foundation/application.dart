@@ -1112,8 +1112,8 @@ final class Application {
     // (`coordinator_call_timeouts_total` counts them all).
     final limiterWarning = ThrottledReporter(
       (error, skipped) => logger.warning(
-        'Rate limiter could not count an attempt (it goes through unless '
-        'its limit fails closed): $error'
+        'Rate limiter could not count an attempt in its store (this server '
+        'counts it by itself, unless its limit fails closed): $error'
         '${skipped == 0 ? '' : ' ($skipped more since the last warning)'}',
       ),
     );
@@ -1126,6 +1126,7 @@ final class Application {
               () => container.make<CacheManager>().store(limiterStore).store,
               prefix: '${cacheConfig.prefix}rate_limiter:',
               onError: limiterWarning.call,
+              fallback: ProcessRateLimitStore(channel),
             ),
     );
     final ids = IdParsers();

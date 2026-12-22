@@ -50,6 +50,12 @@ import 'session.dart';
 /// cookie: the change is lost, and an answer that says "logged in" would be
 /// wrong. One that did not has its answer, for nothing of it is lost.
 ///
+/// A session that ended while a slow request ran (a logout, or a login, in
+/// another request) stays ended: that request's session is not saved, and
+/// its response sets neither the session's cookie nor `XSRF-TOKEN`
+/// ([Session.isGone]). An id the store does not know is never taken from the
+/// cookie: the visitor gets a session with a new one.
+///
 /// A change to a read-only session stays in the request; in debug mode
 /// (`APP_DEBUG`) it throws a [StateError], so a route is not marked
 /// read-only by mistake, and otherwise the first one is logged as a
@@ -142,7 +148,10 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
         error,
       );
     }
-    var result = response;
+    // The session ended while this request ran: its cookies are of no use,
+    // and would put out those of the request that ended it. The CSRF
+    // middleware could not know.
+    var result = session.isGone ? _withoutXsrfCookie(response) : response;
     for (final MapEntry(key: name, value: (value, maxAge))
         in session.queuedCookies.entries) {
       result = value == null
@@ -159,6 +168,9 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
               partitioned: config.partitioned,
             );
     }
+    if (session.isGone) {
+      return result;
+    }
     return result.withCookie(
       config.cookie,
       session.id,
@@ -170,6 +182,17 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
       sameSite: config.sameSite,
       partitioned: config.partitioned,
     );
+  }
+
+  static Response _withoutXsrfCookie(Response response) {
+    final lines = response.headers.all('set-cookie');
+    final kept = [
+      for (final line in lines)
+        if (!line.startsWith('XSRF-TOKEN=')) line,
+    ];
+    return kept.length == lines.length
+        ? response
+        : response.withHeaderList('set-cookie', kept);
   }
 
   /// Runs [request] with a [session] whose store could not be read: it

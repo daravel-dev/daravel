@@ -262,6 +262,12 @@ void apiRoutes(Router router) {
 ```
 <!-- /include -->
 
+`Mw.throttle('login')` adalah limiter `login` dari `withRateLimits`: di proyek
+dari `dartisan new`, 5 percobaan per menit untuk satu alamat email dan satu
+klien. Pasang limiter di setiap route yang memeriksa password atau kode. Batas
+ini tetap berlaku saat store penyimpan batas tidak tersedia, dan dihitung oleh
+[setiap server sendiri](routing.md#rate-limiting).
+
 Di proyek dari `dartisan new`, controller dan route-nya sudah ada: ganti
 `Auth.issueToken(user, 'api')` dengan `Auth.issueJwt(user)` dan pakai
 hasilnya langsung sebagai token (berupa string, tanpa `.plainTextToken`),

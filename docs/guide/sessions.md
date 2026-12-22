@@ -242,14 +242,40 @@ inside 512 levels of your own. PHP itself reads 4096 levels by default
 (`unserialize_max_depth`): a session a Laravel application wrote with 1025
 to 4096 levels is not read here.
 
+### A session that ends while a request runs
+
+A logout (`guard.logout()`, `session.invalidate()`) and a login end the
+session under its old id. A slower request that loaded it before does not
+bring it back: its changes are not saved, its response sets no session or
+`XSRF-TOKEN` cookie, and `request.session.isGone` is true after the save. The
+same holds for a session deleted from the store, or one whose lifetime ran out
+in Redis while the request ran. A `regenerate()` in that request does not keep
+the user either; a login in it does. A new id is checked for the users of the
+session guards only, not for a login of your own kept in the session.
+
+Two requests that both give the session a new id (a form sent twice) keep the
+user in both. For that, a session that changes its id while somebody is logged
+in leaves an entry at the place of the old one that points to the new one; no
+visitor can use it as a session, and in the `sessions` table it is a row
+without a `user_id`.
+
+The id in the cookie counts only while the store knows it. For any other the
+visitor gets a session with a new id.
+
+Every driver of the framework does this in one step (`SET ... XX` in Redis, an
+`UPDATE` in the database), except the `file` driver and the `file` cache store:
+there a moment is left between the look and the write. A `SessionHandler` of
+your own does it by implementing `ReplacingSessionHandler`; for one that does
+not, the session is read again before it is written.
+
 ### Read-only sessions for polling routes
 
 Every request writes its session back after the response, the last one to
 end winning. A route that polls (htmx, an SSE fallback, a countdown) can
-undo what a form did meanwhile: a poll that loaded the session before a
-logout saves it again under the old id and sets that cookie, and the
-browser is signed in again. Give such a route a read-only session with
-`session.read`:
+undo what a form did meanwhile: a poll that loaded the session before an
+item went into the cart saves the cart without it, and one that comes
+before the next page uses up the flash message. Give such a route a
+read-only session with `session.read`:
 
 ```dart
 router.get('/status', (request) => {
@@ -422,6 +448,48 @@ client used (behind a trusted proxy, the forwarded ones,
 `request.isSameOrigin(url)`), so an `http` page of an `https` site is not kept
 either. `redirectIntended` follows only a path of this site (one `/`, not `//`)
 or a URL of its origin, and goes to the fallback otherwise.
+
+### After a password change
+
+A new password does not end the sessions the user has on other devices: they
+stay logged in, whoever holds them, until they log out or the session runs out.
+Daravel has no `AuthenticateSession` middleware or `logoutOtherDevices()` yet.
+End them in the route that changes the password. With
+`SESSION_DRIVER=database` each row names its user: the default guard's, or, when
+that is no session guard, the one a session guard logged in. With session guards
+over different tables of users, the id alone does not say which table it is from:
+
+<!-- include: packages/daravel_session/test/guide_examples_test.dart#session-password -->
+```dart
+// lib/app/http/controllers/password_controller.dart
+final class PasswordController {
+  Future<Object?> update(Request request) async {
+    final data = await request.validate({
+      'current_password': Rules.required().currentPassword(guard: 'web'),
+      'password': Rules.required().string().min(8).confirmed(),
+    });
+    final user = (await Auth.guard('web').user())! as User;
+    user
+      ..setAttr('password', await Hash.make(data.string('password')))
+      // "Remember me" cookies of every device.
+      ..setAttr('remember_token', Str.random(60));
+    await user.save();
+    // Every other device: SESSION_DRIVER=database.
+    await DB
+        .table('sessions')
+        .where('user_id', user.authIdentifier)
+        .where('id', '!=', request.session.id)
+        .delete();
+    return Response.back(request);
+  }
+}
+```
+<!-- /include -->
+
+A request that such a device has running at that moment does not bring its
+session back. The other drivers keep no list of a user's sessions. API tokens
+are apart: `Auth.tokenGuard().revokeAll(user)` deletes them, and a JWT is valid
+until it expires.
 
 ## Not covered
 

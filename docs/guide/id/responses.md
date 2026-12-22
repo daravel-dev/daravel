@@ -716,7 +716,7 @@ dalam satu uji beban memakan sekitar 550 KB memori per stream di proxy.
 Yang menekan jumlah byte adalah hanya mengirim yang berubah.
 
 ## File
-<!-- sha256:dee2556b5006 -->
+<!-- sha256:aa706d2778af -->
 
 ```dart
 return Response.download('storage/report.xlsx', name: 'Report.xlsx');
@@ -741,6 +741,16 @@ karena range kecil pertama dari penampil akan menghapusnya.
 Disk membaca dari awal untuk mencapai sebuah range, yang di S3 berarti mengunduh
 bagian sebelumnya. Jangan menyusun path `Response.file` dari input pengguna; disk
 memeriksa path-nya sendiri.
+
+Yang diperiksa adalah apakah path tetap berada di dalam disk, bukan di dalam
+satu foldernya: `tenants/1/$name` dengan nama `../2/invoice.pdf` adalah file
+milik tenant 2, dan disk lokal mengikuti symbolic link. Beri setiap tenant disk
+sendiri, dengan foldernya sebagai root, bukan folder di disk bersama:
+
+```dart
+final disk = LocalDisk('tenant', 'storage/app/tenants/${tenant.id}');
+return disk.response(name, request: request);
+```
 
 ### Konten yang dibuat untuk request
 <!-- sha256:ed45b058c031 -->

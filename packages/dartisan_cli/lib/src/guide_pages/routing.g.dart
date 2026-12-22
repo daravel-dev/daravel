@@ -366,20 +366,22 @@ whole limit as a burst after a quiet period). Both need
 `CACHE_LIMITER=redis` with [daravel_redis](redis.md#rate-limit-algorithms);
 other stores count them as a fixed window.
 
-When the coordinator cannot answer in time (an overloaded process, say),
-rate limiting fails open: the request goes through uncounted and a warning
-is logged (at most once a second, counting the ones it skipped), so a
-slow coordinator never takes the site down. The same holds when the cache
-store behind `CACHE_LIMITER=database` or `redis` fails: the request goes
-through instead of failing with a `500`. A limit that
-guards credentials (login, OTP, password reset) should fail closed, so that
-flooding the server does not lift it: such a request gets the `429` with
-`Retry-After: 1` instead.
+When the store of the limits cannot count, the server counts by itself: a
+login limit of 5 per minute is then 5 per minute on each server, so an outage
+neither lifts it nor locks everybody out. With `CACHE_LIMITER=database` or
+`redis` that is the coordinator, for all isolates together; while the
+coordinator does not answer in time (an overloaded process, say), it is each
+isolate. A warning is logged, at most once a second, with the number of those
+it skipped. The shared counts go on where they were once the store is back.
+
+A limit that must hold over all servers whatever happens can fail closed:
+while its store cannot count, every request gets the `429` with
+`Retry-After: 1`, those of your users too.
 
 ```dart
 limiter.define(
-  'login',
-  (request) => Limit.perMinute(5).by(request.ip).failsClosed(),
+  'sms',
+  (request) => Limit.perHour(3).by(request.ip).failsClosed(),
 );
 ```
 
