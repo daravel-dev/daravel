@@ -11,17 +11,21 @@ import 'package:test/test.dart';
 /// their reads and writes of the store can come in.
 void main() {
   final login = 'login_web_${'a' * 40}';
+  final admin = 'login_admin_${'a' * 40}';
   const lifetime = Duration(minutes: 1);
 
   bool holds(ArraySessionHandler store, [String? id]) => id == null
-      ? store.payloads.values.any((payload) => payload.contains(login))
-      : store.payloads[id]?.contains(login) ?? false;
+      ? store.payloads.keys.any((id) => holds(store, id))
+      : [login, admin].any(store.payloads[id]?.contains ?? (_) => false);
 
-  Future<(ArraySessionHandler, String)> loggedIn() async {
+  Future<(ArraySessionHandler, String)> loggedIn({bool both = false}) async {
     final store = ArraySessionHandler(lifetime: lifetime);
     final made = Session(name: 's', handler: store);
     await made.start();
     made.put(login, 1);
+    if (both) {
+      made.put(admin, 2);
+    }
     await made.save();
     return (store, made.id);
   }
@@ -30,18 +34,20 @@ void main() {
   /// after [before], and [check] after each, with the requests as they ended;
   /// returns how many there were. Longer ones have millions of them: with
   /// [interruptions] only those where that many times at most a request has to
-  /// wait for another between two of its own accesses.
+  /// wait for another between two of its own accesses. With [both] a user of
+  /// a second guard is logged in too.
   Future<int> inEveryOrder(
     List<Future<void> Function(Session session)> bodies,
     void Function(ArraySessionHandler store, List<_Request> ended) check, {
     Future<void> Function(Session session)? before,
     int? interruptions,
+    bool both = false,
   }) async {
     // At every step: which of how many went on.
     final choices = <(int, int)>[];
     var orders = 0;
     while (true) {
-      final (store, id) = await loggedIn();
+      final (store, id) = await loggedIn(both: both);
       final first = Session(name: 's', handler: store, id: id);
       final requests = [for (final body in bodies) _Request(store, id, body)];
       for (final session in [first, for (final r in requests) r.session]) {
@@ -106,9 +112,26 @@ void main() {
     await session.save();
   }
 
+  /// `guard.logout()` of one guard, and what a route does after it.
+  Future<void> Function(Session) leave(
+    String guard,
+    Future<void> Function(Session session) then,
+  ) => (session) async {
+    session.forget(guard);
+    await session.migrate(destroy: true);
+    await then(session);
+  };
+  final logoutOfTwo = leave(login, logout);
+  final logoutOneByOne = leave(
+    login,
+    leave(admin, (session) => session.save()),
+  );
+
   /// A request that ends after the logout does not bring the user back.
   void endedByLogout(ArraySessionHandler store, List<_Request> ended) {
-    final at = ended.indexWhere((request) => request.body == logout);
+    final at = ended.indexWhere(
+      (request) => [logout, logoutOfTwo, logoutOneByOne].contains(request.body),
+    );
     for (final request in ended.skip(at)) {
       expect(holds(store, request.session.id), isFalse);
     }
@@ -120,6 +143,29 @@ void main() {
       logout,
     ], (store, _) => expect(holds(store), isFalse));
     expect(orders, greaterThan(50));
+  });
+
+  test('also with two guards, logged out one after the other', () async {
+    for (final body in [logoutOfTwo, logoutOneByOne]) {
+      for (final other in [
+        move,
+        leave(admin, (session) => session.save()),
+        (Session session) => session.save(),
+      ]) {
+        await inEveryOrder(
+          [other, body],
+          endedByLogout,
+          both: true,
+          interruptions: 4,
+        );
+      }
+      await inEveryOrder(
+        [move, move, body],
+        endedByLogout,
+        both: true,
+        interruptions: 2,
+      );
+    }
   });
 
   test('also when the id changes twice in one request', () async {

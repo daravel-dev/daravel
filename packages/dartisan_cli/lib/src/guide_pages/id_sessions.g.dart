@@ -306,6 +306,14 @@ di sana tersisa jeda singkat antara pemeriksaan dan penulisan. `SessionHandler` 
 Anda melakukannya dengan mengimplementasikan `ReplacingSessionHandler`; tanpa
 itu, session dibaca lagi sebelum ditulis.
 
+Lakukan login, logout, dan `regenerate(destroy: true)` di luar
+`DB.transaction`. Dengan driver `database`, atau driver `cache` di atas store
+`database`, transaksi yang di-rollback mengembalikan session dengan id lamanya,
+dan salinan cookie lama berlaku lagi. Setelah `regenerate(destroy: true)`,
+pengunjung juga tetap memakai id lama itu: apa pun yang dimasukkan request ke
+session setelah rollback, misalnya pesan flash, tidak disimpan, dan responsnya
+tidak memasang cookie session.
+
 ### Session read-only untuk route polling
 
 Setiap request menulis kembali session-nya setelah respons, dan yang
