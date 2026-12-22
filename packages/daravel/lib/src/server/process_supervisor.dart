@@ -334,11 +334,10 @@ final class ProcessSupervisor {
     restart: _recycle,
     cannotRestart: () => _swapping
         ? 'a swap is running'
-        : _down.isNotEmpty
-        ? 'process ${_down.keys.first} is started again and does not listen '
-              'yet'
         : p.isAbsolute(_executable) && !File(_executable).existsSync()
         ? 'its program $_executable is gone'
+        : _down.isNotEmpty
+        ? 'process ${_down.keys.first} exited and does not listen again yet'
         : _heaviest() == null
         ? 'every process was started less than '
               '${MemoryProbe.current.minUptime.inMinutes} minutes ago, so the '

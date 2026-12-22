@@ -230,7 +230,7 @@ void main() {
       expect(started[3].signals, [graceful]);
       final reads = memory.reads;
       await until('more readings', () => memory.reads > reads + 20);
-      const refusal = 'no restart: process 1 is started again';
+      const refusal = 'no restart: process 1 exited and does not listen';
       await until(
         'the next try',
         () => started.length > 4 && started[4].signals.isNotEmpty,

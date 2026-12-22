@@ -410,7 +410,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:affcc880f1c3 -->
+<!-- sha256:75c1369e93f3 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -428,9 +428,9 @@ proses lain yang melayani, server tetap berjalan: crash loop itu dicatat di
 log sebagai error, dan proses yang mati dijalankan lagi setelah 32 detik.
 Proses yang dijalankan lagi tetapi tidak listen dalam `SERVER_READY_TIMEOUT`
 (boot-nya macet) dihentikan seperti oleh `SIGTERM`, dan dimatikan paksa bila
-masih berjalan setelah `SHUTDOWN_TIMEOUT`. Itu juga dihitung sebagai henti
-seperti itu, dan setiap start macet yang berturut-turut menggandakan jeda
-sebelum start berikutnya, paling lama 32 detik. Proses lain tetap melayani, dan
+masih berjalan setelah `SHUTDOWN_TIMEOUT` (di Windows langsung dimatikan
+paksa). Itu juga dihitung sebagai henti seperti itu, dan jeda sebelum percobaan
+berikutnya makin panjang bila start macet berturut-turut, paling lama 32 detik. Proses lain tetap melayani, dan
 [swap](#berganti-ke-rilis-baru) bisa mengambil alih kapan saja. Setiap
 proses punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan

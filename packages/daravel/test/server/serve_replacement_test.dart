@@ -136,7 +136,10 @@ void main() {
     () async {
       final server = await replacing('spin');
       final hung = server.boots(1).last;
+      final watch = Stopwatch()..start();
       expect(await server.stop(), 0, reason: server.log);
+      // It is killed two seconds after the timeout of two.
+      expect(watch.elapsed, lessThan(const Duration(seconds: 12)));
       expect([hung, ...server.serving.nonNulls].where(_runs), isEmpty);
     },
   );
