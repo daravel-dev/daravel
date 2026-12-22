@@ -687,6 +687,35 @@ void main() {
       expect(Directory(p.join(root.path, 'one')).existsSync(), isFalse);
     });
 
+    test('and makes their directory in a release that has none yet, once the '
+        'one before is gone', () async {
+      final one = release('one');
+      final two = release('two');
+      final logs = p.join(root.path, 'two', 'storage', 'logs');
+      final logger = Logger.fromConfig(
+        const LoggingConfig(channel: 'daily', path: 'storage/logs'),
+        basePath: p.join(root.path, 'one'),
+        // LOG_LEVEL=error: no line of the swap makes the directory before.
+        minimumLevel: LogLevel.error,
+      );
+      final daily = logger.handlers.whereType<DailyFileHandler>().single;
+      final manager = await startedIn(
+        p.join(root.path, 'one'),
+        executable: one,
+        nextExecutable: () => two,
+        logger: logger,
+      );
+      addTearDown(daily.close);
+      expect(await manager.swap(), isA<Swapped>());
+      await daily.flush();
+      expect(Directory(logs).existsSync(), isFalse);
+      Directory(p.join(root.path, 'one')).deleteSync(recursive: true);
+      manager.logger.error('after');
+      await daily.flush();
+      expect(logged(logs), contains('after'));
+      expect(Directory(p.join(root.path, 'one')).existsSync(), isFalse);
+    });
+
     test('leaves log files outside the release where they are', () async {
       final one = release('one');
       final two = release('two');
