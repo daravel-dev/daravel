@@ -483,6 +483,12 @@ void main() {
     test('are those its definition names', () {
       expect(dates(plan('')), ['created_at', 'updated_at']);
       expect(dates(plan('timestamps: false,')), isEmpty);
+      // Not told from the source, or only named in a comment.
+      expect(dates(plan('timestamps: _stamped,')), isEmpty);
+      expect(dates(plan('// softDeletes: true, timestamps: false,')), [
+        'created_at',
+        'updated_at',
+      ]);
       expect(dates(plan("createdAt: 'made_at',")), ['made_at', 'updated_at']);
       expect(
         dates(

@@ -46,8 +46,12 @@ final class ModelSource {
     final attributes = RegExp(
       r'\battributes:\s*(?:const\s*)?(?:<[^>]*>\s*)?\{([^}]*)\}',
     ).firstMatch(source)?.group(1);
-    String column(String option, String name) =>
-        RegExp("\\b$option:\\s*'([^']+)'").firstMatch(source)?.group(1) ?? name;
+    // Without the lines that are comments, for what an option left out means.
+    final code = source.replaceAll(RegExp(r'^\s*//.*$', multiLine: true), '');
+    String? option(String name, String value) =>
+        RegExp('\\b$name:\\s*$value').firstMatch(code)?.group(1);
+    String column(String name, String byDefault) =>
+        option(name, "'([^']+)'") ?? byDefault;
     return ModelSource(
       className: className,
       table: table,
@@ -73,11 +77,12 @@ final class ModelSource {
         r'\bgenerated:\s*(?:\w+\.)?generatedColumns\b',
       ).hasMatch(source),
       timestampColumns: {
-        if (!RegExp(r'\btimestamps:\s*false\b').hasMatch(source)) ...[
+        // A value that is not written out is not known: no date then.
+        if ((option('timestamps', r'(\w+)') ?? 'true') == 'true') ...[
           column('createdAt', 'created_at'),
           column('updatedAt', 'updated_at'),
         ],
-        if (RegExp(r'\bsoftDeletes:\s*true\b').hasMatch(source))
+        if (option('softDeletes', r'(\w+)') == 'true')
           column('deletedAt', 'deleted_at'),
       },
     );

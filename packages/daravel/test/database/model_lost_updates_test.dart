@@ -924,6 +924,60 @@ void modelLostUpdateTests(DatabaseOpener open) {
       expect(doc.isDirty('title'), isTrue);
     });
 
+    for (final (name, nested) in <(String, Future<void> Function(Doc))>[
+      ('saveQuietly()', (m) => m.saveQuietly()),
+      ('refresh()', (m) => m.refresh()),
+      ('syncOriginal()', (m) async => m.syncOriginal()),
+    ]) {
+      test('rolled back, after a $name in an observer', () async {
+        final doc = await make({'title': 'a'});
+        DocObserver.on['updated'] = nested;
+        DocObserver.on['saved'] = (m) {
+          if (m.key == 77) {
+            throw StateError('saved');
+          }
+        };
+        doc.forceFill({'id': 77, 'title': 'b'});
+        await expectLater(db.transaction(() => doc.save()), throwsStateError);
+        DocObserver.on.clear();
+        doc.setAttr('title', 'c');
+        await doc.save();
+        final rows = await db.table(_table).get();
+        expect(rows.map((row) => row['title']), ['c']);
+      });
+    }
+
+    test('rolled back, after a second key set in an observer', () async {
+      final doc = await make({'title': 'a'});
+      DocObserver.on['updated'] = (m) async {
+        if (m.key == 88) {
+          throw StateError('updated');
+        }
+        m.setAttr('id', 88);
+        await m.save();
+      };
+      doc.forceFill({'id': 77, 'title': 'b'});
+      await expectLater(db.transaction(() => doc.save()), throwsStateError);
+      DocObserver.on.clear();
+      await doc.refresh();
+      expect((doc.key, doc['title']), (1, 'a'));
+    });
+
+    test('and which is deleted and saved as a new row', () async {
+      final doc = await moved();
+      await db.table(_table).delete();
+      await doc.delete();
+      await db.table(_table).insert({'id': 1, 'title': 'other'});
+      doc.setAttr('id', 99);
+      await doc.save();
+      doc.setAttr('title', 'c');
+      await doc.save();
+      expect(await db.table(_table).orderBy('id').pluck('title'), [
+        'other',
+        'c',
+      ]);
+    });
+
     test('in an observer of another save that then throws', () async {
       final doc = await make({'title': 'a'});
       DocObserver.on['updated'] = (m) async {
@@ -1006,9 +1060,26 @@ void modelLostUpdateTests(DatabaseOpener open) {
       await doc.increment('hits');
       DocObserver.on.clear();
       expect(await stored(doc, 'hits'), 51);
-      expect(doc.original['hits'], 51);
-      expect(doc.getDirty(), {'hits': 50});
+      expect(doc['hits'], 51);
+      expect(doc.isDirty(), isFalse);
+      expect(doc.getChanges()['hits'], 51);
     });
+
+    for (final (name, nested, row)
+        in <(String, Future<void> Function(Doc), int)>[
+          ('saves the model', (m) => m.saveQuietly(), 3),
+          ('refreshes the model', (m) => m.refresh(), 2),
+        ]) {
+      test('that an updating observer took away: it $name', () async {
+        final doc = await make({'hits': 1});
+        DocObserver.on['updating'] = nested;
+        await doc.increment('hits');
+        DocObserver.on.clear();
+        expect(await stored(doc, 'hits'), row);
+        expect(doc['hits'], row);
+        expect(doc.isDirty(), isFalse);
+      });
+    }
 
     test('that is NULL in the row, which stays NULL', () async {
       final doc = await make({'title': 'a'});
