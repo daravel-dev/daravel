@@ -451,7 +451,7 @@ final class JsonHandler implements LogHandler {
 /// In the log of an application whose directory is gone (a deploy deleted
 /// the release a long-lived process was started from), the directory is not
 /// made again: the lines go where a link in it led to (a shared `storage/`),
-/// or to stderr.
+/// or to stderr, unless `console` or `json` in the same stack has them.
 final class DailyFileHandler implements LogHandler {
   /// Writes to one file per day in [directory], keeping [days] of them.
   DailyFileHandler(
@@ -500,9 +500,14 @@ final class DailyFileHandler implements LogHandler {
 
   late final void Function(String line) _stderr;
 
+  /// Whether another handler of the same logger writes each line to the
+  /// output of the process.
+  bool _doubled = false;
+
   /// Makes this the log of the application in [root].
-  void _within(String root) {
+  void _within(String root, {required bool doubled}) {
     _root = root;
+    _doubled = doubled;
     // Now, not when it is needed: the queue's loop runs in the root zone.
     _stderr = _lineWriter(null, error: true);
     // Now as well: the first line may come after the directory is gone.
@@ -552,7 +557,9 @@ final class DailyFileHandler implements LogHandler {
       final place = await _place(opening: p.basename(path) != _name(_file));
       if (place == null) {
         await _closeFile();
-        _stderr(utf8.decode(bytes).trimRight());
+        if (!_doubled) {
+          _stderr(utf8.decode(bytes).trimRight());
+        }
         return;
       }
       path = p.join(place, p.basename(path));
@@ -620,7 +627,9 @@ final class DailyFileHandler implements LogHandler {
       _stderr(
         _toStderr
             ? '[daravel] The directory $_root of this process is gone: its '
-                  'log lines go to stderr now, not to $directory.'
+                  'log lines go to ${_doubled ? 'the other channels of '
+                            'LOG_STACK only' : 'stderr'} now, not to '
+                  '$directory.'
             : '[daravel] Writing log files in $_placed again.',
       );
     }
@@ -846,8 +855,12 @@ final class Logger {
           if (application == null)
             DailyFileHandler(directory, days: config.days)
           else
-            DailyFileHandler(directory, days: config.days)
-              .._within(application),
+            DailyFileHandler(directory, days: config.days).._within(
+              application,
+              doubled:
+                  seen.contains('stack') &&
+                  config.stack.any(const {'console', 'json'}.contains),
+            ),
         ],
         'null' => <LogHandler>[],
         'stack' => <LogHandler>[

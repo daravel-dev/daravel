@@ -117,14 +117,17 @@ void main() {
 
     /// [body] with the daily log of an application in [release], as the
     /// supervisor has it.
-    Future<void> run(Future<void> Function() body) async {
+    Future<void> run(
+      Future<void> Function() body, {
+      LoggingConfig config = const LoggingConfig(
+        channel: 'daily',
+        path: 'storage/logs',
+      ),
+    }) async {
       err = [];
       await IOOverrides.runZoned(() async {
-        final logger = Logger.fromConfig(
-          const LoggingConfig(channel: 'daily', path: 'storage/logs'),
-          basePath: release.path,
-        );
-        handler = logger.handlers.single;
+        final logger = Logger.fromConfig(config, basePath: release.path);
+        handler = logger.handlers.whereType<DailyFileHandler>().single;
         await body();
         await logger.close();
       }, stderr: () => _Stderr(err));
@@ -154,6 +157,33 @@ void main() {
         ['swapping', 'swapped'],
       );
     });
+
+    for (final beside in ['console', 'json', 'null']) {
+      test(
+        'beside `$beside` in LOG_STACK, each line is written once',
+        () async {
+          await run(
+            () async {
+              await log(today, 'served');
+              await deleteTempDirectory(release);
+              // Given to the daily handler only: the other one has written it.
+              await log(tomorrow, 'swapped');
+            },
+            config: LoggingConfig(
+              channel: 'stack',
+              stack: ['daily', beside],
+              path: 'storage/logs',
+            ),
+          );
+          expect(release.existsSync(), isFalse);
+          expect(
+            err.first,
+            contains(beside == 'null' ? 'stderr now' : 'the other channels'),
+          );
+          expect(err.skip(1), hasLength(beside == 'null' ? 1 : 0));
+        },
+      );
+    }
 
     test('it stays in the shared storage that the release linked to', () async {
       final shared = Directory(p.join(dir.path, 'shared'))..createSync();
