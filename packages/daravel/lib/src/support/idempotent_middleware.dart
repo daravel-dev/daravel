@@ -149,6 +149,12 @@ final class IdempotentMiddleware implements Middleware {
   static void compareBody(Request request, Object body) =>
       request.attributes[_bodyAttribute] = body;
 
+  /// Takes the place of a damaged record that has ended: nothing has run
+  /// under the key since. A reader takes it for no record, and [_write]
+  /// replaces it, so it never stands for a run nor hides one. Not an empty
+  /// text: a record that was cut off can be that.
+  static const String _ended = 'ended';
+
   @override
   Future<Response> handle(Request request, Next next) async {
     if (const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method)) {
@@ -210,7 +216,7 @@ final class IdempotentMiddleware implements Middleware {
           final stored = _decode(value);
           return (
             stored: stored,
-            damage: value != null && stored == null
+            damage: value != null && value != _ended && stored == null
                 ? 'it is no record of an answer'
                 : null,
           );
@@ -263,7 +269,7 @@ final class IdempotentMiddleware implements Middleware {
       if (damage != null) {
         // A file that was cut off may not tell when it ends. `add` goes by
         // its age then, and takes the place of one older than [ttl].
-        if (!await reach(() => cache.add(record, '', ttl: ttl))) {
+        if (!await reach(() => cache.add(record, _ended, ttl: ttl))) {
           logger?.error(
             'Idempotency: what was kept of a finished ${request.method} '
             '${request.route?.path ?? request.path} cannot be read ($damage). '
@@ -279,9 +285,11 @@ final class IdempotentMiddleware implements Middleware {
             headers: {replayedHeader: 'true'},
           );
         }
-        // Not without the lock: a request that ran meanwhile may be about to
-        // write its record, and then this one keeps a repeat from running.
+        // Not without the lock: another request may have run meanwhile, so
+        // the key stays taken. When the store cannot say, the key is free,
+        // and a request that did run still writes its record.
         if (!await reach(lock.refresh)) {
+          await reach(() => cache.put(record, '', ttl: ttl));
           throw const HttpException(
             503,
             'Service Unavailable',
@@ -552,7 +560,23 @@ final class IdempotentMiddleware implements Middleware {
   }
 
   /// Writes the record, unless a request that ran after this one lost its
-  /// lock was first. Whether it is written; three tries, since the handler
+  /// lock was first. [_ended] is no record, nor is an entry that has ended
+  /// since `add` found it.
+  Future<void> _write(
+    CacheRepository cache,
+    String record,
+    String value,
+  ) async {
+    if (await cache.add(record, value, ttl: ttl)) {
+      return;
+    }
+    final there = await cache.get<Object>(record);
+    if (there == null || there == _ended) {
+      await cache.put(record, value, ttl: ttl);
+    }
+  }
+
+  /// Calls [_write]. Whether it is written; three tries, since the handler
   /// is done and nothing else keeps it from running again.
   Future<bool> _store(
     CacheRepository cache,
@@ -563,7 +587,7 @@ final class IdempotentMiddleware implements Middleware {
   ) async {
     for (final wait in const [200, 1000, null]) {
       try {
-        await cache.add(record, value, ttl: ttl);
+        await _write(cache, record, value);
         return true;
       } on Object catch (error, stackTrace) {
         if (wait == null) {
@@ -603,7 +627,7 @@ final class IdempotentMiddleware implements Middleware {
       busy = true;
       try {
         await CancellationToken.uncancellable(
-          () => cache.add(record, value, ttl: ttl),
+          () => _write(cache, record, value),
         );
       } on Object catch (error, stackTrace) {
         busy = false;
