@@ -63,6 +63,9 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   /// `AuthenticateSession`.
   String get passwordHashKey => 'password_hash_$name';
 
+  /// The browser's remember cookie counted when this request began: true.
+  String get _recallerCountsAttribute => 'daravel.recaller_counts.$name';
+
   /// On a request behind [AuthenticateSessionMiddleware]: true.
   static const String _authenticatesAttribute = 'daravel.auth_session';
 
@@ -94,11 +97,20 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
           );
     if (remembered != null) {
       request.attributes[_viaRememberAttribute] = true;
+      _noteRecaller(request, session, remembered);
       // A read-only session (a polling route) keeps its id: the user is
       // known for this request, and the next page logs them in. So does one
       // that could not be read, which may be there again by then.
       if (!session.isReadOnly && !session.isUnavailable) {
         await _updateSession(session, remembered);
+        // Not compared, so the session says which password let them in: the
+        // next route with [AuthenticateSessionMiddleware] ends it.
+        if (_rememberedWrongly(request, remembered)) {
+          session.put(
+            passwordHashKey,
+            _recallerSegments(request.cookie(recallerName))![2],
+          );
+        }
       }
     } else if (id == null && outage != null) {
       throw outage;
@@ -192,13 +204,45 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   }
 
   /// Whether the password of [user] is the stored one, and not one whose
-  /// transaction rolled back. Yes when nobody can say.
+  /// transaction rolled back. No when nobody can say: an outage rolls back
+  /// more often than it comes just after a commit.
   Future<bool> _isStored(Authenticatable user) async {
     try {
       final now = await provider!.retrieveById(user.authIdentifier);
       return now?.authPassword == user.authPassword;
     } on Exception {
-      return true;
+      return false;
+    }
+  }
+
+  /// Notes whether the browser's remember cookie still logs [user] in, with
+  /// its token and its password. Before either changes: one that counts no
+  /// more must not be renewed ([_renewRecaller]).
+  void _noteRecaller(Request? request, Session session, Authenticatable user) {
+    final segments = _recallerSegments(request?.cookie(recallerName));
+    final (token, password) = (user.rememberToken, user.authPassword);
+    if (segments == null || token == null || password == null) {
+      return;
+    }
+    // A route may have stored the new password already: the session still has
+    // the one it was logged in with.
+    final entry = session.get<Object>(passwordHashKey);
+    if (segments[0] == '${user.authIdentifier}' &&
+        constantTimeEquals(token, segments[1]) &&
+        (_fits(password, segments[2]) ||
+            entry is String && constantTimeEquals(entry, segments[2]))) {
+      request!.attributes[_recallerCountsAttribute] = true;
+    }
+  }
+
+  /// Makes the remember cookie of [user] anew when the browser has one that
+  /// counted before the change, or gets one from this request.
+  Future<void> _renewRecaller(Session session, T user) async {
+    if (_rememberedId(session) == '${user.authIdentifier}' &&
+        (session.queuedCookies.containsKey(recallerName) ||
+            AuthScope.request()?.attributes[_recallerCountsAttribute] ==
+                true)) {
+      await _queueRecaller(session, user);
     }
   }
 
@@ -218,9 +262,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
         guard
           ..setUser(user)
           .._putEntry(session, user);
-        if (guard._rememberedId(session) == '${user.authIdentifier}') {
-          await guard._queueRecaller(session, user);
-        }
+        await guard._renewRecaller(session, user);
       }
     }
   }
@@ -421,6 +463,9 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
       // Before the hash: a request that meets the new one with the old
       // session then finds that it has moved, and leaves it alone.
       await session.migrate(destroy: true);
+      for (final guard in _all()) {
+        guard._noteRecaller(AuthScope.request(), session, current);
+      }
       final old = current.authPassword;
       await provider.rehashPasswordIfRequired(
         current,
@@ -439,9 +484,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
       if (current.rememberToken case final token? when token.isNotEmpty) {
         await _cycleRememberToken(current);
       }
-      if (_rememberedId(session) == '${current.authIdentifier}') {
-        await _queueRecaller(session, current);
-      }
+      await _renewRecaller(session, current);
       // Last: the users of the other guards may be out of reach.
       await _keepLoggedIn(session, current);
     });
@@ -464,7 +507,9 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
 /// Every [SessionGuard] is compared that has a user in the session, whichever
 /// the route asks; one user whose password changed ends the whole session. A
 /// session without the entry (`password_hash_<guard>`) gets it. A remember
-/// cookie made with the old password logs nobody in.
+/// cookie made with the old password logs nobody in; with
+/// `COMPAT_LARAVEL_VERSION=11` it does on a route without this middleware, as
+/// in Laravel 11, until the first one with it.
 ///
 /// The session in which a route stores the new password goes on, with a new
 /// id, when the route saves the very user the guard gave it and saves them no
@@ -531,6 +576,7 @@ final class AuthenticateSessionMiddleware implements RunsBeforeBindings {
           await _end(request, session, guard, guards);
         }
         compared.add(guard);
+        guard._noteRecaller(request, session, user);
       }
     }
     final id = session.id;

@@ -332,6 +332,53 @@ void main() {
       }
     });
 
+    test('also when a route without auth.session was asked before', () async {
+      for (final compat in ['11', '13']) {
+        await boot({'COMPAT_LARAVEL_VERSION': compat});
+        final there = await login('id=1&remember=1');
+        there.cookies.remove(_cookie);
+        final fits = there.copy();
+        expect(await body('/who-plain', fits), 'web 1');
+        expect(await body('/who', fits), 'web 1', reason: compat);
+        await get(changes.last, await login());
+        // As in Laravel 11, which compares in AuthenticateSession only.
+        final late = there.copy();
+        expect(
+          await body('/who-plain', late),
+          compat == '11' ? 'web 1' : 'guest',
+        );
+        await get('/who', late);
+        expect(await body('/who', late), 'guest', reason: compat);
+      }
+    });
+
+    test('a remember cookie that no longer counts is not renewed', () async {
+      for (final compat in ['11', '13']) {
+        for (final change in ['/others-plain?password=new', '/password?to=b']) {
+          // Its token is an old one, or only its password.
+          for (final ended in ['/logout', '/put?key=a&value=b']) {
+            await boot({'COMPAT_LARAVEL_VERSION': compat});
+            final here = await login('id=1&remember=1');
+            here.cookies.remove(_cookie);
+            final other = await login();
+            await get('/password?to=new', other);
+            await get(ended, other);
+            // Without "remember me"; the cookie of the same user stays.
+            expect((await get('/login?id=1', here)).status, 200);
+            expect((await get(change, here)).status, 200);
+            expect(await body('/who', here), 'web 1');
+            here.cookies.remove(_cookie);
+            await get('/who', here);
+            expect(
+              await body('/who', here),
+              'guest',
+              reason: '$compat $change $ended',
+            );
+          }
+        }
+      }
+    });
+
     test('this device keeps its remember cookie with a new password', () async {
       for (final compat in ['11', '13']) {
         for (final change in [
@@ -359,6 +406,10 @@ void main() {
       await boot();
       final here = await login();
       expect(await body('/password-rolled-back', here), 'rolled back');
+      expect(await body('/who', here), 'web 1');
+      // Also when the users went out of reach, which rolled it back.
+      await get('/password-rolled-back?down=1', here);
+      users.outage = null;
       expect(await body('/who', here), 'web 1');
     });
 
@@ -681,6 +732,14 @@ Application _app(
           return 'done';
         }
 
+        Future<Object?> who(Request request) async {
+          final ids = [
+            for (final name in ['web', 'admin'])
+              if (await Auth.guard(name).id() case final id?) '$name $id',
+          ];
+          return ids.isEmpty ? 'guest' : ids.join(' ');
+        }
+
         router
           ..get('/login', login)
           ..get('/login-plain', login).withoutMiddleware(['auth.session'])
@@ -718,7 +777,7 @@ Application _app(
             await guard().logoutOtherDevices('new');
             return 'saved';
           })
-          ..get('/password-rolled-back', (_) async {
+          ..get('/password-rolled-back', (Request request) async {
             final user = (await guard().user())!;
             try {
               await DB.transaction(() async {
@@ -727,6 +786,9 @@ Application _app(
                 throw StateError('later');
               });
             } on StateError {
+              if (request.query['down'] != null) {
+                users.outage = const SocketException('refused');
+              }
               return 'rolled back';
             }
           })
@@ -766,13 +828,8 @@ Application _app(
             (Request request) =>
                 '${request.session.get<Object>(request.query['key']!) ?? 'none'}',
           )
-          ..get('/who', (_) async {
-            final ids = [
-              for (final name in ['web', 'admin'])
-                if (await Auth.guard(name).id() case final id?) '$name $id',
-            ];
-            return ids.isEmpty ? 'guest' : ids.join(' ');
-          });
+          ..get('/who', who)
+          ..get('/who-plain', who).withoutMiddleware(['auth.session']);
       },
     )
     .create();
