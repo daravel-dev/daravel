@@ -8,11 +8,11 @@ import 'package:test/test.dart';
 
 import 'support/test_databases.dart';
 
-/// The statement of the upgrade note, for the column `t` of `pg_text_dates`.
-const _unquote = r"""
-UPDATE pg_text_dates SET t = btrim(t, '''')
-WHERE t ~ '^''\d{4,6}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}Z( BC)?''$'
-""";
+/// The statement of the upgrade note, for [column] of `pg_text_dates`.
+String _unquote(String column) =>
+    "UPDATE pg_text_dates SET $column = btrim($column::text, '''') "
+    "WHERE $column::text ~ "
+    r"""'^''\d{4,6}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}Z( BC)?''$'""";
 
 /// A single date bound as text is the text it has in a list, without the
 /// quotes `package:postgres` puts around it.
@@ -26,7 +26,7 @@ void main() {
       await db.statement('DROP TABLE IF EXISTS pg_text_dates');
       await db.statement(
         'CREATE TABLE pg_text_dates (id serial, t text, v varchar(40), '
-        'c char(24), list text[], js jsonb)',
+        'c char(30), js jsonb)',
       );
     });
     tearDown(() async {
@@ -87,8 +87,11 @@ void main() {
       await table.update({'t': 'x'});
       await db.table('pg_text_dates').update({'t': utc});
       final row = (await db.table('pg_text_dates').first())!;
-      expect([row['t'], row['v'], row['c']], [text, text, text]);
-      for (final column in ['t', 'v', 'c']) {
+      expect([row['t'], row['v'], row['c']], [text, text, text.padRight(30)]);
+      await db.table('pg_text_dates').update({
+        'js': {'at': text},
+      });
+      for (final column in ['t', 'v', 'c', 'js->at']) {
         expect(
           await db.table('pg_text_dates').where(column, utc).count(),
           1,
@@ -135,8 +138,8 @@ void main() {
       ]) {
         await db.table('pg_text_dates').insert({'t': text});
       }
-      expect(await db.statement(_unquote), 4);
-      expect(await db.statement(_unquote), 0);
+      expect(await db.statement(_unquote('t')), 4);
+      expect(await db.statement(_unquote('t')), 0);
       final rows = await db.select('SELECT t FROM pg_text_dates ORDER BY id');
       expect(rows.map((row) => row['t']), [
         '2024-07-01T17:30:00.000Z',
@@ -145,6 +148,12 @@ void main() {
         '012024-01-01T00:00:00.000Z',
         ...kept,
       ]);
+      // A char(n) pads its value: the regular expression sees the text only.
+      await db.table('pg_text_dates').update({
+        'c': "'2024-07-01T17:30:00.000Z'",
+      });
+      expect(await db.statement(_unquote('c')), 10);
+      expect(await db.table('pg_text_dates').where('c', utc).count(), 10);
     });
   }, skip: url == null || url.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
 }
