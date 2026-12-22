@@ -481,8 +481,21 @@ final class Coordinator {
 
   /// Tells every [WorkerAwareService] that [worker] is gone (the
   /// supervisor calls it on a worker's exit).
+  ///
+  /// Its calls that were put off are dealt with first: served after it was
+  /// forgotten, they would register it again (its last metrics, a presence
+  /// member) with nobody left to forget it (#993).
   void forgetWorker(String worker) {
-    _peerPorts.remove(_peers.remove(worker));
+    if (_peers.remove(worker) case final port?) {
+      _peerPorts.remove(port);
+      for (final queue in [_deferredNormal, _deferredBulk]) {
+        final theirs = queue.where((call) => call.replyTo == port).toList();
+        if (theirs.isNotEmpty) {
+          queue.removeWhere((call) => call.replyTo == port);
+          theirs.forEach(_serveDeferred);
+        }
+      }
+    }
     for (final service in _services.values) {
       if (service is WorkerAwareService) {
         (service as WorkerAwareService).forgetWorker(worker);
