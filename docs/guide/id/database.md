@@ -1993,7 +1993,7 @@ klien lain. PgBouncer dalam mode session menyimpan satu sesi server untuk
 satu klien dan aman.
 
 ## Mendengarkan query
-<!-- sha256:10f37699cc22 -->
+<!-- sha256:faaf7b90877f -->
 
 `DB.listen((QueryExecuted query) { ... })` dipanggil setelah setiap query
 dari builder, ORM, SQL mentah, dan migrasi, dengan SQL, binding, durasi, dan
@@ -2022,8 +2022,8 @@ di PostgreSQL, MySQL, dan MariaDB: pool terlalu kecil untuk bebannya, atau
 transaksi memegang koneksinya terlalu lama, bukan query yang lambat. Request
 yang tidak menangkapnya dijawab seperti [load
 shedding](deployment.md#load-shedding), yaitu `503` dengan `Retry-After` dan
-`{"message": "Service Unavailable"}`, dan log hanya mendapat paling banyak
-satu baris per detik, yang mencatat jumlah sisanya (`suppressed`). Klien yang
+`{"message": "Service Unavailable"}` (dengan `APP_DEBUG=true`, halaman
+error), dan log hanya mendapat paling banyak satu baris per detik, yang mencatat jumlah sisanya (`suppressed`). Klien yang
 otomatis mengulang `503` bisa mengulang apa yang sudah dikerjakan request itu
 sebelum query yang tidak mendapat koneksi, sama seperti setelah `5xx` lain:
 kumpulkan penulisan seperti itu dalam satu transaksi, yang mengambil

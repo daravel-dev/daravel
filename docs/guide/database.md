@@ -1895,8 +1895,9 @@ PostgreSQL, MySQL and MariaDB: the pool is too small for the load, or
 transactions hold their connections too long, not a slow query. A request
 that does not catch it is answered as [load
 shedding](deployment.md#load-shedding) answers, `503` with `Retry-After` and
-`{"message": "Service Unavailable"}`, and the log gets one line a second at
-most, which counts the others (`suppressed`). A client that retries a `503`
+`{"message": "Service Unavailable"}` (with `APP_DEBUG=true`, the error page),
+and the log gets one line a second at most, which counts the others
+(`suppressed`). A client that retries a `503`
 by itself may repeat what the request did before the query that found no
 connection, as it may after any `5xx`: keep such writes in one transaction,
 which gets its connection first. In a job or a command it is an error like

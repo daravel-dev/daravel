@@ -66,10 +66,11 @@ final class _SolutionProvider<T extends Object> {
 /// [PoolExhaustedException]: no database connection became free in time, so
 /// the server is busy and nothing is wrong with the request. It is answered
 /// as load shedding answers, `503` with `Retry-After` and
-/// `{"message": "Service Unavailable"}`, also with [debug].
+/// `{"message": "Service Unavailable"}`.
 ///
-/// With [debug] (`APP_DEBUG`), everything else gets the error page
-/// (Ignition's): for a browser ([Request.acceptsHtml], not
+/// With [debug] (`APP_DEBUG`), everything but an [HttpException] gets the
+/// error page (Ignition's), a full pool with its `503` too (a query awaited
+/// outside its transaction fills a small one without any load): for a browser ([Request.acceptsHtml], not
 /// [Request.expectsJson]) an HTML page with the exception, the frames with
 /// the source around each line ([sourceLocator]), the request with its
 /// sensitive headers masked, the route, the request's queries, the
@@ -236,19 +237,19 @@ final class ExceptionHandler {
               headers: error.headers,
             );
     }
-    if (_poolExhausted(error)) {
-      return laravelErrorResponse(
-        const <String, Object?>{'message': 'Service Unavailable'},
-        status: 503,
-        headers: <String, String>{
-          'retry-after': RetryAfterSpread.next(),
-          'cache-control': 'no-store',
-        },
-      );
-    }
-    final payload = <String, Object?>{'message': 'Server Error'};
+    final busy = _poolExhausted(error);
+    final status = busy ? 503 : 500;
+    final headers = busy
+        ? <String, String>{
+            'retry-after': RetryAfterSpread.next(),
+            'cache-control': 'no-store',
+          }
+        : const <String, String>{};
+    final payload = <String, Object?>{
+      'message': busy ? 'Service Unavailable' : 'Server Error',
+    };
     if (!debug) {
-      return laravelErrorResponse(payload, status: 500);
+      return laravelErrorResponse(payload, status: status, headers: headers);
     }
     // The page for a browser; for any other client JSON, which gets the
     // frames' places only, so nothing is read or gathered for it.
@@ -268,7 +269,7 @@ final class ExceptionHandler {
       report = null;
     }
     if (report != null && page) {
-      return debugErrorPageResponse(report);
+      return debugErrorPageResponse(report, status: status, headers: headers);
     }
     payload['exception'] = error.runtimeType.toString();
     payload['error'] = error.toString();
@@ -276,7 +277,7 @@ final class ExceptionHandler {
     if (report != null) {
       payload.addAll(report.toJson());
     }
-    return laravelErrorResponse(payload, status: 500);
+    return laravelErrorResponse(payload, status: status, headers: headers);
   }
 
   List<Solution> _solutionsFor(Object error, Request request) {
