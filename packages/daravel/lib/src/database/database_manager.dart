@@ -859,7 +859,7 @@ final class DatabaseManager {
     _TransactionScope scope,
   ) {
     final token = CancellationToken.current;
-    if (timeout == null && token == null) {
+    if (timeout == null && token == null && !scope.inCallback) {
       return work;
     }
     final done = Completer<T>();
@@ -877,6 +877,7 @@ final class DatabaseManager {
       scope.close(error);
       done.completeError(error, StackTrace.current);
     });
+    scope.giveUp = giveUp;
     if (timeout != null) {
       // A Timer, not Clock: a frozen test clock must not stop the guard.
       timer = Timer(
@@ -995,13 +996,18 @@ final class DatabaseManager {
     });
   }
 
+  /// How long the callbacks of a savepoint may hold up what waits behind them
+  /// ([_CallbackTurn]). Set by tests only.
+  @internal
+  static Duration callbackWaitLimit = _HeldWork._limit;
+
   static String _savepointName(int depth) => 'daravel_sp_$depth';
 
   Future<T> _savepoint<T>(Future<T> Function() body, Duration? timeout) async {
     final caller = Zone.current;
     final parent = caller[_scopeKey]! as _TransactionScope;
     _TransactionScope? child;
-    Future<T> run() async {
+    Future<T> run(_SavepointQueue queue) async {
       // The level this savepoint would live in has ended (timed out, or its
       // body returned without awaiting this call): a SAVEPOINT now would
       // run outside any transaction, or in the one around it, and commit.
@@ -1011,8 +1017,11 @@ final class DatabaseManager {
       final depth = transactionDepth + 1;
       final name = _savepointName(depth);
       final scope = _TransactionScope(tx, this, parent.connectionName, parent)
-        ..calledIn = caller;
+        ..calledIn = caller
+        ..inCallback = queue.outer != null;
       child = scope;
+      queue.open = scope;
+      scope.traffic.touch();
       try {
         // This and what ends it below: quick, and never cut half-way.
         await CancellationToken.uncancellable(
@@ -1103,10 +1112,10 @@ final class DatabaseManager {
 
     // The callbacks run before the next savepoint of the parent starts: it
     // may need what they give back (the lock of a unique job).
-    return parent.runChild((callbacks) async {
+    return parent.runChild((queue, callbacks) async {
       final T result;
       try {
-        result = await run();
+        result = await run(queue);
       } finally {
         if (child case final child? when child.hasCallbacks) {
           await callbacks(child.finish);
@@ -1131,7 +1140,8 @@ final class DatabaseManager {
   ///
   /// Outside a transaction or directly inside an open [rollbackAfter]
   /// wrapper, the callback runs immediately. An application transaction
-  /// inside the wrapper fires its callbacks when its savepoint is released.
+  /// inside the wrapper fires its callbacks when its savepoint is released,
+  /// as [afterRollback] says for a savepoint.
   Future<void> afterCommit(FutureOr<void> Function() callback) async {
     final scope = _activeScope(null)?.callbackScope;
     if (scope == null || (scope.isBaseline && !scope.isClosed)) {
@@ -1168,6 +1178,12 @@ final class DatabaseManager {
   /// zone, without waiting for it. Outside a transaction or directly inside
   /// [rollbackAfter] it does nothing. Callback errors are logged and the
   /// remaining callbacks still run. The original rollback error is preserved.
+  ///
+  /// Queries of the level around a savepoint do not wait for its callbacks,
+  /// and its next savepoint waits ten seconds at most, then starts beside
+  /// them. A transaction that a callback started, and that is still open but
+  /// has run no query for ten seconds while other work waits for it, rolls
+  /// back with a [StateError]: it may be waiting for that work.
   void afterRollback(FutureOr<void> Function() callback) {
     final scope = _activeScope(null)?.callbackScope;
     if (scope == null || scope.isBaseline) {
@@ -1582,6 +1598,14 @@ final class _TransactionScope {
   final String connectionName;
   final _TransactionScope? _parent;
 
+  /// The queries of the whole transaction.
+  late final _Traffic traffic = _parent?.traffic ?? _Traffic();
+
+  /// Whether a callback of a savepoint started this one, and the function
+  /// that then ends its body with an error ([DatabaseManager._bounded]).
+  bool inCallback = false;
+  void Function(Object error)? giveUp;
+
   /// For a transaction (not a savepoint): the one of the zone it began in,
   /// on another connection or manager, if any.
   _TransactionScope? enclosing;
@@ -1695,7 +1719,8 @@ final class _TransactionScope {
     }
     _closed = true;
     for (final turn in _waiting) {
-      turn.complete();
+      // Later: a query goes on at once, and so may the code that awaits it.
+      scheduleMicrotask(turn.complete);
     }
     _waiting.clear();
     if (error != null || isBaseline) {
@@ -1734,7 +1759,7 @@ final class _TransactionScope {
   /// Child transactions called and not ended, held work included.
   int _running = 0;
 
-  /// The calls that wait in [_turnOf], for [close] to end the wait. A
+  /// The calls that wait for their turn, for [close] to end the wait. A
   /// listener on one future of the level would stay until the level ends,
   /// for each savepoint of a long import.
   final Set<Completer<void>> _waiting = {};
@@ -1754,14 +1779,18 @@ final class _TransactionScope {
     if (_running == 0) {
       return queue.last;
     }
-    final turn = Completer<void>();
+    return _orClosed(queue.last, Completer<void>());
+  }
+
+  /// Completes [turn] when [before] has completed or this level has ended.
+  Future<void> _orClosed(Future<void> before, Completer<void> turn) {
     if (_closed) {
       turn.complete();
       return turn.future;
     }
     _waiting.add(turn);
     unawaited(
-      queue.last.then((_) {
+      before.then((_) {
         if (_waiting.remove(turn)) {
           turn.complete();
         }
@@ -1772,35 +1801,69 @@ final class _TransactionScope {
 
   /// Runs a savepoint, [body], when those queued before it have ended.
   ///
-  /// [body] runs its callbacks with the function it is given. The savepoints
-  /// queued after it wait for them. So what the callbacks ask of this level
-  /// gets a queue apart: in the level's it would wait for those savepoints,
-  /// and so for itself.
+  /// [body] runs its callbacks with the function it is given, once the
+  /// statement that ends the savepoint has run. The savepoints queued after
+  /// it wait for them, as long as [_CallbackTurn] lets them; queries do not
+  /// ([send]). So what the callbacks ask of this level gets a queue apart: in
+  /// the level's it would wait for those savepoints, and so for itself.
   Future<T> runChild<T>(
-    Future<T> Function(Future<void> Function(Future<void> Function()) callbacks)
+    Future<T> Function(
+      _SavepointQueue queue,
+      Future<void> Function(Future<void> Function()) callbacks,
+    )
     body, {
     bool held = false,
   }) {
     final queue = _queue;
     final turn = _turnOf(queue);
     final done = Completer<void>();
-    queue.last = done.future;
+    // Sync: the queries that waited are sent before a callback, or the next
+    // savepoint, can open a savepoint they would land in.
+    final free = Completer<void>.sync();
+    queue
+      ..last = done.future
+      ..free = free
+      ..callbacks?.waitedFor();
     _running++;
     if (!held) {
       _pending++;
     }
-    _SavepointQueue? apart;
+    _CallbackTurn? apart;
+    void closed() {
+      if (!free.isCompleted) {
+        queue.open = null;
+        free.complete();
+      }
+    }
+
     void end() {
-      _running--;
-      done.complete();
+      closed();
+      if (!done.isCompleted) {
+        apart?.end();
+        _running--;
+        done.complete();
+      }
     }
 
     return turn
         .then(
-          (_) => body((callbacks) {
-            final own = apart ??= _SavepointQueue(queue);
-            return runZoned(callbacks, zoneValues: {(_queueKey, this): own});
-          }),
+          // Its callbacks were waited for long enough: behind the savepoints
+          // that waited for them.
+          (_) => queue.ended
+              ? runChild(body, held: held)
+              : body(queue, (callbacks) {
+                  closed();
+                  final own = apart ??= _CallbackTurn(
+                    this,
+                    queue,
+                    done.future,
+                    end,
+                  );
+                  return runZoned(
+                    callbacks,
+                    zoneValues: {(_queueKey, this): own.queue},
+                  );
+                }),
         )
         .whenComplete(() {
           if (!held) {
@@ -1809,7 +1872,7 @@ final class _TransactionScope {
           // The turn lasts until the savepoints that callbacks began and did
           // not await have ended; the caller does not wait for those.
           final own = apart;
-          own == null ? end() : unawaited(_endOf(own).whenComplete(end));
+          own == null ? end() : unawaited(_endOf(own.queue).whenComplete(end));
         });
   }
 
@@ -1823,14 +1886,55 @@ final class _TransactionScope {
     queue.ended = true;
   }
 
-  /// Checks that the level is open (failing at once when it has ended),
-  /// waits for open child savepoints, then checks again: the level may
-  /// have ended meanwhile.
-  Future<void> _ready(String sql) async {
+  /// Runs a query, [run], of this level when the savepoints called before it
+  /// have ended. Their callbacks may still run, and may wait for it.
+  ///
+  /// Nothing may come between the end of that wait and [run]: a savepoint
+  /// could open there.
+  Future<R> send<R>(String sql, Future<R> Function() run) async {
     ensureOpen(sql);
-    await _turnOf(_queue);
-    ensureOpen(sql);
+    while (true) {
+      final queue = _queue;
+      final free = queue.untilFree;
+      if (free == null) {
+        break;
+      }
+      queue
+        ..queries += 1
+        ..callbacks?.waitedFor();
+      await _orClosed(free, Completer<void>.sync());
+      queue.queries--;
+      ensureOpen(sql);
+      // Not for a savepoint queued meanwhile: that one may wait for this
+      // query. In a queue that has ended, the next one may be open already.
+      if (!queue.ended) {
+        break;
+      }
+    }
+    traffic.begin();
+    try {
+      return await run();
+    } finally {
+      traffic.end();
+    }
   }
+}
+
+/// The queries of a transaction and its savepoints: how long none has run.
+final class _Traffic {
+  int _running = 0;
+  final Stopwatch _since = Stopwatch()..start();
+
+  void begin() => _running++;
+
+  void end() {
+    _running--;
+    touch();
+  }
+
+  void touch() => _since.reset();
+
+  Duration get idle => _running > 0 ? Duration.zero : _since.elapsed;
 }
 
 /// Savepoints of one level, one after the other: on a connection they form a
@@ -1841,11 +1945,111 @@ final class _SavepointQueue {
   /// For the queue of callbacks: the one their savepoint is in.
   final _SavepointQueue? outer;
 
-  /// Completes when the savepoints queued so far have ended.
+  /// Completes when the savepoints queued so far have ended, their callbacks
+  /// included.
   Future<void> last = Future<void>.value();
+
+  /// Completes when the statement that ends the last savepoint has run.
+  Completer<void>? free;
+
+  /// The savepoint of this queue that is open on the connection.
+  _TransactionScope? open;
+
+  /// The callbacks that run now, of a savepoint in this queue.
+  _CallbackTurn? callbacks;
+
+  /// How many queries wait for a savepoint.
+  int queries = 0;
+
+  /// What a query has to wait for, so that it lands in no savepoint of this
+  /// queue or of the callbacks that run; null when none is open or queued.
+  Future<void>? get untilFree {
+    for (_SavepointQueue? queue = this; queue != null;) {
+      if (queue.free case final free? when !free.isCompleted) {
+        return free.future;
+      }
+      queue = queue.callbacks?.queue;
+    }
+    return null;
+  }
 
   /// Whether nothing may be queued any more.
   bool ended = false;
+}
+
+/// The callbacks of one savepoint, while the next savepoint of the level
+/// waits for them.
+///
+/// They, or a transaction they started, may themselves wait for that
+/// savepoint, or for a query behind it: then none of them would ever end.
+/// Dart does not tell what a future waits for, so a time limit decides
+/// ([DatabaseManager.callbackWaitLimit]), from the moment something waits.
+final class _CallbackTurn {
+  _CallbackTurn(this._level, this._around, this._turn, this._endTurn)
+    : queue = _SavepointQueue(_around) {
+    _around.callbacks = this;
+    if (_savepointWaits) {
+      waitedFor();
+    }
+  }
+
+  final _TransactionScope _level;
+  final _SavepointQueue _around;
+
+  /// The turn of the savepoint, which [_endTurn] completes.
+  final Future<void> _turn;
+  final void Function() _endTurn;
+
+  /// The savepoints of the callbacks.
+  final _SavepointQueue queue;
+  Timer? _limit;
+
+  bool get _savepointWaits => !identical(_around.last, _turn);
+
+  /// Something was queued behind the savepoint.
+  void waitedFor() =>
+      _limit ??= Timer(DatabaseManager.callbackWaitLimit, _check);
+
+  void end() {
+    _limit?.cancel();
+    _limit = null;
+    _around.callbacks = null;
+  }
+
+  void _check() {
+    _limit = null;
+    if (_level.isClosed || (!_savepointWaits && _around.queries == 0)) {
+      return;
+    }
+    final queues = <_SavepointQueue>[];
+    for (_SavepointQueue? next = queue; next != null;) {
+      queues.add(next);
+      next = next.callbacks?.queue;
+    }
+    final open = queues.map((queue) => queue.open).nonNulls.firstOrNull;
+    if (open == null) {
+      // Nothing of the callbacks is on the connection: the next savepoint can
+      // start, and what they still ask of the level waits its turn there.
+      for (final queue in queues) {
+        queue.ended = true;
+      }
+      _endTurn();
+      return;
+    }
+    final limit = DatabaseManager.callbackWaitLimit;
+    final idle = open.traffic.idle;
+    if (idle >= limit) {
+      open.giveUp?.call(
+        StateError(
+          'The transaction was rolled back: a callback of a savepoint started '
+          'it, and it ran no query for ${limit.inSeconds} seconds while other '
+          'work of the transaction around it waited for it to end. Do not '
+          'wait for that work inside it.',
+        ),
+      );
+    }
+    _limit = Timer(idle < limit ? limit - idle : limit, _check);
+  }
 }
 
 final class _ScopedExecutor implements QueryExecutor, UnpreparedExecutor {
@@ -1860,34 +2064,23 @@ final class _ScopedExecutor implements QueryExecutor, UnpreparedExecutor {
   Future<List<Map<String, Object?>>> select(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) async {
-    await _scope._ready(sql);
-    return _scope.connection.select(sql, bindings);
-  }
+  ]) => _scope.send(sql, () => _scope.connection.select(sql, bindings));
 
   @override
   Future<int> execute(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) async {
-    await _scope._ready(sql);
-    return _scope.connection.execute(sql, bindings);
-  }
+  ]) => _scope.send(sql, () => _scope.connection.execute(sql, bindings));
 
   @override
   Future<Object?> insertGetId(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) async {
-    await _scope._ready(sql);
-    return _scope.connection.insertGetId(sql, bindings);
-  }
+  ]) => _scope.send(sql, () => _scope.connection.insertGetId(sql, bindings));
 
   @override
-  Future<void> unprepared(String sql) async {
-    await _scope._ready(sql);
-    return UnpreparedExecutor.run(_scope.connection, sql);
-  }
+  Future<void> unprepared(String sql) =>
+      _scope.send(sql, () => UnpreparedExecutor.run(_scope.connection, sql));
 }
 
 /// Query time of one scope, and which duration handlers already fired.
