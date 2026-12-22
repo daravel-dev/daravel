@@ -315,13 +315,24 @@ final class FeatureManager {
     return created;
   }
 
+  /// Null, the scope of every guest, only where there is no user: without
+  /// an application, a guard or a request. An error of the guard goes on.
+  /// Taken for a guest, a user's `activate` would store the value for all of
+  /// them.
   static Future<Object?> _authenticatedUser() async {
+    final Guard<Authenticatable>? guard;
     try {
-      return await Container.current
-          .tryMake<AuthManager>()
-          ?.user<Authenticatable>();
-    } on Object {
+      guard = Container.current.tryMake<AuthManager>()?.guard();
+    } on StateError {
       return null;
+    }
+    try {
+      return await guard?.user();
+    } on StateError {
+      if (AuthScope.request() == null) {
+        return null;
+      }
+      rethrow;
     }
   }
 }
