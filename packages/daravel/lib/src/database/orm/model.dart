@@ -1376,9 +1376,13 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// gives for [column] is written instead, as in the query builder.
   /// [extra] is written as the model held it before `updating` (after its
   /// casts and mutators). `updated` fires next, with [column] still dirty;
-  /// then [column] is marked saved with the value the model holds then, as
-  /// Laravel's `syncOriginalAttribute`. The rest of [extra] stays dirty,
-  /// as in Laravel. `saving` and `saved` do not fire; [withoutEvents] runs it
+  /// then [column] is marked saved with the value the write left in the
+  /// row: the model's own from before `updated`, as Laravel's
+  /// `syncOriginalAttribute`, unless [column] had an unsaved value before
+  /// the call or an `updating` observer set one. That value was not written
+  /// (the database added [amount] to the row's), so, unlike in Laravel, it
+  /// stays dirty for the next [save]. The rest of [extra] stays dirty, as
+  /// in Laravel. `saving` and `saved` do not fire; [withoutEvents] runs it
   /// without events.
   ///
   /// Beyond Laravel: `updated_at` is set on the model as [save] sets it
@@ -1498,6 +1502,11 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
 
     final written = {column, ...given.keys};
+    // The model's sum is the row's only when both started from one value
+    // and no observer set another.
+    final wasUnsaved = _unsure.contains(column) || _isUnsaved(column);
+    // What the write leaves in [column], once it ran.
+    late final ({Object? value})? rowColumn;
     // Whether this call set the updated_at it writes, and its value: not
     // when timestamps are off, even for a column of that name.
     var stamped = false;
@@ -1520,6 +1529,7 @@ abstract base class Model implements JsonSerializable, Responsable {
       final extraValues = {
         for (final name in given.keys) name: _attributes[name],
       };
+      final sum = _attributes[column];
       if (!await _fire(ModelEvent.updating)) {
         return 0;
       }
@@ -1549,6 +1559,11 @@ abstract base class Model implements JsonSerializable, Responsable {
               if (stamped) definition.updatedAt: stamp,
             }),
           );
+      rowColumn = extraValues.containsKey(column)
+          ? (value: extraValues[column])
+          : wasUnsaved || !identical(_attributes[column], sum)
+          ? _rowIncremented(column, amount)
+          : (value: sum);
     } on Object {
       _attributes = before;
       _attributesShared = false;
@@ -1566,7 +1581,10 @@ abstract base class Model implements JsonSerializable, Responsable {
       if (stamped) {
         _markSaved({definition.updatedAt: stamp});
       }
-      _written = {..._row, column: _attributes[column]};
+      _written = _withColumn(_row, column, rowColumn);
+      if (!wasUnsaved || given.containsKey(column)) {
+        _settle([column]);
+      }
       await _fire(ModelEvent.updated);
     } on Object {
       restoreSaved();
@@ -1575,17 +1593,51 @@ abstract base class Model implements JsonSerializable, Responsable {
       rethrow;
     }
     // [column] as written, by this call or by a quiet increment an
-    // `updated` observer ran: a value the observer set stays dirty, where
-    // Laravel's syncOriginalAttribute takes it for saved. A save the
-    // observer ran has synced it all.
-    _settle([column]);
+    // `updated` observer ran: a value that was unsaved before the call, or
+    // that an observer set, stays dirty, where Laravel's
+    // syncOriginalAttribute takes it for saved. A save the observer ran has
+    // synced it all.
     if (_written case final row?) {
-      _original = {..._original, column: row[column]};
+      _original = _withColumn(
+        _original,
+        column,
+        row.containsKey(column) ? (value: row[column]) : null,
+      );
       if (writtenBefore == null) {
         _written = null;
       }
     }
     return affected;
+  }
+
+  /// [state] with [value] for [column], or without [column] when null.
+  static Map<String, Object?> _withColumn(
+    Map<String, Object?> state,
+    String column,
+    ({Object? value})? value,
+  ) => value == null
+      ? ({...state}..remove(column))
+      : {...state, column: value.value};
+
+  /// What the row holds in [column] once the database added [amount] to
+  /// what the model read there: a `NULL` stays `NULL`. Null when the model
+  /// did not read the column, or read what it cannot add to.
+  ({Object? value})? _rowIncremented(String column, num amount) {
+    if (!_row.containsKey(column)) {
+      return null;
+    }
+    final cast = modelDefinition.casts[column];
+    try {
+      final raw = _row[column];
+      final value = cast == null ? raw : cast.get(raw);
+      if (value == null) {
+        return (value: null);
+      }
+      final sum = _sum(column, value, amount);
+      return (value: cast == null ? sum : cast.set(sum));
+    } on Object {
+      return null;
+    }
   }
 
   /// [column] once [increment] added [amount], or null when the model
@@ -1605,9 +1657,11 @@ abstract base class Model implements JsonSerializable, Responsable {
       return null;
     }
     final value = getAttr<Object?>(column);
-    if (value == null) {
-      return null;
-    }
+    return value == null ? null : _sum(column, value, amount);
+  }
+
+  /// [value] of [column] plus [amount], as [_incremented] describes.
+  Object _sum(String column, Object value, num amount) {
     final String? text = switch (value) {
       num() => null,
       final String raw => _phpTrim(raw),
@@ -1618,7 +1672,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     final cast = modelDefinition.casts[column];
     if (cast is DecimalStringCast && text != null) {
-      return cast.set(_decimalSum(text, amount));
+      return cast.set(_decimalSum(text, amount))!;
     }
     final current = text == null
         ? value as num

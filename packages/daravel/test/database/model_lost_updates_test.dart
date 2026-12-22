@@ -18,6 +18,7 @@ final class Doc extends Model {
     factory: Doc.new,
     guarded: [],
     casts: {
+      'price': Cast.decimalString(2),
       'meta': Cast.json,
       // A custom cast that hands on what it is given.
       'custom': Cast.custom<Object>(
@@ -112,6 +113,8 @@ void modelLostUpdateTests(DatabaseOpener open) {
       t.string('title').nullable();
       t.string('slug').nullable();
       t.integer('hits').defaultTo(0);
+      t.integer('score').nullable();
+      t.decimal('price', precision: 8, scale: 2).nullable();
       t.json('meta').nullable();
       t.json('free').nullable();
       t.json('custom').nullable();
@@ -956,6 +959,122 @@ void modelLostUpdateTests(DatabaseOpener open) {
       expect(rows.map((row) => (row['id'], row['title'], row['hits'])), [
         (77, 'c', 2),
       ]);
+    });
+  });
+
+  group('increment() of a column with an unsaved value', () {
+    test('leaves it dirty, and the next save writes it', () async {
+      final doc = await make({'hits': 1});
+      doc.setAttr('hits', 50);
+      await doc.increment('hits');
+      expect(await stored(doc, 'hits'), 2);
+      expect(doc['hits'], 51);
+      expect(doc.original['hits'], 2);
+      expect(doc.getDirty(), {'hits': 51});
+      await doc.save();
+      expect(await stored(doc, 'hits'), 51);
+      expect(doc.isDirty(), isFalse);
+    });
+
+    test('and the value read put back is written too', () async {
+      final doc = await make({'hits': 1});
+      doc.setAttr('hits', 50);
+      await doc.decrement('hits', 3);
+      doc.setAttr('hits', 1);
+      expect(doc.isDirty('hits'), isTrue);
+      await doc.save();
+      expect(await stored(doc, 'hits'), 1);
+    });
+
+    test('that an updating observer set', () async {
+      final doc = await make({'hits': 1});
+      DocObserver.on['updating'] = (m) => m.setAttr('hits', 50);
+      await doc.increment('hits');
+      DocObserver.on.clear();
+      expect(await stored(doc, 'hits'), 2);
+      expect(doc.getDirty(), {'hits': 50});
+      await doc.save();
+      expect(await stored(doc, 'hits'), 50);
+    });
+
+    test('that an updating observer set and saved', () async {
+      final doc = await make({'hits': 1});
+      DocObserver.on['updating'] = (m) async {
+        m.setAttr('hits', 50);
+        await m.saveQuietly();
+      };
+      await doc.increment('hits');
+      DocObserver.on.clear();
+      expect(await stored(doc, 'hits'), 51);
+      expect(doc.original['hits'], 51);
+      expect(doc.getDirty(), {'hits': 50});
+    });
+
+    test('that is NULL in the row, which stays NULL', () async {
+      final doc = await make({'title': 'a'});
+      doc.setAttr('score', 5);
+      await doc.increment('score');
+      expect(await stored(doc, 'score'), isNull);
+      expect(doc.getDirty(), {'score': 6});
+      await doc.save();
+      expect(await stored(doc, 'score'), 6);
+    });
+
+    test('of decimals held as text', () async {
+      final doc = await make({'price': '1.50'});
+      doc.setAttr('price', '9.99');
+      await doc.increment('price', 0.25);
+      expect(doc.original['price'], '1.75');
+      expect(doc.getDirty(), {'price': '10.24'});
+      doc.setAttr('price', '1.75');
+      expect(doc.isDirty('price'), isFalse);
+      expect('${await stored(doc, 'price')}', '1.75');
+    });
+
+    test('twice in a row', () async {
+      final doc = await make({'hits': 1});
+      doc.setAttr('hits', 50);
+      await doc.increment('hits');
+      await doc.increment('hits');
+      expect(await stored(doc, 'hits'), 3);
+      expect(doc.original['hits'], 3);
+      expect(doc.getDirty(), {'hits': 52});
+    });
+
+    test('that extra also gives: extra is what was written', () async {
+      final doc = await make({'hits': 1});
+      doc.setAttr('hits', 50);
+      await doc.increment('hits', 1, {'hits': 9});
+      expect(await stored(doc, 'hits'), 9);
+      expect(doc['hits'], 9);
+      expect(doc.isDirty(), isFalse);
+      DocObserver.on['updating'] = (m) => m.setAttr('hits', 70);
+      await doc.increment('hits', 1, {'hits': 10});
+      DocObserver.on.clear();
+      expect(await stored(doc, 'hits'), 10);
+      expect(doc.getDirty(), {'hits': 70});
+    });
+
+    test('when the model did not read the column', () async {
+      await make({'hits': 1});
+      final doc = (await Doc.definition.query(db: db).select([
+        'id',
+        'title',
+      ]).first())!;
+      doc.setAttr('hits', 50);
+      await doc.increment('hits');
+      expect(await stored(doc, 'hits'), 2);
+      expect(doc.isDirty('hits'), isTrue);
+      await doc.save();
+      expect(await stored(doc, 'hits'), 51);
+    });
+
+    test('a clean column is saved, as before', () async {
+      final doc = await make({'hits': 1});
+      doc.setAttr('title', 'b');
+      await doc.increment('hits');
+      expect(doc.original['hits'], 2);
+      expect(doc.getDirty(), {'title': 'b'});
     });
   });
 

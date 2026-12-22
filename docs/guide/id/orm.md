@@ -826,7 +826,7 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   menjalankan guard. Laravel tidak punya padanannya.
 
 ## Perbedaan dari Laravel
-<!-- sha256:d154cba25731 -->
+<!-- sha256:26c33ba7673f -->
 
 Status model mengikuti Eloquent, dicek terhadap Laravel 12 oleh test
 konformansi. Perbedaan berikut disengaja:
@@ -854,6 +854,11 @@ konformansi. Perbedaan berikut disengaja:
   - save di dalam observer itu membandingkan dengan isi baris, sehingga
     nilai yang dikembalikan ke nilai sebelum save tetap ditulis, dan save
     itu menemukan baris yang key-nya baru diubah;
+  - nilai yang di-set pada kolom dan belum disimpan ketika `increment()`
+    menaikkannya, atau yang di-set observer `updating` dari increment itu,
+    tetap dirty: database menambah isi barisnya (`hits` 1 di baris dan 50 di
+    model menjadi 2 dan 51), dan `save()` berikutnya menulis nilai model.
+    Laravel menandai kolomnya tersimpan;
   - setelah save yang observer-nya melempar error, save berikutnya menulis
     kolom yang sama lagi, juga nilai yang dikembalikan ke nilai sebelumnya.
     Bila save itu mengubah key, `save()`, `increment()`, `delete()`,

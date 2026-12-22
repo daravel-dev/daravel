@@ -1,3 +1,8 @@
 ### Fixed
 
 - Models: after a `save()` that changed the key and whose `updated` or `saved` observer threw, the next `save()`, `increment()`, `delete()`, `forceDelete()`, `refresh()` or `fresh()` finds the row. It asks the database, with one more query, which key the row has: the new one, or the one from before when a transaction rolled the write back. They went by the key from before, as Laravel does, so the save changed no row and the model took its values as saved. When neither key has a row, `save()`, `increment()` and a soft delete throw a `ModelNotFoundException`; when both have one, all of them throw a `StateError` rather than write to a row that may be another's (#1042).
+- Models: `increment()` or `decrement()` of a column that holds an unsaved value, or that an `updating` observer sets, leaves it dirty, and `original` holds what the row does; the next `save()` writes the model's value. The database adds to the row's value, not to the model's, so the two differ, and the model took its own for saved, as Laravel does: the row held 2, the model 51, and no save wrote it. Save such a model first, or `refresh()` it after, when the unsaved value is not wanted (#1042).
+
+### Upgrade notes
+
+- Breaking: a value set on a column before `increment()` or `decrement()` of it, and not saved, is now written by the next `save()`, which overwrites the counter in the row: `post.setAttr('views', 50); await post.increment('views'); await post.save();` writes 51, where the row kept its own count plus one. Drop the assignment, or call `refresh()` before the `save()`, when only the increment is meant.

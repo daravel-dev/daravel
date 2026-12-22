@@ -797,6 +797,11 @@ conformance test. These differences are deliberate:
   - a save inside such an observer compares with what the row holds, so a
     value put back to the one before the save is written, and it finds the
     row of a save that changed the key;
+  - a value set for a column and not saved when `increment()` raises it, or
+    set by an `updating` observer of the increment, stays dirty: the
+    database added to what the row held (`hits` 1 in the row and 50 on the
+    model become 2 and 51), and the next `save()` writes the model's.
+    Laravel marks the column saved;
   - after a save whose observer threw, the next one writes the same columns
     again, also a value put back to the one before. When that save changed
     the key, the next `save()`, `increment()`, `delete()`, `refresh()` or
