@@ -52,7 +52,15 @@ const Map<String, Set<String>> allowedDependencies = {
   },
   // Password hashing runs on a bounded compute pool (#163).
   'auth': {'foundation', 'http', 'database', 'concurrency'},
-  'server': {'foundation', 'http', 'cache', 'logging', 'observability'},
+  // The supervisor ends a killed worker's database sessions (#207).
+  'server': {
+    'foundation',
+    'http',
+    'cache',
+    'logging',
+    'observability',
+    'database',
+  },
   'cache': {'foundation', 'database', 'server'},
   'events': {'foundation', 'queue'},
   'queue': {
@@ -492,8 +500,15 @@ const Map<String, (int, String)> _knownLongLived = {
     'the coordinator and its lag probe (_probeLag), created at boot; the '
         "channels' timeout sweep runs detached",
   ),
-  'server/process_supervisor.dart': (5, 'the process supervisor'),
-  'server/supervisor.dart': (7, 'the isolate supervisor'),
+  'server/process_supervisor.dart': (
+    6,
+    'the process supervisor: children output, SIGINT, SIGTERM, SIGHUP '
+        '(a swap), the parent watch',
+  ),
+  'server/supervisor.dart': (
+    8,
+    'the isolate supervisor; a worker\'s session reports until it drains',
+  ),
   'support/facades.dart': (1, 'DB.listen, a call'),
   'validation/dns.dart': (
     1,
@@ -517,6 +532,8 @@ const Map<String, String> _knownFutureFields = {
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
   'database/database_manager.dart:_children': 'a chain that never fails',
   'database/orm/model.dart:future': 'per object, one owner',
+  'database/orphaned_session_ender.dart:_running':
+      'endings under way: each tracked future catches its error, never fails',
   'database/sqlite_driver.dart:_transactionQueue': 'a chain that never fails',
   'database/sqlite_driver.dart:_activeDone': 'completed with no error',
   'foundation/application.dart:_booting': 'boot, in one zone',
@@ -576,7 +593,15 @@ const Map<String, String> _knownFutureFields = {
       '_unregister catches every error: never fails',
   'server/coordinator.dart:completer': 'per call, completed by its reply',
   'server/process_supervisor.dart:_done': 'completed with no error',
+  'server/process_supervisor.dart:_incomingFailed':
+      'completed with a reason, never an error; one swap at a time',
   'server/supervisor.dart:_done': 'completed with no error',
+  'server/supervisor.dart:_cleanups':
+      'session endings: catchError logs every error, never fails',
+  'server/supervisor.dart:_terminations':
+      'settled futures (errors handled), waited for by done',
+  'server/supervisor.dart:_endings':
+      'per connection name, the queue\'s tail: errors are caught, never fails',
   'server/supervisor.dart:_ready': 'per worker spawn, one owner',
   'server/supervisor.dart:exited': 'rolling restart: completed with no error',
   'server/supervisor.dart:replaced':

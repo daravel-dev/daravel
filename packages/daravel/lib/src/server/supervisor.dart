@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
 
 import '../cache/stores.dart';
+import '../database/database_manager.dart';
+import '../database/query_executor.dart' show SessionReassignedException;
 import '../foundation/application.dart';
 import '../foundation/serve_guard.dart';
 import '../http/rate_limiter.dart';
@@ -100,6 +103,37 @@ final class WorkerReady {
   final SendPort control;
 }
 
+/// Sent by a worker when the server sessions of its database connections
+/// change ([DatabaseManager.openSessions]): the supervisor ends them if
+/// it kills the worker or the worker dies, since a dead isolate's sockets
+/// stay open, and its sessions keep their transactions and locks, for as
+/// long as the process lives (#207).
+final class WorkerSessions {
+  /// Worker [index], spawned as [generation], holds [sessions] and the
+  /// SQLite files of the connections [sqliteFiles].
+  const WorkerSessions(
+    this.index,
+    this.generation,
+    this.sessions, {
+    this.sqliteFiles = const [],
+  });
+
+  /// The worker's index.
+  final int index;
+
+  /// Which spawn of worker [index] reports: a late report of an isolate
+  /// already replaced is dropped.
+  final int generation;
+
+  /// Session ids by connection name.
+  final Map<String, List<String>> sessions;
+
+  /// The connections open on a SQLite file
+  /// ([DatabaseManager.openSqliteFiles]): nothing ends them, so a kill
+  /// leaves their lock until the process exits, with a warning.
+  final List<String> sqliteFiles;
+}
+
 /// Sent by a worker that failed to boot or bind, or whose serving or
 /// drain failed after it was ready.
 final class WorkerFailed {
@@ -171,10 +205,20 @@ final class _Worker {
   SendPort? control;
   int? port;
   bool drained = false;
-  bool restarting = false;
 
-  /// Counts its spawns ([WorkerFailed.generation]).
+  /// Whether the supervisor killed it: its server may have drained, but
+  /// what it still held (a request in a transaction) stays open.
+  bool killed = false;
+
+  /// Counts its spawns, from 1: each message a spawn sends carries its
+  /// count ([WorkerFailed.generation], [WorkerSessions.generation]), so
+  /// one of an earlier isolate, come in after the respawn, is told apart.
+  /// Incremented once per spawn, in [Supervisor._spawn].
   int generation = 0;
+
+  /// Its last report of the sessions and SQLite files it holds.
+  WorkerSessions? report;
+  bool restarting = false;
 
   /// Completes when the isolate exits ([Supervisor.rollingRestart]).
   Completer<void>? exited;
@@ -200,11 +244,55 @@ final class Supervisor {
     this.environment = const <String, String>{},
     this.ownsCoordinator = true,
     this.onStopping,
+    this.terminateSession,
   }) : logger = logger ?? Logger(),
        coordinator = coordinator ?? createStandardCoordinator();
 
   /// Builds each worker's application.
   final ApplicationFactory factory;
+
+  /// Ends the server session [id] of the database connection named
+  /// [connection] from another connection (`pg_terminate_backend`,
+  /// `KILL CONNECTION`: [DatabaseManager.terminateSession]); true when it
+  /// was ended.
+  ///
+  /// A killed worker isolate's sockets stay open for as long as the
+  /// process lives, and so do its database sessions, with their
+  /// transactions and row locks (#207). Workers report their sessions
+  /// ([WorkerSessions], about once a second), and the supervisor ends
+  /// those of a worker it kills (its ready timeout, a rolling restart or a
+  /// stop that timed out) or that died without draining. Without it they
+  /// are left, with a warning. `serveWith` sets it from the application's
+  /// database configuration. A connection opened less than a report
+  /// interval before the kill is not known, nor is a SQLite file's lock,
+  /// which only a process restart releases.
+  ///
+  /// The sessions of one connection name are ended one after another,
+  /// also across workers killed at once: one that is not ended within 5
+  /// seconds leaves the others, and one that now serves another client
+  /// ([SessionReassignedException]: a pooler in between) leaves them with
+  /// a warning, and no session of that connection is ended for the rest of
+  /// this supervisor's life. The driver ends an id only while it still
+  /// names the session reported. [done] completes once they are over.
+  /// `serveWith` gives none with `DB_TERMINATE_ORPHANED_SESSIONS=false`.
+  final Future<bool> Function(
+    String connection,
+    String id,
+    bool Function() proceed,
+  )?
+  terminateSession;
+
+  /// How often a worker reports its sessions when they change.
+  static const Duration sessionReportInterval = Duration(seconds: 1);
+
+  /// How long ending one session may take.
+  static const Duration _terminateTimeout = Duration(seconds: 5);
+
+  /// How long more an ending that did not answer in [_terminateTimeout]
+  /// holds the endings queued on its connection name: past it, nothing more
+  /// is ended on that name ([_reassigned]), since what the ending will do is
+  /// not known.
+  static const Duration _settleCap = Duration(seconds: 10);
 
   /// The serve options.
   final ServeOptions options;
@@ -245,7 +333,22 @@ final class Supervisor {
   bool _stopping = false;
   int _exitCode = 0;
 
-  /// Completes when every worker has stopped.
+  /// The session endings still running ([_endSessions]): [done] waits for
+  /// them, so that what ends them (serveWith's database manager) is not
+  /// closed under them, nor opened again after its close.
+  final Set<Future<void>> _cleanups = <Future<void>>{};
+  bool _finished = false;
+
+  /// The [terminateSession] calls under way, also those the supervisor
+  /// stopped waiting for.
+  final Set<Future<void>> _terminations = <Future<void>>{};
+
+  /// Set before [done] completes: a [terminateSession] still under way
+  /// ends nothing from then on (its `proceed` answers false).
+  bool _stopped = false;
+
+  /// Completes when every worker has stopped, and the database sessions of
+  /// those that were killed or died have been ended.
   Future<void> get done => _done.future;
 
   /// Exit code to use after [done] (1 on crash loop).
@@ -318,6 +421,8 @@ final class Supervisor {
     _ready[worker.index] = ready;
     worker.drained = false;
     worker.restarting = false;
+    worker.report = null;
+    worker.killed = false;
     final generation = ++worker.generation;
     final exitPort = ReceivePort();
     final errorPort = ReceivePort();
@@ -401,6 +506,9 @@ final class Supervisor {
       worker.errorPort = null;
       worker.isolate = null;
       isolate.kill(priority: Isolate.immediate);
+      // Its exit is not reported (the ports are closed): what it opened
+      // while it booted is ended here.
+      _endSessionsLater(worker, 'killed before it was ready');
       if (_stopping) {
         // Its exit is not reported: the stop must not wait for it.
         _checkAllStopped();
@@ -474,6 +582,11 @@ final class Supervisor {
         failed?.replaced = null;
       case WorkerDrained():
         workerAt(message.index)?.drained = true;
+      case WorkerSessions():
+        final worker = workerAt(message.index);
+        if (worker != null && worker.generation == message.generation) {
+          worker.report = message;
+        }
       case WorkerRestarting():
         workerAt(message.index)?.restarting = true;
     }
@@ -482,6 +595,15 @@ final class Supervisor {
   void _onWorkerExit(_Worker worker) {
     worker.exitPort?.close();
     worker.errorPort?.close();
+    if (worker.killed || !worker.drained) {
+      // Killed (a rolling restart whose drain timed out: its server may
+      // have stopped, but a request still held its transaction) or
+      // crashed: its sockets stay open, and its sessions with them.
+      _endSessionsLater(
+        worker,
+        worker.killed ? 'killed after its drain timed out' : 'crashed',
+      );
+    }
     worker.isolate = null;
     worker.control = null;
     worker.port = null;
@@ -650,6 +772,7 @@ final class Supervisor {
             logger.warning(
               'Killing worker ${worker.index} after its drain timed out.',
             );
+            worker.killed = true;
             isolate.kill(priority: Isolate.immediate);
             return exited.future;
           },
@@ -745,11 +868,199 @@ final class Supervisor {
             logger.warning('Killing worker ${worker.index} after timeout.');
             worker.isolate?.kill(priority: Isolate.immediate);
             worker.isolate = null;
+            // An application that goes on after stop() (a test, a host
+            // embedding the server) would otherwise keep its sessions.
+            _endSessionsLater(worker, 'killed at the stop');
           }
         }
         _finish();
       },
     );
+    await done;
+  }
+
+  /// [_endSessions], tracked until it ends ([_cleanups]).
+  void _endSessionsLater(_Worker worker, String why) {
+    final ending = _endSessions(worker, why).catchError(
+      (Object error, StackTrace stackTrace) => logger.error(
+        'Ending the sessions of worker ${worker.index} failed',
+        error: error,
+        stackTrace: stackTrace,
+      ),
+    );
+    _cleanups.add(ending);
+    unawaited(ending.whenComplete(() => _cleanups.remove(ending)));
+  }
+
+  /// Ends the sessions [worker] last reported ([terminateSession]), once:
+  /// it is dead or killed ([why]), and its sockets stay open.
+  Future<void> _endSessions(_Worker worker, String why) async {
+    final report = worker.report;
+    worker.report = null;
+    if (report == null) {
+      return;
+    }
+    final WorkerSessions(:sessions, :sqliteFiles) = report;
+    if (sqliteFiles.isNotEmpty) {
+      logger.warning(
+        'Worker ${worker.index} $why with the SQLite file of connection '
+        '${sqliteFiles.join(', ')} open: its lock is released only by a '
+        'restart of the process.',
+      );
+    }
+    if (sessions.isEmpty) {
+      return;
+    }
+    final terminate = terminateSession;
+    final count = sessions.values.fold<int>(0, (n, ids) => n + ids.length);
+    if (terminate == null) {
+      logger.warning(
+        'Worker ${worker.index} $why with $count database session(s) open; '
+        'nothing ends them (no terminateSession; serveWith gives none with '
+        'DB_TERMINATE_ORPHANED_SESSIONS=false), so their transactions and '
+        'locks stay until the process exits.',
+      );
+      return;
+    }
+    // One session at a time per connection name, across workers (two
+    // killed at once queue on the name), so that ending them takes one
+    // connection of each database, and the databases at once. A session
+    // that is not ended in time leaves the others of its connection: the
+    // server does not answer.
+    var requested = 0;
+    var skipped = 0;
+    await Future.wait<void>([
+      for (final MapEntry(key: connection, value: ids) in sessions.entries)
+        _onConnection(connection, () async {
+          for (final (i, id) in ids.indexed) {
+            if (_reassigned.contains(connection)) {
+              // A pooler is in between: nothing more is ended on it.
+              skipped += ids.length - i;
+              return;
+            }
+            // Settled whenever the ending answers, late or not: a
+            // reassignment told after the wait below is recorded too.
+            late final Future<void> settled;
+            try {
+              // Asked by the driver right before it ends the session: an
+              // ending that outlives the wait below ends nothing once this
+              // supervisor has stopped ([_completeDone]) or its connection
+              // name was given up ([_markReassigned]). A terminator that
+              // throws before it returns its future fails that future, so
+              // every failure takes the path below.
+              final ending = Future<bool>.sync(
+                () => terminate(
+                  connection,
+                  id,
+                  () => !_stopped && !_reassigned.contains(connection),
+                ),
+              );
+              settled = ending.then<void>(
+                (_) {},
+                onError: (Object error) {
+                  if (error is SessionReassignedException) {
+                    _markReassigned(
+                      connection,
+                      'Worker ${worker.index}: session $id of connection '
+                      '$connection now serves another client '
+                      '(${error.message}): a pooler such as PgBouncer in '
+                      'transaction mode seems to be in between, so no '
+                      'session of connection $connection is ended from now '
+                      'on. Set DB_TERMINATE_ORPHANED_SESSIONS=false behind '
+                      'such a pooler.',
+                    );
+                  }
+                },
+              );
+              _terminations.add(settled);
+              unawaited(
+                settled.whenComplete(() => _terminations.remove(settled)),
+              );
+              if (await ending.timeout(_terminateTimeout)) {
+                requested++;
+              }
+            } on SessionReassignedException {
+              skipped += ids.length - i;
+              return;
+            } on TimeoutException {
+              final left = ids.length - i - 1;
+              logger.error(
+                'Could not end session $id ($connection) of worker '
+                '${worker.index}: no answer within '
+                '${_terminateTimeout.inSeconds}s.',
+              );
+              if (left > 0) {
+                logger.warning(
+                  'Worker ${worker.index}: connection $connection did not '
+                  'answer in time; its other $left session(s) are left.',
+                );
+              }
+              // The next ending of this name waits until this one is
+              // settled: two at once on one database, or one after a
+              // reassignment not yet told, is what the queue prevents.
+              try {
+                await settled.timeout(_settleCap);
+              } on TimeoutException {
+                _markReassigned(
+                  connection,
+                  'Worker ${worker.index}: session $id of connection '
+                  '$connection still had no answer '
+                  '${(_terminateTimeout + _settleCap).inSeconds}s after it '
+                  'was asked to end; what it does is not known, so no '
+                  'session of connection $connection is ended from now on.',
+                );
+              }
+              return;
+            } on Object catch (error) {
+              logger.error(
+                'Could not end session $id ($connection) of worker '
+                '${worker.index}: $error',
+              );
+            }
+          }
+        }),
+    ]);
+    logger.info(
+      'Worker ${worker.index} $why: termination requested for $requested of '
+      'its $count database session(s)'
+      '${skipped == 0 ? '' : ' ($skipped left behind a pooler)'}.',
+    );
+  }
+
+  /// The connection names on which a session changed hands
+  /// ([SessionReassignedException]): a pooler is in between, and no
+  /// session of theirs is ended for the rest of this supervisor's life.
+  /// So is a name whose ending never answered ([_settleCap]).
+  final Set<String> _reassigned = <String>{};
+
+  /// Ends nothing more on [connection], with one warning, [message],
+  /// whenever that is learned (also after the wait for the ending that
+  /// tells it).
+  void _markReassigned(String connection, String message) {
+    if (_reassigned.add(connection)) {
+      logger.warning(message);
+    }
+  }
+
+  /// The last session ending queued on each connection name ([_onConnection]).
+  final Map<String, Future<void>> _endings = <String, Future<void>>{};
+
+  /// Runs [body] after the endings already queued on [connection], from
+  /// any worker: one session of a database is ended at a time.
+  Future<void> _onConnection(String connection, Future<void> Function() body) {
+    final previous = _endings[connection] ?? Future<void>.value();
+    final next = previous.then((_) => body());
+    // The queue goes on after a failure; the failure is the caller's.
+    final queued = next.then<void>((_) {}, onError: (Object _) {});
+    _endings[connection] = queued;
+    unawaited(
+      queued.whenComplete(() {
+        if (identical(_endings[connection], queued)) {
+          _endings.remove(connection);
+        }
+      }),
+    );
+    return next;
   }
 
   void _checkAllStopped() {
@@ -759,12 +1070,35 @@ final class Supervisor {
   }
 
   void _finish() {
-    if (_done.isCompleted) {
+    if (_finished) {
       return;
     }
+    _finished = true;
     _inbox.close();
     if (ownsCoordinator) {
       coordinator.close();
+    }
+    unawaited(_completeDone());
+  }
+
+  /// Completes [done] once no session ending runs ([_cleanups]); one that
+  /// outlived its wait is told to end nothing ([_stopped]) and waited for
+  /// as long again, so none ends a session after [done].
+  Future<void> _completeDone() async {
+    while (_cleanups.isNotEmpty) {
+      await Future.wait(List.of(_cleanups));
+    }
+    _stopped = true;
+    if (_terminations.isNotEmpty) {
+      try {
+        await Future.wait(List.of(_terminations)).timeout(_terminateTimeout);
+      } on TimeoutException {
+        logger.warning(
+          '${_terminations.length} database session ending(s) still had no '
+          'answer when the supervisor stopped; they were told to end '
+          'nothing.',
+        );
+      }
     }
     _done.complete();
   }
@@ -800,8 +1134,10 @@ final class Supervisor {
       worker: 'daravel-worker-${spawn.index}',
     );
     final Application app;
+    _SessionReporter? reporting;
     try {
       app = guard.create(spawn.factory);
+      reporting = _reportSessions(app, spawn);
       final options = spawn.options;
       app
         ..coordinator = channel
@@ -818,6 +1154,7 @@ final class Supervisor {
         });
       await app.boot();
     } catch (error) {
+      reporting?.cancel();
       spawn.supervisor.send(
         WorkerFailed(spawn.index, '$error', generation: spawn.generation),
       );
@@ -844,6 +1181,7 @@ final class Supervisor {
       maxHeaders: spawn.options.maxHeaders,
       accessLog: spawn.options.accessLog,
       drainGrace: spawn.options.drainGrace,
+      drainDelay: spawn.options.drainDelay,
     );
     control.listen((Object? message) {
       if (message == 'drain') {
@@ -869,9 +1207,73 @@ final class Supervisor {
         WorkerFailed(spawn.index, '$error', generation: spawn.generation),
       );
     } finally {
+      reporting.cancel();
       spawn.supervisor.send(WorkerDrained(spawn.index));
       channel.close();
       control.close();
+    }
+  }
+
+  /// Reports [app]'s database sessions to the supervisor when they change,
+  /// from its boot on ([WorkerSessions]); the database manager is read
+  /// once made, never made for this.
+  static _SessionReporter _reportSessions(
+    Application app,
+    _WorkerSpawn spawn,
+  ) => _SessionReporter(app, spawn)..start();
+}
+
+/// A worker's reports of its database sessions ([WorkerSessions]): when
+/// they change, and once more when it stops reporting, so the supervisor
+/// knows what was still open at its drain (a connection closed since the
+/// last tick is not ended, nor a SQLite file closed since named).
+final class _SessionReporter {
+  _SessionReporter(this.app, this.spawn);
+
+  final Application app;
+  final _WorkerSpawn spawn;
+  Timer? _timer;
+  Map<String, List<String>> _lastSessions = const {};
+  List<String> _lastFiles = const [];
+
+  void start() {
+    _timer = Timer.periodic(Supervisor.sessionReportInterval, (_) => report());
+  }
+
+  /// Sends what is open now, when it changed since the last report.
+  void report() {
+    final Map<String, List<String>> sessions;
+    final List<String> sqliteFiles;
+    try {
+      final db = app.container.resolved<DatabaseManager>();
+      sessions = db?.openSessions() ?? const {};
+      sqliteFiles = db?.openSqliteFiles() ?? const [];
+    } on Object {
+      return;
+    }
+    const equality = DeepCollectionEquality();
+    if (equality.equals(sessions, _lastSessions) &&
+        equality.equals(sqliteFiles, _lastFiles)) {
+      return;
+    }
+    _lastSessions = sessions;
+    _lastFiles = sqliteFiles;
+    spawn.supervisor.send(
+      WorkerSessions(
+        spawn.index,
+        spawn.generation,
+        sessions,
+        sqliteFiles: sqliteFiles,
+      ),
+    );
+  }
+
+  /// Reports a last time, and stops.
+  void cancel() {
+    if (_timer case final timer?) {
+      timer.cancel();
+      _timer = null;
+      report();
     }
   }
 }

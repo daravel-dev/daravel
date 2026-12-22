@@ -143,6 +143,7 @@ final class ServeOptions {
     this.maxHeaders = defaultMaxHeaders,
     this.accessLog = true,
     this.drainGrace = const Duration(milliseconds: 250),
+    this.drainDelay = Duration.zero,
   });
 
   /// The body limit a request starts with: [Request.defaultMaxBodyBytes]
@@ -212,6 +213,7 @@ final class ServeOptions {
         'SHUTDOWN_TIMEOUT',
         const Duration(seconds: 30),
       ),
+      drainDelay: env.duration('SHUTDOWN_DRAIN_DELAY', Duration.zero),
       requestTimeout: env.duration(
         'HTTP_REQUEST_TIMEOUT',
         const Duration(seconds: 30),
@@ -408,6 +410,17 @@ final class ServeOptions {
   /// ([GracefulServerSocket]); bounded by [shutdownTimeout]. Zero closes the
   /// idle ones at once, as before.
   final Duration drainGrace;
+
+  /// How long a drain keeps accepting connections, readiness already
+  /// failing, before it closes the port (`SHUTDOWN_DRAIN_DELAY`, none by
+  /// default): a proxy whose health checks have not seen the `503` yet
+  /// still sends requests, and they are answered (`Connection: close`)
+  /// rather than reset in the port's backlog when it closes. Set it to the
+  /// proxy's health-check interval behind a swap (`APP_PROCESSES`) or a
+  /// load balancer that checks `/up/ready`. It comes out of the time the
+  /// requests in flight have within [shutdownTimeout], so it takes at most
+  /// half of it (a longer one is cut, with a warning at the start).
+  final Duration drainDelay;
 
   /// Default handler timeout (routes may override with `RouteEntry.timeout`);
   /// `null` disables it.
@@ -1535,6 +1548,15 @@ final class ServerEngine {
   /// isolate lives long enough to write it. A failure to bind is thrown
   /// here, to the caller.
   Future<void> start() {
+    if (options.drainDelay > _drainDelay) {
+      logger.warning(
+        'SHUTDOWN_DRAIN_DELAY (${options.drainDelay.inMilliseconds} ms) is '
+        'more than half of SHUTDOWN_TIMEOUT '
+        '(${options.shutdownTimeout.inMilliseconds} ms): a stop waits '
+        '${_drainDelay.inMilliseconds} ms, so that the requests in flight '
+        'keep the rest of the timeout.',
+      );
+    }
     // Made outside that zone, where the caller is: a future hands its
     // error to the listeners of its own error zone only.
     final started = Completer<void>();
@@ -1996,6 +2018,14 @@ final class ServerEngine {
     return false;
   }
 
+  /// [ServeOptions.drainDelay], at most half of the shutdown timeout: the
+  /// delay comes out of the time of the requests in flight, which keep
+  /// the other half.
+  Duration get _drainDelay {
+    final half = options.shutdownTimeout ~/ 2;
+    return options.drainDelay < half ? options.drainDelay : half;
+  }
+
   Future<void> _drain(bool force) async {
     // [done] is completed here and nowhere else once a stop has begun (the
     // listener's end no longer does it), so also when a step below throws.
@@ -2022,17 +2052,31 @@ final class ServerEngine {
       }
       final server = _server;
       if (server != null) {
-        // Readiness already fails (markDraining above). Accept no new
+        // Readiness already fails (markDraining above). After drainDelay,
+        // still accepting, accept no new
         // connection; keep the ones accepted just before for drainGrace, so
         // their requests are read and answered (with `Connection: close`)
         // instead of the connection closing on them; then the idle ones go.
         final socket = _socket;
         final drainWatch = Stopwatch()..start();
         if (socket != null && !force) {
+          final delay = _drainDelay;
+          if (delay > Duration.zero && !_forced) {
+            // Still accepting, readiness failing: the proxy's next check
+            // takes this server out before the port closes.
+            final waited = _grace = Completer<void>();
+            final timer = Timer(delay, () {
+              if (identical(_grace, waited)) {
+                _grace = null;
+                waited.complete();
+              }
+            });
+            await waited.future;
+            timer.cancel();
+          }
           await socket.stopAccepting();
-          final grace = options.drainGrace < options.shutdownTimeout
-              ? options.drainGrace
-              : options.shutdownTimeout;
+          final rest = options.shutdownTimeout - drainWatch.elapsed;
+          final grace = options.drainGrace < rest ? options.drainGrace : rest;
           if (grace > Duration.zero && !_forced) {
             final waited = _grace = Completer<void>();
             final timer = Timer(grace, () {

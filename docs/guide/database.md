@@ -368,9 +368,13 @@ MySQL/MariaDB, with libpq's names:
 | `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, certificate and host name checked (`verify-ca` too, with a warning at boot) | TLS, certificate and host name checked |
 | unset | no TLS | no TLS; with a CA, as `verify-full` |
 | `prefer`, `allow` | no TLS, with a warning at boot | as `require` |
-| another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning at boot |
+| another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | in `DB_SSLMODE`, starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning at boot. In `DB_URL`: refused |
 
 The mode is read in any case, with `-` or `_` (`REQUIRE`, `verify_full`).
+Only `DB_SSLMODE` falls back with a warning on MySQL: an `sslmode` in
+`DB_URL` that is not one of `disable`, `disabled`, `allow`, `prefer`,
+`preferred`, `require`, `required`, `verify-ca`, `verify-full`,
+`verifyfull` or `verify-identity` is refused at boot, for every driver.
 
 `require` encrypts the traffic but does not stop an active attacker: anyone
 between the application and the server can present a certificate of their
@@ -402,6 +406,68 @@ DB_SSLROOTCERT=/etc/ssl/db-ca.pem
 A server in Docker or on the same host often uses the certificate MySQL or
 MariaDB generates on first start, which no CA signed: `require` connects to
 it, `verify-full` refuses it before the password is sent.
+
+#### MySQL without TLS: the server's public key
+
+Without TLS, MySQL 8's default `caching_sha2_password` sends the password
+encrypted to the server's RSA public key whenever the account's password
+is not in the server's cache yet: the first login after a restart, after
+`FLUSH PRIVILEGES` or after a password change. By default the driver asks
+the server for that key, as the `mysql` client's
+`--get-server-public-key` does. An active attacker on the network can hand
+over a key of their own and read the password. On a network you do not
+trust, use TLS, or pin the key:
+
+```dotenv
+DB_CONNECTION=mysql
+DB_SSLMODE=disable
+# The server's public_key.pem (in its data directory, or
+# SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key').
+DB_MYSQL_SERVER_PUBLIC_KEY=/etc/mysql/server-public-key.pem
+```
+
+| Setting | `DB_URL` | Meaning |
+| :-- | :-- | :-- |
+| `DB_MYSQL_SERVER_PUBLIC_KEY` | `?server_public_key=` | a PEM file with the server's RSA public key (`BEGIN PUBLIC KEY` or `BEGIN RSA PUBLIC KEY`), as PDO's `MYSQL_ATTR_SERVER_PUBLIC_KEY` and the `mysql` client's `--server-public-key-path`. The key is then never asked of the server |
+| `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` | `?public_key_retrieval=` | `false` never asks the server for its key; `true` allows it. Unset: allowed unless a key is pinned, as before |
+
+Only the first key block of the file is used, without the text around
+it. A file that cannot be read or holds no RSA public key the client can
+encrypt with (an odd modulus of 1024 to 16384 bits, an odd exponent from
+3, strict DER), and a retrieval value that is not a boolean, are reported
+at boot for the default connection (`dartisan doctor` too), and when
+another connection is first used. The key covers `caching_sha2_password`
+only: the driver does not implement `sha256_password`, and refuses a
+switch to it or to `mysql_clear_password`. A pinned key does not stop a
+server, or someone posing as one, from switching the login to
+`mysql_native_password`, which sends a hash of the password that can be
+attacked offline: TLS with `verify-full` is the full protection. Over TLS the password goes through TLS and the
+key is not used. With retrieval off and no key, a login that needs the full
+password fails with `Auth plugin caching_sha2_password requires TLS, a
+pinned serverPublicKey, or allowPublicKeyRetrieval: true`. MariaDB does
+not use `caching_sha2_password`, so both settings change nothing there.
+
+A `DB_URL` that names MySQL makes every `DB_*` connection a MySQL one,
+the default `sqlite` too when `DB_CONNECTION` is not set: each then starts
+from the MySQL connection's settings, the key, the retrieval and
+`MYSQL_ATTR_SSL_CA` included (and a PostgreSQL URL from PostgreSQL's,
+whose CA is `DB_SSLROOTCERT` only). In `DB_URL`, `sslmode`, `sslrootcert`,
+`sslcert`, `sslkey`, `server_public_key` and `public_key_retrieval` are
+taken as written (`00123` and `null` are file names or values, not
+numbers or none), and an empty one is refused rather than read as unset;
+`sslmode` must be a mode (`disable`, `allow`, `prefer`, `require`,
+`verify-ca`, `verify-full`, `verifyfull`, or MySQL's `disabled`,
+`preferred`, `required`, `verify-identity`), so `?sslmode=null` or a typo
+is refused instead of weakening `DB_SSLMODE=verify-full`, where the env
+value would only warn; `sslcert` and `sslkey`, a client certificate, are
+PostgreSQL's: MySQL and MariaDB read none, so there they are ignored; `public_key_retrieval` is read as
+`DB_MYSQL_PUBLIC_KEY_RETRIEVAL` is (`null` or `0x1` is refused).
+`ConnectionConfig.withUrl` called directly refuses a URL that turns a
+PostgreSQL connection into MySQL or back, since its TLS and key settings
+are its own driver's: apply the URL to the connection of the driver it
+names, as `DB_URL` is. A key given to `MySqlDriver(serverPublicKey: ...)` directly
+meets the same rules, its key block alone is kept, and the client itself
+refuses a modulus under 1024 bits.
 
 ### Several databases at once
 
@@ -1649,12 +1715,101 @@ so). Set it above the longest pause your own code makes inside a transaction,
 since the server cuts a legitimate one that idles longer.
 
 A supervisor that kills isolates itself can end their sessions at once
-instead: `DB.manager.openSessions()` lists the server's ids of the open
-connections (backend pids, connection ids), which the worker reports
-beforehand, and a driver implementing `SessionTerminatingDriver` (PostgreSQL,
-MySQL and MariaDB) ends one with `terminateSession(id)`
-(`pg_terminate_backend`, `KILL CONNECTION`) from a connection of its own.
-`daravel_horizon` does both.
+instead: `DB.manager.openSessions()` lists the sessions of the open
+connections, which the worker reports beforehand, and a driver implementing
+`SessionTerminatingDriver` (PostgreSQL, MySQL and MariaDB) ends one with
+`terminateSession(id)` (`pg_terminate_backend`, `KILL CONNECTION`) from a
+connection of its own. `daravel_horizon` does both.
+
+An id is ended only while it still names the session reported, since the
+server gives a number again once its session is gone:
+
+- PostgreSQL: each connection adds a tag to its `application_name`
+  (`daravel #1f2e3d4c5b6a`, after `applicationName`), kept for the life of
+  the connection (a session reset sets it again), and an id holds the
+  backend pid, the backend's start and that name, as read back right after
+  the tag was set: a connection whose backend is read back under another
+  name (a transaction pooler handed the read to another backend) is not
+  listed, and never ended. One statement ends the
+  backend only when all three still match. A backend that started then but
+  carries another name now serves another client, as behind a pooler such
+  as PgBouncer: nothing of that connection is ended, then or later, and the
+  supervisor logs one warning saying so. That statement also reads the name
+  the backend carries now, so no second statement can hold the warning
+  back.
+- MySQL and MariaDB: an id holds the connection id, the server's identity
+  (`@@server_uuid`, MariaDB's `@@server_uid`), the connection's tag and
+  the user as the process list shows it (a user named
+  `service@tenant` is compared whole). Each connection sends its tag as the
+  connection attribute `daravel_tag`. The checks and `KILL CONNECTION` run
+  on one connection, held from the first check to the `KILL`, and the
+  server's identity is read on it right before the `KILL`: a connection of
+  that user holds the id, it carries the tag, and the server is the same.
+  The tag can be checked only where the server shows connection attributes
+  to the account (`performance_schema`, on by default in MySQL, off in
+  MariaDB): elsewhere the id is `-` in place of the tag, and such a
+  session is never killed, since after a restart the same id, user and
+  server can name another client's connection; the driver warns that it
+  left the session because its ownership could not be proven. On MariaDB,
+  turn `performance_schema` on (and let the account read it) for killed
+  workers' sessions to be ended. The `KILL` is sent as text, with no
+  prepare, and `proceed` is asked once more as it is written; each check
+  and the `KILL` waits at most the statement timeout (`DB_QUERY_TIMEOUT`)
+  and 5 seconds more, after which the connection is closed rather than
+  interrupted from another one.
+
+So does the server's supervisor (`APP_ISOLATES` above 1). Each HTTP worker
+reports its sessions about once a second. When the supervisor kills a
+worker (it was not ready within the ready timeout, or its drain in a rolling
+restart or at the stop ran past `SHUTDOWN_TIMEOUT`) or a worker crashes, the
+main isolate asks the server to end those sessions from a connection of its
+own, opened then from the application's configuration: one connection per
+database, the sessions ended one after another, also across workers killed
+at once, so plan one connection more than the workers use. A connection
+that does not answer within 5 seconds leaves the other sessions of its
+database, and the next ending of that connection waits up to 10 seconds
+more for it: an answer then, a reassignment included, is still taken
+into account; past that nothing more is ended on that connection, with a
+warning. The supervisor's `done` (and its stop) completes once they are
+over; an ending still running then is told to end nothing, and waited for
+5 seconds more. A MySQL or MariaDB ending asks for that right as its
+`KILL` is written; a PostgreSQL one is asked before its statement goes to
+the client, which may send it a moment later, after `done`. That statement checks the
+killed worker's own backend as it reads it (its pid, its start and its
+tag must all match), so a backend started since is not ended; only a pid
+reused in the instant between that read and the signal, a race
+PostgreSQL itself leaves open, could be.
+When serving ends, nothing more is ended, and the connections are
+closed once the endings under way are done (10 seconds at most). A worker
+reports once more when it stops, after its connections closed, so what
+closed at its drain is not ended; a PostgreSQL `LISTEN` connection is
+reported until its subscription is cancelled. A connection opened less than
+a report before the kill is not known, and a SQLite file's lock is released
+only by a restart of the process (the supervisor logs a warning naming the
+connection), so `DB_IDLE_TRANSACTION_TIMEOUT` stays useful as a safety
+net. A `Supervisor` you build yourself does this when
+given `terminateSession`; pass its `proceed` on, so that an ending still
+running when the supervisor stops ends nothing:
+
+```dart
+Supervisor(
+  factory,
+  options,
+  terminateSession: (connection, id, proceed) =>
+      db.terminateSession(connection, id, proceed: proceed),
+);
+```
+
+Without it, it logs a warning.
+
+`DB_TERMINATE_ORPHANED_SESSIONS=false` turns this off (`true` by default).
+Set it when a pooler stands between the application and the database and
+may hand a server session to another client between two statements:
+ProxySQL, MaxScale, or PgBouncer in transaction or statement mode. A
+session id names a server session, not the application's client, so behind
+such a pooler a killed worker's id can name a session that serves another
+client by then. PgBouncer in session mode keeps a server session for one
+client and is safe.
 
 ## Listening to queries
 

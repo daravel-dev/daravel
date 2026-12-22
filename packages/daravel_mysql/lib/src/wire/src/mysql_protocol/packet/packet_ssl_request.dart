@@ -59,9 +59,11 @@ class MySQLPacketSSLRequest extends MySQLPacketPayload {
   factory MySQLPacketSSLRequest.createDefault({
     required MySQLPacketInitialHandshake initialHandshakePayload,
     required bool connectWithDB,
+    bool connectAttributes = false,
   }) {
     return MySQLPacketSSLRequest._(
-      capabilityFlags: _supportedCapabitilies,
+      capabilityFlags: _supportedCapabitilies |
+          (connectAttributes ? mysqlCapFlagClientConnectAttrs : 0),
       maxPacketSize: 50 * 1024 * 1024, // Exemplo: 50MB
       characterSet: initialHandshakePayload.charset,
       connectWithDB: connectWithDB,

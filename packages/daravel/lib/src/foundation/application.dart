@@ -22,6 +22,7 @@ import '../cache/stores.dart';
 import '../database/database_config.dart';
 import '../concurrency/concurrency.dart';
 import '../database/database_manager.dart';
+import '../database/orphaned_session_ender.dart';
 import '../database/query_executor.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
@@ -2149,17 +2150,31 @@ final class Application {
 
   /// Readiness: runs the health checks (database, cache and any added via
   /// [ApplicationBuilder.withHealthChecks]).
+  ///
+  /// A child of `APP_PROCESSES` asked with its generation's token
+  /// (`x-daravel-process-token`, by the supervisor) answers with it, so
+  /// that a swap does not take another server on its port for it.
   Future<Object?> _ready(Request request) async {
+    final token = Platform.environment['DARAVEL_PROCESS_TOKEN'];
+    final headers = <String, String>{
+      if (token != null &&
+          token.isNotEmpty &&
+          request.header('x-daravel-process-token') == token)
+        'x-daravel-process-token': token,
+    };
     if (_draining) {
-      return Response.json(const <String, Object?>{
-        'status': 'draining',
-      }, status: 503);
+      return Response.json(
+        const <String, Object?>{'status': 'draining'},
+        status: 503,
+        headers: headers,
+      );
     }
     final result = await _readiness();
     final debug = config.section<AppConfig>().debug;
     return Response.json(
       debug ? result.body : _publicReadiness(result.body),
       status: result.healthy ? 200 : 503,
+      headers: headers,
     );
   }
 
@@ -2744,13 +2759,26 @@ final class Application {
         probe.logger.warning(kept.advice);
       }
       final logger = probe.logger;
+      final health = probe.healthPath;
       await probe.shutdown();
+      // A swap (SIGHUP) starts what is at the path this process was
+      // started from now: a symlink moved to a new release starts that
+      // release. Found on the PATH instead, the same executable again.
+      final nextExecutable = ProcessSupervisor.launcherPath(
+        launchedAs: Platform.executable,
+        resolved: Platform.resolvedExecutable,
+        logger: logger,
+      );
       return await ProcessSupervisor(
         executable: Platform.resolvedExecutable,
         arguments: selfArguments(childArguments),
         options: options,
         processes: processCount,
         logger: logger,
+        readinessPath: health == null
+            ? null
+            : '${health == '/' ? '' : health}/ready',
+        nextExecutable: () => nextExecutable,
         environment: <String, String>{
           ...children,
           // Read by the child over its withEnv, which wins over the
@@ -2879,6 +2907,20 @@ final class Application {
                   ),
             );
     Supervisor? supervisor;
+    // Ends the database sessions of a worker the supervisor kills (#207):
+    // a manager of this isolate's own, opened when first needed. Off with
+    // DB_TERMINATE_ORPHANED_SESSIONS=false (a pooler in between).
+    final sessionEnder =
+        probe.config.hasSection<DatabaseConfig>() &&
+            probe.env.boolean('DB_TERMINATE_ORPHANED_SESSIONS', true)
+        ? OrphanedSessionEnder(
+            () => DatabaseManager(
+              probe.config.section<DatabaseConfig>(),
+              logger: probe.logger,
+              drivers: probe._builder._databaseDrivers,
+            ),
+          )
+        : null;
     Future<void> Function()? stopWatchingParent;
     // The probe is shut down once, whichever way serving ends; serve()
     // closes it itself.
@@ -2969,6 +3011,7 @@ final class Application {
         // closed below.
         ownsCoordinator: false,
         onStopping: embedded == null ? null : () => unawaited(stopEmbedded()),
+        terminateSession: sessionEnder?.terminate,
       );
       if (hooks.isEmpty) {
         return await started.run();
@@ -3056,6 +3099,16 @@ final class Application {
       } on Object catch (error, stackTrace) {
         probe.logger.error(
           'Stopping the supervisor failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      try {
+        await sessionEnder?.close();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Closing the connections that end killed workers\' sessions '
+          'failed',
           error: error,
           stackTrace: stackTrace,
         );

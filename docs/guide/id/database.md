@@ -381,7 +381,7 @@ Seperti di Laravel, `DB_URL` berlaku untuk setiap koneksi bawaan, dan
 `DB_CONNECTION` memilih mana yang dipakai.
 
 ### TLS ke server database
-<!-- sha256:8a8186c914b5 -->
+<!-- sha256:ddbf6a09a55b -->
 
 `DB_SSLMODE` (atau `?sslmode=` di `DB_URL`) mengatur TLS untuk PostgreSQL
 dan MySQL/MariaDB, dengan nama-nama libpq:
@@ -393,9 +393,14 @@ dan MySQL/MariaDB, dengan nama-nama libpq:
 | `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, sertifikat dan nama host diperiksa (`verify-ca` juga, dengan peringatan saat boot) | TLS, sertifikat dan nama host diperiksa |
 | tidak diisi | tanpa TLS | tanpa TLS; dengan CA, seperti `verify-full` |
 | `prefer`, `allow` | tanpa TLS, dengan peringatan saat boot | seperti `require` |
-| nilai lain | ditolak, dengan menyebut keenam mode (`required` dulu berarti tanpa TLS): saat boot untuk koneksi default, saat pertama dipakai untuk koneksi lain | berawalan `verify`: seperti `verify-full`; selain itu seperti `require`; keduanya dengan peringatan saat boot |
+| nilai lain | ditolak, dengan menyebut keenam mode (`required` dulu berarti tanpa TLS): saat boot untuk koneksi default, saat pertama dipakai untuk koneksi lain | di `DB_SSLMODE`, berawalan `verify`: seperti `verify-full`; selain itu seperti `require`; keduanya dengan peringatan saat boot. Di `DB_URL`: ditolak |
 
 Mode dibaca tanpa membedakan huruf besar/kecil, dengan `-` atau `_` (`REQUIRE`, `verify_full`).
+Hanya `DB_SSLMODE` yang jatuh ke nilai lain dengan peringatan di MySQL:
+`sslmode` di `DB_URL` yang bukan salah satu dari `disable`, `disabled`,
+`allow`, `prefer`, `preferred`, `require`, `required`, `verify-ca`,
+`verify-full`, `verifyfull`, atau `verify-identity` ditolak saat boot,
+untuk setiap driver.
 
 `require` mengenkripsi lalu lintas tetapi tidak menghentikan penyerang
 aktif: siapa pun di antara aplikasi dan server bisa menyodorkan
@@ -431,6 +436,74 @@ Server di Docker atau di host yang sama sering memakai sertifikat yang
 dibangkitkan MySQL atau MariaDB saat pertama kali jalan, yang tidak
 ditandatangani CA mana pun: `require` tersambung ke server itu,
 `verify-full` menolaknya sebelum password dikirim.
+
+#### MySQL tanpa TLS: public key server
+<!-- sha256:49d012a49902 -->
+
+Tanpa TLS, `caching_sha2_password` (bawaan MySQL 8) mengirim password yang
+dienkripsi dengan RSA public key server setiap kali password akun belum
+ada di cache server: login pertama setelah restart, setelah
+`FLUSH PRIVILEGES`, atau setelah password diganti. Secara bawaan driver
+meminta key itu dari server, seperti `--get-server-public-key` pada client
+`mysql`. Penyerang aktif di jaringan bisa menyerahkan key miliknya sendiri
+dan membaca password. Di jaringan yang tidak Anda percayai, pakai TLS,
+atau pin key-nya:
+
+```dotenv
+DB_CONNECTION=mysql
+DB_SSLMODE=disable
+# public_key.pem milik server (di data directory-nya, atau
+# SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key').
+DB_MYSQL_SERVER_PUBLIC_KEY=/etc/mysql/server-public-key.pem
+```
+
+| Setelan | `DB_URL` | Arti |
+| :-- | :-- | :-- |
+| `DB_MYSQL_SERVER_PUBLIC_KEY` | `?server_public_key=` | file PEM berisi RSA public key server (`BEGIN PUBLIC KEY` atau `BEGIN RSA PUBLIC KEY`), seperti `MYSQL_ATTR_SERVER_PUBLIC_KEY` di PDO dan `--server-public-key-path` di client `mysql`. Key tidak pernah lagi diminta dari server |
+| `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` | `?public_key_retrieval=` | `false` tidak pernah meminta key dari server; `true` mengizinkannya. Tidak diisi: diizinkan kecuali ada key yang di-pin, seperti sebelumnya |
+
+Hanya blok key pertama di file yang dipakai, tanpa teks di sekitarnya.
+File yang tidak bisa dibaca atau tidak berisi RSA public key yang bisa
+dipakai client untuk mengenkripsi (modulus ganjil 1024 sampai 16384 bit,
+exponent ganjil mulai 3, DER yang ketat), dan nilai retrieval yang bukan
+boolean, dilaporkan saat boot untuk koneksi default (juga oleh `dartisan
+doctor`), dan saat koneksi lain pertama kali dipakai. Key ini hanya
+berlaku untuk `caching_sha2_password`: driver tidak mengimplementasikan
+`sha256_password`, dan menolak peralihan ke plugin itu atau ke
+`mysql_clear_password`. Key yang dipin tidak mencegah server, atau pihak
+yang menyamar sebagai server, mengalihkan login ke
+`mysql_native_password`, yang mengirim hash password yang bisa diserang
+secara offline: TLS dengan `verify-full` adalah perlindungan penuh. Lewat TLS, password dikirim lewat
+TLS dan key tidak dipakai. Dengan retrieval dimatikan dan tanpa key, login
+yang memerlukan password lengkap gagal dengan `Auth plugin
+caching_sha2_password requires TLS, a pinned serverPublicKey, or
+allowPublicKeyRetrieval: true`. MariaDB tidak memakai
+`caching_sha2_password`, jadi kedua setelan itu tidak mengubah apa pun di
+sana.
+
+`DB_URL` yang menyebut MySQL menjadikan setiap koneksi `DB_*` koneksi
+MySQL, termasuk `sqlite` default bila `DB_CONNECTION` tidak diisi: masing-
+masing lalu berangkat dari setelan koneksi MySQL, termasuk key, retrieval,
+dan `MYSQL_ATTR_SSL_CA` (dan URL PostgreSQL dari setelan PostgreSQL, yang
+CA-nya hanya `DB_SSLROOTCERT`). Di `DB_URL`, `sslmode`, `sslrootcert`,
+`sslcert`, `sslkey`, `server_public_key`, dan `public_key_retrieval`
+diambil apa adanya (`00123` dan `null` adalah nama file atau nilai, bukan
+angka atau kosong), dan yang kosong ditolak alih-alih dibaca sebagai
+tidak diisi; `sslmode` harus berupa mode (`disable`, `allow`, `prefer`,
+`require`, `verify-ca`, `verify-full`, `verifyfull`, atau `disabled`,
+`preferred`, `required`, `verify-identity` milik MySQL), sehingga
+`?sslmode=null` atau salah ketik ditolak alih-alih melemahkan
+`DB_SSLMODE=verify-full`, padahal nilai env hanya memberi peringatan;
+`sslcert` dan `sslkey`, sertifikat klien, milik PostgreSQL: MySQL dan
+MariaDB tidak membacanya, jadi di sana keduanya diabaikan;
+`public_key_retrieval` dibaca seperti `DB_MYSQL_PUBLIC_KEY_RETRIEVAL`
+(`null` atau `0x1` ditolak). `ConnectionConfig.withUrl` yang dipanggil
+langsung menolak URL yang mengubah koneksi PostgreSQL menjadi MySQL atau
+sebaliknya, karena setelan TLS dan key-nya milik driver-nya sendiri:
+terapkan URL ke koneksi driver yang disebutnya, seperti `DB_URL`. Key yang
+diberikan langsung ke `MySqlDriver(serverPublicKey: ...)` mengikuti aturan
+yang sama, hanya blok key-nya yang disimpan, dan client sendiri menolak
+modulus di bawah 1024 bit.
 
 ### Beberapa database sekaligus
 <!-- sha256:e2d594324b9f -->
@@ -1744,7 +1817,7 @@ sendiri, dan di SQLite; `query.poolWaitMeasured` bernilai true hanya bila
 driver ber-pool mengukurnya.
 
 ## Transaksi yang tertinggal terbuka
-<!-- sha256:4ca92359577f -->
+<!-- sha256:198016dcb747 -->
 
 Koneksi yang pemiliknya berhenti di tengah transaksi tetap terbuka di server,
 menganggur di dalam transaksi itu, dan tetap memegang lock barisnya: server
@@ -1762,12 +1835,106 @@ di atas jeda terlama yang dibuat kode Anda sendiri di dalam transaksi, karena
 server juga memutus transaksi sah yang menganggur lebih lama dari itu.
 
 Supervisor yang membunuh isolate sendiri dapat langsung mengakhiri session
-isolate itu: `DB.manager.openSessions()` mendaftar id server dari koneksi
-yang terbuka (pid backend, id koneksi), yang dilaporkan worker sebelumnya, dan
-driver yang mengimplementasikan `SessionTerminatingDriver` (PostgreSQL, MySQL,
-dan MariaDB) mengakhirinya dengan `terminateSession(id)`
-(`pg_terminate_backend`, `KILL CONNECTION`) dari koneksinya sendiri.
-`daravel_horizon` melakukan keduanya.
+isolate itu: `DB.manager.openSessions()` mendaftar sesi dari koneksi yang
+terbuka, yang dilaporkan worker sebelumnya, dan driver yang
+mengimplementasikan `SessionTerminatingDriver` (PostgreSQL, MySQL, dan
+MariaDB) mengakhirinya dengan `terminateSession(id)` (`pg_terminate_backend`,
+`KILL CONNECTION`) dari koneksinya sendiri. `daravel_horizon` melakukan
+keduanya.
+
+Sebuah id hanya diakhiri selama masih menunjuk sesi yang dilaporkan, karena
+server memberikan nomor yang sama lagi setelah sesinya selesai:
+
+- PostgreSQL: setiap koneksi menambahkan tag pada `application_name`-nya
+  (`daravel #1f2e3d4c5b6a`, setelah `applicationName`), yang tetap sama
+  selama koneksi hidup (reset sesi memasangnya lagi), dan sebuah id memuat
+  pid backend, waktu mulai backend, dan nama itu, seperti yang dibaca
+  kembali tepat setelah tag dipasang: koneksi yang backend-nya terbaca
+  dengan nama lain (pooler transaction menyerahkan pembacaan itu ke backend
+  lain) tidak didaftar, dan tidak pernah diakhiri. Satu statement mengakhiri
+  backend hanya bila ketiganya masih cocok. Backend yang mulai pada waktu
+  itu tetapi kini membawa nama lain sedang melayani klien lain, seperti di
+  belakang pooler semacam PgBouncer: tidak ada sesi koneksi itu yang
+  diakhiri, saat itu maupun sesudahnya, dan supervisor mencatat satu
+  peringatan tentangnya. Statement itu juga membaca nama yang kini dibawa
+  backend, sehingga tidak ada statement kedua yang bisa menahan peringatan
+  itu.
+- MySQL dan MariaDB: sebuah id memuat id koneksi, identitas server
+  (`@@server_uuid`, di MariaDB `@@server_uid`), tag koneksi, dan user seperti yang ditampilkan process list (user bernama
+  `service@tenant` dibandingkan utuh). Setiap koneksi mengirim tag-nya
+  sebagai connection attribute `daravel_tag`. Pemeriksaan dan
+  `KILL CONNECTION` berjalan pada satu koneksi, dipegang dari pemeriksaan
+  pertama hingga `KILL`, dan identitas server dibaca di koneksi itu tepat
+  sebelum `KILL`: ada koneksi user itu yang memegang id tersebut, koneksi
+  itu membawa tag-nya, dan servernya sama. Tag hanya bisa diperiksa bila
+  server menampilkan connection attribute kepada akun itu
+  (`performance_schema`, aktif secara default di MySQL, nonaktif di
+  MariaDB): di tempat lain id berisi `-` sebagai ganti tag, dan sesi
+  seperti itu tidak pernah di-kill, karena setelah server restart id, user,
+  dan server yang sama bisa menunjuk koneksi klien lain; driver memberi
+  peringatan bahwa sesi itu dibiarkan karena kepemilikannya tidak bisa
+  dibuktikan. Di MariaDB, aktifkan `performance_schema` (dan izinkan akun
+  membacanya) agar sesi worker yang dibunuh bisa diakhiri. `KILL` dikirim
+  sebagai teks, tanpa prepare, dan `proceed` ditanyakan sekali lagi saat
+  statement itu ditulis; setiap pemeriksaan dan `KILL` menunggu paling lama
+  timeout statement (`DB_QUERY_TIMEOUT`) ditambah 5 detik, lalu koneksinya
+  ditutup alih-alih diinterupsi dari koneksi lain.
+
+Supervisor server (`APP_ISOLATES` lebih dari 1) juga melakukannya. Setiap
+worker HTTP melaporkan sesinya kira-kira sekali per detik. Saat supervisor
+membunuh worker (worker tidak siap dalam ready timeout, atau drain-nya pada
+rolling restart atau saat berhenti melewati `SHUTDOWN_TIMEOUT`) atau worker
+crash, isolate utama meminta server mengakhiri sesi-sesi itu dari koneksinya
+sendiri, yang dibuka saat itu dari konfigurasi aplikasi: satu koneksi per
+database, dan sesi-sesinya diakhiri satu per satu, juga lintas worker yang
+dibunuh bersamaan, jadi sediakan satu koneksi lebih banyak daripada yang
+dipakai worker. Koneksi yang tidak menjawab dalam 5 detik membiarkan sesi
+lain dari database-nya, dan pengakhiran berikutnya di koneksi itu menunggu
+hingga 10 detik lagi: jawaban pada waktu itu, termasuk reassignment, tetap
+diperhitungkan; setelahnya tidak ada lagi yang diakhiri di koneksi itu,
+dengan peringatan. `done` milik supervisor (dan stop-nya) selesai setelah
+semuanya selesai; pengakhiran yang masih berjalan saat itu diminta tidak
+mengakhiri apa pun, dan ditunggu 5 detik lagi. Pengakhiran MySQL atau
+MariaDB menanyakannya tepat saat `KILL`-nya ditulis; pengakhiran PostgreSQL
+ditanya sebelum statement-nya diserahkan ke client, yang bisa mengirimnya
+sesaat kemudian, setelah `done`. Statement itu memeriksa
+backend milik worker yang dibunuh saat membacanya (pid, waktu mulai, dan
+tag-nya harus cocok semua), jadi backend yang mulai sesudahnya tidak
+diakhiri. Hanya pid yang dipakai ulang tepat di antara pembacaan itu dan
+sinyalnya yang masih bisa kena, celah yang dibiarkan terbuka oleh
+PostgreSQL sendiri. Saat
+serving berakhir, tidak ada lagi yang
+diakhiri, dan koneksinya ditutup setelah pengakhiran yang sedang berjalan
+selesai (paling lama 10 detik). Worker melapor sekali lagi saat berhenti,
+setelah koneksinya ditutup, sehingga yang sudah tertutup saat drain tidak
+diakhiri; koneksi `LISTEN` PostgreSQL tetap dilaporkan sampai
+langganannya dibatalkan. Koneksi yang dibuka kurang dari satu laporan
+sebelum worker dibunuh tidak diketahui, dan lock file SQLite hanya lepas
+saat proses di-restart (supervisor mencatat peringatan yang menyebut
+koneksinya), jadi `DB_IDLE_TRANSACTION_TIMEOUT` tetap berguna sebagai jaring
+pengaman. `Supervisor` yang Anda buat sendiri melakukannya jika diberi
+`terminateSession`; teruskan `proceed`-nya, agar pengakhiran yang masih
+berjalan saat supervisor berhenti tidak mengakhiri apa pun:
+
+```dart
+Supervisor(
+  factory,
+  options,
+  terminateSession: (connection, id, proceed) =>
+      db.terminateSession(connection, id, proceed: proceed),
+);
+```
+
+Tanpanya, ia mencatat peringatan.
+
+`DB_TERMINATE_ORPHANED_SESSIONS=false` mematikannya (default `true`).
+Atur ini bila ada pooler di antara aplikasi dan database yang bisa
+menyerahkan sesi server kepada klien lain di antara dua statement: ProxySQL,
+MaxScale, atau PgBouncer dalam mode transaction atau statement. Id sesi
+menunjuk sesi server, bukan klien aplikasi, jadi di belakang pooler seperti
+itu id milik worker yang dibunuh bisa menunjuk sesi yang saat itu melayani
+klien lain. PgBouncer dalam mode session menyimpan satu sesi server untuk
+satu klien dan aman.
 
 ## Mendengarkan query
 <!-- sha256:28010b4b0ce9 -->

@@ -117,7 +117,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:e0c102496b77 -->
+<!-- sha256:fb75cb001c0b -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -152,10 +152,12 @@ setelah boot.
 | `DB_INIT_COMMANDS` | tidak ada | Statement yang dipisahkan `;` yang dijalankan setiap koneksi MySQL atau MariaDB baru setelah pengaturan session, seperti `PDO::MYSQL_ATTR_INIT_COMMAND` di Laravel (`init_commands` di options koneksi atau `DB_URL`) ([Database](database.md)) |
 | `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, tidak diisi | Pool koneksi per isolate (kosong dengan `APP_ISOLATES` auto atau tidak diisi, atau `auto`: disesuaikan untuk isolate, [Operasional](operations.md#koneksi-database)); TLS: `disable`, `require` (terenkripsi, tidak diperiksa), `verify-full` ([Database](database.md#tls-ke-server-database)) |
 | `DB_SSLROOTCERT` (MySQL juga `MYSQL_ATTR_SSL_CA`) | | Berkas CA yang menandatangani sertifikat server database; di MySQL dan MariaDB, bila diisi tanpa `DB_SSLMODE`, berarti `verify-full` |
+| `DB_MYSQL_SERVER_PUBLIC_KEY`, `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` | tidak ada, tidak diisi | MySQL tanpa TLS: berkas PEM berisi RSA public key server untuk `caching_sha2_password`, seperti `MYSQL_ATTR_SERVER_PUBLIC_KEY` di PDO, dan apakah key boleh diminta dari server sebagai gantinya (`false` tidak pernah; tidak diisi: kecuali ada key yang di-pin) ([Database](database.md#mysql-tanpa-tls-public-key-server)) |
 | `DB_SEARCH_PATH` (atau `DB_SCHEMA`) | dari server | Schema PostgreSQL pada setiap koneksi (`billing, hr, public`), `'search_path'` dari Laravel |
 | `DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT` | `10`, `30` | Detik yang boleh dipakai koneksi PostgreSQL atau MySQL untuk terbuka, dan sebuah statement untuk berjalan (`0` untuk tanpa batas; statement yang macet akan menahan koneksi pool-nya selamanya) |
 | `DB_STATEMENT_CACHE_SIZE` | `32` | Prepared statement yang disimpan setiap koneksi pool MySQL atau MariaDB; setiap koneksi dari setiap proses berbagi `max_prepared_stmt_count` milik server (default 16.382) ([Database](database.md#prepared-statement-di-mysql-dan-mariadb)) |
 | `DB_IDLE_TRANSACTION_TIMEOUT` | tidak ada | Detik sebuah session PostgreSQL atau MariaDB boleh menganggur di dalam transaksi sebelum server mengakhirinya dan melakukan rollback (`0` untuk tidak ada; MySQL tidak punya pengaturan ini) ([Database](database.md#transaksi-yang-tertinggal-terbuka)) |
+| `DB_TERMINATE_ORPHANED_SESSIONS` | `true` | Apakah supervisor server (`APP_ISOLATES` lebih dari 1) mengakhiri sesi database milik worker isolate yang dibunuhnya atau yang crash; atur `false` di belakang ProxySQL, MaxScale, atau PgBouncer dalam mode transaction atau statement ([Database](database.md#transaksi-yang-tertinggal-terbuka)) |
 | `CACHE_STORE`, `CACHE_PREFIX` | `process` | Penyimpanan cache (`process`, dibagi isolate-isolate server melalui coordinator-nya, nilai berbentuk JSON berpindah sebagai JSON, yang bertipe sebagai objek; `memory`, di setiap isolate; `file`, `database`, `redis`; `array` milik Laravel sama dengan `memory`) dan prefix key ([Cache](background.md#cache)) |
 | `CACHE_PROCESS_MAX_ENTRIES` | `10000` | Jumlah entri yang disimpan store `process` untuk seluruh server; yang paling lama tidak dipakai dibuang lebih dulu, jadi naikkan bila store ini menampung banyak key yang harus bertahan sampai kedaluwarsa (counter per client), atau simpan key itu di `database` atau Redis |
 | `JWT_DENYLIST_MAX_ENTRIES` | `100000` | Id JWT yang dicabut yang disimpan untuk seluruh server bila cache store-nya ada di memori, di store tersendiri yang tidak dapat digusur key aplikasi; id yang kedaluwarsa dibuang lebih dulu, dan membuang id yang masih berlaku mencatat peringatan satu kali ([Autentikasi](auth.md)) |
@@ -172,6 +174,7 @@ setelah boot.
 | `TRUSTED_HEADERS` | semua | Header forwarded yang diambil dari proxy tepercaya: `for`, `proto`, `host`, `port`, atau `aws-elb` (`for,proto,port`), sejak 1.30.0 |
 | `REQUEST_ID_TRUST_HEADER` | tidak diisi (mati) | Header tempat proxy tepercaya mengirim request id-nya (`X-Request-Id`), yang lalu menjadi id request: hanya dari peer yang dipercaya `TrustProxiesMiddleware`, hanya 8 sampai 128 karakter `A-Za-z0-9._-`, sejak 1.29.0 ([Operasional](operations.md#request-id-dan-trace-context)) |
 | `SHUTDOWN_TIMEOUT`, `HTTP_REQUEST_TIMEOUT` | `30s`, `30s` | Graceful shutdown dan timeout handler |
+| `SHUTDOWN_DRAIN_DELAY` | `0s` | Berapa lama penghentian tetap menerima koneksi, dengan `/up/ready` menjawab `503`, sebelum menutup port: isi dengan interval health check proxy atau load balancer, agar request yang dikirimnya sebelum menyadarinya dijawab, bukan di-reset ([Operasional](operations.md#graceful-shutdown)) |
 | `HTTP_IDLE_TIMEOUT` | `60s` | Koneksi keep-alive yang menganggur selama ini di antara request ditutup oleh server. Di dalam request, body yang tidak dibaca aplikasi tidak ditunggu: server langsung menjawab (setelah paling lama 1 detik untuk body sampai 256 KiB, agar koneksi tetap terbuka) dan menutup koneksi jika body belum tiba |
 | `HTTP_MAX_BODY` | `52428800` (50 MiB) | Batas body yang dimiliki setiap request sejak awal (`413` di atasnya; `0` untuk tanpa batas). Body JSON dan form mendapat batas sendiri yang lebih rendah, di bawah. `BodyLimitsMiddleware` tidak pernah melampauinya; `bodyLimit` pada route boleh |
 | `HTTP_MAX_JSON_BODY` | `1048576` (1 MiB) | Body JSON terbesar (`application/json` dan `+json`), sejak 1.28.0; tidak pernah di atas `HTTP_MAX_BODY`. `BodyLimitsMiddleware` menggantinya dengan batasnya sendiri (juga yang lebih besar, tetapi tidak pernah di atas `HTTP_MAX_BODY`); `bodyLimit` pada route mengganti semuanya dan boleh lebih besar daripada `HTTP_MAX_BODY`. `0` membuat JSON tanpa batas sendiri (hanya `HTTP_MAX_BODY`), seperti sebelum 1.28.0: satu body besar lalu membuat worker mengurai dan memvalidasi seluruhnya (lihat catatan rilis) |

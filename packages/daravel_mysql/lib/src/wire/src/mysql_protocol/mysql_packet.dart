@@ -35,6 +35,7 @@ const mysqlCapFlagClientMultiStatements = 0x00010000;
 const mysqlCapFlagClientMultiResults = 0x00020000;
 const mysqlCapFlagClientPsMultiResults = 0x00040000;
 const mysqlCapFlagClientPluginAuth = 0x00080000;
+const mysqlCapFlagClientConnectAttrs = 0x00100000;
 const mysqlCapFlagClientPluginAuthLenEncClientData = 0x00200000;
 const mysqlCapFlagClientDeprecateEOF = 0x01000000;
 

@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -351,7 +353,9 @@ final class PostgresDriver
   /// How long one statement may run (`DB_QUERY_TIMEOUT`).
   final Duration queryTimeout;
 
-  /// The `application_name` the server shows in `pg_stat_activity`.
+  /// The `application_name` the server shows in `pg_stat_activity`. Each
+  /// connection adds a tag of its own (`daravel #1f2e3d4c5b6a`), which
+  /// tells its session apart from the others ([sessionIds]).
   final String applicationName;
 
   /// Set on every connection of the pool; the server's default when empty.
@@ -363,8 +367,67 @@ final class PostgresDriver
   /// server's setting.
   final Duration? idleTransactionTimeout;
 
-  /// Backend pids of the pool's open connections, for [sessionIds].
-  final Map<pg.Connection, int> _backends = <pg.Connection, int>{};
+  /// The session ids of the open connections, the pool's and the LISTEN
+  /// ones, for [sessionIds].
+  final Map<pg.Connection, String> _backends = <pg.Connection, String>{};
+
+  static final Random _tags = Random.secure();
+
+  /// Each physical connection's tagged `application_name`
+  /// ([_taggedName]): a session reset (`DISCARD ALL`, then `onOpen` once
+  /// more) sets the same one again, so the id reported stays its id.
+  final Expando<String> _names = Expando<String>('application_name');
+
+  /// [applicationName] and a tag of 12 hex digits, cut to the 63 bytes the
+  /// server keeps.
+  String _taggedName() {
+    final tag =
+        ' #${[for (var i = 0; i < 6; i++) _tags.nextInt(256).toRadixString(16).padLeft(2, '0')].join()}';
+    var name = applicationName;
+    while (utf8.encode(name).length + tag.length > 63) {
+      name = name.substring(0, name.length - 1);
+    }
+    return '$name$tag';
+  }
+
+  /// Runs between the statement that sets a connection's tagged name and
+  /// the one that reads its backend back ([_identify]), with a way to run
+  /// SQL on that connection, in tests: a transaction pooler may hand the
+  /// second statement to another backend.
+  @visibleForTesting
+  static Future<void> Function(Future<void> Function(String sql) run)?
+  debugAfterNaming;
+
+  /// Tags [connection]'s `application_name` and lists its session: the
+  /// backend pid, the backend's start and the name, as the server keeps
+  /// them, so that [terminateSession] ends that session only.
+  Future<void> _identify(pg.Connection connection) async {
+    final tagged = _names[connection] ??= _taggedName();
+    await connection.execute(
+      pg.Sql(r"SELECT set_config('application_name', $1, false)"),
+      parameters: [tagged],
+    );
+    await debugAfterNaming?.call((sql) => connection.execute(sql).then((_) {}));
+    final row = (await connection.execute(
+      'SELECT pid, extract(epoch from backend_start)::text, application_name '
+      'FROM pg_stat_activity WHERE pid = pg_backend_pid()',
+    )).firstOrNull;
+    if (row == null || row.length < 3 || row[2] != tagged) {
+      // A server that does not show its own backend (a compatible server,
+      // a proxy), or a backend read back under another name than the tag
+      // just set (a transaction pooler handed the read to another
+      // backend): the session is not known, and so never ended.
+      _backends.remove(connection);
+      return;
+    }
+    final known = _backends.containsKey(connection);
+    _backends[connection] = '${row[0]}:${row[1]}:${row[2]}';
+    if (!known) {
+      unawaited(
+        connection.closed.whenComplete(() => _backends.remove(connection)),
+      );
+    }
+  }
 
   @override
   final String name;
@@ -458,32 +521,93 @@ final class PostgresDriver
     if (idle != null) {
       await connection.execute(idleTransactionStatement(idle));
     }
-    final result = await connection.execute('SELECT pg_backend_pid()');
-    _backends[connection] = result.first.first! as int;
-    unawaited(
-      connection.closed.whenComplete(() => _backends.remove(connection)),
-    );
+    await _identify(connection);
   }
 
+  /// The sessions of the open connections: `<pid>:<backend start>:<name>`,
+  /// the backend pid, its start (seconds since the epoch, as text) and its
+  /// tagged `application_name` ([applicationName]).
   @override
   List<String> sessionIds() => [
     for (final entry in _backends.entries)
-      if (entry.key.isOpen) '${entry.value}',
+      if (entry.key.isOpen) entry.value,
   ];
 
+  /// Ends the session [id] ([sessionIds]) in one statement, only while the
+  /// backend with its pid is the one that started then and carries its
+  /// name: a pid the server gave again after that session ended ends
+  /// nothing, unless it is given in the instant between the statement's
+  /// read of the backend and its signal, which carries the pid alone (a
+  /// race PostgreSQL itself leaves open). A backend that started then but carries another name now
+  /// serves another client, as behind a pooler such as PgBouncer: nothing
+  /// is ended, and [SessionReassignedException] says so.
+  ///
+  /// Behind a pooler in transaction or statement mode the check and the
+  /// end are one statement, but the backend can change hands between the
+  /// worker's report and that statement, and a backend that kept its name
+  /// would be ended under another client: set
+  /// `DB_TERMINATE_ORPHANED_SESSIONS=false` there.
+  /// Runs before each statement [terminateSession] sends after its first,
+  /// in tests: a statement after the one that found the backend
+  /// reassigned could stall past the supervisor's wait, and the
+  /// reassignment would then never be told.
+  @visibleForTesting
+  static Future<void> Function()? debugBeforeFurtherStatement;
+
   @override
-  Future<bool> terminateSession(String id) async {
-    final pid = int.tryParse(id);
-    if (pid == null) {
+  Future<bool> terminateSession(String id, {bool Function()? proceed}) async {
+    final parts = id.split(':');
+    final pid = int.tryParse(parts.first);
+    if (pid == null || parts.length < 3) {
       return false;
     }
-    // Runs on another connection of the pool; for a pid the server does not
-    // know it returns false (with a warning), not an error.
-    final rows = await select(
-      r'SELECT pg_terminate_backend($1::int) AS ended',
-      [pid],
+    final name = parts.skip(2).join(':');
+    // One statement: the check, the end and, for a backend that changed
+    // hands, the name it carries now, so the reassignment is told without
+    // another statement that could stall past the supervisor's wait.
+    const sql =
+        r'SELECT application_name AS name, application_name = $3 AS ours, '
+        r'CASE WHEN application_name = $3 THEN pg_terminate_backend(pid) '
+        r'ELSE false END AS ended FROM pg_stat_activity WHERE pid = $1::int '
+        r'AND extract(epoch from backend_start)::text = $2';
+    // Runs on another connection of the pool, acquired first, so that a
+    // caller that gave up while it waited ends nothing.
+    final outcome = await _acquiring(
+      () => _session.withConnection((connection) async {
+        if (proceed != null && !proceed()) {
+          return (ended: false, other: null);
+        }
+        final executor = _PgExecutor(connection);
+        var sent = 0;
+        // Each statement of the ending; nothing awaited before the first.
+        Future<List<Map<String, Object?>>> run(
+          String sql,
+          List<Object?> bindings,
+        ) async {
+          if (sent++ > 0) {
+            await debugBeforeFurtherStatement?.call();
+          }
+          return executor.select(sql, bindings);
+        }
+
+        final rows = await run(sql, [pid, parts[1], name]);
+        if (rows.isEmpty) {
+          return (ended: false, other: null);
+        }
+        if (rows.first['ours'] != true) {
+          return (ended: false, other: '${rows.first['name'] ?? ''}');
+        }
+        return (ended: rows.first['ended'] == true, other: null);
+      }),
+      sql: sql,
     );
-    return rows.first['ended'] == true;
+    if (outcome.other case final other?) {
+      throw SessionReassignedException(
+        'backend $pid now carries the application_name "$other", not '
+        '"$name"',
+      );
+    }
+    return outcome.ended;
   }
 
   @override
@@ -584,6 +708,16 @@ final class PostgresDriver
             await opened.close(force: true);
             return;
           }
+          // Listed with the pool's, so that a killed worker's LISTEN
+          // session is ended too.
+          await _identify(opened);
+          unawaited(
+            opened.closed.whenComplete(() {
+              if (!out.isClosed) {
+                unawaited(out.close());
+              }
+            }),
+          );
           subscription = opened.channels[channel].listen(
             out.add,
             onError: out.addError,

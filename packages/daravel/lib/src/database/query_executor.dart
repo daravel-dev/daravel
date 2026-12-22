@@ -82,14 +82,38 @@ abstract interface class NotifyingDriver implements DatabaseDriver {
 /// [terminateSession] on a driver of its own, so the server rolls their
 /// transactions back at once.
 abstract interface class SessionTerminatingDriver implements DatabaseDriver {
-  /// The server's ids of the sessions this driver's pool holds open
-  /// (PostgreSQL backend pids, MySQL connection ids), as strings.
+  /// The sessions this driver holds open: the server's id of each (a
+  /// PostgreSQL backend pid, a MySQL connection id) with what tells that
+  /// session from a later one given the same id.
   List<String> sessionIds();
 
   /// Ends the server session [id] (from [sessionIds] of a driver on the same
-  /// server), rolling back its transaction. `false` when the server knows
-  /// no such session; throws when the user may not end it.
-  Future<bool> terminateSession(String id);
+  /// server), rolling back its transaction, only while the id still names
+  /// that session. `false` when the server knows no such session, or the id
+  /// names another one now; throws [SessionReassignedException] when the
+  /// session now serves another client, or when the user may not end it.
+  ///
+  /// [proceed], when given, is asked once a connection to run on has been
+  /// acquired, right before the session is ended: `false` ends nothing and
+  /// returns `false` (its caller gave up, or is closing).
+  Future<bool> terminateSession(String id, {bool Function()? proceed});
+}
+
+/// Thrown by [SessionTerminatingDriver.terminateSession] when the id
+/// names a session that now serves another client: the server session is
+/// the one reported, but not its client any more, as when a pooler such
+/// as PgBouncer hands its server connections to whichever client needs
+/// one. Nothing was ended, and the other ids of that connection are no
+/// safer to end.
+final class SessionReassignedException implements Exception {
+  /// What changed hands.
+  const SessionReassignedException(this.message);
+
+  /// What changed hands.
+  final String message;
+
+  @override
+  String toString() => 'SessionReassignedException: $message';
 }
 
 /// A query that ran (Laravel's `QueryExecuted`), passed to
