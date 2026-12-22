@@ -3,12 +3,14 @@ import 'dart:async';
 import '../foundation/slashes.dart';
 import '../foundation/config.dart';
 import '../foundation/container.dart';
+import '../foundation/wait_marks.dart';
 import '../logging/logger.dart';
 import '../routing/route_entry.dart';
 import '../routing/route_explanation.dart';
 import '../routing/router.dart';
 import '../validation/form_request.dart';
 import 'body_limit_refusal.dart';
+import 'cancel_on_timeout.dart';
 import 'exception_handler.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
@@ -51,6 +53,8 @@ final class HttpKernel {
     this.jsonBodyLimit = BodyLimits.json,
     this.formBodyLimit = BodyLimits.form,
     this.requestIdTrustHeader,
+    this.onTimeout,
+    this.onOverrun,
   });
 
   /// The routes.
@@ -108,7 +112,21 @@ final class HttpKernel {
   /// Sees the answer of every route (`withUpstream(shadowSampleRate:)`).
   void Function(Request request, Response response)? observeRoute;
 
-  final _Deadlines _deadlines = _Deadlines();
+  /// Called for a request that ran past its timeout, with the mode
+  /// (`observe`) and what its work waited on: `query`, `transaction`,
+  /// `http`, `lock`, `after_commit`, `sync_job`, or `handler` for none of
+  /// them (the application counts them in `http_request_timeouts_total`).
+  final void Function(String mode, String waitingOn)? onTimeout;
+
+  /// Called when the work of such a request has ended after all, with how
+  /// long it ran past the timeout (the application records it in
+  /// `http_request_overrun_seconds`).
+  final void Function(String mode, Duration overrun)? onOverrun;
+
+  late final _Deadlines _deadlines = _Deadlines(
+    onExpired: _reportTimeout,
+    onLate: _reportOverrun,
+  );
   late final Middleware _bindings = _SubstituteBindings(router);
 
   /// Handles a single request and always yields a response.
@@ -275,13 +293,58 @@ final class HttpKernel {
       final timeout = route.timeoutDuration ?? defaultTimeout;
       final response = timeout == null
           ? await run()
-          : await _deadlines.guard(run(), timeout);
+          : await _deadlines.guard(run(), timeout, request);
       observeRoute?.call(request, response);
       return response;
     } catch (error, stackTrace) {
       return exceptions.handle(error, stackTrace, request);
     }
   }
+
+  static const CancelOnTimeout _onTimeoutMode = CancelOnTimeout.observe;
+
+  /// Reports a request at its timeout, while its work still runs: from then
+  /// on nobody waits for that work, which keeps its connection and may
+  /// still commit. Called in the request's zone.
+  void _reportTimeout(Request request, Duration timeout) {
+    final wait = WaitMark.telling(Scope.current);
+    final waitingOn = wait?.kind.label ?? 'handler';
+    logger?.warning(
+      '${_routeText(request)} timed out after ${_seconds(timeout)} and its '
+      'work still runs: ${wait == null ? 'in the handler' : 'waiting on '
+                '$waitingOn [${wait.name}] for ${_seconds(wait.waited)}'}',
+      <String, Object?>{
+        'request_id': request.id,
+        'waiting_on': waitingOn,
+        if (wait != null) ...{
+          'waiting_on_name': wait.name,
+          'waited_ms': wait.waited.inMilliseconds,
+        },
+      },
+    );
+    onTimeout?.call(_onTimeoutMode.name, waitingOn);
+  }
+
+  /// Reports that the work of a request [_reportTimeout] told of has ended.
+  void _reportOverrun(Request request, Duration overrun) {
+    logger?.warning(
+      'The work of ${_routeText(request)} ended ${_seconds(overrun)} after '
+      'its timeout',
+      <String, Object?>{
+        'request_id': request.id,
+        'overrun_ms': overrun.inMilliseconds,
+      },
+    );
+    onOverrun?.call(_onTimeoutMode.name, overrun);
+  }
+
+  /// The method and the route's pattern: not the path, which may hold what
+  /// a log should not.
+  static String _routeText(Request request) =>
+      '${request.methodText} ${request.route?.path ?? 'unmatched'}';
+
+  static String _seconds(Duration duration) =>
+      '${(duration.inMicroseconds / 1e6).toStringAsFixed(1)}s';
 
   /// The route middleware of [route] for a request bound with [params]:
   /// with the bindings in their place when there are any to resolve.
@@ -572,7 +635,19 @@ final class HttpKernel {
 /// Long timeouts (the 30 s default) are instead tracked in one set and
 /// checked once a second by a single timer, so they fire within a second of
 /// their deadline. Short timeouts keep a precise timer.
+///
+/// The answer never waits for the work, nor for a report: [onExpired] is
+/// told once every expired request has its answer, and [onLate] when the
+/// work ends after all.
 final class _Deadlines {
+  _Deadlines({required this.onExpired, required this.onLate});
+
+  /// A request that ran past its timeout, its work still running.
+  final void Function(Request request, Duration timeout) onExpired;
+
+  /// The end of that work, and how long after the timeout it came.
+  final void Function(Request request, Duration overrun) onLate;
+
   static const Duration _coarseFrom = Duration(seconds: 2);
   static const Duration _interval = Duration(seconds: 1);
   static final Stopwatch _clock = Stopwatch()..start();
@@ -580,13 +655,28 @@ final class _Deadlines {
   final Set<_Deadline> _pending = <_Deadline>{};
   Timer? _sweeper;
 
-  Future<Response> guard(Future<Response> work, Duration timeout) {
+  Future<Response> guard(
+    Future<Response> work,
+    Duration timeout,
+    Request request,
+  ) {
     if (timeout < _coarseFrom) {
-      return work.timeout(timeout, onTimeout: () => throw _timedOut(timeout));
+      return work.timeout(
+        timeout,
+        onTimeout: () {
+          final at = _clock.elapsedMicroseconds;
+          void ended() => _late(request, at);
+          work.then((_) => ended(), onError: (Object _) => ended());
+          _expired(request, timeout);
+          throw _timedOut(timeout);
+        },
+      );
     }
     final deadline = _Deadline(
       _clock.elapsedMicroseconds + timeout.inMicroseconds,
       timeout,
+      request,
+      Zone.current,
     );
     _pending.add(deadline);
     _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
@@ -594,11 +684,15 @@ final class _Deadlines {
       (response) {
         if (_pending.remove(deadline)) {
           deadline.result.complete(response);
+        } else {
+          _late(deadline.request, deadline.at);
         }
       },
       onError: (Object error, StackTrace stackTrace) {
         if (_pending.remove(deadline)) {
           deadline.result.completeError(error, stackTrace);
+        } else {
+          _late(deadline.request, deadline.at);
         }
       },
     );
@@ -623,6 +717,32 @@ final class _Deadlines {
         StackTrace.current,
       );
     }
+    for (final deadline in expired) {
+      // In the request's zone, which has its open waits and log context.
+      deadline.zone.run(() => _expired(deadline.request, deadline.timeout));
+    }
+  }
+
+  /// A report that throws must neither keep the others from theirs nor
+  /// end the isolate from the sweep's timer.
+  void _expired(Request request, Duration timeout) {
+    try {
+      onExpired(request, timeout);
+    } on Object catch (error, stackTrace) {
+      Zone.current.print(
+        '[daravel] Reporting a timeout failed: $error\n$stackTrace',
+      );
+    }
+  }
+
+  void _late(Request request, int at) {
+    try {
+      onLate(request, Duration(microseconds: _clock.elapsedMicroseconds - at));
+    } on Object catch (error, stackTrace) {
+      Zone.current.print(
+        '[daravel] Reporting a timeout failed: $error\n$stackTrace',
+      );
+    }
   }
 
   static ServiceUnavailableHttpException _timedOut(Duration timeout) =>
@@ -632,10 +752,14 @@ final class _Deadlines {
 }
 
 final class _Deadline {
-  _Deadline(this.at, this.timeout);
+  _Deadline(this.at, this.timeout, this.request, this.zone);
 
   /// Microseconds on [_Deadlines._clock].
   final int at;
   final Duration timeout;
+  final Request request;
+
+  /// The request's zone; the sweep runs outside any request.
+  final Zone zone;
   final Completer<Response> result = Completer<Response>();
 }

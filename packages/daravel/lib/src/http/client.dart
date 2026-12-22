@@ -12,6 +12,7 @@ import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/glob.dart';
 import '../foundation/url_redaction.dart';
+import '../foundation/wait_marks.dart';
 import '../storage/storage.dart' show Disk;
 import 'headers.dart';
 
@@ -1002,6 +1003,15 @@ final class PendingRequest {
     String? body,
   }) async {
     final request = _build(method, url, query, json, form, body);
+    final mark = WaitMark.enter(WaitKind.http, request.url.host);
+    try {
+      return await _sendRetrying(request);
+    } finally {
+      mark?.leave();
+    }
+  }
+
+  Future<ClientResponse> _sendRetrying(ClientRequest request) async {
     for (var attempt = 1; ; attempt++) {
       ClientResponse? response;
       Object? error;

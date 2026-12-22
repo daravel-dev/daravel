@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:meta/meta.dart';
 
+import '../foundation/wait_marks.dart';
 import 'column_rows.dart';
 
 /// SQL dialects known to the framework.
@@ -564,6 +565,7 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
     List<Object?> bindings,
     Future<T> Function() run,
   ) async {
+    final mark = WaitMark.enter(WaitKind.query, connectionName);
     try {
       return await run();
     } on QueryException {
@@ -590,6 +592,8 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
             : QueryException(connectionName, sql, bindings, error),
         trace,
       );
+    } finally {
+      mark?.leave();
     }
   }
 

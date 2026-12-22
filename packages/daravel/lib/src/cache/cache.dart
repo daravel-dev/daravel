@@ -14,6 +14,7 @@ import '../foundation/cancellation.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/shared_result.dart';
+import '../foundation/wait_marks.dart';
 import '../server/coordinator.dart';
 import 'stores.dart';
 import 'tags.dart';
@@ -194,6 +195,21 @@ final class Lock {
     FutureOr<T> Function() callback, {
     Duration interval = const Duration(milliseconds: 100),
   }) async {
+    final mark = WaitMark.enter(WaitKind.lock, name);
+    try {
+      await _acquireWithin(timeout, interval);
+    } finally {
+      mark?.leave();
+    }
+    try {
+      return await callback();
+    } finally {
+      await release();
+    }
+  }
+
+  /// The wait of [block]: returns once the lock is held.
+  Future<void> _acquireWithin(Duration timeout, Duration interval) async {
     final token = CancellationToken.current;
     // A Stopwatch: the wait is wall time, and neither a frozen `Clock` nor
     // a system clock change may stretch or cut it.
@@ -210,17 +226,12 @@ final class Lock {
           }
           token.throwIfCancelled();
         }
-        break;
+        return;
       }
       if (waited.elapsed >= timeout) {
         throw LockTimeoutException(name, timeout);
       }
       await _pause(interval, token);
-    }
-    try {
-      return await callback();
-    } finally {
-      await release();
     }
   }
 

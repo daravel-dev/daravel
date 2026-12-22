@@ -7,6 +7,7 @@ import '../foundation/container.dart';
 import '../foundation/detached.dart';
 import '../foundation/shared_result.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/wait_marks.dart';
 import '../logging/logger.dart';
 import 'database_config.dart';
 import 'postgres_driver.dart';
@@ -685,8 +686,13 @@ final class DatabaseManager {
           scope,
         ).whenComplete(scope.close);
       });
+      final mark = WaitMark.enter(WaitKind.transaction, connectionName);
       try {
-        result = await (watched ? probe.run(run) : run());
+        try {
+          result = await (watched ? probe.run(run) : run());
+        } finally {
+          mark?.leave();
+        }
       } catch (error) {
         // Rolled back: what the body did for this attempt is undone (a
         // unique lock taken at dispatch), before any retry runs the body
@@ -724,7 +730,14 @@ final class DatabaseManager {
           );
         }
       } finally {
-        await _runAfterCommitCallbacks(callbacks);
+        final mark = callbacks.isEmpty
+            ? null
+            : WaitMark.enter(WaitKind.afterCommit, connectionName);
+        try {
+          await _runAfterCommitCallbacks(callbacks);
+        } finally {
+          mark?.leave();
+        }
       }
       return result;
     }
