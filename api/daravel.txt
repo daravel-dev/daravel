@@ -603,6 +603,7 @@ ctor DatabaseConfig.fromEnv(basePath:) required String
 ctor DatabaseConfig.new const generative
 ctor DatabaseConfig.new(connections:) required Map<String, ConnectionConfig>
 ctor DatabaseConfig.new(defaultConnection:) required String
+ctor DatabaseConfig.new(logConnections:) optional bool = false
 ctor DatabaseDateTime.new generative
 ctor DatabaseDateTime.new(0) required DateTime
 ctor DatabaseDateTime.new(1) required String
@@ -6879,6 +6880,7 @@ member DatabaseConfig.check(1) required ConfigRepository
 member DatabaseConfig.connections field final Map<String, ConnectionConfig>
 member DatabaseConfig.defaultConnection field final String
 member DatabaseConfig.key getter -> String
+member DatabaseConfig.logConnections field final bool
 member DatabaseConfig.poolSizeOption static method -> int?
 member DatabaseConfig.poolSizeOption(0) required Object?
 member DatabaseConfig.poolSizeOption(connection:) required String

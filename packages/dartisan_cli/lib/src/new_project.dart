@@ -499,9 +499,12 @@ linter:
     - prefer_final_locals
     - unawaited_futures
 
-# Opt-in Daravel lints, read by `dartisan lint` and `expectLintClean()`:
-# rules as a `Rules` chain, model columns as their typed tokens
-# (`User.cols.email`), and computed column names as `SqlIdentifier`s.
+# Opt-in Daravel lints, read by `dartisan lint` and `expectLintClean()`
+# (test/architecture_test.dart): rules as a `Rules` chain, model columns as
+# their typed tokens (`User.cols.email`), and computed column names as
+# `SqlIdentifier`s. `dartisan lint --fix` rewrites the strings. The first
+# two are a choice of style: set them to false to write strings, as in
+# Laravel. The third keeps a client's input out of SQL: leave it on.
 daravel_lints:
   diagnostics:
     string_validation_rule: true
@@ -584,6 +587,8 @@ DB_DATABASE=database/database.sqlite
 # Seconds `dartisan migrate` waits while another release migrates this
 # database (0 to fail at once, off for no lock).
 # DB_MIGRATION_LOCK_TIMEOUT=60
+# Log each database connection that opens or closes, at debug.
+# DB_LOG_CONNECTIONS=true
 # MySQL and MariaDB: prepared statements each pooled connection keeps (32).
 # More saves preparing a hot path's statements again, but the server holds
 # them all, and every connection of every process and instance shares its

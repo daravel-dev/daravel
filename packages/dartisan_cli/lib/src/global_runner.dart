@@ -3,7 +3,8 @@ import 'dart:io';
 
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
-import 'package:daravel/daravel.dart' show Application, daravelVersion;
+import 'package:daravel/daravel.dart'
+    show Application, commandFailureReport, daravelVersion;
 import 'package:path/path.dart' as p;
 
 import 'console/console.dart';
@@ -23,9 +24,10 @@ import 'upgrade_command.dart';
 /// project every command is delegated to the project's `bin/dartisan.dart`,
 /// so the project's own framework version runs (like `composer` vs
 /// `artisan`; BLUEPRINT_V2 §8.1). The commands that only rewrite sources
-/// ([runsFromSource], `request:sync`) run in the project's own
-/// `dartisan_cli` instead, without compiling the application: they are
-/// what brings a project that does not compile back to one that does.
+/// ([runsFromSource]: `request:sync`, `model:sync`, `make:*`) run in the
+/// project's own `dartisan_cli` instead, without compiling the
+/// application: they are what brings a project that does not compile back
+/// to one that does.
 final class GlobalDartisanRunner extends CommandRunner<int>
     with DartisanConsole {
   /// The commands that work outside a project, such as `new`; [console]
@@ -89,6 +91,12 @@ final class GlobalDartisanRunner extends CommandRunner<int>
   /// sources and the schema through a program that compiles only the
   /// framework, the CLI and the database drivers; `model:sync --boot`
   /// reads through the application, in its `bin/dartisan.dart`.
+  ///
+  /// So are the generators (`make:*`, `stub:publish`): they write files
+  /// from templates and add registry entries, and need no application.
+  /// `dart run bin/dartisan.dart` compiles the framework and the CLI with
+  /// it each time (14 seconds for a `make:event`), while `dart run
+  /// dartisan_cli:dartisan` keeps a compiled copy of the CLI (1 second).
   static bool runsFromSource(List<String> args, {required bool inProject}) {
     if (!inProject) {
       return false;
@@ -97,7 +105,7 @@ final class GlobalDartisanRunner extends CommandRunner<int>
     if (command == 'model:sync') {
       return !args.contains('--boot');
     }
-    return _fromSource.contains(command);
+    return _fromSource.contains(command) || _generators.contains(command);
   }
 
   static String? _command(List<String> args) {
@@ -107,6 +115,21 @@ final class GlobalDartisanRunner extends CommandRunner<int>
 
   static const Set<String> _globalOnly = {'new', 'upgrade', 'self-update'};
   static const Set<String> _fromSource = {'request:sync'};
+  static final Set<String> _generators = {
+    for (final command in _makeCommands()) command.name,
+  };
+
+  static List<Command<int>> _makeCommands() => [
+    MakeModelCommand(),
+    MakeMigrationCommand(),
+    MakeSeederCommand(),
+    MakeFactoryCommand(),
+    MakeControllerCommand(),
+    MakeRequestCommand(),
+    MakeMiddlewareCommand(),
+    MakeJobCommand(),
+    ...extraMakeCommands(),
+  ];
 
   /// Set in the environment of the project's `dartisan_cli` that runs a
   /// [runsFromSource] command, so it runs the command instead of handing
@@ -124,9 +147,10 @@ final class GlobalDartisanRunner extends CommandRunner<int>
     String? directory,
   }) async {
     final project = _projectCli(directory);
+    final command = _command(args) ?? '';
     if (project != null &&
         delegates(args, inProject: true) &&
-        _command(args) == 'model:sync') {
+        command == 'model:sync') {
       return _modelSyncBooted(project, args);
     }
     if (project != null && delegates(args, inProject: true)) {
@@ -136,7 +160,11 @@ final class GlobalDartisanRunner extends CommandRunner<int>
         workingDirectory: project,
         mode: ProcessStartMode.inheritStdio,
       );
-      return process.exitCode;
+      final code = await process.exitCode;
+      if (code == _doesNotCompile && command.startsWith('migrate')) {
+        stderr.writeln(_migrateDoesNotCompile(command));
+      }
+      return code;
     }
     final env = environment ?? Platform.environment;
     if (project != null &&
@@ -155,11 +183,29 @@ final class GlobalDartisanRunner extends CommandRunner<int>
       );
       return process.exitCode;
     }
+    if (project != null && _generators.contains(command)) {
+      // Not among the commands outside a project, where they cannot run.
+      for (final generator in _makeCommands()) {
+        if (!commands.containsKey(generator.name)) {
+          addCommand(generator);
+        }
+      }
+    }
     try {
       return await run(args) ?? 0;
     } on UsageException catch (error) {
       stderr.writeln(error);
       return 64;
+    } catch (error, stackTrace) {
+      // A generator's refusal, as the project's bin/dartisan.dart says it.
+      final report = _generators.contains(command)
+          ? commandFailureReport(error, stackTrace, args, environment: env)
+          : null;
+      if (report == null) {
+        rethrow;
+      }
+      stderr.writeln(report);
+      return 1;
     }
   }
 
@@ -189,6 +235,22 @@ final class GlobalDartisanRunner extends CommandRunner<int>
     }
     return code;
   }
+
+  /// What `dart run` exits with when the program does not compile.
+  static const int _doesNotCompile = 254;
+
+  /// The way out of code written before its first migration: the accessors
+  /// it uses are written from the tables, and the tables by a [command]
+  /// that compiles that code.
+  static String _migrateDoesNotCompile(String command) =>
+      '''
+
+$command compiles the whole application, and it does not compile (the errors are above).
+If they name accessors of a model that `dartisan model:sync` has yet to write, the tables have to come first:
+  1. Comment out what leads to that code: its routes in routes/ and its entries in bootstrap/, with their imports.
+  2. dartisan $command
+  3. dartisan model:sync (it does not compile the application)
+  4. Put the lines back.''';
 
   static String? _projectCli([String? directory]) {
     try {

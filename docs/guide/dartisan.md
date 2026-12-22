@@ -149,6 +149,13 @@ mechanical, and `dart analyze` finds the rest.
 `make:provider`, `make:command` and `make:test`. Each one writes the file
 from a template and adds it to the matching registry in `bootstrap/`.
 
+The global `dartisan` runs them, and `stub:publish`, in the project's own
+`dartisan_cli` without compiling your application, so they take about a
+second (the first run compiles the CLI) and also work while the application
+does not compile. Without a global `dartisan`, `dart run
+dartisan_cli:dartisan make:policy ...` does the same; `dart run
+bin/dartisan.dart make:policy ...` compiles the application each time.
+
 Models can live in folders. `make:model Billing/Invoice` writes
 `lib/app/models/billing/invoice.dart`, as Laravel writes
 `app/Models/Billing/Invoice.php`, and `make:model Payment

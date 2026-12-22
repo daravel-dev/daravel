@@ -119,6 +119,26 @@ Other `DB_*` values a server connection reads (`DB_PORT`,
 `DB_USERNAME`, `DB_PASSWORD`) come from `.env`, `.env.testing` or the
 process environment unless `env` gives them.
 
+### Fakes
+
+Laravel asserts on the facade (`Queue::assertPushed`). Here `Queue.fake()`
+returns the fake, and the assertions are methods of what it returns; there is
+no `Queue.assertPushed`:
+
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#queue-fake -->
+```dart
+final jobs = Queue.fake();
+await Queue.dispatch(const PublishPost(1)).onQueue('posts');
+jobs.assertPushed<PublishPost>((job) => job.postId == 1);
+```
+<!-- /include -->
+
+`Event.fake()`, `Mail.fake()` and `Notification.fake()` work the same way.
+They act on the application of the current scope, so call them inside
+`app.run(...)` or a `db.test`. For a request of a `TestClient`:
+`final jobs = await app.run(() async => Queue.fake());`, then the request,
+then `jobs.assertPushed<PublishPost>()`.
+
 ## JSON paths
 
 `assertJsonPath`, `assertJsonPathExists`, `assertJsonMissingPath`,

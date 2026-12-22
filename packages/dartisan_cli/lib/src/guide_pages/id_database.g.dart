@@ -1190,6 +1190,11 @@ diperbaiki dengan sync ulang.
 
 - `--check` tidak menulis apa pun dan keluar dengan kode 1 bila ada model
   yang usang (CI).
+- Model yang tabelnya belum ada tidak bisa disinkronkan: perintah ini
+  menyebutkannya, tetap menulis model lain, lalu keluar dengan kode 1. Jadi
+  jalankan `dartisan migrate` dulu, juga di CI. Yang dibaca adalah koneksi
+  default; model dengan `connection:` sendiri dilewati bila tabelnya tidak
+  ada di sana, dan itu bukan kegagalan.
 - Kolom generated (`ColumnInfo.generation`) mendapat getter dan entri
   `cols`, tetapi tidak mendapat setter maupun parameter `createWith`,
   `makeWith`, `fillWith`, atau `updateWith`: database yang menghitungnya
@@ -1478,6 +1483,45 @@ final same = await Post.query()
     .get();
 ```
 <!-- /include -->
+
+### Menjual barang terakhir satu kali saja
+
+Dua pembeli yang membaca `stock` pada saat yang sama sama-sama melihat 1,
+jadi pengecekan di Dart sebelum update menjual barang itu dua kali. Taruh
+syaratnya di dalam `UPDATE`: database memeriksa dan mengurangi dalam satu
+langkah, pembeli demi pembeli.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#conditional-decrement -->
+```dart
+Future<Order> placeOrder(User user, Product product, int quantity) =>
+    DB.transaction(() async {
+      final changed = await Product.query()
+          .where(Product.cols.id.eq(product.id))
+          .where(Product.cols.stock.gte(quantity))
+          .decrement(Product.cols.stock, quantity);
+      abortIf(changed == 0, 409, 'Not enough in stock.');
+
+      return Order.create({
+        'user_id': user.id,
+        'total': product.price * quantity,
+      });
+    });
+```
+<!-- /include -->
+
+`increment` dan `decrement` pada sebuah query mengembalikan jumlah baris yang
+diubah, seperti di Laravel: di sini 1 bila stok cukup, dan 0 bila tidak
+cukup (atau produknya sudah tidak ada). `abortIf` melempar exception,
+sehingga transaksinya di-rollback dan tidak ada order yang tertulis. Tiga hal
+lagi yang perlu diketahui:
+
+- Validasi bahwa `quantity` minimal 1
+  (`Rules.required().integer().min(1)`): angka negatif lolos dari syarat itu
+  dan justru menambah stok.
+- `product.decrement('stock')` pada sebuah model tidak punya syarat seperti
+  itu.
+- `product.stock` masih berisi nilai yang dibaca sebelumnya; `await
+  product.refresh()` membaca nilai yang baru.
 
 ## Mencocokkan pola
 
