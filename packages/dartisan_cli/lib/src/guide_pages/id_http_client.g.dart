@@ -46,7 +46,14 @@ Future<Object?> createCharge(String apiKey) async {
   menampilkan URL dengan password dan nilai parameter query dan fragment
   yang sensitif (`token`, `api_key`, `signature`, `key[]`,
   `#access_token=`, ...) disamarkan, masing-masing nilai sampai `&` atau
-  `#` berikutnya, sedangkan request tetap menyimpan URL-nya untuk kode.
+  `#` berikutnya. URL ter-percent-encode di dalam nilai atau path yang
+  memuat rahasia seperti itu ditampilkan sebagai `***` seluruhnya
+  (`?next=***`), begitu pula bagian rahasia pada URL webhook Slack atau
+  Discord dan URL bot Telegram (`https://hooks.slack.com/***`). Request
+  tetap menyimpan URL-nya untuk kode. Untuk pesan Anda sendiri,
+  `redactUrl(url)` dan `redactUrlInText(text)` melakukan hal yang sama;
+  `secretPaths: [...secretUrlPaths, 'chat.example.com/hooks/']`
+  menambahkan alamat yang path-nya rahasia untuk panggilan itu.
   Seperti di Laravel, setiap respons gagal diulang secara default.
   `backoff:` menggantikan jeda tetap (`Http.exponentialBackoff()`, atau
   `Http.backoffSequence([...])` untuk `retry(3, [100, 200])` di Laravel),

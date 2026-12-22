@@ -3845,6 +3845,7 @@ lib daravel.dart routeUrl
 lib daravel.dart rulesToJsonSchema
 lib daravel.dart runDetached
 lib daravel.dart runDetachedAsync
+lib daravel.dart secretUrlPaths
 lib daravel.dart secureRandomString
 lib daravel.dart selfArguments
 lib daravel.dart sensitiveKeyNames
@@ -4147,6 +4148,7 @@ lib foundation.dart redactUrlInText
 lib foundation.dart redactUrlPassword
 lib foundation.dart runDetached
 lib foundation.dart runDetachedAsync
+lib foundation.dart secretUrlPaths
 lib foundation.dart sensitiveKeyNames
 lib foundation.dart setApplicationLocale
 lib foundation.dart setCurrentLocale
@@ -16496,9 +16498,11 @@ top redactUrl function -> String
 top redactUrl(0) required String
 top redactUrl(loneUserIsPassword:) optional bool = false
 top redactUrl(names:) optional List<String> = sensitiveKeyNames
+top redactUrl(secretPaths:) optional List<String> = secretUrlPaths
 top redactUrlInText function -> String
 top redactUrlInText(0) required String
 top redactUrlInText(names:) optional List<String> = sensitiveKeyNames
+top redactUrlInText(secretPaths:) optional List<String> = secretUrlPaths
 top redactUrlPassword function -> String
 top redactUrlPassword(0) required String
 top redactUrlPassword(loneUserIsPassword:) optional bool = false
@@ -16549,6 +16553,7 @@ top script(integrity:) optional String?
 top script(module:) optional bool = false
 top script(nonce:) optional String?
 top script(src:) optional String?
+top secretUrlPaths const List<String>
 top section function -> Element
 top section(0) required List<Object?>
 top section(attributes:) optional Map<String, Object?> = const {}
