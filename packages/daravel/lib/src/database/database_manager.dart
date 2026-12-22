@@ -90,6 +90,7 @@ final class DatabaseManager {
         DatabaseConfig(
           defaultConnection: name,
           connections: <String, ConnectionConfig>{name: connection},
+          logConnections: config.logConnections,
         ),
         logger: _logger,
         drivers: _driverFactories,
@@ -207,9 +208,11 @@ final class DatabaseManager {
             final driver = _createDriver(connectionName);
             await driver.connect();
             _connections[connectionName] = driver;
-            _logger?.debug(
-              'Database connection ${_described(connectionName)} opened.',
-            );
+            if (config.logConnections) {
+              _logger?.debug(
+                'Database connection ${_described(connectionName)} opened.',
+              );
+            }
             return driver;
           } finally {
             _connecting.remove(connectionName);
@@ -1140,9 +1143,11 @@ final class DatabaseManager {
           }, onError: (_) {}),
         );
         await closed.timeout(timeout);
-        _logger?.debug(
-          'Database connection ${_described(driver.name)} closed.',
-        );
+        if (config.logConnections) {
+          _logger?.debug(
+            'Database connection ${_described(driver.name)} closed.',
+          );
+        }
       } on TimeoutException {
         _logger?.warning(
           'Database connection [${driver.name}] did not close within '

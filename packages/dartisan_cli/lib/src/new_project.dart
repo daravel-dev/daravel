@@ -581,6 +581,8 @@ DB_DATABASE=database/database.sqlite
 # (0 for none).
 # DB_CONNECT_TIMEOUT=10
 # DB_QUERY_TIMEOUT=30
+# Log each database connection that opens or closes, at debug.
+# DB_LOG_CONNECTIONS=true
 # MySQL and MariaDB: prepared statements each pooled connection keeps (32).
 # More saves preparing a hot path's statements again, but the server holds
 # them all, and every connection of every process and instance shares its
