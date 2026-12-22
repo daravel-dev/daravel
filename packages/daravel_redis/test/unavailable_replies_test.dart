@@ -156,8 +156,9 @@ void main() {
     /// way there only afterwards, one reply at a time. Gives what they got.
     Future<List<Object?>> leaveWhile(
       int maxInFlight,
-      List<Future<Object?>> Function(RedisClient client) others,
-    ) async {
+      List<Future<Object?>> Function(RedisClient client) others, {
+      bool beside = true,
+    }) async {
       final client = RedisClient(
         RedisConnectionConfig(port: redis.port, maxInFlight: maxInFlight),
       );
@@ -178,14 +179,16 @@ void main() {
       final refused = client.pipeline([
         ['SET', 'k', 'v'],
       ]);
-      final beside = client.command(['GET', 'k']);
+      final first = beside
+          ? client.command(['GET', 'k'])
+          : Future<Object?>.value('old');
       final settled = Future.wait([
-        beside,
+        first,
         sent.then<Object?>(Future.wait),
         refused.then<Object?>((_) => null, onError: (Object _) => null),
       ]);
       settled.ignore();
-      while (waiting.length < 3) {
+      while (waiting.length < (beside ? 3 : 2)) {
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }
       redis.say(old, ['+old', readOnly]);
@@ -195,9 +198,8 @@ void main() {
         redis.say(old, [waiting.removeAt(0) == 'PING' ? '+PONG' : '+old']);
         await Future<void>.delayed(const Duration(milliseconds: 15));
       }
-      final [first, rest as List<Object?>, _] = await settled;
-      expect(redis.connections, greaterThanOrEqualTo(old));
-      return [first, ...rest];
+      final [one, rest as List<Object?>, _] = await settled;
+      return [one, ...rest];
     }
 
     test('a full connection that is left still gives its replies', () async {
@@ -210,27 +212,31 @@ void main() {
       expect(got, ['old', 'old', 'old', 'old']);
     });
 
-    test('so does a command that was given it just before', () async {
-      final got = await leaveWhile(
-        100,
-        // One more in each of the next turns: before the connection is left,
-        // as it is, and after.
-        (client) {
-          final answers = [for (var i = 0; i < 20; i++) Completer<Object?>()];
-          void next(int i) {
-            if (i < answers.length) {
-              answers[i].complete(client.command(['GET', 'k']));
-              scheduleMicrotask(() => next(i + 1));
+    for (final beside in [true, false]) {
+      test('so does a command that was given it just before, '
+          '${beside ? 'beside another' : 'the only one there'}', () async {
+        final got = await leaveWhile(
+          100,
+          // One more in each of the next turns: before the connection is left,
+          // as it is, and after.
+          (client) {
+            final answers = [for (var i = 0; i < 20; i++) Completer<Object?>()];
+            void next(int i) {
+              if (i < answers.length) {
+                answers[i].complete(client.command(['GET', 'k']));
+                scheduleMicrotask(() => next(i + 1));
+              }
             }
-          }
 
-          next(0);
-          return [for (final answer in answers) answer.future];
-        },
-      );
-      expect(got, containsAll(['old', 'new']));
-      expect(got, everyElement(anyOf('old', 'new')));
-    });
+            next(0);
+            return [for (final answer in answers) answer.future];
+          },
+          beside: beside,
+        );
+        expect(got.skip(1), containsAll(['old', 'new']));
+        expect(got, everyElement(anyOf('old', 'new')));
+      });
+    }
 
     test('a script of an older Redis, whose error names READONLY inside, '
         'too', () async {

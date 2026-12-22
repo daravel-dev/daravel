@@ -259,6 +259,10 @@ without one, are one middleware on a route, and
   and checked as above (`406` for a body that does not open or is sent
   again, `409` for one from a client without a key, and a clear body from
   such a client is refused before the handler). Only the answer changes.
+- A request that sends `X-Session-Id` has its session looked up, and
+  renewed, before the handler on these routes too, so it is a `503` while
+  the session store cannot be reached. A client that wants such a page
+  regardless leaves the header out.
 - An answer left in clear goes as the handler wrote it, `data` included,
   also to a client without a session (a `GET` without a body); the answers
   that stay encrypted still need a session (`409`).
