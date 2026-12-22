@@ -188,16 +188,19 @@ final class Session implements SessionStore {
 
   /// Whether a [save] that failed lost something the request did, asked
   /// after it. Not when the store still holds this session as the request
-  /// found it: the previous URL, the aged flash data (what was flashed is
-  /// shown once more) and the longer life are all that is missing. Compared
-  /// by content, so a list or a map changed in place counts.
-  bool get lostChanges {
+  /// found it: the aged flash data (what was flashed is shown once more) and
+  /// the longer life are all that is missing, and with [visited] the
+  /// [previousUrl], which the middleware set and not the route. Compared by
+  /// content, so a list or a map changed in place counts.
+  bool lostChanges({bool visited = false}) {
     if (_loaded case (final id, final payload) when id == _id) {
       final found = Session(name: name, handler: handler, id: id)
         .._attributes.addAll(_parse(payload)!)
         ..ageFlashData();
-      String content(Session session) =>
-          _serialize({...session._attributes}..remove('_previous'));
+      String content(Session session) => _serialize({
+        for (final MapEntry(:key, :value) in session._attributes.entries)
+          if (!visited || key != '_previous') key: value,
+      });
       return content(found) != content(this);
     }
     return true;

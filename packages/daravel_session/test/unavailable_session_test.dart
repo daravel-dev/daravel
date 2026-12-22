@@ -48,6 +48,17 @@ void main() {
     expect(session.isUnavailable, isFalse);
   });
 
+  test('a previous URL the route set itself is a change, the one of the '
+      'visit is not', () async {
+    final session = Session(name: 's', handler: _ReadOnce(), id: 'a' * 40);
+    await session.start();
+    await expectLater(session.save(), unavailable);
+    expect(session.lostChanges(), isFalse);
+    session.previousUrl = '/wizard/2';
+    expect(session.lostChanges(), isTrue);
+    expect(session.lostChanges(visited: true), isFalse);
+  });
+
   group('the cache driver', () {
     test('a store that throws is a 503 with its error as the cause', () async {
       final handler = CacheSessionHandler(
@@ -155,6 +166,19 @@ final class _Gone implements SessionHandler {
 
   @override
   Future<void> gc(Duration lifetime) async {}
+}
+
+/// Gives a session and does not take it back.
+final class _ReadOnce implements SessionHandler {
+  @override
+  Future<String?> read(String id) async => '{"_token":"${'t' * 40}","n":1}';
+
+  @override
+  Future<void> write(String id, String payload, {Request? request}) async =>
+      throw const ServiceUnavailableHttpException();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 final class _Broken implements SessionHandler {

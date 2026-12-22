@@ -452,15 +452,18 @@ final class RedisNodeClient extends RedisClient {
     }
     _failovers++;
     _connection = null;
-    // Closed once what is on its way has its replies: they come in order,
-    // so the one to this PING is the last.
-    unawaited(
-      replica
-          .send(['PING'])
-          .then<void>((_) {}, onError: (Object _) {})
-          .whenComplete(replica.close),
-    );
+    unawaited(_drain(replica));
     return true;
+  }
+
+  /// Closes [left] once what is on its way has its replies, also a command
+  /// of a caller that was given the connection just before it was left:
+  /// hence at least one pause. Each command has its own timeout.
+  static Future<void> _drain(RedisConnection left) async {
+    do {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    } while (!left.isClosed && left.inFlight > 0);
+    await left.close();
   }
 
   /// Connections of blocking commands between two of them, so a worker

@@ -122,8 +122,9 @@ application lists them.
   know (expired, another server) is `409` even with the legacy key.
 - While that store cannot be reached (Redis is down) a request with a
   session, and a handshake, is `503`. The session is still good: the client
-  keeps its keys and tries again later. A sealed body answered with `503`
-  was not used up, so the same one may be sent again.
+  keeps its keys and tries again later. No handler ran. Seal the body anew
+  for that: the store may have kept the old nonce without being able to say
+  so, and a nonce that is sent again is a `406`.
 
 `LIBSODIUM_PAYLOAD_V2_ENABLED=true` seals the zstd bytes directly and adds
 `enc_v: 2`; clients recognise it by zstd's magic number after decrypting.

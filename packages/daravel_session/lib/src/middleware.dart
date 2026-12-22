@@ -120,16 +120,18 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     }
     await _collectGarbage(manager, config);
 
-    if (request.method == 'GET' &&
+    final visited =
+        request.method == 'GET' &&
         request.route != null &&
         !_isAjax(request) &&
-        request.header('purpose') != 'prefetch') {
+        request.header('purpose') != 'prefetch';
+    if (visited) {
       session.previousUrl = request.url;
     }
     try {
       await session.save(request: request);
     } on ServiceUnavailableHttpException catch (error) {
-      if (session.lostChanges) {
+      if (session.lostChanges(visited: visited)) {
         // A login, a cart, a flashed message is gone: the answer the route
         // made says otherwise.
         rethrow;
