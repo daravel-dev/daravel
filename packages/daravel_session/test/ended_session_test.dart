@@ -220,6 +220,22 @@ void main() {
       });
 
       if (driver == 'database') {
+        test('one row per user is enough to change the id', () async {
+          await app.run(
+            () => DB.statement(
+              'CREATE UNIQUE INDEX one_each ON sessions (user_id)',
+            ),
+          );
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          for (final path in ['/regenerate', '/login-admin?id=2']) {
+            final before = jar.session;
+            await get(path, jar);
+            expect(jar.session, isNot(before));
+            expect(await body('/who', jar), startsWith('web 1'));
+          }
+        });
+
         test('nor when its rows are deleted after it changed its id', () async {
           final jar = _Jar();
           await get('/login?id=1', jar);
@@ -404,6 +420,15 @@ void main() {
         expect(other.isGone, isFalse, reason: own);
         expect(handler.payloads, contains(other.id));
       }
+
+      // What a logout leaves that finds its session gone.
+      await handler.write(old.id, held);
+      final leaving = session(old.id);
+      await leaving.start();
+      await handler.destroy(old.id);
+      await leaving.invalidate();
+      final mark = '${sha1.convert(utf8.encode('ended:${old.id}'))}';
+      expect(handler.payloads[mark], text(leaving.id));
     }
   });
 
