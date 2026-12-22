@@ -932,6 +932,47 @@ final class CacheRepository {
   Future<int> increment(String key, [int by = 1]) =>
       store.increment(_key(key), by);
 
+  /// Raises the counter [key] and answers what it is then: more than any call
+  /// before it got, and more than [above]. A missing counter begins at
+  /// [start], and lives for [ttl].
+  @internal
+  Future<int> raise(
+    String key,
+    int start, {
+    required Duration ttl,
+    int above = 0,
+  }) async {
+    if (store case final DatabaseStore store) {
+      final floor = start > above ? start : above + 1;
+      return store.raise(_key(key), floor, ttl: ttl);
+    }
+    await add(key, start, ttl: ttl);
+    var next = await increment(key);
+    if (next == 1) {
+      // It ended between the two: the new one has no end and no start.
+      await touch(key, ttl);
+      next = await increment(key, start);
+    }
+    return next > above ? next : await increment(key, above + 1 - next);
+  }
+
+  /// Stores [value] under [key], which held [current] (null: nothing) when it
+  /// was read, and answers whether it did: false when the `database` store
+  /// holds another value by now. The other stores do not look.
+  @internal
+  Future<bool> putOver(
+    String key,
+    Object? current,
+    Object? value, {
+    required Duration ttl,
+  }) async {
+    if (store case final DatabaseStore store) {
+      return store.putOver(_key(key), current, value, ttl: ttl);
+    }
+    await put(key, value, ttl: ttl);
+    return true;
+  }
+
   /// Subtracts [by] from the integer under [key].
   Future<int> decrement(String key, [int by = 1]) =>
       store.decrement(_key(key), by);

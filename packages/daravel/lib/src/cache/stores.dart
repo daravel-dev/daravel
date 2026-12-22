@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 
 import '../database/database_manager.dart';
 import '../database/query/query_builder.dart';
+import '../database/query/query_grammar.dart';
 import '../database/query_executor.dart';
 import '../server/coordinator.dart';
 import '../server/coordinator_ops.dart';
@@ -2385,6 +2386,96 @@ final class DatabaseStore
 
   @override
   Future<int> decrement(String key, [int by = 1]) => increment(key, -by);
+
+  /// Raises the counter [key] by one, or to [floor] when that is more, and
+  /// answers what it is then. A missing one begins at [floor].
+  ///
+  /// The first statement writes, as [put] does, and so takes the lock that
+  /// it needs at once: transactions that raise one counter wait for each
+  /// other. [add] and [increment] in a transaction do not: on MySQL the
+  /// refused insert leaves a shared lock, and two that hold one, and both
+  /// want to write, are a deadlock.
+  @internal
+  Future<int> raise(String key, int floor, {required Duration ttl}) async {
+    _checkKey(key, table);
+    final executor = await db.executor(connection);
+    final grammar = QueryGrammar.forDialect(executor.dialect);
+    final insert = grammar.compileUpsert(
+      table,
+      [
+        {'key': key, 'value': '$floor', 'expiration': _expiration(ttl)},
+      ],
+      const ['key'],
+      const ['expiration'],
+    );
+    final value = grammar.wrap('value');
+    final now = grammar.wrap('$table.value');
+    final least = grammar.excludedValue('value');
+    switch (executor.dialect) {
+      case SqlDialect.postgres:
+        final rows = await executor.select(
+          '${insert.sql}, $value = '
+          'GREATEST(CAST($now AS BIGINT) + 1, CAST($least AS BIGINT)) '
+          'RETURNING $value',
+          insert.bindings,
+        );
+        return int.parse('${rows.single['value']}');
+      case SqlDialect.mysql || SqlDialect.mariadb:
+        // The one value MySQL answers a write with. None: it was inserted.
+        final raised = await executor.insertGetId(
+          '${insert.sql}, $value = '
+          'LAST_INSERT_ID(GREATEST(CAST($now AS SIGNED) + 1, '
+          'CAST($least AS SIGNED)))',
+          insert.bindings,
+        );
+        return raised as int? ?? floor;
+      case SqlDialect.sqlite:
+        Future<int> raised() async {
+          final executor = await db.executor(connection);
+          await executor.execute(
+            '${insert.sql}, $value = '
+            'MAX(CAST($now AS INTEGER) + 1, CAST($least AS INTEGER))',
+            insert.bindings,
+          );
+          final row = await db
+              .table(table, connection: connection)
+              .where('key', key)
+              .first();
+          return int.parse('${row!['value']}');
+        }
+        return db.inTransactionOn(connection)
+            ? raised()
+            : db.transaction(raised, connection: connection);
+    }
+  }
+
+  /// Stores [value] under [key] where [current] is what it holds (null:
+  /// nothing), and answers whether it did. In a transaction it always does:
+  /// that may read an older value than the one it would write over.
+  @internal
+  Future<bool> putOver(
+    String key,
+    Object? current,
+    Object? value, {
+    required Duration ttl,
+  }) async {
+    if (db.inTransactionOn(connection)) {
+      await put(key, value, ttl: ttl);
+      return true;
+    }
+    if (current == null) {
+      return add(key, value, ttl: ttl);
+    }
+    return await db
+            .table(table, connection: connection)
+            .where('key', key)
+            .where('value', _encode(current))
+            .update(<String, Object?>{
+              'value': _encode(value),
+              'expiration': _expiration(ttl),
+            }) >
+        0;
+  }
 
   /// A stored value as a counter: a whole number, or a string of decimal
   /// digits, that fits in an int; otherwise null. Narrower than PHP's
