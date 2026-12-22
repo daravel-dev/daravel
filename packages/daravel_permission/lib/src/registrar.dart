@@ -173,6 +173,16 @@ final class PermissionRegistrar {
     }
   }
 
+  /// Whether a transaction is open on the default connection: a change
+  /// is not committed yet.
+  static bool _inTransaction() {
+    try {
+      return DB.inTransaction;
+    } on Object {
+      return false;
+    }
+  }
+
   /// Forgets every cached role and permission, on every isolate: this one
   /// at once, the others as soon as the coordinator relays the
   /// invalidation ([listen]), and in any case within [versionCheck].
@@ -181,7 +191,22 @@ final class PermissionRegistrar {
   /// servers do not know of the change yet. This server's isolates do, and
   /// the first of them to check a role or permission once the store is back
   /// tells the others.
+  ///
+  /// Inside a transaction, this isolate's cache is dropped at once, and the
+  /// others are told once it commits: told before, they would read what is
+  /// committed then, without the change, and keep it. A rollback tells
+  /// nobody.
   Future<void> forgetCachedPermissions() async {
+    if (_inTransaction()) {
+      _local.clear();
+      _allPermissions.clear();
+      await DB.manager.afterCommit(_forget);
+      return;
+    }
+    await _forget();
+  }
+
+  Future<void> _forget() async {
     final change = _unannounced = ++_changes;
     final version = _newVersion();
     _know(version);
@@ -441,6 +466,11 @@ final class PermissionRegistrar {
   /// [type] / [id] for [guard].
   Future<Access> accessOf(String type, Object id, String guard) async {
     startGuardCheck(guard);
+    if (_inTransaction()) {
+      // What the transaction wrote, and may still roll back, is neither
+      // cached nor read from the cache.
+      return _load(type, id, guard);
+    }
     final key = '$type#$id#$guard';
     final version = await _version();
     final now = Clock.now();
@@ -480,6 +510,16 @@ final class PermissionRegistrar {
   /// one the model lacks).
   Future<Set<String>> permissionNames(String guard) async {
     startGuardCheck(guard);
+    Future<Set<String>> load() async => {
+      for (final row
+          in await DB.table('permissions').where('guard_name', guard).select([
+            'name',
+          ]).get())
+        '${row['name']}',
+    };
+    if (_inTransaction()) {
+      return load();
+    }
     final version = await _version();
     final now = Clock.now();
     final cached = _allPermissions[guard];
@@ -488,13 +528,7 @@ final class PermissionRegistrar {
         cached.expires.isAfter(now)) {
       return cached.names;
     }
-    final names = {
-      for (final row
-          in await DB.table('permissions').where('guard_name', guard).select([
-            'name',
-          ]).get())
-        '${row['name']}',
-    };
+    final names = await load();
     _allPermissions[guard] = (
       version: version,
       expires: now.add(config.cacheTtl),

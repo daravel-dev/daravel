@@ -219,6 +219,10 @@ the other servers do not know of it yet. They do once the store is back and
 a role or permission is checked on the server that made the change. After a
 command that failed this way, run `dartisan permission:cache-reset`.
 
+Inside a transaction, checks read the database and skip the cache, and a
+change is announced once the transaction commits: a grant rolled back is
+never cached.
+
 ## Configuration
 
 | Variable | Default | |

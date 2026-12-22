@@ -297,6 +297,65 @@ void main() {
     expect(await admin(b), 403);
   });
 
+  group('a change inside a transaction, with a store outside it,', () {
+    for (final store in ['shared', 'file']) {
+      Future<(Application, Application)> servers() async {
+        final shared = store == 'shared' ? SwitchedStore() : null;
+        final a = await server(cacheStore: store, shared: shared);
+        await seed(a);
+        return (a, await server(cacheStore: store, shared: shared));
+      }
+
+      test('is seen by the other server once it is committed, although that '
+          'one read the version before ($store store)', () async {
+        final (a, b) = await servers();
+        expect(await admin(b), 200);
+        await a.run(
+          () => DB.transaction(() async {
+            await (await User.definition.query().find(1))!.removeRole('admin');
+            await nextRead();
+            expect(await admin(b), 200, reason: 'not committed yet');
+          }),
+        );
+        expect(await admin(a), 403);
+        await nextRead();
+        expect(await admin(b), 403);
+      });
+
+      test('that is rolled back changes nothing: not in the memory of its '
+          'own server either ($store store)', () async {
+        final (a, b) = await servers();
+        final before = await version(a, store: store);
+        await expectLater(
+          a.run(
+            () => DB.transaction(() async {
+              final ana = (await User.definition.query().find(1))!;
+              await ana.removeRole('admin');
+              await ana.assignRole('other');
+              expect(await ana.hasRole('admin'), isFalse);
+              expect(await ana.hasRole('other'), isTrue);
+              await Permission.create('temporary');
+              expect(await ana.hasPermissionTo('temporary'), isFalse);
+              throw StateError('rolled back');
+            }),
+          ),
+          throwsStateError,
+        );
+        expect(await version(a, store: store), before);
+        expect(await admin(a), 200);
+        expect(await admin(b), 200);
+        await a.run(() async {
+          final ana = (await User.definition.query().find(1))!;
+          expect(await ana.hasRole('other'), isFalse);
+          await expectLater(
+            ana.hasPermissionTo('temporary'),
+            throwsA(isA<PermissionDoesNotExist>()),
+          );
+        });
+      });
+    }
+  });
+
   group('while the store cannot be reached', () {
     for (final readsAsMiss in [true, false]) {
       final reads = readsAsMiss ? 'reads are misses' : 'reads fail';

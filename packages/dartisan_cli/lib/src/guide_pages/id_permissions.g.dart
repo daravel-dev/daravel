@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/permissions.md`.
 const String pageIdPermissions =
-    r'''<!-- source: permissions.md sha256:9c0e459beac9 -->
+    r'''<!-- source: permissions.md sha256:bef84af14a55 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -234,6 +234,10 @@ tetapi melempar error dari store itu, karena server lain belum
 mengetahuinya. Mereka mengetahuinya setelah store kembali dan sebuah role
 atau permission dicek di server yang membuat perubahan. Setelah perintah
 yang gagal dengan cara ini, jalankan `dartisan permission:cache-reset`.
+
+Di dalam transaksi, pengecekan membaca database tanpa cache, dan perubahan
+diberitahukan setelah transaksi di-commit: pemberian yang di-rollback
+tidak pernah tersimpan di cache.
 
 ## Konfigurasi
 
