@@ -97,6 +97,20 @@ void main() {
                   '/del',
                   (request) => Response.text('x').withHeader('x-a', 'a\x7fb'),
                 );
+                // As a middleware that inspects the answer it passes on.
+                router.get('/read-twice', (request) async {
+                  final body = StreamController<List<int>>()
+                    ..add(utf8.encode('read'));
+                  unawaited(body.close());
+                  final response = Response(
+                    body: StreamBody(
+                      body.stream,
+                      contentLength: request.uri.query == 'sized' ? 4 : null,
+                    ),
+                  );
+                  await response.bodyBytes();
+                  return response;
+                });
                 router.get('/print', (request) {
                   print('printed by the route');
                   return Response.text('printed');
@@ -928,6 +942,22 @@ void main() {
       expect(reply.code, 500);
       expect(native.writeFailures, 1);
     });
+
+    for (final engine in ['io', 'native']) {
+      test('$engine: a streamed answer that was read already is a failed '
+          'write, and the connection closes', () async {
+        final (server, _) = await serve(engine);
+        for (final (i, path) in ['/read-twice', '/read-twice?sized'].indexed) {
+          final reply = await _send(
+            server.port!,
+            'GET $path HTTP/1.1\r\nHost: x\r\n\r\n',
+          );
+          expect(reply.closed, isTrue, reason: 'not left waiting');
+          expect(server.inFlight, 0);
+          expect(server.writeFailures, i + 1);
+        }
+      });
+    }
 
     test('a response that streams the request body back ends, without a '
         'reset', () async {
