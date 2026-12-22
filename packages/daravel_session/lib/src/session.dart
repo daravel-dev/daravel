@@ -236,6 +236,18 @@ final class Session implements SessionStore {
   static String _ending(String id) =>
       '${sha1.convert(utf8.encode('ended:$id'))}';
 
+  /// Whether a logout left that mark. A cache that cannot be read must not
+  /// pass for one without it.
+  Future<bool> _hasEnded(String id) async {
+    final place = _ending(id);
+    if (handler case CacheSessionHandler(
+      cache: CacheRepository(:final prefix, :final StrictReadCacheStore store),
+    )) {
+      return await store.getStrict('$prefix$place') != null;
+    }
+    return await handler.read(place) != null;
+  }
+
   /// What the session [id] is now: its present id, another one
   /// when it moved ([migrate]), and what it holds. Null when it ended.
   Future<(String, Map<String, Object?>)?> _follow(String id) async {
@@ -245,7 +257,7 @@ final class Session implements SessionStore {
       if (await handler.read(id) case var payload?) {
         if (passed.isNotEmpty) {
           for (final old in passed) {
-            if (await handler.read(_ending(old)) != null) {
+            if (await _hasEnded(old)) {
               return null;
             }
           }
@@ -358,7 +370,7 @@ final class Session implements SessionStore {
       await _encrypted(_attributes),
       request: AuthScope.request(),
     );
-    if (await handler.read(_ending(old)) == null) {
+    if (!await _hasEnded(old)) {
       return true;
     }
     await _destroy(_id);
