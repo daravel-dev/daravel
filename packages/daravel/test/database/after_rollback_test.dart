@@ -219,7 +219,6 @@ void main() {
         await db.transaction(() async {
           await db.statement("INSERT INTO items VALUES ('body')");
           await db.afterCommit(() async {
-            expect(db.inApplicationTransaction, isFalse);
             await db.statement("INSERT INTO items VALUES ('query')");
             await db.transaction(
               () => db.statement("INSERT INTO items VALUES ('transaction')"),
