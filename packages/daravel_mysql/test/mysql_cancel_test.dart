@@ -154,6 +154,7 @@ void main() {
       int pool = 1,
       int? port,
       int? queryTimeout,
+      String? timeoutMode,
       void Function(Router router)? routes,
     }) async {
       final uri = Uri.parse(_url!);
@@ -175,7 +176,11 @@ void main() {
                   database: uri.pathSegments.first,
                   username: Uri.decodeComponent(user.first),
                   password: Uri.decodeComponent(user.last),
-                  options: {'pool': pool, 'query_timeout': ?queryTimeout},
+                  options: {
+                    'pool': pool,
+                    'query_timeout': ?queryTimeout,
+                    'statement_timeout_mode': ?timeoutMode,
+                  },
                 ),
               },
             ),
@@ -232,6 +237,26 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
     }
+
+    /// The server's own name for itself.
+    Future<String> identity() => other.run(() async {
+      for (final name in ['server_uuid', 'server_uid']) {
+        try {
+          return (await DB.select('select @@$name as s')).single['s']!
+              as String;
+        } on QueryException {
+          // The other of MySQL and MariaDB.
+        }
+      }
+      fail('a server without an identity');
+    });
+
+    /// The price of closing a connection instead of a KILL: the server runs
+    /// its statement to the end.
+    Future<void> soonIdle() => within(
+      const Duration(seconds: 5),
+      () => other.run(() async => await _busy() == 0),
+    );
 
     test('a query is stopped on the server, and its connection serves the '
         'next request', () async {
@@ -557,6 +582,39 @@ void main() {
       expect('${proxy.sent}', isNot(contains('too late')));
     });
 
+    // The timeout of the connection sends the same KILL as a cancel.
+    for (final timeout in [null, const Duration(seconds: 20)]) {
+      test('DB_QUERY_TIMEOUT in client mode does not kill on another server '
+          'behind the same address (request timeout: $timeout)', () async {
+        final proxy = await _Proxy.start(Uri.parse(_url!));
+        app = await start(
+          port: proxy.port,
+          queryTimeout: 1,
+          timeoutMode: 'client',
+          routes: (router) {
+            final sleep = router.get('/sleep', (_) => _sleep(3));
+            if (timeout != null) {
+              sleep.timeout(timeout);
+            }
+            router.get('/session', (_) async => {'id': await _session()});
+          },
+        );
+        expect(await status('/session'), 200);
+        proxy.disguise = await identity();
+        expect(await status('/sleep'), 500);
+        expect(proxy.killed, isFalse);
+        expect(await status('/session').timeout(soon), 200);
+
+        // Of that other server now, and then of the first again.
+        proxy.disguise = null;
+        expect(await status('/sleep'), 500);
+        expect(proxy.killed, isFalse);
+        expect(await status('/sleep'), 500);
+        expect(proxy.killed, isTrue);
+        await soonIdle();
+      });
+    }
+
     test('the cancel does not reach another server behind the same address: '
         'the connection is closed instead', () async {
       final proxy = await _Proxy.start(Uri.parse(_url!));
@@ -568,17 +626,7 @@ void main() {
         },
       );
       expect(await status('/session'), 200);
-      proxy.disguise = await other.run(() async {
-        for (final name in ['server_uuid', 'server_uid']) {
-          try {
-            return (await DB.select('select @@$name as s')).single['s']!
-                as String;
-          } on QueryException {
-            // The other of MySQL and MariaDB.
-          }
-        }
-        fail('a server without an identity');
-      });
+      proxy.disguise = await identity();
       expect(await status('/sleep'), 503);
       await within(soon, () => overruns() == 1);
       expect(proxy.killed, isFalse);
@@ -593,11 +641,7 @@ void main() {
         await within(soon, () => overruns() == ended);
       }
       expect(proxy.killed, isTrue);
-      // The price of closing: the server runs those two to their end.
-      await within(
-        const Duration(seconds: 5),
-        () => other.run(() async => await _busy() == 0),
-      );
+      await soonIdle();
     });
 
     test('a request cancelled while it waits for a connection runs nothing '
