@@ -2160,7 +2160,7 @@ crash atau dibunuh, karena tidak ada bukti sesi mana yang miliknya. Beri
 role itu hak aksesnya, atau andalkan `DB_IDLE_TRANSACTION_TIMEOUT`.
 
 ## Mendengarkan query
-<!-- sha256:b9d8c8d46223 -->
+<!-- sha256:b745351590a2 -->
 
 `DB.listen((QueryExecuted query) { ... })` dipanggil setelah setiap query
 dari builder, ORM, SQL mentah, dan migrasi, dengan SQL, binding, durasi, dan
@@ -2243,7 +2243,7 @@ Listener yang menulis ke database sebaiknya melakukannya setelah transaksi
 terluar berakhir (`depth` 1). Event dengan `depth` lebih tinggi datang saat
 transaksi di sekitarnya masih terbuka, dan transaksi itu tidak menunggu listener
 async: jika `DB.transaction` milik listener masih terbuka saat body selesai,
-semuanya di-rollback, sama seperti
+body itu di-rollback, sama seperti
 [transaksi bersarang lain yang dibiarkan terbuka](#query).
 
 ## Tanggal dalam query

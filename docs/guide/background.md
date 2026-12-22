@@ -439,7 +439,8 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   transaction back with that error when the unique lock could not be taken, as
   the exception of the dispatch does in Laravel: otherwise the change would
   commit and its job would be missing. To commit without the job, say so:
-  `Queue.dispatch(job).ignore()`, or a `catchError` of your own. A push that
+  `Queue.dispatch(job).ignore()`, or a `catchError` of your own. A `then` or
+  `whenComplete` on the dispatch counts as handled too, so await it. A push that
   fails after the commit cannot undo it: `DB.transaction` throws its error, and
   the event `JobPushFailedAfterCommit` is sent.
 

@@ -481,7 +481,9 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   unique lock juga me-rollback transaksinya dengan error tersebut, seperti
   exception dari dispatch di Laravel: tanpa itu, perubahannya di-commit tetapi
   job-nya tidak ada. Jika transaksi boleh di-commit tanpa job itu, nyatakan
-  dengan `Queue.dispatch(job).ignore()` atau `catchError` Anda sendiri. Push yang
+  dengan `Queue.dispatch(job).ignore()` atau `catchError` Anda sendiri. `then` atau
+  `whenComplete` pada dispatch juga dianggap sudah menanganinya, jadi await-lah.
+  Push yang
   gagal setelah commit tidak bisa membatalkannya: `DB.transaction` melempar
   error-nya, dan event `JobPushFailedAfterCommit` dikirim.
 

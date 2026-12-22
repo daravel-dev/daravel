@@ -2210,7 +2210,7 @@ Listener yang menulis ke database sebaiknya melakukannya setelah transaksi
 terluar berakhir (`depth` 1). Event dengan `depth` lebih tinggi datang saat
 transaksi di sekitarnya masih terbuka, dan transaksi itu tidak menunggu listener
 async: jika `DB.transaction` milik listener masih terbuka saat body selesai,
-semuanya di-rollback, sama seperti
+body itu di-rollback, sama seperti
 [transaksi bersarang lain yang dibiarkan terbuka](#query).
 
 ## Tanggal dalam query

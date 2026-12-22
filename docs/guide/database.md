@@ -2096,7 +2096,7 @@ listener does not touch the transaction.
 A listener that writes does so after the end of the outermost transaction
 (`depth` 1). An event with a higher `depth` comes while the transaction around
 it is still open and does not wait for an async listener: if the listener has a
-`DB.transaction` open when the body returns, everything rolls back, as for any
+`DB.transaction` open when the body returns, that body rolls back, as for any
 [nested transaction left open](#querying).
 
 ## Dates in queries
