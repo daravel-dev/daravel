@@ -33,6 +33,7 @@ final class Session implements SessionStore {
     this.encrypter,
     this.serialization = 'php',
   }) : _id = id != null && isValidId(id) ? id : generateId(),
+       _named = id != null && isValidId(id),
        _format = serialization;
 
   /// Length of a session id and of the CSRF token.
@@ -58,6 +59,12 @@ final class Session implements SessionStore {
   final Map<String, (String?, Duration?)> queuedCookies = {};
 
   String _id;
+
+  /// Whether the visitor named the session: one who did not is a guest.
+  final bool _named;
+
+  /// Why the session the visitor named could not be read.
+  ServiceUnavailableHttpException? _unread;
   String _format;
   final Map<String, Object?> _attributes = <String, Object?>{};
   bool _started = false;
@@ -146,8 +153,19 @@ final class Session implements SessionStore {
   /// Loads the attributes from the handler and makes sure a CSRF token
   /// exists. An id the store does not know (a session that ended, or one the
   /// client made up) is not taken: the session is a new one, with a new id.
+  ///
+  /// So is one that the handler cannot read ([ServiceUnavailableHttpException]),
+  /// but what it holds is not known then: the session guard throws that error
+  /// where it finds no user, and [save] leaves the stored session alone.
   Future<void> start() async {
-    final payload = await handler.read(_id);
+    String? payload;
+    try {
+      payload = await handler.read(_id);
+    } on ServiceUnavailableHttpException catch (error) {
+      if (_named) {
+        _unread = error;
+      }
+    }
     final text = payload == null ? null : await _decrypt(payload);
     final data = text == null ? null : _parse(text);
     if (text == null || _movedId(data) != null) {
@@ -236,17 +254,9 @@ final class Session implements SessionStore {
   static String _ending(String id) =>
       '${sha1.convert(utf8.encode('ended:$id'))}';
 
-  /// Whether a logout left that mark. A cache that cannot be read must not
-  /// pass for one without it.
-  Future<bool> _hasEnded(String id) async {
-    final place = _ending(id);
-    if (handler case CacheSessionHandler(
-      cache: CacheRepository(:final prefix, :final StrictReadCacheStore store),
-    )) {
-      return await store.getStrict('$prefix$place') != null;
-    }
-    return await handler.read(place) != null;
-  }
+  /// Whether a logout left that mark.
+  Future<bool> _hasEnded(String id) async =>
+      await handler.read(_ending(id)) != null;
 
   /// What the session [id] is now: its present id, another one
   /// when it moved ([migrate]), and what it holds. Null when it ended.
@@ -308,6 +318,12 @@ final class Session implements SessionStore {
   /// just logged out.
   Future<void> save({Request? request}) async {
     if (_readOnly || _gone) {
+      return;
+    }
+    if (isLeftAlone) {
+      if (_changed) {
+        throw _unread!;
+      }
       return;
     }
     if (_stored != _id) {
@@ -573,8 +589,10 @@ final class Session implements SessionStore {
     }
   }
 
-  /// Empties the session and gives it a new id (logout).
+  /// Empties the session and gives it a new id (logout). One that could not
+  /// be read cannot be ended: a [ServiceUnavailableHttpException].
   Future<void> invalidate() async {
+    checkEnds();
     flush();
     await migrate(destroy: true);
     _format = serialization;
@@ -698,6 +716,29 @@ final class Session implements SessionStore {
     }
     node.remove(parts.last);
   }
+}
+
+/// What the guard and the middleware ask about a session that could not be
+/// read ([Session.start]).
+extension SessionOutage on Session {
+  /// The error of the store, when what the session holds is not known.
+  ServiceUnavailableHttpException? get outage => _unread;
+
+  /// Whether the stored session and the browser's cookies stay as they are:
+  /// it could not be read, and no login has made a new one.
+  bool get isLeftAlone => _unread != null && _loggedIn.isEmpty;
+
+  /// Throws [outage] when a logout would leave the stored session as it is.
+  void checkEnds() {
+    if (isLeftAlone) {
+      throw _unread!;
+    }
+  }
+
+  /// Whether the request put something of its own there, which is lost.
+  bool get _changed => _attributes.keys.any(
+    (key) => !const {'_token', '_previous', '_flash'}.contains(key),
+  );
 }
 
 /// `request.session`: the session started by `StartSessionMiddleware`.

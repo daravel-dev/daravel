@@ -127,7 +127,7 @@ membandingkan waktu modifikasi berkas dengan `Clock.now()`, jadi `travel()`
 di uji membuat berkas menua.
 
 ### Driver redis dan cache
-<!-- sha256:a02cfde71e08 -->
+<!-- sha256:41a5e8b5a0ab -->
 
 `SESSION_DRIVER=redis` membutuhkan `daravel_redis` dan `withRedis()` di
 samping `withSession()`, dengan urutan mana pun. Driver ini sama dengan driver
@@ -168,6 +168,15 @@ driver `cache` di penyimpanan `process`, yang disimpan tiap proses
 ([Operasional](operations.md#app_isolatesauto)). Laravel menyediakan
 handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
+
+Selama penyimpanan itu tidak bisa dibaca, pengunjung yang mengirim cookie
+session tidak dianggap sebagai tamu. Request yang menanyakan user ke guard
+session (`auth`, `Auth.user()`, feature flag, request MCP), yang logout, atau
+yang mengubah session-nya dijawab `503 Service Unavailable`. Halaman lain
+tetap disajikan tanpa user, tidak menulis apa pun, dan tidak mengubah cookie
+di browser, sehingga pengunjungnya masih login setelah penyimpanan itu
+kembali. `POST` di balik pemeriksaan CSRF ditolak dengan `419`, karena
+token-nya tidak bisa dibandingkan.
 
 ## Session
 <!-- sha256:8fcd8cfb108d -->

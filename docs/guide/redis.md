@@ -303,9 +303,10 @@ CLI.
   application answers from the source. Writes throw. Where a miss decides
   something (is this token revoked?), read with
   `Cache.store().getStrict(key)` or `manyStrict(keys)`, which throw
-  instead; the JWT denylist does, and its guard then answers `503`
-  ([Authentication](auth.md#jwt)). A store of your own that wraps another
-  implements `StrictReadCacheStore` to pass them on.
+  instead. The JWT denylist and the sessions do, and their guards then
+  answer `503` ([Authentication](auth.md#jwt),
+  [Sessions](sessions.md#redis-and-cache-drivers)). A store of your own that
+  wraps another implements `StrictReadCacheStore` to pass them on.
 - **Locks fail closed** and belong to their owner, as Laravel's
   `RedisLock`. They are single-instance locks, not Redlock: a failover with
   asynchronous replication can lose one. For work that must never run twice
