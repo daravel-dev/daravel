@@ -40,7 +40,7 @@ Key tidak pernah muncul di response atau log: konfigurasi hanya
 menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
-<!-- sha256:ee2d519e1263 -->
+<!-- sha256:94463e71f46d -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
@@ -140,6 +140,7 @@ Di dalam transaksi, catatan itu hanya bertahan bila transaksinya bertahan:
   catatannya ikut hilang, dan notifikasi untuk order itu dijawab 409.
 - **Transaksi dicoba lagi** (`attempts:`): setiap percobaan meminta pembayaran
   sendiri ke gateway, dan hanya catatan dari percobaan terakhir yang tersimpan.
+  Peringatan di log menyebut pembayaran dari percobaan lainnya.
 
 ## Notifikasi
 <!-- sha256:6250e47026f7 -->

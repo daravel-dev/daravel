@@ -505,16 +505,27 @@ final class DatabaseManager {
     return scope != null && (scope.returned || scope._closedBy != null);
   }
 
-  /// For a callback of [afterRollback], in the zone that registered it:
-  /// whether the whole transaction rolled back to run once more (`attempts:`
-  /// of [transaction]). The next attempt does all of its work again.
+  /// For a callback of [afterRollback], a function to call [work] with. It
+  /// runs [work], unless the whole transaction rolled back to run once more
+  /// (`attempts:` of [transaction]): the next attempt does all of it again.
+  /// Then [dropped] is called when the body of that attempt begins, or [work]
+  /// after all when none does.
   @internal
-  bool get transactionRetried {
+  FutureOr<void> Function() unlessRetried(
+    FutureOr<void> Function() work, {
+    required void Function() dropped,
+  }) {
     var scope = _activeScope(null);
     while (scope?._parent != null) {
       scope = scope!._parent;
     }
-    return scope?.retried ?? false;
+    return () {
+      final retries = scope?.retries;
+      if (retries == null || !retries.waiting) {
+        return work();
+      }
+      retries.kept.add((work, dropped));
+    };
   }
 
   /// Whether this manager still counts the transaction of the current zone
@@ -768,6 +779,31 @@ final class DatabaseManager {
       }
       return _savepoint(body, timeout);
     }
+    final retries = _Retries();
+    try {
+      return await _attempts(body, connection, attempts, timeout, retries);
+    } catch (_) {
+      // Another attempt was to come, and its body did not begin: a cancel, no
+      // connection.
+      if (retries.waiting) {
+        retries.waiting = false;
+        await _runRollbackCallbacks([
+          for (final (work, _) in retries.kept) work,
+        ]);
+      }
+      rethrow;
+    }
+  }
+
+  /// The attempts of [transaction] outside any other on its connection.
+  Future<T> _attempts<T>(
+    Future<T> Function() body,
+    String? connection,
+    int attempts,
+    Duration? timeout,
+    _Retries retries,
+  ) async {
+    final connectionName = connection ?? config.defaultConnection;
     // A transaction on another connection this one runs inside.
     final caller = Zone.current;
     final enclosing = caller[_scopeKey] as _TransactionScope?;
@@ -801,7 +837,10 @@ final class DatabaseManager {
         attemptScope = scope;
         return _bounded(
           runZoned<Future<T>>(
-            _checkedBody(body, scope),
+            _checkedBody(() {
+              retries.begin();
+              return body();
+            }, scope),
             zoneValues: <Object?, Object?>{
               transactionKey: scope.executor,
               _scopeKey: scope,
@@ -832,10 +871,9 @@ final class DatabaseManager {
         // caller sees.
         final again = attempt < attempts && _isRetryable(driver, error);
         if (attemptScope case final scope?) {
-          // A cancelled call ends before the next attempt.
-          final cancelled = CancellationToken.current?.isCancelled ?? false;
+          retries.waiting = again;
           scope
-            ..retried = again && !cancelled
+            ..retries = retries
             ..rolledBack();
           await scope.finish();
         }
@@ -1698,6 +1736,25 @@ final class _HeldWork {
   };
 }
 
+/// What the attempts of one call of [DatabaseManager.transaction] share.
+final class _Retries {
+  /// Whether an attempt failed and the body of the next has not begun.
+  bool waiting = false;
+
+  /// What [DatabaseManager.unlessRetried] keeps meanwhile.
+  final List<(FutureOr<void> Function() work, void Function() dropped)> kept =
+      [];
+
+  /// The body begins.
+  void begin() {
+    waiting = false;
+    for (final (_, dropped) in kept) {
+      dropped();
+    }
+    kept.clear();
+  }
+}
+
 /// One transaction or savepoint level on a [connection].
 ///
 /// Its [executor] (what the zone hands to queries) stops working when the
@@ -1746,8 +1803,8 @@ final class _TransactionScope {
   /// Whether the body returned, and only the end of the level was to come.
   bool returned = false;
 
-  /// Whether this attempt of a transaction failed and another one follows.
-  bool retried = false;
+  /// For a transaction (not a savepoint) that failed.
+  _Retries? retries;
   final _SavepointQueue _children = _SavepointQueue();
 
   /// The queue for a query or savepoint of the current zone: that of the

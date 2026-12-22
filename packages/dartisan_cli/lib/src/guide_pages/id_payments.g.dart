@@ -141,6 +141,7 @@ Di dalam transaksi, catatan itu hanya bertahan bila transaksinya bertahan:
   catatannya ikut hilang, dan notifikasi untuk order itu dijawab 409.
 - **Transaksi dicoba lagi** (`attempts:`): setiap percobaan meminta pembayaran
   sendiri ke gateway, dan hanya catatan dari percobaan terakhir yang tersimpan.
+  Peringatan di log menyebut pembayaran dari percobaan lainnya.
 
 ## Notifikasi
 

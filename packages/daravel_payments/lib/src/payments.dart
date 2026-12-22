@@ -495,7 +495,7 @@ final class PaymentManager {
         await _notStarted(request, target.name, attempt, error, again: again);
         rethrow;
       }
-      Future<void> save() => _save(request, checkout, target.name, attempt);
+      final save = _saver(request, checkout, target.name, attempt);
       try {
         final other = await _record(request, checkout, target.name, attempt);
         if (other != null) {
@@ -518,8 +518,7 @@ final class PaymentManager {
         // The payment is there whatever becomes of a transaction around
         // this. When that rolls back and its body did not ask for it (a
         // cancel, a timeout, a failed COMMIT), the row is written
-        // once more, after the rollback. Not when the body runs again: it
-        // starts a payment of its own, perhaps of another amount.
+        // once more, after the rollback.
         if (!DB.inTransaction) {
           DB.afterRollback(save); // None, or given up already.
         } else {
@@ -527,12 +526,8 @@ final class PaymentManager {
           final body = Zone.current;
           // ignore: invalid_use_of_internal_member (asked for payments)
           bool givenUp() => body.run(() => db.transactionGivenUp);
-          // ignore: invalid_use_of_internal_member (asked for payments)
-          bool retried() => body.run(() => db.transactionRetried);
           DB.afterRollback(
-            () => !retried() && ((caller?.isCancelled ?? false) || givenUp())
-                ? save()
-                : null,
+            () => (caller?.isCancelled ?? false) || givenUp() ? save() : null,
           );
         }
       }
@@ -798,6 +793,23 @@ final class PaymentManager {
     });
   }
 
+  /// [_save], but not for an attempt of the transaction around this that
+  /// another one follows (`attempts:`): that one runs the checkout again. The
+  /// log then names the payment that nobody was given.
+  FutureOr<void> Function() _saver(
+    PaymentRequest request,
+    PaymentCheckout checkout,
+    String gateway,
+    _Attempt attempt,
+    // ignore: invalid_use_of_internal_member (asked for payments)
+  ) => DB.manager.unlessRetried(
+    () => _save(request, checkout, gateway, attempt),
+    dropped: () => Container.currentOrNull?.tryMake<Logger>()?.warning(
+      'Payment not used: the transaction that started it is tried again',
+      _context(request, checkout, gateway),
+    ),
+  );
+
   /// How long [_save] may take, the wait for a connection included.
   static const Duration _saveTimeout = Duration(seconds: 10);
 
@@ -816,14 +828,9 @@ final class PaymentManager {
       // row could still be lost, and a refused one would end it: wait. Not
       // for one around a transaction on another connection, which takes no
       // callback from here and lends no connection either.
-      Future<void> save() => _save(request, checkout, gateway, attempt);
-      final db = DB.manager;
-      final around = Zone.current;
-      // ignore: invalid_use_of_internal_member (asked for payments)
-      bool retried() => around.run(() => db.transactionRetried);
-      // An attempt that follows runs the checkout again.
-      DB.afterRollback(() => retried() ? null : save());
-      return db.afterCommit(save);
+      final save = _saver(request, checkout, gateway, attempt);
+      DB.afterRollback(save);
+      return DB.manager.afterCommit(save);
     }
     final logger = Container.currentOrNull?.tryMake<Logger>();
     final context = _context(request, checkout, gateway);

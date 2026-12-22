@@ -123,6 +123,8 @@ void _tests(String? postgres) {
     for (final record in log.records)
       if (record.message.startsWith('Payment ')) record.message,
   ];
+  const notUsed =
+      'Payment not used: the transaction that started it is tried again';
 
   for (final (name, amount) in [
     ('the same amount', 50000),
@@ -137,7 +139,7 @@ void _tests(String? postgres) {
         expect(payment?.reference, 'pay-2');
         expect(payment?.amount, amount);
         expect(await orders(), 1);
-        expect(lines(), isEmpty);
+        expect(lines(), [notUsed]);
       });
     });
   }
@@ -164,7 +166,7 @@ void _tests(String? postgres) {
       expect(gateway.asked, 2);
       expect((await Payment.find('ORDER-1'))?.reference, 'pay-2');
       expect(await orders(), 0);
-      expect(lines(), hasLength(1));
+      expect(lines(), [notUsed, startsWith('Payment recorded')]);
     });
   });
 
@@ -180,6 +182,40 @@ void _tests(String? postgres) {
       expect(gateway.asked, 1);
       expect((await Payment.find('ORDER-1'))?.reference, 'pay-1');
       expect(lines(), hasLength(1));
+    });
+  }, skip: postgres == null ? null : 'needs the driver of SQLite');
+
+  test('cancelled between the attempts: the payment of the first is '
+      'recorded', () async {
+    final token = CancellationToken();
+    await app.run(() async {
+      final remove = DB.listenTransactions((event) {
+        if (event is DbTransactionRolledBack) {
+          token.cancel();
+        }
+      });
+      addTearDown(remove);
+      await expectLater(
+        token.run(() => order({1}, (_) => checkout())),
+        throwsA(isA<OperationCancelledException>()),
+      );
+      expect(gateway.asked, 1);
+      expect((await Payment.find('ORDER-1'))?.reference, 'pay-1');
+      expect(lines(), [startsWith('Payment recorded')]);
+    });
+  });
+
+  test('the second attempt gets no transaction: the payment of the first is '
+      'recorded', () async {
+    await app.run(() async {
+      driver.failing = () => driver.refuses = true;
+      await expectLater(
+        order({1}, (_) => checkout()),
+        throwsA(isA<PoolExhaustedException>()),
+      );
+      expect(gateway.asked, 1);
+      expect((await Payment.find('ORDER-1'))?.reference, 'pay-1');
+      expect(lines(), [startsWith('Payment recorded')]);
     });
   }, skip: postgres == null ? null : 'needs the driver of SQLite');
 
@@ -201,7 +237,7 @@ void _tests(String? postgres) {
       });
       expect((await Payment.find('ORDER-1'))?.reference, 'pay-2');
       expect(await orders(), 1);
-      expect(lines(), isEmpty);
+      expect(lines(), [notUsed]);
     });
   });
 }
@@ -237,20 +273,28 @@ final class _FailingCommit
   final SqliteDriver _inner;
   bool fails = false;
 
+  /// Whether the next transaction does not begin.
+  bool refuses = false;
+
   /// Called as it fails.
   void Function() failing = () {};
 
   @override
-  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
-      _inner.transaction((tx) async {
-        final result = await body(tx);
-        if (fails) {
-          fails = false;
-          failing();
-          throw _Refused();
-        }
-        return result;
-      });
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) async {
+    if (refuses) {
+      refuses = false;
+      throw PoolExhaustedException(name, const Duration(seconds: 1));
+    }
+    return _inner.transaction((tx) async {
+      final result = await body(tx);
+      if (fails) {
+        fails = false;
+        failing();
+        throw _Refused();
+      }
+      return result;
+    });
+  }
 
   @override
   bool isRetryableError(Object error) => error is _Refused;
