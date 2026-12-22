@@ -111,13 +111,14 @@ void main() {
         processes: 1,
         logger: Logger(handlers: [log]),
         handleSignals: false,
-        startProcess: (executable, arguments, {environment}) async {
-          if (gone) {
-            throw const ProcessException('unused', [], 'no such file');
-          }
-          children.add(_FakeChild());
-          return children.last;
-        },
+        startProcess:
+            (executable, arguments, {workingDirectory, environment}) async {
+              if (gone) {
+                throw const ProcessException('unused', [], 'no such file');
+              }
+              children.add(_FakeChild());
+              return children.last;
+            },
       );
       addTearDown(made.stop);
       return made;
@@ -422,11 +423,12 @@ final class _Processes implements _Crashing {
       logger: Logger(minimumLevel: LogLevel.critical),
       maxCrashesPerMinute: limit,
       handleSignals: false,
-      startProcess: (executable, arguments, {environment}) async {
-        final child = _FakeChild();
-        server.children.add(child);
-        return child;
-      },
+      startProcess:
+          (executable, arguments, {workingDirectory, environment}) async {
+            final child = _FakeChild();
+            server.children.add(child);
+            return child;
+          },
     );
     addTearDown(supervisor.stop);
     await supervisor.start();

@@ -394,7 +394,9 @@ server mencatat baris yang sama di log. Jalan kembalinya adalah sebuah angka:
 Server berhenti dengan exit code 1 pada proses kelima yang keluar tak terduga
 dalam satu menit, dihitung dari semua prosesnya; sebelumnya pada yang keenam.
 Dengan lima proses atau lebih, satu kegagalan yang mengakhiri semuanya sudah
-cukup. `ProcessSupervisor(maxCrashesPerMinute: N)` buatan Anda berhenti pada
+cukup. Selama masih ada proses lain yang melayani, server kini tetap
+berjalan, mencatat error di log, dan menjalankan lagi proses yang mati.
+`ProcessSupervisor(maxCrashesPerMinute: N)` buatan Anda berhenti pada
 crash ke-N, bukan N + 1. Jalankan server di bawah sesuatu yang menyalakannya
 lagi: systemd, atau container dengan restart policy.
 
