@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:meta/meta.dart';
+
 import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
@@ -70,6 +72,9 @@ final class DatabaseManager {
 
   /// Zone key tracking the savepoint depth of the active transaction.
   static const Symbol depthKey = #daravel.txDepth;
+
+  /// Zone key of the level whose end waits for this work ([holdOpen]).
+  static const Symbol _heldKey = #daravel.txHeld;
 
   /// Zone key of the active transaction level (its lock and executor).
   static const Symbol _scopeKey = #daravel.txScope;
@@ -678,6 +683,10 @@ final class DatabaseManager {
   /// If a child savepoint cannot roll back, catching its error does not
   /// let this level commit. It rolls back and throws a [StateError].
   ///
+  /// Await every nested call. A [body] that returns while one is still open
+  /// (or waits for its turn) rolls back too and throws a [StateError] that
+  /// names the savepoint, because the nested work has no outcome yet.
+  ///
   /// With a [timeout], a body still running when it passes is given up: its
   /// transaction (or savepoint) rolls back, the connection goes back to the
   /// pool, the call throws [TransactionTimeoutException] (not retried), and
@@ -701,7 +710,8 @@ final class DatabaseManager {
       return _savepoint(body, timeout);
     }
     // A transaction on another connection this one runs inside.
-    final enclosing = Zone.current[_scopeKey] as _TransactionScope?;
+    final caller = Zone.current;
+    final enclosing = caller[_scopeKey] as _TransactionScope?;
     final driver = await this.connection(connection);
     var wait = retryBaseDelay;
     for (var attempt = 1; ; attempt++) {
@@ -725,7 +735,8 @@ final class DatabaseManager {
           watch.start();
         }
         final scope = _TransactionScope(tx, this, connectionName)
-          ..enclosing = enclosing;
+          ..enclosing = enclosing
+          ..calledIn = caller;
         attemptScope = scope;
         return _bounded(
           runZoned<Future<T>>(
@@ -843,23 +854,95 @@ final class DatabaseManager {
   /// [body] between two checks of the zone's [CancellationToken]: work that
   /// was given up (a job past its timeout) neither starts a transaction nor
   /// commits one; the [OperationCancelledException] rolls it back instead.
-  static Future<T> Function() _checkedBody<T>(
+  /// A nested transaction still open when [body] returns rolls it back too,
+  /// once the framework's own work ([holdOpen]) has ended.
+  Future<T> Function() _checkedBody<T>(
     Future<T> Function() body,
     _TransactionScope scope,
   ) => () async {
     final token = CancellationToken.current;
     token?.throwIfCancelled();
     final result = await body();
+    // A nested call of the application may be what that work waits behind,
+    // and may never end: not waited for, but refused below.
+    while (scope._pending == 0 && scope._held.isNotEmpty && !scope.isClosed) {
+      try {
+        await scope._held.first.ended;
+      } on Object catch (error) {
+        scope.close(error);
+        rethrow;
+      }
+    }
     // A failed child rollback closed this level even if the body
     // caught the error. Only check on success so an uncaught error
     // reaches the driver and the retry classifier unchanged.
     scope.ensureOpen('COMMIT');
     token?.throwIfCancelled();
+    if (scope._pending > 0) {
+      // Its writes would commit with this level while its callbacks (jobs,
+      // cache invalidations) count as rolled back. Closed with the error,
+      // so the nested transaction reports the same cause.
+      final error = StateError(
+        'The transaction was rolled back: its body returned while a nested '
+        'transaction (savepoint ${_savepointName(transactionDepth + 1)}) was '
+        'still open. Await every DB.transaction inside DB.transaction.',
+      );
+      scope.close(error);
+      throw error;
+    }
+    // In the same turn as the check: late work must not open one now.
+    scope.close();
     return result;
   };
 
+  /// The zone around every transaction the current one runs in, open or
+  /// ended, up to the wrapper of [rollbackAfter]: for work that a body
+  /// starts but that is no part of its transaction (the background refresh
+  /// of the cache). Its queries wait where they need the connection.
+  @internal
+  static Zone get outsideTransactions {
+    var zone = Zone.current;
+    var scope = zone[_scopeKey] as _TransactionScope?;
+    while (scope != null && !scope.isBaseline) {
+      zone = scope.calledIn;
+      scope = zone[_scopeKey] as _TransactionScope?;
+    }
+    return zone;
+  }
+
+  /// Runs [work] of the framework that an application need not, or cannot,
+  /// await (a dispatch, one insert of the database cache), so that the
+  /// transaction it runs in waits for it: a body that returns meanwhile
+  /// neither commits without it nor rolls back over a savepoint of its own.
+  /// Only for work that ends by itself and runs no code of the application.
+  ///
+  /// With [orFail], work that takes longer than ten seconds after the body
+  /// returned rolls the transaction back with a [StateError] of that text,
+  /// instead of committing without it. Outside a transaction [work] just
+  /// runs.
+  @internal
+  Future<T> holdOpen<T>(
+    Future<T> Function() work, {
+    String? connection,
+    String? orFail,
+  }) {
+    final scope = _activeScope(connection)?.callbackScope;
+    if (scope == null || scope.isClosed) {
+      return work();
+    }
+    final held = _HeldWork(orFail);
+    scope._held.add(held);
+    return runZoned(work, zoneValues: {_heldKey: scope}).whenComplete(() {
+      scope._held.remove(held);
+      held._done.complete();
+    });
+  }
+
+  static String _savepointName(int depth) => 'daravel_sp_$depth';
+
   Future<T> _savepoint<T>(Future<T> Function() body, Duration? timeout) async {
-    final parent = Zone.current[_scopeKey]! as _TransactionScope;
+    final caller = Zone.current;
+    final parent = caller[_scopeKey]! as _TransactionScope;
     _TransactionScope? child;
     Future<T> run() async {
       // The level this savepoint would live in has ended (timed out, or its
@@ -868,8 +951,9 @@ final class DatabaseManager {
       parent.ensureOpen('SAVEPOINT');
       final tx = parent.connection;
       final depth = transactionDepth + 1;
-      final name = 'daravel_sp_$depth';
-      final scope = _TransactionScope(tx, this, parent.connectionName, parent);
+      final name = _savepointName(depth);
+      final scope = _TransactionScope(tx, this, parent.connectionName, parent)
+        ..calledIn = caller;
       child = scope;
       try {
         await tx.execute('SAVEPOINT $name');
@@ -905,8 +989,8 @@ final class DatabaseManager {
           timeout,
           scope,
         ).whenComplete(scope.close);
-        // If the parent ended, the savepoint went with it. Its writes
-        // follow the parent, but its callbacks count as rolled back.
+        // If the parent ended, it rolled back and took the savepoint with
+        // it.
         parent.ensureOpen('RELEASE SAVEPOINT');
         await tx.execute('RELEASE SAVEPOINT $name');
         parent.ensureOpen('RELEASE SAVEPOINT');
@@ -955,7 +1039,10 @@ final class DatabaseManager {
     // wait for it to leave the parent's queue before running callbacks.
     final T result;
     try {
-      result = await parent.runChild(run);
+      result = await parent.runChild(
+        run,
+        held: identical(Zone.current[_heldKey], parent),
+      );
     } finally {
       await child?.finish();
     }
@@ -970,9 +1057,8 @@ final class DatabaseManager {
   /// work runs the callback immediately in the transaction caller's zone
   /// and receives any error. A rollback or timeout discards it.
   ///
-  /// A released savepoint follows its parent. Await every child transaction.
-  /// If a parent commits with a child still open, the child's writes stay
-  /// but its after-commit callbacks (including queued jobs) are discarded.
+  /// A released savepoint follows its parent. Await every child transaction:
+  /// a parent whose body returns over an open one rolls back ([transaction]).
   ///
   /// Outside a transaction or directly inside an open [rollbackAfter]
   /// wrapper, the callback runs immediately. An application transaction
@@ -992,6 +1078,11 @@ final class DatabaseManager {
       await result.value;
     } else if (scope.outcome != _Outcome.rolledBack) {
       scope.commits.add(callback);
+    } else {
+      _logger?.debug(
+        'Dropped an after-commit callback: the transaction it was registered '
+        'from has rolled back.',
+      );
     }
   }
 
@@ -999,8 +1090,7 @@ final class DatabaseManager {
   /// in the caller's zone, before [transaction] returns or retries. Use it
   /// to undo work outside the database, such as taking a unique job lock.
   /// A released savepoint passes its callbacks to its parent. A commit
-  /// drops them, except for a child still open when its parent ends. That
-  /// child's rollback callbacks run even if its writes commit with the parent.
+  /// drops them. A child still open when its parent ends rolls back with it.
   ///
   /// A registration during rollback waits for cleanup. After rollback,
   /// late registration starts the callback immediately in a usable caller
@@ -1357,6 +1447,25 @@ final class _RollbackSignal implements Exception {
 
 enum _Outcome { committed, rolledBack, released }
 
+/// Work a transaction waits for ([DatabaseManager.holdOpen]).
+final class _HeldWork {
+  _HeldWork(this._orFail);
+
+  static const Duration _limit = Duration(seconds: 10);
+
+  final String? _orFail;
+  final Completer<void> _done = Completer<void>();
+
+  /// Completes when the work has ended, however it did.
+  Future<void> get ended => switch (_orFail) {
+    null => _done.future,
+    final message => _done.future.timeout(
+      _limit,
+      onTimeout: () => throw StateError(message),
+    ),
+  };
+}
+
 /// One transaction or savepoint level on a [connection].
 ///
 /// Its [executor] (what the zone hands to queries) stops working when the
@@ -1387,6 +1496,9 @@ final class _TransactionScope {
   /// For a transaction (not a savepoint): the one of the zone it began in,
   /// on another connection or manager, if any.
   _TransactionScope? enclosing;
+
+  /// The zone `transaction()` was called in (not set for a test baseline).
+  late final Zone calledIn;
   late final QueryExecutor executor;
   bool _closed = false;
   Object? _closedBy;
@@ -1428,9 +1540,9 @@ final class _TransactionScope {
     _parent?._open.remove(this);
   }
 
-  // An abandoned child will not dispatch, even if the parent commits.
-  // Undo its locks when the parent finishes, without waiting for the
-  // child's body (which may never resume after a timeout).
+  // Rollback callbacks of the children still open when this level ended.
+  // They run when it finishes, without waiting for the child's body (which
+  // may never resume).
   List<FutureOr<void> Function()>? _abandoned;
 
   // Called only after the driver or runChild has returned, in the zone
@@ -1477,6 +1589,7 @@ final class _TransactionScope {
       return;
     }
     _closed = true;
+    _ended.complete();
     if (error != null || isBaseline) {
       // A timeout, a failed savepoint or the end of the test wrapper
       // already rules out commit, even before the driver returns.
@@ -1510,11 +1623,41 @@ final class _TransactionScope {
     }
   }
 
-  Future<T> runChild<T>(Future<T> Function() body) {
-    final previous = _children;
+  /// Child transactions called and not ended, held work included.
+  int _running = 0;
+
+  /// Completes when the level has ended.
+  final Completer<void> _ended = Completer<void>();
+
+  /// Child transactions called and not ended, one waiting for its turn in
+  /// [runChild] included, those of [_held] work left out.
+  int _pending = 0;
+
+  /// The framework's own work this level waits for before it ends
+  /// ([DatabaseManager.holdOpen]).
+  final Set<_HeldWork> _held = {};
+
+  /// When the child savepoints called so far have ended, or this level has:
+  /// behind one that hangs, a call would wait for ever although the level's
+  /// timeout passed. Check that the level is open afterwards.
+  Future<void> get _turn =>
+      _running == 0 ? _children : Future.any([_children, _ended.future]);
+
+  Future<T> runChild<T>(Future<T> Function() body, {bool held = false}) {
+    final turn = _turn;
     final done = Completer<void>();
     _children = done.future;
-    return previous.then((_) => body()).whenComplete(done.complete);
+    _running++;
+    if (!held) {
+      _pending++;
+    }
+    return turn.then((_) => body()).whenComplete(() {
+      _running--;
+      if (!held) {
+        _pending--;
+      }
+      done.complete();
+    });
   }
 
   /// Checks that the level is open (failing at once when it has ended),
@@ -1522,7 +1665,7 @@ final class _TransactionScope {
   /// have ended meanwhile.
   Future<void> _ready(String sql) async {
     ensureOpen(sql);
-    await _children;
+    await _turn;
     ensureOpen(sql);
   }
 }

@@ -575,6 +575,10 @@ const Map<String, String> _knownFutureFields = {
   'concurrency/compute_pool.dart:completer': 'one worker spawn, one owner',
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
   'database/database_manager.dart:_children': 'a chain that never fails',
+  'database/database_manager.dart:_done': 'completed with no error',
+  'database/database_manager.dart:_ended': 'completed with no error',
+  'database/database_manager.dart:_running':
+      'no future but a count, read in the getter of one (_turn)',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
   'database/orm/model.dart:future': 'per object, one owner',
@@ -582,6 +586,7 @@ const Map<String, String> _knownFutureFields = {
       'endings under way: each tracked future catches its error, never fails',
   'database/sqlite_driver.dart:_transactionQueue': 'a chain that never fails',
   'database/sqlite_driver.dart:_activeDone': 'completed with no error',
+  'queue/queue_manager.dart:settled': 'completed with no error',
   'server/supervisor.dart:releasing': 'in one zone; it never fails',
   'foundation/embedded_workers.dart:_stopped':
       'the first stop, completing without an error for later callers',

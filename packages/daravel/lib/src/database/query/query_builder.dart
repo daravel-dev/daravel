@@ -1216,9 +1216,11 @@ final class QueryBuilder {
     }
     Future<String> read() async => _serverVersions[driver] =
         '${(await executor.select(executor.dialect == .sqlite ? 'SELECT sqlite_version() AS v' : 'SELECT VERSION() AS v')).first['v']}';
-    if (_db.inTransactionOn(_connection)) {
+    if (Zone.current[DatabaseManager.transactionKey] != null) {
       // A read started outside the transaction may wait for the connection
-      // it holds: read on that connection instead.
+      // it holds: read on that connection instead. Work left over from a
+      // transaction that has ended still sees the key, and its executor only
+      // throws: that error is not one to share.
       return read();
     }
     final pending = _versionReads[driver] ??= SharedResult(read);

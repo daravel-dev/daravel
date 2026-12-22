@@ -2140,7 +2140,12 @@ final class DatabaseStore
     Future<void> insert() => db.table(into, connection: connection).insert(row);
     try {
       if (db.inTransactionOn(connection)) {
-        await db.transaction(insert, connection: connection);
+        // One statement: a transaction whose body returns without awaiting
+        // it (a dispatch taking its lock) waits for it.
+        await db.holdOpen(
+          () => db.transaction(insert, connection: connection),
+          connection: connection,
+        );
       } else {
         await insert();
       }
