@@ -146,7 +146,8 @@ void routes(Router r) {
         });
       })
       .name('accounts.avatar')
-      .rules(avatarRules);
+      .rules(avatarRules)
+      .idempotent();
   r
       .post('/documents', (request) async {
         return Response.json({
@@ -345,7 +346,10 @@ void main() {
     // Files go as multipart parts.
     expect(
       api,
-      contains('avatar({required http.MultipartFile avatar, String? caption})'),
+      contains(
+        'avatar({required http.MultipartFile avatar, String? caption, '
+        'String? idempotencyKey, RetryPolicy? retry})',
+      ),
     );
     expect(api, contains('files: input.files'));
   });

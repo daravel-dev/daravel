@@ -552,6 +552,32 @@ final class _Generator {
         write ? 'Map<String, Object?>? body' : 'Map<String, Object?>? query',
       );
     }
+    // A read passes the middleware by: it needs no key.
+    final idempotent = write && route.idempotency != null;
+    var (keyName, retryName) = ('idempotencyKey', 'retry');
+    if (idempotent) {
+      final taken = {
+        for (final param in [
+          ...required,
+          ...optional.map(_unbracket),
+          ...named,
+        ])
+          param.substring(param.lastIndexOf(' ') + 1),
+      };
+      while (taken.contains(keyName)) {
+        keyName = '${keyName}2';
+      }
+      while (taken.contains(retryName)) {
+        retryName = '${retryName}2';
+      }
+      named.addAll(['String? $keyName', 'RetryPolicy? $retryName']);
+      doc.write(
+        '  ///\n'
+        '  /// Sent again when its answer is lost, with one key, so it runs once\n'
+        '  /// (`idempotent()` on the route). Pass a [$keyName] of your own to\n'
+        '  /// repeat it in a later call.\n',
+      );
+    }
     final args = <String>[
       _str(verb),
       pathLiteral,
@@ -568,6 +594,10 @@ final class _Generator {
         pageParam != null
             ? "query: {...?query, '$pageParam': $pageParam}"
             : 'query: query',
+      if (idempotent) ...[
+        'idempotencyKey: $keyName ?? newIdempotencyKey()',
+        'retry: $retryName',
+      ],
     ];
     final (returnType, convert) = _response(route, response, base);
     // Dart has no optional positional and named parameters together: with
@@ -1212,6 +1242,7 @@ final class _Generator {
         '    super.httpClient,\n'
         '    super.tokens,\n'
         '    super.headers,\n'
+        '    super.retry,\n'
         '  });\n\n',
       );
     final groups = _groups.keys.toList()..sort();

@@ -11,6 +11,7 @@ const String clientRuntimeSource = r'''
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -279,6 +280,67 @@ List<Object?> jsonArray(Object? value) {
   throw FormatException('Expected a JSON array, got ${value.runtimeType}');
 }
 
+/// When and how often a request is sent again: a write to a route with
+/// `.idempotent()` on the server, which gets the same `Idempotency-Key` each
+/// time and so runs once, and with [reads] a GET. Any other write is sent
+/// once, whatever the policy.
+///
+/// Sent again after a lost connection, no answer within [timeout], a 502,
+/// 503 or 504, and a 409 with `Retry-After` (the first request still runs).
+/// The error of the last try is thrown.
+final class RetryPolicy {
+  const RetryPolicy({
+    this.retries = 5,
+    this.delay = const Duration(milliseconds: 500),
+    this.maxDelay = const Duration(seconds: 30),
+    this.timeout = const Duration(seconds: 60),
+    this.reads = false,
+  });
+
+  /// Every request is sent once.
+  static const RetryPolicy none = RetryPolicy(retries: 0);
+
+  /// The most tries after the first one.
+  final int retries;
+
+  /// The wait before the first retry; it doubles with each one. Half of it
+  /// is random, so that many phones do not come back at one moment.
+  final Duration delay;
+
+  /// The longest wait. A `Retry-After` beyond it ends the tries.
+  final Duration maxDelay;
+
+  /// How long one try may take, with its upload and answer (`null`: no
+  /// limit). Only for requests that may be sent again.
+  final Duration? timeout;
+
+  /// Whether a GET or HEAD is sent again too.
+  final bool reads;
+
+  /// The wait before retry [number] (from 0), at least [retryAfter].
+  Duration _wait(int number, Duration? retryAfter) {
+    final full = min(
+      delay.inMilliseconds * pow(2, min(number, 30)).toInt(),
+      maxDelay.inMilliseconds,
+    );
+    final wait = Duration(
+      milliseconds: full ~/ 2 + Random().nextInt(full ~/ 2 + 1),
+    );
+    return retryAfter != null && retryAfter > wait ? retryAfter : wait;
+  }
+}
+
+/// A random `Idempotency-Key` (128 bits). To send a request again after the
+/// app restarted (an offline queue), make the key once, keep it with the
+/// request, and pass it as `idempotencyKey` each time.
+String newIdempotencyKey() {
+  final random = Random.secure();
+  return [
+    for (var i = 0; i < 16; i++)
+      random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ].join();
+}
+
 /// The HTTP layer of a generated client: JSON in and out, the bearer token
 /// from [tokens], and Laravel's error bodies turned into exceptions.
 class DaravelClient {
@@ -287,6 +349,7 @@ class DaravelClient {
     http.Client? httpClient,
     TokenStore? tokens,
     Map<String, String> headers = const <String, String>{},
+    RetryPolicy retry = const RetryPolicy(),
   })  : baseUri = Uri.parse(
           baseUrl.endsWith('/')
               ? baseUrl.substring(0, baseUrl.length - 1)
@@ -294,12 +357,14 @@ class DaravelClient {
         ),
         tokens = tokens ?? MemoryTokenStore(),
         _http = httpClient ?? http.Client(),
-        _headers = headers;
+        _headers = headers,
+        _retry = retry;
 
   final Uri baseUri;
   final TokenStore tokens;
   final http.Client _http;
   final Map<String, String> _headers;
+  final RetryPolicy _retry;
 
   /// Headers sent with every request (with the token, when there is one).
   Future<Map<String, String>> requestHeaders() async {
@@ -333,15 +398,24 @@ class DaravelClient {
   }
 
   /// Sends a request and returns the decoded JSON body (`null` when empty).
+  ///
+  /// With an [idempotencyKey] the request may be sent again by [retry] (the
+  /// client's policy when null): only for a route with `.idempotent()`.
   Future<Object?> send(
     String method,
     String path, {
     Map<String, Object?>? query,
     Object? body,
     List<http.MultipartFile> files = const <http.MultipartFile>[],
+    String? idempotencyKey,
+    RetryPolicy? retry,
   }) async {
-    final response =
-        await _exchange(method, path, query: query, body: body, files: files);
+    final response = await _exchange(method, path,
+        query: query,
+        body: body,
+        files: files,
+        idempotencyKey: idempotencyKey,
+        retry: retry);
     final decoded = _decode(response);
     if (response.statusCode >= 200 && response.statusCode < 300) {
       return decoded;
@@ -358,9 +432,15 @@ class DaravelClient {
     Map<String, Object?>? query,
     Object? body,
     List<http.MultipartFile> files = const <http.MultipartFile>[],
+    String? idempotencyKey,
+    RetryPolicy? retry,
   }) async {
-    final response =
-        await _exchange(method, path, query: query, body: body, files: files);
+    final response = await _exchange(method, path,
+        query: query,
+        body: body,
+        files: files,
+        idempotencyKey: idempotencyKey,
+        retry: retry);
     if (response.statusCode >= 200 && response.statusCode < 300) {
       return ApiFile(
         response.bodyBytes,
@@ -377,6 +457,8 @@ class DaravelClient {
     Map<String, Object?>? query,
     Object? body,
     List<http.MultipartFile> files = const <http.MultipartFile>[],
+    String? idempotencyKey,
+    RetryPolicy? retry,
   }) async {
     final http.BaseRequest request;
     final target = uri(path, query);
@@ -399,7 +481,74 @@ class DaravelClient {
       request = plain;
     }
     request.headers.addAll(await requestHeaders());
-    return http.Response.fromStream(await _http.send(request));
+    if (idempotencyKey != null) {
+      request.headers['idempotency-key'] = '"$idempotencyKey"';
+    }
+    final policy = retry ?? _retry;
+    final repeatable = idempotencyKey != null ||
+        (policy.reads && (method == 'GET' || method == 'HEAD'));
+    if (!repeatable || policy.retries <= 0) {
+      return http.Response.fromStream(await _http.send(request));
+    }
+    return _repeat(request, policy);
+  }
+
+  /// Sends [request] until it is answered or [policy] gives up. Its bytes
+  /// are read once and sent alike each time: a file is a stream that can be
+  /// read once, and the server compares a repeat with the first request.
+  Future<http.Response> _repeat(
+    http.BaseRequest request,
+    RetryPolicy policy,
+  ) async {
+    final bytes = await request.finalize().toBytes();
+    for (var number = 0;; number++) {
+      final last = number >= policy.retries;
+      Duration? retryAfter;
+      try {
+        final response = await _attempt(request, bytes, policy.timeout);
+        final seconds = int.tryParse(response.headers['retry-after'] ?? '');
+        retryAfter = seconds == null ? null : Duration(seconds: seconds);
+        final again = switch (response.statusCode) {
+          502 || 503 || 504 => true,
+          // Without Retry-After it is the route's own conflict.
+          409 => retryAfter != null,
+          _ => false,
+        };
+        if (last ||
+            !again ||
+            (retryAfter != null && retryAfter > policy.maxDelay)) {
+          return response;
+        }
+      } on http.ClientException {
+        if (last) rethrow;
+      } on TimeoutException {
+        if (last) rethrow;
+      }
+      await Future<void>.delayed(policy._wait(number, retryAfter));
+    }
+  }
+
+  Future<http.Response> _attempt(
+    http.BaseRequest request,
+    Uint8List bytes,
+    Duration? timeout,
+  ) {
+    final attempt = http.Request(request.method, request.url)
+      ..headers.addAll(request.headers)
+      ..bodyBytes = bytes;
+    Future<http.Response> exchange() async {
+      final answer = await _http.send(attempt);
+      try {
+        return await http.Response.fromStream(answer);
+      } on http.ClientException {
+        rethrow;
+      } on Exception catch (error) {
+        // `package:http` lets a socket error in the body through as it is.
+        throw http.ClientException('$error', request.url);
+      }
+    }
+
+    return timeout == null ? exchange() : exchange().timeout(timeout);
   }
 
   static Object? _decode(http.Response response) {
