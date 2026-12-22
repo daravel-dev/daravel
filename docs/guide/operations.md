@@ -21,13 +21,13 @@ where the configuration only works in one isolate.
   limit, not the host's: two vCPUs means `APP_ISOLATES=2`. On Linux the
   defaults that depend on the processors (`HASH_CONCURRENCY`,
   `Concurrency.maxWorkers`, `REVERB_SERVER_ISOLATES`) and
-  `dartisan doctor` go by that limit: the CPU quota of cgroup v2
+  `dartisan doctor` go by that limit: the CPU quota of the cgroup, v2 or v1
   (`docker run --cpus`, a Kubernetes CPU limit, systemd's `CPUQuota=`) and
   the processors the process may run on (`--cpuset-cpus`, `taskset`). Part
   of a processor does not count: 1.5 is 1. `usableProcessors` is that
   number for your own code. Not seen are a quota that is set on the pod
-  only and that the container cannot see, a CPU request without a limit,
-  and a quota of cgroup v1: set those values yourself there.
+  only and that the container cannot see, and a CPU request without a
+  limit: set those values yourself there.
 - More isolates than cores adds context switches, not throughput.
 - Endpoints that allocate a lot per request (a thousand wide rows decoded
   and encoded as JSON) scale poorly across the isolates of one process:
@@ -106,14 +106,17 @@ processor, shared by the processes of `APP_PROCESSES`, and held to
   (daravel_session: a login in one isolate would be unknown to the
   others), `MCP_SESSION_STORE=memory` and a stateful `router.mcp`
   endpoint whose `sessionStore` is such a store (daravel_mcp),
-- the memory limit of the container, counting 256 MiB for each isolate (a
-  rule of thumb, not a promise that they fit),
+- the memory limit of the container (cgroup v2 or v1), or the memory of
+  the machine when there is no limit, counting 256 MiB for each isolate (a
+  rule of thumb, not a promise that they fit). On Linux only: on another
+  system `auto` does not know the memory. What else runs on the machine
+  is not counted: write a number when a database shares it,
 - the isolates the Dart VM runs at a time (the flags of `DART_VM_OPTIONS`,
   such as `--new_gen_semi_max_size`, change it),
 - 8, and the `MAX` of `auto:MAX`.
 
 Each process still gets at least one HTTP isolate, even with more
-processes than processors or a small memory limit. Otherwise `auto` never
+processes than processors or little memory. Otherwise `auto` never
 starts more than that (`auto:MAX` only lowers it): write a number to get
 more. The server logs what it chose
 and why, and says `(the default)` when `APP_ISOLATES` is unset;
@@ -121,7 +124,7 @@ and why, and says `(the default)` when `APP_ISOLATES` is unset;
 `DART_VM_OPTIONS`, without the options given to `serve`:
 
 ```text
-APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
+APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by 1 GiB of memory). Database pool: 10 each, 40 connections at most.
 APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=memory keeps its state in each isolate). Database pool: 10 each, 10 connections at most.
 ```
 
@@ -238,8 +241,8 @@ isolates instead of 7, but
   During a flood of logins the p99 of `/up` went from about 4 ms with one
   HTTP isolate to about 7–8 ms with `auto` on 2 and 4 processors (on 8, about 5 ms
   either way; with the flag above, 10 ms).
-- Memory grows with the isolates, which is why the memory limit of the
-  container holds the number.
+- Memory grows with the isolates, which is why the memory of the
+  container or the machine holds the number.
 - State kept in each isolate is split between them. That is why `auto`
   holds to 1 with the `memory` cache store, a `CACHE_LIMITER` in
   memory, `PENNANT_STORE=array` or sessions in memory. With a number above
@@ -591,7 +594,8 @@ coordinator, but they need those stores anyway, as do
 diagnose itself and prints what it finds with what to do, one check per
 line, as `doctor` does. It exits with 1 when a check fails. Each answer covers:
 
-- memory: the process's RSS, against its memory limit (cgroup v2);
+- memory: the process's RSS, against its memory limit (cgroup v2 or v1), when
+  it has one;
 - readiness: each check of `/up/ready`, its error included. For each error
   in the answer, the server takes the first line, redacts URLs and DSNs,
   then limits the result to 300 characters including the ellipsis;

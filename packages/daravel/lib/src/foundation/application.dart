@@ -2346,7 +2346,7 @@ final class Application {
           'pid': pid,
           'rss_bytes': ProcessInfo.currentRss,
           'max_rss_bytes': ProcessInfo.maxRss,
-          'memory_limit_bytes': ?usableMemory,
+          'memory_limit_bytes': ?memoryLimit,
           'processors': usableProcessors,
         },
         'isolates': <String, Object?>{
