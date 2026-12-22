@@ -178,6 +178,65 @@ void main() {
     });
   }
 
+  test('a list dropped with none in its place is told, with the statement '
+      'that puts it back', () async {
+    await posts();
+    await (await db.executor()).execute(
+      'ALTER TABLE enum_posts ADD COLUMN kind VARCHAR(255) '
+      "CHECK (kind IN ('it''s', 'x'))",
+    );
+    final told = <String>[];
+    await IOOverrides.runZoned(() async {
+      // Replaced, or none there: nothing to tell.
+      await schema.table('enum_posts', (t) {
+        t.enumeration('status', ['draft', 'archived']).change();
+        t.string('note').nullable();
+      });
+      await schema.table('enum_posts', (t) => t.string('note').change());
+      expect(told, isEmpty);
+      await schema.table('enum_posts', (t) => t.string('kind').change());
+    }, stderr: () => _Stderr(told));
+    expect(told, [
+      'PostgreSQL: change() of enum_posts.kind dropped the constraint '
+          '"enum_posts_kind_check", CHECK ("kind" IN (\'it\'\'s\', \'x\')). To '
+          'keep it, run this in the migration after the change: '
+          'ALTER TABLE "enum_posts" ADD CONSTRAINT "enum_posts_kind_values" '
+          'CHECK ("kind" IN (\'it\'\'s\', \'x\'));',
+    ]);
+
+    // The statement works, and what it adds stays from then on.
+    await (await db.executor()).execute(
+      told.single.split('after the change: ').last,
+    );
+    await schema.table('enum_posts', (t) => t.string('kind').change());
+    expect(await checks(), contains('enum_posts_kind_values'));
+    await expectLater(
+      db.table('enum_posts').insert({
+        'status': 'draft',
+        'note': '',
+        'kind': 'other',
+      }),
+      refused,
+    );
+  });
+
+  test('a list dropped with a rename is told under the new names', () async {
+    await posts();
+    final told = <String>[];
+    await IOOverrides.runZoned(
+      () => schema.table('enum_posts', (t) {
+        t.renameColumn('status', 'state');
+        t.string('state').change();
+      }),
+      stderr: () => _Stderr(told),
+    );
+    expect(await checks(), isEmpty);
+    await (await db.executor()).execute(
+      told.single.split('after the change: ').last,
+    );
+    await expectLater(insert('other', column: 'state'), refused);
+  });
+
   test('a row outside the new list refuses the change, and the old list '
       'stays in force, in a transaction and without one', () async {
     await posts();
@@ -341,4 +400,17 @@ void main() {
     await insert('published');
     await expectLater(insert('other'), refused);
   });
+}
+
+/// Keeps the lines written to standard error.
+final class _Stderr implements Stdout {
+  _Stderr(this.lines);
+
+  final List<String> lines;
+
+  @override
+  void writeln([Object? object = '']) => lines.add('$object');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

@@ -863,7 +863,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:460a048b88c4 -->
+<!-- sha256:6076baa0da19 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1014,7 +1014,8 @@ tabel atau kolom yang diganti namanya dalam perubahan sebelumnya, karena
 namanya tetap seperti saat dibuat. Daftar milik Anda pada kolom `string` yang
 ditambahkan tanpa nama (`ADD CHECK (kind IN ('x', 'y'))`) tampak sama dengan
 milik Daravel dan dihapus oleh `change()` pada kolom itu: beri nama dengan
-`ADD CONSTRAINT`.
+`ADD CONSTRAINT`. Bila sebuah daftar dihapus tanpa pengganti, `migrate`
+mencetak constraint itu beserta statement untuk mengembalikannya.
 
 ### Kolom generated
 <!-- sha256:f27003ab84fe -->

@@ -461,8 +461,10 @@ lebih dari sebuah daftar nilai, tetap ada.
 
 - **Daftar milik Anda tanpa nama** pada kolom `string`
   (`ADD CHECK (kind IN ('x', 'y'))`) tampak sama dengan milik Daravel, dan
-  setiap `change()` pada kolom itu kini menghapusnya tanpa pemberitahuan. Beri
-  nama: `ADD CONSTRAINT posts_kind_known CHECK (...)`.
+  setiap `change()` pada kolom itu ke tipe selain `enumeration` kini
+  menghapusnya. `migrate` lalu mencetak constraint itu beserta statement untuk
+  mengembalikannya: tambahkan ke migration, atau beri nama di tempat Anda
+  membuatnya, `ADD CONSTRAINT posts_kind_known CHECK (...)`.
 - **Migration yang memperbaikinya sendiri setelah `change()`** bisa gagal saat
   dijalankan di database baru. Setelah diubah ke `string`, constraint itu
   sudah tidak ada: tulis `DROP CONSTRAINT IF EXISTS`. Setelah daftarnya

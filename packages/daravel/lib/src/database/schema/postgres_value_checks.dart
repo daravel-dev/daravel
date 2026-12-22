@@ -16,8 +16,8 @@ import 'blueprint.dart';
 /// check without one. Any other constraint is the application's and stays.
 ///
 /// A list the application added to such a column with a raw `ADD CHECK` and
-/// no name is the same to the last byte of the catalog, and goes as well
-/// (the guide says so: a constraint of one's own needs a name).
+/// no name is the same to the last byte of the catalog, and goes as well:
+/// a list that goes without another in its place is told ([notices]).
 final class PostgresValueChecks {
   /// The checks of the tables [grammar] writes for, over [_executor].
   PostgresValueChecks(this._executor, this.grammar);
@@ -26,6 +26,11 @@ final class PostgresValueChecks {
 
   /// The grammar quoting names and values.
   final SchemaGrammar grammar;
+
+  /// What to tell the person who runs the migration once the statements of
+  /// [plan] have run: a line for each list that was dropped with none in its
+  /// place, with the statement that puts it back.
+  final List<String> notices = [];
 
   /// The `ALTER TABLE` statements to run after those of [blueprint]: one
   /// for each changed column whose check must go, come or be replaced. Read
@@ -70,12 +75,23 @@ final class PostgresValueChecks {
       // refuses here, leaves the old check in force without a transaction.
       final actions = [
         for (final name in old.keys) 'DROP CONSTRAINT ${_quote(name)}',
-        if (wanted != null)
-          'ADD CHECK (${grammar.wrap(column.name)} IN '
-              '(${wanted.map(grammar.literal).join(', ')}))',
+        if (wanted != null) 'ADD ${_check(column.name, wanted)}',
       ];
       if (actions.isNotEmpty) {
         statements.add('ALTER TABLE $table ${actions.join(', ')}');
+      }
+      if (wanted == null) {
+        for (final MapEntry(key: name, value: values) in old.entries) {
+          final check = _check(column.name, values);
+          // Not the automatic name, by which the next change would drop it.
+          final own = _quote('${blueprint.table}_${column.name}_values');
+          notices.add(
+            'PostgreSQL: change() of ${blueprint.table}.${column.name} dropped '
+            'the constraint ${_quote(name)}, $check. To keep it, run this in '
+            'the migration after the change: '
+            'ALTER TABLE $table ADD CONSTRAINT $own $check;',
+          );
+        }
       }
     }
     return statements;
@@ -116,6 +132,10 @@ final class PostgresValueChecks {
     }
     return ours;
   }
+
+  String _check(String column, List<String> values) =>
+      'CHECK (${grammar.wrap(column)} IN '
+      '(${values.map(grammar.literal).join(', ')}))';
 
   static bool _same(List<String> a, List<String> b) =>
       a.toSet().length == b.toSet().length && a.toSet().containsAll(b);

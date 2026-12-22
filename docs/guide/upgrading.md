@@ -427,8 +427,10 @@ of values, stays.
 
 - **A list of your own without a name** on a `string` column
   (`ADD CHECK (kind IN ('x', 'y'))`) looks the same as Daravel's, and any
-  `change()` of that column now drops it without a word. Give it a name:
-  `ADD CONSTRAINT posts_kind_known CHECK (...)`.
+  `change()` of that column to a type other than `enumeration` now drops it.
+  `migrate` then prints the constraint and the statement that puts it back:
+  add that to the migration, or give the constraint a name where you create
+  it, `ADD CONSTRAINT posts_kind_known CHECK (...)`.
 - **A migration that repairs this itself after `change()`** can fail when it
   runs on a new database. After a change to `string` the constraint is gone:
   write `DROP CONSTRAINT IF EXISTS`. After a change of the list it is there

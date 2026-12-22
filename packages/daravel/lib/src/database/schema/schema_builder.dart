@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import '../../foundation/cancellation.dart';
 import '../query_executor.dart';
 import 'blueprint.dart';
@@ -80,11 +82,14 @@ final class SchemaBuilder {
       }
       final valueChecks =
           g is PostgresSchemaGrammar && blueprint.changedColumns.isNotEmpty
-          ? await PostgresValueChecks(_executor, g).plan(blueprint)
-          : const <String>[];
-      for (final statement in [...g.compileAlter(blueprint), ...valueChecks]) {
+          ? PostgresValueChecks(_executor, g)
+          : null;
+      final checks = await valueChecks?.plan(blueprint);
+      for (final statement in [...g.compileAlter(blueprint), ...?checks]) {
         await _executor.execute(statement);
       }
+      // Beside the lines of `migrate`, not in a log nobody has open.
+      valueChecks?.notices.forEach(stderr.writeln);
     });
   }
 

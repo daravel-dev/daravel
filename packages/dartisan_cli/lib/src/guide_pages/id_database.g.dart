@@ -1002,7 +1002,8 @@ tabel atau kolom yang diganti namanya dalam perubahan sebelumnya, karena
 namanya tetap seperti saat dibuat. Daftar milik Anda pada kolom `string` yang
 ditambahkan tanpa nama (`ADD CHECK (kind IN ('x', 'y'))`) tampak sama dengan
 milik Daravel dan dihapus oleh `change()` pada kolom itu: beri nama dengan
-`ADD CONSTRAINT`.
+`ADD CONSTRAINT`. Bila sebuah daftar dihapus tanpa pengganti, `migrate`
+mencetak constraint itu beserta statement untuk mengembalikannya.
 
 ### Kolom generated
 

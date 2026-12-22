@@ -956,7 +956,9 @@ or changed in the migration, and so does the check of a table or column that
 was renamed in an earlier change, which keeps the name it was made with. A
 list of your own on a `string` column that you added without a name
 (`ADD CHECK (kind IN ('x', 'y'))`) looks the same as Daravel's and is dropped
-by a `change()` of that column: give it a name with `ADD CONSTRAINT`.
+by a `change()` of that column: give it a name with `ADD CONSTRAINT`. When a
+list goes and none takes its place, `migrate` prints the constraint and the
+statement that puts it back.
 
 ### Generated columns
 
