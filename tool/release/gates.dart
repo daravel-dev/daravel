@@ -540,10 +540,12 @@ List<Evidence> readEvidence(Directory directory, String commit) {
         continue;
       }
       try {
-        final evidence = Evidence.parse(line);
-        if (evidence.commit == commit) {
-          found.add(evidence);
+        // Another commit's script may have written other fields.
+        if (jsonDecode(line) case {'commit': final String other}
+            when other != commit) {
+          continue;
         }
+        found.add(Evidence.parse(line));
       } on Exception catch (error) {
         throw UsageError(
           '${file.path}:${i + 1} is not a result ($error). Remove the line '

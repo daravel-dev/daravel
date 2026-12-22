@@ -694,8 +694,14 @@ jobs:
       2,
     );
 
-    File('${temporary.path}/build/gates/other.jsonl')
-        .writeAsStringSync('{"gate":"good"\n');
+    final other = File('${temporary.path}/build/gates/other.jsonl')
+      ..writeAsStringSync('{"commit":"old","format":"of then"}\n');
+    check(
+      'a line of another commit is no error, whatever it holds',
+      (await command(['--report'])).$1,
+      2,
+    );
+    other.writeAsStringSync('{"gate":"good"\n');
     final (broken, says) = await command(['--report']);
     check('evidence that cannot be read is an error', broken, 64);
     check('it names the line', says.contains('other.jsonl:1'), true);
