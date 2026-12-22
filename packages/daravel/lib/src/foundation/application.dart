@@ -2748,7 +2748,10 @@ final class Application {
     Request request, {
     FutureOr<void> Function()? prepare,
   }) async {
-    await boot();
+    // Not awaited again by every request: a boot happens once.
+    if (!_booted) {
+      await boot();
+    }
     Future<void>? streaming;
     return container.runScoped<Response>('request', (scope) async {
       scope.put<Request>(request);
