@@ -51,6 +51,20 @@ const Map<String, Object> invoiceRules = {
   'company.name': 'required|string',
 };
 
+/// Fields that have to be sent, also as null: in a JSON body, in the query
+/// and next to a file.
+const Map<String, Object> noteRules = {
+  'title': 'required|string',
+  'note': 'present|nullable|string',
+  'stars': 'present|nullable|integer',
+  'extra': 'nullable|string',
+};
+const Map<String, Object> scanRules = {
+  ...noteRules,
+  'scan': 'required|file',
+  'back': 'present|nullable|file',
+};
+
 const Map<String, String> signupAttributes = {'email': 'email address'};
 const Map<String, String> signupMessages = {'name.min': 'Name is too short.'};
 
@@ -171,6 +185,13 @@ void routes(Router r) {
       )
       .name('invoices.store')
       .rules(invoiceRules);
+  Response echo(Request request) => Response.json({
+    for (final MapEntry(:key, :value) in request.validated().toMap().entries)
+      key: value is UploadedFile ? value.size : value,
+  });
+  r.post('/notes', echo).name('notes.store').rules(noteRules);
+  r.get('/notes', echo).name('notes.index').rules(noteRules);
+  r.post('/scans', echo).name('scans.store').rules(scanRules);
   r
       .get(
         '/tags',
@@ -334,7 +355,7 @@ void main() {
     expect(api, contains('defaultValue('));
     // A one-segment name is a method on the client itself.
     expect(api, contains('Future<List<TagsItem>> tags('));
-    expect(client.operations, 15);
+    expect(client.operations, 18);
   });
 
   test('typed signatures from rules, path constraints and responses', () {
@@ -527,6 +548,36 @@ void main() {
         '`company`: exclude_unless, array; `company.name`: required, string.',
       ),
     );
+  });
+
+  test('present|nullable is sent, also when it is null', () {
+    final inputs = file('lib/src/inputs.dart');
+    String body(String name) {
+      final input = inputs.substring(inputs.indexOf('final class $name {'));
+      return input.substring(
+        input.indexOf('toJson() => {'),
+        input.indexOf('};'),
+      );
+    }
+
+    expect(body('NotesStoreInput'), contains("        'note': note,\n"));
+    // The query and a multipart body have no null: an empty text is one.
+    expect(body('NotesIndexInput'), contains("        'note': note ?? '',\n"));
+    expect(body('ScansStoreInput'), contains("        'note': note ?? '',\n"));
+    expect(
+      body('ScansStoreInput'),
+      contains("        if (back == null) 'back': '',\n"),
+    );
+    for (final name in [
+      'NotesStoreInput',
+      'NotesIndexInput',
+      'ScansStoreInput',
+    ]) {
+      expect(
+        body(name),
+        contains("        if (extra != null) 'extra': extra,"),
+      );
+    }
   });
 
   test('state adapters: providers, cubits, blocs and their dependencies', () {
@@ -815,6 +866,21 @@ void main() {
           null,
           'The avatar field must not be greater than 100 kilobytes.',
         ]);
+        // The server refuses the request without these fields.
+        for (final (rules, name) in [
+          (noteRules, 'note'),
+          (noteRules, 'noteQuery'),
+          (scanRules, 'scan'),
+        ]) {
+          final without = await Validator({
+            'title': 't',
+            'scan': UploadedFile.fake.withContent('a.pdf', [1]),
+          }, rules).run();
+          expect(without.keys, containsAll(['note', 'stars']));
+          expect(out[name], containsPair('note', isIn([null, ''])));
+        }
+        expect(out['noteValidate'], [isEmpty, isEmpty]);
+        expect(out['noteSet'], {'title': 't', 'note': 'n', 'stars': 2});
         // What the server ignores is not asked for on the device.
         expect(out['invoiceValidate'], isEmpty);
         expect(out['invoice'], {'kind': 'private'});
@@ -1054,6 +1120,14 @@ Future<void> main(List<String> args) async {
     title: 't',
     doc: part('doc', 1024),
   );
+  out['note'] = await api.notes.store(title: 't');
+  out['noteSet'] = await api.notes.store(title: 't', note: 'n', stars: 2);
+  out['noteQuery'] = await api.notes.index(title: 't');
+  out['scan'] = await api.scans.store(title: 't', scan: part('scan', 3)!);
+  out['noteValidate'] = [
+    const NotesStoreInput(title: 't').validate(),
+    ScansStoreInput(title: 't', scan: part('scan', 3)!).validate(),
+  ];
   out['invoiceValidate'] = const InvoicesStoreInput(kind: 'private').validate();
   out['invoice'] = await api.invoices.store(kind: 'private');
   try {

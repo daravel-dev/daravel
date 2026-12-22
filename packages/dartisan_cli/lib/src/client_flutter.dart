@@ -1012,17 +1012,27 @@ final class _Generator {
         '  final ${field.type.typeName(nullable: !(field.required && !field.nullable))} ${field.name};\n',
       );
     }
+    // Required and nullable (`present|nullable`): sent as null when unset. The
+    // query and a multipart body have no null; the server reads '' as one.
+    final sent = fields.where((f) => f.required && f.nullable);
+    final json = files.isEmpty && verb != 'GET' && verb != 'HEAD';
     out.write(
-      '\n  /// The body (or query) sent to the server; unset fields are left out.\n',
+      '\n  /// The body (or query) sent to the server; unset fields are left '
+      'out${sent.isEmpty ? '' : ',\n  /// but ${sent.map((f) => '`${f.name}`').join(', ')}: the server asks for the key'}.\n',
     );
     out.write('  Map<String, Object?> toJson() => {\n');
-    for (final field in fields.where((f) => !f.type.binary)) {
-      final optional = !(field.required && !field.nullable);
-      out.write(
-        optional
-            ? '        if (${field.name} != null) ${_str(field.key)}: ${field.name},\n'
-            : '        ${_str(field.key)}: ${field.name},\n',
-      );
+    for (final field in fields) {
+      final (name, key) = (field.name, _str(field.key));
+      final line = switch (field) {
+        _ when field.type.binary =>
+          sent.contains(field) ? "if ($name == null) $key: ''" : null,
+        _Field(required: true, nullable: false) => '$key: $name',
+        _Field(required: true) => json ? '$key: $name' : "$key: $name ?? ''",
+        _ => 'if ($name != null) $key: $name',
+      };
+      if (line != null) {
+        out.write('        $line,\n');
+      }
     }
     out.write('      };\n\n');
     if (files.isNotEmpty) {
