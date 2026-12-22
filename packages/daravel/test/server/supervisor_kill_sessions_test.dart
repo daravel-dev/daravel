@@ -75,7 +75,8 @@ final class _HeldDriver implements SessionTerminatingDriver {
   List<String> sessionIds() => [
     if (_open)
       for (var i = 0; i < sessions; i++)
-        i == 0 ? 'session-$bootId' : 'session-$bootId-$i',
+        // As a driver's id: the number, then what tells it apart.
+        '${i == 0 ? 'session-$bootId' : 'session-$bootId-$i'}:tag:$_dbUser',
   ];
 
   @override
@@ -286,6 +287,9 @@ Future<bool> endSession(
   return true;
 }
 
+/// The database user in the ids of the fake sessions.
+const String _dbUser = 'secret_db_user';
+
 void main() {
   late int port;
   late MemoryHandler log;
@@ -294,6 +298,14 @@ void main() {
     ended.clear();
     log = MemoryHandler();
   });
+
+  // #981: a session is named by its number, never by its whole id.
+  tearDown(
+    () => expect(
+      log.records.map((r) => r.message),
+      isNot(contains(contains(_dbUser))),
+    ),
+  );
 
   Supervisor makeSupervisor({
     Application Function() factory = workerApp,
@@ -763,7 +775,8 @@ void main() {
           .where((r) => r.message.contains('pooler such as'))
           .map((r) => r.message),
       [
-        'Worker 0: session ${asked.single} of connection held now serves '
+        'Worker 0: session ${asked.single.split(':').first} of connection '
+            'held now serves '
             'another client (another client has it now): a pooler such as '
             'PgBouncer in transaction mode seems to be in between, so no '
             'session of connection held is ended from now on. Set '

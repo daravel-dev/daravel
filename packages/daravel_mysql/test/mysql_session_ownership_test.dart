@@ -479,10 +479,24 @@ void main() {
       await driver.select('SELECT 1');
       final own = (driver as SessionTerminatingDriver).sessionIds().single;
       expect(_parts(own).user, name);
-      if (_parts(own).tag == '-') {
+      // Asked of the server, not read off the id: a tag lost by a mistake
+      // must fail here, not skip.
+      final Object? shown;
+      try {
+        shown = (await driver.select(
+          'SELECT COUNT(*) AS n FROM '
+          'performance_schema.session_account_connect_attrs '
+          'WHERE PROCESSLIST_ID = CONNECTION_ID()',
+        )).single['n'];
+      } on QueryException {
+        markTestSkipped('the account may not read connection attributes');
+        return;
+      }
+      if ('$shown' == '0') {
         markTestSkipped('the server does not show connection attributes');
         return;
       }
+      expect(_parts(own).tag, isNot('-'));
       expect(await tenantKiller.terminateSession('mysql', own), isTrue);
       await until(() async => !await alive(_parts(own).id), 'it gone');
     }, skip: rootSkip);

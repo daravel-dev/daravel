@@ -1053,6 +1053,8 @@ final class Supervisor {
       for (final MapEntry(key: connection, value: ids) in sessions.entries)
         _onConnection(connection, () async {
           for (final (i, id) in ids.indexed) {
+            // The whole id also names the database user or the application.
+            final number = id.split(':').first;
             if (_reassigned.contains(connection)) {
               // A pooler is in between: nothing more is ended on it.
               skipped += ids.length - i;
@@ -1081,7 +1083,7 @@ final class Supervisor {
                   if (error is SessionReassignedException) {
                     _markReassigned(
                       connection,
-                      'Worker ${worker.index}: session $id of connection '
+                      'Worker ${worker.index}: session $number of connection '
                       '$connection now serves another client '
                       '(${error.message}): a pooler such as PgBouncer in '
                       'transaction mode seems to be in between, so no '
@@ -1105,7 +1107,7 @@ final class Supervisor {
             } on TimeoutException {
               final left = ids.length - i - 1;
               logger.error(
-                'Could not end session $id ($connection) of worker '
+                'Could not end session $number ($connection) of worker '
                 '${worker.index}: no answer within '
                 '${_terminateTimeout.inSeconds}s.',
               );
@@ -1123,7 +1125,7 @@ final class Supervisor {
               } on TimeoutException {
                 _markReassigned(
                   connection,
-                  'Worker ${worker.index}: session $id of connection '
+                  'Worker ${worker.index}: session $number of connection '
                   '$connection still had no answer '
                   '${(_terminateTimeout + _settleCap).inSeconds}s after it '
                   'was asked to end; what it does is not known, so no '
@@ -1133,7 +1135,7 @@ final class Supervisor {
               return;
             } on Object catch (error) {
               logger.error(
-                'Could not end session $id ($connection) of worker '
+                'Could not end session $number ($connection) of worker '
                 '${worker.index}: $error',
               );
             }
