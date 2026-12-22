@@ -271,6 +271,12 @@ void main() {
       'audit': ['901'],
     });
     expect(decodeSessions(''), isEmpty);
+    // A PostgreSQL session names its application (`applicationName`).
+    final named = {
+      'main;a=b': ['812/shop, web; v=1 100%/0a1b', '815/toko é/0a1c'],
+      'audit': ['901'],
+    };
+    expect(decodeSessions(encodeSessions(named)), named);
   });
 
   test('minProcesses 0 is allowed (scale to zero)', () async {

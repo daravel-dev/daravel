@@ -168,18 +168,21 @@ final class Exited implements WorkerReport {
 }
 
 /// `DatabaseManager.openSessions()` as one string a deeply-immutable message
-/// can carry: `pgsql=812,815;audit=901`.
+/// can carry: `pgsql=812,815;audit=901`, each name and id percent-encoded
+/// (a PostgreSQL id holds the application's name, which may be any text).
 String encodeSessions(Map<String, List<String>> sessions) => [
   for (final MapEntry(:key, :value) in sessions.entries)
-    if (value.isNotEmpty) '$key=${value.join(',')}',
+    if (value.isNotEmpty)
+      '${Uri.encodeComponent(key)}='
+          '${value.map(Uri.encodeComponent).join(',')}',
 ].join(';');
 
 /// The sessions [encodeSessions] wrote, by connection name.
 Map<String, List<String>> decodeSessions(String sessions) => {
   for (final part in sessions.split(';'))
     if (part.indexOf('=') case final at when at > 0)
-      part.substring(0, at): [
+      Uri.decodeComponent(part.substring(0, at)): [
         for (final id in part.substring(at + 1).split(','))
-          if (id.isNotEmpty) id,
+          if (id.isNotEmpty) Uri.decodeComponent(id),
       ],
 };
