@@ -190,8 +190,9 @@ void main() {
     final base = Directory.systemTemp.createTempSync('daravel_migration_kill');
     addTearDown(() => base.deleteSync(recursive: true));
     final path = p.join(base.path, 'app.sqlite');
+    // Not `dart run`, which takes the SQLite library from the tests beside
+    // this one (#1002).
     final process = await Process.start(Platform.resolvedExecutable, [
-      'run',
       p.join('test', 'database', 'support', 'migration_lock_holder.dart'),
       path,
     ]);
