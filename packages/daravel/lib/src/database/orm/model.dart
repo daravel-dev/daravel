@@ -449,9 +449,13 @@ abstract base class Model implements JsonSerializable, Responsable {
       // Laravel's array_key_exists($key, getDirty()).
       return _attributes.containsKey(key) &&
           !modelDefinition.isGenerated(key) &&
-          !_originalIsEquivalent(key);
+          !_originalIsEquivalent(modelDefinition, key);
     }
-    return getDirty().isNotEmpty;
+    if (identical(_attributes, _original)) {
+      return false;
+    }
+    final definition = modelDefinition;
+    return _attributes.keys.any((key) => _isDirtyIn(definition, key));
   }
 
   /// Whether [key] (or any attribute when null) is unchanged since the model
@@ -476,31 +480,37 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// The generated columns ([ModelDefinition.generated]), which a save does
   /// not write, are left out.
   Map<String, Object?> getDirty() {
+    // The very map read or last synced: nothing was written since.
+    if (identical(_attributes, _original)) {
+      return <String, Object?>{};
+    }
     final definition = modelDefinition;
-    final generated = definition.generated.isNotEmpty;
     return {
       for (final entry in _attributes.entries)
-        if (!(generated && definition.isGenerated(entry.key)) &&
-            !_originalIsEquivalent(entry.key))
-          entry.key: entry.value,
+        if (_isDirtyIn(definition, entry.key)) entry.key: entry.value,
     };
   }
 
+  /// [isDirty] of [key], an attribute the model holds; [definition] is its
+  /// [modelDefinition], read once for all of them.
+  bool _isDirtyIn(ModelDefinition<Model> definition, String key) =>
+      !_originalIsEquivalent(definition, key) && !definition.isGenerated(key);
+
   /// Laravel's `originalIsEquivalent($key)` (12.x), for an attribute the
   /// model holds.
-  bool _originalIsEquivalent(String key) {
-    if (!_original.containsKey(key)) {
-      return false;
-    }
+  bool _originalIsEquivalent(ModelDefinition<Model> definition, String key) {
     final attribute = _attributes[key];
     final original = _original[key];
-    if (const DeepCollectionEquality().equals(attribute, original)) {
+    if (original == null && !_original.containsKey(key)) {
+      return false;
+    }
+    if (identical(attribute, original) ||
+        const DeepCollectionEquality().equals(attribute, original)) {
       return true;
     }
     if (attribute == null) {
       return false;
     }
-    final definition = modelDefinition;
     final cast = definition.casts[key];
     try {
       if (_isDateCast(cast) ||
@@ -541,7 +551,11 @@ abstract base class Model implements JsonSerializable, Responsable {
     } on ArgumentError {
       return false;
     }
-    // is_numeric() of both, and strcmp() of their text.
+    // is_numeric() of both, and strcmp() of their text: two strings are
+    // that text, and differ.
+    if (attribute is String && original is String) {
+      return false;
+    }
     final a = _phpNumericText(attribute);
     return a != null && a == _phpNumericText(original);
   }
@@ -697,7 +711,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (exists) {
       // Nothing dirty: nothing written, and the changes stay those of the
       // last write, as Laravel's save() keeps them.
-      if (getDirty().isEmpty) {
+      if (!isDirty()) {
         _dropUnwrittenGenerated();
       } else {
         if (!await _fire(ModelEvent.updating)) {
