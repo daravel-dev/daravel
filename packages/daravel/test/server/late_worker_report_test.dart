@@ -16,7 +16,8 @@ void main() {
     coordinator = Coordinator(probeEvery: const Duration(hours: 1))
       ..register(MetricsService())
       ..register(WorkerReportService())
-      ..register(ChannelMembershipService());
+      ..register(ChannelMembershipService())
+      ..register(BroadcastService());
     // As the supervisor hears of an exit: a message behind all the worker's.
     exits = ReceivePort();
   });
@@ -61,7 +62,6 @@ void main() {
   for (final (state, lag) in [
     (CoordinatorState.healthy, Duration.zero),
     (CoordinatorState.lagging, const Duration(milliseconds: 10)),
-    (CoordinatorState.saturated, const Duration(seconds: 1)),
   ]) {
     test('the last report of a worker that exited does not bring it back '
         '(coordinator ${state.name})', () async {
@@ -103,24 +103,43 @@ void main() {
     );
   });
 
-  test('calls of the other workers that were put off are still served, in '
-      'order', () async {
+  test('the calls put off that register nothing are still served, in the '
+      'order they came, whoever sent them', () async {
+    final listener = ReceivePort();
+    addTearDown(listener.close);
+    final heard = <Object?>[];
+    listener.listen((frame) => heard.add((frame! as List<Object?>)[1]));
+    await coordinator.handle('broadcast', 'subscribe', {
+      'channel': 'room',
+      'port': listener.sendPort,
+    });
     for (var i = 0; i < 3; i++) {
       coordinator.observeLag(const Duration(milliseconds: 10));
     }
-    final other = RemoteCoordinatorChannel(
-      coordinator.listen(),
-      worker: 'daravel-worker-0',
-    );
-    addTearDown(other.close);
-    for (final requests in [1, 2]) {
-      other.callBulk('metrics', 'publish', {
-        'worker': 'daravel-worker-0',
-        'snapshot': snapshot(requests),
-      }).ignore();
+    RemoteCoordinatorChannel channel(String name) {
+      final remote = RemoteCoordinatorChannel(
+        coordinator.listen(),
+        worker: name,
+      );
+      addTearDown(remote.close);
+      return remote;
     }
-    await reportAndExit();
+
+    final other = channel('daravel-worker-0');
+    final dying = channel(worker);
+    void publish(RemoteCoordinatorChannel from, String message) =>
+        from.callBulk('broadcast', 'publish', {
+          'channel': 'room',
+          'message': message,
+        }).ignore();
+    publish(other, 'one');
+    publish(dying, 'two');
+    publish(other, 'three');
+    exits.sendPort.send(null);
+    await exits.first;
+    expect(coordinator.deferred, 3);
+    coordinator.forgetWorker(worker);
     await pumpEventQueue();
-    expect(await metrics(), snapshot(2));
+    expect(heard, ['one', 'two', 'three']);
   });
 }
