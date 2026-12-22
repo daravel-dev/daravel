@@ -513,7 +513,13 @@ Horizon):
   menghabiskan jatah percobaan.
 - `Duration? get debounceFor` hanya menjalankan dispatch terakhir dari satu burst
   dengan `debounceId` yang sama, selama itu setelahnya. `debounceMaxWait` meloloskan
-  burst yang panjang, dan job tidak bisa debounced sekaligus unique.
+  burst yang panjang, dan job tidak bisa debounced sekaligus unique. Dispatch yang
+  sudah digantikan oleh yang lebih baru tidak berjalan setelahnya, berapa pun
+  delay-nya sendiri, dan tidak dicoba lagi: cache store mengingat yang terbaru
+  sampai satu jam (atau sepuluh kali `debounceFor`, bila itu lebih lama) setelah
+  dispatch lama yang terakhir jatuh tempo. Bila store kehilangan catatan itu, atau
+  queue berhenti lebih lama dari itu, dispatch lama ikut berjalan: job yang
+  di-debounce harus aman dijalankan dua kali.
 
 ### Memangkas job gagal dan batch
 

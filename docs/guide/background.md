@@ -471,7 +471,12 @@ on):
   tries.
 - `Duration? get debounceFor` runs only the last dispatch of a burst with the same
   `debounceId`, that long after it. `debounceMaxWait` lets a long burst through,
-  and a job cannot be both debounced and unique.
+  and a job cannot be both debounced and unique. A dispatch that a newer one
+  replaced does not run after it, whatever its own delay, nor is it tried again:
+  the cache store remembers the newest one until an hour (or ten times
+  `debounceFor`, when that is longer) after the last older one fell due. If the
+  store loses that, or a queue stands still for longer, the older ones run too:
+  a debounced job must be safe to run twice.
 
 ### Pruning failed jobs and batches
 
