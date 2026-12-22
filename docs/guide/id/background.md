@@ -285,7 +285,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:e3ecb02bd32d -->
+<!-- sha256:a16da8dce148 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -318,6 +318,13 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   UNSIGNED`): job yang direservasi sesering itu gagal dengan
   `MaxAttemptsExceededException` tanpa dijalankan, dan job di belakangnya
   tetap berjalan (increment Laravel gagal di titik itu pada MySQL).
+- Selama store untuk lock `WithoutOverlapping` mati, job yang memakainya tidak
+  berjalan. Setiap percobaan lalu menunggu 5 detik sebelum percobaan
+  berikutnya, makin lama sampai satu menit (atau `backoff` milik job bila itu
+  lebih panjang), dan tidak dihitung ke `maxExceptions`. Tetap saja itu satu
+  percobaan: `tries` (atau `retryUntil`) menentukan seberapa lama gangguan
+  yang dapat dilewati job tersebut. `RateLimitedJob` sementara itu menghitung
+  di memori worker sendiri.
 - `timeout` bersifat kooperatif: ia menandai job dan membatalkan apa pun
   yang memeriksa `ctx.cancelled` atau token pembatalan, tetapi tidak
   menghentikan kerja sinkron yang berat CPU.

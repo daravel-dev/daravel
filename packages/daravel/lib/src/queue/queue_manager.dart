@@ -624,7 +624,7 @@ final class JobProcessor {
         (timedOut
             ? await failsAfterTimeout(payload, queued.attempts, tries: maxTries)
             : _exhausted(payload, queued.attempts, maxTries) ||
-                  await _exceptionsExhausted(payload));
+                  !ctx.lockStoreFailed && await _exceptionsExhausted(payload));
     await _announce(
       JobExceptionOccurred(
         connection: driver.name,
@@ -650,10 +650,18 @@ final class JobProcessor {
       await _fail(driver, queued, error, trace ?? StackTrace.current, job: job);
       return .failed;
     }
-    final delay = _backoff(
+    var delay = _backoff(
       backoff ?? [for (final s in payload.backoffSeconds) Duration(seconds: s)],
       queued.attempts,
     );
+    if (ctx.lockStoreFailed) {
+      // At once, again and again, it used up its tries within seconds.
+      final outage = QueueWorker.errorBackoff(
+        const Duration(seconds: 5),
+        queued.attempts,
+      );
+      delay = delay > outage ? delay : outage;
+    }
     logger?.warning(
       'Job ${payload.displayName} attempt ${queued.attempts} failed; '
       'retrying in ${delay.inSeconds}s: $error',

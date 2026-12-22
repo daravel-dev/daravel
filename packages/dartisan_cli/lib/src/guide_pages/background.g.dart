@@ -289,6 +289,12 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   (`TINYINT UNSIGNED`) holds: a job reserved that often fails with
   `MaxAttemptsExceededException` without running, and the jobs behind it
   keep running (Laravel's increment fails there on MySQL).
+- While the store of the `WithoutOverlapping` locks is down, its jobs do not
+  run. Each try then waits 5 seconds before the next, later up to a minute (or
+  the job's `backoff`, when that is longer), and does not count towards
+  `maxExceptions`. It is still a try: `tries` (or `retryUntil`) decides how
+  long an outage such a job outlasts. `RateLimitedJob` counts in the worker's
+  own memory meanwhile.
 - Dart cannot stop a running future, so a handler past its `timeout` keeps
   running. Its `ctx.cancelled` is set, and it runs with `ctx.cancellation` as
   `CancellationToken.current`: a `DB.transaction` it is still in rolls back
