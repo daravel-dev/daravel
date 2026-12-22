@@ -525,7 +525,9 @@ final class RouteEntry {
   /// - The same key with another path, query or body is a 422, and one
   ///   whose first request still runs a 409 with `Retry-After`.
   /// - When the cache [store] (`CACHE_STORE` by default) cannot be reached,
-  ///   the answer is a 503 and the handler does not run.
+  ///   the answer is a 503 and the handler does not run. A store of your
+  ///   own that takes an error for a miss must implement
+  ///   `StrictReadCacheStore`, or the handler runs again.
   ///
   /// It runs after every other middleware of the route, wherever it is
   /// named: a stored answer is only for who may still ask for it, and the

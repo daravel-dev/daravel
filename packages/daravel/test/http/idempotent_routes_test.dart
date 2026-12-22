@@ -39,47 +39,83 @@ final class _Refused implements Exception {
   const _Refused();
 }
 
-/// A memory store that can be taken away, and that says which locks it was
-/// asked for.
-final class _BreakableStore implements LockRefreshingCacheStore {
+/// What a [_BreakableStore] can be asked for.
+enum _Op { read, write, lock }
+
+/// A shared store as Redis is one: values and locks are two connections,
+/// which fail apart, and `get` takes a failure for a miss where `getStrict`
+/// throws it. It says which locks it was asked for.
+final class _BreakableStore
+    implements LockRefreshingCacheStore, StrictReadCacheStore {
   final MemoryStore _memory = MemoryStore();
 
   /// The locks asked for.
   final Set<String> locks = {};
 
-  bool down = false;
+  /// What fails until it is taken out.
+  final Set<_Op> down = {};
+
+  /// How many values were asked for, and which of them fail (from 1).
+  int reads = 0;
+  final Set<int> failingReads = {};
 
   /// How many of the next records are refused: the handler has run by then.
   int failingAdds = 0;
 
-  T _up<T>(T Function() call) =>
-      down ? throw const SocketException('connection refused') : call();
+  void _check(_Op op) {
+    if (down.contains(op)) {
+      throw const SocketException('connection refused');
+    }
+  }
 
   @override
   StateScope get scope => StateScope.cluster;
 
   @override
-  Future<Object?> get(String key) async => _up(() => _memory.get(key));
-
-  @override
-  Future<bool> add(String key, Object? value, {Duration? ttl}) async =>
-      failingAdds-- > 0
-      ? throw const SocketException('connection reset')
-      : _up(() => _memory.add(key, value, ttl: ttl));
-
-  @override
-  Future<bool> acquireLock(String name, String owner, Duration ttl) async {
-    locks.add(name);
-    return _up(() => _memory.acquireLock(name, owner, ttl));
+  Future<Object?> getStrict(String key) async {
+    _check(_Op.read);
+    if (failingReads.contains(++reads)) {
+      throw const SocketException('connection reset');
+    }
+    return _memory.get(key);
   }
 
   @override
-  Future<bool> refreshLock(String name, String owner, Duration ttl) async =>
-      _up(() => _memory.refreshLock(name, owner, ttl));
+  Future<Object?> get(String key) async {
+    try {
+      return await getStrict(key);
+    } on SocketException {
+      return null;
+    }
+  }
 
   @override
-  Future<bool> releaseLock(String name, String owner) async =>
-      _up(() => _memory.releaseLock(name, owner));
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async {
+    _check(_Op.write);
+    if (failingAdds-- > 0) {
+      throw const SocketException('connection reset');
+    }
+    return _memory.add(key, value, ttl: ttl);
+  }
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) async {
+    _check(_Op.lock);
+    locks.add(name);
+    return _memory.acquireLock(name, owner, ttl);
+  }
+
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async {
+    _check(_Op.lock);
+    return _memory.refreshLock(name, owner, ttl);
+  }
+
+  @override
+  Future<bool> releaseLock(String name, String owner) async {
+    _check(_Op.lock);
+    return _memory.releaseLock(name, owner);
+  }
 
   @override
   Future<void> forceReleaseLock(String name) => _memory.forceReleaseLock(name);
@@ -529,30 +565,78 @@ void main() {
           boot((r) => r.post('/orders', create).idempotent(store: 'breakable')),
     );
 
-    test('out of reach is a 503 before the handler runs', () async {
-      await send('/orders');
-      store.down = true;
-      final response = await send('/orders');
+    /// A 503 that says when to come back.
+    Future<void> refused({String key = 'key-1'}) async {
+      final response = await send('/orders', key: key);
       expect(response.status, 503);
       expect(response.headers['retry-after'], isNotNull);
-      expect((await send('/orders', key: 'key-2')).status, 503);
+      expect(response.headers.has('idempotency-replayed'), isFalse);
+    }
+
+    test('out of reach is a 503 before the handler runs', () async {
+      await send('/orders');
+      store.down.addAll(_Op.values);
+      await refused();
+      await refused(key: 'key-2');
       expect(runs, 1);
-      store.down = false;
+      store.down.clear();
       expect(await json(await send('/orders')), {'order': 1});
+    });
+
+    test('whose values cannot be read while its locks work: a repeat and a '
+        'new request are a 503, not a run', () async {
+      await send('/orders');
+      store.down.add(_Op.read);
+      await refused();
+      await refused(key: 'key-2');
+      expect(runs, 1);
+      store.down.clear();
+      expect(await json(await send('/orders')), {'order': 1});
+      expect(await json(await send('/orders', key: 'key-2')), {'order': 2});
+    });
+
+    test('whose first read alone fails: a 503, before a lock is '
+        'taken', () async {
+      await send('/orders');
+      store
+        ..locks.clear()
+        ..failingReads.add(store.reads + 1);
+      await refused();
+      expect(store.locks, isEmpty);
+      expect(runs, 1);
+      expect(await json(await send('/orders')), {'order': 1});
+    });
+
+    test('whose second read alone fails, under the lock: a 503, and the lock '
+        'is free again', () async {
+      store.failingReads.add(2);
+      await refused();
+      expect(store.locks, hasLength(1));
+      expect(runs, 0);
+      expect(await json(await send('/orders')), {'order': 1});
+    });
+
+    test('whose locks fail while its values can be read: the stored answer, '
+        'and a 503 for a new request', () async {
+      await send('/orders');
+      store.down.add(_Op.lock);
+      expect(await json(await send('/orders')), {'order': 1});
+      await refused(key: 'key-2');
+      expect(runs, 1);
+    });
+
+    test('that cannot be written after the handler: the client has its '
+        'answer, and a repeat waits for the lock', () async {
+      store.down.add(_Op.write);
+      expect(await json(await send('/orders')), {'order': 1});
+      expect((await send('/orders')).status, 409);
+      expect(runs, 1);
     });
 
     test('that refuses the record once is asked again', () async {
       store.failingAdds = 1;
       expect((await send('/orders')).status, 201);
       expect(await json(await send('/orders')), {'order': 1});
-      expect(runs, 1);
-    });
-
-    test('that never takes the record keeps the lock: no second run while it '
-        'lasts, and the client has its answer', () async {
-      store.failingAdds = 100;
-      expect((await send('/orders')).status, 201);
-      expect((await send('/orders')).status, 409);
       expect(runs, 1);
     });
   });

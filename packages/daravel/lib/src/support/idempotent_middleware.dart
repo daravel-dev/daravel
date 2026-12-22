@@ -130,7 +130,9 @@ final class IdempotentMiddleware implements Middleware {
       }
     }
 
-    final known = await reach(() => cache.get<String>(record));
+    // Strictly, both times: a store may take an error for a miss (Redis
+    // does), and here a miss runs the handler.
+    final known = await reach(() => cache.getStrict<String>(record));
     if (known != null) {
       return _replay(known, fingerprint);
     }
@@ -147,7 +149,7 @@ final class IdempotentMiddleware implements Middleware {
     Timer? heartbeat;
     try {
       // The holder before this one may have finished since the first look.
-      final finished = await reach(() => cache.get<String>(record));
+      final finished = await reach(() => cache.getStrict<String>(record));
       if (finished != null) {
         return _replay(finished, fingerprint);
       }
