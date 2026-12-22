@@ -50,7 +50,9 @@ void rememberLoadedMedia(Model owner, Media media) {
 /// The id of the row [media] was read or last saved as
 /// ([Model.keyForSaveQuery]): the row its delete removes. A [StateError]
 /// when that key is not a whole number (`23.0` is `23`) a double holds
-/// exactly, since the media's directory is named by it.
+/// exactly, nor an integer's own text (`'23'`, which a save that set it
+/// keeps, as in Laravel; not `'023'` or `'+23'`), since the media's
+/// directory is named by it.
 int savedMediaId(Media media) =>
     _wholeId(media.keyForSaveQuery) ??
     (throw StateError(
@@ -67,6 +69,12 @@ int? _wholeId(Object? key) {
       key.abs() <= 9007199254740992 &&
       key == key.truncateToDouble()) {
     return key.toInt();
+  }
+  if (key is String) {
+    final parsed = int.tryParse(key);
+    if (parsed != null && '$parsed' == key) {
+      return parsed;
+    }
   }
   return null;
 }
