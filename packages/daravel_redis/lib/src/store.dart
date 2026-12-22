@@ -21,6 +21,7 @@ import 'tags.dart';
 final class RedisStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         WindowCounterStore,
         RateCounterStore,
         TaggableCacheStore,
@@ -173,6 +174,10 @@ final class RedisStore
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) =>
       client.set(_key(key), encode(value), ttl: ttl, onlyIfAbsent: true);
+
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) =>
+      client.set(_key(key), encode(value), ttl: ttl, onlyIfPresent: true);
 
   @override
   Future<int> increment(String key, [int by = 1]) async =>

@@ -23,6 +23,12 @@ import 'session.dart';
 /// that names its own, directly or under another alias), another only
 /// calls the next layer. It loads, saves and sets nothing, so its own
 /// [lottery] does not apply; the session that runs is the outer one's.
+///
+/// A session that ended while a slow request ran (a logout, or a login, in
+/// another request) stays ended: that request's session is not saved, and
+/// its response sets neither the session's cookie nor `XSRF-TOKEN`
+/// ([Session.isGone]). An id the store does not know is never taken from the
+/// cookie: the visitor gets a session with a new one.
 final class StartSessionMiddleware implements RunsBeforeBindings {
   /// Starts the session of each request and saves it after the response.
   const StartSessionMiddleware({this.lottery});
@@ -58,7 +64,10 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
       session.previousUrl = request.url;
     }
     await session.save(request: request);
-    var result = response;
+    // The session ended while this request ran: its cookies are of no use,
+    // and would put out those of the request that ended it. The CSRF
+    // middleware could not know.
+    var result = session.isGone ? _withoutXsrfCookie(response) : response;
     for (final MapEntry(key: name, value: (value, maxAge))
         in session.queuedCookies.entries) {
       result = value == null
@@ -75,6 +84,9 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
               partitioned: config.partitioned,
             );
     }
+    if (session.isGone) {
+      return result;
+    }
     return result.withCookie(
       config.cookie,
       session.id,
@@ -86,6 +98,17 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
       sameSite: config.sameSite,
       partitioned: config.partitioned,
     );
+  }
+
+  static Response _withoutXsrfCookie(Response response) {
+    final lines = response.headers.all('set-cookie');
+    final kept = [
+      for (final line in lines)
+        if (!line.startsWith('XSRF-TOKEN=')) line,
+    ];
+    return kept.length == lines.length
+        ? response
+        : response.withHeaderList('set-cookie', kept);
   }
 
   /// Sweeps for a request that wins the lottery: a handler that

@@ -111,7 +111,7 @@ void main() {
   }
 
   List<String> statuses(String text) => [
-    for (final match in RegExp(r'HTTP/1\.1 (\d{3})').allMatches(text))
+    for (final match in RegExp(r'HTTP/1\.[01] (\d{3})').allMatches(text))
       match.group(1)!,
   ];
 
@@ -248,6 +248,64 @@ void main() {
         expect(followed, 0);
       });
     }
+  });
+
+  group('more than one Host line', () {
+    const refused = '{"message":"Malformed request URI or Host."}';
+    for (final (label, head) in [
+      ('two that differ', 'GET /follow HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n'),
+      ('two alike', 'GET /follow HTTP/1.1\r\nHost: a\r\nHost: a\r\n\r\n'),
+      (
+        'in other capitals, apart, one empty',
+        'GET /follow HTTP/1.1\r\nHOST:\r\nAccept: */*\r\nhost: b\r\n\r\n',
+      ),
+      ('HTTP/1.0', 'GET /follow HTTP/1.0\r\nHost: a\r\nHost: b\r\n\r\n'),
+      ('lines ended by LF alone', 'GET /follow HTTP/1.1\nHost: a\nHost: b\n\n'),
+      (
+        'with a Content-Length',
+        '${post}Host: b\r\nContent-Length: 5\r\n\r\nhello',
+      ),
+      (
+        'with a chunked body',
+        '${post}Host: b\r\nTransfer-Encoding: chunked\r\n\r\n$chunkedBody',
+      ),
+      (
+        'on an upgrade',
+        'GET /follow HTTP/1.1\r\nHost: a\r\nHost: b\r\n'
+            'Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n',
+      ),
+    ]) {
+      for (final split in [null, 1]) {
+        test('$label${split == null ? '' : ', a byte at a time'}', () async {
+          final engine = await serve();
+          final (text, closed) = await exchange(
+            engine,
+            latin1.encode('$head$follow'),
+            split: split,
+          );
+          expect(statuses(text), ['400'], reason: text);
+          expect(text, contains(refused));
+          expect(closed, isTrue);
+          expect(echoed, 0);
+          expect(followed, 0);
+        });
+      }
+    }
+
+    test(
+      'one per request, and headers that only look like it, are served',
+      () async {
+        final engine = await serve();
+        const alike =
+            'GET /follow HTTP/1.1\r\nHost: localhost\r\nHosts: a\r\n'
+            'X-Host: b\r\nX-Note: a\r\n Host: c\r\n\r\n';
+        final (text, _) = await exchange(
+          engine,
+          latin1.encode('$alike$alike$lastFollow'),
+        );
+        expect(statuses(text), ['200', '200', '200'], reason: text);
+      },
+    );
   });
 
   group('plain framing is served as before', () {

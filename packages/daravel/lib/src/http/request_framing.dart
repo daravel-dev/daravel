@@ -9,13 +9,15 @@ import 'dart:typed_data';
 ///
 /// A request with ambiguous framing, one that carries
 /// `Transfer-Encoding: chunked` together with a `Content-Length` or that
-/// names `chunked` more than once, is refused (RFC 9112 §6.1). `dart:io`
+/// names `chunked` more than once, is refused (RFC 9112 §6.1), and so is
+/// one with more than one `Host` line (§3.2), of which `dart:io` keeps the
+/// last and a proxy in front may have read the first. `dart:io`
 /// does not always expose `Content-Length` when `Transfer-Encoding` is
 /// present, so the head is read here, from the bytes, as `dart:io`'s
 /// parser reads it (`_HttpParser` of Dart 3.14), and each body is skipped
 /// as it skips it, to find the next head. Such a head is handed on with
-/// the [marker] header added and an empty chunked body, and nothing after
-/// it is: the engine answers it 400 and closes the connection
+/// the [marker] header added and, if its body is chunked, an empty one, and
+/// nothing after it is: the engine answers it 400 and closes the connection
 /// ([isRefused]).
 ///
 /// What `dart:io` refuses itself (a transfer coding that does not end in
@@ -42,7 +44,12 @@ final class RequestFraming {
   /// Whether [request] is one whose framing was refused (see the class).
   static bool isRefused(HttpRequest request) => request.headers[marker] != null;
 
+  /// Whether [request], one [isRefused], had more than one `Host` line.
+  static bool hadManyHosts(HttpRequest request) =>
+      request.headers.value(marker) == 'host';
+
   static final Uint8List _markerLine = latin1.encode('$marker: 1\r\n');
+  static final Uint8List _hostMarkerLine = latin1.encode('$marker: host\r\n');
   static final Uint8List _emptyBody = latin1.encode('0\r\n\r\n');
 
   /// `dart:io`'s limit on the bytes of a head (`_headerTotalSizeLimit`). A
@@ -66,6 +73,7 @@ final class RequestFraming {
   static final Uint8List _transferEncoding = latin1.encode('transfer-encoding');
   static final Uint8List _contentLength = latin1.encode('content-length');
   static final Uint8List _connection = latin1.encode('connection');
+  static final Uint8List _host = latin1.encode('host');
 
   _Mode _mode = _Mode.requestLine;
 
@@ -92,6 +100,7 @@ final class RequestFraming {
   /// The first `Content-Length`, as dart:io reads it (-1: it fails).
   int _length = 0;
   bool _upgrade = false;
+  int _hosts = 0;
 
   // The body being skipped: what is left of it, or of its current chunk.
   int _remaining = 0;
@@ -382,11 +391,12 @@ final class RequestFraming {
 
   /// [chunk] up to [end], where a refused head ends, with the marker
   /// before the empty line that ends it (at [blank], or before the [held]
-  /// CR for -1) and an empty chunked body after it.
+  /// CR for -1) and after it an empty chunked body, if it announces one.
   Uint8List _refuse(Uint8List chunk, bool held, int blank, int end) {
     final out = BytesBuilder(copy: false);
+    final markerLine = _hosts > 1 ? _hostMarkerLine : _markerLine;
     if (blank < 0) {
-      out.add(_markerLine);
+      out.add(markerLine);
       if (held) {
         out.addByte(_cr);
       }
@@ -397,10 +407,12 @@ final class RequestFraming {
       }
       out
         ..add(Uint8List.sublistView(chunk, 0, blank))
-        ..add(_markerLine)
+        ..add(markerLine)
         ..add(Uint8List.sublistView(chunk, blank, end));
     }
-    out.add(_emptyBody);
+    if (_transfer) {
+      out.add(_emptyBody);
+    }
     return out.takeBytes();
   }
 
@@ -413,11 +425,11 @@ final class RequestFraming {
     return Uint8List.fromList(const [_cr]);
   }
 
-  /// A header name starting with [byte]. Only names that start with `t`
-  /// or `c` are read on: the others are none of those read here.
+  /// A header name starting with [byte]. Only names that start with `t`,
+  /// `c` or `h` are read on: the others are none of those read here.
   void _startName(int byte) {
     final lower = _lower(byte);
-    if (lower != 0x74 && lower != 0x63) {
+    if (lower != 0x74 && lower != 0x63 && lower != 0x68) {
       _header = _Header.other;
       _mode = _Mode.skipLine;
       return;
@@ -448,6 +460,9 @@ final class RequestFraming {
     }
     if (named(_connection)) {
       return _Header.connection;
+    }
+    if (named(_host)) {
+      _hosts++; // how many is all that counts here, not what they say
     }
     return _Header.other;
   }
@@ -520,6 +535,10 @@ final class RequestFraming {
       _mode = _Mode.failed; // dart:io refuses it
       return;
     }
+    if (_hosts > 1) {
+      _mode = _Mode.refused;
+      return;
+    }
     if (_upgrade) {
       _mode = _Mode.pass; // the connection is no longer HTTP
       return;
@@ -567,6 +586,7 @@ final class RequestFraming {
     _lengths = 0;
     _length = 0;
     _upgrade = false;
+    _hosts = 0;
   }
 
   /// The index of the first CR or LF in [chunk] from [from], or its
