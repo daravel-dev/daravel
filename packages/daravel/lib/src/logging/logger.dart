@@ -1019,13 +1019,23 @@ final class Logger {
   /// are one name.
   static String _normalizeKey(String key) => normalizeKeyName(key);
 
-  /// Flushes and closes every handler of this logger and its channels.
+  /// Flushes and closes every handler of this logger and its channels, also
+  /// when one of them throws: the first error is rethrown once all were
+  /// tried.
   Future<void> close() async {
-    for (final handler in _handlers) {
-      await handler.close();
+    (Object, StackTrace)? failure;
+    for (final close in [
+      for (final handler in _handlers) handler.close,
+      for (final logger in _resolved.values) logger.close,
+    ]) {
+      try {
+        await close();
+      } on Object catch (error, stackTrace) {
+        failure ??= (error, stackTrace);
+      }
     }
-    for (final logger in _resolved.values) {
-      await logger.close();
+    if (failure case (final error, final stackTrace)) {
+      Error.throwWithStackTrace(error, stackTrace);
     }
   }
 

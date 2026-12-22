@@ -52,6 +52,9 @@ void main() {
   /// The readiness requests each port got.
   final hits = <int, int>{};
 
+  /// Ports whose children answer their readiness and never end the body.
+  final endless = <int>{};
+
   /// Ports whose children do not listen.
   final silent = <int>{};
 
@@ -71,6 +74,7 @@ void main() {
     ready.clear();
     hits.clear();
     silent.clear();
+    endless.clear();
     holdFirstGeneration = null;
     held = 0;
     stubborn = false;
@@ -121,6 +125,12 @@ void main() {
         request.response.headers.set('x-daravel-process-token', token);
       }
       request.response.statusCode = status;
+      if (endless.contains(at)) {
+        request.response
+          ..bufferOutput = false
+          ..write('ok');
+        return;
+      }
       unawaited(request.response.close());
     });
   }
@@ -248,6 +258,21 @@ void main() {
     expect(manager.ports, [port + 2, port + 3]);
   });
 
+  test('a child whose readiness answer never ends is not ready, within the '
+      'ready timeout', () async {
+    final manager = await started(
+      readyTimeout: const Duration(milliseconds: 800),
+    );
+    endless.add(port + 2);
+    final watch = Stopwatch()..start();
+    final result = await manager.swap().timeout(const Duration(seconds: 20));
+    expect(result, isA<SwapRolledBack>());
+    expect((result as SwapRolledBack).reason, contains('${port + 2}'));
+    // Not the five seconds one answer may take.
+    expect(watch.elapsed, lessThan(const Duration(seconds: 4)));
+    expect(manager.generation, 0);
+  });
+
   test('a generation that is not ready in time is killed and the old one '
       'serves on', () async {
     final manager = await started(
@@ -259,6 +284,10 @@ void main() {
     expect((result as SwapRolledBack).reason, contains('${port + 2}'));
     // What it last answered: a readiness path behind authentication, say.
     expect(result.reason, contains('401'));
+    expect(
+      result.reason,
+      contains('(/up/ready) within 0.8s (SERVER_READY_TIMEOUT)'),
+    );
     expect(children[2].signals, [ProcessSignal.sigkill]);
     expect(children[3].signals, [ProcessSignal.sigkill]);
     expect(children[0].signals, isEmpty);
@@ -317,9 +346,9 @@ void main() {
       'bank; the crashes count from the swap', () async {
     final manager = await started(
       nextExecutable: () => 'release-2/server',
-      maxCrashesPerMinute: 1,
+      maxCrashesPerMinute: 2,
     );
-    // One crash of the old generation: restarted, the limit reached.
+    // One crash of the old generation: restarted, one below the limit.
     children[1].exit(1);
     await pumpUntil(() => children.length == 3, timeout: 5);
     expect(await manager.swap(), isA<Swapped>());
@@ -341,6 +370,16 @@ void main() {
     final watch = Stopwatch()..start();
     await manager.stop();
     expect(watch.elapsed, lessThan(const Duration(milliseconds: 1500)));
+  });
+
+  test('the processes a swap replaces are not crashes', () async {
+    final manager = await started(maxCrashesPerMinute: 1);
+    // Each ends two processes, where one crash would stop the server.
+    expect(await manager.swap(), isA<Swapped>());
+    expect(await manager.swap(), isA<Swapped>());
+    expect(manager.exitCode, 0);
+    expect(children, hasLength(6), reason: 'no exit was restarted');
+    expect(children.sublist(4).map((c) => c.signals), everyElement(isEmpty));
   });
 
   test('an old child that crashed during a swap is not restarted once the '

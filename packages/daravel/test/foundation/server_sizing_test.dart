@@ -299,16 +299,16 @@ void main() {
       expect(
         plan(memory: gib).describe(),
         'APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 '
-        'by the 1 GiB memory limit). Database pool: 10 each, 40 connections '
-        'at most.',
+        'by 1 GiB of memory). Database pool: 10 each, 40 connections at '
+        'most.',
       );
       expect(
         plan(memory: 1536 * mib).describe(),
-        contains('held to 6 by the 1.5 GiB memory limit'),
+        contains('held to 6 by 1.5 GiB of memory'),
       );
       expect(
         plan(memory: 512 * mib).describe(),
-        contains('held to 2 by the 512 MiB memory limit'),
+        contains('held to 2 by 512 MiB of memory'),
       );
     });
 

@@ -122,8 +122,8 @@ Future<_Outcome> _serve(
   // The hook stops only the hand-over, not the clean-up below.
   stopBeforeSpawn = false;
   if (result is _BeforeSpawn) {
-    // Past the checks: as a served application that stopped.
-    await probe?.shutdown();
+    // Past the checks. The application is released: the hook that threw was
+    // part of that.
     return (refused: null, warnings: warnings());
   }
   if (result is ConfigException) {

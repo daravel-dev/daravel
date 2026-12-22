@@ -47,6 +47,76 @@ final class BillingServiceProvider extends ServiceProvider {
 ```
 <!-- /include -->
 
+Apa yang dimulai di `boot()` dihentikan di `shutdown()`:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-provider-shutdown -->
+```dart
+final class ExchangeRateServiceProvider extends ServiceProvider {
+  Timer? _refresh;
+
+  @override
+  void boot(Container container) {
+    _refresh = Timer.periodic(
+      const Duration(minutes: 5),
+      (_) => unawaited(container.make<ExchangeRates>().refresh()),
+    );
+  }
+
+  @override
+  void shutdown(Container container) => _refresh?.cancel();
+}
+```
+<!-- /include -->
+
+`shutdown()` berjalan saat aplikasi berhenti, dan juga saat provider
+berikutnya, atau langkah boot sesudahnya, gagal. Yang dipanggil hanya
+provider yang `boot()`-nya selesai, mulai dari yang terakhir, selagi
+database, cache, dan logger masih bisa dipakai. Provider yang gagal di
+tengah `boot()`-nya sendiri harus melepas sendiri apa yang sudah dimulainya.
+Apa yang disimpan provider di field-nya adalah milik satu aplikasi, jadi
+buat provider itu di `createApp()` seperti di atas, jangan dipakai bersama.
+
+Apa yang dibuka sebuah binding saat pertama kali di-resolve, dan apa yang
+masih harus ditulis di akhir, tempatnya di hook `withShutdown`, yang juga
+berjalan saat boot tidak selesai:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-shutdown -->
+```dart
+// bootstrap/app.dart
+.withShutdown((c) async => c.resolved<AuditTrail>()?.flush())
+.withShutdown(
+  (c) async => c.resolved<SearchClient>()?.close(),
+  phase: ShutdownPhase.close,
+)
+```
+<!-- /include -->
+
+`c.resolved<T>()` memberikan singleton yang sudah dibuat, dengan tipe yang
+dipakai saat binding, dan null kalau belum pernah dibuat. Aplikasi berhenti
+dengan urutan ini, apa pun urutan pemanggilan di `bootstrap/app.dart`:
+
+1. timer dan loop dari `runDetached`, lalu semua provider: tidak ada lagi
+   yang menghasilkan pekerjaan baru;
+2. hook `ShutdownPhase.flush` (bawaan), yang menulis atau mengirim sisanya
+   selagi semua client masih terbuka;
+3. client milik framework (broadcasting, mail, HTTP), lalu hook
+   `ShutdownPhase.close`, yang menutup sebuah client;
+4. koneksi database, lalu logger.
+
+Di dalam satu fase, hook yang ditambahkan terakhir berjalan lebih dulu. Ini
+penting untuk dua hook fase pertama yang saling memakai: dengan `withPulse()`
+sebelum `withHorizon()`, Pulse masih mencatat query lambat dari penulisan
+terakhir Horizon.
+
+Provider atau hook yang melempar error tidak menghalangi yang lain:
+`Application.shutdown()` melempar error pertama setelah semuanya berjalan, dan
+mencatat sisanya di log. Kalau boot-nya sendiri yang gagal, atau server
+menolak untuk mulai, error itulah yang terlihat. Apa yang sudah dibuka
+diberi waktu sepuluh detik untuk ditutup, dan setiap langkah yang tersisa
+sesudahnya setengah detik lagi. Worker isolate yang belum siap dalam
+`SERVER_READY_TIMEOUT` langsung dihentikan tanpa semua ini; yang boot-nya
+gagal mendapat dua belas detik.
+
 `DeferredServiceProvider` mendaftarkan binding-nya saat salah satu tipenya
 pertama kali di-resolve.
 

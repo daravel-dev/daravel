@@ -9,7 +9,7 @@ membahas angkanya. Ukur di perangkat Anda sendiri sebelum menetapkan salah
 satunya ([Benchmark](benchmarks.md) menunjukkan caranya).
 
 ## Isolate
-<!-- sha256:a1d4c7caae32 -->
+<!-- sha256:84dd101dc909 -->
 
 `APP_ISOLATES=N` menjalankan supervisor dan N worker isolate di satu port.
 Setiap worker punya event loop sendiri, sehingga satu worker memakai paling
@@ -26,13 +26,13 @@ hanya berjalan di satu isolate.
   jumlah core host: dua vCPU berarti `APP_ISOLATES=2`. Di Linux, nilai
   bawaan yang bergantung pada prosesor (`HASH_CONCURRENCY`,
   `Concurrency.maxWorkers`, `REVERB_SERVER_ISOLATES`) dan
-  `dartisan doctor` mengikuti batas itu: kuota CPU cgroup v2
+  `dartisan doctor` mengikuti batas itu: kuota CPU cgroup, v2 atau v1
   (`docker run --cpus`, CPU limit Kubernetes, `CPUQuota=` systemd) dan
   prosesor yang boleh dipakai proses (`--cpuset-cpus`, `taskset`). Pecahan
   prosesor tidak dihitung: 1,5 menjadi 1. `usableProcessors` adalah angka
   itu untuk kode Anda sendiri. Yang tidak terbaca: kuota yang hanya
-  dipasang di pod dan tidak terlihat dari container, CPU request tanpa
-  limit, dan kuota cgroup v1. Di sana, atur sendiri nilai-nilai itu.
+  dipasang di pod dan tidak terlihat dari container, serta CPU request
+  tanpa limit. Di sana, atur sendiri nilai-nilai itu.
 - Isolate yang lebih banyak daripada core hanya menambah context switch,
   bukan throughput.
 - Endpoint yang banyak melakukan alokasi per request (seribu baris lebar
@@ -100,7 +100,7 @@ hanya berjalan di satu isolate.
   hanya untuk argumen kecil.
 
 ### `APP_ISOLATES=auto`
-<!-- sha256:57480aa2ad0f -->
+<!-- sha256:a8a6a7d5b0b8 -->
 
 `APP_ISOLATES=auto`, juga `APP_ISOLATES` yang tidak diisi (atau kosong),
 membiarkan server memilih jumlahnya saat start: satu isolate HTTP untuk
@@ -120,14 +120,17 @@ setiap prosesor yang boleh dipakai, dibagi di antara proses
   dikenal isolate lain), `MCP_SESSION_STORE=memory` dan endpoint
   `router.mcp` stateful yang `sessionStore`-nya penyimpanan seperti itu
   (daravel_mcp),
-- batas memori container, dengan hitungan 256 MiB per isolate (patokan
-  kasar, bukan jaminan bahwa semuanya muat),
+- batas memori container (cgroup v2 atau v1), atau memori mesin bila tidak
+  ada batas, dengan hitungan 256 MiB per isolate (patokan kasar, bukan
+  jaminan bahwa semuanya muat). Ini hanya di Linux: di sistem lain `auto`
+  tidak mengetahui memorinya. Program lain di mesin itu tidak ikut
+  dihitung: tulis angka bila database berjalan di mesin yang sama,
 - jumlah isolate yang dijalankan Dart VM pada saat yang sama (flag di
   `DART_VM_OPTIONS`, seperti `--new_gen_semi_max_size`, mengubahnya),
 - 8, dan `MAX` dari `auto:MAX`.
 
 Setiap proses tetap mendapat paling sedikit satu isolate HTTP, juga bila
-prosesnya lebih banyak daripada prosesor atau batas memorinya kecil. Selain
+prosesnya lebih banyak daripada prosesor atau memorinya sedikit. Selain
 itu, `auto` tidak pernah menjalankan lebih dari itu (`auto:MAX` hanya
 menurunkannya): tulis angka bila Anda ingin lebih.
 Server mencatat pilihannya beserta alasannya, dan menyebut `(the default)`
@@ -136,7 +139,7 @@ menampilkan baris yang sama untuk environment dan `DART_VM_OPTIONS` yang
 dibacanya, tanpa opsi yang diberikan ke `serve`:
 
 ```text
-APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
+APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by 1 GiB of memory). Database pool: 10 each, 40 connections at most.
 APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=memory keeps its state in each isolate). Database pool: 10 each, 10 connections at most.
 ```
 
@@ -260,8 +263,8 @@ isolate HTTP alih-alih 7, tetapi endpoint yang banyak
   Saat banjir login, p99 `/up` naik dari sekitar 4 ms dengan satu isolate
   HTTP menjadi sekitar 7–8 ms dengan `auto` di 2 dan 4 prosesor (di 8 prosesor
   sekitar 5 ms pada keduanya; dengan flag di atas, 10 ms).
-- Memori bertambah bersama jumlah isolate, karena itulah batas memori
-  container ikut menahan jumlahnya.
+- Memori bertambah bersama jumlah isolate, karena itulah memori container
+  atau mesin ikut menahan jumlahnya.
 - State yang disimpan di setiap isolate terbagi di antara isolate. Karena
   itulah `auto` ditahan pada 1 dengan penyimpanan cache `memory`,
   `CACHE_LIMITER` di memori, `PENNANT_STORE=array`, atau sesi di memori.
@@ -632,14 +635,15 @@ masing-masing punya coordinator, tetapi tetap membutuhkan store itu,
 begitu pula [beberapa replika](deployment.md#beberapa-replika).
 
 ### Bertanya ke server yang berjalan: `doctor --live`
-<!-- sha256:ac7388434084 -->
+<!-- sha256:649b18cdaf80 -->
 
 `dartisan doctor --live` meminta server yang berjalan di mesin ini
 mendiagnosis dirinya sendiri, lalu mencetak temuannya beserta apa yang
 perlu dilakukan, satu pengecekan per baris, seperti `doctor`. Hasil
 keluarnya 1 bila ada pengecekan yang gagal. Setiap jawaban mencakup:
 
-- memori: RSS proses, dibandingkan dengan batas memorinya (cgroup v2);
+- memori: RSS proses, dibandingkan dengan batas memorinya (cgroup v2 atau
+  v1), bila ada;
 - readiness: setiap pengecekan `/up/ready`, termasuk error-nya. Untuk setiap
   error di jawaban ini, server mengambil baris pertama, menyensor URL
   dan DSN, lalu membatasi hasilnya hingga 300 karakter termasuk elipsis;
