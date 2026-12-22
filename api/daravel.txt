@@ -5666,6 +5666,7 @@ member CacheRepository.flexible method <T> -> Future<T>
 member CacheRepository.flexible(0) required String
 member CacheRepository.flexible(1) required (Duration, Duration)
 member CacheRepository.flexible(2) required FutureOr<T> Function()
+member CacheRepository.flexible(lockTimeout:) optional Duration = const Duration(seconds: 10)
 member CacheRepository.flush method -> Future<void>
 member CacheRepository.flushLocks method -> Future<void>
 member CacheRepository.forever method -> Future<void>

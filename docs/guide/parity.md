@@ -490,7 +490,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | :-- | :-- | :-- |
 | `Cache::get / put / forget / has` | `await Cache.get / put / forget / has` | **async** |
 | `Cache::remember($key, $ttl, fn)` | `await Cache.remember(key, ttl, () async {...})` | **async** |
-| `Cache::flexible($key, [$fresh, $stale], fn)` | `await Cache.flexible(...)` | **async** |
+| `Cache::flexible($key, [$fresh, $stale], fn)` | `await Cache.flexible(...)` | **async**; With nothing stored one caller computes and the others wait for its value, as remember does; Laravel runs the callback in every caller that misses. |
 | `Event::listen(CacheHit::class / CacheMissed::class, fn)` | `Event.listen<CacheHit>(fn) / Event.listen<CacheMissed>(fn)` | Dispatched by every read (get, has, many, remember, flexible) while one of them, or CacheEvent, is listened to; a read nobody listens to dispatches nothing. KeyWritten and KeyForgotten are not dispatched: cache_operations_total on /metrics counts writes and forgets by store. |
 | `Cache::tags(['people'])->put($key, $value, $ttl)` | `await Cache.tags(['people']).put(key, value, ttl: ttl)` | **async**; memory, process and redis stores (Laravel's layout on Redis); file and database cannot tag, as in Laravel. |
 | `Cache::lock('name', 10)->get(fn)` | `await Cache.lock('name', ...)` | On the file store the lock holds across processes sharing the directory (a lock file) and across each process's isolates (the coordinator), both taken and released together. |
