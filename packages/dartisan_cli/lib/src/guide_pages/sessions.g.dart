@@ -442,7 +442,7 @@ against what was read.
 
 Put `Mw.auth(['web'])` (`auth:web`) after the `web` group on protected
 routes. From `COMPAT_LARAVEL_VERSION=12` the login also stores
-`password_hash_web`, which Laravel's `AuthenticateSession` compares.
+`password_hash_web`, which [`auth.session`](#after-a-password-change) compares.
 
 A guest that `auth` refuses goes to the login page when the request does not
 expect JSON, as in Laravel: to the route named `login`, or where
@@ -484,13 +484,19 @@ or a URL of its origin, and goes to the fallback otherwise.
 
 ### After a password change
 
-A new password does not end the sessions the user has on other devices: they
-stay logged in, whoever holds them, until they log out or the session runs out.
-Daravel has no `AuthenticateSession` middleware or `logoutOtherDevices()` yet.
-End them in the route that changes the password. With
-`SESSION_DRIVER=database` each row names its user: the default guard's, or, when
-that is no session guard, the one a session guard logged in. With session guards
-over different tables of users, the id alone does not say which table it is from:
+`auth.session` (`AuthenticateSessionMiddleware`) is Laravel's
+`AuthenticateSession`: once the password of a user is another one, their
+sessions on other devices end, with every session driver. `dartisan install
+session` turns it on for the `web` group. In an application that has sessions
+already, turn it on yourself:
+
+```dart
+.withSession(authenticateSessions: true)
+```
+
+Without it, a new password ends no session: whoever holds one stays logged in
+until they log out or it runs out. `guard.logoutOtherDevices(password)` logs the
+user out everywhere else without a new password, and with one it goes first:
 
 <!-- include: packages/daravel_session/test/guide_examples_test.dart#session-password -->
 ```dart
@@ -501,28 +507,58 @@ final class PasswordController {
       'current_password': Rules.required().currentPassword(guard: 'web'),
       'password': Rules.required().string().min(8).confirmed(),
     });
-    final user = (await Auth.guard('web').user())! as User;
-    user
-      ..setAttr('password', await Hash.make(data.string('password')))
-      // "Remember me" cookies of every device.
-      ..setAttr('remember_token', Str.random(60));
+    final guard = Auth.guard('web') as SessionGuard<User>;
+    // First: it ends the other sessions and remember cookies.
+    await guard.logoutOtherDevices(data.string('current_password'));
+    // The guard's own user, so that this session goes on.
+    final user = (await guard.user())!
+      ..setAttr('password', await Hash.make(data.string('password')));
     await user.save();
-    // Every other device: SESSION_DRIVER=database.
-    await DB
-        .table('sessions')
-        .where('user_id', user.authIdentifier)
-        .where('id', '!=', request.session.id)
-        .delete();
     return Response.back(request);
   }
 }
 ```
 <!-- /include -->
 
-A request that such a device has running at that moment does not bring its
-session back. The other drivers keep no list of a user's sessions. API tokens
-are apart: `Auth.tokenGuard().revokeAll(user)` deletes them, and a JWT is valid
-until it expires.
+The session holds an HMAC of the user's password hash (`password_hash_web`), and
+each request compares it. When it no longer fits, the session is emptied and the
+visitor goes to the login page as a guest does (a `401` for JSON).
+
+- `logoutOtherDevices` stores the present password as a new hash and gives the
+  user a new remember token. The remember cookie of this device is renewed. A
+  wrong password is an `ArgumentError`, so validate it first. Call it outside
+  `DB.transaction`.
+- This device stays logged in, under a new session id. A request it has running
+  already gets its answer, or a `401`, and cannot bring the old session back. One
+  that starts before the answer of the change is there counts as a guest's, as
+  during a login: if its own answer comes last, this browser is logged out.
+- A route that only saves the new password works too, when it saves the user
+  that `guard.user()` gave it, in the last save of that user. A request of this
+  device at that very moment can then end the session.
+- A user class that is no `Model` is saved with the new password first; then call
+  `logoutOtherDevices` with that one.
+- Every session guard with a user in the session is compared. When the password
+  of one has changed, the whole session ends. A user logged in with two guards
+  stays logged in with both.
+- A session from before you turned it on has no such value: it gets one, and
+  goes on. One that has an older value ends, so a user who changed the password
+  since their last login logs in once more.
+- Every request with a logged-in session reads its user, also for a page that
+  does not ask for them. While the users cannot be read, it gets a `503` and
+  stays logged in.
+- When you raise `BCRYPT_ROUNDS`, the next login of a user stores a new hash,
+  which ends their other sessions, as in Laravel.
+- Name `auth.session` on a route only when it is not in the `web` group: web
+  routes that name a middleware of the group are not mounted in it.
+
+A Laravel application on the same sessions reads the same value. Laravel 11, and
+12 before 12.45, keep the hash itself: set `COMPAT_LARAVEL_VERSION=11` for them,
+or one application logs out the users of the other. Turn
+`$middleware->authenticateSessions()` on there too, or a session that has ended
+here goes on there.
+
+API tokens are apart: `Auth.tokenGuard().revokeAll(user)` deletes them, and a JWT
+is valid until it expires.
 
 ## Not covered
 

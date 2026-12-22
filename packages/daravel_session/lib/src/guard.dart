@@ -59,8 +59,12 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   bool get viaRemember =>
       AuthScope.request()?.attributes[_viaRememberAttribute] == true;
 
-  /// The session key `AuthenticateSession` compares.
+  /// The session key [AuthenticateSessionMiddleware] compares, and Laravel's
+  /// `AuthenticateSession`.
   String get passwordHashKey => 'password_hash_$name';
+
+  /// On a request behind [AuthenticateSessionMiddleware]: true.
+  static const String _authenticatesAttribute = 'daravel.auth_session';
 
   Session get _session =>
       Session.current ??
@@ -102,8 +106,9 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     return remembered;
   }
 
-  /// `userFromRecaller`: `id|token|hash`. From Laravel 12 the hash must
-  /// be the password's HMAC, or the bare hash older versions wrote.
+  /// `userFromRecaller`: `id|token|hash`. From Laravel 12 on, and behind
+  /// [AuthenticateSessionMiddleware] in every version, the hash must be that
+  /// of the user's password ([_fits]).
   Future<T?> _userFromRecaller(Request request) async {
     final segments = _recallerSegments(request.cookie(recallerName));
     if (segments == null) {
@@ -111,17 +116,113 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     }
     final Object id = int.tryParse(segments[0]) ?? segments[0];
     final user = await provider!.retrieveByToken(id, segments[1]);
-    if (user == null || currentLaravelCompat() < 12) {
+    final password = user?.authPassword;
+    // Laravel 11 compares in AuthenticateSession only, and there not for a
+    // user without a password.
+    if (currentLaravelCompat() < 12 &&
+        (password == null ||
+            password.isEmpty ||
+            request.attributes[_authenticatesAttribute] != true)) {
       return user;
     }
+    return password != null && _fits(password, segments[2]) ? user : null;
+  }
+
+  /// Whether [stored], from a session or a remember cookie, is of the password
+  /// hash [password]: its HMAC, or the hash itself, which Laravel wrote before
+  /// 12.45. Also the HMAC with a key of `APP_PREVIOUS_KEYS`: a new `APP_KEY`
+  /// is no new password.
+  bool _fits(String password, String stored) => [
+    password,
+    hashPasswordForCookie(password),
+    for (final key in _previousKeys()) _hmac(password, key),
+  ].fold(false, (fits, one) => constantTimeEquals(one, stored) || fits);
+
+  static List<String> _previousKeys() =>
+      Container.currentOrNull
+          ?.tryMake<ConfigRepository>()
+          ?.section<AppConfig>()
+          .previousKeys ??
+      const [];
+
+  /// What a session of this guard holds under [passwordHashKey] for the
+  /// password hash [password]: the HMAC, or the hash itself as Laravel 11 and
+  /// older compare it.
+  String _entryOf(String password) =>
+      currentLaravelCompat() >= 12 ? hashPasswordForCookie(password) : password;
+
+  /// Sets the [passwordHashKey] of [session] to the password of [user]; none
+  /// for a user without one.
+  void _putEntry(Session session, Authenticatable user) {
     final password = user.authPassword;
-    if (password == null) {
-      return null;
+    if (password == null || password.isEmpty) {
+      session.forget(passwordHashKey);
+    } else {
+      session.put(passwordHashKey, _entryOf(password));
     }
-    return constantTimeEquals(hashPasswordForCookie(password), segments[2]) ||
-            constantTimeEquals(password, segments[2])
-        ? user
-        : null;
+  }
+
+  /// Whether [session] is logged in as [user] with this guard, rather than
+  /// [user] set for the request only ([setUser]).
+  bool _holds(Session session, Authenticatable user) =>
+      '${session.get<Object>(sessionKey)}' == '${user.authIdentifier}';
+
+  /// Every session guard of the application.
+  static List<SessionGuard<Authenticatable>> _all() {
+    final auth = Container.current.make<AuthManager>();
+    return [
+      for (final name in auth.guardNames)
+        if (auth.guard(name) case final SessionGuard<Authenticatable> guard)
+          guard,
+    ];
+  }
+
+  /// Whether this request logged [user] in with a remember cookie made with
+  /// another password. The guard compares it itself from Laravel 12 on; in 11
+  /// it may have been asked before [AuthenticateSessionMiddleware] ran.
+  bool _rememberedWrongly(Request request, Authenticatable? user) {
+    final password = user?.authPassword;
+    if (request.attributes[_viaRememberAttribute] != true ||
+        password == null ||
+        password.isEmpty) {
+      return false;
+    }
+    final segments = _recallerSegments(request.cookie(recallerName));
+    return segments == null || !_fits(password, segments[2]);
+  }
+
+  /// Whether the password of [user] is the stored one, and not one whose
+  /// transaction rolled back. Yes when nobody can say.
+  Future<bool> _isStored(Authenticatable user) async {
+    try {
+      final now = await provider!.retrieveById(user.authIdentifier);
+      return now?.authPassword == user.authPassword;
+    } on Exception {
+      return true;
+    }
+  }
+
+  /// Sets the entry for the new password of [user], and renews the remember
+  /// cookie, for every guard that has this same user logged in to [session]:
+  /// another one read them with the old password, and would end the session.
+  static Future<void> _keepLoggedIn(
+    Session session,
+    Authenticatable user,
+  ) async {
+    for (final guard in _all()) {
+      if (!guard._holds(session, user)) {
+        continue;
+      }
+      final own = await guard.user();
+      if (own != null && own.runtimeType == user.runtimeType) {
+        guard
+          ..setUser(user)
+          .._putEntry(session, user);
+        if (guard._rememberedId(session) == '${user.authIdentifier}') {
+          await guard._queueRecaller(session, user);
+        }
+      }
+    }
   }
 
   static List<String>? _recallerSegments(String? recaller) {
@@ -137,6 +238,13 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   Future<void> _updateSession(Session session, T user) async {
     session.put(sessionKey, user.authIdentifier);
     await session.regenerate(destroy: true);
+    // Laravel 12 added this entry; older versions keep none on login, and
+    // AuthenticateSession adds it. That of another user must not stay.
+    if (currentLaravelCompat() >= 12) {
+      _putEntry(session, user);
+    } else {
+      session.forget(passwordHashKey);
+    }
   }
 
   /// Logs in the user the [credentials] identify. A failed attempt takes
@@ -178,13 +286,6 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     final session = _session..startAnew();
     AuthScope.request()?.attributes.remove(_loggedOutAttribute);
     await _updateSession(session, user);
-    // Laravel 12 added this entry; older versions keep none on login.
-    if (currentLaravelCompat() >= 12) {
-      final password = user.authPassword;
-      if (password != null && password.isNotEmpty) {
-        session.put(passwordHashKey, hashPasswordForCookie(password));
-      }
-    }
     // A read-only session writes nothing, the user's remember token
     // included: the login holds for this request only.
     if (!session.isReadOnly) {
@@ -201,13 +302,19 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   /// log them in once the session of [user] is over or cannot be read. Their
   /// remember token stays: it is that of their other devices too.
   void _forgetRecallerOfAnother(Session session, T user) {
-    final queued = session.queuedCookies[recallerName];
-    final segments = _recallerSegments(
-      queued == null ? AuthScope.request()?.cookie(recallerName) : queued.$1,
-    );
-    if (segments != null && segments[0] != '${user.authIdentifier}') {
+    final id = _rememberedId(session);
+    if (id != null && id != '${user.authIdentifier}') {
       session.queuedCookies[recallerName] = (null, null);
     }
+  }
+
+  /// The user the browser's remember cookie names once it has the answer of
+  /// this request.
+  String? _rememberedId(Session session) {
+    final queued = session.queuedCookies[recallerName];
+    return _recallerSegments(
+      queued == null ? AuthScope.request()?.cookie(recallerName) : queued.$1,
+    )?.first;
   }
 
   Future<void> _queueRecaller(Session session, T user) async {
@@ -248,7 +355,9 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   Future<void> logout() => CancellationToken.uncancellable(() async {
     final session = _session..checkEnds();
     final current = await user();
-    session.forget(sessionKey);
+    session
+      ..forget(sessionKey)
+      ..forget(passwordHashKey);
     warnOfIdempotentRoute();
     AuthScope.request()?.attributes[_loggedOutAttribute] = true;
     if (session.isReadOnly) {
@@ -268,11 +377,222 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     forgetUser();
   });
 
+  /// Logs the user out everywhere but here (Laravel's `logoutOtherDevices`).
+  /// [password] is their present one: it is stored as a new hash, so their
+  /// other sessions no longer fit it, and with a new remember token their
+  /// remember cookies count no more. A cookie of this device is renewed.
+  ///
+  /// The other sessions end at their next request, on the routes that run
+  /// [AuthenticateSessionMiddleware]; without it they stay logged in.
+  ///
+  /// This session gets a new id first, so that a request of this device that
+  /// is running beside it cannot save the old entry back. Call it before the
+  /// route stores another password, and outside `DB.transaction`.
+  ///
+  /// Throws an [ArgumentError] when [password] is not the user's: validate it
+  /// before (`Rules.currentPassword`). Does nothing for a guest. A
+  /// [StateError] on a read-only session (`session.read`).
+  Future<void> logoutOtherDevices(String password) async {
+    final session = _session..checkEnds();
+    final current = await user();
+    if (current == null) {
+      return;
+    }
+    if (session.isReadOnly) {
+      throw StateError(
+        'logoutOtherDevices() changes the session: take session.read off the '
+        'route.',
+      );
+    }
+    final provider = this.provider!;
+    final credentials = {
+      'password': password,
+      if (provider case ModelUserProvider(:final passwordKey))
+        passwordKey: password,
+    };
+    if (!await provider.validateCredentials(current, credentials)) {
+      throw ArgumentError(
+        'The given password does not match the current password.',
+      );
+    }
+    // Of a half one, a new password hash may be all there is: this device
+    // would be logged out too.
+    await CancellationToken.uncancellable(() async {
+      // Before the hash: a request that meets the new one with the old
+      // session then finds that it has moved, and leaves it alone.
+      await session.migrate(destroy: true);
+      final old = current.authPassword;
+      await provider.rehashPasswordIfRequired(
+        current,
+        credentials,
+        force: true,
+      );
+      if (current.authPassword == old) {
+        throw StateError(
+          'logoutOtherDevices(): ${provider.runtimeType}'
+          '.rehashPasswordIfRequired(force: true) gave the user no new hash.',
+        );
+      }
+      if (_holds(session, current)) {
+        _putEntry(session, current);
+      }
+      if (current.rememberToken case final token? when token.isNotEmpty) {
+        await _cycleRememberToken(current);
+      }
+      if (_rememberedId(session) == '${current.authIdentifier}') {
+        await _queueRecaller(session, current);
+      }
+      // Last: the users of the other guards may be out of reach.
+      await _keepLoggedIn(session, current);
+    });
+  }
+
   /// Laravel's `hashPasswordForCookie`.
-  String hashPasswordForCookie(String passwordHash) => Hmac(
-    sha256,
-    utf8.encode(hashKey ?? 'base-key-for-password-hash-mac'),
-  ).convert(utf8.encode(passwordHash)).toString();
+  String hashPasswordForCookie(String passwordHash) =>
+      _hmac(passwordHash, hashKey ?? 'base-key-for-password-hash-mac');
+
+  static String _hmac(String text, String key) =>
+      '${Hmac(sha256, utf8.encode(key)).convert(utf8.encode(text))}';
+}
+
+/// Ends a session whose user has another password by now (Laravel's
+/// `AuthenticateSession`, the `auth.session` alias): the user changed it on
+/// another device, or called [SessionGuard.logoutOtherDevices] there. The
+/// session is emptied, the remember cookie forgotten, and the request gets
+/// the 401 or the redirect to the login page of the `auth` middleware.
+///
+/// Every [SessionGuard] is compared that has a user in the session, whichever
+/// the route asks; one user whose password changed ends the whole session. A
+/// session without the entry (`password_hash_<guard>`) gets it. A remember
+/// cookie made with the old password logs nobody in.
+///
+/// The session in which a route stores the new password goes on, with a new
+/// id, when the route saves the very user the guard gave it and saves them no
+/// more after that. A user that is no [Model] has to be saved first, and then
+/// [SessionGuard.logoutOtherDevices] called with the new password.
+///
+/// It reads the users of the session on each request, also of a page that
+/// does not ask for them. While they cannot be read the answer is 503, and
+/// the session stays as it is.
+///
+/// Runs after the session: `withSession(authenticateSessions: true)` puts it
+/// in the `web` group.
+final class AuthenticateSessionMiddleware implements RunsBeforeBindings {
+  /// Compares the passwords of the session's users.
+  const AuthenticateSessionMiddleware();
+
+  @override
+  Future<Response> handle(Request request, Next next) async {
+    final session = request.sessionOrNull;
+    if (session == null) {
+      return next(request);
+    }
+    request.attributes[SessionGuard._authenticatesAttribute] = true;
+    final guards = SessionGuard._all();
+    final compared = <SessionGuard<Authenticatable>>{};
+    for (final guard in guards) {
+      if (guard._rememberedWrongly(
+        request,
+        AuthScope.state().users[guard.name],
+      )) {
+        await _end(request, session, guard, guards);
+      }
+    }
+    // Of one that could not be read nobody knows the users: a guard says so
+    // when it is asked.
+    if (!session.isUnavailable) {
+      for (final guard in guards) {
+        if (!session.has(guard.sessionKey)) {
+          continue;
+        }
+        final Authenticatable? user;
+        try {
+          user = await ServiceUnavailableHttpException.guard(guard.user);
+        } on ServiceUnavailableHttpException {
+          // The page the visitor asks for again shows its message then.
+          if (!session.isReadOnly) {
+            session.reflash();
+          }
+          rethrow;
+        }
+        final password = user?.authPassword;
+        if (user == null ||
+            password == null ||
+            password.isEmpty ||
+            !guard._holds(session, user)) {
+          continue;
+        }
+        final entry = session.get<Object>(guard.passwordHashKey);
+        if (entry == null) {
+          if (!session.isReadOnly) {
+            guard._putEntry(session, user);
+          }
+        } else if (entry is! String || !guard._fits(password, entry)) {
+          await _end(request, session, guard, guards);
+        }
+        compared.add(guard);
+      }
+    }
+    final id = session.id;
+    final response = await next(request);
+    if (session.isReadOnly || session.isUnavailable || session.isGone) {
+      return response;
+    }
+    var changed = false;
+    for (final guard in guards) {
+      final user = AuthScope.state().users[guard.name];
+      final password = user?.authPassword;
+      if (user == null ||
+          password == null ||
+          password.isEmpty ||
+          !guard._holds(session, user)) {
+        continue;
+      }
+      final entry = session.get<Object>(guard.passwordHashKey);
+      if (entry == null || entry is String && guard._fits(password, entry)) {
+        // A login, or an entry in the form of another version or key.
+        if (entry != guard._entryOf(password)) {
+          guard._putEntry(session, user);
+        }
+      } else if (user case final Model model
+          when model.wasChanged(user.authPasswordName) &&
+              await guard._isStored(user)) {
+        await SessionGuard._keepLoggedIn(session, user);
+        changed = changed || compared.contains(guard);
+      }
+      // Else the route read the user again, whose password another device has
+      // changed meanwhile: the next request ends the session.
+    }
+    // The route stored a new password: a request of this device that is still
+    // running would save the old entry back.
+    if (changed && session.id == id) {
+      await session.migrate(destroy: true);
+    }
+    return response;
+  }
+
+  Future<Never> _end(
+    Request request,
+    Session session,
+    SessionGuard<Authenticatable> guard,
+    List<SessionGuard<Authenticatable>> guards,
+  ) async {
+    for (final each in guards) {
+      request.attributes[each._loggedOutAttribute] = true;
+      each.forgetUser();
+    }
+    // A read-only one is left to the next page. One that has moved belongs to
+    // the request that moved it, and so does the remember cookie.
+    if (!session.isReadOnly &&
+        await session.endHere() &&
+        request.cookie(guard.recallerName) != null) {
+      session.queuedCookies[guard.recallerName] = (null, null);
+    }
+    throw AuthenticationException(
+      guards: [guard.name],
+      redirectTo: guestRedirectFor(request),
+    );
+  }
 }
 
 /// `auth.session<User>('web', provider)` in `withAuth`.

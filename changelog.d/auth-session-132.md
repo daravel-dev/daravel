@@ -1,0 +1,17 @@
+### Added
+
+- `daravel_session`: `auth.session` (`AuthenticateSessionMiddleware`), Laravel's `AuthenticateSession`, with every session driver: a session ends once its user has another password, and a remember cookie made with the old one logs nobody in. `withSession(authenticateSessions: true)` puts it in the `web` group, as `$middleware->authenticateSessions()` does; `dartisan install session` writes that. Every session guard with a user in the session is compared, a request this device has running already cannot undo the change, and while the users cannot be read the answer is `503`.
+- `daravel_session`: `guard.logoutOtherDevices(password)`, Laravel's `Auth::logoutOtherDevices()`: the user is logged out everywhere else. It also gives the user a new remember token, renews the remember cookie of this device and gives its session a new id.
+
+### Changed
+
+- `daravel_session`: a remember cookie made with a key that is in `APP_PREVIOUS_KEYS` now still logs its user in, so a new `APP_KEY` no longer ends every "remember me" from `COMPAT_LARAVEL_VERSION=12` on. `guard.logout()` removes `password_hash_<guard>` from the session too, and a login never leaves the one of another user there.
+
+### Upgrade notes
+
+- `daravel_session`: a new password still ends no session of an existing application until you turn that on: `.withSession(authenticateSessions: true)`. From then on every request with a logged-in session reads its user, and a user who changed the password since their last login logs in once more. Do not name `auth.session` on a web route as well. A Laravel application on the same sessions needs `$middleware->authenticateSessions()` too, and `COMPAT_LARAVEL_VERSION=11` here when it is Laravel 11, or 12 before 12.45. See "After a password change" in the sessions guide.
+- `daravel_session`: the new public name `AuthenticateSessionMiddleware`, and the middleware alias `auth.session`, which `withSession()` registers: an alias of your own with that name counts only when it is registered after `withSession()`.
+
+### Fixed
+
+- `dartisan install`: a builder call that is in `bootstrap/app.dart` with other arguments (`.withSession(csrfExcept: [...])`) is not added a second time.

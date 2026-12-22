@@ -168,6 +168,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `csrf_token()` | `session.token` |  |
 | `$exceptions->dontFlash(['card.number'])` | `withSession(dontFlash: ['card.number'])` | Added to current_password, password and password_confirmation; dot notation as Arr::forget. Uploaded files are never flashed, at any depth (RedirectResponse::removeFilesFromInput); a list that loses one keeps the other indices, as a PHP array. |
 | `Auth::guard('web')->attempt($credentials) / login($user) / logout()` | `guard.attempt(credentials) / login(user) / logout()` | **async**; auth.session<User>('web', provider). The login_web_<sha1> key and, from Laravel 12, password_hash_web, so a login holds on both sides, with remember-me cookies. |
+| `$middleware->authenticateSessions() / 'auth.session'` | `withSession(authenticateSessions: true) / 'auth.session'` | A session ends once its user has another password. Compares every session guard with a user in the session (Laravel: the default guard), reads both forms of password_hash_<guard> and accepts APP_PREVIOUS_KEYS. |
+| `Auth::logoutOtherDevices($password)` | `await guard.logoutOtherDevices(password)` | **async**; Also gives the user a new remember token and this session a new id. |
 | `EncryptCookies middleware` | `EncryptCookiesMiddleware` | Crypt payload with CookieValuePrefix (hmac_sha1(name.'v2', key).'|'), so cookies are shared with the Laravel app. |
 | `VerifyCsrfToken ($except, X-CSRF-TOKEN, X-XSRF-TOKEN)` | `VerifyCsrfTokenMiddleware(except: [...])` | 419 CSRF token mismatch.; the XSRF-TOKEN cookie is set on every response. |
 | `SESSION_DRIVER=file\|database` | `SESSION_DRIVER=file\|database (array for tests)` | Laravel's sessions table (payload base64(serialize()) or base64(json_encode()), last_activity) and file format; extend() adds a driver. |
@@ -677,6 +679,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `can` | `can` |
 | `signed` | `signed` |
 | `cache.headers` | `cache.headers` |
+| `auth.session` | `auth.session` |
 | `Laravel\Pennant\Middleware\EnsureFeaturesAreActive` | `feature` |
 
 ## Not available yet

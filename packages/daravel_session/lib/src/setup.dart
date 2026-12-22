@@ -1,6 +1,7 @@
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
+import 'guard.dart';
 import 'manager.dart';
 import 'middleware.dart';
 import 'session.dart';
@@ -218,6 +219,10 @@ extension SessionApplicationBuilder on ApplicationBuilder {
   ///   `array` drivers (`withRedis()` from `daravel_redis` adds `redis`);
   /// - the `encrypt_cookies`, `session` and `csrf` middleware aliases, and
   ///   the `web` group that runs the three in Laravel's order;
+  /// - the `auth.session` alias ([AuthenticateSessionMiddleware]), last in the
+  ///   `web` group with [authenticateSessions] (Laravel's
+  ///   `$middleware->authenticateSessions()`): a new password logs the user's
+  ///   other devices out. Then no web route may name it itself;
   /// - `request.session` and `Session.current` inside those routes.
   ///
   /// `withRouting(web:)` routes run the `web` group (unless its
@@ -230,6 +235,7 @@ extension SessionApplicationBuilder on ApplicationBuilder {
   /// flash back, to [defaultDontFlash] (Laravel's
   /// `$exceptions->dontFlash([...])`).
   ApplicationBuilder withSession({
+    bool authenticateSessions = false,
     List<String> csrfExcept = const <String>[],
     List<String> cookiesExcept = const <String>[],
     List<String> dontFlash = const <String>[],
@@ -262,6 +268,12 @@ extension SessionApplicationBuilder on ApplicationBuilder {
           ..alias('session', const StartSessionMiddleware())
           ..alias('session.read', const ReadOnlySessionMiddleware())
           ..alias('csrf', VerifyCsrfTokenMiddleware(except: csrfExcept))
-          ..group('web', const <Object>['encrypt_cookies', 'session', 'csrf']),
+          ..alias('auth.session', const AuthenticateSessionMiddleware())
+          ..group('web', [
+            'encrypt_cookies',
+            'session',
+            'csrf',
+            if (authenticateSessions) 'auth.session',
+          ]),
       );
 }

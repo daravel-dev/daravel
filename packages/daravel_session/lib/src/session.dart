@@ -762,7 +762,7 @@ final class Session implements SessionStore {
 }
 
 /// What the session guard and the middleware ask about a session whose store
-/// could not be read ([Session.start]).
+/// could not be read ([Session.start]), or whose user has a new password.
 extension SessionOutage on Session {
   /// The error of the store, when what the visitor's session holds is not
   /// known: who was logged in there may still be.
@@ -779,6 +779,27 @@ extension SessionOutage on Session {
     _id = Session.generateId();
     regenerateToken();
     _started = true;
+  }
+
+  /// Empties this session and ends it under the id it was read with, for a new
+  /// one of a guest. False when it is not there any more: another request
+  /// has moved or ended it, and this one is [Session.isGone]. Unlike a logout
+  /// it does not end a session that has moved.
+  Future<bool> endHere() async {
+    flush();
+    final old = _id;
+    _id = Session.generateId();
+    _format = serialization;
+    regenerateToken();
+    if (_stored != old) {
+      return true;
+    }
+    _stored = _early = null;
+    if (await _destroy(old)) {
+      return true;
+    }
+    _gone = true;
+    return false;
   }
 
   /// Throws [outage]: a logout would leave the session of the visitor as it
