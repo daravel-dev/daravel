@@ -608,13 +608,18 @@ final class _Outgoing {
     }
   }
 
-  /// relic did not read the body: its client went before the response.
+  /// relic did not read the body: its client went before the response, or a
+  /// stop gave the connection up.
   void unread() {
     if (!_listened) {
       // Let go of, so a source that holds a file or a connection ends.
-      unawaited(
-        _zone.run(() => _source.listen(null, onError: (Object _) {}).cancel()),
-      );
+      try {
+        _zone
+            .run(() => _source.listen(null, onError: (Object _) {}).cancel())
+            .ignore();
+      } on Object {
+        // Read already: nothing to let go of.
+      }
       // A client gone is not a failed write, as on dart:io.
       if (!_written.isCompleted) _written.complete();
     }

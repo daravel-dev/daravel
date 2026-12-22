@@ -109,6 +109,10 @@ void main() {
                     ),
                   );
                   await response.bodyBytes();
+                  if (request.uri.query == 'late') {
+                    entered.complete();
+                    await release.future;
+                  }
                   return response;
                 });
                 router.get('/print', (request) {
@@ -958,6 +962,26 @@ void main() {
         }
       });
     }
+
+    test('a streamed answer that was read already, after a stop gave its '
+        'connection up: the request ends, without an uncaught error', () async {
+      final (native, log) = await serve('native');
+      final socket = await Socket.connect('127.0.0.1', native.port!);
+      addTearDown(socket.destroy);
+      socket.listen((_) {}, onError: (Object _) {});
+      socket.write('GET /read-twice?late HTTP/1.1\r\nHost: x\r\n\r\n');
+      await entered.future;
+      await native.stop(force: true);
+      release.complete();
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (native.inFlight != 0) {
+        if (DateTime.now().isAfter(deadline)) {
+          fail('the request never ended: ${log.records.map((r) => r.message)}');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(log.hasLogged(LogLevel.error, 'Uncaught'), isFalse);
+    });
 
     test('a response that streams the request body back ends, without a '
         'reset', () async {
