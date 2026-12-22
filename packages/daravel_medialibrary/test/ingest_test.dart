@@ -311,6 +311,34 @@ void main() {
       });
     });
 
+    test(
+      'in a transaction keeps the files of the media that come back',
+      () async {
+        final app = await migrated();
+        await app.run(() async {
+          final album = await Album.definition.query().create({'title': 'A'});
+          Future<Media> add(String name) => album
+              .addMediaFromBytes(jpeg(64, 48), fileName: name)
+              .toMediaCollection('cover');
+          final old = await add('old.jpg');
+          final token = CancellationToken();
+          await expectLater(
+            token.run(
+              () => DB.transaction(() async {
+                await add('new.jpg');
+                token.cancel('timeout');
+              }),
+            ),
+            throwsA(isA<OperationCancelledException>()),
+          );
+          expect(await Media.query().builder.pluck('file_name'), ['old.jpg']);
+          expect(await Storage.disk(old.disk).exists(old.path()), isTrue);
+          await DB.transaction(() => add('new.jpg'));
+          expect(await Storage.disk(old.disk).exists(old.path()), isFalse);
+        });
+      },
+    );
+
     test('that deleted a media deletes its files', () async {
       final app = await migrated();
       await app.run(() async {
