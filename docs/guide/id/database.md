@@ -182,7 +182,7 @@ sedangkan nilai lama tidak, jadi nilai lama dikonversi ke arah sebaliknya,
 jam yang berulang di musim gugur tidak bisa dibedakan.
 
 ### Berbagi database dengan aplikasi Laravel yang tidak di UTC
-<!-- sha256:9a78d9a2b61b -->
+<!-- sha256:ee8ebbbd816e -->
 
 Aplikasi Laravel yang `app.timezone`-nya bukan `UTC` (misalnya
 `Asia/Makassar`, delapan jam di timur) menulis setiap tanggal sebagai jam
@@ -287,7 +287,10 @@ bagi aplikasi:
 
 ```dart
 // Tidak pernah berakhir: null.
-'ends_at': Cast.custom<Object>(get: parseDateTime, set: Cast.dateTime.set),
+'ends_at': Cast.custom<Object>(
+  get: (raw) => raw == 'infinity' ? null : Cast.dateTime.get(raw),
+  set: Cast.dateTime.set,
+),
 ```
 
 ## Driver dan koneksi

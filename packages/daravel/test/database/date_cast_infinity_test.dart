@@ -67,18 +67,22 @@ void main() {
     expect(() => offer.getAttr<DateTime?>('created_at'), saysSo);
   });
 
-  test('a custom cast over parseDateTime reads it as null, as the upgrade '
-      'note says', () {
-    final cast = Cast.custom<Object>(
-      get: parseDateTime,
-      set: Cast.dateTime.set,
-    );
-    expect(cast.get('infinity'), isNull);
-    expect(cast.get(DateTime.utc(2024)), DateTime.utc(2024));
-    expect(cast.set(null), isNull);
-    expect(cast.set('infinity'), 'infinity');
-    for (final date in [DateTime.utc(2024), '2024-01-01T08:00:00+08:00']) {
-      expect(cast.set(date), '2024-01-01 00:00:00');
+  test('the custom cast of the upgrade note reads infinity as null, and '
+      'leaves the rest to the cast in it', () {
+    for (final own in [Cast.dateTime, Cast.dateTimeIn('Asia/Makassar')]) {
+      final cast = Cast.custom<Object>(
+        get: (raw) => raw == 'infinity' ? null : own.get(raw),
+        set: own.set,
+      );
+      expect(cast.get('infinity'), isNull);
+      expect(() => cast.get('-infinity'), saysSo);
+      expect(cast.set(null), isNull);
+      expect(cast.set('infinity'), 'infinity');
+      for (final value in [DateTime.utc(2024), '2024-01-01T08:00:00+08:00']) {
+        final stored = cast.set(value);
+        expect(stored, own.set(value));
+        expect(cast.get(stored), DateTime.utc(2024));
+      }
     }
   });
 
