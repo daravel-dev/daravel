@@ -5067,6 +5067,8 @@ member AuthManager.once(guard:) optional String?
 member AuthManager.onceUsingId method <T extends Authenticatable> -> Future<T?>
 member AuthManager.onceUsingId(0) required Object
 member AuthManager.onceUsingId(guard:) optional String?
+member AuthManager.optionalUser method -> Future<Authenticatable?>
+member AuthManager.optionalUser(guard:) optional String?
 member AuthManager.register method -> void
 member AuthManager.register(0) required String
 member AuthManager.register(1) required Guard<Authenticatable>

@@ -66,6 +66,10 @@ base mixin CausesActivity on Model {
 ///
 /// The activity is written in the model's transaction, so a rollback
 /// removes it with the change it describes.
+///
+/// The causer is looked up before the model's row is written: when the
+/// user cannot be read, the write fails with nothing written, so a client
+/// that sends the request again does not make the change twice.
 final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
   /// Logs the lifecycle events of models using `LogsActivity`.
   const ActivityLogObserver({
@@ -80,6 +84,9 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
   final List<String> doNotRecordEvents;
 
   static final Expando<Map<String, Object?>> _oldAttributes = Expando();
+
+  /// The causer of each event under way, found before the row was written.
+  static final Expando<Map<String, ({Model? model})>> _causers = Expando();
 
   /// The events logged for [model].
   List<String> eventsToBeRecorded(Model model) => [
@@ -101,12 +108,22 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
           'not mix in LogsActivity.',
         );
 
+  @override
+  Future<bool?> creating(T model) => _findCauser(model, 'created');
+
+  @override
+  Future<bool?> deleting(T model) => _findCauser(model, 'deleted');
+
+  @override
+  Future<bool?> restoring(T model) => _findCauser(model, 'restored');
+
   /// Keeps the values before the update, read from [Model.original] when
   /// `updating` runs. By `updated` the original still holds them, as in
   /// Laravel, but an `updated` observer that ran first and saved the model
   /// again has synced it.
   @override
   Future<bool?> updating(T model) async {
+    await _findCauser(model, 'updated');
     if (eventsToBeRecorded(model).contains('updated')) {
       final before = model.modelDefinition.factory()
         ..hydrateFrom(Map.of(model.original));
@@ -130,7 +147,62 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
   @override
   Future<bool?> restored(T model) => _record(model, 'restored');
 
+  /// Looks the causer of [event] up before the row is written, when the
+  /// event will be logged. What is kept is used by [_record], so a guard
+  /// that does not keep its user is not asked again after the write.
+  Future<bool?> _findCauser(T model, String event) async {
+    // Of a write that failed after this, and was never recorded.
+    _causers[model]?.remove(event);
+    if (!eventsToBeRecorded(model).contains(event)) {
+      return null;
+    }
+    final logging = _logging(model);
+    final definition = model.modelDefinition;
+    final changed = {
+      ...model.getDirty().keys,
+      // Set once the observers have run.
+      if (definition.timestamps) definition.updatedAt,
+    };
+    // An insert is always asked for: it writes a key and timestamps the
+    // model does not hold yet.
+    if (event == 'created'
+        ? !_logs(logging)
+        : !_shouldLogEvent(
+            logging,
+            event,
+            logging.activitylogOptions,
+            changed,
+          )) {
+      return null;
+    }
+    final outer = Zone.current[_Lookup.key] as _Lookup?;
+    for (var under = outer; under != null; under = under.outer) {
+      if (under.isFor(model, event)) {
+        under.askedItself = true;
+        throw under;
+      }
+    }
+    final lookup = _Lookup(model.runtimeType, event, outer);
+    try {
+      final causer = await runZoned(
+        ActivityLog.resolveCauser,
+        zoneValues: {_Lookup.key: lookup},
+      );
+      if (!lookup.askedItself) {
+        (_causers[model] ??= {})[event] = (model: causer);
+      }
+    } on Object {
+      if (!lookup.askedItself) {
+        rethrow;
+      }
+    } finally {
+      lookup.done = true;
+    }
+    return null;
+  }
+
   Future<bool?> _record(T model, String event) async {
+    final causer = _causers[model]?.remove(event);
     if (!eventsToBeRecorded(model).contains(event)) {
       return null;
     }
@@ -138,7 +210,13 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
     final options = logging.activitylogOptions;
     final old = _oldAttributes[model];
     _oldAttributes[model] = null;
-    if (!_shouldLogEvent(logging, event, options)) {
+    // What Laravel's getDirty() holds during these events: every attribute
+    // on `created` (nothing is original yet), what the update wrote on
+    // `updated`.
+    final changed = event == 'created'
+        ? model.attributes.keys
+        : model.getChanges().keys;
+    if (!_shouldLogEvent(logging, event, options, changed)) {
       return null;
     }
     final changes = await attributeValuesToBeLogged(
@@ -156,37 +234,76 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
     if (empty && !options.submitsEmptyLogs) {
       return null;
     }
-    await activity(options.logName)
+    final logger = activity(options.logName)
         .event(event)
         .performedOn(model)
-        .withProperties(changes)
-        .log(description);
+        .withProperties(changes);
+    if (causer != null) {
+      causer.model == null
+          ? logger.causedByAnonymous()
+          : logger.causedBy(causer.model);
+    }
+    await logger.log(description);
     return null;
   }
+
+  static bool _logs(LogsActivity model) =>
+      model.enableLoggingModelsEvents && !ActivityLog.disabled;
 
   static bool _isEmpty(Object? value) =>
       value == null || (value is Map && value.isEmpty);
 
-  bool _shouldLogEvent(LogsActivity model, String event, LogOptions options) {
-    if (!model.enableLoggingModelsEvents || ActivityLog.disabled) {
+  /// Whether [event] is logged for a write of the columns [changed].
+  bool _shouldLogEvent(
+    LogsActivity model,
+    String event,
+    LogOptions options,
+    Iterable<String> changed,
+  ) {
+    if (!_logs(model)) {
       return false;
     }
     if (event != 'created' && event != 'updated') {
       return true;
     }
-    // What Laravel's getDirty() holds during these events: every attribute
-    // on `created` (nothing is original yet), what the update wrote on
-    // `updated`.
-    final changed = event == 'created' ? model.attributes : model.getChanges();
     final definition = model.modelDefinition;
     // A restore saves deleted_at alone; `restored` describes it.
     if (definition.softDeletes &&
-        changed.containsKey(definition.deletedAt) &&
+        changed.contains(definition.deletedAt) &&
         changed.length == 1) {
       return false;
     }
-    return changed.keys.any((key) => !options.ignoredChanges.contains(key));
+    return changed.any((key) => !options.ignoredChanges.contains(key));
   }
+}
+
+/// A causer being looked up before a write.
+///
+/// A guard may write a logged model while it finds the user (an account made
+/// at the first visit). The look-up then asks the guard, which finds no row
+/// yet and writes again, without end. The write inside throws the look-up
+/// it repeats: that ends the guard's second try before it writes, the first
+/// write goes on, and its activity asks for the causer after it, when the
+/// guard finds the row.
+final class _Lookup extends Error {
+  _Lookup(this._model, this._event, this.outer);
+
+  static const Object key = #daravelActivityLogLookup;
+
+  final Type _model;
+  final String _event;
+
+  /// The look-up this one runs in.
+  final _Lookup? outer;
+
+  /// Whether the guard came back to the write this look-up is for.
+  bool askedItself = false;
+
+  /// Work the guard left running keeps the zone after the look-up.
+  bool done = false;
+
+  bool isFor(Model model, String event) =>
+      !done && model.runtimeType == _model && event == _event;
 }
 
 /// The `attributes` (and on updates `old`) Spatie stores for [event]
