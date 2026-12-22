@@ -124,10 +124,14 @@ final class CacheHeadersMiddleware implements Middleware {
     }
     headers.set('cache-control', _cacheControl(headers));
     if (_notModified(request, headers)) {
+      // Before the headers that say it are dropped.
+      final withheld = bytes == null || headers.has('content-encoding')
+          ? const EmptyBody()
+          : EmptyBody.withheld(headers.first('content-type'), bytes.length);
       for (final name in _notModifiedDrops) {
         headers.remove(name);
       }
-      return Response(status: 304, headers: headers);
+      return Response(status: 304, headers: headers, body: withheld);
     }
     return Response(
       status: response.status,
@@ -220,6 +224,11 @@ final class CacheHeadersMiddleware implements Middleware {
 /// events, downloads) are left alone. A strong `ETag` becomes weak, as the
 /// bytes change with the encoding.
 ///
+/// A `304` of `cache.headers` ([CacheHeadersMiddleware]) gets the `ETag` and
+/// the `Vary` its `200` would have been sent with. One that a handler makes
+/// itself is left as it is: nothing in it tells whether its `200` would
+/// have been compressed.
+///
 /// A body of [offloadAbove] bytes or more (1 MiB) is compressed on a worker
 /// isolate (`Concurrency`), so the requests the isolate serves meanwhile do
 /// not wait for it (4 to 24 ms per MiB at level 6, more the less the body
@@ -281,6 +290,9 @@ final class CompressResponseMiddleware implements Middleware {
     if (!_acceptsGzip(request.header('accept-encoding'))) {
       return response;
     }
+    if (response.status == 304) {
+      return _notModified(response);
+    }
     final bytes = switch (response.body) {
       BytesBody(:final bytes) => bytes,
       _ => null,
@@ -288,7 +300,6 @@ final class CompressResponseMiddleware implements Middleware {
     if (bytes == null ||
         bytes.length < minLength ||
         response.status == 204 ||
-        response.status == 304 ||
         response.headers.has('content-encoding') ||
         !compressible(response.headers.first('content-type'))) {
       return response;
@@ -306,16 +317,41 @@ final class CompressResponseMiddleware implements Middleware {
     final headers = varied.headers.copy()
       ..set('content-encoding', 'gzip')
       ..remove('content-length');
-    final etag = headers.first('etag');
-    if (etag != null && !etag.startsWith('W/')) {
-      headers.set('etag', 'W/$etag');
-    }
+    _weaken(headers);
     return Response(
       status: response.status,
       headers: headers,
       body: BytesBody(gzipped),
       exception: response.exception,
     );
+  }
+
+  /// [response], a `304`, with the `ETag` and the `Vary` of the `200` it
+  /// stands for (RFC 9110 §15.4.5). A cache holds that `200` under its weak
+  /// tag, and must not refresh it from a `304` with a strong one (RFC 9111
+  /// §4.3.4). When no worker was free the `200` had the strong tag: the
+  /// weak one still names it, as a weak validator.
+  Response _notModified(Response response) {
+    final body = response.body;
+    if (body is! EmptyBody ||
+        body.withheldLength < minLength ||
+        !compressible(body.withheldType)) {
+      return response;
+    }
+    final varied = response.withHeader(
+      'vary',
+      varyWith(response.headers, 'Accept-Encoding'),
+    );
+    _weaken(varied.headers);
+    return varied;
+  }
+
+  /// Makes a strong `ETag` of [headers] weak.
+  static void _weaken(Headers headers) {
+    final etag = headers.first('etag');
+    if (etag != null && !etag.startsWith('W/')) {
+      headers.set('etag', 'W/$etag');
+    }
   }
 
   /// [bytes] compressed, or null when no worker was free to do it.
