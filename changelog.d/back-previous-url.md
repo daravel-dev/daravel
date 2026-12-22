@@ -4,4 +4,4 @@
 
 ### Upgrade notes
 
-- `Response.back(request, previous: 'https://another-site.example/')` goes to `fallback` now: use `Response.redirect` for a URL of another site.
+- `Response.back(request, previous: 'https://another-site.example/')` goes to `fallback` now: use `Response.redirect` for a URL of another site. So does a relative URL without a leading `/` (`previous: 'dashboard'`): write `/dashboard`.

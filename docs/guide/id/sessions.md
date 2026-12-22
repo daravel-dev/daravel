@@ -261,7 +261,7 @@ tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
 
 ### Session yang berakhir selagi request berjalan
-<!-- sha256:c0b4348820ae -->
+<!-- sha256:cd07646ceabd -->
 
 Logout (`guard.logout()`, `session.invalidate()`) dan login mengakhiri session
 dengan id lamanya. Request yang lebih lambat dan sudah memuat session itu tidak
@@ -270,7 +270,8 @@ cookie session maupun `XSRF-TOKEN`, dan `request.session.isGone` bernilai true
 setelah penyimpanan. Hal yang sama berlaku untuk session yang dihapus dari
 store, atau yang masa berlakunya habis di Redis selagi request berjalan.
 `regenerate()` di request itu juga tidak mempertahankan user-nya; login di
-request itu tetap berlaku.
+request itu tetap berlaku. Pada id baru, yang diperiksa hanya user milik guard
+session, bukan login buatan Anda sendiri yang disimpan di session.
 
 Dua request yang sama-sama memberi session id baru (form yang terkirim dua
 kali) tetap mempertahankan user di keduanya. Untuk itu, session yang berganti
