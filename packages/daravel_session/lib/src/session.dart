@@ -65,6 +65,10 @@ final class Session implements SessionStore {
 
   /// Why the session the visitor named could not be read.
   ServiceUnavailableHttpException? _unread;
+
+  /// Whether anything was changed since [start], also what is not there: of
+  /// a session that could not be read nobody knows what it holds.
+  bool _changed = false;
   String _format;
   final Map<String, Object?> _attributes = <String, Object?>{};
   bool _started = false;
@@ -155,6 +159,7 @@ final class Session implements SessionStore {
       regenerateToken();
     }
     _started = true;
+    _changed = false;
   }
 
   static bool _isLogin(String key) => _login.hasMatch(key);
@@ -467,7 +472,10 @@ final class Session implements SessionStore {
   void forget(String key) => _remove(key);
 
   /// Removes every value.
-  void flush() => _attributes.clear();
+  void flush() {
+    _changed = true;
+    _attributes.clear();
+  }
 
   // -- Flash data -----------------------------------------------------------
 
@@ -540,6 +548,7 @@ final class Session implements SessionStore {
 
   /// A new id without a new token (Laravel's `migrate`).
   Future<void> migrate({bool destroy = false}) async {
+    _changed = true;
     final old = _id;
     _id = generateId();
     // One this request stored itself has nobody else who knows its id.
@@ -643,6 +652,7 @@ final class Session implements SessionStore {
   }
 
   void _set(String key, Object? value) {
+    _changed = true;
     final parts = key.split('.');
     if (_isLogin(parts.first)) {
       _loggedIn.add(parts.first);
@@ -662,6 +672,7 @@ final class Session implements SessionStore {
   }
 
   void _remove(String key) {
+    _changed = true;
     final parts = key.split('.');
     Map<Object?, Object?> node = _attributes;
     for (final part in parts.take(parts.length - 1)) {
@@ -691,11 +702,6 @@ extension SessionOutage on Session {
       throw _unread!;
     }
   }
-
-  /// Whether the request put something of its own there, which is lost.
-  bool get _changed => _attributes.keys.any(
-    (key) => !const {'_token', '_previous', '_flash'}.contains(key),
-  );
 }
 
 /// `request.session`: the session started by `StartSessionMiddleware`.
