@@ -559,6 +559,7 @@ jobs:
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_scout && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_horizon && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_pulse && dart test --tags integration --reporter=expanded)
 
   redis:
     # Blueprint #41: Redis and Valkey on every commit.
@@ -804,6 +805,10 @@ jobs:
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
+          # Its lock-wait tests skip themselves here: they need a server with
+          # --innodb-rollback-on-timeout=ON and SERIALIZABLE, where another
+          # of its tests deadlocks (#989).
+          (cd packages/daravel_pulse && dart test --tags integration --reporter=expanded)
           (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/doctor_test.dart test/mcp_db_query_test.dart test/model_sync_types_integration_test.dart --reporter=expanded)
           # Alone, as above, and as root: it makes temporary databases.
           (cd packages/dartisan_cli && DARAVEL_TEST_MYSQL="$DARAVEL_TEST_MYSQL_ROOT" dart test test/schema_diff_test.dart --reporter=expanded)
