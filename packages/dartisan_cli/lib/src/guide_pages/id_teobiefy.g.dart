@@ -242,15 +242,18 @@ akan dijawab handler belum diketahui, jadi:
   lewat. Client yang melakukan handshake saat menerima `409` tidak merasakan
   bedanya. Untuk client yang tidak pernah handshake, buat `encryptResponse`
   mengembalikan false untuk route itu, atau lepaskan middleware-nya dengan
-  `withoutMiddleware`. Begitu pula handshake buatan sendiri yang memasang
-  `Teobiefy.handshakeAttribute` di handler-nya dan tidak menerima body.
+  `withoutMiddleware`. Begitu pula handshake yang tidak menerima body dan
+  memasang `Teobiefy.handshakeAttribute` di handler-nya atau di middleware
+  setelah `teobiefy`.
 - Sebagai global middleware, `teobiefy` berjalan sebelum route diketahui. Di
   sana operasi tulis tanpa body tetap berjalan, dan `409`-nya datang
   sesudahnya. Pasang middleware ini di route-nya.
-- `encryptResponse` yang membutuhkan sesuatu yang baru dipasang oleh handler,
-  dan melempar exception tanpanya, ditanya lagi setelah handler, jadi operasi
-  tulis itu juga tetap berjalan. Yang tidak melempar exception memutuskan
-  dari apa yang sudah ada sebelum handler.
+- `encryptResponse` yang membaca sesuatu yang baru dipasang oleh handler belum
+  menemukannya saat itu. Bila ia melempar exception atau mengembalikan false,
+  operasi tulisnya berjalan, dan `409` tetap datang sesudahnya bila fungsi itu
+  mengembalikan true pada kali kedua. Bila ia mengembalikan true, operasi
+  tulisnya ditolak, meski setelah handler ia akan mengembalikan false. Lebih
+  baik putuskan berdasarkan route.
 
 Dengan legacy key, client yang tidak mengirim `X-Session-Id` punya kunci,
 sehingga request-nya berjalan.

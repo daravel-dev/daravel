@@ -227,14 +227,17 @@ is not known, so:
   without `data`) is refused too, though its answer would have passed. A client
   that shakes hands on the `409` notices nothing. For one that never does, let
   `encryptResponse` return false for the route, or take the middleware off it
-  with `withoutMiddleware`. The same goes for a handshake of your own that sets
-  `Teobiefy.handshakeAttribute` in its handler and takes no body.
+  with `withoutMiddleware`. The same goes for a handshake that takes no body
+  and sets `Teobiefy.handshakeAttribute` in its handler or in a middleware
+  after `teobiefy`.
 - As global middleware, `teobiefy` runs before the route is known. There a
   write without a body still runs, and its `409` comes after it. Put the
   middleware on the routes.
-- An `encryptResponse` that needs what only the handler sets, and throws
-  without it, is asked again after the handler, so that write runs as well.
-  One that does not throw decides by what is there before the handler.
+- An `encryptResponse` that reads what only the handler sets does not have it
+  yet. If it throws or returns false then, the write runs, and the `409` still
+  comes after it when the function returns true the second time. If it returns
+  true, the write is refused, also where it would have returned false after the
+  handler. Decide on the route instead.
 
 With the legacy key, a client that sends no `X-Session-Id` has a key, and its
 request runs.

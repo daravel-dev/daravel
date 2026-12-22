@@ -303,6 +303,21 @@ void main() {
     });
   }
 
+  test('HEAD is a read: its handler runs', () async {
+    await boot();
+    for (final (path, status) in const [
+      ('/sealed', 409),
+      ('/clear', 200),
+      ('/empty', 204),
+    ]) {
+      runs = 0;
+      final response = await app.handle(
+        Request.fake(method: 'HEAD', path: path),
+      );
+      expect((response.status, runs), (status, 1), reason: path);
+    }
+  });
+
   test('without encryptResponse every route seals', () async {
     await boot(encryptResponse: null);
     expect(await outcomes('DELETE', '/clear'), row('200 sealed ran', '409'));
@@ -360,6 +375,25 @@ void main() {
         await outcomes('POST', '/sealed'),
         row('200 sealed ran', '409 ran'),
       );
+    });
+
+    test('is asked again when it said no: the write runs, and the 409 comes '
+        'after it', () async {
+      await boot(
+        encryptResponse: (request) => request.attributes['ran'] == true,
+      );
+      expect(
+        await outcomes('POST', '/sealed'),
+        row('200 sealed ran', '409 ran'),
+      );
+    });
+
+    test('refuses when it says yes only for what the handler has not set '
+        'yet', () async {
+      await boot(
+        encryptResponse: (request) => request.attributes['ran'] != true,
+      );
+      expect(await outcomes('POST', '/sealed'), row('200 clear ran', '409'));
     });
 
     test(
