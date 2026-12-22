@@ -35,8 +35,7 @@ on:
 
 permissions: {}
 
-# One after the other, so `latest` never goes back to an older build. Of the
-# runs that wait, GitHub keeps the newest.
+# One after the other. Of the runs that wait, GitHub keeps the newest.
 concurrency:
   group: docs-mcp-image-${{ github.ref }}
   cancel-in-progress: false
@@ -72,13 +71,17 @@ jobs:
       # manifest per platform; `publish` attests the image as a whole.
       - name: Build
         run: |
-          docker build --provenance=false --platform "linux/${{ matrix.arch }}" \
-            -f apps/docs_mcp/Dockerfile \
-            --build-arg DARAVEL_REVISION="$GITHUB_SHA" \
-            --build-arg DARAVEL_BUILT_AT="$(date -u +%FT%TZ)" \
-            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label org.opencontainers.image.revision="$GITHUB_SHA" \
-            -t "$IMAGE" .
+          build() {
+            docker build --provenance=false --platform "linux/${{ matrix.arch }}" \
+              -f apps/docs_mcp/Dockerfile \
+              --build-arg DARAVEL_REVISION="$GITHUB_SHA" \
+              --build-arg DARAVEL_BUILT_AT="$(date -u +%FT%TZ)" \
+              --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label org.opencontainers.image.revision="$GITHUB_SHA" \
+              -t "$IMAGE" .
+          }
+          # One retry: it downloads packages, and SQLite (see ci.yml).
+          build || build
 
       # With the limits it runs under in production, but the rate limit:
       # the check reads every page.
@@ -121,6 +124,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       packages: write
+      contents: read # to compare two commits
       # Both for the provenance.
       id-token: write
       attestations: write
@@ -134,7 +138,8 @@ jobs:
           path: images
 
       # The platforms first, under tags of their own, then the two tags
-      # people use, which name both.
+      # people use, which name both. A run of an older commit that is started
+      # again leaves `latest` on the newer one.
       - name: Push
         id: push
         env:
@@ -146,7 +151,15 @@ jobs:
             docker tag "docs-mcp:$arch" "$IMAGE:$GITHUB_SHA-$arch"
             docker push "$IMAGE:$GITHUB_SHA-$arch"
           done
-          docker buildx imagetools create -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" \
+          tags=(-t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest")
+          if latest=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{index (index .Image "linux/amd64").Config.Labels "org.opencontainers.image.revision"}}'); then
+            order=$(gh api "repos/$GITHUB_REPOSITORY/compare/$latest...$GITHUB_SHA" --jq .status)
+            if [ "$order" = behind ]; then
+              echo "::notice::latest is $latest, newer than this commit: it stays."
+              tags=(-t "$IMAGE:$GITHUB_SHA")
+            fi
+          fi
+          docker buildx imagetools create "${tags[@]}" \
             "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
           docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
           digest=$(docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" --format '{{.Manifest.Digest}}')
