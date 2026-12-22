@@ -189,6 +189,25 @@ inside 512 levels of your own. PHP itself reads 4096 levels by default
 (`unserialize_max_depth`): a session a Laravel application wrote with 1025
 to 4096 levels is not read here.
 
+### A session that ends while a request runs
+
+A logout (`guard.logout()`, `session.invalidate()`) and a login end the
+session under its old id. A slower request that loaded it before does not
+bring it back: its changes are not saved, its response sets no session or
+`XSRF-TOKEN` cookie, and `request.session.isGone` is true after the save. The
+same holds for a session deleted from the store, or one whose lifetime ran out
+in Redis while the request ran. A `regenerate()` in that request does not keep
+the user either; a login in it does.
+
+The id in the cookie counts only while the store knows it. For any other the
+visitor gets a session with a new id.
+
+Every driver of the framework does this in one step (`SET ... XX` in Redis, an
+`UPDATE` in the database), except the `file` cache store, where a few
+microseconds are left between the look and the write. A `SessionHandler` of
+your own does it by implementing `ReplacingSessionHandler`; for one that does
+not, the session is read again before it is written.
+
 ## Cookies
 
 `EncryptCookiesMiddleware` encrypts every cookie the response sets and

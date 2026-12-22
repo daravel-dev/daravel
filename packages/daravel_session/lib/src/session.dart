@@ -61,12 +61,33 @@ final class Session implements SessionStore {
   final Map<String, Object?> _attributes = <String, Object?>{};
   bool _started = false;
 
+  /// The id the store held a session under when this request last read or
+  /// wrote it: [save] stores nothing once that session is gone.
+  String? _stored;
+
+  /// Whether [migrate] found that session gone.
+  bool _lost = false;
+  bool _gone = false;
+
+  /// The `login_<guard>_<sha1>` keys (Laravel's `SessionGuard::getName`)
+  /// [start] read.
+  Set<String> _users = const {};
+
+  /// Those a login of this request put.
+  final Set<String> _loggedIn = {};
+
   /// The session id (the cookie value).
   @override
   String get id => _id;
 
   /// Whether [start] has run.
   bool get isStarted => _started;
+
+  /// Whether [save] stored nothing because the session this request read has
+  /// ended meanwhile: a logout, or a login that gave it a new id, in another
+  /// request. [StartSessionMiddleware] then leaves the browser's cookie as
+  /// that request set it.
+  bool get isGone => _gone;
 
   /// Every attribute, including the framework's `_token`, `_flash` and
   /// `_previous` entries.
@@ -91,9 +112,15 @@ final class Session implements SessionStore {
   static String generateId() => Str.random(idLength);
 
   /// Loads the attributes from the handler and makes sure a CSRF token
-  /// exists.
+  /// exists. An id the store does not know (a session that ended, or one the
+  /// client made up) is not taken: the session is a new one, with a new id.
   Future<void> start() async {
     var payload = await handler.read(_id);
+    if (payload == null) {
+      _id = generateId();
+    } else {
+      _stored = _id;
+    }
     if (payload != null && payload.isNotEmpty && encrypter != null) {
       try {
         payload = await encrypter!.decrypt<String>(payload);
@@ -111,6 +138,7 @@ final class Session implements SessionStore {
         if (data is Map) {
           data.forEach((key, value) => _attributes['$key'] = value);
           _format = php ? 'php' : 'json';
+          _users = _attributes.keys.where(_isLogin).toSet();
         }
       } on FormatException {
         // An unreadable session starts empty, as Laravel's does.
@@ -122,18 +150,75 @@ final class Session implements SessionStore {
     _started = true;
   }
 
-  /// Ages the flash data and writes the attributes back.
+  static bool _isLogin(String key) => _login.hasMatch(key);
+
+  static final RegExp _login = RegExp(r'^login_.+_[0-9a-f]{40}$');
+
+  /// Ages the flash data and writes the attributes back. A session that
+  /// ended while this request ran is not saved ([isGone]): it would log in
+  /// again whom a logout has just logged out.
   Future<void> save({Request? request}) async {
+    if (_gone) {
+      return;
+    }
+    if (_stored != _id) {
+      // Those the ended session had logged in must not live on under the new
+      // id. A login of this request stands.
+      final users = [
+        for (final key in _users)
+          if (_attributes.containsKey(key) && !_loggedIn.contains(key)) key,
+      ];
+      if (users.isNotEmpty && await _ended()) {
+        if (_loggedIn.isEmpty) {
+          _gone = true;
+          return;
+        }
+        users.forEach(_attributes.remove);
+      }
+    }
     ageFlashData();
     final serialized = _format == 'json'
         ? jsonEncode(_attributes)
         : phpSerialize(_attributes);
-    await handler.write(
-      _id,
-      encrypter == null ? serialized : await encrypter!.encrypt(serialized),
-      request: request,
-    );
+    final payload = encrypter == null
+        ? serialized
+        : await encrypter!.encrypt(serialized);
+    if (_stored != _id) {
+      await handler.write(_id, payload, request: request);
+      _stored = _id;
+    } else if (!await _replace(payload, request)) {
+      _gone = true;
+      return;
+    }
     _started = false;
+  }
+
+  /// Whether the session [start] read is gone, other than by this request.
+  Future<bool> _ended() async {
+    final stored = _stored;
+    return _lost || stored != null && await handler.read(stored) == null;
+  }
+
+  Future<bool> _replace(String payload, Request? request) async {
+    final handler = this.handler;
+    if (handler is ReplacingSessionHandler) {
+      return handler.replace(_id, payload, request: request);
+    }
+    if (await handler.read(_id) == null) {
+      return false;
+    }
+    await handler.write(_id, payload, request: request);
+    return true;
+  }
+
+  Future<bool> _destroy(String id) async {
+    final handler = this.handler;
+    if (handler is ReplacingSessionHandler) {
+      return handler.destroy(id);
+    }
+    final held = await handler.read(id) != null;
+    await handler.destroy(id);
+    return held;
   }
 
   // -- Attributes -----------------------------------------------------------
@@ -270,8 +355,9 @@ final class Session implements SessionStore {
 
   /// A new id without a new token (Laravel's `migrate`).
   Future<void> migrate({bool destroy = false}) async {
-    if (destroy) {
-      await handler.destroy(_id);
+    if (destroy && _stored == _id) {
+      _lost = !await _destroy(_id);
+      _stored = null;
     }
     _id = generateId();
   }
@@ -362,6 +448,9 @@ final class Session implements SessionStore {
 
   void _set(String key, Object? value) {
     final parts = key.split('.');
+    if (_isLogin(parts.first)) {
+      _loggedIn.add(parts.first);
+    }
     Map<Object?, Object?> node = _attributes;
     for (final part in parts.take(parts.length - 1)) {
       final child = node[part];

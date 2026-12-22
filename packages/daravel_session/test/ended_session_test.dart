@@ -1,0 +1,447 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_session/daravel_session.dart';
+import 'package:test/test.dart';
+
+/// A session that ended while another request ran with it: the slower one
+/// must not bring it back, and what worked for parallel requests before
+/// still does. In every driver, and with a handler of the application's own.
+void main() {
+  const drivers = <String, Map<String, String>>{
+    'file': {'SESSION_DRIVER': 'file'},
+    'database': {'SESSION_DRIVER': 'database'},
+    'array': {'SESSION_DRIVER': 'array'},
+    'cache, database store': {
+      'SESSION_DRIVER': 'cache',
+      'SESSION_STORE': 'database',
+    },
+    'cache, file store': {'SESSION_DRIVER': 'cache', 'SESSION_STORE': 'file'},
+    'cache, memory store': {
+      'SESSION_DRIVER': 'cache',
+      'SESSION_STORE': 'memory',
+    },
+    'cache, process store': {
+      'SESSION_DRIVER': 'cache',
+      'SESSION_STORE': 'process',
+    },
+    'a handler that cannot replace': {'SESSION_DRIVER': 'plain'},
+  };
+
+  for (final MapEntry(key: driver, value: env) in drivers.entries) {
+    group(driver, () {
+      late Application app;
+      late Map<String, Completer<void>> gates;
+      late Map<String, Completer<void>> entered;
+
+      setUp(() async {
+        gates = {};
+        entered = {};
+        final base = Directory.systemTemp.createTempSync('daravel_ended');
+        addTearDown(() => base.deleteSync(recursive: true));
+        app = _app(base.path, env, (gate) async {
+          entered[gate]?.complete();
+          await gates[gate]?.future;
+        });
+        await app.boot();
+        addTearDown(app.shutdown);
+        await app.run(() async {
+          await App.make<Migrator>().run();
+          for (final name in ['Ann', 'Bob']) {
+            await DB.table('users').insert({
+              'name': name,
+              'password': 'x',
+              'remember_token': 'token-of-$name',
+            });
+          }
+        });
+      });
+
+      Future<Response> get(String path, _Jar jar) => jar.send(app, path);
+
+      Future<String> body(String path, _Jar jar) async =>
+          text(await get(path, jar));
+
+      /// Sends [path] as [jar] is now and returns once its route waits;
+      /// calling the result lets it end.
+      Future<Future<Response> Function()> slow(String path, _Jar jar) async {
+        final gate = Uri.parse(path).queryParameters['gate']!;
+        gates[gate] = Completer<void>();
+        entered[gate] = Completer<void>();
+        final response = jar.send(app, path);
+        await entered[gate]!.future;
+        return () {
+          gates[gate]!.complete();
+          return response;
+        };
+      }
+
+      test('a slower request does not undo a logout', () async {
+        for (final logout in ['/logout', '/logout-guard-only']) {
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          final stolen = jar.copy();
+          expect(await body('/who', jar), 'web 1');
+
+          final finish = await slow('/slow?gate=a', jar);
+          await get(logout, jar);
+          final after = jar.copy();
+          final late = await finish();
+
+          expect(late.status, 200);
+          expect(late.headers.all('set-cookie'), isEmpty, reason: logout);
+          expect(await body('/who', stolen), 'guest', reason: logout);
+          expect(await body('/who', after), 'guest', reason: logout);
+        }
+      });
+
+      test('nor after a guest came with the old id', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        final stolen = jar.copy();
+        final finish = await slow('/slow?gate=a', jar);
+        await get('/logout', jar);
+        final guest = stolen.copy();
+        expect(await body('/who', guest), 'guest');
+        expect(guest.session, isNot(stolen.session));
+        await finish();
+        expect(await body('/who', stolen.copy()), 'guest');
+      });
+
+      test('nor under a new id of its own', () async {
+        for (final path in ['/regenerate', '/regenerate-keep']) {
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          final own = jar.copy();
+          final finish = await slow('$path?gate=a', own);
+          await get('/logout', jar);
+          expect((await finish()).headers.all('set-cookie'), isEmpty);
+          expect(await body('/who', own), 'guest', reason: path);
+        }
+      });
+
+      test('nor when the session ends after it changed its id', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        final own = jar.copy();
+        final finish = await slow('/regenerate-then-wait?gate=a', own);
+        await get('/logout', jar);
+        await finish();
+        expect(await body('/who', own), 'guest');
+      });
+
+      test('a login of its own stands, without the other user', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        final own = jar.copy();
+        final finish = await slow('/login-admin?id=2&gate=a', own);
+        await get('/logout', jar);
+        await finish();
+        expect(await body('/who', own), 'admin 2');
+      });
+
+      test('a slower request does not undo a login', () async {
+        final jar = _Jar();
+        await get('/put?key=n&value=1', jar);
+        final finish = await slow('/slow?gate=a', jar);
+        await get('/login?id=1', jar);
+        expect((await finish()).headers.all('set-cookie'), isEmpty);
+        expect(await body('/who', jar), 'web 1');
+      });
+
+      test('two logins at once: either response is logged in', () async {
+        final jar = _Jar();
+        await get('/put?key=n&value=1', jar);
+        final (first, second) = (jar.copy(), jar.copy());
+        final finish = await slow('/login?id=1&gate=a', second);
+        await get('/login?id=1', first);
+        await finish();
+        expect(await body('/who', first), 'web 1');
+        expect(await body('/who', second), 'web 1');
+        expect(await body('/value?key=n', second), '1');
+      });
+
+      test('two logouts at once leave a working guest', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        final (first, second) = (jar.copy(), jar.copy());
+        final finish = await slow('/logout?gate=a', second);
+        await get('/logout', first);
+        await finish();
+        await get('/put?key=n&value=1', second);
+        expect(await body('/value?key=n', second), '1');
+        expect(await body('/who', second), 'guest');
+      });
+
+      test('two slow requests of one session stay logged in', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        final id = jar.session;
+        final one = await slow('/slow?gate=a', jar);
+        final two = await slow('/slow?gate=b', jar);
+        for (final finish in [two, one]) {
+          final response = await finish();
+          expect(response.headers.all('set-cookie'), hasLength(2));
+          expect(jar.session, id);
+        }
+        expect(await body('/who', jar), 'web 1');
+      });
+
+      test('an unchanged session saved twice in a second is kept', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        for (var i = 0; i < 4; i++) {
+          final response = await get('/who', jar);
+          expect(text(response), 'web 1');
+          expect(response.headers.all('set-cookie'), hasLength(2));
+        }
+      });
+
+      test('flash data beside a parallel request', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        final finish = await slow('/slow?gate=a', jar);
+        await finish();
+        await get('/flash?value=saved', jar);
+        expect(await body('/value?key=status', jar), 'saved');
+        expect(await body('/value?key=status', jar), 'none');
+      });
+
+      test('the remember cookie logs in once the session is gone', () async {
+        final jar = _Jar();
+        await get('/login?id=1&remember=1', jar);
+        jar.cookies[_cookie] = 'Z' * Session.idLength;
+        final (one, two) = (jar.copy(), jar.copy());
+        final finish = await slow('/slow?gate=a', one);
+        expect(await body('/who', two), 'web 1');
+        await finish();
+        for (final each in [one, two]) {
+          each.cookies.removeWhere((name, _) => name.startsWith('remember'));
+          expect(await body('/who', each), 'web 1');
+        }
+      });
+
+      test('an id the store does not know is not taken', () async {
+        final jar = _Jar()..cookies[_cookie] = 'A' * Session.idLength;
+        await get('/put?key=n&value=1', jar);
+        expect(jar.session, isNot('A' * Session.idLength));
+        expect(await body('/value?key=n', jar), '1');
+      });
+    });
+  }
+
+  test('a session saved twice by the route is one session', () async {
+    final handler = ArraySessionHandler(lifetime: const Duration(minutes: 1));
+    final session = Session(name: 's', handler: handler);
+    await session.start();
+    session.put('n', 1);
+    await session.save();
+    session.put('n', 2);
+    await session.save();
+    expect(session.isGone, isFalse);
+    expect(handler.payloads.keys, [session.id]);
+    await handler.destroy(session.id);
+    await session.save();
+    expect(session.isGone, isTrue);
+    expect(handler.payloads, isEmpty);
+  });
+}
+
+String text(Response response) =>
+    utf8.decode((response.body as BytesBody).bytes);
+
+const String _cookie = 'my_app_session';
+
+/// A browser's cookies.
+final class _Jar {
+  final Map<String, String> cookies = {};
+
+  String? get session => cookies[_cookie];
+
+  _Jar copy() => _Jar()..cookies.addAll(cookies);
+
+  Future<Response> send(Application app, String path) async {
+    final uri = Uri.parse(path);
+    final response = await app.handle(
+      Request.fake(
+        path: uri.path,
+        query: uri.queryParameters,
+        headers: {
+          'cookie': [
+            for (final MapEntry(:key, :value) in cookies.entries) '$key=$value',
+          ].join('; '),
+        },
+      ),
+    );
+    for (final line in response.headers.all('set-cookie')) {
+      final pair = line.split(';').first;
+      final cut = pair.indexOf('=');
+      cookies[pair.substring(0, cut)] = pair.substring(cut + 1);
+    }
+    return response;
+  }
+}
+
+Application _app(
+  String base,
+  Map<String, String> env,
+  Future<void> Function(String? gate) wait,
+) => Application.configure(basePath: base)
+    .withEnv({
+      'APP_ENV': 'testing',
+      'APP_NAME': 'My App',
+      'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
+      'DB_DATABASE': ':memory:',
+      'SESSION_LOTTERY': '0,100',
+      ...env,
+    })
+    .withLogLevel(LogLevel.emergency)
+    .withSession()
+    .withMigrations(const [
+      CreateSessionsTable(),
+      CreateCacheTable(),
+      _CreateUsers(),
+    ])
+    .withProviders([_Plain()])
+    .withAuth(
+      (auth) => auth
+        ..session<_User>('web', ModelUserProvider<_User>(_User.definition))
+        ..session<_User>('admin', ModelUserProvider<_User>(_User.definition)),
+    )
+    .withRouting(
+      // Without cookie encryption, for the ids to be seen.
+      webMiddleware: const ['session', 'csrf'],
+      web: (router) {
+        StatefulGuard<_User> guard(String name) =>
+            Auth.guard(name) as StatefulGuard<_User>;
+        Future<_User> user(Request request) async =>
+            (await _User.definition.query().find(request.queryInt('id')))!;
+        router
+          ..get('/login', (Request request) async {
+            await wait(request.query['gate']);
+            await guard('web').login(
+              await user(request),
+              remember: request.query['remember'] != null,
+            );
+            return 'in';
+          })
+          ..get('/login-admin', (Request request) async {
+            await wait(request.query['gate']);
+            await guard('admin').login(await user(request));
+            return 'in';
+          })
+          ..get('/logout', (Request request) async {
+            await wait(request.query['gate']);
+            await guard('web').logout();
+            await request.session.invalidate();
+            request.session.regenerateToken();
+            return 'out';
+          })
+          ..get('/logout-guard-only', (_) async {
+            await guard('web').logout();
+            return 'out';
+          })
+          ..get('/slow', (Request request) async {
+            final id = await Auth.guard('web').id();
+            await wait(request.query['gate']);
+            request.session.put('slow', request.query['gate']);
+            return 'slow $id';
+          })
+          ..get('/regenerate', (Request request) async {
+            await wait(request.query['gate']);
+            await request.session.regenerate(destroy: true);
+            return 'new id';
+          })
+          ..get('/regenerate-keep', (Request request) async {
+            await wait(request.query['gate']);
+            await request.session.regenerate();
+            return 'new id';
+          })
+          ..get('/regenerate-then-wait', (Request request) async {
+            await request.session.regenerate();
+            await wait(request.query['gate']);
+            return 'new id';
+          })
+          ..get('/flash', (Request request) {
+            request.session.flash('status', request.query['value']);
+            return 'flashed';
+          })
+          ..get('/put', (Request request) {
+            request.session.put(request.query['key']!, request.query['value']);
+            return 'put';
+          })
+          ..get(
+            '/value',
+            (Request request) =>
+                '${request.session.get<Object>(request.query['key']!) ?? 'none'}',
+          )
+          ..get('/who', (_) async {
+            for (final name in ['web', 'admin']) {
+              if (await Auth.guard(name).id() case final id?) {
+                return '$name $id';
+              }
+            }
+            return 'guest';
+          });
+      },
+    )
+    .create();
+
+/// `SESSION_DRIVER=plain`: a handler written against [SessionHandler] alone.
+final class _Plain extends ServiceProvider {
+  @override
+  void boot(Container container) => container.make<SessionManager>().extend(
+    'plain',
+    (config) => _PlainHandler(ArraySessionHandler(lifetime: config.lifetime)),
+  );
+}
+
+final class _PlainHandler implements SessionHandler {
+  _PlainHandler(this._inner);
+
+  final ArraySessionHandler _inner;
+
+  @override
+  Future<String?> read(String id) => _inner.read(id);
+
+  @override
+  Future<void> write(String id, String payload, {Request? request}) =>
+      _inner.write(id, payload, request: request);
+
+  @override
+  Future<void> destroy(String id) => _inner.destroy(id);
+
+  @override
+  Future<void> gc(Duration lifetime) => _inner.gc(lifetime);
+}
+
+final class _User extends Model with AuthenticatableModel {
+  static final ModelDefinition<_User> definition = ModelDefinition<_User>(
+    table: 'users',
+    factory: _User.new,
+  );
+
+  @override
+  ModelDefinition<_User> get modelDefinition => definition;
+}
+
+final class _CreateUsers extends Migration {
+  const _CreateUsers();
+
+  @override
+  String get name => '2026_01_01_000000_create_users';
+
+  @override
+  Future<void> up(SchemaBuilder schema) => schema.create('users', (table) {
+    table.id();
+    table.string('name');
+    table.string('password');
+    table.string('remember_token').nullable();
+    table.timestamps();
+  });
+
+  @override
+  Future<void> down(SchemaBuilder schema) => schema.dropIfExists('users');
+}

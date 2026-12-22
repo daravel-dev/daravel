@@ -166,13 +166,16 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     return token;
   }
 
-  /// Forgets the user. Like Laravel's guard this keeps the session itself:
-  /// call `session.invalidate()` too on a logout route.
+  /// Forgets the user and gives the session a new id, so that a request that
+  /// is still running with the old one cannot save the user back. The rest of
+  /// the session stays, as with Laravel's guard: call `session.invalidate()`
+  /// too on a logout route.
   @override
   Future<void> logout() async {
     final session = _session;
     final current = await user();
     session.forget(sessionKey);
+    await session.migrate(destroy: true);
     if (AuthScope.request()?.cookie(recallerName) != null) {
       session.queuedCookies[recallerName] = (null, null);
     }

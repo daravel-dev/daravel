@@ -73,6 +73,16 @@ abstract interface class TouchableCacheStore implements CacheStore {
   Future<bool> touch(String key, Duration ttl);
 }
 
+/// A store that can write a value only where it still holds one, in one step
+/// (Redis `SET ... XX`), so that a [CacheStore.forget] at the same moment is
+/// not undone. [CacheRepository.replace] of a store without it asks first
+/// and writes then.
+abstract interface class ReplacingCacheStore implements CacheStore {
+  /// Stores [value] under [key] for [ttl], or forever, if [key] holds a
+  /// value; `false`, and nothing stored, when it is missing or expired.
+  Future<bool> replace(String key, Object? value, {Duration? ttl});
+}
+
 /// A store whose locks live apart from its values, so `flush()` keeps them
 /// (Laravel's `ArrayStore` and `DatabaseStore` flush keep their locks):
 /// [flushLocks] releases every lock, whoever holds it.
@@ -456,6 +466,22 @@ final class CacheRepository {
   /// Stores [value] only when [key] is missing; returns whether it did.
   Future<bool> add(String key, Object? value, {Duration? ttl}) =>
       store.add(_key(key), value, ttl: ttl);
+
+  /// Stores [value] only when [key] holds one already, the opposite of
+  /// [add]; returns whether it did. What was forgotten meanwhile stays
+  /// forgotten: see [ReplacingCacheStore].
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    final target = store;
+    if (target is ReplacingCacheStore) {
+      return target.replace(_key(key), value, ttl: ttl);
+    }
+    // Not in one step: a forget can slip in between.
+    if (await target.get(_key(key)) == null) {
+      return false;
+    }
+    await target.put(_key(key), value, ttl: ttl);
+    return true;
+  }
 
   /// Adds [by] to the integer under [key].
   Future<int> increment(String key, [int by = 1]) =>

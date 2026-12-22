@@ -30,6 +30,7 @@ final class _Entry {
 final class MemoryStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         TaggableCacheStore,
         LockFlushingCacheStore,
         PrunableCacheStore {
@@ -159,6 +160,15 @@ final class MemoryStore
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
     if (_live(key) != null) {
+      return false;
+    }
+    _store(key, value, ttl);
+    return true;
+  }
+
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    if (_live(key) == null) {
       return false;
     }
     _store(key, value, ttl);
@@ -342,6 +352,8 @@ final class ProcessCacheService
         return null;
       case 'add':
         return store.add(key, args['value'], ttl: ttl);
+      case 'replace':
+        return store.replace(key, args['value'], ttl: ttl);
       case 'increment':
         return store.increment(key, args['by'] as int? ?? 1);
       case 'forget':
@@ -459,7 +471,11 @@ final class LockMessage implements ExpiringCoordinatorMessage {
 /// object it is, copied, as before. The near cache keeps the wire string
 /// and decodes it per read, so every caller gets a fresh object.
 final class ProcessStore
-    implements TaggableCacheStore, LockFlushingCacheStore, PrunableCacheStore {
+    implements
+        TaggableCacheStore,
+        ReplacingCacheStore,
+        LockFlushingCacheStore,
+        PrunableCacheStore {
   /// Values held by the coordinator through [channel], with an optional
   /// per-isolate copy kept for [l1Ttl].
   ProcessStore(
@@ -633,6 +649,16 @@ final class ProcessStore
   }
 
   @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    _l1.remove(key);
+    return await _call('replace', {
+      'key': key,
+      'value': encodeWire(value),
+      'ttl': ttl?.inMilliseconds,
+    }) as bool;
+  }
+
+  @override
   Future<int> increment(String key, [int by = 1]) async {
     _l1.remove(key);
     return await _call('increment', {'key': key, 'by': by}) as int;
@@ -730,7 +756,11 @@ final class ProcessStore
 /// (`dartisan cache:prune-expired`), and by a background prune that a write
 /// starts at most once per [pruneInterval]. [flush] keeps the locks.
 final class FileStore
-    implements TouchableCacheStore, LockFlushingCacheStore, PrunableCacheStore {
+    implements
+        TouchableCacheStore,
+        ReplacingCacheStore,
+        LockFlushingCacheStore,
+        PrunableCacheStore {
   /// A store of one file per key in [directory].
   FileStore(
     this.directory, {
@@ -1155,6 +1185,19 @@ final class FileStore
         return true;
       });
 
+  /// In turn with the other writes that read first. A [forget] waits for
+  /// none of them: one that lands between the read and the write here is
+  /// undone.
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) =>
+      _exclusive(key, () async {
+        if (await _read(key) == null) {
+          return false;
+        }
+        await _write(key, value, ttl);
+        return true;
+      });
+
   /// Atomic across processes and the calls of this isolate: no increment is
   /// lost to one made at the same time.
   @override
@@ -1513,6 +1556,7 @@ final class FileStore
 final class DatabaseStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         WindowCounterStore,
         LockFlushingCacheStore,
         PrunableCacheStore {
@@ -1735,6 +1779,21 @@ final class DatabaseStore
         });
     return updated > 0;
   }
+
+  /// One UPDATE. MySQL counts the rows it changed, so the same value in the
+  /// same second counts none: then the row is looked up.
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async =>
+      await db
+              .table(table, connection: connection)
+              .where('key', key)
+              .where('expiration', '>', _now)
+              .update(<String, Object?>{
+                'value': _encode(value),
+                'expiration': _expiration(ttl),
+              }) >
+          0 ||
+      await _row(key) != null;
 
   /// The longest key the `cache` and `cache_locks` tables hold (Laravel's
   /// `string('key')`, 255 characters).

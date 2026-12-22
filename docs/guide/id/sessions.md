@@ -1,4 +1,4 @@
-<!-- source: sessions.md sha256:e3cbf1cffca1 -->
+<!-- source: sessions.md sha256:1f3415d17bed -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -200,6 +200,26 @@ tingkat, sehingga input request (511 tingkat JSON secara default) masih
 bisa Anda bungkus dengan 512 tingkat buatan Anda. PHP sendiri membaca 4096
 tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
+
+### Session yang berakhir selagi request berjalan
+
+Logout (`guard.logout()`, `session.invalidate()`) dan login mengakhiri session
+dengan id lamanya. Request yang lebih lambat dan sudah memuat session itu tidak
+menghidupkannya lagi: perubahannya tidak disimpan, responsnya tidak memasang
+cookie session maupun `XSRF-TOKEN`, dan `request.session.isGone` bernilai true
+setelah penyimpanan. Hal yang sama berlaku untuk session yang dihapus dari
+store, atau yang masa berlakunya habis di Redis selagi request berjalan.
+`regenerate()` di request itu juga tidak mempertahankan user-nya; login di
+request itu tetap berlaku.
+
+Id di cookie hanya berlaku selama store mengenalnya. Untuk id lain, pengunjung
+mendapat session dengan id baru.
+
+Semua driver milik framework melakukannya dalam satu langkah (`SET ... XX` di
+Redis, `UPDATE` di database), kecuali cache store `file`, yang menyisakan
+beberapa mikrodetik antara pemeriksaan dan penulisan. `SessionHandler` buatan
+Anda melakukannya dengan mengimplementasikan `ReplacingSessionHandler`; tanpa
+itu, session dibaca lagi sebelum ditulis.
 
 ## Cookie
 
