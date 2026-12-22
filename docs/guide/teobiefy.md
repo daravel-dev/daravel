@@ -124,7 +124,16 @@ application lists them.
   session, and a handshake, is `503`. The session is still good: the client
   keeps its keys and tries again later. No handler ran. Seal the body anew
   for that: the store may have kept the old nonce without being able to say
-  so, and a nonce that is sent again is a `406`.
+  so, and a nonce that is sent again is a `406`. A `503` can also come from
+  inside a handler, which may have written before it: repeat a write only on
+  a route with [`.idempotent()`](routing.md#safe-retries).
+- On such a route a repeat is compared by the input that was sealed, so the
+  client sends the same `Idempotency-Key` and seals the body anew for each
+  try. The same goes for `teobiefy.aes` and the profiles below. The answer is
+  kept in clear in the store of the route and sealed again for each repeat,
+  with the key of the session that asks: a client may handshake again between
+  two tries. Without `auth` that is anyone at the same address who has the key
+  and the input, so put the route behind `auth`.
 
 `LIBSODIUM_PAYLOAD_V2_ENABLED=true` seals the zstd bytes directly and adds
 `enc_v: 2`; clients recognise it by zstd's magic number after decrypting.

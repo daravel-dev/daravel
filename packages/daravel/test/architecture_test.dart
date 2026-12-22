@@ -460,6 +460,10 @@ const Map<String, (int, String)> _knownLongLived = {
     'the relay loop\'s notifications; the loop starts detached',
   ),
   'broadcasting/pusher_server.dart': (1, 'per WebSocket connection'),
+  'concurrency/kept_timer.dart': (
+    1,
+    'at the entry of an isolate, where no request runs',
+  ),
   'database/advisory_lock.dart': (
     1,
     'keeps the session of one lock alive while its holder works (the '
@@ -578,7 +582,7 @@ const Map<String, String> _knownFutureFields = {
   'cache/stores.dart:_lastRun':
       'background prune: never fails (catchError), awaited by tests only',
   'cache/stores.dart:_pruning': 'background prune: never fails (catchError)',
-  'cache/stores.dart:_queued': 'completed with no error',
+  'cache/stores.dart:done': 'completed with no error',
   'cache/stores.dart:next': 'completed with no error',
   'concurrency/compute_pool.dart:completer': 'one worker spawn, one owner',
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',

@@ -38,13 +38,20 @@ final class MemoryTokenStore implements TokenStore {
 
 /// A non-2xx response. [message] is Laravel's `message` field.
 class ApiException implements Exception {
-  ApiException(this.status, this.message, [this.body]);
+  ApiException(this.status, this.message, [this.body, this.replayed = false]);
 
   final int status;
   final String message;
 
   /// The decoded JSON body, when there was one.
   final Object? body;
+
+  /// Whether the server repeated the answer of an earlier try with the same
+  /// `Idempotency-Key`. That request began and failed, so it may have been
+  /// done in part, or (a 409) it was done and its answer is not kept. This
+  /// key gets no other answer: to try once more is a new request with a new
+  /// key.
+  final bool replayed;
 
   @override
   String toString() => 'ApiException($status): $message';
@@ -282,7 +289,8 @@ List<Object?> jsonArray(Object? value) {
 ///
 /// Sent again after a lost connection, no answer within [timeout], a 502,
 /// 503 or 504, and a 409 with `Retry-After` (the first request still runs).
-/// The error of the last try is thrown.
+/// Not after a failure the server repeats ([ApiException.replayed]): it is
+/// the only answer to this key. The error of the last try is thrown.
 final class RetryPolicy {
   const RetryPolicy({
     this.retries = 5,
@@ -567,7 +575,8 @@ class DaravelClient {
             await (timeout == null ? answer : answer.timeout(timeout));
         final seconds = int.tryParse(response.headers['retry-after'] ?? '');
         retryAfter = seconds == null ? null : Duration(seconds: seconds);
-        final again = switch (response.statusCode) {
+        final replayed = response.headers['idempotency-replayed'] == 'true';
+        final again = !replayed && switch (response.statusCode) {
           502 || 503 || 504 => true,
           // Without Retry-After it is the route's own conflict.
           409 => retryAfter != null,
@@ -638,7 +647,12 @@ class DaravelClient {
           decoded,
         );
       default:
-        return ApiException(response.statusCode, message, decoded);
+        return ApiException(
+          response.statusCode,
+          message,
+          decoded,
+          response.headers['idempotency-replayed'] == 'true',
+        );
     }
   }
 

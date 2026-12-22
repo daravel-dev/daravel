@@ -102,7 +102,9 @@ It is sent again after a lost connection, no answer within 60 seconds, a
 `502`, `503` or `504`, and a `409` with `Retry-After` (the first try still
 runs on the server). The wait doubles from half a second to at most 30
 seconds, partly random, and is never shorter than `Retry-After`. After the
-last try its error is thrown. A try that timed out is told to abort before the
+last try its error is thrown. A failure that the server repeats
+(`Idempotency-Replayed`) ends the tries at once: the handler ran and failed,
+and this key gets no other answer. A try that timed out is told to abort before the
 next one starts, and the default HTTP client then stops its upload. An
 `httpClient:` of your own that cannot abort a request gets no further try once
 it began to read the body as a stream. One that takes the whole body at once
@@ -147,6 +149,25 @@ The server remembers a key for 24 hours, unless the route says otherwise, and
 only in a [store that keeps it that long](routing.md#safe-retries): `database`
 or `redis`, not the default `process`. A queue that sends hours later needs
 one of those.
+
+Keep the key as long as the outcome is open: after a lost connection, a
+timeout, or an `ApiException` whose `replayed` is false. One whose `replayed`
+is true is the final answer to that key. The order was begun and failed, and
+may exist in part (with a `409` it was done, and only its answer is gone), so do not send it again under the same key (nothing
+changes) or by itself under a new one (it could be the second). Show it to the
+user, who looks whether the order is there; their next tap is a new call with
+a new key:
+
+```dart
+try {
+  await api.orders.store(productId: 7, idempotencyKey: key);
+} on ApiException catch (error) {
+  if (error.replayed) {
+    // Out of the queue: "This order may not have gone through. Check it."
+  }
+}
+```
+
 Send the same values each time: other values under the same key are a `422`,
 which is thrown as a `ValidationException` without field errors.
 

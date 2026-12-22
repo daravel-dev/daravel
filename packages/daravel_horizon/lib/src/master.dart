@@ -259,6 +259,41 @@ final class HorizonMaster {
   bool _stopping = false;
   bool _paused = false;
 
+  /// Set when [stop] is done: the application may have closed its
+  /// connections, and a query would open one that nobody closes, which
+  /// keeps the process from ending.
+  bool _stopped = false;
+
+  /// What still uses the queue or a store on its own, for [stop] to wait
+  /// for ([_settle]): the reclaim of a killed worker's job, a status write.
+  final Set<Future<void>> _settling = {};
+
+  /// Keeps [work] in [_settling] until it ends, and returns it.
+  Future<T> _settle<T>(Future<T> work) {
+    final done = work.then<void>((_) {}, onError: (Object _) {});
+    _settling.add(done);
+    unawaited(done.whenComplete(() => _settling.remove(done)));
+    return work;
+  }
+
+  /// Waits for [_settling], and what that starts, for [limit] at most.
+  Future<void> _settled(Duration limit) async {
+    final watch = Stopwatch()..start();
+    while (_settling.isNotEmpty) {
+      final left = limit - watch.elapsed;
+      if (left <= Duration.zero) {
+        logger.warning(
+          'Horizon stops without waiting longer for the queue or a store. '
+          'The job of a worker that just died may stay reserved until '
+          'retry_after.',
+        );
+        return;
+      }
+      await Future.wait([..._settling])
+          .timeout(left, onTimeout: () => const <void>[]);
+    }
+  }
+
   /// The workers of [plan] now.
   List<HorizonWorker> workers(String plan) =>
       List.unmodifiable(_pools[plan] ?? const <HorizonWorker>[]);
@@ -275,7 +310,10 @@ final class HorizonMaster {
       await _resize(plan, plan.minProcesses, _spreadAll(plan));
       if (plan.balance == BalanceStrategy.auto) {
         _timers.add(
-          Timer.periodic(plan.balanceCooldown, (_) => unawaited(_tick(plan))),
+          Timer.periodic(
+            plan.balanceCooldown,
+            (_) => unawaited(_settle(_tick(plan))),
+          ),
         );
       } else {
         await balance(plan);
@@ -306,7 +344,9 @@ final class HorizonMaster {
             return;
           }
           _publishing = true;
-          unawaited(_publishStatus().whenComplete(() => _publishing = false));
+          unawaited(
+            _settle(_publishStatus()).whenComplete(() => _publishing = false),
+          );
         }),
       );
     }
@@ -339,7 +379,9 @@ final class HorizonMaster {
     try {
       await balance(plan);
     } on Object catch (e) {
-      logger.warning('Horizon could not balance [$name]: $e');
+      if (!_stopped) {
+        logger.warning('Horizon could not balance [$name]: $e');
+      }
     } finally {
       _balancing.remove(name);
     }
@@ -391,7 +433,7 @@ final class HorizonMaster {
         );
       case 'snapshot':
         // horizon:snapshot: the store lives in this process's coordinator.
-        unawaited(snapshot());
+        unawaited(_settle(snapshot()));
     }
   }
 
@@ -525,9 +567,19 @@ final class HorizonMaster {
     final name = plan.name.value;
     final queue = driver(plan.connection);
     final loads = <QueueLoad>[];
+    // Asked before each read: one after the stop would open a connection.
+    void running() {
+      if (_stopped) {
+        throw StateError('Horizon has stopped.');
+      }
+    }
+
     for (final q in plan.queues) {
+      running();
       final size = await queue.size(q.value);
+      running();
       final wait = await queue.oldestWait(q.value);
+      running();
       final (arrival, service) = await _rates(q.value);
       loads.add(
         QueueLoad(
@@ -540,6 +592,8 @@ final class HorizonMaster {
         ),
       );
     }
+    // The listeners of a long wait may use the application.
+    running();
     detectLongWaits(queue.name, loads);
     final previous = ScalingState(
       workers: _pools[name]?.where((w) => !w.stopping).length ?? 0,
@@ -981,7 +1035,7 @@ final class HorizonMaster {
       onRestartNeeded?.call();
     }
     if (reclaim) {
-      w._reclaim = ended.then((_) => _reclaim(w));
+      w._reclaim = _settle(ended.then((_) => _reclaim(w)));
     }
   }
 
@@ -1040,6 +1094,10 @@ final class HorizonMaster {
     final job = w.last;
     final queue = job?.queue;
     final id = job?.jobId;
+    if (_stopped) {
+      w._leftToRetryAfter = true;
+      return false;
+    }
     final target = driver(w.plan.connection);
     if (queue == null || id == null || target is! ReclaimableQueueDriver) {
       return false;
@@ -1105,7 +1163,7 @@ final class HorizonMaster {
     if (_jobCrashes.length > 1000) {
       _jobCrashes.remove(_jobCrashes.keys.first);
     }
-    if (crashes >= config.quarantineAfter) {
+    if (crashes >= config.quarantineAfter && !_stopped) {
       _jobCrashes.remove(uuid);
       await _quarantine(w.plan, job.queue!, job.jobId!, uuid, crashes);
     }
@@ -1146,6 +1204,9 @@ final class HorizonMaster {
     try {
       final job = w.last!;
       await w._sessionsEnded;
+      if (_stopped) {
+        return;
+      }
       final limit = _jobLimit(w);
       // Judged once, for the mark and the reclaim alike: judged twice, the
       // window could pass in between, and a job marked to fail would be
@@ -1156,6 +1217,11 @@ final class HorizonMaster {
       final reclaimed = await _reclaim(w, pastWindow: past);
       final store = signals;
       var willFail = marked;
+      if (_stopped) {
+        // Ended without it ([_settled]). A mark stays: the job comes back
+        // after retry_after and fails then.
+        return;
+      }
       if (marked && !reclaimed && !w._reclaimFailed && store != null) {
         // No longer reserved: the job ended just before the kill (its row
         // is gone), or was reserved again by another worker, so there is
@@ -1194,7 +1260,7 @@ final class HorizonMaster {
       if (_timeouts.length > 20) {
         _timeouts.removeAt(0);
       }
-      unawaited(_publishStatus());
+      unawaited(_settle(_publishStatus()));
       onEvent?.call('JobTimedOut', data);
     } on Object catch (error, stackTrace) {
       logger.error(
@@ -1240,7 +1306,7 @@ final class HorizonMaster {
       retryUntil: job.jobRetryUntil,
     );
     try {
-      if (!await decide(settings, attempt, tries: w.plan.tries)) {
+      if (!await decide(settings, attempt, tries: w.plan.tries) || _stopped) {
         return false;
       }
       final retryAfter = _retryAfter(w) ?? Duration.zero;
@@ -1303,6 +1369,9 @@ final class HorizonMaster {
         }
         return; // Read to the end: gone (finished elsewhere, or deleted).
       }
+      if (_stopped) {
+        return; // It stays queued, and is judged again after a crash.
+      }
       final exception = JobQuarantinedException(uuid, crashes);
       await failed.log(
         connection: target.name,
@@ -1310,6 +1379,13 @@ final class HorizonMaster {
         payload: found.payload,
         exception: '$exception\n${StackTrace.current}',
       );
+      if (_stopped) {
+        logger.error(
+          'Job $uuid is in failed_jobs, and stays in [$queue] too: Horizon '
+          'stopped before it was removed.',
+        );
+        return;
+      }
       await target.delete(
         QueuedJob(
           id: found.id,
@@ -1335,10 +1411,10 @@ final class HorizonMaster {
     if (crashed && !w._killedAtStop) {
       // A crashed isolate's sockets may stay open as a killed one's do.
       // (Those of one killed at the stop deadline are ended by stop.)
-      w._sessionsEnded ??= _endSessions(w);
+      w._sessionsEnded ??= _settle(_endSessions(w));
     }
     if (crashed && w.last?.jobId != null && !w._killedAtStop) {
-      unawaited(w._timedOut ? _afterTimeout(w) : _afterCrash(w));
+      unawaited(_settle(w._timedOut ? _afterTimeout(w) : _afterCrash(w)));
     }
     if (w.recycling && !_stopping) {
       _replace(w.plan, w.queues);
@@ -1444,7 +1520,12 @@ final class HorizonMaster {
   /// itself meanwhile is not counted as killed. A job within a heartbeat
   /// of `retry_after`, reserved but not reported yet, or of a worker whose
   /// exit was not heard, is left to `retry_after`.
+  ///
+  /// The job of a worker killed for its timeout, or crashed, just before or
+  /// meanwhile is marked and made available again first, for what is left
+  /// of [timeout], and two seconds at least.
   Future<void> stop({Duration timeout = const Duration(seconds: 30)}) async {
+    final watch = Stopwatch()..start();
     _stopping = true;
     for (final t in _timers) {
       t.cancel();
@@ -1475,7 +1556,8 @@ final class HorizonMaster {
     // is final, and does not name a job it finished just before the kill
     // (it reports when a job leaves). Heard within milliseconds; a second
     // at most.
-    await Future.wait([for (final w in killed) w.exited])
+    // So is that of one killed for its timeout right before the deadline.
+    await Future.wait([for (final w in all) w.exited])
         .timeout(const Duration(seconds: 1), onTimeout: () => const <void>[]);
     await Future.wait([
       for (final w in killed)
@@ -1483,6 +1565,12 @@ final class HorizonMaster {
         if (!w._saidExited) _afterStopKill(w),
     ]);
     await Future.wait([for (final w in all) ?w._sessionsEnded]);
+    if (!_stopped) {
+      // Once: the command stops a master that `horizon:terminate` stopped.
+      final left = timeout - watch.elapsed;
+      await _settled(left > _leastSettling ? left : _leastSettling);
+      _stopped = true;
+    }
     for (final w in all) {
       _disarmLimit(w);
     }
@@ -1497,6 +1585,9 @@ final class HorizonMaster {
     }
     await _publishStatus();
   }
+
+  /// The least time [stop] gives [_settled].
+  static const Duration _leastSettling = Duration(seconds: 2);
 
   /// A worker [stop] killed at its deadline: its sessions are ended, the
   /// kill is told (`WorkerKilled`, reason `shutdown`), and the job its last

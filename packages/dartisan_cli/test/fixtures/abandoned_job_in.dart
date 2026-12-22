@@ -1,0 +1,116 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:dartisan_cli/dartisan_cli.dart';
+
+/// A project's CLI whose queue holds one job that runs past its timeout,
+/// for abandoned_job_process_test.dart:
+///
+///     abandoned_job_in <folder> <job> <command> [arguments]
+///
+/// The handler of the job goes on for an hour, whatever its timeout. `hang`
+/// has one try and `again` two. `none` pushes no job.
+///
+/// Beside the built-in commands: `hang-inline` runs `hang` on the `sync`
+/// queue and returns 5; `outer` runs `queue:work --stop-when-empty` by
+/// `DartisanRunner.execute` and returns 3. The process ends as a project's
+/// `bin/dartisan.dart` leaves it.
+Future<void> main(List<String> args) async {
+  final [folder, job, ...command] = args;
+  Application create() => Application.configure(basePath: folder)
+      .withEnv({
+        'APP_ENV': 'testing',
+        'DB_DATABASE': ':memory:',
+        'CACHE_STORE': 'array',
+        'QUEUE_CONNECTION': 'memory',
+      })
+      .withLogLevel(LogLevel.critical)
+      .withJobs([
+        for (final name in const ['hang', 'again'])
+          JobDefinition(name, (_) => _Job(name)),
+      ])
+      .withProviders([_Pushes(job)])
+      .withSchedule(
+        (schedule) =>
+            schedule.command('queue:work', ['--stop-when-empty']).everyMinute(),
+      )
+      .withShutdown((_) async => stdout.writeln('closed'))
+      .create();
+  stdout.writeln('started');
+  exitCode = await DartisanRunner(
+    create,
+    commands: [_HangInline.new, _Outer.new],
+  ).execute(command);
+}
+
+/// Pushes the job once an application has booted.
+final class _Pushes extends ServiceProvider {
+  _Pushes(this.job);
+
+  final String job;
+
+  @override
+  Future<void> boot(Container container) async {
+    if (job != 'none') {
+      await Queue.dispatch(_Job(job));
+    }
+  }
+}
+
+final class _Job extends Job {
+  const _Job(this.jobName);
+
+  @override
+  final String jobName;
+
+  @override
+  int get tries => jobName == 'again' ? 2 : 1;
+
+  @override
+  Duration get timeout => const Duration(milliseconds: 200);
+
+  @override
+  Map<String, Object?> toJson() => const {};
+
+  @override
+  Future<void> handle(JobContext ctx) async {
+    stdout.writeln('handling');
+    await Future<void>.delayed(const Duration(hours: 1));
+  }
+}
+
+final class _HangInline extends DaravelCommand {
+  _HangInline(super.createApp);
+
+  @override
+  String get name => 'hang-inline';
+
+  @override
+  String get description => 'Run a job that hangs on the sync queue.';
+
+  @override
+  Future<int> run() => withApp((app) async {
+    await Queue.dispatch(const _Job('hang')).onConnection('sync');
+    stdout.writeln('gave up');
+    return 5;
+  });
+}
+
+final class _Outer extends DaravelCommand {
+  _Outer(super.createApp);
+
+  @override
+  String get name => 'outer';
+
+  @override
+  String get description => 'Run a worker from a command.';
+
+  @override
+  Future<int> run() async {
+    final code = await DartisanRunner(createApp)
+        .execute(['queue:work', '--stop-when-empty']);
+    stdout.writeln('the worker returned $code');
+    return 3;
+  }
+}

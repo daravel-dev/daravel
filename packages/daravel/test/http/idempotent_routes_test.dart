@@ -35,10 +35,6 @@ final class _Admin extends _Account {
   const _Admin(super.authIdentifier);
 }
 
-final class _Refused implements Exception {
-  const _Refused();
-}
-
 /// Allows what [allowed] says when it is asked.
 final class _ReportForm extends FormRequest {
   _ReportForm(this.allowed);
@@ -155,6 +151,9 @@ void main() {
   /// How often the handler ran.
   late int runs;
 
+  /// What reading a user of the guard `users` fails with.
+  Object? outage;
+
   /// What the handler waits for.
   Completer<void>? gate;
 
@@ -164,6 +163,7 @@ void main() {
   }) async {
     store = _BreakableStore();
     runs = 0;
+    outage = null;
     gate = null;
     app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
@@ -179,6 +179,9 @@ void main() {
           (auth) => auth
             ..viaRequest<_User>('users', (r) {
               final id = r.header('x-user');
+              if (outage case final error? when id != null) {
+                throw error;
+              }
               // A tenant named by the token, say.
               if (r.header('x-token-tenant') case final tenant?) {
                 IdempotentMiddleware.tellApart(r, 'tenant', tenant);
@@ -195,7 +198,10 @@ void main() {
             }),
         )
         .withExceptions(
-          (e) => e.render<_Refused>((_, _) async => Response.redirect('/form')),
+          (e) => e.render<ValidationException>(
+            (_, request) async =>
+                request.path == '/form' ? Response.redirect('/form') : null,
+          ),
         )
         .withRouting(apiPrefix: '', api: routes)
         .create();
@@ -361,6 +367,31 @@ void main() {
       await send('/open');
       final user = await send('/open', headers: const {'x-user': '10.0.0.1'});
       expect(await json(user), {'order': 2});
+    });
+
+    test('a user who cannot be read is not a guest: the error is the '
+        'answer', () async {
+      await send('/open');
+      final user = {'x-user': '1'};
+      for (final (error, status) in [
+        (const ServiceUnavailableHttpException(), 503),
+        (StateError('the pool is closed'), 500),
+      ]) {
+        outage = error;
+        // A key that a guest of this address used, and a new one.
+        for (final key in ['key-1', 'key-2']) {
+          final answer = await send('/open', headers: user, key: key);
+          expect(answer.status, status, reason: key);
+          expect(answer.headers.has('idempotency-replayed'), isFalse);
+        }
+      }
+      expect(runs, 1, reason: 'the guest only');
+
+      outage = null;
+      expect(await json(await send('/open', headers: user, key: 'key-2')), {
+        'order': 2,
+      });
+      expect(await json(await send('/open')), {'order': 1});
     });
 
     test('another route, method or tenant is another record', () async {
@@ -779,33 +810,6 @@ void main() {
       expect(runs, 1);
     });
 
-    test(
-      'a handler that the cancel ended gives the key back at once',
-      () async {
-        await boot(
-          (r) => r
-              .post('/orders', (request) async {
-                runs++;
-                await gate?.future;
-                await DB.select('select 1');
-                return Response.created({'order': runs});
-              })
-              .timeout(const Duration(milliseconds: 100))
-              .idempotent(store: 'database'),
-          env: const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
-        );
-        await const CreateCacheTable().up(
-          SchemaBuilder(await app.container.make<DatabaseManager>().executor()),
-        );
-        final late_ = gate = Completer();
-        expect((await send('/orders')).status, 503);
-        late_.complete();
-        await pumpEventQueue();
-        expect((await send('/orders')).status, 201);
-        expect(runs, 2);
-      },
-    );
-
     test('a lock another owner took meanwhile is not freed', () async {
       await boot(
         (r) => r.post('/orders', create).idempotent(store: 'breakable'),
@@ -907,7 +911,7 @@ void main() {
       }
     });
 
-    test('no refusal or failure: the next request runs', () async {
+    test('no refusal: the next request runs', () async {
       late int status;
       await boot((r) {
         r
@@ -916,19 +920,20 @@ void main() {
               (_) => Response.json({'run': ++runs}, status: status),
             )
             .idempotent();
-        r
-            .post('/throws', (_) => runs++ == 0 ? throw StateError('x') : 'ok')
-            .idempotent();
         // Rendered as a redirect, as a browser's validation error is with
         // sessions: a refusal all the same.
         r
             .post(
               '/form',
-              (_) => runs++ == 0 ? throw const _Refused() : 'saved',
+              (_) => runs++ == 0
+                  ? throw ValidationException(const {
+                      'item': ['Sold out.'],
+                    })
+                  : 'saved',
             )
             .idempotent();
       });
-      for (status in [400, 404, 408, 409, 422, 429, 500, 503]) {
+      for (status in [400, 404, 408, 409, 422, 429]) {
         final key = 'key-$status';
         final before = runs;
         await send('/orders', key: key);
@@ -936,9 +941,6 @@ void main() {
         expect(again.headers.has('idempotency-replayed'), isFalse);
         expect(runs, before + 2, reason: '$status');
       }
-      runs = 0;
-      expect((await send('/throws')).status, 500);
-      expect((await send('/throws')).status, 200);
       runs = 0;
       expect((await send('/form')).status, 302);
       expect(await (await send('/form')).bodyText(), 'saved');
@@ -967,6 +969,11 @@ void main() {
         final again = await send(path);
         expect(again.status, 409, reason: path);
         expect(again.headers.has('retry-after'), isFalse);
+        expect(
+          again.headers['idempotency-replayed'],
+          'true',
+          reason: 'the client learns that the key is spent',
+        );
         expect(runs, 1);
       }
     });

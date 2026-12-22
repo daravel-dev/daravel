@@ -22,6 +22,7 @@ import '../cache/maintenance_mode.dart';
 import '../cache/stores.dart';
 import '../database/database_config.dart';
 import '../concurrency/concurrency.dart';
+import '../concurrency/kept_timer.dart';
 import '../database/database_manager.dart';
 import '../database/orphaned_session_ender.dart';
 import '../database/query_executor.dart';
@@ -3111,7 +3112,14 @@ final class Application {
       }
       return code;
     }
-    if (!child) {
+    if (child) {
+      // The parent checked the `.env` of the release it was started from; a
+      // swap may have started this child from another one.
+      final siblings = probe.env.integer('DARAVEL_PROCESS_COUNT', 1);
+      if (siblings > 1) {
+        probe._ensureProcessesShareState(siblings);
+      }
+    } else {
       // A child of APP_PROCESSES leaves it to its parent, which checked.
       probe
         .._ensureClusterSharesState()

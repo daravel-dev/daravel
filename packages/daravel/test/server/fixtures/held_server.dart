@@ -111,6 +111,7 @@ Future<void> main(List<String> arguments) async {
     if (supervised) {
       app = app.withSupervisorHook((_, _) {
         Timer.periodic(const Duration(seconds: 1), (_) {});
+        print('timer left in the main isolate');
         return null;
       });
     }

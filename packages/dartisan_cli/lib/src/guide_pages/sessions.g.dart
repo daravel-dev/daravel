@@ -178,7 +178,10 @@ session holds is not known, and it is not taken for an empty one. A request
 that reads or changes its session (`Auth.check()`, the `auth` middleware, a
 CSRF token in a form, every `POST` behind `csrf`) gets
 `503 Service Unavailable`. A page of the `web` group that never touches it
-is served, and a warning is logged. Neither writes to the store or sets a
+is served, and a warning is logged. The middleware of the route count too:
+`throttle` asks who the user is, to count for the user and not the address,
+so with `AUTH_GUARD=web` a page behind it is a `503`, for a
+guest as well. Neither writes to the store or sets a
 cookie, so everyone is still logged in once the store is back.
 `request.session.isUnavailable` lets a page do without:
 

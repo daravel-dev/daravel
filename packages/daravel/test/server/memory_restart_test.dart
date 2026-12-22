@@ -139,6 +139,7 @@ void main() {
       List<int> held, {
       Duration minUptime = Duration.zero,
       Future<void> Function(_FakeChild child)? beforeListening,
+      String executable = 'unused',
     }) async {
       memory = FakeMemory(minUptime: minUptime)
         ..held = {}
@@ -146,7 +147,7 @@ void main() {
       log = MemoryHandler();
       started = [];
       supervisor = ProcessSupervisor(
-        executable: 'unused',
+        executable: executable,
         arguments: const [],
         options: ServeOptions(
           host: '127.0.0.1',
@@ -156,21 +157,22 @@ void main() {
         processes: held.length,
         logger: Logger(handlers: [log]),
         handleSignals: false,
-        startProcess: (executable, arguments, {environment}) async {
-          final index = int.parse(environment!['DARAVEL_PROCESS_INDEX']!);
-          final child = _FakeChild(
-            1000 + started.length,
-            index,
-            int.parse(environment['DARAVEL_PROCESS_GENERATION']!),
-          );
-          started.add(child);
-          memory.held![child.pid] = held[index];
-          unawaited(() async {
-            await beforeListening?.call(child);
-            await child.listen(int.parse(environment['APP_PORT']!));
-          }());
-          return child;
-        },
+        startProcess:
+            (executable, arguments, {workingDirectory, environment}) async {
+              final index = int.parse(environment!['DARAVEL_PROCESS_INDEX']!);
+              final child = _FakeChild(
+                1000 + started.length,
+                index,
+                int.parse(environment['DARAVEL_PROCESS_GENERATION']!),
+              );
+              started.add(child);
+              memory.held![child.pid] = held[index];
+              unawaited(() async {
+                await beforeListening?.call(child);
+                await child.listen(int.parse(environment['APP_PORT']!));
+              }());
+              return child;
+            },
       );
       await supervisor.start();
       addTearDown(supervisor.stop);
@@ -245,6 +247,22 @@ void main() {
       await until('the drain', () => child.signals.isNotEmpty);
       return child;
     }
+
+    test('takes none away when its program is gone', () async {
+      final program = File('${directory.absolute.path}/server')..createSync();
+      await start([30, 50], executable: program.path);
+      program.deleteSync();
+      memory.percent = 95;
+      await until(
+        'the refusal',
+        () => log.records.any((r) => r.message.contains('no restart')),
+      );
+      expect(
+        log.records.map((r) => r.message),
+        contains(contains('its program ${program.path} is gone')),
+      );
+      expect(started.expand((child) => child.signals), isEmpty);
+    });
 
     test('a stop while one drains waits for it and starts none', () async {
       final child = await draining();

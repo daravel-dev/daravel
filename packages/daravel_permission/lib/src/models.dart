@@ -114,13 +114,13 @@ final class Role extends Model {
     _Owner? owner,
     bool locked = false,
   }) async {
+    // Not on PostgreSQL: it reads what is committed anyway, and a lock
+    // there wants a right to update the table.
+    final lock =
+        locked && (await DB.manager.executor()).dialect != SqlDialect.postgres;
     ModelQuery<Role> named() {
       final named = query().where('name', name).where('guard_name', guard);
-      // Not on PostgreSQL: it reads what is committed anyway, and a lock
-      // there wants a right to update the table.
-      return locked && DB.manager.dialectOf() != SqlDialect.postgres
-          ? named.sharedLock()
-          : named;
+      return lock ? named.sharedLock() : named;
     }
 
     final registrar = _registrar();
@@ -146,7 +146,7 @@ final class Role extends Model {
     if (!DB.manager.inTransaction) {
       return false;
     }
-    switch (DB.manager.dialectOf()) {
+    switch ((await DB.manager.executor()).dialect) {
       case SqlDialect.mysql || SqlDialect.mariadb:
         final rows = await DB.select(
           "SHOW VARIABLES LIKE 'innodb_snapshot_isolation'",

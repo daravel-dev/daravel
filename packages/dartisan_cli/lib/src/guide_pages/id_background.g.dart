@@ -27,7 +27,17 @@ dan `lock` (atomic lock, gagal tertutup) mengikuti Laravel.
 Lock pada store `file` berlaku antar-proses yang berbagi direktorinya
 (berkas lock) dan antar-isolate di setiap proses (coordinator), diambil dan
 dilepas di keduanya sekaligus; biayanya beberapa milidetik per acquire dan
-release (sekitar 2,5 ms di Linux, 5,5 ms di Windows). `increment` pada store
+release (sekitar 2,5 ms di Linux, 5,5 ms di Windows).
+`add`, `increment`, `decrement`, dan `touch` pada store `file` berjalan
+sebagai satu langkah bagi semua pemanggil di mesin itu: isolate sebuah
+server, proses-prosesnya, queue worker, dan perintah `dartisan`. Pemanggil
+key yang sama bergiliran, key lain tidak ikut menunggu, dan pemanggil yang
+mati tidak meninggalkan lock. Satu giliran makan waktu kurang dari satu
+milidetik, dan penyerahannya ke isolate atau proses lain satu atau dua
+milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
+`process` atau Redis. `put`, `replace`, dan `forget` tidak menunggu giliran:
+`increment` atau `touch` pada saat yang sama bisa menimpanya dengan nilai
+yang sudah dibacanya. `increment` pada store
 `database` hanya menghitung bilangan bulat (digit, atau bilangan bulat yang
 tersimpan sebagai angka) dan selebihnya tidak menyentuh nilai lalu melempar
 galat, sedangkan Laravel menjawab `false`; store `memory` dan `file`
@@ -121,10 +131,12 @@ menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya
 (awalnya setiap 10 ms, hingga setiap 100 ms) sampai nilai itu tersimpan
 atau batas waktu lock habis, yang melempar `LockTimeoutException`.
-`Cache.flexible` menghitung nilai yang hilang dengan cara yang sama, kecuali
-bahwa pemanggil di dalam `DB.transaction` menghitungnya sendiri: pemanggil yang
-akan ditunggunya bisa saja membutuhkan koneksi yang dipegang transaksi itu. Di
-Laravel, callback-nya dijalankan oleh setiap pemanggil yang mengalami miss.
+`Cache.flexible` menghitung nilai yang hilang dengan cara yang sama. Pada
+keduanya, pemanggil di dalam `DB.transaction` menghitungnya sendiri, tanpa
+lock: pemanggil yang akan ditunggunya bisa saja membutuhkan koneksi yang
+dipegang transaksi itu. Ambil nilai yang mahal sebelum transaksi dimulai, di
+sana miss yang bersamaan berbagi perhitungan. Di Laravel, callback `flexible`
+dijalankan oleh setiap pemanggil yang mengalami miss.
 Batas waktu lock adalah 10 detik
 (`Cache.store().remember(..., lockTimeout: 30.seconds)`, begitu juga
 `flexible`): sesuaikan dengan waktu yang dibutuhkan callback. Selama callback
@@ -345,8 +357,11 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   ditutup. `token.remaining` adalah sisa waktunya, untuk klien yang punya
   timeout sendiri. `WithoutOverlapping` menahan lock-nya sampai
   `expiresAfter`. Worker yang job-nya timeout lalu di-release berhenti dengan
-  exit code 1 (`queue:work` mengakhiri prosesnya), sehingga process manager
-  menjalankan worker baru.
+  exit code 1, sehingga process manager menjalankan worker baru. Worker yang
+  berakhir karena alasan lain (`--max-time`, sinyal stop) juga tidak menunggu
+  handler seperti itu: setelah aplikasinya ditutup, prosesnya berakhir,
+  beserta apa pun yang masih dikerjakan handler itu. Hal yang sama berlaku
+  untuk setiap command yang job-nya melewati timeout.
 - Handler yang mengerjakan kerja sinkron panjang (membuat PDF, meng-encode
   JSON besar) memblok isolate-nya: timeout-nya sendiri tidak bisa terpicu
   sampai handler selesai. Di `daravel_horizon`, master menilai worker yang
@@ -496,9 +511,10 @@ berhenti:
 - Unique job yang selesai mengembalikan lock-nya bersama barisnya bila queue dan
   lock ada di satu database, dan sebelum job-nya dihapus bila tidak, seperti di
   Laravel. Worker yang dibunuh di antaranya meninggalkan job yang berjalan lagi,
-  bukan id yang terus dilewati. Bila lock store sedang tidak terjangkau, job-nya
-  tetap dihapus: worker mencatat satu peringatan berisi job dan key-nya, lalu
-  mencoba melepasnya lagi selama satu jam, selama worker itu hidup. Dispatch
+  bukan id yang terus dilewati. Bila lock store sedang tidak terjangkau, atau
+  tidak menjawab dalam lima detik, job-nya tetap dihapus: worker mencatat satu
+  peringatan berisi job dan key-nya, lalu mencoba melepasnya lagi selama satu
+  jam, selama worker itu masih mengambil job. Dispatch
   yang dilewati karena lock-nya dipegang dicatat di level `notice`, sekali per id
   dan per jam di setiap isolate, dan selebihnya di level `debug`.
 - `serve` menolak `QUEUE_UNIQUE_LOCK_STORE=memory` dengan beberapa isolate

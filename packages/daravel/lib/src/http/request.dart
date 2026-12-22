@@ -774,6 +774,11 @@ final class Request {
         : UnmodifiableMapView(params);
   }
 
+  /// Whether the route's handler was called, which may have written something
+  /// by now. Not yet while the middleware or the declared validation runs.
+  @internal
+  bool handlerBegan = false;
+
   /// First value of header [name].
   String? header(String name) => headers.first(name);
 
