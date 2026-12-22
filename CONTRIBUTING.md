@@ -33,6 +33,7 @@ dart format --output=none --set-exit-if-changed .
 dart analyze --fatal-infos
 dart run tool/docs/generate.dart --check
 (cd packages/daravel && dart test)        # includes conformance, security, parity, architecture
+(cd packages/daravel_redis && dart test --tags storm)   # answers in an outage, with what it measured
 (cd packages/daravel_lints && dart test)
 (cd packages/daravel_test && dart test)
 (cd packages/dartisan_cli && dart test)

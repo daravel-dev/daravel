@@ -289,6 +289,28 @@ final class HttpClientFactory {
     _preventStray = false;
   }
 
+  final List<({String pattern, Uri to, Object id})> _diversions = [];
+
+  /// Sends the requests whose URL matches [pattern] (as in [fake]) to the
+  /// server at [to] instead, over the network and before any fake: for
+  /// tests of an upstream that hangs or misbehaves (`Storm` of
+  /// `daravel_test`). Errors name the URL asked for. The returned function
+  /// ends it.
+  void Function() divert(String pattern, Uri to) {
+    final diversion = (pattern: pattern, to: to, id: Object());
+    _diversions.add(diversion);
+    return () => _diversions.remove(diversion);
+  }
+
+  Uri? _diverted(Uri url) {
+    for (final (:pattern, :to, id: _) in _diversions) {
+      if (HttpFake._matches(pattern, '$url')) {
+        return url.replace(scheme: to.scheme, host: to.host, port: to.port);
+      }
+    }
+    return null;
+  }
+
   /// The largest response body read by default (32 MiB); larger ones throw
   /// [ResponseTooLargeException]. `PendingRequest.maxResponseSize` changes
   /// it per request.
@@ -315,7 +337,8 @@ final class HttpClientFactory {
   ]) async {
     final fake = _fake;
     final multipart = request._multipart;
-    if (fake != null) {
+    final diverted = _diversions.isEmpty ? null : _diverted(request.url);
+    if (fake != null && diverted == null) {
       // The fake records every part read, so tests can assert on them.
       final recorded = multipart == null
           ? request
@@ -346,7 +369,7 @@ final class HttpClientFactory {
 
     io.HttpClientRequest? outgoing;
     try {
-      final opening = client.openUrl(request.method, request.url);
+      final opening = client.openUrl(request.method, diverted ?? request.url);
       try {
         outgoing = await opening.timeout(left());
       } on TimeoutException {
