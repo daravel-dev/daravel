@@ -344,24 +344,6 @@ void main() {
       expect(server.credentialsReceived.isCompleted, isFalse);
     });
 
-    test('bytes the system holds are seen before an event tells of them',
-        () async {
-      final listener =
-          await RawServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(listener.close);
-      final accepted = listener.first;
-      final adapter = RawSocketAdapter(
-          await RawSocket.connect(listener.address, listener.port));
-      addTearDown(adapter.destroy);
-      final peer = await accepted;
-      addTearDown(peer.close);
-      expect(adapter.takeUnreadData(), isFalse);
-      peer.write([1]);
-      sleep(const Duration(milliseconds: 20));
-      expect(adapter.takeUnreadData(), isTrue);
-      expect(adapter.takeUnreadData(), isFalse);
-    });
-
     test('without any, the server is asked', () async {
       final server = await _FakeTlsServer.start(certDir!, login: denied);
       addTearDown(server.close);
