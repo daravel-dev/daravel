@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import '../../foundation/clock.dart';
 
 import 'package:collection/collection.dart';
+import 'package:meta/meta.dart';
 
 import '../../foundation/container.dart';
 import '../../http/http_exceptions.dart';
@@ -1874,7 +1875,33 @@ abstract base class Model implements JsonSerializable, Responsable {
   }
 
   /// Fires [event] (used by queries for `retrieved`).
-  Future<bool> fireEvent(ModelEvent event) => _fire(event);
+  Future<bool> fireEvent(ModelEvent event) {
+    final allowed = _allowed;
+    if (allowed != null &&
+        (modelDefinition.observers.isEmpty || !_eventsEnabled)) {
+      return allowed;
+    }
+    return _fire(event);
+  }
+
+  /// What [fireEvent] returns when nobody observes, while [fireRetrieved]
+  /// calls it: set and cleared within that one synchronous call.
+  static Future<bool>? _allowed;
+
+  /// Fires `retrieved` on [model], one of many a query read. Returns null
+  /// when there is nothing to wait for, without making a future (#750).
+  /// [allowed] is a future of `true` that the query made in its own zone,
+  /// for an overridden [fireEvent] that waits for `super.fireEvent`.
+  @internal
+  static Future<bool>? fireRetrieved(Model model, Future<bool> allowed) {
+    _allowed = allowed;
+    try {
+      final fired = model.fireEvent(ModelEvent.retrieved);
+      return identical(fired, allowed) ? null : fired;
+    } finally {
+      _allowed = null;
+    }
+  }
 
   /// Runs [body] with model events disabled.
   Future<R> withoutEvents<R>(Future<R> Function() body) async {
@@ -1927,7 +1954,6 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// [Cast.dateTimeFormat] attribute is written in its format, in UTC.
   @override
   Map<String, Object?> toJson() {
-    final result = <String, Object?>{};
     // What `makeVisible` named joins the `visible` list of a model that has
     // one. Without such a list every attribute is visible, and the names
     // must not become a list of their own (`HidesAttributes::makeVisible`).
@@ -1944,9 +1970,20 @@ abstract base class Model implements JsonSerializable, Responsable {
     bool show(String key) =>
         (visible.isEmpty || visible.contains(key)) && !hidden.contains(key);
 
-    for (final MapEntry(:key, value: raw) in _attributes.entries) {
-      if (show(key)) {
-        result[key] = _serializeAttribute(key, raw);
+    // When every attribute shows, a copy of them in one block, in which only
+    // the values JSON writes differently are written over (#750). A shared
+    // map does not change while an accessor or a cast runs.
+    final attributes = _attributes;
+    final copied = _attributesShared && visible.isEmpty && hidden.isEmpty;
+    final result = copied
+        ? Map<String, Object?>.of(attributes)
+        : <String, Object?>{};
+    for (final MapEntry(:key, value: raw) in attributes.entries) {
+      if (copied || show(key)) {
+        final value = _serializeAttribute(key, raw);
+        if (!copied || !identical(value, raw)) {
+          result[key] = value;
+        }
       }
     }
     if (modelDefinition.appends.isNotEmpty || _appendsExtra.isNotEmpty) {

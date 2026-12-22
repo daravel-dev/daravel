@@ -2017,7 +2017,15 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     final columns = result.cols.toList(growable: false);
     final names = [for (final column in columns) column.name];
     final readers = [for (final column in columns) _reader(column)];
-    return [for (final row in result.rows) _row(row, names, readers)];
+    Map<String, Object?>? first;
+    return [
+      for (final row in result.rows)
+        // A row after the first starts as a copy of it, in one block: every
+        // value is then written over, and no hash table grows (#750).
+        first == null
+            ? first = _row(row, names, readers, <String, Object?>{})
+            : _row(row, names, readers, Map<String, Object?>.of(first)),
+    ];
   }
 
   /// A row as Laravel reads it: numbers as numbers, TINYINT(1) as 0/1 (not
@@ -2032,8 +2040,8 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     my.ResultSetRow row,
     List<String> names,
     List<_Reader?> readers,
+    Map<String, Object?> values,
   ) {
-    final values = <String, Object?>{};
     for (var i = 0; i < names.length; i++) {
       final Object? value = row.colAt(i);
       final reader = readers[i];
