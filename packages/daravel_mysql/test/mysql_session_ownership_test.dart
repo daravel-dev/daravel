@@ -479,21 +479,14 @@ void main() {
       await driver.select('SELECT 1');
       final own = (driver as SessionTerminatingDriver).sessionIds().single;
       expect(_parts(own).user, name);
-      // Asked of the server, not read off the id: a tag lost by a mistake
-      // must fail here, not skip.
-      final Object? shown;
-      try {
-        shown = (await driver.select(
-          'SELECT COUNT(*) AS n FROM '
-          'performance_schema.session_account_connect_attrs '
-          'WHERE PROCESSLIST_ID = CONNECTION_ID()',
-        )).single['n'];
-      } on QueryException {
-        markTestSkipped('the account may not read connection attributes');
-        return;
-      }
-      if ('$shown' == '0') {
-        markTestSkipped('the server does not show connection attributes');
+      // Asked of the server's settings, not read off the id or its
+      // attributes: a tag lost by a mistake must fail here, not skip.
+      final settings = (await driver.select(
+        "SHOW VARIABLES WHERE Variable_name IN ('performance_schema', "
+        "'performance_schema_session_connect_attrs_size')",
+      )).map((row) => row.values.last);
+      if (settings.contains('OFF') || settings.contains('0')) {
+        markTestSkipped('the server does not keep connection attributes');
         return;
       }
       expect(_parts(own).tag, isNot('-'));

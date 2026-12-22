@@ -1929,7 +1929,7 @@ sendiri, dan di SQLite; `query.poolWaitMeasured` bernilai true hanya bila
 driver ber-pool mengukurnya.
 
 ## Transaksi yang tertinggal terbuka
-<!-- sha256:8f94e586f6a0 -->
+<!-- sha256:871017989045 -->
 
 Koneksi yang pemiliknya berhenti di tengah transaksi tetap terbuka di server,
 menganggur di dalam transaksi itu, dan tetap memegang lock barisnya: server
@@ -1968,9 +1968,9 @@ server memberikan nomor yang sama lagi setelah sesinya selesai:
   itu tetapi kini membawa nama lain sedang melayani klien lain, seperti di
   belakang pooler semacam PgBouncer: tidak ada sesi koneksi itu yang
   diakhiri, saat itu maupun sesudahnya, dan supervisor mencatat satu
-  peringatan tentangnya. Statement itu juga membaca nama yang kini dibawa
-  backend, sehingga tidak ada statement kedua yang bisa menahan peringatan
-  itu.
+  peringatan tentangnya. Statement itu sendiri yang memberi tahu bahwa
+  namanya berubah, sehingga tidak ada statement kedua yang bisa menahan
+  peringatan itu.
 - MySQL dan MariaDB: sebuah id memuat id koneksi, identitas server
   (`@@server_uuid`, di MariaDB `@@server_uid`), tag koneksi, dan user seperti yang ditampilkan process list (user bernama
   `service@tenant` dibandingkan utuh). Setiap koneksi mengirim tag-nya

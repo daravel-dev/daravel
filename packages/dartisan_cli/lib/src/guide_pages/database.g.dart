@@ -1839,9 +1839,8 @@ server gives a number again once its session is gone:
   backend only when all three still match. A backend that started then but
   carries another name now serves another client, as behind a pooler such
   as PgBouncer: nothing of that connection is ended, then or later, and the
-  supervisor logs one warning saying so. That statement also reads the name
-  the backend carries now, so no second statement can hold the warning
-  back.
+  supervisor logs one warning saying so. That statement itself tells that
+  the name changed, so no second statement can hold the warning back.
 - MySQL and MariaDB: an id holds the connection id, the server's identity
   (`@@server_uuid`, MariaDB's `@@server_uid`), the connection's tag and
   the user as the process list shows it (a user named
