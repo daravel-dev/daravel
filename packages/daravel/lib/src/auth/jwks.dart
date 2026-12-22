@@ -720,11 +720,16 @@ final class JwksVerifier {
       return; // flushed: this is not about the keys in use
     }
     final message = 'The JSON Web Key Set of ${uri.origin} $what';
-    final logger = Container.currentOrNull?.tryMake<Logger>();
-    if (logger == null) {
-      stderr.writeln(message);
-    } else {
-      logger.warning(message);
+    try {
+      final logger = Container.currentOrNull?.tryMake<Logger>();
+      if (logger == null) {
+        stderr.writeln(message);
+      } else {
+        logger.warning(message);
+      }
+    } on Object catch (error) {
+      // Nobody waits for the error of the fetch: the warning would be lost.
+      stderr.writeln('$message (The logger failed too: ${error.runtimeType}.)');
     }
   }
 

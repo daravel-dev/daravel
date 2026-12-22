@@ -152,6 +152,33 @@ void main() {
       ),
     );
   });
+
+  test('a logger that cannot be built does not hide the failure', () async {
+    final container = Container()
+      ..singleton<Logger>((_) => throw StateError('hunter2: no log channel'));
+    final lines = _Lines();
+    IOOverrides.global = lines;
+    addTearDown(() => IOOverrides.global = null);
+    answer = down;
+    final v = verifier();
+    await expectLater(container.runBound(() => v.verify(lasting)), unavailable);
+    expect(
+      lines.written.single,
+      allOf(
+        contains('https://issuer.example could not be loaded: it answered 503'),
+        endsWith('(The logger failed too: StateError.)'),
+      ),
+    );
+    // Nor does it end the retries.
+    answer = null;
+    elapsed += const Duration(seconds: 5);
+    await container
+        .runBound(() => v.verify(lasting))
+        .then<void>((_) {}, onError: (_) {});
+    await pumpEventQueue();
+    final claims = await container.runBound(() => v.verify(lasting));
+    expect(claims.subject, 'user-1');
+  });
 }
 
 /// Standard error, line by line.
