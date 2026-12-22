@@ -292,7 +292,9 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
     final values = await _values(id, payload, request);
     final row = {'id': id, ...values};
     try {
-      if (App.make<DatabaseManager>().dialectOf(connection).isMySqlFamily) {
+      // Of the connection itself: its driver may have a name of its own.
+      final db = App.make<DatabaseManager>();
+      if ((await db.executor(connection)).dialect.isMySqlFamily) {
         await _query.insert(row);
       } else {
         await _query.upsert(row, ['id']);
