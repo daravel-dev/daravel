@@ -705,9 +705,14 @@ List<File> _dartFiles(String path) {
   final files = <File>[];
   final directories = [Directory(path)];
   while (directories.isNotEmpty) {
+    final directory = directories.removeLast();
     final List<FileSystemEntity> entries;
     try {
-      entries = directories.removeLast().listSync(followLinks: false);
+      // CI often sets PUB_CACHE to a directory of the project.
+      if (Directory(p.join(directory.path, 'hosted', 'pub.dev')).existsSync()) {
+        continue;
+      }
+      entries = directory.listSync(followLinks: false);
     } on FileSystemException {
       continue;
     }
@@ -716,9 +721,7 @@ List<File> _dartFiles(String path) {
         final name = p.basename(entry.path);
         if (!name.startsWith('.') &&
             name != 'build' &&
-            name != 'node_modules' &&
-            // CI often sets PUB_CACHE to a directory of the project.
-            !Directory(p.join(entry.path, 'hosted', 'pub.dev')).existsSync()) {
+            name != 'node_modules') {
           directories.add(entry);
         }
       } else if (entry is File &&
