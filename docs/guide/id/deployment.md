@@ -1120,7 +1120,7 @@ proxy, 30 sampai 40 pasangan yang diselang-seling, di mesin yang juga
 mengerjakan hal lain. Latensi dan platform lain tidak diukur.
 
 ### Perbedaan dengan dart:io
-<!-- sha256:e71bf1ac0d13 -->
+<!-- sha256:7ba908947890 -->
 
 Aplikasi yang sama memberi respons yang sama di kedua engine; berikut
 perbedaannya di jaringan, sebagaimana ditemukan oleh test di
@@ -1166,8 +1166,8 @@ perbedaannya di jaringan, sebagaimana ditemukan oleh test di
     (`?q=%FF`), dan `Content-Type` yang tidak bisa di-parse pada request
     ber-body: `400 Bad Request` berupa teks biasa. `400` ini membiarkan
     koneksi tetap terbuka, dan request berikutnya di koneksi itu dijawab,
-    kecuali jika lebih dari 4 MiB body masih akan datang: koneksinya lalu
-    ditutup.
+    kecuali jika lebih dari 4 MiB body, atau bagian mana pun dari body
+    chunked, masih akan datang: koneksinya lalu ditutup.
 - **`Expect`.** `Expect: 100-continue` dijawab `100 Continue` oleh
   relic_native sebelum route berjalan, jadi juga ketika route lalu
   menolak body-nya (sebuah `404`, sebuah `413` untuk panjang yang
@@ -1192,9 +1192,15 @@ perbedaannya di jaringan, sebagaimana ditemukan oleh test di
   itu lengkap. `HTTP_MAX_BODY` menolaknya dengan `413` seperti di
   `dart:io`. Body yang dideklarasikan melebihi `HTTP_MAX_BODY` ditolak
   dengan `413` ketika route membacanya, sebelum satu byte pun dibaca, dan
-  koneksinya ditutup. Body yang tidak dibaca route diperlakukan seperti di
-  `dart:io`: jawabannya langsung dikirim, kiriman klien yang masih datang
-  dibaca dan dibuang paling lama satu detik, lalu koneksinya ditutup.
+  koneksinya ditutup. Body yang tidak dibaca route tidak menahan
+  jawabannya, seperti di `dart:io`: setelah jawaban itu ditulis, kiriman
+  klien yang masih datang dibaca dan dibuang paling lama satu detik, lalu
+  koneksinya ditutup. Ada dua batasan di engine ini. Selama menulis jawaban,
+  relic_native tidak membaca body lagi: klien yang tidak membaca apa pun
+  sebelum selesai mengirim semuanya tidak mendapat jawaban yang lebih besar
+  dari buffer socket, dan diputus setelah 30 detik. Lalu, drain yang
+  berakhir dalam satu detik tadi langsung menutup koneksinya, sehingga
+  klien yang masih mengirim bisa mendapat reset alih-alih jawabannya.
 - **Body chunked yang tidak bisa di-decode** (dengan
   `HTTP_RELIC_CHUNKED_BODIES` menyala) menggagalkan pembacaan oleh route
   seperti di `dart:io`: sebuah `400` (`Malformed request body.`), dan
@@ -1212,7 +1218,9 @@ perbedaannya di jaringan, sebagaimana ditemukan oleh test di
   respons yang berisi karakter kontrol (termasuk DEL, yang dikirim
   `dart:io`), atau body yang lebih panjang atau lebih pendek dari
   `Content-Length`-nya, adalah penulisan yang gagal: dicatat di log,
-  dihitung, dan koneksinya diputus. Body respons yang ada di memori (teks,
+  dihitung, dan koneksinya diputus (jika request-nya punya body yang
+  dialirkan dan tidak dibaca route, relic justru menjawab dengan `500`
+  miliknya, berupa teks biasa). Body respons yang ada di memori (teks,
   JSON) diserahkan utuh ke relic_native, sehingga klien yang me-reset
   koneksi sebelum membacanya tidak dihitung sebagai penulisan yang gagal;
   `dart:io` menghitungnya.

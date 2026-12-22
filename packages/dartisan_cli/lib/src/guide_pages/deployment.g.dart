@@ -1082,7 +1082,8 @@ and probes of both engines found them:
     (`?q=%FF`), and a `Content-Type` that does not parse on a request with
     a body: `400 Bad Request` in plain text. This `400` keeps the
     connection open, and the next request on it is answered, unless more
-    than 4 MiB of a body is still to come: then the connection closes.
+    than 4 MiB of a body, or any of a chunked one, is still to come: then
+    the connection closes.
 - **`Expect`.** `Expect: 100-continue` is answered `100 Continue` by
   relic_native before the route runs, so also when the route then refuses
   the body (a `404`, a `413` for a length declared over `HTTP_MAX_BODY`):
@@ -1104,10 +1105,15 @@ and probes of both engines found them:
   sees nothing of the first 64 KiB before they are complete.
   `HTTP_MAX_BODY` refuses it with `413` as on `dart:io`. A body declared
   over `HTTP_MAX_BODY` is refused with `413` when the route reads it,
-  before a byte of it is read, and the connection closes. A body left
-  unread is treated as on `dart:io`: the answer goes at once, what the
-  client still sends is read and thrown away for up to a second, and the
-  connection closes.
+  before a byte of it is read, and the connection closes.A body left
+  unread does not hold the answer up, as on `dart:io`: once the answer is
+  written, what the client still sends is read and thrown away for up to a
+  second, and the connection closes. Two limits on this engine. While it writes the
+  answer, relic_native reads no more of the body: a client that reads
+  nothing before it has sent everything does not get an answer larger than
+  the socket buffers, and is cut off after 30 seconds. And a drain that
+  ends within that second closes the connection at once, so a client still
+  sending can get a reset instead of the answer.
 - **A chunked body that does not decode** (with
   `HTTP_RELIC_CHUNKED_BODIES` on) fails the route's read as on `dart:io`:
   a `400` (`Malformed request body.`), and the connection closes. That
@@ -1124,7 +1130,8 @@ and probes of both engines found them:
   response has it, as on `dart:io`. A response field value with a control
   character (DEL included, which `dart:io` sends), or a body longer or
   shorter than its `Content-Length`, is a failed write: logged, counted,
-  and the connection is dropped. A response body held in memory (text,
+  and the connection is dropped (relic answers its own plain `500` instead
+  when the request has a streamed body the route left unread). A response body held in memory (text,
   JSON) is handed to relic_native whole, so a client that resets the
   connection before reading it is not a failed write; `dart:io` counts it
   as one.

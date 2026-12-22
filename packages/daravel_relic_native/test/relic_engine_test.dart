@@ -67,6 +67,21 @@ void main() {
                   return Response.text('${(await request.bytes()).length}');
                 });
                 router.post('/ignore', (request) => Response.text('ignored'));
+                router.post(
+                  '/ignore-large',
+                  (request) => Response.text('x' * (32 << 20)),
+                );
+                router.post(
+                  '/ignore-ticks',
+                  (request) => Response(
+                    body: StreamBody(
+                      Stream.periodic(
+                        const Duration(milliseconds: 250),
+                        (i) => utf8.encode('tick $i\n'),
+                      ).take(12),
+                    ),
+                  ),
+                );
                 router.post('/redirect', (request) => Response.redirect('/x'));
                 router.post('/accepted', (request) => Response(status: 202));
                 router.post(
@@ -74,6 +89,10 @@ void main() {
                   (request) => Response(body: StreamBody(request.bodyStream())),
                 );
                 router.get(
+                  '/del',
+                  (request) => Response.text('x').withHeader('x-a', 'a\x7fb'),
+                );
+                router.post(
                   '/del',
                   (request) => Response.text('x').withHeader('x-a', 'a\x7fb'),
                 );
@@ -734,6 +753,74 @@ void main() {
         );
       });
     }
+
+    for (final engine in ['io', 'relic']) {
+      test('$engine: a client that sends its whole body before it reads, and '
+          'a large answer that leaves the body unread: relic_native reads no '
+          'more of the body while it writes the answer', () async {
+        final (server, _) = await serve(engine);
+        final socket = await Socket.connect('127.0.0.1', server.port!);
+        addTearDown(socket.destroy);
+        const size = 32 << 20;
+        socket.write(
+          'POST /ignore-large HTTP/1.1\r\nHost: x\r\n'
+          'Content-Length: $size\r\n\r\n',
+        );
+        socket.add(Uint8List(size));
+        // Nothing is read before the last byte is sent.
+        final sent = socket.flush().then((_) => true);
+        if (engine == 'relic') {
+          // It waits for the client to read, for 30 seconds at most.
+          expect(
+            await sent.timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => false,
+            ),
+            isFalse,
+          );
+          sent.ignore();
+          return;
+        }
+        await sent.timeout(const Duration(seconds: 10));
+        final received = await socket
+            .fold(0, (length, chunk) => length + chunk.length)
+            .timeout(const Duration(seconds: 10));
+        expect(received, greaterThan(size));
+      });
+
+      test('$engine: a body that stalls, unread, does not cut the answer '
+          'being streamed', () async {
+        final (server, _) = await serve(
+          engine,
+          options: ServeOptions(
+            host: '127.0.0.1',
+            port: 0,
+            handleSignals: false,
+            engine: engine,
+            requestTimeout: const Duration(seconds: 1),
+          ),
+        );
+        final reply = await _send(
+          server.port!,
+          'POST /ignore-ticks HTTP/1.1\r\nHost: x\r\n'
+          'Content-Length: ${2 << 20}\r\n\r\nabc',
+        );
+        expect(reply.body, contains('tick 11'));
+      });
+    }
+
+    test('a header that cannot be written, on a request whose streamed body '
+        "is unread: relic's plain 500", () async {
+      final (native, _) = await serve('relic');
+      const size = 2 << 20;
+      final reply = await _send(
+        native.port!,
+        'POST /del HTTP/1.1\r\nHost: x\r\nContent-Length: $size\r\n\r\n'
+        '${'a' * size}',
+      );
+      expect(reply.code, 500);
+      expect(native.writeFailures, 1);
+    });
 
     test('a response that streams the request body back ends, without a '
         'reset', () async {

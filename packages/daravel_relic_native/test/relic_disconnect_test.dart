@@ -159,7 +159,8 @@ void main() {
   });
 }
 
-/// The file descriptors this process has open; 0 where `/proc` is not.
+/// The file descriptors this process has open; 0 where `/proc` is not, so
+/// that check holds on Linux only.
 int _openFiles() {
   final directory = Directory('/proc/self/fd');
   return directory.existsSync() ? directory.listSync().length : 0;
