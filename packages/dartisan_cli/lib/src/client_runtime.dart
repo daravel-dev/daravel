@@ -48,9 +48,9 @@ class ApiException implements Exception {
 
   /// Whether the server repeated the answer of an earlier try with the same
   /// `Idempotency-Key`. That request began and failed, so it may have been
-  /// done in part, or (a 409) it was done and its answer is not kept. This
-  /// key gets no other answer: to try once more is a new request with a new
-  /// key.
+  /// done in part, or (a 409) its answer is not there any more; it was most
+  /// likely done. This key gets no other answer: look whether it was done,
+  /// and only then try once more, with a new key.
   final bool replayed;
 
   @override

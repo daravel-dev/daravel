@@ -642,7 +642,8 @@ apa jawabannya. Server tidak bisa tahu apakah pesanannya jadi dibuat, jadi
 pengulangan mendapat `409` yang final dan tidak dijalankan. Client harus
 memastikannya dulu sebelum mengirim pesanan itu lagi dengan key baru: cari
 pesanannya, atau tanyakan ke orang. Key itu bebas lagi setelah `ttl:`-nya
-habis. Untuk setiap pengulangan seperti itu log mencatat sebuah error berisi
+habis (key Redis yang ditulis program lain tanpa batas waktu tetap ada sampai
+Anda menghapusnya). Untuk setiap pengulangan seperti itu log mencatat sebuah error berisi
 route, store, dan nama entrinya, tanpa key dan jawabannya. Bila Anda tahu
 request pertama tidak melakukan apa pun, hapus entri itu, dan key yang sama
 akan dijalankan:

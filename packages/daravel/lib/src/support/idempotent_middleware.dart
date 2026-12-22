@@ -162,10 +162,8 @@ final class IdempotentMiddleware implements Middleware {
     final logger = container.tryMake<Logger>();
     // Past the copy each isolate may keep of the `process` store: a record
     // another isolate wrote must be seen at once.
-    final cache = container
-        .make<CacheManager>()
-        .store(store)
-        .withoutNearCache();
+    final named = container.make<CacheManager>().store(store);
+    final cache = named.withoutNearCache();
     final locks = cache.lockStore ?? cache.store;
     if (locks is! LockRefreshingCacheStore) {
       throw UnsupportedError(
@@ -271,7 +269,7 @@ final class IdempotentMiddleware implements Middleware {
             '${request.route?.path ?? request.path} cannot be read ($damage). '
             'A repeat gets a 409 and does not run, until the entry ends. To '
             'let it run, once you know that the first one did nothing, forget '
-            "'$record' in the cache store [${cache.name}].",
+            "'$record' in the cache store [${named.name}].",
           );
           throw const HttpException(
             409,
@@ -279,6 +277,15 @@ final class IdempotentMiddleware implements Middleware {
             'no longer be read. Find out whether the request was carried out '
             'before you send it again with a new key.',
             headers: {replayedHeader: 'true'},
+          );
+        }
+        // Not without the lock: a request that ran meanwhile may be about to
+        // write its record, and then this one keeps a repeat from running.
+        if (!await reach(lock.refresh)) {
+          throw const HttpException(
+            503,
+            'Service Unavailable',
+            headers: {'retry-after': '1'},
           );
         }
         await reach(() => cache.forget(record));

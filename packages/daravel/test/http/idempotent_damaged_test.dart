@@ -6,6 +6,46 @@ import 'package:test/test.dart';
 
 import '../support/temp_directory.dart';
 
+/// Holds a damaged entry that is past its time, and loses the lock of the
+/// request that takes its place, as when the isolate stood still.
+final class _LosingStore
+    implements LockRefreshingCacheStore, StrictReadCacheStore {
+  final MemoryStore _memory = MemoryStore();
+  String? _lock;
+
+  @override
+  StateScope get scope => StateScope.cluster;
+
+  @override
+  Future<Object?> getStrict(String key) async =>
+      await _memory.get(key) ??
+      (throw const DamagedCacheEntryException('/cache/entry.json'));
+
+  @override
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async {
+    await _memory.forceReleaseLock(_lock!);
+    return _memory.add(key, value, ttl: ttl);
+  }
+
+  @override
+  Future<bool> forget(String key) => _memory.forget(key);
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) =>
+      _memory.acquireLock(_lock = name, owner, ttl);
+
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) =>
+      _memory.refreshLock(name, owner, ttl);
+
+  @override
+  Future<bool> releaseLock(String name, String owner) =>
+      _memory.releaseLock(name, owner);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// `RouteEntry.idempotent()` when what the store kept of an answer can no
 /// longer be read. A record is written after the handler, so there was a run.
 void main() {
@@ -28,6 +68,7 @@ void main() {
           'CACHE_STORE': store,
           'LOG_CHANNEL': 'null',
         })
+        .withCacheStore('losing', (_) => _LosingStore())
         .withRouting(
           apiPrefix: '',
           api: (r) => r
@@ -139,6 +180,13 @@ void main() {
     final repeat = await send();
     expect((repeat.status, runs), (201, 2));
     expect(repeat.headers['idempotency-replayed'], 'true');
+  });
+
+  test('a request that lost its lock at a damaged entry past its time does '
+      'not run, and leaves the key taken', () async {
+    await boot('losing');
+    expect(((await send()).status, runs), (503, 0));
+    expect(((await send()).status, runs), (409, 0));
   });
 
   test('a damaged row ends with the lifetime of the key', () async {

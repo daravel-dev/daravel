@@ -591,7 +591,8 @@ still says that the key was used, but not what was answered. The server
 cannot know whether the order was made, so a repeat gets a final `409` and
 does not run. The client must find out before it sends the order again with a
 new key: look the order up, or ask a person. The key is free again when its
-`ttl:` ends. The log has an error for each such repeat, with the route, the
+`ttl:` ends (a Redis key that another program wrote without an end stays until
+you forget it). The log has an error for each such repeat, with the route, the
 store and the name of the entry, without the key and the answer. If you know
 that the first request did nothing, forget that entry, and the same key runs:
 
