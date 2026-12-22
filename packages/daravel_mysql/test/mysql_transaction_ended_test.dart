@@ -306,6 +306,23 @@ void main() {
         expect(await written(), {1: 2});
       }, skip: skip);
 
+      test('in a nested transaction whose error the outer one catches and '
+          'queries on: retried with attempts', () async {
+        if (await skipped()) {
+          return;
+        }
+        var attempts = 0;
+        await db.transaction(() async {
+          await set(db, 1, ++attempts);
+          if (attempts == 1) {
+            await expectLater(db.transaction(failing), failsWith(code));
+          }
+          await set(db, 4, 1);
+        }, attempts: 2);
+        expect(attempts, 2);
+        expect(await written(), {1: 2, 4: 1});
+      }, skip: skip);
+
       test('that a nested transaction catches itself', () async {
         if (await skipped()) {
           return;
