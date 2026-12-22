@@ -570,6 +570,8 @@ final class HorizonMaster {
         ),
       );
     }
+    // The listeners of a long wait may use the application.
+    running();
     detectLongWaits(queue.name, loads);
     final previous = ScalingState(
       workers: _pools[name]?.where((w) => !w.stopping).length ?? 0,
