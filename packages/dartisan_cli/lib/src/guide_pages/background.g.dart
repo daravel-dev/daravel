@@ -105,7 +105,10 @@ the callback in every caller that misses. The lock timeout is 10 seconds
 give it the time the callback needs. While the callback runs its lock is
 extended, up to 30 times the timeout, so a slow one is not started a
 second time elsewhere, unless it keeps its isolate busy for longer than
-the timeout without awaiting anything.
+the timeout without awaiting anything. A callback that never returns, such
+as a request to another service without a timeout, therefore keeps its key
+for those five minutes: callers elsewhere throw until then, and callers in
+its isolate wait for it. Give what the callback waits for a timeout.
 
 A store that keeps JSON (`redis`, `file`, `database`) gives a collection back
 without its types: a `List<Map<String, Object?>>`, what

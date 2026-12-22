@@ -537,13 +537,13 @@ final class CacheRepository {
   /// Each is a [SharedResult]: concurrent misses come from different
   /// requests, and a failing loader must reach all of them (as a future
   /// failing in one request's zone, it would hang the others).
-  static final Expando<Map<String, SharedResult<Object?>>> _remembering =
-      Expando<Map<String, SharedResult<Object?>>>('remember');
+  static final Expando<Map<String, _Miss>> _remembering =
+      Expando<Map<String, _Miss>>('remember');
 
   /// The same for the misses of [flexible], apart: the two store a value in
   /// different shapes, so one cannot take the other's.
-  static final Expando<Map<String, SharedResult<Object?>>> _flexing =
-      Expando<Map<String, SharedResult<Object?>>>('flexible miss');
+  static final Expando<Map<String, _Miss>> _flexing =
+      Expando<Map<String, _Miss>>('flexible miss');
 
   /// Per isolate and store: the keys whose [flexible] refresh is running
   /// in this isolate, which skips the lock round trip for them.
@@ -841,7 +841,9 @@ final class CacheRepository {
   /// key for good), so a slow [compute] is not started a second time. Two
   /// cases remain where it can be: a [compute] that keeps its isolate busy
   /// without a pause for longer than [lockTimeout], and a lock store that
-  /// is no [LockRefreshingCacheStore]. Give [lockTimeout] the time
+  /// is no [LockRefreshingCacheStore]. One that never ends holds up the
+  /// callers of its isolate as long: give what it waits for a timeout of
+  /// its own. Give [lockTimeout] the time
   /// [compute] needs: a caller that waits longer throws.
   Future<T> remember<T>(
     String key,
@@ -856,31 +858,39 @@ final class CacheRepository {
     return _shareMiss<T>(
       _remembering,
       key,
+      lockTimeout,
       () => _rememberMiss<T>(key, ttl, compute, lockTimeout),
     );
   }
 
-  /// [miss], or the one of [key] already running in this isolate.
+  /// [miss], or the one of [key] already running in this isolate, unless it
+  /// has run for longer than its lock is held at most: a computation that
+  /// never ends would hold up every later caller for good.
   Future<T> _shareMiss<T>(
-    Expando<Map<String, SharedResult<Object?>>> misses,
+    Expando<Map<String, _Miss>> misses,
     String key,
+    Duration lockTimeout,
     Future<T> Function() miss,
   ) async {
-    final inFlight = misses[store] ??= <String, SharedResult<Object?>>{};
+    final inFlight = misses[store] ??= <String, _Miss>{};
     final full = _key(key);
     final shared = inFlight[full];
-    if (shared != null) {
-      final value = await shared.value;
+    if (shared != null &&
+        shared.running.elapsed < lockTimeout * _maxExtension) {
+      final value = await shared.result.value;
       if (value is T) {
         return value;
       }
     }
-    final mine = SharedResult<Object?>(miss);
+    final mine = (
+      result: SharedResult<Object?>(miss),
+      running: Stopwatch()..start(),
+    );
     inFlight[full] = mine;
     try {
-      return await mine.value as T;
+      return await mine.result.value as T;
     } finally {
-      if (identical(inFlight[full], mine)) {
+      if (identical(inFlight[full]?.result, mine.result)) {
         inFlight.remove(full);
       }
     }
@@ -1016,7 +1026,7 @@ final class CacheRepository {
       }
       return (raw! as Map<String, Object?>)['v'] as T;
     }
-    return _shareMiss<T>(_flexing, key, () async {
+    return _shareMiss<T>(_flexing, key, lockTimeout, () async {
       Future<Map<String, Object?>> make() async => <String, Object?>{
         'v': await compute(),
         'c': Clock.now().toUtc().millisecondsSinceEpoch,
@@ -1143,6 +1153,9 @@ final class CacheRepository {
     owner: owner,
   );
 }
+
+/// A computation of a missing value, and for how long it has run.
+typedef _Miss = ({SharedResult<Object?> result, Stopwatch running});
 
 /// A cache event (Laravel's `Illuminate\Cache\Events\CacheEvent`): the
 /// store's name ([CacheRepository.name]), the key as the application gave

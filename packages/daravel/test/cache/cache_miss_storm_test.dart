@@ -258,6 +258,21 @@ void main() {
       );
     });
 
+    for (final flexible in [false, true]) {
+      final name = flexible ? 'flexible' : 'remember';
+      test('one that never ends does not hold up its own isolate for good: '
+          '$name', () async {
+        final cache = CacheRepository(MemoryStore());
+        const short = Duration(milliseconds: 20);
+        Future<int> read(FutureOr<int> Function() compute) => flexible
+            ? cache.flexible<int>('k', window, compute, lockTimeout: short)
+            : cache.remember<int>('k', null, compute, lockTimeout: short);
+        unawaited(read(() => Completer<int>().future));
+        await ms(20 * 33);
+        expect(await read(() => 2).timeout(const Duration(seconds: 2)), 2);
+      });
+    }
+
     test('a lock another owner took meanwhile is not extended', () async {
       final (one, two) = twoIsolates();
       final gate = Completer<int>();

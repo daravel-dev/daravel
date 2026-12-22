@@ -115,7 +115,11 @@ Batas waktu lock adalah 10 detik
 berjalan, lock-nya diperpanjang, paling lama 30 kali batas waktu itu,
 sehingga callback yang lambat tidak dijalankan untuk kedua kalinya di tempat
 lain, kecuali bila ia membuat isolate-nya sibuk lebih lama dari batas waktu
-itu tanpa meng-await apa pun.
+itu tanpa meng-await apa pun. Karena itu, callback yang tidak pernah selesai,
+misalnya request ke layanan lain tanpa timeout, menahan key-nya selama lima
+menit tersebut: pemanggil di tempat lain mendapat error sampai saat itu, dan
+pemanggil di isolate yang sama ikut menunggunya. Beri timeout pada apa pun
+yang ditunggu callback.
 
 Store yang menyimpan JSON (`redis`, `file`, `database`) mengembalikan koleksi
 tanpa tipenya: `List<Map<String, Object?>>`, yaitu hasil
