@@ -244,7 +244,7 @@ final class DatabaseChannelState implements ChannelState {
   /// SQLite's transactions take, a lock on the channel's rows (and the
   /// gap where new ones go) elsewhere.
   Future<void> _lockChannel(String channel) async {
-    switch (db.dialectOf(connection)) {
+    switch ((await db.executor(connection)).dialect) {
       case .postgres:
         await db.select('SELECT pg_advisory_xact_lock(hashtext(?))', [
           'daravel_presence:$channel',
