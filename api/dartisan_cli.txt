@@ -213,6 +213,7 @@ ctor ModelSource.new(guarded:) optional List<String> = const <String>['*']
 ctor ModelSource.new(primaryKey:) required String
 ctor ModelSource.new(relations:) optional List<({String kind, String name, String? related})> = const <ModelRelation>[]
 ctor ModelSource.new(table:) required String
+ctor ModelSource.new(timestampColumns:) optional Set<String> = const <String>{}
 ctor ModelSyncCommand.new generative
 ctor ModelSyncCommand.new(0) required Application Function()
 ctor ModelsBarrel.new generative
@@ -1215,6 +1216,7 @@ member ModelSource.parse(0) required String
 member ModelSource.primaryKey field final String
 member ModelSource.relations field final List<({String kind, String name, String? related})>
 member ModelSource.table field final String
+member ModelSource.timestampColumns field final Set<String>
 member ModelSyncCommand.description getter -> String
 member ModelSyncCommand.inEntryFlag field static const String
 member ModelSyncCommand.name getter -> String
