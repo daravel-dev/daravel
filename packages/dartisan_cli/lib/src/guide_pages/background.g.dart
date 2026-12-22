@@ -724,6 +724,12 @@ runs take turns on that runner. Give it as a factory
 (`DartisanRunner(createApp, commands: [ReportsCommand.new])`) for its runs
 to overlap.
 
+Run `queue:work` as a process of its own when its jobs can time out: when a
+scheduled one releases a job whose handler still runs, it ends the process of
+`schedule:work` or `schedule:run` at once with exit code 1, other tasks
+included, and the embedded scheduler (`serve --embed-scheduler`) only logs a
+warning, because the retry may then run beside the first handler.
+
 In a test, freeze the clock: with `Clock.fake(...)` and no `clock:` given to
 the `Scheduler`, `run()` travels the frozen time from tick to tick instead of
 sleeping, so a whole minute runs at once. A foreground tick takes no frozen

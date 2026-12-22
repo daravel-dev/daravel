@@ -564,7 +564,7 @@ abstract class DaravelCommand extends Command<int> with ConsolePrompts {
       } on Object {
         // A closed pipe: the process ends all the same.
       }
-      exit(code);
+      CommandRun.endProcess(code);
     }
     return code;
   }

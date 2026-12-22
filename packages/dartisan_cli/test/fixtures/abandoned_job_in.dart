@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
@@ -12,12 +13,27 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 /// The handler of the job goes on for an hour, whatever its timeout. `hang`
 /// has one try and `again` two. `none` pushes no job.
 ///
+/// With `isolate` before the command, `DartisanRunner.execute` runs in an
+/// isolate of a program that goes on and ends with 7.
+///
 /// Beside the built-in commands: `hang-inline` runs `hang` on the `sync`
 /// queue and returns 5; `outer` runs `queue:work --stop-when-empty` by
 /// `DartisanRunner.execute` and returns 3. The process ends as a project's
 /// `bin/dartisan.dart` leaves it.
 Future<void> main(List<String> args) async {
   final [folder, job, ...command] = args;
+  if (command.first == 'isolate') {
+    final code = await Isolate.run(
+      () => _execute(folder, job, command.sublist(1)),
+    );
+    stdout.writeln('the isolate returned $code');
+    exitCode = 7;
+    return;
+  }
+  exitCode = await _execute(folder, job, command);
+}
+
+Future<int> _execute(String folder, String job, List<String> command) {
   Application create() => Application.configure(basePath: folder)
       .withEnv({
         'APP_ENV': 'testing',
@@ -25,7 +41,7 @@ Future<void> main(List<String> args) async {
         'CACHE_STORE': 'array',
         'QUEUE_CONNECTION': 'memory',
       })
-      .withLogLevel(LogLevel.critical)
+      .withLogLevel(LogLevel.warning)
       .withJobs([
         for (final name in const ['hang', 'again'])
           JobDefinition(name, (_) => _Job(name)),
@@ -38,7 +54,7 @@ Future<void> main(List<String> args) async {
       .withShutdown((_) async => stdout.writeln('closed'))
       .create();
   stdout.writeln('started');
-  exitCode = await DartisanRunner(
+  return DartisanRunner(
     create,
     commands: [_HangInline.new, _Outer.new],
   ).execute(command);

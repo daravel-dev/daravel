@@ -781,6 +781,13 @@ dibuat ulang: run-nya bergiliran di runner itu. Berikan sebagai factory
 (`DartisanRunner(createApp, commands: [ReportsCommand.new])`) agar run-nya
 bisa bertumpuk.
 
+Jalankan `queue:work` sebagai proses tersendiri bila job-nya bisa timeout:
+bila yang terjadwal me-release job yang handler-nya masih berjalan, ia
+langsung mengakhiri proses `schedule:work` atau `schedule:run` dengan exit
+code 1, termasuk task lainnya, dan scheduler tertanam
+(`serve --embed-scheduler`) hanya mencatat peringatan di log, karena
+percobaan ulangnya bisa berjalan di samping handler pertama.
+
 Di test, bekukan jam: dengan `Clock.fake(...)` dan tanpa `clock:` yang
 diberikan ke `Scheduler`, `run()` memajukan waktu beku dari tick ke tick
 alih-alih tidur, sehingga satu menit penuh berjalan sekaligus. Tick
