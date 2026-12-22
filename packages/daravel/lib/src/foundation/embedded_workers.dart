@@ -498,6 +498,7 @@ final class _EmbeddedStart {
 }
 
 Future<void> _embeddedMain(_EmbeddedStart start) async {
+  final letGo = keepTimer();
   final inbox = ReceivePort();
   start.control.send(inbox.sendPort);
   var outcome = _EmbeddedOutcome.stopped;
@@ -631,6 +632,9 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
       stderr.writeln('Embedded ${start.name} failed: $error');
     }
   } finally {
+    // A shutdown that never returns must not hold the isolate: it ends once
+    // nothing is left in it, and is started again.
+    letGo();
     inbox.close();
     try {
       await app?.shutdown();
