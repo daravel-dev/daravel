@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -30,6 +32,9 @@ final class _Locks implements CacheStore {
   final MemoryStore _inner = MemoryStore();
   bool down = false;
 
+  /// Until when a release waits.
+  Completer<void>? stalls;
+
   T _ask<T>(T Function() answer) =>
       down ? throw StateError('the lock store is down') : answer();
 
@@ -39,8 +44,11 @@ final class _Locks implements CacheStore {
   Future<bool> acquireLock(String name, String owner, Duration ttl) =>
       _ask(() => _inner.acquireLock(name, owner, ttl));
   @override
-  Future<bool> releaseLock(String name, String owner) =>
-      _ask(() => _inner.releaseLock(name, owner));
+  Future<bool> releaseLock(String name, String owner) async {
+    await stalls?.future;
+    return _ask(() => _inner.releaseLock(name, owner));
+  }
+
   @override
   Future<void> forceReleaseLock(String name) =>
       _ask(() => _inner.forceReleaseLock(name));
@@ -244,6 +252,60 @@ void main() {
       'jobs',
       'DbTransactionCommitted',
     ]);
+    expect(await push(2), isNotNull);
+  });
+
+  test('queue, failed jobs and locks in one database: the lock goes in the '
+      'transaction that records the failure', () async {
+    await boot('database', store: 'database');
+    await push(1);
+    final steps = <String>[];
+    during[1] = () async {
+      DB.manager
+        ..listenTransactions((event) => steps.add('${event.runtimeType}'))
+        ..listen((query) {
+          if (RegExp('^(DELETE|INSERT)').hasMatch(query.sql)) {
+            steps.add(query.sql.split('"')[1]);
+          }
+        });
+      throw StateError('no report');
+    };
+    await workOne();
+    expect(steps.first, 'DbTransactionBeginning');
+    expect(steps.last, 'DbTransactionCommitted');
+    expect(steps, containsAll(['failed_jobs', 'jobs', 'cache_locks']));
+    // The savepoint around the record commits too, before both removals.
+    expect(
+      steps.sublist(steps.indexOf('DbTransactionCommitted') + 1),
+      unorderedEquals(['jobs', 'cache_locks', 'DbTransactionCommitted']),
+    );
+    expect(await push(2), isNotNull);
+  });
+
+  test('the locks of that database cannot be written: the job is removed '
+      'all the same', () async {
+    await boot('database', store: 'database');
+    await push(1);
+    during[1] = () => DB.statement('DROP TABLE cache_locks');
+    expect(await workOne(), isTrue);
+    expect(await app.run(() => Queue.connection().size('default')), 0);
+    expect(
+      told(.warning).where((record) => record.message.contains('unique lock')),
+      hasLength(1),
+    );
+  });
+
+  test('a lock store that does not answer holds the finished job for five '
+      'seconds, no longer', () async {
+    await boot('database');
+    await push(1);
+    during[1] = () async => locks.stalls = Completer<void>();
+    final watch = Stopwatch()..start();
+    expect(await workOne(), isTrue);
+    expect(watch.elapsed, lessThan(const Duration(seconds: 15)));
+    expect(await app.run(() => Queue.connection().size('default')), 0);
+    locks.stalls!.complete();
+    await pumpEventQueue();
     expect(await push(2), isNotNull);
   });
 

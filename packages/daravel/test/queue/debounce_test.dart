@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -40,6 +42,29 @@ final class Sync extends Job {
         ctx.release(const Duration(hours: 3));
     }
   }
+}
+
+/// Stops in the middle of a dispatch: the key under the old name fails.
+final class _Failing implements CacheStore {
+  final MemoryStore _inner = MemoryStore();
+  bool fails = false;
+
+  @override
+  StateScope get scope => _inner.scope;
+  @override
+  Future<Object?> get(String key) => _inner.get(key);
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) =>
+      fails &&
+          key.endsWith('debounced_job:sync:stock') &&
+          !key.contains('laravel_')
+      ? throw StateError('out of reach')
+      : _inner.put(key, value, ttl: ttl);
+  @override
+  Future<bool> forget(String key) => _inner.forget(key);
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
 }
 
 /// Of the dispatches of one debounced job only the newest runs, also when
@@ -228,4 +253,75 @@ void main() {
       });
     });
   }
+
+  Future<Application> boot(
+    String database,
+    CacheStore store, {
+    String queue = 'database',
+  }) async {
+    final app = Application.configure(basePath: '.')
+        .withEnv({
+          'APP_ENV': 'testing',
+          'LOG_CHANNEL': 'null',
+          'QUEUE_CONNECTION': queue,
+          'CACHE_STORE': 'memory',
+          'QUEUE_UNIQUE_LOCK_STORE': 'given',
+          'DB_CONNECTION': 'sqlite',
+          'DB_DATABASE': database,
+        })
+        .withCacheStore('given', (_) => store)
+        .withJobs([
+          JobDefinition('sync', (json) => Sync(json['number']! as int)),
+        ])
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    return app;
+  }
+
+  Future<void> work(Application app) => app.run(
+    () =>
+        QueueWorker(Queue.manager)
+            .run(const WorkerOptions(stopWhenEmpty: true)),
+  );
+
+  test('the near copy a worker isolate keeps does not hide a dispatch of '
+      'another isolate', () async {
+    ran.clear();
+    final dir = Directory.systemTemp.createTempSync('daravel_debounce_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final coordinator = createStandardCoordinator();
+    addTearDown(coordinator.close);
+    ProcessStore store([Duration? near]) =>
+        ProcessStore(LocalCoordinatorChannel(coordinator), l1Ttl: near);
+    final web = await boot('${dir.path}/app.sqlite', store());
+    final worker = await boot(
+      '${dir.path}/app.sqlite',
+      store(const Duration(minutes: 5)),
+    );
+    await web.run(
+      () async => const CreateJobsTable().up(await Schema.builder()),
+    );
+    for (final number in [1, 2]) {
+      await web.run(() => Queue.push(Sync(number), delay: Duration.zero));
+      await work(worker);
+    }
+    expect(ran, [1, 2]);
+  });
+
+  test('a dispatch whose debounce keys fail half way leaves the one before '
+      'the owner', () async {
+    ran.clear();
+    final store = _Failing();
+    final app = await boot(':memory:', store, queue: 'memory');
+    await app.run(() => Queue.push(const Sync(1), delay: Duration.zero));
+    store.fails = true;
+    await expectLater(
+      app.run(() => Queue.push(const Sync(2))),
+      throwsA(anything),
+    );
+    store.fails = false;
+    await work(app);
+    expect(ran, [1]);
+  });
 }
