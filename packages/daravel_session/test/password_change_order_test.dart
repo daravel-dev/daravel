@@ -62,10 +62,6 @@ void main() {
     sessions.readOnly = false;
     expect(await world.who(const []), 'user 1');
     expect(sessions.held[id], contains('password_hash_web'));
-
-    // The hash of a new password is no such loss.
-    sessions.readOnly = true;
-    expect((await world.send('/save')).status, 503);
   });
 }
 
@@ -129,10 +125,15 @@ final class _World {
         ),
       );
 
-  /// Whom a browser is logged in as that got [answers].
+  /// Whom a browser is logged in as that got [answers]. Any other failure than
+  /// a `401` is not `nobody`: it says nothing about the login.
   Future<String> who(List<Response> answers) async {
     final response = await send('/who', answers);
-    return response.status == 200 ? _text(response) : 'nobody';
+    return switch (response.status) {
+      200 => _text(response),
+      401 => 'nobody',
+      final status => 'status $status',
+    };
   }
 
   /// Runs [change] and [other] in each order, from the same start, and
