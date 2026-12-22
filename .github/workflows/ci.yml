@@ -556,6 +556,8 @@ jobs:
           (cd packages/dartisan_cli && dart test test/schema_diff_test.dart --reporter=expanded)
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
+          # One file at a time: each drops and creates the same tables.
+          (cd packages/daravel_payments && dart test --concurrency=1 --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_scout && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_horizon && dart test --tags integration --reporter=expanded)
@@ -804,6 +806,8 @@ jobs:
           (cd packages/daravel_mysql && dart test test/single_statement_test.dart --reporter=expanded)
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
+          # One file at a time: each drops and creates the same tables.
+          (cd packages/daravel_payments && dart test --concurrency=1 --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
           # VECTOR columns: MariaDB 11.7 or newer.
           if [[ "${{ matrix.server }}" == mariadb* ]]; then
