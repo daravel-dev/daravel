@@ -76,6 +76,25 @@ void main() {
         ),
       );
     });
+
+    test('a session whose file is damaged has ended, and the id works '
+        'again', () async {
+      final dir = Directory.systemTemp.createTempSync('daravel_damaged');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final handler = CacheSessionHandler(
+        CacheRepository(FileStore(dir.path, pruneInterval: null)),
+        lifetime: const Duration(minutes: 1),
+      );
+      await handler.write('id', 'payload');
+      dir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .single
+          .writeAsStringSync('');
+      expect(await handler.read('id'), isNull);
+      await handler.write('id', 'new');
+      expect(await handler.read('id'), 'new');
+    });
   });
 
   group('a request', () {

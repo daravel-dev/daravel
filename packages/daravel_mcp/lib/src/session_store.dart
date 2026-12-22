@@ -77,8 +77,16 @@ final class McpSessionStore {
     session.markSaved();
   }
 
+  /// A damaged entry is lost, so it is a missing one: a client starts a new
+  /// session on 404, and on 503 would ask for this one again and again.
   Future<Object?> _read(String key) =>
-      ServiceUnavailableHttpException.guard(() => cache.getStrict<Object>(key));
+      ServiceUnavailableHttpException.guard(() async {
+        try {
+          return await cache.getStrict<Object>(key);
+        } on DamagedCacheEntryException {
+          return null;
+        }
+      });
 
   /// The session [id], renewed for another [ttl]; null when it does not
   /// exist or expired. A store that is read but takes no writes gives it
