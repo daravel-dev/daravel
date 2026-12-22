@@ -582,11 +582,9 @@ const Map<String, String> _knownFutureFields = {
   'cache/stores.dart:next': 'completed with no error',
   'concurrency/compute_pool.dart:completer': 'one worker spawn, one owner',
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
-  'database/database_manager.dart:_children': 'a chain that never fails',
   'database/database_manager.dart:_done': 'completed with no error',
   'database/database_manager.dart:_ended': 'completed with no error',
-  'database/database_manager.dart:_running':
-      'no future but a count, read in the getter of one (_turn)',
+  'database/database_manager.dart:last': 'a chain that never fails',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
   'database/orm/model.dart:future': 'per object, one owner',
