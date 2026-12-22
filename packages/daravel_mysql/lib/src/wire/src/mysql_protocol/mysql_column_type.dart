@@ -463,6 +463,32 @@ void _requireBinaryBytes(int startOffset, int count, int limit) {
     microSecond = data.getUint32(offset, Endian.little);
   }
 
+  if (year < 10000 &&
+      month < 100 &&
+      day < 100 &&
+      hour < 100 &&
+      minute < 100 &&
+      second < 100 &&
+      microSecond < 1000000) {
+    final out = _dateTimeText;
+    _putTwo(out, 0, year ~/ 100);
+    _putTwo(out, 2, year % 100);
+    _putTwo(out, 5, month);
+    _putTwo(out, 8, day);
+    _putTwo(out, 11, hour);
+    _putTwo(out, 14, minute);
+    _putTwo(out, 17, second);
+    if (numOfBytes != 11) {
+      return (String.fromCharCodes(out, 0, 19), 1 + numOfBytes);
+    }
+    _putTwo(out, 20, microSecond ~/ 10000);
+    _putTwo(out, 22, microSecond ~/ 100 % 100);
+    _putTwo(out, 24, microSecond % 100);
+    return (String.fromCharCodes(out, 0, 26), 1 + numOfBytes);
+  }
+
+  // A field wider than its place: no real server sends one.
+  //
   // Zero-padded like the text protocol: an unpadded year (999) failed
   // DateTime.parse, and unpadded microseconds (5000 -> ".5000") read
   // as half a second.
@@ -543,6 +569,21 @@ void _requireBinaryBytes(int startOffset, int count, int limit) {
 /// sign, 12 digits of hours (2^32 - 1 days and 255 hours), 3 + 3 digits,
 /// 2 separators and the same fraction (32).
 const _temporalTextRoom = 40;
+
+/// The text of a DATETIME whose fields all fit their places. Its digits are
+/// written over for each value and copied into the string before anything
+/// else runs, so one does for all.
+final _dateTimeText = Uint8List(26)
+  ..setAll(0, '0000-00-00 00:00:00.000000'.codeUnits);
+
+/// Writes [value], 0 to 99, as two digits.
+@pragma('vm:prefer-inline')
+void _putTwo(Uint8List out, int at, int value) {
+  // The tens digit: exact for every value under 100.
+  final tens = (value * 205) >> 11;
+  out[at] = _zero + tens;
+  out[at + 1] = _zero + value - tens * 10;
+}
 
 const _zero = 0x30, _dash = 0x2d, _space = 0x20, _colon = 0x3a, _dot = 0x2e;
 const _minus = 0x2d;

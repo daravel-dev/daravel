@@ -172,21 +172,8 @@ List<dynamic> readBinaryRow(
   var at = offset;
   final texts = List<String>.filled(count, '');
   for (var i = 0; i < count; i++) {
-    if (at >= end) {
-      _throwTruncated();
-    }
-    var length = buffer[at];
-    if (length < 0xfb) {
-      at++;
-    } else if (length == 0xfb) {
-      throw const MySQLProtocolException(
-        'Invalid 0xfb NULL marker in a length-encoded string',
-      );
-    } else {
-      final header = readLengthHeader(buffer, at, end);
-      at += header.$1;
-      length = header.$2;
-    }
+    final (header, length) = readLength(buffer, at, end);
+    at += header;
     if (length > end - at) {
       _throwBeyondRow();
     }
@@ -194,6 +181,26 @@ List<dynamic> readBinaryRow(
     at += length;
   }
   return (texts, at);
+}
+
+/// The bytes the length-encoded integer at [at] takes, and the integer.
+///
+/// Throws a [MySQLProtocolException] for NULL and when it ends after [end].
+@pragma('vm:prefer-inline')
+(int, int) readLength(Uint8List buffer, int at, int end) {
+  if (at >= end) {
+    _throwTruncated();
+  }
+  final first = buffer[at];
+  if (first < 0xfb) {
+    return (1, first);
+  }
+  if (first == 0xfb) {
+    throw const MySQLProtocolException(
+      'Invalid 0xfb NULL marker in a length-encoded integer',
+    );
+  }
+  return readLengthHeader(buffer, at, end);
 }
 
 Never _throwTruncated() => throw const MySQLProtocolException(

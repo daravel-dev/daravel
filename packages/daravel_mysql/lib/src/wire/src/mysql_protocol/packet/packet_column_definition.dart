@@ -9,7 +9,6 @@
 import 'dart:typed_data';
 import '../../../exception.dart';
 import '../../../mysql_protocol.dart';
-import '../../../mysql_protocol_extension.dart';
 import '../row_reader.dart';
 
 /// Representa um pacote de definição de coluna (Column Definition Packet)
@@ -96,19 +95,19 @@ class MySQLColumnDefinitionPacket extends MySQLPacketPayload {
     var offset = texts.$2;
 
     // 7) Lê lengthOfFixedLengthFields (geralmente 0x0c)
-    final lengthOfFixedLengthFields = buffer.getVariableEncIntAt(offset);
-    if (lengthOfFixedLengthFields.$1 < BigInt.from(0x0c)) {
+    final lengthOfFixedLengthFields = readLength(buffer, offset, buffer.length);
+    if (lengthOfFixedLengthFields.$2 < 0x0c) {
       throw MySQLProtocolException(
         'Invalid fixed-fields length in MySQLColumnDefinitionPacket: '
-        '${lengthOfFixedLengthFields.$1}',
+        '${lengthOfFixedLengthFields.$2}',
       );
     }
-    offset += lengthOfFixedLengthFields.$2;
+    offset += lengthOfFixedLengthFields.$1;
 
-    if (BigInt.from(buffer.length - offset) < lengthOfFixedLengthFields.$1) {
+    if (buffer.length - offset < lengthOfFixedLengthFields.$2) {
       throw MySQLProtocolException(
         'Truncated fixed-length fields in MySQLColumnDefinitionPacket: '
-        'declared ${lengthOfFixedLengthFields.$1} bytes, '
+        'declared ${lengthOfFixedLengthFields.$2} bytes, '
         'available ${buffer.length - offset}',
       );
     }
