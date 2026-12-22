@@ -795,6 +795,9 @@ class MySQLConnection {
 
   Future<void>? _processInitialHandshake(Uint8List data) {
     // logger.d("Processing initial handshake");
+    if (_startingTls) {
+      throw _dataBeforeTls;
+    }
     // First packet can be error packet
     if (MySQLPacket.detectPacketType(data) == MySQLGenericPacketType.error) {
       final packet = MySQLPacket.decodeGenericPacket(data);
@@ -830,9 +833,19 @@ class MySQLConnection {
     return null;
   }
 
+  /// Daravel: the greeting was read, and TLS is to follow.
+  bool _startingTls = false;
+
+  /// Daravel: what is read before the TLS handshake is not the encrypted
+  /// connection's, and must not become the start of its first packet.
+  static const _dataBeforeTls = MySQLProtocolException(
+    'The server sent data before the TLS handshake',
+  );
+
   Future<void> _initiateSslAndSendHandshakeResponse(
     MySQLPacketInitialHandshake payload,
   ) async {
+    _startingTls = true;
     final responsePayload = MySQLPacketSSLRequest.createDefault(
       initialHandshakePayload: payload,
       connectWithDB: _databaseName != null,
@@ -857,6 +870,15 @@ class MySQLConnection {
     // completes, so a connect() timeout closes the transport.
     await _socketSubscription?.cancel();
     _socketSubscription = null;
+    if (_state == _MySQLConnectionState.closed) {
+      // Refused meanwhile, or connect() timed out.
+      return;
+    }
+    if (_pendingPacketBytes != null ||
+        _largePacket != null ||
+        plain.hasUnreadData) {
+      throw _dataBeforeTls;
+    }
     final detached = plain.detachForUpgrade();
 
     var onBadCertificate = _onBadCertificate;

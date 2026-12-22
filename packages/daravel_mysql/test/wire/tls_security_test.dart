@@ -92,22 +92,33 @@ List<int> _greeting() {
 /// A server that sends the greeting and answers the SSLRequest with TLS
 /// using the certificate in [certDir].
 class _FakeTlsServer {
-  _FakeTlsServer._(this._listener, this._context) {
+  _FakeTlsServer._(
+      this._listener, this._context, this._hello, this._late, this._login) {
     _listener.listen(_accept);
   }
 
-  static Future<_FakeTlsServer> start(String certDir) async {
+  /// Daravel: [hello] is what the server sends first, [late] what it sends
+  /// in plain text after the request for TLS, and [login] what it answers
+  /// the credentials with; without it, it closes the connection.
+  static Future<_FakeTlsServer> start(String certDir,
+      {List<int>? hello, List<int>? late, List<int>? login}) async {
     final context = SecurityContext()
       ..useCertificateChain('$certDir/cert.pem')
       ..usePrivateKey('$certDir/key.pem');
     return _FakeTlsServer._(
       await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
       context,
+      hello ?? _greeting(),
+      late,
+      login,
     );
   }
 
   final ServerSocket _listener;
   final SecurityContext _context;
+  final List<int> _hello;
+  final List<int>? _late;
+  final List<int>? _login;
   final _peers = <Socket>[];
 
   /// Completes with whether the TLS handshake succeeded.
@@ -121,7 +132,7 @@ class _FakeTlsServer {
 
   void _accept(Socket peer) {
     _peers.add(peer);
-    peer.add(_greeting());
+    peer.add(_hello);
     final received = BytesBuilder(copy: false);
     late StreamSubscription<Uint8List> subscription;
     void failed() {
@@ -135,6 +146,9 @@ class _FakeTlsServer {
       final length = bytes[0] | (bytes[1] << 8) | (bytes[2] << 16);
       if (bytes.length < 4 + length) return;
       subscription.pause();
+      if (_late case final late?) {
+        peer.add(late);
+      }
       SecureSocket.secureServer(
         peer,
         _context,
@@ -144,7 +158,11 @@ class _FakeTlsServer {
         if (!tlsAccepted.isCompleted) tlsAccepted.complete(true);
         securePeer.listen((_) {
           if (!credentialsReceived.isCompleted) credentialsReceived.complete();
-          securePeer.destroy();
+          if (_login case final login?) {
+            securePeer.add(login);
+          } else {
+            securePeer.destroy();
+          }
         }, onError: (Object _) => securePeer.destroy());
       }, onError: (Object _) => failed());
     }, onError: (Object _) => failed(), onDone: failed);
@@ -283,6 +301,58 @@ void main() {
       );
       expect(error, isA<HandshakeException>());
       expect(server.credentialsReceived.isCompleted, isFalse);
+    });
+  });
+
+  // Daravel. A server sends nothing between its greeting and the TLS
+  // handshake: such bytes are not the encrypted connection's, and must not
+  // be read as its first packet.
+  group('data before the TLS handshake', skip: noOpenssl, () {
+    const denied = [
+      ...[9, 0, 0, 3],
+      ...[0xff, 0x15, 0x04, 0x23, 0x32, 0x38, 0x30, 0x30, 0x30],
+    ];
+    const ok = [0, 0, 0, 2, 0, 0, 0];
+    // An OK whose end is the server's answer to the credentials.
+    final begun = [ok.length + denied.length, 0, 0, 3, ...ok];
+    final early = <String, List<int>>{
+      'the start of a packet': begun,
+      'one byte': [7],
+      'a whole packet': [ok.length, 0, 0, 1, ...ok],
+      'a second greeting': _greeting(),
+      'a packet of 16 MiB': [255, 255, 255, 1, ...List.filled(0xffffff, 1)],
+    };
+
+    for (final MapEntry(key: name, value: bytes) in early.entries) {
+      test('$name in the same write as the greeting is refused', () async {
+        final server = await _FakeTlsServer.start(certDir!,
+            hello: [..._greeting(), ...bytes], login: denied);
+        addTearDown(server.close);
+        final error = await _connectTo(server, context: trustTestCertificate());
+        expect(error, isA<MySQLProtocolException>());
+        expect('$error', contains('before the TLS handshake'));
+        expect(server.credentialsReceived.isCompleted, isFalse);
+      });
+
+      test('$name after the request for TLS never gets the credentials',
+          () async {
+        final server =
+            await _FakeTlsServer.start(certDir!, late: bytes, login: denied);
+        addTearDown(server.close);
+        expect(await _connectTo(server, context: trustTestCertificate()),
+            isNotNull);
+        expect(server.credentialsReceived.isCompleted, isFalse);
+      });
+    }
+
+    test('without any, the server is asked', () async {
+      final server = await _FakeTlsServer.start(certDir!, login: denied);
+      addTearDown(server.close);
+      expect(
+          await _connectTo(server, context: trustTestCertificate()),
+          isA<MySQLServerException>()
+              .having((error) => error.errorCode, 'errorCode', 1045));
+      expect(server.credentialsReceived.isCompleted, isTrue);
     });
   });
 
