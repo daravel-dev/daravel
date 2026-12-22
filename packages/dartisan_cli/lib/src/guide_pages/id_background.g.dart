@@ -268,8 +268,12 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   `CancellationToken.current`: `DB.transaction` yang masih dijalankannya
   di-rollback dengan `OperationCancelledException` alih-alih di-commit, dan
   `WithoutOverlapping` menahan lock-nya sampai `expiresAfter`. Worker yang
-  job-nya timeout lalu di-release berhenti dengan exit code 1 (`queue:work`
-  mengakhiri prosesnya), sehingga process manager menjalankan worker baru.
+  job-nya timeout lalu di-release berhenti dengan exit code 1, sehingga
+  process manager menjalankan worker baru. Worker yang berakhir karena alasan
+  lain (`--max-time`, sinyal stop) juga tidak menunggu handler seperti itu:
+  setelah aplikasinya ditutup, prosesnya berakhir, beserta apa pun yang masih
+  dikerjakan handler itu. Hal yang sama berlaku untuk setiap command yang
+  job-nya melewati timeout.
 - Handler yang mengerjakan kerja sinkron panjang (membuat PDF, meng-encode
   JSON besar) memblok isolate-nya: timeout-nya sendiri tidak bisa terpicu
   sampai handler selesai. Di `daravel_horizon`, master menilai worker yang
