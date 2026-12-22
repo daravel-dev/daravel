@@ -228,6 +228,40 @@ void main() {
     base.deleteSync(recursive: true);
   });
 
+  test('a session guard whose name holds a dot stops the boot', () async {
+    for (final (name, fits) in [
+      ('my.app', false),
+      ('.', false),
+      ('my-app_2', true),
+    ]) {
+      final other = Application.configure(basePath: base.path)
+          .withEnv(const {'APP_ENV': 'testing', 'APP_KEY': appKey})
+          .withLogLevel(LogLevel.emergency)
+          .withSession()
+          .withAuth(
+            (auth) => auth.session<User>(
+              name,
+              ModelUserProvider<User>(User.definition),
+            ),
+          )
+          .create();
+      addTearDown(other.shutdown);
+      await expectLater(
+        other.boot(),
+        fits
+            ? completes
+            : throwsA(
+                isA<ConfigException>().having(
+                  (e) => e.message,
+                  'message',
+                  allOf(contains('[$name]'), contains('dot')),
+                ),
+              ),
+        reason: name,
+      );
+    }
+  });
+
   test('the session key is Laravel\'s', () {
     final guard = SessionGuard<User>(
       name: 'web',

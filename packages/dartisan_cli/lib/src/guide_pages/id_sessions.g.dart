@@ -395,7 +395,9 @@ bisa ditaruh di `api:` atau `then:`, di luar route web.
 
 `SessionGuard` adalah session guard Laravel. Guard ini menyimpan id user pada
 key `login_web_<sha1>` yang sama, sehingga user yang login di salah satu
-aplikasi juga login di aplikasi lainnya.
+aplikasi juga login di aplikasi lainnya. Nama session guard tidak boleh memuat
+titik, karena session membacanya sebagai path: boot berhenti dengan
+`ConfigException`.
 
 ```dart
 .withAuth(
