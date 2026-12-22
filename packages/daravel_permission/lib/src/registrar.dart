@@ -256,7 +256,9 @@ final class PermissionRegistrar {
       await _write(store, fresh, change);
     } on Object {
       // Down. The Redis store reads as one without the key then, and fails
-      // the write.
+      // the write. That write may still arrive, after one of another server
+      // that it then replaces, so its version is not the one to know.
+      return _newVersion();
     }
     return fresh;
   }

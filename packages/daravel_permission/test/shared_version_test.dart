@@ -43,10 +43,19 @@ final class SwitchedStore implements CacheStore {
   int reads = 0;
   int writes = 0;
 
+  /// While true, a write fails for its caller and is kept in [late], as a
+  /// command that timed out but reaches the server afterwards.
+  bool timesOut = false;
+  final List<Future<void> Function()> late = [];
+
   Future<T> _write<T>(Future<T> Function() run) {
     writes++;
     if (down) {
       throw const SocketException('The store is down');
+    }
+    if (timesOut) {
+      late.add(run);
+      throw const SocketException('No answer in time');
     }
     return run();
   }
@@ -377,6 +386,27 @@ void main() {
         expect(shared.writes, writes);
       });
     }
+
+    test('a write that failed and arrives late, after the change of another '
+        'server, does not hide that change', () async {
+      final shared = SwitchedStore();
+      final a = await server(shared: shared);
+      await seed(a);
+      final b = await server(shared: shared);
+      expect(await admin(a), 200);
+      // The version is a count of an older release, which b replaces.
+      final key = await a.run(() async => '${Cache.store().prefix}$versionKey');
+      await shared.forever(key, 5);
+      shared.timesOut = true;
+      expect(await admin(b), 200);
+      shared.timesOut = false;
+      expect(shared.late, hasLength(1));
+
+      await revoke(a);
+      await shared.late.single();
+      await nextRead();
+      expect(await admin(b), 403);
+    });
 
     test('what another server changes meanwhile is seen within the interval '
         'too, in one outage after the other', () async {
