@@ -413,9 +413,11 @@ nama baru di bawah "Upgrading can change what an application sees"
   membungkus store `redis`, `tiered`, atau `file` harus mengimplementasikan
   `StrictReadCacheStore` dan meneruskan `getStrict` dan `manyStrict`
   ([Autentikasi](auth.md#jwt)).
-- `daravel_session` dengan `SESSION_DRIVER=database` menulis sesi dengan satu
-  `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`): `sessions.id` harus primary
-  key atau unik, seperti di migration Laravel.
+- `daravel_session` dengan `SESSION_DRIVER=database` langsung melakukan insert
+  tanpa mengecek dulu, dan mengubah baris yang sudah memakai id itu: dengan
+  satu `INSERT ... ON CONFLICT` di PostgreSQL dan SQLite, dengan `INSERT` lalu
+  `UPDATE` di MySQL dan MariaDB. `sessions.id` harus primary key atau unik,
+  seperti di migration Laravel.
 - `guard.logout()` mengganti `session.id`: apa pun yang Anda simpan di tempat
   lain dengan id itu harus ikut dipindahkan.
 - `Response.back(previous:)` hanya mengikuti path di situs ini, dengan `/` di

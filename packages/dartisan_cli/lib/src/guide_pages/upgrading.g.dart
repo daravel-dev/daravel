@@ -382,9 +382,11 @@ name under "Upgrading can change what an application sees"
   `redis`, `tiered` or `file` store must implement `StrictReadCacheStore`
   and pass `getStrict` and `manyStrict` on
   ([Authentication](auth.md#jwt)).
-- `daravel_session` with `SESSION_DRIVER=database` writes a session with one
-  `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`): `sessions.id` must be the
-  primary key or unique, as in Laravel's migration.
+- `daravel_session` with `SESSION_DRIVER=database` inserts a session without
+  looking first, and updates the row that has its id already: with one
+  `INSERT ... ON CONFLICT` on PostgreSQL and SQLite, with an `INSERT` and
+  then an `UPDATE` on MySQL and MariaDB. `sessions.id` must be the primary
+  key or unique, as in Laravel's migration.
 - `guard.logout()` changes `session.id`: what you keep under that id
   elsewhere must move with it.
 - `Response.back(previous:)` follows only a path of this site, with its
