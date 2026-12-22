@@ -39,6 +39,8 @@ import '../../daravel/test/database/pagination_cursor_values_test.dart'
     show cursorValueTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
     show statementStackingTests;
+import '../../daravel/test/database/transaction_cancel_test.dart'
+    show transactionCancelTests;
 import '../../daravel/test/database/transaction_concurrency_test.dart';
 import '../../daravel/test/database/transaction_level_test.dart'
     show transactionLevelTests;
@@ -86,6 +88,7 @@ void main() {
   );
   group('transaction concurrency', () => transactionConcurrencyTests(open));
   group('transaction timeout', () => transactionTimeoutTests(open));
+  group('transaction cancel (#845)', () => transactionCancelTests(open));
   group('transaction level (#532)', () => transactionLevelTests(open));
   group('cache store concurrency', () => cacheStoreConcurrencyTests(open));
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));

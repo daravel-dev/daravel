@@ -191,13 +191,14 @@ final class PermissionRegistrar {
   /// committed then, without the change, and keep it. A rollback tells
   /// nobody.
   Future<void> forgetCachedPermissions() async {
-    if (_inTransaction()) {
-      _local.clear();
-      _allPermissions.clear();
-      await DB.manager.afterCommit(_forget);
-      return;
+    if (Container.currentOrNull?.bound<DatabaseManager>() != true) {
+      // A standalone registrar has no transaction to wait for.
+      return _forget();
     }
-    await _forget();
+    _local.clear();
+    _allPermissions.clear();
+    // The body may have ended while COMMIT is still pending.
+    await DB.manager.afterCommit(_forget);
   }
 
   Future<void> _forget() async {

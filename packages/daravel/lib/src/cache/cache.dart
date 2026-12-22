@@ -968,10 +968,15 @@ final class CacheRepository {
     if (!refreshing.add(full)) {
       return; // Already refreshing in this isolate.
     }
-    // For the callers after this one, which got its value already.
-    unawaited(
-      CancellationToken.uncancellable(() => _refresh(key, stale, compute))
-          .whenComplete(() => refreshing.remove(full)),
+    // No part of a transaction the caller is in: that one would end without
+    // waiting for it, or roll back over a transaction [compute] still runs.
+    // Nor cancelled with the caller, which got its value already. In this
+    // order: the zone outside the transaction has the caller's token again.
+    DatabaseManager.outsideTransactions.run(
+      () => unawaited(
+        CancellationToken.uncancellable(() => _refresh(key, stale, compute))
+            .whenComplete(() => refreshing.remove(full)),
+      ),
     );
   }
 

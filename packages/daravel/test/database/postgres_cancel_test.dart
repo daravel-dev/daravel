@@ -198,6 +198,21 @@ void main() {
                 ),
               )
               .timeout(short);
+          // The second nested transaction waits for the first to end.
+          router
+              .get(
+                '/sleep-nested',
+                (_) => DB.transaction(
+                  () => Future.wait([
+                    DB.transaction(() async {
+                      await _note('nested');
+                      await _sleep(10);
+                    }),
+                    DB.transaction(() => _note('waits')),
+                  ]),
+                ),
+              )
+              .timeout(short);
           // Found by the sweep, up to a second later than the statement's
           // own limit: the answer comes with the statement's end.
           router
@@ -214,6 +229,7 @@ void main() {
         '/sleep',
         '/sleep-in-transaction',
         '/sleep-together',
+        '/sleep-nested',
         '/sleep-long',
       ]) {
         final watch = Stopwatch()..start();
@@ -234,7 +250,7 @@ void main() {
       expect(met, isA<OperationCancelledException>());
       expect(
         metrics().timeouts.value({'mode': 'enforce', 'waiting_on': 'query'}),
-        4,
+        5,
       );
     });
 

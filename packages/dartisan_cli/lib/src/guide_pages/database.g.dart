@@ -1258,6 +1258,10 @@ cannot, so two rules keep it safe:
   `await` every query inside `DB.transaction`; `dartisan lint`
   (`unawaited_in_db_transaction`) points out the ones that are not,
   including `unawaited(...)` and `.ignore()`.
+  A nested `DB.transaction` still open when the body around it returns
+  rolls that body back too: `DB.transaction` throws a `StateError` naming
+  the open savepoint, runs the rollback callbacks and sends no job, because
+  the nested work has no outcome yet.
 
 A transaction holds its connection until it ends, so a body waiting on a
 slow external call can empty the pool. `DB.transaction(fn, timeout:
