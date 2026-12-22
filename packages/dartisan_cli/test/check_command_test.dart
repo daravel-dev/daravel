@@ -341,36 +341,129 @@ final class Post extends Model {
       expect(dart.calls.first.last, '--check');
     });
 
-    test('no table at all is a skipped step, not a passed one', () async {
-      dart.on(
-        'run',
-        output:
-            'Post: table [posts] does not exist; run migrate first.\n'
-            'No models synced.\n',
+    group('compared by model:sync itself', () {
+      setUp(() {
+        write(
+          '.env',
+          'APP_ENV=testing\nDB_CONNECTION=sqlite\n'
+              'DB_DATABASE=${p.join(root.path, 'database.sqlite')}\n',
+        );
+        dart.modelSync = true;
+      });
+
+      Future<void> migrate(List<String> tables) async {
+        final app = Application.configure(basePath: root.path)
+            .withLogLevel(LogLevel.critical)
+            .create();
+        await app.boot();
+        await app.run(() async {
+          for (final table in tables) {
+            await Schema.create(table, (t) => t.id());
+          }
+        });
+        await app.shutdown();
+      }
+
+      void model(String className, String table, {String more = ''}) {
+        final post = file('lib/app/models/post.dart').readAsStringSync();
+        write(
+          'lib/app/models/${className.toLowerCase()}.dart',
+          post
+              .replaceAll('Post', className)
+              .replaceAll("table: 'posts',", "table: '$table',$more"),
+        );
+      }
+
+      test(
+        'a project that is not migrated: skipped, with the way out',
+        () async {
+          model('User', 'users');
+          final (code, steps) = await checkJson();
+          expect(dart.modelSyncCode, 1, reason: 'model:sync itself fails');
+          expect(code, 0);
+          expect(steps['model:sync']!['status'], 'skipped');
+          expect(
+            steps['model:sync']!['note'],
+            'the database has no table of the models; run dartisan migrate',
+          );
+          expect(steps['model:sync']!['findings'], isEmpty);
+        },
       );
-      final (code, steps) = await checkJson();
-      expect(code, 0);
-      expect(steps['model:sync']!['status'], 'skipped');
-      expect(
-        steps['model:sync']!['note'],
-        'the database has no table of the models; run dartisan migrate',
-      );
+
+      test('one table that is missing is said', () async {
+        await migrate(['users']);
+        model('User', 'users');
+        await checkJson(['--fix']);
+        final (code, steps) = await checkJson();
+        expect(dart.modelSyncCode, 1);
+        expect(code, 0);
+        expect(steps['model:sync']!['status'], 'passed');
+        expect(
+          steps['model:sync']!['note'],
+          'not compared, no table (run dartisan migrate): Post',
+        );
+      });
+
+      test('a stale model fails, beside one without a table', () async {
+        await migrate(['users']);
+        model('User', 'users');
+        final (code, steps) = await checkJson();
+        expect(code, 1);
+        expect(
+          findings(steps['model:sync']).single['file'],
+          endsWith('user.dart'),
+        );
+        expect(
+          steps['model:sync']!['note'],
+          'not compared, no table (run dartisan migrate): Post',
+        );
+      });
+
+      test('a model of another connection is not called one without a '
+          'region', () async {
+        model('Post', 'posts', more: "\n    connection: 'legacy',");
+        final (code, steps) = await checkJson();
+        expect(code, 0);
+        expect(steps['model:sync']!['status'], 'skipped');
+        expect(
+          steps['model:sync']!['note'],
+          'not compared, on a connection of its own: Post',
+        );
+      });
+
+      test('a database that cannot be read is a failure', () async {
+        write(
+          '.env',
+          'APP_ENV=testing\nDB_CONNECTION=pgsql\nDB_HOST=127.0.0.1\n'
+              'DB_PORT=1\nDB_DATABASE=none\nDB_USERNAME=none\n'
+              'DB_CONNECT_TIMEOUT=2\n',
+        );
+        final (code, steps) = await checkJson();
+        expect(code, 1);
+        expect(steps['model:sync']!['status'], 'failed');
+        expect(
+          findings(steps['model:sync']).single['message'],
+          contains('the schema could not be read'),
+        );
+      });
     });
 
-    test('one table that is missing is said', () async {
-      dart.on(
-        'run',
-        output:
-            'Post: table [posts] does not exist; run migrate first.\n'
-            'User: up to date.\n',
-      );
-      final (code, steps) = await checkJson();
-      expect(code, 0);
-      expect(steps['model:sync']!['status'], 'passed');
-      expect(
-        steps['model:sync']!['note'],
-        'not compared, no table (run dartisan migrate): Post',
-      );
+    test('model:sync that stops half-way has failed, whatever it said of a '
+        'missing table', () async {
+      for (final (code, end) in [
+        (1, 'model:sync: the schema could not be read without the application'),
+        (255, 'Unhandled exception'),
+      ]) {
+        dart.on(
+          'run',
+          code: code,
+          output:
+              'Post: table [posts] does not exist; run migrate first.\n$end\n',
+        );
+        final (result, steps) = await checkJson();
+        expect(result, 1);
+        expect(steps['model:sync']!['status'], 'failed');
+      }
     });
   });
 
@@ -524,6 +617,12 @@ Map<String, Object?> _diagnostic(
 /// said of succeeds. `analyze` answers with an empty report then.
 final class _Dart {
   final List<List<String>> calls = [];
+
+  /// Whether the program of `model:sync` runs, in this process.
+  bool modelSync = false;
+
+  /// What it exited with last.
+  int? modelSyncCode;
   final Map<
     String,
     ({int code, String output, String error, List<Object>? report, int? times})
@@ -547,6 +646,19 @@ final class _Dart {
 
   Future<ProcessResult> run(List<String> args, String root) async {
     calls.add(args);
+    if (modelSync &&
+        args.first == 'run' &&
+        args[1].endsWith('model_sync.dart')) {
+      // ignore: close_sinks (a buffer)
+      final out = _Capture();
+      modelSyncCode = await IOOverrides.runZoned(
+        () => runModelSyncEntry(args.skip(2).toList()),
+        getCurrentDirectory: () => Directory(root),
+        stdout: () => out,
+        stderr: () => out,
+      );
+      return ProcessResult(0, modelSyncCode!, out.buffer.toString(), '');
+    }
     final answer = _answers[args.first];
     final before = calls.where((c) => c.first == args.first).length - 1;
     if (answer == null || (answer.times != null && before >= answer.times!)) {

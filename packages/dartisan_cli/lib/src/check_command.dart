@@ -331,38 +331,50 @@ final class CheckCommand extends Command<int> {
       '--check',
     ]);
     final lines = const LineSplitter().convert(output);
-    final noTable = [
-      for (final line in lines)
-        ?RegExp(r'^(\w+): table \[.*\] does not exist').firstMatch(line)?[1],
+    List<String> named(String said) => [
+      for (final line in lines) ?RegExp('^(\\w+): $said').firstMatch(line)?[1],
     ];
-    final note = noTable.isEmpty
-        ? null
-        : 'not compared, no table (run dartisan migrate): '
-              '${noTable.join(', ')}';
-    if (code == 0) {
+    final noTable = named(r'table \[.*\] does not exist');
+    final elsewhere = named(r'table \[.*\] is not on the default connection');
+    final stale = named('out of date');
+    final notes = [
+      if (noTable.isNotEmpty)
+        'not compared, no table (run dartisan migrate): '
+            '${noTable.join(', ')}',
+      if (elsewhere.isNotEmpty)
+        'not compared, on a connection of its own: ${elsewhere.join(', ')}',
+    ];
+    final note = notes.isEmpty ? null : notes.join('; ');
+    // A missing table alone makes model:sync exit 1, for a CI job that
+    // migrates first. Here it is a database that has yet to be migrated,
+    // not a fault in the change, unless model:sync also says that it
+    // could not go on.
+    final onlyNoTable =
+        code == 1 &&
+        noTable.isNotEmpty &&
+        stale.isEmpty &&
+        !lines.any((line) => line.startsWith('model:sync: '));
+    if (code == 0 || onlyNoTable) {
       if (!lines.contains('No models synced.')) {
         return _Outcome.passed(note: note);
       }
       return _Outcome.skipped(
-        noTable.isEmpty
-            ? 'no model has a // <dartisan:accessors> region'
-            : 'the database has no table of the models; run dartisan migrate',
+        noTable.isNotEmpty && elsewhere.isEmpty
+            ? 'the database has no table of the models; run dartisan migrate'
+            : note ?? 'no model has a // <dartisan:accessors> region',
       );
     }
-    final findings = <_Finding>[
-      for (final line in lines)
-        if (RegExp(r'^(\w+): out of date').firstMatch(line)?[1]
-            case final model?)
-          (
-            file: files[model] == null ? null : _relative(files[model]!),
-            line: null,
-            message: '$model is out of date with the database schema',
-            fix: 'dartisan model:sync',
-          ),
-    ];
-    return findings.isEmpty
+    return stale.isEmpty
         ? _Outcome.said('model:sync --check', code, output)
-        : _Outcome.failed(findings, note: note);
+        : _Outcome.failed([
+            for (final model in stale)
+              (
+                file: files[model] == null ? null : _relative(files[model]!),
+                line: null,
+                message: '$model is out of date with the database schema',
+                fix: 'dartisan model:sync',
+              ),
+          ], note: note);
   }
 
   Future<String?> _fixModels() async {
