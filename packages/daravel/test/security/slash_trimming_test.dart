@@ -11,6 +11,7 @@ import 'package:daravel/src/foundation/slashes.dart';
 import 'package:test/test.dart';
 
 import '../support/growth.dart';
+import '../support/in_time.dart';
 import 'str_inflect_golden.dart';
 
 /// Slashes are trimmed in one pass. `RegExp(r'^/+|/+$')` and
@@ -58,7 +59,8 @@ void main() {
       test(
         label,
         () => expectLinear(
-          2000,
+          3200000,
+          within: const Duration(seconds: 5),
           (n) =>
               () => run(n),
         ),
@@ -113,11 +115,15 @@ void main() {
     // 32 000 slashes: 15 s and more before (seconds already at 16 000).
     test(
       'the 404 of a path with a long run of slashes answers at once',
-      () async {
+      () => expectInTime(() async {
         final (status, ms) = await get('/x${'/' * 32000}y');
         expect(status, 'HTTP/1.1 404 Not Found');
-        expect(ms, lessThan(5000), reason: '$ms ms');
-      },
+        return late(
+          Duration(milliseconds: ms),
+          const Duration(seconds: 2),
+          'the answer',
+        );
+      }),
     );
   });
 }

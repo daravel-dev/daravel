@@ -12,6 +12,7 @@ import 'package:daravel/src/foundation/regexp_chars.dart';
 import 'package:test/test.dart';
 
 import '../support/growth.dart';
+import '../support/in_time.dart';
 
 final class Member extends Model with AuthenticatableModel {
   static final ModelDefinition<Member> definition = ModelDefinition<Member>(
@@ -149,7 +150,7 @@ void main() {
     ]) {
       test(
         label,
-        () => expectLinear(2000, (n) {
+        () => expectLinear(3200000, within: const Duration(seconds: 5), (n) {
           final value = header(n);
           return () => bearerTokenFromHeader(value);
         }),
@@ -235,14 +236,18 @@ void main() {
     for (final (target, token) in [('/token', 'x|a'), ('/jwt', 'a')]) {
       test(
         '$target: a long run of spaces inside the token answers at once',
-        () async {
+        () => expectInTime(() async {
           final (status, ms) = await get(
             target,
             'Bearer $token${' ' * 32768}b',
           );
           expect(status, 'HTTP/1.1 200 OK');
-          expect(ms, lessThan(5000), reason: '$ms ms');
-        },
+          return late(
+            Duration(milliseconds: ms),
+            const Duration(seconds: 2),
+            'the answer',
+          );
+        }),
       );
     }
   });
