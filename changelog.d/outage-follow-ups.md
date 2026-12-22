@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- Logging out a JWT (`JwtGuard.invalidate`) while the store of the denylist does not take the revocation was a 500; it is a 503 now, since the token still works and the client should try again. `CacheJwtDenylist.add` throws a `ServiceUnavailableHttpException` with the store's error as its cause.
 - A Redis that was loading its data set after a restart failed every cached page with a 500, when the connection was back and the outage looked over. The same while a cluster was down.
 - The `tiered` store gave up its copy in memory until the process restarted when `CLIENT TRACKING` met a Redis that was loading, and `Redis.events` ended its stream; both connect again.
 - A Redis Cluster whose slot map was read while no node served slots stayed down for commands without a key (`PING`, so `/up/ready` too) after the cluster was back.

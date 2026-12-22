@@ -126,7 +126,7 @@ dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
-<!-- sha256:aeac9dfdbef6 -->
+<!-- sha256:1238d650c146 -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
@@ -157,7 +157,9 @@ Selama store itu tidak bisa dibaca (Redis atau database mati), request yang
 membawa token dijawab `503 Service Unavailable`: tidak diketahui apakah token
 itu sudah dicabut, jadi token tidak diterima, dan jawabannya bukan `401`,
 yang membuat client membuang token yang masih sah. Request tanpa token dan
-route tanpa guard tetap berjalan.
+route tanpa guard tetap berjalan. Logout (`Auth.jwtGuard().invalidate()`)
+yang tidak diterima store juga dijawab `503`: token-nya masih berlaku, jadi
+client menyimpannya dan logout lagi nanti.
 
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua

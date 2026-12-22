@@ -157,7 +157,9 @@ Selama store itu tidak bisa dibaca (Redis atau database mati), request yang
 membawa token dijawab `503 Service Unavailable`: tidak diketahui apakah token
 itu sudah dicabut, jadi token tidak diterima, dan jawabannya bukan `401`,
 yang membuat client membuang token yang masih sah. Request tanpa token dan
-route tanpa guard tetap berjalan.
+route tanpa guard tetap berjalan. Logout (`Auth.jwtGuard().invalidate()`)
+yang tidak diterima store juga dijawab `503`: token-nya masih berlaku, jadi
+client menyimpannya dan logout lagi nanti.
 
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
