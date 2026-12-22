@@ -1014,6 +1014,31 @@ Not served on this engine yet:
   says.
 - `ServerEngine.acceptedConnections` stays 0.
 
+### What it saves
+
+The CPU time of the server process per request, for the same AOT build on
+both engines. The page is the timeline of a sample application (Eloquent
+with relations, JSON); the last row is a route that only returns a short
+JSON body. The `dart:io` column is the median, the others are the median
+difference of the pairs with its 95% interval. "A/A" is `dart:io` measured
+against itself, so it shows the noise:
+
+| Route | Requests at once | `dart:io` | A/A | relic |
+|---|---|---|---|---|
+| Page, MySQL | 16 | 557 µs | +0.8% (-0.6 to +1.4) | -10.9% (-12.7 to -9.7) |
+| Page, PostgreSQL | 16 | 871 µs | +0.3% (-1.6 to +2.0) | -4.3% (-6.2 to -3.2) |
+| Page, MySQL | 1 | 678 µs | +2.3% (-2.3 to +5.5) | -0.1% (-1.9 to +4.5) |
+| Short JSON, no database | 16 | 77 µs | -1.5% (-2.6 to +0.9) | -57.9% (-59.0 to -56.7) |
+
+The engine saves some 40 to 60 µs a request under load, and nothing that
+could be measured when requests come one at a time. That is much for a
+route that does almost nothing and little for a page that queries a
+database: measure your own application before you choose it. Measured in
+December 2026 with relic_native 2.1.1 and Dart 3.14.2 on Linux x64, one
+isolate on one core, keep-alive connections without a proxy, 30 to 40
+interleaved pairs, on a machine that did other work too. Latency and other
+platforms were not measured.
+
 ### What differs from dart:io
 
 The same application gives the same responses on both engines; these are
@@ -1106,10 +1131,11 @@ and probes of both engines found them:
 - **Timeouts.** relic_native gives a client 10 seconds to send the request
   head (`408` past it). `ServeOptions.idleTimeout` closes idle keep-alive
   connections as on `dart:io`.
-- **Timers.** With no request in flight, relic_native may hold the
-  isolate for up to a millisecond to wait for the next request, for at
-  most about an eighth of the time. A timer, a job of an embedded queue
-  worker or a message from another isolate can be late by that much.
+- **Timers.** When an isolate has no request left to start, relic_native
+  may hold it to wait for the next one: for up to 0.1 ms, or up to 1 ms
+  as long as the longer waits take no more than about an eighth of the
+  time. A timer, a job of an embedded queue worker or a message from
+  another isolate can be late by that much.
 - **The drain.** On `SIGTERM` relic_native keeps accepting during
   `SHUTDOWN_DRAIN_DELAY` and `drainGrace` (every response carries `Connection: close`), then stops
   accepting and closes idle connections; a request that arrives on a

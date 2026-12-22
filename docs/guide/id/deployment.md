@@ -1093,8 +1093,34 @@ Belum dilayani oleh engine ini:
   `DARAVEL_ENGINE`.
 - `ServerEngine.acceptedConnections` tetap 0.
 
+### Yang dihemat
+<!-- sha256:ea4c83ed7f76 -->
+
+Waktu CPU proses server per request, untuk build AOT yang sama di kedua
+engine. Halamannya adalah timeline sebuah aplikasi contoh (Eloquent dengan
+relasi, JSON); baris terakhir adalah route yang hanya mengembalikan body
+JSON pendek. Kolom `dart:io` berisi median, kolom lainnya berisi median
+selisih tiap pasangan beserta interval 95%-nya. "A/A" adalah `dart:io` yang
+diukur terhadap dirinya sendiri, jadi kolom itu menunjukkan besarnya noise:
+
+| Route | Request bersamaan | `dart:io` | A/A | relic |
+|---|---|---|---|---|
+| Halaman, MySQL | 16 | 557 µs | +0,8% (-0,6 s.d. +1,4) | -10,9% (-12,7 s.d. -9,7) |
+| Halaman, PostgreSQL | 16 | 871 µs | +0,3% (-1,6 s.d. +2,0) | -4,3% (-6,2 s.d. -3,2) |
+| Halaman, MySQL | 1 | 678 µs | +2,3% (-2,3 s.d. +5,5) | -0,1% (-1,9 s.d. +4,5) |
+| JSON pendek, tanpa database | 16 | 77 µs | -1,5% (-2,6 s.d. +0,9) | -57,9% (-59,0 s.d. -56,7) |
+
+Engine ini menghemat sekitar 40 sampai 60 µs per request di bawah beban,
+dan tidak ada penghematan yang terukur ketika request datang satu per satu.
+Itu besar untuk route yang hampir tidak mengerjakan apa pun, dan kecil
+untuk halaman yang meng-query database: ukur aplikasi Anda sendiri sebelum
+memilihnya. Diukur pada Desember 2026 dengan relic_native 2.1.1 dan Dart
+3.14.2 di Linux x64, satu isolate di satu core, koneksi keep-alive tanpa
+proxy, 30 sampai 40 pasangan yang diselang-seling, di mesin yang juga
+mengerjakan hal lain. Latensi dan platform lain tidak diukur.
+
 ### Perbedaan dengan dart:io
-<!-- sha256:21dae5381fb5 -->
+<!-- sha256:e71bf1ac0d13 -->
 
 Aplikasi yang sama memberi respons yang sama di kedua engine; berikut
 perbedaannya di jaringan, sebagaimana ditemukan oleh test di
@@ -1193,11 +1219,12 @@ perbedaannya di jaringan, sebagaimana ditemukan oleh test di
 - **Timeout.** relic_native memberi klien 10 detik untuk mengirim head
   request (`408` jika lewat). `ServeOptions.idleTimeout` menutup koneksi
   keep-alive yang menganggur seperti di `dart:io`.
-- **Timer.** Saat tidak ada request yang sedang dilayani, relic_native bisa
-  menahan isolate sampai satu milidetik untuk menunggu request berikutnya,
-  paling banyak sekitar seperdelapan dari waktu yang berjalan. Timer, job
-  dari queue worker yang disematkan, atau pesan dari isolate lain bisa
-  terlambat selama itu.
+- **Timer.** Saat sebuah isolate tidak punya request lagi untuk dimulai,
+  relic_native bisa menahannya untuk menunggu request berikutnya: sampai
+  0,1 ms, atau sampai 1 ms selama penantian yang lebih panjang itu tidak
+  memakan lebih dari sekitar seperdelapan waktu. Timer, job dari queue
+  worker yang disematkan, atau pesan dari isolate lain bisa terlambat
+  selama itu.
 - **Drain.** Saat `SIGTERM`, relic_native tetap menerima koneksi selama
   `SHUTDOWN_DRAIN_DELAY` dan `drainGrace` (setiap respons membawa `Connection: close`), lalu berhenti
   menerima dan menutup koneksi yang menganggur; request yang datang
