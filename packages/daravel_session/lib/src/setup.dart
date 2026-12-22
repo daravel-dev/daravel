@@ -60,13 +60,15 @@ Future<Response?> _redirectInvalid(
 /// request came from: the `Referer` when it is a URL of this site's origin
 /// ([Request.isSameOrigin]), else the session's previous URL, else `/`. A
 /// URL of another site is never kept, and
-/// [RequestSession.redirectIntended] checks again what it reads.
+/// [RequestSession.redirectIntended] checks again what it reads. A read-only
+/// session (`session.read`) keeps none: nobody wants to come back to a poll.
 Future<Response?> rememberIntendedUrl(
   AuthenticationException error,
   Request request,
 ) async {
   final session = Session.current;
   if (session == null ||
+      session.isReadOnly ||
       session.isUnavailable ||
       guestRedirectFor(request, redirectTo: error.redirectTo) == null) {
     return null;
