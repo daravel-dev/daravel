@@ -1,8 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:dartisan_cli/dartisan_cli.dart' show guidePages;
-
 /// The most distinct words of a query `docs_search` looks for: every word
 /// is counted in every section of the guide.
 const int maxQueryWords = 8;
@@ -32,9 +30,9 @@ typedef _Section = ({
   String title,
 });
 
-List<_Section> _sections(String locale) {
+List<_Section> _sections(Map<String, String> pages, String locale) {
   final sections = <_Section>[];
-  for (final MapEntry(key: page, value: content) in guidePages.entries) {
+  for (final MapEntry(key: page, value: content) in pages.entries) {
     if (page.startsWith('id/') && locale != 'id') {
       continue;
     }
@@ -162,8 +160,8 @@ final class _Corpus {
 /// The sections of a locale with their bodies' and headings' corpora.
 typedef _Locale = ({List<_Section> sections, _Corpus bodies, _Corpus titles});
 
-_Locale _prepare(String locale) {
-  final sections = _sections(locale);
+_Locale _prepare(Map<String, String> pages, String locale) {
+  final sections = _sections(pages, locale);
   return (
     sections: sections,
     bodies: _Corpus([for (final section in sections) section.body]),
@@ -174,27 +172,27 @@ _Locale _prepare(String locale) {
 /// The sections of each locale (`en`: the English pages; `id`: those and
 /// the Indonesian ones), cut, lower-cased and indexed once per isolate
 /// instead of read on every search.
-final Map<String, _Locale> _index = {
-  'en': _prepare('en'),
-  'id': _prepare('id'),
-};
+final class GuideSearch {
+  GuideSearch(Map<String, String> pages)
+    : _english = _prepare(pages, 'en'),
+      _indonesian = _prepare(pages, 'id');
 
-/// Prepares the search now rather than at the first search.
-void prepareSearch() => _index.length;
+  final _Locale _english;
+  final _Locale _indonesian;
 
-/// The answer of `searchGuide(query, limit: limit, locale: locale)` from
-/// dartisan_cli, computed on the sections prepared once ([_index]): the
-/// same ranking, excerpts and `missing` words.
-List<Map<String, Object?>> searchSections(
-  String query, {
-  int limit = 5,
-  String locale = 'en',
-}) {
+  List<Map<String, Object?>> call(
+    String query, {
+    int limit = 5,
+    String locale = 'en',
+  }) => _search(locale == 'id' ? _indonesian : _english, query, limit);
+}
+
+/// The same ranking, excerpts and missing words as dartisan_cli's searchGuide.
+List<Map<String, Object?>> _search(_Locale prepared, String query, int limit) {
   final words = queryWords(query);
   if (words.isEmpty) {
     return const [];
   }
-  final prepared = _index[locale == 'id' ? 'id' : 'en']!;
   final all = prepared.sections;
   final read = all.length;
   final inBodies = {

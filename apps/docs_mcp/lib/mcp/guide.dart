@@ -1,6 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dartisan_cli/dartisan_cli.dart' show guidePages;
+
+import 'search.dart';
 
 /// The languages of the guide: English and the Indonesian translations.
 const List<String> guideLocales = ['en', 'id'];
@@ -24,9 +27,9 @@ GuidePage _page(String name, String locale, String markdown) => (
   markdown: markdown,
 );
 
-List<GuidePage> _collect(String locale) {
+List<GuidePage> _collect(Map<String, String> files, String locale) {
   final pages = <GuidePage>[];
-  for (final MapEntry(key: key, value: markdown) in guidePages.entries) {
+  for (final MapEntry(key: key, value: markdown) in files.entries) {
     final inId = key.startsWith('id/');
     if (inId != (locale == 'id') || !key.endsWith('.md')) {
       continue;
@@ -40,19 +43,84 @@ List<GuidePage> _collect(String locale) {
   return pages..sort((a, b) => a.name.compareTo(b.name));
 }
 
-/// The pages of each locale with their titles, read once per isolate.
-final Map<String, List<GuidePage>> _pages = {
-  for (final locale in guideLocales)
-    locale: List<GuidePage>.unmodifiable(_collect(locale)),
-};
+/// One immutable snapshot, including the search index of both locales.
+final class Guide {
+  Guide(this.version, Map<String, String> files)
+    : search = GuideSearch(files),
+      _byName = {
+        for (final locale in guideLocales)
+          locale: {for (final page in _collect(files, locale)) page.name: page},
+      };
 
-final Map<String, Map<String, GuidePage>> _byName = {
-  for (final MapEntry(key: locale, value: pages) in _pages.entries)
-    locale: {for (final page in pages) page.name: page},
-};
+  final String version;
+  final GuideSearch search;
+  final Map<String, Map<String, GuidePage>> _byName;
 
-/// Every page of [locale], by name.
-List<GuidePage> pagesOf(String locale) => _pages[locale] ?? const [];
+  Iterable<GuidePage> pagesOf(String locale) =>
+      _byName[locale]?.values ?? const [];
+
+  GuidePage? findPage(String name, String locale) => _byName[locale]?[name];
+}
+
+final mainGuide = Guide('main', guidePages);
+
+/// Read release data only at startup. Never follow links or let a directory
+/// override the compiled guide. Limit both the Markdown and the number of
+/// files across all releases (each page adds overhead to the indexes).
+Map<String, Guide> loadGuides(String? path) {
+  final guides = {'main': mainGuide};
+  if (path == null ||
+      path.isEmpty ||
+      FileSystemEntity.typeSync(path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+    return guides;
+  }
+  final line = RegExp(r'^[0-9]+\.[0-9]+$');
+  final page = RegExp(r'^[a-zA-Z0-9_-]{1,100}\.md$');
+  var bytesLeft = 16 * 1024 * 1024;
+  var filesLeft = 2048;
+
+  String nameOf(FileSystemEntity entry) =>
+      entry.uri.pathSegments.lastWhere((part) => part.isNotEmpty);
+
+  List<FileSystemEntity> entries(Directory dir) =>
+      dir.listSync(followLinks: false)
+        ..sort((a, b) => a.path.compareTo(b.path));
+
+  for (final dir in entries(Directory(path)).whereType<Directory>()) {
+    final version = nameOf(dir);
+    if (!line.hasMatch(version)) continue;
+    final files = <String, String>{};
+    void collect(Directory folder, String prefix) {
+      for (final entry in entries(folder)) {
+        final name = nameOf(entry);
+        if (entry is Directory && prefix.isEmpty && name == 'id') {
+          collect(entry, 'id/');
+        }
+        if (entry is! File || !page.hasMatch(name)) continue;
+        final stat = entry.statSync();
+        if (stat.type != FileSystemEntityType.file) continue;
+        bytesLeft -= stat.size;
+        if (--filesLeft < 0 || bytesLeft < 0 || stat.size > 512 * 1024) {
+          throw StateError(
+            'DOCS_MCP_VERSIONS_DIR exceeds the size limit at ${entry.path}',
+          );
+        }
+        // Bound the read even if a file grows while the worker starts.
+        final file = entry.openSync();
+        try {
+          files['$prefix$name'] = utf8.decode(file.readSync(stat.size));
+        } finally {
+          file.closeSync();
+        }
+      }
+    }
+
+    collect(dir, '');
+    if (files.isNotEmpty) guides[version] = Guide(version, files);
+  }
+  return guides;
+}
 
 /// [page] as a page name and locale: `routing`, or `routing.md` and
 /// `id/routing.md` as `docs_search` returns them (the `id/` prefix chooses
@@ -69,9 +137,6 @@ List<GuidePage> pagesOf(String locale) => _pages[locale] ?? const [];
   }
   return (name: name, locale: inLocale);
 }
-
-/// The page [name] of [locale], or null.
-GuidePage? findPage(String name, String locale) => _byName[locale]?[name];
 
 /// A heading outside code blocks: its [level] (1 to 6) and [text].
 typedef Heading = ({int level, String text, int line});

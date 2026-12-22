@@ -90,6 +90,7 @@ jobs:
           dart run tool/docs/guide_pages_selftest.dart
           dart run tool/docs/includes_selftest.dart
           dart run tool/docs/i18n_selftest.dart
+          dart run tool/docs_mcp_fresh_selftest.dart
           dart run tool/docs/generate.dart --check
 
       # The generated files match their generators: a case added to the
