@@ -97,6 +97,7 @@ Before upgrading an application, read [Upgrading to 1.30](docs/guide/upgrading.m
 - MariaDB 11.6 and newer (`innodb_snapshot_isolation` is on by default there): error 1020 is retried by `DB.transaction(..., attempts:)`, as a deadlock is.
 - A deadlock in a nested transaction, caught by the outer one, is retried by the `attempts:` of the outermost; it failed with a `StateError`.
 - `RateLimiter.tooManyAttempts`, `attempts`, `remaining` and `availableIn` with `CACHE_LIMITER=redis` or `tiered` throw a `RedisConnectionException` while Redis is down, as the rest of the cache does; it was a `ParallelWaitError` around two of them, which no `on RedisConnectionException` caught.
+- A job of `Concurrency.run` or of an embedded queue worker that ends before its timeout no longer delays the timers of other isolates. In Dart 3.14, an isolate that cancels its only timer can push another isolate's next timer behind a later one ([dart-lang/sdk#65320](https://github.com/dart-lang/sdk/issues/65320)), and everything that waits there for time (a delay, a timeout) waits longer: measured with four HTTP isolates, a 20 ms wait took up to 5 seconds beside such jobs of `Concurrency.run`, and up to 3 seconds beside four embedded queue workers. These isolates now always keep a timer. An isolate that your application spawns itself can still cause it: keep a timer there (`Timer.periodic(const Duration(seconds: 1), (_) {})`) and end the isolate with `Isolate.exit` or `kill`.
 
 ## 1.30.0-rc.1
 
