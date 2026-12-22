@@ -136,7 +136,12 @@ final class GlobalDartisanRunner extends CommandRunner<int>
         workingDirectory: project,
         mode: ProcessStartMode.inheritStdio,
       );
-      return process.exitCode;
+      final code = await process.exitCode;
+      final command = _command(args) ?? '';
+      if (code == _doesNotCompile && command.startsWith('migrate')) {
+        stderr.writeln(_migrateDoesNotCompile(command));
+      }
+      return code;
     }
     final env = environment ?? Platform.environment;
     if (project != null &&
@@ -189,6 +194,22 @@ final class GlobalDartisanRunner extends CommandRunner<int>
     }
     return code;
   }
+
+  /// What `dart run` exits with when the program does not compile.
+  static const int _doesNotCompile = 254;
+
+  /// The way out of code written before its first migration: the accessors
+  /// it uses are written from the tables, and the tables by a [command]
+  /// that compiles that code.
+  static String _migrateDoesNotCompile(String command) =>
+      '''
+
+$command compiles the whole application, and it does not compile (the errors are above).
+If they name accessors of a model that `dartisan model:sync` has yet to write, the tables have to come first:
+  1. Comment out what leads to that code: its routes in routes/ and its entries in bootstrap/, with their imports.
+  2. dartisan $command
+  3. dartisan model:sync (it does not compile the application)
+  4. Put the lines back.''';
 
   static String? _projectCli([String? directory]) {
     try {

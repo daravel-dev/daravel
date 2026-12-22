@@ -102,6 +102,24 @@ dartisan make:job PublishPost
 Template-nya ada di `dartisan_cli`; `stub:publish` menyalinnya ke `stubs/`
 agar bisa Anda ubah.
 
+### Urutan untuk tabel baru
+
+Jalankan migrasi sebelum menulis kode yang membaca kolom barunya:
+
+```bash
+dartisan make:model Order --migration
+# write the columns into the new file in database/migrations/
+dartisan migrate
+dartisan model:sync      # writes order.total, Order.cols.total, ... into the model
+# then the controller, requests, resources and policy that use them
+```
+
+`dartisan migrate` mengompilasi seluruh aplikasi; `model:sync` tidak, tetapi
+membutuhkan tabelnya. Jadi kode yang sudah menulis `order.total` menghentikan
+migrasi yang justru membuat `total`. Bila itu terjadi, jadikan komentar route
+dan entri di `bootstrap/` yang menuju kode itu, beserta import-nya, jalankan
+kedua perintah tersebut, lalu kembalikan baris-baris itu.
+
 ## String atau bertipe
 
 Daravel menerima string yang Anda kenal dari Laravel: alias middleware, nama

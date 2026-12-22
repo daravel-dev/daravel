@@ -96,6 +96,24 @@ dartisan make:job PublishPost
 Templates live in `dartisan_cli`; `stub:publish` copies them into `stubs/`
 so you can change them.
 
+### A new table, in order
+
+Migrate before you write code that reads the new columns:
+
+```bash
+dartisan make:model Order --migration
+# write the columns into the new file in database/migrations/
+dartisan migrate
+dartisan model:sync      # writes order.total, Order.cols.total, ... into the model
+# then the controller, requests, resources and policy that use them
+```
+
+`dartisan migrate` compiles the whole application, `model:sync` does not but
+needs the table. Code that already says `order.total` therefore stops the
+migration that `total` comes from. When that happened, comment out the
+routes and the entries in `bootstrap/` that lead to the code, with their
+imports, run the two commands and put the lines back.
+
 ## Strings or typed
 
 Daravel takes the strings Laravel taught you: middleware aliases, column and
