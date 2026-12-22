@@ -1,0 +1,73 @@
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// `Cache.replace`: a value only where one still is, in every store, so that
+/// what was forgotten meanwhile is not written back.
+void main() {
+  for (final name in ['memory', 'process', 'file', 'database', 'tagged']) {
+    test('$name: replaces what is there and nothing else', () async {
+      final base = Directory.systemTemp.createTempSync('daravel_replace');
+      addTearDown(() => base.deleteSync(recursive: true));
+      final app = Application.configure(basePath: base.path)
+          .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withMigrations(const [CreateCacheTable()])
+          .withLogLevel(LogLevel.emergency)
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      await app.run(() async {
+        await App.make<Migrator>().run();
+        final cache = name == 'tagged'
+            ? Cache.store('memory').tags(['a'])
+            : Cache.store(name);
+        const minute = Duration(minutes: 1);
+
+        expect(await cache.replace('k', 'new', ttl: minute), isFalse);
+        expect(await cache.get<String>('k'), isNull);
+
+        await cache.put('k', 'old', ttl: minute);
+        expect(await cache.replace('k', 'new', ttl: minute), isTrue);
+        // The same value in the same second counts as replaced too.
+        expect(await cache.replace('k', 'new', ttl: minute), isTrue);
+        expect(await cache.get<String>('k'), 'new');
+
+        await cache.forget('k');
+        expect(await cache.replace('k', 'late', ttl: minute), isFalse);
+        expect(await cache.get<String>('k'), isNull);
+      });
+    });
+  }
+
+  test('the ttl is the new one, and an expired value is not there', () async {
+    Clock.fake(DateTime.utc(2026, 11, 1, 8));
+    addTearDown(Clock.restore);
+    final cache = CacheRepository(MemoryStore(clock: Clock.now));
+    await cache.put('k', 1, ttl: const Duration(minutes: 1));
+    expect(await cache.replace('k', 2, ttl: const Duration(hours: 1)), isTrue);
+    Clock.travel(const Duration(minutes: 30));
+    expect(await cache.get<int>('k'), 2);
+    Clock.travel(const Duration(minutes: 31));
+    expect(await cache.replace('k', 3), isFalse);
+  });
+
+  test('a store that cannot be read has not lost the key', () async {
+    await expectLater(
+      CacheRepository(_Gone()).replace('k', 1),
+      throwsA(isA<SocketException>()),
+    );
+  });
+}
+
+final class _Gone implements StrictReadCacheStore {
+  @override
+  Future<Object?> get(String key) async => null;
+
+  @override
+  Future<Object?> getStrict(String key) async =>
+      throw const SocketException('gone');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

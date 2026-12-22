@@ -46,6 +46,7 @@ sealed class CacheOp {
         ttlMs: ttlMs,
       ),
       CacheAdd.op => CacheAdd(key, args['value'], ttlMs: ttlMs),
+      CacheReplace.op => CacheReplace(key, args['value'], ttlMs: ttlMs),
       CacheIncrement.op => CacheIncrement(key, args['by'] as int? ?? 1),
       CacheTouch.op => CacheTouch(key, ttlMs: ttlMs ?? 0),
       CacheForget.op => CacheForget(key),
@@ -197,6 +198,30 @@ final class CacheAdd extends CacheOp {
 
   /// Its name.
   static const String op = 'add';
+
+  /// The key written.
+  final String key;
+
+  /// The value, as it crosses.
+  final Object? value;
+
+  /// How long it is kept, in milliseconds; null for ever.
+  final int? ttlMs;
+
+  @override
+  String get name => op;
+
+  @override
+  Map<String, Object?> toArgs() => {'key': key, 'value': value, 'ttl': ttlMs};
+}
+
+/// `replace`: [value] under [key] if the key holds one.
+final class CacheReplace extends CacheOp {
+  /// Stores [value] under [key] if it is taken.
+  const CacheReplace(this.key, this.value, {this.ttlMs});
+
+  /// Its name.
+  static const String op = 'replace';
 
   /// The key written.
   final String key;

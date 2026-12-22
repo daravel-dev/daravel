@@ -228,12 +228,13 @@ abstract base class RedisClient {
       (await command(['GET', key])) as String?;
 
   /// `SET`; [ttl] sets `PX`, [onlyIfAbsent] `NX` (then `false` when the key
-  /// existed).
+  /// existed), [onlyIfPresent] `XX` (then `false` when it did not).
   Future<bool> set(
     String key,
     Object value, {
     Duration? ttl,
     bool onlyIfAbsent = false,
+    bool onlyIfPresent = false,
   }) async =>
       await command([
         'SET',
@@ -241,6 +242,7 @@ abstract base class RedisClient {
         value,
         if (ttl != null) ...['PX', max(1, ttl.inMilliseconds)],
         if (onlyIfAbsent) 'NX',
+        if (onlyIfPresent) 'XX',
       ]) ==
       'OK';
 

@@ -54,6 +54,12 @@ final class TokenController {
 terhadap hash yang tersimpan, dan menjawab `null` bila salah satunya gagal;
 method provider Laravel dengan nama itu hanya mencari user.
 
+Pasang limiter di setiap route yang memeriksa password atau kode: proyek dari
+`dartisan new` punya `Mw.throttle('login')`, 5 percobaan per menit untuk satu
+alamat email dan satu klien. Akhiri dengan `.failsClosed()` seperti di proyek
+baru: selama batas tidak bisa dihitung, login
+[ditolak, bukan diloloskan](routing.md#rate-limiting).
+
 Token memakai format dan tabel Sanctum 4: client menerima
 `{id}|{40 karakter acak}{checksum crc32b}`, baris di `personal_access_tokens`
 menyimpan SHA-256 dari semua bagian setelah `|`, dan `tokenable_type` adalah

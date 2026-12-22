@@ -21,6 +21,7 @@ import 'tags.dart';
 final class RedisStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         WindowCounterStore,
         RateCounterStore,
         TaggableCacheStore,
@@ -174,6 +175,10 @@ final class RedisStore
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) =>
       client.set(_key(key), encode(value), ttl: ttl, onlyIfAbsent: true);
+
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) =>
+      client.set(_key(key), encode(value), ttl: ttl, onlyIfPresent: true);
 
   @override
   Future<int> increment(String key, [int by = 1]) async =>
@@ -352,10 +357,18 @@ return {1, hits, redis.call('PTTL', KEYS[1])}''');
 
   @override
   Future<({int hits, DateTime resetAt})?> currentWindow(String key) async {
-    final (raw, ttl) = await (
-      client.get(_key(key)),
-      client.command(['PTTL', _key(key)]),
-    ).wait;
+    // One pipeline: of two commands sent apart, a lost connection is two
+    // errors in one, which no `on RedisConnectionException` catches.
+    final replies = await client.pipeline([
+      ['GET', _key(key)],
+      ['PTTL', _key(key)],
+    ]);
+    for (final reply in replies) {
+      if (reply is RedisCommandException) {
+        throw reply;
+      }
+    }
+    final [raw as String?, ttl] = replies;
     if (raw == null) {
       return null;
     }
