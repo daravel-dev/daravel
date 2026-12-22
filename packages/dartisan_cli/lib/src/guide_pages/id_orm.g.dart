@@ -112,7 +112,10 @@ tetap string di-encode dulu: `jsonEncode(value)`. `accessors:` dan `mutators:` m
 `dartisan model:sync` menulis getter dan setter bertipe dari tabel, sehingga
 `user.email` adalah `String` yang dicek compiler. Tipenya mengikuti database:
 di PostgreSQL kolom `timestamp` adalah `DateTime`, sedangkan di SQLite dan
-MySQL kolom itu butuh `Cast.dateTime`. Kolom `decimal` tanpa cast bertipe
+MySQL kolom itu butuh `Cast.dateTime`. `created_at`, `updated_at`, dan, pada
+model dengan soft delete, `deleted_at` milik model tidak butuh cast untuk
+itu: accessor-nya `DateTime` di semua database, seperti yang diberikan
+`getDates()` di Laravel. Kolom `decimal` tanpa cast bertipe
 `Object?`, karena MySQL mengembalikannya sebagai string dan SQLite sebagai
 angka; `Cast.decimalString(2)` menjadikannya `String` di semua database.
 

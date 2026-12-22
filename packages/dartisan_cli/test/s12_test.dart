@@ -427,7 +427,7 @@ final class Post extends Model with AuthenticatableModel {
           "  bool get isDraft => getAttr('is_draft');",
           "  Object? get archived => getAttr('archived');",
           "  Object? get meta => getAttr('meta');",
-          "  String? get createdAt => getAttr('created_at');",
+          "  DateTime? get createdAt => getAttr('created_at');",
         ]),
       );
       expect(plan.lines, isNot(contains(contains('set id('))));
@@ -453,7 +453,7 @@ final class Post extends Model with AuthenticatableModel {
           contains('remember_token'),
           contains('Cast.boolean'),
           contains('Cast.json'),
-          contains('Cast.dateTime'),
+          isNot(contains('Cast.dateTime')),
         ),
       );
     });

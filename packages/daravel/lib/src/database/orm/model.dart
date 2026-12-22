@@ -514,6 +514,11 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// range, as MySQL and MariaDB always give it and SQLite when stored so),
   /// as Laravel's `attributesToArray` does not call `getAttribute`: an
   /// accessor is the hook for that.
+  ///
+  /// The timestamps ([ModelDefinition.createdAt], `updatedAt`, and
+  /// `deletedAt` with soft deletes) without a cast are read as a [DateTime]
+  /// when [R] is one, also from the text SQLite and MySQL give; any other
+  /// [R] gets what the model holds.
   R getAttr<R>(String key) {
     final accessor = modelDefinition.accessors[key];
     if (accessor != null) {
@@ -537,6 +542,12 @@ abstract base class Model implements JsonSerializable, Responsable {
       raw = fits ? lent : raw;
     }
     final value = cast == null ? raw : cast.get(raw);
+    // The text SQLite and MySQL give for a timestamp the model writes, for
+    // a caller that asks for a date, as Laravel's getDates gives one. The
+    // model holds a DateTime until the row is read again.
+    if (value is String && value is! R && cast == null && _isTimestamp(key)) {
+      return (parseDateTime(value) ?? value) as R;
+    }
     // Laravel's getDates and `datetime` casts give a Carbon; only an uncast
     // column keeps the driver's text.
     return (value is DatabaseDateTime && (cast != null || _isTimestamp(key))
