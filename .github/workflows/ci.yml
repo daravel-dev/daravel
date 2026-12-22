@@ -805,6 +805,12 @@ jobs:
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
+          # VECTOR columns: MariaDB 11.7 or newer.
+          if [[ "${{ matrix.server }}" == mariadb* ]]; then
+            export DARAVEL_TEST_MARIADB_VECTOR="$DARAVEL_TEST_MYSQL"
+            (cd packages/daravel_mysql && dart test test/mariadb_vector_test.dart --reporter=expanded)
+            (cd packages/daravel_scout && dart test test/mariadb_test.dart --reporter=expanded)
+          fi
           # Its lock-wait tests skip themselves here: they need a server with
           # --innodb-rollback-on-timeout=ON and SERIALIZABLE, where another
           # of its tests deadlocks (#989).
