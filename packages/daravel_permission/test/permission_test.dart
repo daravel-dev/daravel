@@ -352,6 +352,26 @@ void permissionTests({String? databaseUrl}) {
     });
   });
 
+  test('CACHE_STORE=database: a role given in a transaction inside '
+      'refreshDatabase does not wait for itself', () async {
+    final app = await boot(env: {'CACHE_STORE': 'database'});
+    await migrate(app);
+    await app.run(() async {
+      final schema = await Schema.builder();
+      if (!await schema.hasTable('cache')) {
+        await const CreateCacheTable().up(schema);
+      }
+      await DB.manager
+          .rollbackAfter(() async {
+            final user = await User.definition.query().create({'name': 'Ann'});
+            await Role.findOrCreate('editor');
+            await DB.transaction(() => user.assignRole(['editor']));
+            expect(await user.hasRole('editor'), isTrue);
+          })
+          .timeout(const Duration(seconds: 10));
+    });
+  });
+
   group('the guard check (#727)', () {
     const check = {'PERMISSION_GUARD': 'web', 'PERMISSION_GUARD_CHECK': 'true'};
 
