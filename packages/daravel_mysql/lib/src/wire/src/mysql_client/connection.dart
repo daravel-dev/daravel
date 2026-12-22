@@ -15,6 +15,7 @@ import 'dart:typed_data';
 import '../../mysql_protocol.dart';
 import '../../exception.dart';
 import '../mysql_protocol/column_utils.dart';
+import '../mysql_protocol/row_reader.dart';
 import 'caching_sha2_auth.dart';
 import 'raw_socket_adapter.dart';
 import 'zero_date_behavior.dart';
@@ -28,6 +29,10 @@ enum _MySQLConnectionState {
   quitCommandSend,
   closed
 }
+
+/// Reads the packet whose payload is `buffer[start..end)`; its 4-byte header
+/// is right before it.
+typedef _PacketHandler = void Function(Uint8List buffer, int start, int end);
 
 class AutoPreparedStatementCacheStats {
   final int hits;
@@ -71,7 +76,10 @@ class MySQLConnection {
   final String _password;
   final String _collation;
   final String? _databaseName;
-  Future<void> Function(Uint8List data)? _responseCallback;
+
+  /// Reads one packet of the reply to the running command; see
+  /// [_PacketHandler].
+  _PacketHandler? _responseCallback;
 
   /// Fails the command waiting for its reply; set while it runs. Without it,
   /// a command (and the commands queued behind it) waited forever when the
@@ -406,14 +414,7 @@ class MySQLConnection {
       _lastError ??= error;
     }));
     _socketSubscription = _socket.listen(
-      (data) {
-        for (final chunk in _splitPackets(data)) {
-          if (_state == _MySQLConnectionState.closed) {
-            break;
-          }
-          _processSocketData(chunk);
-        }
-      },
+      _onSocketData,
       onDone: _handleSocketClose,
       onError: _handleSocketProtocolError,
     );
@@ -594,45 +595,54 @@ class MySQLConnection {
     );
   }
 
-  void _processSocketData(Uint8List data) {
+  /// Handles every packet [data] completes, in one synchronous pass: a
+  /// result set costs one event however many packets it takes.
+  void _onSocketData(Uint8List data) {
     if (_state == _MySQLConnectionState.closed) {
       return;
     }
     try {
-      final pending = _dispatchSocketPacket(data);
-      if (pending != null) {
-        unawaited(pending.catchError(_handleSocketProtocolError));
+      final buffer = _withPendingBytes(data);
+      if (buffer != null) {
+        _handlePackets(buffer);
       }
     } catch (error, st) {
       _handleSocketProtocolError(error, st);
     }
   }
 
-  Future<void>? _dispatchSocketPacket(Uint8List data) {
-    // logger.d("Processing socket data. Current state is $_state");
-    // logger.v(data);
-    if (_state == _MySQLConnectionState.closed) {
-      // don't process any data if state is closed
-      return null;
-    }
-
-    if (data.length <= 4) {
+  /// The packet whose payload is `buffer[start..end)`, after its header.
+  void _handlePacket(Uint8List buffer, int start, int end) {
+    if (start == end) {
       throw const MySQLProtocolException(
         'Received empty MySQL packet payload',
       );
     }
 
+    if (_state == _MySQLConnectionState.waitingCommandResponse) {
+      final callback = _responseCallback;
+      if (callback == null) {
+        throw MySQLClientException(
+          'Received command response with no active callback',
+        );
+      }
+      callback(buffer, start, end);
+      return;
+    }
+
+    final data = Uint8List.sublistView(buffer, start - 4, end);
+
     if (_state == _MySQLConnectionState.waitInitialHandshake) {
-      return _processInitialHandshake(data);
+      final pending = _processInitialHandshake(data);
+      if (pending != null) {
+        unawaited(pending.catchError(_handleSocketProtocolError));
+      }
+      return;
     }
 
     if (_state == _MySQLConnectionState.initialHandshakeResponseSend) {
       _handleInitialHandshakeResponse(data);
-      return null;
-    }
-
-    if (_state == _MySQLConnectionState.waitingCommandResponse) {
-      return _processCommandResponse(data);
+      return;
     }
 
     throw MySQLClientException(
@@ -710,64 +720,54 @@ class MySQLConnection {
     _socket.add(responsePacket.encode());
   }
 
-  Iterable<Uint8List> _splitPackets(Uint8List data) sync* {
-    var buffer = data;
+  /// [data] after the bytes kept of an incomplete packet, or null while
+  /// that packet is still incomplete.
+  Uint8List? _withPendingBytes(Uint8List data) {
     final pending = _pendingPacketBytes;
-
-    if (pending != null && pending.isNotEmpty) {
-      // Chunks are collected until the packet is complete: merging all the
-      // bytes received so far on every chunk was quadratic for packets of
-      // several megabytes (over TLS, a 16 MB row took tens of seconds).
-      final chunks =
-          _pendingChunks ??= (BytesBuilder(copy: false)..add(pending));
-      chunks.add(data);
-      if (chunks.length < _pendingPacketLength) {
-        return;
-      }
-      buffer = chunks.takeBytes();
-      _pendingChunks = null;
-      _pendingPacketBytes = null;
-      _pendingPacketLength = 0;
+    if (pending == null) {
+      return data;
     }
+    // Chunks are collected until the packet is complete: merging all the
+    // bytes received so far on every chunk was quadratic for packets of
+    // several megabytes (over TLS, a 16 MB row took tens of seconds).
+    final chunks = _pendingChunks ??= (BytesBuilder(copy: false)..add(pending));
+    chunks.add(data);
+    if (chunks.length < _pendingPacketLength) {
+      return null;
+    }
+    _pendingChunks = null;
+    _pendingPacketBytes = null;
+    _pendingPacketLength = 0;
+    return chunks.takeBytes();
+  }
 
+  /// Handles the complete packets of [buffer] and keeps the bytes of an
+  /// incomplete last one. Each turn consumes at least a header, so whatever
+  /// the server sent, the loop ends with the buffer.
+  void _handlePackets(Uint8List buffer) {
+    final length = buffer.length;
     var offset = 0;
 
-    while (buffer.length - offset >= 4) {
-      final packetLength = MySQLPacket.getPacketLength(buffer, offset);
-
-      if (buffer.length - offset < packetLength) {
+    while (length - offset >= 4) {
+      final start = offset + 4;
+      final end = start + MySQLPacket.getPayloadLength(buffer, offset);
+      if (end > length) {
         break;
       }
+      offset = end;
 
-      final packet =
-          Uint8List.sublistView(buffer, offset, offset + packetLength);
-      offset += packetLength;
-
-      // A payload of 0xffffff bytes or more arrives split: packets of
-      // 0xffffff bytes, then a shorter (possibly empty) one. They are joined
-      // under the first header; the empty last packet used to throw a
-      // RangeError and the parts were decoded as separate packets.
-      final large = _largePacket;
-      final isPart = packetLength - 4 == mysqlMaxPacketPayloadLength;
-      if (isPart || large != null) {
-        final builder = large ?? (BytesBuilder()..add(packet));
-        if (large != null) {
-          builder.add(Uint8List.sublistView(packet, 4));
-        }
-        if (isPart) {
-          _largePacket = builder;
-          continue;
-        }
-        _largePacket = null;
-        yield builder.takeBytes();
-        continue;
+      if (end - start == mysqlMaxPacketPayloadLength || _largePacket != null) {
+        _addLargePacketPart(buffer, start, end);
+      } else {
+        _handlePacket(buffer, start, end);
       }
-
-      yield packet;
+      if (_state == _MySQLConnectionState.closed) {
+        return;
+      }
     }
 
-    if (offset < buffer.length) {
-      final remaining = buffer.length - offset;
+    if (offset < length) {
+      final remaining = length - offset;
       final pendingCopy = Uint8List(remaining);
       pendingCopy.setRange(0, remaining, buffer, offset);
       _pendingPacketBytes = pendingCopy;
@@ -775,6 +775,32 @@ class MySQLConnection {
           remaining >= 4 ? MySQLPacket.getPacketLength(pendingCopy) : 0;
     }
   }
+
+  /// A payload of 0xffffff bytes or more arrives split: packets of
+  /// 0xffffff bytes, then a shorter (possibly empty) one. They are joined
+  /// under the first header and handled as one packet; the empty last packet
+  /// used to throw a RangeError and the parts were decoded as separate
+  /// packets.
+  void _addLargePacketPart(Uint8List buffer, int start, int end) {
+    final first = _largePacket == null;
+    final builder = _largePacket ??= BytesBuilder();
+    if (builder.length + (end - start) > _maxJoinedPacketLength) {
+      throw const MySQLProtocolException(
+        'MySQL packet longer than 1 GiB',
+      );
+    }
+    builder.add(Uint8List.sublistView(buffer, first ? start - 4 : start, end));
+    if (end - start == mysqlMaxPacketPayloadLength) {
+      return;
+    }
+    _largePacket = null;
+    final packet = builder.takeBytes();
+    _handlePacket(packet, 4, packet.length);
+  }
+
+  /// The most `max_allowed_packet` can be on MySQL and MariaDB, and the
+  /// header: a server that never ends a split payload is stopped here.
+  static const int _maxJoinedPacketLength = (1 << 30) + 4;
 
   Future<void>? _processInitialHandshake(Uint8List data) {
     // logger.d("Processing initial handshake");
@@ -923,16 +949,6 @@ class MySQLConnection {
 
     _state = _MySQLConnectionState.initialHandshakeResponseSend;
     _socket.add(responsePacket.encode());
-  }
-
-  Future<void> _processCommandResponse(Uint8List data) {
-    final callback = _responseCallback;
-    if (callback == null) {
-      throw MySQLClientException(
-        'Received command response with no active callback',
-      );
-    }
-    return callback(data);
   }
 
   /// Executes a SQL [query].
@@ -1107,8 +1123,17 @@ class MySQLConnection {
 
     final command = ++_commandSerial;
     _abortCommand = fail;
-    _responseCallback = (data) async {
+    _responseCallback = (buffer, start, end) {
       try {
+        // The rows, but for one whose first value takes 16 MiB or more
+        // (0xfe, as an EOF): read where they lie.
+        if (state == 3 && !iterable && buffer[start] < 0xfe) {
+          resultSetRows.add(MySQLResultSetRowPacket(
+            values: readTextRow(buffer, start, end, binaryColumns!),
+          ));
+          return;
+        }
+        final data = Uint8List.sublistView(buffer, start - 4, end);
         MySQLPacket? packet;
 
         switch (state) {
@@ -1847,8 +1872,9 @@ class MySQLConnection {
     _abortCommand = (Object error, [StackTrace? stackTrace]) {
       if (!completer.isCompleted) completer.completeError(error, stackTrace);
     };
-    _responseCallback = (data) async {
+    _responseCallback = (buffer, start, end) {
       try {
+        final data = Uint8List.sublistView(buffer, start - 4, end);
         MySQLPacket? packet;
 
         switch (state) {
@@ -2082,8 +2108,16 @@ class MySQLConnection {
 
     final command = ++_commandSerial;
     _abortCommand = fail;
-    _responseCallback = (data) async {
+    _responseCallback = (buffer, start, end) {
       try {
+        // The rows, read where they lie.
+        if (state == 3 && !iterable && buffer[start] == 0) {
+          resultSetRows.add(MySQLBinaryResultSetRowPacket(
+            values: readBinaryRow(buffer, start, end, colDefs, textualColumns!),
+          ));
+          return;
+        }
+        final data = Uint8List.sublistView(buffer, start - 4, end);
         MySQLPacket? packet;
 
         switch (state) {
@@ -2611,14 +2645,8 @@ class ResultSet extends IResultSet {
   BigInt get lastInsertID => BigInt.zero;
 
   @override
-  Iterable<ResultSetRow> get rows sync* {
-    for (final row in _resultSetPacket.rows) {
-      yield ResultSetRow._(
-        metadata: _metadata,
-        values: row.values,
-      );
-    }
-  }
+  Iterable<ResultSetRow> get rows => _resultSetPacket.rows
+      .map((row) => ResultSetRow._(metadata: _metadata, values: row.values));
 
   @override
   Iterable<ResultSetColumn> get cols => _metadata.resultSetColumns;
@@ -2716,14 +2744,8 @@ class PreparedStmtResultSet extends IResultSet {
   BigInt get lastInsertID => BigInt.zero;
 
   @override
-  Iterable<ResultSetRow> get rows sync* {
-    for (final row in _resultSetPacket.rows) {
-      yield ResultSetRow._(
-        metadata: _metadata,
-        values: row.values,
-      );
-    }
-  }
+  Iterable<ResultSetRow> get rows => _resultSetPacket.rows
+      .map((row) => ResultSetRow._(metadata: _metadata, values: row.values));
 
   @override
   Iterable<ResultSetColumn> get cols => _metadata.resultSetColumns;

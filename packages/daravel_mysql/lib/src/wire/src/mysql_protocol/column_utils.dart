@@ -163,12 +163,7 @@ int _daysInMonth(int year, int month) {
     return (bytes: null, nextOffset: offset + 1);
   }
 
-  final (headerLength, valueLength) = _readNonNullLengthHeader(
-    buffer,
-    offset,
-    limit,
-    first,
-  );
+  final (headerLength, valueLength) = readLengthHeader(buffer, offset, limit);
   final valueStart = offset + headerLength;
   if (valueLength > limit - valueStart) {
     throw const MySQLProtocolException(
@@ -182,12 +177,10 @@ int _daysInMonth(int year, int month) {
   );
 }
 
-(int, int) _readNonNullLengthHeader(
-  Uint8List buffer,
-  int offset,
-  int limit,
-  int first,
-) {
+/// The bytes the length at [offset] (not `0xfb`, NULL) takes, and the
+/// length. The value may still end after [limit].
+(int, int) readLengthHeader(Uint8List buffer, int offset, int limit) {
+  final first = buffer[offset];
   if (first < 0xfb) {
     return (1, first);
   }
