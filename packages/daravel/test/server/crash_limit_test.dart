@@ -114,12 +114,17 @@ void main() {
       listener.listen((socket) => socket.destroy());
     });
 
-    ProcessSupervisor supervisor() {
+    ProcessSupervisor supervisor({
+      int processes = 1,
+      int? port,
+      Duration Function()? elapsed,
+    }) {
       final made = ProcessSupervisor(
         executable: 'unused',
         arguments: const [],
-        options: ServeOptions(host: '127.0.0.1', port: listener.port),
-        processes: 1,
+        options: ServeOptions(host: '127.0.0.1', port: port ?? listener.port),
+        processes: processes,
+        elapsed: elapsed,
         logger: Logger(handlers: [log]),
         handleSignals: false,
         startProcess:
@@ -199,6 +204,163 @@ void main() {
         expect(server.exitCode, 1);
       }),
     );
+
+    group('starts that never come to listen, too far apart for a minute', () {
+      late int port;
+      late List<ServerSocket?> listeners;
+      late Duration now;
+
+      Future<void> listen(int index) async {
+        final socket = await ServerSocket.bind('127.0.0.1', port + index);
+        addTearDown(socket.close);
+        socket.listen((socket) => socket.destroy());
+        listeners[index] = socket;
+      }
+
+      /// Two processes that listen, on ports next to each other.
+      Future<ProcessSupervisor> started() async {
+        now = Duration.zero;
+        listeners = List.filled(4, null);
+        port = await freePort();
+        await listen(0);
+        await listen(1);
+        final server = supervisor(processes: 2, port: port, elapsed: () => now);
+        await server.start();
+        timers.clear();
+        return server;
+      }
+
+      Future<void> exits(int child, {int? closes}) async {
+        if (closes != null) {
+          await listeners[closes]!.close();
+        }
+        now += const Duration(minutes: 1);
+        final waiting = timers.length;
+        children[child].exit(1);
+        // The question whether another process serves is a real connection.
+        for (var i = 0; i < 50 && timers.length == waiting; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      }
+
+      /// The process whose restart waits is started, and exits in its boot.
+      Future<void> startsInVain() async {
+        timers.last.$2.fire();
+        await pumpEventQueue();
+        await exits(children.length - 1);
+      }
+
+      test(
+        'end the server at the fifth while none serves',
+        () => withTimers(() async {
+          final server = await started();
+          await exits(1, closes: 1);
+          // Four while the other served count no more once that one exits.
+          for (var i = 0; i < 4; i++) {
+            await startsInVain();
+          }
+          await exits(0, closes: 0);
+          for (var i = 0; i < 4; i++) {
+            expect(server.exitCode, 0, reason: 'start $i');
+            await startsInVain();
+          }
+          expect(server.exitCode, 0);
+          await startsInVain();
+          await server.done.timeout(const Duration(seconds: 5));
+          expect(server.exitCode, 1);
+          expect(
+            log.hasLogged(
+              LogLevel.error,
+              'Crash loop: 5 starts in a row did not come to listen; stopping',
+            ),
+            isTrue,
+          );
+        }),
+      );
+
+      test(
+        'do not while another process serves',
+        () => withTimers(() async {
+          final server = await started();
+          await exits(1, closes: 1);
+          for (var i = 0; i < 5; i++) {
+            await startsInVain();
+          }
+          expect(server.exitCode, 0);
+          expect(
+            log.hasLogged(LogLevel.error, 'process 0 serves on, trying again'),
+            isTrue,
+          );
+        }),
+      );
+
+      test(
+        'count from the last that listened',
+        () => withTimers(() async {
+          final server = await started();
+          await exits(1, closes: 1);
+          await exits(0, closes: 0);
+          for (var i = 0; i < 4; i++) {
+            await startsInVain();
+          }
+          await listen(0);
+          timers.last.$2.fire();
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          // Process 1, whose restart has waited since the beginning.
+          timers.first.$2.fire();
+          await pumpEventQueue();
+          await exits(children.length - 1);
+          expect(log.hasLogged(LogLevel.error, 'Crash loop'), isFalse);
+          expect(server.exitCode, 0);
+        }),
+      );
+
+      test(
+        'are also those of a program that is gone',
+        () => withTimers(() async {
+          final server = await started();
+          await exits(1, closes: 1);
+          await exits(0, closes: 0);
+          gone = true;
+          for (var i = 0; i < 5; i++) {
+            now += const Duration(minutes: 1);
+            timers.last.$2.fire();
+            await pumpEventQueue();
+          }
+          await server.done.timeout(const Duration(seconds: 5));
+          expect(server.exitCode, 1);
+        }),
+      );
+
+      test(
+        'do not while a swap starts processes that may serve',
+        () => withTimers(() async {
+          final server = await started();
+          await exits(1, closes: 1);
+          await exits(0, closes: 0);
+          for (var i = 0; i < 4; i++) {
+            await startsInVain();
+          }
+          timers.last.$2.fire();
+          await pumpEventQueue();
+          final fifth = children.length - 1;
+          final swap = server.swap();
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          expect(children, hasLength(fifth + 3));
+          await exits(fifth);
+          expect(server.exitCode, 0);
+          expect(
+            log.hasLogged(LogLevel.error, 'a swap is under way, trying again'),
+            isTrue,
+          );
+          // The ports of the other bank.
+          await listen(2);
+          await listen(3);
+          expect(await swap, isA<Swapped>());
+          expect(server.exitCode, 0);
+        }),
+      );
+    });
 
     test(
       'a stop cancels the restart that waits',

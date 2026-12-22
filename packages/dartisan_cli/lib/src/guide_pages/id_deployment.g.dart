@@ -421,7 +421,14 @@ Proses yang dijalankan lagi tetapi tidak listen dalam `SERVER_READY_TIMEOUT`
 masih berjalan setelah `SHUTDOWN_TIMEOUT` (di Windows langsung dimatikan
 paksa). Itu juga dihitung sebagai henti seperti itu, dan jeda sebelum percobaan
 berikutnya makin panjang bila start macet berturut-turut, paling lama 32 detik. Proses lain tetap melayani, dan
-[swap](#berganti-ke-rilis-baru) bisa mengambil alih kapan saja. Setiap
+[swap](#berganti-ke-rilis-baru) bisa mengambil alih kapan saja. Bila tidak ada
+yang melayani, lima start berturut-turut yang tidak sampai listen juga
+menghentikan server dengan exit code 1, berapa pun lamanya: dengan dua proses
+dan timeout bawaan setelah kira-kira tiga menit. Process manager lalu
+menjalankannya dari awal. Database yang mati bukan alasan untuk berhenti:
+proses-prosesnya tetap listen tanpanya, dan `/up/ready` menjawab 503 sampai
+database itu kembali. Hanya aplikasi yang menunggu database di boot-nya sendiri
+(service provider yang menjalankan query) yang tidak sampai ke sana. Setiap
 proses punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
