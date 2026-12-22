@@ -1412,6 +1412,10 @@ final class QueueManager {
     final db = database;
     if ((afterCommit ?? config.afterCommit) && db != null) {
       if (!db.inTransaction) {
+        if (db.transactionLost) {
+          // Cancelled work that goes on hears of it, as at a query.
+          CancellationToken.current?.throwIfCancelled();
+        }
         // The zone may outlive a commit or rollback. Let the database
         // route the push before taking any unique lock.
         var dropped = false;
@@ -1711,7 +1715,6 @@ final class QueueManager {
     Duration? delay, [
     _LockTake? take,
   ]) => CancellationToken.uncancellable(() async {
-    Lock? legacyUnique;
     // Laravel's `uniqueFor` 0 is a lock that never expires; 365 days
     // here, so a lock left behind recovers (a deliberate difference,
     // ADR-041).
@@ -1720,40 +1723,41 @@ final class QueueManager {
         : job.uniqueFor;
     // The previous release's key first, then Laravel's: an instance of
     // either release refuses the other's dispatch during a deploy.
-    if (QueueLockKeys.legacyKeys) {
-      legacyUnique = store.lock(
-        QueueLockKeys.legacyUnique(job.jobName, uniqueId),
-        ttl: QueueLockKeys.legacyTtl(ttl),
-      );
-      if (!await legacyUnique.acquire()) {
-        logger?.debug(
-          'Unique job ${job.displayName} [$uniqueId] already pending; '
-          'skipped.',
-        );
-        return null;
-      }
-    }
+    final legacyUnique = QueueLockKeys.legacyKeys
+        ? store.lock(
+            QueueLockKeys.legacyUnique(job.jobName, uniqueId),
+            ttl: QueueLockKeys.legacyTtl(ttl),
+          )
+        : null;
     final unique = store.lock(uniqueKey, ttl: ttl);
     final locks = _DispatchLocks(uniqueKey, unique, delay, job, logger)
       ..legacyUnique = legacyUnique;
-    final bool acquired;
     try {
-      acquired = await unique.acquire();
+      if (legacyUnique == null || await legacyUnique.acquire()) {
+        if (await unique.acquire()) {
+          return locks;
+        }
+        await legacyUnique?.release();
+      }
     } catch (_) {
-      // Both: the store may have the second key, and only its answer is lost.
-      take != null && !database!.inTransaction
-          ? await _releaseAfterRollback(locks)
-          : await locks.release();
+      // Both keys: the store may have one, and only its answer is lost.
+      if (take == null || database!.inTransaction) {
+        await locks.release();
+      } else if (take.rolledBack) {
+        // Not waited for, here or by the next push: on a database of one
+        // connection that push may hold the one this needs.
+        unawaited(_releaseAfterRollback(locks));
+      } else {
+        // The transaction can only roll back now, which gives them back. Not
+        // waited for: its body may still run, and wait for this push.
+        take.locks = locks;
+      }
       rethrow;
     }
-    if (!acquired) {
-      await legacyUnique?.release();
-      logger?.debug(
-        'Unique job ${job.displayName} [$uniqueId] already pending; skipped.',
-      );
-      return null;
-    }
-    return locks;
+    logger?.debug(
+      'Unique job ${job.displayName} [$uniqueId] already pending; skipped.',
+    );
+    return null;
   });
 
   /// Pushes [job] holding [locks], taking its debounce owner first; a
@@ -2439,7 +2443,7 @@ final class _DispatchLocks {
 final class _LockTake {
   bool rolledBack = false;
 
-  /// The lock, once the store gave it before a rollback.
+  /// The lock, once the store gave it, or failed, before a rollback.
   _DispatchLocks? locks;
 
   /// Completes when the store has answered, and the lock of a transaction

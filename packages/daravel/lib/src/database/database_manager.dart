@@ -410,6 +410,12 @@ final class DatabaseManager {
   bool inTransactionOn([String? connection]) =>
       _activeScope(connection)?.callbackScope.isClosed == false;
 
+  /// Whether the default connection's transaction of this zone has rolled
+  /// back, or can only do that (its timeout passed, its work was cancelled).
+  @internal
+  bool get transactionLost =>
+      _activeScope(null)?.callbackScope.outcome == _Outcome.rolledBack;
+
   /// Whether this manager still counts the transaction of the current zone
   /// on [connection] (the default connection when `null`) as open: false
   /// outside one, and once it ended under the zone (PostgreSQL refused a

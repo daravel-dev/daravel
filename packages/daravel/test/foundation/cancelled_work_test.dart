@@ -482,6 +482,60 @@ void main() {
     );
 
     test(
+      'in the body of a cancelled transaction throws, as a query does',
+      () => app.run(() async {
+        final token = CancellationToken();
+        // Looked at outside: the transaction does not wait for its body.
+        final met = <Future<Object?>>[];
+        final left = Completer<void>();
+        await expectLater(
+          token.run(
+            () => DB.transaction(() async {
+              await note('first');
+              token.cancel();
+              for (final job in const [_Only(), _Alone()]) {
+                met.add(
+                  Queue.manager
+                      .push(job, afterCommit: true)
+                      .then<Object?>((_) => null, onError: (Object e) => e),
+                );
+              }
+              await Future.wait(met);
+              left.complete();
+            }),
+          ),
+          cancelled,
+        );
+        await left.future;
+        expect(
+          await Future.wait(met),
+          everyElement(isA<OperationCancelledException>()),
+        );
+        expect(await locks(), 0);
+      }),
+    );
+
+    test(
+      'late, after its transaction has committed, is pushed',
+      () => app.run(() async {
+        final token = CancellationToken();
+        final resume = Completer<void>();
+        late Future<void> late_;
+        await token.run(
+          () => DB.transaction(() async {
+            late_ = resume.future.then(
+              (_) => Queue.manager.push(const _Only(), afterCommit: true),
+            );
+          }),
+        );
+        token.cancel();
+        resume.complete();
+        await late_;
+        expect(await DB.table('jobs').count(), 1);
+      }),
+    );
+
+    test(
       'cancelled between its two locks keeps neither',
       () => app.run(() async {
         // The previous release's key first, then Laravel's (ADR-041).

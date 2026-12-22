@@ -1056,6 +1056,50 @@ void main() {
       });
     }
 
+    test('also when the transaction ended with it: the push fails at once, '
+        'and so does its transaction', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        var asked = 0;
+        flaky.beforeAcquire = () async {
+          if (++asked == 2) {
+            flaky.beforeAcquire = null;
+            // As a deadlock does on MySQL: the transaction is gone, and with
+            // it the savepoint the lock was being taken in.
+            await DB.transaction(() async {
+              await DB.unprepared('ROLLBACK');
+              throw const SocketException('Connection reset');
+            });
+          }
+        };
+        await expectLater(
+          DB
+              .transaction(() => Queue.manager.push(job, afterCommit: true))
+              .timeout(const Duration(seconds: 2)),
+          throwsA(
+            isA<Exception>().having(
+              (e) => e,
+              'type',
+              isNot(isA<TimeoutException>()),
+            ),
+          ),
+        );
+        expect(await Queue.push(job), isNotNull);
+      });
+    });
+
+    test('also the first, when only its answer was lost', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        flaky.afterAcquire = () {
+          flaky.afterAcquire = null;
+          throw const SocketException('Connection reset');
+        };
+        await expectLater(Queue.push(job), throwsA(isA<SocketException>()));
+        expect(await Queue.push(job), isNotNull);
+      });
+    });
+
     test('also when giving back the second fails', () async {
       await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
       await app!.run(() async {
