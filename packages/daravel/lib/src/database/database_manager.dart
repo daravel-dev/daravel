@@ -287,10 +287,23 @@ final class DatabaseManager {
   }
 
   void _notifyTransaction(TransactionEvent event) {
-    for (final listener in _transactionListeners) {
-      listener(event);
+    final listeners = _transactionListeners;
+    if (listeners.isNotEmpty) {
+      _outsideHeldWork(() {
+        for (final listener in listeners) {
+          listener(event);
+        }
+      });
     }
   }
+
+  /// Calls [listeners], also when the event comes from the framework's own
+  /// work ([holdOpen]): what they start is not part of that work, and a
+  /// transaction they leave open must count as open.
+  static void _outsideHeldWork(void Function() listeners) =>
+      Zone.current[_heldKey] == null
+      ? listeners()
+      : runZoned(listeners, zoneValues: {_heldKey: null});
 
   List<DatabaseObstacle> _obstacles = const <DatabaseObstacle>[];
 
@@ -388,8 +401,13 @@ final class DatabaseManager {
   /// Reports [event] to listeners, captures and duration handlers. Runs in
   /// the zone of the query.
   void _dispatch(QueryExecuted event) {
-    for (final listener in _queryListeners) {
-      listener(event);
+    final listeners = _queryListeners;
+    if (listeners.isNotEmpty) {
+      _outsideHeldWork(() {
+        for (final listener in listeners) {
+          listener(event);
+        }
+      });
     }
     final captures = Zone.current[_captureKey] as List<List<QueryExecuted>>?;
     if (captures != null) {
@@ -402,7 +420,7 @@ final class DatabaseManager {
       final time = _queryTime()..total += event.time;
       for (final entry in handlers) {
         if (time.total > entry.threshold && time.fired.add(entry)) {
-          entry.handler(event);
+          _outsideHeldWork(() => entry.handler(event));
         }
       }
     }
@@ -920,6 +938,7 @@ final class DatabaseManager {
     final token = CancellationToken.current;
     token?.throwIfCancelled();
     final result = await body();
+    final openAtReturn = scope._pending > 0;
     Stopwatch? waited; // One limit for all of it, from here.
     // A nested call of the application may be what that work waits behind,
     // and may never end: not waited for, but refused below.
@@ -936,14 +955,25 @@ final class DatabaseManager {
     // reaches the driver and the retry classifier unchanged.
     scope.ensureOpen('COMMIT');
     token?.throwIfCancelled();
+    for (final (unheard, error, stackTrace) in scope._failed) {
+      if (unheard()) {
+        scope.close(error);
+        Error.throwWithStackTrace(error, stackTrace);
+      }
+    }
     if (scope._pending > 0) {
       // Its writes would commit with this level while its callbacks (jobs,
       // cache invalidations) count as rolled back. Closed with the error,
       // so the nested transaction reports the same cause.
+      final nested =
+          'a nested transaction '
+          '(savepoint ${_savepointName(transactionDepth + 1)})';
+      final what = openAtReturn
+          ? 'its body returned while $nested was still open'
+          : '$nested, called after its body had returned, was still open';
       final error = StateError(
-        'The transaction was rolled back: its body returned while a nested '
-        'transaction (savepoint ${_savepointName(transactionDepth + 1)}) was '
-        'still open. Await every DB.transaction inside DB.transaction.',
+        'The transaction was rolled back: $what. Await every DB.transaction '
+        'inside DB.transaction.',
       );
       scope.close(error);
       throw error;
@@ -990,13 +1020,16 @@ final class DatabaseManager {
   ///
   /// With [orFail], work that takes longer than ten seconds after the body
   /// returned rolls the transaction back with a [StateError] of that text,
-  /// instead of committing without it. Outside a transaction [work] just
-  /// runs.
+  /// instead of committing without it. With [unheard], work that fails rolls
+  /// it back with its own error if that returns true once the body has
+  /// returned: nothing awaits the work, so nothing else would tell the
+  /// application. Outside a transaction [work] just runs.
   @internal
   Future<T> holdOpen<T>(
     Future<T> Function() work, {
     String? connection,
     String? orFail,
+    bool Function()? unheard,
   }) {
     final scope = _activeScope(connection)?.callbackScope;
     if (scope == null || scope.isClosed) {
@@ -1004,7 +1037,19 @@ final class DatabaseManager {
     }
     final held = _HeldWork(orFail);
     scope._held.add(held);
-    return runZoned(work, zoneValues: {_heldKey: scope}).whenComplete(() {
+    Future<T> noted() async {
+      try {
+        return await work();
+      } on Object catch (error, stackTrace) {
+        scope._failed.add((unheard!, error, stackTrace));
+        rethrow;
+      }
+    }
+
+    return runZoned(
+      unheard == null ? work : noted,
+      zoneValues: {_heldKey: scope},
+    ).whenComplete(() {
       scope._held.remove(held);
       held._done.complete();
     });
@@ -1828,6 +1873,10 @@ final class _TransactionScope {
   /// The framework's own work this level waits for before it ends
   /// ([DatabaseManager.holdOpen]).
   final Set<_HeldWork> _held = {};
+
+  /// Held work that failed: whether the application still has not asked for
+  /// its outcome, and the error.
+  final List<(bool Function() unheard, Object, StackTrace)> _failed = [];
 
   /// When the child savepoints called so far have ended, or this level has:
   /// behind one that hangs, a call would wait for ever although the level's

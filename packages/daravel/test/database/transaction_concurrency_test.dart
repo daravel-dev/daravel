@@ -385,5 +385,89 @@ void transactionConcurrencyTests(DatabaseOpener open) {
       resume.complete();
       await expectLater(child, throwsStateError);
     });
+
+    // A listener is the application's: what it leaves open counts, also when
+    // the event is one of a savepoint the application did not ask for.
+    for (final kind in ['transaction', 'query']) {
+      test('a transaction that a $kind listener starts during one and does '
+          'not await rolls the body back', () async {
+        final events = <String>[];
+        Future<void>? listened;
+        void listener() {
+          if (listened != null) {
+            return;
+          }
+          listened = db.transaction(() async {
+            await insert('listener');
+            await db.afterCommit(() => events.add('listener committed'));
+            await insert('listener again');
+          })..ignore();
+        }
+
+        final remove = kind == 'transaction'
+            ? db.listenTransactions((event) {
+                if (event is DbTransactionCommitted && event.depth == 2) {
+                  listener();
+                }
+              })
+            : db.listen((event) {
+                if (event.sql.toLowerCase().contains('count(')) {
+                  listener();
+                }
+              });
+        addTearDown(remove);
+        await expectLater(
+          db
+              .transaction(() async {
+                await insert('parent');
+                if (kind == 'transaction') {
+                  cache.add('k', 1).ignore();
+                } else {
+                  db.holdOpen(() => db.table('tx_items').count()).ignore();
+                }
+              })
+              .timeout(limit),
+          throwsA(namesTheChild),
+        );
+        await expectLater(listened, throwsStateError);
+        expect(events, isEmpty);
+        expect(await names(), isEmpty);
+      });
+    }
+
+    test('a nested call made while the body has returned and waits for one '
+        'rolls it back, and the error says when it was made', () async {
+      final asked = Completer<void>();
+      final answer = Completer<void>();
+      late Future<void> late_;
+      await expectLater(
+        db
+            .transaction(() async {
+              db.holdOpen(() => answer.future).ignore();
+              late_ = asked.future.then(
+                (_) => db.transaction(() => insert('late')),
+              )..ignore();
+              // Once the body has returned.
+              Timer(const Duration(milliseconds: 20), () {
+                asked.complete();
+                Timer.run(answer.complete);
+              });
+            })
+            .timeout(limit),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('daravel_sp_2'),
+              contains('after its body had returned'),
+              isNot(contains('returned while')),
+            ),
+          ),
+        ),
+      );
+      await expectLater(late_, throwsStateError);
+      expect(await names(), isEmpty);
+    });
   });
 }

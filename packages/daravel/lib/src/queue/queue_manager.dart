@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:meta/meta.dart';
 import 'package:uuid/uuid.dart';
 
 import '../foundation/cancellation.dart';
@@ -193,11 +194,26 @@ final class QueueFake {
 /// or not it is awaited (as Laravel pushes from `PendingDispatch`'s
 /// destructor); awaiting it yields the driver job id (`null` when a unique
 /// job was skipped) or the push's error. A failed push nobody awaits is
-/// logged.
+/// logged; when it is the unique lock that cannot be taken, for a job that
+/// waits for a transaction to commit, that transaction rolls back with the
+/// error. To commit without the job, handle the error (`catchError`,
+/// `ignore`).
 final class PendingDispatch implements Future<Object?> {
   /// A dispatch of [job], pushed in a microtask.
   PendingDispatch(this._manager, this.job) {
-    scheduleMicrotask(_start);
+    final db = _manager.database;
+    if (db == null || !db.inTransaction) {
+      scheduleMicrotask(_start);
+      return;
+    }
+    // A body whose last statement this is returns before the microtask: its
+    // transaction waits for it, or the push would come after the commit.
+    final started = Completer<void>();
+    scheduleMicrotask(() {
+      _start();
+      started.complete();
+    });
+    unawaited(db.holdOpen(() => started.future));
   }
 
   final QueueManager _manager;
@@ -241,12 +257,13 @@ final class PendingDispatch implements Future<Object?> {
   /// Pushes at once, even inside a transaction.
   PendingDispatch beforeCommit() => _set(() => _afterCommit = false);
 
-  Future<Object?> _push() => _future ??= _manager.push(
+  Future<Object?> _push() => _future ??= _manager._pushFor(
     job,
     queue: _queue,
     connection: _connection,
     delay: _delay,
     afterCommit: _afterCommit,
+    unheard: () => !_observed,
   );
 
   /// The microtask: pushes unless an `await` already did.
@@ -374,6 +391,22 @@ final class JobProcessor {
   /// running (Dart cannot cancel it): the worker stops when it grows, so
   /// the process is restarted and attempt 1 does not run next to attempt 2.
   int timedOutAndReleased = 0;
+
+  /// Called before a job is released with its handler still running, in a
+  /// process that does not end with the worker (the scheduler's): answers how
+  /// long that process goes on at most. The job waits at least so long, or
+  /// another worker would run it beside that handler.
+  @internal
+  Duration Function()? onHandlerLeft;
+
+  /// Called after [onHandlerLeft] when the release failed, or was not answered
+  /// in time: the job stays reserved, and another worker takes it once that
+  /// ends, however long the process goes on.
+  @internal
+  void Function()? onStillReserved;
+
+  /// How long a release has while the handler still runs.
+  static const Duration _releasePatience = Duration(seconds: 10);
 
   /// How many handlers were given up past their timeout, whatever became of
   /// their jobs. Any of them may still run, and keep this process alive.
@@ -666,6 +699,7 @@ final class JobProcessor {
         stackTrace: trace,
       ),
     );
+    var processEnds = Duration.zero;
     if (timedOut && ctx.abandoned && !exhausted) {
       // The handler's future was abandoned, not cancelled: it is still
       // running while the job is released for another attempt. The worker
@@ -673,19 +707,32 @@ final class JobProcessor {
       // restarted (as Laravel kills a worker on timeout) and attempt 1 does
       // not go on next to attempt 2.
       timedOutAndReleased++;
+      processEnds = onHandlerLeft?.call() ?? Duration.zero;
     }
     if (exhausted) {
       await _fail(driver, queued, error, trace ?? StackTrace.current, job: job);
       return .failed;
     }
-    final delay = ctx.lockStoreFailed
+    var delay = ctx.lockStoreFailed
         ? _outageWait(payload, backoff, queued.attempts)
         : _backoffOf(payload, backoff, queued.attempts);
+    if (delay < processEnds) {
+      delay = processEnds;
+    }
     logger?.warning(
       'Job ${payload.displayName} attempt ${queued.attempts} failed; '
       'retrying in ${delay.inSeconds}s: $error',
     );
-    return _release(driver, queued, delay, debounce);
+    final release = _release(driver, queued, delay, debounce);
+    if (processEnds == Duration.zero) {
+      return release;
+    }
+    try {
+      return await release.timeout(_releasePatience);
+    } on Object {
+      onStillReserved?.call();
+      rethrow;
+    }
   }
 
   _Debounce? _debounceOf(JobPayload payload, Job job) {
@@ -1610,6 +1657,24 @@ final class QueueManager {
     String? connection,
     Duration? delay,
     bool? afterCommit,
+  }) => _pushFor(
+    job,
+    queue: queue,
+    connection: connection,
+    delay: delay,
+    afterCommit: afterCommit,
+  );
+
+  /// [push]; with [unheard], a lock that cannot be taken rolls the
+  /// transaction back when nothing awaits the dispatch, as it does when the
+  /// body awaits it: the job would be missing from what commits.
+  Future<Object?> _pushFor(
+    Job job, {
+    required String? queue,
+    required String? connection,
+    required Duration? delay,
+    required bool? afterCommit,
+    bool Function()? unheard,
   }) async {
     // Before the fake, so a test catches the mistake too.
     if (job.uniqueId != null && job.debounceFor != null) {
@@ -1679,6 +1744,7 @@ final class QueueManager {
                   'The transaction was rolled back: its body returned while '
                   'the unique lock of the job ${job.displayName} was being '
                   'taken, and the lock store has not answered.',
+              unheard: unheard,
             );
       if (locks == null) {
         if (take.rolledBack) {

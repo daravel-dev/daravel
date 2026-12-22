@@ -83,6 +83,131 @@ void main() {
       });
     });
 
+    /// A scheduler that may be restarted, with the clock [now] and commands
+    /// that [run].
+    Scheduler restartable(
+      DateTime Function() now,
+      Future<int> Function(String command) run,
+    ) => Scheduler(
+      App.make<Schedule>(),
+      environment: 'testing',
+      lockStore: Cache.store('database'),
+      clock: now,
+      commandRunner: (command, _) => run(command),
+    )..afterRestart = 'it ends';
+
+    test('a restart ends it with the minute: the rest of the tasks run, once, '
+        'also those that begin after the minute', () async {
+      await app.run(() async {
+        final ran = <String>[];
+        var now = at;
+        App.make<Schedule>()
+          ..command('releases').everyMinute()
+          ..command('later').everyMinute()
+          ..command('last').everyMinute();
+        final scheduler = restartable(() => now, (command) async {
+          ran.add(command);
+          final scheduler = Scheduler.current!;
+          switch (command) {
+            case 'releases':
+              scheduler.onRestart(() => ran.add('forgotten'))();
+              scheduler
+                ..onRestart(() => ran.add('told'))
+                ..restart()
+                ..restart();
+              return 1;
+            case 'later':
+              expect(scheduler.restarting, isTrue);
+              now = now.add(const Duration(minutes: 1));
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+          return 0;
+        });
+        expect(Scheduler.current, isNull);
+        await scheduler
+            .work(tick: const Duration(milliseconds: 5))
+            .timeout(const Duration(seconds: 10));
+        expect(ran, ['releases', 'told', 'later', 'last']);
+        expect(scheduler.abandonedTasks, 0);
+        expect(scheduler.restarting, isTrue);
+      });
+    });
+
+    /// How long [work] goes on after a restart asked for 28 seconds into
+    /// the next minute, which it has not begun, with a task that never ends.
+    Future<Duration> cutOff({
+      void Function(Scheduler scheduler)? before,
+      void Function(Scheduler scheduler)? after,
+    }) => app.run(() async {
+      var now = at;
+      App.make<Schedule>()
+        ..call(() => Completer<void>().future)
+            .everyMinute()
+            .runInBackground()
+            .named('long')
+        ..command('releases').everyMinute();
+      final watch = Stopwatch();
+      final scheduler = restartable(() => now, (_) async {
+        final scheduler = Scheduler.current!;
+        now = at.add(const Duration(seconds: 88));
+        watch.start();
+        before?.call(scheduler);
+        await Future<void>.delayed(Duration.zero);
+        scheduler.restart();
+        after?.call(scheduler);
+        return 1;
+      });
+      await scheduler.work().timeout(const Duration(seconds: 20));
+      // The task that never ends.
+      expect(scheduler.abandonedTasks, isPositive);
+      return watch.elapsed;
+    });
+
+    const twoSeconds = Duration(milliseconds: 1500);
+
+    test('a restart gives a task thirty seconds after the minute that was '
+        'begun, so the next one is there for the minute after', () async {
+      expect(await cutOff(), greaterThan(twoSeconds));
+    });
+
+    for (final (moment, before) in [('before', true), ('after', false)]) {
+      test('a stop asked for $moment it, with a longer drain, does not make it '
+          'longer', () async {
+        void stop(Scheduler scheduler) =>
+            scheduler.stop(drain: const Duration(minutes: 5));
+        expect(
+          await cutOff(
+            before: before ? stop : null,
+            after: before ? null : stop,
+          ),
+          greaterThan(twoSeconds),
+        );
+      });
+    }
+
+    test('a restart that cannot wait ends it at once', () async {
+      expect(
+        await cutOff(after: (scheduler) => scheduler.restartNow()),
+        lessThan(twoSeconds),
+      );
+    });
+
+    test('a command of a scheduler nobody would start again has none to '
+        'restart', () async {
+      await app.run(() async {
+        final seen = <Scheduler?>[];
+        App.make<Schedule>().command('looks').everyMinute();
+        final scheduler = restartable(() => at, (_) async {
+          seen.add(Scheduler.current);
+          return 0;
+        });
+        await scheduler.run();
+        scheduler.afterRestart = null;
+        await scheduler.run();
+        expect(seen, [scheduler, null]);
+      });
+    });
+
     test('waits for a task that finishes within the drain', () async {
       await app.run(() async {
         final gate = Completer<void>();
