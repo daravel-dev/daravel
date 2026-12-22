@@ -364,7 +364,9 @@ dan master mencatat di log bahwa job itu bukan lagi reservation worker yang
 dibunuh. Queue driver buatan sendiri yang hanya mengimplementasikan
 `ReclaimableQueueDriver` di-reclaim berdasarkan id, seperti sebelumnya.
 Laravel Horizon tidak mengembalikan job: di sana job milik worker yang
-dibunuh menunggu `retry_after`.
+dibunuh menunggu `retry_after`. Job yang worker-nya mati selagi Horizon
+berhenti juga menunggunya bila queue atau store perlu waktu lebih lama dari
+sisa batas waktu shutdown (paling sedikit dua detik).
 
 Pada supervisor dengan `balance` `off` atau `simple`, pengganti worker
 yang dibunuh atau jatuh berjalan setelah jeda: sebanyak detik jumlah worker
