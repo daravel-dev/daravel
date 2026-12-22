@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:f5382b5668f8 -->
+<!-- sha256:8d051a9f1e4d -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_relic_native
@@ -48,8 +48,11 @@ DARAVEL_ENGINE=relic build/server/bundle/bin/server
   melayani dengan `dart:io`) dan tidak bisa melihat AES: di CPU dengan AVX
   tetapi tanpa AES-NI, set `DARAVEL_ENGINE=io`.
 - Route WebSocket dijawab 501 di engine ini: layani dengan
-  `DARAVEL_ENGINE=io`. Load shedding (`HTTP_MAX_IN_FLIGHT`, #753) belum
-  diterapkan.
+  `DARAVEL_ENGINE=io`.
+- Dengan beberapa isolate, worker yang hilang (misalnya karena
+  `OutOfMemoryError`) mengakhiri server dengan exit code 1, bukan diganti:
+  relic_native akan terus memberinya koneksi. Jalankan server di bawah
+  sesuatu yang menyalakannya lagi.
 
 Perbedaan dengan `dart:io` (framing request, batas header, `Expect`,
 method, body yang tidak dibaca, header `Date`, drain saat shutdown) dan

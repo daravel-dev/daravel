@@ -999,7 +999,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ## Engine HTTP Relic (eksperimental)
-<!-- sha256:4d8a21cda2b6 -->
+<!-- sha256:9de45b3b9ab3 -->
 
 Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package
 `daravel_relic_native` menambahkan engine kedua, masih eksperimental, di
@@ -1068,7 +1068,15 @@ setelah satu peringatan yang menyebut alasannya, jika:
 
 Sejumlah `APP_ISOLATES` isolate berbagi satu server relic_native di port
 itu; engine ini meminta satu slot untuk tiap isolate, melebihi bawaan
-relic_native yang 64.
+relic_native yang 64. Server itu tidak diberi tahu ketika sebuah isolate
+berakhir tanpa menutupnya (`OutOfMemoryError`, stack overflow, worker yang
+dimatikan karena event loop-nya macet): ia terus memberi worker yang hilang
+itu jatah koneksi baru, yang tidak dijawab siapa pun. Karena itu server
+yang kehilangan worker di engine ini mencatatnya di level `error`,
+men-drain worker lainnya, lalu berakhir dengan exit code 1, padahal di
+`dart:io` supervisor mengganti worker itu. Jalankan di bawah sesuatu yang
+menyalakannya lagi (`Restart=always` di systemd, restart policy container,
+`APP_PROCESSES`).
 
 | Variabel | Bawaan | |
 |---|---|---|
@@ -1081,13 +1089,10 @@ Belum dilayani oleh engine ini:
 - WebSocket: handshake WebSocket langsung dijawab `501`, dengan satu
   peringatan. Layani route WebSocket (Reverb, `router.ws`) dengan
   `DARAVEL_ENGINE=io`.
-- [Load shedding](#load-shedding) (#753, belum selesai):
-  `HTTP_MAX_IN_FLIGHT` dan `HTTP_MAX_QUEUE_DELAY` tidak diterapkan; server
-  memberi peringatan jika salah satunya diisi.
 - `ServerEngine.acceptedConnections` tetap 0.
 
 ### Perbedaan dengan dart:io
-<!-- sha256:dc875633f156 -->
+<!-- sha256:13d3c8eb1cd8 -->
 
 Aplikasi yang sama memberi respons yang sama di kedua engine; berikut
 perbedaannya di jaringan, sebagaimana ditemukan oleh test di
@@ -1097,8 +1102,9 @@ perbedaannya di jaringan, sebagaimana ditemukan oleh test di
   `chunked`, menyebut `chunked` dua kali, atau datang bersama
   `Content-Length`, serta `Content-Length` yang bukan angka biasa, bernilai
   2^53 atau lebih, atau memuat dua nilai berbeda, ditolak dengan `400` dan
-  koneksinya ditutup, oleh relic_native atau oleh engine ini; `dart:io`
-  menerima sebagian di antaranya. Transfer coding yang ditulis `Chunked`
+  koneksinya ditutup, oleh relic_native atau oleh engine ini. `dart:io`
+  juga menolak semuanya, sebagian besar dengan menutup koneksi tanpa
+  jawaban. Transfer coding yang ditulis `Chunked`
   juga mendapat `400` dari relic_native. Body chunked ditolak dengan `411`
   kecuali `HTTP_RELIC_CHUNKED_BODIES` dinyalakan.
 - **Batas header.** relic_native sendiri menolak head request (baris
@@ -1108,6 +1114,15 @@ perbedaannya di jaringan, sebagaimana ditemukan oleh test di
   `HTTP_MAX_HEADER_LINE_BYTES`, dan `HTTP_MAX_HEADERS` berlaku seperti di
   `dart:io`, dengan `431` JSON milik Daravel dan baris log-nya; batas yang
   diatur lebih tinggi tidak berpengaruh melewati batas relic_native.
+- **Load shedding dan batas handler.** `HTTP_MAX_IN_FLIGHT`,
+  `HTTP_MAX_QUEUE_DELAY`, dan `HTTP_MAX_CONCURRENCY` berlaku seperti di
+  `dart:io`, sejak relic_native menyerahkan sebuah request: request yang
+  body-nya (sampai 1 MiB) masih berdatangan belum dihitung in flight, dan
+  request yang ditolak sudah dibaca body-nya. relic_native menyerahkan
+  sampai 64 request yang dibacanya sekaligus secara bersamaan, sebelum yang
+  pertama berjalan, sehingga lonjakan pekerjaan sinkron yang lambat
+  diterima seluruhnya, padahal `dart:io` menolak request-request
+  terakhirnya; yang datang sesudahnya ditolak.
 - **Request yang tidak bisa dibaca relic** mendapat `400` milik relic,
   tanpa body JSON Daravel dan tanpa baris log, padahal `dart:io` me-route
   request itu atau menjawabnya dengan `400` milik Daravel:
@@ -1145,7 +1160,10 @@ perbedaannya di jaringan, sebagaimana ditemukan oleh test di
   klien yang sesekali mengirim satu byte menahan koneksinya dan memori
   sampai 1 MiB selama ia terus begitu. Proxy di depannya yang membatasi
   hal itu (`client_body_timeout` nginx, dan buffering body olehnya). Body
-  yang lebih besar dialirkan ke route, dan `HTTP_MAX_BODY` menolaknya
+  yang lebih besar, atau yang chunked, dialirkan ke route dalam potongan
+  64 KiB, atau kurang ketika body itu berakhir: route yang membaca body
+  selagi datang tidak melihat apa pun dari 64 KiB pertama sebelum potongan
+  itu lengkap. `HTTP_MAX_BODY` menolaknya
   dengan `413` seperti di `dart:io`. Body yang dideklarasikan melebihi
   `HTTP_MAX_BODY` ditolak dengan `413` ketika route membacanya, sebelum
   satu byte pun dibaca, dan koneksinya ditutup setelah lingering close di
@@ -1193,7 +1211,7 @@ perbedaannya di jaringan, sebagaimana ditemukan oleh test di
   request (`408` jika lewat). `ServeOptions.idleTimeout` menutup koneksi
   keep-alive yang menganggur seperti di `dart:io`.
 - **Drain.** Saat `SIGTERM`, relic_native tetap menerima koneksi selama
-  `drainGrace` (setiap respons membawa `Connection: close`), lalu berhenti
+  `SHUTDOWN_DRAIN_DELAY` dan `drainGrace` (setiap respons membawa `Connection: close`), lalu berhenti
   menerima dan menutup koneksi yang menganggur; request yang datang
   setelah itu lewat koneksi yang masih terbuka mendapat `503` dari
   relic_native. Koneksi yang diterima menjelang akhir grace dan

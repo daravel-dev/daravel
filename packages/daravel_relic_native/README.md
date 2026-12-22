@@ -44,8 +44,11 @@ DARAVEL_ENGINE=relic build/server/bundle/bin/server
   (older Windows serves with `dart:io`) and cannot see AES: on a CPU with
   AVX but without AES-NI, set `DARAVEL_ENGINE=io`.
 - WebSocket routes answer 501 on this engine: serve them with
-  `DARAVEL_ENGINE=io`. Load shedding (`HTTP_MAX_IN_FLIGHT`, #753) is not
-  applied yet.
+  `DARAVEL_ENGINE=io`.
+- With several isolates, a worker that is lost (an `OutOfMemoryError`, say)
+  ends the server with exit code 1 instead of being replaced: relic_native
+  would go on handing it connections. Run the server under something that
+  starts it again.
 
 What differs from `dart:io` (request framing, header limits, `Expect`,
 methods, unread bodies, the `Date` header, the drain on shutdown) and the
