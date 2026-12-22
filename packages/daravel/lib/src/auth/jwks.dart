@@ -138,16 +138,17 @@ final class JsonWebKeySet {
 /// ```
 ///
 /// **Lifetime of the keys.** The set is fetched on first use and kept for
-/// the rest of its `Cache-Control: max-age`, less the response's `Age`
-/// ([defaultCacheFor] without a `max-age`), a day at most. `no-store`,
-/// `no-cache` and an unreadable `max-age` give it the shortest life there
-/// is, [refetchInterval]: a provider is not asked for every request. A
-/// token whose `kid` is not in the set fetches it again, since providers
-/// rotate keys, but at most once per [refetchInterval], a limit that tokens
-/// with made-up ids use up like any other: a key published in that time is
-/// refused until it is over. A key replaced under the `kid` it had is seen
-/// when the set's life is over, or after [flush]. Time passes by the wall
-/// clock and by one that is never set back, whichever shows more of it.
+/// the rest of its `Cache-Control: max-age`, or else until its `Expires`,
+/// less the response's `Age` ([defaultCacheFor] without either), a day at
+/// most. `no-store`, `no-cache` and a `max-age` or `Expires` that cannot be
+/// read give it the shortest life there is, [refetchInterval]: a provider
+/// is not asked for every request. A token whose `kid` is not in the set
+/// fetches it again, since providers rotate keys, but at most once per
+/// [refetchInterval], a limit that tokens with made-up ids use up like any
+/// other: a key published in that time is refused until it is over. A key
+/// replaced under the `kid` it had is seen when the set's life is over, or
+/// after [flush]. Time passes by the wall clock and by one that is never set
+/// back, whichever shows more of it.
 ///
 /// **When a fetch fails**, the keys already held go on verifying for
 /// [maxStale] past their time, whatever `must-revalidate` says, and a
@@ -413,7 +414,8 @@ final class JwksVerifier {
   /// Clock skew tolerated for `exp`, `nbf` and `iat`.
   final Duration leeway;
 
-  /// How long a set is kept when its response has no `max-age`.
+  /// How long a set is kept when its response has neither `max-age` nor
+  /// `Expires`.
   final Duration defaultCacheFor;
 
   /// The shortest time between two fetches while keys are held, and the
@@ -649,18 +651,19 @@ final class JwksVerifier {
       } else {
         final all = JsonWebKeySet.parse(response.body).keys;
         ended = _now;
+        // Counted from the request, as the answer may be as old, but never
+        // so short that the next fetch would be too early.
+        final life = _longer(
+          _lifetimeOf(response) - _since(started),
+          refetchInterval,
+        );
         held
           ..set = JsonWebKeySet([
             for (final key in all)
               if (algorithms.contains(key.algorithm)) key,
           ])
           ..takenAt = ended
-          // Counted from the request, as the answer may be as old, but
-          // never so short that the next fetch would be too early.
-          ..life = _longer(
-            _lifetimeOf(response) - _since(started),
-            refetchInterval,
-          )
+          ..life = life
           ..failing = false;
       }
     } on ConnectionException catch (error) {
@@ -740,11 +743,35 @@ final class JwksVerifier {
           maxAge ??= _seconds(value.join('=').trim().replaceAll('"', '')) ?? 0;
       }
     }
-    final whole = maxAge == null ? defaultCacheFor : Duration(seconds: maxAge);
+    final whole = maxAge == null
+        ? _untilExpires(response) ?? defaultCacheFor
+        : Duration(seconds: maxAge);
     final age =
         _seconds((response.header('age') ?? '').split(',').first.trim()) ?? 0;
     final left = whole - Duration(seconds: age);
     return left > _maxCacheFor ? _maxCacheFor : left;
+  }
+
+  /// `Expires` less `Date` (RFC 9111 §4.2.1), or less the time here without
+  /// a `Date` that can be read. Null without an `Expires`; one that is no
+  /// date, such as `0`, is in the past (§5.3).
+  Duration? _untilExpires(ClientResponse response) {
+    final expires = response.header('expires');
+    if (expires == null) {
+      return null;
+    }
+    final until = _httpDate(expires);
+    return until == null
+        ? Duration.zero
+        : until.difference(_httpDate(response.header('date')) ?? _clock());
+  }
+
+  static DateTime? _httpDate(String? text) {
+    try {
+      return text == null ? null : HttpDate.parse(text);
+    } on Exception {
+      return null;
+    }
   }
 
   /// A number of seconds (RFC 9111 §1.2.2); null when [text] is not one.
