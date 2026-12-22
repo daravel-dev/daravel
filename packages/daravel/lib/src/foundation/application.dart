@@ -2956,7 +2956,7 @@ final class Application {
         resolved: Platform.resolvedExecutable,
         logger: logger,
       );
-      return await ProcessSupervisor(
+      final supervisor = ProcessSupervisor(
         executable: Platform.resolvedExecutable,
         arguments: selfArguments(childArguments),
         options: options,
@@ -2972,7 +2972,12 @@ final class Application {
           // environment given here; checked here as the child reads it.
           'DARAVEL_PROCESS_OVERRIDES': probe._handedToChildren(children),
         },
-      ).run();
+      );
+      final code = await supervisor.run();
+      if (supervisor.stoppedBySignal) {
+        probe._limitExit(options, code);
+      }
+      return code;
     }
     if (!child) {
       // A child of APP_PROCESSES leaves it to its parent, which checked.
@@ -3108,33 +3113,6 @@ final class Application {
             ),
           )
         : null;
-    // A server told to end has stopped: what is left has as long as its
-    // requests had (two seconds more, as a worker of the supervisor).
-    void limitExit(int code) {
-      final limit = options.shutdownTimeout + const Duration(seconds: 2);
-      unawaited(
-        ExitBackstop.arm(limit, () async {
-          final step = probe._releasingStep;
-          final held = step == null
-              ? 'its process still runs: something of the application (a '
-                    'timer, a listener, an open connection) keeps it'
-              : 'it is still releasing $step';
-          probe.logger.error(
-            'The server has stopped, but ${limit.inSeconds} s later $held. '
-            'The process ends now.',
-          );
-          await probe.logger.close();
-          return code;
-        }).catchError(
-          (Object error, StackTrace stackTrace) => probe.logger.error(
-            'The time the process has to end is not limited',
-            error: error,
-            stackTrace: stackTrace,
-          ),
-        ),
-      );
-    }
-
     Future<void> Function()? stopWatchingParent;
     // The probe is shut down once, whichever way serving ends; serve()
     // closes it itself.
@@ -3220,7 +3198,7 @@ final class Application {
         probe.drainSignal.onDrain(memory.stop);
         probe._onServed = (engine) {
           if (engine.stoppedBySignal || code == MemoryThresholds.exitCode) {
-            limitExit(code);
+            probe._limitExit(options, code);
           }
         };
         try {
@@ -3254,7 +3232,7 @@ final class Application {
         started.done.then((_) {
           if (started.stoppedBySignal ||
               started.exitCode == MemoryThresholds.exitCode) {
-            limitExit(started.exitCode);
+            probe._limitExit(options, started.exitCode);
           }
         }),
       );
@@ -4065,6 +4043,33 @@ final class Application {
 
   /// What the release is waiting for, null when for nothing.
   String? _releasingStep;
+
+  /// Ends the process with [code] when something still keeps it running
+  /// after its server, told to end, has stopped: what is left has as long as
+  /// the requests had (two seconds more, as a worker of the supervisor).
+  void _limitExit(ServeOptions options, int code) {
+    final limit = options.shutdownTimeout + const Duration(seconds: 2);
+    unawaited(
+      ExitBackstop.arm(limit, code, () async {
+        final step = _releasingStep;
+        final held = step == null
+            ? 'its process still runs: something of the application (a '
+                  'timer, a listener, an open connection) keeps it'
+            : 'it is still releasing $step';
+        logger.error(
+          'The server has stopped, but ${limit.inSeconds} s later $held. '
+          'The process ends now.',
+        );
+        await logger.close();
+      }).catchError(
+        (Object error, StackTrace stackTrace) => logger.error(
+          'The time the process has to end is not limited',
+          error: error,
+          stackTrace: stackTrace,
+        ),
+      ),
+    );
+  }
 
   /// Releases what the application holds, once, and returns the first
   /// failure; the others are logged. What works on its own stops first,

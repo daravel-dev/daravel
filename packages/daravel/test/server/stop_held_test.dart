@@ -33,14 +33,14 @@ void main() {
   /// [signal] is false), and returns its exit code and output.
   Future<(int, String)> stopped(
     List<String> requests, {
-    String? mode,
+    List<String> modes = const [],
     bool signal = true,
   }) async {
     final port = await freePort();
     final server = await Process.start(Platform.resolvedExecutable, [
       program,
       '$port',
-      ?mode,
+      ...modes,
     ]);
     final output = StringBuffer();
     final read = Future.wait([
@@ -56,7 +56,9 @@ void main() {
       }
     });
     final waited = Stopwatch()..start();
-    while (!'$output'.contains('listening on')) {
+    while (!RegExp(
+      modes.contains('processes') ? 'processes listening' : 'listening on',
+    ).hasMatch('$output')) {
       if (ended || waited.elapsed > const Duration(seconds: 60)) {
         fail('it did not start:\n$output');
       }
@@ -107,7 +109,7 @@ void main() {
   );
 
   test('a withShutdown hook that never ends: the log names it', () async {
-    final (code, output) = await stopped([], mode: 'hook');
+    final (code, output) = await stopped([], modes: ['hook']);
     expect(code, 0);
     expect(output, isNot(contains('served')));
     expect(
@@ -117,12 +119,12 @@ void main() {
   });
 
   test('a withShutdown hook that never returns', () async {
-    final (code, _) = await stopped([], mode: 'stuck');
+    final (code, _) = await stopped([], modes: ['stuck']);
     expect(code, 0);
   });
 
   test('a timer in the main isolate of a supervised server', () async {
-    final (code, output) = await stopped([], mode: 'supervised');
+    final (code, output) = await stopped([], modes: ['supervised']);
     expect(code, 0);
     expect(output, contains('served'));
     expect(output, contains(held));
@@ -131,11 +133,28 @@ void main() {
   test('a restart for the memory keeps its exit code', () async {
     final (code, output) = await stopped(
       ['/timer'],
-      mode: 'memory',
+      modes: ['memory'],
       signal: false,
     );
     expect(code, 12);
     expect(output, contains(held));
+  });
+
+  test('that exit code is kept when a hook never returns, too', () async {
+    final (code, output) = await stopped(
+      ['/timer'],
+      modes: ['memory', 'stuck'],
+      signal: false,
+    );
+    expect(code, 12);
+    expect(output, contains('$held, but code that does not return'));
+  });
+
+  test('a timer in the process that started the others', () async {
+    final (code, output) = await stopped([], modes: ['processes']);
+    expect(code, 0);
+    expect(output, contains('served'));
+    expect(output, contains('$held, but 3 s later its process still runs'));
   });
 
   test('nothing is logged when nothing is left', () async {

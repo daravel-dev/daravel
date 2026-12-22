@@ -7,14 +7,16 @@ import 'package:daravel/src/server/memory_watch.dart';
 
 /// `Application.serveWith` for stop_held_test.dart:
 ///
-///     held_server <port> [memory|hook|stuck|supervised]
+///     held_server <port> [memory|hook|stuck|supervised|processes]...
 ///
 /// `GET /flexible` keeps a value that is stale after 50 ms; its second
-/// computation never ends. `GET /remember` never ends. `GET /timer` leaves a
-/// periodic timer running. With `hook`, a `withShutdown` hook never ends,
-/// with `stuck` one never even returns; with `supervised`, two isolates serve
-/// and a hook of the supervisor leaves a timer in the main one; with `memory`, the server is over its memory limit once `GET /timer` was
-/// called.
+/// computation never ends. `GET /remember` never ends.
+/// `GET /timer` leaves a periodic timer running. With `hook`, a
+/// `withShutdown` hook never ends, with `stuck` one never even returns; with
+/// `supervised`, two isolates serve and a hook of the supervisor leaves a
+/// timer in the main one; with `memory`, the server is over its memory limit
+/// once `GET /timer` was called; with `processes`, two processes serve and a
+/// provider leaves a timer in the one that started them.
 var _left = false;
 
 final class _High extends MemoryProbe {
@@ -28,6 +30,15 @@ final class _High extends MemoryProbe {
 
   @override
   MemoryUse? read() => (used: _left ? 95 << 20 : 1 << 20, limit: 100 << 20);
+}
+
+final class _LeavesTimer extends ServiceProvider {
+  @override
+  Future<void> boot(Container container) async {
+    if (!Platform.environment.containsKey('DARAVEL_PROCESS_INDEX')) {
+      Timer.periodic(const Duration(seconds: 1), (_) {});
+    }
+  }
 }
 
 Future<void> main(List<String> arguments) async {
@@ -44,6 +55,7 @@ Future<void> main(List<String> arguments) async {
           'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
           'CACHE_STORE': 'process',
           'QUEUE_CONNECTION': 'sync',
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
           'SERVER_EMBED_QUEUE': 'false',
           'LOG_CHANNEL': 'console',
           'SHUTDOWN_TIMEOUT': '1s',
@@ -53,33 +65,35 @@ Future<void> main(List<String> arguments) async {
         .withHealthChecks(const [], defaults: false)
         .withRouting(
           apiPrefix: '',
-          api: (router) => router
-            ..get('/flexible', (_) async {
-              final value = await Cache.flexible(
-                'held',
-                (50.milliseconds, 1.hours),
-                () async {
-                  if (runs++ > 0) {
-                    await Completer<void>().future;
-                  }
-                  return runs;
-                },
-              );
-              return {'value': value};
-            })
-            ..get(
-              '/remember',
-              (_) => Cache.remember(
-                'held-for-ever',
-                1.hours,
-                () => Completer<String>().future,
-              ),
-            )
-            ..get('/timer', (_) {
-              Timer.periodic(const Duration(seconds: 1), (_) {});
-              _left = true;
-              return {'timer': true};
-            }),
+          api: (router) {
+            router
+              ..get('/flexible', (_) async {
+                final value = await Cache.flexible(
+                  'held',
+                  (50.milliseconds, 1.hours),
+                  () async {
+                    if (runs++ > 0) {
+                      await Completer<void>().future;
+                    }
+                    return runs;
+                  },
+                );
+                return {'value': value};
+              })
+              ..get(
+                '/remember',
+                (_) => Cache.remember(
+                  'held-for-ever',
+                  1.hours,
+                  () => Completer<String>().future,
+                ),
+              )
+              ..get('/timer', (_) {
+                Timer.periodic(const Duration(seconds: 1), (_) {});
+                _left = true;
+                return {'timer': true};
+              });
+          },
         );
     if (hook) {
       app = app.withShutdown(
@@ -97,6 +111,9 @@ Future<void> main(List<String> arguments) async {
         return null;
       });
     }
+    if (arguments.contains('processes')) {
+      app = app.withProviders([_LeavesTimer()]);
+    }
     return app.create();
   }
 
@@ -105,6 +122,8 @@ Future<void> main(List<String> arguments) async {
     host: '127.0.0.1',
     port: int.parse(arguments.first),
     isolates: supervised ? 2 : 1,
+    processes: arguments.contains('processes') ? 2 : 1,
+    childArguments: arguments,
   );
   stdout.writeln('served');
 }

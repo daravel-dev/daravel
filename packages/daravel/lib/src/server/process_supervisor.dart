@@ -921,7 +921,13 @@ final class ProcessSupervisor {
   /// when asked with it.
   static const String _tokenHeader = 'x-daravel-process-token';
 
+  /// Whether a signal stopped the server: its process is to end.
+  @internal
+  bool get stoppedBySignal => _stoppedBySignal;
+  bool _stoppedBySignal = false;
+
   void _onSignal(String name) {
+    _stoppedBySignal = true;
     logger.info('Received $name, stopping ${_children.length} processes...');
     unawaited(stop());
   }

@@ -16,21 +16,25 @@ abstract final class ExitBackstop {
   @visibleForTesting
   static bool enabled = true;
 
-  /// Ends the process after [limit] with the code [held] returns, which has
-  /// a second to log why. The process ends as before when nothing holds it.
+  /// Ends the process after [limit] with [code], once [report] has said
+  /// why, for which it has a second. The process ends as before when nothing
+  /// holds it.
   ///
   /// The time is counted in an isolate of its own: a timer here would keep
   /// this one running until [limit] at every stop. Isolates other than the
   /// main one do not keep a process alive, and the port here is told not to.
-  static Future<void> arm(Duration limit, Future<int> Function() held) async {
+  static Future<void> arm(
+    Duration limit,
+    int code,
+    Future<void> Function() report,
+  ) async {
     if (!enabled) {
       return;
     }
     final port = RawReceivePort()..keepIsolateAlive = false;
     port.handler = (Object? _) async {
-      var code = exitCode;
       try {
-        code = await held().timeout(const Duration(seconds: 1));
+        await report().timeout(const Duration(seconds: 1));
       } finally {
         exit(code);
       }
@@ -38,15 +42,25 @@ abstract final class ExitBackstop {
     await Isolate.spawn(_count, (
       port.sendPort,
       limit,
+      code,
     ), debugName: 'daravel-exit');
   }
 
-  static void _count((SendPort, Duration) from) {
-    final (port, limit) = from;
+  static void _count((SendPort, Duration, int) from) {
+    final (port, limit, code) = from;
     Timer(limit, () {
       port.send(null);
-      // The main isolate is stuck in code that does not return.
-      Timer(const Duration(seconds: 2), () => exit(exitCode));
+      Timer(const Duration(seconds: 2), () async {
+        try {
+          stderr.writeln(
+            'The server has stopped, but code that does not return keeps '
+            'its process running. The process ends now.',
+          );
+          await stderr.flush().timeout(const Duration(seconds: 1));
+        } finally {
+          exit(code);
+        }
+      });
     });
   }
 }
