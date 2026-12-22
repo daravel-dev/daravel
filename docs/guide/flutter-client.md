@@ -251,3 +251,97 @@ to `dartisan serve --watch`:
 ```bash
 dart run bin/dartisan.dart client:flutter --output=../mobile/packages/app_client --state=riverpod --watch
 ```
+
+## Old versions of the app
+
+People keep an old version of a mobile app installed for months. Before a
+release, `dartisan api:breaking` compares the API as it is now with the one
+an old client was built for, and names each change that breaks that client:
+
+```bash
+dart run bin/dartisan.dart api:breaking --against=v1.2.0
+```
+
+```text
+BREAKING GET /api/users/{id} (UserController@show): response 200: field "data.email" removed
+WARNING POST /api/orders (OrderController@store): response 201: field "data.status" new value "held"
+1 breaking, 1 warning, 0 unknown (against openapi.json committed at v1.2.0, 3f32102)
+5 responses declare no body, 2 requests declare no rules; a change there is not seen
+```
+
+| Finding | What it means | Examples |
+| :-- | :-- | :-- |
+| `BREAKING` | The old client fails, or loses something it reads | a route removed; a new required field; a stricter rule; a login now needed; a response field removed, retyped or now nullable |
+| `WARNING` | The generated client goes on, the app around it may not expect this | a new enum value; `200` that became `201` with a body old clients read; a request field that is now ignored |
+| `UNKNOWN` | The two versions differ and the documents do not say enough to judge | a response that no longer has `.returns(...)`; a changed `pattern` |
+
+What is added and optional is no finding, and neither is documentation.
+
+| Option | Meaning |
+| :-- | :-- |
+| `--against` | A git ref (tag, branch, commit) or an OpenAPI 3 document in JSON, relative to the project |
+| `--allow` | A file of accepted findings |
+| `--strict` | A `WARNING` or an `UNKNOWN` fails too |
+| `--json` | The result as JSON, with the list of the bodies that are not declared (`unseen`) |
+
+The exit code is `0` when nothing breaks, `1` when something does (only
+`BREAKING` counts, unless `--strict`), and `2` when it could not compare.
+
+For a git ref, the command reads the `openapi.json` committed there. A new
+project keeps that file out of git, so most often there is none: then the
+command checks the ref out in a temporary git worktree, runs `dart pub get`
+and that version's own `openapi:generate` there with a copy of your current
+`.env` files, and removes the worktree and the copy, also after an error or
+Ctrl-C. The last lines say which of the two it was. The old application
+boots with your current settings, so its database is the one in your
+`.env`. When it does not boot, what it printed is not shown, because it can
+hold values of the `.env`. To save the time this takes, remove
+`openapi.json` from `.gitignore` and commit it with each release.
+
+### Accepting a change
+
+A finding you accept goes into a file, as printed, under a `#` line with the
+reason. The reason counts for the lines below it, up to the next empty line;
+a finding without one is refused:
+
+```text
+# No app since 3.1 shows the address, and 3.0 is refused at the start.
+BREAKING GET /api/users/{id} (UserController@show): response 200: field "data.email" removed
+```
+
+```bash
+dart run bin/dartisan.dart api:breaking --against=v1.2.0 --allow=api-accepted.txt
+```
+
+### In CI
+
+Compare with the release that the oldest app still in use was built for.
+`actions/checkout` fetches one commit only, so the step fetches the tag
+first:
+
+```yaml
+- run: cp .env.example .env
+- name: Changes that break installed apps
+  run: |
+    git fetch --depth=1 origin tag v1.2.0
+    dart run bin/dartisan.dart api:breaking --against=v1.2.0 --allow=api-accepted.txt
+```
+
+### What it does not see
+
+The command compares two OpenAPI documents, so it is silent about what they
+do not hold. No finding is no proof for these:
+
+- **Guards.** `auth` and `auth:<guard>` are documented alike: a route that
+  moves to another guard is not a finding. Neither is a middleware that is
+  not recognised by its alias.
+- **Database rules.** `exists` and `unique`, closures and other rules that
+  need the server.
+- **Validation in the handler.** `request.validate(...)` is not in the
+  document; `.validates(...)` and `.rules(...)` are.
+- **Bodies that nobody declared.** A response without `.returns(...)` and a
+  request without rules. The last line counts them, and `--json` lists them.
+- **Behaviour.** The same field with another meaning, order or unit.
+
+A committed document written by an older Daravel can also differ because
+`openapi:generate` itself has learned to say more since.

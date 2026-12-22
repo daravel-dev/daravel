@@ -254,7 +254,7 @@ di setiap build tidak akan pernah dianggap sama. Route yang mendeklarasikan
 input-nya mendapat semua field.
 
 ## Mode watch
-<!-- sha256:37266a7571f6 -->
+<!-- sha256:fa9625c58b41 -->
 
 `--watch` membangkitkan ulang paket setiap kali file di bawah `lib`,
 `routes`, `bootstrap`, atau `config` berubah, atau `.env` berubah. Tabel
@@ -266,3 +266,108 @@ di dalam proyek. Biarkan berjalan di samping `dartisan serve --watch`:
 ```bash
 dart run bin/dartisan.dart client:flutter --output=../mobile/packages/app_client --state=riverpod --watch
 ```
+
+## Aplikasi versi lama
+<!-- sha256:1b7dec5497fc -->
+
+Orang bisa berbulan-bulan memakai versi lama sebuah aplikasi mobile. Sebelum
+rilis, `dartisan api:breaking` membandingkan API yang sekarang dengan API
+yang menjadi dasar client lama, lalu menyebutkan setiap perubahan yang
+merusak client itu:
+
+```bash
+dart run bin/dartisan.dart api:breaking --against=v1.2.0
+```
+
+```text
+BREAKING GET /api/users/{id} (UserController@show): response 200: field "data.email" removed
+WARNING POST /api/orders (OrderController@store): response 201: field "data.status" new value "held"
+1 breaking, 1 warning, 0 unknown (against openapi.json committed at v1.2.0, 3f32102)
+5 responses declare no body, 2 requests declare no rules; a change there is not seen
+```
+
+| Temuan | Artinya | Contoh |
+| :-- | :-- | :-- |
+| `BREAKING` | Client lama gagal, atau kehilangan sesuatu yang dibacanya | route dihapus; field wajib baru; rule lebih ketat; kini harus login; field response dihapus, berganti tipe, atau kini bisa null |
+| `WARNING` | Client hasil generate tetap jalan, tetapi aplikasi di sekitarnya mungkin tidak menduganya | nilai enum baru; `200` menjadi `201` dengan body yang masih terbaca client lama; field request yang kini diabaikan |
+| `UNKNOWN` | Kedua versi berbeda dan dokumennya tidak cukup untuk menilai | response yang tidak lagi punya `.returns(...)`; `pattern` yang berubah |
+
+Tambahan yang opsional bukan temuan, begitu juga perubahan dokumentasi.
+
+| Opsi | Artinya |
+| :-- | :-- |
+| `--against` | Ref git (tag, branch, commit) atau dokumen OpenAPI 3 dalam JSON, relatif terhadap proyek |
+| `--allow` | File berisi temuan yang diterima |
+| `--strict` | `WARNING` atau `UNKNOWN` juga membuatnya gagal |
+| `--json` | Hasil dalam JSON, beserta daftar body yang tidak dideklarasikan (`unseen`) |
+
+Exit code-nya `0` bila tidak ada yang rusak, `1` bila ada (hanya `BREAKING`
+yang dihitung, kecuali dengan `--strict`), dan `2` bila tidak bisa
+membandingkan.
+
+Untuk ref git, command ini membaca `openapi.json` yang di-commit di sana.
+Proyek baru tidak menyimpan file itu di git, jadi biasanya tidak ada. Bila
+begitu, command ini melakukan checkout ref tersebut di git worktree
+sementara, menjalankan `dart pub get` dan `openapi:generate` milik versi itu
+dengan salinan file `.env` Anda yang sekarang, lalu menghapus worktree
+beserta salinannya, juga setelah error atau Ctrl-C. Baris-baris terakhir
+menyebutkan mana dari keduanya yang dipakai. Aplikasi lama itu boot dengan
+pengaturan Anda yang sekarang, jadi database-nya adalah yang ada di `.env`
+Anda. Bila gagal boot, keluarannya tidak ditampilkan karena bisa memuat
+nilai dari `.env`. Untuk menghemat waktunya, hapus `openapi.json` dari
+`.gitignore` dan commit file itu di setiap rilis.
+
+### Menerima sebuah perubahan
+<!-- sha256:82d63c9b88e1 -->
+
+Temuan yang Anda terima ditulis ke sebuah file, persis seperti yang dicetak,
+di bawah baris `#` yang berisi alasannya. Alasan itu berlaku untuk
+baris-baris di bawahnya sampai baris kosong berikutnya; temuan tanpa alasan
+ditolak:
+
+```text
+# No app since 3.1 shows the address, and 3.0 is refused at the start.
+BREAKING GET /api/users/{id} (UserController@show): response 200: field "data.email" removed
+```
+
+```bash
+dart run bin/dartisan.dart api:breaking --against=v1.2.0 --allow=api-accepted.txt
+```
+
+### Di CI
+<!-- sha256:a4358a32aa8d -->
+
+Bandingkan dengan rilis yang menjadi dasar aplikasi tertua yang masih
+dipakai. `actions/checkout` hanya mengambil satu commit, jadi langkah ini
+mengambil tag-nya dulu:
+
+```yaml
+- run: cp .env.example .env
+- name: Changes that break installed apps
+  run: |
+    git fetch --depth=1 origin tag v1.2.0
+    dart run bin/dartisan.dart api:breaking --against=v1.2.0 --allow=api-accepted.txt
+```
+
+### Yang tidak terlihat
+<!-- sha256:775e4ef208fb -->
+
+Command ini membandingkan dua dokumen OpenAPI, jadi ia diam soal hal yang
+tidak ada di dalamnya. Untuk hal-hal berikut, tidak ada temuan bukan berarti
+aman:
+
+- **Guard.** `auth` dan `auth:<guard>` didokumentasikan sama: route yang
+  pindah ke guard lain bukan temuan. Begitu juga middleware yang tidak
+  dikenali dari aliasnya.
+- **Rule database.** `exists` dan `unique`, closure, dan rule lain yang
+  membutuhkan server.
+- **Validasi di dalam handler.** `request.validate(...)` tidak ada di
+  dokumen; `.validates(...)` dan `.rules(...)` ada.
+- **Body yang tidak dideklarasikan.** Response tanpa `.returns(...)` dan
+  request tanpa rule. Baris terakhir menghitungnya, dan `--json` menyebutkan
+  daftarnya.
+- **Perilaku.** Field yang sama dengan arti, urutan, atau satuan yang
+  berbeda.
+
+Dokumen yang di-commit dari Daravel yang lebih lama juga bisa berbeda karena
+`openapi:generate` sendiri kini mencatat lebih banyak hal.
