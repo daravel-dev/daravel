@@ -80,7 +80,13 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     String key,
     int maxAttempts,
     Duration decay,
-  ) => _guard(key, maxAttempts, decay, () => _attempt(key, maxAttempts, decay));
+  ) => _guard(
+    key,
+    key,
+    maxAttempts,
+    decay,
+    () => _attempt(key, maxAttempts, decay),
+  );
 
   /// Keys whose counter the database could not read as a number (a value
   /// another writer stored under the key): reported once each ([_guard]).
@@ -98,6 +104,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// request.
   Future<RateLimitResult> _guard(
     String key,
+    String fallbackKey,
     int maxAttempts,
     Duration decay,
     Future<RateLimitResult> Function() count,
@@ -116,7 +123,11 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
       }
       return failClosed
           ? RateLimitResult.refusedUncounted(maxAttempts)
-          : (await fallback.attempt(key, maxAttempts, decay)).asDegraded();
+          : (await fallback.attempt(
+              fallbackKey,
+              maxAttempts,
+              decay,
+            )).asDegraded();
     }
   }
 
@@ -201,10 +212,17 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     Duration decay,
   ) => _guard(
     key,
+    // Beside a fixed window of the same key, as in the store.
+    _ownKey(key, algorithm),
     maxAttempts,
     decay,
     () => _attemptWith(algorithm, key, maxAttempts, decay),
   );
+
+  static String _ownKey(String key, RateLimitAlgorithm algorithm) =>
+      algorithm == RateLimitAlgorithm.fixedWindow
+      ? key
+      : '$key:${algorithm.name}';
 
   Future<RateLimitResult> _attemptWith(
     RateLimitAlgorithm algorithm,
@@ -276,7 +294,9 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   Future<void> clear(String key) async {
     _unreadable.remove(key);
     try {
-      await fallback.clear(key);
+      for (final algorithm in RateLimitAlgorithm.values) {
+        await fallback.clear(_ownKey(key, algorithm));
+      }
     } on CoordinatorException {
       // What counts in an outage must not fail while there is none.
     }

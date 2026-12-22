@@ -1084,7 +1084,7 @@ final class RateLimiter {
             store.supports(algorithm)
         ? await store.attemptWith(algorithm, stored, maxAttempts, decay)
         : await store.attempt(stored, maxAttempts, decay);
-    return failClosed && result.degraded && result.allowed
+    return failClosed && result.degraded
         ? RateLimitResult.refusedUncounted(maxAttempts)
         : result;
   }

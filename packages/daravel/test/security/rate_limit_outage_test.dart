@@ -127,9 +127,63 @@ void main() {
     expect(result.allowed, isFalse);
     expect(result.degraded, isTrue);
   });
+
+  test('failsClosed() says "in a second" however many were refused', () async {
+    final limiter = RateLimiter(store: shared());
+    for (var i = 0; i < 4; i++) {
+      final result = await limiter.attempt('ann', 2, decay, failClosed: true);
+      expect(result.retryAfter, const Duration(seconds: 1), reason: '$i');
+    }
+  });
+
+  test('two limits of one key with different algorithms stay two', () async {
+    final limiter = RateLimiter(
+      store: CacheRateLimitStore(() => _CountingOutage(cache, () => down)),
+    );
+    Future<bool> sliding() async => (await limiter.attempt(
+      'ann',
+      2,
+      decay,
+      algorithm: RateLimitAlgorithm.slidingWindow,
+    )).allowed;
+    for (var i = 0; i < 3; i++) {
+      await limiter.attempt('ann', 9, const Duration(days: 1));
+    }
+    expect(
+      [await sliding(), await sliding(), await sliding()],
+      [true, true, false],
+    );
+    down = false;
+    await limiter.clear('ann');
+    down = true;
+    expect(await sliding(), isTrue);
+  });
+
+  test('an application counts in its coordinator meanwhile', () async {
+    final app = Application.configure(basePath: '.')
+        .withEnv({'APP_ENV': 'testing', 'CACHE_LIMITER': 'file'})
+        .withLogLevel(LogLevel.emergency)
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    final store = app.container.make<RateLimiter>().store;
+    expect(
+      (store as CacheRateLimitStore).fallback,
+      isA<ProcessRateLimitStore>(),
+    );
+  });
 }
 
-final class _Outage implements CacheStore {
+final class _CountingOutage extends _Outage implements RateCounterStore {
+  _CountingOutage(super.store, super.down);
+
+  @override
+  Future<({bool allowed, int remaining, Duration resetIn, Duration retryAfter})>
+  hitSlidingWindow(String key, int maxAttempts, Duration window) async =>
+      throw const _Unreachable();
+}
+
+base class _Outage implements CacheStore {
   _Outage(this._store, this._down);
 
   final MemoryStore _store;

@@ -724,9 +724,9 @@ fail them at once instead of sending them
 there more than in `coordinator_shed_total`. A rate-limit attempt or lock
 acquisition that reaches it after its caller gave up is dropped
 (`coordinator_expired_total`). A rate-limit call the coordinator does not
-answer within 50 ms is not counted: the attempt goes through, with a
+answer within 50 ms is counted in the isolate that asked, with a
 warning (`Rate limiter could not count an attempt`, at most one a
-second), unless its limit fails closed. `dartisan coordinator:stats`
+second); a limit that fails closed refuses it. `dartisan coordinator:stats`
 shows the queue lag, the expired and rejected calls and the round trips
 of each service for a running server, with advice; read
 `coordinator_health`, `coordinator_deferred` and `coordinator_shed_total`

@@ -771,9 +771,9 @@ keadaannya, langsung menggagalkannya alih-alih mengirimnya
 lebih terlihat di sana daripada di `coordinator_shed_total`. Percobaan
 rate limit atau pengambilan lock yang sampai setelah pemanggilnya menyerah
 dibuang (`coordinator_expired_total`). Panggilan rate limit yang tidak
-dijawab coordinator dalam 50 ms tidak dihitung: percobaan diloloskan,
+dijawab coordinator dalam 50 ms dihitung di isolate yang memintanya,
 dengan warning (`Rate limiter could not count an attempt`, paling banyak
-satu per detik), kecuali limit-nya fail closed. `dartisan
+satu per detik); limit yang fail closed menolaknya. `dartisan
 coordinator:stats` menampilkan lag antrean, panggilan yang kedaluwarsa dan
 ditolak, serta round trip setiap service untuk server yang sedang
 berjalan, beserta sarannya; baca `coordinator_health`,

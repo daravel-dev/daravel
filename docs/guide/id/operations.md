@@ -742,7 +742,7 @@ paling baik dipantau dari sisi database (`pg_stat_activity` di
 PostgreSQL), dibandingkan dengan rumus di atas.
 
 ### Seberapa banyak yang dipikul coordinator
-<!-- sha256:60e8863c6311 -->
+<!-- sha256:dbb34837961d -->
 
 Satu proses punya satu coordinator, di event loop supervisor, dan
 coordinator itu menjawab setiap isolate proses tersebut satu pesan demi
@@ -780,9 +780,9 @@ keadaannya, langsung menggagalkannya alih-alih mengirimnya
 lebih terlihat di sana daripada di `coordinator_shed_total`. Percobaan
 rate limit atau pengambilan lock yang sampai setelah pemanggilnya menyerah
 dibuang (`coordinator_expired_total`). Panggilan rate limit yang tidak
-dijawab coordinator dalam 50 ms tidak dihitung: percobaan diloloskan,
+dijawab coordinator dalam 50 ms dihitung di isolate yang memintanya,
 dengan warning (`Rate limiter could not count an attempt`, paling banyak
-satu per detik), kecuali limit-nya fail closed. `dartisan
+satu per detik); limit yang fail closed menolaknya. `dartisan
 coordinator:stats` menampilkan lag antrean, panggilan yang kedaluwarsa dan
 ditolak, serta round trip setiap service untuk server yang sedang
 berjalan, beserta sarannya; baca `coordinator_health`,
