@@ -46,6 +46,18 @@ final class FakeRedis {
   /// [connection] counts from 1, in the order they were accepted.
   String? Function(List<String> args, int connection)? answer;
 
+  /// What [answer] returns for a command that gets its reply later, by
+  /// [say].
+  static const String later = 'later';
+
+  final Map<int, Socket> _byNumber = {};
+
+  /// Sends [replies] (`+OK`, without the line ends) to [connection] at once,
+  /// for commands that [answer] put off.
+  void say(int connection, List<String> replies) => _byNumber[connection]!.add(
+    latin1.encode([for (final reply in replies) '$reply\r\n'].join()),
+  );
+
   /// The port, the same after [stop] and [start].
   int get port => _port;
 
@@ -96,6 +108,9 @@ final class FakeRedis {
     }
     _sockets.add(socket);
     final connection = ++connections;
+    _byNumber[connection] = socket;
+    // Each reply on its own, as it is said, not held back for the next.
+    socket.setOption(SocketOption.tcpNoDelay, true);
     // A write to a client that went away: its own socket reports it.
     socket.done.ignore();
     var buffer = '';
@@ -113,6 +128,9 @@ final class FakeRedis {
           buffer = buffer.substring(parsed.$2);
           commands.add(parsed.$1.first.toUpperCase());
           final own = answer?.call(parsed.$1, connection);
+          if (own == later) {
+            continue;
+          }
           socket.add(latin1.encode(own == null ? _run(parsed.$1) : '$own\r\n'));
         }
       },
