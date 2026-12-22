@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:80a272154ffe -->
+<!-- source: README.md -->
+<!-- sha256:32aaa1e9c94d -->
 # Daravel WebSocket Demo
 
 [English](README.md) · Bahasa Indonesia
@@ -15,13 +16,15 @@ Contoh ini tidak memakai database, jadi paling cepat untuk dijalankan.
 | `GET /` | Client browser yang disajikan aplikasi itu sendiri, tanpa build step: ganti room, chat, coba HTTP push dan socket echo |
 
 ## Kebutuhan
+<!-- sha256:c70aac99737e -->
 
-- Dart SDK 3.13 atau lebih baru: `dart --version`. Repositori mengunci
+- Dart SDK 3.14 atau lebih baru: `dart --version`. Repositori mengunci
   versinya di `.fvmrc`; dengan [fvm](https://fvm.app), tambahkan `fvm` di
   depan setiap perintah `dart` di bawah.
 - Git dan browser.
 
 ## Menyiapkan
+<!-- sha256:08467a000d0e -->
 
 ```bash
 git clone https://github.com/daravel-dev/daravel.git
@@ -37,12 +40,14 @@ dart run bin/dartisan.dart key:generate   # menulis APP_KEY ke .env
 workspace repositori: satu resolusi untuk semua paket.
 
 ## Menjalankan
+<!-- sha256:c1aa89e71a42 -->
 
 ```bash
 dart run bin/server.dart                  # http://127.0.0.1:8000, Ctrl+C untuk berhenti
 ```
 
 ## Mencoba
+<!-- sha256:f3e27d874f22 -->
 
 1. Buka <http://127.0.0.1:8000> di dua tab browser.
 2. Di salah satu tab, ganti nama `User_1` menjadi `User_2`.
@@ -62,6 +67,7 @@ terpisah, misalnya satu di port 8000 dan satu di port 8001, butuh
 `daravel_redis` dan `withRedis()` agar pesannya tersambung.
 
 ## Menjalankan test
+<!-- sha256:365e192d647c -->
 
 ```bash
 dart test                                 # di apps/websocket_demo
@@ -72,21 +78,24 @@ pesan yang sampai ke setiap client di room, room yang tetap terpisah, HTTP
 push, dan halamannya sendiri.
 
 ## Kalau ada masalah
+<!-- sha256:244f7b228a88 -->
 
 | Gejala | Penyebab dan solusi |
 | :-- | :-- |
-| `pub get` menolak constraint SDK | Dart SDK lebih lama dari 3.13: perbarui, atau pakai `fvm dart` |
+| `pub get` menolak constraint SDK | Dart SDK lebih lama dari 3.14: perbarui, atau pakai `fvm dart` |
 | `Address already in use` | Port 8000 dipakai program lain: ubah `APP_PORT` di `.env` |
 | Pesan tidak sampai ke tab lain | Kedua tab ada di server atau room berbeda: pakai alamat, port, dan room yang sama |
 | `426` pada `/ws/...` dari curl | Route WebSocket hanya menjawab upgrade WebSocket: pakai halamannya atau client WebSocket |
 
 ## Memakainya di luar repositori ini
+<!-- sha256:8ac6101f74a8 -->
 
 Salin foldernya, hapus baris `resolution: workspace` dari `pubspec.yaml`,
 ganti setiap constraint `any` pada paket Daravel dengan rilis terkini
 (misalnya `^1.24.0`), lalu jalankan `dart pub get` di folder tersebut.
 
 ## Letak file
+<!-- sha256:3d379135d46f -->
 
 | Path | Isinya |
 | :-- | :-- |

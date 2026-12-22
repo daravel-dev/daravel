@@ -79,7 +79,18 @@ abstract base class RedisClient {
   /// the commands pipelined on the shared one, and its [timeout] defaults
   /// to the time it blocks plus the command timeout (none when it blocks
   /// without limit), not to the command timeout alone.
-  Future<Object?> command(List<Object?> args, {Duration? timeout});
+  ///
+  /// [undo] gives a command the server is to run after [args] when the
+  /// connection is given up before the reply of [args] has come (see
+  /// [RedisConnection.send]): the caller is told that [args] failed, and
+  /// the server may run it all the same. A blocking command has none, nor
+  /// has a command a cluster splits over several nodes, nor one a cluster
+  /// node answers with `ASK`.
+  Future<Object?> command(
+    List<Object?> args, {
+    Duration? timeout,
+    RedisUndo? undo,
+  });
 
   /// How long the command [args] may block on the server: `null` when it
   /// does not block, [Duration.zero] when it blocks without limit (a
@@ -162,6 +173,9 @@ abstract base class RedisClient {
   /// a message travels only within the shard of its channel, so the
   /// channels must share a hash slot (`{orders}:created`,
   /// `{orders}:paid`).
+  ///
+  /// Throws [RedisConnectionException] once the client is closed: nothing
+  /// would close the subscription's connection.
   RedisSubscription subscribe(
     List<String> channels, {
     bool pattern = false,
@@ -179,7 +193,11 @@ abstract base class RedisClient {
   /// replies, Sentinel or Cluster lookups and redirections.
   Map<String, Object?> get stats;
 
-  /// Closes every connection of this client.
+  /// Closes every connection of this client, one still in its handshake
+  /// (`AUTH`, `SELECT`, `ROLE`) too, and dials no server afterwards; a
+  /// TCP connect or TLS handshake still under way ends at once.
+  /// The commands waiting for them fail with [RedisConnectionException]
+  /// (`Client closed.`).
   Future<void> close();
 
   /// Runs [script] in one round trip: by its SHA1, or by its source the
@@ -258,34 +276,88 @@ final class RedisNodeClient extends RedisClient {
   final Set<RedisConnection> _dedicated = {};
   final Set<RedisSubscription> _subscriptions = {};
 
+  /// Every connection of this client that is not closed yet, from the
+  /// moment its socket is open (before `AUTH`, `SELECT` and `ROLE`): the
+  /// shared one, dedicated ones, subscriptions' and Sentinels'. close()
+  /// ends them all, a handshake still waiting for its reply too.
+  final Set<RedisConnection> _connections = {};
+
+  /// One for each connect under way, completed by close() to end its TCP
+  /// connect or TLS handshake (its socket is not open yet). One for each:
+  /// a listener on a future of the client's life would stay for ever.
+  final Set<Completer<void>> _cancels = {};
+
   /// The Sentinels, the last one that answered first.
   final List<RedisNode> _sentinels;
   int _connects = 0;
   int _failovers = 0;
 
   /// Opens a connection to the server (Sentinel's master, checked), with
-  /// [onMessage] receiving its Pub/Sub messages and pushes.
+  /// [onMessage] receiving its Pub/Sub messages and pushes; closed with
+  /// the client.
   Future<RedisConnection> connect({
     void Function(List<Object?> message)? onMessage,
   }) async {
-    final target = await _target();
-    final connection = await RedisConnection.open(target, onMessage: onMessage);
-    _connects++;
-    if (config.mode == RedisMode.sentinel) {
-      try {
-        final role = await connection.send(['ROLE']);
-        if (role is! List || role.isEmpty || role.first != 'master') {
-          throw RedisConnectionException(
-            '${target.host}:${target.port} is not the master of '
-            '${config.sentinelService} (yet).',
-          );
+    try {
+      final target = await _target();
+      final connection = await _dial(target, onMessage: onMessage);
+      _connects++;
+      if (config.mode == RedisMode.sentinel) {
+        try {
+          final role = await connection.send(['ROLE']);
+          if (role is! List || role.isEmpty || role.first != 'master') {
+            throw RedisConnectionException(
+              '${target.host}:${target.port} is not the master of '
+              '${config.sentinelService} (yet).',
+            );
+          }
+        } on Object {
+          await connection.close();
+          rethrow;
         }
-      } on Object {
-        await connection.close();
-        rethrow;
       }
+      return connection;
+    } on Object {
+      if (_closed) {
+        // close() ended the handshake, or came before it.
+        throw const RedisConnectionException('Client closed.');
+      }
+      rethrow;
     }
-    return connection;
+  }
+
+  /// Opens a connection to [target], which close() ends at once, while it
+  /// connects too.
+  Future<RedisConnection> _dial(
+    RedisConnectionConfig target, {
+    void Function(List<Object?> message)? onMessage,
+  }) async {
+    if (_closed) {
+      // No connection more: neither the next Sentinel nor the master.
+      throw const RedisConnectionException('Client closed.');
+    }
+    final cancel = Completer<void>();
+    _cancels.add(cancel);
+    try {
+      return await RedisConnection.open(
+        target,
+        onMessage: onMessage,
+        connected: _track,
+        cancel: cancel.future,
+      );
+    } finally {
+      _cancels.remove(cancel);
+    }
+  }
+
+  void _track(RedisConnection connection) {
+    if (_closed) {
+      // Its socket was still connecting when close() ran.
+      unawaited(connection.close());
+      return;
+    }
+    _connections.add(connection);
+    unawaited(connection.done.then((_) => _connections.remove(connection)));
   }
 
   /// The server to connect to: [config] itself, or the master that the
@@ -298,7 +370,7 @@ final class RedisNodeClient extends RedisClient {
     for (final sentinel in [..._sentinels]) {
       RedisConnection? connection;
       try {
-        connection = await RedisConnection.open(
+        connection = await _dial(
           config.node(sentinel.host, sentinel.port, sentinel: true),
         );
         final reply = await connection.send([
@@ -338,10 +410,17 @@ final class RedisNodeClient extends RedisClient {
       try {
         // Detached: the connection's socket listeners outlive the command
         // (and the request) that opens it (Review #149).
-        return _connection = await runDetachedAsync(
+        final connection = await runDetachedAsync(
           connect,
           name: 'redis connection',
         ).value;
+        if (_closed) {
+          // close() ran while it connected: nothing else would close it,
+          // and its socket would keep the process alive after shutdown.
+          await connection.close();
+          throw const RedisConnectionException('Client closed.');
+        }
+        return _connection = connection;
       } finally {
         _opening = null;
       }
@@ -366,19 +445,23 @@ final class RedisNodeClient extends RedisClient {
   static const int _maxIdleBlocking = 4;
 
   @override
-  Future<Object?> command(List<Object?> args, {Duration? timeout}) async {
+  Future<Object?> command(
+    List<Object?> args, {
+    Duration? timeout,
+    RedisUndo? undo,
+  }) async {
     final blocks = RedisClient.blockingTimeout(args);
     if (blocks != null) {
       return _blocking(args, blocks, timeout);
     }
     try {
-      return await (await _open()).send(args, timeout: timeout);
+      return await (await _open()).send(args, timeout: timeout, undo: undo);
     } on RedisCommandException catch (error) {
       if (!_demoted(error)) {
         rethrow;
       }
       await _reconnect();
-      return (await _open()).send(args, timeout: timeout);
+      return (await _open()).send(args, timeout: timeout, undo: undo);
     }
   }
 
@@ -473,6 +556,9 @@ final class RedisNodeClient extends RedisClient {
     bool pattern = false,
     bool sharded = false,
   }) {
+    if (_closed) {
+      throw const RedisConnectionException('Client closed.');
+    }
     final subscription = RedisSubscription._(
       (onMessage) => connect(onMessage: onMessage),
       channels,
@@ -523,14 +609,18 @@ final class RedisNodeClient extends RedisClient {
   @override
   Future<void> close() async {
     _closed = true;
+    for (final cancel in [..._cancels]) {
+      if (!cancel.isCompleted) {
+        cancel.complete();
+      }
+    }
     for (final subscription in [..._subscriptions]) {
       await subscription.cancel();
     }
     _idleBlocking.clear();
-    for (final connection in [..._dedicated]) {
+    for (final connection in [..._connections]) {
       await connection.close();
     }
-    await _connection?.close();
     _connection = null;
   }
 }
@@ -573,6 +663,10 @@ final class RedisClusterClient extends RedisClient {
   int slot(String key) => redisHashSlot(key);
 
   RedisNodeClient _node(String address) {
+    if (_closed) {
+      // close() has already closed the nodes: nothing would close this one.
+      throw const RedisConnectionException('Client closed.');
+    }
     final colon = address.lastIndexOf(':');
     return _nodes[address] ??= RedisNodeClient(
       config.node(
@@ -637,6 +731,9 @@ final class RedisClusterClient extends RedisClient {
         }
         return;
       } on Object catch (error) {
+        if (_closed) {
+          throw const RedisConnectionException('Client closed.');
+        }
         lastError = error;
       }
     }
@@ -732,7 +829,11 @@ final class RedisClusterClient extends RedisClient {
   }
 
   @override
-  Future<Object?> command(List<Object?> args, {Duration? timeout}) async {
+  Future<Object?> command(
+    List<Object?> args, {
+    Duration? timeout,
+    RedisUndo? undo,
+  }) async {
     final keys = keysOf(args);
     final name = '${args.first}'.toUpperCase();
     if (keys.length > 1 && _splittable.contains(name)) {
@@ -763,7 +864,12 @@ final class RedisClusterClient extends RedisClient {
         return parts.fold<int>(0, (sum, part) => sum + (part! as int));
       }
     }
-    return _send(keys.isEmpty ? null : slot(keys.first), args, timeout);
+    return _send(
+      keys.isEmpty ? null : slot(keys.first),
+      args,
+      timeout,
+      undo: undo,
+    );
   }
 
   Future<Object?> _send(
@@ -772,6 +878,7 @@ final class RedisClusterClient extends RedisClient {
     Duration? timeout, {
     int redirects = 0,
     String? asking,
+    RedisUndo? undo,
   }) async {
     final address = asking ?? await _address(slot);
     final node = _node(address);
@@ -787,7 +894,7 @@ final class RedisClusterClient extends RedisClient {
         }
         return reply;
       }
-      return await node.command(args, timeout: timeout);
+      return await node.command(args, timeout: timeout, undo: undo);
     } on RedisCommandException catch (error) {
       if (redirects >= _maxRedirects) {
         rethrow;
@@ -808,7 +915,13 @@ final class RedisClusterClient extends RedisClient {
               _slots![moved] = to;
             }
             unawaited(refresh().catchError((Object _) {}));
-            return _send(slot, args, timeout, redirects: redirects + 1);
+            return _send(
+              slot,
+              args,
+              timeout,
+              redirects: redirects + 1,
+              undo: undo,
+            );
           }
           return _send(
             slot,
@@ -820,7 +933,13 @@ final class RedisClusterClient extends RedisClient {
         case 'TRYAGAIN':
           // A slot being migrated: its keys are briefly split.
           await Future<void>.delayed(const Duration(milliseconds: 50));
-          return _send(slot, args, timeout, redirects: redirects + 1);
+          return _send(
+            slot,
+            args,
+            timeout,
+            redirects: redirects + 1,
+            undo: undo,
+          );
       }
       rethrow;
     } on RedisConnectionException {
@@ -865,6 +984,9 @@ final class RedisClusterClient extends RedisClient {
     bool pattern = false,
     bool sharded = false,
   }) {
+    if (_closed) {
+      throw const RedisConnectionException('Client closed.');
+    }
     final slots = {for (final channel in channels) slot(channel)};
     if (sharded && slots.length > 1) {
       throw ArgumentError.value(
@@ -921,7 +1043,9 @@ final class RedisClusterClient extends RedisClient {
     for (final subscription in [..._subscriptions]) {
       await subscription.cancel();
     }
-    for (final node in _nodes.values) {
+    // A copy: a slot map read that ends meanwhile drops nodes from _nodes
+    // (and closes them); no node is added once closed (_node).
+    for (final node in [..._nodes.values]) {
       await node.close();
     }
     _nodes.clear();
@@ -976,6 +1100,13 @@ final class RedisSubscription {
   RedisConnection? _connection;
   bool _cancelled = false;
 
+  /// Ends the pause before the next connect at once (cancel()).
+  void Function()? _wake;
+
+  /// The confirmation of the SUBSCRIBE being waited for, which cancel()
+  /// fails so its timeout does not hold the process.
+  Completer<void>? _confirming;
+
   /// The messages, as they arrive.
   Stream<RedisMessage> get messages => _messages.stream;
 
@@ -988,9 +1119,10 @@ final class RedisSubscription {
     var backoff = const Duration(milliseconds: 100);
     final random = Random();
     while (!_cancelled) {
+      RedisConnection? connection;
       try {
         final confirmed = Completer<void>();
-        final connection = await _connect(
+        connection = await _connect(
           (message) => _onMessage(message, confirmed),
         );
         if (_cancelled) {
@@ -1006,6 +1138,7 @@ final class RedisSubscription {
               : 'SUBSCRIBE',
           ...channels,
         ]);
+        _confirming = confirmed;
         await confirmed.future.timeout(_connectTimeout);
         if (!_ready.isCompleted) {
           _ready.complete();
@@ -1015,13 +1148,27 @@ final class RedisSubscription {
       } on Object {
         // Reconnect below.
       }
+      // One whose SUBSCRIBE was not confirmed in time is still open, and
+      // the next takes its place in _connection.
+      await connection?.close();
       if (_cancelled) {
         return;
       }
-      // Full jitter, up to five seconds.
-      await Future<void>.delayed(
+      // Full jitter, up to five seconds. A timer cancel() stops: a pending
+      // one would keep the process alive after shutdown.
+      final paused = Completer<void>();
+      final timer = Timer(
         Duration(milliseconds: random.nextInt(backoff.inMilliseconds + 1)),
+        paused.complete,
       );
+      _wake = () {
+        timer.cancel();
+        if (!paused.isCompleted) {
+          paused.complete();
+        }
+      };
+      await paused.future;
+      _wake = null;
       backoff = Duration(milliseconds: min(5000, backoff.inMilliseconds * 2));
     }
   }
@@ -1056,6 +1203,12 @@ final class RedisSubscription {
   Future<void> cancel() async {
     _cancelled = true;
     _onCancel(this);
+    _wake?.call();
+    if (_confirming case final confirming? when !confirming.isCompleted) {
+      confirming.completeError(
+        const RedisConnectionException('Subscription cancelled.'),
+      );
+    }
     await _connection?.close();
     await _messages.close();
   }

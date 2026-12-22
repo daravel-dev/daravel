@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:daravel/daravel.dart' show Str;
+import 'package:daravel_lints/daravel_lints.dart'
+    show appFolderFiles, inAppFolder;
 import 'package:path/path.dart' as p;
 
 import 'region_format.dart';
@@ -51,6 +53,12 @@ final class ProjectPaths {
 
   /// `lib/app/models`.
   String get models => _app(['models']);
+
+  /// Every model file: the Dart files of each `models` folder under
+  /// `lib/app` (`lib/app/models`, its subfolders, a module's
+  /// `lib/app/billing/models`), in path order, the models barrel included
+  /// (#480).
+  List<File> modelFiles() => appFolderFiles(root, 'models');
 
   /// `lib/app/http/controllers`.
   String get controllers => _app(['http', 'controllers']);
@@ -152,16 +160,17 @@ final class JobModelField {
   const JobModelField(this.model, this.field);
 
   /// Reads `Model` or `Model:field` (the field defaults to the model's name
-  /// in camel case); null when either part is not an identifier.
+  /// in camel case); null when either part is not an identifier. A model
+  /// given with folders (`Billing/Payment`) is its class, `Payment`.
   static JobModelField? tryParse(String spec) {
     final parts = spec.split(':');
     if (parts.length > 2) {
       return null;
     }
-    final model = Naming.pascal(parts.first.trim());
+    final model = Naming.pascal(Naming.baseName(parts.first.trim()));
     final field = parts.length == 2
         ? parts[1].trim()
-        : Naming.camel(parts.first.trim());
+        : Naming.camel(Naming.baseName(parts.first.trim()));
     final identifier = RegExp(r'^[A-Za-z][A-Za-z0-9]*$');
     if (!identifier.hasMatch(model) ||
         !RegExp(r'^[a-z][A-Za-z0-9]*$').hasMatch(field)) {
@@ -185,6 +194,12 @@ abstract final class Naming {
       .where((s) => s.isNotEmpty)
       .map((s) => s[0].toUpperCase() + s.substring(1))
       .join();
+
+  /// The class part of a name given with folders: `Invoice` of
+  /// `Billing/Invoice` (or `Billing\Invoice`, Laravel's spelling).
+  static String baseName(String input) => input
+      .split(RegExp(r'[/\\]'))
+      .lastWhere((s) => s.isNotEmpty, orElse: () => input);
 
   /// `BlogPost` as `blog_post`.
   static String snake(String input) => input
@@ -293,7 +308,9 @@ abstract final class ModelsBarrel {
 
 /// Inserts import and entry lines into registry files that carry
 /// `// <dartisan:imports>` and `// <dartisan:entries>` regions (ADR-002).
-/// Idempotent: existing lines are not duplicated; imports stay sorted.
+/// Idempotent: existing lines are not duplicated; the imports of the region
+/// are kept in the order of the `directives_ordering` lint. A directive
+/// above the region is not part of that order and is not moved.
 abstract final class RegistryPatcher {
   /// The line opening a registry's import region.
   static const String importsStart = '// <dartisan:imports>';
@@ -318,10 +335,17 @@ abstract final class RegistryPatcher {
     final importsRegion = _region(result, importsStart, importsEnd);
     final imports = importsRegion.lines
         .where((l) => l.trim().isNotEmpty)
-        .toSet();
-    if (imports.add(importLine)) {
-      final sorted = imports.toList()..sort();
-      result = _replaceRegion(result, importsStart, importsEnd, sorted);
+        .toList();
+    if (!imports.contains(importLine)) {
+      result = _blankLineBeforeImports(
+        _replaceRegion(
+          result,
+          importsStart,
+          importsEnd,
+          _ordered(imports, importLine),
+          blankLineBeforeClose: true,
+        ),
+      );
       changed = true;
     }
     final entriesRegion = _region(result, entriesStart, entriesEnd);
@@ -334,6 +358,210 @@ abstract final class RegistryPatcher {
       changed = true;
     }
     return changed ? result : null;
+  }
+
+  /// The [lines] of an imports region and the import [added] to them, in
+  /// the order the
+  /// `directives_ordering` lint asks for: the imports of `dart:`, then of
+  /// `package:`, then the relative ones, then the exports in the same
+  /// three sections; by URI within a section, and a blank line between
+  /// two sections (from language version 3.13 on `dart format` puts one
+  /// where the kind of import changes).
+  ///
+  /// A line that is no directive (a comment, `// ignore:`) stays above the
+  /// directive it stood above, and a directive wrapped over several lines
+  /// stays whole ([_scan] says where it ends). A block comment is followed
+  /// over its lines: an `import` line inside one is no directive, and a
+  /// comment that begins behind the `;` of a directive stays with that
+  /// directive to its end. Lines after the last directive stay last, after
+  /// a blank line. A directive that is there twice, with the same lines
+  /// above it, is kept once.
+  static List<String> _ordered(List<String> lines, String added) {
+    final directives =
+        <({int section, String uri, int at, List<String> lines})>[];
+    final seen = <String>{};
+    var above = <String>[];
+    // How many block comments are open where the line begins.
+    var depth = 0;
+    for (var i = 0; i < lines.length; i++) {
+      final match = depth > 0 ? null : _directive.firstMatch(lines[i]);
+      var scan = _scan(lines[i], depth);
+      depth = scan.depth;
+      if (match == null) {
+        above.add(lines[i]);
+        continue;
+      }
+      final own = [...above, lines[i]];
+      above = [];
+      // Up to the line that ends the directive, and to the end of a block
+      // comment that is open there.
+      var ended = scan.ends;
+      while ((!ended || depth > 0) &&
+          i + 1 < lines.length &&
+          (depth > 0 || !_directive.hasMatch(lines[i + 1]))) {
+        own.add(lines[++i]);
+        scan = _scan(lines[i], depth);
+        depth = scan.depth;
+        ended = ended || scan.ends;
+      }
+      if (seen.add(own.join('\n'))) {
+        directives.add((
+          section: _section(match),
+          uri: match.group(2)!,
+          at: directives.length,
+          lines: own,
+        ));
+      }
+    }
+    // The new line: a directive of its own, or a line after them all.
+    if (_directive.firstMatch(added) case final match?) {
+      directives.add((
+        section: _section(match),
+        uri: match.group(2)!,
+        at: directives.length,
+        lines: [added],
+      ));
+    } else {
+      above.add(added);
+    }
+    directives.sort((a, b) {
+      final bySection = a.section.compareTo(b.section);
+      if (bySection != 0) {
+        return bySection;
+      }
+      final byUri = _compareUris(a.uri, b.uri);
+      return byUri != 0 ? byUri : a.at.compareTo(b.at);
+    });
+    final ordered = <String>[];
+    int? previous;
+    for (final directive in directives) {
+      if (previous != null && directive.section != previous) {
+        ordered.add('');
+      }
+      ordered.addAll(directive.lines);
+      previous = directive.section;
+    }
+    // The formatter wants a blank line before a comment that follows the
+    // last directive.
+    return [
+      ...ordered,
+      if (ordered.isNotEmpty && above.isNotEmpty) '',
+      ...above,
+    ];
+  }
+
+  /// Where a directive stands: 0 to 2 for an import of `dart:`, of
+  /// `package:` and any other (a relative one, or one of another scheme
+  /// such as `file:`), 3 to 5 for the exports.
+  static int _section(RegExpMatch directive) {
+    final uri = directive.group(2)!;
+    return (directive.group(1) == 'export' ? 3 : 0) +
+        (uri.startsWith('dart:') ? 0 : (uri.startsWith('package:') ? 1 : 2));
+  }
+
+  /// The order of two URIs of one section, as the lint's
+  /// `compareDirectives` gives it (`pkg/linter`,
+  /// `lib/src/rules/directives_ordering.dart`): two URIs that both hold a
+  /// `/` by what stands before the first `/` (for a package, its name),
+  /// then by the rest, when both are of a package or one of them starts
+  /// with `/`; any other pair as text.
+  static int _compareUris(String a, String b) {
+    if ((!a.startsWith('package:') || !b.startsWith('package:')) &&
+        !a.startsWith('/') &&
+        !b.startsWith('/')) {
+      return a.compareTo(b);
+    }
+    final slashA = a.indexOf('/');
+    final slashB = b.indexOf('/');
+    if (slashA == -1 || slashB == -1) {
+      return a.compareTo(b);
+    }
+    final byName = a.substring(0, slashA).compareTo(b.substring(0, slashB));
+    return byName != 0
+        ? byName
+        : a.substring(slashA + 1).compareTo(b.substring(slashB + 1));
+  }
+
+  /// An `import` or `export` line: its keyword and its URI, in one quote
+  /// or in three.
+  static final RegExp _directive = RegExp(
+    r'''^\s*(import|export)\s+r?(?:\'{3}|"{3}|['"])([^'"]*)''',
+  );
+
+  /// What [line] holds outside its strings and comments, read from
+  /// [depth] open block comments: whether the last thing on it that is no
+  /// white space is a `;` (a directive ends there; a string counts as a
+  /// thing, so nothing ends before one), and how many block comments are
+  /// open at its end. A `// …` comment runs to the end of the
+  /// line, `/* … */` comments nest and may go on over lines; a string
+  /// ends at its quote (three quotes when it began with three), which a
+  /// backslash hides unless the string is a raw one. A string that does
+  /// not end on the line takes the rest of it.
+  static ({bool ends, int depth}) _scan(String line, int depth) {
+    String? quote;
+    var raw = false;
+    var last = '';
+    var i = 0;
+    while (i < line.length) {
+      if (depth > 0) {
+        if (line.startsWith('*/', i)) {
+          depth--;
+          i += 2;
+        } else if (line.startsWith('/*', i)) {
+          depth++;
+          i += 2;
+        } else {
+          i++;
+        }
+        continue;
+      }
+      final char = line[i];
+      if (quote != null) {
+        if (char == r'\' && !raw) {
+          i += 2;
+        } else if (line.startsWith(quote, i)) {
+          i += quote.length;
+          quote = null;
+        } else {
+          i++;
+        }
+        continue;
+      }
+      if (line.startsWith('//', i)) {
+        break;
+      }
+      if (line.startsWith('/*', i)) {
+        depth++;
+        i += 2;
+        continue;
+      }
+      if (char == "'" || char == '"') {
+        quote = line.startsWith(char * 3, i) ? char * 3 : char;
+        raw = i > 0 && line[i - 1] == 'r';
+        last = char;
+        i += quote.length;
+        continue;
+      }
+      if (char.trim().isNotEmpty) {
+        last = char;
+      }
+      i++;
+    }
+    return (ends: last == ';', depth: depth);
+  }
+
+  /// [content] with a blank line between the directive above the imports
+  /// region (a line that ends in `;`) and the comment that opens it, when
+  /// there is none: the formatter wants one when the region is empty or
+  /// starts with another kind of import, and accepts one otherwise. A
+  /// registry of an older `dartisan new` has none. A comment a person put
+  /// between the two is left where it is.
+  static String _blankLineBeforeImports(String content) {
+    final start = content.indexOf(importsStart);
+    final before = content.substring(0, start);
+    return before.endsWith(';\n')
+        ? '$before\n${content.substring(start)}'
+        : content;
   }
 
   static ({int start, int end, List<String> lines}) _region(
@@ -358,13 +586,19 @@ abstract final class RegistryPatcher {
     String content,
     String open,
     String close,
-    List<String> lines,
-  ) {
+    List<String> lines, {
+    bool blankLineBeforeClose = false,
+  }) {
     final region = _region(content, open, close);
     // Keep the closing marker's indentation.
     final lineStart = content.lastIndexOf('\n', region.end - 1) + 1;
     final indent = content.substring(lineStart, region.end);
-    final body = lines.isEmpty ? '\n' : '\n${lines.join('\n')}\n';
+    // `dart format` puts a blank line between the last import and a comment
+    // after it, so the closing marker of the imports gets one: a registry
+    // that was formatted stays formatted.
+    final body = lines.isEmpty
+        ? '\n'
+        : '\n${lines.join('\n')}\n${blankLineBeforeClose ? '\n' : ''}';
     return content.substring(0, region.start + open.length) +
         body +
         (indent.trim().isEmpty ? indent : '') +
@@ -381,6 +615,7 @@ abstract final class RegistryPatcher {
       '''
 $header
 $import
+
 $importsStart
 $importsEnd
 
@@ -401,6 +636,7 @@ final List<$listType> $listName = <$listType>[
       '''
 $header
 $import
+
 $importsStart
 $importsEnd
 
@@ -419,6 +655,7 @@ final $mapType $mapName = {
       '''
 $header
 import 'package:daravel/daravel.dart';
+
 $importsStart
 $importsEnd
 
@@ -480,24 +717,175 @@ final class Generator {
     String path,
     String stubName,
     Map<String, String> values,
-  ) => _write(path, renderStub(stub(stubName), values));
+  ) => _write(path, cleanImportPaths(renderStub(stub(stubName), values)));
 
   // ---------------------------------------------------------------------------
   // Generators
   // ---------------------------------------------------------------------------
 
-  /// A model, its migration and its registry entry (`make:model`).
-  GeneratedFile model(String name, {String? table, bool softDeletes = false}) {
-    final className = Naming.pascal(name);
-    final file = _render(
-      p.join(paths.models, '${Naming.snake(className)}.dart'),
-      'model',
-      {
-        'class': className,
-        'table': dartStringBody(table ?? Naming.table(className)),
-        'softDeletes': softDeletes ? '\n    softDeletes: true,' : '',
-      },
+  /// Where the models this run writes go, class → path from `lib/`.
+  final Map<String, String> _modelPaths = <String, String>{};
+
+  /// The model file declaring [className], as a path from `lib/`
+  /// (`app/billing/models/invoice.dart`): one this run writes, else the
+  /// first model file ([ProjectPaths.modelFiles]) that declares it, those
+  /// named after it first; null when there is none.
+  String? findModel(String className) {
+    if (_modelPaths[className] case final known?) {
+      return known;
+    }
+    final name = '${Naming.snake(className)}.dart';
+    final declares = RegExp(
+      '^(?:abstract\\s+|base\\s+|final\\s+|interface\\s+|sealed\\s+)*'
+      'class\\s+${RegExp.escape(className)}\\b',
+      multiLine: true,
     );
+    final files = paths.modelFiles();
+    for (final file in [
+      ...files.where((f) => p.basename(f.path) == name),
+      ...files.where((f) => p.basename(f.path) != name),
+    ]) {
+      if (declares.hasMatch(file.readAsStringSync())) {
+        return _fromLib(file.path);
+      }
+    }
+    return null;
+  }
+
+  /// The file, as a path from `lib/`, that declares [className] as a model
+  /// (`class Invoice extends Model`, as model:sync reads it), or null.
+  String? _modelFileOf(String className) {
+    if (_modelPaths[className] case final known?) {
+      return known;
+    }
+    final declares = RegExp(
+      'class\\s+${RegExp.escape(className)}\\s+extends\\s+Model\\b',
+    );
+    for (final file in paths.modelFiles()) {
+      if (declares.hasMatch(file.readAsStringSync())) {
+        return _fromLib(file.path);
+      }
+    }
+    return null;
+  }
+
+  /// The model file of [className] as a path from `lib/`: [findModel],
+  /// else `app/models/<name>.dart`.
+  String modelPath(String className) =>
+      findModel(className) ?? 'app/models/${Naming.snake(className)}.dart';
+
+  String _fromLib(String path) =>
+      p.relative(path, from: p.join(paths.root, 'lib')).replaceAll(r'\', '/');
+
+  /// [path] with the links of its deepest existing part resolved, the rest
+  /// appended as written (normalized first, so no `..` is left past it).
+  static String _realPath(String path) {
+    var existing = p.normalize(p.absolute(path));
+    final missing = <String>[];
+    while (FileSystemEntity.typeSync(existing) ==
+        FileSystemEntityType.notFound) {
+      final parent = p.dirname(existing);
+      if (parent == existing) {
+        break;
+      }
+      missing.insert(0, p.basename(existing));
+      existing = parent;
+    }
+    final real =
+        FileSystemEntity.typeSync(existing) == FileSystemEntityType.notFound
+        ? existing
+        : Directory(existing).resolveSymbolicLinksSync();
+    return p.joinAll([real, ...missing]);
+  }
+
+  /// The placeholders of a stub that imports the model [modelName]:
+  /// `model`, `modelImport` (`package:app/app/billing/models/invoice.dart`)
+  /// and `modelFile`, its path from `lib/app/models` without `.dart`,
+  /// which stubs of older projects put after `app/models/`.
+  Map<String, String> _modelValues(String modelName) {
+    final path = modelPath(modelName);
+    return {
+      'model': modelName,
+      'modelImport': 'package:$_package/$path',
+      'modelFile': p.posix.withoutExtension(
+        p.posix.relative(path, from: 'app/models'),
+      ),
+    };
+  }
+
+  /// A model, its migration and its registry entry (`make:model`). A
+  /// [name] with folders goes into those under `lib/app/models`, as in
+  /// Laravel (`Billing/Invoice`: `lib/app/models/billing/invoice.dart`);
+  /// [path] names the folder instead, a `models` folder under `lib/app`
+  /// (a module's `lib/app/billing/models`), where `model:sync` and the
+  /// registry check look (#480).
+  GeneratedFile model(
+    String name, {
+    String? table,
+    bool softDeletes = false,
+    String? path,
+  }) {
+    final parts = name
+        .split(RegExp(r'[/\\]'))
+        .where((s) => s.isNotEmpty)
+        .toList();
+    final className = Naming.pascal(parts.last);
+    // Folder names go through the naming too: `..` or `.` is no folder.
+    final folders = [
+      for (final part in parts.sublist(0, parts.length - 1))
+        if (Naming.snake(part) case final folder when folder.isNotEmpty) folder,
+    ];
+    var folder = paths.models;
+    if (path != null) {
+      Never refuse() => throw ArgumentError.value(
+        path,
+        'path',
+        'Not a models folder under lib/app (lib/app/billing/models), '
+            'where model:sync and the registry check look for models',
+      );
+      // `\` separates folders here on every system, before anything reads
+      // the parts: `lib\app\..\..\x` must not pass as one name.
+      final slashed = path.replaceAll(r'\', '/');
+      // Both sides with their links resolved: the MCP server passes a
+      // resolved path, and the project may sit behind a link (/tmp on
+      // macOS).
+      final root = _realPath(paths.root);
+      final target = _realPath(
+        p.isAbsolute(slashed) ? slashed : p.join(paths.root, slashed),
+      );
+      if (!p.isWithin(root, target)) {
+        refuse();
+      }
+      final relative = p.relative(target, from: root).replaceAll(r'\', '/');
+      if (!inAppFolder('$relative/model.dart', 'models')) {
+        refuse();
+      }
+      folder = p.join(paths.root, relative);
+    }
+    final target = p.joinAll([
+      folder,
+      ...folders,
+      '${Naming.snake(className)}.dart',
+    ]);
+    final fromLib = _fromLib(target);
+    // Another model file with this model class: the registry and the
+    // barrel would import both and not compile (#480). A class of the name
+    // that is not a model (a DTO beside the models) is neither (#925).
+    if (_modelFileOf(className) case final other? when other != fromLib) {
+      throw ArgumentError.value(
+        name,
+        'name',
+        'lib/$other already declares the model class $className; the model '
+            'registry and the models barrel import every model, so two '
+            'classes of one name do not compile. Pick another name',
+      );
+    }
+    _modelPaths[className] = fromLib;
+    final file = _render(target, 'model', {
+      'class': className,
+      'table': dartStringBody(table ?? Naming.table(className)),
+      'softDeletes': softDeletes ? '\n    softDeletes: true,' : '',
+    });
     // Only projects that keep a model registry (created by `dartisan new`
     // since 1.3): creating one here would leave older models unregistered.
     if (File(paths.modelsRegistry).existsSync()) {
@@ -505,7 +893,7 @@ final class Generator {
         file,
         paths.modelsRegistry,
         '',
-        "import 'package:$_package/app/models/${Naming.snake(className)}.dart';",
+        "import 'package:$_package/$fromLib';",
         '  $className.definition,',
       );
     }
@@ -515,7 +903,7 @@ final class Generator {
     if (updateRegistries && !file.skipped && barrel.existsSync()) {
       final patched = ModelsBarrel.add(
         barrel.readAsStringSync(),
-        '${Naming.snake(className)}.dart',
+        p.posix.relative(fromLib, from: 'app/models'),
       );
       if (patched != null) {
         if (!dryRun) {
@@ -550,7 +938,7 @@ final class Generator {
       file,
       paths.migrationsRegistry,
       RegistryPatcher.template(
-        header: '// Migration registry (explicit, AOT-friendly). See BLUEPRINT_V2 ADR-002.',
+        header: '// Migration registry (explicit, AOT-friendly).',
         listType: 'Migration',
         listName: 'migrations',
       ),
@@ -585,14 +973,13 @@ final class Generator {
   /// A model factory (`make:factory`).
   GeneratedFile factory(String name, {String? model}) {
     final modelName = Naming.pascal(
-      model ?? name.replaceAll(RegExp(r'Factory$'), ''),
+      Naming.baseName(model ?? name.replaceAll(RegExp(r'Factory$'), '')),
     );
     return _render(
       p.join(paths.factories, '${Naming.snake(modelName)}_factory.dart'),
       'factory',
       {
-        'model': modelName,
-        'modelFile': Naming.snake(modelName),
+        ..._modelValues(modelName),
         'function': '${Naming.camel(modelName)}Factory',
         'package': _package,
       },
@@ -607,7 +994,9 @@ final class Generator {
     String? model,
   }) {
     final className = Naming.withSuffix(name, 'Controller');
-    final modelName = model == null ? null : Naming.pascal(model);
+    final modelName = model == null
+        ? null
+        : Naming.pascal(Naming.baseName(model));
     final stubName = modelName != null
         ? 'controller.model.api'
         : (api || resource)
@@ -618,8 +1007,9 @@ final class Generator {
       stubName,
       {
         'class': className,
-        'model': modelName ?? '',
-        'modelFile': modelName == null ? '' : Naming.snake(modelName),
+        ...modelName == null
+            ? const {'model': '', 'modelFile': '', 'modelImport': ''}
+            : _modelValues(modelName),
         'param': modelName == null ? '' : Naming.snake(modelName),
         'resource': modelName == null ? '' : Naming.table(modelName),
         'package': _package,
@@ -708,7 +1098,7 @@ final class Generator {
       "import 'package:daravel/daravel.dart';",
       if (horizon) "import 'package:daravel_horizon/daravel_horizon.dart';",
       for (final m in models)
-        "import 'package:$_package/app/models/${Naming.snake(m.model)}.dart';",
+        "import 'package:$_package/${modelPath(m.model)}';",
     }.toList()..sort();
     return {
       'imports': imports.join('\n'),
@@ -749,14 +1139,17 @@ final class Generator {
   /// A policy and its registry entry (`make:policy`).
   GeneratedFile policy(String name, {String? model}) {
     final className = Naming.withSuffix(name, 'Policy');
-    final modelName = model == null ? null : Naming.pascal(model);
+    final modelName = model == null
+        ? null
+        : Naming.pascal(Naming.baseName(model));
     final file = _render(
       p.join(paths.policies, '${Naming.snake(className)}.dart'),
       modelName == null ? 'policy' : 'policy.model',
       {
         'class': className,
-        'model': modelName ?? '',
-        'modelFile': modelName == null ? '' : Naming.snake(modelName),
+        ...modelName == null
+            ? const {'model': '', 'modelFile': '', 'modelImport': ''}
+            : _modelValues(modelName),
         'package': _package,
       },
     );
@@ -770,8 +1163,7 @@ final class Generator {
         ),
         "import 'package:$_package/app/policies/${Naming.snake(className)}.dart';",
         '  gate.policy<$modelName>(const $className());',
-        extraImport:
-            "import 'package:$_package/app/models/${Naming.snake(modelName)}.dart';",
+        extraImport: "import 'package:$_package/${modelPath(modelName)}';",
       );
     }
     return file;
@@ -783,17 +1175,15 @@ final class Generator {
   GeneratedFile queryFilter(String name, {String? model}) {
     final className = Naming.withSuffix(name, 'QueryFilter');
     final modelName = Naming.pascal(
-      model ?? className.substring(0, className.length - 'QueryFilter'.length),
+      Naming.baseName(
+        model ??
+            className.substring(0, className.length - 'QueryFilter'.length),
+      ),
     );
     final file = _render(
       p.join(paths.queryFilters, '${Naming.snake(className)}.dart'),
       'query-filter',
-      {
-        'class': className,
-        'model': modelName,
-        'modelFile': Naming.snake(modelName),
-        'package': _package,
-      },
+      {'class': className, ..._modelValues(modelName), 'package': _package},
     );
     _register(
       file,
@@ -810,8 +1200,7 @@ final class Generator {
       ),
       "import 'package:$_package/app/query_filters/${Naming.snake(className)}.dart';",
       '  $modelName: $className.new,',
-      extraImport:
-          "import 'package:$_package/app/models/${Naming.snake(modelName)}.dart';",
+      extraImport: "import 'package:$_package/${modelPath(modelName)}';",
     );
     return file;
   }
@@ -861,21 +1250,15 @@ final class Generator {
   GeneratedFile resource(String name, {String? model}) {
     final className = Naming.withSuffix(name, 'Resource');
     final modelName = Naming.pascal(
-      model ?? className.substring(0, className.length - 'Resource'.length),
+      Naming.baseName(
+        model ?? className.substring(0, className.length - 'Resource'.length),
+      ),
     );
-    final hasModel =
-        model != null ||
-        File(p.join(paths.models, '${Naming.snake(modelName)}.dart'))
-            .existsSync();
+    final hasModel = model != null || findModel(modelName) != null;
     return _render(
       p.join(paths.resources, '${Naming.snake(className)}.dart'),
       hasModel ? 'resource.model' : 'resource',
-      {
-        'class': className,
-        'model': modelName,
-        'modelFile': Naming.snake(modelName),
-        'package': _package,
-      },
+      {'class': className, ..._modelValues(modelName), 'package': _package},
     );
   }
 
@@ -921,7 +1304,7 @@ final class Generator {
   /// A model observer (`make:observer`).
   GeneratedFile observer(String name, {required String model}) {
     final className = Naming.withSuffix(name, 'Observer');
-    final modelName = Naming.pascal(model);
+    final modelName = Naming.pascal(Naming.baseName(model));
     hints.add(
       'Attach the observer: observers: [const $className()] in '
       '$modelName.definition.',
@@ -929,12 +1312,7 @@ final class Generator {
     return _render(
       p.join(paths.observers, '${Naming.snake(className)}.dart'),
       'observer',
-      {
-        'class': className,
-        'model': modelName,
-        'modelFile': Naming.snake(modelName),
-        'package': _package,
-      },
+      {'class': className, ..._modelValues(modelName), 'package': _package},
     );
   }
 

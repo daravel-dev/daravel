@@ -30,8 +30,6 @@ Available commands:
   client:flutter        Generate a typed Dart/Flutter API client from the routes.
  coordinator
   coordinator:stats     Show the coordinator queue, round trips and advice.
- daragic
-  daragic:export        Export the application model (DAM) for daragic (routes, models, ...).
  db
   db:backup             Back up the SQLite database while it is in use.
   db:install            Add a database driver package (sqlite, pgsql, postgres, postgresql, mysql, mariadb).
@@ -98,6 +96,8 @@ Available commands:
   queue:flush           Flush all of the failed queue jobs.
   queue:forget          Delete a failed queue job.
   queue:pause           Pause job processing for a queue.
+  queue:prune-batches   Prune stale entries from the batches database.
+  queue:prune-failed    Prune stale entries from the failed jobs table.
   queue:restart         Restart queue worker daemons after their current job.
   queue:retry           Retry a failed queue job (or `all`).
   queue:work            Start processing jobs on the queue.
@@ -107,12 +107,16 @@ Available commands:
   request:sync          Write the typed input of form requests from their Field constants.
  route
   route:diff            Compare the Laravel application's routes with this one's.
+  route:explain         Explain how a request is routed: the route, its parameters, bindings and middleware, or why it misses.
   route:list            List all registered routes.
  schedule
   schedule:clear-cache  Delete the cached mutex files created by scheduler (the overlap locks of withoutOverlapping tasks).
+  schedule:interrupt    Interrupt the current schedule run.
   schedule:list         List all scheduled tasks.
   schedule:run          Run the scheduled commands that are due.
   schedule:work         Start the schedule worker (runs every minute).
+ schema
+  schema:diff           Compare the migrations' schema with a database (exit 1 on a difference, 2 when it could not run).
  security
   security:audit        Audit a running server for common deployment security mistakes.
  static

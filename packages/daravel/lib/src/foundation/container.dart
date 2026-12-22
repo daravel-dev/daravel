@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import 'exceptions.dart';
 
 /// Builds an instance of [T] using the [Container].
@@ -53,14 +55,19 @@ final class _Binding {
 /// singletons → transients. Request/job/command/test scopes are created with
 /// [runScoped], which stores the scope in the current [Zone]. [current]
 /// resolves the container from the zone first and falls back to the
-/// per-isolate root container registered by `Application.boot()`.
+/// per-isolate root container registered by `Application.boot()`: of
+/// several applications booted in one isolate, the one booted last that is
+/// still running (#889).
 final class Container {
   /// An empty container.
   Container();
 
   static const Symbol _containerKey = #daravel.container;
   static const Symbol _scopeKey = #daravel.scope;
-  static Container? _root;
+
+  /// The root containers of the applications booted in this isolate and
+  /// not shut down, in boot order: the last one is the root.
+  static final List<Container> _roots = [];
 
   final Map<BindingKey, Object> _instances = {};
   final Map<BindingKey, _Binding> _bindings = {};
@@ -309,10 +316,21 @@ final class Container {
   /// goes there and the call completes with what [body] gives, once it has
   /// finished. Without it, one raised while [body] still runs fails the call
   /// at once (the body keeps running); later ones are printed.
+  ///
+  /// [holdOpen], called with what [body] returned, may give a future that
+  /// keeps the scope alive after the call completes: the caller gets the
+  /// result at once and the scope is disposed when that future completes
+  /// (`Application.handle` holds a request's scope while its streamed body
+  /// is read, as the server engine does). It is not called when [body]
+  /// failed, nor when a stray error has already failed the call, whose
+  /// result then reaches nobody: the scope is disposed at once. If
+  /// [holdOpen] itself throws, the scope is disposed and the call fails
+  /// with what it threw.
   Future<R> runScoped<R>(
     String scopeName,
     FutureOr<R> Function(Scope scope) body, {
     void Function(Object error, StackTrace stackTrace)? onUncaughtError,
+    Future<void>? Function(R result)? holdOpen,
   }) {
     final scope = Scope._(scopeName, this);
     final completer = Completer<R>();
@@ -338,6 +356,35 @@ final class Container {
           } catch (error, stackTrace) {
             failure = error;
             failureTrace = stackTrace;
+          }
+          // No hold for a result nobody receives: once a stray error has
+          // failed the call, what the hold waits for (a streamed body being
+          // read) never happens and the scope would stay open for good.
+          Future<void>? hold;
+          if (failure == null && holdOpen != null && !completer.isCompleted) {
+            try {
+              hold = holdOpen(result);
+            } catch (error, stackTrace) {
+              failure = error;
+              failureTrace = stackTrace;
+            }
+            if (hold != null && completer.isCompleted) {
+              // A stray error raised inside [holdOpen] failed the call.
+              hold.ignore();
+              hold = null;
+            }
+          }
+          if (hold != null) {
+            // The caller gets the result now; the scope lives on until
+            // [hold] completes (a streamed body being read).
+            if (!completer.isCompleted) {
+              completer.complete(result);
+            }
+            try {
+              await hold;
+            } catch (error, stackTrace) {
+              reportUncaught(error, stackTrace);
+            }
           }
           // Dispose before releasing the caller so that per-scope resources are
           // gone by the time `await runScoped(...)` resumes.
@@ -386,7 +433,7 @@ final class Container {
     if (zoned != null) {
       return zoned;
     }
-    final root = _root;
+    final root = rootOrNull;
     if (root == null) {
       throw StateError(
         'No Daravel container is active. Boot an Application (or call '
@@ -398,13 +445,35 @@ final class Container {
 
   /// [current], or `null` where no container is active.
   static Container? get currentOrNull =>
-      Zone.current[_containerKey] as Container? ?? _root;
+      Zone.current[_containerKey] as Container? ?? rootOrNull;
 
   /// The per-isolate root container, if one has been registered.
-  static Container? get rootOrNull => _root;
+  static Container? get rootOrNull => _roots.isEmpty ? null : _roots.last;
 
-  /// Registers (or clears, with `null`) the per-isolate root container.
-  static void setRoot(Container? container) => _root = container;
+  /// Registers (or clears, with `null`) the per-isolate root container, in
+  /// place of every root registered before, those of applications that
+  /// are still booted included: shutting one down later brings none back.
+  static void setRoot(Container? container) {
+    _roots.clear();
+    if (container != null) {
+      _roots.add(container);
+    }
+  }
+
+  /// Makes [container] the root, over the roots of the applications booted
+  /// before it (`Application.boot()`).
+  @internal
+  static void pushRoot(Container container) {
+    _roots
+      ..remove(container)
+      ..add(container);
+  }
+
+  /// Takes [container] out of the roots wherever it is
+  /// (`Application.shutdown()`): the root is again that of the application
+  /// booted last of those still running, if any.
+  @internal
+  static void removeRoot(Container container) => _roots.remove(container);
 }
 
 /// Per-request/job/command/test storage created by [Container.runScoped].

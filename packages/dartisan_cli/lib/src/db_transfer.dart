@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 
@@ -151,6 +152,21 @@ final class DatabaseTransfer {
           '$table: ${dropped.join(', ')} not in the target; not copied',
         );
       }
+      // A plain source column whose target column is generated: the
+      // target computes it, and the source's values are not copied.
+      final generated = {
+        for (final c in columns[table]!)
+          if (c.generation != null) c.name,
+      };
+      final computed = [
+        for (final c in sourceColumns[table]!)
+          if (c.generation == null && generated.contains(c.name)) c.name,
+      ];
+      if (computed.isNotEmpty) {
+        report.notes.add(
+          '$table: ${computed.join(', ')} generated in the target; not copied',
+        );
+      }
     }
     if (!truncate) {
       final filled = [
@@ -220,7 +236,12 @@ final class DatabaseTransfer {
     List<ColumnInfo> to,
     SqlDialect dialect,
   ) async {
-    final types = {for (final c in to) c.name: c.type};
+    // The target computes its generated columns and refuses a value for
+    // them; a generated source column is read like any other.
+    final types = {
+      for (final c in to)
+        if (c.generation == null) c.name: c.type,
+    };
     final shared = [
       for (final c in from)
         if (types.containsKey(c.name)) c,
@@ -284,8 +305,13 @@ final class DatabaseTransfer {
     return t.contains('int') || t.contains('serial');
   }
 
-  /// Continues each PostgreSQL sequence after the copied ids, so the next
-  /// insert does not collide with them.
+  /// Continues each PostgreSQL sequence (of a serial or an identity column)
+  /// after the copied ids. An empty table or ids entirely before the
+  /// sequence's range leave the next insert at its configured start.
+  ///
+  /// `ALTER SEQUENCE ... RESTART` and not `setval`: it is rolled back with
+  /// the transaction, so a transfer that fails on a later table leaves
+  /// every sequence as it was.
   Future<void> _resetSequences(
     QueryExecutor executor,
     String table,
@@ -293,20 +319,46 @@ final class DatabaseTransfer {
   ) async {
     for (final column in columns.where((c) => c.autoIncrement)) {
       final rows = await executor.select(
-        'SELECT pg_get_serial_sequence(\$1, \$2) AS seq',
+        'SELECT seqrelid::regclass::text AS seq, seqstart, seqincrement, '
+        'seqmin, seqmax FROM pg_sequence '
+        'WHERE seqrelid = pg_get_serial_sequence(\$1, \$2)::regclass',
         [_pgQuote(table), column.name],
       );
-      final sequence = rows.isEmpty ? null : rows.single['seq'];
-      if (sequence is! String) {
+      if (rows.isEmpty) {
         continue;
       }
-      await executor.select(
-        'SELECT setval(\$1, COALESCE((SELECT MAX(${_pgQuote(column.name)}) '
-        'FROM ${_pgQuote(table)}), 0) + 1, false)',
-        [sequence],
-      );
+      final own = rows.single;
+      final sequence = own['seq']! as String;
+      final step = _bigint(own['seqincrement']);
+      final min = _bigint(own['seqmin']);
+      final max = _bigint(own['seqmax']);
+      final descending = step < BigInt.zero;
+      final id = _pgQuote(column.name);
+      // Ids before the range are left out: they cannot collide with what
+      // the sequence gives.
+      final last = (await executor.select(
+        'SELECT ${descending ? 'MIN' : 'MAX'}($id)::text AS last_id '
+        'FROM ${_pgQuote(table)} '
+        'WHERE $id ${descending ? '<=' : '>='} \$1::bigint',
+        [descending ? own['seqmax'] : own['seqmin']],
+      )).single['last_id'];
+      final next = last == null
+          ? _bigint(own['seqstart'])
+          : BigInt.parse('$last') + step;
+      if (next < min || next > max) {
+        throw StateError(
+          'The ids copied into $table reach the end of its sequence '
+          '$sequence (${descending ? 'MINVALUE $min' : 'MAXVALUE $max'}): '
+          'no next id is left. Nothing was changed.',
+        );
+      }
+      // A sequence name and a number, both from the database: the name as
+      // regclass writes it, quoted where it needs to be.
+      await executor.execute('ALTER SEQUENCE $sequence RESTART WITH $next');
     }
   }
+
+  static BigInt _bigint(Object? value) => BigInt.parse('$value');
 
   /// Makes the non-deferrable foreign keys of [tables] deferred for this
   /// transaction; returns them (table, constraint) to restore.
@@ -399,11 +451,16 @@ final class DatabaseTransfer {
 }
 
 /// [value] read from another database, as [dialect] stores a column of
-/// [type]: JSON documents as text, 0/1 as booleans on PostgreSQL, dates as
-/// Laravel's `Y-m-d H:i:s` text on SQLite and MySQL.
+/// [type]: bytes as they are, JSON documents as text, 0/1 as booleans on
+/// PostgreSQL, dates as Laravel's `Y-m-d H:i:s` text on SQLite and MySQL.
 Object? adaptValue(Object? value, String type, SqlDialect dialect) {
   if (value == null) {
     return null;
+  }
+  // A BLOB, BYTEA, BINARY or VARBINARY column reads as a Uint8List, which
+  // is a List too: it is bytes, not a JSON document (#522).
+  if (value is Uint8List) {
+    return value;
   }
   if (value is Map || value is List) {
     return jsonEncode(value);

@@ -11,19 +11,42 @@ import 'package:test/test.dart';
 // package has the MySQL driver. Not published (.pubignore): the imports
 // reach into the workspace.
 import '../../daravel/test/broadcasting/scaling_test.dart' show scalingTests;
+import '../../daravel/test/database/binary_columns_test.dart'
+    show binaryColumnTests;
 import '../../daravel/test/database/cache_counter_values_test.dart'
     show cacheCounterValueTests;
 import '../../daravel/test/database/cache_lock_insert_test.dart'
     show cacheLockInsertTests;
+import '../../daravel/test/database/cache_lock_refresh_test.dart'
+    show cacheLockRefreshTests;
 import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
+import '../../daravel/test/database/datetime_precision_test.dart'
+    show datetimePrecisionTests;
+import '../../daravel/test/database/expression_defaults_test.dart'
+    show expressionDefaultTests;
+import '../../daravel/test/database/json_column_values_test.dart'
+    show jsonColumnValueTests;
+import '../../daravel/test/database/generated_columns_test.dart'
+    show generatedColumnTests;
+import '../../daravel/test/database/orm_eager_limit_test.dart'
+    show eagerLimitTests;
+import '../../daravel/test/database/or_where_variants_test.dart'
+    show orWhereVariantTests;
 import '../../daravel/test/database/orm_polymorphic_test.dart';
 import '../../daravel/test/database/orm_self_relations_and_aggregates_test.dart';
+import '../../daravel/test/database/pagination_cursor_values_test.dart'
+    show cursorValueTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
     show statementStackingTests;
 import '../../daravel/test/database/transaction_concurrency_test.dart';
+import '../../daravel/test/database/transaction_level_test.dart'
+    show transactionLevelTests;
 import '../../daravel/test/database/transaction_timeout_test.dart'
     show transactionTimeoutTests;
+import '../../daravel/test/database/where_like_test.dart' show whereLikeTests;
+import '../../daravel/test/queue/database_queue_claim_race_test.dart'
+    show GatedDriver, databaseQueueClaimRaceTests;
 import '../../daravel/test/queue/database_queue_rq2_test.dart'
     show databaseQueueRq2Tests;
 import '../../daravel/test/features/feature_test.dart'
@@ -38,38 +61,63 @@ void main() {
   }
   final uri = Uri.parse(url);
   final user = uri.userInfo.split(':');
-  DatabaseManager open() => DatabaseManager(
-    DatabaseConfig(
-      defaultConnection: 'mysql',
-      connections: {
-        'mysql': ConnectionConfig(
-          driver: 'mysql',
-          database: uri.path.replaceFirst('/', ''),
-          host: uri.host,
-          port: uri.hasPort ? uri.port : 3306,
-          username: user.first,
-          password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
-          options: const {'pool': 2},
-        ),
-      },
-    ),
-    drivers: const {'mysql': MySqlDriver.fromConfig},
+  final config = DatabaseConfig(
+    defaultConnection: 'mysql',
+    connections: {
+      'mysql': ConnectionConfig(
+        driver: 'mysql',
+        database: uri.path.replaceFirst('/', ''),
+        host: uri.host,
+        port: uri.hasPort ? uri.port : 3306,
+        username: user.first,
+        password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
+        options: const {'pool': 2},
+      ),
+    },
   );
+  DatabaseManager open() =>
+      DatabaseManager(config, drivers: const {'mysql': MySqlDriver.fromConfig});
 
   group('polymorphic relations', () => polymorphicTests(open));
+  group('eager-load limit per parent (#869)', () => eagerLimitTests(open));
   group(
     'self relations and aggregates',
     () => selfRelationAndAggregateTests(open),
   );
   group('transaction concurrency', () => transactionConcurrencyTests(open));
   group('transaction timeout', () => transactionTimeoutTests(open));
+  group('transaction level (#532)', () => transactionLevelTests(open));
   group('cache store concurrency', () => cacheStoreConcurrencyTests(open));
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));
   group('cache lock insert (LK-1)', () => cacheLockInsertTests(open));
+  group('cache lock refresh (#565)', () => cacheLockRefreshTests(open));
+  group('JSON column values (#531)', () => jsonColumnValueTests(open));
   group('date queries and guards', () => dateQueryAndGuardTests(open));
+  group('or* where forms (#542)', () => orWhereVariantTests(open));
   group('feature flags (Pennant table)', () => featureDatabaseTests(open));
   group('database queue (RQ-2)', () => databaseQueueRq2Tests(open));
+  group(
+    'database queue claim race (#766)',
+    () => databaseQueueClaimRaceTests(
+      (gate) => DatabaseManager(
+        config,
+        drivers: {
+          'mysql': (name, connection) =>
+              GatedDriver(MySqlDriver.fromConfig(name, connection), gate),
+        },
+      ),
+    ),
+  );
   group('statement stacking (DB-1)', () => statementStackingTests(open));
+  group('cursor values', () => cursorValueTests(open));
+  group('whereLike (#740)', () => whereLikeTests(open));
+  group('generated columns (#541, #478)', () => generatedColumnTests(open));
+  group('binary columns (#522)', () => binaryColumnTests(open));
+  group(
+    'fractional-second precision (#839)',
+    () => datetimePrecisionTests(open),
+  );
+  group('expression defaults (#540)', () => expressionDefaultTests(open));
   group(
     'broadcast scaling',
     () => scalingTests(

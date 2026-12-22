@@ -1,6 +1,9 @@
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
+
 import '../query_executor.dart';
+import 'group_limit.dart';
 import 'query_ast.dart';
 import 'sql_tokens.dart';
 
@@ -62,7 +65,6 @@ abstract class QueryGrammar {
   /// Grammars are stateless; `QueryGrammar.forDialect` picks one.
   const QueryGrammar();
 
-  static final RegExp _identifier = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
   static final RegExp _alias = RegExp(
     r'^(.+?)\s+as\s+(.+)$',
     caseSensitive: false,
@@ -101,12 +103,19 @@ abstract class QueryGrammar {
       return identifier.sql;
     }
     final text = '$identifier';
-    if (text.contains('->') && !_alias.hasMatch(text)) {
-      return _wrapJson(text);
+    // A bare name needs neither alias parsing nor a split and join.
+    if (text == '*') {
+      return text;
+    }
+    if (_isIdentifier(text)) {
+      return '$quoteOpen$text$quoteClose';
     }
     final alias = _alias.firstMatch(text);
     if (alias != null) {
       return '${wrap(alias.group(1)!)} AS ${_quote(alias.group(2)!.trim())}';
+    }
+    if (text.contains('->')) {
+      return _wrapJson(text);
     }
     return text
         .split('.')
@@ -139,6 +148,34 @@ abstract class QueryGrammar {
   /// strictly.
   Object? jsonOperand(Object? value) => value;
 
+  /// The operator of a case-sensitive `whereLike` (`NOT` with [not]):
+  /// `LIKE`, which PostgreSQL compares by case. Laravel 12's
+  /// `whereLike` grammars.
+  @internal
+  String caseSensitiveLike({required bool not}) => not ? 'NOT LIKE' : 'LIKE';
+
+  /// [pattern] as the binding of [caseSensitiveLike]'s operator: the
+  /// same here.
+  @internal
+  String caseSensitiveLikePattern(String pattern) => pattern;
+
+  /// The left side of a case-insensitive `whereLike`, from the wrapped
+  /// [column]: `LOWER(column)`, compared with the pattern
+  /// [caseInsensitiveLikePattern] lowers.
+  @internal
+  String caseInsensitiveLikeColumn(String column) => 'LOWER($column)';
+
+  /// [pattern] as the binding of a case-insensitive `whereLike`: in lower
+  /// case here.
+  @internal
+  String caseInsensitiveLikePattern(String pattern) => pattern.toLowerCase();
+
+  /// The right side of a case-insensitive `whereLike`, from its
+  /// [placeholder] (`?`), bound to [caseInsensitiveLikePattern]: the
+  /// placeholder alone here.
+  @internal
+  String caseInsensitiveLikeOperand(String placeholder) => placeholder;
+
   /// Reads a JSON path as text.
   String jsonSelector(String column, List<String> path);
 
@@ -163,9 +200,28 @@ abstract class QueryGrammar {
     return buffer.toString();
   }
 
+  // The same ASCII rule for bare names, aliases and qualified parts.
+  // Only the first character excludes digits.
+  static bool _isIdentifier(String text) {
+    if (text.isEmpty) {
+      return false;
+    }
+    for (var i = 0; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      if (unit == 0x5F || // _
+          (unit >= 0x41 && unit <= 0x5A) || // A-Z
+          (unit >= 0x61 && unit <= 0x7A) || // a-z
+          (i > 0 && unit >= 0x30 && unit <= 0x39)) {
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+
   String _quote(String part) {
     final trimmed = part.trim();
-    if (!_identifier.hasMatch(trimmed)) {
+    if (!_isIdentifier(trimmed)) {
       throw ArgumentError.value(part, 'identifier', 'Invalid SQL identifier');
     }
     return '$quoteOpen$trimmed$quoteClose';
@@ -183,6 +239,20 @@ abstract class QueryGrammar {
   }
 
   String _select(QueryAst query, Compilation c) {
+    final group = query.groupLimit;
+    return group == null
+        ? _plainSelect(query, c)
+        : _groupLimited(query, group, c);
+  }
+
+  /// The `SELECT` of [query]; without its orders, limit and offset unless
+  /// [ordered], and with the columns [extra] gives after the selected ones.
+  String _plainSelect(
+    QueryAst query,
+    Compilation c, {
+    bool ordered = true,
+    String Function()? extra,
+  }) {
     final buffer = StringBuffer('SELECT ');
     if (query.distinct) {
       buffer.write('DISTINCT ');
@@ -198,19 +268,10 @@ abstract class QueryGrammar {
     } else if (query.columns.isEmpty) {
       buffer.write('*');
     } else {
-      buffer.write(
-        query.columns
-            .map(
-              (col) => switch (col) {
-                RawExpression() => c.raw(col),
-                SubSelect(:final query, :final alias, :final exists) =>
-                  '${exists ? 'EXISTS' : ''}(${_select(query, c)}) '
-                      'AS ${_quote(alias)}',
-                _ => wrap(col),
-              },
-            )
-            .join(', '),
-      );
+      buffer.write(query.columns.map((col) => _column(col, c)).join(', '));
+    }
+    if (extra != null) {
+      buffer.write(', ${extra()}');
     }
     buffer.write(' FROM ${_from(query, c)}');
     for (final join in query.joins) {
@@ -239,6 +300,9 @@ abstract class QueryGrammar {
         );
       }
     }
+    if (!ordered) {
+      return buffer.toString();
+    }
     if (query.orders.isNotEmpty && query.aggregate == null) {
       buffer.write(
         ' ORDER BY ${query.orders.map((o) => _order(o, c)).join(', ')}',
@@ -247,6 +311,193 @@ abstract class QueryGrammar {
     buffer.write(compileLimitOffset(query.limit, query.offset, c));
     buffer.write(lockClause(query.lock));
     return buffer.toString();
+  }
+
+  /// One entry of a select list.
+  String _column(Object column, Compilation c) => switch (column) {
+    RawExpression() => c.raw(column),
+    SubSelect(:final query, :final alias, :final exists) =>
+      '${_subSelect(query, exists, c)} AS ${_quote(alias)}',
+    _ => wrap(column),
+  };
+
+  String _subSelect(QueryAst query, bool exists, Compilation c) =>
+      '${exists ? 'EXISTS' : ''}(${_select(query, c)})';
+
+  /// [query] with the bounds of [group] for each parent: its rows, as
+  /// written, numbered per parent by the names they have, those of each
+  /// parent numbered past the group's offset and up to its offset + limit
+  /// kept, in the order of their number (Laravel's `compileGroupLimit`).
+  /// The query's own limit and offset are the group's (`getPerParent`
+  /// moves them there), so it has none of its own left.
+  ///
+  /// Numbered over the rows rather than beside the selection: a window
+  /// cannot read the select list's aliases, and writing an alias's
+  /// expression again would evaluate it again (`random()`), nest a window
+  /// function, or bind a parameter a grouped query does not recognise as
+  /// the one it groups by. A `DISTINCT` query is made distinct first: a
+  /// row number would make every row distinct.
+  String _groupLimited(QueryAst query, GroupLimit group, Compilation c) {
+    final projection = Projection(query.columns, group.table, dialect: dialect);
+    for (final name in projection.outputs) {
+      if (name.startsWith(GroupLimit.reservedPrefix)) {
+        throw UnsupportedError(
+          'An eager-load constraint with a limit or offset cannot select '
+          '[$name]: names starting with ${GroupLimit.reservedPrefix} are '
+          'reserved for the columns it adds.',
+        );
+      }
+    }
+    // Orders the rows do not hold, selected under a reserved name.
+    final hidden = <Object>[];
+    String hide(Object expression, String what) {
+      if (query.distinct) {
+        throw UnsupportedError(
+          'A DISTINCT eager-load constraint with a limit or offset orders by '
+          'what it selects, made distinct first; it does not select $what.',
+        );
+      }
+      hidden.add(expression);
+      return GroupLimit.orderColumn(hidden.length - 1);
+    }
+
+    final orders = <String>[];
+    for (final order in query.orders) {
+      if (order.raw case final raw?) {
+        for (final (expression, direction) in _rawOrders(raw)) {
+          final sql = projection.folded(expression.sql.trim());
+          // A name of the rows on its own: ranked by it, as the database
+          // reads an output name in an `ORDER BY`.
+          final name =
+              projection.outputOf(sql) ??
+              hide(
+                _withoutAliases(expression, sql, projection, raw.sql),
+                'the raw order (${raw.sql})',
+              );
+          orders.add('${_numbered(name)} $direction');
+        }
+        continue;
+      }
+      final column = order.column;
+      final name = switch (column) {
+        final String name =>
+          projection.outputOf(name) ??
+              hide(
+                _bareName.hasMatch(name) ? '${group.table}.$name' : name,
+                '[$name]',
+              ),
+        _ => hide(column, '[$column]'),
+      };
+      orders.add('${_numbered(name)} ${order.direction}');
+    }
+    if (query.groups.isEmpty) {
+      final key =
+          projection.outputOf(group.key) ??
+          (query.distinct ? null : hide(group.key, '[${group.key}]'));
+      if (key != null) {
+        orders.add('${_numbered(key)} ${_tieDirection(query.orders)}');
+      }
+    }
+    final rows = _plainSelect(
+      query,
+      c,
+      ordered: false,
+      extra: hidden.isEmpty
+          ? null
+          : () => [
+              for (final (i, expression) in hidden.indexed)
+                '${expression is RawExpression ? c.raw(expression) : wrap(expression)} '
+                    'AS ${_quote(GroupLimit.orderColumn(i))}',
+            ].join(', '),
+    );
+    final source = _quote(GroupLimit.sourceAlias);
+    final row = _quote(GroupLimit.rowNumberColumn);
+    final order = orders.isEmpty ? '' : ' ORDER BY ${orders.join(', ')}';
+    final numbered =
+        'SELECT $source.*, ROW_NUMBER() OVER (PARTITION BY '
+        '${_numbered(group.partition)}$order) AS $row FROM '
+        '($rows$_computedOnce) AS $source';
+    final GroupLimit(:limit, :offset) = group;
+    final bounds = [
+      if (offset != null) '$row > ${c.bind(offset)}',
+      if (limit != null) '$row <= ${c.bind((offset ?? 0) + limit)}',
+    ];
+    return 'SELECT * FROM ($numbered) AS ${_quote(GroupLimit.tableAlias)} '
+        'WHERE ${bounds.join(' AND ')} ORDER BY $row';
+  }
+
+  /// Ends the rows a group limit numbers so the database computes them
+  /// once: merged into the numbering query, an alias's expression would be
+  /// evaluated again where it is read (SQLite does, with `random()`). A
+  /// derived table with an offset (MySQL: a limit) is not merged.
+  String get _computedOnce => switch (dialect) {
+    .sqlite => ' LIMIT -1 OFFSET 0',
+    .postgres => ' OFFSET 0',
+    .mysql || .mariadb => ' LIMIT 18446744073709551615',
+  };
+
+  /// [expression], a part of the raw order [sql] ([folded] as the database
+  /// reads it), when it uses no alias of [projection]: it is selected
+  /// beside the aliases, which the select list cannot read (PostgreSQL and
+  /// MySQL refuse it).
+  static RawExpression _withoutAliases(
+    RawExpression expression,
+    String folded,
+    Projection projection,
+    String sql,
+  ) {
+    for (final name in Projection.namesIn(folded)) {
+      if (projection.aliases.contains(name)) {
+        throw UnsupportedError(
+          'An eager-load constraint with a limit or offset cannot order by '
+          'the raw expression ($sql), which uses the alias [$name] of its '
+          'selection: order by the alias on its own, or repeat what it '
+          'selects.',
+        );
+      }
+    }
+    return expression;
+  }
+
+  /// The column [name] of the rows a group limit numbers.
+  String _numbered(String name) => wrap('${GroupLimit.sourceAlias}.$name');
+
+  static final RegExp _bareName = RegExp(r'^\w+$');
+
+  static final RegExp _rawDirection = RegExp(
+    r'^(.*?)(?:\s+(asc|desc))?(?:\s+nulls\s+(first|last))?\s*$',
+    caseSensitive: false,
+    dotAll: true,
+  );
+
+  /// The expressions of a raw order, each with its direction (ascending
+  /// when it has none) and its share of the bindings.
+  static List<(RawExpression, String)> _rawOrders(RawExpression raw) {
+    final orders = <(RawExpression, String)>[];
+    var bound = 0;
+    for (final part in Projection.parts(raw.sql)) {
+      final match = _rawDirection.firstMatch(part.trim())!;
+      final sql = match[1]!;
+      final count = '?'.allMatches(sql).length;
+      final end = bound + count > raw.bindings.length
+          ? raw.bindings.length
+          : bound + count;
+      final nulls = match[3];
+      orders.add((
+        RawExpression(sql, raw.bindings.sublist(bound, end)),
+        '${(match[2] ?? 'ASC').toUpperCase()}'
+            '${nulls == null ? '' : ' NULLS ${nulls.toUpperCase()}'}',
+      ));
+      bound = end;
+    }
+    return orders;
+  }
+
+  /// The direction of the tiebreak on [GroupLimit.key]: the last order's,
+  /// ascending after a raw one or without any.
+  static String _tieDirection(List<OrderClause> orders) {
+    final last = orders.lastOrNull;
+    return last == null || last.raw != null ? 'ASC' : last.direction;
   }
 
   String _from(QueryAst query, Compilation c) {
@@ -306,7 +557,7 @@ abstract class QueryGrammar {
   String _where(WhereClause where, Compilation c) => switch (where) {
     BasicWhere(:final column, :final operator, :final value, :final escaped) =>
       '${column is RawExpression ? c.raw(column) : wrap(column)} '
-          '${SqlTokens.operator(operator)} '
+          '${SqlTokens.compiledOperator(operator)} '
           '${value is RawExpression ? c.raw(value) : c.bind(_operand(column, value))}'
           "${escaped ? " ESCAPE '${BasicWhere.likeEscape}'" : ''}",
     ColumnWhere(:final first, :final operator, :final second) =>
@@ -552,6 +803,41 @@ final class SqliteQueryGrammar extends QueryGrammar {
   /// The SQLite grammar.
   const SqliteQueryGrammar();
 
+  /// `GLOB`, which compares by case where SQLite's `LIKE` does not.
+  @internal
+  @override
+  String caseSensitiveLike({required bool not}) => not ? 'NOT GLOB' : 'GLOB';
+
+  /// The `LIKE` pattern as a `GLOB` one, as Laravel's
+  /// `SQLiteGrammar::prepareWhereLikeBinding` writes it: `*` and `?` in
+  /// brackets to match themselves, `%` as `*` and `_` as `?`. Nothing
+  /// else changes: a backslash escapes nothing and `[` opens a class.
+  @internal
+  @override
+  String caseSensitiveLikePattern(String pattern) => pattern.replaceAllMapped(
+    RegExp('[*?%_]'),
+    (m) => switch (m[0]) {
+      '*' => '[*]',
+      '?' => '[?]',
+      '%' => '*',
+      _ => '?',
+    },
+  );
+
+  /// The [column] as given, as Laravel 12 and 13 write a case-insensitive
+  /// `whereLike` on SQLite: plain `LIKE`, which ignores the case of the
+  /// ASCII letters `A` to `Z` only. SQLite's `LOWER()` folds the same
+  /// letters, so lowering the pattern in Dart (which folds `É` to `é`)
+  /// would stop a value with `É` from matching itself (#755).
+  @internal
+  @override
+  String caseInsensitiveLikeColumn(String column) => column;
+
+  /// [pattern] as given (see [caseInsensitiveLikeColumn]).
+  @internal
+  @override
+  String caseInsensitiveLikePattern(String pattern) => pattern;
+
   @override
   String jsonSelector(String column, List<String> path) =>
       "json_extract($column, '${QueryGrammar.jsonPath(path)}')";
@@ -665,6 +951,20 @@ final class PostgresQueryGrammar extends QueryGrammar {
     return sql;
   }
 
+  /// [pattern] as given: [caseInsensitiveLikeOperand] lowers it in SQL.
+  @internal
+  @override
+  String caseInsensitiveLikePattern(String pattern) => pattern;
+
+  /// `LOWER(?)`, so the pattern is lowered by the same `LOWER()` as the
+  /// column, under the database's collation. Lowered in Dart, which folds
+  /// `É` to `é`, it missed a value with `É` under a libc locale whose
+  /// `LC_CTYPE` is `C`, where `LOWER()` folds `A` to `Z` only (#765).
+  @internal
+  @override
+  String caseInsensitiveLikeOperand(String placeholder) =>
+      'LOWER($placeholder)';
+
   @override
   SqlDialect get dialect => SqlDialect.postgres;
 
@@ -739,6 +1039,13 @@ final class MySqlQueryGrammar extends QueryGrammar {
   /// The MySQL grammar, or MariaDB's with [dialect]: backtick quoting and
   /// `ON DUPLICATE KEY UPDATE`.
   const MySqlQueryGrammar([this.dialect = SqlDialect.mysql]);
+
+  /// `LIKE BINARY`, which compares bytes where the column's collation
+  /// (`utf8mb4_unicode_ci` by default) ignores case.
+  @internal
+  @override
+  String caseSensitiveLike({required bool not}) =>
+      not ? 'NOT LIKE BINARY' : 'LIKE BINARY';
 
   // `json_unquote` gives 'true', which the driver's 1 would not match.
   @override

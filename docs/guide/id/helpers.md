@@ -1,4 +1,5 @@
-<!-- source: helpers.md sha256:4f60b2e10ef7 -->
+<!-- source: helpers.md -->
+<!-- sha256:386f1b6599be -->
 # String, helper, dan koleksi
 
 Utilitas sehari-hari Laravel, dengan nama dan semantik yang sama sejauh
@@ -19,11 +20,11 @@ final rows = [
 ];
 rows.pluck('id'); // [1, 2, 3]
 rows.groupBy((row) => row['role']); // {admin: [...], editor: [...]}
-rows.sumBy((row) => row['total']! as int); // 22
-rows.sortByDesc((row) => row['total']! as int).pluck('id'); // [1, 3, 2]
+rows.sumBy((row) => row['total'] as int); // 22
+rows.sortByDesc((row) => row['total'] as int).pluck('id'); // [1, 3, 2]
 
-final rate = await retry(3, (attempt) async => fetchRate(attempt));
-final cached = await rescue(() async => fetchRate(0), fallback: 1.0);
+final rate = await retry(3, fetchRate);
+final cached = await rescue(() => fetchRate(0), fallback: 1.0);
 blank('  '); // true
 dataGet({
   'user': {'name': 'Ana'},
@@ -32,6 +33,7 @@ dataGet({
 <!-- /include -->
 
 ## `Str`
+<!-- sha256:39c4a9fb2230 -->
 
 | Kelompok | Method |
 | :-- | :-- |
@@ -47,9 +49,9 @@ dari Laravel:
 
 ```dart
 final slug = rawTitle.after(':').squish().slug();
-final model = 'blog_posts'.singular().studly();     // BlogPost
+final model = 'blog_posts'.singular().studly(); // BlogPost
 final masked = email.mask('*', 3);
-if (request.header('x-tenant').isBlank) { ... }    // juga untuk null
+abortIf(request.header('x-tenant').isBlank, 400); // juga untuk null
 ```
 
 Method yang sudah dimiliki `String` (`contains`, `startsWith`, `padLeft`, …)
@@ -58,16 +60,20 @@ Laravel. `isBlank`, `isFilled`, `orEmpty`, dan `nullIfBlank` bekerja pada
 `String?`.
 
 ## Waktu
+<!-- sha256:2efb05753ced -->
 
 ```dart
 await Cache.remember('leaderboard', 10.minutes, Leaderboard.compute);
-final expires = 7.days.fromNow;                     // Clock.now() + 7 hari
-post.createdAt.diffForHumans();                     // 5 minutes ago
-post.createdAt.diffForHumans(locale: 'id');         // 5 menit yang lalu
+final expires = 7.days.fromNow; // Clock.now() + 7 hari
+post.createdAt.diffForHumans(); // 5 minutes ago
+post.createdAt.diffForHumans(locale: 'id'); // 5 menit yang lalu
 ```
 
-- `5.seconds`, `10.minutes`, `2.hours`, `7.days`, `2.weeks` adalah durasi;
-  `.fromNow` dan `.ago` mengubahnya menjadi tanggal.
+- `500.milliseconds`, `5.seconds`, `10.minutes`, `2.hours`, `7.days`,
+  `2.weeks` adalah durasi; `.fromNow` dan `.ago` mengubahnya menjadi
+  tanggal. Semuanya getter, bukan konstanta: di tempat Dart memerlukan
+  konstanta (nilai default parameter, constructor atau koleksi `const`,
+  anotasi), tulis `const Duration(seconds: 5)`.
 - Pada `DateTime`: `isPast`, `isFuture`, `isToday`, `startOfDay`,
   `endOfDay`, dan `diffForHumans({other, locale})`.
 - Perhitungan kalender seperti Carbon: `addMonths`/`subMonths` dan
@@ -78,6 +84,15 @@ post.createdAt.diffForHumans(locale: 'id');         // 5 menit yang lalu
   `isSameDay`, `isSameMonth`, `isSameYear`, dan
   `isBetween(start, end, inclusive:)`.
 - Semuanya membaca `Clock`, jadi `freezeTime()` dan `travel()` berlaku.
+- `isToday` sama dengan dari Carbon: sebuah tanggal adalah hari ini bila
+  harinya adalah hari ini di zonanya sendiri, jadi tanggal UTC dibandingkan
+  dengan hari ini di UTC, waktu `Clock.nowIn(zone)` dengan hari ini di zona
+  itu, dan tanggal lokal dengan hari ini di zona proses; `diffForHumans`
+  membaca waktu sekarang (atau `other:`) di zona tanggal itu dengan cara
+  yang sama. `today()` adalah tengah malam tanggal lokal proses. Jam yang dibekukan dihitung dari
+  instannya, apa pun zona tempat ia dibekukan: setelah
+  `Clock.travelTo(Clock.nowIn('Asia/Tokyo'))`, `today()` sama dengan
+  setelah `Clock.travelTo` instan yang sama dalam UTC.
 - `diffForHumans` sama dengan dari Carbon: satuan kalender utuh terbesar
   (`4 weeks ago`, lalu `1 month ago` dari tanggal yang sama di bulan
   sebelumnya), `from now` untuk masa depan, `before`/`after` dengan
@@ -85,6 +100,7 @@ post.createdAt.diffForHumans(locale: 'id');         // 5 menit yang lalu
   `dari sekarang`).
 
 ## `Number`
+<!-- sha256:99f25d69c842 -->
 
 `Number` dari Laravel, dengan output yang sama seperti format intl Laravel
 untuk locale `en` dan `id` (`Number.useLocale('id')` menetapkan default
@@ -107,6 +123,7 @@ menghasilkan `2`). Shortcut: `5242880.toFileSize()`, `1500.abbreviate()`,
 `150000.toCurrency(code: 'IDR')`, `22.ordinal()`.
 
 ## `DaravelUri`
+<!-- sha256:2f0338afcb7d -->
 
 `Uri` fluent Laravel, dengan nama lain karena `Uri` sudah dipakai `dart:core`. Setiap method
 mengembalikan objek baru, dan query dibaca serta ditulis seperti di PHP.
@@ -121,6 +138,7 @@ return url.redirect();
 ```
 
 ## Proses
+<!-- sha256:80f5c643aa91 -->
 
 `package:daravel/process.dart` menjalankan program lain. Library ini terpisah,
 karena `Process` di dalamnya akan bentrok dengan `Process` dari `dart:io` di file
@@ -130,7 +148,7 @@ yang memakai keduanya.
 import 'package:daravel/process.dart';
 
 final result = await Process.run(['git', 'status']);
-if (result.successful) print(result.output);
+if (result.successful) Log.info(result.output);
 
 final count = await Process.pipe([
   ['git', 'log', '--oneline'],
@@ -143,6 +161,7 @@ final results = await Process.pool(commands, concurrency: 4);
 apa pun.
 
 ## Helper global
+<!-- sha256:2a5c09baa8cf -->
 
 | Helper | Catatan |
 | :-- | :-- |
@@ -157,10 +176,14 @@ apa pun.
 
 `app()` dari Laravel adalah `App.make<T>()`: `app` global akan tertutup oleh
 variabel `app` yang dipakai di mana-mana dalam kode dan test Daravel.
-`route()` dan `url()` adalah `router.url(name, params)`. `dd()` dan `dump()`
-tidak disediakan.
+`route()` dan `url()` adalah `router.url(name, params: {...})`. `config()`
+adalah `Config.get<T>(key)` dan `__()` adalah `trans(key)`. Tidak ada
+`collect()`: [method koleksi](#koleksi) bekerja langsung pada setiap
+`Iterable`. Tidak ada `Arr` juga: `dataGet` mencakup `Arr::get` dan
+`data_get`. `dd()` dan `dump()` tidak disediakan.
 
 ## Koleksi
+<!-- sha256:d574e4858eda -->
 
 Helper koleksi adalah extension pada `Iterable` apa pun (list, set, hasil
 query, koleksi model), jadi tidak ada yang perlu dikonversi: `pluck` (path
@@ -170,6 +193,7 @@ bertitik), `keyBy`, `groupBy`, `chunk`, `unique([by])`, `sumBy`, `avgBy`,
 menggantikannya.
 
 ## Padanan Laravel
+<!-- sha256:723a61840baa -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

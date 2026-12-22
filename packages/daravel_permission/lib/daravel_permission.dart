@@ -15,4 +15,5 @@ export 'src/migration.dart';
 export 'src/models.dart';
 export 'src/registrar.dart';
 export 'src/setup.dart';
+export 'src/teams.dart';
 export 'src/wildcard.dart';

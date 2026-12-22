@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:xml/xml_events.dart';
 
 import 'cells.dart';
+import 'format.dart';
+import 'xls_reader.dart' show XlsReader;
 import 'zip.dart';
 
 /// A sheet row as read: its 1-based [number] in the sheet and its cells
@@ -33,20 +35,36 @@ final class SheetInfo {
 /// number, as Laravel Excel returns it; see [ExcelDate]), booleans as
 /// `bool`, text as `String`, a formula as its cached result.
 final class XlsxReader {
-  XlsxReader._(this._zip, this.sheets, this._shared);
+  XlsxReader._(this._zip, this.sheets, this._shared, this.date1904);
 
   final ZipReader _zip;
 
   /// The workbook's sheets.
   final List<SheetInfo> sheets;
+
+  /// Whether the workbook counts its dates from 1904 (`workbookPr
+  /// date1904`, an option of Excel for Mac): its date serials are then
+  /// 1,462 days lower than in the 1900 system. Pass it to
+  /// [ExcelDate.toDateTime].
+  final bool date1904;
   final List<String> _shared;
 
   /// The largest part loaded whole (workbook, relationships, shared
   /// strings): a defence against ZIP bombs.
   static const int maxPartBytes = 256 * 1024 * 1024;
 
-  /// Opens the workbook in [source].
+  /// Opens the workbook in [source]. A legacy `.xls` workbook throws a
+  /// [ZipFormatException] that names [XlsReader]; another OLE2 compound
+  /// file (a password-protected workbook, a `.doc`),
+  /// [UnsupportedSpreadsheetFormatException]; any other file that is not
+  /// an XLSX workbook, a [ZipFormatException].
   static Future<XlsxReader> open(RandomAccessSource source) async {
+    if (await isXlsWorkbook(source)) {
+      throw const ZipFormatException(
+        'Not an XLSX workbook: it is a legacy .xls workbook (Excel '
+        '97-2003), which XlsReader reads.',
+      );
+    }
     final zip = await ZipReader.open(source);
     if (!zip.entries.containsKey('xl/workbook.xml')) {
       await zip.close();
@@ -69,7 +87,13 @@ final class XlsxReader {
       }
     }
     final sheets = <SheetInfo>[];
+    var date1904 = false;
     await for (final event in _events(zip, 'xl/workbook.xml')) {
+      if (event is XmlStartElementEvent && _local(event.name) == 'workbookPr') {
+        // An xsd:boolean.
+        final value = _attr(event, 'date1904');
+        date1904 = value == '1' || value == 'true';
+      }
       if (event is XmlStartElementEvent && _local(event.name) == 'sheet') {
         final id = _attr(event, 'id');
         final path = id == null ? null : rels[id]?.$2;
@@ -123,7 +147,7 @@ final class XlsxReader {
         }
       }
     }
-    return XlsxReader._(zip, sheets, shared);
+    return XlsxReader._(zip, sheets, shared, date1904);
   }
 
   /// The rows of [sheet], in order, with their row numbers.

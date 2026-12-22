@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:yaml/yaml.dart';
 
 /// The repository root, from where this package's library is rather than
 /// the working directory: `dart test` runs the test files as isolates of
@@ -52,6 +53,7 @@ void main() {
         'name': 'n',
         'model': 'Thing',
         'modelFile': 'thing',
+        'modelImport': 'package:demo/app/models/thing.dart',
         // request.test (make:request --test)
         'file': 'thing_request',
         'function': 'thingFactory',
@@ -762,6 +764,14 @@ final class Score extends Model {
       expect(docker, isNot(contains('libsqlite3-0')));
       expect(docker, contains('CMD ["/app/bin/server"]'));
       expect(docker, contains('USER daravel'));
+      // bin/dartisan is only a launcher: its program is in lib/.
+      expect(
+        docker,
+        contains(
+          'COPY --from=build /app/build/dartisan/bundle/lib/'
+          'libdartaotdartisan.so ./lib/',
+        ),
+      );
     });
 
     test('the starter Dockerfile shares the runtime stage', () {
@@ -774,6 +784,53 @@ final class Score extends Model {
       expect(runtime(starter), runtime(dockerfileTemplate()));
       expect(dockerignoreTemplate, contains('!.env.encrypted'));
     });
+
+    test('the template and the starter leave HTTP_MAX_QUEUE_DELAY to the '
+        'production default', () {
+      // An explicit 200ms refused normal bursts once pool waits counted.
+      String block(String env) {
+        final lines = env.replaceAll('\r\n', '\n').split('\n');
+        final at = lines.indexWhere((l) => l.contains('HTTP_MAX_QUEUE_DELAY'));
+        final start = lines.lastIndexWhere(
+          (l) => l.startsWith('# Load shedding'),
+          at,
+        );
+        return lines.sublist(start, at + 1).join('\n');
+      }
+
+      final files = newProjectFiles(
+        package: 'blog',
+        appName: 'Blog',
+        source: const PathSource('/repo'),
+      );
+      final starter = File(
+        p.join(repoRoot, 'apps', 'daravel_starter', '.env.example'),
+      ).readAsStringSync();
+      for (final env in [files['.env']!, files['.env.example']!, starter]) {
+        expect(parseEnvKeys(env), isNot(contains('HTTP_MAX_QUEUE_DELAY')));
+        expect(env, contains('# HTTP_MAX_QUEUE_DELAY=500ms'));
+      }
+      expect(block(starter), block(files['.env.example']!));
+    });
+
+    test('the template and the starter leave APP_ISOLATES unset: auto, '
+        'with the opt-out said', () {
+      final files = newProjectFiles(
+        package: 'blog',
+        appName: 'Blog',
+        source: const PathSource('/repo'),
+      );
+      final starter = File(
+        p.join(repoRoot, 'apps', 'daravel_starter', '.env.example'),
+      ).readAsStringSync().replaceAll('\r\n', '\n');
+      for (final env in [files['.env']!, files['.env.example']!, starter]) {
+        expect(parseEnvKeys(env), isNot(contains('APP_ISOLATES')));
+        expect(env, contains('\n# APP_ISOLATES=auto\n'));
+        expect(env, contains('APP_ISOLATES=1'));
+        // Shared by the isolates: auto runs several.
+        expect(parseEnvKeys(env)['CACHE_STORE'], 'process');
+      }
+    });
   });
 
   group('new project', () {
@@ -784,7 +841,11 @@ final class Score extends Model {
         source: const PathSource('/repo'),
       );
       for (final entry in files.entries) {
-        expect(entry.value, isNot(contains('{{')), reason: entry.key);
+        // The CI workflow's `${{ ... }}` are GitHub Actions expressions.
+        final text = entry.key == '.github/workflows/ci.yml'
+            ? entry.value.replaceAll(RegExp(r'\$\{\{ [^}]* \}\}'), '')
+            : entry.value;
+        expect(text, isNot(contains('{{')), reason: entry.key);
       }
       expect(
         files.keys,
@@ -812,6 +873,31 @@ final class Score extends Model {
       expect(parseEnvKeys(files['.env.example']!)['APP_KEY'], '');
     });
 
+    test('both templates offer DB_STATEMENT_CACHE_SIZE=128 commented out, '
+        'with the server limit (#781)', () {
+      for (final template in ['api', 'minimal']) {
+        final example = newProjectFiles(
+          package: 'shop',
+          appName: 'Shop',
+          template: template,
+          source: const PubHostedSource(),
+        )['.env.example']!;
+        expect(
+          example,
+          allOf(
+            contains('\n# DB_STATEMENT_CACHE_SIZE=128\n'),
+            contains('max_prepared_stmt_count (16382 by default)'),
+          ),
+          reason: template,
+        );
+        expect(
+          parseEnvKeys(example).containsKey('DB_STATEMENT_CACHE_SIZE'),
+          isFalse,
+          reason: 'the default (32) applies until it is uncommented',
+        );
+      }
+    });
+
     test('minimal template and git source', () {
       final files = newProjectFiles(
         package: 'tiny',
@@ -833,6 +919,26 @@ final class Score extends Model {
       );
     });
 
+    test('the api template has the rate limiters of the starter', () {
+      String limiters(String bootstrap) {
+        final start = bootstrap.indexOf('.withRateLimits(');
+        final end = bootstrap.indexOf('\n        })', start);
+        expect(start, isNonNegative);
+        expect(end, greaterThan(start));
+        return bootstrap.substring(start, end);
+      }
+
+      final files = newProjectFiles(
+        package: 'shop',
+        appName: 'Shop',
+        source: const GitSource(),
+      );
+      final starter = File(
+        p.join(repoRoot, 'apps', 'daravel_starter', 'bootstrap', 'app.dart'),
+      ).readAsStringSync().replaceAll('\r\n', '\n');
+      expect(limiters(files['bootstrap/app.dart']!), limiters(starter));
+    });
+
     for (final template in ['api', 'minimal']) {
       test(
         '$template project resolves, analyzes and passes its tests (e2e)',
@@ -849,6 +955,14 @@ final class Score extends Model {
             ]),
             0,
           );
+          // The format step of the CI workflow the project is created with.
+          final format = await Process.run(dartExecutable(), const [
+            'format',
+            '--output=none',
+            '--set-exit-if-changed',
+            '.',
+          ], workingDirectory: target);
+          expect(format.exitCode, 0, reason: '${format.stdout}');
           // The names.dart the template writes is what names:sync writes
           // for the new project.
           final names = await Process.run(dartExecutable(), const [
@@ -858,12 +972,14 @@ final class Score extends Model {
             '--check',
           ], workingDirectory: target);
           expect(names.exitCode, 0, reason: '${names.stdout}\n${names.stderr}');
-          // Generated mail, notifications and a form request (with its
-          // expectFormRequestTyped test) compile and pass in a new project.
+          // Generated mail, notifications, a form request (with its
+          // expectFormRequestTyped test) and a console command compile and
+          // pass in a new project.
           Generator(ProjectPaths.locate(target))
             ..mail('OrderShipped')
             ..notification('InvoicePaid')
-            ..request('StoreNote');
+            ..request('StoreNote')
+            ..command('PruneNotes');
           expect(
             File(
               p.join(target, 'test/unit/requests/store_note_request_test.dart'),
@@ -1100,6 +1216,37 @@ final class Score extends Model {
     });
   });
 
+  test('a new project cites no design document of the maintainers', () {
+    // Those documents are not published, so a generated file explains
+    // itself instead of pointing at one.
+    final private = RegExp(
+      r'BLUEPRINT|Blueprint #|\bADR[- ]?\d|Keputusan|KEP-',
+    );
+    for (final template in ['api', 'minimal']) {
+      final files = newProjectFiles(
+        package: 'shop',
+        appName: 'Shop',
+        source: const GitSource(),
+        template: template,
+      );
+      for (final MapEntry(key: path, value: text) in files.entries) {
+        expect(text, isNot(contains(private)), reason: '$template: $path');
+        // The starter is copied as a starting point too: its file of the
+        // same name holds none either.
+        final starter = File(
+          p.joinAll([repoRoot, 'apps', 'daravel_starter', ...path.split('/')]),
+        );
+        if (starter.existsSync()) {
+          expect(
+            starter.readAsStringSync(),
+            isNot(contains(private)),
+            reason: 'apps/daravel_starter/$path',
+          );
+        }
+      }
+    }
+  });
+
   group('welcome page template', () {
     test('new projects get the starter landing page, verbatim', () {
       final files = newProjectFiles(
@@ -1125,6 +1272,42 @@ final class Score extends Model {
         contains('package:shop/resources/views/welcome_page.dart'),
       );
       expect(files['routes/web.dart'], contains('WelcomeController'));
+    });
+
+    test('the landing page needs no network and no script', () {
+      final page = newProjectFiles(
+        package: 'shop',
+        appName: 'Shop',
+        source: const GitSource(),
+      )['lib/resources/views/welcome_page.dart']!;
+      // The CSS is inline and the fonts fall back to the system's: nothing
+      // is fetched from another host, and the page works without script.
+      expect(page, contains('<style>'));
+      expect(page, isNot(contains('<script')));
+      expect(page, isNot(contains('rel="stylesheet"')));
+      expect(page, isNot(contains('@import')));
+      expect(page, isNot(contains('@font-face')));
+      expect(page, isNot(contains('url(')));
+      expect(page, isNot(contains('src="http')));
+      // Every animation and transition sits in a media block for those who
+      // did not ask for less motion.
+      final motion = RegExp(r'\b(animation|transition):').allMatches(page);
+      expect(motion, isNotEmpty);
+      for (final m in motion) {
+        final media = page.lastIndexOf('@media', m.start);
+        expect(media, isNot(-1));
+        final open = page.indexOf('{', media);
+        expect(
+          page.substring(media, open),
+          contains('prefers-reduced-motion: no-preference'),
+        );
+        // Still inside that block: more braces opened than closed since.
+        final between = page.substring(open, m.start);
+        expect(
+          '{'.allMatches(between).length,
+          greaterThan('}'.allMatches(between).length),
+        );
+      }
     });
   });
 
@@ -1186,6 +1369,119 @@ final class Score extends Model {
       );
       expect(minimal.keys, contains('.github/workflows/ci.yml'));
       expect(minimal.keys, isNot(contains('docker-compose.yml')));
+    });
+
+    // #806: on SIGTERM the server waits up to SHUTDOWN_TIMEOUT for the
+    // requests in flight; Compose kills the container after
+    // stop_grace_period, 10 s unless set. The grace period must outlast the
+    // timeout, with two seconds for a supervisor; embedded workers stop
+    // within the same timeout (Operations guide, "Graceful shutdown").
+    test('Compose gives the server longer than it drains', () {
+      final compose = newProjectFiles(
+        package: 'shop',
+        appName: 'Shop',
+        source: const GitSource(),
+      )['docker-compose.yml']!;
+      final services = (loadYaml(compose) as YamlMap)['services'] as YamlMap;
+      final app = services['app'] as YamlMap;
+      final environment = app['environment'] as YamlMap;
+      int seconds(Object? value) {
+        final match = RegExp(r'^(\d+)s$').firstMatch('$value');
+        expect(match, isNotNull, reason: '$value');
+        return int.parse(match!.group(1)!);
+      }
+
+      final grace = seconds(app['stop_grace_period']);
+      final timeout = seconds(environment['SHUTDOWN_TIMEOUT']);
+      expect(grace, greaterThan(timeout + 2));
+    });
+
+    // #534: package:sqlite3's build hook downloads SQLite on the first run
+    // of a fresh checkout, once, with no retry; a failed download failed
+    // the CI run. The workflow keeps the library between runs and runs the
+    // hook once, with one retry, before any step that needs it.
+    test('CI keeps the SQLite library and retries its download', () {
+      for (final template in ['api', 'minimal']) {
+        final text = newProjectFiles(
+          package: 'shop',
+          appName: 'Shop',
+          source: const GitSource(),
+          template: template,
+        )['.github/workflows/ci.yml']!;
+        final workflow = loadYaml(text) as YamlMap;
+        final job = (workflow['jobs'] as YamlMap)['test'] as YamlMap;
+        final steps = [
+          for (final step in job['steps'] as YamlList) step as YamlMap,
+        ];
+        int indexWhere(bool Function(YamlMap step) test, String what) {
+          final index = steps.indexWhere(test);
+          expect(index, isNonNegative, reason: '$template: no step $what');
+          return index;
+        }
+
+        final order = [
+          indexWhere((s) => s['run'] == 'dart pub get', 'dart pub get'),
+          indexWhere(
+            (s) => '${s['uses']}'.startsWith('actions/cache/restore@'),
+            'restoring the library',
+          ),
+          indexWhere(
+            (s) => '${s['run']}'.contains('sqlite3_hook_probe.dart'),
+            'running the hook',
+          ),
+          indexWhere(
+            (s) => '${s['uses']}'.startsWith('actions/cache/save@'),
+            'keeping the library',
+          ),
+          indexWhere((s) => s['run'] == 'dart test', 'dart test'),
+        ];
+        expect(
+          order,
+          [...order]..sort(),
+          reason: '$template: pub get, restore, hook, save, then dart test',
+        );
+        final [_, restore, hook, save, _] = order;
+        final restoreStep = steps[restore];
+        final saveStep = steps[save];
+        for (final step in [restoreStep, saveStep]) {
+          final inputs = step['with'] as YamlMap;
+          expect(
+            inputs['path'],
+            '.dart_tool/hooks_runner/shared/sqlite3/build/download-*',
+            reason: template,
+          );
+          expect(
+            inputs['key'],
+            r'sqlite3-${{ runner.os }}-${{ runner.arch }}-'
+            r"${{ hashFiles('pubspec.lock') }}",
+            reason: template,
+          );
+          expect(
+            step['uses'],
+            matches(RegExp(r'^actions/cache/(restore|save)@[0-9a-f]{40}$')),
+            reason: '$template: pinned to a commit',
+          );
+        }
+        expect(
+          saveStep['if'],
+          "steps.${restoreStep['id']}.outputs.cache-hit != 'true'",
+          reason: template,
+        );
+        // Two tries at most, a pause between them.
+        final run = '${steps[hook]['run']}';
+        expect(
+          RegExp(r'dart run "\$probe"').allMatches(run),
+          hasLength(2),
+          reason: template,
+        );
+        expect(run, contains('sleep'), reason: template);
+        // Every pin has its version beside it, as in this repository.
+        for (final line in LineSplitter.split(text)) {
+          if (line.contains(RegExp(r'uses: \S+@[0-9a-f]{40}'))) {
+            expect(line, matches(RegExp(r' # v\d+(\.\d+)*$')), reason: line);
+          }
+        }
+      }
     });
   });
 }

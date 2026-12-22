@@ -7,7 +7,7 @@ Daravel is built with a **secure-by-default, defense-in-depth architecture**. Ra
 
 ---
 
-## Secure by default (BLUEPRINT_V2 §9.2)
+## Secure by default
 
 | # | Security Feature | Default Behavior | Enforcing Component |
 | :-- | :-- | :-- | :-- |
@@ -16,16 +16,16 @@ Daravel is built with a **secure-by-default, defense-in-depth architecture**. Ra
 | 3 | **CORS Lockdown** | Rejects all origins by default until explicitly whitelisted; wildcard `*` with credentials is refused | `CorsMiddleware` |
 | 4 | **HTTP Security Headers** | Injects `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` (HTML only), HSTS on HTTPS, and a [Content-Security-Policy](#content-security-policy) with per-request nonces when configured | `SecurityHeadersMiddleware` |
 | 5 | **Strict Header Isolation (v1.4.1)** | Clears `dart:io` default headers and replaces values per response to prevent cross-request header accumulation | `ServerEngine`, `Response` |
-| 6 | **Abuse & Rate Limiting** | Starter template throttles `login` (5/min per e-mail + IP) and `register` (5/min per IP) | `bootstrap/app.dart` |
+| 6 | **Abuse & Rate Limiting** | Starter template throttles `login` (5/min per lowercased e-mail + IP) and `register` (5/min per IP) | `bootstrap/app.dart` |
 | 7 | **Audit Log Sanitization** | Automatic redaction of secrets, passwords, tokens; request bodies are never logged to stdout | `Logger` |
 | 8 | **Secure File Uploads** | MIME types determined from file magic bytes (never extensions), PHP execution blocked, disk traversal prevented | `detectMimeType`, `normalizeDiskPath` |
-| 9 | **Anti-Timing User Enumeration** | Generic auth errors; missing accounts execute a dummy bcrypt hash to equalise response latency | `HashManager.equalizeLoginTiming` |
+| 9 | **Anti-Timing User Enumeration** | Generic auth errors; one password check per failed login, against the stored hash when the account has a usable one and otherwise against a dummy hash of the configured driver and cost | `HashManager.checkLogin`, `equalizeLoginTiming` |
 | 10 | **Production Readiness Audit** | `dartisan doctor --production` fails with actionable warnings on unsafe configurations | `dartisan_cli` |
 
 ```mermaid
 flowchart TD
     ClientReq["Incoming HTTP Request"] --> TLS["TLS Termination / HSTS Check"]
-    TLS --> ProxyGuard["TrustProxiesMiddleware\n(Rejects untrusted X-Forwarded-*)"]
+    TLS --> ProxyGuard["TrustProxiesMiddleware\n(Ignores untrusted X-Forwarded-*)"]
     ProxyGuard --> SecHeaders["SecurityHeadersMiddleware\n(nosniff, frame guard, CSP)"]
     SecHeaders --> BodyGuard["BodyLimitsMiddleware\n(JSON and forms 1 MiB, other 50 MiB, JSON depth 64)"]
     BodyGuard --> RateLimit["RateLimiter Middleware\n(Leased O(1) sliding window)"]
@@ -45,17 +45,29 @@ String get ip => _forwardedIp ?? remoteAddress;
 ```
 To enable proxy forwarding, register `TrustProxiesMiddleware` with your trusted CIDR ranges:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-trust-proxies -->
 ```dart
 // bootstrap/app.dart
 middleware.use([
-  TrustProxiesMiddleware(proxies: [
-    '10.0.0.0/8',
-    '172.16.0.0/12',
-    '192.168.0.0/16',
-  ]),
+  TrustProxiesMiddleware(
+    proxies: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+    // What nginx sets with the usual proxy_set_header lines.
+    headers: {ForwardedHeader.forwardedFor, ForwardedHeader.forwardedProto},
+  ),
 ]);
 ```
-Any request from an IP not in the `proxies` whitelist will have its `X-Forwarded-*` headers stripped, keeping rate limits and audit logs reliable.
+<!-- /include -->
+Trust only the headers your proxies set or overwrite on every request: one a proxy passes through unchanged (nginx passes the client's `X-Forwarded-Host` and `-Port` unless told otherwise) lets the client choose the host and port. Or set `TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12` and `TRUSTED_HEADERS=for,proto` and Daravel mounts it for you ([Deployment](deployment.md#behind-a-load-balancer), which lists the headers each proxy sets).
+
+A request from an address outside `proxies` keeps its `X-Forwarded-*` headers, but they are ignored: `request.ip`, the scheme and the host stay those of the connection, keeping rate limits and audit logs reliable.
+
+The same check decides whether a proxy's request id is taken: with `REQUEST_ID_TRUST_HEADER` set, only a trusted peer's id in that header replaces the server's, and only 8 to 128 of `A-Za-z0-9._-` ([Operations](operations.md#request-ids-and-trace-context)).
+
+---
+
+## Request Framing
+
+Since 1.29, the default `dart:io` engine refuses with `400`, and closes the connection, a request with ambiguous body framing: one that carries `Transfer-Encoding: chunked` together with `Content-Length`, or names `chunked` more than once, as RFC 9112 allows. On a transfer coding that does not end in `chunked`, `dart:io` already closes the connection without a response.
 
 ---
 
@@ -63,7 +75,7 @@ Any request from an IP not in the `proxies` whitelist will have its `X-Forwarded
 
 In standard `dart:io`, `HttpServer` initializes responses with shared default header lists (`server.defaultResponseHeaders`). Calling `response.headers.add()` in typical servers appends values to this shared server list across requests, which previously led to duplicated headers (`nosniff, nosniff, ...`).
 
-In Daravel `1.4.1` (Blueprint #22):
+In Daravel `1.4.1`:
 1. **Server Default Headers Cleared**: `server.defaultResponseHeaders.clear()` is called on startup.
 2. **Replace Semantics**: `Response.writeTo()` performs `out.headers.removeAll(key)` before adding new headers.
 3. **Semantics-Aware Frame Headers**: `X-Frame-Options` is only added to HTML responses; JSON API endpoints omit it cleanly.
@@ -77,11 +89,12 @@ In Daravel `1.4.1` (Blueprint #22):
 it one. With `contentSecurityPolicy:` it adds the header to HTML responses
 (JSON answers do not need one), and keeps a policy a handler set itself:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-csp -->
 ```dart
 // bootstrap/app.dart
 final csp = Csp()
   ..defaultSrc(['self'])
-  ..scriptSrc(['self', Csp.nonce])          // the request's 'nonce-...'
+  ..scriptSrc(['self', Csp.nonce]) // the request's 'nonce-...'
   ..styleSrc(['self', 'unsafe-inline'])
   ..imgSrc(['self', 'data:'])
   ..connectSrc(['self'])
@@ -91,6 +104,7 @@ final csp = Csp()
 
 middleware.use([SecurityHeadersMiddleware(contentSecurityPolicy: csp)]);
 ```
+<!-- /include -->
 
 The builder quotes the keywords (`self` is sent as `'self'`, likewise `none`,
 `unsafe-inline`, `strict-dynamic`, `sha256-...` and `nonce-...`) and writes
@@ -109,11 +123,15 @@ CSPRNG in base64, made on first read and the same for the rest of the
 request, so each page gets a new one. Put it on the inline scripts and
 styles you write, and they run without `'unsafe-inline'`:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-nonce -->
 ```dart
-router.get('/', (request) => Response.html(
-  '<script nonce="${request.cspNonce}">start()</script>',
-));
+router.get(
+  '/',
+  (request) =>
+      Response.html('<script nonce="${request.cspNonce}">start()</script>'),
+);
 ```
+<!-- /include -->
 
 **`form-action` and redirects.** Chrome applies `form-action` to the
 redirects that follow a form `POST` too. A form whose answer redirects to a
@@ -128,14 +146,14 @@ payment gateway or an identity provider is blocked unless that host is in
 Daravel's `Encrypter` implements **Encrypt-then-MAC** (`AES-256-CBC` + `HMAC-SHA256`) or `AES-256-GCM` with a 128-bit authentication tag.
 * MAC comparisons utilize **`constantTimeEquals(expected, actual)`** to eliminate side-channel timing attacks.
 * Nonces and IVs are generated using **`Random.secure()`** (OS-level CSPRNG).
-* Zero-downtime key rotation is supported using `APP_PREVIOUS_KEYS`.
+* Zero-downtime key rotation is supported using `APP_PREVIOUS_KEYS`: those keys still decrypt and verify signed URLs, but never encrypt or sign. They verify no JWT: a JWT guard reads only `JWT_PREVIOUS_SECRETS`, so an old key verifies tokens only when it is listed there as well ([Authentication](auth.md#rotating-the-hs256-secret)).
 
 ### Dummy Hash Timing Equalizer
-When a user attempts to log in with an email that does not exist in the database, `HashManager` executes a simulated bcrypt computation. This ensures response times remain indistinguishable (under 15 ms variation) regardless of whether an email exists, neutralizing automated user enumeration attacks.
+A failed login through `ModelUserProvider` costs one password check. The check runs against the account's stored hash when the account has one a check can run against, and otherwise against a dummy hash of the configured driver and cost. A check costs what the parameters of the hash it runs against cost: an account whose stored hash was made with other parameters than the configured ones is answered in another time, until a successful login rehashes it. A provider that is not a `ModelUserProvider` decides what its own checks cost.
 
 ---
 
-## Automated Security Suite (§9.3 & Blueprint #23)
+## Automated Security Suite
 
 The Daravel security regression suite runs against every commit and has achieved **100% compliance across 38 enterprise test vectors (OWASP API Security Top 10 & CWE Top 25)**:
 

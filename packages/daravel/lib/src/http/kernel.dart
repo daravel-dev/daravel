@@ -5,8 +5,10 @@ import '../foundation/config.dart';
 import '../foundation/container.dart';
 import '../logging/logger.dart';
 import '../routing/route_entry.dart';
+import '../routing/route_explanation.dart';
 import '../routing/router.dart';
 import '../validation/form_request.dart';
+import 'body_limit_refusal.dart';
 import 'exception_handler.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
@@ -48,6 +50,7 @@ final class HttpKernel {
     this.jsonMaxDepth = Request.defaultJsonMaxDepth,
     this.jsonBodyLimit = BodyLimits.json,
     this.formBodyLimit = BodyLimits.form,
+    this.requestIdTrustHeader,
   });
 
   /// The routes.
@@ -77,11 +80,18 @@ final class HttpKernel {
   /// the same for a served request and one from the test client.
   final int? jsonMaxDepth;
 
+  /// Given to every request before the middleware runs
+  /// ([Request.requestIdTrustHeader]): the application's
+  /// `REQUEST_ID_TRUST_HEADER`, read by `TrustProxiesMiddleware` for a
+  /// trusted peer; `null`, the default, for none.
+  final String? requestIdTrustHeader;
+
   /// The largest JSON body, given to every JSON request before the
   /// middleware runs (`HTTP_MAX_JSON_BODY`, 1 MiB; `null` none of its
   /// own). It lowers the request's limit and never raises it, so a smaller
-  /// `HTTP_MAX_BODY` still applies; a route's `bodyLimit` and
-  /// `BodyLimitsMiddleware`, set later, replace it.
+  /// `HTTP_MAX_BODY` still applies. `BodyLimitsMiddleware`, set later,
+  /// replaces it with its own limit, which never exceeds `HTTP_MAX_BODY`
+  /// either; a route's `bodyLimit` replaces them all and may be larger.
   final int? jsonBodyLimit;
 
   /// The largest form body (`HTTP_MAX_FORM_BODY`), as [jsonBodyLimit].
@@ -104,9 +114,13 @@ final class HttpKernel {
   /// Handles a single request and always yields a response.
   Future<Response> handle(Request request) async {
     _bindLogContext(request);
+    request.requestIdTrustHeader = requestIdTrustHeader;
     request.multipartLimits = multipartLimits;
     request.maxInputVars = maxInputVars;
     request.jsonMaxDepth = jsonMaxDepth;
+    // What the request arrived with (HTTP_MAX_BODY) is the ceiling of
+    // BodyLimitsMiddleware: kept before the type limits lower it.
+    recordArrivedBodyLimit(request);
     // JSON and form bodies get their own limit (1 MiB by default), for a
     // served request and one from the test client alike; enforced when the
     // body is read (the declared length first, then while reading).
@@ -133,8 +147,13 @@ final class HttpKernel {
       response = await exceptions.handle(error, stackTrace, request);
     }
     // Last, after every middleware (compression, cache headers) has seen the
-    // body a GET would get: HEAD answers the same headers without it.
-    if (request.method == 'HEAD') {
+    // body a GET would get: HEAD answers the same headers without it. The
+    // method on the wire decides, as it does for the socket: a request
+    // made a HEAD by overrideMethod alone keeps its body, and a HEAD on
+    // the wire that the application made another method keeps its
+    // response here: its body is left out where it is written
+    // (Response.writeTo).
+    if (request.method == 'HEAD' && request.originalMethod == 'HEAD') {
       if (response.webSocket != null) {
         response = Response.json(const <String, Object?>{
           'message': 'Upgrade Required',
@@ -189,7 +208,13 @@ final class HttpKernel {
         request.path,
         host: request.host,
       );
+      // BodyLimitsMiddleware as global middleware saw a body over its limit
+      // and left the answer to the route's bodyLimit.
+      final overLimit = bodyRefusalDeferred(request);
       if (match == null) {
+        if (overLimit) {
+          return payloadTooLargeResponse();
+        }
         final forward = unmatched;
         if (forward != null) {
           return await forward(request);
@@ -197,42 +222,43 @@ final class HttpKernel {
         final allowed = router.allowedMethods(request.path, host: request.host);
         // Laravel 8 threw both without the route (`{"message": ""}`).
         final legacy = currentLaravelCompat() <= 8;
-        if (allowed.isEmpty) {
-          throw NotFoundHttpException(
-            legacy ? '' : 'The route ${_label(request)} could not be found.',
-          );
+        switch (_missOutcome(request.method, allowed)) {
+          case RouteOutcome.automaticOptions:
+            return Response(
+              headers: Headers(<String, Object>{'allow': allowed.join(', ')}),
+            );
+          case RouteOutcome.methodNotAllowed:
+            throw MethodNotAllowedHttpException(
+              allowed,
+              'The ${request.methodText} method is not supported for '
+              '${legacy ? 'this route' : 'route ${_label(request)}'}. '
+              'Supported methods: ${allowed.join(', ')}.',
+            );
+          case _:
+            throw NotFoundHttpException(
+              legacy ? '' : 'The route ${_label(request)} could not be found.',
+            );
         }
-        if (request.method == 'OPTIONS') {
-          return Response(
-            headers: Headers(<String, Object>{'allow': allowed.join(', ')}),
-          );
-        }
-        throw MethodNotAllowedHttpException(
-          allowed,
-          'The ${request.method} method is not supported for '
-          '${legacy ? 'this route' : 'route ${_label(request)}'}. '
-          'Supported methods: ${allowed.join(', ')}.',
-        );
       }
       final route = match.value;
-      request.bindRoute(route, <String, String>{
-        for (final entry in route.defaultValues.entries)
-          if (entry.value != null) entry.key: '${entry.value}',
-        ...match.params,
-      });
+      request.bindMatchedRoute(route, _boundParameters(route, match.params));
       final limit = route.bodyLimitBytes;
       if (limit != null) {
         request.maxBodyBytes = limit;
+      }
+      if (overLimit) {
+        final declared = request.contentLength;
+        final allowed = request.maxBodyBytes;
+        if (declared != null && allowed != null && declared > allowed) {
+          return payloadTooLargeResponse();
+        }
       }
       // A body read before routing (the global middleware: a form parsed
       // for its `_method`) was read under the limits then; it must fit the
       // route's too.
       request.enforceLimitOnBodyRead();
-      // Without binders the route's list is used as it is: no extra layer.
       Future<Response> run() => MiddlewarePipeline.run(
-        router.hasBindings
-            ? route.middlewareWithBindings(_bindings)
-            : route.resolvedMiddleware,
+        _routeMiddleware(route, request.routeParams),
         request,
         (req) async {
           if (route.formRequest != null || route.declaredRules != null) {
@@ -255,6 +281,211 @@ final class HttpKernel {
     } catch (error, stackTrace) {
       return exceptions.handle(error, stackTrace, request);
     }
+  }
+
+  /// The route middleware of [route] for a request bound with [params]:
+  /// with the bindings in their place when there are any to resolve.
+  List<Middleware> _routeMiddleware(
+    RouteEntry route,
+    Map<String, String> params,
+  ) {
+    if (!router.hasBindings) {
+      return route.resolvedMiddleware;
+    }
+    final layers = route.middlewareWithBindings(_bindings);
+    // An earlier middleware may supply parameters before binding runs.
+    // Skip the layer only when it would run first with nothing to bind.
+    if (params.isEmpty && identical(layers.first, _bindings)) {
+      return route.resolvedMiddleware;
+    }
+    return layers;
+  }
+
+  /// The middleware [_routeMiddleware] gives [route] for [params], built
+  /// without its cache: the cache keeps the bindings layer of the first
+  /// kernel that dispatches the route, which an explanation must not be.
+  List<Middleware> _explainedMiddleware(
+    RouteEntry route,
+    Map<String, String> params,
+  ) {
+    final resolved = route.resolvedMiddleware;
+    if (!router.hasBindings) {
+      return resolved;
+    }
+    final at = resolved.lastIndexWhere((m) => m is RunsBeforeBindings) + 1;
+    if (params.isEmpty && at == 0) {
+      return resolved;
+    }
+    return [...resolved.take(at), _bindings, ...resolved.skip(at)];
+  }
+
+  /// The parameters a request matched to [route] is bound with: the
+  /// captured [params] over the route's non-null default values.
+  static Map<String, String> _boundParameters(
+    RouteEntry route,
+    Map<String, String> params,
+  ) {
+    final defaults = route.defaultValues;
+    return defaults.isEmpty
+        ? params
+        : <String, String>{
+            for (final entry in defaults.entries)
+              if (entry.value != null) entry.key: '${entry.value}',
+            ...params,
+          };
+  }
+
+  /// What the kernel answers a request no route matches, of [method]
+  /// (upper-cased, as `Request.method` is), when routes answer the path
+  /// with [allowed] (and no upstream takes it).
+  static RouteOutcome _missOutcome(String method, List<String> allowed) {
+    if (allowed.isEmpty) {
+      return RouteOutcome.notFound;
+    }
+    return method == 'OPTIONS'
+        ? RouteOutcome.automaticOptions
+        : RouteOutcome.methodNotAllowed;
+  }
+
+  /// Explains how [handle] routes [method] and [path] (without its query)
+  /// on [host]. Uses the router's lookup and the kernel's middleware order.
+  /// A match lists the parameters, evaluated constraints and bindings up to
+  /// the first refused key. A miss lists rejected candidates, allowed methods
+  /// and whether a fallback or upstream answers.
+  ///
+  /// Skips middleware, handlers, custom resolvers and framework binding
+  /// queries. Typed primary keys still use the application's `IdType.parse`.
+  /// Pass the method and host as they would be after global middleware
+  /// processes a form's `_method` or a trusted proxy's forwarded host.
+  RouteExplanation explain(String method, String path, {String? host}) {
+    final upper = method.toUpperCase();
+    final explained = <MiddlewareExplanation>[
+      for (final layer in middleware.orderedGlobal)
+        MiddlewareExplanation(
+          label: '${layer.runtimeType}',
+          middleware: layer,
+          origin: MiddlewareOrigin.global,
+          status: MiddlewareStatus.runs,
+        ),
+    ];
+    final match = router.lookup(upper, path, host: host);
+    final allowed = router.allowedMethods(path, host: host);
+    final candidates = match == null || match.value.isFallback
+        ? router.candidates(upper, path, host: host)
+        : const <RouteCandidate>[];
+    final fallbackRegistered = router.fallbackRoute != null;
+    if (match == null) {
+      return RouteExplanation(
+        method: upper,
+        path: path,
+        host: host,
+        outcome: unmatched != null
+            ? RouteOutcome.upstream
+            : _missOutcome(upper, allowed),
+        route: null,
+        parameters: const <String, String>{},
+        parameterDetails: const <RouteParameterExplanation>[],
+        bindings: const <RouteBindingExplanation>[],
+        middleware: explained,
+        allowedMethods: allowed,
+        candidates: candidates,
+        fallbackRegistered: fallbackRegistered,
+      );
+    }
+    final route = match.value;
+    final params = _boundParameters(route, match.params);
+    final bindings = router.hasBindings
+        ? router.explainBindings(route, params)
+        : const <RouteBindingExplanation>[];
+    var status = MiddlewareStatus.runs;
+    final sources = route.middlewareSources;
+    String label(Object entry) =>
+        entry is String ? entry : '${entry.runtimeType}';
+    for (final layer in _explainedMiddleware(route, params)) {
+      if (layer is _SubstituteBindings) {
+        explained.add(
+          MiddlewareExplanation(
+            label: 'SubstituteBindings',
+            middleware: layer,
+            origin: MiddlewareOrigin.bindings,
+            status: MiddlewareStatus.runs,
+          ),
+        );
+        if (bindings.lastOrNull?.refused ?? false) {
+          status = MiddlewareStatus.unreachable;
+        }
+        continue;
+      }
+      final source = sources
+          .where(
+            (source) =>
+                source.status == MiddlewareStatus.runs &&
+                identical(source.middleware, layer),
+          )
+          .firstOrNull;
+      explained.add(
+        MiddlewareExplanation(
+          label: label(source?.entry ?? layer),
+          middleware: layer,
+          origin: source != null && source.fromGroup
+              ? MiddlewareOrigin.group
+              : MiddlewareOrigin.route,
+          group: source?.group,
+          status: status,
+        ),
+      );
+    }
+    for (final source in sources) {
+      if (source.status != MiddlewareStatus.runs) {
+        explained.add(
+          MiddlewareExplanation(
+            label: label(source.entry),
+            middleware: source.middleware,
+            origin: source.fromGroup
+                ? MiddlewareOrigin.group
+                : MiddlewareOrigin.route,
+            group: source.group,
+            status: source.status,
+          ),
+        );
+      }
+    }
+    final hostOnly = router.hostOnlyParameters(route, path);
+    final patterns = router.patterns;
+    final constraints = route.constraints;
+    return RouteExplanation(
+      method: upper,
+      path: path,
+      host: host,
+      outcome: route.isFallback ? RouteOutcome.fallback : RouteOutcome.matched,
+      route: route,
+      parameters: params,
+      parameterDetails: [
+        for (final MapEntry(:key, :value) in params.entries)
+          if (!match.params.containsKey(key))
+            RouteParameterExplanation(
+              name: key,
+              value: value,
+              source: RouteParameterSource.defaultValue,
+            )
+          else
+            RouteParameterExplanation(
+              name: key,
+              value: value,
+              source: hostOnly.contains(key)
+                  ? RouteParameterSource.host
+                  : RouteParameterSource.path,
+              constraint: (constraints[key] ?? patterns[key])?.pattern,
+              constraintFromPattern:
+                  !constraints.containsKey(key) && patterns.containsKey(key),
+            ),
+      ],
+      bindings: bindings,
+      middleware: explained,
+      allowedMethods: allowed,
+      candidates: candidates,
+      fallbackRegistered: fallbackRegistered,
+    );
   }
 
   /// Runs the validation declared with `.validates()` / `.rules()` and keeps
@@ -281,8 +512,18 @@ final class HttpKernel {
     try {
       final scope = Container.current.currentScope;
       if (scope != null && scope.get<LogContext>() == null) {
+        // The W3C trace context, under OpenTelemetry's names; never the
+        // tracestate.
+        final trace = request.traceContext;
         scope.put<LogContext>(
-          LogContext(<String, Object?>{'request_id': request.id}),
+          LogContext(<String, Object?>{
+            'request_id': request.id,
+            if (trace != null) ...<String, Object?>{
+              'trace_id': trace.traceId,
+              'span_id': trace.spanId,
+              'parent_span_id': trace.parentId,
+            },
+          }),
         );
       }
     } on StateError {

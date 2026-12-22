@@ -23,7 +23,8 @@ options.
 | Command | What it does |
 | :-- | :-- |
 | `about` | Versions, environment, drivers and paths |
-| `doctor [--production]` | Checks configuration, database, storage and the port |
+| `doctor [--production]` | Checks configuration, database, storage and the port, in a project or in a build bundle: run it in the bundle directory, where only the checks of the source tree (`package_config.json`) are skipped, see [Deployment](deployment.md#vps-with-systemd-and-caddy) |
+| `doctor --live [--url] [--token] [--queues] [--json]` | Asks the server running on this machine to diagnose itself (`DOCTOR_LIVE_TOKEN`): memory, readiness, the database pool, queues, each isolate's event loop lag and recent errors, see [Operations](operations.md#asking-a-running-server-doctor---live) |
 | `key:generate [--show] [--force]` | Writes a new `APP_KEY` |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | Encrypted `.env` files, see [Configuration](configuration.md) |
 | `adopt <laravel-path> [--check]` | Shares the database and keys of a Laravel app, see [Migrating from Laravel](migrating-from-laravel.md) |
@@ -55,24 +56,31 @@ A name must match a package or an alias exactly: a typo stops with
 "Did you mean …?" instead of guessing. A package that is not part of
 Daravel goes through `dart pub add` after you confirm it, or with `--yes`.
 Without a terminal, `pub:add` never asks: an ambiguous name exits with
-code 64. A project on a local checkout (`--path`) gets the package from the
-same checkout.
+code 64. A project on a local checkout (`dartisan new --path-deps` or
+`--path`) gets the package from the same checkout, the database and Redis
+packages (`db:install`, `redis:install`) too.
 
 ### Upgrading
 
 `dartisan upgrade` moves a project to the latest release on pub.dev: it
-sets every Daravel package in `pubspec.yaml` (`daravel`, `dartisan_cli`,
-`daravel_test`, `daravel_lints` and the driver packages) to `^<version>`,
+moves every Daravel package in `pubspec.yaml` (`daravel`, `dartisan_cli`,
+`daravel_test`, `daravel_lints` and the driver packages) to that version,
 runs `dart pub upgrade`, and activates the same version of the global
-`dartisan`. Packages from git or a path, and `dependency_overrides`, are
-left as they are.
+`dartisan`. A caret or a range becomes `^<version>`; a package pinned to
+an exact version (`daravel: 1.28.2`) stays pinned, to `<version>`, so a
+project that keeps `pubspec.lock` out of git deploys the version it
+tested. Packages from git or a path and constraints shared through a YAML
+alias or written as a block scalar are left as they are and named; a
+package without a constraint and `dependency_overrides` are left as they
+are.
 
 A release reaches pub.dev package by package. Before it writes anything,
 `upgrade` asks pub.dev for each package it would move (and `dartisan_cli`
 unless `--no-global`) at the target version; when one is not there yet, it
-names it and changes nothing, so try again a little later (or take only the
-core with `dart pub upgrade daravel`). When `dart pub upgrade` fails,
-`pubspec.yaml` and `pubspec.lock` are put back as they were.
+names it and changes nothing, so try again a little later (or take what
+pub.dev has now, within the project's constraints, with
+`dart pub upgrade daravel`). When `dart pub upgrade` fails, `pubspec.yaml`
+and `pubspec.lock` are put back as they were.
 
 ```bash
 dartisan upgrade --check        # installed and latest version, nothing changes
@@ -92,8 +100,9 @@ before moving to a new minor version.
 | :-- | :-- |
 | `serve [--watch] [--isolates=N] [--embed-queue] [--embed-scheduler]` | HTTP server; `--watch` hot-reloads |
 | `test [--conformance] [--security] [--coverage]` | Runs the tests |
-| `build [--with-cli] [--docker [--distroless]] [--no-sqlite] [--target-os] [--target-arch]` | Native bundle in `build/server/bundle`, optional `Dockerfile` (`--distroless`: no shell, non-root, see [Deployment](deployment.md#docker)); `--no-sqlite` leaves the SQLite library out (PostgreSQL/MySQL apps); `--target-os=linux` (and `--target-arch=x64` or `arm64`) builds for another machine, see [Deployment](deployment.md#build-on-one-os-run-on-another) |
+| `build [--with-cli] [--include <path>] [--docker [--distroless]] [--no-sqlite] [--target-os] [--target-arch]` | Native bundle in `build/server/bundle`; `--include` copies run-time files (`public`, SQL, ...) into it, see [Deployment](deployment.md#2-native-bundle-compilation); optional `Dockerfile` (`--distroless`: no shell, non-root, see [Deployment](deployment.md#docker)); `--no-sqlite` leaves the SQLite library out (PostgreSQL/MySQL apps); `--target-os=linux` (and `--target-arch=x64` or `arm64`) builds for another machine, see [Deployment](deployment.md#build-on-one-os-run-on-another) |
 | `route:list` | The route table |
+| `route:explain <METHOD> <path> [--host] [--json]` | Why a request matches a route, misses (`404`, `405`) or runs the middleware it runs, without a server ([Routing](routing.md#explaining-a-request)) |
 | `openapi:generate [--output]` | OpenAPI 3.1 from the routes and their declared metadata |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | A typed Dart/Flutter client package from the routes, with the server's validation rules ([Flutter client](flutter-client.md)) |
 
@@ -109,33 +118,53 @@ before moving to a new minor version.
 | `db:install <driver> [--no-get]` | Adds a driver package (`sqlite`, `pgsql`, `mysql`, `mariadb`) and registers it ([Database](database.md#drivers-and-connections)) |
 | `redis:install [--docker] [--server=valkey\|redis] [--no-get]` | Adds daravel_redis, registers `.withRedis()` and its commands, documents its `.env` keys and, with `--docker`, a Valkey service ([Redis](redis.md)) |
 | `db:transfer --from --to [--dry-run] [--truncate] [--tables] [--no-migrate]` | Copies the data to another database, migrating it first ([Database](database.md#copying-data-between-databases)) |
+| `schema:diff [--connection] [--scratch] [--tables] [--force]` | Compares the schema the migrations build with a database; exits 1 on a difference, 2 when it could not run ([Database](database.md#comparing-the-migrations-with-a-database)) |
 | `db:backup [--output] [--keep=N]` | Hot backup of the SQLite database into `storage/backups` (see [Deployment](deployment.md#backups)) |
 | `tinker "<expression>"` | Evaluates a Dart expression in the booted application |
 | `model:sync [Model...] [--typed-ids] [--check] [--boot] [--reset-regions]` | Regenerates a model's typed accessors from its table, and fills an empty `<dartisan:statics>` region, without compiling the application (`--boot`: through it); `--typed-ids` opts the synced models in to a typed id, kept by later runs, and types foreign keys to them ([Database](database.md#typed-ids-opt-in)) |
-| `request:sync [Request] [--check]` | Rewrites the typed input (`<dartisan:input>` region) of form requests from their `Field` constants; `--check` exits 1 when one is out of date ([Validation](validation.md#typed-input)) |
+| `request:sync [Request] [--check]` | Rewrites the typed input (`<dartisan:input>` region) of form requests from their `Field` constants; `--check` exits 1 when one is out of date, and both exit 1 while a `Field` has no getter ([Validation](validation.md#typed-input)) |
 | `names:sync [--check] [--boot]` | Writes `lib/app/names.dart` (`Routes.*` URL builders, `RouteNames`, `Abilities`, `RateLimiters`, `Guards`, `Disks`, `Connections`) from an application booted for inspection, with no connection (`--boot`: a full boot) ([Routing](routing.md#route-features)) |
 | `model:show <Model> [--json]` | A model's table, attributes (type, cast, fillable, hidden) and relations, from `bootstrap/models.dart` |
-| `daragic:export [--out] [--only]` | The application model (DAM) for `daragic`: routes, models, migrations, schema, schedule, ... (see [Migrating from Laravel](migrating-from-laravel.md#the-application-model-daragic)) |
 
 ## Queues and scheduling
 
 | Command | What it does |
 | :-- | :-- |
 | `queue:work [--queue] [--tries] [--max-time] [--memory] [--stop-when-empty]` | Processes jobs; stops after the current job on `SIGTERM`; `--memory=128` stops it (exit code 12) once it uses that many MB |
-| `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush` | Failed jobs |
+| `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:prune-failed [--hours=24]` | Failed jobs; `queue:prune-failed` deletes those that failed more than `--hours` ago ([Queues](background.md#pruning-failed-jobs-and-batches)) |
+| `queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]` | Deletes old rows of Laravel's `job_batches`: finished batches, and with the options unfinished and cancelled ones ([Queues](background.md#pruning-failed-jobs-and-batches)) |
 | `queue:clear`, `queue:pause`, `queue:continue`, `queue:restart` | Queue control |
-| `schedule:work`, `schedule:run`, `schedule:list`, `schedule:clear-cache` | The scheduler; `schedule:clear-cache` releases `withoutOverlapping` locks left behind |
+| `schedule:work`, `schedule:run`, `schedule:list`, `schedule:clear-cache`, `schedule:interrupt` | The scheduler; `schedule:clear-cache` releases `withoutOverlapping` locks left behind; `schedule:interrupt` ends the sub-minute repeats of the runs under way |
 | `cache:clear [--locks]`, `cache:prune-expired [store]`, `storage:link`, `static:hash`, `coordinator:stats [--url] [--token] [--json]` | Cache (locks stay unless `--locks`; expired entries of the `database` and `file` stores, see [Cache](background.md#cache)), public storage link, static file versions ([Responses](responses.md#static-files)), the running server's coordinator with advice ([Operations](operations.md#what-to-watch)) |
 
 ## Generators
 
-`make:model [-m -f -s -c -p -r --api --all]`, `make:migration`,
+`make:model [-m -f -s -c -p -r --api --all --path]`, `make:migration`,
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
 `make:notification`, `make:observer`, `make:query-filter` (daravel_teorion),
 `make:provider`, `make:command` and `make:test`. Each one writes the file
 from a template and adds it to the matching registry in `bootstrap/`.
+
+Models can live in folders. `make:model Billing/Invoice` writes
+`lib/app/models/billing/invoice.dart`, as Laravel writes
+`app/Models/Billing/Invoice.php`, and `make:model Payment
+--path=lib/app/billing/models` writes into the models folder of a module. Every
+`models` folder under `lib/app` counts: `model:sync` syncs the models of each
+and imports a typed id from another folder relative to the file, the registry
+check of `dartisan lint` wants each model in `bootstrap/models.dart` by its
+path, and `string_column_name` reads their columns. The other generators find a
+model wherever it is (`make:policy InvoicePolicy --model=Invoice`). A job in the
+`jobs` folder of a module (`lib/app/billing/jobs`) is checked against
+`bootstrap/jobs.dart` the same way. Folder names are matched as written, case
+included (`lib/app/Models` is not a models folder), and `--path` must stay inside
+the project: a `..` that leads out is refused. A class name is one model in the
+whole project, since the registry and the barrel import every model: `make:model`
+refuses a class another models folder declares, and `model:sync` and the
+registry check report two files that declare one. A project's own stubs import
+the model with `import '{{ modelImport }}';`; a stub with `{{ modelFile }}`
+after `app/models/` also gets a clean path to a model of a module.
 
 ## AI coding agents (MCP)
 
@@ -152,25 +181,27 @@ application, so agents see the application as it is, not a guess:
 | `db_query` | One `SELECT`/`WITH`/`EXPLAIN` statement, at most 100 rows by default; always rolled back, read-only in the database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL and MariaDB `START TRANSACTION READ ONLY`) and stopped after 10 seconds; `GET_LOCK` is refused on MySQL. On a shared database, give the connection a user that can only read |
 | `read_logs`, `last_error` | The newest records of the daily log files (`LOG_STACK` with `daily`), or the newest error |
 | `conventions` | Registries, generators, the model pattern, time, locked Laravel formats, lint rules |
-| `docs_search` | The best sections of this guide, for the installed version |
+| `docs_search` | The best sections of this guide, for the installed version. When no section has every word of the query, the closest sections, each with the words it lacks under `missing`. A long section is cut where the query matches |
 | `run_command` | Runs a dartisan command (`--allow-write` only) |
 
 It is read-only unless started with `--allow-write`. Even then,
 `run_command` offers a fixed list, read the way dartisan itself reads the
 command line (global flags, `--` and aliases included):
 
-- always: `about`, `doctor`, `list`, `help`, `route:list`, `route:diff`,
-  `model:show`, `db:show`, `db:table`, `migrate:status`, `schedule:list`,
-  `queue:failed`, `security:audit`, every `make:*`, `model:sync`,
-  `request:sync`, `names:sync`, `openapi:generate`, `stub:publish`, `lint`,
-  and `migrate` (without `--seed` when `APP_ENV=production`);
+- always: `about`, `doctor`, `list`, `help`, `route:list`,
+  `route:explain`, `route:diff`, `model:show`, `db:show`, `db:table`,
+  `migrate:status`, `schedule:list`, `queue:failed`, `security:audit`,
+  every `make:*`, `model:sync`, `request:sync`, `names:sync`,
+  `openapi:generate`, `stub:publish`, `lint`, and `migrate` (without `--seed` when `APP_ENV=production`);
 - outside production: `test` (the tests use the database their setup
   picks), `migrate:fresh`, `migrate:reset`, `migrate:rollback`, `db:seed`,
   `cache:clear`, `storage:link`, `queue:retry`, `queue:forget`.
 
 Options that would take an offered command outside the project are
 refused: `route:diff --laravel` (it runs `php`; pass `--laravel-json`) and
-`security:audit --target` (it audits `APP_URL`). The paths an offered
+`security:audit --target` (it audits `APP_URL`). `doctor --token` is
+refused too: a secret given in a tool call ends up in transcripts, and
+`doctor --live` reads `DOCTOR_LIVE_TOKEN` from `.env`. The paths an offered
 command reads or writes (`openapi:generate --output`,
 `security:audit --output`, `route:diff --laravel-json`, the files given to
 `test`) are resolved, links included, and must stay inside the project; a
@@ -189,7 +220,8 @@ Any other command is refused, the project's own commands too. Open one with
 `.mcp.json`; long-running commands (`serve`, `mcp:serve`, `tinker`,
 `queue:work`, `schedule:work`) cannot be opened, nor, with
 `APP_ENV=production`, the ones that change data or the deployment
-(`db:restore`, `db:transfer`, `db:replicate`, `queue:flush`, `queue:clear`,
+(`db:restore`, `db:transfer`, `db:replicate`, `schema:diff`, `queue:flush`,
+`queue:prune-batches`, `queue:prune-failed`, `queue:clear`,
 `key:generate`, `env:decrypt`, `env:encrypt`, `down`, `up` and the
 outside-production list). The tool's description names what is offered.
 The dartisan process `run_command` starts checks again with the
@@ -216,12 +248,58 @@ It adds a `daravel` server to `.mcp.json` (other servers are kept; `--force`
 replaces an existing `daravel` entry) and writes the Daravel conventions
 between `<!-- daravel:guidelines -->` markers in `AGENTS.md`. Running it
 again after an upgrade refreshes that section and leaves the rest of the
-file alone. Claude Code reads `.mcp.json` from the project; to register the
-server by hand instead:
+file alone.
+
+The server starts through `tool/dartisan_mcp.dart`, a launcher that
+`mcp:install` writes. `dart run bin/dartisan.dart` compiles the whole CLI
+and runs the build hooks on every start, which can take minutes on Windows,
+past an MCP client's connect timeout. The launcher imports `dart:io` only,
+so `dart tool/dartisan_mcp.dart` is the same command on Windows, Linux and
+macOS, and the committed `.mcp.json` works on every machine. It starts
+`mcp:serve` from a binary that `dart build cli` made of `bin/dartisan.dart`
+in `.dart_tool/dartisan_mcp/`: about a second.
+
+When `pubspec.yaml`, `pubspec.lock` or a Dart file under `bin`,
+`bootstrap`, `config`, `database`, `lib` or `routes` changed since the last
+build started, that build still serves at once, since a build (half a
+minute or more) takes longer than a client waits for its server. A new
+build starts in the background, with its output in
+`.dart_tool/dartisan_mcp/build.log`, and the next start serves it. Until
+then, the server reports the routes and models of the last build. Only the
+first start, with no build at all, waits for one. One build runs at a
+time, however many clients start: a client that starts during the first
+build waits for it, and a build in the background gives way to one
+already running. A path dependency outside the project is not watched:
+after changing one, run `dart tool/dartisan_mcp.dart --build`, which builds
+at once and waits for it. A folder the launcher cannot read is named on
+stderr, and changes inside it do not trigger a build; the other folders
+still do.
+
+`mcp:install` compiles it once right away and exits with 1 when that build
+fails (`--no-build` leaves the build to the first start). A build counts
+only once it is complete; a failed one is removed, and the launcher serves
+from the last complete build, or with `dart run` when there is none (what
+`dart run` prints before the server answers then goes to stderr). An entry
+still at the earlier `dart run` default is replaced, and `--force` also
+rewrites an edited launcher and replaces any `daravel` entry.
+
+Claude Code reads `.mcp.json` from the project; to register the server by
+hand instead:
 
 ```bash
-claude mcp add daravel -- dart run bin/dartisan.dart mcp:serve
+claude mcp add daravel -- dart tool/dartisan_mcp.dart
 ```
+
+On Windows, where `dart run` can take minutes, the launcher matters most.
+Each build goes into a new folder. The launcher and the server it starts
+both hold a lock on that build: once the server is serving, the build
+stays as long as it runs, even when the launcher is killed. A launcher
+killed while its server is still starting can lose the build to the
+cleanup of a build that finishes then. The next successful build removes
+the older builds no running server holds, and keeps the others for a later
+build. Ctrl+C stops the server (on Windows by ending it); a client
+that ends the launcher another way ends the server when it closes the
+server's input.
 
 The `.mcp.json` entry, which other MCP clients read too:
 
@@ -230,11 +308,18 @@ The `.mcp.json` entry, which other MCP clients read too:
   "mcpServers": {
     "daravel": {
       "command": "dart",
-      "args": ["run", "bin/dartisan.dart", "mcp:serve"]
+      "args": ["tool/dartisan_mcp.dart"]
     }
   }
 }
 ```
+
+`doctor` warns when this entry starts with a shell of one operating system
+(`powershell`, `pwsh`, `cmd`, `bash`, `sh`, `zsh`, `fish`), which another
+machine may not have, with `dart run`, or with a Dart script the project
+does not have. `dartisan mcp:install --force` writes the entry above.
+`doctor --production` leaves it out: it is tooling of the machines that
+work on the project, not of the server.
 
 ### DDEV
 
@@ -256,8 +341,9 @@ server in the container instead:
 
 It also adds the custom command `.ddev/commands/web/dartisan` when it is
 missing, so `ddev dartisan migrate` and the other commands run in the
-container too. An entry still at the host default (`dart run ...`) is
-replaced, because it cannot work there. An entry you changed is kept.
+container too. An entry still at a host default (the launcher's
+`dart tool/dartisan_mcp.dart`, or the earlier `dart run ...`) is replaced,
+because it cannot work there. An entry you changed is kept.
 After adding DDEV to an existing project, run
 `ddev dartisan mcp:install` again. `dartisan new --mcp` runs before DDEV
 is configured, so it writes the host entry.
@@ -321,4 +407,72 @@ final class SendReports extends DaravelCommand {
 
 `dartisan make:command SendReports` writes this and registers it in
 `bootstrap/commands.dart`.
+
+A command asks with `ask`, `secret`, `confirm` and `choice` (Laravel's
+`$this->ask()` and its siblings, since 1.30): the question goes to stdout
+and the answer is a line of stdin.
+
+```dart
+final name = ask('What is the name?', defaultValue: 'Ana');
+final password = secret('Password?'); // not echoed on a terminal
+final role = choice('Which role?', ['admin', 'editor'], defaultValue: 'editor');
+if (!confirm('Create $name as $role?')) {
+  return 1;
+}
+```
+
+An empty answer, or the end of input (stdin closed, as in CI or a pipe), is
+the default: `''` for `ask` and `secret` without one, `false` for `confirm`
+unless `defaultValue: true`. `confirm` takes `y`, `yes`, `n` and `no` in any
+case and asks again after anything else; `choice` takes an option or its
+number and asks again after anything else (the question and its options
+too, as Laravel does), and without a default the end
+of input is an error. A plain `Command<int>` gets them with `with
+ConsolePrompts`. A test answers them with `expectsQuestion` and its
+siblings ([Testing](testing.md#commands)).
+
+### Stopping cleanly
+
+A command that runs background work (a periodic sync, parallel workers,
+requests that go on after the code that started them) registers it with
+`app.shutdownScope`, so that the work ends before the application closes
+its Redis, database and broadcasting connections. With
+`trapStopSignals: true`, `SIGTERM` (sent by systemd, Docker and Kubernetes)
+and `SIGINT` (Ctrl+C) stop the scope instead of ending the process, as
+Laravel's `$this->trap()` does:
+
+```dart
+@override
+Future<int> run() => withApp((app) async {
+  final scope = app.shutdownScope;
+  scope.periodic(const Duration(seconds: 5), syncPrices);
+  scope.track(warmCache().timeout(const Duration(seconds: 10)));
+  await scope.stopped; // SIGTERM or SIGINT
+  return 0;
+}, trapStopSignals: true);
+```
+
+- `track(future)` lets that future finish first. Its error is logged and
+  goes no further.
+- `periodic(period, task)` runs `task` every `period`, one run at a time,
+  until the scope stops. The run going at that moment finishes.
+- `stopping` and `stopped` tell a loop to start no more work. `stop()`
+  stops the scope from the command's own code.
+
+When the command returns, or once a stop signal comes, the command and the
+work it tracked have `SHUTDOWN_TIMEOUT` (30s by default) to end. Then the
+application shuts down. Work still running at that point is abandoned and
+logged as a warning, along with the command's own error if it threw, and
+the command exits with 1. A later release may give a forced drain a code of
+its own, shared with the server's. A command with `trapStopSignals` then
+ends its process, since abandoned work can hold a timer or a socket that
+would keep it alive. It does not when the scheduler runs it in its own
+process (`schedule.command`, `DartisanRunner.runNamed`): there it returns 1.
+A second signal abandons the work at once. Set `SHUTDOWN_TIMEOUT` below the
+stop timeout of your service manager: Docker waits 10s by default,
+Kubernetes 30s and systemd 90s.
+
+A command that tracks nothing and does not trap the signals runs as before:
+it does not read `SHUTDOWN_TIMEOUT`, and the signals end the process at
+once.
 ''';

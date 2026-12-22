@@ -7,6 +7,7 @@ import 'concerns.dart';
 import 'csv.dart';
 import 'exporter.dart';
 import 'failure.dart';
+import 'xls_reader.dart';
 import 'xlsx_reader.dart';
 import 'zip.dart';
 
@@ -34,17 +35,48 @@ final class ImportSource {
       path != null ? File(path!).openRead() : Stream.value(bytes!);
 }
 
+/// A workbook's sheets and their rows, of an `.xlsx` or an `.xls`.
+typedef _Workbook = ({
+  List<SheetInfo> sheets,
+  Stream<SheetRow> Function(SheetInfo sheet) rows,
+  Future<void> Function() close,
+});
+
+/// The workbook of [type] in [source]; the file is closed when it is not
+/// one. [fileName] goes into the message of an
+/// [UnsupportedSpreadsheetFormatException].
+Future<_Workbook> _openWorkbook(
+  ImportSource source,
+  ExcelType type,
+  String? fileName,
+) async {
+  final file = await source.open();
+  try {
+    if (type == ExcelType.xls) {
+      final reader = await XlsReader.open(file, fileName: fileName);
+      return (sheets: reader.sheets, rows: reader.rows, close: reader.close);
+    }
+    final reader = await XlsxReader.open(file);
+    return (sheets: reader.sheets, rows: reader.rows, close: reader.close);
+  } catch (_) {
+    await file.close();
+    rethrow;
+  }
+}
+
 /// Runs [import] over [source] of [type], in one database transaction
-/// unless [transaction] is false.
+/// unless [transaction] is false; [fileName] names the file in a format
+/// error.
 Future<void> runImport(
   Object import,
   ImportSource source,
   ExcelType type, {
   bool transaction = true,
+  String? fileName,
 }) async {
   Future<void> body() async {
-    if (type == ExcelType.xlsx) {
-      final reader = await XlsxReader.open(await source.open());
+    if (type == ExcelType.xlsx || type == ExcelType.xls) {
+      final reader = await _openWorkbook(source, type, fileName);
       try {
         for (final (sheetImport, sheet) in _selectSheets(
           import,
@@ -89,10 +121,11 @@ Future<List<List<Map<String, Object?>>>> readSheets(
   ImportSource source,
   ExcelType type, {
   required bool headingRow,
+  String? fileName,
 }) async {
   final sheets = <List<Map<String, Object?>>>[];
-  if (type == ExcelType.xlsx) {
-    final reader = await XlsxReader.open(await source.open());
+  if (type == ExcelType.xlsx || type == ExcelType.xls) {
+    final reader = await _openWorkbook(source, type, fileName);
     try {
       for (final sheet in reader.sheets) {
         final collector = _SheetCollector(headingRow);

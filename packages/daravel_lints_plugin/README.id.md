@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:a0857a9b21f6 -->
+<!-- source: README.md -->
+<!-- sha256:461fb22db17b -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_lints_plugin
@@ -10,12 +11,12 @@ plugin analysis server Dart (`analysis_server_plugin`), sehingga temuan
 `dartisan lint` muncul saat Anda mengetik, di VS Code, Android Studio dan
 IntelliJ, juga di `dart analyze`.
 
-Aktifkan di `analysis_options.yaml` proyek (bagian `plugins:` tingkat atas,
-Dart 3.10 ke atas), lalu restart analysis server:
+Aktifkan di `analysis_options.yaml` proyek (bagian `plugins:` tingkat atas;
+paket ini memerlukan Dart 3.14 ke atas), lalu restart analysis server:
 
 ```yaml
 plugins:
-  daravel_lints_plugin: ^1.27.0
+  daravel_lints_plugin: ^1.28.0
 ```
 
 Rule yang dijalankan `dartisan lint` secara default langsung menyala. Rule
@@ -25,14 +26,15 @@ opt-in (`prefer_sql_identifier`, `string_validation_rule`,
 ```yaml
 plugins:
   daravel_lints_plugin:
-    version: ^1.27.0
+    version: ^1.28.0
     diagnostics:
       prefer_sql_identifier: true
       string_column_name: true
 ```
 
 `string_column_name` hanya membaca model yang dirujuk sebuah berkas, dari
-`lib/app/models` paket berkas itu. Model dibaca sebagaimana dipegang
+folder `models` di bawah `lib/app` paket berkas itu (`lib/app/models`,
+subfoldernya, `lib/app/billing/models` milik modul). Model dibaca sebagaimana dipegang
 editor, termasuk perubahan yang belum disimpan, dan hanya dibaca ulang
 bila berubah. Model yang tidak diimpor berkas itu tidak ter-resolve,
 sehingga editor tidak melaporkannya; `dartisan lint` tetap

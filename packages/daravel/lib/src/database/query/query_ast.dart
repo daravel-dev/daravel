@@ -1,3 +1,7 @@
+import 'package:meta/meta.dart';
+
+import 'group_limit.dart';
+
 part 'sql_types.dart';
 
 /// A subquery in the select list: `(SELECT ...) AS alias`, or
@@ -435,6 +439,11 @@ final class QueryAst {
   /// The rows skipped, or null for none.
   int? offset;
 
+  /// The per-parent bounds of an eager-load batch query, which replace
+  /// [limit] and [offset] (internal to eager loading).
+  @internal
+  GroupLimit? groupLimit;
+
   /// The row lock.
   LockMode lock = LockMode.none;
 
@@ -452,6 +461,7 @@ final class QueryAst {
       ..distinct = distinct
       ..limit = limit
       ..offset = offset
+      ..groupLimit = groupLimit
       ..lock = lock
       ..aggregate = aggregate;
     copy.columns.addAll(columns);

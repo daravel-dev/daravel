@@ -7,6 +7,10 @@ import 'dart:math';
 ///
 /// Starts the binary on a random port with an in-memory database, waits for
 /// `/up`, checks `/api/ping`, then stops the process. Exit code 0 = success.
+/// It runs as production does, so it needs an `APP_KEY` (a production
+/// server refuses to start without one): a fresh one, made as
+/// `dartisan key:generate` makes it. This file runs on its own (CI copies
+/// it next to a downloaded bundle), so it imports nothing but the SDK.
 Future<void> main(List<String> args) async {
   final binary = args.isNotEmpty
       ? args.first
@@ -29,6 +33,7 @@ Future<void> main(List<String> args) async {
     environment: <String, String>{
       'APP_ENV': 'production',
       'APP_DEBUG': 'false',
+      'APP_KEY': _generateKey(),
       'APP_HOST': '127.0.0.1',
       'APP_PORT': '$port',
       'DB_DATABASE': ':memory:',
@@ -84,6 +89,13 @@ Future<void> main(List<String> args) async {
     stdout.writeln('Server exited with code $exit.');
     exitCode = ok ? 0 : 1;
   }
+}
+
+/// A key in the form `dartisan key:generate` writes: `base64:` and 32
+/// random bytes.
+String _generateKey() {
+  final random = Random.secure();
+  return 'base64:${base64.encode([for (var i = 0; i < 32; i++) random.nextInt(256)])}';
 }
 
 Future<_Reply?> _waitFor(HttpClient client, Uri uri) async {

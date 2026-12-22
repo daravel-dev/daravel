@@ -3,6 +3,10 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:meta/meta.dart' show visibleForTesting;
+
+import 'websocket_stats.dart';
+
 /// The WebSocket a `router.ws` handler gets: `dart:io`'s, with a bound on
 /// what waits to be sent.
 ///
@@ -27,9 +31,13 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     this.slowClientCode = WebSocketStatus.policyViolation,
     this.slowClientReason = 'Slow consumer',
     this.onSlowClient,
+    @visibleForTesting this._timer = Timer.new,
   });
 
   final WebSocket _inner;
+
+  /// Makes the timers of a close: `Timer.new`, or a test's fake clock.
+  final Timer Function(Duration, void Function()) _timer;
 
   /// How many bytes (characters, for text frames) may wait to be sent
   /// before the connection is closed.
@@ -44,14 +52,32 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
   /// Called once when this connection is closed for reading too slowly.
   final void Function()? onSlowClient;
 
-  /// How long [close] waits for queued frames to go out before dropping
-  /// them: a peer that stopped reading must not hold a close for ever.
+  /// How long [close] waits for the socket to take another queued frame
+  /// before dropping them: a peer that stopped reading must not hold a
+  /// close for ever. Each frame the socket takes starts it again, so a
+  /// client that reads late but steadily gets what was queued (#808).
   static const Duration closeGrace = Duration(seconds: 5);
 
+  /// The longest [close] waits for queued frames, however steadily the
+  /// client takes them: a client that drains a trickle must not hold a
+  /// close for ever either. 30 s, as long as a message of 1 MiB may take
+  /// to arrive over a slow mobile network (the guard's `assembleTimeout`).
+  static const Duration closeGraceCap = Duration(seconds: 30);
+
   final ListQueue<Object> _queue = ListQueue<Object>();
-  int _bufferedBytes = 0;
+  int __bufferedBytes = 0;
+  int get _bufferedBytes => __bufferedBytes;
+  set _bufferedBytes(int value) {
+    WebSocketGuardStats.queuedBy(value - __bufferedBytes);
+    __bufferedBytes = value;
+  }
+
   _Feed? _feed;
   Future<void>? _binding;
+
+  /// Told each time the socket takes a queued frame while a close waits
+  /// for them: they restart the graces that measure a lack of progress.
+  final List<void Function()> _onTaken = <void Function()>[];
   bool _closing = false;
   bool _overflowed = false;
   Future<void>? _closed;
@@ -76,6 +102,11 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
   /// Told when something starts reading ([isRead]): for the server, which
   /// then hands on what it held.
   void Function()? onReader;
+
+  /// Told once when this side starts closing (the application's close, a
+  /// slow client's, the server's): for the server, which from then on
+  /// bounds what it reads from the client.
+  void Function()? onClosing;
 
   /// The server's subscription of [drainUnlistened], which a later [listen]
   /// takes over.
@@ -189,14 +220,22 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
   ///    the connection was destroyed afterwards;
   /// 2. the code the server closed with after a violation (also through
   ///    [peerClosed], when the client sent no valid close of its own);
-  /// 3. the socket's own, once it closed.
+  /// 3. the socket's own, once it closed; as it was when the server
+  ///    destroyed the connection ([abandon]), whose end does not make it
+  ///    1006 afterwards.
   @override
-  int? get closeCode => _peerCloseCode ?? _inner.closeCode;
+  int? get closeCode =>
+      _peerCloseCode ?? (_abandoned ? _abandonedCode : _inner.closeCode);
 
   /// The reason that goes with [closeCode], from the same source.
   @override
-  String? get closeReason =>
-      _peerCloseCode != null ? _peerCloseReason : _inner.closeReason;
+  String? get closeReason => _peerCloseCode != null
+      ? _peerCloseReason
+      : (_abandoned ? _abandonedReason : _inner.closeReason);
+
+  bool _abandoned = false;
+  int? _abandonedCode;
+  String? _abandonedReason;
 
   int? _peerCloseCode;
   String? _peerCloseReason;
@@ -214,6 +253,11 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
   /// nothing queued can be sent, and [done] completes now instead of after
   /// a close grace.
   void abandon() {
+    if (!_abandoned) {
+      _abandoned = true;
+      _abandonedCode = _inner.closeCode;
+      _abandonedReason = _inner.closeReason;
+    }
     _closing = true;
     _queue.clear();
     _bufferedBytes = 0;
@@ -280,6 +324,16 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     }
   }
 
+  /// Closes the session from this side with [code] and [reason], once what
+  /// is queued is sent.
+  ///
+  /// The session ends with it: once it ended ([done] completed), messages
+  /// the client sent that the application had not read (held while it
+  /// paused) are dropped, and nothing more is handed on, even when it
+  /// resumes (a resume in the same turn as this call still gets them).
+  /// [closeCode] stays
+  /// null unless the client's own close was read before: the client's
+  /// answer to this close is read and dropped with the rest.
   @override
   Future<dynamic> close([int? code, String? reason]) =>
       _closed ??= _close(code, reason, drop: false);
@@ -312,6 +366,7 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     Duration grace = closeGrace,
   }) async {
     _closing = true;
+    onClosing?.call();
     if (!_listened && _drain == null) {
       // Closed with nobody reading: a listen from now on gets the end
       // only.
@@ -320,14 +375,39 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     // Set before anything here waits on the client: unbinding waits for
     // the frame being written, which a client that stopped reading can
     // hold up. It covers the queued frames' own [closeGrace] (without
-    // [drop]) and then the close's [grace]. A safeguard: no test fails
-    // without it, as the guard destroys the socket of a client that stops
-    // reading at its own limit first.
-    final giveUp = Timer(drop ? grace : closeGrace + grace, () {
+    // [drop]) and then the close's [grace], counted from the last frame
+    // the socket took, and [closeGraceCap] and [grace] at most.
+    void giveUpNow() {
       if (!_gaveUp.isCompleted) {
         _gaveUp.complete();
       }
-    });
+    }
+
+    var giveUp = _timer(drop ? grace : closeGrace + grace, giveUpNow);
+    Timer? ceiling;
+    void restart() {
+      giveUp.cancel();
+      giveUp = _timer(closeGrace + grace, giveUpNow);
+    }
+
+    if (!drop) {
+      ceiling = _timer(closeGraceCap + grace, giveUpNow);
+      _onTaken.add(restart);
+    }
+    try {
+      await _closeWhenUnbound(code, reason, drop: drop);
+    } finally {
+      _onTaken.remove(restart);
+      giveUp.cancel();
+      ceiling?.cancel();
+    }
+  }
+
+  Future<void> _closeWhenUnbound(
+    int? code,
+    String? reason, {
+    required bool drop,
+  }) async {
     await Future.any<void>([_unbind(drop: drop), _gaveUp.future]);
     if (_gaveUp.isCompleted) {
       // Given up while unbinding: the sink is still bound, and [done] has
@@ -347,7 +427,6 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
       onReader?.call();
     }
     await Future.any<void>([closing, _gaveUp.future]);
-    giveUp.cancel();
   }
 
   _Feed _bind() {
@@ -365,7 +444,8 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
 
   /// Ends the stream feeding the socket, so `dart:io` lets go of its sink
   /// (a sink bound to a stream refuses `close`). Without [drop] the queued
-  /// frames go out first, for at most [closeGrace].
+  /// frames go out first, until the socket took none for [closeGrace], and
+  /// for [closeGraceCap] at most.
   Future<void> _unbind({required bool drop}) async {
     final feed = _feed;
     if (feed == null) {
@@ -377,13 +457,27 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     }
     feed.endWhenEmpty();
     if (_queue.isNotEmpty) {
-      final grace = Timer(closeGrace, () {
+      void dropQueued() {
         _queue.clear();
         _bufferedBytes = 0;
         feed.endWhenEmpty();
-      });
-      await _binding;
-      grace.cancel();
+      }
+
+      var stalled = _timer(closeGrace, dropQueued);
+      final cap = _timer(closeGraceCap, dropQueued);
+      void restart() {
+        stalled.cancel();
+        stalled = _timer(closeGrace, dropQueued);
+      }
+
+      _onTaken.add(restart);
+      try {
+        await _binding;
+      } finally {
+        _onTaken.remove(restart);
+        stalled.cancel();
+        cap.cancel();
+      }
     } else {
       await _binding;
     }
@@ -396,6 +490,11 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
     }
     final frame = _queue.removeFirst();
     _bufferedBytes -= _sizeOf(frame);
+    if (_onTaken.isNotEmpty) {
+      for (final taken in List.of(_onTaken)) {
+        taken();
+      }
+    }
     return frame;
   }
 

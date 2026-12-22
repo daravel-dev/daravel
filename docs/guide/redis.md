@@ -1,13 +1,13 @@
 # Redis
 
-On one server Daravel needs no Redis: the coordinator isolate keeps the
-cache, locks and rate limits for every worker isolate in memory, and the
-database queue is ACID. `daravel_redis` is for several servers, where that
+On one server Daravel needs no Redis: the coordinator, in the main
+isolate, keeps the `process` cache store, its locks and the rate limits for
+every worker isolate in memory, and the database queue is ACID. `daravel_redis` is for several servers, where that
 state has to be shared and the database becomes the bottleneck.
 
 | Your setup | Use |
 | :-- | :-- |
-| One VPS or one container | The defaults (`CACHE_STORE=process`, the database queue). Do not add Redis |
+| One VPS or one container | `CACHE_STORE=process` and the database queue. Do not add Redis |
 | Several servers, little traffic, PostgreSQL or MySQL already there | `CACHE_STORE=database`, the database queue, `REVERB_SCALING_ENABLED` on the database. Still no Redis |
 | Several servers with tight latency, strict rate limits, many jobs or WebSockets across servers, or a Laravel app on Redis already | `daravel_redis` |
 
@@ -86,7 +86,7 @@ Daravel (`dartisan cache:clear`) rather than from Laravel.
 | `REDIS_PREFIX` | `<app>-database-` | Put before every key, Laravel 12's default |
 | `REDIS_CACHE_LOCK_CONNECTION` | `default` | Where cache locks live, as Laravel's `lock_connection` |
 | `REDIS_TLS` | `false` | TLS without `rediss://`; boot warns when a public host goes without it |
-| `REDIS_COMMAND_TIMEOUT`, `REDIS_CONNECT_TIMEOUT` | `1s`, `2s` | A command that times out closes its connection, which reopens on the next one |
+| `REDIS_COMMAND_TIMEOUT`, `REDIS_CONNECT_TIMEOUT` | `1s`, `2s` | A command that times out closes its connection, which reopens on the next one. The connect timeout covers the TLS handshake too, and the client's `close()` ends a connect still under way once its address is resolved (a DNS lookup cannot be interrupted) |
 | `REDIS_MAX_IN_FLIGHT` | `1024` | Commands waiting for replies on one connection; more are refused at once |
 | `REDIS_MODE` | `standalone` | `sentinel` or `cluster`, with `REDIS_NODES` |
 | `REDIS_NODES` | `REDIS_HOST:REDIS_PORT` | `host:port,host:port`: the Sentinels, or the cluster nodes to start from |
@@ -149,7 +149,7 @@ first.
 ## Cache tags
 
 ```dart
-await Cache.tags(['people', 'artists']).put('John', john, ttl: const Duration(hours: 1));
+await Cache.tags(['people', 'artists']).put('John', john, ttl: 60.minutes);
 await Cache.tags(['people']).flush();
 ```
 
@@ -194,8 +194,10 @@ limiter.define('search', (request) => Limit.perMinute(60).slidingWindow());
 ## Events that resume
 
 ```dart
-router.get('/orders/events', (request) =>
-    Response.sse(Redis.events('orders').since(request)));
+router.get(
+  '/orders/events',
+  (request) => Response.sse(Redis.events('orders').since(request)),
+);
 
 await Redis.events('orders').publish({'id': 7}, event: 'created');
 ```
@@ -209,7 +211,7 @@ channel in an isolate shares one `XREAD BLOCK` connection.
 ## The `Redis` facade
 
 ```dart
-await Redis.set('greeting', 'halo', ttl: const Duration(minutes: 5));
+await Redis.set('greeting', 'halo', ttl: 5.minutes);
 final greeting = await Redis.get('greeting');
 await Redis.command(['HSET', 'user:7', 'name', 'Ana']);
 final [name, ttl] = await Redis.connection().pipeline([
@@ -221,7 +223,9 @@ final script = RedisScript("return redis.call('INCRBY', KEYS[1], ARGV[1])");
 await Redis.eval(script, keys: ['visits'], args: [1]);
 
 await Redis.publish('orders', '{"id":7}');
-Redis.subscribe(['orders']).messages.listen((message) { /* ... */ });
+Redis.subscribe(['orders']).messages.listen((message) {
+  // ...
+});
 ```
 
 `publish(..., sharded: true)` and `subscribe([...], sharded: true)` use
@@ -231,12 +235,13 @@ channels must share a hash slot (`{orders}:created`, `{orders}:paid`).
 
 ```dart
 // At most 10 per minute, counted with Laravel's Redis::throttle('reports')
-await Redis.throttle('reports').allow(10).every(const Duration(minutes: 1))
-    .then(() => sendReport(), (error) => releaseLater());
+await Redis.throttle('reports')
+    .allow(10)
+    .every(60.seconds)
+    .then(sendReport, (_) => releaseLater());
 
 // At most 3 at a time (Laravel's Redis::funnel)
-await Redis.funnel('imports').limit(3).block(const Duration(seconds: 5))
-    .then(() => runImport());
+await Redis.funnel('imports').limit(3).block(5.seconds).then(runImport);
 ```
 
 `throttle` and `funnel` use Laravel's scripts and keys (with
@@ -256,8 +261,17 @@ without limit when it blocks without limit (`0`):
 ```dart
 // Waits up to 2 s for new entries, although the command timeout is 1 s.
 final entries = await Redis.command([
-  'XREADGROUP', 'GROUP', 'workers', 'w1', 'COUNT', 100,
-  'BLOCK', 2000, 'STREAMS', 'answers', '>',
+  'XREADGROUP',
+  'GROUP',
+  'workers',
+  'w1',
+  'COUNT',
+  100,
+  'BLOCK',
+  2000,
+  'STREAMS',
+  'answers',
+  '>',
 ]);
 ```
 
@@ -266,6 +280,7 @@ final entries = await Redis.command([
 ```dart
 // bootstrap/commands.dart
 import 'package:daravel_redis/commands.dart';
+import 'package:dartisan_cli/dartisan_cli.dart';
 
 final List<CommandFactory> commands = [...redisCommands];
 ```

@@ -1,10 +1,12 @@
 import '../database_manager.dart';
+import '../query/group_limit.dart';
 import '../query/query_ast.dart';
 import '../query/query_builder.dart';
 import 'model.dart';
 import 'model_collection.dart';
 import 'model_definition.dart';
 import 'model_query.dart';
+import 'pivot_changes.dart';
 import '../../foundation/clock.dart';
 
 /// Constraint applied to a relation query (`with({'posts': (q) => ...})`).
@@ -33,9 +35,10 @@ abstract class Relation<R extends Model> {
   ModelDefinition<Model>? parentDefinition;
 
   /// Laravel's `Str::snake`: `tipeUjian` → `tipe_ujian`.
-  static String _snake(String value) => value
-      .replaceAllMapped(RegExp(r'(.)(?=[A-Z])'), (m) => '${m[1]}_')
-      .toLowerCase();
+  static String _snake(String value) =>
+      value.replaceAllMapped(_beforeUpper, (m) => '${m[1]}_').toLowerCase();
+
+  static final RegExp _beforeUpper = RegExp(r'(.)(?=[A-Z])');
 
   /// The related model's definition.
   ModelDefinition<R> get related => _related();
@@ -67,21 +70,23 @@ abstract class Relation<R extends Model> {
 
   /// Adds the [columns] that [query] (on [table]) does not select yet;
   /// bare names are qualified with [table]. A query that selects every
-  /// column (none listed, `*`, `table.*`) is left alone.
+  /// column of [table] (none listed, `*`, `table.*`, raw or not) is left
+  /// alone.
   static void keepColumns(
     QueryBuilder query,
     String table,
     Iterable<Object> columns,
   ) {
     final selected = query.ast.columns;
-    if (selected.isEmpty || selected.any((c) => c == '*' || c == '$table.*')) {
+    if (selected.isEmpty) {
       return;
     }
+    final projection = Projection(selected, table, dialect: query.dialect);
     final missing = [
       for (final column in columns)
-        if (!selected.any(
-          (c) => c == column || (column is String && c == '$table.$column'),
-        ))
+        if (column is String
+            ? !projection.holds(column)
+            : !selected.contains(column))
           column is String && _bare.hasMatch(column)
               ? '$table.$column'
               : column,
@@ -104,6 +109,37 @@ abstract class Relation<R extends Model> {
   }
 
   static final RegExp _bare = RegExp(r'^\w+$');
+
+  /// Adds each `column as alias` of [aliases] whose alias [query] does
+  /// not select yet (`AS` in any case), whatever else it selects: the keys
+  /// a joined relation matches its rows on (`pivot_user_id`,
+  /// `laravel_through_key`), which a constraint selecting `roles.*` would
+  /// otherwise drop. A query selecting every column (none listed) selects
+  /// [table]'s first.
+  static void _keepAliases(
+    QueryBuilder query,
+    String table,
+    List<String> aliases,
+  ) {
+    final selected = query.ast.columns;
+    if (selected.isEmpty) {
+      selected.add('$table.*');
+    }
+    final dialect = query.dialect;
+    final selects = Projection(selected, table, dialect: dialect).outputs;
+    final missing = [
+      for (final alias in aliases)
+        if (!Projection(
+          [alias],
+          table,
+          dialect: dialect,
+        ).outputs.every(selects.contains))
+          alias,
+    ];
+    if (missing.isNotEmpty) {
+      query.addSelect(missing);
+    }
+  }
 
   /// [correlated] against the parent table as [parentTable] names it (an
   /// alias inside a self-relation subquery). The built-in relations alias
@@ -230,6 +266,10 @@ class HasMany<R extends Model> extends Relation<R> {
 
   final String? _foreignKey;
 
+  /// The key guessed for [_guessedFor], kept so it is made once.
+  String? _guessedKey;
+  ModelDefinition<Model>? _guessedFor;
+
   /// The column of the related table pointing at the parent: as given, or
   /// guessed from the parent definition (`user_id`).
   String get foreignKey {
@@ -243,8 +283,13 @@ class HasMany<R extends Model> extends Relation<R> {
         'ModelDefinition; pass foreignKey.',
       );
     }
+    final guessed = _guessedKey;
+    if (guessed != null && identical(_guessedFor, parent)) {
+      return guessed;
+    }
     final basename = parent.morphClass.split(r'\').last;
-    return '${Relation._snake(basename)}_${parent.primaryKey}';
+    _guessedFor = parent;
+    return _guessedKey = '${Relation._snake(basename)}_${parent.primaryKey}';
   }
 
   /// The parent's column it points at (`id`).
@@ -272,8 +317,11 @@ class HasMany<R extends Model> extends Relation<R> {
     for (final batch in Relation.chunk(keys.toList(), 500)) {
       final query = related.query(db: db).whereIn(foreignKey, batch);
       constraint?.call(query as ModelQuery<Model>);
-      Relation.keepColumns(query.builder, query.tableName, matchColumns);
-      for (final model in await query.get()) {
+      for (final model in await query.getPerParent(
+        partition: foreignKey,
+        key: '${query.tableName}.${related.primaryKey}',
+        keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
+      )) {
         grouped
             .putIfAbsent(model.attributes[foreignKey], () => <R>[])
             .add(model);
@@ -411,6 +459,10 @@ final class BelongsTo<R extends Model> extends Relation<R> {
 
   final String? _foreignKey;
 
+  /// The key guessed for the name [_guessedFor], kept so it is made once.
+  String? _guessedKey;
+  String? _guessedFor;
+
   /// This model's column pointing at the owner: as given, or guessed from
   /// the relation name (`user_id`).
   String get foreignKey {
@@ -423,7 +475,12 @@ final class BelongsTo<R extends Model> extends Relation<R> {
         '(its name gives the key); pass foreignKey.',
       );
     }
-    return '${Relation._snake(name)}_$ownerKey';
+    final guessed = _guessedKey;
+    if (guessed != null && _guessedFor == name) {
+      return guessed;
+    }
+    _guessedFor = name;
+    return _guessedKey = '${Relation._snake(name)}_$ownerKey';
   }
 
   /// The owner's column it points at (`id`).
@@ -460,8 +517,11 @@ final class BelongsTo<R extends Model> extends Relation<R> {
     for (final batch in Relation.chunk(keys.toList(), 500)) {
       final query = related.query(db: db).whereIn(ownerKey, batch);
       constraint?.call(query as ModelQuery<Model>);
-      Relation.keepColumns(query.builder, query.tableName, matchColumns);
-      for (final model in await query.get()) {
+      for (final model in await query.getPerParent(
+        partition: ownerKey,
+        key: '${query.tableName}.${related.primaryKey}',
+        keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
+      )) {
         byKey[model.attributes[ownerKey]] = model;
       }
     }
@@ -597,10 +657,15 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
         parents.first.modelDefinition,
       );
       constraint?.call(query as ModelQuery<Model>);
-      // As Laravel's shouldSelect: the pivot columns whatever was selected.
-      Relation.qualifySelect(query.builder, related.table);
-      Relation.keepColumns(query.builder, related.table, _pivotSelect);
-      for (final model in await query.get()) {
+      for (final model in await query.getPerParent(
+        partition: 'pivot_$foreignPivotKey',
+        key: '${related.table}.${related.primaryKey}',
+        // As Laravel's shouldSelect: the pivot columns whatever was selected.
+        keep: (b) {
+          Relation.qualifySelect(b, related.table);
+          Relation._keepAliases(b, related.table, _pivotSelect);
+        },
+      )) {
         grouped
             .putIfAbsent(model.pivot?[foreignPivotKey], () => <R>[])
             .add(model);
@@ -649,17 +714,27 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     _ => [ids],
   };
 
-  /// Inserts pivot rows linking [parent] to [ids] (keys or models), with
-  /// the extra [pivot] columns.
-  Future<void> attach(
+  /// Keys in the `IN` list of one detach statement, as the eager loads
+  /// batch theirs ([Relation.chunk]).
+  static const int _detachBatch = 500;
+
+  /// Values bound by one attach statement: within the 999 of SQLite before
+  /// 3.32, far within PostgreSQL's and MySQL's 65,535.
+  static const int _attachBindings = 999;
+
+  /// [body] in a transaction on the related connection: its own, or a
+  /// savepoint of the one already open, so a failure undoes all of it.
+  Future<T> _atomically<T>(DatabaseManager db, Future<T> Function() body) =>
+      db.transaction(body, connection: related.connection);
+
+  List<Map<String, Object?>> _pivotRows(
     Model parent,
-    DatabaseManager db,
-    Object ids,
+    List<Object?> ids,
     Map<String, Object?> pivot,
-  ) async {
+  ) {
     final now = formatNow();
-    final rows = [
-      for (final id in _ids(ids))
+    return [
+      for (final id in ids)
         {
           foreignPivotKey: parent.attributes[parentKey],
           relatedPivotKey: id,
@@ -668,44 +743,125 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
           if (withTimestamps) ...{'created_at': now, 'updated_at': now},
         },
     ];
-    await _pivot(db).insert(rows);
+  }
+
+  /// [rows] in inserts of at most [_attachBindings] values each.
+  List<List<Map<String, Object?>>> _attachBatches(
+    List<Map<String, Object?>> rows,
+  ) => rows.isEmpty
+      ? [rows]
+      : Relation.chunk(
+          rows,
+          (_attachBindings ~/ rows.first.length).clamp(1, rows.length),
+        );
+
+  Future<void> _insert(
+    DatabaseManager db,
+    List<List<Map<String, Object?>>> batches,
+  ) async {
+    for (final batch in batches) {
+      await _pivot(db).insert(batch);
+    }
+  }
+
+  Future<int> _delete(
+    Model parent,
+    DatabaseManager db,
+    List<List<Object?>> batches,
+  ) async {
+    var deleted = 0;
+    for (final batch in batches) {
+      deleted += await _parentPivot(
+        parent,
+        db,
+      ).whereIn(relatedPivotKey, batch).delete();
+    }
+    return deleted;
+  }
+
+  /// Inserts pivot rows linking [parent] to [ids] (keys or models), with
+  /// the extra [pivot] columns. Many rows are inserted in batches the
+  /// database takes, together in one transaction.
+  Future<void> attach(
+    Model parent,
+    DatabaseManager db,
+    Object ids,
+    Map<String, Object?> pivot,
+  ) async {
+    final batches = _attachBatches(_pivotRows(parent, _ids(ids), pivot));
+    if (batches.length == 1) {
+      await _pivot(db).insert(batches.single);
+    } else {
+      await _atomically(db, () => _insert(db, batches));
+    }
   }
 
   /// Deletes the pivot rows linking [parent] to [ids], or to every related
-  /// model when [ids] is null; returns how many were deleted.
-  Future<int> detach(Model parent, DatabaseManager db, Object? ids) {
+  /// model when [ids] is null; returns how many were deleted. Many keys are
+  /// deleted in batches, together in one transaction.
+  Future<int> detach(Model parent, DatabaseManager db, Object? ids) async {
     final query = _parentPivot(parent, db);
-    if (ids != null) {
-      query.whereIn(relatedPivotKey, _ids(ids));
+    if (ids == null) {
+      return query.delete();
     }
-    return query.delete();
+    final keys = _ids(ids);
+    if (keys.length <= _detachBatch) {
+      return query.whereIn(relatedPivotKey, keys).delete();
+    }
+    return _atomically(
+      db,
+      () => _delete(parent, db, Relation.chunk(keys, _detachBatch)),
+    );
   }
 
+  /// Writes [changes] (detaches, then attaches) in one transaction, so a
+  /// failing insert leaves the pivot as it was.
+  Future<void> _apply(
+    Model parent,
+    DatabaseManager db,
+    PivotChanges changes,
+  ) async {
+    if (changes.attach.isEmpty && changes.detach.isEmpty) {
+      return;
+    }
+    await _atomically(db, () async {
+      if (changes.detach.isNotEmpty) {
+        await _delete(parent, db, Relation.chunk(changes.detach, _detachBatch));
+      }
+      if (changes.attach.isNotEmpty) {
+        await _insert(
+          db,
+          _attachBatches(_pivotRows(parent, changes.attach, const {})),
+        );
+      }
+    });
+  }
+
+  Future<List<Object?>> _currentKeys(Model parent, DatabaseManager db) async =>
+      (await _parentPivot(parent, db).pluck(relatedPivotKey)) as List<Object?>;
+
   /// Makes [ids] the only related models of [parent]: attaches the missing
-  /// ones and, when [detaching], detaches the rest. Returns the keys under
-  /// `attached`, `detached` and `updated`.
+  /// ones and, when [detaching], detaches the rest, in one transaction (a
+  /// savepoint of an open one). Returns the keys under `attached` (each
+  /// once, in the order given), `detached` (in the order the pivot returned
+  /// them) and `updated`. Keys compare with `==`: `'1'` is not `1`.
   Future<Map<String, List<Object?>>> sync(
     Model parent,
     DatabaseManager db,
     Object ids, {
     bool detaching = true,
   }) async {
-    final wanted = _ids(ids);
-    final current = (await _parentPivot(
-      parent,
-      db,
-    ).pluck(relatedPivotKey)) as List<Object?>;
-    final toAttach = wanted.where((id) => !current.contains(id)).toList();
-    final toDetach = detaching
-        ? current.where((id) => !wanted.contains(id)).toList()
-        : const <Object?>[];
-    if (toDetach.isNotEmpty) {
-      await detach(parent, db, toDetach);
-    }
-    if (toAttach.isNotEmpty) {
-      await attach(parent, db, toAttach, const {});
-    }
-    return {'attached': toAttach, 'detached': toDetach, 'updated': const []};
+    final changes = pivotSyncChanges(
+      _ids(ids),
+      await _currentKeys(parent, db),
+      detaching: detaching,
+    );
+    await _apply(parent, db, changes);
+    return {
+      'attached': changes.attach,
+      'detached': changes.detach,
+      'updated': const [],
+    };
   }
 
   /// `sync` that leaves the other rows.
@@ -715,26 +871,21 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     Object ids,
   ) => sync(parent, db, ids, detaching: false);
 
-  /// Attaches the [ids] that are not attached, detaches those that are.
+  /// Attaches the [ids] that are not attached, detaches those that are, in
+  /// one transaction (a savepoint of an open one). Returns the keys under
+  /// `attached` (each once, in the order given) and `detached` (in the
+  /// order the pivot returned them).
   Future<Map<String, List<Object?>>> toggle(
     Model parent,
     DatabaseManager db,
     Object ids,
   ) async {
-    final wanted = _ids(ids);
-    final current = (await _parentPivot(
-      parent,
-      db,
-    ).pluck(relatedPivotKey)) as List<Object?>;
-    final toDetach = wanted.where(current.contains).toList();
-    final toAttach = wanted.where((id) => !current.contains(id)).toList();
-    if (toDetach.isNotEmpty) {
-      await detach(parent, db, toDetach);
-    }
-    if (toAttach.isNotEmpty) {
-      await attach(parent, db, toAttach, const {});
-    }
-    return {'attached': toAttach, 'detached': toDetach};
+    final changes = pivotToggleChanges(
+      _ids(ids),
+      await _currentKeys(parent, db),
+    );
+    await _apply(parent, db, changes);
+    return {'attached': changes.attach, 'detached': changes.detach};
   }
 
   /// Updates the pivot row of [id].
@@ -827,11 +978,16 @@ class HasManyThrough<R extends Model> extends Relation<R> {
     for (final batch in Relation.chunk(keys.toList(), 500)) {
       final query = _base(db).whereIn('$throughTable.$firstKey', batch);
       constraint?.call(query as ModelQuery<Model>);
-      Relation.qualifySelect(query.builder, related.table);
-      Relation.keepColumns(query.builder, related.table, [
-        '$throughTable.$firstKey as $throughKeyAlias',
-      ]);
-      for (final model in await query.get()) {
+      for (final model in await query.getPerParent(
+        partition: throughKeyAlias,
+        key: '${related.table}.${related.primaryKey}',
+        keep: (b) {
+          Relation.qualifySelect(b, related.table);
+          Relation._keepAliases(b, related.table, [
+            '$throughTable.$firstKey as $throughKeyAlias',
+          ]);
+        },
+      )) {
         grouped
             .putIfAbsent(model.attributes[throughKeyAlias], () => <R>[])
             .add(model);
@@ -1117,8 +1273,11 @@ final class MorphTo extends Relation<Model> {
       for (final batch in Relation.chunk(ids, 500)) {
         final query = definition.query(db: db).whereIn(key, batch);
         constraint?.call(query);
-        Relation.keepColumns(query.builder, query.tableName, [key]);
-        for (final model in await query.get()) {
+        for (final model in await query.getPerParent(
+          partition: key,
+          key: '${query.tableName}.${definition.primaryKey}',
+          keep: (b) => Relation.keepColumns(b, query.tableName, [key]),
+        )) {
           byKey['${model.attributes[key]}'] = model;
         }
       }

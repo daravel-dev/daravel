@@ -113,6 +113,18 @@ void main() {
     expect(escapeHtml('plain'), 'plain');
   });
 
+  test('escapeHtml keeps text around adjacent and boundary escapes', () {
+    final plain = 'Café 🍵 茶 ' * 100;
+    expect(escapeHtml(''), '');
+    expect(escapeHtml(plain), same(plain));
+    expect(escapeHtml('$plain&'), '$plain&amp;');
+    expect(escapeHtml('<>&$plain'), '&lt;&gt;&amp;$plain');
+    expect(
+      escapeHtml("$plain'\"🍵&amp;$plain"),
+      '$plain&#039;&quot;🍵&amp;amp;$plain',
+    );
+  });
+
   test('every element helper takes id, classes and attributes', () {
     final helpers =
         <String, Element Function(String?, String?, Map<String, Object?>)>{

@@ -14,25 +14,34 @@ REVERB_APP_KEY=my-key            # public: Echo connects with it
 REVERB_APP_SECRET=my-secret      # signs channel authorizations and API requests
 ```
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-channels -->
 ```dart
-Application.configure(basePath: '.')
-    .withBroadcasting(
-      channels: (channels) {
-        channels.channel('App.Models.User.{id}',
-            (user, p) => '${user.authIdentifier}' == p['id']);
-        channels.channel('orders.{orderId}', (user, p) async =>
-            (await Order.find(int.parse(p['orderId']!)))?['user_id'] ==
-            user.authIdentifier);
-        channels.channel('chat.{room}',
-            (user, p) => {'id': user.authIdentifier, 'name': (user as User).name});
-      },
-    )
+// routes/channels.dart
+void channelRoutes(ChannelRegistry channels) {
+  channels.channel(
+    'App.Models.User.{id}',
+    (user, params) => '${user.authIdentifier}' == params['id'],
+  );
+  channels.channel('orders.{orderId}', (user, params) async {
+    final {'orderId': orderId} = params;
+    final order = await Order.find(int.parse(orderId));
+    return order?.userId == user.authIdentifier;
+  });
+  channels.channel(
+    'chat.{room}',
+    (user, _) => user is User ? {'id': user.id, 'name': user.name} : false,
+  );
+}
 ```
+<!-- /include -->
 
-`channels` is Laravel's `routes/channels.php`: a pattern without the
-`private-` or `presence-` prefix, `{placeholders}` that match up to the next
-dot, and a callback that returns `false` to refuse, `true` for a private
-channel, or the user's public details for a presence channel. The routes:
+`channelRoutes`, served by `.withBroadcasting(channels: channelRoutes)` in
+`bootstrap/app.dart`, is Laravel's `routes/channels.php`: a pattern without
+the `private-` or `presence-` prefix, `{placeholders}` that match up to the
+next dot and arrive as strings (`final {'orderId': orderId} = params;` is
+PHP's `['orderId' => $orderId] = $params;`), and a callback that returns
+`false` to refuse, `true` for a private channel, or the user's public
+details for a presence channel. The routes:
 
 | Route | Purpose |
 | :-- | :-- |
@@ -70,27 +79,285 @@ server. Several servers (machines, or processes behind a load balancer)
 share them through the database, as Reverb shares them through Redis; see
 [Several servers](#several-servers).
 
+### Without a build step (htmx, Alpine)
+
+A page that Daravel renders with htmx or Alpine.js has no bundler to
+`import` Echo. It loads the browser builds with script tags instead, from a
+CDN at a pinned version or copied into `public/`. It authorizes channels
+with the session cookie and the CSRF token, and turns an event into an htmx
+request.
+
+`/broadcasting/auth` runs `['auth']` by default, the default guard
+(`AUTH_GUARD`, `token`), which suits bearer tokens. A page logged in with a
+[session](sessions.md) needs the session, the CSRF check and the session
+guard there, as Laravel's `Broadcast::routes()` gives them with its `web`
+middleware:
+
+```dart
+.withBroadcasting(
+  channels: channelRoutes,
+  authMiddleware: ['web', 'auth:web'],
+)
+```
+
+`auth:web` also makes `web` the guard of the request, so the channel
+callbacks and `Auth.id()` see the session's user (plain `auth` does with
+`AUTH_GUARD=web`).
+
+The layout ([Responses](responses.md#layouts-and-components)) puts the
+application key, the CSRF token and the user's id in meta tags, and loads
+the scripts in order: Pusher, Echo, the page's own `echo.js`, then htmx and
+Alpine. The `integrity` hashes are those of the versions named, and change
+with them:
+
+<!-- include: packages/daravel_session/test/echo_no_build_test.dart#echo-layout -->
+```dart
+const String cdn = 'https://cdn.jsdelivr.net/npm';
+
+/// What `echo.js` reads: the public key of the application, the CSRF token
+/// of the session and the user's id. For the layout's `head`.
+Future<List<Object?>> echoMeta(Request request) async => [
+  meta(name: 'reverb-key', content: env('REVERB_APP_KEY')),
+  meta(name: 'csrf-token', content: request.session.token),
+  meta(name: 'user-id', content: '${await Auth.id()}'),
+];
+
+/// The scripts, after the page's content, in this order: Echo needs
+/// `window.Pusher`, `echo.js` needs both, and Alpine starts once
+/// `window.Echo` is there.
+List<Object?> echoScripts() => [
+  script(
+    src: '$cdn/pusher-js@8.6.0/dist/web/pusher.min.js',
+    integrity: 'sha384-yz6oLe92Sren05O3WPhu8DK05E9PEkh7kTQJ819acmwKwcCMwJXGu9Kta5wYhfaJ',
+    crossorigin: 'anonymous',
+  ),
+  script(
+    src: '$cdn/laravel-echo@2.6.3/dist/echo.iife.js',
+    integrity: 'sha384-vcnRnwaK69JM9Rnaqb99zix6y3Do2m7sQtvqCWlS1Ky6CukP9rmdEYMmhLhRHDvt',
+    crossorigin: 'anonymous',
+  ),
+  // public/js/echo.js, served by withStatic('public', prefix: '/assets').
+  script(src: asset('js/echo.js')),
+  script(
+    src: '$cdn/htmx.org@2.0.11/dist/htmx.min.js',
+    integrity: 'sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg',
+    crossorigin: 'anonymous',
+  ),
+  script(
+    src: '$cdn/alpinejs@3.17.6/dist/cdn.min.js',
+    defer: true,
+    integrity: 'sha384-xIMl+lkjsDN8G/RIDBscY4bn6EwDgUiYfxXAt02gtaARqjJCvekwd9j1fMnY6n5x',
+    crossorigin: 'anonymous',
+  ),
+];
+```
+<!-- /include -->
+
+`public/js/echo.js`, served with `withStatic('public', prefix: '/assets')`
+([Static files](responses.md#static-files)), connects to the host that
+served the page:
+
+<!-- echo-no-build-js -->
+```js
+const meta = (name) => document.querySelector(`meta[name="${name}"]`).content;
+const secure = location.protocol === 'https:';
+
+// The browser build of laravel-echo is a module object: the class is its
+// default export.
+window.Echo = new Echo.default({
+  broadcaster: 'reverb',
+  key: meta('reverb-key'),
+  wsHost: location.hostname,
+  wsPort: Number(location.port) || 80,
+  wssPort: Number(location.port) || 443,
+  forceTLS: secure,
+  enabledTransports: ['ws', 'wss'],
+  // The session cookie goes along; the token passes the CSRF check.
+  authEndpoint: '/broadcasting/auth',
+  auth: { headers: { 'X-CSRF-TOKEN': meta('csrf-token') } },
+});
+
+// Echo adds X-Socket-ID to axios, jQuery and Turbo requests, not htmx's:
+// toOthers() needs it on the requests that broadcast.
+document.addEventListener('htmx:configRequest', (event) => {
+  event.detail.headers['X-Socket-ID'] = Echo.socketId();
+});
+
+// A private channel: on an event, htmx fetches the row it names, and the
+// response swaps itself in (hx-swap-oob).
+Echo.private(`inbox.${meta('user-id')}`).listen('MessageReceived', (e) => {
+  htmx.ajax('GET', `/inbox/conversations/${e.conversationId}/row`, {
+    swap: 'none',
+  });
+});
+```
+<!-- /echo-no-build-js -->
+
+`new Echo(...)` throws here: `laravel-echo`'s `echo.iife.js` is a module
+object, so the class is `Echo.default`. Echo finds Pusher as `window.Pusher`.
+It adds `X-Socket-ID` to the requests of axios, jQuery and Turbo but not of
+htmx, so the `htmx:configRequest` listener adds it, and `toOthers()` then
+leaves out the tab that sent the request. A presence channel suits Alpine,
+which keeps the members in its state:
+
+```html
+<ul x-data="{ users: [] }"
+    x-init="Echo.join('lobby')
+      .here((list) => users = list)
+      .joining((user) => users.push(user))
+      .leaving((user) => users = users.filter((u) => u.id !== user.id))">
+  <template x-for="user in users" :key="user.id">
+    <li x-text="user.name"></li>
+  </template>
+</ul>
+```
+
+On the server, the channels authorize the user of the session. The event
+carries only the conversation's id, and the row comes from a route of its
+own: its query checks the user as any page does, and no HTML crosses the
+socket, whose messages Pusher caps at 10 KB. Because of `hx-swap-oob`, htmx
+replaces the element with that id wherever it is on the page, whatever
+`target` the request had:
+
+<!-- include: packages/daravel_session/test/echo_no_build_test.dart#echo-server -->
+```dart
+// routes/channels.dart: the user's own inbox, and a presence channel.
+void channelRoutes(ChannelRegistry channels) {
+  channels.channel(
+    'inbox.{userId}',
+    (user, params) => '${user.authIdentifier}' == params['userId'],
+  );
+  channels.channel(
+    'lobby',
+    (user, _) => user is User ? {'id': user.id, 'name': user.name} : false,
+  );
+}
+
+/// Broadcast when a message arrives: the id only, and the page asks for
+/// the row.
+final class MessageReceived with ShouldBroadcast {
+  MessageReceived(this.conversation);
+  final Conversation conversation;
+
+  @override
+  List<String> broadcastOn() => [
+    Channels.private('inbox.${conversation.userId}'),
+  ];
+
+  @override
+  Map<String, Object?> broadcastWith() => {'conversationId': conversation.id};
+}
+
+/// One row of the inbox. With [oob], htmx swaps it in wherever the row
+/// with its id is, whatever the request's target.
+Element conversationRow(Conversation conversation, {bool oob = false}) => tr(
+  id: 'conv-${conversation.id}',
+  attributes: {'hx-swap-oob': oob ? 'true' : null},
+  [
+    td([conversation.title]),
+    td(classes: 'last', [conversation.lastMessage ?? '']),
+  ],
+);
+
+/// The user's conversation [id], or a 404 for anyone else's.
+Future<Conversation> ownConversation(Request request) async =>
+    await Conversation.query()
+        .where('user_id', await Auth.id())
+        .where('id', request.param<int>('id'))
+        .first() ??
+    (throw const HttpException(404, 'Not Found'));
+
+void webRoutes(Router router) {
+  router.group((router) {
+    router.get('/inbox', (request) async {
+      final conversations = await Conversation.query()
+          .where('user_id', await Auth.id())
+          .orderBy('id')
+          .get();
+      return document(
+        title: 'Inbox',
+        head: await echoMeta(request),
+        // htmx sends the token with its own requests too.
+        bodyAttributes: {
+          'hx-headers': jsonEncode({'X-CSRF-TOKEN': request.session.token}),
+        },
+        [
+          table([
+            tbody(id: 'inbox', [
+              for (final conversation in conversations)
+                conversationRow(conversation),
+            ]),
+          ]),
+          // The presence list of the guide, the Alpine HTML above.
+          raw(presenceList),
+          ...echoScripts(),
+        ],
+      );
+    });
+
+    // What the event makes htmx fetch: the row, swapped in out of band.
+    router.get(
+      '/inbox/conversations/{id}/row',
+      (request) async =>
+          conversationRow(await ownConversation(request), oob: true),
+    );
+
+    // A new message: stored, then broadcast to the inbox of its user.
+    router.post('/inbox/conversations/{id}/messages', (request) async {
+      final conversation = await ownConversation(request);
+      await conversation.update({
+        'last_message': await request.input<String>('body'),
+      });
+      await Broadcast.event(MessageReceived(conversation).toOthers());
+      return Response.noContent();
+    });
+  }, middleware: ['auth:web']);
+}
+```
+<!-- /include -->
+
+`packages/daravel_session/test/echo_no_build_test.dart` serves this page,
+with the `echo.js` above as it is written here. It was also run in headless
+Chromium with the versions named. The private channel was authorized
+through the session and the CSRF token, and another user's was refused. An
+event swapped the row in. A message sent through htmx did not come back to
+the tab that sent it (`toOthers()`). The presence list followed a second
+user who joined and left.
+
 ## Broadcasting events
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-event -->
 ```dart
 final class OrderShipped with ShouldBroadcast {
   OrderShipped(this.order);
   final Order order;
 
   @override
-  List<String> broadcastOn() => ['private-orders.${order.id}'];
+  List<String> broadcastOn() => [Channels.private('orders.${order.id}')];
 
   @override
   Map<String, Object?> broadcastWith() => {'id': order.id, 'status': 'shipped'};
 }
+```
+<!-- /include -->
 
-await Event.dispatch(OrderShipped(order));            // listeners, then broadcast
-await Broadcast.event(OrderShipped(order).toOthers()); // Laravel's broadcast()->toOthers()
+Dispatch it as an event, or broadcast without one:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-dispatch -->
+```dart
+// The listeners, then the broadcast:
+await Event.dispatch(OrderShipped(order));
+// Laravel's broadcast($event)->toOthers():
+await Broadcast.event(OrderShipped(order).toOthers());
+// An event without a class:
 await Broadcast.send('price.updated', ['prices'], {'sku': 'A1', 'price': 12});
 ```
+<!-- /include -->
 
 - Channel names carry Pusher's prefixes, as Laravel's `PrivateChannel` and
-  `PresenceChannel` write them: `private-orders.7`, `presence-chat.1`.
+  `PresenceChannel` write them: `Channels.private('orders.7')` is
+  `private-orders.7`, `Channels.presence('chat.1')` is `presence-chat.1`,
+  and `Channels.encrypted` writes `private-encrypted-`.
 - The event name is `App\Events\<Class>` unless `broadcastAs` says
   otherwise, which is what Echo's `.listen('OrderShipped')` expects; a
   custom name is listened for with a leading dot (`.listen('.shipped')`).
@@ -149,7 +416,11 @@ does: a client that subscribes later gets it right after
 `subscription_succeeded`, or `pusher:cache_miss` when there is none.
 
 ```dart
-await Broadcast.send('price.updated', ['cache-prices'], {'sku': 'A1', 'price': 13});
+await Broadcast.send(
+  'price.updated',
+  ['cache-prices'],
+  {'sku': 'A1', 'price': 13},
+);
 ```
 
 ```js
@@ -165,7 +436,11 @@ libsodium's `secretbox` before they leave the application, so the
 WebSocket server only relays ciphertext. Clients cannot whisper on them.
 
 ```dart
-await Broadcast.send('secret', ['private-encrypted-orders.7'], {'code': '4821'});
+await Broadcast.send(
+  'secret',
+  ['private-encrypted-orders.7'],
+  {'code': '4821'},
+);
 ```
 
 ```js
@@ -220,6 +495,9 @@ client stays on the server its WebSocket reached.
 | `REVERB_MAX_BUFFERED_BYTES` | `1048576` | How much may wait to be sent to one client; past it the client is closed with `4100` (over capacity) and reconnects after a backoff |
 | `REVERB_APP_MAX_CHANNELS_PER_CONNECTION` | `100` | Channels one connection may be subscribed to at once (`0`: no limit); past it `pusher:error` `4300`, the connection stays open |
 | `REVERB_APP_CLIENT_EVENTS_PER_SECOND` | `10` | Client events one connection may send per second, as Pusher Channels (`0`: no limit); past it the event is dropped with `pusher:error` `4301` |
+| `REVERB_APP_MAX_PRESENCE_MEMBERS` | none | Users one presence channel may hold (Reverb has no limit; `100`, as Pusher Channels documents, is advised for a public application); a new user past it gets `pusher:error` `4300` "Presence channel is full", the connection stays open, and another connection of a member still joins. The count holds across servers and isolates: the Redis state counts and joins in one script, the database state under a lock on the channel (advisory on PostgreSQL, row locks on MySQL and MariaDB, the write lock on SQLite) |
+| `REVERB_APP_MAX_PRESENCE_USER_ID_LENGTH` | none | The longest `user_id` of a presence member, in characters (`128` as Pusher Channels is advised); a longer one gets `pusher:error` `4300` |
+| `REVERB_APP_MAX_PRESENCE_USER_INFO_BYTES` | none | The largest `user_info` of a presence member, in bytes of JSON (`1024` as Pusher Channels is advised; each member's info goes to every member); a larger one gets `pusher:error` `4300` |
 | `REVERB_APP_VALIDATE_CHANNEL_NAMES` | `true` | Channel names follow Pusher's rule: at most 164 characters of `A-Z a-z 0-9 _ - = @ , . ;`; others get `pusher:error` `4300` |
 | `REVERB_APP_MAX_CONNECTIONS` | none | Connections the application may have open on this server, every worker isolate counted (Reverb's `max_connections`); past it `pusher:error` `4004` "Application is over connection quota" and the connection is closed before `connection_established` |
 | `REVERB_APP_RATE_LIMITING_ENABLED` | `false` | Rate limits each connection's messages, as Reverb's `rate_limiting`: every message counts, `pusher:ping` included; past the limit `pusher:error` `4301` |
@@ -231,6 +509,9 @@ client stays on the server its WebSocket reached.
 
 Client events (`client-*`, Echo's `whisper`) are forwarded only on private
 and presence channels the sender has joined, as Pusher Channels requires.
+One whose `data` nests more than 32 levels deep, or holds a number JSON
+cannot write (`1e999`), is refused with `pusher:error` `4200`; the
+connection stays open.
 
 When a worker isolate crashes, the presence members whose every connection
 it held are announced to the remaining subscribers with
@@ -295,6 +576,29 @@ seconds in the isolate that read it (`REVERB_APPS_CACHE_TTL`). The config
 check refuses duplicate ids or keys and origins that are not host names,
 and warns of secrets under 32 bytes.
 
+Each entry or row is read with the rules Reverb's settings imply. Numbers
+are whole numbers (`60`, or `60.0` as PHP writes a float), or their text
+(`"60"`); `max_message_size` and `activity_timeout` are at least 1;
+`max_connections` of 0 or less is no quota. `rate_limiting.enabled` is
+`true` or `false`, or what the environment's booleans accept (`1`, `0`,
+`"true"`, `"yes"`, `"on"`, `"false"`, `"no"`, `"off"`); when it is on,
+`max_attempts` and `decay_seconds` are at least 1. `encryption_master_key`
+is base64; the config check warns of one in `REVERB_APPS` that is not 32
+bytes (`openssl rand -base64 32`). Reading an entry of `REVERB_APPS` that
+breaks a rule stops the boot with a `ConfigException` naming it.
+
+A `reverb_apps` row that breaks a rule, or whose `allowed_origins` or
+`rate_limiting` is not JSON, is refused when it is read and kept refused
+for `REVERB_APPS_CACHE_TTL`, as a row is kept. The refusal is logged at
+`warning` each time the row is read: once per `REVERB_APPS_CACHE_TTL` in
+each isolate while its clients keep coming, and once more for each lookup
+already reading it. Its clients get `pusher:error` `4100` and are closed
+with `4100`, so they reconnect after a backoff and come back once the row
+is corrected; the HTTP API answers `403`. A fault of the database itself
+(its connection missing or down) is no refusal: the client is closed with
+`1011` and the call answered `500`, and the next one reads the table
+again.
+
 ## A separate WebSocket server
 
 `withBroadcasting()` serves Echo on the HTTP port, which is enough for most
@@ -313,16 +617,21 @@ server (`/app/{key}`, `/apps/{id}/*`, under `REVERB_SERVER_PATH` when set),
 `/up`, `/up/ready` and `/metrics`: no application route, provider route or
 static file. `/broadcasting/auth` stays with the HTTP application
 (`REVERB_SERVER_AUTH=app`, Echo's `authEndpoint`) unless
-`REVERB_SERVER_AUTH=local`. `--debug` logs every frame, with the `auth`
-signature and `channel_data` masked. The application's `SERVER_EMBED_*`
-and `APP_PROCESSES` are for `serve`, not this server.
+`REVERB_SERVER_AUTH=local`. `--debug` logs every frame within the rate
+limit and the size limit, with the `auth` signature, `channel_data`, the
+members of presence channels, the `user_data` of a sign-in and secrets
+masked, also inside `data` sent as JSON text; it looks 32 levels deep and
+shows `[deeper than 32 levels]` for anything deeper, never its value, and
+text that is not JSON as its length. The application's `SERVER_EMBED_*` and `APP_PROCESSES` are for
+`serve`, not this server.
 
 `reverb:restart` writes a time to the queue's signal store
-(`QUEUE_SIGNAL_STORE`, as `queue:restart`); each isolate of `reverb:start`
-reads it every second, waits a random moment within `REVERB_DRAIN_SPREAD`,
-closes its connections over that spread and is spawned again at once
-(not counted as a crash). Clients reconnect with their own backoff. A
-server of one isolate ends instead, for its process manager to start it
+(`QUEUE_SIGNAL_STORE`, as `queue:restart`); the main isolate of `reverb:start`
+reads it every second, waits a random moment within `REVERB_DRAIN_SPREAD`
+and restarts the workers one at a time: each closes its connections over
+that spread, and the next one follows once the previous one is ready (not
+counted as a crash). Clients reconnect with their own backoff. A server
+started with `--isolates=1` ends instead, for its process manager to start it
 again, as Laravel's does. The signal reaches only the servers that read
 the same store: the default `file` store (with the database queue) covers
 one machine, so Reverb servers on several machines need a store they all
@@ -344,7 +653,7 @@ the server's `/metrics` (`METRICS_ENABLED=true`; `--url`, `--token`,
 
 ```dart
 // bootstrap/policies.dart
-gate.define('viewReverb', (user, _) => (user as User?)?.isAdmin ?? false);
+gate.define('viewReverb', (user, _) => user is User && user.isAdmin);
 ```
 
 Its tabs: **Overview** (connections per application and per isolate,
@@ -371,6 +680,11 @@ decision (by default the `web` group when the application has sessions);
 `withReverb(dashboard: '')` serves none. The page carries its own
 Content-Security-Policy with a fresh nonce, loads nothing from another
 origin, and writes every value as text. Pulse's *Reverb* card links to it.
+An htmx request for the page (`HX-Request: true`, which an `hx-boost`ed
+link sends) gets `204` with `HX-Redirect` to the same URL, so htmx loads it
+as a whole page: swapped into another page, it would lose its style, which
+is in its head (htmx 1.x and 2.x keep only the body), and under that page's
+policy its script would not run.
 
 ## Describing channels
 
@@ -378,10 +692,15 @@ origin, and writes every value as text. Pulse's *Reverb* card links to it.
 `encrypted`) and the `events` it carries, each with an optional JSON Schema
 of its data. They change nothing at run time; tools read them:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-describe -->
 ```dart
 channels.channel(
   'orders.{orderId}',
-  (user, p) => user.authIdentifier == p['orderId'],
+  (user, params) async {
+    final {'orderId': orderId} = params;
+    final order = await Order.find(int.parse(orderId));
+    return order?.userId == user.authIdentifier;
+  },
   type: 'private',
   events: [
     BroadcastEventSchema(
@@ -391,6 +710,7 @@ channels.channel(
   ],
 );
 ```
+<!-- /include -->
 
 `dartisan route:list --channels` lists them (`--json` for the same as
 `ChannelRegistry.describe()`), and `Application.broadcastChannels` gives
@@ -403,6 +723,7 @@ transaction rules kept: a broadcast made in a transaction that rolls back
 is not recorded, as it would not be sent. Laravel tests the same with
 `Event::fake()`.
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-fake -->
 ```dart
 final broadcasts = Broadcast.fake();
 await client.post('/orders/7/ship');
@@ -414,6 +735,7 @@ broadcasts
   ..assertNothingBroadcastedTo('private-admin');
 Broadcast.restore();
 ```
+<!-- /include -->
 
 `assertNotBroadcasted<E>()` and `assertNothingBroadcasted()` check the
 opposite; `broadcasts.broadcasts` holds every `BroadcastRecord` (event,

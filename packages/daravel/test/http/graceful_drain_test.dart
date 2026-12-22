@@ -9,6 +9,8 @@ import 'package:daravel/daravel.dart' hide HttpException;
 import 'package:daravel/src/http/graceful_server_socket.dart';
 import 'package:test/test.dart';
 
+import 'support/websocket_counts.dart';
+
 /// Opens a connection, waits for [send], then sends one request and
 /// returns the whole response, or `closed` / the error.
 Future<String> requestWhen(
@@ -105,6 +107,10 @@ Application drainApp() =>
           apiPrefix: '',
           api: (router) => router
             ..get('/ping', (_) => 'pong')
+            ..get('/slow', (_) async {
+              await Future<void>.delayed(const Duration(milliseconds: 800));
+              return 'slow';
+            })
             ..ws('/ws', (socket, _) => socket.add('hello'))
             // Its headers go out at once, its body over half a second.
             ..get(
@@ -121,6 +127,9 @@ Application drainApp() =>
         .create();
 
 void main() {
+  // First, so it runs last: after every tear-down of the tests.
+  tearDown(expectWebSocketCountsReleased);
+
   group('dart:io: what the drain relies on (each OS in CI)', () {
     test('HttpServer.close closes a connection accepted before it whose '
         'request had not arrived (why the engine needs the wrapper)', () async {
@@ -231,6 +240,9 @@ void main() {
   group('ServerEngine.stop', () {
     Future<(Application, ServerEngine)> serving({
       Duration drainGrace = const Duration(milliseconds: 250),
+      Duration drainDelay = Duration.zero,
+      Duration shutdownTimeout = const Duration(seconds: 5),
+      Logger? logger,
     }) async {
       final app = drainApp();
       await app.boot();
@@ -241,15 +253,104 @@ void main() {
           host: '127.0.0.1',
           port: 0,
           handleSignals: false,
-          shutdownTimeout: const Duration(seconds: 5),
+          shutdownTimeout: shutdownTimeout,
           drainGrace: drainGrace,
+          drainDelay: drainDelay,
         ),
         kernel: app.kernel,
-        logger: Logger(minimumLevel: LogLevel.critical),
+        logger: logger ?? Logger(minimumLevel: LogLevel.critical),
       );
       await engine.start();
       return (app, engine);
     }
+
+    test('with a drain delay, a connection made after the stop began is '
+        'answered, readiness failing, until the port closes', () async {
+      final (_, engine) = await serving(
+        drainDelay: const Duration(milliseconds: 800),
+      );
+      final port = engine.port!;
+      final watch = Stopwatch()..start();
+      final stopping = engine.stop();
+      // Made after the stop: a proxy that has not seen the 503 yet.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      final late = await requestWhen(port, Future.value(), path: '/ping');
+      expect(late, contains('200 OK'));
+      expect(late.toLowerCase(), contains('connection: close'));
+      final ready = await requestWhen(port, Future.value(), path: '/up/ready');
+      expect(ready, contains('503'));
+      await stopping;
+      expect(
+        watch.elapsed,
+        greaterThanOrEqualTo(const Duration(milliseconds: 800)),
+      );
+      await expectLater(
+        Socket.connect(InternetAddress.loopbackIPv4, port),
+        throwsA(isA<SocketException>()),
+      );
+    });
+
+    test('a drain delay takes at most half the shutdown timeout, with a '
+        'warning at the start: the rest is for the requests', () async {
+      final log = MemoryHandler();
+      final (_, engine) = await serving(
+        drainDelay: const Duration(seconds: 30),
+        drainGrace: Duration.zero,
+        shutdownTimeout: const Duration(seconds: 2),
+        logger: Logger(handlers: [log]),
+      );
+      expect(log.hasLogged(LogLevel.warning, 'SHUTDOWN_DRAIN_DELAY'), isTrue);
+      final port = engine.port!;
+      final watch = Stopwatch()..start();
+      // Timed when the stop ends: the refused connect below takes about two
+      // seconds on Windows, which retries a refused SYN.
+      Duration? stoppedAfter;
+      final stopping = engine.stop().then((_) => stoppedAfter = watch.elapsed);
+      // Accepted near the end of the delay: it still has its time.
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      final late = requestWhen(port, Future.value(), path: '/slow');
+      // Past half the timeout the port is closed.
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      await expectLater(
+        Socket.connect(InternetAddress.loopbackIPv4, port),
+        throwsA(isA<SocketException>()),
+      );
+      expect(await late, contains('200 OK'));
+      await stopping;
+      expect(stoppedAfter, lessThan(const Duration(seconds: 3)));
+    });
+
+    test('SHUTDOWN_DRAIN_DELAY sets the delay; none by default', () {
+      expect(ServeOptions.fromEnv(Env.fromMap({})).drainDelay, Duration.zero);
+      expect(
+        ServeOptions.fromEnv(Env.fromMap({'SHUTDOWN_DRAIN_DELAY': '1500ms'}))
+            .drainDelay,
+        const Duration(milliseconds: 1500),
+      );
+    });
+
+    test('a drain delay longer than the shutdown timeout ends within it, and '
+        'a forced stop ends it at once', () async {
+      final (_, engine) = await serving(
+        drainDelay: const Duration(seconds: 30),
+        // The grace after it, too, stays within the timeout.
+        drainGrace: const Duration(seconds: 2),
+        shutdownTimeout: const Duration(seconds: 1),
+      );
+      final watch = Stopwatch()..start();
+      await engine.stop();
+      expect(watch.elapsed, lessThan(const Duration(milliseconds: 1800)));
+      final (_, other) = await serving(
+        drainDelay: const Duration(seconds: 30),
+        shutdownTimeout: const Duration(seconds: 30),
+      );
+      watch.reset();
+      final stopping = other.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await other.stop(force: true);
+      await stopping;
+      expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+    });
 
     test('connections accepted before the drain are answered, with '
         'Connection: close, and stop ends within its timeout', () async {

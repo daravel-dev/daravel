@@ -1,4 +1,6 @@
 import '../foundation/exceptions.dart';
+import 'request.dart';
+import 'response.dart';
 
 /// An exception that maps directly to an HTTP response (ADR-009).
 class HttpException extends DaravelException {
@@ -21,6 +23,12 @@ class HttpException extends DaravelException {
   /// (`JSON_PRETTY_PRINT`). `AuthenticationException` overrides it: Laravel
   /// answers that one with a plain `response()->json`.
   bool get prettyJson => true;
+
+  /// The response for [request] when this exception makes its own (as a
+  /// Laravel exception with a `render` method does), or `null` for the
+  /// default JSON body. The default renderer asks it after the renderers
+  /// registered with `ExceptionHandler.render`.
+  Response? render(Request request) => null;
 }
 
 /// A 400 Bad Request.
@@ -71,6 +79,25 @@ final class PayloadTooLargeHttpException extends HttpException {
   const PayloadTooLargeHttpException([
     String message = 'The POST data is too large.',
   ]) : super(413, message);
+}
+
+/// The client closed its connection, or the connection failed, before the
+/// body of its request had arrived. A body that arrived but cannot be
+/// parsed is not this: that is a [BadRequestHttpException].
+///
+/// No response reaches that client, so the status (499, "client closed
+/// request", as nginx logs it) is for the access log and the metrics only.
+/// It is not a server error: the exception handler logs it at info level,
+/// and a reporter that skips an [HttpException] below 500 skips it too.
+final class ClientDisconnectedException extends HttpException {
+  /// A 499 with [message]; [cause] is what the connection reported.
+  const ClientDisconnectedException([
+    String message = 'Client Closed Request',
+    this.cause,
+  ]) : super(499, message);
+
+  /// What the connection reported (an `IOException` of `dart:io`), if known.
+  final Object? cause;
 }
 
 /// A 503: the application cannot serve the request now.

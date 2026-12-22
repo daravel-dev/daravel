@@ -7,6 +7,11 @@ import 'package:daravel_excel/daravel_excel.dart';
 import 'package:daravel_excel/src/zip.dart';
 import 'package:test/test.dart';
 
+/// The old generation the child may use, in MiB. Reading these workbooks
+/// a row at a time fits in 4; one that holds every XML event of the sheet
+/// (300 000 references) needs more than 64 and runs out.
+const int childHeapMiB = 32;
+
 /// A cell reference past `XFD` (`ZZZZZ1`, `ZZZZZZ1`) made the reader fill
 /// the row with an empty cell per column before it: 786 bytes became
 /// twelve million cells and 225 MiB, `ZZZZZZ1` did not finish. Each
@@ -29,7 +34,7 @@ void main() {
     if (compiled.exitCode != 0) {
       throw StateError('${compiled.stdout}${compiled.stderr}');
     }
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => _deleteTempDirectory(dir));
   });
 
   /// The bytes of a one-sheet workbook whose sheet XML is [sheetData].
@@ -60,45 +65,52 @@ void main() {
     return Uint8List.fromList([for (final chunk in writer.take()) ...chunk]);
   }
 
-  /// Reads [bytes] in a child process: its first output line, and its peak
-  /// RSS; `hung` when it is still running after [limit].
-  Future<(String, int)> read(
+  /// Reads [bytes] in a child process whose heap is capped at
+  /// [childHeapMiB]: its output line (`ok ROWS LONGEST` or `error TYPE`,
+  /// `error OutOfMemoryError` when reading needed more), `hung` when it is
+  /// still running after [limit], `died EXIT` when it printed nothing.
+  ///
+  /// The cap bounds the child itself. Its `ProcessInfo.maxRss` did not:
+  /// on Linux the peak survives `fork` and `execve`, so it reported the
+  /// test runner's size at the spawn, above 400 MiB under `-j 4` (#919).
+  Future<String> read(
     Uint8List bytes, {
     Duration limit = const Duration(seconds: 30),
   }) async {
     final dir = Directory.systemTemp.createTempSync('daravel_excel_bomb');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => _deleteTempDirectory(dir));
     final file = File('${dir.path}/book.xlsx')..writeAsBytesSync(bytes);
-    final process = await Process.start(child, [file.path]);
+    final process = await Process.start(
+      child,
+      [file.path],
+      environment: {'DART_VM_OPTIONS': '--old_gen_heap_size=$childHeapMiB'},
+    );
     final output = process.stdout.transform(utf8.decoder).join();
     unawaited(process.stderr.drain<void>());
+    final int exitCode;
     try {
-      await process.exitCode.timeout(limit);
+      exitCode = await process.exitCode.timeout(limit);
     } on TimeoutException {
       process.kill(ProcessSignal.sigkill);
-      return ('hung', 0);
+      return 'hung';
     }
     final lines = const LineSplitter().convert(await output);
-    final rss = int.parse(lines.last.split(' ').last);
-    return (lines.first, rss);
+    return lines.isEmpty ? 'died $exitCode' : lines.first;
   }
-
-  const mib = 1024 * 1024;
 
   for (final ref in ['ZZZZZ1', 'ZZZZZZ1', 'XFE1', 'AAAAAAAAAAAAAAAAAAAAAAA1']) {
     test('a cell at $ref is refused, quickly and in bounded memory', () async {
       final bytes = await workbook('<row r="1"><c r="$ref"><v>1</v></c></row>');
-      final (line, rss) = await read(bytes);
-      expect(line, 'error FormatException');
-      expect(rss, lessThan(400 * mib));
+      expect(await read(bytes), 'error FormatException');
     }, timeout: const Timeout(Duration(minutes: 2)));
   }
 
   test('a row of cells without references past XFD is refused', () async {
     final cells = '<c><v>1</v></c>' * (maxColumns + 1);
-    final (line, rss) = await read(await workbook('<row r="1">$cells</row>'));
-    expect(line, 'error FormatException');
-    expect(rss, lessThan(400 * mib));
+    expect(
+      await read(await workbook('<row r="1">$cells</row>')),
+      'error FormatException',
+    );
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a full row of 16 384 columns and a lone XFD1 still read', () async {
@@ -107,17 +119,14 @@ void main() {
       full.write('<c r="${columnLetter(i)}1"><v>$i</v></c>');
     }
     full.write('</row><row r="2"><c r="XFD2"><v>7</v></c></row>');
-    final (line, _) = await read(await workbook(full.toString()));
-    expect(line, 'ok 2 $maxColumns');
+    expect(await read(await workbook(full.toString())), 'ok 2 $maxColumns');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   // RSEQ 59 #1: each `r="A1"` set the column back to 0 and the cell was
   // appended anyway: 300 000 of them made a row of 300 000 cells.
   test('a reference given 300 000 times sets one cell', () async {
     final cells = '<c r="A1"><v>1</v></c>' * 300000;
-    final (line, rss) = await read(await workbook('<row r="1">$cells</row>'));
-    expect(line, 'ok 1 1');
-    expect(rss, lessThan(400 * mib));
+    expect(await read(await workbook('<row r="1">$cells</row>')), 'ok 1 1');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   Future<List<Object?>> firstRow(String sheetData) async {
@@ -187,4 +196,37 @@ void messageLengthTests() {
       }
     }
   });
+}
+
+/// Deletes [directory], for a teardown. Windows refuses to delete a file
+/// another handle still has open (errno 32, or 5), for a moment after the
+/// binary or the child process that used it has exited (#742), and a file
+/// pending delete keeps its directory non-empty (errno 145): there the
+/// delete is tried again after 50 ms, and after twice as long each time up
+/// to 3.2 s. A directory still held after that stays and one line names
+/// it; the test does not fail for it. A copy of `deleteTempDirectory` in
+/// `packages/daravel/test/support/temp_directory.dart`, which has the
+/// tests: packages do not share test code.
+Future<void> _deleteTempDirectory(Directory directory) async {
+  for (var pause = 50; ; pause *= 2) {
+    try {
+      if (directory.existsSync()) {
+        directory.deleteSync(recursive: true);
+      }
+      return;
+    } on FileSystemException catch (error) {
+      final code = error.osError?.errorCode;
+      if (!Platform.isWindows || (code != 5 && code != 32 && code != 145)) {
+        rethrow;
+      }
+      if (pause > 3200) {
+        print(
+          'Left the temporary directory ${directory.path}: '
+          'Windows still holds a file of it ($error).',
+        );
+        return;
+      }
+    }
+    await Future<void>.delayed(Duration(milliseconds: pause));
+  }
 }

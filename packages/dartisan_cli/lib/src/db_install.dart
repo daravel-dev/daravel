@@ -5,6 +5,7 @@ import 'package:daravel/daravel.dart' show daravelVersion;
 import 'package:path/path.dart' as p;
 
 import 'generator.dart';
+import 'pub_commands.dart' show addPathDependency, daravelPath;
 
 /// A database driver package `db:install` can add.
 final class DriverPackage {
@@ -71,12 +72,13 @@ const DriverPackage _postgres = DriverPackage(
     'DB_USERNAME=app',
     'DB_PASSWORD=',
     'DB_SSLMODE=disable',
-    'DB_POOL_SIZE=10',
-    // A worker waiting on PostgreSQL does not lag, so HTTP_MAX_QUEUE_DELAY
-    // alone never sheds; the in-flight limit is the one that keeps
-    // latency bounded under overload (bench scenario 12).
-    'Load shedding: about 4 x DB_POOL_SIZE requests at once per worker',
-    'HTTP_MAX_IN_FLIGHT=40',
+    // Not a number: copied, DB_POOL_SIZE=10 turned off the pool sizing of
+    // APP_ISOLATES=auto, also an unset one (and HTTP_MAX_QUEUE_DELAY, on in
+    // production by default since 1.29.0, sheds load without an in-flight
+    // limit). A comment within the comment, so uncommenting the block
+    // leaves it one.
+    '# DB_POOL_SIZE unset: sized for the isolates when APP_ISOLATES is auto '
+        'or unset, 10 connections for each with a number',
   ],
 );
 
@@ -259,14 +261,19 @@ final class DbInstallCommand extends Command<int> {
 
     final pubspec = File(p.join(root, 'pubspec.yaml'));
     final pubspecText = pubspec.readAsStringSync();
-    final withDependency = addDependency(
-      pubspecText,
-      driver.package,
-      '^$daravelVersion',
-    );
+    // A project on a local checkout takes the driver from it too, as
+    // pub:add does for the other packages (#483).
+    final local = daravelPath(pubspecText);
+    final withDependency = local != null
+        ? addPathDependency(pubspecText, driver.package, local)
+        : addDependency(pubspecText, driver.package, '^$daravelVersion');
     if (withDependency != pubspecText) {
       pubspec.writeAsStringSync(withDependency);
-      changed.add('pubspec.yaml (${driver.package}: ^$daravelVersion)');
+      changed.add(
+        local != null
+            ? 'pubspec.yaml (${driver.package} from the local checkout)'
+            : 'pubspec.yaml (${driver.package}: ^$daravelVersion)',
+      );
     }
 
     // The bootstrap/database.dart registry, which model:sync reads too,

@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:5a8e55214e58 -->
+<!-- source: README.md -->
+<!-- sha256:ff4b2fd3965d -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_livekit
@@ -43,6 +44,7 @@ router.post('/livekit/webhook', (request) async {
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/livekit.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:16e4ba665e07 -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC; LiveKit adalah merek dagang LiveKit, Inc. Daravel

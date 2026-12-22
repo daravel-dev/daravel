@@ -1,0 +1,4 @@
+# Test tags (`dart test --tags security`).
+tags:
+  # Origin checks, session binding, limits, sanitized errors.
+  security:

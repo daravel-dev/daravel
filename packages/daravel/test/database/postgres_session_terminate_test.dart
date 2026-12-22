@@ -146,7 +146,7 @@ void main() {
       final pid = (await pgsql.select('SELECT pg_backend_pid() AS pid'))
           .single['pid'];
       expect(db.openSessions(), {
-        'pgsql': ['$pid'],
+        'pgsql': [startsWith('$pid:')],
       });
     },
   );

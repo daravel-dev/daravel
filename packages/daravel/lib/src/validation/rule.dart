@@ -3,6 +3,44 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 
 import '../foundation/container.dart';
+import '../foundation/locale.dart';
+import 'input_path.dart';
+
+/// The `validation.attributes` translation lines one validation run asked
+/// for: the application's lines are resolved once, and each key is looked
+/// up once in the run's locale, however many rules fail on its attribute.
+/// Outside an application, or in one without a translator, there are none.
+final class _AttributeLines {
+  _AttributeLines(this._locale)
+    : _lines = Container.currentOrNull?.tryMake<TranslationLines>();
+
+  final String _locale;
+  final TranslationLines? _lines;
+  final Map<String, String?> _found = {};
+
+  /// The line `validation.attributes.<key>` as it is written, in the
+  /// locale, else in the translator's fallback locale; null without one.
+  String? operator [](String key) {
+    final lines = _lines;
+    if (lines == null) {
+      return null;
+    }
+    final found = _found[key];
+    if (found != null || _found.containsKey(key)) {
+      return found;
+    }
+    return _found[key] = lines.line(
+      'validation.attributes.$key',
+      locale: _locale,
+    );
+  }
+}
+
+/// [name] when it names something. Laravel takes a custom attribute or a
+/// line only when PHP reads it as true (`getDisplayableAttribute`), so the
+/// empty string and `'0'` are no name.
+String? _displayable(String? name) =>
+    name == null || name.isEmpty || name == '0' ? null : name;
 
 /// Everything a [Rule] needs to evaluate one attribute (BLUEPRINT_V2 §7.4.1).
 final class ValidationContext {
@@ -21,7 +59,42 @@ final class ValidationContext {
     this.booleans = const <String>{},
     this.attributeNames = const <String, String>{},
     this.memo,
-  });
+  }) : _path = null,
+       _rulePattern = null;
+
+  /// The context of the attribute at [path], matched by the rule key
+  /// [rulePattern]: as the unnamed constructor, with [attribute] and
+  /// [pattern] rendered from the two, which the context keeps and reads
+  /// instead of them.
+  @internal
+  ValidationContext.at({
+    required InputPath path,
+    required PathPattern rulePattern,
+    required this.value,
+    required this.present,
+    required this.data,
+    this.container,
+    this.locale = 'en',
+    this.numeric = false,
+    this.booleans = const <String>{},
+    this.attributeNames = const <String, String>{},
+    this.memo,
+  }) : attribute = path.dotted,
+       pattern = rulePattern.written,
+       _path = path,
+       _rulePattern = rulePattern;
+
+  final InputPath? _path;
+  final PathPattern? _rulePattern;
+
+  /// Where [attribute] is in the input. A context built from the dotted
+  /// [attribute] alone reads it back from that.
+  @internal
+  InputPath get inputPath => _path ?? InputPath.legacyReparse(attribute);
+
+  /// The rule key [pattern], parsed.
+  @internal
+  PathPattern get rulePattern => _rulePattern ?? PathPattern.parse(pattern);
 
   /// The attributes with a `boolean` rule (Laravel's
   /// `shouldConvertToBoolean`).
@@ -31,13 +104,89 @@ final class ValidationContext {
   final Map<String, String> attributeNames;
 
   /// [attribute] as a message shows it, with its `*` replaced as [resolve]
-  /// does (a custom name given for the resolved path wins, then one for the
-  /// path as written).
+  /// does: the custom name given for the resolved path or, without an entry
+  /// for it, for the path as written; then the application's translation
+  /// line `validation.attributes.<path>` for the same two paths, in
+  /// [locale] and the translator's fallback locale; else the resolved path
+  /// with `_` as spaces. A name that is empty or `'0'` is none.
+  ///
+  /// The entries of the path as written do not name a resolved path in
+  /// which a key holds a dot: Laravel matches each `*` of such an entry as
+  /// `[^.]*` against the resolved path, whose dots it has written back
+  /// (`getAttributeFromLocalArray`).
   String displayName(String attribute) {
-    final resolved = resolve(attribute);
-    return attributeNames[resolved] ??
-        attributeNames[attribute] ??
-        resolved.replaceAll('_', ' ');
+    final resolved = _resolved(PathPattern.parse(attribute));
+    return _displayName(
+      resolved.dotted,
+      _holdsDot(resolved) ? resolved.dotted : attribute,
+    );
+  }
+
+  /// This context's own [attribute] as its messages show it: as
+  /// [displayName], the path as written being the rule key [pattern].
+  @internal
+  String get ownDisplayName =>
+      _displayName(attribute, matchesRuleKey ? pattern : attribute);
+
+  /// Whether the custom names and messages of the rule key [pattern] are
+  /// this attribute's: not when a key of its path holds a dot, which
+  /// Laravel's `[^.]*` for a `*` does not match once the dot is written
+  /// back (`FormatsMessages::getFromLocalArray` and
+  /// `getAttributeFromLocalArray`, 12.x :100-146, :352-369).
+  @internal
+  bool get matchesRuleKey => !_holdsDot(inputPath);
+
+  static bool _holdsDot(InputPath path) =>
+      path.segments.any((segment) => segment.key.contains('.'));
+
+  /// [path] as a message shows it when a rule does not [resolve] its `*`
+  /// (`in_array`, `date_equals`): as [displayName], for the path as written
+  /// only.
+  @internal
+  String writtenDisplayName(String path) => _displayName(path, path);
+
+  // Laravel's getDisplayableAttribute (13.x FormatsMessages.php 275-309)
+  // goes through two names, the attribute and then the rule key it came
+  // from. For each it asks the custom attributes and then the translation
+  // lines (getAttributeFromLocalArray, 333-351), and each answers with its
+  // entry under that name or, without one, with its entry under a key with
+  // `*` that matches the name: here, the rule key. An answer counts only
+  // when PHP reads it as true. So an empty entry for the attribute ends the
+  // lookup among the custom attributes, not the whole one: the lines of the
+  // attribute come next, and the custom name of the rule key after them.
+  String _displayName(String concrete, String written) {
+    final names = attributeNames;
+    final ruleKey = written == concrete ? null : written;
+    final custom = _displayable(
+      names[concrete] ?? (ruleKey == null ? null : names[ruleKey]),
+    );
+    if (custom != null) {
+      return custom;
+    }
+    final lines = _attributeLines();
+    final line = _displayable(
+      lines[concrete] ?? (ruleKey == null ? null : lines[ruleKey]),
+    );
+    if (line != null) {
+      return line;
+    }
+    if (ruleKey != null) {
+      final ofRuleKey =
+          _displayable(names[ruleKey]) ?? _displayable(lines[ruleKey]);
+      if (ofRuleKey != null) {
+        return ofRuleKey;
+      }
+    }
+    return concrete.replaceAll('_', ' ');
+  }
+
+  // One for each run: [memo] is the run's, and so is [locale].
+  _AttributeLines _attributeLines() {
+    final memo = this.memo;
+    return memo == null
+        ? _AttributeLines(locale)
+        : (memo[_AttributeLines] ??= _AttributeLines(locale))
+              as _AttributeLines;
   }
 
   /// [path] with each `*` replaced by the key the current [attribute] has
@@ -46,24 +195,11 @@ final class ValidationContext {
   /// `getExplicitKeys` and `replaceAsterisksInParameters`, which the
   /// dependent rules' other fields go through). Without a `*`, or when the
   /// pattern has none, [path] is returned as is.
-  String resolve(String path) {
-    if (!path.contains('*') || !pattern.contains('*')) {
-      return path;
-    }
-    final keys = <String>[];
-    final patternParts = pattern.split('.');
-    final attributeParts = attribute.split('.');
-    for (var i = 0; i < patternParts.length && i < attributeParts.length; i++) {
-      if (patternParts[i] == '*') {
-        keys.add(attributeParts[i]);
-      }
-    }
-    var next = 0;
-    return path.replaceAllMapped(
-      '*',
-      (m) => next < keys.length ? keys[next++] : '*',
-    );
-  }
+  String resolve(String path) => _resolved(PathPattern.parse(path)).dotted;
+
+  // [written] as this attribute sees it, a place in the input.
+  InputPath _resolved(PathPattern written) =>
+      written.resolveAgainst(inputPath, matchedBy: rulePattern);
 
   /// Whether the attribute also carries a `numeric` or `integer` rule, so
   /// size rules (`min`, `max`, `between`, `size`) measure a string by its
@@ -100,77 +236,48 @@ final class ValidationContext {
 
   /// Looks up another attribute by dot path from the root; a `*` in [path]
   /// is [resolve]d first.
-  Object? root(String path) => dig(data, resolve(path));
+  Object? root(String path) =>
+      _resolved(PathPattern.parse(path)).lookup(data).value;
 
   /// Whether another attribute's key exists, by dot path from the root
   /// (Laravel's `Arr::has`); a `*` in [path] is [resolve]d first.
-  bool has(String path) => exists(data, resolve(path));
+  bool has(String path) =>
+      _resolved(PathPattern.parse(path)).lookup(data).found;
 
   /// Looks up a sibling of the current attribute (`items.2.qty` from
   /// `items.2.id` when [key] is `qty`).
-  Object? sibling(String key) {
-    final dot = attribute.lastIndexOf('.');
-    return dig(data, dot == -1 ? key : '${attribute.substring(0, dot)}.$key');
+  Object? sibling(String key) =>
+      inputPath.parent.descend(InputPath.parse(key)).lookup(data).value;
+
+  /// What is at `<attribute>_confirmation`: the key of this attribute with
+  /// `_confirmation` added, in the map or list that holds it. A key with a
+  /// dot or an asterisk in it is that key, as in Laravel, where it holds
+  /// placeholders (`validateConfirmed`).
+  @internal
+  Object? get confirmation {
+    final path = inputPath;
+    final key = path.segments.last.key;
+    return path.parent
+        .child(PathSegment('${key}_confirmation'))
+        .lookup(data)
+        .value;
   }
 
   /// [segment] as an index of a list of [length]: only the canonical form
   /// of an index that exists (`'1'`, not `'01'`, `'+1'`, `'-1'` or
-  /// `' 1'`), else null. PHP reads `'01'` as a string key, never as the
-  /// index 1 (`Arr::get`/`Arr::exists` use `array_key_exists`,
-  /// `laravel/framework` 12.x `src/Illuminate/Collections/Arr.php`
-  /// :263-279, :480-510). Every place the validator reads a path segment
-  /// as an index uses this.
+  /// `' 1'`), else null ([PathSegment.canonicalIndex], which every place
+  /// that reads a path segment as an index goes through).
   @internal
-  static int? listIndex(String segment, int length) {
-    final index = int.tryParse(segment);
-    return index != null && index >= 0 && index < length && '$index' == segment
-        ? index
-        : null;
-  }
+  static int? listIndex(String segment, int length) =>
+      PathSegment(segment).indexIn(length);
 
   /// Dot-path lookup supporting list indexes.
-  static Object? dig(Object? source, String path) {
-    Object? current = source;
-    for (final segment in path.split('.')) {
-      if (current is Map<Object?, Object?>) {
-        if (!current.containsKey(segment)) {
-          return null;
-        }
-        current = current[segment];
-      } else if (current is List<Object?>) {
-        final index = listIndex(segment, current.length);
-        if (index == null) {
-          return null;
-        }
-        current = current[index];
-      } else {
-        return null;
-      }
-    }
-    return current;
-  }
+  static Object? dig(Object? source, String path) =>
+      InputPath.parse(path).lookup(source).value;
 
   /// Whether [path] exists in [source] (a `null` value still counts).
-  static bool exists(Object? source, String path) {
-    Object? current = source;
-    for (final segment in path.split('.')) {
-      if (current is Map<Object?, Object?>) {
-        if (!current.containsKey(segment)) {
-          return false;
-        }
-        current = current[segment];
-      } else if (current is List<Object?>) {
-        final index = listIndex(segment, current.length);
-        if (index == null) {
-          return false;
-        }
-        current = current[index];
-      } else {
-        return false;
-      }
-    }
-    return true;
-  }
+  static bool exists(Object? source, String path) =>
+      InputPath.parse(path).lookup(source).found;
 }
 
 /// A validation rule. [passes] returns `null` on success or a message

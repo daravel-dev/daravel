@@ -17,7 +17,8 @@ final class User extends Model {
     casts: {'email_verified_at': Cast.dateTime, 'settings': Cast.json},
     softDeletes: true,
     relations: {
-      'posts': () => HasMany<Post>(() => Post.definition, foreignKey: 'user_id'),
+      'posts': () =>
+          HasMany<Post>(() => Post.definition, foreignKey: 'user_id'),
       'roles': () => BelongsToMany<Role>(
         () => Role.definition,
         pivotTable: 'role_user',
@@ -45,19 +46,87 @@ Other options: `primaryKey`, `keyType` (auto-increment, UUID, ULID, string or `m
 `withRelations` (Eloquent's `$with`) and `morphClass` (the Laravel class
 name stored in polymorphic columns, `App\Models\User` by default).
 
+### Generated columns
+
+`generated:` lists the columns the database computes (`virtualAs` and
+`storedAs` in a migration, see
+[Generated columns](database.md#generated-columns)). The database refuses
+a value for them, so saves leave them out of the insert and the update,
+and `fill` (with `create` and `update`) ignores them, whatever `fillable`
+and `guarded` say, without a `MassAssignmentException`. The model still
+reads them from its rows, and a map of another model can be given whole:
+
+```dart
+static final ModelDefinition<Person> definition = ModelDefinition<Person>(
+  table: 'people',
+  factory: Person.new,
+  fillable: ['first', 'last'],
+  generated: Person.generatedColumns,
+);
+
+final copy = await Person.create(ada.toMap()..remove('id'));
+```
+
+`dartisan model:sync` writes `static const List<String> generatedColumns`
+into the model from the table, and warns when the definition passes
+another list or none. Names compare in any letter case.
+
+A generated column is never dirty: `isDirty`, `getDirty`, `getChanges` and
+`wasChanged` do not name it, and `replicate()` leaves it out. A value set
+on the model for one (`setAttr`, `forceFill`) is not written, and the save
+drops it: the model keeps the value it read from the row, or none after an
+insert. `refresh()` reads what the database computed. The model's
+`increment` and `decrement` (as the column or in `extra`) and a model
+query's bulk `update`, `increment` and `decrement` throw an
+`ArgumentError` naming a generated column before anything is written,
+also when it is written with the table (`people.full_name`) or a JSON path
+(`meta->x`). The
+query builder (`DB.table`) does not know the list.
+
 ## Attributes
 
 Casts: `Cast.integer`, `decimal`, `boolean`, `string`, `dateTime`, `date`,
 `json`, `Cast.enumeration(MyEnum.values)` and `Cast.custom(...)`.
+`Cast.dateTimeIn('Asia/Makassar')` and `Cast.dateIn(...)` are for columns
+without a zone that hold the wall clock of a zone, as a Laravel application
+with that `app.timezone` writes them: see [Sharing a database with a
+non-UTC Laravel app](database.md#sharing-a-database-with-a-non-utc-laravel-app).
 `Cast.decimalString(2)` is Laravel's `decimal:2`: the string `"12.50"`,
 rounded half up without going through a double. `Cast.decimal` reads a
-`double`. `accessors:` and `mutators:` replace Laravel's attribute methods,
+`double`. `Cast.json` stores a map or list as JSON, keeps a string that is
+JSON text as it is (`'[1,2]'`) and stores any other string as a JSON
+string (`'hello'` as `"hello"`, as Laravel stores every string), so it
+reads back. Laravel encodes every string, JSON text too; Daravel keeps
+JSON text so a column read raw can be set back. Text that is JSON is
+therefore read as JSON, a scalar too: `'123'`, `'true'`, `'null'` and
+`'"x"'` read back as `123`, `true`, `null` and `x`. A string from a user
+that must stay a string is encoded first: `jsonEncode(value)`. `accessors:` and `mutators:` replace Laravel's attribute methods,
 and `dartisan model:sync` writes typed getters and setters from the table, so
 `user.email` is a `String` checked by the compiler. The types follow the
 database: on PostgreSQL a `timestamp` column is a `DateTime`, on SQLite and
 MySQL it needs `Cast.dateTime`. A `decimal` column without a cast is
 `Object?`, because MySQL returns it as a string and SQLite as a number;
 `Cast.decimalString(2)` makes it a `String` on every database.
+
+`Cast.dateTime` and `Cast.date` write a `DateTime` in the column's format,
+in UTC, and a date string as well, as Laravel's `setAttribute` does for a
+date attribute: the ISO-8601 string `Model.toJson` gives
+(`2024-01-03T17:15:24.000000Z`) and the SQL form are stored as
+`2024-01-03 17:15:24` (`Cast.date` stores `2024-01-03`), so a client can
+send back what it fetched. A fraction of a second is dropped, and an offset
+is converted to UTC (`…T17:15:24+07:00` is stored as `10:15:24`), where
+Laravel keeps the time as written. A string that is not such a date, or
+names no real one (`tomorrow`, `2024-02-30`, an offset such as `+99:99`), is
+written as it is and left to the database; Laravel parses more forms and
+throws for the rest. This is the model's attributes (`create`, `fill`,
+`update` on an instance): `ModelQuery.update(values)` writes the values it
+is given.
+
+When reading, both casts take a column's text without a zone (`2024-01-03
+17:15:24`) as UTC, the zone they write in, and text with `Z` or an offset
+as the instant it names. They read the forms Dart's `DateTime.parse` reads,
+without the zone of the machine: under a `TZ` whose clocks skip an hour, a
+time in that hour is read as written.
 
 `attributes:` is Laravel's `$attributes`: default values every new model
 starts with (`attributes: {'status': 'draft'}`, stored values before casts).
@@ -66,6 +135,34 @@ starts with (`attributes: {'status': 'draft'}`, stored values before casts).
 accessor such as `String get status` throws on a freshly created model until
 `refresh()` (Laravel gives `null` there). `model:sync` warns about such
 columns.
+
+`model.attributes`, `model.original` and `model.relations` are read-only
+maps that stay as they were when returned, like the PHP array Laravel's
+`getAttributes()` returns. Reading them copies nothing: the model shares
+its map with them and copies it at its next write.
+
+### Serialization
+
+`hidden:` and `visible:` decide what `toJson` writes, as `$hidden` and
+`$visible` do, and `appends:` adds accessors to it. One instance can differ
+from its definition:
+
+```dart
+user.makeVisible(['password']); // shows a hidden attribute
+user.makeHidden(['email']); // hides one
+user.append(['label']); // adds the accessor `label`
+users.makeVisible(['password']); // a ModelCollection: each of its models
+```
+
+As in Eloquent, `makeVisible` takes the names out of what is hidden, and adds
+them to `visible:` only when the model has such a list: the other attributes
+stay in the output. `makeHidden` wins over `visible:` and over `append`. The
+last of `makeVisible` and `makeHidden` to name an attribute decides. A
+relation is hidden or shown by the name it was loaded under (`blogPosts`),
+not by its key in the output (`blog_posts`). Eloquent's `setVisible`,
+`setHidden`, `mergeVisible`, `mergeHidden`, `makeVisibleIf` and
+`makeHiddenIf` do not exist; `makeHidden` and `makeVisible` on a
+`ModelCollection` are there, `append` on it is not.
 
 `toJson` writes relation keys in snake_case, as Laravel: `tipeUjian` becomes
 `tipe_ujian`. `Model.snakeAttributes = false` at boot keeps the declared names
@@ -81,7 +178,7 @@ registries list migrations and jobs (Daravel discovers nothing by
 reflection):
 
 ```dart
-final List<ModelDefinition<Model>> models = <ModelDefinition<Model>>[
+final List<ModelDefinition<Model>> models = [
   // <dartisan:entries>
   User.definition,
   Post.definition,
@@ -112,20 +209,38 @@ the relation name (`author` reads `author_id`, `coAuthor` reads
 `co_author_id`), a `HasMany` or `HasOne` the parent's class name from its
 `morphClass` (`user_id` on `App\Models\User`, `blog_post_id` on `BlogPost`).
 
+The examples use what `dartisan model:sync` writes into each model (see
+[Typed relation paths](#typed-relation-paths)): the `rels` and `cols`
+records, where `User.rels.posts` stands for `'posts'` and
+`where(Post.cols.published.eq(true))` for `where('published', true)`, with
+the names and the value's type checked by the compiler, and a getter and a
+loader per relation: `user.posts` (Laravel's `$user->posts`) is the loaded
+`ModelCollection<Post>`, and `user.loadPosts()` loads it. The strings stay
+accepted. Some methods take the relation's name only as a string:
+`related`, `relatedQuery`, `loadMissing`, `relationLoaded` and the pivot
+methods (`attach`, `sync`, `detach`, `toggle`, `syncWithoutDetaching`,
+`updateExistingPivot`).
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relations -->
 ```dart
 final users = await User.query()
-    .with_(['posts', 'roles'])      // eager loading; `with` is reserved in Dart
-    .withCount('posts')
-    .whereHas('posts', (q) => q.where('published', true))
+    .with_([User.rels.posts, User.rels.roles]) // `with` is reserved in Dart
+    .withCount(User.rels.posts)
+    .whereHas(User.rels.posts, (q) => q.where(Post.cols.published.eq(true)))
     .paginate();
 
-final posts = users.items.first.related<List<Post>>('posts');
-final drafts = await user.relatedQuery<Post>('posts').where('published', false).get();
+final user = users.items.first;
+final posts = user.posts;
+final drafts = await user
+    .relatedQuery<Post>('posts')
+    .where(Post.cols.published.eq(false))
+    .get();
 
 await user.attach('roles', [1, 2]);
 await user.sync('roles', [2, 3]);
 await user.detach('roles', [3]);
 ```
+<!-- /include -->
 
 `load` and `loadMissing` load relations onto models you already have.
 `Model.preventLazyLoading` turns an unloaded relation into an error, which
@@ -136,14 +251,16 @@ query, makes the models of a result load together: the first `load` or
 `loadMissing` of a relation fetches it for all of them, and the models it
 brings form a group of their own.
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-autoload -->
 ```dart
 Model.automaticallyEagerLoad = true;
 
-final posts = await Post.query().get();
+final posts = await Post.all();
 for (final post in posts) {
-  await post.load('author'); // One query for the whole loop.
+  await post.load(Post.rels.author); // One query for the whole loop.
 }
 ```
+<!-- /include -->
 
 The first `load` on a model that a sibling already served reads nothing; the
 next one reads again, as `load` always does. `load('author:name')` and
@@ -171,6 +288,67 @@ nested load reads (`posts.id` above), and the foreign keys a root
 `BelongsToMany` and the intermediate key of a `HasManyThrough` stay
 selected, and their columns are qualified, so `id` is never ambiguous.
 
+### A limit per parent
+
+A `limit` or `offset` inside an eager-load constraint applies to each
+parent, as a limit does in Laravel 11: the example above loads the five
+latest comments of every post, not five comments in total. (Laravel applies
+an `offset` without a limit to the whole batch; Daravel applies it to each
+parent too.) The related rows of each parent
+are numbered with `ROW_NUMBER() OVER (PARTITION BY ...)` once the related
+model's global scopes are applied, in the constraint's order, and each
+parent keeps the rows past its offset up to its limit. Ties go by the
+related model's primary key in the direction of the last order, ascending
+when there is none or the last one is raw (`orderByRaw`); a grouped
+constraint (`groupBy`) has no tiebreak. The number never reaches the
+models: not their attributes, `toJson()` or dirty state.
+
+```dart
+// The second and third latest comments of every post.
+await Post.query().with_({
+  'comments': (q) => q.latest().offset(1).limit(2),
+}).get();
+```
+
+This holds for every relation that loads many parents at once: `HasMany`,
+`HasOne` (with `ofMany` too), `BelongsToMany` with its pivot,
+`HasManyThrough`, `HasOneThrough`, `MorphMany`, `MorphOne`, `MorphToMany`
+and `MorphedByMany`. Daravel also applies it to `BelongsTo` and `MorphTo`,
+where Laravel applies the limit to the whole batch: their parents have at
+most one model each, so `offset(1)` leaves them empty. A query that is not
+an eager load, such as `post.relatedQuery('comments').limit(5)`, keeps its
+plain `LIMIT`.
+
+The rows are numbered over what the constraint selects, so an order by an
+alias of the selection (`selectRaw('points * 10 AS weight')`, or
+`points * 10 weight` without `AS`, or a `withCount` column) ranks the value
+the model receives, computed once. A bare column name is read from the
+related table: order by a pivot or intermediate column by its qualified
+name (`role_user.created_at`). An order the selection does not hold (a
+column left out of it, `orderByRaw`) is selected too, under a name starting
+with `__daravel_`, and dropped from the rows. A raw order may name an alias
+on its own (`orderByRaw('score DESC')`), as PostgreSQL allows; one that uses
+an alias inside an expression (`score * 2`) is refused, since the alias
+cannot be read where the expression is selected. Daravel reserves that
+prefix: a constraint with a limit that selects such a name is refused.
+
+A `DISTINCT` constraint is made distinct first, so it orders only by what
+it selects, by column or by alias (`role_user.created_at` reads the
+`pivot_created_at` it selects); any other order, such as a raw
+expression, is refused. It breaks ties by the primary key only when it selects the key,
+under any alias: without it, tied rows of a parent come in no set order.
+The columns the relation matches its rows on (the parent key, the pivot and
+intermediate keys) are selected again after the related model's global
+scopes run, even when a scope replaces the selection. A union or a row lock
+in a constraint with a limit is refused with an `UnsupportedError`.
+
+It needs window functions: PostgreSQL, MySQL 8.0.2, MariaDB 10.2 or SQLite
+3.25 and later. On an older server the eager load throws an
+`UnsupportedError` before the query runs, instead of returning some of
+the rows. The server version is read once per database driver, so a
+failover to an older server behind the same driver is not checked again;
+a load inside a transaction reads it on the transaction's connection.
+
 ### Nested existence queries
 
 `whereHas`, `orWhereHas`, `has`, `whereDoesntHave`, `orWhereDoesntHave`,
@@ -178,12 +356,38 @@ selected, and their columns are qualified, so `id` is never ambiguous.
 level becomes an `EXISTS` inside the previous one, the constraint applies to
 the last, and soft deletes and global scopes apply at every level:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-nested-where-has -->
 ```dart
 // Users with at least one approved comment on one of their posts.
 final users = await User.query()
-    .whereHas('posts.comments', (q) => q.where('approved', true))
+    .whereHas(
+      User.rels.posts.comments,
+      (q) => q.where(Comment.cols.approved.eq(true)),
+    )
     .get();
 ```
+<!-- /include -->
+
+The constraint comes after the condition that ties the related row to its
+parent, in parentheses when it holds an `OR`, as Laravel's `callScope` puts
+it: `whereHas('posts', (q) => q.where(a).orWhere(b))` reads `EXISTS (...
+WHERE posts.user_id = users.id AND (a OR b))`, and the related model's
+scopes follow. The constraints of `whereHasMorph`, `withCount` and the
+other aggregates are grouped the same way. Two cases are stricter than in
+Laravel, so the tie to the parent holds for them too: a constraint that
+starts with `orWhere` is still joined with `AND` (Laravel joins it with
+`OR`), and a constraint that ends in a local scope (`q.where(a).orWhere(b)
+.scope('published')`) is grouped as a whole. An `OR` inside raw SQL in a
+constraint (`q.whereRaw('a = ? OR b = ?')`) cannot be seen, and the tie to
+the parent then holds for its first branch only: write it in parentheses.
+
+An eager load constraint (`with_({'posts': (q) => ...})`) and the
+conditions added to `relatedQuery` are not grouped by themselves, as in
+Laravel: an `OR` there is not held by the relation's own key (or morph
+type), only by the related model's global scopes and soft deletes, which
+still hold for every branch. Put such an `OR` in a group,
+`q.where((QueryBuilder g) => g.where(a).orWhere(b))`, to keep it to the
+parent's rows.
 
 A relation to the same model (`Category` with `parent` and `children`, users
 following users) works too: the inner table gets an alias, as Laravel's
@@ -199,15 +403,19 @@ reads like the string it stands for, with the editor offering the relations
 of each model in turn, and a step that does not follow the models does not
 compile:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relation-paths -->
 ```dart
 final users = await User.query()
     .with_([
-      User.rels.posts.comments.author,                    // 'posts.comments.author'
-      User.rels.posts.only([Post.cols.id, Post.cols.title]), // 'posts:id,title'
+      // 'posts.comments.author'
+      User.rels.posts.comments.author,
+      // 'posts:id,title'
+      User.rels.posts.only([Post.cols.id, Post.cols.title]),
     ])
     .whereHas(User.rels.posts.comments)
     .get();
 ```
+<!-- /include -->
 
 At run time a path is its string, so `with_`, `whereHas`, `has`, `load` and
 the others behave exactly as with `'posts.comments.author'`, which stays
@@ -239,14 +447,19 @@ a column per relation, named as in Laravel (`posts_count`,
 `orders_sum_total`, `orders_exists`); `'orders as paid_orders'` picks the
 name, and a map adds a constraint:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-aggregates -->
 ```dart
 final users = await User.query()
-    .withCount('posts')
-    .withSum('orders', 'total')
-    .withMax({'orders': (ModelQuery<Model> q) => q.where('paid', true)}, 'total')
-    .withExists('orders')
+    .withCount(User.rels.posts)
+    .withSum(User.rels.orders, Order.cols.total)
+    .withMax({
+      User.rels.orders: (ModelQuery<Model> q) =>
+          q.where(Order.cols.paid.eq(true)),
+    }, Order.cols.total)
+    .withExists(User.rels.orders)
     .get();
 ```
+<!-- /include -->
 
 `*_exists` reads as a `bool`. Sums and averages come back as the driver
 returns them: numbers on SQLite, strings for `DECIMAL`/`numeric` results on
@@ -256,17 +469,25 @@ MySQL and PostgreSQL, as with Laravel's PDO.
 
 ```dart
 BelongsTo<User>(() => User.definition, foreignKey: 'user_id').withDefault();
-BelongsTo<User>(...).withDefault((post) => User()..setAttr('name', 'Guest'));
+BelongsTo<User>(() => User.definition)
+    .withDefault((post) => User()..setAttr('name', 'Guest'));
 
 HasOne<Order>(() => Order.definition, foreignKey: 'user_id').latestOfMany();
-HasOne<Attempt>(...).latestOfMany('score');
-HasOne<Order>(...).oldestOfMany();
-HasOne<Attempt>(...).ofMany('score', 'max');
+HasOne<Attempt>(() => Attempt.definition).latestOfMany('score');
+HasOne<Order>(() => Order.definition).oldestOfMany();
+HasOne<Attempt>(() => Attempt.definition).ofMany('score', 'max');
 
 await user.syncWithoutDetaching('roles', [1, 2]);
 await user.toggle('roles', [1, 2]);
 await user.updateExistingPivot('roles', 1, {'note': 'x'});
 ```
+
+`sync` and `toggle` take each id once and write their detaches and attaches in
+one transaction, a savepoint when one is open: a failing insert leaves the pivot
+as it was. As in Laravel, `attached` lists the ids in the order given and
+`detached` in the order the pivot returned them. Ids compare as Dart values, so
+`'1'` is not `1`. Many rows go in batches the database takes, for `attach` and
+`detach` too.
 
 `withDefault` stands in for a missing owner when the relation is loaded, and it
 is not saved. `latestOfMany` reads one row per parent when eager loading, in one
@@ -293,15 +514,25 @@ schema.create('comments', (table) {
 });
 
 // Post (and Video, the same way)
-'comments': () => MorphMany<Comment>(() => Comment.definition, morphName: 'commentable'),
+'comments': () =>
+    MorphMany<Comment>(() => Comment.definition, morphName: 'commentable'),
 'image': () => MorphOne<Image>(() => Image.definition, morphName: 'imageable'),
-'tags': () => MorphToMany<Tag>(() => Tag.definition, morphName: 'taggable', relatedPivotKey: 'tag_id'),
+'tags': () => MorphToMany<Tag>(
+  () => Tag.definition,
+  morphName: 'taggable',
+  relatedPivotKey: 'tag_id',
+),
 
 // Comment: the owner, a Post or a Video
-'commentable': () => MorphTo(types: [() => Post.definition, () => Video.definition]),
+'commentable': () =>
+    MorphTo(types: [() => Post.definition, () => Video.definition]),
 
 // Tag: the inverse of morphToMany
-'posts': () => MorphedByMany<Post>(() => Post.definition, morphName: 'taggable', foreignPivotKey: 'tag_id'),
+'posts': () => MorphedByMany<Post>(
+  () => Post.definition,
+  morphName: 'taggable',
+  foreignPivotKey: 'tag_id',
+),
 ```
 
 - `MorphMany` / `MorphOne` work like `HasMany` / `HasOne`, filtered on the
@@ -324,8 +555,15 @@ like Laravel's class name). Register aliases as in Laravel; rows that still
 hold the class name keep resolving:
 
 ```dart
-Relation.morphMap({'post': () => Post.definition, 'video': () => Video.definition});
-Relation.enforceMorphMap({...}); // every polymorphic model must then have an alias
+Relation.morphMap({
+  'post': () => Post.definition,
+  'video': () => Video.definition,
+});
+// Or, so that every polymorphic model must have an alias:
+Relation.enforceMorphMap({
+  'post': () => Post.definition,
+  'video': () => Video.definition,
+});
 ```
 
 Dart has no reflection, so a `MorphTo` cannot turn a stored class name into
@@ -336,14 +574,136 @@ listed types, where Laravel reads the distinct types from the table.
 ## Scopes, soft deletes and events
 
 - Local scopes (`scopes:`) are called with `query.scope('published')`;
-  `globalScopes:` apply to every query.
+  `globalScopes:` and `namedGlobalScopes:` apply to every query. As
+  Laravel's `callScope` does, the conditions written before a scope and the
+  scope's own conditions are each put in parentheses when they hold an
+  `OR`, so a scope holds for every branch of the query:
+  `where(a).orWhere(b)` on a model with a global scope `s` reads
+  `(a OR b) AND s`, and a local scope `c OR d` after `where(a)` reads
+  `a AND (c OR d)`. A local scope that starts with `orWhere` is joined with
+  `OR`, as in Laravel. The other `or…` forms (`orWhereNull`, `orWhereIn`,
+  ...) are grouped the same way: on a model with soft deletes,
+  `where(a).orWhereNull(b)` reads `(a OR b IS NULL) AND deleted_at IS NULL`.
+- The global scopes are applied to a copy of the query each time it runs,
+  so a query can be extended and run again, and a scope with side effects
+  runs once per run. Each scope runs on an empty condition list and its
+  conditions are added as one group, so a scope cannot read or remove the
+  conditions written before it (one that removes a condition finds an
+  empty list: `wheres.removeLast()` throws), and a global scope that ends
+  in a local scope (`q.where('team_id', id).scope('active')`) is grouped
+  as a whole. A global scope that starts with `orWhere` is still joined
+  with `AND`. These two are stricter than Laravel, where the inner scope's
+  group and a leading `OR` reach the query's own conditions. When a local
+  scope throws, the query gets back the where conditions, the global scope
+  and trash settings, the eager loads and the `withCount` columns (and the
+  other aggregates) it had before; anything else the scope did to it (an
+  order, a join, a limit) stays.
+- An `OR` written inside raw SQL (`whereRaw('a = ? OR b = ?')`) cannot be
+  seen: write it in parentheses (`whereRaw('(a = ? OR b = ?)')`), or the
+  scopes hold for its last branch only, as in Laravel.
 - With `softDeletes: true`, `delete()` sets `deleted_at`, queries skip
-  deleted rows, and `withTrashed()`, `onlyTrashed()`, `restore()` and
-  `forceDelete()` work as in Laravel.
+  deleted rows (the `deleted_at IS NULL` condition is grouped like a global
+  scope), and `withTrashed()`, `onlyTrashed()`, `withoutTrashed()`,
+  `restore()` and `forceDelete()` have Laravel's effect. `withTrashed()`
+  and `withoutGlobalScopes()` drop only the default `deleted_at IS NULL`;
+  `onlyTrashed()` adds `deleted_at IS NOT NULL` and `withoutTrashed()`
+  adds `deleted_at IS NULL`, and neither is dropped by a later call: so
+  `onlyTrashed().withTrashed()` and `onlyTrashed().forceDelete()` reach
+  soft deleted rows only, `withoutGlobalScopes().withoutTrashed()` live
+  rows only, and `onlyTrashed().withoutTrashed()` no row. The differences
+  from Laravel: the conditions of `onlyTrashed()` and `withoutTrashed()`
+  hold for the whole query whatever the call order (Laravel adds them
+  where they are called); `forceDelete()` on a query keeps the global
+  scopes, which Laravel's builder `forceDelete` leaves out; `restore()`
+  writes only soft deleted rows, where Laravel's (`withTrashed` and an
+  update) writes every matching row; and the soft delete constraint has no
+  scope name, so `withoutGlobalScope('SoftDeletingScope')` changes nothing,
+  where Laravel's `withoutGlobalScope(SoftDeletingScope::class)` is
+  `withTrashed()`: call `withTrashed()` instead.
+- A model that exists finds its row by the key it was read or last saved
+  with, as Laravel's `getKeyForSaveQuery()` and `getKeyForSelectQuery()`
+  do: `save()`, `delete()` (a soft delete too), `forceDelete()`,
+  `refresh()` and `fresh()` (a model that holds no such key goes by its
+  current one). A key changed on the model and not saved is written to
+  that row by `save()`, not used to find the row. As in Laravel, a save
+  marks the model saved without counting the rows it changed: when another
+  query removed the row first, the model takes the new key all the same.
+  A soft delete writes
+  `deleted_at` (and `updated_at` with timestamps) and marks only those
+  saved, as Laravel does: the model's other unsaved changes stay dirty,
+  and `restore()`, which saves through `save()`, writes them then.
+  `model.keyForSaveQuery` is that key, for code that cleans up after a
+  delete: the permission, media library and activity log packages name
+  the row by it when they clean up after its delete or log it, Scout's
+  `makeSearchable()` writes the embedding to that row,
+  `daravel_test`'s model assertions (`assertModelExists`,
+  `assertModelMissing`, `assertSoftDeleted`, `assertNotSoftDeleted`)
+  check it, and `model:sync`
+  writes no accessor of that name. Relations and queries about the model
+  (`media()`, `activities()`, a `hasMany`) read by the key it holds, as in
+  Laravel.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`
-  hook cancels the operation.
+  hook cancels the operation. On a model that exists, `model.increment()`
+  and `decrement()` fire `updating` and `updated` (not `saving` and
+  `saved`), as Laravel's do, and write the row by the key the model was
+  read or last saved with (its current key when it was read without one),
+  without global scopes; a model that does not exist is written without
+  events.
+  `model.withoutEvents(() => model.increment('views'))` keeps them quiet;
+  an `updating` or `updated` observer that increments the model it observes
+  needs that form, or it runs again for its own write. As in Laravel, the
+  database raises the column itself (`hits = hits + 1`), so a value an
+  `updating` observer sets for it is not what is written (give it in
+  `extra` to write it), a `NULL` column stays `NULL`, and the other values
+  of `extra` (but `updated_at`) stay dirty after the write. On a model that
+  exists, incrementing the primary key, or writing it through `extra` (by
+  its name, in any case except on PostgreSQL, with the model's table or as
+  a JSON path into it), throws; other SQL that reaches it, such as
+  SQLite's `rowid`, is not seen. The model adds the amount to the value it
+  holds as PHP does: a number, or text that is one, with only PHP's white
+  space around it (`"5"` gives `6`, `" 1e3"` gives `1001.0`). A
+  `Cast.decimalString` value is added to exactly, without a double, and
+  rounded half up at the cast's places (`"1.50"` plus `0.005` gives
+  `"1.51"`). Other text throws an `ArgumentError` before anything is
+  written: hexadecimal, `NaN`, `1_000`, a no-break space around the digits,
+  and text that only starts as a number (`"5abc"`, which PHP adds to with
+  a warning).
+- A global scope limits which rows a bulk write of a model query touches
+  (`update`, `increment`, `decrement`, `delete`, `forceDelete`, `restore`),
+  not what it writes, and a bulk write fires no model events, as in
+  Laravel: `Post.query().where('id', id).update({'tenant_id': other})`
+  would move a row the tenant sees to another tenant. `bulkWriteGuards:`
+  on the definition see each bulk write first (`write.kind`, the read-only
+  `write.values` with the `updated_at` the model adds, `write.query`) and
+  refuse it by throwing, in which case nothing is written:
+
+  ```dart
+  bulkWriteGuards: [
+    (write) {
+      if (write.writes('tenant_id')) {
+        throw StateError('tenant_id cannot be changed in bulk');
+      }
+    },
+  ],
+  ```
+
+  `write.kind` is `delete` for a soft delete (its values are the
+  timestamps) and for a hard one (no values). `write.query` is the query
+  as it was called: `forceDelete` also reaches soft deleted rows and
+  `restore` only those, whatever its trash filter says. `write.writes(column)`
+  reads a key as the database does: trimmed, with or without its table,
+  without case (on PostgreSQL too, where a quoted `Tenant_ID` is another
+  column, so the guard refuses rather than misses it), and a JSON path
+  names the column it is in (`meta->a.tenant_id` writes `meta`). A guard
+  runs in the caller's transaction, and one that throws there rolls it
+  back with the rest. `withoutGlobalScopes()` does not turn the guards
+  off, and a relation's query (`user.relatedQuery<Post>('posts')`) runs
+  them too. Writes of a model instance (`save`, `update`,
+  `model.increment`) are for observers, and `DB.table(...)` and the query
+  builder under a model query (`query.builder.update(...)`) are not model
+  queries: none of them runs the guards. Laravel has no equivalent.
 
 ## Laravel equivalents
 

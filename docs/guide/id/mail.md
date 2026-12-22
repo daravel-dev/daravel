@@ -1,4 +1,5 @@
-<!-- source: mail.md sha256:4a7b91e23300 -->
+<!-- source: mail.md -->
+<!-- sha256:25c0e156754b -->
 # Mail dan notifikasi
 
 `Mail` mengirim email lewat SMTP (atau transport lain) dan `Notifications`
@@ -8,6 +9,7 @@ yang disimpan memakai tabel `notifications` dari Laravel, sehingga aplikasi
 Laravel di database yang sama juga bisa menampilkannya.
 
 ## Konfigurasi
+<!-- sha256:081e9515d04e -->
 
 Key-nya sama dengan `config/mail.php` di Laravel 12:
 
@@ -39,12 +41,13 @@ sebuah transport:
 .withMailTransport('postmark', (config) => PostmarkTransport(apiKey))
 ```
 
-Transport mengimplementasikan
-`MailTransport.send(MailMessage message, String mime)`. Pesannya berisi
-penerima dan bagian-bagiannya, dan `mime` adalah teks RFC 5322 yang sudah
-dirender.
+Transport mengimplementasikan dua method `MailTransport`:
+`send(MailMessage message, String mime)`, dan `close()`, yang dijalankan
+saat aplikasi berhenti. Pesannya berisi penerima dan bagian-bagiannya, dan
+`mime` adalah teks RFC 5322 yang sudah dirender.
 
 ## Mailable
+<!-- sha256:5b6830a312ed -->
 
 <!-- dartisan make:mail OrderShipped -->
 ```dart
@@ -66,7 +69,10 @@ final class OrderShipped extends Mailable {
 
   @override
   List<MailAttachment> attachments() => [
-    MailAttachment.file('storage/app/invoices/${order.id}.pdf', as: 'invoice.pdf'),
+    MailAttachment.file(
+      'storage/app/invoices/${order.id}.pdf',
+      as: 'invoice.pdf',
+    ),
   ];
 }
 ```
@@ -78,7 +84,10 @@ pesan yang punya keduanya.
 
 ```dart
 await Mail.to(user).send(OrderShipped(order));
-await Mail.to('Ops <ops@example.com>').cc(['a@example.com']).bcc(auditor).send(report);
+await Mail.to('Ops <ops@example.com>')
+    .cc(['a@example.com'])
+    .bcc(auditor)
+    .send(report);
 ```
 
 Penerima bisa berupa alamat, string `Name <address>`, model dengan atribut
@@ -93,6 +102,7 @@ yang mengandung pemisah baris ditolak dengan `ArgumentError`, karena tanpa
 itu input user di sebuah header bisa dipakai untuk menambahkan penerima.
 
 ### Markdown mail dan tema
+<!-- sha256:d453a0da2ba1 -->
 
 `MailContent(markdown: ...)` adalah mailable markdown ala Laravel: markdown
 menjadi bagian HTML di dalam tema mail (header dengan `APP_NAME`, kartu
@@ -103,7 +113,8 @@ Komponen Laravel ditulis seperti di Blade, atau dengan `mailButton` dan
 ```dart
 @override
 MailContent content() => MailContent(
-  markdown: '''
+  markdown:
+      '''
 # Order ${escapeHtml(order.number)} shipped
 
 It is on its way.
@@ -128,10 +139,12 @@ untuk semua mail:
 
 ```dart
 Application.configure(basePath: '.')
-    .withMailTheme((theme) => theme.copyWith(
-      primary: '#4f46e5',
-      logoUrl: 'https://example.com/logo.png',
-    ))
+    .withMailTheme(
+      (theme) => theme.copyWith(
+        primary: '#4f46e5',
+        logoUrl: 'https://example.com/logo.png',
+      ),
+    )
 ```
 
 Escape nilai yang Anda masukkan ke markdown dengan `escapeHtml`, seperti
@@ -139,6 +152,7 @@ Escape nilai yang Anda masukkan ke markdown dengan `escapeHtml`, seperti
 Laravel.
 
 ## Notifikasi
+<!-- sha256:4f31f2c6b923 -->
 
 <!-- dartisan make:notification InvoicePaid -->
 ```dart
@@ -157,13 +171,16 @@ final class InvoicePaid extends Notification {
       .line('Thank you!');
 
   @override
-  Map<String, Object?> toDatabase(Object notifiable) =>
-      {'invoice_id': invoice.id, 'total': invoice.total};
+  Map<String, Object?> toDatabase(Object notifiable) => {
+    'invoice_id': invoice.id,
+    'total': invoice.total,
+  };
 }
 
-await user.notify(InvoicePaid(invoice));                 // model apa pun
-await Notifications.send(admins, InvoicePaid(invoice));  // sebuah list
-await Notifications.route('mail', 'billing@example.com').notify(InvoicePaid(invoice));
+final paid = InvoicePaid(invoice);
+await user.notify(paid); // model apa pun
+await Notifications.send(admins, paid); // sebuah list
+await Notifications.route('mail', 'billing@example.com').notify(paid);
 ```
 
 `NotificationMail` adalah `MailMessage` notifikasi dari Laravel. Isinya
@@ -196,6 +213,7 @@ final class User extends Model implements RoutesNotifications {
 ```
 
 ### Tabel notifications
+<!-- sha256:dcc07d882c9d -->
 
 Tambahkan `CreateNotificationsTable()` ke `bootstrap/migrations.dart`. Ini
 tabel yang dibuat `make:notifications-table` di Laravel (`id` UUID, `type`,
@@ -209,12 +227,15 @@ dipakai apa adanya. Baris ditulis seperti Laravel menulisnya:
 - setiap penerima mendapat UUID-nya sendiri.
 
 ```dart
-final unread = await user.notifications(unreadOnly: true); // terbaru lebih dulu
-await Notifications.markAsRead(user, [unread.first.id]);   // atau semua: markAsRead(user)
+// terbaru lebih dulu
+final unread = await user.notifications(unreadOnly: true);
+// atau semuanya: markAsRead(user)
+await Notifications.markAsRead(user, [unread.first.id]);
 final count = await Notifications.unreadCount(user);
 ```
 
 ### Broadcast
+<!-- sha256:496d3c0c82f8 -->
 
 Channel `broadcast` mengirim event `BroadcastNotificationCreated` dari
 Laravel melalui `BROADCAST_CONNECTION` ([Broadcasting](broadcasting.md)):
@@ -240,13 +261,14 @@ event, dan type-nya; `Notifications.route('broadcast', 'channel')` mengirim
 ke sebuah channel tanpa model.
 
 ## Queue
+<!-- sha256:4c5cc3290efc -->
 
 Mengirim lewat SMTP butuh bolak-balik ke server lain. Masukkan pesan ke
 queue agar request tidak perlu menunggunya:
 
 ```dart
 await Mail.to(user).queue(OrderShipped(order));
-await Mail.to(user).later(const Duration(minutes: 10), Reminder(order));
+await Mail.to(user).later(10.minutes, Reminder(order));
 
 // Atau jadikan kelasnya sendiri masuk queue, seperti ShouldQueue di Laravel:
 final class OrderShipped extends Mailable with ShouldQueue {
@@ -254,7 +276,7 @@ final class OrderShipped extends Mailable with ShouldQueue {
   String? get queue => 'mail'; // opsional; juga connection dan delay
   // ...
 }
-await Mail.to(user).send(OrderShipped(order)); // masuk queue; mengembalikan null
+await Mail.to(user).send(OrderShipped(order)); // di-queue; hasilnya null
 ```
 
 Notifikasi memakai mixin yang sama:
@@ -286,18 +308,23 @@ biasanya memang diinginkan, dan worker tidak butuh apa pun selain pengaturan
 mail.
 
 ## Testing
+<!-- sha256:249260815a94 -->
 
 ```dart
 final mail = Mail.fake();
-await registerUser(...);
+await client.post('/register', json: {'email': 'teo@example.com'});
 mail.assertSent<WelcomeMail>((m) => m.hasTo('teo@example.com'));
 mail.assertNotSent<OrderShipped>();
 mail.assertQueued<OrderShipped>((m) => m.hasTo('teo@example.com'));
-mail.assertNothingSent();      // hanya yang terkirim; assertNothingOutgoing() mengecek keduanya
+// hanya yang terkirim; assertNothingOutgoing() mengecek keduanya
+mail.assertNothingSent();
 
 final notifications = Notifications.fake();
 await order.ship();
-notifications.assertSentTo<InvoicePaid>(user, (n, channels) => channels.contains('mail'));
+notifications.assertSentTo<InvoicePaid>(
+  user,
+  (_, channels) => channels.contains('mail'),
+);
 notifications.assertSentOnDemand<InvoicePaid>();
 notifications.assertSentTimes<InvoicePaid>(1);
 ```
@@ -307,6 +334,7 @@ fake pun test tidak mengirim apa-apa: `APP_ENV=testing` memakai transport
 `array`, yang `messages`-nya menyimpan apa yang dikirim.
 
 ## Padanan Laravel
+<!-- sha256:cfd10e74e2db -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

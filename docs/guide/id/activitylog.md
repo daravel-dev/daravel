@@ -1,4 +1,5 @@
-<!-- source: activitylog.md sha256:ee3657b21596 -->
+<!-- source: activitylog.md -->
+<!-- sha256:512a2833d2c0 -->
 # Activity log
 
 `daravel_activitylog` mencatat siapa mengubah apa pada model Anda, juga
@@ -33,11 +34,13 @@ tanpa `batch_uuid`); paket ini mengikuti v4 (4.x), yang didukung Laravel
 12 bersama v5.
 
 ## Mencatat perubahan model
+<!-- sha256:ac3186a0f67f -->
 
 Model memakai mixin `LogsActivity`, menentukan apa yang dicatat, dan
 mendaftarkan `ActivityLogObserver` di observer-nya (Daravel tidak punya boot
 hook yang bisa memasangnya otomatis):
 
+<!-- include: packages/daravel_activitylog/test/guide_examples_test.dart#activitylog-model -->
 ```dart
 final class Assessment extends Model with LogsActivity {
   static final ModelDefinition<Assessment> definition =
@@ -52,6 +55,7 @@ final class Assessment extends Model with LogsActivity {
   ModelDefinition<Assessment> get modelDefinition => Assessment.definition;
 
   static ModelQuery<Assessment> query() => definition.query();
+  static Future<Assessment> findOrFail(Object id) => query().findOrFail(id);
 
   @override
   LogOptions get activitylogOptions => LogOptions.defaults()
@@ -61,13 +65,18 @@ final class Assessment extends Model with LogsActivity {
       .useLogName('assessments');
 }
 ```
+<!-- /include -->
+
+`query()` dan `findOrFail` adalah dua dari static yang ditulis `make:model`.
 
 Menyimpan perubahan menulis satu baris, sama seperti Spatie menulisnya:
 
+<!-- include: packages/daravel_activitylog/test/guide_examples_test.dart#activitylog-update -->
 ```dart
-final exam = (await Assessment.query().find(42))!;
+final exam = await Assessment.findOrFail(42);
 await exam.update({'score': 95, 'status': 'graded'});
 ```
+<!-- /include -->
 
 ```json
 {
@@ -121,7 +130,9 @@ perubahan yang dicatatnya, sehingga log tidak pernah memuat perubahan yang
 tidak terjadi.
 
 ## Mencatat secara manual
+<!-- sha256:c49ae5dd0e08 -->
 
+<!-- include: packages/daravel_activitylog/test/guide_examples_test.dart#activitylog-manual -->
 ```dart
 await activity('security')
     .performedOn(examSession)
@@ -130,12 +141,14 @@ await activity('security')
     .event('locked')
     .log(':causer.name locked :subject.title from :properties.ip');
 ```
+<!-- /include -->
 
 `:subject.*`, `:causer.*`, dan `:properties.*` di deskripsi diganti dengan
 nilainya, seperti di Spatie. `causedByAnonymous()`, `withProperty()`,
 `createdAt()`, dan `tap((activity) => ...)` bekerja seperti di Spatie.
 
 ## Causer
+<!-- sha256:4f54d9b768bf -->
 
 Causer adalah user terautentikasi pada request (dari guard yang disebut
 `ACTIVITY_LOGGER_AUTH_GUARD`, atau guard request bila tidak diisi), bila
@@ -143,9 +156,8 @@ user itu sebuah model. Di dalam command atau job tidak ada causer, kecuali
 Anda memilihnya:
 
 ```dart
-await ActivityLog.causedBy(admin, () async {
-  await importStudents(file); // semua aktivitas di dalamnya dicatat atas nama admin
-});
+// Semua aktivitas di dalamnya dicatat atas nama admin.
+await ActivityLog.causedBy(admin, () => importStudents(file));
 ```
 
 `causedBy` menggantikan `CauserResolver::setCauser()` dari Spatie, dan
@@ -156,13 +168,16 @@ request tidak pernah mematikan pencatatan untuk request lain yang berjalan
 bersamaan.
 
 ## Batch
+<!-- sha256:48cb296743dc -->
 
+<!-- include: packages/daravel_activitylog/test/guide_examples_test.dart#activitylog-batch -->
 ```dart
 await LogBatch.within((uuid) async {
   await session.update({'status': 'finished'});
   await score.update({'total': 90});
 });
 ```
+<!-- /include -->
 
 Semua aktivitas di dalamnya memakai satu `batch_uuid`, dan batch yang dibuka
 di dalam batch lain tetap memakai UUID luar. `LogBatch.using(uuid, ...)`
@@ -170,21 +185,25 @@ melanjutkan batch di tempat lain, misalnya di job yang di-dispatch oleh
 request.
 
 ## Membaca log
+<!-- sha256:7d45fa6c5600 -->
 
+<!-- include: packages/daravel_activitylog/test/guide_examples_test.dart#activitylog-read -->
 ```dart
 final history = await exam.activities().latest().take(10).get();
 for (final entry in history) {
   final who = await entry.causer();
-  print('${who?['name']} ${entry.description} at ${entry.createdAt}');
-  print(entry.changes); // {attributes: {...}, old: {...}}
+  Log.info('${who?['name']} ${entry.description} at ${entry.createdAt}', {
+    'changes': entry.changes, // {attributes: {...}, old: {...}}
+  });
 }
 
-await user.actions().get();                 // dengan CausesActivity pada User
+await user.actions().get(); // with CausesActivity on User
 await Activity.query().inLog('security').get();
 await Activity.query().causedBy(user).forEvent('updated').get();
 await Activity.query().forBatch(uuid).get();
 await Activity.query().with_('causer').get(); // eager loading
 ```
+<!-- /include -->
 
 `subject()` dan `causer()` memuat model yang disebut kolom `*_type`. Tanpa
 reflection, Daravel mencarinya di antara model `withModels(...)` atau di
@@ -193,6 +212,7 @@ class seperti `App\Models\User`, yang cocok dengan `morphClass` model.
 `getExtraProperty('a.b')` membaca property bertingkat.
 
 ## Membersihkan log
+<!-- sha256:5467baa6a5eb -->
 
 ```bash
 dartisan activitylog:clean              # lebih lama dari 365 hari
@@ -204,15 +224,20 @@ dartisan activitylog:clean security --days=30
 import 'package:daravel_activitylog/commands.dart';
 
 final List<CommandFactory> commands = [...activitylogCommands];
+```
 
-// scheduler
-schedule.command('activitylog:clean').daily();
+```dart
+// routes/console.dart
+void consoleRoutes(Schedule schedule) {
+  schedule.command('activitylog:clean').daily();
+}
 ```
 
 Di production, command ini butuh `--force`, karena versi Spatie meminta
 konfirmasi.
 
 ## Konfigurasi
+<!-- sha256:57dde80ebc5a -->
 
 | Variabel | Default | |
 | :-- | :-- | :-- |
@@ -228,6 +253,7 @@ Tiga variabel pertama adalah variabel Spatie; sisanya adalah pengaturan
 yang di Spatie disimpan di `config/activitylog.php`.
 
 ## Berbagi tabel dengan Laravel
+<!-- sha256:a5be82343d6c -->
 
 `bench/interop/activitylog.sh` menjalankan Laravel 12 dengan
 spatie/laravel-activitylog 4.10 dan Daravel di satu database. Daravel
@@ -241,6 +267,7 @@ Belum di-port: change pipe Spatie (`addLogChange`), saklar global
 yang diberikan sebagai id, bukan model.
 
 ## Padanan Laravel
+<!-- sha256:0a704dd92f5b -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

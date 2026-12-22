@@ -1,4 +1,5 @@
-<!-- source: migrating-from-laravel.md sha256:f902d3ec109a -->
+<!-- source: migrating-from-laravel.md -->
+<!-- sha256:82eb4a201c5d -->
 # Migrasi dari Laravel, route demi route
 
 Anda tidak harus menulis ulang aplikasi Laravel sekaligus. Karena Daravel
@@ -18,6 +19,7 @@ Laravel bisa dimatikan. Pola ini juga berlaku ke arah sebaliknya.
 ```
 
 ## Sebelum memulai
+<!-- sha256:1a313172aabc -->
 
 - **Server database yang sama.** Daravel berjalan di MySQL, MariaDB,
   PostgreSQL, dan SQLite, jadi bisa memakai database aplikasi Laravel apa
@@ -31,6 +33,7 @@ Laravel bisa dimatikan. Pola ini juga berlaku ke arah sebaliknya.
   `COMPAT_LARAVEL_VERSION` (lihat akhir halaman ini).
 
 ## 1. Bagikan secret dan database
+<!-- sha256:fd6f2076e7e6 -->
 
 `dartisan adopt` mengerjakan langkah ini untuk Anda. Command ini membaca proyek
 Laravel (dan tidak pernah mengubahnya), menyalin `APP_KEY`, cipher,
@@ -64,6 +67,7 @@ jadi token yang diterbitkan Laravel bisa dipakai login di Daravel, begitu
 juga sebaliknya.
 
 ## 2. Tentukan satu pemilik skema
+<!-- sha256:b935f587598e -->
 
 Kedua framework mencatat migrasi di tabel `migrations` yang sama. Biarkan
 satu sisi memiliki skema selama keduanya berjalan:
@@ -84,6 +88,7 @@ satu sisi memiliki skema selama keduanya berjalan:
   dan berhenti menjalankan `php artisan migrate`.
 
 ## 3. Pindahkan satu endpoint
+<!-- sha256:ddd5f07111eb -->
 
 Mulailah dengan endpoint yang hanya membaca. Pertahankan URI, nama route,
 dan bentuk responsnya:
@@ -99,7 +104,7 @@ Route::get('/orders/{order}', [OrderController::class, 'show'])
 router
     .get('/orders/{order}', orders.show)
     .name('orders.show')
-    .middleware(const ['auth'])
+    .middleware([Mw.auth()])
     .returns(OrderResource.schema, name: 'Order');
 ```
 
@@ -120,8 +125,10 @@ Di test Daravel, matcher dari `package:daravel_test/conformance.dart`
 memeriksa bentuk Laravel secara langsung.
 
 ## 4. Arahkan di proxy
+<!-- sha256:641abe056437 -->
 
 ### Caddy
+<!-- sha256:d4d08f30e4a7 -->
 
 ```caddyfile
 api.example.com {
@@ -141,6 +148,7 @@ api.example.com {
 ```
 
 ### nginx
+<!-- sha256:4330a5294a73 -->
 
 ```nginx
 upstream daravel { server 127.0.0.1:8000; keepalive 32; }
@@ -173,10 +181,13 @@ server {
 ```
 
 Percayai proxy di Daravel agar IP client (rate limit, log) dan scheme
-diambil dari `X-Forwarded-*`:
+diambil dari `X-Forwarded-*`, untuk header yang diisinya: nginx di atas
+mengisi `X-Forwarded-For` dan `-Proto` serta meneruskan `-Host` dan `-Port`
+milik klien (Caddy mengisi `-Host` juga: `for,proto,host`):
 
-```dart
-TrustProxiesMiddleware(proxies: ['127.0.0.1/32'])
+```bash
+TRUSTED_PROXIES=127.0.0.1
+TRUSTED_HEADERS=for,proto
 ```
 
 Arahkan berdasarkan segmen path yang persis, bukan string prefix:
@@ -187,6 +198,7 @@ port-nya masing-masing.
 Mengembalikan sebuah endpoint cukup dengan mengubah satu baris di proxy,
 karena kedua aplikasi tetap bekerja dengan data yang sama.
 ### Atau Daravel di depan
+<!-- sha256:5ee9f188ed13 -->
 
 Tanpa proxy sendiri, Daravel bisa berdiri di depan Laravel: request yang
 punya route di Daravel dijawab Daravel; selebihnya, apa pun method-nya,
@@ -214,6 +226,7 @@ menerima koneksi, dan body respons yang berhenti mengalir selama `timeout`
 mengakhiri respons. WebSocket tidak diteruskan.
 
 ### Bandingkan route yang sudah pindah dengan Laravel
+<!-- sha256:d78649e8ef40 -->
 
 Dengan Daravel di depan, route yang sudah pindah tetap bisa diperiksa terhadap
 Laravel di bawah trafik nyata. Daravel menjawab klien, lalu memutar ulang sampel
@@ -278,6 +291,7 @@ bersama bisa menghabiskan flash message. Masukkan path seperti itu ke
 `shadowExcept`, dan mulai dari rate kecil.
 
 ### Progres
+<!-- sha256:643101449942 -->
 
 `dartisan route:diff` membandingkan route Laravel dengan route Daravel:
 mana yang sudah dijawab Daravel, mana yang masih diteruskan ke Laravel, dan
@@ -292,6 +306,7 @@ dart run bin/dartisan.dart route:diff --laravel=/var/www/shop --by-prefix
 ```
 
 ## 5. Pekerjaan latar belakang
+<!-- sha256:73fab1e355a6 -->
 
 - **Queue.** Kedua sisi bisa memakai tabel `jobs`, tetapi masing-masing
   hanya menjalankan job miliknya. Worker Daravel melewati job Laravel tanpa
@@ -305,6 +320,7 @@ dart run bin/dartisan.dart route:diff --laravel=/var/www/shop --by-prefix
   menyimpan JSON. Pisahkan prefix-nya (langkah 1).
 
 ## 6. Selesai
+<!-- sha256:e11c639b6b75 -->
 
 Ketika proxy tidak lagi mengirim apa pun ke Laravel, jadikan Daravel
 pemilik skema (langkah 2: beri migrasinya nama yang tercatat di Laravel,
@@ -313,6 +329,7 @@ hapus blok `handle` / `location` untuk Laravel. Lihat
 [Deployment](deployment.md) untuk menjalankan Daravel sendirian.
 
 ## Aplikasi Laravel 8 dan 9
+<!-- sha256:57a0d1b89af1 -->
 
 Semua yang di atas berlaku; empat hal berbeda untuk aplikasi yang tidak
 pernah di-upgrade ke Laravel 10 atau lebih baru, dipelajari dari port nyata
@@ -336,10 +353,10 @@ sebuah aplikasi Laravel 8.83 di MariaDB:
   // Laravel: Cache::remember('config.maintenance_banner', 600, fn () => ...)
   final showMaintenanceBanner = await Cache.remember<bool>(
     'config.maintenance_banner',
-    const Duration(minutes: 10),
-    () => Setting.query().where('key', 'maintenance_banner').exists(),
+    10.minutes,
+    () => Setting.where('key', 'maintenance_banner').exists(),
   );
-  // Laravel: RateLimiter::tooManyAttempts('places:'.$ip, 5)
+  // Laravel: RateLimiter::tooManyAttempts('search:'.$ip, 5)
   final limiter = App.make<RateLimiter>();
   // Laravel: JWTAuth::invalidate($token) -> blacklist di cache
   await Auth.jwtGuard().invalidate(token);
@@ -354,31 +371,39 @@ sebuah aplikasi Laravel 8.83 di MariaDB:
   dengan mode AES-CBC dari `daravel_teobiefy` ([teobiefy](teobiefy.md));
   endpoint baru sebaiknya memakai protokol X25519-nya.
 
-## Model aplikasi (daragic)
+## Migrasi berbantuan AI (MCP)
+<!-- sha256:397218ef9d3a -->
 
-`dartisan daragic:export` menulis struktur aplikasi sebagai DAM (Daravel
-Application Model), format netral bahasa yang dibaca generator `daragic` ke
-dua arah:
+Daravel tidak punya transpiler Laravel-ke-Dart, dan tidak ada rencana
+membuatnya: agen coding yang membaca kedua aplikasi apa adanya mem-port
+sebuah endpoint lebih setia daripada generator kode, dan langkah-langkah di
+atas menjaga setiap port cukup kecil untuk di-review. Agen mendapat
+faktanya dari proyek itu sendiri:
 
-```bash
-dart run bin/dartisan.dart daragic:export                         # dam/dam.json + dam/daragic.lock
-dart run bin/dartisan.dart daragic:export --only=routes,models --out=build/dam
-```
+1. `dartisan adopt ../shop` ([langkah 1](#1-bagikan-secret-dan-database))
+   menghubungkan proyek Daravel ke database dan key aplikasi Laravel.
+2. `dartisan mcp:install` mendaftarkan `dartisan mcp:serve` di `.mcp.json`
+   dan menulis konvensi proyek untuk agen
+   ([Agen AI coding](dartisan.md#agen-ai-coding-mcp)). Agen lalu bertanya
+   ke aplikasi, bukan menebak: `routes`, `schema`, `models`, `db_query`
+   (satu statement read-only), `conventions`, dan `docs_search`; bila
+   dijalankan dengan `--allow-write`, `run_command` menjalankan `make:*`,
+   `model:sync`, `request:sync`, `names:sync`, `route:diff --laravel-json`,
+   dan `test`.
+3. `withUpstream` ([Atau Daravel di depan](#atau-daravel-di-depan)) tetap
+   meneruskan setiap route yang belum pindah ke Laravel, dan
+   [`dartisan route:diff`](#progres) menampilkan apa yang tersisa.
+4. Route yang sudah pindah diperiksa dua kali: terhadap format wire Laravel
+   di test ([Test konformansi](testing.md#test-konformansi)), dan terhadap Laravel sendiri di bawah
+   trafik nyata ([Bandingkan route yang sudah pindah dengan Laravel](#bandingkan-route-yang-sudah-pindah-dengan-laravel)).
 
-Command ini mem-boot aplikasi (tanpa melayani request) dan mencatat route
-(method, URI dalam bentuk Laravel, nama, action controller dari
-`.action()`, middleware, pola `where`, rule validasi baik sebagai DSL maupun
-terstruktur, respons yang didokumentasikan), model dari
-`bootstrap/models.dart` (tabel, key, fillable, cast, hidden, relasi beserta
-key-nya, sebagai kelas `App\Models\...`), migrasi beserta batch-nya, skema
-database, jadwal, job, feature flag, terjemahan, middleware, dan key dari
-`.env.example`. File-nya deterministik (terurut, tanpa timestamp), jadi dua
-hasil export bisa di-diff dengan rapi, dan tidak memuat secret: key yang
-tampak rahasia (`*_KEY`, `*_PASSWORD`, `*_TOKEN`, ...) tidak menyimpan nilai
-default. `daragic.lock` meng-hash setiap section dan entitas untuk
-penggabungan inkremental.
+Satu putaran yang lazim: agen membaca controller Laravel beserta test-nya,
+bertanya ke `routes` dan `schema` apa yang sudah ada di sisi Daravel,
+membangkitkan model dan form request dengan `run_command`, menulis handler,
+lalu menjalankan `test`. Anda me-review diff satu endpoint.
 
-Isi method (controller, closure, job, scope) belum diekspor: itu butuh
-extractor Dialect IR. Route yang didaftarkan tanpa `.action()` tampil
-sebagai closure. `report.unsupported` di dalam file mencantumkan apa yang
-tidak disertakan, jadi tidak ada yang dibuang diam-diam.
+`dartisan daragic:export`, yang menulis struktur aplikasi sebagai berkas
+untuk sebuah generator, sudah deprecated dan akan dihapus di rilis minor
+1.x mendatang; tool
+`routes`, `schema`, dan `models` menjawab pertanyaan yang sama secara
+langsung.

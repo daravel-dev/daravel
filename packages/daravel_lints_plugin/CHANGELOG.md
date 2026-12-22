@@ -1,5 +1,82 @@
 # Changelog
 
+## 1.30.0-rc.1
+
+- Version aligned with Daravel 1.30.0-rc.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.2
+
+- Version aligned with Daravel 1.29.2; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.1
+
+- Version aligned with Daravel 1.29.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0
+
+- Version aligned with Daravel 1.29.0; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0-rc.4
+
+- Version aligned with Daravel 1.29.0-rc.4; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0-rc.3
+
+- Version aligned with Daravel 1.29.0-rc.3; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0-rc.2
+
+- Version aligned with Daravel 1.29.0-rc.2; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0-rc.1
+
+- Version aligned with Daravel 1.29.0-rc.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.28.2
+
+- Version aligned with Daravel 1.28.2; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.28.1
+
+- Version aligned with Daravel 1.28.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.28.0
+
+- First stable release; first published as 1.28.0-rc.1.
+- The rules of `daravel_lints` as a Dart analysis server plugin (`analysis_server_plugin`), so that the findings of `dartisan lint` appear in the editor and in `dart analyze`.
+
+## 1.27.15
+
+- Version number aligned with Daravel 1.27.15 (a patch of the core); this package was not published at this version. See the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.14
+
+- Version number aligned with Daravel 1.27.14 (a patch of the core); this package was not published at this version. See the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.13
+
+- Version number aligned with Daravel 1.27.13 (a patch of the core); this package was not published at this version. See the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.12
+
+- Version number aligned with Daravel 1.27.12 (a security patch of the core); this package was not published at this version. See the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.11
+
+- Version number aligned with Daravel 1.27.11 (a patch of the core); this package was not published at this version. See the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.10
+
+- Version number aligned with Daravel 1.27.10 (a security patch of the core); this package was not published at this version. See the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.9
+
+- Version number aligned with Daravel 1.27.9 (a security patch of the core); this package was not published at this version. See the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.8
+
+- Version number aligned with Daravel 1.27.8 (a patch of the core); this package was not published at this version. See the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
 ## 1.27.7
 
 - Version number aligned with Daravel 1.27.7 (a security patch of the core); this package was not published at this version. See the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).

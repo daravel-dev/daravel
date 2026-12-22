@@ -30,6 +30,16 @@ void main() {
     ('numeric', 'Rules.numeric()', Rules.numeric()),
     ('boolean', 'Rules.boolean()', Rules.boolean()),
     ('bool', 'Rules.boolean()', Rules.boolean()),
+    (
+      'boolean:strict',
+      'Rules.boolean(strict: true)',
+      Rules.boolean(strict: true),
+    ),
+    (
+      'bool: strict',
+      'Rules.boolean(strict: true)',
+      Rules.boolean(strict: true),
+    ),
     ('list', 'Rules.list()', Rules.list()),
     ('map', 'Rules.map()', Rules.map()),
     ('object', 'Rules.map()', Rules.map()),
@@ -267,6 +277,7 @@ void main() {
     ('decimal:1,3', 'Rules.decimal(1, 3)', Rules.decimal(1, 3)),
     ('min_digits:3', 'Rules.minDigits(3)', Rules.minDigits(3)),
     ('max_digits:5', 'Rules.maxDigits(5)', Rules.maxDigits(5)),
+    ('max_bytes:65535', 'Rules.maxBytes(65535)', Rules.maxBytes(65535)),
     ('digits:4', 'Rules.digits(4)', Rules.digits(4)),
     (
       'digits_between:2,6',

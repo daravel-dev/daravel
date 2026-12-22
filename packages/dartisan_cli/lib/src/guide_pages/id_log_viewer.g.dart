@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/log-viewer.md`.
-const String pageIdLogViewer =
-    r'''<!-- source: log-viewer.md sha256:27a332bd0477 -->
-# Log viewer
+const String pageIdLogViewer = r'''# Log viewer
 
 `daravel_log_viewer` menyajikan sebuah halaman, dari aplikasi Anda, yang
 membaca file log-nya: entri terbaru lebih dulu, bisa difilter berdasarkan
@@ -26,10 +24,11 @@ dan pengaturan `LOG_VIEWER_*` ke `.env.example`. Dengan
 // bootstrap/app.dart
 import 'package:daravel_log_viewer/daravel_log_viewer.dart';
 
-Application createApp() => Application.configure(basePath: basePath)
-    .withLogViewer()
-    // ...
-    .create();
+Application createApp() =>
+    Application.configure(basePath: basePath)
+        .withLogViewer()
+        // ...
+        .create();
 ```
 
 Halamannya ada di `/log-viewer` (`LOG_VIEWER_PATH`, atau
@@ -49,7 +48,7 @@ route, termasuk unduh, hapus, dan tail langsung, menjawab 403 kecuali gate
 
 ```dart
 // bootstrap/policies.dart
-gate.define('viewLogViewer', (user, args) => user is User && user.isAdmin);
+gate.define('viewLogViewer', (user, _) => user is User && user.isAdmin);
 ```
 
 Tanpa session, `LogViewer.auth` memutuskan per request (opcodesio/log-viewer
@@ -98,7 +97,12 @@ pada kedalaman berapa pun, dan di teks seperti `password=...`,
 Halaman ini tidak memuat apa pun dari host lain: script dan style-nya
 inline, diizinkan oleh nonce baru di `Content-Security-Policy` yang tidak
 mengizinkan apa pun selain itu, dan teks log selalu disisipkan sebagai
-teks, tidak pernah sebagai HTML. Nama file harus file `.log` yang langsung
+teks, tidak pernah sebagai HTML. Request htmx untuk halaman ini
+(`HX-Request: true`, yang dikirim link ber-`hx-boost`) dijawab `204` dengan
+`HX-Redirect` ke URL yang sama, sehingga htmx memuatnya sebagai halaman
+utuh: bila ditukar ke halaman lain, style-nya, yang ada di head, hilang
+(htmx 1.x dan 2.x hanya mengambil body), dan di bawah policy halaman itu
+script-nya tidak berjalan. Nama file harus file `.log` yang langsung
 berada di folder tersebut: path, `..`, file tersembunyi, dan link yang
 keluar dari folder dijawab 404.
 

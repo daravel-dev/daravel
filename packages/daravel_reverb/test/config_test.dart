@@ -107,6 +107,153 @@ void main() {
     }
   });
 
+  test('settings that cannot work are a ConfigException naming them', () {
+    Map<String, Object?> app(Map<String, Object?> extra) => {
+      'app_id': 'a',
+      'key': 'k',
+      'secret': 's',
+      ...extra,
+    };
+    Map<String, Object?> limited(Map<String, Object?> limit) => app({
+      'rate_limiting': {'enabled': true, ...limit},
+    });
+    for (final (entry, named) in <(Map<String, Object?>, String)>[
+      (app({'max_message_size': 0}), 'max_message_size'),
+      (app({'max_message_size': '-1'}), 'max_message_size'),
+      (app({'max_message_size': 'ten'}), 'max_message_size'),
+      (app({'activity_timeout': 0}), 'activity_timeout'),
+      (limited({'decay_seconds': 0}), 'rate_limiting.decay_seconds'),
+      (limited({'decay_seconds': '0'}), 'rate_limiting.decay_seconds'),
+      (limited({'max_attempts': -5}), 'rate_limiting.max_attempts'),
+      (limited({'max_attempts': 'sixty'}), 'rate_limiting.max_attempts'),
+      (limited({'max_attempts': 60.5}), 'rate_limiting.max_attempts'),
+      (
+        app({
+          'rate_limiting': {'enabled': 'maybe'},
+        }),
+        'rate_limiting.enabled',
+      ),
+      (
+        app({
+          'rate_limiting': {'enabled': 2},
+        }),
+        'rate_limiting.enabled',
+      ),
+      (app({'encryption_master_key': 'not base64!'}), 'encryption_master_key'),
+    ]) {
+      expect(
+        () => ReverbConfig.appFromMap(entry, 'REVERB_APPS[0]'),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            contains(named),
+          ),
+        ),
+        reason: '$entry',
+      );
+    }
+  });
+
+  test('settings that worked keep working', () {
+    Map<String, Object?> app(Map<String, Object?> extra) => {
+      'app_id': 'a',
+      'key': 'k',
+      'secret': 's',
+      ...extra,
+    };
+    // Numbers as text, at the top level and in rate_limiting, and as
+    // PHP's json_encode writes a float (60.0); a negative quota is no
+    // quota, as 0; a key of another length than 32 bytes (unused; a
+    // warning of the config check).
+    final ok = ReverbConfig.appFromMap(
+      app({
+        'max_message_size': '20000',
+        'max_connections': -1,
+        'encryption_master_key': base64.encode(List.filled(48, 1)),
+        'rate_limiting': {
+          'enabled': true,
+          'max_attempts': '90',
+          'decay_seconds': 30.0,
+        },
+      }),
+      'REVERB_APPS[0]',
+    );
+    expect(ok.maxMessageSize, 20000);
+    expect(ok.maxConnections, -1);
+    expect(ok.encryptionMasterKey, hasLength(48));
+    expect(ok.rateLimiting?.maxAttempts, 90);
+    expect(ok.rateLimiting?.decay, const Duration(seconds: 30));
+    expect(
+      ReverbConfig.appFromMap(
+        app({
+          'rate_limiting': {'enabled': true, 'max_attempts': ' 45 '},
+        }),
+        'REVERB_APPS[0]',
+      ).rateLimiting?.maxAttempts,
+      45,
+    );
+    expect(
+      ReverbConfig.appFromMap(
+        app({
+          'rate_limiting': {'enabled': true},
+        }),
+        'REVERB_APPS[0]',
+      ).rateLimiting?.maxAttempts,
+      60,
+    );
+    // `enabled` as the environment's booleans; off ignores the rest.
+    for (final on in <Object>[true, 1, 'true', '1', 'yes', 'on', ' TRUE ']) {
+      expect(
+        ReverbConfig.appFromMap(
+          app({
+            'rate_limiting': {'enabled': on},
+          }),
+          'REVERB_APPS[0]',
+        ).rateLimiting,
+        isNotNull,
+        reason: '$on',
+      );
+    }
+    for (final off in <Object?>[
+      null,
+      false,
+      0,
+      'false',
+      '0',
+      'no',
+      'off',
+      '',
+    ]) {
+      expect(
+        ReverbConfig.appFromMap(
+          app({
+            'rate_limiting': {'enabled': off, 'decay_seconds': 0},
+          }),
+          'REVERB_APPS[0]',
+        ).rateLimiting,
+        isNull,
+        reason: '$off',
+      );
+    }
+  });
+
+  test('check: an encryption_master_key that is not 32 bytes is a warning', () {
+    final issues = check({
+      'REVERB_APPS': jsonEncode([
+        {
+          'app_id': 'a',
+          'key': 'k',
+          'secret': 's' * 32,
+          'encryption_master_key': base64.encode(List.filled(16, 1)),
+        },
+      ]),
+    }).toList();
+    expect(issues, hasLength(1));
+    expect(issues.single.level, ConfigIssueLevel.warning);
+    expect(issues.single.message, contains('16 bytes, not 32'));
+  });
+
   test('check: unique ids and keys, origins, short secrets', () {
     final issues = check({
       'REVERB_APPS': jsonEncode([

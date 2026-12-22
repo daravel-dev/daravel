@@ -4,27 +4,27 @@
 /// `docs/guide/validation.md`.
 const String pageValidation = r'''# Validation
 
-Validate a request inline with Laravel's rule strings, or with typed rule
-objects from `Rules`:
+Validate a request inline with Laravel's rule strings, or with typed rules
+from `Rules`, which chain:
 
 ```dart
 final data = await request.validate({
   'email': 'required|email|unique:users',
   'password': 'required|min:8|confirmed',
-  'role': [Rules.required(), Rules.inList(['admin', 'editor'])],
+  'role': Rules.required().inList(['admin', 'editor']),
   'tags.*': 'string|max:20',
 });
 data.string('email'); // typed access to validated input only
 ```
 
-Rule objects also chain, so the compiler checks names and arguments:
+With chains the compiler checks the rule names and their arguments:
 
 ```dart
-.rules({
+router.post('/users', users.store).rules({
   'email': Rules.required().string().email().max(255).unique('users'),
   'age': Rules.nullable().integer().min(18),
   'avatar': Rules.nullable().image().max(2048),
-})
+});
 ```
 
 Any `Rules.x()` starts a chain, each step adds the rule of the same name, and
@@ -48,10 +48,66 @@ Failures throw `ValidationException`, rendered as Laravel's 422 body:
 }
 ```
 
-The default English messages are identical to Laravel 12's
+The default English messages are identical to Laravel 13's
 `lang/en/validation.php` (checked by the conformance suite against the
 upstream file). Indonesian ships as the second locale: set
 `request.attributes['locale'] = 'id'` (for example in a middleware).
+
+### Field names in messages
+
+A message shows the first name it finds for its field:
+
+1. the `attributes:` argument of `request.validate` (or the `attributes()`
+   of a `FormRequest`);
+2. the translation line `validation.attributes.<field>`, the `attributes`
+   array of Laravel's `lang/<locale>/validation.php`, in the locale of the
+   request and then in the fallback locale;
+3. the field itself, with `_` shown as a space.
+
+```dart
+.withTranslations({
+  'en': {
+    'validation': {
+      'attributes': {'email': 'email address', 'items.*.price': 'price'},
+    },
+  },
+  'id': {
+    'validation': {
+      'attributes': {'email': 'alamat email', 'items.*.price': 'harga'},
+    },
+  },
+})
+```
+
+For a field of a wildcard rule, both read the entry under the key of the
+item (`items.0.price`) and, without one, the entry under the rule key
+(`items.*.price`), unless the key of the item holds a dot: Laravel matches
+the `*` of a rule key against no dot, so `items.*.price` does not name
+`items.a.b.price`. A name that is empty or `'0'` counts as not given, as in
+Laravel. The other field a rule names (`:other` of `same`, `:values` of
+`required_with`, `:date` of `after`) is shown the same way. See
+[Localization](localization.md) for registering lines.
+
+The order is Laravel's, measured row by row in Laravel 13.44.1 (12.74.0
+answers the same). These things differ:
+
+- A key with `*` counts only when it is the rule key itself. Laravel
+  matches every such key against the field.
+- A line missing in the request's locale is taken from the fallback locale.
+  Laravel reads the whole `attributes` array of one locale.
+- The field itself is shown as written, with every `_` as a space:
+  `firstName` stays `firstName` (Laravel: `first name`), and
+  `items.0.first_name` of a wildcard rule is `items.0.first name` (Laravel
+  shows it as written).
+- A line that is not a string is shown as its text: a list as `[a, b]`,
+  `true` as `true`. Laravel shows `true` as `1` and takes a list, `false`
+  or a zero as no name.
+- A JSON line (`lang/<locale>.json`) keyed `validation.attributes.<field>`
+  names the field too. Laravel reads the keyed lines only.
+
+The Flutter client that `dartisan client:flutter` generates checks input
+with the names it was generated with: it does not read these lines, so its
+message can name a field differently from the server's.
 
 ## Semantics locked to Laravel
 
@@ -61,7 +117,12 @@ upstream file). Indonesian ships as the second locale: set
 - `confirmed` looks for `{field}_confirmation`.
 - `bail` stops at the first failure of a field.
 - Nested data uses dot paths and `*` wildcards. A `*` also matches an
-  empty key, reported as an empty segment (`.role` for `{"": {"role": …}}`).
+  empty key, reported as an empty segment (`.role` for `{"": {"role": …}}`),
+  and a key that holds a dot or an asterisk as one key, reported with its
+  dots as they are (`items.a.b.role` for `{"items": {"a.b": {"role": …}}}`);
+  `validated()` keeps it as sent. A custom message of the rule key
+  (`items.*.role.in`) does not apply to a key that holds a dot, as in
+  Laravel; one of the field (`items.a.b.role.in`) does.
 - `validated()` keeps each level as it was sent: a JSON object stays a map
   with its keys (also when they are numbers), a list stays a list. Under an
   `array` rule, `list()` reads a map keyed `"0"`, `"1"`, ... in order as a
@@ -74,6 +135,15 @@ upstream file). Indonesian ships as the second locale: set
   numeric, or another field of the same type. Numbers compare as exact decimals.
 - **Numbers:** `decimal:2` and `decimal:0,4`, `multiple_of:5`, `min_digits:3`,
   `max_digits:5`.
+- **Bytes (Daravel):** `max_bytes:65535` (`Rules.string().maxBytes(65535)`)
+  limits a string's length once UTF-8 encoded, for a column limited in bytes:
+  a MySQL or MariaDB `TEXT` holds 65,535 bytes, and under `utf8mb4` a
+  character takes 1 to 4. `max` counts characters, so `max:65535` lets
+  through text the column refuses (*Data too long*, a `500` under strict
+  mode) and `max:16383` refuses long ASCII text it would store. Other types
+  pass: their own rules apply. The message names the limit as `:max`
+  (*must not be greater than 65535 bytes*). Laravel has no such rule; an
+  application there writes a custom one.
 - **Conditions:** `required_with_all`, `required_without_all`,
   `required_if_accepted`, `present_if`, `prohibited_if`, `prohibited_unless`,
   `prohibits`.
@@ -87,9 +157,38 @@ upstream file). Indonesian ships as the second locale: set
   items of either. `distinct` decides as Laravel 13 does: on `items.*.tags.*`
   it compares the tags of all items, and `1`, `1.0`, `'1.0'` and `true` are
   one value unless you write `distinct:strict`; `distinct:ignore_case` ignores
-  case. `in_array:others.*` compares strictly (`1` is not `'1'`).
-- **Others:** `date_equals`, and `timezone` or `timezone:Asia`. It also accepts
-  old IANA aliases such as `Asia/Calcutta`, and not `per_country`.
+  case. `in_array:others.*` compares strictly (`1` is not `'1'`) with every
+  value under the pattern, where a `*` takes any text, dots included. A data
+  key that holds a dot is one key there, as in Laravel: `in_array:a.b` reads
+  the key `b` of `a`, never a key `a.b`, which only a `*` reaches
+  (`in_array:a*`), and `{"a.b": 1, "a": {"b": 2}}` gives both values to
+  `in_array:*`. As in Laravel, a rule key or a parameter has no way to
+  escape a dot.
+- **Dates:** `after`, `after_or_equal`, `before`, `before_or_equal` and
+  `date_equals` compare the value with a date (`after:2026-01-01`), a relative
+  date (`after_or_equal:today`) or another field (`after:start_date`), tried in
+  that order when the rule runs, as Laravel does. A relative date is `now`,
+  `today`, `midnight`, `tomorrow` or `yesterday` (the last four at midnight),
+  `noon` (12:00), an offset such as `+1 day`, `-2 weeks`, `+3 hours` or
+  `1 month ago` (seconds to years), or keywords with offsets (`today +1 week`,
+  `tomorrow noon`), read as PHP's `strtotime` reads them: an offset moves the
+  wall clock, so on a day the clocks change `+3 hours` from 00:30 is 03:30. It
+  is counted from
+  `Clock.now()`, so `freezeTime()` and `travel()` apply, in the local time zone
+  of the process, the zone `DateTime.tryParse` gives `2026-01-01`;
+  `APP_TIMEZONE` does not change it. A field named `today` is not read by
+  `after:today`, as in Laravel, and a message shows a relative date as written
+  (`after today`). `strtotime` reads more (`next monday`,
+  `Friday 25 December 2026`); Daravel does not, and a parameter that is
+  neither a date it reads nor a field in the input fails the rule. When such a
+  parameter looks like a date, a warning is logged, once per parameter and for
+  at most 256 parameters per isolate. It shows only the rule parameter (its
+  first 100 characters, escaped), which holds input only if the rule was built
+  from input. Build these rules from your own text, not from input: validate an
+  input date with `date` and compare it in code. The value itself is still read by `DateTime.tryParse` only, so an input
+  of `today` is not a date.
+- **Others:** `timezone` or `timezone:Asia`. It also accepts old IANA aliases
+  such as `Asia/Calcutta`, and not `per_country`.
 
 Rules that need objects:
 
@@ -99,9 +198,14 @@ Rules.enum_(Status.values, only: [Status.draft], toValue: (s) => s.index);
 
 Rules.unique('users', 'email').ignore(user.id);
 Rules.unique('users', 'email').ignore(id, idColumn: 'staff_id');
-Rules.unique('users', 'email').where((QueryBuilder q) => q.whereNull('deleted_at'));
-Rules.exists('billing.invoices', 'id').where((QueryBuilder q) => q.where('open', true));
+Rules.unique('users', 'email').where((q) => q.whereNull('deleted_at'));
+Rules.exists('billing.invoices', 'id').where((q) => q.where('open', true));
+
+Rules.of(User.definition).unique(User.cols.email, ignore: user.id);
 ```
+
+`Rules.of(Model.definition)` takes the table from the model and the column
+from its `cols`, so a column of another model does not compile.
 
 On a list (`items.*` with `unique` or `exists`), each item is one query,
 as in Laravel. Bound the list with `max` (`'items': 'array|max:100'`) and
@@ -149,8 +253,8 @@ A and AAAA only (a domain with only an MX fails, and a null MX goes unseen).
 ### The signed-in user: `current_password` and `can`
 
 ```dart
-'current_password': 'required|current_password',      // or current_password:api
-'tag': [Rules.required(), Rules.can('attach-tag', [post])],
+'current_password': Rules.required().currentPassword(), // or guard: 'api'
+'tag': Rules.required().can('attach-tag', [post]),
 ```
 
 `current_password` passes when the value is the password of the user
@@ -166,13 +270,28 @@ Rules that depend on the input or on each element, as Laravel's `Rule::when`,
 `Rule::unless`, `Rule::forEach` and `Rule::anyOf`:
 
 ```dart
-'company': Rules.whenInput((input) => input['type'] == 'business',
-    [Rules.required(), Rules.string()]),
-'notes': Rules.when(isAdmin, [Rules.nullable()], otherwise: [Rules.prohibited()]),
-'items.*.qty': Rules.forEach((item) =>
-    item.value == 0 ? [Rules.integer(), Rules.min(1)] : [Rules.integer()]),
-'items.*': Rules.forEachNested((item) => {'sku': [Rules.required()]}),
-'login': Rules.anyOf([[Rules.email()], [Rules.integer(), Rules.min(1)]]),
+'company': Rules.whenInput((input) => input['type'] == 'business', [
+  Rules.required(),
+  Rules.string(),
+]),
+'notes': Rules.when(
+  isAdmin,
+  [Rules.nullable()],
+  otherwise: [Rules.prohibited()],
+),
+'items.*.qty': Rules.forEach(
+  (item) =>
+      item.value == 0 ? [Rules.integer(), Rules.min(1)] : [Rules.integer()],
+),
+'items.*': Rules.forEachNested(
+  (item) => {
+    'sku': [Rules.required()],
+  },
+),
+'login': Rules.anyOf([
+  [Rules.email()],
+  [Rules.integer(), Rules.min(1)],
+]),
 ```
 
 A condition is decided once per validation, on the whole input (after
@@ -192,9 +311,9 @@ final class StorePostRequest extends FormRequest {
 
   @override
   Map<String, Object> rules(Request request) => {
-    'title': 'required|string|max:120',
-    'body': 'nullable|string',
-    'published': [Rules.sometimes(), Rules.boolean()],
+    'title': Rules.required().string().max(120),
+    'body': Rules.nullable().string(),
+    'published': Rules.sometimes().boolean(),
   };
 }
 ```
@@ -205,8 +324,11 @@ final class StorePostRequest extends FormRequest {
 validated data. `dart run bin/dartisan.dart make:request StorePostRequest`
 creates one.
 
-Declare it on the route with `.validates(const StorePostRequest())` instead
-and read `request.validated()` in the handler; see
+Declare it on the route instead:
+`router.postValidated('/posts', const StorePostRequest(), posts.store)`
+passes the validated input to the handler, and
+`.validates(const StorePostRequest())` lets the handler read it with
+`request.validated()`; see
 [Routing](routing.md#declared-validation-and-responses).
 
 ### Typed input
@@ -215,6 +337,7 @@ and read `request.validated()` in the handler; see
 constant, the rules are keyed by those fields, and the input type has one
 typed getter per field.
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#typed-request -->
 ```dart
 final class StoreNoteRequest extends FormRequest<StoreNoteRequestInput> {
   const StoreNoteRequest();
@@ -224,8 +347,8 @@ final class StoreNoteRequest extends FormRequest<StoreNoteRequestInput> {
 
   @override
   Map<String, Object> rules(Request request) => {
-    title: [Rules.required(), Rules.string()],
-    stars: [Rules.nullable(), Rules.integer()],
+    title: Rules.required().string(),
+    stars: Rules.nullable().integer(),
   };
 }
 
@@ -239,13 +362,18 @@ extension type const StoreNoteRequestInput(ValidatedData _data)
 }
 // </dartisan:input>
 ```
+<!-- /include -->
 
 `await const StoreNoteRequest().validateRequest(request)` returns the typed
 input (`input.stars` is an `int?`, converted from `'4'`).
 `dart run bin/dartisan.dart request:sync` rewrites the `<dartisan:input>`
 region after you add, rename or retype a field; `request:sync --check`
-writes nothing and exits 1 when a region is out of date, for CI. An input
-type you declare yourself, without the region, is left as it is.
+writes nothing and exits 1 when a region is out of date, for CI. Each
+`static const x = Field<T>('key')` of the request class gets a getter,
+however `dart format` wraps it. A `Field` it cannot write a getter for (no
+type argument, a key that is not one string literal) is named with the
+reason, and both `request:sync` and `--check` exit 1 until it is fixed. An
+input type you declare yourself, without the region, is left as it is.
 
 `request:sync` only reads and writes sources, so the global `dartisan`
 runs it in the project's own `dartisan_cli` (`dart run
@@ -270,6 +398,7 @@ declared type. A field's type and its rules can still disagree (a
 throws, a 500. `make:request` also writes a test that catches this, with
 `daravel_test`:
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#typed-request-test -->
 ```dart
 test('StoreNoteRequest reads every field as its declared type', () async {
   await expectFormRequestTyped(const StoreNoteRequest(), {
@@ -278,6 +407,7 @@ test('StoreNoteRequest reads every field as its declared type', () async {
   }, read: (input) => input.typed);
 });
 ```
+<!-- /include -->
 
 The test is as strong as its sample input: add one call per branch of an
 optional rule (a `nullable` field sent and not). A failure names the
@@ -291,13 +421,17 @@ like a form, and each file is streamed to a temporary file (deleted after the
 response) and appears as an `UploadedFile`. Names such as `photos[]` and
 `user[avatar]` nest as in Laravel.
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload -->
 ```dart
 router.post('/avatar', (request) async {
-  final data = request.validated();
+  final data = await request.validate({
+    'avatar': Rules.required().image().max(2048),
+  });
   final path = await data.file('avatar').store('avatars', disk: 'public');
   return {'url': Storage.disk('public').url(path)};
-}).rules(const {'avatar': 'required|image|max:2048'});
+});
 ```
+<!-- /include -->
 
 - `request.file('avatar')`, `request.hasFile('photos')` and
   `request.uploadedFiles()` read the uploads; `all()` includes them.
@@ -319,18 +453,143 @@ router.post('/avatar', (request) async {
 - Types are detected from the content (PDF, images, Office and OpenDocument
   files, archives, text), never from the file name: a text file named
   `photo.png` is not an image.
+- An OLE2 compound file, the container of the binary Office formats, is
+  typed by the streams at the root of its directory, as libmagic types
+  it: a `Workbook` or `Book` stream makes it `application/vnd.ms-excel`
+  (`xls`, so `mimes:xls` takes a legacy Excel workbook as in Laravel),
+  `WordDocument` `application/msword` (`doc`), `PowerPoint Document`
+  `application/vnd.ms-powerpoint` (`ppt`), and an `EncryptedPackage` (a
+  password-protected `.xlsx` or `.docx`) `application/encrypted`. Any
+  other OLE2 file, or one whose directory cannot be read, is
+  `application/x-ole-storage`, which no extension matches. A stream of an
+  embedded object does not count: a Word document holding a workbook is
+  `doc`. The directory is read from the file when it lies past the first
+  64 KiB, 128 sectors at most.
+- Text is told from binary as PHP's `finfo` (libmagic) tells it, from the
+  first 64 KiB: UTF-8 (with a character cut at 64 KiB), UTF-16 with a byte
+  order mark, and 8-bit text such as Windows-1252, in which Excel on
+  Windows saves a CSV, are text. A NUL, a DEL or a control character other
+  than tab, line feed, carriage return, form feed, vertical tab, backspace,
+  bell and escape makes a file `application/octet-stream`, so the usual
+  executables, archives and binary Office files, whose first bytes hold
+  such characters, are not text. A whole JSON object or array in the first
+  64 KiB is `application/json` even with a DEL in a string, since libmagic
+  tests JSON apart from text.
+- Text is `text/csv` (`csv`), as libmagic in every PHP 8.2 to 8.5 build
+  calls it, when its lines ended by a newline, up to the first ten, each
+  hold the same number of commas outside double quotes, two or more, and
+  there are at least three of them; lines after the tenth, and a last line
+  without a newline, are not read. Other text is `text/plain` (`txt`), and
+  an SVG, PDF, page, XML or JSON file keeps its own type. `mimes:csv` alone
+  refuses a CSV separated by semicolons, of two columns or of fewer than
+  three lines (some PHP builds call the last two CSV), and `mimes:txt` alone
+  refuses a CSV, as in Laravel: `mimes:csv,txt` takes both.
 - The body size limit of `BodyLimitsMiddleware` (50 MiB by default) covers
   uploads; a request also accepts at most 1 000 fields and 20 files.
 
 In tests, send files with `client.post(uri, files: {...})` (or
 `Request.fake(files: ...)`) and build them with `UploadedFile.fake`:
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload-test -->
 ```dart
-await client.post('/api/avatar', files: {
-  'avatar': UploadedFile.fake.image('me.png', kilobytes: 120),
-  'photos': [UploadedFile.fake.image('1.png'), UploadedFile.fake.image('2.gif')],
-});
+final response = await client.post(
+  '/api/avatar',
+  files: {
+    'avatar': UploadedFile.fake.image('me.png', kilobytes: 120),
+    'photos': [
+      UploadedFile.fake.image('1.png'),
+      UploadedFile.fake.image('2.gif'),
+    ],
+  },
+);
+response.assertOk();
 ```
+<!-- /include -->
+
+## Where Daravel differs from Laravel
+
+### `ValidationException` is an `HttpException`
+
+Laravel's `ValidationException` extends `Exception`. Daravel's extends
+`HttpException` with status `422`, and it stays one throughout 1.x:
+`catch (HttpException e)`, `e is HttpException` and a renderer or reporter
+registered for `HttpException` receive validation failures too. Without a
+renderer of your own, the answer is the compact 422 body shown above. To
+handle validation failures apart from other HTTP errors, test for
+`ValidationException` first, or register its renderer before the one for
+`HttpException`: the first renderer that matches answers.
+
+### `boolean` accepts more
+
+Plain `boolean` passes `true`, `false`, `1`, `0`, `'1'` and `'0'`, as
+Laravel does, and also `'true'`, `'false'`, `1.0` and `0.0`, which
+Laravel rejects (a JSON `1.0` decodes to a double). `ValidatedData.boolean`,
+`maybeBoolean` and `field` read each of them as the matching `bool`. A
+payload validated by both frameworks therefore gets different answers for
+those four values: send JSON `true` and `false`, or `1` and `0`. For
+Laravel's exact list on plain `boolean`, write a custom `Rule`.
+
+`boolean:strict` (`Rules.boolean(strict: true)`; `bool` is an alias of
+`boolean`) passes only `true` and `false`, as Laravel does. Only a first
+parameter `strict` counts, compared exactly, so `boolean:STRICT` and
+`boolean:x,strict` are plain `boolean`. Daravel's rule parser trims every
+parameter, so `boolean: strict` is strict here and not in Laravel. A form,
+multipart or query value is always a string and never passes
+`boolean:strict`; use plain `boolean` for form input.
+
+### A value from the request is shown up to 255 characters
+
+Where a message shows a value the request sent, Daravel shows at most 255
+characters of it, followed by `...`; Laravel shows it whole. That value is
+`:value` in the messages of `required_if`, `accepted_if`, `declined_if`,
+`prohibited_if`, `missing_if` and `present_if` (the input of the other
+field), and `:unexpected` in a custom message of `array_keys` (the keys
+the rule does not allow, limited as one list). A value of 255 characters
+or fewer is shown as Laravel shows it. One field can appear in the message
+of every attribute that depends on it (`items.*.x` with
+`required_if:plan,paid`), and the limit keeps the size of those messages
+from growing with the length of that field.
+
+A character is a Unicode code point: an emoji counts once and is never cut
+in half, but a combining mark can be cut off from the character before it.
+Laravel's `Str::limit` measures display width, where a wide character
+(CJK, for one) counts two, and removes the whitespace at the end of what it
+keeps; Daravel keeps those characters as they are.
+
+What the developer writes into a rule is shown whole: `:values` of `in`,
+`:min`, `:max`, `:date`, `:format`, and `:value` of `missing_unless` and
+`present_unless` (the rule's own value). Attribute names are not limited.
+The limit cannot be configured. To leave the value out, write a custom
+message for the rule without `:value`
+(`'x.required_if': 'A company needs a tax number.'`).
+
+### Placeholders are read from the template only
+
+Daravel looks for the placeholders of a message in the text of its
+template only: `:attribute` first, then each parameter of the rule in its
+order. A name or a value put into the message is shown as written, even
+when it holds text such as `:max`, and forms no placeholder with the text
+next to it. Laravel replaces step by step over the whole message so far,
+so such text inside a name or a value is replaced as well:
+
+```dart
+Validator(
+  {'range': 50},
+  {'range': 'integer|between:1,5'},
+  attributes: {'range': 'Range (min:max)'},
+)
+```
+
+Laravel 13 writes `The Range (min5) field must be between 1 and 5.`, and
+Daravel `The Range (min:max) field must be between 1 and 5.`. This holds
+for every template (a custom message, `lang/<locale>/validation.php`, the
+built-in lines, those of `COMPAT_LARAVEL_VERSION`) and cannot be
+configured. A message is the same as Laravel's when no name or value put
+into it holds a colon and its template has no placeholder right after a
+colon (`::attribute`) or after a colon and text without a space
+(`:val:attribute`); no built-in line has one. To show the values of a
+rule, write them in the message:
+`messages: {'range.between': 'The range (:min to :max) is not met.'}`.
 
 ## Laravel equivalents
 

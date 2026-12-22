@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:8695a48c36ed -->
+<!-- source: README.md -->
+<!-- sha256:ad3d4ccd9957 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_reverb
@@ -37,6 +38,7 @@ final List<CommandFactory> commands = [...reverbCommands];
 `dartisan pub:add reverb` menuliskan keduanya.
 
 ## Perintah
+<!-- sha256:1383134cf9a6 -->
 
 | Perintah | |
 | :-- | :-- |
@@ -45,12 +47,13 @@ final List<CommandFactory> commands = [...reverbCommands];
 | `reverb:stats [--url] [--token] [--json]` | Koneksi per isolate, channel dan pesan per aplikasi, dibaca dari `/metrics` server (`METRICS_ENABLED=true`). |
 
 ## Konfigurasi
+<!-- sha256:bf875680374e -->
 
 | Variabel | Default | |
 | :-- | :-- | :-- |
 | `REVERB_SERVER_HOST`, `REVERB_SERVER_PORT`, `REVERB_SERVER_PATH` | `0.0.0.0`, `8080`, kosong | Alamat `reverb:start`; path menjadi prefix rute Pusher (`/ws`). |
 | `REVERB_HOST` | | Nama host publik yang dicetak `reverb:start`. |
-| `REVERB_SERVER_ISOLATES` | jumlah prosesor | Worker isolate `reverb:start`. |
+| `REVERB_SERVER_ISOLATES` | jumlah prosesor yang boleh dipakai, paling sedikit 2 | Worker isolate `reverb:start`. |
 | `REVERB_SERVER_AUTH` | `app` | `app`: aplikasi HTTP yang menjawab `/broadcasting/auth`; `local`: `reverb:start` juga menjawabnya, dengan guard yang sama. |
 | `REVERB_APPS` | kosong | Daftar aplikasi dalam JSON, entri seperti di `config/reverb.php` Reverb: `app_id`, `key`, `secret`, `allowed_origins`, `max_connections`, `max_message_size`, `activity_timeout`, `rate_limiting` (`enabled`, `max_attempts`, `decay_seconds`, `terminate_on_limit`), ditambah `encryption_master_key` (base64). Aplikasi dari `REVERB_APP_*` dilayani di sampingnya. |
 | `REVERB_APPS_PROVIDER` | `config` | `config` (`REVERB_APPS`) atau `database` (tabel `reverb_apps` dari `CreateReverbAppsTable`). |
@@ -65,6 +68,7 @@ serta memperingatkan secret di bawah 32 byte. `toMap()` (dan
 `config:show`) tidak pernah memuat secret.
 
 ## Dashboard
+<!-- sha256:92ced689c517 -->
 
 `/reverb` (`withReverb(dashboard: '/reverb')`) menampilkan koneksi
 per aplikasi dan isolate, channel, pesan per detik, fan-out p50/p95,
@@ -78,6 +82,7 @@ menjawab 403 kecuali gate `viewReverb` mengizinkan request itu
 (`withReverb(middleware: [...])`) hanya berjalan sebelum keputusan itu.
 
 ## Beberapa aplikasi
+<!-- sha256:3d5a94d69f47 -->
 
 Channel setiap aplikasi terpisah: klien satu aplikasi tidak pernah menerima
 event aplikasi lain, dan signature yang dibuat dengan secret satu aplikasi
@@ -89,5 +94,6 @@ server, aplikasi selain aplikasi `REVERB_APP_*` dipisahkan dengan id-nya.
 ```
 
 ## Lisensi
+<!-- sha256:f20ebe6476df -->
 
 MIT.

@@ -14,7 +14,7 @@ void main() {
 
   /// A port whose next one is free too: the children take `port` and
   /// `port + 1`. Checking only `port` let another test's server sit on
-  /// `port + 1` and pass the readiness probe for child 1 (CI, Dart 3.13.0).
+  /// `port + 1` and pass the readiness probe for child 1 (CI, the oldest SDK).
   ///
   /// Picked below every ephemeral range (Linux 32768+, macOS and Windows
   /// 49152+): a port the OS hands out for `bind(0)` is also handed out as
@@ -64,7 +64,10 @@ void main() {
     options: ServeOptions(
       host: '127.0.0.1',
       port: port,
-      readyTimeout: const Duration(seconds: 60),
+      // A child is a fresh `dart` process that compiles its script first.
+      // On a loaded macOS runner one start took about 40 seconds, and the
+      // crash test's one deadline covers two starts of the same child.
+      readyTimeout: const Duration(seconds: 180),
       shutdownTimeout: const Duration(seconds: 5),
     ),
     processes: 2,
@@ -75,18 +78,24 @@ void main() {
 
   test(
     'runs two children on consecutive ports and stops them',
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: const Timeout(Duration(minutes: 8)),
     () async {
       final port = await freePort();
       final manager = supervisor(port);
+      // Also when start() throws: its children would otherwise outlive the
+      // test. After the stop() below, this one only returns its future.
+      addTearDown(manager.stop);
       await manager.start();
       expect(manager.ports, [port, port + 1]);
       expect(await ask(port), {'index': 0, 'port': port, 'count': '2'});
       expect(await ask(port + 1), {'index': 1, 'port': port + 1, 'count': '2'});
-      expect(manager.upstreamBlock(), contains('server 127.0.0.1:$port;'));
       expect(
         manager.upstreamBlock(),
-        contains('server 127.0.0.1:${port + 1};'),
+        contains('server 127.0.0.1:$port max_fails=0;'),
+      );
+      expect(
+        manager.upstreamBlock(),
+        contains('server 127.0.0.1:${port + 1} max_fails=0;'),
       );
       await manager.stop();
       expect(manager.exitCode, 0);
@@ -98,7 +107,7 @@ void main() {
 
   test(
     'a child that exits is started again',
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: const Timeout(Duration(minutes: 8)),
     () async {
       final port = await freePort();
       final marker = File(
@@ -113,6 +122,9 @@ void main() {
         port,
         env: {'CRASH_INDEX': '1', 'CRASH_ONCE': marker.path},
       );
+      // Tear-downs run last first: the children stop before the marker goes,
+      // or a leftover child 1 would crash again during the next test (CI).
+      addTearDown(manager.stop);
       // Child 1 exits once with code 3 before listening; the supervisor
       // respawns it after a second and readiness waits for the respawn.
       await manager.start();
@@ -125,13 +137,24 @@ void main() {
 
   test(
     'children stop when the supervisor is killed outright',
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: const Timeout(Duration(minutes: 8)),
     () async {
       final port = await freePort();
       final parent = await Process.start(Platform.resolvedExecutable, [
         p.join('test', 'server', 'fixtures', 'supervisor_main.dart'),
         '$port',
       ]);
+      // A failed wait or answer would leave the supervisor and its children
+      // running; killing it closes their stdin, and they exit. Not once it
+      // has exited: its pid may belong to another process by then.
+      var exited = false;
+      unawaited(parent.exitCode.then((_) => exited = true));
+      addTearDown(() async {
+        if (!exited) {
+          parent.kill(ProcessSignal.sigkill);
+          await parent.exitCode.timeout(const Duration(seconds: 20));
+        }
+      });
       // Both pipes are read to the end, so the supervisor (which forwards
       // its children's output) never blocks on a full pipe, and what it
       // printed explains a failure.
@@ -150,8 +173,9 @@ void main() {
           .transform(utf8.decoder)
           .transform(const LineSplitter())
           .listen(output.add);
+      // Above the fixture's own readyTimeout of 180 seconds.
       await ready.future.timeout(
-        const Duration(seconds: 90),
+        const Duration(seconds: 240),
         onTimeout: () => fail('no "ready":\n${output.join('\n')}'),
       );
       expect(await ask(port + 1), containsPair('index', 1));

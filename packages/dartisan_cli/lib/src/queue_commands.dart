@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:args/args.dart';
+
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import '../dartisan_cli.dart';
 
@@ -289,17 +292,10 @@ final class QueueFlushCommand extends DaravelCommand {
   @override
   String get description => 'Flush all of the failed queue jobs.';
 
+  // A given --hours that is not a whole number of hours from 1 to 876000
+  // deletes nothing: a typo must never widen the flush to every failed job.
   @override
-  Future<int> run() async {
-    // A given --hours that is not a whole number above zero deletes
-    // nothing: a typo must never widen the flush to every failed job.
-    final given = argResults!['hours'] as String?;
-    final hours = given == null ? null : int.tryParse(given.trim());
-    if (given != null && (hours == null || hours <= 0)) {
-      usageException('--hours takes a whole number of hours above 0.');
-    }
-    return _flush(hours);
-  }
+  Future<int> run() => _flush(_hoursOption(this, argResults!, 'hours', min: 1));
 
   Future<int> _flush(int? hours) => withApp((app) async {
     final provider = App.make<QueueManager>().processor.failedJobs;
@@ -309,6 +305,133 @@ final class QueueFlushCommand extends DaravelCommand {
     stdout.writeln('$count failed job(s) deleted.');
     return 0;
   });
+}
+
+/// The most hours an option of `queue:prune-batches`, `queue:prune-failed`
+/// and `queue:flush` takes: 100 years. A larger count would overflow
+/// `Duration` and wrap round to a cutoff in the future, which deletes
+/// every row.
+const int _maxHours = 876000;
+
+/// The hours that the option [name] of [results] gives, digits only (no
+/// sign, no `0x`) from [min] to [_maxHours], or null when it is absent; a
+/// usage error for any other value, before anything is deleted.
+int? _hoursOption(
+  DaravelCommand command,
+  ArgResults results,
+  String name, {
+  int min = 0,
+}) {
+  final given = results[name] as String?;
+  if (given == null) {
+    return null;
+  }
+  final digits = given.trim();
+  final hours = RegExp(r'^[0-9]+$').hasMatch(digits)
+      ? int.tryParse(digits)
+      : null;
+  if (hours == null || hours < min || hours > _maxHours) {
+    command.usageException(
+      '--$name takes a whole number of hours from $min to $_maxHours.',
+    );
+  }
+  return hours;
+}
+
+/// `queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]`:
+/// deletes old rows of Laravel's `job_batches` (Laravel's
+/// `PruneBatchesCommand`). The batches that finished more than `--hours`
+/// ago; with `--unfinished`, the batches without `finished_at` created more
+/// than that many hours ago; with `--cancelled`, the cancelled batches
+/// created more than that many hours ago. One line for each, with its
+/// count. The cutoffs are `Clock.now()` less the hours, and the rows go
+/// [DatabaseBatchRepository.pruneChunkSize] at a time. Each option takes a
+/// whole number of hours from 0 to 876000, in digits only.
+final class QueuePruneBatchesCommand extends DaravelCommand {
+  /// The `dartisan queue:prune-batches` command.
+  QueuePruneBatchesCommand(super.createApp) {
+    argParser
+      ..addOption(
+        'hours',
+        defaultsTo: '24',
+        help: 'The number of hours to retain batch data.',
+      )
+      ..addOption(
+        'unfinished',
+        help: 'The number of hours to retain unfinished batch data.',
+      )
+      ..addOption(
+        'cancelled',
+        help: 'The number of hours to retain cancelled batch data.',
+      );
+  }
+
+  @override
+  String get name => 'queue:prune-batches';
+
+  @override
+  String get description => 'Prune stale entries from the batches database.';
+
+  @override
+  Future<int> run() async {
+    final r = argResults!;
+    final hours = _hoursOption(this, r, 'hours')!;
+    final unfinished = _hoursOption(this, r, 'unfinished');
+    final cancelled = _hoursOption(this, r, 'cancelled');
+    return withApp((app) async {
+      final repository = App.make<DatabaseBatchRepository>();
+      DateTime before(int hours) =>
+          Clock.now().subtract(Duration(hours: hours));
+      final count = await repository.prune(before(hours));
+      stdout.writeln('$count entries deleted.');
+      if (unfinished != null) {
+        final count = await repository.pruneUnfinished(before(unfinished));
+        stdout.writeln('$count unfinished entries deleted.');
+      }
+      if (cancelled != null) {
+        final count = await repository.pruneCancelled(before(cancelled));
+        stdout.writeln('$count cancelled entries deleted.');
+      }
+      return 0;
+    });
+  }
+}
+
+/// `queue:prune-failed [--hours=24]`: deletes the failed jobs that failed
+/// more than `--hours` ago (a whole number of hours from 0 to 876000, in
+/// digits only; Laravel's `PruneFailedJobsCommand`), through
+/// [FailedJobProvider.prune], and prints how many. Every Daravel failed job
+/// store can prune, so Laravel's "does not support pruning" error has no
+/// counterpart; the in-memory store of the `sync` and `memory` connections
+/// holds the failed jobs of its own process only, and a new dartisan
+/// process finds none.
+final class QueuePruneFailedCommand extends DaravelCommand {
+  /// The `dartisan queue:prune-failed` command.
+  QueuePruneFailedCommand(super.createApp) {
+    argParser.addOption(
+      'hours',
+      defaultsTo: '24',
+      help: 'The number of hours to retain failed jobs data.',
+    );
+  }
+
+  @override
+  String get name => 'queue:prune-failed';
+
+  @override
+  String get description => 'Prune stale entries from the failed jobs table.';
+
+  @override
+  Future<int> run() async {
+    final hours = _hoursOption(this, argResults!, 'hours')!;
+    return withApp((app) async {
+      final count = await App.make<QueueManager>().processor.failedJobs.prune(
+        Duration(hours: hours),
+      );
+      stdout.writeln('$count entries deleted.');
+      return 0;
+    });
+  }
 }
 
 /// `queue:clear [connection] [--queue=]` — deletes pending jobs.
@@ -422,13 +545,43 @@ final class QueueRestartCommand extends DaravelCommand {
   });
 }
 
-/// `schedule:run` — runs the tasks due this minute.
+/// `schedule:run` — runs the tasks due this minute, and repeats the
+/// sub-minute ones until the minute ends.
 final class ScheduleRunCommand extends DaravelCommand {
   /// The `dartisan schedule:run` command.
-  ScheduleRunCommand(super.createApp, this.dartisan);
+  ScheduleRunCommand(AppFactory createApp, DartisanRunner dartisan)
+    : this.withHooks(createApp, dartisan);
+
+  /// A test seam: the named parameters replace how it stops.
+  /// [watchSignals] the signal handlers, [drain] what running tasks get
+  /// once stopped, [cleanup] what the shutdown after a drain that gave up
+  /// gets, and [exitProcess] the forced exit.
+  @visibleForTesting
+  ScheduleRunCommand.withHooks(
+    super.createApp,
+    this.dartisan, {
+    this._watchSignals = watchStopSignals,
+    this._drain = Scheduler.defaultDrain,
+    this._cleanup = scheduleCleanup,
+    this._exitProcess = exit,
+  });
 
   /// Runs the scheduled commands.
   final DartisanRunner dartisan;
+
+  /// Calls its argument on a stop signal; answers the function that stops
+  /// watching ([watchStopSignals]).
+  final Future<void> Function() Function(void Function() stop) _watchSignals;
+
+  /// How long tasks under way get once a stop signal arrives.
+  final Duration _drain;
+
+  /// How long the shutdown after a drain that gave up gets before the
+  /// process ends anyway.
+  final Duration _cleanup;
+
+  /// Ends the process ([exit]).
+  final void Function(int code) _exitProcess;
 
   @override
   String get name => 'schedule:run';
@@ -437,30 +590,109 @@ final class ScheduleRunCommand extends DaravelCommand {
   String get description => 'Run the scheduled commands that are due.';
 
   @override
-  Future<int> run() => withApp((app) async {
-    final results = await app.scheduler(commandRunner: dartisan.runNamed).run();
-    if (results.isEmpty) {
-      stdout.writeln('No scheduled commands are ready to run.');
+  Future<int> run() async {
+    Timer? deadline;
+    final code = await withApp((app) async {
+      // Each result as it comes: with sub-minute tasks the run lasts until
+      // their last tick of the minute.
+      final scheduler = app.scheduler(
+        commandRunner: dartisan.runNamed,
+        onResult: (result) => stdout.writeln(
+          '${_timestamp(Clock.now())} Running [${result.task.name}] ... '
+          '${_status(result)}',
+        ),
+      );
+      // SIGTERM (and SIGINT) start nothing new and drain what runs, as
+      // schedule:work does.
+      final stopWatching = _watchSignals(() => scheduler.stop(drain: _drain));
+      try {
+        final running = scheduler.run();
+        List<TaskRunResult>? results;
+        running.then((done) => results = done).ignore();
+        // Beside the run, not after it: from a stop signal the drain bounds
+        // the run itself (a foreground task, a filter or a cache read that
+        // never answers), and the background tasks before the application
+        // shuts down.
+        if (await scheduler.finish() > 0) {
+          // Tasks still running after the drain had their locks released:
+          // end them with the process rather than let them run on
+          // unprotected, once the shutdown is done or [_cleanup] passed.
+          final code = (results?.any((r) => r.error != null) ?? true) ? 1 : 0;
+          deadline = Timer(_cleanup, () => _exitProcess(code));
+          return code;
+        }
+        final done = await running;
+        if (done.isEmpty) {
+          stdout.writeln('No scheduled commands are ready to run.');
+        }
+        return done.any((r) => r.error != null) ? 1 : 0;
+      } finally {
+        await stopWatching();
+      }
+    });
+    if (deadline case final Timer timer) {
+      await stdout.flush();
+      timer.cancel();
+      _exitProcess(code);
     }
-    for (final result in results) {
-      final status = !result.ran
-          ? 'SKIPPED (${result.skipped})'
-          : result.error == null
-          ? 'DONE'
-          : 'FAILED: ${result.error}';
-      stdout.writeln('Running [${result.task.name}] ... $status');
-    }
-    return results.any((r) => r.error != null) ? 1 : 0;
-  });
+    return code;
+  }
+
+  static String _status(TaskRunResult result) => !result.ran
+      ? 'SKIPPED (${result.skipped})'
+      : result.error != null
+      ? 'FAILED: ${result.error}'
+      : result.background
+      ? 'RUNNING IN BACKGROUND'
+      : 'DONE';
+
+  static String _timestamp(DateTime time) {
+    final t = time.toUtc();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${t.year}-${two(t.month)}-${two(t.day)} '
+        '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+  }
 }
+
+/// What the shutdown of `schedule:run` and `schedule:work` gets after a
+/// drain that gave up (overlap locks, the application's shutdown, the last
+/// output) before the process ends anyway.
+const Duration scheduleCleanup = Duration(seconds: 10);
 
 /// `schedule:work` — runs the scheduler loop in the foreground.
 final class ScheduleWorkCommand extends DaravelCommand {
   /// The `dartisan schedule:work` command.
-  ScheduleWorkCommand(super.createApp, this.dartisan);
+  ScheduleWorkCommand(AppFactory createApp, DartisanRunner dartisan)
+    : this.withHooks(createApp, dartisan);
+
+  /// A test seam: the named parameters replace how it stops, as those of
+  /// [ScheduleRunCommand.withHooks] do.
+  @visibleForTesting
+  ScheduleWorkCommand.withHooks(
+    super.createApp,
+    this.dartisan, {
+    this._watchSignals = watchStopSignals,
+    this._drain = Scheduler.defaultDrain,
+    this._cleanup = scheduleCleanup,
+    this._exitProcess = exit,
+  });
 
   /// Runs the scheduled commands.
   final DartisanRunner dartisan;
+
+  /// Calls its argument on a stop signal; answers the function that stops
+  /// watching ([watchStopSignals]).
+  final Future<void> Function() Function(void Function() stop) _watchSignals;
+
+  /// How long tasks under way get once a stop signal arrives.
+  final Duration _drain;
+
+  /// How long the shutdown after a drain that gave up gets before the
+  /// process ends anyway.
+  final Duration _cleanup;
+
+  /// Ends the process ([exit]).
+  final void Function(int code) _exitProcess;
 
   @override
   String get name => 'schedule:work';
@@ -470,25 +702,63 @@ final class ScheduleWorkCommand extends DaravelCommand {
 
   @override
   Future<int> run() async {
-    var abandoned = false;
+    Timer? deadline;
     final code = await withApp((app) async {
       final scheduler = app.scheduler(commandRunner: dartisan.runNamed);
-      final stopWatching = watchStopSignals(scheduler.stop);
+      final stopWatching = _watchSignals(() => scheduler.stop(drain: _drain));
       stdout.writeln(
         'Schedule worker started (${app.config.section<AppConfig>().env}).',
       );
       await scheduler.work().whenComplete(stopWatching);
-      abandoned = scheduler.runningTasks > 0;
+      if (scheduler.abandonedTasks > 0) {
+        // Tasks still running after the drain had their locks released:
+        // end them with the process rather than let them run on
+        // unprotected, once the shutdown is done or [_cleanup] passed.
+        deadline = Timer(_cleanup, () => _exitProcess(0));
+      }
       return 0;
     });
-    if (abandoned) {
-      // Tasks still running after the drain had their locks released: end
-      // them with the process rather than let them run on unprotected.
+    if (deadline case final Timer timer) {
       await stdout.flush();
-      exit(code);
+      timer.cancel();
+      _exitProcess(code);
     }
     return code;
   }
+}
+
+/// `schedule:interrupt` — ends the sub-minute repeats of the runs under
+/// way (Laravel's, for a deploy).
+final class ScheduleInterruptCommand extends DaravelCommand {
+  /// The `dartisan schedule:interrupt` command.
+  ScheduleInterruptCommand(super.createApp);
+
+  @override
+  String get name => 'schedule:interrupt';
+
+  @override
+  String get description => 'Interrupt the current schedule run.';
+
+  @override
+  Future<int> run() => withApp((app) async {
+    // The signal goes through the default cache store, which the scheduler
+    // must read from another process: a cluster-wide store, or the file
+    // store (its files are shared by the processes of a machine). A store
+    // in a process's memory never reaches the scheduler, whatever its name.
+    final cache = App.make<CacheManager>();
+    final store = cache.store();
+    if (store.scope != .cluster && store.store is! FileStore) {
+      stderr.writeln(
+        'schedule:interrupt needs a cache store the scheduler shares: the '
+        '[${cache.config.defaultStore}] store lives in each process. Set '
+        'CACHE_STORE to file, database or redis.',
+      );
+      return 1;
+    }
+    await app.scheduler().interrupt();
+    stdout.writeln('Broadcasting schedule interrupt signal.');
+    return 0;
+  });
 }
 
 /// `schedule:clear-cache` — releases the overlap locks left behind.
@@ -561,7 +831,11 @@ final class ScheduleListCommand extends DaravelCommand {
         ],
         for (final task in tasks)
           <String>[
-            task.cron.expression,
+            // A sub-minute task as Laravel lists it: `* * * * * 10s`.
+            [
+              task.cron.expression,
+              if (task.repeatSeconds case final int seconds) '${seconds}s',
+            ].join(' '),
             task.timezoneName,
             task.name,
             due(task.nextRun(now)),

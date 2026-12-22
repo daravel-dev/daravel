@@ -85,6 +85,14 @@ void main() {
 
     final ids = holder.sessionIds();
     expect(ids, hasLength(1));
+    if (ids.single.split(':')[2] == '-') {
+      // The server does not show the tag (performance_schema off): such a
+      // session is never killed, and keeps its lock.
+      expect(await other.terminateSession(ids.single), isFalse);
+      release.complete();
+      await held.done;
+      return;
+    }
     expect(await other.terminateSession(ids.single), isTrue);
     await other
         .execute('UPDATE session_rows SET v = 2 WHERE id = 1')

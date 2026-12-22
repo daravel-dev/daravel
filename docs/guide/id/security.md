@@ -1,4 +1,5 @@
-<!-- source: security.md sha256:3ac57b1f6826 -->
+<!-- source: security.md -->
+<!-- sha256:70d5ba60882d -->
 # Keamanan Sistem (Security Guide)
 
 Pelaporan kerentanan keamanan secara privat dijelaskan pada berkas
@@ -9,6 +10,7 @@ Daravel dirancang dengan arsitektur **Secure-by-Default** dan prinsip *defense-i
 ---
 
 ## Standar Keamanan Bawaan (Secure by Default)
+<!-- sha256:d943b5fbf4dc -->
 
 | # | Fitur Keamanan | Perilaku Bawaan | Komponen Penegak |
 | :-- | :-- | :-- | :-- |
@@ -17,10 +19,10 @@ Daravel dirancang dengan arsitektur **Secure-by-Default** dan prinsip *defense-i
 | 3 | **CORS Lockdown** | Menolak seluruh origin liar secara default; wildcard `*` dengan kredensial ditolak keras | `CorsMiddleware` |
 | 4 | **Header Keamanan HTTP** | Memasang `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` (hanya untuk HTML), HSTS pada HTTPS, serta [Content-Security-Policy](#content-security-policy) dengan nonce per request bila dikonfigurasi | `SecurityHeadersMiddleware` |
 | 5 | **Isolasi Header Bersih (v1.4.1)** | Menghapus default header `dart:io` dan mengganti nilai per-request agar tidak terjadi akumulasi header berulang | `ServerEngine`, `Response` |
-| 6 | **Pencegahan Abuse & Brute Force** | Starter template membatasi login (5x/menit per email + IP) dan register (5x/menit per IP) | `bootstrap/app.dart` |
+| 6 | **Pencegahan Abuse & Brute Force** | Starter template membatasi login (5x/menit per email huruf kecil + IP) dan register (5x/menit per IP) | `bootstrap/app.dart` |
 | 7 | **Sanitasi Log Audit** | Redaksi otomatis pada password, token, dan data rahasia; request body tidak pernah dicatat mentah ke stdout | `Logger` |
 | 8 | **Proteksi File Upload** | Tipe MIME dibaca dari *magic bytes* konten asli (bukan ekstensi file), blokir file PHP, batasan ukuran, dan pembersihan file temporer | `detectMimeType`, `normalizeDiskPath` |
-| 9 | **Pencegahan User Enumeration** | Pesan error autentikasi generik; akun yang tidak ditemukan tetap memicu kalkulasi hash tiruan (*dummy hash*) | `HashManager.equalizeLoginTiming` |
+| 9 | **Pencegahan User Enumeration** | Pesan error autentikasi generik; satu pemeriksaan password per login yang gagal, terhadap hash tersimpan bila akun punya hash yang bisa diperiksa dan selain itu terhadap hash tiruan (*dummy hash*) dengan driver dan cost yang dikonfigurasi | `HashManager.checkLogin`, `equalizeLoginTiming` |
 | 10 | **Audit Kesiapan Produksi** | Perintah `dartisan doctor --production` memeriksa konfigurasi sebelum aplikasi dirilis | `dartisan_cli` |
 
 ```mermaid
@@ -37,6 +39,7 @@ flowchart TD
 ---
 
 ## Perlindungan Terhadap Pemalsuan IP (Anti-IP Spoofing)
+<!-- sha256:cc4f4b79d331 -->
 
 Saat berjalan di balik reverse proxy (seperti Google Cloud Run, AWS ALB, Nginx, atau Traefik), penyerang sering kali mencoba menyuntikkan header palsu `X-Forwarded-For` untuk melewati batas *rate limiting* atau memanipulasi geolokasi.
 
@@ -46,21 +49,35 @@ String get ip => _forwardedIp ?? remoteAddress;
 ```
 Agar aplikasi mengenali IP klien asli melalui proxy yang sah, pasang `TrustProxiesMiddleware` dengan daftar blok IP subnet yang terpercaya:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-trust-proxies -->
 ```dart
 // bootstrap/app.dart
 middleware.use([
-  TrustProxiesMiddleware(proxies: [
-    '10.0.0.0/8',
-    '172.16.0.0/12',
-    '192.168.0.0/16',
-  ]),
+  TrustProxiesMiddleware(
+    proxies: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+    // What nginx sets with the usual proxy_set_header lines.
+    headers: {ForwardedHeader.forwardedFor, ForwardedHeader.forwardedProto},
+  ),
 ]);
 ```
-Setiap request yang datang di luar daftar `proxies` terpercaya akan diabaikan header `X-Forwarded-*`-nya, menjaga akurasi kuota *rate limiter* dan catatan audit.
+<!-- /include -->
+Percayai hanya header yang diisi atau ditimpa proxy Anda di setiap request: header yang diteruskan proxy tanpa diubah (nginx meneruskan `X-Forwarded-Host` dan `-Port` milik klien kecuali diperintah lain) membuat klien memilih host dan port. Atau isi `TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12` dan `TRUSTED_HEADERS=for,proto` dan Daravel memasangnya untuk Anda ([Deployment](deployment.md#di-belakang-load-balancer), yang mencantumkan header yang diisi tiap proxy).
+
+Request dari alamat di luar `proxies` tetap membawa header `X-Forwarded-*`-nya, tetapi header itu diabaikan: `request.ip`, skema, dan host tetap milik koneksinya, sehingga kuota *rate limiter* dan catatan audit tetap akurat.
+
+Pemeriksaan yang sama menentukan apakah request id dari proxy diambil: dengan `REQUEST_ID_TRUST_HEADER` diisi, hanya id dari peer tepercaya di header itu yang menggantikan id server, dan hanya 8 sampai 128 karakter `A-Za-z0-9._-` ([Operasional](operations.md#request-id-dan-trace-context)).
+
+---
+
+## Framing Request
+<!-- sha256:d43e8f7b78e7 -->
+
+Sejak 1.29, engine bawaan `dart:io` menolak dengan `400` request yang framing body-nya ambigu, lalu menutup koneksinya: request yang membawa `Transfer-Encoding: chunked` bersama `Content-Length`, atau yang menyebut `chunked` lebih dari sekali, sebagaimana diizinkan RFC 9112. Untuk transfer coding yang tidak diakhiri `chunked`, `dart:io` sudah menutup koneksinya tanpa respons.
 
 ---
 
 ## Perbaikan Isolasi Header Respons (v1.4.1)
+<!-- sha256:ee1cec613dc3 -->
 
 Pada `dart:io` standar, instance `HttpServer` memulai setiap respons dengan menyalin map default header secara dangkal. Memanggil `response.headers.add()` pada server standar dapat mengakibatkan nilai header bertambah terus-menerus (`nosniff, nosniff, nosniff...`).
 
@@ -73,17 +90,19 @@ Pada Daravel `1.4.1`:
 ---
 
 ## Content-Security-Policy
+<!-- sha256:ffaf0fa171bc -->
 
 `SecurityHeadersMiddleware` tidak mengirim `Content-Security-Policy` kecuali
 Anda memberikannya. Dengan `contentSecurityPolicy:`, middleware ini
 menambahkan header tersebut pada respons HTML (jawaban JSON tidak
 memerlukannya), dan mempertahankan policy yang sudah di-set oleh handler:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-csp -->
 ```dart
 // bootstrap/app.dart
 final csp = Csp()
   ..defaultSrc(['self'])
-  ..scriptSrc(['self', Csp.nonce])          // 'nonce-...' dari request
+  ..scriptSrc(['self', Csp.nonce]) // the request's 'nonce-...'
   ..styleSrc(['self', 'unsafe-inline'])
   ..imgSrc(['self', 'data:'])
   ..connectSrc(['self'])
@@ -93,6 +112,7 @@ final csp = Csp()
 
 middleware.use([SecurityHeadersMiddleware(contentSecurityPolicy: csp)]);
 ```
+<!-- /include -->
 
 Builder ini memberi tanda kutip pada keyword (`self` dikirim sebagai
 `'self'`, begitu pula `none`, `unsafe-inline`, `strict-dynamic`,
@@ -114,11 +134,15 @@ tersebut, sehingga setiap halaman mendapat nonce baru. Pasang nonce ini pada
 script dan style inline yang Anda tulis, dan keduanya akan berjalan tanpa
 `'unsafe-inline'`:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-nonce -->
 ```dart
-router.get('/', (request) => Response.html(
-  '<script nonce="${request.cspNonce}">start()</script>',
-));
+router.get(
+  '/',
+  (request) =>
+      Response.html('<script nonce="${request.cspNonce}">start()</script>'),
+);
 ```
+<!-- /include -->
 
 **`form-action` dan redirect.** Chrome juga menerapkan `form-action` pada
 redirect yang mengikuti `POST` sebuah form. Form yang jawabannya me-redirect
@@ -128,19 +152,23 @@ tercantum di `form-action`, meskipun form itu sendiri mengirim ke situs Anda.
 ---
 
 ## Standar Kriptografi & Ketahanan Timing Attack
+<!-- sha256:6894e2b51b27 -->
 
 ### Enkripsi Terautentikasi (Authenticated Encryption)
+<!-- sha256:906d14e6507f -->
 Class `Encrypter` di Daravel menggunakan skema **Encrypt-then-MAC** (`AES-256-CBC` + `HMAC-SHA256`) atau `AES-256-GCM` dengan authentication tag 128-bit:
 * Komparasi MAC menggunakan fungsi **`constantTimeEquals(expected, actual)`** guna memitigasi serangan berbasis perbedaan waktu eksekusi (*timing attack*).
 * IV dan Nonce dibuat menggunakan **`Random.secure()`** (CSPRNG tingkat OS).
-* Mendukung rotasi kunci tanpa *downtime* melalui variabel `APP_PREVIOUS_KEYS`.
+* Mendukung rotasi kunci tanpa *downtime* melalui variabel `APP_PREVIOUS_KEYS`: kunci-kunci itu tetap mendekripsi dan memverifikasi signed URL, tetapi tidak pernah mengenkripsi atau menandatangani. Kunci-kunci itu tidak memverifikasi JWT: guard JWT hanya membaca `JWT_PREVIOUS_SECRETS`, sehingga kunci lama memverifikasi token hanya bila dicantumkan juga di sana ([Autentikasi](auth.md#merotasi-secret-hs256)).
 
 ### Dummy Hash Timing Equalizer
-Jika pengguna mencoba login dengan email yang tidak terdaftar, Daravel tetap menjalankan kalkulasi hash `bcrypt` tiruan. Hal ini memastikan waktu pemrosesan antara email yang ada dan yang tidak ada tetap sama (variasi di bawah 15 ms), mencegah penyerang melakukan *user enumeration*.
+<!-- sha256:6fe3e06c924d -->
+Login yang gagal lewat `ModelUserProvider` memakan satu pemeriksaan password. Pemeriksaan berjalan terhadap hash tersimpan akun bila akun punya hash yang bisa diperiksa, dan selain itu terhadap hash tiruan dengan driver dan cost yang dikonfigurasi. Biaya sebuah pemeriksaan mengikuti parameter hash yang diperiksa: akun yang hash tersimpannya dibuat dengan parameter lain daripada yang dikonfigurasi dijawab dalam waktu yang berbeda, sampai login yang berhasil meng-hash ulang password-nya. Provider yang bukan `ModelUserProvider` menentukan sendiri biaya pemeriksaannya.
 
 ---
 
 ## Suite Pengujian Keamanan Terotomatisasi
+<!-- sha256:d0ed92943cf1 -->
 
 Suite pengujian regresi keamanan Daravel dieksekusi pada setiap commit dan telah meraih **kelulusan 100% pada 38 vektor uji standar industri (OWASP API Security Top 10 & CWE Top 25)**:
 
@@ -156,6 +184,7 @@ cd packages/daravel && dart test --tags security
 ```
 
 ## Mengaudit server yang sedang berjalan
+<!-- sha256:1e32dfc54809 -->
 
 Suite di atas menguji framework. `dartisan security:audit` memeriksa
 deployment: command ini mengirim request tunggal yang aman ke server yang
@@ -203,6 +232,7 @@ laporan SARIF menampilkan temuan di GitHub code scanning:
 Audit hanya server yang Anda jalankan atau boleh Anda uji.
 
 ## Padanan Laravel
+<!-- sha256:4f729d10fd02 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

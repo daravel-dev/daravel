@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:f13109c7812f -->
+<!-- source: README.md -->
+<!-- sha256:9433ab33ba4a -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_redis
@@ -67,6 +68,7 @@ REVERB_SCALING_DRIVER=redis
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/redis.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:df02364a1524 -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC; Redis adalah merek dagang Redis Ltd.; Valkey adalah

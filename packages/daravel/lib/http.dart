@@ -6,10 +6,17 @@
 library;
 
 export 'src/http/client.dart';
+export 'src/http/error_report.dart'
+    show
+        PackageSourceLocator,
+        ProvidesSolution,
+        Solution,
+        SolutionProvider,
+        SourceLocator;
 export 'src/http/exception_handler.dart';
+export 'src/http/handler_concurrency.dart';
 export 'src/http/headers.dart';
 export 'src/http/http_exceptions.dart';
-export 'src/http/json_stream.dart';
 export 'src/http/kernel.dart';
 export 'src/http/proxy/shadow_parity.dart';
 export 'src/http/proxy/upstream_proxy.dart';
@@ -33,6 +40,8 @@ export 'src/http/middleware/input_normalization.dart';
 export 'src/http/csp.dart';
 export 'src/http/middleware/security_headers.dart';
 export 'src/http/middleware/trust_proxies.dart';
+export 'src/cache/maintenance_mode.dart';
+export 'src/foundation/maintenance_mode.dart';
 export 'src/http/middleware/maintenance_mode.dart';
 export 'src/http/middleware/validate_signature.dart';
 export 'src/http/rate_limiter.dart';
@@ -43,6 +52,7 @@ export 'src/routing/radix_tree.dart';
 export 'src/routing/openapi.dart';
 export 'src/routing/domain_pattern.dart';
 export 'src/routing/route_entry.dart';
+export 'src/routing/route_explanation.dart';
 export 'src/routing/router.dart';
 export 'src/routing/resource_controller.dart';
 export 'src/routing/url_signer.dart';

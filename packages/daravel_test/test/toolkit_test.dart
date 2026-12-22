@@ -131,6 +131,31 @@ void main() {
     expect(Welcome.handled, 1);
   });
 
+  db.test('a test body is outside any application transaction (#532): '
+      'a guard on DB.inApplicationTransaction holds both ways', () async {
+    // A service that must own its transaction.
+    Future<void> reserve() async {
+      if (DB.inApplicationTransaction) {
+        throw StateError('reserve must not run inside a transaction');
+      }
+      await DB.transaction(() async {
+        expect(DB.applicationTransactionLevel(), 1);
+      });
+    }
+
+    expect(DB.inTransaction, isTrue, reason: 'the wrapper is open');
+    expect(DB.transactionLevel(), 1);
+    expect(DB.applicationTransactionLevel(), 0);
+    expect(DB.transactionLevel(connection: 'other'), 0);
+    await reserve();
+    await expectLater(DB.transaction(reserve), throwsStateError);
+    await DB.transaction(() async {
+      expect(DB.transactionLevel(), 2);
+      expect(DB.applicationTransactionLevel(), 1);
+      expect(DB.inApplicationTransaction, isTrue);
+    });
+  });
+
   db.test('second test starts from a clean database', () async {
     await assertDatabaseEmpty('members');
     await assertDatabaseMissing('members', {'email': 'ana@x.io'});
@@ -155,6 +180,31 @@ void main() {
     await assertSoftDeleted('members', {'email': 'cy@x.io'});
     await member.forceDelete();
     await assertModelMissing(member);
+  });
+
+  db.test('model assertions go by the row the model was read as', () async {
+    final first = await Member.query().create({
+      'name': 'Ad',
+      'email': 'ad@x.io',
+    });
+    final second = await Member.query().create({
+      'name': 'Bo',
+      'email': 'bo@x.io',
+    });
+    // Before the delete: the row it was read as exists, not soft deleted,
+    // whatever key it holds (none, or one soft deleted).
+    first.setAttr('id', 999);
+    await assertModelExists(first);
+    first.setAttr('id', second.id);
+    await second.delete();
+    await assertNotSoftDeleted(first);
+    await second.restore();
+    await first.delete();
+    await assertSoftDeleted(first);
+    await assertNotSoftDeleted(second);
+    await first.forceDelete();
+    await assertModelMissing(first);
+    await assertModelExists(second);
   });
 
   db.test('actingAs authenticates without tokens', () async {

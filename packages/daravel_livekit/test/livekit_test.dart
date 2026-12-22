@@ -561,6 +561,28 @@ void twirpRetryTests() {
       );
     });
 
+    test('a call the server may have received is not sent again', () async {
+      // Twirp calls are POSTs: sending one again after it may have
+      // arrived can run it twice (a second data packet, a second
+      // removal).
+      final fake = http.fake({
+        '*/CreateRoom': (ClientRequest request) =>
+            throw const ConnectionException(
+              'Connection reset by peer',
+              method: 'POST',
+              mayHaveBeenSent: true,
+            ),
+      });
+      await expectLater(
+        client().createRoom('a'),
+        throwsA(isA<ConnectionException>()),
+      );
+      expect(
+        fake.recorded.where((r) => r.url.path.endsWith('CreateRoom')),
+        hasLength(1),
+      );
+    });
+
     test('other errors, timeouts and exhausted retries are final', () async {
       final fake = http.fake({
         '*/CreateRoom': Http.response({'code': 'not_found', 'msg': 'no'}, 404),

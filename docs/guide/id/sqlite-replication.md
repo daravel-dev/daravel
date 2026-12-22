@@ -1,4 +1,5 @@
-<!-- source: sqlite-replication.md sha256:7ffd7d888d73 -->
+<!-- source: sqlite-replication.md -->
+<!-- sha256:79d95fd77a51 -->
 # Replikasi SQLite
 
 Container di Cloud Run, Fargate, atau Fly.io kehilangan disk-nya setiap
@@ -21,6 +22,7 @@ Daravel. Replika disimpan di disk pada `replicas/<nama database>`
 (`--path`).
 
 ## Cara kerjanya
+<!-- sha256:4902eec9fcde -->
 
 Replicator mengambil snapshot database, lalu membaca write-ahead log saat
 SQLite menulisnya, dan meng-upload frame yang sudah di-commit pada setiap
@@ -59,6 +61,7 @@ snapshot baru. Untuk itu replicator menulis satu baris di tabel
 saat restore tetap terbatas, dan `--retain` (2) generasi disimpan.
 
 ## Restore
+<!-- sha256:18e778287ab7 -->
 
 ```bash
 dart run bin/dartisan.dart db:restore --disk=s3                         # keadaan terbaru
@@ -73,6 +76,7 @@ tidak pernah diganti tanpa `--force`. Hentikan aplikasi sebelum memakai
 cocok untuk perintah start sebuah container.
 
 ## Jaminan dan batasan
+<!-- sha256:0b153a981bc8 -->
 
 Suite tes menulis baris dengan id berurutan dari isolate lain, dengan
 checkpoint di sela-selanya, dan melakukan restore sambil penulisan

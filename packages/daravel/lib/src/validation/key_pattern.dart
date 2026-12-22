@@ -2,6 +2,8 @@
 /// in one pass over the key.
 library;
 
+import 'input_path.dart';
+
 /// A pattern of input keys with `*` (`items.*.id`), as Laravel 13 matches
 /// it:
 /// - for `distinct` (`getDistinctValues`), each `*` is one key or part of
@@ -16,12 +18,16 @@ library;
 /// key's length times the pattern's.
 final class KeyPattern {
   /// [pattern], compiled once.
-  KeyPattern(String pattern, {required this.crossDots})
+  KeyPattern(String pattern, {required bool crossDots})
+    : this.of(PathPattern.parse(pattern), crossDots: crossDots);
+
+  /// [pattern], a rule key or a field a rule names, compiled once.
+  KeyPattern.of(PathPattern pattern, {required this.crossDots})
     : _segments = crossDots
-          ? [_tokens(pattern, oneOrMore: false)]
+          ? [_tokens(pattern.written, oneOrMore: false)]
           : [
-              for (final segment in pattern.split('.'))
-                _tokens(segment, oneOrMore: true),
+              for (final part in pattern.parts)
+                _tokens(part ?? '*', oneOrMore: true),
             ];
 
   /// Whether a `*` takes any text (`in_array`) or one key (`distinct`).
@@ -57,6 +63,23 @@ final class KeyPattern {
         return false;
       }
       start = to + 1;
+    }
+    return true;
+  }
+
+  /// Whether [keys], one for each part, match the parts, each key whole: a
+  /// key that holds a dot is one key, as Laravel's placeholders make it.
+  /// Only without [crossDots].
+  bool matchesKeys(List<PathSegment> keys) {
+    assert(!crossDots, 'in_array matches the dotted key as one text.');
+    if (keys.length != _segments.length) {
+      return false;
+    }
+    for (var i = 0; i < keys.length; i++) {
+      final key = keys[i].key;
+      if (!_match(key, 0, key.length, _segments[i])) {
+        return false;
+      }
     }
     return true;
   }

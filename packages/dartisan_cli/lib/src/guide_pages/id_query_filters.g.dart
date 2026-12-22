@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/query-filters.md`.
-const String pageIdQueryFilters =
-    r'''<!-- source: query-filters.md sha256:d257f5014332 -->
-# Query filter
+const String pageIdQueryFilters = r'''# Query filter
 
 `daravel_teorion` mengubah query string sebuah listing menjadi filter, eager
 load, count, sort, dan pagination, dalam whitelist yang Anda deklarasikan
@@ -53,9 +51,11 @@ berikan map itu ke aplikasi, dan controller cukup satu baris:
 ```dart
 Application.configure(basePath: basePath).withQueryFilters(queryFilters)
 
-router.get('/posts', (request) => Post.definition.query().filterAndPaginate(request));
-router.get('/posts/{id}', (request) =>
-    Post.definition.query().findFiltered(request, request.param<String>('id')));
+router.get('/posts', (request) => Post.query().filterAndPaginate(request));
+router.get(
+  '/posts/{id}',
+  (request) => Post.query().findFiltered(request, request.param<String>('id')),
+);
 ```
 
 Model juga bisa menyebut filternya sendiri (`with Filterable<Post>` dan

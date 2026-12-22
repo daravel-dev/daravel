@@ -1,4 +1,5 @@
-<!-- source: scout.md sha256:fbf1d437b52d -->
+<!-- source: scout.md -->
+<!-- sha256:f1d3da6de2e9 -->
 # Pencarian (daravel_scout)
 
 `daravel_scout` adalah engine `database` dari Laravel Scout: pencarian berjalan di
@@ -11,6 +12,7 @@ dart pub add daravel_scout
 ```
 
 ## Mencari
+<!-- sha256:5f3da3f3f6ad -->
 
 Tambahkan `Searchable` ke model dan sebutkan kolom yang dicari. Model baru belum
 punya attribute, jadi `toSearchableArray` harus mencantumkannya, seperti di Scout.
@@ -31,10 +33,10 @@ final class Post extends Model with Searchable {
   List<String> get searchUsingPrefix => const ['title'];
 }
 
-final posts = await Scout.search(Post.definition, 'laravel')
-    .where('published', true)
-    .take(10)
-    .get();
+final posts = await Scout.search(
+  Post.definition,
+  'laravel',
+).where('published', true).take(10).get();
 ```
 
 Setiap kolom dicocokkan dengan `LIKE` (`ILIKE` di PostgreSQL), dan `query%` untuk
@@ -49,6 +51,7 @@ dan `mode`. SQLite tidak punya full text search, jadi kolom full text melempar e
 di sana.
 
 ## Mencari berdasarkan makna
+<!-- sha256:74cf621d880d -->
 
 Tentukan kolom vector dan apa yang di-embed, lalu berikan Scout fungsi yang mengubah
 teks menjadi vector. Scout memakai `laravel/ai` untuk itu; di sini Anda yang
@@ -59,18 +62,20 @@ memasangnya.
 String? get searchableEmbeddingColumn => 'embedding';
 
 @override
-Object? toSearchableEmbedding() => body;   // atau List<num> yang sudah ada
+Object? toSearchableEmbedding() => body; // atau List<num> yang sudah ada
 
-Scout.embedder = (texts) => myEmbeddingService.embed(texts);
-await Scout.makeSearchable(posts);         // menulis vector-nya
+Scout.embedder = myEmbeddingService.embed;
+await Scout.makeSearchable(posts); // menulis vector-nya
 
-final similar = await Scout.search(Post.definition, 'deploying apps')
-    .semantic(0.7)
-    .get();
+final similar = await Scout.search(
+  Post.definition,
+  'deploying apps',
+).semantic(0.7).get();
 
-final both = await Scout.search(Post.definition, 'deploying apps')
-    .hybrid(textWeight: 1, semanticWeight: 2)
-    .get();
+final both = await Scout.search(
+  Post.definition,
+  'deploying apps',
+).hybrid(textWeight: 1, semanticWeight: 2).get();
 ```
 
 `semantic` menyisakan baris yang setidaknya semirip itu (default 0,6), yang terdekat
@@ -86,6 +91,7 @@ ter-select. Biayanya yang terukur ada di
 [README paket](https://github.com/daravel-dev/daravel/blob/main/packages/daravel_scout/README.id.md#rerank).
 
 ## Padanan Laravel
+<!-- sha256:a157570b02e8 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

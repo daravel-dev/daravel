@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/testing.md`.
-const String pageIdTesting = r'''<!-- source: testing.md sha256:2403fb92a6d6 -->
-# Testing
+const String pageIdTesting = r'''# Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
 
@@ -27,17 +26,24 @@ const String pageIdTesting = r'''<!-- source: testing.md sha256:2403fb92a6d6 -->
   `withSession`, `withCookie`, `followingRedirects()`,
   `withHeaders`, `withoutExceptionHandling()`.
 - Assertion `TestResponse`: helper status, `assertJson`,
-  `assertExactJson`, `assertJsonPath`, `assertJsonStructure`,
+  `assertExactJson`, `assertJsonPath`, `assertJsonPathExists`,
+  `assertJsonMissingPath`, `assertJsonStructure`,
   `assertJsonValidationErrors`, header, cookie, `assertRedirect`, session
   (`assertSessionHas`, `assertSessionHasErrors`), dan guard
   (`assertAuthenticated`, `assertGuest`).
 - `refreshDatabase(() => createApp(...))` menjalankan setiap test di dalam
   transaksi yang di-rollback (`RefreshDatabase` dari Laravel); `assertDatabaseHas` /
-  `assertDatabaseMissing` / `assertDatabaseCount`.
+  `assertDatabaseMissing` / `assertDatabaseCount`. `DB.inTransaction` dan
+  `DB.transactionLevel()` menghitung transaksi itu, seperti di Laravel;
+  `DB.inApplicationTransaction` dan `DB.applicationTransactionLevel()`
+  tidak ([Database](database.md#query)).
 - Fake: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, dengan
   `assertDispatched`, `assertPushed`, ...
 - Waktu: `freezeTime()`, `travel(duration)`, `travelTo(time)`; waktu domain
   membaca `Clock.now()`.
+- Command: `db.dartisan(commands, ['stock:report'])` menjalankan sebuah
+  command `dartisan` di aplikasi milik test dan memeriksa output serta
+  exit code-nya (`$this->artisan()` di Laravel, [di bawah](#command-dartisan)).
 - Arsitektur: `expectRegistryComplete()` dan lint lewat `dartisan lint`.
 - Form request: `expectFormRequestTyped(form, sampleInput, read: (input)
   => input.typed)` memvalidasi sebuah contoh input lalu membaca setiap
@@ -56,8 +62,14 @@ mem-boot-nya. `createApp` adalah fungsi di `bootstrap/app.dart`, bertipe
 `TestAppFactory`. Environment-nya `testEnv()`:
 
 - `APP_ENV=testing`
-- `DB_CONNECTION=sqlite`
-- `DB_URL=sqlite::memory:`, database baru untuk setiap aplikasi
+- `DB_CONNECTION=sqlite` dan `DB_DATABASE=:memory:`, database baru di
+  memori untuk setiap aplikasi
+- `DB_URL=` (kosong, jadi diabaikan): `DB_URL` di `.env` tidak sampai ke
+  test
+- `SESSION_DRIVER=array` (sejak 1.29), session di memori seperti
+  `phpunit.xml` Laravel, sehingga test route web tidak membutuhkan tabel
+  `sessions`; berikan `{'SESSION_DRIVER': 'database'}` untuk menguji tabel
+  itu sendiri
 
 Base path-nya direktori saat ini, yang oleh `dart test` diatur ke root
 package. Sebelum:
@@ -66,7 +78,7 @@ package. Sebelum:
 setUp(() async {
   app = createApp(
     basePath: Directory.current.path,
-    env: <String, String>{
+    env: {
       'APP_ENV': 'testing',
       'APP_NAME': 'Starter',
       'DB_CONNECTION': 'sqlite',
@@ -91,9 +103,57 @@ tearDown(() => app.shutdown());
 
 Nilai `env` diterapkan sesudah environment test, sehingga bisa
 menggantinya. Mematikan aplikasi tetap menjadi langkah test, di dekat
-tempat ia dijalankan. Dengan `refreshDatabase`, berikan `testEnv()`
-sendiri: `refreshDatabase(() => createApp(basePath: Directory.current.path,
-env: testEnv()))`.
+tempat ia dijalankan. `tearDown(() => app.shutdown())` tetap berupa
+closure: `app` baru diisi di `setUp`, dan tear-off `app.shutdown` akan
+membacanya saat `tearDown` dipanggil, sebelum `setUp` berjalan. Dengan
+`refreshDatabase`, berikan `testEnv()` sendiri: `refreshDatabase(() =>
+createApp(basePath: Directory.current.path, env: testEnv()))`.
+
+Sejak 1.29 pengaturan database ini sama dengan `phpunit.xml` Laravel, dan
+override database memilih koneksi seperti di `.env` (hingga 1.28,
+`DB_URL=sqlite::memory:` mengubah setiap koneksi bawaan, juga yang
+bernama `mysql`, menjadi SQLite di memori):
+
+| `env` | Test berjalan di |
+|---|---|
+| tanpa override database | SQLite di memori |
+| `{'DB_DATABASE': 'database/testing.sqlite'}` | file SQLite itu |
+| `{'DB_CONNECTION': 'mysql', 'DB_HOST': 'db.test', 'DB_DATABASE': 'app_test'}` | database MySQL itu (`pgsql`, `mariadb` sama) |
+| `{'DB_CONNECTION': 'mysql'}` saja | tidak ada: nama database-nya tetap `:memory:`, dan membuka koneksinya melempar `ConfigException` sebelum mencapai server yang disebut `.env` |
+| `{'DB_URL': '...'}` | URL itu, diterapkan ke setiap koneksi bawaan seperti di `.env`; `{'DB_URL': 'sqlite::memory:'}` adalah perilaku 1.28 |
+
+Nilai `DB_*` lain yang dibaca koneksi server (`DB_PORT`, `DB_USERNAME`,
+`DB_PASSWORD`) diambil dari `.env`, `.env.testing` atau environment proses
+kecuali `env` memberikannya.
+
+## Path JSON
+
+`assertJsonPath`, `assertJsonPathExists`, `assertJsonMissingPath`,
+`assertJsonCount`, dan `assertJsonStructure` menerima path dengan notasi
+titik: setiap segmen adalah key sebuah object atau indeks sebuah list
+(`data.items.0.id`).
+
+Seperti di Laravel, `assertJsonPath(path, null)` juga lolos ketika tidak
+ada apa pun di path itu, sehingga tidak menyadari field yang berhenti
+dikirim API. Untuk memastikan field-nya ada, tambahkan
+`assertJsonPathExists`, yang lolos untuk `null` yang ada dan gagal untuk
+field yang hilang; `assertJsonMissingPath` adalah kebalikannya:
+
+<!-- include: packages/daravel_test/test/json_path_test.dart#json-paths -->
+```dart
+response
+    .assertJsonPathExists('data.deleted_at') // present, even when null
+    .assertJsonPath('data.deleted_at', null)
+    .assertJsonMissingPath('data.password'); // absent
+```
+<!-- /include -->
+
+Ketika sebuah path tidak menuju ke mana pun, pesan kegagalannya menyebut
+segmennya dan apa yang ada di sana: `key [deleted_at] is missing at [data]
+(keys there: id, title)`, `index [2] is out of range at [data.tags] (list
+length 2)`, `[first] is not a list index at [items] (list length 2)`, atau
+`[name] cannot be read at [data.author]: it is null, not an object or a
+list`. Paling banyak 20 key yang disebut.
 
 ## Route web: cookie, session, dan CSRF
 
@@ -158,6 +218,115 @@ route tersebut; `daravel_test` membaca session lewat interface core
 `SessionStore` dan tidak bergantung pada package itu. Semua ini juga
 bekerja lewat transport socket.
 
+## Command dartisan
+
+`dartisan(app, commands, args)` menjalankan sebuah command `dartisan` di
+aplikasi milik test, di isolate ini (padanan `$this->artisan()` di
+Laravel), lalu mengembalikan exit code-nya dan apa yang ditulisnya. Pada
+`refreshDatabase`, `db.dartisan(commands, args)` menjalankannya di dalam
+transaksi test, sehingga command melihat baris yang dimasukkan test,
+`Queue.fake()`, dan `freezeTime()`:
+
+```dart
+import '../bootstrap/commands.dart';
+
+final db = refreshDatabase(
+  () => createApp(basePath: Directory.current.path, env: testEnv()),
+);
+
+void main() {
+  db.test('stock:report names the next action', () async {
+    await Product.query().create({'name': 'Tea', 'stock': 0});
+    (await db.dartisan(commands, ['stock:report', '--next']))
+        .assertSuccessful()
+        .expectsOutput('Next: reserve Tea')
+        .doesntExpectErrorOutput();
+  });
+
+  db.test('data:purge refuses without --force', () async {
+    (await db.dartisan(commands, ['data:purge']))
+        .assertExitCode(1)
+        .expectsErrorOutputToContain('--force');
+  });
+}
+```
+
+- `commands` adalah daftar dari `bootstrap/commands.dart`; command bawaan
+  bisa ditambahkan ke dalamnya (`[...commands, MigrateCommand.new]`).
+  Setiap command diberi factory yang mengembalikan aplikasi milik test,
+  yang sudah di-boot: `withApp` dari `DaravelCommand` memakai aplikasi yang
+  sudah di-boot dan membiarkannya tetap berjalan (sejak 1.30), begitu pula
+  `doctor`, `down`, dan `up` (`(createApp) => UpCommand(createApp:
+  createApp)`). `dartisan(app, ...)` mem-boot `app` bila belum, dan tidak
+  pernah mematikannya.
+- Command berjalan di dalam `app.run`. Apa yang ditulisnya ke `stdout`, ke
+  `stderr`, dan lewat `print` ditangkap; warna tidak ikut dibandingkan,
+  begitu pula spasi di akhir baris. Hanya yang berjalan di isolate dan
+  zone milik test yang ditangkap: bukan output isolate lain atau proses
+  anak yang dijalankan dengan `inheritStdio`, dan `exit()` mengakhiri
+  seluruh test. Command yang berjalan sampai dihentikan, seperti
+  `queue:work` atau `serve`, tidak diuji dengan cara ini: uji job atau
+  route-nya saja.
+- Exit code dan stderr sama dengan `dartisan`: usage error (opsi atau
+  command yang tidak ada) menjadi exit code 64 dengan usage-nya; error
+  framework (`DaravelException`), `StateError`, `ArgumentError`, atau
+  `TimeoutException` menjadi exit code 1 dengan `Error: ` dan pesannya
+  (beserta stack trace dengan `--verbose` atau `DARAVEL_DEBUG=true`).
+  Exception lain yang dilempar command menggagalkan test dengan stack
+  trace-nya.
+- Pada hasilnya: `assertExitCode(code)`, `assertSuccessful()`,
+  `assertFailed()`; `expectsOutput(line)` (satu baris utuh),
+  `doesntExpectOutput([line])` (tanpa baris: tidak ada output sama
+  sekali), `expectsOutputToContain(text)`,
+  `doesntExpectOutputToContain(text)`; `expectsErrorOutput(line)`,
+  `expectsErrorOutputToContain(text)`, `doesntExpectErrorOutput([line])`
+  untuk stderr; `expectsTable(headers, rows)`, satu baris header lalu
+  setiap baris data, dengan sel yang dipisahkan spasi (seperti yang ditulis
+  `Console.table`) atau garis (`| a | b |`). `exitCode`, `output`, dan
+  `errorOutput` tersedia untuk hal lainnya. Expectation yang gagal menyebut
+  command-nya dan menampilkan kedua output.
+
+Jawaban untuk pertanyaan command diberikan sebelum command berjalan,
+sesuai urutan pertanyaannya:
+
+```dart
+(await db
+        .dartisan(commands, ['user:create'])
+        .expectsQuestion('What is the name?', 'Ana')
+        .expectsQuestion('Password?', 'secret')
+        .expectsChoice('Which role?', 'admin', ['admin', 'editor'])
+        .expectsConfirmation('Create Ana?', answer: true))
+    .assertSuccessful()
+    .expectsOutput('Created Ana.');
+```
+
+Pertanyaan dibaca dari stdin, seperti `ask`, `secret`, `confirm`, dan
+`choice` dari `DaravelCommand` membacanya
+([dartisan](dartisan.md#command-buatan-sendiri)), begitu pula
+`stdin.readLineSync()` milik command sendiri; bagi command, stdin adalah
+sebuah terminal. Pertanyaan yang diajukan adalah prompt yang sedang
+ditunggu command: baris terakhirnya, atau baris di atas prompt tanpa kata
+(`> `). Seperti di Laravel, baris itu harus berisi pertanyaan secara utuh:
+`expectsQuestion('Name?', ...)` tidak cocok dengan `Last Name?`. Warna,
+spasi di kedua ujung, dan apa yang ditambahkan `ConsolePrompts` (default
+seperti ` [Ana]`, ` (yes/no) [no]` setelah sebuah konfirmasi) tidak
+dihitung. Opsi sebuah choice adalah baris tersendiri di dekat prompt itu
+(opsi yang diharapkan, atau baris dengan penanda daftar seperti
+`[1] admin`, `a)`, atau `-`: hanya angka atau satu huruf yang menomori
+opsi), dan pertanyaannya boleh berada di atasnya; kata yang sama di baris
+sebelumnya tidak dihitung. `confirm` atau `choice` yang bertanya lagi
+setelah jawaban lain diharapkan lagi (`expectsChoice` sekali untuk setiap
+kali ia bertanya). Membaca stdin sebagai stream atau per
+byte menggagalkan test: hanya `readLineSync()` yang mendapat jawabannya.
+Pertanyaan yang tidak diharapkan, atau
+pertanyaan lain, menggagalkan test di tempat pertanyaan itu diajukan,
+meskipun command menangkap kegagalannya; pertanyaan yang diharapkan tetapi
+tidak pernah diajukan menggagalkannya setelah command selesai. Jawaban
+muncul di `output` seperti terminal meng-echo-nya, kecuali jawaban secret.
+`expectsChoice` juga memeriksa bahwa setiap opsi yang diberikan memang
+ditawarkan sebagai baris tersendiri; `expectsConfirmation` menjawab `yes`
+atau `no` (default `answer: false`).
+
 ## Di dalam proses atau lewat socket
 
 `TestClient` memanggil `Application.handle` secara langsung: cepat, dan
@@ -171,7 +340,7 @@ DARAVEL_TEST_TRANSPORT=socket dart test      # setiap TestClient di suite
 ```
 
 ```dart
-final client = TestClient(app, transport: TestTransport.socket);  // satu client
+final client = TestClient(app, transport: .socket); // satu client
 ```
 
 Aplikasi melihat request yang sama dengan cara mana pun (host `localhost`,
@@ -226,11 +395,28 @@ sebagai matcher, sehingga aplikasi bisa membuktikan bahwa aplikasinya masih
 ```dart
 import 'package:daravel_test/conformance.dart';
 
-expect(response.json, isLaravelValidationError({'email': ['The email field is required.']}));
+expect(
+  response.json,
+  isLaravelValidationError({
+    'email': ['The email field is required.'],
+  }),
+);
 expect(response.json, isLaravelErrorBody(LaravelContract.unauthenticated));
 expect(token, matches(LaravelContract.sanctumPlainTextToken));
 expect(body, isLaravelLengthAwarePaginator());
 ```
+
+`isLaravelLengthAwarePaginator()` memeriksa body `paginate()` sebagaimana
+`COMPAT_LARAVEL_VERSION` aplikasi menuliskannya: Laravel 12 dan 13 memberi
+setiap tautan kecuali pemisah `...` sebuah `page`, Laravel 8 sampai 11
+tidak. Di luar aplikasi, matcher ini memeriksa bentuk Laravel 12. Berikan
+versinya untuk memeriksa versi lain:
+`isLaravelLengthAwarePaginator(laravelCompat: 10)`. Matcher ini juga
+memeriksa `from`, `to`, dan `last_page`, URL halaman pertama, terakhir,
+sebelumnya, dan berikutnya, tautan halaman yang berbeda-beda, dan tautan
+mana yang `active`. Matcher ini mengharapkan jendela bawaan Laravel, tiga
+halaman di setiap sisi halaman saat ini, sehingga paginator yang dibuat
+dengan `onEachSide` lain tidak cocok.
 
 Proyek baru menyertakan `test/conformance/` dan `dart_test.yaml`; jalankan
 dengan `dartisan test --conformance`.
@@ -243,4 +429,8 @@ Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub
 | :-- | :-- | :-- | :-- |
 | `$this->actingAs($user)` | `client.actingAs(user)` | `TestClient.actingAs` |  |
 | `->assertOk() / assertCreated() / assertUnprocessable()` | `.assertOk() / .assertCreated() / .assertUnprocessable()` | `TestResponse.assertUnprocessable` |  |
+| `$this->artisan('stock:report', ['--next' => true])->assertExitCode(0)` | `(await db.dartisan(commands, ['stock:report', '--next'])).assertExitCode(0)` | `DatabaseTestHarness.dartisan` | Di aplikasi dan transaksi milik test; `dartisan(app, commands, args)` tanpa `refreshDatabase`. |
+| `->expectsQuestion($q, $a) / expectsConfirmation / expectsChoice` | `.expectsQuestion(q, a) / expectsConfirmation / expectsChoice` | `PendingCommand.expectsQuestion` | Sebelum `await`, sesuai urutan pertanyaan command. |
+| `->expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful` | `.expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful` | `CommandResult.expectsTable` | Setelah `await`; stderr punya sendiri (`expectsErrorOutput`). |
+| `->assertJsonMissingPath('data.password')` | `.assertJsonMissingPath('data.password')` | `TestResponse.assertJsonMissingPath` | `.assertJsonPathExists('data.deleted_at')` mewajibkan sebuah field, juga yang `null`, yang tidak diperiksa `assertJsonPath(path, null)`. |
 ''';

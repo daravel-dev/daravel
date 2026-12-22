@@ -1,10 +1,11 @@
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
+
+import 'support/counting.dart';
 
 /// `validated()` keeps the shape of what was sent: a map stays a map with
 /// the keys as sent, a list stays a list, and a key from the client never
@@ -200,12 +201,11 @@ void main() {
     });
   });
 
-  test('a dotted data key still reads as levels (closed in 1.28.0)', () async {
-    // Locks the behavior as it is: Laravel treats `a.b` as one key here
-    // (placeholders, `Validator::parseData`); this version still looks
-    // `items.a.b.role` up as three levels, finds nothing, and the rule is
-    // not run. Closed in 1.28.0 with structured input paths.
-    final validator = Validator(
+  test('a dotted data key under a wildcard is one key (#832)', () async {
+    // Laravel treats `a.b` as one key here (placeholders,
+    // `Validator::parseData`): the rule runs on it, and validated() keeps
+    // the key as sent.
+    final failing = Validator(
       {
         'items': {
           'a.b': {'role': 'admin'},
@@ -213,8 +213,21 @@ void main() {
       },
       {'items.*.role': 'in:member'},
     );
-    expect(await validator.run(), isEmpty);
-    expect(validator.validated().toMap(), isEmpty);
+    expect((await failing.run()).keys, ['items.a.b.role']);
+    final passing = Validator(
+      {
+        'items': {
+          'a.b': {'role': 'member'},
+        },
+      },
+      {'items.*.role': 'in:member'},
+    );
+    expect(await passing.run(), isEmpty);
+    expect(passing.validated().toMap(), {
+      'items': {
+        'a.b': {'role': 'member'},
+      },
+    });
   });
 
   group('through HTTP', () {
@@ -420,7 +433,6 @@ void main() {
     '500 seeded inputs of odd keys: the result is bounded by the input, '
     'nothing but a 422 is thrown, and what comes out passed its rule',
     () async {
-      // Keys with a `.` or `*` are left out: they are closed in 1.28.0.
       const odd = [
         '-1',
         '0',
@@ -435,6 +447,10 @@ void main() {
         '',
         ' ',
         'x',
+        'a.b',
+        '.',
+        '*',
+        'x.*',
       ];
       for (var seed = 0; seed < 500; seed++) {
         final random = Random(seed);
@@ -648,70 +664,4 @@ void main() {
       });
     }
   });
-}
-
-/// Counts the reads of the maps and lists it builds.
-final class ReadCounter {
-  int reads = 0;
-
-  Map<String, Object?> map(Map<String, Object?> source) =>
-      _CountingMap(source, this);
-
-  List<Object?> list(List<Object?> source) => _CountingList(source, this);
-}
-
-final class _CountingMap extends MapBase<String, Object?> {
-  _CountingMap(this._source, this._counter);
-
-  final Map<String, Object?> _source;
-  final ReadCounter _counter;
-
-  @override
-  Object? operator [](Object? key) {
-    _counter.reads++;
-    return _source[key];
-  }
-
-  @override
-  bool containsKey(Object? key) {
-    _counter.reads++;
-    return _source.containsKey(key);
-  }
-
-  @override
-  void operator []=(String key, Object? value) => _source[key] = value;
-
-  @override
-  void clear() => _source.clear();
-
-  @override
-  Iterable<String> get keys => _source.keys.map((key) {
-    _counter.reads++;
-    return key;
-  });
-
-  @override
-  Object? remove(Object? key) => _source.remove(key);
-}
-
-final class _CountingList extends ListBase<Object?> {
-  _CountingList(this._source, this._counter);
-
-  final List<Object?> _source;
-  final ReadCounter _counter;
-
-  @override
-  int get length => _source.length;
-
-  @override
-  set length(int value) => _source.length = value;
-
-  @override
-  Object? operator [](int index) {
-    _counter.reads++;
-    return _source[index];
-  }
-
-  @override
-  void operator []=(int index, Object? value) => _source[index] = value;
 }

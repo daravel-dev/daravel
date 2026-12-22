@@ -54,6 +54,17 @@ void main() {
         .assertSee('<title>Starter</title>')
         .assertSee('compiled to native Dart')
         .assertSee('dartisan migrate --seed')
+        .assertSee('dartisan make:model Post --all')
+        .assertSee('href="https://daravel.dev"')
+        .assertSee('href="https://mcp.daravel.dev"')
+        .assertSee('Give your coding agent the Daravel docs')
+        .assertSee(
+          '<span>claude mcp add</span> <span>--scope user</span> '
+          '<span>--transport http</span> <span>daravel-docs</span> '
+          '<span>https://mcp.daravel.dev/mcp</span>',
+        )
+        .assertSee('dartisan mcp:serve')
+        .assertSee('Running on Daravel $daravelVersion')
         .assertSee(daravelLogoDataUri);
   });
 

@@ -48,8 +48,9 @@ final class RedisQueue
         WakeableQueueDriver,
         ExtendingQueueDriver,
         BrowsableQueueDriver,
-        ReclaimableQueueDriver,
-        OwnershipQueueDriver {
+        AttemptReclaimableQueueDriver,
+        OwnershipQueueDriver,
+        NonDatabaseQueueDriver {
   /// A queue in Redis, as Laravel's `redis` queue driver.
   RedisQueue(
     this.client, {
@@ -671,8 +672,13 @@ return out''');
   /// set for the end of the list; on the stream engine its pending entry is
   /// acknowledged and the id added again (as [release] does, without
   /// `XCLAIM`). `attempts` and `available_at` are left alone; waiting
-  /// workers are woken.
+  /// workers are woken. With ARGV 4 (not empty), only while the job's
+  /// `attempts` are those: a job another worker reserved since is left to
+  /// that worker ([reclaimReservation]).
   static final RedisScript _reclaim = RedisScript('''
+if ARGV[4] ~= '' and redis.call('HGET', KEYS[4], 'attempts') ~= ARGV[4] then
+  return 0
+end
 if ARGV[2] == 'stream' then
   local entry = redis.call('HGET', KEYS[4], 'entry')
   if not entry then
@@ -697,7 +703,20 @@ redis.call('LTRIM', KEYS[3], -100, -1)
 return 1''');
 
   @override
-  Future<bool> reclaim(String queue, Object jobId) async =>
+  Future<bool> reclaim(String queue, Object jobId) =>
+      _reclaimJob(queue, jobId, '');
+
+  /// [reclaim], only while the job's hash holds [attempts]: every
+  /// reservation raises them, so a job another worker reserved since is
+  /// left to it. The check and the hand-back are one script.
+  @override
+  Future<bool> reclaimReservation(
+    String queue,
+    Object jobId, {
+    required int attempts,
+  }) => _reclaimJob(queue, jobId, '$attempts');
+
+  Future<bool> _reclaimJob(String queue, Object jobId, String attempts) async =>
       await client.eval(
         _reclaim,
         keys: [
@@ -706,7 +725,7 @@ return 1''');
           _notify(queue),
           '${_jobPrefix(queue)}$jobId',
         ],
-        args: ['$jobId', engine.name, _group],
+        args: ['$jobId', engine.name, _group, attempts],
       ) ==
       1;
 

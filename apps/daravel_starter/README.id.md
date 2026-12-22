@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:1ef39a9f835b -->
+<!-- source: README.md -->
+<!-- sha256:476df7c7e624 -->
 # Daravel starter
 
 [English](README.md) · Bahasa Indonesia
@@ -21,13 +22,15 @@ ditunjukkan di sini diperiksa di setiap commit.
 | `GET /up` | Route kesehatan |
 
 ## Kebutuhan
+<!-- sha256:65dc629555d9 -->
 
-- Dart SDK 3.13 atau lebih baru: `dart --version`. Repositori mengunci
+- Dart SDK 3.14 atau lebih baru: `dart --version`. Repositori mengunci
   versinya di `.fvmrc`; dengan [fvm](https://fvm.app), tambahkan `fvm` di
   depan setiap perintah `dart` di bawah.
 - Git. SQLite tidak perlu dipasang: paket `sqlite3` sudah membawanya.
 
 ## Menyiapkan
+<!-- sha256:5f02b088b8b5 -->
 
 ```bash
 git clone https://github.com/daravel-dev/daravel.git
@@ -44,6 +47,7 @@ dart run bin/dartisan.dart migrate --seed # database/database.sqlite dan 11 user
 workspace repositori: satu resolusi untuk semua paket.
 
 ## Menjalankan
+<!-- sha256:75bda7f24f86 -->
 
 ```bash
 dart run bin/dartisan.dart serve          # http://127.0.0.1:8000, Ctrl+C untuk berhenti
@@ -51,6 +55,7 @@ dart run bin/dartisan.dart serve --watch  # restart otomatis saat file berubah
 ```
 
 ## Mencoba
+<!-- sha256:2750267e7a66 -->
 
 Buka <http://127.0.0.1:8000> untuk halaman welcome dan
 <http://127.0.0.1:8000/docs/api> untuk referensi API. User hasil seed
@@ -66,12 +71,14 @@ curl -s http://127.0.0.1:8000/api/users -H 'Authorization: Bearer 1|...'
 ```
 
 ## Menjalankan test
+<!-- sha256:2f3fbac0b60a -->
 
 ```bash
 dart test                                 # di apps/daravel_starter
 ```
 
-## Membangun binary native
+## Membangun bundle native
+<!-- sha256:d82728904210 -->
 
 ```bash
 dart build cli -t bin/server.dart -o build/server
@@ -79,16 +86,18 @@ build/server/bundle/bin/server            # .exe di Windows; butuh .env di sebel
 ```
 
 ## Kalau ada masalah
+<!-- sha256:d68a8043ae61 -->
 
 | Gejala | Penyebab dan solusi |
 | :-- | :-- |
-| `pub get` menolak constraint SDK | Dart SDK lebih lama dari 3.13: perbarui, atau pakai `fvm dart` |
+| `pub get` menolak constraint SDK | Dart SDK lebih lama dari 3.14: perbarui, atau pakai `fvm dart` |
 | `Address already in use` | Port 8000 dipakai program lain: ubah `APP_PORT` di `.env` |
 | `APP_KEY is not set` | `.env` belum punya key: jalankan `key:generate` |
 | Windows: `Cannot delete file ... sqlite3.dll` saat test | Server yang sedang jalan memegang library SQLite: hentikan dulu, lalu jalankan test |
 | Anda ingin database bersih | Hapus `database/database.sqlite`, lalu jalankan `migrate --seed` lagi |
 
 ## Memakainya di luar repositori ini
+<!-- sha256:3050d73580cc -->
 
 Untuk memulai proyek sendiri, `dartisan new` adalah jalan yang lebih
 singkat:

@@ -19,15 +19,16 @@ dart pub add daravel_session
 // bootstrap/app.dart
 import 'package:daravel_session/daravel_session.dart';
 
-Application createApp() => Application.configure(basePath: basePath)
-    .withSession()
-    .withMigrations([...migrations, const CreateSessionsTable()])
-    .withRouting(
-      web: (Router router) => router.group((Router r) {
-        r.get('/cart', (request) => request.session.get<List<Object?>>('cart'));
-      }, middleware: const ['web']),
-    )
-    .create();
+Application createApp() =>
+    Application.configure(basePath: basePath)
+        .withSession()
+        .withMigrations([...migrations, const CreateSessionsTable()])
+        .withRouting(
+          web: (router) {
+            router.get('/cart', (request) => request.session.get('cart'));
+          },
+        )
+        .create();
 ```
 
 `withSession()` registers three middleware aliases and the `web` group that
@@ -39,8 +40,46 @@ runs them in Laravel's order:
 | `session` | `StartSessionMiddleware` | `StartSession` |
 | `csrf` | `VerifyCsrfTokenMiddleware` | `VerifyCsrfToken` |
 
-Put the group on the routes that need a session. API routes with bearer
-tokens or JWTs do not need it, and do not pay for it.
+`withRouting(web:)` routes run the group, as Laravel's `routes/web.php`
+runs its `web` group, unless they name it or its middleware themselves
+(below): a session, the CSRF check on every method but `GET`,
+`HEAD` and `OPTIONS`, and encrypted cookies. Other routes (`api:`, `then:`) name
+it where they need a session: `router.group(routes, middleware: ['web'])`.
+API routes with bearer tokens or JWTs do not need it, and do not pay for
+it. `withRouting(web: ..., webMiddleware: const [])` keeps the web routes
+out of it, and `webMiddleware: ['web', 'auth']` runs a list of your own
+there instead.
+
+Web routes that name the group or one of its entries themselves
+(`middleware: ['web']`, or `['encrypt_cookies', 'session', 'csrf']`) are
+not mounted in it: as before 1.29, each runs what it names, and boot logs a
+notice ([Upgrading to 1.29](upgrading.md#upgrading-to-129) says what counts
+as naming it). `csrf` needs a session: named without `session` before it, the route answers
+`500`. With `webMiddleware: ['web']` they are,
+and since 1.29 a route runs each middleware once, where it first comes: the
+group comes first, so a middleware written before `'web'` in a group of
+web routes runs after the session and the CSRF check (unless a middleware
+priority orders them otherwise).
+
+WebSocket routes (`router.ws`) under `web:` run the group too when the web
+routes are mounted in it: the session
+is read and saved before the upgrade, the `101` sets no cookie, and what
+the socket handler puts in the session is not saved. A WebSocket route for
+clients without a session belongs in `then:`, or leaves the group out with
+`.withoutMiddleware(['web'])`.
+
+With `webMiddleware: ['web']`, a request has one session, as in Laravel
+(left to decide, a web route that names `session` keeps the web routes out
+of the group, as does one that lists the `const StartSessionMiddleware()`
+it registers; one with a distinct `StartSessionMiddleware(...)` of its own
+does not): a `StartSessionMiddleware` of a web route's own (listed directly or under another alias) inside the
+group's uses the session the group started and only calls the next layer,
+so its own options, such as its GC `lottery`, do not apply. An
+`EncryptCookiesMiddleware` of its own likewise leaves the cookies to the
+group's, whose `except` counts. A `VerifyCsrfTokenMiddleware` of its own
+runs after the group's, which checks first: its `except` no longer exempts
+the route, which answers `419`. Exempt it with `withSession(csrfExcept:
+[...])`, `.withoutMiddleware(['csrf'])` on the route, or `webMiddleware:`.
 
 ## Settings
 
@@ -53,7 +92,7 @@ tokens or JWTs do not need it, and do not pay for it.
 | `SESSION_TABLE`, `SESSION_CONNECTION` | `sessions`, default | The `database` driver's table and connection; `SESSION_CONNECTION` is the Redis connection of the `redis` driver |
 | `SESSION_STORE` | `CACHE_STORE` | The cache store of the `cache` driver, Laravel's `session.store` |
 | `SESSION_PATH`, `SESSION_DOMAIN` | `/`, none | Cookie scope |
-| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `false`, `true`, `lax` | Cookie flags; `SESSION_SAME_SITE=none` needs the secure flag |
+| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `false`, `true`, `lax` | Cookie flags; `SESSION_SAME_SITE=none` needs the secure flag, and under `APP_ENV=production` an `https` `APP_URL` without `SESSION_SECURE_COOKIE=true` logs a warning at boot (a failure of `doctor --production`) |
 | `SESSION_ENCRYPT` | `false` | Store the payload encrypted with `Crypt`, as Laravel's `EncryptedStore` (`Crypt::encrypt(serialize($attributes))`) |
 | `SESSION_PARTITIONED_COOKIE` | `false` | `Partitioned` (CHIPS) on the session and `XSRF-TOKEN` cookies, for an application embedded in another site |
 | `SESSION_SERIALIZATION` | `php`, `json` with `COMPAT_LARAVEL_VERSION=13` | Format of new sessions, Laravel's `session.serialization` |
@@ -109,7 +148,13 @@ so copy them from the Laravel application's `config/cache.php` and
 `SESSION_DRIVER=cache` keeps sessions in any cache store: `SESSION_STORE`
 names it, and the default store (`CACHE_STORE`) is used without it. Its key is
 the store's prefix and the session id, and the entry expires with the
-session. Laravel offers the same handler (`CacheBasedSessionHandler`) through
+session. On the `process` store it reads past the near copy of
+`CACHE_PROCESS_L1_TTL`: a logout in one isolate is seen at once in the
+others. Sessions kept in each isolate (`SESSION_DRIVER=array`, or the
+`cache` driver on the `memory` store) hold an unset `APP_ISOLATES` to one
+isolate, and a server of several warns of them; with `APP_PROCESSES` above
+1 the server also warns of the `cache` driver on the `process` store, which
+each process keeps ([Operations](operations.md#app_isolatesauto)). Laravel offers the same handler (`CacheBasedSessionHandler`) through
 its `apc`, `memcached`, `dynamodb` and `redis` drivers.
 
 ## The session
@@ -143,6 +188,61 @@ file or row sees what it would have written. A PHP object Laravel stored
 (a `ViewErrorBag`, for example) arrives as a `PhpObject` and is written
 back unchanged.
 
+Attributes whose arrays and objects nest deeper than `phpSerializeMaxDepth`
+(1024) levels are neither read nor written. A stored session that deep
+starts empty, as one does whose `serialize()` text is not a value
+`phpUnserialize` reads, and is saved as a new one. Attributes that deep are
+not saved: the save throws `ArgumentError`
+(a 500), and the stored session keeps what it held. The attributes are one
+level themselves, so request input (511 levels of JSON by default) can sit
+inside 512 levels of your own. PHP itself reads 4096 levels by default
+(`unserialize_max_depth`): a session a Laravel application wrote with 1025
+to 4096 levels is not read here.
+
+### Read-only sessions for polling routes
+
+Every request writes its session back after the response, the last one to
+end winning. A route that polls (htmx, an SSE fallback, a countdown) can
+undo what a form did meanwhile: a poll that loaded the session before a
+logout saves it again under the old id and sets that cookie, and the
+browser is signed in again. Give such a route a read-only session with
+`session.read`:
+
+```dart
+router.get('/status', (request) => {
+  'seen': request.session.get<int>('seen'),
+}).middleware(['session.read']);
+```
+
+It loads the session and the guard as `session` does, and writes nothing: no
+save, no flash ageing, no session, `XSRF-TOKEN` or queued cookie, no
+previous URL and no garbage collection. A route inside the `web` group names
+`session.read` only (the group's session middleware sees it and reads only);
+one outside it names `session.read` in place of `session`. A route under a
+session middleware that runs before routing (a global one) names
+`session.read` too. The alias stands for `ReadOnlySessionMiddleware`, so
+`.withoutMiddleware(['session.read'])` takes it out of a group of polling
+routes and leaves the `web` group's session; the other way round,
+`.withoutMiddleware(['web'])` or `.withoutMiddleware(['session'])` leaves
+`session.read` in place, and the route keeps a read-only session (name
+`encrypt_cookies` with it, as a route outside the group does). A remember
+cookie identifies the user for the request without logging them in to the
+session. A change to a read-only session stays in the request: in debug mode
+(`APP_DEBUG=true`) it throws a `StateError`, so a route is not marked
+read-only by mistake, and otherwise the first one is logged as a warning.
+`request.session.isReadOnly` tells which session a request has.
+
+A poll does not keep the session alive: it refreshes neither the session's
+last activity nor the cookie's lifetime, so a user who only polls is signed
+out `SESSION_LIFETIME` minutes after their last ordinary request. A logout
+does not work on a read-only route: there `guard.logout()` does not log the
+user out, so a logout route must not name `session.read`.
+`guard.login(user)` and `guard.logout()` are changes there like any other:
+refused in debug mode, and otherwise they hold for the request only, leaving
+the session, the remember cookie and the user's remember token in the
+database as they are. A failed validation answers `422` there instead of
+going back with the errors flashed, since nothing is flashed.
+
 ## Cookies
 
 `EncryptCookiesMiddleware` encrypts every cookie the response sets and
@@ -162,7 +262,9 @@ requires the session's token on anything else, from the `_token` input, the
 Angular send back as `X-XSRF-TOKEN`. A missing or wrong token answers `419`
 with `{"message": "CSRF token mismatch."}`, as Laravel does. Webhooks and
 other endpoints called without a session skip the check with
-`withSession(csrfExcept: ['webhooks/*'])`.
+`withSession(csrfExcept: ['webhooks/*'])`, or on the route itself with
+`.withoutMiddleware(['csrf'])`; a whole set of them can live under `api:`
+or `then:`, outside the web routes.
 
 ```html
 <form method="post" action="/profile">
@@ -177,17 +279,48 @@ same `login_web_<sha1>` key, so a user logged in on either application is
 logged in on both.
 
 ```dart
-.withAuth((auth) => auth.session<User>('web', ModelUserProvider<User>(User.definition)))
+.withAuth(
+  (auth) => auth.session<User>('web', ModelUserProvider(User.definition)),
+)
 ```
 
+<!-- include: packages/daravel_session/test/guide_examples_test.dart#session-login -->
 ```dart
-final guard = App.make<AuthManager>().guard('web') as SessionGuard<User>;
+// lib/app/http/controllers/login_controller.dart
+final class LoginController {
+  SessionGuard<User> get guard => Auth.guard('web') as SessionGuard<User>;
 
-await guard.attempt({'email': email, 'password': password}); // false on a mismatch
-await guard.login(user);                                     // new session id and token
-await guard.logout();
-await request.session.invalidate();
+  Future<Object?> store(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    // A login gives the session a new id and CSRF token (Laravel's
+    // regenerate()), so an id fixed before it is worthless after it.
+    final loggedIn = await guard.attempt({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (!loggedIn) {
+      throw ValidationException.withMessages({
+        'email': ['These credentials do not match our records.'],
+      });
+    }
+    return Response.redirect('/dashboard');
+  }
+
+  Future<Object?> destroy(Request request) async {
+    await guard.logout();
+    await request.session.invalidate();
+    request.session.regenerateToken();
+    return Response.redirect('/');
+  }
+}
 ```
+<!-- /include -->
+
+`guard.login(user)` logs in a user you already hold (after a registration,
+say), with the same new session id and token.
 
 `attempt(..., remember: true)` also writes Laravel's `remember_web_<sha1>`
 cookie, which needs a nullable `remember_token` column and logs the user in
@@ -205,14 +338,53 @@ this off. A form body is read for its `_method` only where the path has a
 the routes it may reach; the route it reaches then checks its own `bodyLimit`
 against what was read.
 
-Put `auth:web` after the `web` group on protected routes. From
-`COMPAT_LARAVEL_VERSION=12` the login also stores `password_hash_web`, which
-Laravel's `AuthenticateSession` compares.
+Put `Mw.auth(['web'])` (`auth:web`) after the `web` group on protected
+routes. From `COMPAT_LARAVEL_VERSION=12` the login also stores
+`password_hash_web`, which Laravel's `AuthenticateSession` compares.
+
+A guest that `auth` refuses goes to the login page when the request does not
+expect JSON, as in Laravel: to the route named `login`, or where
+`withMiddleware((m) => m.redirectGuestsTo('/login'))` says (a path, or a
+function of the request that gives one; `null` keeps the 401). An htmx request
+gets the 401 with an `HX-Redirect` header instead, so the whole page goes there
+rather than the login form being swapped into a fragment, and a request that
+expects JSON keeps the 401. The session keeps the URL to come back to
+(`session.intendedUrl`, Laravel's `url.intended`): the page asked for, with its
+query string, the page htmx is on, or for a POST the page it came from (a URL of
+another site is never kept). After the login, `request.redirectIntended()` goes
+there:
+
+```dart
+Application.configure(basePath: '.')
+    .withMiddleware((middleware) => middleware.redirectGuestsTo('/login'))
+    // ...
+
+router.post('/login', (request) async {
+  final ok = await guard.attempt({
+    'email': await request.input<String>('email'),
+    'password': await request.input<String>('password'),
+  });
+  if (ok) {
+    return request.redirectIntended(fallback: '/dashboard');
+  }
+  return Response.back(request);
+});
+```
+
+An API route reached without `Accept: application/json` (a script, `curl`) is
+redirected too: send that header, or keep the 401 for the API with
+`redirectGuestsTo((r) => r.path.startsWith('/api') ? null : '/login')`. A URL of
+another origin is never kept: the scheme, host and port must be the ones the
+client used (behind a trusted proxy, the forwarded ones,
+`request.isSameOrigin(url)`), so an `http` page of an `https` site is not kept
+either. `redirectIntended` follows only a path of this site (one `/`, not `//`)
+or a URL of its origin, and goes to the fallback otherwise.
 
 ## Not covered
 
 The `cookie` session driver, `ViewErrorBag` (`back()->withErrors()`),
-and session blocking (`Route::block`). Laravel's `sessions` table and cookie formats are the contract; the
+and session blocking (`Route::block`; a polling route can use a
+[read-only session](#read-only-sessions-for-polling-routes) instead). Laravel's `sessions` table and cookie formats are the contract; the
 rest is Daravel's own API.
 
 ## Laravel equivalents
@@ -221,6 +393,7 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 
 | Laravel | Daravel | API | Note |
 | :-- | :-- | :-- | :-- |
-| `Route::middleware('web')` | `.group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order. |
+| `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order; withRouting(web:) routes run it, as routes/web.php does, unless they name it or its middleware themselves. |
 | `SESSION_DRIVER=file\|database` | `SESSION_DRIVER=file\|database (array for tests)` | `SessionManager.extend` | Laravel's sessions table (payload base64(serialize()) or base64(json_encode()), last_activity) and file format; extend() adds a driver. |
+| `redirect()->guest()`, `redirect()->intended()`, `$middleware->redirectGuestsTo()` | `request.redirectIntended(fallback: '/dashboard')`, `middleware.redirectGuestsTo('/login')` | `RequestSession.redirectIntended` | A browser that auth refuses goes to redirectGuestsTo or the route named login, its URL kept as url.intended; JSON keeps the 401, htmx gets HX-Redirect. |
 ''';

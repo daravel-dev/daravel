@@ -17,8 +17,9 @@ const Set<String> defaultDontFlash = {
 /// `Handler::invalid()`: a browser or an Inertia visit goes back with the
 /// errors and its input flashed, without uploaded files at any depth
 /// (`RedirectResponse::removeFilesFromInput`) and without the
-/// [defaultDontFlash] keys. Clients expecting JSON, and requests without a
-/// session, fall through to the 422.
+/// [defaultDontFlash] keys. Clients expecting JSON, requests without a
+/// session and requests with a read-only one (`session.read`, which keeps
+/// no flash data) fall through to the 422.
 ///
 /// See [Session.flashErrors] for a page Laravel renders from this session.
 Future<Response?> redirectInvalidRequest(
@@ -32,7 +33,7 @@ Future<Response?> _redirectInvalid(
   Set<String> dontFlash,
 ) async {
   final session = Session.current;
-  if (session == null || request.expectsJson) {
+  if (session == null || session.isReadOnly || request.expectsJson) {
     return null;
   }
   var input = flashableInput(await request.all());
@@ -44,6 +45,53 @@ Future<Response?> _redirectInvalid(
     ..flash('_old_input', input);
   return Response.back(request, previous: session.previousUrl);
 }
+
+/// Laravel's `redirect()->guest()`: when a guest the `auth` middleware
+/// refused is sent to the login page ([guestRedirectFor]), the session
+/// keeps the URL to come back to ([Session.intendedUrl]), and the default
+/// renderer then answers with the redirect (this returns `null`).
+///
+/// The URL is the request's own for a `GET` page, the page htmx is on for
+/// an htmx request that is not a boosted navigation (`HX-Current-URL`),
+/// and otherwise (a `POST`, and `HEAD` as Laravel reads it) the page the
+/// request came from: the `Referer` when it is a URL of this site's origin
+/// ([Request.isSameOrigin]), else the session's previous URL, else `/`. A
+/// URL of another site is never kept, and
+/// [RequestSession.redirectIntended] checks again what it reads.
+Future<Response?> rememberIntendedUrl(
+  AuthenticationException error,
+  Request request,
+) async {
+  final session = Session.current;
+  if (session == null ||
+      guestRedirectFor(request, redirectTo: error.redirectTo) == null) {
+    return null;
+  }
+  session.intendedUrl = _intendedUrl(request, session);
+  return null;
+}
+
+String _intendedUrl(Request request, Session session) {
+  final headers = request.headers;
+  final htmx = headers.first('hx-request') == 'true';
+  final boosted = headers.first('hx-boosted') == 'true';
+  if (htmx && !boosted) {
+    if (_sameSite(request, headers.first('hx-current-url')) case final url?) {
+      return url;
+    }
+  } else if (request.method == 'GET' && request.route != null) {
+    final query = request.uri.query;
+    return query.isEmpty ? request.url : '${request.url}?$query';
+  }
+  return _sameSite(request, headers.first('referer')) ??
+      session.previousUrl ??
+      '/';
+}
+
+/// [url] when it is an absolute URL of [request]'s own origin
+/// ([Request.isSameOrigin]).
+String? _sameSite(Request request, String? url) =>
+    url != null && request.isSameOrigin(url) ? url : null;
 
 /// [input] without uploaded files, at any depth, as Laravel's
 /// `RedirectResponse::removeFilesFromInput`. A list that loses an element
@@ -101,6 +149,61 @@ Object? _forgetPath(Object? value, List<String> parts) {
   }
 }
 
+/// The session settings that keep sessions in each isolate, for
+/// `APP_ISOLATES=auto` (held to one isolate) and a server of several
+/// (its advice): the `array` driver, and the `cache` driver on a store of
+/// one isolate (`SESSION_STORE=memory`, or `CACHE_STORE=memory` when
+/// `SESSION_STORE` is unset); and in each process, for a server of
+/// several processes (its advice): the `cache` driver on the `process`
+/// store. A driver of [SessionManager.extend] is its own to say.
+Iterable<IsolateScopedSetting> _sessionsInEachIsolate(
+  IsolateStateQuery query,
+) sync* {
+  final config =
+      query.app?.config.section<SessionConfig>() ??
+      SessionConfig.fromEnv(query.env);
+  const lost =
+      'a login handled by one is unknown to the others, which log the user '
+      'out and refuse its CSRF token.';
+  switch (config.driver) {
+    case 'array':
+      yield (
+        setting: 'SESSION_DRIVER=array',
+        advice:
+            'SESSION_DRIVER=array keeps sessions in each isolate: $lost Use '
+            'the database, file or redis driver, or cache on a store the '
+            'isolates share (process, the default).',
+        scope: StateScope.isolate,
+      );
+    case 'cache':
+      final setting = config.store == null
+          ? 'SESSION_DRIVER=cache'
+          : 'SESSION_STORE=${config.store}';
+      switch (query.cacheStoreScope(config.store)) {
+        case StateScope.isolate:
+          yield (
+            setting: setting,
+            advice:
+                '$setting keeps sessions in a cache store of each isolate: '
+                '$lost Use SESSION_STORE=process (or database or redis), or '
+                'another driver.',
+            scope: StateScope.isolate,
+          );
+        case StateScope.process:
+          yield (
+            setting: setting,
+            advice:
+                '$setting keeps sessions in a cache store of each process: '
+                '$lost Use SESSION_STORE=database or redis, or another '
+                'driver.',
+            scope: StateScope.process,
+          );
+        case StateScope.cluster || null:
+          break;
+      }
+  }
+}
+
 /// `withSession()` on the application builder.
 extension SessionApplicationBuilder on ApplicationBuilder {
   /// Adds Laravel-compatible sessions (`SESSION_*` settings):
@@ -111,9 +214,11 @@ extension SessionApplicationBuilder on ApplicationBuilder {
   ///   the `web` group that runs the three in Laravel's order;
   /// - `request.session` and `Session.current` inside those routes.
   ///
-  /// Put the `web` group on the routes that need a session:
-  /// `router.group((r) {...}, middleware: ['web'])`. With the `database`
-  /// driver, add [CreateSessionsTable] to the migrations.
+  /// `withRouting(web:)` routes run the `web` group (unless its
+  /// `webMiddleware:` says otherwise, or the web routes name the group or
+  /// its middleware themselves: then each runs what it names); other routes that need a session
+  /// name it: `router.group((r) {...}, middleware: ['web'])`. With the
+  /// `database` driver, add [CreateSessionsTable] to the migrations.
   ///
   /// [dontFlash] adds keys (dot notation) that a failed validation does not
   /// flash back, to [defaultDontFlash] (Laravel's
@@ -124,6 +229,10 @@ extension SessionApplicationBuilder on ApplicationBuilder {
     List<String> dontFlash = const <String>[],
   }) => withConfig<SessionConfig>(SessionConfig.fromEnv)
       .withConfigCheck(SessionConfig.check)
+      .withIsolateState(
+        _sessionsInEachIsolate,
+        settings: const ['SESSION_DRIVER', 'SESSION_STORE'],
+      )
       .withBindings((container) {
         container.singleton<SessionManager>(
           (c) => SessionManager(
@@ -132,9 +241,11 @@ extension SessionApplicationBuilder on ApplicationBuilder {
           ),
         );
         final keys = {...defaultDontFlash, ...dontFlash};
-        container.make<ExceptionHandler>().render<ValidationException>(
-          (error, request) => _redirectInvalid(error, request, keys),
-        );
+        container.make<ExceptionHandler>()
+          ..render<ValidationException>(
+            (error, request) => _redirectInvalid(error, request, keys),
+          )
+          ..render<AuthenticationException>(rememberIntendedUrl);
       })
       .withMiddleware(
         (middleware) => middleware
@@ -143,6 +254,7 @@ extension SessionApplicationBuilder on ApplicationBuilder {
             EncryptCookiesMiddleware(except: cookiesExcept),
           )
           ..alias('session', const StartSessionMiddleware())
+          ..alias('session.read', const ReadOnlySessionMiddleware())
           ..alias('csrf', VerifyCsrfTokenMiddleware(except: csrfExcept))
           ..group('web', const <Object>['encrypt_cookies', 'session', 'csrf']),
       );

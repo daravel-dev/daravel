@@ -7,7 +7,7 @@
 /// Application.configure(basePath: '.')
 ///     .withSession()
 ///     .withMigrations(const [CreateSessionsTable()])
-///     .withRouting(web: (r) => r.group((r) {...}, middleware: ['web']))
+///     .withRouting(web: (r) {...}) // in the web group
 /// ```
 library;
 

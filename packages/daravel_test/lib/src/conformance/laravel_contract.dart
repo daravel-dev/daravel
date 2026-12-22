@@ -1,10 +1,13 @@
 import 'package:collection/collection.dart';
+import 'package:daravel/daravel.dart' show currentLaravelCompat;
 import 'package:test/test.dart';
 
 /// Laravel 13 wire and storage contracts that Daravel locks (BLUEPRINT_V2
 /// §11.2). Each value cites the Laravel / Sanctum source it was taken from
 /// (laravel/framework `13.x`, laravel/sanctum `4.x`, laravel/laravel `13.x`;
-/// Laravel 10 to 12 write the same formats, see ADR-025),
+/// Laravel 10 to 12 write the same formats, see ADR-025, but for the `page`
+/// of a pagination link, which Laravel 12 added and
+/// [isLaravelLengthAwarePaginator] follows),
 /// so a change in either framework is traceable. Changing a value here is a
 /// compatibility decision and needs an ADR.
 abstract final class LaravelContract {
@@ -44,6 +47,15 @@ abstract final class LaravelContract {
   /// 12.x `src/Illuminate/Validation/Concerns/ValidatesAttributes.php`
   /// :1547-1560, `src/Illuminate/Support/Str.php` :519-551).
   static const String emptyKeyDotPath = '.allowed.0.code';
+
+  /// The error key of a failure under a wildcard whose data key holds a
+  /// dot (`{"items": {"a.b": {"role": "admin"}}}` against
+  /// `items.*.role`): `Validator::parseData` replaces the `.` and `*` of
+  /// every data key with placeholders, so `a.b` is one key that the `*`
+  /// matches, and `addFailure` writes the dot back in the key of the
+  /// message (`replacePlaceholderInString`, `laravel/framework` 12.x
+  /// `src/Illuminate/Validation/Validator.php` :394-447, :1034-1057).
+  static const String dottedKeyErrorKey = 'items.a.b.role';
 
   /// `AbstractRouteCollection::handleMatchedRoute` (404).
   static String routeNotFound(String path) =>
@@ -112,7 +124,9 @@ abstract final class LaravelContract {
     'total',
   ];
 
-  /// `Paginator::toArray()` key order (`simplePaginate`).
+  /// `Paginator::toArray()` key order (`simplePaginate`) in Laravel 12 and
+  /// 13; Laravel 8 to 11 write no `current_page_url` (it came in 12.15.0),
+  /// and neither does the paginator under their `COMPAT_LARAVEL_VERSION`.
   static const List<String> simplePaginatorKeys = <String>[
     'current_page',
     'current_page_url',
@@ -126,7 +140,9 @@ abstract final class LaravelContract {
     'to',
   ];
 
-  /// `CursorPaginator::toArray()` key order.
+  /// `CursorPaginator::toArray()` key order from Laravel 9; Laravel 8
+  /// writes no `next_cursor` or `prev_cursor` (they came in 9.1.0), and
+  /// neither does the paginator under `COMPAT_LARAVEL_VERSION=8`.
   static const List<String> cursorPaginatorKeys = <String>[
     'data',
     'path',
@@ -374,46 +390,213 @@ Matcher isLaravelValidationError([Map<String, List<String>>? errors]) =>
 Matcher isLaravelErrorBody(String message) =>
     equals(<String, Object?>{'message': message});
 
-/// Matches a `paginate()` body: Laravel key order, `links` shape with the
-/// `UrlWindow` page labels, and consistent `from`/`to`/`last_page`.
-Matcher isLaravelLengthAwarePaginator() => predicate<Object?>((body) {
-  if (body is! Map<String, Object?>) {
+/// Matches a `paginate()` body as Laravel [laravelCompat] writes it
+/// (`LengthAwarePaginator::toArray()`): Laravel's key order; `last_page`,
+/// `from` and `to` as `total`, `per_page`, `current_page` and the number of
+/// rows give them; `prev_page_url` and `next_page_url` set where a page
+/// comes before or after; and the `links` of `linkCollection()`.
+///
+/// The links are the previous link, the `UrlWindow` pages with `...`
+/// separators, and the next link. The previous and next links carry
+/// `prev_page_url` and `next_page_url`; the links of page 1, of the last
+/// page and of the pages before and after the current one carry
+/// `first_page_url`, `last_page_url`, `prev_page_url` and `next_page_url`;
+/// each page link has a URL of its own; and only the current page is
+/// `active`. Laravel 12 (from 12.23) adds the linked page number, `page`,
+/// to every link but a separator: Laravel 8 to 11 write
+/// `{url, label, active}`, and 12 and 13 `{url, label, page, active}`.
+///
+/// The window is Laravel's default, three pages on each side of the
+/// current one: the body of a paginator built with another `onEachSide`
+/// does not match.
+///
+/// Without [laravelCompat], the matcher reads the `COMPAT_LARAVEL_VERSION`
+/// of the active application when it matches ([currentLaravelCompat], 12
+/// outside one), the version the application's paginators write.
+/// [laravelCompat] is 8 to 13; another number is an [ArgumentError].
+Matcher isLaravelLengthAwarePaginator({int? laravelCompat}) {
+  if (laravelCompat != null && (laravelCompat < 8 || laravelCompat > 13)) {
+    throw ArgumentError.value(laravelCompat, 'laravelCompat', 'use 8 to 13');
+  }
+  return _LengthAwarePaginatorMatcher(laravelCompat);
+}
+
+final class _LengthAwarePaginatorMatcher extends Matcher {
+  const _LengthAwarePaginatorMatcher(this._laravel);
+
+  final int? _laravel;
+
+  int get _version => _laravel ?? currentLaravelCompat();
+
+  @override
+  bool matches(Object? item, Map<Object?, Object?> matchState) {
+    final mismatch = _paginatorMismatch(item, _version);
+    if (mismatch == null) {
+      return true;
+    }
+    matchState[_LengthAwarePaginatorMatcher] = mismatch;
     return false;
   }
+
+  @override
+  Description describe(Description description) =>
+      description.add('a Laravel $_version LengthAwarePaginator body');
+
+  @override
+  Description describeMismatch(
+    Object? item,
+    Description mismatchDescription,
+    Map<Object?, Object?> matchState,
+    bool verbose,
+  ) => mismatchDescription.add(
+    '${matchState[_LengthAwarePaginatorMatcher] ?? 'is not one'}',
+  );
+}
+
+/// Why [body] is not a `paginate()` body of Laravel [laravel], or null when
+/// it is one.
+String? _paginatorMismatch(Object? body, int laravel) {
+  if (body is! Map<String, Object?>) {
+    return 'is not a JSON object';
+  }
+  final keys = body.keys.toList();
   if (!const ListEquality<String>().equals(
-    body.keys.toList(),
+    keys,
     LaravelContract.lengthAwarePaginatorKeys,
   )) {
-    return false;
+    return 'has the keys $keys, not '
+        '${LaravelContract.lengthAwarePaginatorKeys} in this order';
   }
-  return _linksMatch(
-    body['links'],
-    body['current_page']! as int,
-    body['last_page']! as int,
-  );
-}, 'a Laravel LengthAwarePaginator body');
+  final {
+    'current_page': current,
+    'data': data,
+    'from': from,
+    'last_page': last,
+    'per_page': perPage,
+    'to': to,
+    'total': total,
+  } = body;
+  if (current is! int ||
+      last is! int ||
+      perPage is! int ||
+      total is! int ||
+      data is! List<Object?>) {
+    return 'has a current_page, last_page, per_page or total that is not an '
+        'integer, or data that is not a list';
+  }
+  final pages = (total / (perPage < 1 ? 1 : perPage)).ceil();
+  if (last != (pages < 1 ? 1 : pages)) {
+    return 'has last_page $last for $total rows of $perPage per page';
+  }
+  final first = data.isEmpty ? null : (current - 1) * perPage + 1;
+  final end = data.isEmpty ? null : first! + data.length - 1;
+  if (from != first || to != end) {
+    return 'has from $from and to $to, not $first and $end, for '
+        '${data.length} rows on page $current of $perPage per page';
+  }
+  final previousUrl = body['prev_page_url'];
+  final nextUrl = body['next_page_url'];
+  if ((previousUrl is String) != (current > 1) ||
+      (nextUrl is String) != (current < last)) {
+    return 'has prev_page_url $previousUrl and next_page_url $nextUrl on '
+        'page $current of $last';
+  }
+  return _linksMismatch(body, current, last, laravel);
+}
 
-bool _linksMatch(Object? links, int current, int last) {
-  if (links is! List<Object?> || links.length < 2) {
-    return false;
+/// Why the `links` of [body] are not those of page [current] of [last] in
+/// Laravel [laravel], or null when they are.
+String? _linksMismatch(
+  Map<String, Object?> body,
+  int current,
+  int last,
+  int laravel,
+) {
+  final links = body['links'];
+  final window = LaravelContract.urlWindow(current, last);
+  if (links is! List<Object?> || links.length != window.length + 2) {
+    return 'has links that are not the previous link, '
+        '${window.length} page links and separators, and the next link';
   }
-  final first = links.first! as Map<String, Object?>;
-  final lastLink = links.last! as Map<String, Object?>;
-  if (first['label'] != LaravelContract.previousLabel ||
-      lastLink['label'] != LaravelContract.nextLabel ||
-      first['page'] != (current > 1 ? current - 1 : null) ||
-      lastLink['page'] != (current < last ? current + 1 : null)) {
-    return false;
+  final withPage = laravel >= 12;
+  final linkKeys = ['url', 'label', if (withPage) 'page', 'active'];
+  String? mismatch(
+    int index,
+    Map<String, Object?> expected,
+    List<String> expectedKeys,
+  ) {
+    final link = links[index];
+    if (link is! Map<String, Object?>) {
+      return 'has link $index $link, which is not a JSON object';
+    }
+    final keys = link.keys.toList();
+    if (!const ListEquality<String>().equals(keys, expectedKeys)) {
+      return 'has link $index with the keys $keys: Laravel $laravel writes '
+          '$expectedKeys';
+    }
+    for (final MapEntry(:key, :value) in expected.entries) {
+      if (link[key] != value) {
+        return 'has link $index with $key ${link[key]}, not $value';
+      }
+    }
+    return null;
   }
-  final labels = [
-    for (final link in links.sublist(1, links.length - 1))
-      (link! as Map<String, Object?>)['label'],
-  ];
-  final expected = [
-    for (final page in LaravelContract.urlWindow(current, last))
-      page == null ? '...' : '$page',
-  ];
-  return const ListEquality<Object?>().equals(labels, expected);
+
+  final previous = mismatch(0, {
+    'url': body['prev_page_url'],
+    'label': LaravelContract.previousLabel,
+    if (withPage) 'page': current > 1 ? current - 1 : null,
+    'active': false,
+  }, linkKeys);
+  if (previous != null) {
+    return previous;
+  }
+  final urls = <String>{};
+  for (var i = 0; i < window.length; i++) {
+    final page = window[i];
+    final found = page == null
+        ? mismatch(
+            i + 1,
+            {'url': null, 'label': '...', 'active': false},
+            const ['url', 'label', 'active'],
+          )
+        : mismatch(i + 1, {
+            'label': '$page',
+            if (withPage) 'page': page,
+            'active': page == current,
+          }, linkKeys);
+    if (found != null) {
+      return found;
+    }
+    if (page == null) {
+      continue;
+    }
+    final url = (links[i + 1]! as Map<String, Object?>)['url'];
+    if (url is! String) {
+      return 'has link ${i + 1} to page $page without a url';
+    }
+    for (final name in [
+      if (page == 1) 'first_page_url',
+      if (page == last) 'last_page_url',
+      if (page == current - 1) 'prev_page_url',
+      if (page == current + 1) 'next_page_url',
+    ]) {
+      if (url != body[name]) {
+        return 'has link ${i + 1} to page $page with the url $url, not the '
+            '$name ${body[name]}';
+      }
+    }
+    if (!urls.add(url)) {
+      return 'has link ${i + 1} to page $page with the url $url of another '
+          'page link';
+    }
+  }
+  return mismatch(links.length - 1, {
+    'url': body['next_page_url'],
+    'label': LaravelContract.nextLabel,
+    if (withPage) 'page': current < last ? current + 1 : null,
+    'active': false,
+  }, linkKeys);
 }
 
 /// Matches a paginated `JsonResource::collection` body:

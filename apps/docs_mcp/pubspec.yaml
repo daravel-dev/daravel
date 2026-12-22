@@ -1,0 +1,19 @@
+name: docs_mcp
+description: The public MCP server of the Daravel guide at mcp.daravel.dev (stateless, read-only search and reading of the English and Indonesian guide).
+version: 1.30.0-rc.1
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+resolution: workspace
+
+dependencies:
+  crypto: ^3.0.7
+  daravel: any
+  daravel_mcp: any
+  dartisan_cli: any
+
+dev_dependencies:
+  daravel_test: any
+  lints: ^6.0.0
+  test: ^1.33.0

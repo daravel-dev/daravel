@@ -8,19 +8,21 @@ const String pageHttpClient = r'''# HTTP client
 services, with Laravel's `Http::` API. It uses one pooled `dart:io` client per
 application, so connections are reused.
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#http-client-request -->
 ```dart
-final response = await Http.withToken(apiKey)
-    .baseUrl('https://api.example.com')
-    .timeout(const Duration(seconds: 10))
-    .retry(3, delay: const Duration(milliseconds: 200))
-    .acceptJson()
-    .post('/v1/charges', json: {'amount': 5000, 'currency': 'idr'});
+Future<Object?> createCharge(String apiKey) async {
+  final response = await Http.withToken(apiKey)
+      .baseUrl('https://api.example.com')
+      .timeout(10.seconds)
+      .retry(3, delay: 200.milliseconds)
+      .acceptJson()
+      .post('/v1/charges', json: {'amount': 5000, 'currency': 'idr'});
 
-if (response.successful) {
-  final id = response.json('id');        // dot paths: response.json('data.0.id')
+  response.throwIfFailed(); // RequestException on 4xx/5xx
+  return response.json('id'); // dot paths: response.json('data.0.id')
 }
-response.throwIfFailed();                // RequestException on 4xx/5xx
 ```
+<!-- /include -->
 
 - Requests: `get` and `head` (with `query:`), `post`, `put` and `patch` (with
   `json:`, `form:` or a raw `body:`), `delete`.
@@ -34,14 +36,27 @@ response.throwIfFailed();                // RequestException on 4xx/5xx
   limit).
 - `retry(times, delay:, when:)` tries up to `times` times when the connection
   fails or the response is 4xx/5xx, or when `when(response, error)` says so,
-  and returns the last response. A connection that cannot be made, or a
-  timeout, throws `ConnectionException`, TLS failures included.
+  and returns the last response. Laravel's `retry` throws a
+  `RequestException` once its tries run out (its `throw` argument, `true` by
+  default); here call `throwIfFailed()` on the response for the same. A
+  connection that cannot be made, or a timeout, throws `ConnectionException`,
+  TLS failures included; its message shows the URL with the password and
+  the values of sensitive query and fragment parameters (`token`,
+  `api_key`, `signature`, `key[]`, `#access_token=`, ...) masked, each
+  value up to the next `&` or `#`, and the request keeps the URL for
+  code.
   As in Laravel, every failed response is retried by default.
   `backoff:` replaces the fixed delay (`Http.exponentialBackoff()`, or
   `Http.backoffSequence([...])` for Laravel's `retry(3, [100, 200])`),
   `jitter:` (0 to 1) spreads the waits, and `when: Http.retryOnConnectionOr5xx`
   (connection errors, 429 and 5xx) or `Http.retryOnConnectionOnly` leaves
-  the other client errors alone. `honorRetryAfter: true` waits what a
+  the other client errors alone. Both retry a connection failure after the
+  request may have been sent only for an idempotent method (`GET`, `HEAD`,
+  `OPTIONS`, `TRACE`, `PUT`, `DELETE`; RFC 9110): sending a `POST` or `PATCH`
+  again could act twice. A 429 or 5xx is a response, so
+  `retryOnConnectionOr5xx` retries it for every method; selecting that
+  predicate opts into retrying a `POST` answered with 5xx. `honorRetryAfter: true`
+  waits what a
   `429` or `503` asks in `Retry-After`, at most `maxRetryAfter` (10 s):
 
   ```dart
@@ -59,10 +74,80 @@ response.throwIfFailed();                // RequestException on 4xx/5xx
   responses), and `throwIfFailed` / `throwIfClientError` /
   `throwIfServerError`.
 
+## Uploads
+
+`attach(name, contents)` sends the request as `multipart/form-data`, as
+Laravel's `Http::attach()`. The contents can be a `File`, bytes, a `String`
+or a `Stream<List<int>>`. `form:` fields, or the entries of a `json:` map
+(a nested map or list as its JSON), are sent as text parts before the
+files:
+
+```dart
+await Http.withToken(token)
+    .attach('document', File('storage/app/report.pdf'))
+    .attach('thumbnail', pngBytes, filename: 'thumb.png')
+    .post('https://api.example.com/v1/media', form: {'folder': 'reports'});
+```
+
+- The body is streamed. A file or stream is read only as fast as the
+  connection sends it, so a large upload is not held in memory. The
+  `timeout` covers the whole upload.
+- `filename` defaults to the file's name. `contentType` defaults to the type
+  of the file's extension (`application/octet-stream` when there is none);
+  a part without a file name gets no content type. `headers:` adds headers
+  to the part, except `Content-Disposition` and `Content-Type`, which the
+  part sets itself (`ArgumentError`).
+- When every length is known (files, bytes, text, and streams given
+  `length:`), the request has an exact `Content-Length`. Otherwise it is
+  sent chunked. A stream that gives a different number of bytes than its
+  `length:` throws `StateError`.
+- A file that cannot be read throws its `FileSystemException` before
+  connecting. An error from a stream while sending is thrown as it is, not
+  as a `ConnectionException`.
+- `retry` reads a file again on each try. A stream can be read only once,
+  so a request with a stream part is sent once.
+- Only `"`, CR and LF in a part's name or file name are percent-encoded,
+  as browsers do; everything else, such as `résumé.pdf`, is sent as UTF-8.
+  A line break in a header value throws
+  `ArgumentError`. A raw `body:`, or a `json:` value that is not a map,
+  cannot be sent with attachments and throws `ArgumentError`.
+
+## Downloads
+
+`sink(disk, path)` streams the body of a successful response to a
+`Storage` disk, as Laravel's `sink()`; `sinkToFile(file)` streams it to a
+file. The body is written as it arrives, so a large download is never held
+in memory:
+
+```dart
+final response = await Http.withToken(token)
+    .timeout(2.minutes)
+    .maxResponseSize(200 * 1024 * 1024)
+    .sink(Storage.disk('s3'), 'media/2026/11/abc.pdf')
+    .get(url);
+response.bytesWritten; // the bytes written
+response.header('content-type');
+```
+
+- The response's `body` is empty and `bytesWritten` is the size written.
+- Any 2xx body is written, so a `204` or a `HEAD` request writes an empty
+  file. Only a 2xx body is written: a failed response is read as usual and
+  keeps its `body`, for `throwIfFailed` or an error message, and a file
+  already at the path is kept.
+- The `timeout` and `maxResponseSize` cover the download. Raise
+  `maxResponseSize` (32 MiB by default) or pass `null` for larger files.
+  When either runs out, the connection is closed and nothing is kept:
+  `sinkToFile` writes to a temporary file beside the target and renames it
+  when complete, and the local disk does the same.
+- An error of the disk or file, such as a `FileSystemException`, is thrown
+  as it is, not as a `ConnectionException`, and the connection is closed.
+- With `retry`, only the try that succeeds is written.
+
 ## Testing
 
 `Http.fake` answers requests without the network and records them:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#http-client-fake -->
 ```dart
 final http = Http.fake({
   'api.example.com/v1/*': Http.response({'id': 'ch_1'}, 201),
@@ -72,16 +157,45 @@ final http = Http.fake({
   ]),
   'slow.example.com/*': (ClientRequest request) => Http.response('ok'),
 });
-Http.preventStrayRequests();   // unstubbed URLs throw instead of answering 200
+Http.preventStrayRequests(); // unstubbed URLs throw instead of answering 200
 
-// ... run the code under test ...
+await createCharge('sk_test'); // the code under test
 
-http.assertSent((r) => r.url.host == 'api.example.com' && r.json('amount') == 5000);
+http.assertSent(
+  (request) =>
+      request.url.host == 'api.example.com' && request.json('amount') == 5000,
+);
 http.assertSentCount(1);
-http.assertNotSent((r) => r.method == 'DELETE');
+http.assertNotSent((request) => request.method == 'DELETE');
 ```
+<!-- /include -->
 
 Patterns match like Laravel's: `*` is a wildcard and a missing scheme is
 allowed, so `example.com/*` also matches `https://shop.example.com/x`.
 Without stubs, every request answers an empty 200.
+
+`Http.fake` reads every part of a multipart request into
+`request.parts` (`ClientPart`: `name`, `filename`, `contentType`,
+`bytes`, `text`). `request.hasFile(name, contents:, filename:)` works like
+Laravel's `hasFile`, and `request.data()` gives each text field's value:
+
+```dart
+http.assertSent(
+  (request) =>
+      request.hasFile('document', filename: 'report.pdf') &&
+      request.data()['folder'] == 'reports',
+);
+```
+
+A stub body is written to the sink of a request that has one.
+`Http.response(stream)` answers with a `Stream<List<int>>`, read once, to
+test a download chunk by chunk; return it from a function to answer more
+than one request:
+
+```dart
+Http.fake({
+  'cdn.example.com/*': (ClientRequest request) =>
+      Http.response(File('test/fixtures/report.pdf').openRead()),
+});
+```
 ''';

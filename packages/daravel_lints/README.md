@@ -17,7 +17,7 @@ run by `dartisan lint` and in tests (they are not an IDE analyzer plugin).
 | `unawaited_in_db_transaction` | a query inside `DB.transaction` that is not awaited |
 | `invalid_timezone` | a time zone name the scheduler does not know |
 | `no_inline_js_interpolation` | a value interpolated into an inline `on*=` handler of generated HTML, where HTML escaping does not stop a quote from ending the JavaScript string (use a `data-*` attribute and `addEventListener`) |
-| `registry_entry_missing` | migrations, jobs, policies, listeners or commands left out of `bootstrap/` |
+| `registry_entry_missing` | migrations, jobs, policies, listeners or commands left out of `bootstrap/`, and a model class two model files declare (the registry would not compile) |
 
 ### Opt-in rules
 
@@ -46,9 +46,9 @@ rules it ran. In code: `lintProject(root, rules: lintConfig(root).rules)`.
 
 | Rule | Catches |
 | :-- | :-- |
-| `prefer_sql_identifier` | a column name passed to a query builder method (`where`, `orderBy`, `select`, `pluck`, ...) that is neither a string literal, a `const`, a choice between literals (`sort == 'name' ? 'name' : 'id'`) nor a `SqlIdentifier`. A query that starts at a model's static (`Region.where(sort)`, the passthrough `make:model` writes) is judged at the caller, the passthrough itself is not: a model is a class in `lib/app/models` that extends `Model`, directly or through a class of that folder (the editor plugin asks the resolved class) |
+| `prefer_sql_identifier` | a column name passed to a query builder method (`where`, `orderBy`, `select`, `pluck`, ...) that is neither a string literal, a `const`, a choice between literals (`sort == 'name' ? 'name' : 'id'`) nor a `SqlIdentifier`. A name counts by the declaration in scope where it is used (a parameter, local, field or class constant), not by another one of the same name elsewhere in the file, and a property of an object (`body.sort`) is not a constant. A typed column is accepted (`Post.cols.userId`, a condition on it, and its name `Post.cols.userId.name`, which `whereIn`, `whereNull` and the other methods that take a `String` need) when `cols` is the class's `static const cols` that `dartisan model:sync` writes; a method on a typed column counts only as one of its conditions (`gte`, `startsWith`, ...). The editor plugin, which knows the types, trusts `SqlIdentifier`, `ModelColumn`, `ColumnPredicate` and `RawExpression` only as `package:daravel` declares them (or a subtype), not a class of the same name elsewhere; it also accepts a `ColumnPredicate` made elsewhere (a variable, a parameter, a helper's result), whose column is judged where it is made. `dartisan lint` reads one file at a time, without types: a `const`, `SqlIdentifier` or class declared in another file (an import, a `part` file, a superclass's field) does not count there, so a member of a variable counts only when the variable is declared with a class of the same file (`Options options` → `options.sort`), a `typedef` of `SqlIdentifier` is not seen, a class it cannot see is taken for a model by its UpperCamelCase name (`User.cols.email`, `models.User.cols.email`), and `raw(...)` counts as raw SQL on any receiver but a typed column. A query that starts at a model's static (`Region.where(sort)`, the passthrough `make:model` writes) is judged at the caller, the passthrough itself is not: a model is a class in a `models` folder under `lib/app` (`lib/app/models`, its subfolders, a module's `lib/app/billing/models`) that extends `Model`, directly or through a class of that folder (the editor plugin asks the resolved class) |
 | `string_validation_rule` | a string rule list (`'required\|email\|max:255'`) where a `Rules` chain means the same (`Rules.required().email().max(255)`), which the editor completes and the compiler checks; the message names the chain. Not reported where no exact chain exists (`regex`, an unknown rule, a non-numeric `min`) |
-| `string_column_name` | a column name written as a string in a model query (`User.query().where('email', x)`, `User.where(...)`) where the model's `cols` record holds that column, in a method that takes a typed column (`where`, `orWhere`, `orderBy`, `latest`, `pluck`, `select`, `count`, ...): the message names the token (`User.cols.email`). The rule reads the project's `lib/app/models` (`StringColumnName.forProject(root)`, which `LintConfig.rulesIn(root)` builds once the rule is enabled, in `dartisan lint` and `expectLintClean()`; the editor plugin reads only the models each file refers to, under `lib/app/models` of its package, and rereads a model when it changes). Its fix writes the token (`(removes const)` when it drops the `const` of a `select([...])` list; not in a list typed `<String>`); `whereIn`, `whereNull` and the like take a `String` and are left alone |
+| `string_column_name` | a column name written as a string in a model query (`User.query().where('email', x)`, `User.where(...)`) where the model's `cols` record holds that column, in a method that takes a typed column (`where`, `orWhere`, `orderBy`, `latest`, `pluck`, `select`, `count`, ...): the message names the token (`User.cols.email`). The rule reads the project's `models` folders under `lib/app` (`StringColumnName.forProject(root)`, which `LintConfig.rulesIn(root)` builds once the rule is enabled, in `dartisan lint` and `expectLintClean()`; the editor plugin reads only the models each file refers to, in the `models` folders under `lib/app` of its package, and rereads a model when it changes). Its fix writes the token (`(removes const)` when it drops the `const` of a `select([...])` list; not in a list typed `<String>`); `whereIn`, `whereNull` and the like take a `String` and are left alone |
 
 `SqlIdentifier('users.id')` checks a name once, where it is made (plain
 names joined by dots, else an `ArgumentError`), and the builder quotes it
@@ -88,8 +88,37 @@ also offers a fix (see the table); the other rules offer none
 rules: ...)` applies every fix in a file, leaving the findings
 `// daravel-lint-ignore:` silences alone, as `dartisan lint --fix` does.
 
-Suppress a finding with `// daravel-lint-ignore: <rule>` on the same line or the
-line above.
+Suppress a finding with `// daravel-lint-ignore: <rule>` on the same line, on
+the line above, or on the line above the statement that holds the finding
+(a call `dart format` writes on several lines has its argument on a line
+of its own):
+
+```dart
+// daravel-lint-ignore: no_sql_string_interpolation
+await DB.statement(
+  'ALTER TABLE `${c.table}` DROP COLUMN `${c.column}`, DROP INDEX `${c.index}`',
+);
+```
+
+Above a statement the comment must be a `//` comment on a line of its own
+that begins with `daravel-lint-ignore:`. A comment at the end of the
+previous statement's last line does not silence the statement below it,
+and that is where `dart format` moves a trailing comment when it splits a
+statement, so put the comment above the statement. One exception remains,
+as before: a finding on the very next line is still silenced, because that
+is the older placement, the line above the finding.
+
+The two older placements (the finding's own line and the line above it)
+are looser than the new one. They read the whole line and accept the marker
+anywhere on it: after other words, in a `///` comment or in a `/* */`
+comment.
+
+The statement is the nearest one: a comment above a method, an `if`, a
+`for` or a call that takes a closure does not silence the statements in the
+body. A closure with an expression body (`(x) => ...`) has no statement of
+its own, so what it holds is silenced with the statement it stands in. A
+finding in no statement (the initializer of a field or a top-level
+variable, an expression body) takes the comment above its declaration.
 
 ```dart
 import 'package:daravel_lints/daravel_lints.dart';

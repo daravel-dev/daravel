@@ -1,0 +1,194 @@
+ctor MySQLClientException.new const generative
+ctor MySQLClientException.new(0) required String
+ctor MySQLException.new const generative
+ctor MySQLException.new(0) required String
+ctor MySQLProtocolException.new const generative
+ctor MySQLProtocolException.new(0) required String
+ctor MySQLServerException.new const generative
+ctor MySQLServerException.new(0) required String
+ctor MySQLServerException.new(1) required int
+ctor MySqlDriver.fromConfig factory
+ctor MySqlDriver.fromConfig(0) required String
+ctor MySqlDriver.fromConfig(1) required ConnectionConfig
+ctor MySqlDriver.fromConfig(onWarning:) optional void Function(String)?
+ctor MySqlDriver.new generative
+ctor MySqlDriver.new(allowPublicKeyRetrieval:) optional bool?
+ctor MySqlDriver.new(collation:) optional String = 'utf8mb4_unicode_ci'
+ctor MySqlDriver.new(connectTimeout:) optional Duration = const Duration(seconds: 10)
+ctor MySqlDriver.new(database:) required String
+ctor MySqlDriver.new(dialect:) optional SqlDialect = SqlDialect.mysql
+ctor MySqlDriver.new(host:) required String
+ctor MySqlDriver.new(idleTransactionTimeout:) optional Duration?
+ctor MySqlDriver.new(initCommands:) optional List<String> = const []
+ctor MySqlDriver.new(isolationLevel:) optional String?
+ctor MySqlDriver.new(maxConnections:) optional int = 10
+ctor MySqlDriver.new(metrics:) optional MetricsRegistry?
+ctor MySqlDriver.new(modes:) optional List<String>?
+ctor MySqlDriver.new(name:) optional String = 'mysql'
+ctor MySqlDriver.new(onConnectionOpen:) optional FutureOr<void> Function(MySQLConnection)?
+ctor MySqlDriver.new(onWarning:) optional void Function(String)?
+ctor MySqlDriver.new(password:) optional String?
+ctor MySqlDriver.new(port:) optional int = 3306
+ctor MySqlDriver.new(queryTimeout:) optional Duration? = const Duration(seconds: 30)
+ctor MySqlDriver.new(secure:) optional bool = false
+ctor MySqlDriver.new(securityContext:) optional SecurityContext?
+ctor MySqlDriver.new(serverPublicKey:) optional String?
+ctor MySqlDriver.new(sslCa:) optional String?
+ctor MySqlDriver.new(statementCacheSize:) optional int = defaultStatementCacheSize
+ctor MySqlDriver.new(statementTimeoutMode:) optional StatementTimeoutMode = StatementTimeoutMode.server
+ctor MySqlDriver.new(strict:) optional bool?
+ctor MySqlDriver.new(timeZone:) optional String?
+ctor MySqlDriver.new(username:) optional String?
+ctor MySqlDriver.new(verifyServerCertificate:) optional bool = true
+ctor StatementTimeoutException.new const generative
+ctor StatementTimeoutException.new(0) required String
+ctor StatementTimeoutException.new(code:) optional int?
+ctor StatementTimeoutException.new(timeout:) optional Duration?
+lib daravel_mysql.dart MySQLClientException
+lib daravel_mysql.dart MySQLException
+lib daravel_mysql.dart MySQLProtocolException
+lib daravel_mysql.dart MySQLServerException
+lib daravel_mysql.dart MySqlDriver
+lib daravel_mysql.dart StatementTimeoutException
+lib daravel_mysql.dart StatementTimeoutMode
+member MySQLException.message field final String
+member MySQLException.toString method -> String
+member MySQLServerException.errorCode field final int
+member MySQLServerException.toString method -> String
+member MySqlDriver.allowPublicKeyRetrieval field final bool?
+member MySqlDriver.backstopGrace field static const Duration
+member MySqlDriver.changesSplitting static method -> bool
+member MySqlDriver.changesSplitting(0) required String
+member MySqlDriver.close method -> Future<void>
+member MySqlDriver.collation field final String
+member MySqlDriver.connect method -> Future<void>
+member MySqlDriver.connectTimeout field final Duration
+member MySqlDriver.database field final String
+member MySqlDriver.defaultSessionTimeZone field static const String
+member MySqlDriver.defaultStatementCacheSize field static const int
+member MySqlDriver.dialect field final SqlDialect
+member MySqlDriver.drainTimeout getter -> Duration
+member MySqlDriver.errorCode method -> String?
+member MySqlDriver.errorCode(0) required Object
+member MySqlDriver.execute method -> Future<int>
+member MySqlDriver.execute(0) required String
+member MySqlDriver.execute(1) optional List<Object?> = const []
+member MySqlDriver.host field final String
+member MySqlDriver.idleTransactionTimeout field final Duration?
+member MySqlDriver.inFlight getter -> int
+member MySqlDriver.initCommands field final List<String>
+member MySqlDriver.insertGetId method -> Future<Object?>
+member MySqlDriver.insertGetId(0) required String
+member MySqlDriver.insertGetId(1) optional List<Object?> = const []
+member MySqlDriver.isConnected getter -> bool
+member MySqlDriver.isDataException method -> bool
+member MySqlDriver.isDataException(0) required Object
+member MySqlDriver.isMariaDb static method -> bool
+member MySqlDriver.isMariaDb(0) required String?
+member MySqlDriver.isMariaDb(1) required SqlDialect
+member MySqlDriver.isRefusedValue method -> bool
+member MySqlDriver.isRefusedValue(0) required Object
+member MySqlDriver.isRetryableError method -> bool
+member MySqlDriver.isRetryableError(0) required Object
+member MySqlDriver.isTimeoutCode static method -> bool
+member MySqlDriver.isTimeoutCode(0) required int
+member MySqlDriver.isUniqueConstraintError method -> bool
+member MySqlDriver.isUniqueConstraintError(0) required Object
+member MySqlDriver.isolationLevel field final String?
+member MySqlDriver.lockWaitStatement static method -> String
+member MySqlDriver.lockWaitStatement(0) required Duration
+member MySqlDriver.lockWaitStatement(serverTimeouts:) optional bool = false
+member MySqlDriver.maxConnections field final int
+member MySqlDriver.maxPreparedStatementsQuery field static const String
+member MySqlDriver.metrics field final MetricsRegistry?
+member MySqlDriver.modes field final List<String>?
+member MySqlDriver.name field final String
+member MySqlDriver.offsetText static method -> String
+member MySqlDriver.offsetText(0) required int
+member MySqlDriver.onConnectionOpen field final FutureOr<void> Function(MySQLConnection)?
+member MySqlDriver.onWarning field final void Function(String)?
+member MySqlDriver.password field final String?
+member MySqlDriver.poolUsage method -> PoolUsage?
+member MySqlDriver.port field final int
+member MySqlDriver.probeGrace field static const Duration
+member MySqlDriver.queryTimeout field final Duration?
+member MySqlDriver.retrievesServerPublicKey getter -> bool
+member MySqlDriver.secure field final bool
+member MySqlDriver.securityContext field final SecurityContext?
+member MySqlDriver.select method -> Future<List<Map<String, Object?>>>
+member MySqlDriver.select(0) required String
+member MySqlDriver.select(1) optional List<Object?> = const []
+member MySqlDriver.serverPublicKey field final String?
+member MySqlDriver.serverSideTimeouts getter -> bool
+member MySqlDriver.sessionIds method -> List<String>
+member MySqlDriver.sessionOffsetOf static method -> int?
+member MySqlDriver.sessionOffsetOf(0) required Object?
+member MySqlDriver.sessionOffsetQuery field static const String
+member MySqlDriver.sessionOffsetWarning static method -> String?
+member MySqlDriver.sessionOffsetWarning(0) required String
+member MySqlDriver.sessionOffsetWarning(1) required int
+member MySqlDriver.sessionOffsetWarning(timeZone:) optional String?
+member MySqlDriver.sessionStatements method -> List<String>
+member MySqlDriver.sessionStatements(0) required String?
+member MySqlDriver.sessionTagAttribute field static const String
+member MySqlDriver.sessionTimeZone getter -> String
+member MySqlDriver.sessionTimeoutStatement static method -> String
+member MySqlDriver.sessionTimeoutStatement(0) required Duration
+member MySqlDriver.sessionTimeoutStatement(dialect:) optional SqlDialect = SqlDialect.mysql
+member MySqlDriver.sessionTimeoutStatement(version:) required String?
+member MySqlDriver.singleStatementCacheSize field static const int
+member MySqlDriver.singleStatementMaxLength field static const int
+member MySqlDriver.sqlModeFor static method -> String?
+member MySqlDriver.sqlModeFor(modes:) optional List<String>?
+member MySqlDriver.sqlModeFor(strict:) optional bool?
+member MySqlDriver.sqlModeFor(version:) optional String?
+member MySqlDriver.sslCa field final String?
+member MySqlDriver.sslOptions static method -> ({bool secure, bool verify, String? warning})
+member MySqlDriver.sslOptions(0) required Object?
+member MySqlDriver.sslOptions(ca:) optional String?
+member MySqlDriver.statementCacheSize field final int
+member MySqlDriver.statementLimitWarning static method -> String?
+member MySqlDriver.statementLimitWarning(0) required String
+member MySqlDriver.statementLimitWarning(cacheSize:) required int
+member MySqlDriver.statementLimitWarning(maxPreparedStatements:) required int
+member MySqlDriver.statementLimitWarning(poolSize:) required int
+member MySqlDriver.statementTimeoutMode field final StatementTimeoutMode
+member MySqlDriver.strict field final bool?
+member MySqlDriver.terminateSession method -> Future<bool>
+member MySqlDriver.terminateSession(0) required String
+member MySqlDriver.terminateSession(proceed:) optional bool Function()?
+member MySqlDriver.timeZone field final String?
+member MySqlDriver.timeZoneOption static method -> String?
+member MySqlDriver.timeZoneOption(0) required Object?
+member MySqlDriver.tlsContext method -> SecurityContext?
+member MySqlDriver.transaction method <T> -> Future<T>
+member MySqlDriver.transaction(0) required Future<T> Function(QueryExecutor)
+member MySqlDriver.unprepared method -> Future<void>
+member MySqlDriver.unprepared(0) required String
+member MySqlDriver.username field final String?
+member MySqlDriver.verifyServerCertificate field final bool
+member MySqlDriver.warnOfSessionOffset static method -> Future<void>
+member MySqlDriver.warnOfSessionOffset(0) required String
+member MySqlDriver.warnOfSessionOffset(1) required Future<Object?> Function()
+member MySqlDriver.warnOfSessionOffset(onWarning:) optional void Function(String)?
+member MySqlDriver.warnOfSessionOffset(timeout:) optional Duration = probeGrace
+member MySqlDriver.warnOfStatementLimit static method -> Future<void>
+member MySqlDriver.warnOfStatementLimit(0) required String
+member MySqlDriver.warnOfStatementLimit(ask:) required Future<Object?> Function()
+member MySqlDriver.warnOfStatementLimit(cacheSize:) required int
+member MySqlDriver.warnOfStatementLimit(onWarning:) optional void Function(String)?
+member MySqlDriver.warnOfStatementLimit(poolSize:) required int
+member MySqlDriver.warnOfStatementLimit(timeout:) optional Duration = probeGrace
+member StatementTimeoutException.code field final int?
+member StatementTimeoutException.message field final String
+member StatementTimeoutException.timeout field final Duration?
+member StatementTimeoutException.toString method -> String
+member StatementTimeoutMode.client value
+member StatementTimeoutMode.server value
+type MySQLClientException class extends MySQLException
+type MySQLException abstract class implements Exception
+type MySQLProtocolException class extends MySQLClientException
+type MySQLServerException class extends MySQLException
+type MySqlDriver final class implements DataExceptionErrors, PoolReportingDriver, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
+type StatementTimeoutException final class implements Exception
+type StatementTimeoutMode enum

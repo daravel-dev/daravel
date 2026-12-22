@@ -47,7 +47,7 @@ constraints), and issues that need a compromised `APP_KEY` or database.
 ## How security is maintained
 
 - Secure defaults and the threat model are documented in
-  `docs/guide/security.md` (BLUEPRINT_V2 §9).
+  [`docs/guide/security.md`](docs/guide/security.md).
 - The security regression suite (tag `security`) runs on every commit on
   Linux, Windows and macOS: SQL injection payloads, proxy header spoofing,
   body limits, JWT manipulation, expired tokens, path traversal, header

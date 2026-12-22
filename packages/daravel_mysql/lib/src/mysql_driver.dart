@@ -1,14 +1,16 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
+import 'dart:math' show Random;
 import 'dart:io' show SecurityContext, stderr;
-import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
-import 'package:mysql_dart/exception.dart';
-import 'package:mysql_dart/mysql_dart.dart' as my;
 
-/// MySQL and MariaDB driver (ADR-019), on the pure Dart `mysql_dart` client.
+import 'bindings.dart';
+import 'wire/exception.dart';
+import 'wire/mysql_dart.dart' as my;
+
+/// MySQL and MariaDB driver (ADR-019), on the pure Dart `mysql_dart` client
+/// (4.0.1, vendored into this package since 1.29.0).
 ///
 /// Register it in `bootstrap/app.dart`:
 ///
@@ -21,9 +23,13 @@ import 'package:mysql_dart/mysql_dart.dart' as my;
 /// Queries with bindings run as server-side prepared statements (cached per
 /// connection), so values never reach the SQL text. Values are read as
 /// Laravel reads them: dates and times as `Y-m-d H:i:s` strings, which the
-/// ORM parses as UTC. The session time zone is left to the server unless
-/// `DB_TIMEZONE` is set, as in Laravel, so `TIMESTAMP` columns read the same
-/// from both applications.
+/// ORM parses as UTC. Daravel writes them as UTC too, so every connection
+/// sets the session time zone to `+00:00` ([defaultSessionTimeZone]), or to
+/// `DB_TIMEZONE` when that is set ([sessionTimeZone]): a `TIMESTAMP` then
+/// holds the instant that was written, whatever the server's own zone is.
+/// A session that is not at UTC although `DB_TIMEZONE` is not set (an init
+/// command moved it) is warned about when the pool opens
+/// ([sessionOffsetWarning]).
 ///
 /// Pool connections opened on demand: the first connection is opened
 /// detached (`DatabaseManager`, Review #149), but a further connection the
@@ -34,10 +40,12 @@ import 'package:mysql_dart/mysql_dart.dart' as my;
 /// client package leaves unhandled would reach that zone's error handler.
 final class MySqlDriver
     implements
+        PoolReportingDriver,
         SessionTerminatingDriver,
         RetryableErrors,
         QueryErrors,
         DataExceptionErrors,
+        RefusedValueErrors,
         UnpreparedExecutor {
   /// A pooled MySQL or MariaDB connection; usually made by
   /// [MySqlDriver.fromConfig] from the `DB_*` settings.
@@ -53,6 +61,8 @@ final class MySqlDriver
     this.verifyServerCertificate = true,
     this.securityContext,
     this.sslCa,
+    String? serverPublicKey,
+    this.allowPublicKeyRetrieval,
     this.collation = 'utf8mb4_unicode_ci',
     this.timeZone,
     this.connectTimeout = const Duration(seconds: 10),
@@ -66,7 +76,24 @@ final class MySqlDriver
     this.dialect = SqlDialect.mysql,
     this.statementTimeoutMode = StatementTimeoutMode.server,
     this.onWarning,
-  });
+    this.statementCacheSize = defaultStatementCacheSize,
+    this.metrics,
+  }) : // The rules of DB_MYSQL_SERVER_PUBLIC_KEY, for a key given here too,
+       // and its block alone kept, as the client is to read it.
+       serverPublicKey = serverPublicKey == null
+           ? null
+           : DatabaseConfig.serverPublicKeyPem(
+               serverPublicKey,
+               connection: name,
+             ) {
+    if (statementCacheSize < 1) {
+      throw ArgumentError.value(
+        statementCacheSize,
+        'statementCacheSize',
+        'must be at least 1',
+      );
+    }
+  }
 
   /// Builds the driver from a connection of `config/database` (`DB_*`).
   ///
@@ -75,7 +102,17 @@ final class MySqlDriver
   /// client may fetch the server's RSA key, which MySQL 8's default
   /// `caching_sha2_password` needs on a first login. An unknown
   /// `DB_SSLMODE` is reported once, at boot, through [onWarning] (standard
-  /// error by default).
+  /// error by default). `statement_cache_size` (`DB_STATEMENT_CACHE_SIZE`)
+  /// sets [statementCacheSize]; a value that is not a whole number of at
+  /// least 1 throws a [ConfigException]. `init_commands`
+  /// (`DB_INIT_COMMANDS`, Laravel's `PDO::MYSQL_ATTR_INIT_COMMAND`) sets
+  /// [initCommands]: a list of statements, or a string of statements
+  /// separated by `;`. `server_public_key` (`DB_MYSQL_SERVER_PUBLIC_KEY`,
+  /// a PEM file) sets [serverPublicKey] and `public_key_retrieval`
+  /// (`DB_MYSQL_PUBLIC_KEY_RETRIEVAL`) sets [allowPublicKeyRetrieval]; a
+  /// file that holds no RSA public key, or a value that is not a boolean,
+  /// throws a [ConfigException]. The counters go to the application's
+  /// metrics ([metrics]) when an application is running.
   factory MySqlDriver.fromConfig(
     String name,
     ConnectionConfig connection, {
@@ -100,14 +137,27 @@ final class MySqlDriver
       database: connection.database,
       username: connection.username,
       password: connection.password,
-      maxConnections: (connection.options['pool'] as int?) ?? 10,
+      maxConnections:
+          DatabaseConfig.poolSizeOption(
+            connection.options['pool'],
+            connection: name,
+          ) ??
+          10,
       secure: ssl.secure,
       verifyServerCertificate: ssl.verify,
       sslCa: ca,
+      serverPublicKey: DatabaseConfig.serverPublicKeyOption(
+        connection.options['server_public_key'],
+        connection: name,
+      ),
+      allowPublicKeyRetrieval: DatabaseConfig.publicKeyRetrievalOption(
+        connection.options['public_key_retrieval'],
+        connection: name,
+      ),
       onWarning: onWarning,
       collation:
           (connection.options['collation'] as String?) ?? 'utf8mb4_unicode_ci',
-      timeZone: connection.options['timezone'] as String?,
+      timeZone: timeZoneOption(connection.options['timezone']),
       connectTimeout:
           PostgresDriver.timeoutOption(
             connection.options['connect_timeout'],
@@ -132,6 +182,19 @@ final class MySqlDriver
         _ => null,
       },
       isolationLevel: connection.options['isolation_level'] as String?,
+      initCommands: switch (connection.options['init_commands']) {
+        null => const [],
+        // A list as given, so that a statement may hold a `;`.
+        final List<Object?> list => [
+          for (final command in list)
+            if ('${command ?? ''}'.trim() case final sql when sql.isNotEmpty)
+              sql,
+        ],
+        final Object text => [
+          for (final command in '$text'.split(';'))
+            if (command.trim() case final sql when sql.isNotEmpty) sql,
+        ],
+      },
       idleTransactionTimeout: PostgresDriver.idleTransactionTimeoutOption(
         connection.options['idle_transaction_timeout'],
       ),
@@ -140,7 +203,107 @@ final class MySqlDriver
             'client' => StatementTimeoutMode.client,
             _ => StatementTimeoutMode.server,
           },
+      statementCacheSize:
+          DatabaseConfig.statementCacheSizeOption(
+            connection.options['statement_cache_size'],
+            connection: name,
+          ) ??
+          defaultStatementCacheSize,
+      metrics: Container.currentOrNull?.tryMake<AppMetrics>()?.registry,
     );
+  }
+
+  /// The prepared statements each pooled connection keeps
+  /// (`DB_STATEMENT_CACHE_SIZE`, [defaultStatementCacheSize] by default).
+  ///
+  /// A query with bindings runs as a server-side prepared statement, which
+  /// the connection keeps for the next query of the same SQL text; past
+  /// this many, the least recently used one is closed, and its SQL is
+  /// prepared again when it comes back. More keeps more of a hot path
+  /// prepared, but each statement kept is held by the server, and every
+  /// connection of every process and instance shares the server's
+  /// `max_prepared_stmt_count` (16382 by default): the pool warns when it
+  /// alone could hold more than a quarter of it ([statementLimitWarning]).
+  /// A prepare the server refuses at that limit (error 1461) closes the
+  /// least recently used half of the connection's statements and is tried
+  /// once more.
+  final int statementCacheSize;
+
+  /// [statementCacheSize] when none is configured: 32, the vendored
+  /// client's own default, so connections keep what they kept before
+  /// 1.29.0. A larger default would multiply the statements the server
+  /// holds by every connection of every process.
+  static const int defaultStatementCacheSize = 32;
+
+  /// Where the pool counts its prepares, per connection [name] (`connection`
+  /// label): `db_statement_prepares_total` (every prepare sent to the
+  /// server, including those it refused with error 1461, which its
+  /// `Com_stmt_prepare` leaves out), `db_statement_cache_misses_total`
+  /// (queries whose statement was not kept and was prepared) and
+  /// `db_statement_cache_evictions_total` (statements closed to make room).
+  /// [MySqlDriver.fromConfig] uses the application's ([AppMetrics]); null
+  /// counts nothing.
+  final MetricsRegistry? metrics;
+
+  /// Reads the server's `max_prepared_stmt_count` as `m`.
+  static const String maxPreparedStatementsQuery =
+      'SELECT @@max_prepared_stmt_count AS m';
+
+  /// The warning for a pool of connection [name] whose [poolSize]
+  /// connections, keeping [cacheSize] statements each, could hold more than
+  /// a quarter of the server's [maxPreparedStatements]; null otherwise.
+  static String? statementLimitWarning(
+    String name, {
+    required int poolSize,
+    required int cacheSize,
+    required int maxPreparedStatements,
+  }) {
+    final held = poolSize * cacheSize;
+    if (held * 4 <= maxPreparedStatements) {
+      return null;
+    }
+    return 'MySQL connection [$name]: this pool can keep $held prepared '
+        'statements on the server ($poolSize connections (DB_POOL_SIZE) x '
+        '$cacheSize (DB_STATEMENT_CACHE_SIZE)), more than a quarter of the '
+        "server's max_prepared_stmt_count ($maxPreparedStatements). That "
+        'limit is shared by every connection of every process and instance '
+        'using the server; once it is reached the server refuses new '
+        'prepares (error 1461). Lower DB_STATEMENT_CACHE_SIZE or '
+        'DB_POOL_SIZE, or raise max_prepared_stmt_count on the server.';
+  }
+
+  /// Tells [onWarning] (standard error when null) the
+  /// [statementLimitWarning] for the `max_prepared_stmt_count` that [ask]
+  /// reads (a number or its text). Advice only, so it completes normally
+  /// whatever happens: when [ask] throws, does not answer within [timeout]
+  /// or answers something that is not a number, and when [onWarning]
+  /// throws, nothing is said.
+  static Future<void> warnOfStatementLimit(
+    String name, {
+    required int poolSize,
+    required int cacheSize,
+    required Future<Object?> Function() ask,
+    void Function(String message)? onWarning,
+    Duration timeout = probeGrace,
+  }) async {
+    try {
+      final max = _wholeNumber(await ask().timeout(timeout));
+      if (max == null) {
+        return;
+      }
+      final message = statementLimitWarning(
+        name,
+        poolSize: poolSize,
+        cacheSize: cacheSize,
+        maxPreparedStatements: max,
+      );
+      if (message != null) {
+        final void Function(String) warn = onWarning ?? stderr.writeln;
+        warn(message);
+      }
+    } catch (_) {
+      // Not answered, or nobody to tell: nothing to say.
+    }
   }
 
   /// The server host.
@@ -179,6 +342,42 @@ final class MySqlDriver
   /// (`DB_SSLROOTCERT`, `MYSQL_ATTR_SSL_CA`), trusted beside the system
   /// roots when [securityContext] is null.
   final String? sslCa;
+
+  /// The server's RSA public key, in PEM, that `caching_sha2_password`
+  /// encrypts the password to over a connection without TLS
+  /// (`DB_MYSQL_SERVER_PUBLIC_KEY`, as PDO's `MYSQL_ATTR_SERVER_PUBLIC_KEY`
+  /// and the `mysql` client's `--server-public-key-path`). MySQL 8 asks
+  /// for the password that way when the account's password is not in its
+  /// cache yet: the first login after a restart, `FLUSH PRIVILEGES` or a
+  /// password change. With it, the key is never asked of the server, where
+  /// an active attacker could hand over their own and read the password.
+  ///
+  /// It covers `caching_sha2_password` only, MySQL 8's default: the client
+  /// does not implement `sha256_password`, and refuses a switch to it or to
+  /// `mysql_clear_password`. It does not stop a switch to
+  /// `mysql_native_password`, which sends a hash of the password that can
+  /// be attacked offline: TLS with `verify-full` is the full protection.
+  /// Over TLS the password goes through the TLS connection and the key is
+  /// not used.
+  final String? serverPublicKey;
+
+  /// Over a connection without TLS, whether the client may ask the server
+  /// for its RSA public key when `caching_sha2_password` wants the full
+  /// password ([serverPublicKey] says when), as the `mysql` client's
+  /// `--get-server-public-key` (`DB_MYSQL_PUBLIC_KEY_RETRIEVAL`).
+  ///
+  /// `null`, the default: yes unless [serverPublicKey] is set, so such
+  /// logins work as before. A key asked of the server is open to an active
+  /// attacker, who can read the password: on a network you do not trust,
+  /// use TLS or [serverPublicKey]. `false` refuses those logins instead
+  /// (MySQL 8 then needs the password cached by a login over TLS or a
+  /// socket first).
+  final bool? allowPublicKeyRetrieval;
+
+  /// Whether the pool may ask the server for its RSA public key: only
+  /// without TLS, and as [allowPublicKeyRetrieval] says.
+  bool get retrievesServerPublicKey =>
+      !secure && (allowPublicKeyRetrieval ?? serverPublicKey == null);
 
   /// How `DB_SSLMODE` (any case, `-` or `_`) and a CA map to TLS, the same
   /// as the PostgreSQL driver and libpq, with MySQL's `--ssl-mode` names:
@@ -236,8 +435,32 @@ final class MySqlDriver
   /// The connection collation (`utf8mb4_unicode_ci`).
   final String collation;
 
-  /// The session time zone; the server's when null.
+  /// The session time zone the application asks for (`DB_TIMEZONE`, or
+  /// `timezone=` in `DB_URL`): an offset (`+07:00`), a zone the server
+  /// knows by name (`Asia/Jakarta`), or `SYSTEM` for the zone of the server's host.
+  /// [defaultSessionTimeZone] when null ([sessionTimeZone]).
   final String? timeZone;
+
+  /// The session time zone without `DB_TIMEZONE`: UTC, the zone Daravel
+  /// writes and reads dates in. Until 1.28.0 the session followed the
+  /// server when `DB_TIMEZONE` was not set; `DB_TIMEZONE` set to the zone
+  /// the session had then (`SELECT @@session.time_zone` on a connection
+  /// that sets none) keeps that session.
+  static const String defaultSessionTimeZone = '+00:00';
+
+  /// The session time zone every connection of the pool sets: [timeZone],
+  /// or [defaultSessionTimeZone] when that is not set.
+  String get sessionTimeZone => timeZone ?? defaultSessionTimeZone;
+
+  /// `DB_TIMEZONE` as a connection option: null when it is missing, empty
+  /// or blank (`DB_TIMEZONE=` in `.env` is the default, not a zone named
+  /// by an empty string, which the server refuses), otherwise the value
+  /// without the blanks around it.
+  static String? timeZoneOption(Object? value) => switch (value) {
+    null => null,
+    final Object text when '$text'.trim().isEmpty => null,
+    final Object text => '$text'.trim(),
+  };
 
   /// How long to wait for a connection.
   final Duration connectTimeout;
@@ -264,8 +487,10 @@ final class MySqlDriver
   /// refuses `SET SESSION` (error 1227) or does not know the variable.
   final StatementTimeoutMode statementTimeoutMode;
 
-  /// Told once when server-side timeouts fall back to the client; stderr
-  /// when null.
+  /// Told what the driver warns about: once when server-side timeouts fall
+  /// back to the client, and when the pool opens with a session that is
+  /// not at UTC although `DB_TIMEZONE` is not set ([sessionOffsetWarning]);
+  /// stderr when null.
   final void Function(String message)? onWarning;
 
   /// Added to [queryTimeout] for the client backstop of server mode.
@@ -287,6 +512,10 @@ final class MySqlDriver
   /// so a connection checks its texts again after it.
   static bool changesSplitting(String sql) =>
       _MySqlExecutor.changesSplitting(sql);
+
+  /// Whether the pool's first connection read `max_prepared_stmt_count`
+  /// ([warnOfStatementLimit]); reset when [connect] opens a new pool.
+  bool _statementLimitChecked = false;
 
   /// False once the server refused the session timeout variable.
   bool _serverTimeouts = true;
@@ -316,15 +545,42 @@ final class MySqlDriver
     return 'SET SESSION max_execution_time = ${timeout.inMilliseconds}';
   }
 
-  /// The statement bounding a row-lock wait by [timeout], in whole seconds
-  /// (at least 1, the variable's minimum). `max_execution_time` bounds only
+  /// The statement bounding a row-lock wait (`innodb_lock_wait_timeout`, in
+  /// whole seconds, at least 1, the variable's minimum) for a
+  /// `DB_QUERY_TIMEOUT` of [timeout]. `max_execution_time` bounds only
   /// `SELECT`, and the client backstop is off inside a transaction, so
   /// without it an `UPDATE` waiting for a row lock there waited for the
   /// server's `innodb_lock_wait_timeout` (50 s by default) whatever
-  /// `DB_QUERY_TIMEOUT` said. The wait ends with error 1205, which
-  /// `transaction(attempts:)` retries ([isRetryableError]).
-  static String lockWaitStatement(Duration timeout) {
-    final seconds = (timeout.inMilliseconds / 1000).ceil();
+  /// `DB_QUERY_TIMEOUT` said. A wait that ends this way fails with error
+  /// 1205, which `transaction(attempts:)` retries ([isRetryableError]).
+  ///
+  /// Without [serverTimeouts] (client mode, or a server that refused the
+  /// statement timeout) it is [timeout] rounded up. With them it is kept
+  /// at least half a second clear of the server's statement timeout, which
+  /// also bounds a lock wait (every statement on MariaDB, `SELECT` with
+  /// `FOR UPDATE` or a shared lock on MySQL), so the two never race (#761):
+  ///
+  /// - [timeout] of 1.5 s or more: half a second less, rounded down (30 s
+  ///   gives 29, 2 s gives 1). Every lock wait, a write's or a locking
+  ///   read's, ends first, with the retryable 1205, on both servers.
+  /// - below 1.5 s, where the minimum forbids less: [timeout] rounded up,
+  ///   plus one. The statement timeout ends the wait of a statement it
+  ///   bounds ([StatementTimeoutException], 1969 or 3024, not retried); on
+  ///   MySQL a write, which `max_execution_time` does not bound, waits
+  ///   this longer time and fails with 1205.
+  static String lockWaitStatement(
+    Duration timeout, {
+    bool serverTimeouts = false,
+  }) {
+    final ms = timeout.inMilliseconds;
+    final int seconds;
+    if (!serverTimeouts) {
+      seconds = (ms / 1000).ceil();
+    } else if (ms >= 1500) {
+      seconds = (ms - 500) ~/ 1000;
+    } else {
+      seconds = (ms / 1000).ceil() + 1;
+    }
     return 'SET SESSION innodb_lock_wait_timeout = ${seconds < 1 ? 1 : seconds}';
   }
 
@@ -356,15 +612,92 @@ final class MySqlDriver
   /// `null` keeps the server's setting.
   final Duration? idleTransactionTimeout;
 
-  /// MySQL connection ids of the pool's open connections, for [sessionIds].
-  final Map<my.MySQLConnection, int> _sessions = <my.MySQLConnection, int>{};
+  /// The session ids of the pool's open connections, for [sessionIds].
+  final Map<my.MySQLConnection, String> _sessions =
+      <my.MySQLConnection, String>{};
 
-  /// Statements run on every new connection, after the session settings.
+  /// Statements run on every new connection, after the session settings
+  /// (time zone, lock wait, isolation level, `sql_mode`,
+  /// [idleTransactionTimeout]) and before the server-side statement
+  /// timeout of [queryTimeout] and [onConnectionOpen]
+  /// (`init_commands`, `DB_INIT_COMMANDS`).
   final List<String> initCommands;
 
   /// Runs on every new connection of the pool, last.
   final FutureOr<void> Function(my.MySQLConnection connection)?
   onConnectionOpen;
+
+  /// Reads how far the session's clock is from UTC, in seconds, as
+  /// `session_offset`: `NOW()` follows the session `time_zone`,
+  /// `UTC_TIMESTAMP()` does not, and both are taken at the start of the
+  /// statement, so the difference is the session's offset.
+  static const String sessionOffsetQuery =
+      'SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()) AS session_offset';
+
+  /// The seconds in the answer of [sessionOffsetQuery] (an integer or its
+  /// text, as the server's protocol gives it); null for anything else.
+  static int? sessionOffsetOf(Object? value) => _wholeNumber(value);
+
+  /// [value] as an `int`, from an integer or its text (as the server's
+  /// protocol gives it); null for anything else.
+  static int? _wholeNumber(Object? value) => switch (value) {
+    final int seconds => seconds,
+    final BigInt seconds when seconds.isValidInt => seconds.toInt(),
+    final String text => int.tryParse(text.trim()),
+    _ => null,
+  };
+
+  /// [seconds] east of UTC as `+07:00`, `-05:00` or `+05:30` (with `:ss`
+  /// when it is not whole minutes).
+  static String offsetText(int seconds) {
+    final sign = seconds < 0 ? '-' : '+';
+    final abs = seconds.abs();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final text = '$sign${two(abs ~/ 3600)}:${two(abs % 3600 ~/ 60)}';
+    return abs % 60 == 0 ? text : '$text:${two(abs % 60)}';
+  }
+
+  /// The warning for a session of connection [name] that is [offset]
+  /// seconds east of UTC, or null when it is at UTC. [timeZone] is
+  /// `DB_TIMEZONE` as configured, null when it is not set.
+  ///
+  /// Daravel writes and reads every date as UTC. MySQL and MariaDB convert
+  /// a `TIMESTAMP` from the session zone to UTC when storing it and back
+  /// when reading it (a `DATETIME` is kept as written). In a session east
+  /// of UTC each `TIMESTAMP` Daravel writes is therefore stored that much
+  /// before the real instant, west of UTC that much after it, and a
+  /// `TIMESTAMP` a client in another session zone wrote reads back shifted.
+  static String? sessionOffsetWarning(
+    String name,
+    int offset, {
+    String? timeZone,
+  }) {
+    if (offset == 0) {
+      return null;
+    }
+    final zone = offsetText(offset);
+    final source = timeZone == null
+        ? 'DB_TIMEZONE is not set and the driver asked for '
+              '$defaultSessionTimeZone: an init command moved the session'
+        : 'DB_TIMEZONE=$timeZone';
+    final side = offset > 0 ? 'before' : 'after';
+    final advice = timeZone == null
+        ? 'Take the statement that sets time_zone out of the init '
+              'commands, or, to keep the session as it is, set DB_TIMEZONE '
+              'to that zone, which also ends this warning. A database that '
+              'holds rows already: read "Session time zone" in the database '
+              'guide first, because the TIMESTAMP values written so far '
+              'keep their shift.'
+        : 'Read "Session time zone" in the database guide before changing '
+              'DB_TIMEZONE: the TIMESTAMP values written so far keep their '
+              'shift.';
+    return 'MySQL connection [$name]: the session time zone is UTC$zone, '
+        'not UTC ($source). Daravel writes and reads dates as UTC, so a '
+        'TIMESTAMP column stores each date it writes ${zone.substring(1)} '
+        '(hh:mm) $side the real instant, and reads what a client in '
+        'another session time zone wrote shifted by as much; DATETIME '
+        'columns are kept as written. $advice';
+  }
 
   /// The `sql_mode` Laravel 12's `MySqlConnector::getSqlMode` sets for
   /// [strict] and [modes] on a server of [version] (`null`: none).
@@ -444,14 +777,7 @@ final class MySqlDriver
     if (timeout != null && timeout > Duration.zero) {
       // Before sessionStatements, so an initCommand of the application
       // that sets its own lock wait wins.
-      try {
-        await connection.execute(lockWaitStatement(timeout));
-      } on MySQLServerException catch (error) {
-        // 1227: no privilege; 1193: unknown variable (no InnoDB).
-        if (error.errorCode != 1227 && error.errorCode != 1193) {
-          rethrow;
-        }
-      }
+      await _setLockWait(connection, timeout, serverTimeouts: serverTimeout);
     }
     for (final statement in sessionStatements(_version)) {
       await connection.execute(statement);
@@ -467,6 +793,12 @@ final class MySqlDriver
           rethrow;
         }
         _serverTimeouts = false;
+        // The lock wait was set for a statement timeout the server then
+        // refused: back to the client rule, unless an initCommand set its
+        // own for the session (sessionStatements ran after it).
+        if (!initCommands.any(_setsSessionLockWait.hasMatch)) {
+          await _setLockWait(connection, timeout, serverTimeouts: false);
+        }
         if (!_warned) {
           _warned = true;
           final void Function(String) warn = onWarning ?? stderr.writeln;
@@ -479,40 +811,285 @@ final class MySqlDriver
       }
     }
     await onConnectionOpen?.call(connection);
-    final result = await connection.execute('SELECT CONNECTION_ID() AS id');
-    _sessions[connection] = int.parse('${result.rows.first.colByName('id')}');
+    if (!_statementLimitChecked) {
+      // The pool's first connection: one read of the server's limit.
+      _statementLimitChecked = true;
+      await warnOfStatementLimit(
+        name,
+        poolSize: maxConnections,
+        cacheSize: statementCacheSize,
+        ask: () async =>
+            (await connection.execute(maxPreparedStatementsQuery))
+                .rows
+                .firstOrNull
+                ?.colByName('m'),
+        onWarning: onWarning,
+      );
+    }
+    await _identify(connection);
+  }
+
+  /// Lists [connection]'s session ([sessionIds]): its id, the server's
+  /// identity, its tag and its user. A server that does not say
+  /// them (a proxy, a fake) leaves the session unlisted, and so never
+  /// ended; the connection is used all the same.
+  Future<void> _identify(my.MySQLConnection connection) async {
+    final row = (await connection.execute(
+      'SELECT CONNECTION_ID() AS id, (SELECT USER '
+      'FROM information_schema.PROCESSLIST WHERE ID = CONNECTION_ID()) '
+      'AS user',
+    )).rows.firstOrNull?.assoc();
+    final id = int.tryParse('${row?['id']}');
+    final user = row?['user'];
+    if (id == null || user == null) {
+      return;
+    }
+    final server = await _serverOf(connection);
+    var tag = _noTag;
+    if (connection.connectAttributes[sessionTagAttribute] case final sent?) {
+      // Listed only when the server shows it back: performance_schema is on
+      // (MySQL's default, not MariaDB's) and the account may read it.
+      try {
+        final shown = (await connection.execute(
+          'SELECT ATTR_VALUE AS v FROM '
+          'performance_schema.session_account_connect_attrs WHERE '
+          "PROCESSLIST_ID = CONNECTION_ID() AND ATTR_NAME = '"
+          "$sessionTagAttribute'",
+        )).rows.firstOrNull?.assoc()['v'];
+        if (shown == sent) {
+          tag = sent;
+        }
+      } on MySQLServerException {
+        // Not readable: the session is listed, and never ended.
+      }
+    }
+    _sessions[connection] = '$id:$server:$tag:$user';
     connection.onClose(() => _sessions.remove(connection));
   }
 
+  /// The connection attribute that carries each connection's tag (12 hex
+  /// digits), shown in `performance_schema.session_connect_attrs`: with
+  /// it, [terminateSession] ends the session of that connection only.
+  static const String sessionTagAttribute = 'daravel_tag';
+
+  /// The tag part of a session id when the server does not show the tag.
+  static const String _noTag = '-';
+
+  static final Random _tags = Random.secure();
+
+  /// A new connection's attributes: its tag ([sessionTagAttribute]).
+  static Map<String, String> _connectAttributes() => {
+    sessionTagAttribute: [
+      for (var i = 0; i < 6; i++)
+        _tags.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ].join(),
+  };
+
+  /// Which statement reads the server's identity: `@@server_uuid` on
+  /// MySQL, `@@server_uid` on MariaDB, none on a server with neither;
+  /// found on the first connection.
+  String? _serverQuery;
+  bool _serverQueryFound = false;
+
+  /// The server's identity ([_serverQuery]), or `-` for none: a session id
+  /// is ended only on the server that gave it.
+  Future<String> _serverOf(my.MySQLConnection connection) async {
+    if (!_serverQueryFound) {
+      for (final query in [
+        'SELECT @@server_uuid AS s',
+        'SELECT @@server_uid AS s',
+      ]) {
+        try {
+          await connection.execute(query);
+          _serverQuery = query;
+          break;
+        } on MySQLServerException {
+          // Unknown system variable: the other one, or none.
+        }
+      }
+      _serverQueryFound = true;
+    }
+    final query = _serverQuery;
+    if (query == null) {
+      return _noTag;
+    }
+    final value = (await connection.execute(query)).rows.firstOrNull
+        ?.assoc()['s'];
+    return value == null || '$value'.isEmpty ? _noTag : '$value';
+  }
+
+  /// A `SET` whose first assignment is the session's lock wait:
+  /// `SET innodb_lock_wait_timeout = 7`, with `SESSION`, `LOCAL`, `@@`,
+  /// `@@session.` or `@@local.` before the name, and `=` or `:=`. Not
+  /// `SET GLOBAL` or `SET PERSIST`, nor a statement that only reads it.
+  static final RegExp _setsSessionLockWait = RegExp(
+    r'^\s*SET\s+(?:(?:SESSION|LOCAL)\s+|@@(?:SESSION\.|LOCAL\.)?)?'
+    r'innodb_lock_wait_timeout\s*:?=',
+    caseSensitive: false,
+  );
+
+  Future<void> _setLockWait(
+    my.MySQLConnection connection,
+    Duration timeout, {
+    required bool serverTimeouts,
+  }) async {
+    try {
+      await connection.execute(
+        lockWaitStatement(timeout, serverTimeouts: serverTimeouts),
+      );
+    } on MySQLServerException catch (error) {
+      // 1227: no privilege; 1193: unknown variable (no InnoDB).
+      if (error.errorCode != 1227 && error.errorCode != 1193) {
+        rethrow;
+      }
+    }
+  }
+
+  /// The sessions of the open connections:
+  /// `<id>:<server>:<tag>:<user>`, the connection id, the server's
+  /// `@@server_uuid` (MariaDB: `@@server_uid`), the connection's tag ([sessionTagAttribute], `-` when
+  /// the server does not show it) and the user as the process list shows
+  /// it (`service@tenant` for that user, whatever the host).
   @override
   List<String> sessionIds() => [
     for (final entry in _sessions.entries)
-      if (entry.key.connected) '${entry.value}',
+      if (entry.key.connected) entry.value,
   ];
 
-  /// `KILL CONNECTION` of [id], from another connection of the pool;
-  /// `false` for an id the server does not know (`ER_NO_SUCH_THREAD`).
+  /// `KILL CONNECTION` of the session [id] ([sessionIds]), only while it is
+  /// still that session, as its tag proves. The checks and the `KILL` run
+  /// on one connection of the pool, held from the first check to the
+  /// `KILL`, and the server's identity is read on it right before the
+  /// `KILL`:
+  ///
+  /// - a connection of the same user holds the id;
+  /// - that connection carries the id's tag
+  ///   (`performance_schema.session_account_connect_attrs`);
+  /// - the server is the one that gave the id.
+  ///
+  /// An id without a tag (the server does not show connection attributes
+  /// to the account: performance_schema is off, MariaDB's default) is
+  /// never killed: after a restart the same id, user and server may name
+  /// another client's connection. [onWarning] says so.
+  ///
+  /// `false` for an id the server does not know, or that names another
+  /// session. Each check and the `KILL` are bounded by [queryTimeout] (and
+  /// [backstopGrace]) by closing this connection, never by a `KILL QUERY`
+  /// from another one. A pooler in between (ProxySQL, MaxScale) can hand
+  /// the connection to another client while it keeps its id: set
+  /// `DB_TERMINATE_ORPHANED_SESSIONS=false` there.
   @override
-  Future<bool> terminateSession(String id) async {
-    final connectionId = int.tryParse(id);
+  Future<bool> terminateSession(String id, {bool Function()? proceed}) async {
+    final parts = id.split(':');
+    if (parts.length < 4) {
+      return false;
+    }
+    final connectionId = int.tryParse(parts[0]);
+    final server = parts[1];
+    final tag = parts[2];
+    final user = parts.skip(3).join(':');
     if (connectionId == null) {
       return false;
     }
-    try {
-      await execute('KILL CONNECTION $connectionId');
-      return true;
-    } on MySQLServerException catch (error) {
-      if (error.errorCode == 1094) {
+    if (tag == _noTag) {
+      // Without the tag, nothing proves the id still names this session: a
+      // server restarted since gives the id again, to the same user.
+      final void Function(String) warn = onWarning ?? stderr.writeln;
+      warn(
+        '[$name] Session $connectionId of a killed worker is left: its '
+        'ownership could not be proven (the server does not show the '
+        "connection's tag: performance_schema is off, or the account may "
+        'not read it).',
+      );
+      return false;
+    }
+    // A whole number, written in the statement: sent as text, with no
+    // prepare between the last check and the KILL.
+    final kill = 'KILL CONNECTION $connectionId';
+    return _withConnection((connection) async {
+      if (proceed != null && !proceed()) {
         return false;
       }
-      rethrow;
-    }
+      final holder = (await _bounded(
+        connection,
+        () => connection.execute(
+          'SELECT USER AS user FROM information_schema.PROCESSLIST '
+          'WHERE ID = $connectionId',
+        ),
+      )).rows.firstOrNull?.assoc()['user'];
+      if (holder == null || holder != user) {
+        return false;
+      }
+      final shown = (await _bounded(
+        connection,
+        () => connection.execute(
+          'SELECT ATTR_VALUE AS v FROM '
+          'performance_schema.session_account_connect_attrs WHERE '
+          "PROCESSLIST_ID = $connectionId AND ATTR_NAME = '"
+          "$sessionTagAttribute'",
+        ),
+      )).rows.firstOrNull?.assoc()['v'];
+      if (shown != tag) {
+        return false;
+      }
+      // The same server, read on this connection right before the KILL.
+      if (await _bounded(connection, () => _serverOf(connection)) != server) {
+        return false;
+      }
+      if (proceed != null && !proceed()) {
+        return false;
+      }
+      try {
+        // Asked once more as the KILL is written, with nothing awaited in
+        // between: a close while it waited for its turn ends nothing.
+        return await _bounded(
+          connection,
+          () => connection.executeIf(kill, () => proceed == null || proceed()),
+        );
+      } on MySQLServerException catch (error) {
+        if (error.errorCode == 1094) {
+          return false;
+        }
+        rethrow;
+      }
+    }, sql: kill);
+  }
+
+  /// [run] on [connection] for [terminateSession], bounded as a statement
+  /// ([queryTimeout] and [backstopGrace], 30 s without a timeout): past
+  /// it the connection is closed, and the pool replaces it. No `KILL QUERY`
+  /// is sent from a second connection, as the client's own timeout would:
+  /// nothing of an ending that outlived its supervisor reaches the server
+  /// later.
+  Future<T> _bounded<T>(
+    my.MySQLConnection connection,
+    Future<T> Function() run,
+  ) {
+    final timeout = queryTimeout;
+    final limit =
+        (timeout == null || timeout <= Duration.zero
+            ? const Duration(seconds: 30)
+            : timeout) +
+        backstopGrace;
+    return run().timeout(
+      limit,
+      onTimeout: () {
+        connection.getSocket().destroy();
+        throw TimeoutException(
+          'No answer while ending a session; the connection was closed.',
+          limit,
+        );
+      },
+    );
   }
 
   @override
   final String name;
 
   my.MySQLConnectionPool? _pool;
+
+  /// The pool [connect] is opening, which [close] closes.
+  my.MySQLConnectionPool? _opening;
 
   /// [SqlDialect.mariadb] for a `mariadb` connection, for what MariaDB adds.
   @override
@@ -543,6 +1120,30 @@ final class MySqlDriver
       error is MySQLServerException &&
       const {1264, 1292, 1366, 1406, 1690}.contains(error.errorCode);
 
+  /// The server refusing the text of a bound value as the type of the
+  /// column it is compared with: `ER_TRUNCATED_WRONG_VALUE` (1292,
+  /// "Truncated incorrect %s value: '%s'"), `ER_WRONG_VALUE` (1525,
+  /// "Incorrect %s value: '%s'": a text that is no date for a date column)
+  /// and MySQL's `ER_CANNOT_CONVERT_STRING` (3854, "Cannot convert string
+  /// '%s' from %s to %s": a text the column's character set does not
+  /// hold).
+  ///
+  /// The other codes of [isDataException] are not here: 1264, 1366 and 1406
+  /// name a column and a row, so a row being written, and 1690 names an
+  /// expression of the query whose value is out of range. A `CAST` of the
+  /// query can raise 1292 on a row too; the code does not tell the two
+  /// apart.
+  @override
+  bool isRefusedValue(Object error) =>
+      error is MySQLServerException &&
+      const {1292, 1525, 3854}.contains(error.errorCode);
+
+  /// The server's error number of [error] as text (`1525`), or null when it
+  /// is not an error of the server.
+  @override
+  String? errorCode(Object error) =>
+      error is MySQLServerException ? '${error.errorCode}' : null;
+
   /// The roots the server certificate is checked against: [securityContext],
   /// or the system roots plus [sslCa]; null (the system roots) without
   /// either. A CA file that cannot be read throws a [StateError] naming the
@@ -568,6 +1169,7 @@ final class MySqlDriver
     if (_pool != null) {
       return;
     }
+    _statementLimitChecked = false;
     final pool = my.MySQLConnectionPool(
       host: host,
       port: port,
@@ -580,29 +1182,117 @@ final class MySqlDriver
       securityContext: tlsContext(),
       collation: collation,
       timeoutMs: connectTimeout.inMilliseconds,
-      allowPublicKeyRetrieval: !secure,
-      timeZone: timeZone,
+      allowPublicKeyRetrieval: retrievesServerPublicKey,
+      serverPublicKey: serverPublicKey,
+      timeZone: sessionTimeZone,
       onConnectionOpen: _configure,
+      connectAttributes: _connectAttributes,
+      autoPreparedStatementCacheCapacity: statementCacheSize,
     );
+    _opening = pool;
     try {
       // Fail fast on bad credentials or hosts instead of at the first query.
       // Bounded: mysql_dart 3 opened its socket without a timeout; 4 bounds
       // the TCP connect, TLS and authentication with timeoutMs, and this
       // stays as a second guard until the 4.x follow-up review.
       await pool.execute('SELECT 1').timeout(connectTimeout + probeGrace);
+      if (!identical(_opening, pool)) {
+        // close() came while the probe ran: the pool it closed is not to be
+        // kept.
+        throw MySQLClientException('Connection closed');
+      }
     } catch (_) {
       await pool.close();
       rethrow;
+    } finally {
+      if (identical(_opening, pool)) _opening = null;
     }
     _pool = pool;
+    await _reportSessionOffset(pool);
   }
 
-  /// Added to [connectTimeout] for the `SELECT 1` probe of [connect].
+  /// Warns when the session of the pool just opened is not at UTC although
+  /// `DB_TIMEZONE` is not set, once per pool ([warnOfSessionOffset]): the
+  /// driver asked for [defaultSessionTimeZone], and an init command, which
+  /// runs after it, moved the session. With `DB_TIMEZONE` set, the session
+  /// time zone is the application's choice: nothing is asked and nothing
+  /// is said.
+  Future<void> _reportSessionOffset(my.MySQLConnectionPool pool) {
+    if (timeZone != null) {
+      return Future<void>.value();
+    }
+    return warnOfSessionOffset(
+      name,
+      () async =>
+          (await pool.execute(sessionOffsetQuery)).rows.firstOrNull
+              ?.colByName('session_offset'),
+      onWarning: onWarning,
+    );
+  }
+
+  /// Tells [onWarning] (standard error when null) the
+  /// [sessionOffsetWarning] of connection [name] for the answer [ask]
+  /// reads with [sessionOffsetQuery]; nothing at UTC, or for an answer that
+  /// is not a number.
+  ///
+  /// Advice only, so it completes normally whatever happens: when [ask]
+  /// throws or does not answer within [timeout], and when [onWarning]
+  /// throws, nothing is said. A statement that has not answered by then is
+  /// left to finish or fail on its own.
+  static Future<void> warnOfSessionOffset(
+    String name,
+    Future<Object?> Function() ask, {
+    void Function(String message)? onWarning,
+    Duration timeout = probeGrace,
+  }) async {
+    try {
+      final offset = sessionOffsetOf(await ask().timeout(timeout));
+      if (offset == null) {
+        return;
+      }
+      final message = sessionOffsetWarning(name, offset);
+      if (message != null) {
+        final void Function(String) warn = onWarning ?? stderr.writeln;
+        warn(message);
+      }
+    } catch (_) {
+      // Not answered, or nobody to tell: nothing to say.
+    }
+  }
+
+  /// Added to [connectTimeout] for the `SELECT 1` probe of [connect], and
+  /// the whole time the session offset is waited for
+  /// ([warnOfSessionOffset]).
   static const Duration probeGrace = Duration(seconds: 5);
 
   /// Statements running on the pool right now ([close] waits for them).
   int get inFlight => _inFlight;
   int _inFlight = 0;
+
+  /// Of [inFlight], those that have their connection.
+  int _lent = 0;
+
+  /// The pool's connections lent out and free, and the statements still
+  /// waiting for one; null without [metrics] or while not connected
+  /// (`db_pool_connections` and `db_pool_waiting`, #689).
+  @override
+  PoolUsage? poolUsage() {
+    final pool = _pool;
+    if (metrics == null || pool == null) {
+      return null;
+    }
+    return PoolUsage(
+      inUse: pool.activeConnectionsQty,
+      idle: pool.idleConnectionsQty,
+      waiting: _inFlight - _lent,
+    );
+  }
+
+  /// Where [_withConnection] observes each wait (`db_pool_wait_seconds`).
+  late final LabelledHistogram? _poolWait = switch (metrics) {
+    final registry? => AppMetrics.poolWait(registry, name),
+    null => null,
+  };
 
   /// How long [close] waits for in-flight statements before closing the
   /// pool under them: `mysql_dart`'s pool close never completes the
@@ -612,6 +1302,11 @@ final class MySqlDriver
 
   @override
   Future<void> close() async {
+    // Ends a connect() under way, even in a TLS handshake the server never
+    // answers: it fails with the pool's `Connection closed`.
+    final opening = _opening;
+    _opening = null;
+    await opening?.close();
     final pool = _pool;
     _pool = null;
     if (pool == null) {
@@ -648,6 +1343,7 @@ final class MySqlDriver
     _inFlight++;
     try {
       final probe = PoolWaitProbe.current;
+      final ended = ConnectionWaits.current?.begin(pool, maxConnections);
       final watch = Stopwatch()..start();
       var acquired = false;
       var abandoned = false;
@@ -657,6 +1353,7 @@ final class MySqlDriver
           return;
         }
         abandoned = true;
+        ended?.call(connected: false);
         result.completeError(
           PoolExhaustedException(
             name,
@@ -673,8 +1370,19 @@ final class MySqlDriver
             return null;
           }
           acquired = true;
-          probe?.waited = watch.elapsed;
-          return body(connection);
+          ended?.call(connected: true);
+          final waited = watch.elapsed;
+          probe?.waited = waited;
+          _poolWait?.observe(waited.inMicroseconds / 1e6);
+          _lent++;
+          final Future<T> done;
+          if (metrics == null) {
+            done = Future<T>.sync(() => body(connection));
+          } else {
+            done = Future<T>.sync(() => body(connection))
+                .whenComplete(() => _countStatements(connection));
+          }
+          return done.whenComplete(() => _lent--);
         }),
       );
       unawaited(
@@ -687,6 +1395,7 @@ final class MySqlDriver
           },
           onError: (Object error, StackTrace stack) {
             timer.cancel();
+            ended?.call(connected: false);
             if (!result.isCompleted) {
               result.completeError(error, stack);
             }
@@ -696,6 +1405,48 @@ final class MySqlDriver
       return await result.future;
     } finally {
       _inFlight--;
+    }
+  }
+
+  /// What each connection's counts were when last added to [metrics].
+  final Expando<_StatementCounts> _counted = Expando<_StatementCounts>();
+
+  late final Map<String, String> _metricLabels = {'connection': name};
+
+  late final Counter? _prepares = metrics?.counter(
+    'db_statement_prepares_total',
+    'Prepared statements sent to the server, including those it refused, '
+        'by connection.',
+  );
+
+  late final Counter? _misses = metrics?.counter(
+    'db_statement_cache_misses_total',
+    'Queries whose prepared statement the connection did not keep '
+        '(DB_STATEMENT_CACHE_SIZE) and prepared, by connection.',
+  );
+
+  late final Counter? _evictions = metrics?.counter(
+    'db_statement_cache_evictions_total',
+    'Prepared statements a connection closed to make room, by connection.',
+  );
+
+  /// Adds what [connection] prepared, missed and evicted since it was last
+  /// counted to [metrics]: after each use, so a connection's setup
+  /// statements count at its first query.
+  void _countStatements(my.MySQLConnection connection) {
+    final stats = connection.autoPreparedStatementCacheStats;
+    final seen = _counted[connection] ??= _StatementCounts();
+    if (stats.prepares != seen.prepares) {
+      _prepares?.inc(_metricLabels, (stats.prepares - seen.prepares) * 1.0);
+      seen.prepares = stats.prepares;
+    }
+    if (stats.misses != seen.misses) {
+      _misses?.inc(_metricLabels, (stats.misses - seen.misses) * 1.0);
+      seen.misses = stats.misses;
+    }
+    if (stats.evictions != seen.evictions) {
+      _evictions?.inc(_metricLabels, (stats.evictions - seen.evictions) * 1.0);
+      seen.evictions = stats.evictions;
     }
   }
 
@@ -752,6 +1503,13 @@ final class MySqlDriver
   );
 }
 
+/// A connection's statement counts already added to [MySqlDriver.metrics].
+final class _StatementCounts {
+  int prepares = 0;
+  int misses = 0;
+  int evictions = 0;
+}
+
 /// Runs statements on one connection (a pooled one, or a transaction's).
 final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   _MySqlExecutor(
@@ -773,22 +1531,6 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
 
   @override
   final SqlDialect dialect;
-
-  /// Prepared-statement parameters in the form MySQL stores what Laravel
-  /// writes.
-  static List<Object?>? _normalize(List<Object?> bindings) => bindings.isEmpty
-      ? null
-      : [
-          for (final value in bindings)
-            switch (value) {
-              bool() => value ? 1 : 0,
-              DateTime() => formatDateTime(value),
-              Enum() => value.name,
-              Map<Object?, Object?>() ||
-              List<Object?>() => value is Uint8List ? value : jsonEncode(value),
-              _ => value,
-            },
-        ];
 
   /// SQL texts of this connection a `prepare` accepted as one statement,
   /// most recently used last. Kept per connection, since `sql_mode`
@@ -1146,9 +1888,14 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     }
     final timeout = _queryTimeout;
     if (!serverSide || timeout == null) {
-      return _connection.execute(sql, _normalize(bindings), false, timeout);
+      return _connection.execute(sql, mysqlBindings(bindings), false, timeout);
     }
-    var running = _connection.execute(sql, _normalize(bindings), false, null);
+    var running = _connection.execute(
+      sql,
+      mysqlBindings(bindings),
+      false,
+      null,
+    );
     if (!inTransaction) {
       final limit = timeout + MySqlDriver.backstopGrace;
       running = running.timeout(

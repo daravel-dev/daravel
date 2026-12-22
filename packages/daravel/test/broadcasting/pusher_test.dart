@@ -7,6 +7,7 @@ import 'package:daravel/src/broadcasting/secretbox.dart';
 import 'package:test/test.dart';
 
 import '../http/support/raw_ws_client.dart';
+import '../http/support/websocket_counts.dart';
 
 final class Member implements Authenticatable {
   const Member(this.id, this.name);
@@ -42,6 +43,9 @@ final List<int> masterKey = List.filled(32, 0x2a);
 const String masterKeyBase64 = 'KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=';
 
 void main() {
+  // First, so it runs last: after every tear-down of the tests.
+  tearDown(expectWebSocketCountsReleased);
+
   late Application app;
   late ServerEngine engine;
 
@@ -89,6 +93,11 @@ void main() {
             r.post('/ship/{id}', (request) async {
               await Event.dispatch(OrderShipped(request.param<int>('id')));
               return Response.noContent();
+            });
+            // What toOthers() keeps of the request's X-Socket-ID.
+            r.post('/others', (request) async {
+              final event = OrderShipped(1)..toOthers();
+              return Response.json({'socket': event.broadcastSocket});
             });
           },
         )
@@ -523,6 +532,28 @@ void main() {
     await b.close();
   });
 
+  test('toOthers() keeps an X-Socket-ID that is a socket id, and drops '
+      'any other, so the event goes to everyone', () async {
+    Future<Object?> kept(String? header) async {
+      final http = HttpClient();
+      final request = await http.postUrl(
+        Uri.parse('http://127.0.0.1:${engine.port}/api/others'),
+      );
+      if (header != null) {
+        request.headers.set('x-socket-id', header);
+      }
+      final response = await request.close();
+      final body = await response.transform(utf8.decoder).join();
+      http.close();
+      return (jsonDecode(body) as Map)['socket'];
+    }
+
+    expect(await kept('123.456'), '123.456');
+    for (final header in [null, 'undefined', '', '1.2.3', 'abc', '1 .2']) {
+      expect(await kept(header), isNull, reason: header);
+    }
+  });
+
   test('ShouldBroadcast events are broadcast when dispatched', () async {
     final client = await connect();
     final (_, body) = await authorize(
@@ -891,6 +922,95 @@ void main() {
       expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
     }, tags: 'security');
   }
+
+  test('a subscribe whose auth or channel_data is not a string: refused '
+      'with pusher:error 4200, and the connection stays', () async {
+    final client = await connect();
+    for (final data in <Map<String, Object?>>[
+      {'channel': 'private-orders.7', 'auth': 123},
+      {'channel': 'presence-chat.1', 'auth': 'k:s', 'channel_data': {}},
+    ]) {
+      client.send({'event': 'pusher:subscribe', 'data': data});
+      final error = await client.next();
+      expect(error['event'], 'pusher:error', reason: '$data');
+      expect(
+        jsonDecode(error['data']! as String),
+        containsPair('code', 4200),
+        reason: '$data',
+      );
+    }
+    client.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
+    expect((await client.next())['event'], 'pusher:pong');
+    await client.close();
+  }, tags: 'security');
+
+  test(
+    'the HTTP API: a socket_id that is not a socket id is a 422, not a 500',
+    () async {
+      for (final socketId in <Object>[5, 'abc', '1.2.3', '1\n2', ' 1.2']) {
+        final (single, _) = await api('POST', '/apps/$appId/events', {
+          'name': 'e',
+          'channel': 'news',
+          'data': '{}',
+          'socket_id': socketId,
+        });
+        expect(single, 422, reason: '$socketId');
+        final (batch, _) = await api('POST', '/apps/$appId/batch_events', {
+          'batch': [
+            {
+              'name': 'e',
+              'channel': 'news',
+              'data': '{}',
+              'socket_id': socketId,
+            },
+          ],
+        });
+        expect(batch, 422, reason: '$socketId');
+      }
+      final (ok, _) = await api('POST', '/apps/$appId/events', {
+        'name': 'e',
+        'channel': 'news',
+        'data': '{}',
+        'socket_id': '123.456',
+      });
+      expect(ok, 200);
+    },
+    tags: 'security',
+  );
+
+  test(
+    'a client event whose data JSON cannot write back (1e999, or nested '
+    'over 32 levels) is refused with 4200, and the connection stays',
+    () async {
+      final client = await connect();
+      final (_, body) = await authorize(
+        client.socketId,
+        'private-orders.7',
+        token: 'user-1',
+      );
+      await client.subscribe('private-orders.7', auth: body['auth']! as String);
+      for (final data in [
+        '{"n":1e999}',
+        '[-1e999]',
+        '${'[' * 40}1${']' * 40}',
+      ]) {
+        client.socket.add(
+          '{"event":"client-typing","channel":"private-orders.7","data":$data}',
+        );
+        final error = await client.next();
+        expect(error['event'], 'pusher:error', reason: data);
+        expect(
+          jsonDecode(error['data']! as String),
+          containsPair('code', 4200),
+          reason: data,
+        );
+      }
+      client.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
+      expect(await client.next(), {'event': 'pusher:pong'});
+      await client.close();
+    },
+    tags: 'security',
+  );
 }
 
 /// A Pusher client speaking protocol 7, as pusher-js does.

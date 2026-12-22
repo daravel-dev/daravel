@@ -22,6 +22,16 @@ void main() {
     expect(service.store.maxEntries, 250000);
   });
 
+  test('CACHE_STORE unset is the process store', () {
+    expect(CacheConfig.fromEnv(Env.fromMap(const {})).defaultStore, 'process');
+    expect(const CacheConfig().defaultStore, 'process');
+    expect(
+      CacheConfig.fromEnv(Env.fromMap(const {'CACHE_STORE': 'memory'}))
+          .defaultStore,
+      'memory',
+    );
+  });
+
   group('the array store (Laravel), daravel-feedback 021', () {
     test('CACHE_STORE=array reads as memory', () {
       final config = CacheConfig.fromEnv(

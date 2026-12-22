@@ -1,19 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart' as cg;
 import 'package:cryptography/dart.dart' as cgd;
+import 'package:meta/meta.dart';
 
 import '../concurrency/compute_pool.dart';
+import '../concurrency/concurrency.dart';
 import '../foundation/config.dart';
+import '../foundation/config_validator.dart';
 import 'bcrypt.dart';
 import '../foundation/env.dart';
-import '../foundation/shared_result.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/processors.dart';
 import '../http/http_exceptions.dart';
+import '../http/server_engine.dart';
 
 /// Password hashing drivers (ADR-008). Every driver produces a self-describing
 /// string so that [HashManager.check] can detect the driver from its prefix.
@@ -60,6 +63,8 @@ final class HashConfig implements ConfigSection {
     this.concurrency,
     this.maxQueue = defaultMaxQueue,
     this.queueTimeout = defaultQueueTimeout,
+    this.serverIsolates = 1,
+    this.embeddedIsolates = 0,
   });
 
   /// Hashes waiting for a busy hashing isolate before more are refused.
@@ -95,7 +100,7 @@ final class HashConfig implements ConfigSection {
       concurrency: switch (env.integer('HASH_CONCURRENCY', 0)) {
         < 0 => throw const ConfigException(
           'HASH_CONCURRENCY must be a positive number of isolates, or 0 for '
-          'one per processor.',
+          'the default (Deployment guide, "Concurrency").',
         ),
         0 => null,
         final int n => n,
@@ -109,7 +114,42 @@ final class HashConfig implements ConfigSection {
         final int n => n,
       },
       queueTimeout: env.duration('HASH_QUEUE_TIMEOUT', defaultQueueTimeout),
+      // Read as ServeOptions.fromEnv reads them, but a value it would refuse
+      // counts as unset here: `serve` refuses it, and every other command
+      // boots as it did before the default counted these isolates.
+      serverIsolates: _lenient(() => env.integer('APP_ISOLATES', 1), 1),
+      embeddedIsolates:
+          (_lenient(() => env.boolean('SERVER_EMBED_QUEUE'), false)
+              ? _embeddedQueueIsolates(env)
+              : 0) +
+          (_lenient(() => env.boolean('SERVER_EMBED_SCHEDULER'), false)
+              ? 1
+              : 0) +
+          env.list('SERVER_EMBED_WORKERS', const <String>[]).length,
     );
+  }
+
+  // The isolates of the embedded queue worker: one per worker of
+  // SERVER_EMBED_QUEUE_WORKERS, else 1; 1 too for a value `serve` refuses.
+  static int _embeddedQueueIsolates(Env env) {
+    try {
+      final groups = EmbeddedQueueWorkers.parse(
+        env.maybeString(EmbeddedQueueWorkers.variable) ?? '',
+      );
+      return groups.isEmpty
+          ? 1
+          : groups.fold(0, (sum, group) => sum + group.processes);
+    } on ArgumentError {
+      return 1;
+    }
+  }
+
+  static T _lenient<T>(T Function() read, T fallback) {
+    try {
+      return read();
+    } on EnvException {
+      return fallback;
+    }
   }
 
   /// The driver new hashes use (`bcrypt`).
@@ -138,9 +178,10 @@ final class HashConfig implements ConfigSection {
   final bool verify;
 
   /// How many hashes run at once, each in its own warm isolate
-  /// (`HASH_CONCURRENCY`); null means one per processor. A login burst
-  /// waits for these isolates instead of spawning one per attempt, which
-  /// with argon2id (64 MiB each) could exhaust memory.
+  /// (`HASH_CONCURRENCY`); null (unset or `0`) means the default,
+  /// [defaultConcurrency]. A login burst waits for these isolates instead
+  /// of spawning one per attempt, which with argon2id (64 MiB each) could
+  /// exhaust memory.
   final int? concurrency;
 
   /// The most hashes waiting for an isolate (`HASH_QUEUE`, 1024); null
@@ -152,8 +193,109 @@ final class HashConfig implements ConfigSection {
   /// (`HASH_QUEUE_TIMEOUT`, 30 s).
   final Duration queueTimeout;
 
-  /// [concurrency], or the number of processors.
-  int get effectiveConcurrency => concurrency ?? Platform.numberOfProcessors;
+  /// The HTTP isolates the server runs (`APP_ISOLATES`, 1), for
+  /// [defaultConcurrency]. `serve --isolates` sets `APP_ISOLATES` in the
+  /// environment of the application of the main isolate and of every HTTP
+  /// isolate.
+  final int serverIsolates;
+
+  /// The isolates the server runs beside the HTTP isolates
+  /// (`SERVER_EMBED_QUEUE`, one for each worker of
+  /// `SERVER_EMBED_QUEUE_WORKERS`, `SERVER_EMBED_SCHEDULER`, one for each
+  /// of `SERVER_EMBED_WORKERS`), for [defaultConcurrency].
+  final int embeddedIsolates;
+
+  /// [concurrency], or [defaultConcurrency] for this process: its
+  /// processors ([usableProcessors]), the number of isolates its VM runs at a time
+  /// ([isolateRunBudget]), [serverIsolates], [embeddedIsolates] and
+  /// `Concurrency.maxWorkers`.
+  int get effectiveConcurrency => effectiveConcurrencyFor();
+
+  /// [effectiveConcurrency] of a server whose VM is started with
+  /// [vmArguments] (those of this process when null), as
+  /// [isolateRunBudget] reads them: `dartisan doctor` passes the flags of
+  /// `DART_VM_OPTIONS` in its environment.
+  int effectiveConcurrencyFor([List<String>? vmArguments]) =>
+      concurrency ??
+      defaultConcurrency(
+        processors: usableProcessors,
+        budget: isolateRunBudget(vmArguments),
+        isolates: serverIsolates,
+        concurrency: Concurrency.maxWorkers,
+        embedded: embeddedIsolates,
+      );
+
+  /// The hashing isolates of each HTTP isolate when `HASH_CONCURRENCY` is
+  /// unset or `0`: what is left of the [budget] of isolates the VM runs at
+  /// a time once the [isolates] that serve HTTP, the main isolate next to
+  /// several of them, the [embedded] isolates and the [concurrency] workers
+  /// of each HTTP isolate are counted, shared out between the HTTP
+  /// isolates; at most each one's share of the [processors], but 2 for
+  /// each of several HTTP isolates when the share is less (never more than
+  /// the processors), and at least 1. The hashing isolates of one HTTP
+  /// isolate do not take another's logins, and connections do not spread
+  /// evenly between them, so with 1 each logins wait in one while
+  /// another's hashing isolate is idle: measured on 2 processors, two HTTP
+  /// isolates of 1 hashed 87% of what one HTTP isolate did, of 2 each 100%.
+  ///
+  /// With the default flags (a budget of 16) and four `Concurrency`
+  /// workers (their default from four processors on), that is 11 for one
+  /// HTTP isolate on eleven processors or more, 2 for each of two HTTP
+  /// isolates on two or more, and 1 for each of three or more. Within it, the count of
+  /// `isolateBudgetAdvice` stays within the budget, so the HTTP isolates
+  /// and the main isolate keep running while every hashing isolate is
+  /// busy. Only 1 for each of many HTTP isolates goes past it, and the
+  /// advice says so.
+  static int defaultConcurrency({
+    required int processors,
+    required int budget,
+    required int isolates,
+    required int concurrency,
+    int embedded = 0,
+  }) {
+    final serving = isolates < 1 ? 1 : isolates;
+    final others =
+        (serving > 1 ? 1 : 0) + serving * (1 + concurrency) + embedded;
+    final share = serving > 1
+        ? min(processors, max(2, processors ~/ serving))
+        : processors;
+    return max(1, min(share, (budget - others) ~/ serving));
+  }
+
+  /// What keeps [driver] (the configured one when null) from hashing with
+  /// these settings, naming the settings; null when it can. A driver runs
+  /// with bcrypt rounds of 4 to 31, with an argon2id time and threads of 1
+  /// or more and a memory of 8 times the threads or more, with 1 pbkdf2
+  /// iteration or more.
+  String? costProblem([HashDriver? driver]) => switch (driver ?? this.driver) {
+    .bcrypt =>
+      bcryptRounds < 4 || bcryptRounds > 31
+          ? 'BCRYPT_ROUNDS must be between 4 and 31; got $bcryptRounds.'
+          : null,
+    .argon2id =>
+      // `argonMemory >= 8 * argonThreads`, without a product that could
+      // wrap.
+      argonTime < 1 || argonThreads < 1 || argonThreads > argonMemory ~/ 8
+          ? 'ARGON_TIME and ARGON_THREADS must be 1 or more, and '
+                'ARGON_MEMORY 8 times ARGON_THREADS or more; got '
+                'ARGON_MEMORY=$argonMemory, ARGON_TIME=$argonTime, '
+                'ARGON_THREADS=$argonThreads.'
+          : null,
+    .pbkdf2 =>
+      pbkdf2Iterations < 1
+          ? 'PBKDF2_ITERATIONS must be 1 or more; got $pbkdf2Iterations.'
+          : null,
+  };
+
+  /// Stops the boot when the configured driver cannot hash with its
+  /// settings ([costProblem]). The settings of the other drivers are not
+  /// looked at: an application on bcrypt boots whatever `ARGON_*` and
+  /// `PBKDF2_ITERATIONS` hold, and [HashManager.make] refuses such a driver
+  /// when it is asked for.
+  static Iterable<ConfigIssue> check(Env env, ConfigRepository config) {
+    final problem = config.section<HashConfig>().costProblem();
+    return [if (problem != null) ConfigIssue(ConfigIssueLevel.error, problem)];
+  }
 
   @override
   String get key => 'hashing';
@@ -171,6 +313,14 @@ final class HashConfig implements ConfigSection {
     'verify': verify,
   };
 }
+
+/// What a password check runs with: the driver, parameters and salt of a
+/// stored hash (bcrypt reads its own salt).
+typedef _Stored = ({
+  HashDriver driver,
+  Map<String, int> options,
+  Uint8List? salt,
+});
 
 /// Drivers whose hashes [HashManager.check] accepts across a driver switch
 /// even with `verify` enabled (ADR-024).
@@ -202,9 +352,80 @@ final class HashManager {
   /// Hashes waiting for an isolate right now.
   int get waiting => _pool.waiting;
 
-  /// Hashes [plain] with the configured driver (or [driver]).
-  Future<String> make(String plain, {HashDriver? driver}) =>
-      _run(_makeTask(plain, driver ?? config.driver, config));
+  /// Hashes [plain] with the configured driver (or [driver]). A driver
+  /// whose configured cost it does not run ([HashConfig.costProblem])
+  /// throws [ConfigException], naming the setting: no hash is made that
+  /// [check] would not read.
+  Future<String> make(String plain, {HashDriver? driver}) async {
+    final problem = config.costProblem(driver);
+    if (problem != null) {
+      throw ConfigException(problem);
+    }
+    final hashed = await _run(
+      _makeTask(plain, driver ?? config.driver, config),
+    );
+    _makes++;
+    return hashed;
+  }
+
+  /// The most memory, in KiB, a stored argon2id hash may name and still be
+  /// checked: 256 MiB. See [check].
+  static const int maxArgonMemory = 262144;
+
+  int _checks = 0;
+  int _makes = 0;
+  ({HashDriver driver, Map<String, int> options, bool dummy, int plainLength})?
+  _lastCheck;
+
+  /// How many password checks this manager ran: a test counts the checks an
+  /// operation costs.
+  @visibleForTesting
+  int get checks => _checks;
+
+  /// How many hashes [make] made.
+  @visibleForTesting
+  int get makes => _makes;
+
+  /// Whether [lastCheck] is kept. Off unless a test turns it on: a manager
+  /// keeps nothing about the passwords it checks.
+  @visibleForTesting
+  bool get recordChecks => _recordChecks;
+
+  @visibleForTesting
+  set recordChecks(bool record) {
+    _recordChecks = record;
+    if (!record) {
+      _lastCheck = null;
+    }
+  }
+
+  bool _recordChecks = false;
+
+  /// What the last password check ran with, while [recordChecks] is on:
+  /// the driver and parameters of the hash it ran against, whether that
+  /// was the dummy hash, and the length of the password it was given.
+  /// Null while [recordChecks] is off, as it is unless a test turned it on.
+  @visibleForTesting
+  ({HashDriver driver, Map<String, int> options, bool dummy, int plainLength})?
+  get lastCheck => _lastCheck;
+
+  /// Told when [checkLogin] meets a stored hash that `HASH_VERIFY` refuses,
+  /// with the driver of the stored hash and the configured one: the login
+  /// is answered `false` like any failed one, so this is where an operator
+  /// learns of it. The application logs a warning, at most one a minute;
+  /// a manager made elsewhere has no listener until one is set. The
+  /// listener runs in a zone of its own: what it throws, at once or later
+  /// from a future it started, is dropped and does not reach the login.
+  void Function(HashDriver stored, HashDriver configured)? onRefusedHash;
+
+  /// Told when [checkLogin] meets a stored argon2id hash that is not read
+  /// only because it names more memory than the bound given at [check],
+  /// with the memory it names and the bound, both in KiB. As for
+  /// [onRefusedHash]: the login is answered `false`, the application logs
+  /// a warning, at most one a minute, and the listener runs in a zone of
+  /// its own. A hash that is not read for another reason is not told, and
+  /// [check] tells nothing.
+  void Function(int storedMemory, int bound)? onHashAboveMemoryBound;
 
   /// Stops the hashing isolates (`Application.shutdown`); the next hash
   /// starts them again.
@@ -229,52 +450,223 @@ final class HashManager {
   static FutureOr<bool> Function() _checkTask(
     String plain,
     String hashed,
-    HashDriver driver,
+    _Stored stored,
   ) =>
-      () => _check(plain, hashed, driver);
+      () => _check(plain, hashed, stored);
 
   /// Verifies [plain] against [hashed]; the driver is detected from the
-  /// hash prefix. Unknown or malformed hashes never match.
+  /// hash prefix. Unknown or malformed hashes never match, and neither does
+  /// a hash whose parameters are not run: a bcrypt cost outside 4 to 31;
+  /// argon2id with `t` or `p` below 1, with `m` below 8 times `p`, or with
+  /// `m` above [maxArgonMemory] KiB (above the configured `ARGON_MEMORY`,
+  /// when that is more); pbkdf2 without an iteration. Such a hash is
+  /// answered `false` before anything is derived. A driver `HASH_VERIFY`
+  /// refuses throws [HashException].
+  ///
+  /// A check allocates the memory the stored hash names, up to that bound,
+  /// and [HashConfig.concurrency] checks may run at once. A stored argon2id
+  /// hash above the bound is not read: its account cannot log in until the
+  /// hash is made again or `ARGON_MEMORY` is raised.
   Future<bool> check(String plain, String hashed) {
-    final detected = info(hashed).driver;
+    final parsed = info(hashed);
+    final detected = parsed.driver;
     if (detected == null) {
       return Future<bool>.value(false);
     }
-    if (config.verify &&
-        detected != config.driver &&
-        !strongDrivers.contains(detected)) {
+    if (_refuses(detected)) {
       throw HashException(
         'This password does not use the ${config.driver.name} algorithm. '
         'Set HASH_VERIFY=false to accept ${detected.name} hashes.',
       );
     }
-    return _run(_checkTask(plain, hashed, detected));
+    final stored = _read(hashed, parsed);
+    if (stored == null) {
+      return Future<bool>.value(false);
+    }
+    return _verify(plain, hashed, stored, dummy: false);
   }
 
-  // Shared by every login with no matching user: a SharedResult, so a
-  // failing first hash (HashingSaturatedException) reaches all of them, as
-  // the same error, instead of hanging those waiting from another zone.
-  SharedResult<String>? _dummy;
-
-  /// Spends the same time as a real [check] of [plain], for when no user
-  /// matched the credentials, so response timing does not reveal which
-  /// accounts exist (BLUEPRINT_V2 §9.2 item 9). Completes normally, whatever
-  /// [plain] is, unless hashing itself fails ([HashingSaturatedException]);
-  /// a failed dummy hash is made again by the next call.
-  Future<void> checkAgainstDummy(String plain) async {
-    final dummy = _dummy ??= SharedResult<String>(
-      () => make('daravel-timing-equalizer'),
-    );
-    final String hashed;
-    try {
-      hashed = await dummy.value;
-    } catch (_) {
-      if (identical(_dummy, dummy)) {
-        _dummy = null;
+  /// Checks the password of a login: [check], where every answer costs one
+  /// password check and none throws [HashException]. When [plain] is not a
+  /// string, or [hashed] is not a hash [check] runs against (see there) or
+  /// is one `HASH_VERIFY` refuses, the check runs against the dummy hash
+  /// (see [checkAgainstDummy]) and the answer is `false`; a refused hash is
+  /// also told to [onRefusedHash], and an argon2id hash that is not read
+  /// only because of the memory it names to [onHashAboveMemoryBound].
+  ///
+  /// Limits: a check against [hashed] costs what the parameters stored in
+  /// it cost. An account whose hash was made with another cost than the
+  /// configured one is therefore answered in another time, until a
+  /// successful login rehashes it (`rehashPasswordIfRequired`). The check
+  /// allocates the memory the stored hash names, up to the bound given at
+  /// [check], and [HashConfig.concurrency] checks may run at once. The
+  /// stored time parameters are run as they are: bcrypt's cost, argon2id's
+  /// `t` and pbkdf2's `i` have no upper bound here, and a check has no run
+  /// timeout, so a stored hash with a very high cost holds one hashing
+  /// isolate for as long as it takes.
+  Future<bool> checkLogin(Object? plain, String? hashed) async {
+    if (hashed != null) {
+      final parsed = info(hashed);
+      final detected = parsed.driver;
+      if (detected != null && _refuses(detected)) {
+        final listener = onRefusedHash;
+        if (listener != null) {
+          _tell(() => listener(detected, config.driver));
+        }
+      } else {
+        final stored = _read(hashed, parsed);
+        if (stored == null) {
+          final memory = _memoryAboveBound(hashed, parsed);
+          final listener = onHashAboveMemoryBound;
+          if (memory != null && listener != null) {
+            _tell(() => listener(memory, _memoryBound));
+          }
+        } else if (plain is String) {
+          return _verify(plain, hashed, stored, dummy: false);
+        }
       }
-      rethrow;
     }
-    await check(plain, hashed);
+    await checkAgainstDummy(plain is String ? plain : '');
+    return false;
+  }
+
+  /// The most memory, in KiB, a stored argon2id hash may name and still be
+  /// checked by this manager: [maxArgonMemory], or the configured
+  /// `ARGON_MEMORY` when that is more.
+  int get _memoryBound => max(maxArgonMemory, config.argonMemory);
+
+  /// The memory [hashed] names when that alone keeps it from being read:
+  /// an argon2id hash above [_memoryBound] that a higher bound would read.
+  /// Null for every other hash.
+  int? _memoryAboveBound(String hashed, HashInfo parsed) {
+    final memory = parsed.options['memory'];
+    return parsed.driver == HashDriver.argon2id &&
+            memory != null &&
+            memory > _memoryBound &&
+            _read(hashed, parsed, memoryBound: memory) != null
+        ? memory
+        : null;
+  }
+
+  /// Whether [check] runs a derivation against [hashed]: the text of a
+  /// known driver with parameters inside the range given at [check]. It
+  /// says nothing of `HASH_VERIFY`, and derives nothing.
+  bool isReadable(String hashed) => _read(hashed, info(hashed)) != null;
+
+  /// Whether `HASH_VERIFY` keeps hashes of [detected] from being checked.
+  bool _refuses(HashDriver detected) =>
+      config.verify &&
+      detected != config.driver &&
+      !strongDrivers.contains(detected);
+
+  /// Calls a listener of [checkLogin] in a zone of its own: whatever it
+  /// throws, at once or from a future it started, ends there, and the
+  /// login is answered like any failed one.
+  void _tell(void Function() listener) {
+    runZonedGuarded<void>(listener, (_, _) {});
+  }
+
+  /// What a check against [hashed] runs with, or null when none can run:
+  /// decided here, from the text alone, so that the hashing isolate is
+  /// handed nothing it could fail to read or to run. [memoryBound] stands
+  /// in for [_memoryBound].
+  _Stored? _read(String hashed, HashInfo parsed, {int? memoryBound}) {
+    final options = parsed.options;
+    switch (parsed.driver) {
+      case null:
+        return null;
+      case .bcrypt:
+        return Bcrypt.reads(hashed)
+            ? (driver: HashDriver.bcrypt, options: options, salt: null)
+            : null;
+      case .argon2id:
+        final memory = options['memory'];
+        final time = options['time'];
+        final threads = options['threads'];
+        if (memory == null ||
+            time == null ||
+            threads == null ||
+            time < 1 ||
+            threads < 1 ||
+            // `memory >= 8 * threads`, without a product that could wrap.
+            threads > memory ~/ 8 ||
+            memory > (memoryBound ?? _memoryBound)) {
+          return null;
+        }
+        final salt = _salt(hashed.split(r'$')[4]);
+        return salt == null
+            ? null
+            : (driver: HashDriver.argon2id, options: options, salt: salt);
+      case .pbkdf2:
+        final iterations = options['iterations'];
+        if (iterations == null || iterations < 1) {
+          return null;
+        }
+        final salt = _salt(hashed.split(r'$')[3]);
+        return salt == null
+            ? null
+            : (driver: HashDriver.pbkdf2, options: options, salt: salt);
+    }
+  }
+
+  static Uint8List? _salt(String text) {
+    try {
+      return _b64decodeNoPad(text);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// One password check in a hashing isolate.
+  Future<bool> _verify(
+    String plain,
+    String hashed,
+    _Stored stored, {
+    required bool dummy,
+  }) async {
+    final matched = await _run(_checkTask(plain, hashed, stored));
+    _checks++;
+    if (_recordChecks) {
+      _lastCheck = (
+        driver: stored.driver,
+        options: Map<String, int>.unmodifiable(stored.options),
+        dummy: dummy,
+        plainLength: plain.length,
+      );
+    }
+    return matched;
+  }
+
+  // A well-formed hash of the configured driver and cost that matches no
+  // password: random characters where the salt and the digest go, so making
+  // it derives nothing and a check against it costs what a real one does.
+  late final ({String hashed, _Stored stored}) _dummy = _makeDummy();
+
+  ({String hashed, _Stored stored}) _makeDummy() {
+    final hashed = _dummyHash(config);
+    final stored = _read(hashed, info(hashed));
+    if (stored == null) {
+      // Its own driver does not run it. The application's boot refuses such
+      // settings ([HashConfig.check]); this is for a manager made by hand.
+      throw ConfigException(
+        config.costProblem() ??
+            'The configured ${config.driver.name} cost is not one the '
+                'driver runs.',
+      );
+    }
+    return (hashed: hashed, stored: stored);
+  }
+
+  /// Checks [plain] against a dummy hash of the configured driver and cost,
+  /// for a login that has no stored hash to check: it then costs a password
+  /// check, as a login with a hash of that driver and cost does
+  /// (BLUEPRINT_V2 §9.2 item 9). Completes normally, whatever [plain] is,
+  /// unless hashing itself fails ([HashingSaturatedException]) or the
+  /// configured cost is one the driver does not run ([ConfigException],
+  /// naming the setting).
+  Future<void> checkAgainstDummy(String plain) async {
+    final dummy = _dummy;
+    await _verify(plain, dummy.hashed, dummy.stored, dummy: true);
   }
 
   /// Whether [hashed] was produced by a different driver or cost than the
@@ -295,12 +687,14 @@ final class HashManager {
     };
   }
 
-  /// Parses the driver and cost parameters out of [hashed].
+  /// Parses the driver and cost parameters out of [hashed]. It never
+  /// throws: a parameter whose digits do not fit an integer is left out of
+  /// [HashInfo.options].
   HashInfo info(String hashed) {
     if (RegExp(r'^\$2[aby]\$\d{2}\$.{53}$').hasMatch(hashed)) {
       return HashInfo(
         driver: .bcrypt,
-        options: {'rounds': int.parse(hashed.substring(4, 6))},
+        options: {'rounds': ?int.tryParse(hashed.substring(4, 6))},
       );
     }
     final argon = RegExp(
@@ -310,9 +704,9 @@ final class HashManager {
       return HashInfo(
         driver: .argon2id,
         options: {
-          'memory': int.parse(argon[1]!),
-          'time': int.parse(argon[2]!),
-          'threads': int.parse(argon[3]!),
+          'memory': ?int.tryParse(argon[1]!),
+          'time': ?int.tryParse(argon[2]!),
+          'threads': ?int.tryParse(argon[3]!),
         },
       );
     }
@@ -322,7 +716,7 @@ final class HashManager {
     if (pbkdf2 != null) {
       return HashInfo(
         driver: .pbkdf2,
-        options: {'iterations': int.parse(pbkdf2[1]!)},
+        options: {'iterations': ?int.tryParse(pbkdf2[1]!)},
       );
     }
     return const HashInfo(driver: null, options: {});
@@ -355,46 +749,49 @@ final class HashManager {
     ),
   };
 
+  // [stored] is what `_read` made of [hashed] on the calling isolate: there
+  // is nothing left to parse here, and nothing to refuse.
   static Future<bool> _check(
     String plain,
     String hashed,
-    HashDriver driver,
+    _Stored stored,
   ) async {
-    try {
-      switch (driver) {
-        case .bcrypt:
-          return Bcrypt.verify(plain, hashed);
-        case .argon2id:
-          final parts = hashed.split(r'$');
-          final params = <String, int>{
-            for (final kv in parts[3].split(','))
-              kv.split('=')[0]: int.parse(kv.split('=')[1]),
-          };
-          final recomputed = await _argon2(
-            plain,
-            _b64decodeNoPad(parts[4]),
-            memory: params['m']!,
-            time: params['t']!,
-            threads: params['p']!,
-          );
-          return constantTimeEquals(recomputed, hashed);
-        case .pbkdf2:
-          final parts = hashed.split(r'$');
-          final iterations = int.parse(parts[2].substring(2));
-          final recomputed = await _pbkdf2(
-            plain,
-            _b64decodeNoPad(parts[3]),
-            iterations: iterations,
-          );
-          return constantTimeEquals(recomputed, hashed);
-      }
-    } on FormatException {
-      return false;
-    } on RangeError {
-      return false;
-    } on ArgumentError {
-      return false;
+    final options = stored.options;
+    switch (stored.driver) {
+      case .bcrypt:
+        return Bcrypt.verify(plain, hashed);
+      case .argon2id:
+        final recomputed = await _argon2(
+          plain,
+          stored.salt!,
+          memory: options['memory']!,
+          time: options['time']!,
+          threads: options['threads']!,
+        );
+        return constantTimeEquals(recomputed, hashed);
+      case .pbkdf2:
+        final recomputed = await _pbkdf2(
+          plain,
+          stored.salt!,
+          iterations: options['iterations']!,
+        );
+        return constantTimeEquals(recomputed, hashed);
     }
+  }
+
+  static String _dummyHash(HashConfig cfg) {
+    String filler(int bytes) => _b64encodeNoPad(_randomBytes(bytes));
+    return switch (cfg.driver) {
+      .bcrypt =>
+        '\$2y\$${cfg.bcryptRounds.toString().padLeft(2, '0')}\$'
+            '${Bcrypt.filler()}',
+      .argon2id =>
+        '\$argon2id\$v=19\$m=${cfg.argonMemory},t=${cfg.argonTime},'
+            'p=${cfg.argonThreads}\$${filler(16)}\$${filler(32)}',
+      .pbkdf2 =>
+        '\$pbkdf2-sha256\$i=${cfg.pbkdf2Iterations}\$'
+            '${filler(16)}\$${filler(32)}',
+    };
   }
 
   static Future<String> _argon2(

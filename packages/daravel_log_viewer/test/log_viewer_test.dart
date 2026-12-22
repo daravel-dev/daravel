@@ -206,6 +206,24 @@ void main() {
       );
     });
 
+    test('each listing uses the latest timestamps, newest first', () {
+      final guard = PathGuard(dir.path);
+      List<String> names() => [
+        for (final file in guard.files()) p.basename(file.path),
+      ];
+
+      expect(names(), isEmpty);
+      final oldest = write('b.log', 'old')
+        ..setLastModifiedSync(DateTime.utc(2025, 1, 1));
+      write('c.log', 'new').setLastModifiedSync(DateTime.utc(2025, 1, 3));
+      write('a.log', 'middle').setLastModifiedSync(DateTime.utc(2025, 1, 2));
+      write('ignore.txt', 'other');
+      expect(names(), ['c.log', 'a.log', 'b.log']);
+
+      oldest.setLastModifiedSync(DateTime.utc(2025, 1, 4));
+      expect(names(), ['b.log', 'c.log', 'a.log']);
+    });
+
     test('secrets masked in context and text', () {
       final masker = Masker(LogViewerConfig.defaultMaskKeys);
       expect(
@@ -287,6 +305,45 @@ void main() {
         await response.bodyText(),
       );
     }
+
+    const htmx = {'HX-Request': 'true', 'HX-Boosted': 'true'};
+
+    test('an htmx request for the page loads it as a whole page '
+        '(#670)', () async {
+      app = await boot();
+      final boosted = await app.handle(
+        Request.fake(path: '/log-viewer', headers: htmx),
+      );
+      expect(boosted.status, 204);
+      expect(boosted.headers.first('hx-redirect'), '/log-viewer');
+      expect(await boosted.bodyText(), isNot(contains('<script')));
+      final api = await app.handle(
+        Request.fake(path: '/log-viewer/api/files', headers: htmx),
+      );
+      expect(api.status, 200);
+      expect(api.headers.first('hx-redirect'), isNull);
+    });
+
+    test('an htmx request for a closed page is refused, not redirected '
+        '(#670)', () async {
+      app = await boot();
+      LogViewer.auth((_) => false);
+      final closed = await app.handle(
+        Request.fake(path: '/log-viewer', headers: htmx),
+      );
+      expect(closed.status, 403);
+      expect(closed.headers.first('hx-redirect'), isNull);
+    });
+
+    test('an htmx request for a disabled page is a 404, not a redirect '
+        '(#670)', () async {
+      app = await boot(env: {'LOG_VIEWER_ENABLED': 'false'});
+      final off = await app.handle(
+        Request.fake(path: '/log-viewer', headers: htmx),
+      );
+      expect(off.status, 404);
+      expect(off.headers.first('hx-redirect'), isNull);
+    });
 
     test('the page, files and entries, masked', () async {
       app = await boot();

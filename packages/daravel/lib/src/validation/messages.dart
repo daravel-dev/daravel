@@ -116,6 +116,7 @@ abstract final class ValidationMessages {
       'decimal': 'The :attribute field must have :decimal decimal places.',
       'enum': 'The selected :attribute is invalid.',
       'max_digits': 'The :attribute field must not have more than :max digits.',
+      'max_bytes': 'The :attribute field must not be greater than :max bytes.',
       'min_digits': 'The :attribute field must have at least :min digits.',
       'multiple_of': 'The :attribute field must be a multiple of :value.',
       'present_if':
@@ -294,6 +295,7 @@ abstract final class ValidationMessages {
       'enum': 'Kolom :attribute yang dipilih tidak valid.',
       'max_digits':
           'Kolom :attribute tidak boleh memiliki lebih dari :max digit.',
+      'max_bytes': 'Kolom :attribute maksimal :max byte.',
       'min_digits':
           'Kolom :attribute harus memiliki sekurang-kurangnya :min digit.',
       'multiple_of': 'Kolom :attribute harus kelipatan dari :value.',
@@ -462,10 +464,48 @@ abstract final class ValidationMessages {
             : null) ??
         translations['en']![key] ??
         (key.contains(' ') ? key : translations['en']!['custom']!);
-    var message = template.replaceAll(':attribute', attribute);
-    for (final entry in parameters.entries) {
-      message = message.replaceAll(':${entry.key}', '${entry.value}');
+    return _fill(template, attribute, parameters);
+  }
+
+  /// [template] with `:attribute` replaced by [attribute], then each
+  /// `:name` of [parameters] by its value, in the order of the map (where
+  /// two names match at the same place, `:value` and `:values`, the earlier
+  /// one is replaced), each time in the text of the template only. A value
+  /// put in stays as it is: text such as `:other` inside it is not a
+  /// placeholder (an attribute name can hold a key of the input), and it
+  /// forms none with the text next to it.
+  static String _fill(
+    String template,
+    String attribute,
+    Map<String, Object?> parameters,
+  ) {
+    // At the even indexes the text of the template that is still searched,
+    // at the odd ones the values put in between, which are never searched.
+    var parts = <String>[template];
+    void replace(String placeholder, String value) {
+      final next = <String>[];
+      for (var i = 0; i < parts.length; i++) {
+        if (i.isOdd) {
+          next.add(parts[i]);
+          continue;
+        }
+        // A placeholder starts with `:`, so it is never empty and the
+        // split has at least one piece.
+        final pieces = parts[i].split(placeholder);
+        next.add(pieces.first);
+        for (final piece in pieces.skip(1)) {
+          next
+            ..add(value)
+            ..add(piece);
+        }
+      }
+      parts = next;
     }
-    return message;
+
+    replace(':attribute', attribute);
+    for (final entry in parameters.entries) {
+      replace(':${entry.key}', '${entry.value}');
+    }
+    return parts.join();
   }
 }

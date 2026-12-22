@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:528991e27159 -->
+<!-- source: README.md -->
+<!-- sha256:be64b663a860 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_teobiefy
@@ -15,16 +16,27 @@ client sepasang kunci sesi; payload disegel dengan ChaCha20-Poly1305 IETF.
 dart pub add daravel_teobiefy
 ```
 
+`Application.configure(...).withTeobiefy()` membaca `LIBSODIUM_SESSION_TTL`
+dan lainnya. Route handshake memberi client sesinya, dan `data` dari
+jawaban di belakang `teobiefy` keluar dalam keadaan terenkripsi (`jwt`
+adalah middleware autentikasi milik aplikasi sendiri):
+
+<!-- include: packages/daravel_teobiefy/test/guide_examples_test.dart#teobiefy-routes -->
 ```dart
-Application.configure(basePath: '.').withTeobiefy() // LIBSODIUM_SESSION_TTL, ...
+// routes/api.dart
+void apiRoutes(Router router) {
+  router
+      .post('/v1/session-key', Teobiefy.handshake)
+      .middleware([Mw.throttleLimit(maxAttempts: 30)])
+      .name('session-key.store');
 
-router.post('/api/v1/session-key', Teobiefy.handshake)
-    .middleware(const ['throttle:30,1']);
-
-router.group(middleware: const ['teobiefy'], (r) {
-  r.get('/api/profile', ProfileController.show); // `data` leaves encrypted
-});
+  router.group(middleware: const ['jwt', 'teobiefy'], (r) {
+    r.get('/profile', ProfileController.show);
+    r.post('/evaluation-class-students/{id}', EvaluationController.update);
+  });
+}
 ```
+<!-- /include -->
 
 - Pertukaran kunci dan cipher-nya dicek terhadap vector buatan libsodium
   (sodium PHP); frame zstd-nya dicek dengan `zstd` referensi.
@@ -32,6 +44,23 @@ router.group(middleware: const ['teobiefy'], (r) {
   polos.
 - Sesi tetap berlaku di beberapa worker isolate (store cache `process` bila
   store default menyimpan salinan per isolate).
+
+Agar sebagian route menjawab terbuka, seperti API Laravel yang hanya
+mengenkripsi route yang ada di daftar nama route-nya, berikan `withTeobiefy`
+route yang jawabannya dienkripsi. Request tetap didekripsi di setiap route
+di belakang `teobiefy`; tanpa `encryptResponse` setiap jawaban yang punya
+`data` dienkripsi:
+
+```dart
+.withTeobiefy(
+  encryptResponse: (request) =>
+      Teobiefy.routeIs(request, const ['posts.show', 'comments.*']),
+)
+```
+
+`Teobiefy.routeIs` adalah `$request->routeIs()` Laravel. Panduannya
+menjelaskan apa yang terbuka dalam jawaban tanpa enkripsi, dan bentuk
+denylist yang menjaga route baru dan route tanpa nama tetap dienkripsi.
 
 Untuk API yang client-nya membuka envelope OpenSSL `{data_enc, iv}`
 (`openssl_encrypt(json_encode($data), 'aes-256-cbc', $key, OPENSSL_RAW_DATA, $iv)`
@@ -49,6 +78,7 @@ router.post('/admin/v1/user/login', AuthController.login)
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/teobiefy.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:c4d2d4971ded -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC. Daravel adalah proyek independen, tidak berafiliasi

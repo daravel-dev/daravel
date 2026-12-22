@@ -8,9 +8,9 @@ import 'package:test/test.dart';
 
 import '../../bootstrap/app.dart';
 
-/// Verifies that this application's API still speaks Laravel's wire format
-/// (BLUEPRINT_V2 §11.2), so a Laravel client or a Laravel app sharing the
-/// database keeps working. Run with `dart test --tags conformance`.
+/// Verifies that this application's API still speaks Laravel's wire format,
+/// so a Laravel client or a Laravel app sharing the database keeps working.
+/// Run with `dart test --tags conformance`.
 void main() {
   late Application app;
   late TestClient client;
@@ -44,6 +44,17 @@ void main() {
     expect(
       (await client.get('/api/auth/me')).json,
       isLaravelErrorBody(LaravelContract.unauthenticated),
+    );
+  });
+
+  test("a missing user is Laravel's model-not-found 404", () async {
+    final res = await client.get('/api/users/99');
+    res.assertNotFound();
+    expect(
+      res.json,
+      isLaravelErrorBody(
+        LaravelContract.modelNotFound(LaravelContract.morphClass('User'), [99]),
+      ),
     );
   });
 

@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/releases.md`.
-const String pageIdReleases =
-    r'''<!-- source: releases.md sha256:c4b3fa836f41 -->
-# Rilis dan versioning
+const String pageIdReleases = r'''# Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
 di awal
@@ -15,6 +13,25 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.30.0-rc.1` | Kandidat rilis 1.30.0. Jumlah isolate HTTP mengikuti prosesor secara default (paling banyak 8) dengan cache yang dipakai bersama, pergantian server multi-proses yang sedang berjalan ke rilis baru, tamu dikirim ke halaman login, halaman error debug, limit eager load per parent, token ES256, route:explain, schema:diff, dan doctor --live, role per tim, pembacaan workbook .xls dan gaya sel di ekspor .xlsx, data Pulse semua server di satu database, TRUSTED_PROXIES, dan perbaikan keamanan untuk error key EdDSA, gambar yang lama dikonversi, log debug Pusher, dan login MySQL tanpa TLS |
+| `1.29.2` | TrustProxiesMiddleware dengan trustAll mengambil klien dari hop terdekat ke peer; peer IPv4-mapped cocok dengan rentang IPv4 |
+| `1.29.1` | Timer provider yang melempar error setelah boot tidak lagi mengakhiri worker; paket yang di-pin ke versi eksak tetap di-pin oleh dartisan upgrade; catatan panduan tentang queue yang diambil embedded queue worker dan mcp:serve di Windows |
+| `1.29.0` | Daravel 1.29.0. Load shedding aktif secara default di produksi, stop yang menunggu request yang sedang berjalan dan menghentikan embedded worker dalam satu SHUTDOWN_TIMEOUT, batas handler per worker saat pool database sibuk, group middleware api dan web di route file-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 di media library, dan EdDSA lewat libcrypto di Linux |
+| `1.29.0-rc.4` | Kandidat rilis keempat 1.29.0. Route web yang menjalankan middleware grup web sendiri kembali memilih per grup route, embedded worker berhenti dalam satu SHUTDOWN_TIMEOUT, sinyal stop saat start tidak menyisakan server yang melayani, dartisan upgrade mengatur semua paket Daravel dan menyebut apa yang perlu dicek |
+| `1.29.0-rc.3` | Kandidat rilis ketiga 1.29.0. Tiap worker menentukan batas handler-nya sendiri selama handler-nya mengantre untuk pool database yang sibuk (HTTP_MAX_CONCURRENCY bernilai auto bila tidak diatur), /metrics menampilkan batas itu dan request yang mengantre, paginateJson mengembalikan satu halaman kolom sebagai JSON |
+| `1.29.0-rc.2` | Kandidat rilis kedua 1.29.0. Graceful shutdown menunggu request yang sedang berjalan, batas header diterapkan dengan lebih dari satu isolate, HTTP_MAX_CONCURRENCY membatasi request yang ditangani satu worker sekaligus |
+| `1.29.0-rc.1` | Kandidat rilis 1.29.0. Load shedding aktif secara default di produksi, group middleware web dan api di setiap route file-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 dan temporary URL di media library, client MySQL dan MariaDB disertakan di dalam daravel_mysql, response daravel_teobiefy terkompresi Zstandard, token EdDSA ditandatangani dan diverifikasi oleh libcrypto sistem di Linux, dan perbaikan keamanan untuk secret JWT HS256 yang seluruhnya byte nol |
+| `1.28.2` | Perbaikan keamanan: media library menolak file yang nama dan isinya tidak sepakat sebagai halaman atau XML, misalnya gambar bernama .html |
+| `1.28.1` | Start dengan beberapa isolate yang gagal sebagian kini menghentikan worker yang sudah berjalan; dartisan new menulis proyek yang lolos langkah format CI-nya sendiri dan menyimpan pustaka SQLite CI; client:flutter memvalidasi field file sebagai file |
+| `1.28.0` | Kolom, relasi, form request, dan token middleware bertipe, semua rule validasi Laravel 13, Dart 3.14 atau lebih baru, paket baru daravel_horizon, daravel_reverb, daravel_reverb_client, daravel_mcp, dan daravel_lints_plugin, serta perbaikan keamanan untuk TLS database, SQL berisi beberapa statement, JWT tanpa exp, konversi gambar, key rate limit, dan daftar perintah yang diizinkan untuk run_command MCP di produksi |
+| `1.27.15` | Lock Redis yang SET-nya belum dijalankan server yang macet saat timeout perintah tiba tidak lagi dibiarkan terpegang; dartisan menulis import sebuah registry seperti tata letak dart format dan, di dalam region import, dalam urutan directives_ordering |
+| `1.27.14` | Client yang putus di tengah body, angka tanpa nilai integer, dan byte bukan UTF-8 tidak lagi menjadi error server |
+| `1.27.13` | Cast tanggal menulis string tanggal dalam format kolom; QueryException tetap membawa stack trace saat driver tidak memberinya |
+| `1.27.12` | Perbaikan: setiap guard menyimpan token yang dipakainya mengautentikasi request dan hanya menjawab dari token itu, juga pada request yang diautentikasi guard lain; guard yang diberi user lain melupakan token user sebelumnya; peringatan untuk guard yang didaftarkan dengan nama lain atau dengan nama yang sudah dipakai |
+| `1.27.11` | Perbaikan: withoutMiddleware hanya melepas entri yang disebutnya, alias berparameter tidak lagi membawa serta semua middleware sekelasnya; peringatan, saat pool dibuka dan di dartisan doctor, untuk session MySQL atau MariaDB yang mengikuti server dan bukan UTC |
+| `1.27.10` | Perbaikan: global scope model dan batasan soft delete berlaku untuk query yang kondisinya memakai OR, dikelompokkan seperti callScope Laravel; trash flag berlaku untuk seluruh query; chunkById dan cursorPaginate mengelompokkan kondisi OR sebelum batasnya |
+| `1.27.9` | Perbaikan: server HTTP tetap melayani saat respons tidak dapat ditulis utuh atau galat tidak sampai ke request mana pun, dan mencatat serta menghitung keduanya; hanya baris request yang persis berbunyi HEAD yang menjadi request HEAD |
+| `1.27.8` | Perbaikan: BodyLimitsMiddleware hanya menurunkan HTTP_MAX_BODY dan bodyLimit rute yang memutuskan; distinct:strict dan distinct:ignore_case dibaca dan membandingkan seperti Laravel; tiap tugas terjadwal berjalan di scope sendiri; job gagal dicari lewat uuid tanpa mencocokkan kolom id; timer queue delay berhenti saat server menganggur |
 | `1.27.7` | Perbaikan: validated() mempertahankan bentuk masukan, indeks list kanonik dan key kosong di validator; distinct membandingkan semua yang cocok dengan polanya; ability token gagal tertutup dan JWT diverifikasi sebelum dicabut; kegagalan membuka koneksi database sampai ke setiap request yang menunggu; log menyamarkan setiap map dan iterable, galat readiness tidak masuk body; jumlah variabel query dan form dibatasi |
 | `1.27.6` | Perbaikan: referensi sel xlsx dibatasi sampai XFD dan ditulis di kolomnya; notifikasi Midtrans dikonfirmasi lewat API status, jumlah dan mata uang dibandingkan, pengenal dibatasi; upgrade WebSocket yang ditolak dijawab lewat siklus respons biasa; method override form membaca badan hanya bila ada route yang cocok |
 | `1.27.5` | Perbaikan keamanan: pesan WebSocket dibatasi sebagai satu kesatuan dan bingkai kontrol dibatasi lajunya per koneksi; Encrypter memeriksa tipe kolom payload; RedisEventStream membaca Last-Event-ID dengan aman; mass assignment mencocokkan kolom guarded seperti Laravel |
@@ -70,8 +87,15 @@ dan di halaman [rilis GitHub](https://github.com/daravel-dev/daravel/releases).
 
 ## Versioning
 
-- API Dart mengikuti SemVer: rilis `1.x` menambah fitur dan memperbaiki bug
-  tanpa merusak kode yang ada; perubahan yang merusak menunggu `2.0`.
+- Daravel tetap di `1.x`; tidak ada rencana `2.0`. Rilis patch (`1.29.1`)
+  hanya memperbaiki bug dan tidak pernah merusak kode yang ada. Perubahan
+  yang merusak API Dart hanya dirilis di rilis minor (`1.30.0`), tidak
+  pernah di patch, dan disertai catatan `Breaking:` di bawah "Upgrading can
+  change what an application sees" pada entri changelog rilis itu,
+  `dart fix` (`fix_data.yaml`) bila perubahannya mekanis, serta deprecation
+  paling sedikit satu rilis minor lebih dulu bila API lama murah untuk
+  dipertahankan. Aplikasi yang baru mengambil rilis minor setelah membaca
+  catatannya dapat memakai `>=1.29.0 <1.30.0` alih-alih `^1.29.0`.
 - Format yang berhadapan dengan Laravel (JSON error dan paginasi, token
   Sanctum, hash bcrypt, payload `Crypt`, tabel bersama) dikunci suite
   konformansi. Format itu hanya berubah agar lebih sesuai dengan Laravel, dan

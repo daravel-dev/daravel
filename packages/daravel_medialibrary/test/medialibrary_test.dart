@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel_medialibrary/src/loaded_media.dart';
 import 'package:daravel_medialibrary/commands.dart';
 import 'package:daravel_medialibrary/daravel_medialibrary.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
@@ -219,6 +221,141 @@ void main() {
     });
   });
 
+  test('a conversion that cannot be made fails its job once, not three '
+      'times', () async {
+    final app = await migrated({'QUEUE_CONNECTION': 'database'});
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'R'});
+      final media = await post
+          .addMediaFromBytes(jpeg(600, 400), fileName: 'r.jpg')
+          .toMediaCollection();
+      expect(await DB.table('jobs').count(), 1);
+      // The stored original is no image any more when the queued
+      // conversion runs.
+      stored('${media.id}/r.jpg').writeAsStringSync('not an image');
+      var tries = 0;
+      await QueueWorker(Queue.manager)
+          .run(WorkerOptions(stopWhenEmpty: true, onReserved: (_) => tries++));
+      expect(tries, 1, reason: 'not released again');
+      expect(await DB.table('jobs').count(), 0);
+      expect(await DB.table('failed_jobs').count(), 1);
+    });
+  });
+
+  test('the image limits are read from MEDIA_MAX_IMAGE_PIXELS, '
+      'MEDIA_MAX_IMAGE_FRAMES and MEDIA_MAX_CONCURRENT_CONVERSIONS', () {
+    final defaults = MediaLibraryConfig.fromEnv(Env.fromMap(const {}));
+    expect(defaults.maxImagePixels, 40000000);
+    expect(defaults.maxImageFrames, 1000);
+    expect(defaults.maxConcurrentConversions, 2);
+    final set = MediaLibraryConfig.fromEnv(
+      Env.fromMap(const {
+        'MEDIA_MAX_IMAGE_PIXELS': '50000',
+        'MEDIA_MAX_IMAGE_FRAMES': '3',
+        'MEDIA_MAX_CONCURRENT_CONVERSIONS': '1',
+      }),
+    );
+    expect(set.maxImagePixels, 50000);
+    expect(set.maxImageFrames, 3);
+    expect(set.maxConcurrentConversions, 1);
+    expect(set.toMap(), {
+      ...defaults.toMap(),
+      'max_image_pixels': 50000,
+      'max_image_frames': 3,
+      'max_concurrent_conversions': 1,
+    });
+    for (final key in [
+      'MEDIA_MAX_IMAGE_PIXELS',
+      'MEDIA_MAX_IMAGE_FRAMES',
+      'MEDIA_MAX_CONCURRENT_CONVERSIONS',
+    ]) {
+      expect(
+        () => MediaLibraryConfig.fromEnv(Env.fromMap({key: '0'})),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            contains(key),
+          ),
+        ),
+        reason: key,
+      );
+    }
+  });
+
+  test('an image past MEDIA_MAX_IMAGE_PIXELS is stored without '
+      'conversions', () async {
+    final app = await migrated({'MEDIA_MAX_IMAGE_PIXELS': '4000000'});
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'L'});
+      // 3 000 x 2 000 is 6 million pixels. As with any conversion that
+      // fails, the add fails and the original stays stored.
+      await expectLater(
+        post
+            .addMediaFromBytes(jpeg(3000, 2000), fileName: 'big.jpg')
+            .toMediaCollection(),
+        throwsA(isA<ImageTooLargeException>()),
+      );
+      final refused = (await Media.query().first())!;
+      expect(stored('${refused.id}/big.jpg').existsSync(), isTrue);
+      expect(refused.generatedConversions, isEmpty);
+      expect(folder('${refused.id}/conversions').existsSync(), isFalse);
+    });
+  });
+
+  test('an animation past MEDIA_MAX_IMAGE_FRAMES is stored without '
+      'conversions', () async {
+    final app = await migrated({'MEDIA_MAX_IMAGE_FRAMES': '2'});
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'F'});
+      final animation = img.Image(width: 20, height: 20)
+        ..addFrame(img.Image(width: 20, height: 20))
+        ..addFrame(img.Image(width: 20, height: 20));
+      await expectLater(
+        post
+            .addMediaFromBytes(img.encodeGif(animation), fileName: 'a.gif')
+            .toMediaCollection(),
+        throwsA(
+          isA<ImageTooLargeException>().having(
+            (e) => e.message,
+            'message',
+            contains('MEDIA_MAX_IMAGE_FRAMES'),
+          ),
+        ),
+      );
+      final refused = (await Media.query().first())!;
+      expect(stored('${refused.id}/a.gif').existsSync(), isTrue);
+      expect(refused.generatedConversions, isEmpty);
+    });
+  });
+
+  test('conversions run MEDIA_MAX_CONCURRENT_CONVERSIONS at a time', () async {
+    final app = await migrated({'MEDIA_MAX_CONCURRENT_CONVERSIONS': '1'});
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'C'});
+      var most = 0;
+      final sampler = Timer.periodic(const Duration(milliseconds: 1), (_) {
+        if (activeImageConversions > most) {
+          most = activeImageConversions;
+        }
+      });
+      try {
+        final added = await Future.wait([
+          for (var i = 0; i < 4; i++)
+            post
+                .addMediaFromBytes(jpeg(2000, 2000), fileName: 'ok$i.jpg')
+                .toMediaCollection(),
+        ]);
+        for (final media in added) {
+          expect(media.generatedConversions, {'thumb': true, 'preview': true});
+        }
+      } finally {
+        sampler.cancel();
+      }
+      expect(most, 1);
+    });
+  });
+
   test('single file collections, accepted types, file names, size', () async {
     final app = await migrated({'MEDIA_MAX_FILE_SIZE': '200000'});
     await app.run(() async {
@@ -282,6 +419,147 @@ void main() {
       expect(await Media.query().count(), 2);
       await draft.forceDelete();
       expect(await Media.query().count(), 1);
+    });
+  });
+
+  test('a model or media whose key was changed and not saved deletes the '
+      'media and files of the row it deletes', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final first = await Post.definition.query().create({'title': 'A'});
+      final second = await Post.definition.query().create({'title': 'B'});
+      final a = await first
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'a.jpg')
+          .toMediaCollection();
+      final b = await second
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'b.jpg')
+          .toMediaCollection();
+
+      first.setAttr('id', second.key);
+      await first.delete();
+      expect(await Media.query().where('id', a.id).first(), isNull);
+      expect(folder('${a.id}').existsSync(), isFalse);
+      expect(await Media.query().where('id', b.id).first(), isNotNull);
+      expect(folder('${b.id}').existsSync(), isTrue);
+
+      final third = await Post.definition.query().create({'title': 'C'});
+      final c = await third
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'c.jpg')
+          .toMediaCollection();
+      final cId = c.id;
+      c.setAttr('id', b.id);
+      await c.delete();
+      expect(await Media.query().where('id', cId).first(), isNull);
+      expect(folder('$cId').existsSync(), isFalse);
+      expect(await Media.query().where('id', b.id).first(), isNotNull);
+      expect(folder('${b.id}').existsSync(), isTrue);
+    });
+  });
+
+  test('loaded media whose key was changed and not saved: what is kept and '
+      'what is forgotten go by the row each was read as', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'L'});
+      final one = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'one.jpg')
+          .toMediaCollection();
+      final two = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'two.jpg')
+          .toMediaCollection();
+      final loaded = await post.media().get();
+      post.setRelation('media', ModelCollection<Media>(loaded));
+      final changed = loaded.firstWhere((m) => m.id == one.id)
+        ..setAttr('id', two.id);
+
+      await post.clearMediaCollectionExcept('default', [changed]);
+      expect(await Media.query().where('id', one.id).first(), isNotNull);
+      expect(await Media.query().where('id', two.id).first(), isNull);
+      expect(await post.hasMedia(), isTrue);
+
+      await post.deleteAllMedia();
+      expect(await Media.query().where('model_id', post.key).count(), 0);
+      expect(await post.hasMedia(), isFalse);
+
+      // Cleared by collection, and a new media that takes the changed id.
+      final three = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'three.jpg')
+          .toMediaCollection();
+      final reread = await post.media().get();
+      post.setRelation('media', ModelCollection<Media>(reread));
+      reread.single.setAttr('id', (three.id) + 1);
+      final four = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'four.jpg')
+          .toMediaCollection();
+      // A loaded media saved as text: forgetting the deleted ones skips it.
+      final held = loadedMedia(post)!;
+      final odd = (await post.media().get()).first;
+      post.setRelation('media', ModelCollection<Media>([odd]));
+      odd.setAttr('id', '${odd.id}');
+      await odd.save();
+      forgetLoadedMedia(post, {four.id});
+      expect(loadedMedia(post), [odd]);
+      // Adding a media beside it keeps it too, and is not refused.
+      final five = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'five.jpg')
+          .toMediaCollection();
+      expect(loadedMedia(post), [odd, five]);
+      await five.delete();
+      post.setRelation('media', ModelCollection<Media>(held));
+      expect(four.id, three.id + 1);
+      expect((await post.getMedia()).length, 2);
+      await post.clearMediaCollection();
+      expect(await Media.query().where('model_id', post.key).count(), 0);
+      expect(await post.hasMedia(), isFalse);
+    });
+  });
+
+  test('an owner whose key was changed and not saved reads its media by '
+      'the key it holds, as relations do', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final a = await Post.definition.query().create({'title': 'A'});
+      final b = await Post.definition.query().create({'title': 'B'});
+      await a
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'a.jpg')
+          .toMediaCollection();
+      final fileB = await b
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'b.jpg')
+          .toMediaCollection();
+      a.setAttr('id', b.key);
+      expect([for (final m in await a.media().get()) m.id], [fileB.id]);
+      expect([for (final m in await a.getMedia()) m.id], [fileB.id]);
+    });
+  });
+
+  test('a media whose saved id is not a whole number is not deleted: its '
+      'files and every other media stay', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'N'});
+      final second = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'two.jpg')
+          .toMediaCollection();
+      folder('invoices').createSync(recursive: true);
+      for (final id in <Object>['invoices', second.id + 0.5, 1e20]) {
+        final ghost = await post
+            .addMediaFromBytes(jpeg(20, 20), fileName: 'ghost.jpg')
+            .toMediaCollection();
+        // Removed by another query: the save matches no row and the model
+        // takes the key all the same, as in Laravel.
+        await Media.query().where('id', ghost.id).delete();
+        ghost.setAttr('id', id);
+        await ghost.save();
+        await expectLater(ghost.delete(), throwsStateError, reason: '$id');
+      }
+      // Saved as text that names its own row: refused before the row goes.
+      final text = (await Media.query().where('id', second.id).first())!;
+      text.setAttr('id', '${second.id}');
+      await text.save();
+      await expectLater(text.delete(), throwsStateError);
+      expect(await Media.query().where('id', second.id).first(), isNotNull);
+      expect(folder('${second.id}').existsSync(), isTrue);
+      expect(folder('invoices').existsSync(), isTrue);
     });
   });
 

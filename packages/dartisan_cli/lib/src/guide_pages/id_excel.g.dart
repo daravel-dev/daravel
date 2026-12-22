@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/excel.md`.
-const String pageIdExcel = r'''<!-- source: excel.md sha256:1e901020af9c -->
-# Excel dan CSV
+const String pageIdExcel = r'''# Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari
 [Laravel Excel](https://docs.laravel-excel.com) 3.1 (`FromQuery`,
@@ -22,32 +21,39 @@ setup lain: `Excel` memakai database, storage, dan validasi aplikasi.
 
 ## Ekspor
 
-```dart
-import 'package:daravel_excel/daravel_excel.dart';
+Impor `package:daravel_excel/daravel_excel.dart`, lalu:
 
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-export -->
+```dart
 final class StudentsExport
     implements FromQuery, WithHeadings, WithMapping, WithColumnFormatting {
   StudentsExport(this.schoolId);
   final int schoolId;
 
   @override
-  Object query() => Student.query()
-      .where('school_id', schoolId)
-      .with_(['classroom'])
-      .orderBy('name');
+  Object query() =>
+      Student.where(Student.cols.schoolId.eq(schoolId))
+          .with_([Student.rels.classroom])
+          .orderBy(Student.cols.name);
 
   @override
-  List<Object?> headings() => ['NISN', 'Name', 'Class', 'Average', 'Registered'];
+  List<Object?> headings() => [
+    'NISN',
+    'Name',
+    'Class',
+    'Average',
+    'Registered',
+  ];
 
   @override
   List<Object?> map(Object? row) {
-    final student = row! as Student;
+    final student = row as Student;
     return [
       student.nisn,
       student.name.toUpperCase(),
       student.classroom?.name ?? '-',
       student.averageScore,
-      student.createdAt, // DateTime menjadi tanggal Excel
+      student.createdAt, // a DateTime becomes an Excel date
     ];
   }
 
@@ -55,18 +61,30 @@ final class StudentsExport
   Map<String, String> columnFormats() => {'D': NumberFormat.number00};
 }
 ```
+<!-- /include -->
 
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-download -->
 ```dart
-// Download yang di-stream (tipe file mengikuti ekstensi)
-router.get('/reports/students.xlsx', (Request request) =>
-    Excel.download(StudentsExport(1), 'students-2026.xlsx'));
+// routes/web.dart
+void reportRoutes(Router router) {
+  // A streamed download (the type follows the extension)
+  router.get(
+    '/reports/students.xlsx',
+    (_) => Excel.download(StudentsExport(1), 'students-2026.xlsx'),
+  );
+}
+```
+<!-- /include -->
 
-// File di disk, lokal atau S3 (daravel_s3), juga di-stream
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-store -->
+```dart
+// A file on a disk, local or S3 (daravel_s3), streamed too
 await Excel.store(StudentsExport(1), 'reports/students.xlsx', disk: 's3');
 
-// Bytes atau stream
+// Bytes or a stream
 final bytes = await Excel.raw(StudentsExport(1), ExcelType.csv);
 ```
+<!-- /include -->
 
 | Concern | |
 | :-- | :-- |
@@ -79,6 +97,8 @@ final bytes = await Excel.raw(StudentsExport(1), ExcelType.csv);
 | `WithMultipleSheets` | satu sheet per export di `sheets()` |
 | `WithColumnFormatting` | format angka per kolom, `'D'` atau `'B:D'` (`NumberFormat`) |
 | `WithColumnWidths` | lebar per kolom |
+| `WithStyles` | gaya sel per baris, kolom, sel, atau rentang ([di bawah](#gaya-dan-sel-gabungan)) |
+| `WithMergeCells` | rentang sel gabungan |
 | `WithCustomCsvSettings` | delimiter, enclosure, akhir baris, byte order mark |
 
 Tanpa `WithMapping`, model ditulis sebagai nilai JSON-nya, map sebagai
@@ -103,8 +123,68 @@ Berbeda dengan Laravel Excel, tidak ada `ShouldAutoSize`: nilai terlebar
 sebuah kolom baru diketahui setelah semua baris ditulis, padahal file
 di-stream. Gunakan `WithColumnWidths`.
 
+### Gaya dan sel gabungan
+
+`WithStyles` memberi gaya pada sel XLSX, seperti `WithStyles` di Laravel
+Excel: satu `CellStyle` per key memuat isi array gaya yang paling sering
+dipakai (tebal, miring, garis bawah, ukuran, nama, dan warna font, isian
+warna solid, border di keempat sisi, perataan, pembungkusan teks, format
+angka). `WithMergeCells` menggabungkan rentang sel, di tempat Laravel Excel
+memanggil `$sheet->mergeCells()`:
+
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-styles -->
+```dart
+final class ReportCardExport
+    implements FromCollection, WithStyles, WithMergeCells, WithColumnWidths {
+  @override
+  List<Object?> collection() => [
+    ['Report card, term 1'],
+    ['Subject', 'Score', 'Grade'],
+    ['Mathematics', 91, 'A'],
+    ['Physics', 78, 'B'],
+  ];
+
+  @override
+  Map<Object, CellStyle> styles() => {
+    1: const CellStyle(
+      bold: true,
+      fontSize: 14,
+      horizontal: HorizontalAlignment.center,
+    ),
+    2: const CellStyle(bold: true, fill: 'DDEBF7'),
+    'A2:C4': const CellStyle(border: BorderStyle.thin),
+    'B': const CellStyle(horizontal: HorizontalAlignment.right),
+  };
+
+  @override
+  List<String> mergeCells() => ['A1:C1'];
+
+  @override
+  Map<String, double> columnWidths() => {'A': 24, 'B:C': 10};
+}
+```
+<!-- /include -->
+
+Key berupa baris (`1`, `'1:3'`), kolom (`'B'`, `'B:D'`), sel (`'B2'`), atau
+rentang (`'A1:C3'`). Key diterapkan berurutan, dan properti key yang
+belakangan mengalahkan key sebelumnya bila keduanya mengaturnya: di atas,
+baris 2 tebal dan berisi warna, dan selnya juga mendapat border dari
+rentang. Key baris memberi gaya pada baris itu dari kolom A sampai sel
+terakhirnya, seperti Laravel Excel; key kolom juga memberi gaya pada sel
+yang kelak ditambahkan ke kolom itu; key sel atau rentang juga memberi gaya
+pada sel kosongnya. Format `WithColumnFormatting` sebuah kolom tetap
+berlaku kecuali gaya mengatur `numberFormat`-nya sendiri, dan tanggal tetap
+memakai format tanggal.
+
+File di-stream, jadi hanya baris yang ditulis ekspor yang diberi gaya:
+rentang di bawah baris terakhir tidak memberi gaya apa pun di sana. Rentang
+gabungan tidak boleh tumpang tindih. Key, warna, atau rentang yang tidak
+valid melempar error sebelum byte pertama ditulis. CSV mengabaikan gaya dan
+sel gabungan.
+
 ## Impor
 
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-import -->
 ```dart
 final class StudentsImport
     with WithHeadingRow, SkipsEmptyRows
@@ -122,22 +202,51 @@ final class StudentsImport
 
   @override
   Map<String, Object> rules() => {
-    'nisn': 'required|unique:students,nisn',
-    'full_name': 'required|string|max:150',
-    'average': 'nullable|numeric|between:0,100',
+    'nisn': Rules.required().unique('students', 'nisn'),
+    'full_name': Rules.required().string().max(150),
+    'average': Rules.nullable().numeric().between(0, 100),
   };
 
   @override
   int get batchSize => 500;
 }
 ```
+<!-- /include -->
 
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-import-route -->
 ```dart
-router.post('/students/import', (Request request) async {
-  await Excel.import(StudentsImport(1), (await request.file('spreadsheet'))!);
-  return {'message': 'Imported.'};
-});
+// routes/web.dart
+void importRoutes(Router router) {
+  router.post('/students/import', (request) async {
+    final data = await request.validate({
+      // mimes reads the content: xls for a .xls workbook, csv for most
+      // comma CSVs, txt for others (semicolons, tabs, two columns, under
+      // three lines). extensions reads the name.
+      'spreadsheet': Rules.required()
+          .file()
+          .mimes(['xlsx', 'xls', 'csv', 'txt'])
+          .extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt']),
+    });
+    await Excel.import(StudentsImport(1), data.file('spreadsheet'));
+    return {'message': 'Imported.'};
+  });
+}
 ```
+<!-- /include -->
+
+Route memvalidasi upload sebelum membacanya, seperti controller Laravel:
+tanpa file, atau dengan file yang isi atau namanya berjenis lain,
+jawabannya 422 pada `spreadsheet`. `mimes` membaca jenis file dari
+isinya, seperti `finfo` PHP: CSV yang dipisah koma biasanya `csv`; CSV
+yang dipisah titik koma atau tab, atau yang dua kolom atau kurang dari
+tiga baris, adalah teks biasa (`txt`). Aturan lengkapnya ada di [Upload
+file](validation.md#upload-file). Rule-nya mencantumkan `txt` di samping
+`csv`, karena `mimes:xlsx,csv` saja menolak CSV seperti itu.
+`extensions` membaca nama file dari client, sehingga teks bernama `.md`
+juga ditolak. `mimes` memberi workbook `.xls` tipe `xls` dari isinya,
+sehingga route ini menerimanya apa pun namanya (lihat [Format](#format)).
+Teks bernama `.xls` atau `.xlsx` lolos kedua rule lalu gagal saat
+dibaca, dengan `XlsFormatException` atau `ZipFormatException`.
 
 `WithHeadingRow` memberi key pada setiap baris dari sel baris pertama,
 di-slug dengan `_` (`Full Name` → `full_name`); heading kosong memakai
@@ -153,9 +262,9 @@ Laravel dan tidak ada data yang tersimpan:
 
 ```json
 {
-  "message": "The email field must be a valid email address. (and 1 more error)",
+  "message": "The full name field is required. (and 1 more error)",
   "errors": {
-    "3.email": ["The email field must be a valid email address."],
+    "3.full_name": ["The full name field is required."],
     "3.average": ["The average field must be between 0 and 100."]
   }
 }
@@ -182,9 +291,13 @@ dilewati dan baris lainnya tetap disimpan.
 | `WithSheetSelection` / `WithMultipleSheetImports` | pilih sheet berdasarkan indeks atau nama, atau satu import per sheet |
 
 Sel terbaca sebagai `int`, `double`, `bool`, atau `String`. Sel tanggal
-berupa nomor seri Excel, seperti yang dikembalikan Laravel Excel: ubah
-dengan `ExcelDate.toDateTime(row['date']! as num)`. Sel formula memberi
-nilai yang dihitung Excel saat file disimpan. Di CSV, `true` dan `false`
+berupa nomor seri Excel, seperti yang dikembalikan Laravel Excel:
+`ExcelDate.toDateTime` mengubah nomor itu menjadi `DateTime`. Workbook
+yang disimpan dengan sistem tanggal 1904 (opsi Excel untuk Mac) menyimpan
+nomor seri 1.462 hari lebih rendah: `XlsxReader.date1904` dan
+`XlsReader.date1904` menandainya, dan `ExcelDate.toDateTime(value,
+date1904: true)` membacanya. Sel formula
+memberi nilai yang dihitung Excel saat file disimpan. Di CSV, `true` dan `false`
 (huruf besar atau kecil) menjadi boolean dan teks berbentuk angka menjadi
 angka kecuali diawali nol (`0123` tetap teks), seperti cara PhpSpreadsheet
 membacanya, dan delimiter dideteksi di antara `,`, `;`, tab, dan `|`.
@@ -196,6 +309,88 @@ Sebuah worksheet memuat paling banyak 16 384 kolom (`A` sampai `XFD`,
 `maxColumns`), sesuai batas format dan Excel: sel di luar `XFD` membuat
 pembacaan gagal dengan `FormatException`, bukan mengisi baris sampai ke
 sana.
+
+### Format
+
+| File | Dibaca sebagai | Dipilih dari |
+| :-- | :-- | :-- |
+| `.xlsx` (Excel 2007 ke atas) | workbook, semua sheet | nama file, atau `type: ExcelType.xlsx` |
+| `.xls`, `.xlt` (Excel 97-2003, BIFF8) | workbook, semua worksheet | isi file, apa pun kata nama file atau `type:` |
+| `.csv`, `.txt` | CSV | nama file, atau `type: ExcelType.csv` |
+| `.tsv` | nilai yang dipisah tab | nama file, atau `type: ExcelType.tsv` |
+| workbook Excel 5.0/95 (BIFF5) | tidak dibaca | |
+| workbook dengan password untuk membuka | tidak dibaca | |
+| file OLE2 lain (`.doc`, `.ppt`) | tidak dibaca | |
+
+Jenis file mengikuti namanya (nama dari client untuk upload, path di
+disk) kecuali `type:` menentukan lain; bytes memerlukan `type:`, dan
+nama lain melempar `ArgumentError`. Sebelum melihat nama,
+`Excel.import` dan `Excel.toArray` membaca byte pertama. File compound
+OLE2, yaitu yang disimpan Excel 97-2003 sebagai `.xls` dan yang
+disimpan Excel ketika workbook dienkripsi dengan password, dibaca
+sebagai `.xls` bila direktorinya punya stream `Workbook`, apa pun kata
+nama file atau `type:`. File OLE2 lain melempar
+`UnsupportedSpreadsheetFormatException` sebelum ada baris yang dibaca
+atau transaksi yang dibuka. `format`-nya `.xls (Excel 5.0/95, BIFF5)`
+untuk stream `Book`, `a password-protected workbook` untuk stream
+`EncryptionInfo` dan `EncryptedPackage`, dan `an OLE2 compound file
+that is not an Excel workbook` selain itu. `.xls` yang dienkripsi
+dengan password (record `FILEPASS`) melempar yang password saat
+dibaca. File bernama `.xls` yang bukan file OLE2, atau yang rusak,
+melempar `XlsFormatException`. `XlsxReader.open` melempar
+`ZipFormatException` untuk `.xls`, yang dibaca oleh `XlsReader`.
+
+`.xls` memberi nilai yang sama dengan `.xlsx`: bilangan bulat sebagai
+`int`, bilangan lain sebagai `double`, tanggal sebagai nomor serinya
+(lihat `ExcelDate`), boolean, teks, hasil formula yang tersimpan, dan
+sel error sebagai teksnya (`#DIV/0!`). Worksheet tersembunyi ikut
+dibaca; chart sheet, macro sheet, format, dan style tidak. Daravel
+tidak menulis `.xls`: `Excel.download`, `Excel.store`, `Excel.raw`, dan
+`Excel.stream` dengan `ExcelType.xls` melempar `UnsupportedError`.
+
+Berbeda dengan `.xlsx`, `.xls` dibaca ke memori: stream `Workbook`-nya
+utuh (paling banyak 256 MiB, `XlsReader.maxStreamBytes`), dan sel setiap
+sheet sebelum baris pertamanya. Sheet BIFF8 berisi paling banyak 65.536
+baris dengan 256 kolom, dan sel setelah kolom 256 menjadi
+`XlsFormatException`. Begitu juga workbook yang mencantumkan lebih dari
+1.024 sheet (`XlsReader.maxSheets`), atau yang sheet-sheetnya berisi
+lebih dari 4.194.304 sel seluruhnya (`XlsReader.maxCells`, 32 MiB):
+setiap baris dihitung sekali, ditambah selnya sampai sel terakhirnya,
+termasuk sel kosong sebelumnya. Begitu juga tabel shared string yang
+mencantumkan lebih banyak string dari itu (`XlsReader.maxSharedStrings`).
+
+Laravel Excel membaca `.xls` dengan reader `Xls` dari PhpSpreadsheet,
+termasuk file Excel 5.0/95; Daravel membacanya mulai Excel 97.
+`message` dari exception ini menyebut format yang ditemukan, format
+yang dibaca Daravel, dan apa yang harus dilakukan, untuk pengguna atau
+log (pesannya dalam bahasa Inggris):
+
+```text
+Cannot read "posts.xls": it is .xls (Excel 5.0/95, BIFF5), which Daravel does not read. Daravel reads .xlsx (Excel 2007 and later), .xls (Excel 97-2003), .csv and .tsv (.txt is read as CSV). Open it in Excel and save it as .xlsx (Excel Workbook).
+```
+
+Workbook yang dilindungi password menyebut `it is a password-protected
+workbook` dan meminta password dihapus sebelum disimpan sebagai
+`.xlsx`. `e.format` dan `e.fileName` memuat bagian-bagiannya.
+
+Untuk menjawab 422, validasi seperti route di atas:
+
+- `mimes(['xlsx', 'xls', 'csv', 'txt'])` membaca isi file. File OLE2
+  yang punya stream `Workbook` atau `Book` bertipe `xls` apa pun namanya,
+  termasuk yang diganti namanya menjadi `.xlsx` (lihat [Upload
+  file](validation.md#upload-file)), sehingga `mimes:xlsx,xls` yang
+  di-port dari Laravel menerima workbook `.xls`, seperti di Laravel.
+  `.xlsx` yang dilindungi password, `.doc`, dan `.ppt` ditolak; workbook
+  Excel 5.0/95, atau `.xls` yang berpassword, bertipe `xls` dan sampai ke
+  exception di atas.
+- `extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt'])` membaca nama file
+  dari client, dan menolak teks yang lolos `mimes` sebagai `txt` bila
+  namanya menyebut jenis lain, misalnya `.md`. Teks bernama `.xls` lolos
+  kedua rule lalu melempar `XlsFormatException` saat dibaca.
+
+Aplikasi yang lebih suka pesan exception dapat menangkapnya, lalu
+melempar
+`ValidationException.withMessages({'spreadsheet': [e.message]})`.
 
 ## Command
 
@@ -217,13 +412,14 @@ Export adalah class di aplikasi Anda, jadi ekspor lewat queue adalah job
 Anda sendiri yang memanggil `Excel.store` (didaftarkan di
 `bootstrap/jobs.dart` seperti job lainnya):
 
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-job -->
 ```dart
 final class ExportStudents extends Job {
   const ExportStudents(this.schoolId);
   final int schoolId;
 
   factory ExportStudents.fromJson(Map<String, Object?> json) =>
-      ExportStudents(json['school_id']! as int);
+      ExportStudents(json['school_id'] as int);
 
   @override
   String get jobName => 'export-students';
@@ -232,13 +428,17 @@ final class ExportStudents extends Job {
   Map<String, Object?> toJson() => {'school_id': schoolId};
 
   @override
-  Duration get timeout => const Duration(minutes: 30);
+  Duration get timeout => 30.minutes;
 
   @override
-  Future<void> handle(JobContext ctx) =>
-      Excel.store(StudentsExport(schoolId), 'reports/$schoolId.xlsx', disk: 's3');
+  Future<void> handle(JobContext ctx) => Excel.store(
+    StudentsExport(schoolId),
+    'reports/$schoolId.xlsx',
+    disk: 's3',
+  );
 }
 ```
+<!-- /include -->
 
 ## Memori
 
@@ -255,7 +455,8 @@ AOT, Windows 11, Dart 3.13.4):
 Angka memori adalah puncak seluruh proses, termasuk runtime; nilainya
 tidak bertambah seiring jumlah baris. Pembacaan juga men-stream sheet
 dengan cara yang sama; shared strings sebuah XLSX (teks yang disimpan Excel
-sekali per workbook) disimpan di memori selama workbook dibaca.
+sekali per workbook) disimpan di memori selama workbook dibaca. `.xls`
+tidak di-stream: lihat [Format](#format).
 
 ## File Laravel Excel
 

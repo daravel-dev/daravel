@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart' show Encrypter, daravelVersion;
@@ -83,6 +84,76 @@ final class PathSource extends FrameworkSource {
     return '''
   $package:
     path: $path''';
+  }
+}
+
+/// The root of the Daravel repository that this `dartisan` runs from, or
+/// `null` when it runs from a release.
+///
+/// A release is the `dartisan_cli` package that `dart pub global activate
+/// dartisan_cli` or a project's `dart pub get` took from pub.dev. A
+/// repository is a source checkout run with `dart run
+/// packages/dartisan_cli/bin/...`, `dart pub global activate --source
+/// path`, or an executable compiled inside a clone, and also the commit
+/// that a git dependency on the repository put in the pub cache
+/// (`<cache>/git/<name>-<commit>`), which is not a source checkout: see
+/// [daravelCheckoutOf]. `dartisan new` stops and names the options when
+/// it runs from either (#483).
+String? dartisanCheckout() {
+  Uri? library;
+  try {
+    library = Isolate.resolvePackageUriSync(Uri.parse('package:dartisan_cli/'));
+  } on UnsupportedError {
+    library = null;
+  }
+  return daravelCheckoutOf(
+    packageRoot: library != null && library.isScheme('file')
+        ? p.dirname(library.toFilePath())
+        : null,
+    executable: Platform.resolvedExecutable,
+  );
+}
+
+/// The root of the Daravel repository that holds [packageRoot], the
+/// directory of the running `dartisan_cli` package, or `null`.
+///
+/// [packageRoot] is a repository's when it is `<root>/packages/dartisan_cli`
+/// and `<root>/packages/daravel/pubspec.yaml` exists; a package from the
+/// pub cache's `hosted/` directory (`dartisan_cli-<version>`) never is. A
+/// git dependency's commit in the pub cache (`<cache>/git/<name>-<sha>`)
+/// is one too: `dartisan new` tells it from a source checkout by that
+/// name. A compiled executable has no package directory: then
+/// [executable] decides, the nearest directory above it that has both
+/// packages, so a copy of the executable outside a clone counts as a
+/// release.
+String? daravelCheckoutOf({String? packageRoot, String? executable}) {
+  bool isCheckout(String root) =>
+      File(p.join(root, 'packages', 'daravel', 'pubspec.yaml')).existsSync() &&
+      File(p.join(root, 'packages', 'dartisan_cli', 'pubspec.yaml'))
+          .existsSync();
+  if (packageRoot != null) {
+    final package = p.normalize(p.absolute(packageRoot));
+    final packages = p.dirname(package);
+    if (p.basename(package) != 'dartisan_cli' ||
+        p.basename(packages) != 'packages') {
+      return null;
+    }
+    final root = p.dirname(packages);
+    return isCheckout(root) ? root : null;
+  }
+  if (executable == null) {
+    return null;
+  }
+  var directory = p.dirname(p.normalize(p.absolute(executable)));
+  while (true) {
+    if (isCheckout(directory)) {
+      return directory;
+    }
+    final parent = p.dirname(directory);
+    if (parent == directory) {
+      return null;
+    }
+    directory = parent;
   }
 }
 
@@ -197,10 +268,29 @@ Map<String, String> newProjectFiles({
   };
 }
 
-/// `new <name> [--template=api|minimal] [--path=<repo>] [--git] [--no-pub]`
+/// The commit of [root] when it is a git dependency's directory in the pub
+/// cache, `<cache>/git/<name>-<40 hex digits>`, or `null`.
+String? _pubCacheGitCommit(String root) {
+  if (p.basename(p.dirname(root)) != 'git') {
+    return null;
+  }
+  return RegExp(r'-([0-9a-f]{40})$').firstMatch(p.basename(root))?[1];
+}
+
+/// `new <name> [--template=api|minimal] [--path=<repo>] [--path-deps]`
+/// `[--git] [--no-pub]`
+///
+/// From a source checkout of the framework ([dartisanCheckout]) it needs
+/// a source: `--path-deps` (that checkout), `--path`, or an explicit
+/// `--source`, since the templates of a checkout can use APIs that the
+/// packages on pub.dev do not have yet (#483). From a git dependency's
+/// commit in the pub cache it names `--source=git --ref=<commit>`
+/// instead, and refuses `--path-deps`.
 final class NewCommand extends Command<int> {
-  /// The `dartisan new` command.
-  NewCommand() {
+  /// The `dartisan new` command. [checkout] replaces [dartisanCheckout];
+  /// it is for tests.
+  NewCommand({String? Function()? checkout})
+    : _checkout = checkout ?? dartisanCheckout {
     argParser
       ..addOption(
         'template',
@@ -219,6 +309,13 @@ final class NewCommand extends Command<int> {
       ..addOption(
         'path',
         help: 'Use a local Daravel checkout (overrides --source).',
+      )
+      ..addFlag(
+        'path-deps',
+        negatable: false,
+        help:
+            'Use the Daravel checkout this dartisan runs from (path: '
+            'dependencies).',
       )
       ..addOption(
         'ref',
@@ -239,6 +336,8 @@ final class NewCommand extends Command<int> {
       );
   }
 
+  final String? Function() _checkout;
+
   @override
   String get name => 'new';
 
@@ -256,6 +355,65 @@ final class NewCommand extends Command<int> {
     if (!RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(package)) {
       usageException('"$package" is not a valid Dart package name.');
     }
+    final path = r['path'] as String?;
+    final FrameworkSource source;
+    if (r['path-deps'] as bool) {
+      if (path != null || r.wasParsed('source')) {
+        usageException(
+          '--path-deps cannot be combined with --path or --source.',
+        );
+      }
+      final checkout = _checkout();
+      if (checkout == null) {
+        stderr.writeln(
+          'This dartisan does not run from a Daravel checkout, so '
+          '--path-deps has no packages to point at. Use '
+          '--path=<checkout> to name one.',
+        );
+        return 1;
+      }
+      if (_pubCacheGitCommit(checkout) case final commit?) {
+        stderr.writeln('''
+This dartisan comes from a git dependency on Daravel (commit $commit),
+which the pub cache holds; it is not a source checkout. --path-deps would
+point into the pub cache, which `dart pub cache clean` deletes. Use
+  --source=git --ref=$commit
+for the same commit, or --path=<checkout> for a clone of your own.''');
+        return 1;
+      }
+      source = PathSource(checkout);
+    } else if (path != null) {
+      source = PathSource(path);
+    } else if (r['source'] == 'git') {
+      source = GitSource(ref: r['ref'] as String);
+    } else {
+      final checkout = r.wasParsed('source') ? null : _checkout();
+      if (checkout != null) {
+        if (_pubCacheGitCommit(checkout) case final commit?) {
+          stderr.writeln('''
+This dartisan comes from a git dependency on Daravel (commit $commit),
+not from a release. Its templates can use APIs that the packages on
+pub.dev (^$daravelVersion) do not have yet, so a project that takes them
+from pub.dev might not compile. Add one of:
+  --source=git --ref=$commit
+                  depend on the same commit through git
+  --source=pub    depend on the packages on pub.dev anyway''');
+          return 1;
+        }
+        stderr.writeln('''
+This dartisan runs from a source checkout of Daravel, not from a release:
+  $checkout
+Its templates can use APIs that the packages on pub.dev (^$daravelVersion)
+do not have yet, so a project that takes them from pub.dev might not
+compile. Add one of:
+  --path-deps     depend on this checkout's packages (path: dependencies)
+  --source=pub    depend on the packages on pub.dev anyway
+or create the project with the published CLI
+(dart pub global activate dartisan_cli).''');
+        return 1;
+      }
+      source = const PubHostedSource();
+    }
     final dir = Directory(directory);
     if (dir.existsSync() &&
         dir.listSync().isNotEmpty &&
@@ -263,16 +421,11 @@ final class NewCommand extends Command<int> {
       stderr.writeln('Directory ${r.rest.first} is not empty (use --force).');
       return 1;
     }
-    final path = r['path'] as String?;
     final files = newProjectFiles(
       package: package,
       appName: Naming.pascal(package),
       template: r['template'] as String,
-      source: path != null
-          ? PathSource(path)
-          : r['source'] == 'git'
-          ? GitSource(ref: r['ref'] as String)
-          : const PubHostedSource(),
+      source: source,
     );
     for (final entry in files.entries) {
       final file = File(p.join(directory, entry.key));
@@ -321,7 +474,7 @@ version: 0.1.0
 publish_to: none
 
 environment:
-  sdk: ^3.13.0
+  sdk: ^3.14.0
 
 dependencies:
 {{ dependencies }}
@@ -341,11 +494,18 @@ analyzer:
     strict-inference: true
     strict-raw-types: true
 
+linter:
+  rules:
+    - prefer_final_locals
+    - unawaited_futures
+
 # Opt-in Daravel lints, read by `dartisan lint` and `expectLintClean()`:
-# rules as a `Rules` chain, and computed column names as `SqlIdentifier`s.
+# rules as a `Rules` chain, model columns as their typed tokens
+# (`User.cols.email`), and computed column names as `SqlIdentifier`s.
 daravel_lints:
   diagnostics:
     string_validation_rule: true
+    string_column_name: true
     prefer_sql_identifier: true
 ''';
 
@@ -370,15 +530,30 @@ APP_DEBUG=true
 APP_URL=http://127.0.0.1:8000
 APP_HOST=127.0.0.1
 APP_PORT=8000
-APP_ISOLATES=1
-# Server processes on consecutive ports behind a reverse proxy (ADR-027)
+# HTTP isolates. Unset is auto: one per usable processor, held to 1 with
+# SQLite or a store kept in each isolate (CACHE_STORE=memory); a number
+# fixes it (APP_ISOLATES=1 for one)
+# APP_ISOLATES=auto
+# Server processes on consecutive ports behind a reverse proxy
 # APP_PROCESSES=1
-# Load shedding: 503 + Retry-After while a worker's event loop is this late
-HTTP_MAX_QUEUE_DELAY=200ms
+# Several replicas behind a load balancer: true refuses to start while
+# CACHE_STORE, CACHE_LIMITER or QUEUE_UNIQUE_LOCK_STORE is not shared;
+# unset, production warns; false checks nothing
+# APP_CLUSTERED=
+# Load shedding: 503 + Retry-After while a worker's event loop is late, or
+# its queries keep waiting for a pooled database connection, by more than
+# this (500ms in production when unset; 0 or off for none)
+# HTTP_MAX_QUEUE_DELAY=500ms
 # HTTP_MAX_IN_FLIGHT=0
+# Handlers one worker runs at once; the requests beyond it wait their turn.
+# auto, the default: each worker sets a limit while its handlers queue for
+# the connections of a busy database, and none otherwise. A number fixes it;
+# 0 or off for no limit
+# HTTP_MAX_CONCURRENCY=auto
 # Request body limit in bytes (50 MiB; 0 for none), and the lower limits of
 # JSON and form bodies (1 MiB each; 0 for none of their own).
-# BodyLimitsMiddleware or a route's bodyLimit replaces them.
+# BodyLimitsMiddleware replaces the JSON and form limits with its own, never
+# above HTTP_MAX_BODY; a route's bodyLimit replaces them all and may be larger.
 # HTTP_MAX_BODY=52428800
 # HTTP_MAX_JSON_BODY=1048576
 # HTTP_MAX_FORM_BODY=1048576
@@ -403,19 +578,27 @@ DB_DATABASE=database/database.sqlite
 # (0 for none).
 # DB_CONNECT_TIMEOUT=10
 # DB_QUERY_TIMEOUT=30
+# MySQL and MariaDB: prepared statements each pooled connection keeps (32).
+# More saves preparing a hot path's statements again, but the server holds
+# them all, and every connection of every process and instance shares its
+# max_prepared_stmt_count (16382 by default): past it the server refuses new
+# prepares. Keep connections x this well below it (128 fits 127 connections).
+# DB_STATEMENT_CACHE_SIZE=128
 
 LOG_CHANNEL=stack
 LOG_STACK=console
 LOG_LEVEL=debug
 
-CACHE_STORE=memory
+# process: values shared by the isolates of this server;
+# memory keeps them in each isolate; database or redis for several servers
+CACHE_STORE=process
 QUEUE_CONNECTION=sync
 FILESYSTEM_DISK=local
 HASH_DRIVER=bcrypt
 AUTH_GUARD=token
 METRICS_ENABLED=false
 
-# Defaults match Laravel (ADR-024): AES-256-CBC and bcrypt, so a Laravel app
+# Defaults match Laravel: AES-256-CBC and bcrypt, so a Laravel app
 # sharing APP_KEY and the database interoperates without changes.
 # APP_CIPHER=AES-256-GCM
 # HASH_DRIVER=argon2id
@@ -511,7 +694,9 @@ Application createApp({String? basePath, Map<String, String>? env}) =>
         })
         .withRateLimits((limiter) {
           limiter.define('login', (request) async {
-            final email = (await request.all())['email'];
+            // Lowercased, as in Breeze's LoginRequest; an array or an
+            // object sent as the email reads as ''.
+            final email = (await request.string('email')).toLowerCase();
             return Limit.perMinute(5).by('$email|${request.ip}');
           });
           limiter.define(
@@ -563,10 +748,12 @@ Application createApp({String? basePath, Map<String, String>? env}) =>
 ''';
 
 const String _migrationsRegistry = r'''
-// Migration registry (explicit, AOT-friendly). See BLUEPRINT_V2 ADR-002.
+// Migration registry (explicit, AOT-friendly).
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 import '../database/migrations/m_0001_01_01_000000_create_users_table.dart';
+
 // </dartisan:imports>
 
 /// Maintained by `dartisan make:*`; entries may also be added by hand.
@@ -583,8 +770,9 @@ final List<Migration> migrations = <Migration>[
 ''';
 
 const String _emptyMigrations = r'''
-// Migration registry (explicit, AOT-friendly). See BLUEPRINT_V2 ADR-002.
+// Migration registry (explicit, AOT-friendly).
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -598,8 +786,10 @@ final List<Migration> migrations = <Migration>[
 const String _seedersRegistry = r'''
 // Seeder registry (explicit, AOT-friendly). The first entry is the root seeder.
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 import '../database/seeders/database_seeder.dart';
+
 // </dartisan:imports>
 
 /// Maintained by `dartisan make:*`; entries may also be added by hand.
@@ -613,6 +803,7 @@ final List<Seeder> seeders = <Seeder>[
 const String _emptySeeders = r'''
 // Seeder registry (explicit, AOT-friendly). The first entry is the root seeder.
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -627,8 +818,10 @@ const String _modelsRegistry = r'''
 // Model registry (explicit, AOT-friendly): read by `dartisan model:show`
 // and `dartisan mcp:serve`.
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 import 'package:{{ package }}/app/models/user.dart';
+
 // </dartisan:imports>
 
 /// Maintained by `dartisan make:model`; entries may also be added by hand.
@@ -681,6 +874,7 @@ const String _emptyModels = r'''
 // Model registry (explicit, AOT-friendly): read by `dartisan model:show`
 // and `dartisan mcp:serve`.
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -694,6 +888,7 @@ final List<ModelDefinition<Model>> models = <ModelDefinition<Model>>[
 const String _jobsRegistry = r'''
 // Job registry (explicit, AOT-friendly): name → factory from JSON.
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -707,9 +902,11 @@ final List<JobDefinition> jobs = <JobDefinition>[
 const String _policiesRegistry = r'''
 // Policy registry: model type → policy (Gate::policy).
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 import 'package:{{ package }}/app/models/user.dart';
 import 'package:{{ package }}/app/policies/user_policy.dart';
+
 // </dartisan:imports>
 
 /// Maintained by `dartisan make:*`; entries may also be added by hand.
@@ -723,6 +920,7 @@ void registerPolicies(AuthorizationGate gate) {
 const String _policiesRegistryEmpty = r'''
 // Policy registry: model type → policy (Gate::policy).
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -736,6 +934,7 @@ void registerPolicies(AuthorizationGate gate) {
 const String _listenersRegistry = r'''
 // Listener registry: event → listeners (EventServiceProvider::$listen).
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -749,6 +948,7 @@ void registerListeners(EventDispatcher events) {
 const String _commandsRegistry = r'''
 // Console command registry (custom dartisan commands).
 import 'package:dartisan_cli/dartisan_cli.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -855,7 +1055,7 @@ final class PingController {
   /// `GET /api/ping`
   Object? ping(Request request) => <String, Object?>{
     'message': 'pong',
-    'time': DateTime.now().toUtc().toIso8601String(),
+    'time': now().toUtc().toIso8601String(),
   };
 }
 ''';
@@ -916,6 +1116,7 @@ final class User extends Model with AuthenticatableModel {
   set password(String value) => setAttr('password', value);
   DateTime? get createdAt => getAttr('created_at');
   DateTime? get updatedAt => getAttr('updated_at');
+
   /// Creates and saves a `User` (`create` with a map, checked by
   /// the compiler): a `required` column has no default.
   static Future<User> createWith({
@@ -927,6 +1128,7 @@ final class User extends Model with AuthenticatableModel {
     'email': email,
     'password': password,
   });
+
   /// [createWith] without saving (`make`).
   static User makeWith({
     required String name,
@@ -937,12 +1139,9 @@ final class User extends Model with AuthenticatableModel {
     'email': email,
     'password': password,
   });
+
   /// Fills the given columns (`fill`).
-  User fillWith({
-    String? name,
-    String? email,
-    String? password,
-  }) {
+  User fillWith({String? name, String? email, String? password}) {
     fill(<String, Object?>{
       'name': ?name,
       'email': ?email,
@@ -950,16 +1149,14 @@ final class User extends Model with AuthenticatableModel {
     });
     return this;
   }
+
   /// Updates the given columns and saves (`update`).
-  Future<bool> updateWith({
-    String? name,
-    String? email,
-    String? password,
-  }) => update(<String, Object?>{
-    'name': ?name,
-    'email': ?email,
-    'password': ?password,
-  });
+  Future<bool> updateWith({String? name, String? email, String? password}) =>
+      update(<String, Object?>{
+        'name': ?name,
+        'email': ?email,
+        'password': ?password,
+      });
   // </dartisan:accessors>
 }
 ''';
@@ -1028,7 +1225,7 @@ final class AuthController {
   }
 
   Future<Object?> me(Request request) async =>
-      UserResource((await request.user<User>())!);
+      UserResource(await request.user<User>() ?? abort(401));
 
   Future<Object?> logout(Request request) async {
     await Auth.tokenGuard().revokeCurrent();
@@ -1058,7 +1255,7 @@ final class RegisterRequest extends FormRequest<RegisterInput> {
       Rules.required().email().max(255),
       Rules.of(User.definition).unique(User.cols.email),
     ],
-    password: [Rules.required(), Rules.password(min: 8), Rules.confirmed()],
+    password: Rules.required().password(min: 8).confirmed(),
   };
 }
 
@@ -1169,13 +1366,9 @@ import 'package:{{ package }}/app/models/user.dart';
 
 /// Users with a shared, pre-computed password hash (hashing is slow).
 ModelFactory<User> userFactory({required String passwordHash, Faker? faker}) =>
-    ModelFactory<User>(
+    ModelFactory(
       User.definition,
-      (Faker f) => <String, Object?>{
-        'name': f.name(),
-        'email': f.email(),
-        'password': passwordHash,
-      },
+      (f) => {'name': f.name(), 'email': f.email(), 'password': passwordHash},
       faker: faker,
     );
 ''';
@@ -1191,10 +1384,8 @@ final class DatabaseSeeder extends Seeder {
   @override
   Future<void> run() async {
     final password = await Hash.make('password');
-    await userFactory(passwordHash: password).create({
-      'name': 'Test User',
-      'email': 'test@example.com',
-    });
+    await userFactory(passwordHash: password)
+        .create({'name': 'Test User', 'email': 'test@example.com'});
   }
 }
 ''';
@@ -1221,14 +1412,14 @@ void main() {
   test('register, me and logout', () async {
     final registered = (await client.post(
       '/api/auth/register',
-      json: <String, Object?>{
+      json: {
         'name': 'Ana',
         'email': 'ana@example.com',
         'password': 'secret-123',
         'password_confirmation': 'secret-123',
       },
     )).assertCreated().assertJsonPath('user.email', 'ana@example.com');
-    final token = (registered.json as Map<String, Object?>)['token'] as String;
+    final token = registered.jsonMap['token'] as String;
 
     (await client.get('/api/auth/me')).assertUnauthorized();
     (await client.withToken(token).get('/api/auth/me'))
@@ -1248,7 +1439,10 @@ import 'package:test/test.dart';
 void main() {
   test('passes every Daravel lint rule', expectLintClean);
   test('keeps no mutable static state in lib/app', expectNoMutableStatics);
-  test('registers every migration, seeder, job and command', expectRegistryComplete);
+  test(
+    'registers every migration, seeder, job and command',
+    expectRegistryComplete,
+  );
 }
 ''';
 
@@ -1337,7 +1531,10 @@ void main() {
       },
     );
     res.assertCreated();
-    expect(res.jsonMap['token'], matches(LaravelContract.sanctumPlainTextToken));
+    expect(
+      res.jsonMap['token'],
+      matches(LaravelContract.sanctumPlainTextToken),
+    );
   });
 }
 ''';
@@ -1350,8 +1547,15 @@ services:
     build: .
     ports:
       - "8080:8080"
+    # Stopped, the server answers the requests in flight for up to
+    # SHUTDOWN_TIMEOUT; Compose kills it after stop_grace_period (10 s
+    # unless set). Keep the grace period above the timeout, two seconds
+    # more with APP_ISOLATES above 1; embedded workers stop within the
+    # same timeout.
+    stop_grace_period: 35s
     environment:
       APP_KEY: "${APP_KEY:?set APP_KEY (dartisan key:generate)}"
+      SHUTDOWN_TIMEOUT: 30s
       DB_CONNECTION: pgsql
       DB_HOST: db
       DB_PORT: "5432"
@@ -1393,6 +1597,34 @@ jobs:
         with:
           sdk: stable
       - run: dart pub get
+      # package:sqlite3's build hook downloads the SQLite library from
+      # GitHub on the first Dart run of a fresh checkout, and a failed
+      # download fails that step. The library is kept between runs (the
+      # hook checks its hash before using it), and the hook runs here once,
+      # with one retry, before the steps that need it.
+      - name: Restore the SQLite library
+        id: sqlite3
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
+          key: sqlite3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
+      - name: Run the sqlite3 build hook (one retry)
+        run: |
+          probe=.dart_tool/sqlite3_hook_probe.dart
+          trap 'rm -f "$probe"' EXIT
+          echo 'void main() {}' > "$probe"
+          if dart run "$probe"; then
+            exit 0
+          fi
+          echo "::warning::The sqlite3 build hook failed (its download); retrying once."
+          sleep 10
+          dart run "$probe"
+      - name: Keep the SQLite library
+        if: steps.sqlite3.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
+          key: sqlite3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
       - run: dart format --output=none --set-exit-if-changed .
       - run: dart analyze --fatal-infos
       - run: dart test
@@ -1412,8 +1644,14 @@ import 'package:daravel/daravel.dart'
 
 /// Renders the welcome landing page served at `/`.
 ///
-/// Views are plain Dart until the Blade-compatible compiler lands (ADR-018).
+/// Views are plain Dart until the Blade-compatible compiler lands.
 /// Every dynamic value passes through [escape] so the page is XSS-safe.
+///
+/// The "Aurora" look: a dark canvas with three slowly drifting, blurred
+/// blobs behind glass cards. The page is self-contained (inline CSS, no
+/// script, no web fonts): the font names fall back to the system's. The
+/// blobs move only under `prefers-reduced-motion: no-preference`, and on
+/// screens of 640px and less they neither blur nor move.
 String welcomePage({
   required String appName,
   required String environment,
@@ -1428,98 +1666,272 @@ String welcomePage({
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>$name</title>
 <link rel="icon" type="image/png" href="$daravelFaviconDataUri">
 <style>
   :root {
-    --bg: #0b0d12; --panel: #12151c; --panel-2: #171b24; --line: #232936;
-    --text: #e6e8ee; --muted: #9aa3b5; --accent: #ff2d20; --accent-2: #ff6a5c;
-    --ok: #22c55e; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  }
-  @media (prefers-color-scheme: light) {
-    :root { --bg: #f7f7f8; --panel: #ffffff; --panel-2: #f1f2f5; --line: #e4e6ea;
-            --text: #16181d; --muted: #5f6675; }
+    --obsidian: #040207; --ink: #0b0712; --ink-2: #120b1c; --mist: #f9f6fa;
+    --indigo: #4632c9; --violet: #9965e8; --lavender: #af98e4; --plum: #41234e;
+    --terracotta: #c96b4b; --terracotta-light: #e28a69;
+    --fg: #f3eef8; --fg-muted: #a79cb6; --on-mist: #1b1325; --on-mist-muted: #4a3f58;
+    --success: #7fd69a; --line: rgb(255 255 255 / .1);
+    --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --display: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text);
-         font: 16px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  .glow { position: fixed; inset: -40% -20% auto; height: 70vh; pointer-events: none;
-          background: radial-gradient(60% 60% at 50% 40%, rgba(255,45,32,.18), transparent 70%); }
-  main { position: relative; max-width: 1040px; margin: 0 auto; padding: 72px 24px 48px; }
-  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-  .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 20px; letter-spacing: .2px; }
-  .mark { width: 40px; height: 40px; display: grid; place-items: center; }
-  .mark img { width: 40px; height: 40px; border-radius: 9px; box-shadow: 0 6px 18px rgba(1,117,194,.25); }
-  .env { font-family: var(--mono); font-size: 12px; color: var(--muted); border: 1px solid var(--line);
-         border-radius: 999px; padding: 6px 12px; display: inline-flex; gap: 8px; align-items: center; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(34,197,94,.15); }
-  h1 { font-size: clamp(36px, 6vw, 60px); line-height: 1.05; margin: 64px 0 16px; letter-spacing: -.02em; }
-  h1 span { background: linear-gradient(90deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-  .lead { color: var(--muted); font-size: 18px; max-width: 640px; margin: 0 0 40px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
-  a.card { display: block; text-decoration: none; color: inherit; background: var(--panel);
-           border: 1px solid var(--line); border-radius: 16px; padding: 22px;
-           transition: transform .15s ease, border-color .15s ease; }
-  a.card:hover { transform: translateY(-2px); border-color: var(--accent); }
-  div.card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 22px; }
-  .card a { color: inherit; }
-  .card h2 { font-size: 17px; margin: 0 0 6px; }
-  .card p { margin: 0; color: var(--muted); font-size: 14px; }
-  .card code { font-family: var(--mono); font-size: 13px; color: var(--accent-2); }
-  .term { margin-top: 32px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 16px;
-          padding: 18px 22px; font-family: var(--mono); font-size: 13.5px; overflow-x: auto; }
-  .term .c { color: var(--muted); }
-  footer { margin-top: 40px; display: flex; flex-wrap: wrap; gap: 8px 24px; color: var(--muted);
-           font-size: 13px; font-family: var(--mono); }
+  html { background: var(--ink); color-scheme: dark; }
+  body { margin: 0; min-height: 100vh; color: var(--fg); font: 16px/1.6 var(--sans);
+         -webkit-font-smoothing: antialiased; }
+  a { color: var(--lavender); text-decoration: none; text-underline-offset: 3px; }
+  a:hover { text-decoration: underline; }
+  :focus-visible { outline: 2px solid var(--lavender); outline-offset: 2px; }
+  code { font-family: var(--mono); font-size: .875em; background: var(--ink-2);
+         border: 1px solid var(--line); border-radius: .375rem; padding: .1em .35em; }
+
+  .aurora { position: fixed; inset: 0; z-index: -10; pointer-events: none; overflow: hidden;
+            background: radial-gradient(70% 50% at 50% -12%, rgb(153 101 232 / .16), transparent 72%); }
+  .aurora i { position: absolute; display: block; border-radius: 9999px; }
+  .aurora i:nth-child(1) { top: -38vmax; left: -24vmax; width: 76vmax; height: 76vmax;
+    background: radial-gradient(closest-side, rgb(153 101 232 / .3), rgb(153 101 232 / .09) 55%, transparent); }
+  .aurora i:nth-child(2) { top: 6vh; right: -42vmax; width: 86vmax; height: 86vmax;
+    background: radial-gradient(closest-side, rgb(65 35 78 / .8), rgb(65 35 78 / .28) 55%, transparent); }
+  .aurora i:nth-child(3) { bottom: -44vmax; left: 16vw; width: 66vmax; height: 66vmax;
+    background: radial-gradient(closest-side, rgb(201 107 75 / .15), transparent); }
+  @media (min-width: 641px) {
+    .aurora i { filter: blur(48px); }
+  }
+  @media (min-width: 641px) and (prefers-reduced-motion: no-preference) {
+    .aurora i { animation: aurora-drift 34s ease-in-out infinite alternate; will-change: transform; }
+    .aurora i:nth-child(2) { animation-duration: 43s; animation-direction: alternate-reverse; }
+    .aurora i:nth-child(3) { animation-duration: 38s; animation-delay: -14s; }
+  }
+  @keyframes aurora-drift {
+    0% { transform: translate3d(0, 0, 0) scale(1); }
+    50% { transform: translate3d(4vw, 3vh, 0) scale(1.06); }
+    100% { transform: translate3d(-3vw, 6vh, 0) scale(.96); }
+  }
+
+  .glass { position: relative; border: 1px solid var(--line); border-radius: 1rem;
+    background: linear-gradient(to bottom, rgb(255 255 255 / .04), transparent 7rem), rgb(255 255 255 / .05);
+    -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px);
+    box-shadow: 0 32px 64px -24px var(--obsidian), 0 0 80px -24px rgb(153 101 232 / .45); }
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .glass, .agent.glass { background: var(--ink); }
+  }
+
+  .nav { position: sticky; top: .75rem; z-index: 10; width: min(1088px, calc(100% - 1.5rem));
+    margin: .75rem auto 0; display: flex; align-items: center; gap: .75rem;
+    padding: .375rem .5rem .375rem .375rem; border-radius: 9999px; color: var(--on-mist);
+    background: rgb(249 246 250 / .9);
+    -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / .8), 0 0 0 1px rgb(255 255 255 / .1),
+      0 12px 32px -12px rgb(4 2 7 / .9), 0 0 56px -14px rgb(153 101 232 / .6); }
+  .nav :focus-visible { outline-color: var(--indigo); }
+  .brand { display: flex; align-items: center; gap: .625rem; min-width: 0;
+           font: 700 1rem/1.2 var(--display); letter-spacing: -.01em; }
+  .brand span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile { flex: none; width: 2.5rem; height: 2.5rem; border-radius: .75rem; overflow: hidden;
+          background: var(--obsidian);
+          box-shadow: 0 0 0 1px rgb(4 2 7 / .2), 0 6px 20px -6px rgb(70 50 201 / .8); }
+  .tile img { display: block; width: 100%; height: 100%; }
+  .links { display: flex; gap: .125rem; margin-left: auto; }
+  .links a { color: var(--on-mist); font-size: .9375rem; font-weight: 500;
+             padding: .4375rem .875rem; border-radius: 9999px; }
+  .links a:hover { color: var(--indigo); background: rgb(70 50 201 / .08); text-decoration: none; }
+  .env { flex: none; display: inline-flex; align-items: center; gap: .5rem;
+         padding: .4375rem .875rem; border-radius: 9999px; font-size: .875rem;
+         color: var(--on-mist-muted); background: rgb(27 19 37 / .06); }
+  .dot { width: .5rem; height: .5rem; border-radius: 9999px; background: var(--success);
+         box-shadow: 0 0 0 3px rgb(127 214 154 / .25); }
+
+  main { width: min(1088px, calc(100% - 2.5rem)); margin: 0 auto;
+         padding: clamp(3.5rem, 9vw, 6.5rem) 0 2.5rem; }
+  .status { display: inline-flex; align-items: center; gap: .625rem; padding: .375rem .875rem;
+            border-radius: 9999px; font-size: .875rem; color: var(--fg); }
+  h1 { font: 800 clamp(2.5rem, 6.4vw, 4.5rem)/1.04 var(--display); letter-spacing: -.035em;
+       margin: 1.5rem 0 1.25rem; color: var(--lavender); }
+  @supports ((-webkit-background-clip: text) or (background-clip: text)) {
+    h1 span { background: linear-gradient(100deg, var(--lavender) 10%, var(--terracotta-light) 95%);
+              -webkit-background-clip: text; background-clip: text; color: transparent; }
+  }
+  .lead { font-size: clamp(1.0625rem, 1.6vw, 1.1875rem); color: var(--fg-muted);
+          max-width: 36rem; margin: 0 0 2rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+  .btn { display: inline-flex; align-items: center; padding: .75rem 1.25rem; border-radius: .75rem;
+         font-weight: 600; font-size: .9375rem; color: var(--fg); }
+  .btn:hover { text-decoration: none; }
+  .btn-primary { background: var(--indigo);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / .18), 0 12px 32px -12px rgb(70 50 201 / .9); }
+  .btn.glass { border-radius: .75rem; }
+
+  .agent { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: .5rem 3rem;
+           align-items: end; margin-top: clamp(2.5rem, 6vw, 4rem); padding: 1.75rem 2rem;
+           border-color: rgb(175 152 228 / .38);
+           background: linear-gradient(110deg, rgb(70 50 201 / .2), rgb(153 101 232 / .08) 45%, rgb(201 107 75 / .1)),
+             rgb(255 255 255 / .04);
+           box-shadow: 0 32px 64px -24px var(--obsidian), 0 0 96px -20px rgb(153 101 232 / .6); }
+  .agent::before { content: ""; position: absolute; top: -1px; left: 2rem; right: 2rem; height: 1px;
+    background: linear-gradient(90deg, transparent, var(--lavender), var(--terracotta-light), transparent); }
+  .agent .tag { display: inline-flex; align-items: center; gap: .5rem; margin: 0 0 .625rem; padding: .25rem .75rem;
+         border-radius: 9999px; font-size: .8125rem; font-weight: 600; color: var(--lavender);
+         background: rgb(175 152 228 / .12); border: 1px solid rgb(175 152 228 / .25); }
+  .agent h2 { font: 800 clamp(1.5rem, 2.6vw, 1.875rem)/1.15 var(--display); letter-spacing: -.02em;
+              margin: 0 0 .625rem; color: var(--fg); }
+  .agent p { margin: 0; color: var(--fg-muted); font-size: .9375rem; }
+  .agent .connect { grid-column: 1 / -1; margin-top: 1rem; }
+  .agent .label { display: block; margin-bottom: .375rem; font-size: .8125rem; font-weight: 600; color: var(--fg-muted); }
+  .agent pre { width: fit-content; max-width: 100%; margin: 0 0 .75rem; border-color: rgb(175 152 228 / .3); }
+  .agent pre code { -webkit-user-select: all; user-select: all; }
+  .agent pre span { white-space: nowrap; }
+  .agent .more { font-size: .875rem; }
+  .agent .more a { font-weight: 600; }
+
+  .grid { display: grid; gap: 1rem; margin-top: clamp(3rem, 7vw, 5rem);
+          grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.1fr); }
+  .card { display: flex; flex-direction: column; gap: .375rem; padding: 1.375rem 1.5rem 1.5rem;
+          color: var(--fg); overflow: hidden; }
+  .card h2 { font: 700 1.0625rem/1.35 var(--display); letter-spacing: -.01em; margin: 0; }
+  .card p { margin: 0; color: var(--fg-muted); font-size: .9375rem; }
+  a.card:hover { text-decoration: none; border-color: rgb(255 255 255 / .2); }
+  a.card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    background: radial-gradient(70% 90% at 80% 0%, rgb(175 152 228 / .14), transparent 70%); opacity: 0; }
+  a.card:hover::after { opacity: 1; }
+  .card .to { margin-top: auto; padding-top: .75rem; color: var(--lavender); font-size: .875rem; font-weight: 500; }
+  a.card:hover .to { text-decoration: underline; }
+  .steps { grid-column: 3; grid-row: 1 / span 2; }
+  .api { grid-column: 1 / -1; }
+  pre { margin: .5rem 0 0; padding: 1rem 1.25rem; overflow-x: auto; background: var(--obsidian);
+        border: 1px solid var(--line); border-radius: .75rem; font: .8125rem/1.8 var(--mono); color: var(--fg); }
+  pre code { font-size: inherit; background: none; border: 0; padding: 0; }
+  pre .c { color: var(--fg-muted); }
+
+  footer { width: min(1088px, calc(100% - 2.5rem)); margin: 0 auto; padding: 1.5rem 0 2.5rem;
+           display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem 1.5rem;
+           border-top: 1px solid var(--line); color: var(--fg-muted); font-size: .875rem; }
+  footer div { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .agent, .grid > * { animation: rise .22s cubic-bezier(.2, .8, .2, 1) both; }
+    a.card::after { transition: opacity .2s ease; }
+  }
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    a.card, .btn { transition: translate .2s ease, border-color .2s ease, box-shadow .2s ease; }
+    a.card:hover { translate: 0 -2px;
+      box-shadow: 0 32px 64px -24px var(--obsidian), 0 0 96px -20px rgb(153 101 232 / .6); }
+    .btn:hover { translate: 0 -1px; }
+  }
+  @keyframes rise { from { opacity: 0; transform: translate(0, .5rem) scale(.96); } }
+  @media (max-width: 960px) {
+    .agent { grid-template-columns: minmax(0, 1fr); align-items: start; }
+    .agent .connect { margin-top: .5rem; }
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .steps { grid-column: 1 / -1; grid-row: auto; }
+  }
+  @media (max-width: 640px) {
+    .glass { -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+    .links { display: none; }
+    .env { margin-left: auto; }
+    .grid { grid-template-columns: minmax(0, 1fr); }
+    .agent { padding: 1.375rem 1.25rem; }
+    .agent::before { left: 1.25rem; right: 1.25rem; }
+    .agent pre { white-space: pre-wrap; }
+  }
 </style>
 </head>
 <body>
-<div class="glow"></div>
-<main>
-  <header>
-    <div class="brand"><div class="mark"><img src="$daravelLogoDataUri" alt="Daravel logo" width="40" height="40"></div>$name</div>
-    <div class="env"><span class="dot"></span>${escape(environment)} &middot; request ${escape(requestId)}</div>
-  </header>
+<div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
 
-  <h1>The Laravel experience,<br><span>compiled to native Dart.</span></h1>
-  <p class="lead">Your application is up and serving from a single AOT binary. Start by exploring the
-  API, reading the documentation, or scaffolding your first endpoint with <code>dartisan</code>.</p>
+<header class="nav">
+  <div class="brand"><div class="tile"><img src="$daravelLogoDataUri" alt="Daravel logo" width="40" height="40"></div><span>$name</span></div>
+  <nav class="links" aria-label="Daravel">
+    <a href="https://daravel.dev">Guide</a>
+    <a href="https://mcp.daravel.dev">MCP</a>
+    <a href="https://github.com/daravel-dev/daravel">GitHub</a>
+  </nav>
+  <div class="env" title="APP_ENV"><span class="dot"></span>${escape(environment)}</div>
+</header>
+
+<main>
+  <div class="status glass"><span class="dot"></span>Running on Daravel ${escape(frameworkVersion)}</div>
+  <h1><span>Batteries included,<br>compiled to native Dart.</span></h1>
+  <p class="lead">Your application is up. Read the guide, give your coding agent the docs, or
+  scaffold your first model with <code>dartisan</code>.</p>
+  <div class="actions">
+    <a class="btn btn-primary" href="https://daravel.dev">Read the guide</a>
+    <a class="btn glass" href="https://github.com/daravel-dev/daravel">Browse the source</a>
+  </div>
+
+  <section class="agent glass" aria-labelledby="agent">
+    <div>
+      <p class="tag">MCP &middot; free, no account</p>
+      <h2 id="agent">Give your coding agent the Daravel docs</h2>
+    </div>
+    <p>The latest guide, from the main branch, in English and Indonesian, as a read-only MCP server at
+    <code>https://mcp.daravel.dev/mcp</code>. Your agent searches and reads it with
+    <code>docs_search</code>, <code>docs_read</code>, <code>docs_pages</code> and <code>conventions</code>.</p>
+    <div class="connect">
+      <span class="label">Add it to Claude Code</span>
+<pre><code><span>claude mcp add</span> <span>--scope user</span> <span>--transport http</span> <span>daravel-docs</span> <span>https://mcp.daravel.dev/mcp</span></code></pre>
+      <p class="more">Other clients take the URL as a remote (Streamable HTTP) server.
+      <a href="https://mcp.daravel.dev">mcp.daravel.dev</a> shows the rest.</p>
+    </div>
+  </section>
 
   <div class="grid">
-    <div class="card">
+    <a class="card glass" href="https://daravel.dev">
+      <h2>Guide</h2>
+      <p>Routing, validation, the ORM, auth, queues, testing and deployment, in English and Indonesian.</p>
+      <span class="to">daravel.dev</span>
+    </a>
+    <a class="card glass" href="https://daravel.dev/docs/1.x/dartisan.html#ai-coding-agents-mcp">
+      <h2>This project, to your agent</h2>
+      <p><code>dartisan mcp:serve</code> is the local counterpart: it also knows this project's routes, schema, models and logs.</p>
+      <span class="to">daravel.dev/docs/1.x/dartisan.html</span>
+    </a>
+    <a class="card glass" href="https://daravel.dev/parity.html">
+      <h2>Laravel &harr; Daravel</h2>
+      <p>Routing, validation, migrations and tests, side by side.</p>
+      <span class="to">daravel.dev/parity.html</span>
+    </a>
+    <a class="card glass" href="https://github.com/daravel-dev/daravel">
+      <h2>Source on GitHub</h2>
+      <p>The framework, the <code>dartisan</code> CLI, the testing toolkit and this starter.</p>
+      <span class="to">github.com/daravel-dev/daravel</span>
+    </a>
+    <div class="card glass steps">
+      <h2>Next steps</h2>
+<pre><code><span class="c"># serve, with hot reload</span>
+dartisan serve --watch
+
+<span class="c"># a model with its migration,</span>
+<span class="c"># factory, seeder and controller</span>
+dartisan make:model Post --all
+dartisan migrate --seed
+
+dartisan route:list
+dartisan test
+dartisan build <span class="c"># native AOT bundle</span></code></pre>
+    </div>
+    <div class="card glass api">
       <h2>Try the API</h2>
-      <p><a href="/api/ping"><code>GET /api/ping</code></a> &middot; <a href="/up"><code>GET /up</code></a> &middot;
-      <a href="/up/ready"><code>GET /up/ready</code></a>: JSON responses with request ids.
+      <p><a href="/api/ping"><code>GET /api/ping</code></a>, <a href="/up"><code>GET /up</code></a> and
+      <a href="/up/ready"><code>GET /up/ready</code></a> answer JSON with a request id.
       Locally, <a href="/docs/api">/docs/api</a> lists every route with its schemas and lets you send requests.</p>
     </div>
-    <a class="card" href="https://github.com/daravel-dev/daravel/blob/main/docs/guide/index.md">
-      <h2>Documentation</h2>
-      <p>Guides for routing, validation, the ORM, auth, queues, testing and deployment.</p>
-    </a>
-    <a class="card" href="https://github.com/daravel-dev/daravel/blob/main/docs/guide/parity.md">
-      <h2>Laravel &harr; Daravel</h2>
-      <p>Side-by-side comparison of routing, validation, migrations and tests.</p>
-    </a>
-    <a class="card" href="https://github.com/daravel-dev/daravel">
-      <h2>Source on GitHub</h2>
-      <p>Framework core, <code>dartisan</code> CLI, testing toolkit and this starter.</p>
-    </a>
   </div>
+</main>
 
-  <div class="term">
-<span class="c"># next steps</span><br>
-dartisan route:list<br>
-dartisan migrate --seed<br>
-dartisan test<br>
-dartisan build<span class="c"> &nbsp;# ship a native AOT bundle</span>
-  </div>
-
-  <footer>
+<footer>
+  <div>
     <span>Daravel ${escape(frameworkVersion)}</span>
     <span>Dart ${escape(dartVersion)}</span>
     <span>APP_ENV=${escape(environment)}</span>
-  </footer>
-</main>
+    <span>Request ${escape(requestId)}</span>
+  </div>
+  <span>This page is <code>lib/resources/views/welcome_page.dart</code></span>
+</footer>
 </body>
 </html>
 ''';
@@ -1778,10 +2190,8 @@ void main() {
 
   test('GET / renders the welcome page for browsers', () async {
     // The URL from the route's name (lib/app/names.dart, names:sync).
-    (await TestClient(app).get(
-      Routes.welcome(),
-      headers: {'accept': 'text/html'},
-    ))
+    (await TestClient(app)
+            .get(Routes.welcome(), headers: {'accept': 'text/html'}))
         .assertOk()
         .assertHeader('content-type', 'text/html; charset=utf-8')
         .assertSee('compiled to native Dart');

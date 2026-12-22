@@ -15,8 +15,10 @@ import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 import 'src/cookie_jar.dart';
+import 'src/json_path.dart';
 
 export 'src/architecture.dart';
+export 'src/command.dart';
 export 'src/cookie_jar.dart';
 export 'src/database.dart';
 export 'src/dns.dart';
@@ -388,10 +390,19 @@ final class TestClient {
         request,
         prepare: () => capture.prepare(request, user, guard, sessionData),
       );
+      final bodyBytes = await handled.bodyBytes();
+      if (handled.body is StreamBody) {
+        // The scope of a streamed response ends once its body has been
+        // read, and the guards are read where it is disposed.
+        await capture.done.future.timeout(
+          const Duration(seconds: 10),
+          onTimeout: () {},
+        );
+      }
       response = capture.response(
         status: handled.status,
         headers: handled.headers,
-        bodyBytes: await handled.bodyBytes(),
+        bodyBytes: bodyBytes,
         request: request,
       );
     }
@@ -549,7 +560,13 @@ final class _SocketHarness {
   Future<void> _start() async {
     final engine = ServerEngine(
       app,
-      const ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
+      // The stop waits for the requests a test left in flight: not long.
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        shutdownTimeout: Duration(seconds: 2),
+      ),
       kernel: app.kernel,
       logger: Logger(minimumLevel: LogLevel.critical),
       prepare: (request) {
@@ -802,16 +819,48 @@ final class TestResponse {
     return this;
   }
 
-  /// Asserts the value at dot-notation [path] (`data.0.id`).
+  /// Asserts the value at dot-notation [path] (`data.0.id`): a segment is
+  /// a key of an object or an index of a list. [expected] is a value or a
+  /// `Matcher`.
+  ///
+  /// As Laravel's, it passes for `null` also when the path is missing (a
+  /// missing key, an index out of range, or a segment under a value that is
+  /// not an object or a list). To require the field, add
+  /// [assertJsonPathExists]; [assertJsonMissingPath] requires its absence.
+  /// A failure for a missing path names the segment that failed and the
+  /// keys (or the list length) there.
   TestResponse assertJsonPath(String path, Object? expected) {
-    final actual = _dig(json, path);
-    expect(actual, equals(expected), reason: 'JSON path [$path]\nBody: $body');
+    final resolved = resolveJsonPath(json, path);
+    final matcher = equals(expected);
+    if (!resolved.found && !matcher.matches(null, <Object?, Object?>{})) {
+      fail(
+        'JSON path [$path] is missing: ${resolved.failure}.\n'
+        'Expected: ${matcher.describe(StringDescription())}\nBody: $body',
+      );
+    }
+    expect(resolved.value, matcher, reason: 'JSON path [$path]\nBody: $body');
+    return this;
+  }
+
+  /// Asserts that something, `null` included, is at dot-notation [path]
+  /// (`data.deleted_at`), which [assertJsonPath] with `null` does not check.
+  /// A failure names the segment that failed and the keys (or the list
+  /// length) there.
+  TestResponse assertJsonPathExists(String path) {
+    final resolved = resolveJsonPath(json, path);
+    if (!resolved.found) {
+      fail('JSON path [$path] is missing: ${resolved.failure}.\nBody: $body');
+    }
     return this;
   }
 
   /// Asserts the list at [path] (or the root) has [count] items.
   TestResponse assertJsonCount(int count, [String? path]) {
-    final target = path == null ? json : _dig(json, path);
+    final resolved = path == null ? null : resolveJsonPath(json, path);
+    if (resolved != null && !resolved.found) {
+      fail('JSON path [$path] is missing: ${resolved.failure}.\nBody: $body');
+    }
+    final target = resolved == null ? json : resolved.value;
     if (target is! List<Object?> && target is! Map<Object?, Object?>) {
       fail('JSON at [${path ?? r'$'}] is not a collection.\nBody: $body');
     }
@@ -837,12 +886,19 @@ final class TestResponse {
   /// Asserts the JSON has every key of [structure] (`assertJsonStructure`):
   /// a list of keys, nested maps for objects and `'*'` for every element.
   TestResponse assertJsonStructure(Object structure, [String? path]) {
+    final resolved = path == null ? null : resolveJsonPath(json, path);
     final mismatch = _structureMismatch(
-      path == null ? json : _dig(json, path),
+      resolved == null ? json : resolved.value,
       structure,
       path ?? r'$',
     );
     if (mismatch != null) {
+      if (resolved != null && !resolved.found) {
+        fail(
+          'JSON structure mismatch: JSON path [$path] is missing: '
+          '${resolved.failure}.\nBody: $body',
+        );
+      }
       fail('JSON structure mismatch: $mismatch\nBody: $body');
     }
     return this;
@@ -865,10 +921,15 @@ final class TestResponse {
     return this;
   }
 
-  /// Asserts nothing exists at [path].
+  /// Asserts nothing, not even `null`, is at dot-notation [path]
+  /// (`assertJsonMissingPath`); [assertJsonPathExists] is its opposite.
   TestResponse assertJsonMissingPath(String path) {
-    if (_has(json, path)) {
-      fail('Unexpected JSON at [$path].\nBody: $body');
+    final resolved = resolveJsonPath(json, path);
+    if (resolved.found) {
+      fail(
+        'Unexpected JSON at [$path]: found ${_excerpt(resolved.value)}.\n'
+        'Body: $body',
+      );
     }
     return this;
   }
@@ -1309,27 +1370,16 @@ final class TestResponse {
     return false;
   }
 
-  static bool _has(Object? source, String path) {
-    Object? current = source;
-    for (final segment in path.split('.')) {
-      if (current is Map<Object?, Object?> && current.containsKey(segment)) {
-        current = current[segment];
-      } else if (current is List<Object?> &&
-          int.tryParse(segment) != null &&
-          int.parse(segment) >= 0 &&
-          int.parse(segment) < current.length) {
-        current = current[int.parse(segment)];
-      } else {
-        return false;
-      }
-    }
-    return true;
-  }
-
   /// Prints status, headers and body (debugging aid).
   TestResponse dump() {
     print('HTTP $status\n${headers.toSingleValueMap()}\n$body');
     return this;
+  }
+
+  /// [value] as JSON, cut after 200 characters.
+  static String _excerpt(Object? value) {
+    final text = jsonEncode(value);
+    return text.length > 200 ? '${text.substring(0, 200)}...' : text;
   }
 
   static String? _subsetMismatch(
@@ -1372,23 +1422,5 @@ final class TestResponse {
       return '$path expected $expected but found $actual';
     }
     return null;
-  }
-
-  static Object? _dig(Object? source, String path) {
-    Object? current = source;
-    for (final segment in path.split('.')) {
-      if (current is Map<Object?, Object?>) {
-        current = current[segment];
-      } else if (current is List<Object?>) {
-        final index = int.tryParse(segment);
-        if (index == null || index < 0 || index >= current.length) {
-          return null;
-        }
-        current = current[index];
-      } else {
-        return null;
-      }
-    }
-    return current;
   }
 }

@@ -20,6 +20,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Route::redirect($from, $to)` | `router.redirect(from, to)` |  |
 | `Route::fallback(...)` | `router.fallback(handler)` |  |
 | `Route::middleware(...)->prefix(...)->group(...)` | `router.group((r) {...}, prefix:, middleware:)` |  |
+| `Route::middleware('api')->prefix('api')->group(base_path('routes/api.php'))` | `withRouting(api: apiRoutes)` | api: routes are mounted under apiPrefix ('/api') and run the api middleware group when the application registers one, as withRouting's buildRoutingCallback does; apiMiddleware: names another list (const [] for none). web: routes run the web group the same way, with webMiddleware:, unless they name the group or its middleware themselves (then none is mounted, as before 1.29). |
 | `Route::apiResource('photos', PhotoController::class)` | `router.apiResource('photos', PhotoController())` |  |
 | `Route::resource(...)` | `router.resource(name, controller)` |  |
 | `->name('users.show')` | `.name('users.show')` |  |
@@ -58,11 +59,13 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$request->bearerToken()` | `request.bearerToken()` |  |
 | `$request->ip()` | `request.ip` |  |
 | `$request->url()` | `request.url` |  |
+| `$request->fullUrl() / fullUrlWithQuery([...]) / fullUrlWithoutQuery([...])` | `request.fullUrl / fullUrlWithQuery({...}) / fullUrlWithoutQuery([...])` | fullUrl keeps the query string in the order the client sent it (escapes of characters that need none decoded, as Dart's Uri reads it), where Laravel sorts it by key and encodes it again; the other two encode it as http_build_query. |
+| `$middleware->trustProxies(at: '*', headers: Request::HEADER_X_FORWARDED_AWS_ELB)` | `middleware.trustProxies(at: '*', headers: TrustProxiesMiddleware.awsElbHeaders)` | Or TRUSTED_PROXIES / TRUSTED_HEADERS; X-Forwarded-Prefix and the Forwarded header are not read. X-Forwarded-For hops are read as Symfony 7.4 reads them; request.ips lists every hop that is an address in forwarding order, trusted proxies and the peer included, where Symfony's getClientIps() leaves out the trusted ones and starts from the nearest. An IPv4-mapped address meets ranges as its IPv4 host, where Symfony's IpUtils also matches it against IPv6 ranges and never matches an IPv4 peer against a mapped range. |
 | `$request->route('id')` | `request.param<int>('id')` |  |
 | `(none)` | `request.param<PostId>('post', parse: PostId.parse); .withIds((ids) => ids.register<PostId>('post', PostId.parse))` | Daravel-only, opt-in: typed id parsers by route parameter name (bootstrap/ids.dart); a parser that throws answers 404. |
 | `$request->expectsJson()` | `request.expectsJson` |  |
 | `$request->cookie('theme') / ->cookies->all()` | `request.cookie('theme') / request.cookies` | Decoded like $_COOKIE; EncryptCookies is not applied. |
-| `response(...)->withCookie(cookie('theme', 'dark', 60))` | `response.withCookie('theme', 'dark', maxAge: Duration(minutes: 60))` | Same Set-Cookie text as Symfony's Cookie. |
+| `response(...)->withCookie(cookie('theme', 'dark', 60))` | `response.withCookie('theme', 'dark', maxAge: 60.minutes)` | Same Set-Cookie text as Symfony's Cookie. |
 | `response(...)->withoutCookie('theme') / Cookie::forget('theme')` | `response.withoutCookie('theme')` |  |
 | `response()->json($data, $status)` | `Response.json(data, status: status)` | phpCompatible: true writes json_encode's bytes (\/, \u escapes, [] for an empty map). |
 | `Blade views ({{ $name }}, {!! $html !!})` | `div([user.name]) / raw(html) from package:daravel/html.dart` | Typed builder, escaped by default; a separate import. |
@@ -75,6 +78,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `new StreamedEvent(event: 'tick', data: $data)` | `SseEvent(data, event: 'tick')` |  |
 | `A custom WebSocket endpoint (outside Reverb channels)` | `router.ws('/ws/x', (socket, request) {...})` | A plain WebSocket after the route's middleware; Reverb and Pusher channels are under Broadcasting. |
 | `abort(404, $message)` | `abort(404, message)` | Without a message the JSON message is empty, as in Laravel. |
+| `APP_DEBUG=true error page (Ignition)` | `APP_DEBUG=true error page` | For a browser: the exception, the frames with the source around each line, the request (sensitive headers and query values masked), the route, the request's queries, the application, the solutions, and Copy as Markdown. Other clients get more JSON keys (file, line, frames, request, queries, solutions, app). Nothing of it without APP_DEBUG. |
+| `Spatie\Ignition ProvidesSolution / solution providers` | `ProvidesSolution / exceptions.solution<T>((error, request) => [Solution(...)])` | Built in: a missing container binding, a missing table (dartisan migrate). |
 | `class StoreUserRequest extends FormRequest` | `final class StoreUserRequest extends FormRequest` |  |
 
 ## Mail and notifications
@@ -145,7 +150,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | Laravel | Daravel | Notes |
 | :-- | :-- | :-- |
 | `Redis::command('HSET', [...])` | `await Redis.command(['HSET', ...])` | **async** |
-| `Redis::throttle('key')->allow(10)->every(60)->then(fn, fn)` | `await Redis.throttle('key').allow(10).every(const Duration(seconds: 60)).then(() {...}, (e) {...})` | **async**; Laravel's DurationLimiter script and key: both count against one limit. |
+| `Redis::throttle('key')->allow(10)->every(60)->then(fn, fn)` | `await Redis.throttle('key').allow(10).every(60.seconds).then(() {...}, (e) {...})` | **async**; Laravel's DurationLimiter script and key: both count against one limit. |
 | `Redis::funnel('key')->limit(3)->then(fn, fn)` | `await Redis.funnel('key').limit(3).then(() {...}, (e) {...})` | **async**; Laravel's ConcurrencyLimiter script and slot keys. |
 | `Redis::publish($channel, $message)` | `await Redis.publish(channel, message)` | **async** |
 | `Redis::subscribe([...], fn ($message) => ...)` | `Redis.subscribe([...]).messages.listen(...)` | Subscribes again after the connection drops. |
@@ -159,7 +164,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 
 | Laravel | Daravel | Notes |
 | :-- | :-- | :-- |
-| `Route::middleware('web')` | `.group(routes, middleware: ['web'])` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order. |
+| `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order; withRouting(web:) routes run it, as routes/web.php does, unless they name it or its middleware themselves. |
 | `$request->session() / session()` | `request.session / Session.current` |  |
 | `session()->get('key', $default) / put / has / forget` | `session.get<T>('key', fallback) / put / has / forget` | Dot keys nest as in Laravel; stored as PHP serialize() or JSON (SESSION_SERIALIZATION) with Laravel's _token, _flash and _previous keys. Both are read, and a stored session keeps its format. |
 | `session()->flash('status', 'Saved') / reflash / keep / now` | `session.flash('status', 'Saved') / reflash / keep / now` |  |
@@ -186,15 +191,19 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Route::middleware('role:admin\|editor')` | `.middleware(['role:admin\|editor'])` | Also permission: and role_or_permission:, with Spatie's 403 messages. |
 | `php artisan permission:show` | `dartisan permission:show` |  |
 | `app(PermissionRegistrar::class)->forgetCachedPermissions()` | `await PermissionRegistrar.current.forgetCachedPermissions()` | **async** |
+| `setPermissionsTeamId($team->id)` | `setPermissionsTeamId(team.id)` | With PERMISSION_TEAMS=true (permission.teams); it belongs to the current request, job or command. |
+| `getPermissionsTeamId()` | `getPermissionsTeamId()` |  |
 
 ## Excel and CSV (daravel_excel)
 
 | Laravel | Daravel | Notes |
 | :-- | :-- | :-- |
 | `class UsersExport implements FromQuery, WithHeadings, WithMapping` | `final class UsersExport implements FromQuery, WithHeadings, WithMapping` | Laravel Excel 3.1's concerns; a query is read a chunk at a time and the file streamed. |
+| `public function styles(Worksheet $sheet) { return [1 => ['font' => ['bold' => true]]]; } (WithStyles)` | `Map<Object, CellStyle> styles() => {1: const CellStyle(bold: true)}` | A typed CellStyle in place of PhpSpreadsheet's style array: font, solid fill, a border on all sides, alignment, wrap, number format. The file is streamed, so only the rows the export writes are styled. |
+| `$sheet->mergeCells('A1:C1')` | `List<String> mergeCells() => ['A1:C1'] (WithMergeCells)` | A concern, since a streamed sheet has no Worksheet object; overlapping ranges are refused. |
 | `return Excel::download(new UsersExport, 'users.xlsx')` | `return Excel.download(UsersExport(), 'users.xlsx')` |  |
 | `Excel::store(new UsersExport, 'users.xlsx', 's3')` | `await Excel.store(UsersExport(), 'users.xlsx', disk: 's3')` | **async** |
-| `Excel::import(new UsersImport, $request->file('file'))` | `await Excel.import(UsersImport(), (await request.file('file'))!)` | **async**; In one transaction; failures carry the sheet row. |
+| `Excel::import(new UsersImport, $request->file('file'))` | `await Excel.import(UsersImport(), (await request.file('file'))!)` | **async**; In one transaction; failures carry the sheet row. Reads .xlsx, .xls (Excel 97-2003, BIFF8, read by its content), .csv and .tsv; a .xls of Excel 5.0/95 (BIFF5), which Laravel Excel reads, throws UnsupportedSpreadsheetFormatException. |
 | `class UsersImport implements ToModel, WithHeadingRow, WithValidation` | `final class UsersImport with WithHeadingRow implements ToModel, WithValidation` |  |
 | `$e->failures() (Maatwebsite\Excel\Validators\ValidationException)` | `e.failures (ExcelValidationException)` |  |
 | `Excel::toArray(new UsersImport, 'users.xlsx')` | `await Excel.toArray('users.xlsx', headingRow: true)` | **async** |
@@ -212,7 +221,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 
 | Laravel | Daravel | Notes |
 | :-- | :-- | :-- |
-| `composer require laravel/pulse (/pulse)` | `.withPulse()` | Kept in memory by each isolate and merged through the coordinator, not in pulse_* tables; open in APP_ENV=local only, as laravel/pulse. |
+| `composer require laravel/pulse (/pulse)` | `.withPulse()` | Kept in memory by each isolate and merged through the coordinator; PULSE_STORAGE_DRIVER=database writes every server to daravel_pulse_* tables (CreatePulseTables), not Laravel's pulse_*; open in APP_ENV=local only, as laravel/pulse. |
 | `Gate::define('viewPulse', fn ($user) => ...)` | `Gate.define('viewPulse', (user, _) => ...)` | Decides outside APP_ENV=local, as laravel/pulse's Authorize middleware. Pulse.auth((request) => ...) is a Daravel addition (Laravel Pulse has only the gate), for applications without sessions. |
 | `PULSE_SLOW_QUERIES_THRESHOLD, PULSE_SLOW_REQUESTS_THRESHOLD, PULSE_SLOW_JOBS_THRESHOLD` | `the same .env keys` |  |
 | `DB::transaction($fn, attempts: 5)` | `DB.transaction(fn, attempts: 5), with jitter between retries` |  |
@@ -229,7 +238,14 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$user->getFirstMediaUrl('avatars', 'thumb')` | `await user.getFirstMediaUrl('avatars', 'thumb')` | **async** |
 | `$user->getMedia('documents')` | `await user.getMedia('documents')` | **async** |
 | `$user->clearMediaCollection('avatars')` | `await user.clearMediaCollection('avatars')` | **async** |
+| `$user->addMediaFromStream($stream)->usingFileName('scan.pdf')->toMediaCollection()` | `await user.addMediaFromStream(stream, fileName: 'scan.pdf').toMediaCollection()` | **async**; Written to the disk as it is read, never held whole; Spatie writes the stream to a temporary file first. text.txt by default, as Spatie. |
+| `$user->addMediaFromBase64($data, 'image/png', 'image/jpeg')` | `user.addMediaFromBase64(data, allowedMimeTypes: ['image/png', 'image/jpeg'])` | A data URI in front is removed; data that is not canonical base64 is refused with FileCannotBeAdded (Spatie: InvalidBase64Data), a type not listed with MimeTypeNotAllowed; image/* allows every image type, as Laravel's mimetypes rule. The file is named file.<ext> from its type, or the fileName given; Spatie's takes the name of its temporary file. |
+| `$user->addMediaFromUrl($url, 'image/jpeg')->toMediaCollection()` | `await (await user.addMediaFromUrl(url, allowedMimeTypes: ['image/jpeg'])).toMediaCollection()` | **async**; https:// only unless MEDIA_DOWNLOADER_ALLOW_HTTP; a host with an address that is not public (loopback, private, link-local, metadata, ...) is refused, the connection goes to the checked addresses, and redirects (at most 5) are checked the same way: Spatie's downloaders fetch any address. Streamed to the disk within MEDIA_MAX_FILE_SIZE and MEDIA_DOWNLOADER_TIMEOUT; no compressed response. Spatie's InvalidUrl, UnreachableUrl and MimeTypeNotAllowed, the URL in their messages without its query. Named from the URL's path as Spatie, or the fileName given. |
+| `User::with('media')->paginate()` | `await User.query().with_(['media']).paginate() (relations: {'media': InteractsWithMedia.mediaRelation})` | **async**; getMedia, hasMedia, getFirstMedia, getLastMedia, getFirstMediaUrl and getFirstMediaPath read a loaded media relation without a query, as Spatie does. |
+| `Media::setNewOrder([3, 1, 2])` | `await Media.setNewOrder([3, 1, 2])` | **async** |
 | `$media->getUrl('thumb')` | `media.url('thumb')` |  |
+| `$media->getTemporaryUrl(now()->addMinutes(30), 'thumb')` | `media.temporaryUrl(expiration: 30.minutes.fromNow, conversion: 'thumb')` | Named arguments (Dart has no optional positional ones beside named ones); Spatie's $options are responseContentType and responseContentDisposition. Without an expiration, MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME (5 minutes) from Clock.now(). The conversions disk for a conversion; a disk without temporary URLs throws StorageException. |
+| `(none)` | `await MediaLibrary.presignUpload(fileName: name, size: size, disk: 's3') / await (await user.addMediaFromPresignedUpload(token)).toMediaCollection()` | **async**; Daravel-only: Spatie has no direct upload. A presigned POST form to _media_staging/<uuid>/<name>, capped at size, and a token signed with a key derived from APP_KEY for this use only (APP_PREVIOUS_KEYS read too); the file is added once, on that disk, checked for size and type from its content, then copied to the media's path, checked again, and deleted from staging. |
 | `$media->human_readable_size` | `media.humanReadableSize` |  |
 | `php artisan media-library:regenerate` | `dartisan media:regenerate` |  |
 | `php artisan media-library:clean` | `dartisan media:clean` |  |
@@ -262,11 +278,31 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `FilterMacroRegistry::register('phone', fn ...)` | `FilterMacroRegistry.register('phone', (q, value, param, request) {...})` |  |
 | `php artisan make:query-filter PostQueryFilter` | `dartisan make:query-filter Post` | Registered in bootstrap/query_filters.dart (no reflection). |
 
+## MCP servers (daravel_mcp)
+
+| Laravel | Daravel | Notes |
+| :-- | :-- | :-- |
+| `class WeatherServer extends Server { protected array $tools = [...]; }` | `McpServerDefinition(name: 'weather', tools: [...])` | A value, not a subclass: name, version, instructions, tools, resources, resourceTemplates and prompts. |
+| `Mcp::web('/mcp/weather', WeatherServer::class)` | `router.mcp('/mcp/weather', server: weather)` | Streamable HTTP; a RouteEntry, so ->middleware(['auth:sanctum']) is .middleware(['auth:token']). stateless: true keeps no session. |
+| `Mcp::local('weather', WeatherServer::class)` | `withMcp(servers: [weather]) + dartisan mcp:app weather` | stdio, with mcpAppCommands in bootstrap/commands.dart. |
+| `class CurrentWeather extends Tool { public function handle(Request $request) }` | `final class CurrentWeather extends McpServerTool { handle(ValidatedData input, McpContext context) }` | **async**; Explicit name (no class-name derivation without reflection). |
+| `public function schema(JsonSchema $schema): array` | `Map<String, Object> get rules => {'city': 'required\|string'}` | Rules are the inputSchema (rulesToJsonSchema) and are validated before handle; Laravel validates inside handle with $request->validate(). |
+| `#[IsReadOnly] #[IsDestructive] #[IsIdempotent] #[IsOpenWorld]` | `McpToolAnnotations(readOnlyHint: true, ...)` |  |
+| `public function shouldRegister(Request $request): bool` | `FutureOr<bool> authorize(McpContext context)` | Hidden from tools/list and unknown to tools/call when it says no. |
+| `Response::text('...') / Response::error('...')` | `McpToolResult.text('...') / McpToolResult.error('...')` |  |
+| `Response::structured([...])` | `McpToolResult.structured({...})` | structuredContent, with its JSON as text for older clients. |
+| `class WeatherGuidelines extends Resource` | `final class WeatherGuidelines extends McpServerResource` | **async** |
+| `class WeatherForecast extends Resource implements HasUriTemplate` | `final class WeatherForecast extends McpServerResourceTemplate` | {name} and {+name} (RFC 6570 levels 1-2); the variables are validated by rules. |
+| `class DescribeWeather extends Prompt { public function arguments(): array }` | `final class DescribeWeather extends McpServerPrompt { rules }` | Arguments are the top-level rule keys. |
+| `Response::notification('...') / streaming generators` | `context.progress(1, total: 3) / context.log(McpLogLevel.info, data)` | The POST response becomes a server-sent event stream at the first notification. |
+| `WeatherServer::tool(CurrentWeather::class, [...])->assertOk()` | `(await McpTestClient(client).callTool('current_weather', {...})).assertToolSucceeded()` | **async**; package:daravel_mcp/testing.dart, over TestClient (socket transport too). |
+
 ## Validation
 
 | Laravel | Daravel | Notes |
 | :-- | :-- | :-- |
-| `Validator::make($data, $rules)` | `Validator(data, rules)` |  |
+| `Validator::make($data, $rules)` | `Validator(data, rules)` | A placeholder of a validation message is found in the text of its template only: a name, a custom attribute name or a value that holds text such as :max is shown as written, where Laravel replaces that text too (deliberate, see [Validation](validation.md#where-daravel-differs-from-laravel)). |
+| `'attributes' => ['email' => 'email address'] in lang/en/validation.php` | `withTranslations({'en': {'validation': {'attributes': {'email': 'email address'}}}})` | Read after the attributes: argument, in Laravel's order. What differs (keys with *, the fallback locale, names with upper case letters or of wildcard rules, lines that are not strings, JSON lines) is listed in the validation guide under Field names in messages. |
 | `'date_format:Y-m-d'` | `'date_format:Y-m-d' or Rules.dateFormat(['M d, Y'])` | createFromFormat('!' . $format) and the value must format back exactly, as Laravel. |
 | `$validator->fails()` | `await validator.fails()` | **async** |
 | `$validator->validate()` | `await validator.validate()` | **async** |
@@ -274,7 +310,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Rule::in([...]) / Rule::unique('users')` | `Rules.inList([...]) / Rules.unique('users')` |  |
 | `'gt:field' / 'decimal:2' / 'multiple_of:5' / 'min_digits:3'` | `same strings, or Rules.gt(field)` |  |
 | `'exclude_if:type,free'` | `same string, or Rules.excludeIf('type', ['free'])` |  |
-| `'prohibited_if:a,b' / 'prohibits:a' / 'required_with_all:a,b'` | `same strings` |  |
+| `'prohibited_if:a,b' / 'prohibits:a' / 'required_with_all:a,b'` | `same strings` | The message of prohibited_if shows the other field's input as :value up to 255 characters, then '...'; Laravel shows it whole (deliberate, see [Validation](validation.md#where-daravel-differs-from-laravel)). |
 | `Rule::enum(Status::class)` | `Rules.enum_(Status.values)` |  |
 | `Rule::when($condition, [...], [...]) / Rule::unless(...)` | `Rules.when(condition, [...], otherwise: [...]) / Rules.whenInput((input) => ..., [...]) / Rules.unless(...)` | Decided once per validation, on the whole input, as filterConditionalRules. |
 | `Rule::forEach(fn ($value, $attribute) => [...])` | `Rules.forEach((item) => [...]) / Rules.forEachNested((item) => {'key': [...]})` | Keyed rules validate keys of each element, which are part of validated(). |
@@ -286,7 +322,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Rule::can('update', $post)` | `Rules.can('update', [post])` | The gate gets the arguments and the value, without PHP's empty values (array_filter), as Laravel. |
 | `'dimensions:min_width=100,ratio=3/2' / Rule::dimensions()->minWidth(100)` | `same string, or Rules.dimensions(minWidth: 100, ratio: '3/2')` | PNG, GIF, JPEG, WebP and BMP headers as getimagesize, from the first 256 KiB; an SVG passes. A ratio over a declared height of 0 fails the rule (Laravel throws DivisionByZeroError, a 500). min_ratio and max_ratio follow Laravel 13 (a lower and an upper bound, with the ratio precision); Laravel 12 compares them the other way round. A bound that is not a number (max_width=abc) fails here, where PHP 8 compares it as text. |
 | `'array' / 'array:name,email' / 'list'` | `same strings, or Rules.array(['name', 'email']) / Rules.list()` | array is a JSON array or object, as a PHP array; list only a JSON array. |
-| `->withoutMiddleware('csrf')` | `.withoutMiddleware(['csrf'])` |  |
+| `->withoutMiddleware('csrf') / ->withoutMiddleware('throttle:60,1')` | `.withoutMiddleware(['csrf']) / .withoutMiddleware(['throttle:60,1'])` | As Router::resolveMiddleware: an alias with parameters names that class with those parameters, one without them the class with any, and an alias names the class it builds, so two aliases of one class name each other's entries and a bare alias names its whole class even when it was registered as one configured instance (Laravel does the same when two names map to one class). Differences: parameters are compared as trimmed text (Laravel compares the spelling); a type names its own class (Laravel's class name names its subclasses too); a closure is left out by itself, by an alias that hands out that same closure, or by FunctionalMiddleware (Laravel never leaves out a closure); a bare can is refused when the routes compile (Laravel leaves out every Authorize); an alias or group that is not registered is refused (Laravel ignores it). A middleware named twice runs once, as uniqueMiddleware keeps one; an instance equal (==) to an earlier one of its class and an alias with the same trimmed parameters count as the same (Laravel: the same object, the same spelling), and two aliases of one class run both unless they hand out one instance (Laravel keeps one). |
 | `Route::get('/posts/{post}', fn (Post $post) => ...)` | `router.bindModel('post', Post.definition)` |  |
 | `/users/{user}/posts/{post:slug}` | `the same path` | The value is read as the column's type first (Schema.getColumns, once per table): for an integer column, what PostgreSQL reads as one (spaces, a sign, leading zeros), else a 404. Laravel answers 500 for those on PostgreSQL, and on MySQL binds the row the value coerces to (abc as 0, 7abc as 7): a deliberate difference. A PostgreSQL data exception (a uuid, date or boolean of another shape, a uuid primary key included) is a 404 too. PostgreSQL 16 also reads 1_000 and 0x1A as integers; Daravel answers 404 for them (a difference). |
 | `->scopeBindings() / ->withoutScopedBindings()` | `.scopeBindings() / .withoutScopedBindings()` |  |
@@ -303,9 +339,10 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Rule::unique('users')->ignore($id)->where(fn ($q) => $q->whereNull('deleted_at'))` | `Rules.unique('users').ignore(id).where((QueryBuilder q) => q.whereNull('deleted_at'))` |  |
 | `'unique:users,email,[id],id,deleted_at,NULL' / 'exists:users,id,active,1'` | `the same strings` | The column,value where conditions and the [field] ignore as Laravel 13 reads them. Differences: a [field] whose value is a list skips nothing here (Laravel's strtolower throws, a 500), and a \0 in the ignore stays 0 (PHP's stripslashes makes it NUL). With a list from the client, exists fails where an element is a list or a map (Laravel accepts one by accident and throws for more), and above ExistsRule.maxListValues distinct values (Laravel gets a database error). |
 | `['required', 'email', 'max:255']` | `Rules.required().email().max(255)` | Chained rule objects, checked by the compiler. |
-| `'accepted' / 'accepted_if:plan,paid' / 'declined' / 'declined_if:plan,paid'` | `the same strings, or Rules.accepted() / acceptedIf('plan', ['paid']) / declined() / declinedIf(...)` | With a boolean rule on the other field, '1' and '0' match true and false; PHP's loose == also matches 'on' or 'yes' to true there, which Daravel does not (such input fails that field's boolean rule). |
-| `'required_if:role,admin,owner' / 'required_unless:role,guest,bot'` | `the same strings, or Rules.requiredIfIn('role', ['admin', 'owner']) / requiredUnlessIn(...), Rules.requiredIf('role', 'admin') for one value` | Compared as Laravel 13's parseDependentRuleParameters: 'true'/'false' as booleans for a bool input or a field with a boolean rule, 'null' as null, strictly for a bool or null input and with PHP's loose == otherwise ('05' is 5); a missing field never requires the other for required_if. |
-| `'missing' / 'missing_if:a,x' / 'missing_unless:a,x' / 'missing_with:a,b' / 'missing_with_all:a,b'` | `the same strings, or Rules.missing() / missingIf('a', ['x']) / missingUnless(...) / missingWith(['a', 'b']) / missingWithAll(...)` | Presence is the key's, as Arr::has: a key with a null value is present. |
+| `'boolean' / 'boolean:strict'` | `the same strings, or Rules.boolean() / Rules.boolean(strict: true)` | boolean:strict passes only true and false, as Laravel (only a first parameter that is strict counts, compared exactly; Laravel does not trim a parameter, so boolean: strict and boolean:strict with a space are strict only in Daravel, whose parser trims every parameter of every rule; a form, multipart or query value is always a string, so it never passes boolean:strict). Plain boolean is a known deviation (see [Validation](validation.md#where-daravel-differs-from-laravel)): Laravel's strict in_array accepts only true, false, 0, 1, '0' and '1'; Daravel also accepts 'true', 'false', 1.0 and 0.0. |
+| `'accepted' / 'accepted_if:plan,paid' / 'declined' / 'declined_if:plan,paid'` | `the same strings, or Rules.accepted() / acceptedIf('plan', ['paid']) / declined() / declinedIf(...)` | The other field is compared as Laravel 13's parseDependentRuleParameters and loose in_array (a golden of 3 438 rows from Laravel 13.44.1, shared with prohibited_if, missing_if, present_if, exclude_if and their unless forms): 1.0, '1.0' and '01' match 1. Daravel's boolean rule also passes 'true', 'false' and 1.0, which Laravel's rejects; with that rule on the other field the two strings match the booleans they name. The message of accepted_if and declined_if shows the other field's input as :value up to 255 characters, then '...'; Laravel shows it whole (deliberate, see [Validation](validation.md#where-daravel-differs-from-laravel)). |
+| `'required_if:role,admin,owner' / 'required_unless:role,guest,bot'` | `the same strings, or Rules.requiredIfIn('role', ['admin', 'owner']) / requiredUnlessIn(...), Rules.requiredIf('role', 'admin') for one value` | Compared as Laravel 13's parseDependentRuleParameters: 'true'/'false' as booleans for a bool input or a field with a boolean rule, 'null' as null, strictly for a bool or null input and with PHP's loose == otherwise ('05' is 5); a missing field never requires the other for required_if. The message of required_if (as of prohibited_if, missing_if and present_if) shows the other field's input as :value up to 255 characters, then '...'; Laravel shows it whole (deliberate, see [Validation](validation.md#where-daravel-differs-from-laravel)). |
+| `'missing' / 'missing_if:a,x' / 'missing_unless:a,x' / 'missing_with:a,b' / 'missing_with_all:a,b'` | `the same strings, or Rules.missing() / missingIf('a', ['x']) / missingUnless(...) / missingWith(['a', 'b']) / missingWithAll(...)` | Presence is the key's, as Arr::has: a key with a null value is present. The message of missing_if (as of present_if) shows the other field's input as :value up to 255 characters, then '...'; Laravel shows it whole (deliberate, see [Validation](validation.md#where-daravel-differs-from-laravel)). |
 | `'present_unless:a,x' / 'present_with:a,b' / 'present_with_all:a,b'` | `the same strings, or Rules.presentUnless('a', ['x']) / presentWith(['a', 'b']) / presentWithAll(...)` |  |
 | `'prohibited_if_accepted:a' / 'prohibited_if_declined:a' / 'required_if_declined:a'` | `the same strings, or Rules.prohibitedIfAccepted('a') / prohibitedIfDeclined('a') / requiredIfDeclined('a')` |  |
 | `'required_array_keys:name,email'` | `the same string, or Rules.requiredArrayKeys(['name', 'email'])` |  |
@@ -314,7 +351,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `'doesnt_start_with:a' / 'doesnt_end_with:a'` | `the same strings, or Rules.doesntStartWith(['a']) / doesntEndWith(...)` |  |
 | `'distinct' / 'distinct:strict' / 'distinct:ignore_case'` | `the same strings, or Rules.distinct() / distinct(strict: true) / distinct(ignoreCase: true)` | As Laravel 13 decides it (a golden of 1 149 cases): the values are every key the attribute's pattern matches, across items for items.*.tags.*; compared by PHP 8's == (1, 1.0, '1.0' and true are one value), by === with strict, and case-insensitively as PHP writes them with ignore_case (0.1 + 0.2 is '0.3'). Difference: where a list or map is among the values of ignore_case, Laravel throws (a 500); Daravel validates. |
 | `'in_array:items.*.id'` | `the same string, or Rules.inArray('items.*.id')` | Strict, as Laravel 13's validateInArray: 1 is not 1.0 or '1'. A * matches any text, dots included (Str::is). |
-| `'in_array_keys:en,id' / 'array_keys:en,id' (13.x)` | `the same strings, or Rules.inArrayKeys([...]) / arrayKeys([...])` |  |
+| `'in_array_keys:en,id' / 'array_keys:en,id' (13.x)` | `the same strings, or Rules.inArrayKeys([...]) / arrayKeys([...])` | A custom message of array_keys can show :unexpected, the keys the rule does not allow: that list is shown up to 255 characters, then '...'; Laravel shows it whole (deliberate, see [Validation](validation.md#where-daravel-differs-from-laravel)). |
 | `'hex_color' / 'mac_address' / 'base64' (13.x)` | `the same strings, or Rules.hexColor() / macAddress() / base64()` |  |
 | `'encoding:UTF-8'` | `the same string, or Rules.encoding('UTF-8')` | UTF-8, ASCII and ISO-8859-1 (any string passes ISO-8859-1, as mb_check_encoding on bytes). Another encoding PHP knows (UTF-16, Windows-1252, SJIS...) throws UnsupportedError when the rule runs, and invalid_validation_rule flags it; a name that is no encoding throws ArgumentError, as Laravel. |
 
@@ -325,9 +362,11 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `class User extends Model` | `final class User extends Model` |  |
 | `protected $table / $fillable / $hidden / $casts` | `ModelDefinition<User>(table:, fillable:, hidden:, casts:)` |  |
 | `protected $attributes = ['status' => 'draft']` | `ModelDefinition<Exam>(attributes: {'status': 'draft'})` | Stored values, before casts; a new model starts with them. |
+| `protected $dateFormat = 'Y-m-d H:i:s.v'` | `ModelDefinition<Job>(dateFormat: 'Y-m-d H:i:s.v')` | Applies to the date casts and the timestamps the model and its queries write; pivot timestamps stay in seconds. |
 | `(none)` | `dartisan model:sync --typed-ids; ModelDefinition<Post>(idType: IdType.integer(PostId.new))` | Daravel-only, opt-in: an extension type per primary key (TypedId<T> for generic code), so a wrong-typed id is caught at compile time; erased to the plain key at runtime. |
 | `$table->vector('embedding', dimensions: 1536)` | `table.vector('embedding', dimensions: 1536)` |  |
 | `$table->vectorIndex('embedding')` | `table.vectorIndex('embedding')` |  |
+| `$table->timestamp('next_run_at', precision: 3) / timestamps(precision: 3) / softDeletes('deleted_at', 3)` | `table.timestamp('next_run_at', precision: 3) / timestamps(precision: 3) / softDeletes('deleted_at', 3)` | Also dateTime and time. softDeletes takes the precision as its second positional argument; SQLite ignores it. |
 | `->whereVectorSimilarTo('embedding', $vector, 0.7)` | `.whereVectorSimilarTo('embedding', vector, minSimilarity: 0.7)` |  |
 | `'embedding' => AsVector::class (casts)` | `casts: {'embedding': Cast.vector}` |  |
 | `'published_at' => 'datetime:Y-m-d H:i' (casts)` | `casts: {'published_at': Cast.dateTimeFormat('Y-m-d H:i')}` | PHP date() tokens, formatted in UTC as Laravel 8 to 13 do; formatPhpDate() for other values. |
@@ -344,6 +383,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->with(['posts'])` | `.with_(['posts'])` | `with` is a reserved word in Dart. |
 | `->with('posts.comments.author')` | `.with_([User.rels.posts.comments.author])` | Daravel-only, opt-in: dartisan model:sync writes a relation path getter per relation (<Model>RelationPath), checked at each step; the path is the string at run time, which stays accepted. |
 | `->with('user:id,name')` | `.with_('user:id,name')` | Keys the relation matches on are added when the selection leaves them out. |
+| `->with(['comments' => fn ($q) => $q->latest()->limit(5)])` | `.with_({'comments': (q) => q.latest().limit(5)})` | The limit and offset apply per parent, as in Laravel 11 (ROW_NUMBER() OVER (PARTITION BY ...)), also on BelongsTo and MorphTo, where Laravel applies them to the whole batch; needs window functions: PostgreSQL, MySQL 8.0.2, MariaDB 10.2, SQLite 3.25. |
 | `->withCount('posts')` | `.withCount('posts')` |  |
 | `->withSum('orders', 'total') / withAvg / withMin / withMax / withExists` | `.withSum('orders', 'total') / withAvg / withMin / withMax / withExists` |  |
 | `->whereHas('posts', fn)` | `.whereHas('posts', (q) {...})` |  |
@@ -368,6 +408,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Model::automaticallyEagerLoadRelationships()` | `Model.automaticallyEagerLoad = true` | through load and loadMissing: related never queries |
 | `->withRelationshipAutoloading()` | `.withRelationshipAutoloading()` |  |
 | `$model->toArray() / toJson()` | `model.toJson()` |  |
+| `$model->makeVisible(['password']) / makeHidden(['email'])` | `model.makeVisible(['password']) / makeHidden(['email'])` | For one instance, and on a ModelCollection for each of its models. As in Eloquent, makeVisible takes the names out of what is hidden and adds them to the visible list only when the model has one, so the other attributes stay. There is no setVisible, setHidden, mergeVisible, mergeHidden, makeVisibleIf or makeHiddenIf. |
+| `$model->append(['label'])` | `model.append(['label'])` | Adds accessors to toJson for one instance; hidden and visible still apply to them. |
 | `ModelNotFoundException` | `ModelNotFoundException` |  |
 
 ## Database
@@ -379,6 +421,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `DB::statement($sql)` | `await DB.statement(sql)` | **async** |
 | `DB::unprepared($sql)` | `await DB.unprepared(sql)` | **async**; The only call that runs several statements; select, statement and insertGetId refuse a second one on every driver. Laravel on SQLite runs the first statement of a stack and drops the rest; Daravel refuses it. |
 | `DB::transaction(fn)` | `await DB.transaction(() async {...})` | **async** |
+| `DB::transactionLevel()` | `DB.transactionLevel() / DB.applicationTransactionLevel()` | Counts refreshDatabase's transaction, as Laravel's counts RefreshDatabase's. applicationTransactionLevel() and DB.inApplicationTransaction leave it out (a Daravel addition), for a guard that must hold in tests too. |
 | `DB::afterRollBack(fn)` | `DB.afterRollback(fn)` | Runs when the active level rolls back and before a transaction(attempts:) retry; a released savepoint passes its callbacks to the level around it (Laravel drops them). |
 | `DB_CONNECTION=mysql / mariadb` | `withDatabaseDriver('mysql', MySqlDriver.fromConfig)` | package:daravel_mysql; registered by new projects. |
 | `DB::connection('legacy')->table('orders')` | `DB.table('orders', connection: 'legacy')` |  |
@@ -389,7 +432,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Event::listen(TransactionCommitted::class, fn)` | `Event.listen<TransactionCommitted>(fn)` |  |
 | `DB::listen(...) for transactions` | `DB.listenTransactions((e) {...})` | with poolWait |
 | `DB::listen(fn (QueryExecuted $q) => ...)` | `DB.listen((QueryExecuted q) {...})` |  |
-| `DB::whenQueryingForLongerThan(500, fn)` | `DB.whenQueryingForLongerThan(const Duration(milliseconds: 500), (q) {...})` | Total per request, job or command; once. |
+| `DB::whenQueryingForLongerThan(500, fn)` | `DB.whenQueryingForLongerThan(500.milliseconds, (q) {...})` | Total per request, job or command; once. |
 | `(none)` | `DB_IDLE_TRANSACTION_TIMEOUT=15` | Daravel-only: the server ends a session idle inside a transaction this long (PostgreSQL, MariaDB; MySQL has no such setting). |
 | `(none)` | `DB.manager.openSessions(); (driver as SessionTerminatingDriver).terminateSession(id)` | **async**; Daravel-only: ends the server session of a connection left inside a transaction (pg_terminate_backend, KILL CONNECTION), for supervisors that kill isolates. |
 | `(none)` | `app.overrideEnv({...}) before app.boot()` | Daravel-only: environment overrides for a host given a built Application (a worker isolate, a test harness); they win over withEnv. |
@@ -402,6 +445,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `response()->streamJson(['data' => $query->cursor()])` | `Response.stream(query.streamJson(), contentType: 'application/json')` | The rows as the bytes of one JSON array, a page at a time, without building models; or `Response.streamJson(query.lazy(), wrap: 'data')`. |
 | `->toSql() / toRawSql()` | `.toSql() / .toRawSql()` |  |
 | `->selectSub($query, 'alias')` | `.selectSub(query, 'alias')` |  |
+| `->whereNested(fn ($q) => ..., 'or')` | `.whereNested((q) => ..., 'or')` | where(closure) builds the same group, as in Laravel; the typed callback needs no parameter type under strict-inference. A group without a condition adds nothing. |
 
 ## Schema & migrations
 
@@ -414,6 +458,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$table->id() / string() / foreignId()->constrained()` | `table.id() / string() / foreignId().constrained()` |  |
 | `$table->morphs('taggable') / nullableMorphs / uuidMorphs / ulidMorphs` | `table.morphs('taggable') / nullableMorphs / uuidMorphs / ulidMorphs` |  |
 | `$table->timestamps() / softDeletes() / rememberToken()` | `table.timestamps() / softDeletes() / rememberToken()` |  |
+| `$table->integer('n')->virtualAs($expression) / storedAs($expression)` | `table.integer('n').virtualAs(expression) / storedAs(expression)` | PostgreSQL gets storedAs only, as in Laravel; MariaDB needs nullable() on a generated column. |
 | `return new class extends Migration { up / down }` | `final class CreateX extends Migration { up / down }` |  |
 | `class DatabaseSeeder extends Seeder` | `final class DatabaseSeeder extends Seeder` |  |
 | `User::factory()->count(3)->create()` | `UserFactory().count(3).create()` |  |
@@ -432,6 +477,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Auth::viaRemember()` | `guard.viaRemember` |  |
 | `$user->createToken($name, $abilities)` | `await Auth.issueToken(user, name, abilities: [...])` | **async** |
 | `$user->currentAccessToken()->delete()` | `await Auth.tokenGuard().revokeCurrent()` | **async** |
+| `JWT_ALGO=ES256 with JWT_PUBLIC_KEY / JWT_PRIVATE_KEY (tymon/jwt-auth, firebase/php-jwt)` | `JWT_ALGO=ES256 / Es256JwtKey.fromPem(privateKey: ..., publicKey: ...)` | PEM text or file:// paths, unencrypted (no JWT_PASSPHRASE). Signatures are not deterministic on either side; every one verifies on both. |
 | `JWT::decode($jwt, JWK::parseKeySet($jwks)) (firebase/php-jwt)` | `JwtCodec(keys: JsonWebKeySet.parse(jwks).keys).verify(jwt)` | **async**; RS256 (RSA, 2048 bits or more) and EdDSA (OKP Ed25519) keys verify; RS256 keys never sign. Keys for encryption, other algorithms and malformed entries are skipped. |
 | `new CachedKeySet($jwksUri, ...) (firebase/php-jwt)` | `JwksVerifier(uri, issuers: {...}, audience: ...)` | **async**; Fetches the provider's key set on first use, keeps it for its Cache-Control max-age, refetches for an unknown kid at most once a minute; presets JwksVerifier.firebase(projectId) and JwksVerifier.google(clientId). |
 | `config('jwt.required_claims') (tymon/jwt-auth)` | `JWT_REQUIRED_CLAIMS=exp,... / JwtCodec(requiredClaims: [...])` | The JWT guard requires exp by default (jwt-auth requires iss, iat, exp, nbf, sub and jti); empty requires nothing. A token without a required claim is refused like any invalid one, and an exp, nbf or iat outside the finite NumericDate range DateTime can hold always is. |
@@ -452,8 +498,10 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Cache::get / put / forget / has` | `await Cache.get / put / forget / has` | **async** |
 | `Cache::remember($key, $ttl, fn)` | `await Cache.remember(key, ttl, () async {...})` | **async** |
 | `Cache::flexible($key, [$fresh, $stale], fn)` | `await Cache.flexible(...)` | **async** |
+| `Event::listen(CacheHit::class / CacheMissed::class, fn)` | `Event.listen<CacheHit>(fn) / Event.listen<CacheMissed>(fn)` | Dispatched by every read (get, has, many, remember, flexible) while one of them, or CacheEvent, is listened to; a read nobody listens to dispatches nothing. KeyWritten and KeyForgotten are not dispatched: cache_operations_total on /metrics counts writes and forgets by store. |
 | `Cache::tags(['people'])->put($key, $value, $ttl)` | `await Cache.tags(['people']).put(key, value, ttl: ttl)` | **async**; memory, process and redis stores (Laravel's layout on Redis); file and database cannot tag, as in Laravel. |
 | `Cache::lock('name', 10)->get(fn)` | `await Cache.lock('name', ...)` | On the file store the lock holds across processes sharing the directory (a lock file) and across each process's isolates (the coordinator), both taken and released together. |
+| `(none)` | `await Cache.lock('import', ttl: 15.seconds).refresh()` | **async**; Daravel-only: the owner extends its lock, checked and extended in one step in every store; false when it expired or another owner holds it. |
 | `Cache::increment($key) on a value that is not a number` | `await Cache.increment(key)` | **async**; The database store leaves the value alone and throws a StateError, where Laravel's DatabaseStore answers false (an int result cannot); the memory and file stores count it as 0, as Laravel's array and file stores do. Cache values are not interchangeable between Laravel and Daravel (each serializes its own way, so a Laravel counter is not a number here): give each its own CACHE_PREFIX. |
 | `CACHE_STORE=array / Cache::store('array')` | `CACHE_STORE=array / Cache.store('array')` | The memory store (per isolate), unless a store named array is registered. |
 | `SendEmail::dispatch($user)` | `await Queue.dispatch(SendEmail(user))` | **async** |
@@ -473,7 +521,9 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Horizon's routes/web.php (horizon.stats.index, horizon.failed-jobs.show, horizon.retry-jobs.show, ...)` | `.withHorizon(createApp: createApp) + Gate.define('viewHorizon', ...) or HorizonDashboard.auth` | daravel_horizon: the same route names under HORIZON_PATH, plus horizon.stream (server-sent events) and horizon.retry-all; batches wait for a core batch repository. |
 | `Horizon::auth(fn ($request) => ...)` | `HorizonDashboard.auth((request) => ...)` | daravel_horizon: decides outside APP_ENV=local instead of the viewHorizon gate; a callback that throws denies, logged. |
 | `(none)` | `await (Queue.connection() as ReclaimableQueueDriver).reclaim('default', jobId)` | **async**; Daravel-only: a reserved job of a worker known to be gone is available again at once, attempts kept, instead of after retry_after. |
+| `(none)` | `await (Queue.connection() as AttemptReclaimableQueueDriver).reclaimReservation('default', jobId, attempts: attempt)` | **async**; Daravel-only: the same, only while the job is still the reservation of that attempt (memory, database, redis), so a job another worker reserved since stays with it; daravel_horizon uses it. Laravel Horizon hands no job back: a killed worker's job waits for retry_after. |
 | `(none)` | `worker.reassign(['high', 'default'])` | Daravel-only: a running worker polls other queues from its next job on (daravel_horizon auto-scaling). |
+| `php artisan queue:prune-batches --hours=48 --unfinished=72 --cancelled=72 / queue:prune-failed --hours=48` | `dartisan queue:prune-batches --hours=48 --unfinished=72 --cancelled=72 / queue:prune-failed --hours=48` | Laravel's options, defaults (24 hours), comparisons and output lines; the rows go 1,000 at a time. The hours are whole numbers from 0 to 876000 (100 years), digits only; any other value is a usage error. |
 | `php artisan queue:pause database:default / queue:continue` | `dartisan queue:pause database:default / queue:continue` |  |
 | `public $maxExceptions = 3;` | `int? get maxExceptions => 3;` |  |
 | `php artisan queue:work --memory=128` | `dartisan queue:work --memory=128` |  |
@@ -486,9 +536,11 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Schedule::command('reports:send')->daily()` | `schedule.command('reports:send').daily()` |  |
 | `->everyFiveMinutes() / dailyAt('13:00')` | `.everyFiveMinutes() / .dailyAt('13:00')` |  |
 | `->withoutOverlapping() / onOneServer()` | `.withoutOverlapping() / .onOneServer()` |  |
+| `->everyTenSeconds() / everySecond()` | `.everyTenSeconds() / .everySecond()` | Ticks on fixed seconds of the minute; a tick still running is skipped. |
 | `->timezone('America/New_York')` | `.timezone('America/New_York')` |  |
 | `config('app.schedule_timezone')` | `SCHEDULE_TIMEZONE` | No fallback to APP_TIMEZONE in 1.x (doctor warns). |
 | `php artisan schedule:clear-cache` | `dartisan schedule:clear-cache` |  |
+| `php artisan schedule:interrupt` | `dartisan schedule:interrupt` | Needs a CACHE_STORE the scheduler shares. |
 
 ## Resources, storage, logging, config
 
@@ -519,12 +571,19 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Vite::asset('resources/js/app.js')` | `Assets.vite('resources/js/app.js')` | Reads public/build/manifest.json. |
 | `Storage::disk('s3')->temporaryUrl($path, now()->addMinutes(30))` | `Storage.disk('s3').temporaryUrl(path, expiration: 30.minutes.fromNow)` | package:daravel_s3 (withS3()); same AWS_* variables. |
 | `Storage::disk('s3')->temporaryUploadUrl($path, $expiration)` | `Storage.disk('s3').temporaryUploadUrl(path, expiration: ...)` | Returns url and headers, as Laravel's array. |
+| `Storage::disk('s3')->providesTemporaryUrls()` | `Storage.disk('s3').providesTemporaryUrls` | True for a TemporaryUrlDisk: an S3 disk, or Storage.fake() (a placeholder URL with ?expiration=, as Laravel's fake). The local disks give none: Laravel's need 'serve' => true and its route, which Daravel has not; temporaryUrl on them throws StorageException. providesTemporaryUploadUrls too. |
+| `Storage::disk('s3')->put($path, $contents, ['ContentType' => $type])` | `await Storage.disk('s3').putWithOptions(path, contents, DiskWriteOptions(contentType: type))` | putStreamWithOptions and copyWithOptions too (a copy with a content type replaces the source's metadata, S3's REPLACE directive). A disk that stores no metadata (local, Storage.fake()) writes the bytes only, as Flysystem's local adapter ignores mimetype. |
 | `Http::withToken($t)->retry(3, 100)->post($url, $data)` | `await Http.withToken(t).retry(3).post(url, json: data)` | **async** |
 | `Http::retry(3, [100, 200, 500])` | `Http.retry(3, backoff: Http.backoffSequence([...]))` |  |
 | `Http::retry(3, 100, fn ($exception, $request) => ...)` | `Http.retry(3, when: (response, error) => ...)` | Every failed response is retried by default, as in Laravel; when: Http.retryOnConnectionOr5xx leaves other 4xx alone. |
 | `(none)` | `Http.retry(5, backoff: Http.exponentialBackoff(), jitter: 0.2, honorRetryAfter: true)` | Daravel-only: exponential waits, jitter and Retry-After on 429/503. |
 | `Http::fake([...]) / Http::assertSent(...)` | `Http.fake({...}).assertSent(...)` |  |
+| `Http::attach('file', fopen($path, 'r'), 'photo.jpg')->post($url, $data)` | `await Http.attach('file', File(path), filename: 'photo.jpg').post(url, form: data)` | **async**; Streamed: a File or Stream is read as the connection sends it; exact Content-Length when every length is known, else chunked. A request with a Stream part is not retried. |
+| `Http::assertSent(fn ($request) => $request->hasFile('file', $contents, $name))` | `http.assertSent((request) => request.hasFile('file', contents: contents, filename: name))` | The fake reads every part into request.parts (ClientPart). |
+| `Http::sink(storage_path('app/a.pdf'))->get($url)` | `await Http.sinkToFile(File(path)).get(url) / Http.sink(Storage.disk('s3'), path).get(url)` | **async**; Streamed through Disk.putStream or a temporary file, never held whole; only a 2xx body is written (Guzzle writes any), and the timeout and maxResponseSize (32 MiB by default) cover the download. response.bytesWritten gives the size. |
 | `php artisan down --secret / up` | `dartisan down --secret / up` | Same storage/framework/down file; bypass cookie daravel_maintenance. |
+| `APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis` | `APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis` | Laravel's payload under illuminate:foundation:down, after CACHE_PREFIX, with no expiry; servers read it at most once a second, in the background after the first read, keep the last state when the store cannot be read, and answer as down before their first read. |
+| `app()->maintenanceMode()->active()` | `await app.maintenanceMode.active()` | **async**; FileBasedMaintenanceMode or CacheBasedMaintenanceMode. |
 | `Log::info($message, $context)` | `Log.info(message, context)` |  |
 | `Log::withContext([...])` | `Log.withContext({...})` |  |
 | `config('app.name')` | `Config.get<String>('app.name')` |  |
@@ -601,8 +660,12 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->assertCookie / assertPlainCookie / assertCookieExpired / assertCookieMissing` | `.assertCookie / assertPlainCookie / assertCookieExpired / assertCookieMissing` |  |
 | `->assertOk() / assertCreated() / assertUnprocessable()` | `.assertOk() / .assertCreated() / .assertUnprocessable()` |  |
 | `->assertJsonPath('data.id', 1)` | `.assertJsonPath('data.id', 1)` |  |
+| `->assertJsonMissingPath('data.password')` | `.assertJsonMissingPath('data.password') / .assertJsonPathExists('data.deleted_at')` | assertJsonPath(path, null) also passes when the path is missing, as in Laravel; assertJsonPathExists requires the field, also a null one. |
 | `use RefreshDatabase;` | `refreshDatabase(() => app)` |  |
-| `$this->freezeTime() / travel(5)->minutes()` | `freezeTime() / travel(Duration(minutes: 5))` |  |
+| `$this->freezeTime() / travel(5)->minutes()` | `freezeTime() / travel(5.minutes)` |  |
+| `$this->artisan('stock:report', ['--next' => true])->assertExitCode(0)` | `(await db.dartisan(commands, ['stock:report', '--next'])).assertExitCode(0)` | **async**; In the test's application and transaction; dartisan(app, commands, args) without refreshDatabase. |
+| `->expectsQuestion($q, $a) / expectsConfirmation / expectsChoice` | `.expectsQuestion(q, a) / expectsConfirmation / expectsChoice` | Before the await, in the order the command asks. |
+| `->expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful` | `.expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful` | After the await; stderr has its own (expectsErrorOutput). |
 
 ## Middleware aliases
 

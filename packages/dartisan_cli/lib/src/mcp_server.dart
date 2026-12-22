@@ -5,10 +5,11 @@ import 'dart:io';
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
-import 'guide_pages.g.dart';
+import 'runner_environment.dart';
 
 /// MCP protocol versions this server speaks, newest first.
 const List<String> mcpProtocolVersions = [
@@ -25,8 +26,11 @@ const List<String> mcpProtocolVersions = [
 ///
 /// Options that would take an offered command outside the project are
 /// refused: `route:diff --laravel` (runs `php` in another directory),
-/// `security:audit --target` (it audits `APP_URL`), and an `--output` of
-/// `openapi:generate` or `security:audit`, or `route:diff --laravel-json`,
+/// `security:audit --target` (it audits `APP_URL`), `doctor --token` (a
+/// secret: the command reads `DOCTOR_LIVE_TOKEN` from `.env`), and an
+/// `--output` of
+/// `openapi:generate`, `route:explain` or `security:audit`, or
+/// `route:diff --laravel-json`,
 /// outside the project directory.
 const Set<String> mcpOfferedCommands = {
   'about',
@@ -34,6 +38,7 @@ const Set<String> mcpOfferedCommands = {
   'list',
   'help',
   'route:list',
+  'route:explain',
   'route:diff',
   'model:show',
   'db:show',
@@ -83,7 +88,11 @@ const Set<String> mcpProductionOnlyInTerminal = {
   'db:restore',
   'db:transfer',
   'db:replicate',
+  // Creates a database on the server it compares with.
+  'schema:diff',
   'queue:flush',
+  'queue:prune-batches',
+  'queue:prune-failed',
   'queue:clear',
   'key:generate',
   'env:decrypt',
@@ -160,6 +169,10 @@ const Map<String, McpArgumentUse> _makeArguments = {
   'all': .value,
   'policy': .value,
   'soft-deletes': .value,
+  // make:model --path: a folder, checked as a path read is (inside the
+  // project, links resolved, passed on resolved); the generator then
+  // takes only a models folder under lib/app (#480).
+  'path': .readsPath,
   'unit': .value,
   mcpPositional: .value,
 };
@@ -175,6 +188,15 @@ const Map<String, Map<String, McpArgumentUse>> mcpArgumentUses = {
     'production': .value,
     // Resolves the project's own packages again; no path given.
     'fix-tooling': .value,
+    // `--live` asks the server on this machine (#448); `--url` is refused
+    // by the command unless it is on this machine.
+    'live': .value,
+    'url': .value,
+    'queues': .value,
+    'json': .value,
+    // A secret in a tool call ends up in transcripts: the command reads
+    // DOCTOR_LIVE_TOKEN from .env instead.
+    'token': .refused,
     mcpPositional: .value,
   },
   'list': {'raw': .value, 'format': .value, mcpPositional: .value},
@@ -187,6 +209,14 @@ const Map<String, Map<String, McpArgumentUse>> mcpArgumentUses = {
     'name': .value,
     'json': .value,
     'channels': .value,
+    mcpPositional: .value,
+  },
+  // A method and a path (or URL), not a file; a host name.
+  'route:explain': {
+    'host': .value,
+    'json': .value,
+    // The report, written instead of printed.
+    'output': .writesPath,
     mcpPositional: .value,
   },
   'route:diff': {
@@ -296,7 +326,8 @@ Map<String, McpArgumentUse>? mcpArgumentUsesOf(String name) =>
 /// result must lie inside [root]'s own resolved path; that result is the
 /// path returned. Refused before that: an empty value, a NUL, a path
 /// starting with `\\` or `//`, a drive letter without a separator after it
-/// (`C:name`), a `:` elsewhere, a Windows device name (`CON`, `NUL.json`)
+/// (`C:name`), a `:` elsewhere, a `\` outside Windows, a Windows device
+/// name (`CON`, `NUL.json`)
 /// and a part ending in a dot or a space. A path that exists as a link is
 /// refused. When [write]: a file that exists is refused, unless it is
 /// [writeDefault] (the command's own default output, relative to [root]).
@@ -312,6 +343,11 @@ String mcpProjectPath(
   }
   if (value.startsWith(r'\\') || value.startsWith('//')) {
     refuse('a network or device path');
+  }
+  // Not a separator here, so a name to the checks below, but a separator
+  // to a command that treats `\` as one on every system (#480).
+  if (p.style != p.Style.windows && value.contains(r'\')) {
+    refuse('a "\\" in a path, which separates nothing on this system');
   }
   final drive = RegExp('^[A-Za-z]:').hasMatch(value);
   if (drive && (value.length == 2 || (value[2] != r'\' && value[2] != '/'))) {
@@ -666,7 +702,9 @@ final class McpServer {
     _tool(
       'docs_search',
       'Searches the Daravel guide of the installed version; returns the '
-          'best matching sections.',
+          'best matching sections. When no section has every word, the '
+          'closest sections are returned with the words they lack under '
+          '"missing": read those as not found, not as absent from Daravel.',
       const {
         'query': {'type': 'string', 'description': 'Words to look for.'},
         'limit': {'type': 'integer', 'description': 'Sections (default 5).'},
@@ -735,8 +773,9 @@ final class McpServer {
             'default': config.defaultConnection,
             'driver': config.connections[config.defaultConnection]?.driver,
           },
-          'queue': app.env.string('QUEUE_CONNECTION', 'sync'),
-          'cache': app.env.string('CACHE_STORE', 'memory'),
+          // As the application resolved them, defaults included.
+          'queue': app.config.section<QueueConfig>().defaultConnection,
+          'cache': app.config.section<CacheConfig>().defaultStore,
           'routes': app.router.routes.length,
         };
       case 'routes':
@@ -878,7 +917,7 @@ final class McpServer {
       'name': route.routeName,
       'action': route.actionName,
       'middleware': [
-        for (final m in route.middlewareEntries)
+        for (final m in route.activeMiddlewareEntries)
           m is String ? m : m.runtimeType.toString(),
       ],
       if (route.parameterNames.isNotEmpty) 'parameters': route.parameterNames,
@@ -991,6 +1030,9 @@ final class McpServer {
   static const Map<String, String> _refusedOptions = {
     'laravel': 'it runs php in another directory; pass --laravel-json',
     'target': 'it audits another server; run_command audits APP_URL',
+    'token':
+        'a secret in a tool call ends up in transcripts; the command '
+        'reads DOCTOR_LIVE_TOKEN from .env',
   };
 
   /// The arguments the offered command [name] is run with: rebuilt from
@@ -1271,8 +1313,16 @@ String _rule(Rule rule) => rule.parameters.isEmpty
     ? rule.name
     : '${rule.name}:${rule.parameters.values.join(',')}';
 
-/// The best sections of the guide for [query]: headings count three times,
-/// every query word must appear. [locale] `id` adds the Indonesian pages.
+/// The best sections of the guide for [query]; a word in a heading counts
+/// three times. [locale] `id` adds the Indonesian pages.
+///
+/// A section that has every word of the query is a match, and the matches
+/// are the answer. When no section has every word, the answer is the
+/// sections that have the most telling words of it, each with the words it
+/// lacks under `missing`: one word the guide does not use no longer turns
+/// the answer into nothing. There a word tells more the fewer sections have
+/// it; a section is left out when it has only words that every section has,
+/// or tells less than half of what the best section tells.
 List<Map<String, Object?>> searchGuide(
   String query, {
   int limit = 5,
@@ -1286,7 +1336,11 @@ List<Map<String, Object?>> searchGuide(
   if (words.isEmpty) {
     return const [];
   }
-  final hits = <({String page, String heading, String text, int score})>[];
+  // The sections that have a word of the query, with how often (a heading
+  // three times), and the number of sections read.
+  final sections =
+      <({String page, String heading, String text, Map<String, int> counts})>[];
+  var read = 0;
   for (final MapEntry(key: page, value: content) in guidePages.entries) {
     if (page.startsWith('id/') && locale != 'id') {
       continue;
@@ -1299,18 +1353,25 @@ List<Map<String, Object?>> searchGuide(
       if (text.isEmpty) {
         return;
       }
+      read++;
       final body = text.toLowerCase();
       final title = heading.toLowerCase();
-      var score = 0;
+      final counts = <String, int>{};
       for (final word in words) {
-        final inBody = word.allMatches(body).length;
-        final inTitle = word.allMatches(title).length;
-        if (inBody + inTitle == 0) {
-          return;
+        final count =
+            word.allMatches(body).length + 3 * word.allMatches(title).length;
+        if (count > 0) {
+          counts[word] = count;
         }
-        score += inBody + 3 * inTitle;
       }
-      hits.add((page: page, heading: heading, text: text, score: score));
+      if (counts.isNotEmpty) {
+        sections.add((
+          page: page,
+          heading: heading,
+          text: text,
+          counts: counts,
+        ));
+      }
     }
 
     var inCode = false;
@@ -1327,28 +1388,111 @@ List<Map<String, Object?>> searchGuide(
     }
     flush();
   }
-  hits.sort((a, b) => b.score.compareTo(a.score));
+  int score(Map<String, int> counts) =>
+      counts.values.fold(0, (sum, count) => sum + count);
+  Map<String, Object?> hit(
+    ({String page, String heading, String text, Map<String, int> counts})
+    section, {
+    List<String>? missing,
+  }) => {
+    'page': section.page,
+    'section': section.heading,
+    'text': _excerpt(section.text, section.counts),
+    'missing': ?missing,
+  };
+
+  final complete = [
+    for (final section in sections)
+      if (section.counts.length == words.length) section,
+  ]..sort((a, b) => score(b.counts).compareTo(score(a.counts)));
+  if (complete.isNotEmpty) {
+    return [for (final section in complete.take(limit)) hit(section)];
+  }
+
+  // No section has every word. What a word tells: 0 when every section has
+  // it, close to 1 when one section has it.
+  final holders = <String, int>{};
+  for (final section in sections) {
+    for (final word in section.counts.keys) {
+      holders[word] = (holders[word] ?? 0) + 1;
+    }
+  }
+  double tells(Map<String, int> counts) =>
+      counts.keys.fold(0, (sum, word) => sum + 1 - holders[word]! / read);
+  final partial =
+      [
+        for (final section in sections)
+          (section: section, tells: tells(section.counts)),
+      ]..sort((a, b) {
+        final byTelling = b.tells.compareTo(a.tells);
+        return byTelling != 0
+            ? byTelling
+            : score(b.section.counts).compareTo(score(a.section.counts));
+      });
+  if (partial.isEmpty || partial.first.tells <= 0) {
+    return const [];
+  }
+  final least = partial.first.tells / 2;
   return [
-    for (final hit in hits.take(limit))
-      {
-        'page': hit.page,
-        'section': hit.heading,
-        'text': hit.text.length > 4000
-            ? '${hit.text.substring(0, 4000)}\n[...]'
-            : hit.text,
-      },
+    for (final entry in partial.where((e) => e.tells >= least).take(limit))
+      hit(
+        entry.section,
+        missing: [
+          for (final word in words)
+            if (!entry.section.counts.containsKey(word)) word,
+        ]..sort(),
+      ),
   ];
 }
+
+/// At most [_excerptLength] characters of a section's [text]. A long section
+/// is cut, and the cut shows what was asked for: when the word of the query
+/// that the section has least often (in [counts]) first stands beyond the
+/// start, the excerpt begins at the line of that word instead of at the top.
+String _excerpt(String text, Map<String, int> counts) {
+  if (text.length <= _excerptLength) {
+    return text;
+  }
+  final lower = text.toLowerCase();
+  // The word the section has least often; of two, the longer, then by name.
+  final words = counts.keys.toList()
+    ..sort((a, b) {
+      final byCount = counts[a]!.compareTo(counts[b]!);
+      if (byCount != 0) {
+        return byCount;
+      }
+      final byLength = b.length.compareTo(a.length);
+      return byLength != 0 ? byLength : a.compareTo(b);
+    });
+  var start = 0;
+  for (final word in words) {
+    final at = lower.indexOf(word);
+    if (at < 0) {
+      continue; // in the heading only
+    }
+    if (at + word.length > _excerptLength) {
+      start = lower.lastIndexOf('\n', at) + 1;
+    }
+    break;
+  }
+  final end = start + _excerptLength < text.length
+      ? start + _excerptLength
+      : text.length;
+  return '${start > 0 ? '[...]\n' : ''}${text.substring(start, end)}'
+      '${end < text.length ? '\n[...]' : ''}';
+}
+
+const int _excerptLength = 4000;
 
 /// The `conventions` tool: what an agent must know before writing code.
 const String daravelConventions = '''
 # Daravel conventions
 
-Daravel is a Laravel-style backend framework for Dart, compiled to one
-native binary. Laravel and Daravel can share a database, so wire and
-storage formats (422 and error JSON, paginator and resource JSON,
-personal_access_tokens, bcrypt \$2y\$, Crypt payloads, migrations/cache/jobs
-tables) are Laravel's on purpose: do not change them.
+Daravel is a Laravel-style backend framework for Dart, compiled ahead of
+time to a native bundle (one folder). Laravel and Daravel can share a
+database, so wire and storage formats (422 and error JSON, paginator and
+resource JSON, personal_access_tokens, bcrypt \$2y\$, Crypt payloads,
+migrations/cache/jobs tables) are Laravel's on purpose: do not change them.
 
 ## No reflection, no build_runner
 Everything Laravel discovers automatically is an explicit list in
@@ -1456,6 +1600,7 @@ final class McpServeCommand extends DaravelCommand {
       '[mcp] Waiting for AI client messages (Cursor, Claude, Antigravity)...',
     );
     stderr.writeln('[mcp] (Press Ctrl+C to stop)');
+    final buildLock = _holdBuildLock();
     return IOOverrides.runZoned(
       () => withApp((app) async {
         await McpServer(
@@ -1468,15 +1613,69 @@ final class McpServeCommand extends DaravelCommand {
         return 0;
       }),
       stdout: () => stderr,
-    );
+    ).whenComplete(() => _release(buildLock));
+  }
+
+  /// A shared lock (the launcher holds one too) on the build lock file the
+  /// launcher names in [mcpBuildLockVariable], held while the server runs,
+  /// so a later build keeps the build this server runs from even when the
+  /// launcher has ended. Null without the variable or when the lock cannot
+  /// be taken: the server starts all the same.
+  RandomAccessFile? _holdBuildLock() {
+    final path = runnerEnvironment(runner)[mcpBuildLockVariable];
+    if (path == null || path.isEmpty) {
+      return null;
+    }
+    RandomAccessFile? lock;
+    try {
+      lock = File(path).openSync();
+      lock.lockSync(FileLock.shared);
+      return lock;
+    } on FileSystemException {
+      _release(lock);
+      return null;
+    }
+  }
+
+  void _release(RandomAccessFile? lock) {
+    try {
+      lock?.closeSync();
+    } on FileSystemException {
+      // Released when the process ends.
+    }
   }
 }
 
-/// The `daravel` entry `mcp:install` writes to `.mcp.json`.
+/// The `daravel` entry `mcp:install` writes to `.mcp.json`: the
+/// [mcpLauncherPath] launcher, which starts a compiled `dartisan`.
 const Map<String, Object?> mcpServerEntry = {
+  'command': 'dart',
+  'args': [mcpLauncherPath],
+};
+
+/// The entry `mcp:install` wrote before the launcher. `dart run` compiles
+/// the whole CLI and runs the build hooks on every start, past an MCP
+/// client's connect timeout on Windows (#455), so `mcp:install` replaces it.
+@visibleForTesting
+const Map<String, Object?> mcpDartRunServerEntry = {
   'command': 'dart',
   'args': ['run', 'bin/dartisan.dart', 'mcp:serve'],
 };
+
+/// Where `mcp:install` writes [dartisanMcpLauncher] in a project.
+@visibleForTesting
+const String mcpLauncherPath = 'tool/dartisan_mcp.dart';
+
+/// Whether the `.mcp.json` entry [entry] is [known], whatever the order of
+/// its keys: compared as JSON, the form it has in the file.
+bool _sameEntry(Object? entry, Map<String, Object?> known) =>
+    entry is Map &&
+    entry.length == known.length &&
+    known.entries.every(
+      (e) =>
+          entry.containsKey(e.key) &&
+          jsonEncode(entry[e.key]) == jsonEncode(e.value),
+    );
 
 /// The entry for a DDEV project: its packages are resolved inside the web
 /// container, so the server runs there (`ddev dartisan`).
@@ -1512,9 +1711,7 @@ const String _guidelinesEnd = '<!-- /daravel:guidelines -->';
 
 /// The Daravel section of the agent guidelines (`AGENTS.md`); [server] is
 /// how the MCP server is started.
-String agentGuidelines({
-  String server = 'dart run bin/dartisan.dart mcp:serve',
-}) {
+String agentGuidelines({String server = 'dart $mcpLauncherPath'}) {
   final conventions = daravelConventions
       .replaceFirst(RegExp(r'^# .*\n\n'), '')
       .replaceAll(RegExp(r'^## ', multiLine: true), '### ');
@@ -1536,9 +1733,14 @@ $conventions$_guidelinesEnd
 /// are kept) and writes the Daravel section of [root]`/`[guidelines]
 /// between markers, so running it again only refreshes that section.
 ///
+/// The server starts through [mcpLauncherPath] ([dartisanMcpLauncher],
+/// written when missing or with [force]), which runs a compiled `dartisan`
+/// instead of `dart run`; an entry still at the earlier `dart run` default
+/// ([mcpDartRunServerEntry]) is replaced.
+///
 /// In a DDEV project the server runs in the web container
 /// (`ddev dartisan mcp:serve`, adding `.ddev/commands/web/dartisan` when
-/// missing), and an existing entry still at the host default, which cannot
+/// missing), and an existing entry still at a host default, which cannot
 /// resolve the container's packages, is replaced. Returns the files it
 /// changed.
 List<String> installMcp(
@@ -1561,10 +1763,13 @@ List<String> installMcp(
   final ddev = isDdevProject(root);
   final entry = mcpServerEntryFor(root);
   final existing = servers['daravel'];
-  // Compared as JSON, the form it has in .mcp.json.
-  final hostDefault =
-      ddev && jsonEncode(existing) == jsonEncode(mcpServerEntry);
-  if (force || existing == null || hostDefault) {
+  // Compared as JSON, the form it has in .mcp.json. An entry still at an
+  // earlier default is replaced; a custom one is kept.
+  final outdated = [
+    mcpDartRunServerEntry,
+    if (ddev) mcpServerEntry,
+  ].any((old) => _sameEntry(existing, old));
+  if (force || existing == null || outdated) {
     servers['daravel'] = entry;
     json['mcpServers'] = servers;
     config.writeAsStringSync(
@@ -1584,13 +1789,20 @@ List<String> installMcp(
       }
       changed.add(command.path);
     }
+  } else {
+    final launcher = File(p.join(root, mcpLauncherPath));
+    final current = launcher.existsSync() ? launcher.readAsStringSync() : null;
+    if (current == null || (force && current != dartisanMcpLauncher)) {
+      launcher
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(dartisanMcpLauncher);
+      changed.add(launcher.path);
+    }
   }
 
   final file = File(p.join(root, guidelines));
   final section = agentGuidelines(
-    server: ddev
-        ? 'ddev dartisan mcp:serve'
-        : 'dart run bin/dartisan.dart mcp:serve',
+    server: ddev ? 'ddev dartisan mcp:serve' : 'dart $mcpLauncherPath',
   );
   final current = file.existsSync() ? file.readAsStringSync() : null;
   final String next;
@@ -1626,7 +1838,16 @@ final class McpInstallCommand extends Command<int> {
       ..addFlag(
         'force',
         negatable: false,
-        help: 'Replace an existing "daravel" entry in .mcp.json.',
+        help:
+            'Replace an existing "daravel" entry in .mcp.json and '
+            '$mcpLauncherPath.',
+      )
+      ..addFlag(
+        'build',
+        defaultsTo: true,
+        help:
+            'Compile the server once now, so an MCP client does not wait '
+            'for the first build (--no-build: on its first start).',
       );
   }
 
@@ -1651,6 +1872,559 @@ final class McpInstallCommand extends Command<int> {
     if (changed.isEmpty) {
       stdout.writeln('Already installed.');
     }
+    final launcher = File(p.join(root, mcpLauncherPath));
+    if (argResults!['build'] as bool &&
+        !isDdevProject(root) &&
+        launcher.existsSync()) {
+      stdout.writeln(
+        'Compiling the MCP server (dart $mcpLauncherPath --build)',
+      );
+      final process = await Process.start(
+        dartExecutable(),
+        [mcpLauncherPath, '--build'],
+        workingDirectory: root,
+        mode: ProcessStartMode.inheritStdio,
+      );
+      final code = await process.exitCode;
+      if (code != 0) {
+        stderr.writeln(
+          'The build failed; the launcher builds again on its first start '
+          'and serves with `dart run` until a build succeeds.',
+        );
+        return 1;
+      }
+    }
     return 0;
   }
 }
+
+/// `tool/dartisan_mcp.dart`, written by `mcp:install` ([mcpLauncherPath]):
+/// starts `dartisan mcp:serve` from a binary `dart build cli` made of
+/// `bin/dartisan.dart` in `.dart_tool/dartisan_mcp/`. When the code or
+/// `pubspec.lock` is newer than that build, it serves the build at once
+/// and makes a new one in the background for the next start; only the
+/// first start waits for a build. It
+/// imports `dart:io` only, so `dart` starts it in about a second, where
+/// `dart run bin/dartisan.dart` takes minutes on Windows (#455).
+@visibleForTesting
+const String dartisanMcpLauncher = r"""
+// Starts `dartisan mcp:serve` from a compiled binary. Written by
+// `dartisan mcp:install`; `mcp:install --force` writes it again.
+//
+// `dart run bin/dartisan.dart` compiles the whole CLI and runs the build
+// hooks on every start, which can take minutes (on Windows above all), past
+// an MCP client's connect timeout. This script starts a binary that
+// `dart build cli` made of bin/dartisan.dart in .dart_tool/dartisan_mcp/.
+// It imports dart:io only, so `dart` starts it in about a second, on every
+// operating system.
+//
+// When pubspec.yaml, pubspec.lock or a Dart file of the application changed
+// since the last build started, that build still serves at once, since a
+// build takes longer than a client waits, and a new one is made in the
+// background (its output in .dart_tool/dartisan_mcp/build.log) for the next
+// start. Only the first start, with no build at all, waits for one. One
+// build runs at a time, however many clients start. A path dependency
+// outside the project is not watched: after changing one, run
+// `dart tool/dartisan_mcp.dart --build`.
+//
+//   dart tool/dartisan_mcp.dart            serve
+//   dart tool/dartisan_mcp.dart --build    build now, and wait for it
+//
+// stdout is the JSON-RPC channel: build output goes to stderr.
+import 'dart:io';
+
+/// Directories whose Dart files are compiled into the server.
+const List<String> sources = [
+  'bin',
+  'bootstrap',
+  'config',
+  'database',
+  'lib',
+  'routes',
+];
+
+/// Written last into a build's directory, holding the time the build
+/// started (milliseconds since the epoch): a directory without it is a
+/// build that failed, was cut short or is still being written.
+const String completeMarker = '.complete';
+
+/// Written into a build's directory before [completeMarker]. A launcher
+/// serving the build and its server each hold a shared lock on it while
+/// the server runs; a build removes an older one only when it gets an
+/// exclusive lock.
+const String lockName = '.lock';
+
+/// Names [lockName] of the build to the server, which holds a shared lock
+/// on it too once it has started: the build then stays while the server
+/// runs, even when this launcher is ended without a chance to pass a
+/// signal on.
+const String lockVariable = 'DARTISAN_MCP_BUILD_LOCK';
+
+/// Locked exclusive in .dart_tool/dartisan_mcp/ while a build runs, so
+/// that one build runs at a time.
+const String buildingName = '.building';
+
+/// The output of the last build made in the background.
+const String logName = 'build.log';
+
+/// The flag of a build started in the background: it gives way to one
+/// already running, and builds only when the last build is stale.
+const String backgroundFlag = '--background';
+
+/// A complete build held by this launcher: its executable, when it
+/// started, and its [lockName] file, locked shared until it is closed (or
+/// the launcher ends).
+typedef Build = ({File binary, DateTime started, RandomAccessFile lock});
+
+/// Where the launcher's own lines and a build's output go: stderr, or
+/// [logName] for a build in the background, which has no stderr.
+IOSink messages = stderr;
+
+Future<void> main(List<String> args) async {
+  final root = File.fromUri(Platform.script).parent.parent.path;
+  final builds = Directory('$root/.dart_tool/dartisan_mcp');
+  if (args.contains('--build')) {
+    final code = await buildOnly(
+      root,
+      builds,
+      background: args.contains(backgroundFlag),
+    );
+    await messages.flush();
+    exit(code);
+  }
+  var latest = latestBuild(builds);
+  if (latest == null) {
+    // The first start: nothing to serve until a build is made.
+    latest = await firstBuild(root, builds);
+  } else if (isStale(root, latest.started)) {
+    // A build takes longer than an MCP client waits for its server: this
+    // one serves now, the next start the new one.
+    stderr.writeln(
+      '[dartisan_mcp] the code changed since this build; serving it while '
+      'a new one is built in the background '
+      '(.dart_tool/dartisan_mcp/$logName).',
+    );
+    await startBackgroundBuild(root);
+  }
+  final serveArgs = ['mcp:serve', ...args];
+  if (latest == null) {
+    exit(await serveWithDartRun(root, serveArgs));
+  }
+  final process = await Process.start(
+    latest.binary.path,
+    serveArgs,
+    workingDirectory: root,
+    environment: {lockVariable: latest.lock.path},
+    mode: ProcessStartMode.inheritStdio,
+  );
+  forwardSignals(process);
+  final code = await process.exitCode;
+  latest.lock.closeSync();
+  exit(code);
+}
+
+/// `--build`: builds now and returns the exit code. A build asked for in
+/// the [background] gives way to one already running and builds only when
+/// the last build is stale; otherwise it waits for one already running,
+/// then builds.
+Future<int> buildOnly(
+  String root,
+  Directory builds, {
+  required bool background,
+}) async {
+  final guard = takeBuildGuard(builds, wait: !background);
+  if (guard == null && background) {
+    try {
+      // Appended: the build running may be writing the log.
+      File('${builds.path}/$logName').writeAsStringSync(
+        '[dartisan_mcp] a build is already running; '
+        'another was not needed.\n',
+        mode: FileMode.append,
+      );
+    } on FileSystemException {
+      // Nowhere to say it.
+    }
+    return 0;
+  }
+  try {
+    if (background) {
+      messages = File('${builds.path}/$logName').openWrite();
+      // Let go at once: on POSIX a process does not conflict with its own
+      // locks, so the cleanup of the build must not see it as held.
+      final latest = latestBuild(builds)?..lock.closeSync();
+      if (latest != null && !isStale(root, latest.started)) {
+        messages.writeln('[dartisan_mcp] the last build is up to date.');
+        return 0;
+      }
+    }
+    final built = await build(root, builds);
+    built?.lock.closeSync();
+    messages.writeln(
+      built == null ? '[dartisan_mcp] build failed.' : '[dartisan_mcp] built.',
+    );
+    return built == null ? 1 : 0;
+  } finally {
+    guard?.closeSync();
+  }
+}
+
+/// The first build, when there is none: one that another launcher is
+/// making is waited for rather than made again. Null when it fails.
+Future<Build?> firstBuild(String root, Directory builds) async {
+  final guard = takeBuildGuard(builds, wait: true);
+  try {
+    return latestBuild(builds) ?? await build(root, builds);
+  } finally {
+    guard?.closeSync();
+  }
+}
+
+/// The [buildingName] file of [builds], locked exclusive: waiting for a
+/// build running when [wait], else null when one runs. Null as well when
+/// it cannot be locked at all.
+RandomAccessFile? takeBuildGuard(Directory builds, {required bool wait}) {
+  RandomAccessFile? file;
+  try {
+    builds.createSync(recursive: true);
+    file = File('${builds.path}/$buildingName').openSync(mode: FileMode.append);
+    file.lockSync(wait ? FileLock.blockingExclusive : FileLock.exclusive);
+    return file;
+  } on FileSystemException {
+    try {
+      file?.closeSync();
+    } on FileSystemException {
+      // Closed anyway.
+    }
+    return null;
+  }
+}
+
+/// Starts `--build` in the background, detached: it goes on after this
+/// launcher and its server end.
+Future<void> startBackgroundBuild(String root) async {
+  try {
+    await Process.start(
+      Platform.resolvedExecutable,
+      [Platform.script.toFilePath(), '--build', backgroundFlag],
+      workingDirectory: root,
+      mode: ProcessStartMode.detached,
+    );
+  } on ProcessException catch (error) {
+    stderr.writeln('[dartisan_mcp] cannot start a build: ${error.message}');
+  }
+}
+
+/// Passes Ctrl+C (and on POSIX `SIGTERM`) on to the server; on Windows that
+/// ends the server rather than interrupting it. The server also ends when
+/// its client closes stdin.
+void forwardSignals(Process process) {
+  final signals = Platform.isWindows
+      ? [ProcessSignal.sigint]
+      : [ProcessSignal.sigint, ProcessSignal.sigterm];
+  for (final signal in signals) {
+    signal.watch().listen((_) => process.kill(signal));
+  }
+}
+
+/// Serves with `dart run` when no build ever succeeded. `dart run` writes
+/// its own progress to stdout before the server starts: until the first
+/// line that is a JSON-RPC message, stdout lines go to stderr.
+Future<int> serveWithDartRun(String root, List<String> serveArgs) async {
+  final process = await Process.start(Platform.resolvedExecutable, [
+    'run',
+    'bin/dartisan.dart',
+    ...serveArgs,
+  ], workingDirectory: root);
+  forwardSignals(process);
+  stdin.listen(process.stdin.add, onDone: process.stdin.close);
+  process.stderr.listen(stderr.add);
+  var passing = false;
+  final pending = <int>[];
+  final copied = process.stdout.forEach((chunk) {
+    if (passing) {
+      stdout.add(chunk);
+      return;
+    }
+    pending.addAll(chunk);
+    var end = pending.indexOf(10);
+    while (!passing && end >= 0) {
+      final line = pending.sublist(0, end + 1);
+      if (startsMessage(line)) {
+        passing = true;
+        stdout.add(pending);
+        pending.clear();
+      } else {
+        stderr.add(line);
+        pending.removeRange(0, end + 1);
+        end = pending.indexOf(10);
+      }
+    }
+  });
+  final code = await process.exitCode;
+  await copied;
+  if (pending.isNotEmpty) {
+    (passing ? stdout : stderr).add(pending);
+  }
+  await stdout.flush();
+  return code;
+}
+
+/// Whether [line] starts with `{` after white space: a JSON-RPC message.
+bool startsMessage(List<int> line) {
+  for (final byte in line) {
+    if (byte == 0x20 || byte == 0x09 || byte == 0x0d || byte == 0x0a) {
+      continue;
+    }
+    return byte == 0x7b;
+  }
+  return false;
+}
+
+/// The newest complete build in [builds] that this launcher could hold,
+/// if any. A build another launcher is removing is passed over.
+Build? latestBuild(Directory builds) {
+  final List<String> names;
+  try {
+    if (!builds.existsSync()) {
+      return null;
+    }
+    names = [
+      for (final dir in builds.listSync().whereType<Directory>())
+        if (nameOf(dir).startsWith('build-')) nameOf(dir),
+    ]..sort();
+  } on FileSystemException {
+    return null;
+  }
+  for (final name in names.reversed) {
+    final found = holdBuild('${builds.path}/$name');
+    if (found != null) {
+      return found;
+    }
+  }
+  return null;
+}
+
+/// The build in [output], held with a shared lock on its [lockName] file,
+/// when it is complete and no launcher is removing it.
+Build? holdBuild(String output) {
+  if (startedAt(output) == null) {
+    return null;
+  }
+  RandomAccessFile? lock;
+  try {
+    // Assigned before it is locked, so it is closed when the lock fails.
+    lock = File('$output/$lockName').openSync();
+    lock.lockSync(FileLock.shared);
+    // Looked at again: it may have been unmarked before the lock was taken.
+    final started = startedAt(output);
+    if (started != null) {
+      return (binary: executableIn(output), started: started, lock: lock);
+    }
+  } on FileSystemException {
+    // Being removed by another launcher.
+  }
+  try {
+    lock?.closeSync();
+  } on FileSystemException {
+    // Closed anyway.
+  }
+  return null;
+}
+
+/// When the build in [output] started, if it is complete: its marker,
+/// written last, and its executable are there. Null as well when either
+/// cannot be read: another launcher may be removing it.
+DateTime? startedAt(String output) {
+  try {
+    if (!executableIn(output).existsSync()) {
+      return null;
+    }
+    final marker = File('$output/$completeMarker').readAsStringSync();
+    final started = int.tryParse(marker.trim());
+    // Past what a DateTime holds: not a marker a build wrote.
+    if (started == null ||
+        started < -8640000000000000 ||
+        started > 8640000000000000) {
+      return null;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(started);
+  } on FileSystemException {
+    return null;
+  }
+}
+
+/// The last segment of [dir]'s path, whatever its separators.
+String nameOf(Directory dir) =>
+    dir.uri.pathSegments.lastWhere((segment) => segment.isNotEmpty);
+
+/// The `dartisan` executable `dart build cli` writes under [output].
+File executableIn(String output) =>
+    File('$output/bundle/bin/dartisan${Platform.isWindows ? '.exe' : ''}');
+
+/// Whether pubspec.yaml, pubspec.lock or a Dart file of [sources] changed
+/// since a build that started at [started]: a file saved while it ran
+/// counts too. Each directory is listed on its own, and all of them are,
+/// even once a change is found, so that one that cannot be listed is
+/// named on stderr ([unscanned]) and the others still count. Until a
+/// change is found, the Dart files of each are looked at as well, and a
+/// directory with one that cannot be is named once, not each file. A
+/// directory gone by its turn is skipped, as one the project does not
+/// have.
+bool isStale(String root, DateTime started) {
+  var stale = false;
+  bool changed(File file) => !file.lastModifiedSync().isBefore(started);
+  for (final name in ['pubspec.lock', 'pubspec.yaml']) {
+    final file = File('$root/$name');
+    try {
+      if (file.existsSync() && changed(file)) {
+        stale = true;
+      }
+    } on FileSystemException catch (error) {
+      unscanned(file.path, error);
+    }
+  }
+  final pending = [for (final name in sources) Directory('$root/$name')];
+  while (pending.isNotEmpty) {
+    final dir = pending.removeLast();
+    final List<FileSystemEntity> entries;
+    try {
+      if (!dir.existsSync()) {
+        continue;
+      }
+      entries = dir.listSync(followLinks: false);
+    } on FileSystemException catch (error) {
+      unscanned(dir.path, error);
+      continue;
+    }
+    FileSystemException? unread;
+    for (final entry in entries) {
+      if (entry is Directory) {
+        pending.add(entry);
+      } else if (entry is File && entry.path.endsWith('.dart')) {
+        try {
+          if (!stale && changed(entry)) {
+            stale = true;
+          }
+        } on FileSystemException catch (error) {
+          unread ??= error;
+        }
+      }
+    }
+    if (unread != null) {
+      unscanned(dir.path, unread);
+    }
+  }
+  return stale;
+}
+
+/// Says on stderr that [path] could not be looked at for changes.
+void unscanned(String path, FileSystemException error) {
+  // Trimmed: on Windows the system's message ends in a line break.
+  final reason = (error.osError?.message ?? error.message).trim();
+  messages.writeln(
+    '[dartisan_mcp] cannot scan $path: $reason; '
+    'changes there do not trigger a rebuild',
+  );
+}
+
+/// Builds bin/dartisan.dart into a new directory of [builds] and returns it
+/// held; null when it fails, and the directory is removed. A complete build
+/// then removes the older builds ([removeOlder]).
+Future<Build?> build(String root, Directory builds) async {
+  final started = DateTime.now();
+  // The time first, so names sort as the builds started; the process after
+  // it, so two launchers in the same millisecond do not share a directory.
+  final time = started.millisecondsSinceEpoch.toString().padLeft(16, '0');
+  final own = 'build-$time-${pid.toString().padLeft(10, '0')}';
+  final output = '${builds.path}/$own';
+  messages.writeln('[dartisan_mcp] dart build cli -t bin/dartisan.dart ...');
+  final process = await Process.start(Platform.resolvedExecutable, [
+    'build',
+    'cli',
+    '-t',
+    'bin/dartisan.dart',
+    '-o',
+    output,
+  ], workingDirectory: root);
+  await Future.wait([
+    process.stdout.forEach(messages.add),
+    process.stderr.forEach(messages.add),
+  ]);
+  final ok = await process.exitCode == 0 && executableIn(output).existsSync();
+  final built = ok ? markComplete(output, started) : null;
+  if (built == null) {
+    try {
+      Directory(output).deleteSync(recursive: true);
+    } on FileSystemException {
+      // Removed with the abandoned ones later.
+    }
+    return null;
+  }
+  removeOlder(builds, own, started);
+  return built;
+}
+
+/// Marks the build in [output] complete and holds it: its [lockName] file,
+/// locked shared before [completeMarker] (holding [started]) is written, so
+/// no other launcher's cleanup removes it once it is marked.
+Build? markComplete(String output, DateTime started) {
+  RandomAccessFile? lock;
+  try {
+    lock = File('$output/$lockName').openSync(mode: FileMode.append);
+    lock.lockSync(FileLock.shared);
+    File('$output/$completeMarker')
+        .writeAsStringSync('${started.millisecondsSinceEpoch}');
+    return (binary: executableIn(output), started: started, lock: lock);
+  } on FileSystemException catch (error) {
+    messages.writeln('[dartisan_mcp] $error');
+    lock?.closeSync();
+    return null;
+  }
+}
+
+/// Removes the directories of [builds] older than [own], a build that
+/// started at [started]: a complete one unless a running server holds it
+/// ([removeUnused]), one without the marker once it is an hour old (a
+/// build cut short; a younger one may still be written). A newer one is
+/// never removed. Whatever fails is left: another launcher is removing it,
+/// or the next build will.
+void removeOlder(Directory builds, String own, DateTime started) {
+  final abandoned = started.subtract(const Duration(hours: 1));
+  final List<Directory> dirs;
+  try {
+    dirs = builds.listSync().whereType<Directory>().toList();
+  } on FileSystemException {
+    return;
+  }
+  for (final dir in dirs) {
+    final name = nameOf(dir);
+    if (!name.startsWith('build-') || name.compareTo(own) >= 0) {
+      continue;
+    }
+    try {
+      if (File('${dir.path}/$completeMarker').existsSync()) {
+        removeUnused(dir);
+      } else if (dir.statSync().modified.isBefore(abandoned)) {
+        dir.deleteSync(recursive: true);
+      }
+    } on FileSystemException {
+      // In use, or removed by another launcher meanwhile.
+    }
+  }
+}
+
+/// Removes the complete build [dir] when an exclusive lock on its
+/// [lockName] file can be taken, that is when no launcher or server holds
+/// it; throws a [FileSystemException] otherwise. Its marker goes first,
+/// so no launcher picks it while the rest is removed.
+void removeUnused(Directory dir) {
+  final lock = File('${dir.path}/$lockName').openSync(mode: FileMode.append);
+  try {
+    lock.lockSync(FileLock.exclusive);
+    File('${dir.path}/$completeMarker').deleteSync();
+  } finally {
+    lock.closeSync();
+  }
+  dir.deleteSync(recursive: true);
+}
+""";

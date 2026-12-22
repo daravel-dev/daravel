@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:markdown/markdown.dart' as md;
 import 'package:yaml/yaml.dart';
 
+import 'i18n.dart';
 import 'landing.dart';
 
 /// One entry of `docs/versions.yaml`.
@@ -178,6 +179,20 @@ int buildSite({
     }
   }
   final order = [for (final c in nav) ...c.pages];
+  final built = {
+    for (final slug in order) ...['$slug.html', 'id/$slug.html'],
+  };
+  // Whether [other] has [page] (`horizon.html`, `id/horizon.html`), for the
+  // version switcher. A version not built yet counts as having every page:
+  // its build relinks this version's switchers (below).
+  bool has(String other, String page) {
+    if (other == version) {
+      return built.contains(page);
+    }
+    final dir = Directory('${out.path}/docs/$other');
+    return !dir.existsSync() || File('${dir.path}/$page').existsSync();
+  }
+
   var count = 0;
   for (final lang in ['en', 'id']) {
     for (final slug in order) {
@@ -199,9 +214,37 @@ int buildSite({
           defaultVersion: defaultVersion,
           versions: versions,
           releaseVersion: releaseVersion,
+          has: has,
         ),
       );
       count++;
+    }
+  }
+  // The versions built before this one wrote their switchers without this
+  // version's pages: every build rewrites theirs (the last build wins, as
+  // for the landing pages below).
+  for (final other in versions) {
+    final dir = Directory('${out.path}/docs/${other.id}');
+    if (other.id == version || !dir.existsSync()) {
+      continue;
+    }
+    for (final file in dir.listSync(recursive: true).whereType<File>()) {
+      if (!file.path.endsWith('.html')) {
+        continue;
+      }
+      final html = file.readAsStringSync();
+      final relinked = html.replaceFirst(
+        _versionSelectPattern,
+        _versionSelect(
+          page: file.path.substring(dir.path.length + 1).replaceAll(r'\', '/'),
+          version: other.id,
+          versions: versions,
+          has: has,
+        ),
+      );
+      if (relinked != html) {
+        file.writeAsStringSync(relinked);
+      }
     }
   }
 
@@ -305,14 +348,29 @@ void _copyAssets(Directory out) {
 }
 
 _Page _render(File file, String slug, String lang, {required bool translated}) {
-  final source = file.readAsStringSync();
+  final markdown = file.readAsStringSync();
+  final source = lang == 'id' && translated
+      ? stripTranslationMarkers(markdown)
+      : markdown;
   final title =
       RegExp(r'^# (.+)$', multiLine: true).firstMatch(source)?.group(1) ?? slug;
+  // An image of docs/brand/svg, linked relative to the page so it shows on
+  // GitHub (`../brand/svg/x.svg`, `../../brand/svg/x.svg` from id/), is
+  // served from the site's assets/brand (_copyAssets), seen from
+  // docs/<version>/ or docs/<version>/id/.
+  final assets = lang == 'en'
+      ? '../../assets/brand/'
+      : '../../../assets/brand/';
   var html = md.markdownToHtml(
-    source.replaceAllMapped(
-      RegExp(r'\]\(([^)#:]+)\.md(#[^)]*)?\)'),
-      (m) => '](${m[1]}.html${m[2] ?? ''})',
-    ),
+    source
+        .replaceAllMapped(
+          RegExp(r'\]\(([^)#:]+)\.md(#[^)]*)?\)'),
+          (m) => '](${m[1]}.html${m[2] ?? ''})',
+        )
+        .replaceAllMapped(
+          RegExp(r'\]\((?:\.\./)+brand/svg/([A-Za-z0-9_.-]+\.svg)\)'),
+          (m) => ']($assets${m[1]})',
+        ),
     extensionSet: md.ExtensionSet.gitHubWeb,
   );
   final headings = <(int, String, String)>[];
@@ -321,11 +379,23 @@ _Page _render(File file, String slug, String lang, {required bool translated}) {
   ) {
     final text = _stripTags(m[3]!);
     headings.add((int.parse(m[1]!), m[2]!, text));
-    return '<h${m[1]} id="${m[2]}">${m[3]}'
+    // The text has its own span so that the heading's gradient (site.css)
+    // does not paint through the hidden anchor.
+    return '<h${m[1]} id="${m[2]}"><span class="heading-text">${m[3]}</span>'
         '<a class="anchor" href="#${m[2]}" aria-label="Link to this section">#</a>'
         '</h${m[1]}>';
   });
   final text = _stripTags(html).replaceAll(RegExp(r'\s+'), ' ').trim();
+  // A narrow screen can break a package name such as daravel_horizon in a
+  // heading after "daravel_" instead of between any two letters: the first
+  // "_" of each word of the text of h1-h3, outside code, is followed by
+  // <wbr> (only the first, so daravel_log_viewer breaks after "daravel_",
+  // not after "daravel_log_"). The ids, the "on this page" list and the
+  // search index were taken without it.
+  html = html.replaceAllMapped(
+    RegExp(r'(<h([123])[ >].*?)(</h\2>)'),
+    (m) => '${_breakAfterUnderscores(m[1]!)}${m[3]}',
+  );
   return _Page(
     slug: slug,
     lang: lang,
@@ -337,6 +407,29 @@ _Page _render(File file, String slug, String lang, {required bool translated}) {
     source: file.path.replaceAll(r'\', '/'),
   );
 }
+
+/// [html] with `<wbr>` after the first "_" of each word of its text outside
+/// `<code>`; tags and their attributes are kept as they are.
+String _breakAfterUnderscores(String html) {
+  var inCode = false;
+  return html.replaceAllMapped(RegExp('<[^>]*>|[^<]+'), (m) {
+    final part = m[0]!;
+    if (part.startsWith('<')) {
+      if (RegExp(r'^<code[\s>]').hasMatch(part)) {
+        inCode = true;
+      } else if (part == '</code>') {
+        inCode = false;
+      }
+      return part;
+    }
+    return inCode
+        ? part
+        : part.replaceAllMapped(_wordPrefix, (m) => '${m[0]}<wbr>');
+  });
+}
+
+/// The start of a word up to its first "_", when more of the word follows.
+final RegExp _wordPrefix = RegExp(r'\b[A-Za-z0-9]+_(?=\w)');
 
 String _stripTags(String html) =>
     _unescape(html.replaceAll(RegExp('<[^>]+>'), ''));
@@ -354,11 +447,14 @@ String escapeHtml(String text) => text
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
 
+/// A page that sends the browser to [target], keeping the `#section` of
+/// the old URL when script runs (a meta refresh drops it).
 String _redirect(String target) =>
     '''
 <!doctype html>
 <meta charset="utf-8">
 <title>Daravel</title>
+<script>location.replace("$target" + location.hash);</script>
 <meta http-equiv="refresh" content="0; url=$target">
 <link rel="canonical" href="$target">
 <a href="$target">$target</a>
@@ -371,7 +467,8 @@ String pageHead({
   required String prefix,
   required String lang,
   String description =
-      'The Laravel developer experience, compiled to a single native binary.',
+      'A batteries-included web framework for Dart: your app compiles to a '
+      'native bundle you copy to the server.',
 }) =>
     '''
 <!doctype html>
@@ -386,15 +483,21 @@ String pageHead({
 <meta property="og:image" content="https://daravel.dev/assets/brand/daravel-social-1280x640.png">
 <link rel="icon" href="${prefix}favicon.ico">
 <link rel="apple-touch-icon" href="${prefix}assets/brand/daravel-icon-180.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0712">
 <link rel="stylesheet" href="${prefix}assets/site.css">
 <script src="${prefix}assets/site.js"></script>
 </head>
 ''';
 
-/// The top bar. [docs] leads to the docs of the current language.
+/// The Aurora canvas: a fixed, decorative layer behind every page (three
+/// blobs that `site.css` blurs and drifts). It goes first in `<body>`.
+const String auroraCanvas =
+    '<div class="aurora" aria-hidden="true"><span></span><span></span>'
+    '<span></span></div>';
+
+/// The floating pill navbar. [docs] leads to the docs of the current
+/// language.
 String topBar({
   required String prefix,
   required String docs,
@@ -408,8 +511,8 @@ String topBar({
   return '''
 <a class="skip" href="#content">${t['skip']}</a>
 <header class="topbar">
-${menu ? '<button class="tool-button menu-toggle" type="button" data-menu-toggle aria-expanded="false">${t['menu']}</button>' : ''}
-<a class="brand" href="$prefix${lang == 'en' ? '' : 'id/'}index.html"><img src="${prefix}assets/brand/daravel-icon.svg" alt="" width="30" height="30">Daravel<span class="ver">v$releaseVersion</span></a>
+${menu ? '<button class="tool-button menu-toggle" type="button" data-menu-toggle aria-controls="sidebar" aria-expanded="false">${t['menu']}</button>' : ''}
+<a class="brand" href="$prefix${lang == 'en' ? '' : 'id/'}index.html"><span class="logo-tile"><img src="${prefix}assets/brand/daravel-icon.svg" alt="" width="28" height="28"></span>Daravel<span class="ver">v$releaseVersion</span></a>
 <nav class="topnav" aria-label="Main">
 <a href="${docs}getting-started.html">${t['docs']}</a>
 <a href="${docs}parity.html">${t['parity']}</a>
@@ -419,7 +522,6 @@ ${menu ? '<button class="tool-button menu-toggle" type="button" data-menu-toggle
 <div class="tools">
 <button class="tool-button search-trigger" type="button" data-search-open aria-label="${t['search']}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span class="label">${t['search']}</span><kbd>Ctrl K</kbd></button>
 <span class="lang"><a href="$enHref"${lang == 'en' ? ' aria-current="true"' : ''} hreflang="en">EN</a><a href="$idHref"${lang == 'id' ? ' aria-current="true"' : ''} hreflang="id">ID</a></span>
-<button class="tool-button" type="button" data-theme-toggle>System</button>
 <a class="tool-button github" href="https://github.com/daravel-dev/daravel">GitHub</a>
 </div>
 </header>
@@ -439,6 +541,39 @@ String searchDialog({
 </dialog>
 ''';
 
+/// The version switcher of [page] (`horizon.html`, `id/horizon.html`) in
+/// [version]. Each option names the page it leads to in its version: the
+/// same page when [has] says that version has it, else that version's index
+/// page, so a page that only one version has does not lead to a 404.
+String _versionSelect({
+  required String page,
+  required String version,
+  required List<DocsVersion> versions,
+  required bool Function(String version, String page) has,
+}) {
+  final dir = page.startsWith('id/') ? 'id/' : '';
+  final select = StringBuffer(
+    '<select class="version-select" aria-label="Version" data-version-select '
+    'data-docs-root="${dir.isEmpty ? '../../' : '../../../'}docs/" '
+    'data-page="$page">\n',
+  );
+  for (final v in versions) {
+    final target = has(v.id, page) ? page : '${dir}index.html';
+    select.write(
+      '<option value="${v.id}" data-page="$target"'
+      '${v.id == version ? ' selected' : ''}>${escapeHtml(v.label)}</option>\n',
+    );
+  }
+  select.write('</select>');
+  return select.toString();
+}
+
+/// The switcher [_versionSelect] writes, in a page already built.
+final RegExp _versionSelectPattern = RegExp(
+  '<select class="version-select".*?</select>',
+  dotAll: true,
+);
+
 String _docPage({
   required _Page page,
   required List<NavCategory> nav,
@@ -449,6 +584,7 @@ String _docPage({
   required String defaultVersion,
   required List<DocsVersion> versions,
   required String releaseVersion,
+  required bool Function(String version, String page) has,
 }) {
   final lang = page.lang;
   final t = ui[lang]!;
@@ -458,17 +594,13 @@ String _docPage({
   final versionBase = inId ? '../' : '';
   final sidebar = StringBuffer()
     ..writeln(
-      '<select class="version-select" aria-label="Version" data-version-select '
-      'data-docs-root="$prefix'
-      'docs/" data-page="${inId ? 'id/' : ''}${page.slug}.html">',
+      _versionSelect(
+        page: '${inId ? 'id/' : ''}${page.slug}.html',
+        version: version.id,
+        versions: versions,
+        has: has,
+      ),
     );
-  for (final v in versions) {
-    sidebar.writeln(
-      '<option value="${v.id}"${v.id == version.id ? ' selected' : ''}>'
-      '${escapeHtml(v.label)}</option>',
-    );
-  }
-  sidebar.writeln('</select>');
   for (final category in nav) {
     final open = category.pages.contains(page.slug);
     final title = inId
@@ -512,13 +644,13 @@ String _docPage({
   final pager = StringBuffer('<nav class="pager" aria-label="Pages">');
   if (previous != null) {
     pager.write(
-      '<a class="prev" href="${previous.slug}.html"><span>${t['previous']}</span>'
+      '<a class="prev card" href="${previous.slug}.html"><span>${t['previous']}</span>'
       '${escapeHtml(previous.title)}</a>',
     );
   }
   if (next != null) {
     pager.write(
-      '<a class="next" href="${next.slug}.html"><span>${t['next']}</span>'
+      '<a class="next card" href="${next.slug}.html"><span>${t['next']}</span>'
       '${escapeHtml(next.title)}</a>',
     );
   }
@@ -527,9 +659,10 @@ String _docPage({
   return '''
 ${pageHead(title: '${page.title} | Daravel ${version.label}', prefix: prefix, lang: lang)}
 <body>
+$auroraCanvas
 ${topBar(prefix: prefix, docs: '', lang: lang, releaseVersion: releaseVersion, enHref: '$versionBase${page.slug}.html', idHref: '${inId ? '' : 'id/'}${page.slug}.html', menu: true)}
 <div class="docs">
-<nav class="sidebar" aria-label="${t['docs']}">
+<nav class="sidebar" id="sidebar" aria-label="${t['docs']}">
 $sidebar
 </nav>
 <main class="article" id="content">

@@ -2,7 +2,9 @@ part of 'application.dart';
 
 /// What an embedded isolate runs next to the HTTP server.
 enum EmbeddedRole {
-  /// `queue:work` on `SERVER_EMBED_QUEUES` (default: the default queue).
+  /// `queue:work` on `SERVER_EMBED_QUEUES` (default: the default queue),
+  /// or one isolate per worker of [EmbeddedWorkers.queueWorkers]
+  /// (`SERVER_EMBED_QUEUE_WORKERS`).
   queue,
 
   /// `schedule:work`.
@@ -24,6 +26,12 @@ enum EmbeddedRole {
 /// [stop] asks each isolate to finish its current job or tick and waits up
 /// to the shutdown timeout before killing it.
 ///
+/// The queue role is one worker on `SERVER_EMBED_QUEUES`, or with
+/// [queueWorkers] (`SERVER_EMBED_QUEUE_WORKERS=webhooks,messages;media*2`)
+/// one isolate per worker of each group, named `queue:1`, `queue:2` and so
+/// on: each is started again, backed off and stopped on its own, as the
+/// one worker is, and all stop within the same timeout (#493).
+///
 /// [Application.serveWith] manages it; custom entrypoints can use it too.
 final class EmbeddedWorkers {
   /// Runs the [roles] (queue worker, scheduler) and the [custom] isolates
@@ -31,19 +39,50 @@ final class EmbeddedWorkers {
   /// server.
   EmbeddedWorkers(
     this.factory, {
-    required this.roles,
-    this.custom = const <String>[],
+    required List<EmbeddedRole> roles,
+    List<String> custom = const <String>[],
+    List<EmbeddedQueueWorkers> queueWorkers = const <EmbeddedQueueWorkers>[],
     required this.logger,
     this.commandRunner,
     this.coordinator,
     this.crashDelay = defaultCrashDelay,
-  });
+    this.environment = const <String, String>{},
+  }) : roles = List.unmodifiable(roles),
+       custom = List.unmodifiable(custom),
+       queueWorkers = List.unmodifiable(queueWorkers) {
+    // Each isolate is known by its name: a second one would be neither
+    // stopped nor waited for.
+    final names = <String>{};
+    for (final role in roles) {
+      if (!names.add(role.name)) {
+        throw ArgumentError.value(role, 'roles', 'is listed twice');
+      }
+    }
+    for (final name in custom) {
+      if (!names.add(name)) {
+        throw ArgumentError.value(name, 'custom', 'is listed twice');
+      }
+    }
+  }
+
+  /// Put in the environment of every embedded application before it boots,
+  /// over its own values: the numbers `APP_ISOLATES=auto` and
+  /// `DB_POOL_SIZE=auto` stand for in the server ([Application.serverSizing]).
+  final Map<String, String> environment;
 
   /// Builds each role's application.
   final ApplicationFactory factory;
 
   /// The roles run.
   final List<EmbeddedRole> roles;
+
+  /// The queue workers of the queue role, one isolate per worker of each
+  /// group (`SERVER_EMBED_QUEUE_WORKERS`); empty for one worker on
+  /// `SERVER_EMBED_QUEUES`.
+  final List<EmbeddedQueueWorkers> queueWorkers;
+
+  // The queues of each queue worker of [queueWorkers], by isolate name.
+  final Map<String, List<String>> _queuesOf = {};
 
   /// The embedded workers registered with
   /// [ApplicationBuilder.withEmbeddedWorker] that run, by name.
@@ -68,7 +107,29 @@ final class EmbeddedWorkers {
 
   final Map<String, _EmbeddedIsolate> _running = {};
   final Map<String, List<DateTime>> _crashes = {};
+  // Isolates being spawned (settled futures, made in the spawning zone, so
+  // a stop from another zone hears of them too), and respawns waiting for
+  // their delay: stop() waits for the first, within its timeout, and
+  // cancels the second.
+  final Map<String, Future<void>> _spawning = {};
+
+  /// For tests: awaited once an isolate is spawned, before it is known or
+  /// runs, so a test can end a spawn after [stop] gave up waiting.
+  @internal
+  Future<void> Function(String name)? spawned;
+  final Set<Timer> _respawns = {};
   bool _stopping = false;
+  // Once stop() has taken its list, an isolate whose spawn ends is killed
+  // at once: nothing would stop or wait for it.
+  bool _late = false;
+  // stop()'s clock and timeout: an isolate whose spawn ends past it is
+  // killed, also before the timeout's timer has run.
+  Stopwatch? _stopClock;
+  Duration _stopBudget = Duration.zero;
+  bool get _pastDeadline => switch (_stopClock) {
+    final clock? => clock.elapsed >= _stopBudget,
+    null => false,
+  };
 
   /// Crashes in a minute beyond which a role is started only once a minute.
   static const int maxCrashesPerMinute = 5;
@@ -80,9 +141,21 @@ final class EmbeddedWorkers {
       ? const Duration(minutes: 1)
       : Duration(seconds: crashes);
 
-  /// Starts every role in its own isolate.
+  /// Starts every role in its own isolate, and each queue worker of
+  /// [queueWorkers] in one of its own.
   Future<void> start() async {
     for (final role in roles) {
+      if (role == EmbeddedRole.queue && queueWorkers.isNotEmpty) {
+        var number = 0;
+        for (final group in queueWorkers) {
+          for (var i = 0; i < group.processes; i++) {
+            final name = '${role.name}:${++number}';
+            _queuesOf[name] = group.queues;
+            await _spawn(name, role);
+          }
+        }
+        continue;
+      }
       await _spawn(role.name, role);
     }
     for (final name in custom) {
@@ -100,7 +173,24 @@ final class EmbeddedWorkers {
     }
   }
 
-  Future<void> _spawn(String name, EmbeddedRole? role) async {
+  Future<void> _spawn(String name, EmbeddedRole? role) {
+    if (_stopping) {
+      return Future.value();
+    }
+    final spawning = _spawnIsolate(name, role);
+    final settled = spawning.then<void>((_) {}, onError: (Object _) {});
+    _spawning[name] = settled;
+    unawaited(
+      settled.whenComplete(() {
+        if (identical(_spawning[name], settled)) {
+          _spawning.remove(name);
+        }
+      }),
+    );
+    return spawning;
+  }
+
+  Future<void> _spawnIsolate(String name, EmbeddedRole? role) async {
     // One port for the isolate's messages and its exit: they arrive in the
     // order they were sent, so the outcome is known when the exit is.
     final control = ReceivePort();
@@ -115,13 +205,18 @@ final class EmbeddedWorkers {
           control.sendPort,
           commandRunner,
           coordinator,
+          environment,
+          _queuesOf[name],
         ),
         onExit: control.sendPort,
         debugName: 'daravel-$name',
+        // Runs once it is known, or never: one whose spawn ends after a
+        // stop gave up waiting is killed before it runs any code.
+        paused: true,
       );
-    } on ArgumentError catch (error) {
-      if (commandRunner == null) {
-        control.close();
+    } on Object catch (error) {
+      control.close();
+      if (error is! ArgumentError || commandRunner == null) {
         rethrow;
       }
       // The CLI's command runner could not be sent to the isolate.
@@ -130,9 +225,28 @@ final class EmbeddedWorkers {
         '$error',
       );
       commandRunner = null;
-      control.close();
-      return _spawn(name, role);
+      if (_stopping) {
+        return;
+      }
+      return _spawnIsolate(name, role);
     }
+    try {
+      await spawned?.call(name);
+    } on Object {
+      // The paused isolate would keep the process alive.
+      isolate.kill(priority: Isolate.immediate);
+      control.close();
+      rethrow;
+    }
+    if (_late || _pastDeadline) {
+      isolate.kill(priority: Isolate.immediate);
+      control.close();
+      logger.debug(
+        'Embedded $name isolate spawned after the stop; killed before it ran.',
+      );
+      return;
+    }
+    final resume = isolate.pauseCapability!;
     final inbox = Completer<SendPort>();
     // Until the isolate says otherwise (it ended on its own), an exit is a
     // crash: an isolate killed by an error sends nothing.
@@ -155,7 +269,13 @@ final class EmbeddedWorkers {
       }
     });
     _running[name] = _EmbeddedIsolate(isolate, inbox.future, done.future);
-    logger.info('Embedded $name isolate started.');
+    isolate.resume(resume);
+    final queues = _queuesOf[name];
+    logger.info(
+      queues == null
+          ? 'Embedded $name isolate started.'
+          : 'Embedded $name isolate started (queues: ${queues.join(',')}).',
+    );
   }
 
   void _exited(String name, EmbeddedRole? role, _EmbeddedOutcome outcome) {
@@ -163,7 +283,7 @@ final class EmbeddedWorkers {
       // A restart the worker asked for (queue:restart, a timed-out job):
       // not a crash, and not counted against the role.
       logger.info('Embedded $name isolate ended; starting it again.');
-      unawaited(_spawn(name, role));
+      _respawn(name, role);
       return;
     }
     final now = DateTime.now();
@@ -172,7 +292,10 @@ final class EmbeddedWorkers {
       ..add(now);
     final delay = crashDelay(recent.length);
     final command = switch (role) {
-      EmbeddedRole.queue => 'queue:work',
+      EmbeddedRole.queue => switch (_queuesOf[name]) {
+        final queues? => 'queue:work --queue=${queues.join(',')}',
+        null => 'queue:work',
+      },
       EmbeddedRole.scheduler => 'schedule:work',
       null => 'serve --embed-worker=$name',
     };
@@ -184,34 +307,108 @@ final class EmbeddedWorkers {
           : 'Embedded $name isolate crashed; starting it again in '
                 '${delay.inSeconds}s.',
     );
-    Timer(delay, () {
-      if (!_stopping) {
-        unawaited(_spawn(name, role));
-      }
+    late final Timer respawn;
+    respawn = Timer(delay, () {
+      _respawns.remove(respawn);
+      _respawn(name, role);
     });
+    _respawns.add(respawn);
+  }
+
+  /// Starts [name] again; a spawn that fails is logged and counts as a
+  /// crash, so it is tried again after the crash delay.
+  void _respawn(String name, EmbeddedRole? role) {
+    unawaited(
+      _spawn(name, role).then<void>(
+        (_) {},
+        onError: (Object error, StackTrace stackTrace) {
+          logger.error(
+            'Embedded $name isolate could not be started again',
+            error: error,
+            stackTrace: stackTrace,
+          );
+          if (!_stopping) {
+            _exited(name, role, _EmbeddedOutcome.crashed);
+          }
+        },
+      ),
+    );
   }
 
   /// Asks every isolate to stop after its current job or tick (the
-  /// scheduler waits up to three quarters of [timeout] for its running
-  /// tasks); kills the ones still running after [timeout].
-  Future<void> stop({Duration timeout = const Duration(seconds: 30)}) async {
+  /// scheduler waits up to three quarters of the time left for its running
+  /// tasks), and kills the ones still running [timeout] after the call: one
+  /// budget, also for an isolate still being spawned.
+  ///
+  /// A second call waits for the first one's stop, with its timeout; a
+  /// failure reaches the first caller only.
+  Future<void> stop({Duration timeout = const Duration(seconds: 30)}) {
+    if (_stopped case final stopping?) {
+      return stopping;
+    }
+    final first = _stop(timeout);
+    // Never completes with an error: a caller in another error zone would
+    // not hear of it and wait forever.
+    _stopped = first.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return first;
+  }
+
+  Future<void>? _stopped;
+
+  Future<void> _stop(Duration timeout) async {
     _stopping = true;
-    final running = _running.values.toList();
-    for (final embedded in running) {
+    for (final respawn in _respawns) {
+      respawn.cancel();
+    }
+    _respawns.clear();
+    final clock = _stopClock = Stopwatch()..start();
+    _stopBudget = timeout;
+    Duration left() {
+      final rest = timeout - clock.elapsed;
+      return rest.isNegative ? Duration.zero : rest;
+    }
+
+    Future<void> stopOne(_EmbeddedIsolate embedded) async {
+      // One that ended before it sent its port needs no message.
+      final inbox = await Future.any<SendPort?>([
+        embedded.inbox,
+        embedded.done.then((_) => null),
+      ]);
       // Three quarters of the time left, for the scheduler to wait on the
       // tasks under way and release their locks before it is killed.
-      (await embedded.inbox).send(timeout.inMilliseconds * 3 ~/ 4);
+      inbox?.send(left().inMilliseconds * 3 ~/ 4);
+      await embedded.done;
     }
-    await Future.wait(running.map((e) => e.done)).timeout(
-      timeout,
+
+    // The running ones are asked at once; one still being spawned as soon
+    // as it runs, within the same timeout.
+    // A spawn that has just ended can still be listed as spawning: it is
+    // asked once, as a running one.
+    final running = Map.of(_running);
+    final spawning = Map.of(_spawning);
+    await Future.wait<void>([
+      for (final embedded in running.values) stopOne(embedded),
+      for (final MapEntry(key: name, value: spawn) in spawning.entries)
+        if (!running.containsKey(name))
+          spawn.then<void>((_) async {
+            if (_running[name] case final embedded?) {
+              await stopOne(embedded);
+            }
+          }),
+    ]).timeout(
+      left(),
       onTimeout: () {
-        for (final embedded in _running.values) {
-          logger.warning('Embedded isolate did not stop in time; killing it.');
+        _late = true;
+        for (final MapEntry(key: name, value: embedded) in _running.entries) {
+          logger.warning(
+            'Embedded $name isolate did not stop in time; killing it.',
+          );
           embedded.isolate.kill(priority: Isolate.immediate);
         }
         return const <void>[];
       },
     );
+    _late = true;
   }
 }
 
@@ -248,6 +445,10 @@ final class EmbeddedControl {
 
   /// Messages from the server: `'stop'` when it shuts down (then
   /// [stopping] completes too), and what [EmbeddedWorkers.send] sends.
+  /// What came before the first listener is kept for it, in order, the
+  /// last 256 at most (past them the oldest is dropped, and a warning
+  /// logged once); once listened to, a broadcast stream: a later listener
+  /// gets none of them, and what comes while nothing listens is dropped.
   final Stream<Object?> messages;
 
   /// The server's coordinator, shared with the HTTP workers (null when the
@@ -261,6 +462,10 @@ final class EmbeddedControl {
   /// server asks it to stop: return from the entry by then.
   Future<Duration> get stopping => _stopping.future;
 }
+
+/// How many messages sent before a custom embedded worker listens are kept
+/// for it ([EmbeddedControl.messages]): the last ones.
+const int _earlyMessageLimit = 256;
 
 /// A message [EmbeddedWorkers.send] wraps, apart from the stop request.
 final class _EmbeddedMessage {
@@ -277,6 +482,8 @@ final class _EmbeddedStart {
     this.control,
     this.commands,
     this.coordinator,
+    this.environment,
+    this.queues,
   );
 
   final ApplicationFactory factory;
@@ -285,6 +492,9 @@ final class _EmbeddedStart {
   final SendPort control;
   final ScheduleCommandRunner? commands;
   final SendPort? coordinator;
+  final Map<String, String> environment;
+  // A worker of SERVER_EMBED_QUEUE_WORKERS: its queues.
+  final List<String>? queues;
 }
 
 Future<void> _embeddedMain(_EmbeddedStart start) async {
@@ -294,6 +504,9 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
   Application? app;
   try {
     app = start.factory();
+    if (start.environment.isNotEmpty) {
+      app.overrideEnv(start.environment);
+    }
     if (start.coordinator case final port?) {
       app.coordinator = RemoteCoordinatorChannel(port, worker: start.name);
     }
@@ -314,16 +527,53 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
                 '(withEmbeddedWorker).',
               );
             }
-            final messages = StreamController<Object?>.broadcast();
+            // What comes before the entry first listens is kept for it: a
+            // worker that starts something first (Horizon's master) lost a
+            // `pause` sent meanwhile. Only the last few: one that never
+            // listens must not keep every message it is sent. Later, as on
+            // any broadcast stream, what comes while nothing listens is
+            // dropped.
+            final early = <Object?>[];
+            var listened = false;
+            var overflowed = false;
+            late final StreamController<Object?> messages;
+            messages = StreamController<Object?>.broadcast(
+              onListen: () {
+                if (listened) {
+                  return;
+                }
+                listened = true;
+                early.forEach(messages.add);
+                early.clear();
+              },
+            );
+            void deliver(Object? message) {
+              if (listened) {
+                messages.add(message);
+                return;
+              }
+              if (early.length == _earlyMessageLimit) {
+                early.removeAt(0);
+                if (!overflowed) {
+                  overflowed = true;
+                  booted.logger.warning(
+                    'Embedded ${start.name} does not listen to its '
+                    'messages: only the last $_earlyMessageLimit sent '
+                    'before it does are kept.',
+                  );
+                }
+              }
+              early.add(message);
+            }
             final stopping = Completer<Duration>();
             inbox.listen((message) {
               if (message is int) {
                 if (!stopping.isCompleted) {
                   stopping.complete(Duration(milliseconds: message));
                 }
-                messages.add('stop');
+                deliver('stop');
               } else if (message is _EmbeddedMessage) {
-                messages.add(message.payload);
+                deliver(message.payload);
               }
             });
             final code = await entry(
@@ -341,16 +591,15 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
             );
             inbox.listen((_) => worker.stop());
             final queues =
-                booted.env.maybeString('SERVER_EMBED_QUEUES') ??
-                booted.config.section<QueueConfig>().defaultQueue;
-            await worker.run(
-              WorkerOptions(
-                queues: [
-                  for (final queue in queues.split(','))
+                start.queues ??
+                [
+                  for (final queue
+                      in (booted.env.maybeString('SERVER_EMBED_QUEUES') ??
+                              booted.config.section<QueueConfig>().defaultQueue)
+                          .split(','))
                     if (queue.trim().isNotEmpty) queue.trim(),
-                ],
-              ),
-            );
+                ];
+            await worker.run(WorkerOptions(queues: queues));
           case EmbeddedRole.scheduler:
             final scheduler = booted.scheduler(commandRunner: start.commands);
             inbox.listen(

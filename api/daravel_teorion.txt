@@ -1,0 +1,214 @@
+ctor DisallowedScopeException.new generative
+ctor DisallowedScopeException.new(0) required String
+ctor DisallowedSortException.new generative
+ctor DisallowedSortException.new(0) required String
+ctor DisallowedVisibleException.new generative
+ctor DisallowedVisibleException.new(0) required String
+ctor DisallowedWithColumnsException.new generative
+ctor DisallowedWithColumnsException.new(0) required String
+ctor DisallowedWithColumnsException.new(1) required String
+ctor DisallowedWithException.new generative
+ctor DisallowedWithException.new(0) required String
+ctor Filter.new generative
+ctor Filter.new(0) optional String?
+ctor FilterMacroRegistry.new generative
+ctor QueryAudited.new const generative
+ctor QueryAudited.new(0) required Map<String, Object?>
+ctor QueryFilter.new const generative
+ctor QueryFilterNotFoundException.new generative
+ctor QueryFilterNotFoundException.new(0) required Type
+ctor QueryFilterRegistry.new generative
+ctor QueryFilterRegistry.new(0) required Map<Type, QueryFilter<Model> Function()>
+ctor QueryFingerprint.new const generative
+ctor QueryFingerprint.new(0) required String
+ctor QueryFingerprint.new(1) required Map<String, Object?>
+ctor RequiredFilterMissingException.new generative
+ctor RequiredFilterMissingException.new(0) required String
+ctor ScopeMethodNotFoundException.new generative
+ctor ScopeMethodNotFoundException.new(0) required String
+ctor ScopeMethodNotFoundException.new(1) required String
+ctor TeorionConfig.fromEnv factory
+ctor TeorionConfig.fromEnv(0) required Env
+ctor TeorionConfig.new const generative
+ctor TeorionConfig.new(audit:) optional bool = false
+ctor TeorionConfig.new(auditLog:) optional bool = false
+ctor TeorionConfig.new(auditSampleRate:) optional double = 1.0
+ctor TeorionConfig.new(cursorName:) optional String = 'cursor'
+ctor TeorionConfig.new(cursorPaginationValue:) optional String = 'cursor'
+ctor TeorionConfig.new(defaultPerPage:) optional int = 10
+ctor TeorionConfig.new(fingerprintExcludeKeys:) optional List<String> = const ['_token', '_method', 'page', 'cursor', 'signature', 'expires']
+ctor TeorionConfig.new(maxPerPage:) optional int = 100
+ctor TeorionConfig.new(maxResultsKey:) optional String = 'max_results'
+ctor TeorionConfig.new(paginateKey:) optional String = 'is_paginate'
+ctor TeorionConfig.new(paginationModeKey:) optional String = 'pagination'
+ctor TeorionConfig.new(perPageKey:) optional String = 'per_page'
+ctor TeorionConfig.new(strict:) optional bool = false
+lib daravel_teorion.dart DisallowedScopeException
+lib daravel_teorion.dart DisallowedSortException
+lib daravel_teorion.dart DisallowedVisibleException
+lib daravel_teorion.dart DisallowedWithColumnsException
+lib daravel_teorion.dart DisallowedWithException
+lib daravel_teorion.dart Filter
+lib daravel_teorion.dart FilterCallback
+lib daravel_teorion.dart FilterMacroRegistry
+lib daravel_teorion.dart Filterable
+lib daravel_teorion.dart FilterableQuery
+lib daravel_teorion.dart QueryAudited
+lib daravel_teorion.dart QueryFilter
+lib daravel_teorion.dart QueryFilterNotFoundException
+lib daravel_teorion.dart QueryFilterRegistry
+lib daravel_teorion.dart QueryFingerprint
+lib daravel_teorion.dart RequiredFilterMissingException
+lib daravel_teorion.dart ScopeMethodNotFoundException
+lib daravel_teorion.dart TeorionApplicationBuilder
+lib daravel_teorion.dart TeorionConfig
+lib daravel_teorion.dart TerminalMode
+member Filter.alias method -> Filter
+member Filter.alias(0) required String
+member Filter.apply abstract method -> FutureOr<void>
+member Filter.apply(0) required ModelQuery<Model>
+member Filter.apply(1) required Object?
+member Filter.apply(2) required String
+member Filter.apply(3) required Request
+member Filter.between static method -> Filter
+member Filter.between(0) optional String?
+member Filter.boolean static method -> Filter
+member Filter.boolean(0) optional String?
+member Filter.callback static method -> Filter
+member Filter.callback(0) required FutureOr<void> Function(ModelQuery<Model>, Object?, String, Request)
+member Filter.column field final String?
+member Filter.date static method -> Filter
+member Filter.date(0) optional String?
+member Filter.dateRange static method -> Filter
+member Filter.dateRange(0) optional String?
+member Filter.dateRange(1) optional String = 'start_date'
+member Filter.dateRange(2) optional String = 'end_date'
+member Filter.defaultValue getter -> Object?
+member Filter.enum_ static method -> Filter
+member Filter.enum_(0) optional String?
+member Filter.enum_(1) optional Iterable<Object>?
+member Filter.exact static method -> Filter
+member Filter.exact(0) optional String?
+member Filter.gt static method -> Filter
+member Filter.gt(0) optional String?
+member Filter.gt(1) optional bool = false
+member Filter.has static method -> Filter
+member Filter.has(0) required String
+member Filter.hasDefault getter -> bool
+member Filter.in_ static method -> Filter
+member Filter.in_(0) optional String?
+member Filter.isRequired getter -> bool
+member Filter.jsonContains static method -> Filter
+member Filter.jsonContains(0) optional String?
+member Filter.like static method -> Filter
+member Filter.like(0) optional String?
+member Filter.lt static method -> Filter
+member Filter.lt(0) optional String?
+member Filter.lt(1) optional bool = false
+member Filter.macro static method -> Filter
+member Filter.macro(0) required String
+member Filter.multiLike static method -> Filter
+member Filter.multiLike(0) required List<String>
+member Filter.null_ static method -> Filter
+member Filter.null_(0) optional String?
+member Filter.presentIn method -> Future<bool>
+member Filter.presentIn(0) required Request
+member Filter.presentIn(1) required String
+member Filter.range static method -> Filter
+member Filter.range(0) optional String?
+member Filter.readKey method -> String
+member Filter.readKey(0) required String
+member Filter.required method -> Filter
+member Filter.required(0) optional bool = true
+member Filter.resolveColumn method -> String
+member Filter.resolveColumn(0) required String
+member Filter.scope static method -> Filter
+member Filter.scope(0) required String
+member Filter.scopeValue static method -> Filter
+member Filter.scopeValue(0) required String
+member Filter.validationRule getter -> String
+member Filter.withDefault method -> Filter
+member Filter.withDefault(0) required Object?
+member FilterMacroRegistry.clear static method -> void
+member FilterMacroRegistry.get static method -> FutureOr<void> Function(ModelQuery<Model>, Object?, String, Request)
+member FilterMacroRegistry.get(0) required String
+member FilterMacroRegistry.has static method -> bool
+member FilterMacroRegistry.has(0) required String
+member FilterMacroRegistry.register static method -> void
+member FilterMacroRegistry.register(0) required String
+member FilterMacroRegistry.register(1) required FutureOr<void> Function(ModelQuery<Model>, Object?, String, Request)
+member Filterable.newQueryFilter abstract method -> QueryFilter<T>
+member FilterableQuery.filter method -> Future<ModelQuery<T>>
+member FilterableQuery.filter(0) required Request
+member FilterableQuery.filter(1) optional QueryFilter<T>?
+member FilterableQuery.filterAndPaginate method -> Future<Object>
+member FilterableQuery.filterAndPaginate(0) required Request
+member FilterableQuery.filterAndPaginate(1) optional QueryFilter<T>?
+member FilterableQuery.findFiltered method -> Future<T?>
+member FilterableQuery.findFiltered(0) required Request
+member FilterableQuery.findFiltered(1) required Object
+member FilterableQuery.findFiltered(2) optional QueryFilter<T>?
+member QueryAudited.record field final Map<String, Object?>
+member QueryFilter.allowTrashedFilters getter -> bool
+member QueryFilter.allowedAggregates getter -> Map<String, Map<String, List<String>>>
+member QueryFilter.allowedScopes getter -> List<String>
+member QueryFilter.allowedSorts getter -> List<String>
+member QueryFilter.allowedVisibles getter -> List<String>
+member QueryFilter.allowedWithColumns getter -> Map<String, List<String>>
+member QueryFilter.allowedWithCounts getter -> List<String>
+member QueryFilter.allowedWiths getter -> List<String>
+member QueryFilter.apply method -> Future<ModelQuery<T>>
+member QueryFilter.apply(0) required ModelQuery<T>
+member QueryFilter.apply(1) required Request
+member QueryFilter.baseRules field static const Map<String, String>
+member QueryFilter.customSorts getter -> Map<String, void Function(ModelQuery<T>, String)>
+member QueryFilter.defaultSort getter -> List<String>
+member QueryFilter.filters abstract getter -> Map<String, Filter>
+member QueryFilter.openApiParameters getter -> List<Map<String, Object?>>
+member QueryFilter.sortScope getter -> String?
+member QueryFilter.validationRules getter -> Map<String, String>
+member QueryFilterRegistry.of method <T extends Model> -> QueryFilter<T>?
+member QueryFingerprint.algorithm getter -> String
+member QueryFingerprint.hash field final String
+member QueryFingerprint.of static method -> Future<QueryFingerprint>
+member QueryFingerprint.of(0) required QueryFilter<Model>
+member QueryFingerprint.of(1) required ModelDefinition<Model>
+member QueryFingerprint.of(2) required Request
+member QueryFingerprint.payload field final Map<String, Object?>
+member TeorionApplicationBuilder.withQueryFilters method -> ApplicationBuilder
+member TeorionApplicationBuilder.withQueryFilters(0) required Map<Type, QueryFilter<Model> Function()>
+member TeorionConfig.audit field final bool
+member TeorionConfig.auditLog field final bool
+member TeorionConfig.auditSampleRate field final double
+member TeorionConfig.cursorName field final String
+member TeorionConfig.cursorPaginationValue field final String
+member TeorionConfig.defaultPerPage field final int
+member TeorionConfig.fingerprintExcludeKeys field final List<String>
+member TeorionConfig.key getter -> String
+member TeorionConfig.maxPerPage field final int
+member TeorionConfig.maxResultsKey field final String
+member TeorionConfig.paginateKey field final String
+member TeorionConfig.paginationModeKey field final String
+member TeorionConfig.perPageKey field final String
+member TeorionConfig.strict field final bool
+member TeorionConfig.toMap method -> Map<String, Object?>
+type DisallowedScopeException final class extends HttpException
+type DisallowedSortException final class extends HttpException
+type DisallowedVisibleException final class extends HttpException
+type DisallowedWithColumnsException final class extends HttpException
+type DisallowedWithException final class extends HttpException
+type Filter abstract base class
+type FilterCallback typedef FutureOr<void> Function(ModelQuery<Model>, Object?, String, Request)
+type FilterMacroRegistry abstract final class
+type Filterable <T extends Model> base mixin on Model
+type FilterableQuery <T extends Model> extension on ModelQuery<T>
+type QueryAudited final class
+type QueryFilter <T extends Model> abstract class
+type QueryFilterNotFoundException final class extends DaravelException
+type QueryFilterRegistry final class
+type QueryFingerprint final class
+type RequiredFilterMissingException final class extends HttpException
+type ScopeMethodNotFoundException final class extends DaravelException
+type TeorionApplicationBuilder extension on ApplicationBuilder
+type TeorionConfig final class implements ConfigSection
+type TerminalMode typedef String

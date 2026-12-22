@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:6ce07026bcf7 -->
+<!-- source: README.md -->
+<!-- sha256:6b7e56a77fef -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_s3
@@ -15,19 +16,26 @@ Daravel berbagi satu `.env` dan satu bucket.
 dart pub add daravel_s3
 ```
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#readme-s3 -->
 ```dart
-Application.configure(basePath: '.').withS3() // AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_BUCKET, ...
-
+// .withS3() in bootstrap/app.dart reads AWS_ACCESS_KEY_ID, AWS_BUCKET...
 await Storage.disk('s3').put('avatars/1.png', bytes);
-await video.store('recordings', disk: 's3'); // multipart, satu part di memori
+// Streamed: at most one 8 MiB part is in memory.
+await video.store('recordings', disk: 's3');
 
-final url = Storage.disk('s3').temporaryUrl('invoices/1029.pdf', expiration: 30.minutes.fromNow);
-final upload = Storage.disk('s3').temporaryUploadUrl('materials/a.mp4',
-    expiration: 15.minutes.fromNow, contentType: 'video/mp4'); // url + headers untuk client
+final url = Storage.disk('s3')
+    .temporaryUrl('invoices/1029.pdf', expiration: 30.minutes.fromNow);
+// A URL, and the headers the client must send with it.
+final upload = Storage.disk('s3').temporaryUploadUrl(
+  'materials/a.mp4',
+  expiration: 15.minutes.fromNow,
+  contentType: 'video/mp4',
+);
 ```
+<!-- /include -->
 
 - AWS Signature Version 4 dalam Dart murni, diuji terhadap contoh S3 yang
-  dipublikasikan AWS; tanpa AWS SDK, tetap satu binary AOT.
+  dipublikasikan AWS; tanpa AWS SDK dan tanpa library native.
 - Semua method `Disk`, diuji dengan tes kontrak yang sama seperti
   `LocalDisk` dan `MemoryDisk` di core; server-side copy, delete secara
   batch.
@@ -39,6 +47,7 @@ final upload = Storage.disk('s3').temporaryUploadUrl('materials/a.mp4',
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/s3.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:5941cf0ccd16 -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC; Amazon S3 dan AWS adalah merek dagang Amazon.com,

@@ -2,31 +2,53 @@
 
 Guards are registered in `bootstrap/app.dart`:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-guards -->
 ```dart
 .withAuth((auth) {
-  auth.token<User>('token', ModelUserProvider<User>(User.definition));
-  auth.jwt<User>('jwt', ModelUserProvider<User>(User.definition));
+  auth.token<User>('token', ModelUserProvider(User.definition));
+  auth.jwt<User>('jwt', ModelUserProvider(User.definition));
 })
 ```
+<!-- /include -->
 
 The model mixes in `AuthenticatableModel`. `Auth.user()`, `Auth.id()`,
 `Auth.check()` and `Auth.guard('jwt')` work anywhere inside a request, job or
 command; the `auth` (or `auth:jwt`) middleware answers 401 with
-`{"message": "Unauthenticated."}`.
+`{"message": "Unauthenticated."}`. A request that does not expect JSON (a
+browser) is sent to the login page instead when there is one: the route
+named `login`, or `middleware.redirectGuestsTo('/login')`, as in Laravel
+(see [Sessions](sessions.md)).
 
 ## Personal access tokens (Sanctum)
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-token -->
 ```dart
-final user = await Auth.retrieveByCredentials<User>({
-  'email': email,
-  'password': password,
-});
-if (user == null) {
-  throw ValidationException.withMessages({'email': ['Invalid credentials.']});
+// lib/app/http/controllers/token_controller.dart
+final class TokenController {
+  Future<Object?> store(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    final user = await Auth.retrieveByCredentials<User>({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (user == null) {
+      throw ValidationException.withMessages({
+        'email': ['Invalid credentials.'],
+      });
+    }
+    final token = await Auth.issueToken(user, 'cli', abilities: ['posts:read']);
+    return {'token': token.plainTextToken, 'token_type': 'Bearer'};
+  }
 }
-final token = await Auth.issueToken(user, 'cli', abilities: ['posts:read']);
-return {'token': token.plainTextToken, 'token_type': 'Bearer'};
 ```
+<!-- /include -->
+
+`Auth.retrieveByCredentials` looks the user up and checks the password
+against the stored hash, and answers `null` when either fails; Laravel's
+provider method of that name only looks the user up.
 
 Tokens use Sanctum 4's format and table: the client receives
 `{id}|{40 random characters}{crc32b checksum}`, the `personal_access_tokens`
@@ -37,6 +59,33 @@ adds Sanctum's `token_prefix`; `AUTH_TOKEN_EXPIRATION` (minutes) sets a
 global lifetime. `tokenCan`, `revokeCurrent`, `revokeAll` and
 `sanctum:prune-expired` are available on `Auth.tokenGuard()`.
 
+Each guard keeps the token it authenticated the request with, and answers
+only from a token it authenticated itself.
+`Auth.tokenGuard('api').currentAccessToken()`, `tokenCan` and `revokeCurrent`
+read the token the guard `api` authenticated with, and
+`Auth.jwtGuard('jwt').claims()` and `invalidate()` the claims of the JWT the
+guard `jwt` verified. Asked on a request, a guard authenticates what the
+request carries for it, whichever guard authenticated the request: a guard
+that accepts no credential of the request answers as for a guest
+(`currentAccessToken()` and `claims()` are `null`, `tokenCan` is `false`, and
+`revokeCurrent` and `invalidate()` revoke nothing), and guards that accept
+one each keep their own token. Sanctum keeps the token on the user
+(`$user->currentAccessToken()`); here the guard is asked.
+
+Without a name, `Auth.tokenGuard()` and `Auth.jwtGuard()` are the request's
+active guard (the one the `auth` middleware authenticated with, or else the
+default guard) when it is of that kind, and otherwise the first registered
+guard of that kind. On a route a guard of another kind authenticated (behind
+`auth:web`, say), that first guard answers from whatever bearer token the
+request carries for it, so name the guard in ability checks:
+`Auth.tokenGuard('api').tokenCan('posts:read')`.
+
+A guard is registered under its own name, once: `register` refuses with a
+`ConfigException` a guard whose `name` is not the name it is registered as,
+or is the name of a guard registered already. A guard of your own keeps its
+token with `AuthScope.state().setToken(name, token)` and reads it with
+`tokenOf(name)`.
+
 The token's `{id}` is the table's key: an integer, as Sanctum's migration
 makes it. When the Laravel side gives its `PersonalAccessToken` model
 `HasUuids` or `HasUlids`, register the guard with the same key, so new tokens
@@ -44,14 +93,33 @@ get a UUID or ULID and only such ids are looked up:
 `auth.token<User>('token', provider, keyType: KeyType.uuid)`. A token whose
 id cannot be the table's key is refused before the database is asked.
 
-When no account matches the e-mail, the password is still hashed against a
-dummy hash, so a failed login takes the same time whether or not the account
-exists.
+A failed login through `ModelUserProvider` costs one password check, whatever
+the stored value or the credentials hold: against the account's stored hash
+when a check can run against it, and otherwise against a dummy hash of the
+configured driver and cost; the answer is `false`. A check costs what the
+hash it runs against costs, so an account whose stored hash has other
+parameters than the configured ones is answered in another time until a
+successful login rehashes it. A stored hash `HASH_VERIFY` refuses is answered
+`false` as well, and the application logs a warning naming the two drivers,
+at most one a minute.
+
+With a provider of your own, a login that finds no account runs a password
+check only when it is sent a string credential whose name contains
+`password`: a provider that does not hash (a one-time code, an API key) and
+is sent none costs no password check. One that hashes can answer
+`validateCredentials` through `HashManager.checkLogin`; its failed logins
+then cost alike when it uses the container's `HashManager`, on which a login
+that finds no account is checked.
+
+`ModelUserProvider` looks the account up by every credential except those
+whose name contains `password`, which is Laravel's rule, and except the one
+named by its `passwordKey`, which Daravel leaves out in addition: a
+`passwordKey` is never a lookup column.
 
 ## JWT
 
 `Auth.issueJwt(user)` signs HS256 tokens with `JWT_SECRET` (or `APP_KEY`),
-or EdDSA with `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`. Verification rejects
+or EdDSA or ES256 with `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`. Verification rejects
 `alg: none`, algorithms without a configured key, bad signatures and expired
 tokens. A token must also carry the claims in `JWT_REQUIRED_CLAIMS`
 (comma-separated, `exp` by default, as tymon/jwt-auth's `required_claims`;
@@ -72,6 +140,51 @@ and if a live one must go, the server logs a warning once. Size it from
 the token lifetime times the logouts per second, or use `database` or
 Redis.
 
+On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
+(OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty
+times as fast as the Dart implementation (about 0.05 ms to sign a token and
+0.1 ms to verify one, instead of 2 ms). Where the library is missing (a slim container image may not have
+it), on other systems, or with `DARAVEL_NATIVE_CRYPT=false`, the Dart
+implementation signs and verifies.
+
+### ES256
+
+`JWT_ALGO=ES256` signs with ECDSA P-256 and SHA-256, as tymon/jwt-auth and
+firebase/php-jwt do, so tokens pass both ways between a Laravel and a
+Daravel application that share the key pair. The keys are PEM, as `openssl`
+writes them and tymon reads them, or `file://` and the path of one:
+
+```bash
+openssl ecparam -name prime256v1 -genkey -noout -out jwt-private.pem
+openssl ec -in jwt-private.pem -pubout -out jwt-public.pem
+```
+
+```dotenv
+JWT_ALGO=ES256
+JWT_PRIVATE_KEY=file:///etc/app/jwt-private.pem   # to sign; SEC 1 or PKCS#8
+JWT_PUBLIC_KEY=file:///etc/app/jwt-public.pem     # derived from the private key when left out
+```
+
+A key kept on one line of `.env` may write its line breaks as `\n`. An
+encrypted key is not read (`JWT_PASSPHRASE` has no equivalent), nor a
+curve other than P-256. A service that only verifies sets
+`JWT_PUBLIC_KEY` alone. In code, `Es256JwtKey.fromPem(privateKey:,
+publicKey:)` and `Es256JwtKey.fromJwk({...})` (a JWK of `crv` `P-256`, as a
+JWKS lists them) make the key for a `JwtCodec`.
+
+The signature is the 64 bytes `r || s` of RFC 7518. On Linux the system's
+`libcrypto` signs and verifies, some thirty times as fast as the Dart
+implementation (`pointycastle`): about 0.15 ms instead of 6 ms to verify a
+token, and the same with a key read from PEM, whose public key OpenSSL
+derives. Elsewhere, or with `DARAVEL_NATIVE_CRYPT=false`, the Dart
+implementation does. Verification gives the same answers either way: for
+the few invalid signatures on which OpenSSL reports an error instead of a
+refusal (5 of the 262 Wycheproof vectors), the Dart implementation
+answers. ECDSA
+signatures are not deterministic: `libcrypto` takes a random nonce, the
+Dart implementation the nonce of RFC 6979, so signing the same claims twice
+gives two tokens, both valid. Compare claims, never tokens.
+
 A Laravel application on tymon/jwt-auth (its `jwt` guard with
 `lock_subject`) shares its tokens with Daravel when both use the same
 secret and these settings:
@@ -86,6 +199,64 @@ JWT_LEEWAY=0                        # seconds, tymon's leeway
 
 A token Laravel issued then signs the same user in on Daravel and the
 other way round; a `prv` for another model class is refused.
+
+### Rotating the HS256 secret
+
+New tokens are signed with the secret in use (`JWT_SECRET`, or `APP_KEY`
+without it). A secret of before a rotation verifies the tokens it signed,
+and never signs, once it is listed in `JWT_PREVIOUS_SECRETS` (comma
+separated), whichever of the two the guard signs with:
+
+```dotenv
+JWT_SECRET=<the new secret>
+JWT_PREVIOUS_SECRETS=<the old secret>
+```
+
+`APP_PREVIOUS_KEYS` is not read: an old `APP_KEY` kept there so that
+`Crypt` still decrypts, perhaps one rotated out after it leaked, verifies
+no JWT. To rotate an `APP_KEY` that a JWT guard signs with, and keep its
+users signed in, generate the new key, put the old one in
+`APP_PREVIOUS_KEYS` for `Crypt` and signed URLs, and in
+`JWT_PREVIOUS_SECRETS` too:
+
+```dotenv
+APP_KEY=<the new key>
+APP_PREVIOUS_KEYS=<the old key>
+JWT_PREVIOUS_SECRETS=<the old key>   # as written, base64: included
+```
+
+A previous secret is written as the secret is, text or `base64:`
+followed by its bytes, so an old `APP_KEY` listed as written gives the
+bytes the guard signed with. Spaces around an entry are ignored, and a
+secret that holds a comma is listed in its `base64:` form. A guard that
+moves from `APP_KEY` to a `JWT_SECRET` of its own lists the `APP_KEY` the
+same way. Once the tokens a previous secret signed have expired
+(`JWT_TTL`), remove it: from then on, a token it signed is refused. The
+list is not read with `JWT_ALGO=EdDSA`.
+
+A previous secret verifies a token whatever `kid` its header holds, so
+`JWT_KID` may stay, change, appear or go at the rotation: the tokens
+signed before still verify, and the new ones carry the `JWT_KID` of now.
+A `kid` chooses the keys a token is checked against and proves nothing,
+since a token without one is checked against all of them.
+
+HMAC pads a key with zero bytes up to its block size, so a key of zero
+bytes only, such as the placeholder `base64:AAAA...A=`, is the empty key,
+which anybody can sign with. The secret in use must be at least 32 bytes
+and keep at least 16 of them once its trailing zero bytes are removed, or
+the boot stops with a `ConfigException`. A previous secret that would not
+do as the secret in use (shorter, mostly zero bytes, malformed base64
+after `base64:`) is skipped, and the boot logs a warning that names its
+position in the list, never its value; blank entries are skipped without
+one.
+
+A codec of your own handles a `kid` the same way: `JwtCodec(keys:
+[current], previousKeys: [old])` signs with `current` and verifies with
+both. A previous key without a `kid` is tried whatever `kid` a token
+holds; one with a `kid`, for the tokens of that `kid` and those without
+one. The length rules above are the guard's: such a codec only gets the
+refusal of `HmacJwtKey`, which throws for a secret that is empty or all
+zero bytes.
 
 ### Tokens of an identity provider (RS256, JWKS)
 
@@ -131,8 +302,22 @@ existing password valid while `Hash.needsRehash` and
 `rehashPasswordIfRequired` upgrade hashes at login. Keep bcrypt while a
 Laravel app shares the users table: Laravel verifies only bcrypt by default.
 
-At most `HASH_CONCURRENCY` hashes (default: one per processor) run at once,
-each in a warm isolate that is reused, so a burst of logins waits its turn
+Under `APP_ENV=testing` the costs a variable does not set are lowered, so
+test suites stay fast: `BCRYPT_ROUNDS` 4 (the value Laravel's
+`phpunit.xml` sets), `ARGON_MEMORY` 1024 (KiB), `ARGON_TIME` 1 and
+`PBKDF2_ITERATIONS` 1000.
+
+One bound applies to stored argon2id hashes: a hash that names more memory
+than 256 MiB, or than `ARGON_MEMORY` when that is more, is not read. The
+login fails and a warning says so (at most one a minute). Raising
+`ARGON_MEMORY` reads such hashes again, and it also raises the memory of
+every new argon2id hash.
+
+At most `HASH_CONCURRENCY` hashes run at once (by default, what the
+isolates the VM runs at a time leave for each HTTP isolate, at most its share of the processors, or 2 with several HTTP isolates when that is less and the processors and
+that number allow it:
+[Deployment](deployment.md#isolates-that-run-at-the-same-time)), each in a
+warm isolate that is reused, so a burst of logins waits its turn
 instead of starting an isolate per attempt (with argon2id at 64 MiB each,
 enough to run out of memory). Up to `HASH_QUEUE` hashes (1024; `0` for no
 limit) wait, each for at most `HASH_QUEUE_TIMEOUT` (`30s`); past either
@@ -152,7 +337,13 @@ gives the same hashes about 1.5 times slower. Both read `$2a$`, `$2b$` and
 `APP_CIPHER`: `AES-256-CBC` (the default, like Laravel; encrypt-then-MAC
 with HMAC-SHA256) or `AES-256-GCM`. Use the same value as any Laravel app
 you share data with.
-`APP_PREVIOUS_KEYS` enables key rotation. `Crypt.encrypt` carries values
+Decryption reads the cipher from the payload (a non-empty `tag` is GCM),
+so a payload of either shape decrypts whichever `APP_CIPHER` is set.
+`APP_PREVIOUS_KEYS` enables key rotation. Code of your own that signs with
+the key (HMACs of codes or tokens) reads it as
+`Config.get<String>('app.key')` (`AppConfig.appKey`) or `env('APP_KEY')`,
+and should refuse an empty key; under `APP_ENV=production` the server does
+not start without one. `Crypt.encrypt` carries values
 as PHP `serialize()` text, as Laravel's `Crypt::encrypt` does: a map or
 list encrypted here is an array in Laravel and the other way round (a PHP
 object arrives as `PhpObject`). Payloads made by Daravel 1.17 or earlier,
@@ -160,16 +351,35 @@ which held JSON, still decrypt.
 
 ## Authorization
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-policy -->
 ```dart
-.withPolicies((gate) {
-  gate.define('publish', (user, args) => user is User && user.isEditor);
-  gate.policy<Post>(const PostPolicy());
-})
+// lib/app/policies/post_policy.dart
+final class PostPolicy extends Policy<Post> {
+  const PostPolicy();
+
+  @override
+  bool update(Authenticatable? user, Post post) =>
+      user is User && user.id == post.userId;
+}
 ```
+<!-- /include -->
+
+Gates and policies are registered in `bootstrap/policies.dart`, which
+`bootstrap/app.dart` passes to `.withPolicies(registerPolicies)`:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-gates -->
+```dart
+// bootstrap/policies.dart
+void registerPolicies(AuthorizationGate gate) {
+  gate.define('publish', (user, _) => user is User && user.isEditor);
+  gate.policy<Post>(const PostPolicy());
+}
+```
+<!-- /include -->
 
 `Gate.allows`, `Gate.denies`, `Gate.authorize` (403 with `This action is
-unauthorized.`) and the `can:update,post` middleware work like Laravel's.
-Policy methods default to `false`.
+unauthorized.`) and the `Mw.can('update', ['post'])` middleware
+(`can:update,post`) work like Laravel's. Policy methods default to `false`.
 
 ## Laravel equivalents
 

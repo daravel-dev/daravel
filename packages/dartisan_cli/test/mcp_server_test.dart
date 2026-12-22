@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
-import 'package:dartisan_cli/src/guide_pages.g.dart';
 import 'package:test/test.dart';
 
 final class Post extends Model {
@@ -180,6 +179,15 @@ void main() {
       (await call(server(), 'tools/call', {'name': 'run_command'}))['error'],
       isNotNull,
     );
+  });
+
+  test('about reports the resolved default cache store and queue', () async {
+    final about = (await tool(server(), 'about'))! as Map<String, Object?>;
+    // CACHE_STORE is unset: the default store is process.
+    expect(app.env.maybeString('CACHE_STORE'), isNull);
+    expect(about['cache'], app.config.section<CacheConfig>().defaultStore);
+    expect(about['cache'], 'process');
+    expect(about['queue'], app.config.section<QueueConfig>().defaultConnection);
   });
 
   test('routes carry rules, request schema, response and action', () async {
@@ -359,6 +367,114 @@ void main() {
       await tool(server(), 'docs_search', {'query': 'zzqxv nonexistent'}),
       isEmpty,
     );
+  });
+
+  test('docs_search finds the per-instance serialization helpers and what '
+      'the schema builder lacks', () async {
+    Future<List<String>> pages(String query, [String? locale]) async => [
+      for (final hit
+          in (await tool(server(), 'docs_search', {
+                'query': query,
+                'locale': ?locale,
+              }))!
+              as List)
+        (hit as Map)['page']! as String,
+    ];
+    expect(await pages('makeVisible'), containsAll(['orm.md', 'parity.md']));
+    expect(
+      await pages('makeVisible hidden attributes serialization'),
+      contains('orm.md'),
+    );
+    expect(await pages('makeHidden'), contains('orm.md'));
+    expect((await pages('hidden toJson')).first, 'orm.md');
+    // The schema guide and the models' generated: list (#904); parity.md
+    // is found by virtualAs below.
+    expect(
+      await pages('generated column'),
+      containsAll(['database.md', 'orm.md']),
+    );
+    expect(await pages('virtualAs'), contains('parity.md'));
+    expect(await pages('makeVisible', 'id'), contains('id/orm.md'));
+  });
+
+  test('docs_search answers with the closest sections when no section has '
+      'every word', () async {
+    Future<List<Map<String, Object?>>> search(String query) async => [
+      for (final hit
+          in (await tool(server(), 'docs_search', {'query': query}))! as List)
+        (hit as Map).cast<String, Object?>(),
+    ];
+    // Every word in one section: the answer as before, without `missing`.
+    final complete = await search('makeVisible hidden');
+    expect(complete, isNotEmpty);
+    expect(complete, everyElement(isNot(contains('missing'))));
+    // One word the guide does not have: the sections of the others, each
+    // naming it.
+    final partial = await search('makeVisible zzqxv');
+    expect(partial.first['page'], 'orm.md');
+    expect(partial.first['section'], 'Serialization');
+    expect(partial, everyElement(containsPair('missing', ['zzqxv'])));
+    // A section that lacks two words comes after one that lacks one.
+    final ranked = await search('makeVisible hidden serialization zzqxv');
+    expect(ranked.first['page'], 'orm.md');
+    expect(ranked.first['missing'], ['zzqxv']);
+    expect([
+      for (final hit in ranked) (hit['missing']! as List).length,
+    ], everyElement(lessThanOrEqualTo(2)));
+    // The words that are missing are not in the section.
+    for (final hit in ranked) {
+      final text = '${hit['section']}\n${hit['text']}'.toLowerCase();
+      for (final word in (hit['missing']! as List).cast<String>()) {
+        expect(text, isNot(contains(word)));
+      }
+    }
+    // A word most sections have tells little: it does not bring in the
+    // sections that have it alone.
+    final common = await search('makeVisible the zzqxv');
+    expect(common, isNotEmpty);
+    for (final hit in common) {
+      expect(
+        '${hit['section']} ${hit['text']}'.toLowerCase(),
+        contains('makevisible'),
+      );
+    }
+    // No word of the query in the guide: still nothing.
+    expect(await search('zzqxv nonexistent'), isEmpty);
+    expect(await search('zzqxv'), isEmpty);
+    // The limit holds for the closest sections too.
+    expect(
+      await tool(server(), 'docs_search', {
+        'query': 'makeVisible zzqxv',
+        'limit': 1,
+      }),
+      hasLength(1),
+    );
+  });
+
+  test('docs_search cuts a long section where the query matches', () async {
+    final hits = [
+      for (final hit
+          in (await tool(server(), 'docs_search', {'query': 'makeVisible'}))!
+              as List)
+        (hit as Map).cast<String, Object?>(),
+    ];
+    final parity = hits.singleWhere((hit) => hit['page'] == 'parity.md');
+    final text = parity['text']! as String;
+    // The Eloquent table is longer than an excerpt, and the row is far down:
+    // the excerpt starts at the row, not at the top of the table.
+    expect(guidePages['parity.md']!.indexOf('makeVisible'), greaterThan(4000));
+    expect(text, startsWith('[...]\n| `\$model->makeVisible('));
+    expect(text.length, lessThanOrEqualTo(4000 + '[...]\n'.length * 2));
+    // A match near the top leaves the excerpt where it was.
+    final top =
+        ((await tool(server(), 'docs_search', {
+                  'query': 'class User extends Model',
+                }))!
+                as List)
+            .cast<Map<Object?, Object?>>()
+            .firstWhere((hit) => hit['page'] == 'parity.md');
+    expect(top['text']! as String, isNot(startsWith('[...]')));
+    expect(top['text']! as String, endsWith('\n[...]'));
   });
 
   test('run_command runs commands, refusing long-running and production '

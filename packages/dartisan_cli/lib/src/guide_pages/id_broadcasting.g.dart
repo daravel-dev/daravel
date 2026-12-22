@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/broadcasting.md`.
-const String pageIdBroadcasting =
-    r'''<!-- source: broadcasting.md sha256:3181eeb0e310 -->
-# Broadcasting
+const String pageIdBroadcasting = r'''# Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
 yang sama dengan HTTP-nya. Laravel Echo terhubung ke sana tanpa perubahan,
@@ -20,26 +18,35 @@ REVERB_APP_KEY=my-key            # publik: Echo terhubung dengannya
 REVERB_APP_SECRET=my-secret      # menandatangani otorisasi channel dan request API
 ```
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-channels -->
 ```dart
-Application.configure(basePath: '.')
-    .withBroadcasting(
-      channels: (channels) {
-        channels.channel('App.Models.User.{id}',
-            (user, p) => '${user.authIdentifier}' == p['id']);
-        channels.channel('orders.{orderId}', (user, p) async =>
-            (await Order.find(int.parse(p['orderId']!)))?['user_id'] ==
-            user.authIdentifier);
-        channels.channel('chat.{room}',
-            (user, p) => {'id': user.authIdentifier, 'name': (user as User).name});
-      },
-    )
+// routes/channels.dart
+void channelRoutes(ChannelRegistry channels) {
+  channels.channel(
+    'App.Models.User.{id}',
+    (user, params) => '${user.authIdentifier}' == params['id'],
+  );
+  channels.channel('orders.{orderId}', (user, params) async {
+    final {'orderId': orderId} = params;
+    final order = await Order.find(int.parse(orderId));
+    return order?.userId == user.authIdentifier;
+  });
+  channels.channel(
+    'chat.{room}',
+    (user, _) => user is User ? {'id': user.id, 'name': user.name} : false,
+  );
+}
 ```
+<!-- /include -->
 
-`channels` adalah `routes/channels.php` milik Laravel: pola tanpa prefix
-`private-` atau `presence-`, `{placeholder}` yang cocok sampai titik
-berikutnya, dan callback yang mengembalikan `false` untuk menolak, `true`
-untuk channel private, atau data publik user untuk channel presence.
-Route-nya:
+`channelRoutes`, yang dilayani `.withBroadcasting(channels: channelRoutes)`
+di `bootstrap/app.dart`, adalah `routes/channels.php` milik Laravel: pola
+tanpa prefix `private-` atau `presence-`, `{placeholder}` yang cocok sampai
+titik berikutnya dan tiba sebagai string
+(`final {'orderId': orderId} = params;` adalah
+`['orderId' => $orderId] = $params;` di PHP), dan callback yang
+mengembalikan `false` untuk menolak, `true` untuk channel private, atau data
+publik user untuk channel presence. Route-nya:
 
 | Route | Kegunaan |
 | :-- | :-- |
@@ -77,27 +84,283 @@ server. Beberapa server (mesin, atau proses di belakang load balancer)
 berbagi semua itu melalui database, seperti Reverb berbagi melalui Redis;
 lihat [Beberapa server](#beberapa-server).
 
+### Tanpa langkah build (htmx, Alpine)
+
+Halaman yang dirender Daravel dengan htmx atau Alpine.js tidak punya bundler
+untuk meng-`import` Echo. Halaman seperti itu memuat build browser lewat tag
+script, dari CDN dengan versi yang dipatok atau disalin ke `public/`.
+Halaman itu mengotorisasi channel dengan cookie session dan token CSRF, lalu
+mengubah event menjadi request htmx.
+
+`/broadcasting/auth` secara default menjalankan `['auth']`, yaitu guard
+default (`AUTH_GUARD`, `token`), yang cocok untuk bearer token. Halaman yang
+login dengan [session](sessions.md) memerlukan session, pemeriksaan CSRF,
+dan guard session di sana, seperti yang diberikan `Broadcast::routes()`
+milik Laravel dengan middleware `web`-nya:
+
+```dart
+.withBroadcasting(
+  channels: channelRoutes,
+  authMiddleware: ['web', 'auth:web'],
+)
+```
+
+`auth:web` juga menjadikan `web` guard untuk request itu, sehingga callback
+channel dan `Auth.id()` melihat user dari session (`auth` biasa juga begitu
+dengan `AUTH_GUARD=web`).
+
+Layout ([Respons](responses.md#layout-dan-komponen)) menaruh key aplikasi,
+token CSRF, dan id user di tag meta, lalu memuat script secara berurutan:
+Pusher, Echo, `echo.js` milik halaman, lalu htmx dan Alpine. Hash
+`integrity` adalah milik versi yang disebut, dan berubah bersama versinya:
+
+<!-- include: packages/daravel_session/test/echo_no_build_test.dart#echo-layout -->
+```dart
+const String cdn = 'https://cdn.jsdelivr.net/npm';
+
+/// What `echo.js` reads: the public key of the application, the CSRF token
+/// of the session and the user's id. For the layout's `head`.
+Future<List<Object?>> echoMeta(Request request) async => [
+  meta(name: 'reverb-key', content: env('REVERB_APP_KEY')),
+  meta(name: 'csrf-token', content: request.session.token),
+  meta(name: 'user-id', content: '${await Auth.id()}'),
+];
+
+/// The scripts, after the page's content, in this order: Echo needs
+/// `window.Pusher`, `echo.js` needs both, and Alpine starts once
+/// `window.Echo` is there.
+List<Object?> echoScripts() => [
+  script(
+    src: '$cdn/pusher-js@8.6.0/dist/web/pusher.min.js',
+    integrity: 'sha384-yz6oLe92Sren05O3WPhu8DK05E9PEkh7kTQJ819acmwKwcCMwJXGu9Kta5wYhfaJ',
+    crossorigin: 'anonymous',
+  ),
+  script(
+    src: '$cdn/laravel-echo@2.6.3/dist/echo.iife.js',
+    integrity: 'sha384-vcnRnwaK69JM9Rnaqb99zix6y3Do2m7sQtvqCWlS1Ky6CukP9rmdEYMmhLhRHDvt',
+    crossorigin: 'anonymous',
+  ),
+  // public/js/echo.js, served by withStatic('public', prefix: '/assets').
+  script(src: asset('js/echo.js')),
+  script(
+    src: '$cdn/htmx.org@2.0.11/dist/htmx.min.js',
+    integrity: 'sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg',
+    crossorigin: 'anonymous',
+  ),
+  script(
+    src: '$cdn/alpinejs@3.17.6/dist/cdn.min.js',
+    defer: true,
+    integrity: 'sha384-xIMl+lkjsDN8G/RIDBscY4bn6EwDgUiYfxXAt02gtaARqjJCvekwd9j1fMnY6n5x',
+    crossorigin: 'anonymous',
+  ),
+];
+```
+<!-- /include -->
+
+`public/js/echo.js`, yang disajikan dengan
+`withStatic('public', prefix: '/assets')` ([File statis](responses.md#file-statis)),
+terhubung ke host yang menyajikan halaman itu:
+
+```js
+const meta = (name) => document.querySelector(`meta[name="${name}"]`).content;
+const secure = location.protocol === 'https:';
+
+// Build browser laravel-echo adalah objek modul: class-nya adalah default
+// export-nya.
+window.Echo = new Echo.default({
+  broadcaster: 'reverb',
+  key: meta('reverb-key'),
+  wsHost: location.hostname,
+  wsPort: Number(location.port) || 80,
+  wssPort: Number(location.port) || 443,
+  forceTLS: secure,
+  enabledTransports: ['ws', 'wss'],
+  // Cookie session ikut terkirim; token-nya lolos pemeriksaan CSRF.
+  authEndpoint: '/broadcasting/auth',
+  auth: { headers: { 'X-CSRF-TOKEN': meta('csrf-token') } },
+});
+
+// Echo menambahkan X-Socket-ID ke request axios, jQuery, dan Turbo, bukan
+// ke request htmx: toOthers() memerlukannya di request yang mem-broadcast.
+document.addEventListener('htmx:configRequest', (event) => {
+  event.detail.headers['X-Socket-ID'] = Echo.socketId();
+});
+
+// Channel private: saat ada event, htmx mengambil baris yang disebutnya,
+// dan respons menukar dirinya sendiri ke tempatnya (hx-swap-oob).
+Echo.private(`inbox.${meta('user-id')}`).listen('MessageReceived', (e) => {
+  htmx.ajax('GET', `/inbox/conversations/${e.conversationId}/row`, {
+    swap: 'none',
+  });
+});
+```
+
+`new Echo(...)` gagal di sini: `echo.iife.js` milik `laravel-echo` adalah
+objek modul, jadi class-nya adalah `Echo.default`. Echo menemukan Pusher
+sebagai `window.Pusher`. Echo menambahkan `X-Socket-ID` ke request axios,
+jQuery, dan Turbo, tetapi tidak ke request htmx, jadi listener
+`htmx:configRequest` yang menambahkannya, dan `toOthers()` lalu tidak
+menyertakan tab yang mengirim request. Channel presence cocok untuk Alpine,
+yang menyimpan anggotanya di state-nya:
+
+```html
+<ul x-data="{ users: [] }"
+    x-init="Echo.join('lobby')
+      .here((list) => users = list)
+      .joining((user) => users.push(user))
+      .leaving((user) => users = users.filter((u) => u.id !== user.id))">
+  <template x-for="user in users" :key="user.id">
+    <li x-text="user.name"></li>
+  </template>
+</ul>
+```
+
+Di server, channel mengotorisasi user dari session. Event hanya membawa id
+percakapan, dan barisnya diambil dari route tersendiri: query-nya memeriksa
+user seperti halaman lain, dan tidak ada HTML yang melewati socket, yang
+pesannya dibatasi Pusher sampai 10 KB. Karena `hx-swap-oob`, htmx mengganti
+elemen dengan id itu di mana pun ia berada di halaman, apa pun `target`
+request-nya:
+
+<!-- include: packages/daravel_session/test/echo_no_build_test.dart#echo-server -->
+```dart
+// routes/channels.dart: the user's own inbox, and a presence channel.
+void channelRoutes(ChannelRegistry channels) {
+  channels.channel(
+    'inbox.{userId}',
+    (user, params) => '${user.authIdentifier}' == params['userId'],
+  );
+  channels.channel(
+    'lobby',
+    (user, _) => user is User ? {'id': user.id, 'name': user.name} : false,
+  );
+}
+
+/// Broadcast when a message arrives: the id only, and the page asks for
+/// the row.
+final class MessageReceived with ShouldBroadcast {
+  MessageReceived(this.conversation);
+  final Conversation conversation;
+
+  @override
+  List<String> broadcastOn() => [
+    Channels.private('inbox.${conversation.userId}'),
+  ];
+
+  @override
+  Map<String, Object?> broadcastWith() => {'conversationId': conversation.id};
+}
+
+/// One row of the inbox. With [oob], htmx swaps it in wherever the row
+/// with its id is, whatever the request's target.
+Element conversationRow(Conversation conversation, {bool oob = false}) => tr(
+  id: 'conv-${conversation.id}',
+  attributes: {'hx-swap-oob': oob ? 'true' : null},
+  [
+    td([conversation.title]),
+    td(classes: 'last', [conversation.lastMessage ?? '']),
+  ],
+);
+
+/// The user's conversation [id], or a 404 for anyone else's.
+Future<Conversation> ownConversation(Request request) async =>
+    await Conversation.query()
+        .where('user_id', await Auth.id())
+        .where('id', request.param<int>('id'))
+        .first() ??
+    (throw const HttpException(404, 'Not Found'));
+
+void webRoutes(Router router) {
+  router.group((router) {
+    router.get('/inbox', (request) async {
+      final conversations = await Conversation.query()
+          .where('user_id', await Auth.id())
+          .orderBy('id')
+          .get();
+      return document(
+        title: 'Inbox',
+        head: await echoMeta(request),
+        // htmx sends the token with its own requests too.
+        bodyAttributes: {
+          'hx-headers': jsonEncode({'X-CSRF-TOKEN': request.session.token}),
+        },
+        [
+          table([
+            tbody(id: 'inbox', [
+              for (final conversation in conversations)
+                conversationRow(conversation),
+            ]),
+          ]),
+          // The presence list of the guide, the Alpine HTML above.
+          raw(presenceList),
+          ...echoScripts(),
+        ],
+      );
+    });
+
+    // What the event makes htmx fetch: the row, swapped in out of band.
+    router.get(
+      '/inbox/conversations/{id}/row',
+      (request) async =>
+          conversationRow(await ownConversation(request), oob: true),
+    );
+
+    // A new message: stored, then broadcast to the inbox of its user.
+    router.post('/inbox/conversations/{id}/messages', (request) async {
+      final conversation = await ownConversation(request);
+      await conversation.update({
+        'last_message': await request.input<String>('body'),
+      });
+      await Broadcast.event(MessageReceived(conversation).toOthers());
+      return Response.noContent();
+    });
+  }, middleware: ['auth:web']);
+}
+```
+<!-- /include -->
+
+`packages/daravel_session/test/echo_no_build_test.dart` menyajikan halaman
+ini, dengan `echo.js` di halaman bahasa Inggris persis seperti tertulis di
+sana. Halaman ini juga dijalankan di Chromium headless dengan versi yang
+disebut. Channel private diotorisasi lewat session dan token CSRF, dan
+channel milik user lain ditolak. Sebuah event menukar baris itu masuk. Pesan
+yang dikirim lewat htmx tidak kembali ke tab pengirimnya (`toOthers()`).
+Daftar presence mengikuti user kedua yang bergabung lalu keluar.
+
 ## Mem-broadcast event
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-event -->
 ```dart
 final class OrderShipped with ShouldBroadcast {
   OrderShipped(this.order);
   final Order order;
 
   @override
-  List<String> broadcastOn() => ['private-orders.${order.id}'];
+  List<String> broadcastOn() => [Channels.private('orders.${order.id}')];
 
   @override
   Map<String, Object?> broadcastWith() => {'id': order.id, 'status': 'shipped'};
 }
+```
+<!-- /include -->
 
-await Event.dispatch(OrderShipped(order));            // listener, lalu broadcast
-await Broadcast.event(OrderShipped(order).toOthers()); // broadcast()->toOthers() dari Laravel
+Dispatch sebagai event, atau broadcast tanpa event:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-dispatch -->
+```dart
+// The listeners, then the broadcast:
+await Event.dispatch(OrderShipped(order));
+// Laravel's broadcast($event)->toOthers():
+await Broadcast.event(OrderShipped(order).toOthers());
+// An event without a class:
 await Broadcast.send('price.updated', ['prices'], {'sku': 'A1', 'price': 12});
 ```
+<!-- /include -->
 
 - Nama channel memakai prefix Pusher, seperti yang ditulis `PrivateChannel`
-  dan `PresenceChannel` di Laravel: `private-orders.7`, `presence-chat.1`.
+  dan `PresenceChannel` di Laravel: `Channels.private('orders.7')` adalah
+  `private-orders.7`, `Channels.presence('chat.1')` adalah
+  `presence-chat.1`, dan `Channels.encrypted` menulis `private-encrypted-`.
 - Nama event adalah `App\Events\<Class>` kecuali `broadcastAs` menentukan
   lain; itulah yang diharapkan `.listen('OrderShipped')` di Echo. Nama
   kustom didengarkan dengan titik di depan (`.listen('.shipped')`).
@@ -159,7 +422,11 @@ Pusher Channels: client yang berlangganan belakangan langsung menerimanya
 setelah `subscription_succeeded`, atau `pusher:cache_miss` bila belum ada.
 
 ```dart
-await Broadcast.send('price.updated', ['cache-prices'], {'sku': 'A1', 'price': 13});
+await Broadcast.send(
+  'price.updated',
+  ['cache-prices'],
+  {'sku': 'A1', 'price': 13},
+);
 ```
 
 ```js
@@ -176,7 +443,11 @@ server WebSocket hanya meneruskan ciphertext. Client tidak bisa mengirim
 whisper di channel ini.
 
 ```dart
-await Broadcast.send('secret', ['private-encrypted-orders.7'], {'code': '4821'});
+await Broadcast.send(
+  'secret',
+  ['private-encrypted-orders.7'],
+  {'code': '4821'},
+);
 ```
 
 ```js
@@ -234,6 +505,9 @@ client tetap di server yang dijangkau WebSocket-nya.
 | `REVERB_MAX_BUFFERED_BYTES` | `1048576` | Berapa banyak yang boleh menunggu dikirim ke satu client; lewat dari itu client ditutup dengan `4100` (over capacity) dan tersambung ulang setelah backoff |
 | `REVERB_APP_MAX_CHANNELS_PER_CONNECTION` | `100` | Jumlah channel yang boleh diikuti satu koneksi sekaligus (`0`: tanpa batas); lewat dari itu `pusher:error` `4300`, koneksi tetap terbuka |
 | `REVERB_APP_CLIENT_EVENTS_PER_SECOND` | `10` | Client event yang boleh dikirim satu koneksi per detik, seperti Pusher Channels (`0`: tanpa batas); lewat dari itu event dibuang dengan `pusher:error` `4301` |
+| `REVERB_APP_MAX_PRESENCE_MEMBERS` | tidak ada | Jumlah user yang boleh ada di satu presence channel (Reverb tidak membatasi; `100`, sesuai dokumentasi Pusher Channels, disarankan untuk aplikasi publik); user baru lewat dari itu mendapat `pusher:error` `4300` "Presence channel is full", koneksinya tetap terbuka, dan koneksi lain dari member yang sudah ada tetap bisa bergabung. Batasnya berlaku di semua server dan isolate: state Redis menghitung dan menulis dalam satu script, state database di bawah kunci pada channel (advisory lock di PostgreSQL, row lock di MySQL dan MariaDB, write lock di SQLite) |
+| `REVERB_APP_MAX_PRESENCE_USER_ID_LENGTH` | tidak ada | `user_id` terpanjang seorang member presence, dalam karakter (disarankan `128` seperti Pusher Channels); yang lebih panjang mendapat `pusher:error` `4300` |
+| `REVERB_APP_MAX_PRESENCE_USER_INFO_BYTES` | tidak ada | `user_info` terbesar seorang member presence, dalam byte JSON (disarankan `1024` seperti Pusher Channels; info setiap member dikirim ke setiap member); yang lebih besar mendapat `pusher:error` `4300` |
 | `REVERB_APP_VALIDATE_CHANNEL_NAMES` | `true` | Nama channel mengikuti aturan Pusher: paling banyak 164 karakter dari `A-Z a-z 0-9 _ - = @ , . ;`; nama lain mendapat `pusher:error` `4300` |
 | `REVERB_APP_MAX_CONNECTIONS` | tidak ada | Jumlah koneksi yang boleh dibuka aplikasi di server ini, semua worker isolate dihitung (`max_connections` di Reverb); lewat dari itu `pusher:error` `4004` "Application is over connection quota" dan koneksi ditutup sebelum `connection_established` |
 | `REVERB_APP_RATE_LIMITING_ENABLED` | `false` | Membatasi laju pesan tiap koneksi, seperti `rate_limiting` di Reverb: setiap pesan dihitung, termasuk `pusher:ping`; lewat dari batas `pusher:error` `4301` |
@@ -245,7 +519,9 @@ client tetap di server yang dijangkau WebSocket-nya.
 
 Client event (`client-*`, `whisper` di Echo) hanya diteruskan di channel
 private dan presence yang sudah diikuti pengirimnya, seperti yang
-disyaratkan Pusher Channels.
+disyaratkan Pusher Channels. Client event yang `data`-nya bersarang lebih
+dari 32 tingkat, atau memuat angka yang tidak bisa ditulis JSON (`1e999`),
+ditolak dengan `pusher:error` `4200`; koneksinya tetap terbuka.
 
 Saat sebuah worker isolate crash, anggota presence yang semua koneksinya
 ada di isolate itu diumumkan ke subscriber lain dengan
@@ -312,6 +588,30 @@ detik di isolate yang membacanya (`REVERB_APPS_CACHE_TTL`). Pemeriksaan
 konfigurasi menolak id atau key ganda dan origin yang bukan nama host, serta
 memperingatkan secret di bawah 32 byte.
 
+Setiap entri atau baris dibaca dengan aturan yang tersirat dari pengaturan
+Reverb. Angka berupa bilangan bulat (`60`, atau `60.0` seperti PHP menulis
+float), atau teksnya (`"60"`); `max_message_size` dan `activity_timeout`
+minimal 1; `max_connections` bernilai 0 atau kurang berarti tanpa kuota.
+`rate_limiting.enabled` bernilai `true` atau `false`, atau yang diterima
+boolean environment (`1`, `0`, `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`,
+`"off"`); bila menyala, `max_attempts` dan `decay_seconds` di dalam
+`rate_limiting` minimal 1. `encryption_master_key` berupa base64;
+pemeriksaan konfigurasi memperingatkan key di `REVERB_APPS` yang bukan 32
+byte (`openssl rand -base64 32`). Membaca entri `REVERB_APPS` yang melanggar
+aturan menghentikan boot dengan `ConfigException` yang menyebutkannya.
+
+Baris `reverb_apps` yang melanggar aturan, atau yang `allowed_origins` atau
+`rate_limiting`-nya bukan JSON, ditolak saat dibaca dan tetap ditolak selama
+`REVERB_APPS_CACHE_TTL`, sama seperti baris disimpan. Penolakan itu dicatat
+di level `warning` setiap kali baris itu dibaca: sekali per
+`REVERB_APPS_CACHE_TTL` di setiap isolate selama kliennya terus datang, dan
+sekali lagi untuk setiap pencarian yang sedang membacanya. Kliennya mendapat
+`pusher:error` `4100` dan ditutup dengan `4100`, sehingga reconnect setelah
+backoff dan kembali begitu baris itu diperbaiki; API HTTP menjawab `403`.
+Gangguan pada database itu sendiri (koneksinya tidak ada atau mati) bukan
+penolakan: klien ditutup dengan `1011` dan panggilan dijawab `500`, dan
+panggilan berikutnya membaca tabel lagi.
+
 ## Server WebSocket tersendiri
 
 `withBroadcasting()` melayani Echo di port HTTP, dan itu cukup untuk
@@ -331,16 +631,22 @@ Pusher-nya (`/app/{key}`, `/apps/{id}/*`, di bawah `REVERB_SERVER_PATH` bila
 di-set), `/up`, `/up/ready`, dan `/metrics`: tanpa route aplikasi, route
 provider, atau file statis. `/broadcasting/auth` tetap dijawab aplikasi HTTP
 (`REVERB_SERVER_AUTH=app`, `authEndpoint` Echo) kecuali
-`REVERB_SERVER_AUTH=local`. `--debug` mencatat setiap frame, dengan
-signature `auth` dan `channel_data` disamarkan. `SERVER_EMBED_*` dan
-`APP_PROCESSES` aplikasi berlaku untuk `serve`, bukan untuk server ini.
+`REVERB_SERVER_AUTH=local`. `--debug` mencatat setiap frame yang masih di
+dalam rate limit dan batas ukuran pesan, dengan signature `auth`,
+`channel_data`, anggota channel presence, `user_data` sign-in, dan secret
+disamarkan, juga di dalam `data` yang dikirim sebagai teks JSON; log itu
+melihat sedalam 32 tingkat dan menampilkan `[deeper than 32 levels]` untuk
+apa pun yang lebih dalam, tidak pernah nilainya, serta teks yang bukan JSON
+sebagai panjangnya. `SERVER_EMBED_*` dan `APP_PROCESSES` aplikasi berlaku untuk
+`serve`, bukan untuk server ini.
 
 `reverb:restart` menulis waktu ke signal store queue (`QUEUE_SIGNAL_STORE`,
-seperti `queue:restart`); setiap isolate `reverb:start` membacanya tiap
-detik, menunggu sesaat secara acak dalam `REVERB_DRAIN_SPREAD`, menutup
-koneksinya tersebar dalam rentang itu, lalu langsung dijalankan lagi (tidak
-dihitung sebagai crash). Klien reconnect dengan backoff masing-masing.
-Server satu isolate justru berhenti, agar process manager menjalankannya
+seperti `queue:restart`); isolate utama `reverb:start` membacanya tiap
+detik, menunggu sesaat secara acak dalam `REVERB_DRAIN_SPREAD`, lalu
+menjalankan ulang worker satu per satu: setiap worker menutup koneksinya
+tersebar dalam rentang itu, dan yang berikutnya menyusul setelah yang
+sebelumnya siap (tidak dihitung sebagai crash). Klien reconnect dengan
+backoff masing-masing. Server dengan `--isolates=1` justru berhenti, agar process manager menjalankannya
 lagi, seperti di Laravel. Sinyal ini hanya sampai ke server yang membaca
 store yang sama: store `file` bawaan (dengan queue database) mencakup satu
 mesin, sehingga server Reverb di beberapa mesin memerlukan store yang dipakai
@@ -361,7 +667,7 @@ dari `reverb:start`):
 
 ```dart
 // bootstrap/policies.dart
-gate.define('viewReverb', (user, _) => (user as User?)?.isAdmin ?? false);
+gate.define('viewReverb', (user, _) => user is User && user.isAdmin);
 ```
 
 Tab-nya: **Overview** (koneksi per aplikasi dan per isolate, channel per
@@ -388,7 +694,12 @@ sebelum keputusan itu (bawaannya group `web` bila aplikasi punya session);
 `withReverb(dashboard: '')` tidak menyajikan route apa pun. Halaman ini membawa
 Content-Security-Policy sendiri dengan nonce baru, tidak memuat apa pun dari
 origin lain, dan menulis setiap nilai sebagai teks. Kartu *Reverb* di Pulse
-menautkan ke halaman ini.
+menautkan ke halaman ini. Request htmx untuk halaman ini (`HX-Request:
+true`, yang dikirim link ber-`hx-boost`) dijawab `204` dengan `HX-Redirect`
+ke URL yang sama, sehingga htmx memuatnya sebagai halaman utuh: bila
+ditukar ke halaman lain, style-nya, yang ada di head, hilang (htmx 1.x dan
+2.x hanya mengambil body), dan di bawah policy halaman itu script-nya tidak
+berjalan.
 
 ## Mendeskripsikan channel
 
@@ -397,10 +708,15 @@ menautkan ke halaman ini.
 datanya (opsional). Keduanya tidak mengubah apa pun saat runtime; tool yang
 membacanya:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-describe -->
 ```dart
 channels.channel(
   'orders.{orderId}',
-  (user, p) => user.authIdentifier == p['orderId'],
+  (user, params) async {
+    final {'orderId': orderId} = params;
+    final order = await Order.find(int.parse(orderId));
+    return order?.userId == user.authIdentifier;
+  },
   type: 'private',
   events: [
     BroadcastEventSchema(
@@ -410,6 +726,7 @@ channels.channel(
   ],
 );
 ```
+<!-- /include -->
 
 `dartisan route:list --channels` mendaftarnya (`--json` untuk keluaran yang
 sama dengan `ChannelRegistry.describe()`), dan
@@ -423,6 +740,7 @@ transaksi tetap berlaku: broadcast yang dibuat di dalam transaksi yang
 di-rollback tidak terekam, karena memang tidak akan terkirim. Laravel
 menguji hal yang sama dengan `Event::fake()`.
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-fake -->
 ```dart
 final broadcasts = Broadcast.fake();
 await client.post('/orders/7/ship');
@@ -434,6 +752,7 @@ broadcasts
   ..assertNothingBroadcastedTo('private-admin');
 Broadcast.restore();
 ```
+<!-- /include -->
 
 `assertNotBroadcasted<E>()` dan `assertNothingBroadcasted()` memeriksa
 kebalikannya; `broadcasts.broadcasts` berisi setiap `BroadcastRecord`
@@ -495,5 +814,5 @@ Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub
 | `php artisan reverb:start (Laravel Reverb)` | `.withBroadcasting(...) with REVERB_APP_ID / _KEY / _SECRET` | `PusherServer` | Protokol Pusher di port HTTP; Laravel Echo dan pusher-js tersambung tanpa perubahan. |
 | `Echo.channel('cache-prices') (Pusher cache channels)` | `Broadcast.send(..., ['cache-prices'], ...)` | `PusherServer.isCacheChannel` | Event terakhir disimpan 30 menit untuk subscriber baru. |
 | `Echo.encryptedPrivate('orders.7') with encryption_master_key_base64` | `REVERB_ENCRYPTION_MASTER_KEY_BASE64` | `BroadcastConfig.encryptionMasterKey` | Channel `private-encrypted-`, disegel dengan secretbox dari libsodium. |
-| `REVERB_SCALING_ENABLED=true (Reverb with Redis)` | `REVERB_SCALING_ENABLED=true (the database)` | `DatabaseBroadcastRelay` | Frame, anggota presence, dan cache channel menjangkau semua server. |
+| `REVERB_SCALING_ENABLED=true (Reverb with Redis)` | `REVERB_SCALING_ENABLED=true (the database)` | `DatabaseBroadcastRelay` | Frame, anggota presence (termasuk di `here`), dan cache channel menjangkau semua server. PostgreSQL memakai `NOTIFY` dan MySQL memakai polling. |
 ''';

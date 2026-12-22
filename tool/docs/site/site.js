@@ -1,37 +1,38 @@
-// Daravel documentation site: theme, search, copy buttons, highlighting,
-// "on this page" scroll-spy, version switcher, landing tabs. No dependencies.
+// Daravel documentation site (the "Aurora" theme): search, copy buttons,
+// highlighting, "on this page" scroll-spy, version switcher, landing tabs,
+// the card spotlight. No dependencies; the pages read without it.
 (function () {
   "use strict";
   var root = document.documentElement;
-  var STORAGE = "daravel-theme";
-
-  function storedTheme() {
-    try { return localStorage.getItem(STORAGE); } catch (e) { return null; }
-  }
-  function applyTheme(theme) {
-    if (theme === "light" || theme === "dark") root.setAttribute("data-theme", theme);
-    else root.removeAttribute("data-theme");
-    var button = document.querySelector("[data-theme-toggle]");
-    if (button) {
-      var label = theme === "light" ? "Light" : theme === "dark" ? "Dark" : "System";
-      button.textContent = label;
-      button.setAttribute("aria-label", "Theme: " + label);
-    }
-  }
-  applyTheme(storedTheme());
+  // Marks that scripts run, so CSS only hides what this file can bring back
+  // (the sidebar behind the menu button, the search and copy buttons).
+  root.classList.add("js");
 
   // Language: the EN / ID choice is remembered, and a visitor arriving from
   // another site (a search engine, a README link) on a page in the other
   // language is sent to the same page in theirs. Links inside the site are
   // never redirected, so the switcher always works.
   var LANG_STORAGE = "daravel-lang";
+  // Only a language the site has: the value goes into a selector below,
+  // and one that is not "en" or "id" (a quote, a bracket) would make
+  // querySelector throw and stop the rest of this setup.
   function storedLang() {
-    try { return localStorage.getItem(LANG_STORAGE); } catch (e) { return null; }
+    var lang = null;
+    try { lang = localStorage.getItem(LANG_STORAGE); } catch (e) { return null; }
+    return lang === "en" || lang === "id" ? lang : null;
   }
   function fromThisSite() {
     try { return document.referrer && new URL(document.referrer).host === location.host; }
     catch (e) { return false; }
   }
+
+  // The links this file makes join paths the generator wrote into the page
+  // (data-docs-root, data-page, data-base, the version ids, the urls of the
+  // search index), all relative to the page. A link is only followed when
+  // it is such a path: no scheme ("javascript:", "https:"), no host ("//")
+  // and no leading "/", so an attribute changed in the page can neither
+  // run script nor lead off the site.
+  var SITE_PATH = /^(?:\.\.\/)*[\w-][\w.\/#-]*$/;
 
   document.addEventListener("DOMContentLoaded", function () {
     var pageLang = root.getAttribute("lang");
@@ -50,20 +51,6 @@
       });
     });
 
-    applyTheme(storedTheme());
-
-    var themeButton = document.querySelector("[data-theme-toggle]");
-    if (themeButton) {
-      themeButton.addEventListener("click", function () {
-        var order = [null, "light", "dark"];
-        var next = order[(order.indexOf(storedTheme()) + 1) % order.length];
-        try {
-          if (next) localStorage.setItem(STORAGE, next); else localStorage.removeItem(STORAGE);
-        } catch (e) { /* private mode */ }
-        applyTheme(next);
-      });
-    }
-
     var menu = document.querySelector("[data-menu-toggle]");
     var sidebar = document.querySelector(".sidebar");
     if (menu && sidebar) {
@@ -75,9 +62,20 @@
 
     var versions = document.querySelector("[data-version-select]");
     if (versions) {
+      // Each option names its version's page: the same page, or that
+      // version's index page when it has no such page. It becomes the
+      // select's data-page before the listener below, added after this
+      // one, reads it.
       versions.addEventListener("change", function () {
-        var page = versions.getAttribute("data-page");
-        window.location.href = versions.getAttribute("data-docs-root") + versions.value + "/" + page;
+        var option = versions.options[versions.selectedIndex];
+        if (option && option.hasAttribute("data-page")) {
+          versions.setAttribute("data-page", option.getAttribute("data-page"));
+        }
+      });
+      versions.addEventListener("change", function () {
+        var target = versions.getAttribute("data-docs-root") + versions.value + "/" +
+          versions.getAttribute("data-page");
+        if (SITE_PATH.test(target)) window.location.href = target;
       });
     }
 
@@ -86,6 +84,7 @@
     initTabs();
     initToc();
     initSearch();
+    initSpotlight();
   });
 
   // Highlighting: a small tokenizer for the languages the guides use.
@@ -106,20 +105,30 @@
     if (!words) return escapeHtml(code);
     var keywordSet = {};
     words.split(" ").forEach(function (w) { keywordSet[w] = true; });
-    var hashComments = lang === "bash" || lang === "yaml" || lang === "php";
+    // Shell and YAML comments start with a # at the start of a line or
+    // after a space or tab, never with //: a URL (https://..., #anchor)
+    // stays text. The space before the # is matched too (no lookbehind,
+    // which older Safari lacks) and written back as plain text.
+    var shellLike = lang === "bash" || lang === "yaml";
+    var comments = shellLike
+      ? "(?:^|[ \\t])#[^\\n]*"
+      : "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/" + (lang === "php" ? "|#[^\\n]*" : "");
     var pattern = new RegExp(
-      "(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/" + (hashComments ? "|#[^\\n]*" : "") + ")" +
+      "(" + comments + ")" +
       "|(r?'(?:\\\\.|[^'\\\\\\n])*'|r?\"(?:\\\\.|[^\"\\\\\\n])*\")" +
       "|\\b(\\d+(?:\\.\\d+)?)\\b" +
       "|(\\$?[A-Za-z_][A-Za-z0-9_]*)",
-      "g"
+      "gm"
     );
     var out = "";
     var last = 0;
     code.replace(pattern, function (match, comment, string, number, word, index) {
       out += escapeHtml(code.slice(last, index));
       last = index + match.length;
-      if (comment) out += '<span class="tok-c">' + escapeHtml(comment) + "</span>";
+      if (comment) {
+        var lead = /^[ \t]/.test(comment) ? comment.charAt(0) : "";
+        out += lead + '<span class="tok-c">' + escapeHtml(comment.slice(lead.length)) + "</span>";
+      }
       else if (string) out += '<span class="tok-s">' + escapeHtml(string) + "</span>";
       else if (number) out += '<span class="tok-n">' + number + "</span>";
       else if (keywordSet[word]) out += '<span class="tok-k">' + word + "</span>";
@@ -134,7 +143,11 @@
       var match = /language-([\w-]+)/.exec(block.className);
       var lang = match ? match[1].toLowerCase() : "";
       lang = LANGS[lang] || lang;
-      block.innerHTML = highlight(block.textContent, lang);
+      // A block the highlighter cannot read stays as it is; the rest of
+      // the page setup still runs.
+      try {
+        block.innerHTML = highlight(block.textContent, lang);
+      } catch (e) {}
     });
   }
 
@@ -147,7 +160,7 @@
     if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () {});
   }
   function addCopyButtons() {
-    document.querySelectorAll(".prose pre, .pair pre").forEach(function (pre) {
+    document.querySelectorAll(".prose pre, .pair pre, .way pre").forEach(function (pre) {
       var button = document.createElement("button");
       button.className = "copy";
       button.type = "button";
@@ -202,6 +215,19 @@
     });
   }
 
+  // A soft glow that follows the pointer on cards, only on devices that can
+  // hover and when motion is welcome.
+  function initSpotlight() {
+    if (!window.matchMedia || !window.matchMedia("(hover: hover) and (prefers-reduced-motion: no-preference)").matches) return;
+    document.querySelectorAll(".card").forEach(function (card) {
+      card.addEventListener("pointermove", function (event) {
+        var box = card.getBoundingClientRect();
+        card.style.setProperty("--x", (event.clientX - box.left) + "px");
+        card.style.setProperty("--y", (event.clientY - box.top) + "px");
+      });
+    });
+  }
+
   function initSearch() {
     var dialog = document.querySelector(".search-dialog");
     if (!dialog) return;
@@ -232,16 +258,24 @@
       selected = 0;
       if (!input.value.trim()) return;
       if (!results.length) {
-        list.innerHTML = '<li class="search-empty">No pages match "' + escapeHtml(input.value) + '".</li>';
+        var empty = document.createElement("li");
+        empty.className = "search-empty";
+        empty.textContent = 'No pages match "' + input.value + '".';
+        list.appendChild(empty);
         return;
       }
-      results.slice(0, 12).forEach(function (result, i) {
+      results.slice(0, 12).forEach(function (result) {
+        var href = base + result.url;
+        if (!SITE_PATH.test(href)) return;
         var item = document.createElement("li");
         item.setAttribute("role", "option");
-        item.setAttribute("aria-selected", String(i === 0));
+        item.setAttribute("aria-selected", String(!list.firstChild));
         var link = document.createElement("a");
-        link.href = base + result.url;
-        link.innerHTML = escapeHtml(result.title) + "<small>" + escapeHtml(result.context) + "</small>";
+        link.href = href;
+        link.textContent = result.title;
+        var context = document.createElement("small");
+        context.textContent = result.context;
+        link.appendChild(context);
         item.appendChild(link);
         list.appendChild(item);
       });

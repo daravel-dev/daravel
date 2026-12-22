@@ -1,4 +1,5 @@
-<!-- source: sessions.md sha256:cab85e0c7986 -->
+<!-- source: sessions.md -->
+<!-- sha256:167fbeb81e7b -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -16,15 +17,16 @@ dart pub add daravel_session
 // bootstrap/app.dart
 import 'package:daravel_session/daravel_session.dart';
 
-Application createApp() => Application.configure(basePath: basePath)
-    .withSession()
-    .withMigrations([...migrations, const CreateSessionsTable()])
-    .withRouting(
-      web: (Router router) => router.group((Router r) {
-        r.get('/cart', (request) => request.session.get<List<Object?>>('cart'));
-      }, middleware: const ['web']),
-    )
-    .create();
+Application createApp() =>
+    Application.configure(basePath: basePath)
+        .withSession()
+        .withMigrations([...migrations, const CreateSessionsTable()])
+        .withRouting(
+          web: (router) {
+            router.get('/cart', (request) => request.session.get('cart'));
+          },
+        )
+        .create();
 ```
 
 `withSession()` mendaftarkan tiga alias middleware dan grup `web` yang
@@ -36,10 +38,55 @@ menjalankannya dalam urutan Laravel:
 | `session` | `StartSessionMiddleware` | `StartSession` |
 | `csrf` | `VerifyCsrfTokenMiddleware` | `VerifyCsrfToken` |
 
-Pasang grup ini pada route yang membutuhkan session. Route API dengan bearer
-token atau JWT tidak membutuhkannya, dan tidak menanggung biayanya.
+Route `withRouting(web:)` menjalankan grup ini, seperti `routes/web.php`
+Laravel menjalankan grup `web`-nya, kecuali route itu menyebut grup ini atau
+middleware-nya sendiri (lihat di bawah): session, pemeriksaan CSRF pada setiap
+method kecuali `GET`, `HEAD`, dan `OPTIONS`, serta cookie terenkripsi. Route
+lain (`api:`, `then:`) menyebutnya di tempat yang membutuhkan session:
+`router.group(routes, middleware: ['web'])`. Route API dengan bearer token
+atau JWT tidak membutuhkannya, dan tidak menanggung biayanya.
+`withRouting(web: ..., webMiddleware: const [])` menjauhkan route web dari
+grup ini, dan `webMiddleware: ['web', 'auth']` menjalankan daftar Anda
+sendiri di sana sebagai gantinya.
+
+Route web yang menyebut sendiri grup ini atau salah satu entrinya
+(`middleware: ['web']`, atau `['encrypt_cookies', 'session', 'csrf']`) tidak
+dipasang di dalamnya: seperti sebelum 1.29, setiap route menjalankan apa
+yang disebutnya, dan boot mencatat notice ([Upgrade ke 1.29](upgrading.md#upgrade-ke-129)
+menjelaskan apa yang dihitung menyebutnya). `csrf` membutuhkan session:
+bila disebut tanpa `session` sebelumnya, route itu menjawab `500`. Dengan
+`webMiddleware: ['web']` route itu dipasang, dan sejak 1.29 sebuah route
+menjalankan setiap middleware sekali, di tempat ia pertama muncul: grup ini
+datang lebih dulu, jadi middleware yang ditulis sebelum `'web'` di sebuah
+group route web berjalan sesudah session dan pemeriksaan CSRF (kecuali
+prioritas middleware mengurutkannya lain).
+
+Route WebSocket (`router.ws`) di bawah `web:` juga menjalankan grup ini bila
+route web dipasang di dalamnya:
+session dibaca dan disimpan sebelum upgrade, respons `101` tidak men-set
+cookie, dan apa yang dimasukkan handler socket ke session tidak disimpan.
+Route WebSocket untuk client tanpa session sebaiknya ditaruh di `then:`,
+atau melepas grup ini dengan `.withoutMiddleware(['web'])`.
+
+Dengan `webMiddleware: ['web']`, sebuah request memiliki satu session,
+seperti di Laravel (bila dibiarkan memutuskan sendiri, route web yang
+menyebut `session` membuat route web tidak dipasang di grup ini, begitu
+juga route yang menulis `const StartSessionMiddleware()` yang
+didaftarkannya; route dengan `StartSessionMiddleware(...)` lain miliknya
+sendiri tidak): `StartSessionMiddleware` milik route
+web sendiri (disebut langsung atau
+lewat alias lain) di dalam milik grup memakai session yang sudah dimulai
+grup dan hanya memanggil lapisan berikutnya, sehingga opsinya sendiri,
+seperti `lottery` GC-nya, tidak berlaku. `EncryptCookiesMiddleware` milik
+route sendiri juga menyerahkan cookie kepada milik grup, yang `except`-nya
+berlaku. `VerifyCsrfTokenMiddleware` milik route sendiri berjalan sesudah
+milik grup, yang memeriksa lebih dulu: `except`-nya tidak lagi membebaskan
+route itu, yang menjawab `419`. Bebaskan route itu dengan
+`withSession(csrfExcept: [...])`, `.withoutMiddleware(['csrf'])` pada route
+itu, atau `webMiddleware:`.
 
 ## Pengaturan
+<!-- sha256:d91137eae64e -->
 
 | Variabel | Default | Fungsi |
 | :-- | :-- | :-- |
@@ -50,7 +97,7 @@ token atau JWT tidak membutuhkannya, dan tidak menanggung biayanya.
 | `SESSION_TABLE`, `SESSION_CONNECTION` | `sessions`, default | Tabel dan koneksi driver `database`; `SESSION_CONNECTION` juga koneksi Redis untuk driver `redis` |
 | `SESSION_STORE` | `CACHE_STORE` | Penyimpanan cache untuk driver `cache`, `session.store` dari Laravel |
 | `SESSION_PATH`, `SESSION_DOMAIN` | `/`, tidak ada | Cakupan cookie |
-| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `false`, `true`, `lax` | Flag cookie; `SESSION_SAME_SITE=none` butuh flag secure |
+| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `false`, `true`, `lax` | Flag cookie; `SESSION_SAME_SITE=none` butuh flag secure, dan dengan `APP_ENV=production` `APP_URL` `https` tanpa `SESSION_SECURE_COOKIE=true` mencatat peringatan saat boot (kegagalan `doctor --production`) |
 | `SESSION_ENCRYPT` | `false` | Simpan payload terenkripsi dengan `Crypt`, seperti `EncryptedStore` Laravel (`Crypt::encrypt(serialize($attributes))`) |
 | `SESSION_PARTITIONED_COOKIE` | `false` | `Partitioned` (CHIPS) pada cookie session dan `XSRF-TOKEN`, untuk aplikasi yang disematkan di situs lain |
 | `SESSION_SERIALIZATION` | `php`, `json` dengan `COMPAT_LARAVEL_VERSION=13` | Format session baru, `session.serialization` dari Laravel |
@@ -80,6 +127,7 @@ membandingkan waktu modifikasi berkas dengan `Clock.now()`, jadi `travel()`
 di uji membuat berkas menua.
 
 ### Driver redis dan cache
+<!-- sha256:a02cfde71e08 -->
 
 `SESSION_DRIVER=redis` membutuhkan `daravel_redis` dan `withRedis()` di
 samping `withSession()`, dengan urutan mana pun. Driver ini sama dengan driver
@@ -109,11 +157,20 @@ Redis yang sama. Set prefix secara eksplisit: default yang diturunkan dari
 `SESSION_DRIVER=cache` menyimpan session di penyimpanan cache apa pun:
 `SESSION_STORE` menyebut namanya, dan tanpa variabel itu dipakai penyimpanan
 default (`CACHE_STORE`). Key-nya adalah prefix penyimpanan itu dan id
-session, dan entry-nya kedaluwarsa bersama session. Laravel menyediakan
+session, dan entry-nya kedaluwarsa bersama session. Di penyimpanan
+`process` driver ini membaca melewati salinan dekat
+`CACHE_PROCESS_L1_TTL`: logout di satu isolate langsung terlihat di isolate
+lain. Sesi yang disimpan di setiap isolate (`SESSION_DRIVER=array`, atau
+driver `cache` di penyimpanan `memory`) menahan `APP_ISOLATES` yang tidak
+diisi pada satu isolate, dan server dengan beberapa isolate memberi
+warning; dengan `APP_PROCESSES` di atas 1 server juga memberi warning untuk
+driver `cache` di penyimpanan `process`, yang disimpan tiap proses
+([Operasional](operations.md#app_isolatesauto)). Laravel menyediakan
 handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 
 ## Session
+<!-- sha256:8fcd8cfb108d -->
 
 ```dart
 final session = request.session;      // atau Session.current
@@ -144,7 +201,68 @@ atau baris yang sama melihat apa yang akan ditulisnya sendiri. Objek PHP
 yang disimpan Laravel (misalnya `ViewErrorBag`) tiba sebagai `PhpObject`
 dan ditulis kembali tanpa perubahan.
 
+Atribut yang array dan objeknya bersarang lebih dalam dari
+`phpSerializeMaxDepth` (1024) tingkat tidak dibaca maupun ditulis. Session
+tersimpan sedalam itu dimulai kosong, sama seperti session yang teks
+`serialize()`-nya bukan nilai yang dibaca `phpUnserialize`, dan disimpan
+sebagai session baru. Atribut sedalam itu tidak
+disimpan: penyimpanan melempar `ArgumentError` (respons 500), dan session
+tersimpan tetap berisi apa yang sudah ada. Atribut itu sendiri sudah satu
+tingkat, sehingga input request (511 tingkat JSON secara default) masih
+bisa Anda bungkus dengan 512 tingkat buatan Anda. PHP sendiri membaca 4096
+tingkat secara default (`unserialize_max_depth`): session yang ditulis
+aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
+
+### Session read-only untuk route polling
+<!-- sha256:1bdd5f03b3b4 -->
+
+Setiap request menulis kembali session-nya setelah respons, dan yang
+terakhir selesai yang menang. Route yang melakukan polling (htmx, fallback
+SSE, hitung mundur) bisa membatalkan apa yang baru dilakukan sebuah form:
+poll yang memuat session sebelum logout menyimpannya lagi dengan id lama dan
+memasang cookie itu, sehingga browser login kembali. Beri route seperti itu
+session read-only dengan `session.read`:
+
+```dart
+router.get('/status', (request) => {
+  'seen': request.session.get<int>('seen'),
+}).middleware(['session.read']);
+```
+
+Middleware ini memuat session dan guard seperti `session`, dan tidak menulis
+apa pun: tidak ada penyimpanan, penuaan flash, cookie session, `XSRF-TOKEN`
+atau cookie antrean, URL sebelumnya, maupun garbage collection. Route di
+dalam grup `web` cukup menyebut `session.read` (middleware session milik
+grup melihatnya dan hanya membaca); route di luar grup menyebut
+`session.read` sebagai ganti `session`. Route di bawah middleware session
+yang berjalan sebelum routing (middleware global) juga menyebut
+`session.read`. Alias ini mewakili `ReadOnlySessionMiddleware`, jadi
+`.withoutMiddleware(['session.read'])` mengeluarkannya dari grup route
+polling dan membiarkan session milik grup `web`; sebaliknya,
+`.withoutMiddleware(['web'])` atau `.withoutMiddleware(['session'])`
+membiarkan `session.read` tetap ada, dan route tetap punya session read-only
+(sebut `encrypt_cookies` bersamanya, seperti route di luar grup). Cookie
+remember mengenali user untuk request itu tanpa memasukkannya ke session.
+Perubahan pada session read-only hanya berlaku di request itu: dalam mode
+debug (`APP_DEBUG=true`) perubahan melempar `StateError`, agar route tidak
+ditandai read-only karena keliru, dan selain itu perubahan pertama dicatat
+sebagai peringatan. `request.session.isReadOnly` memberi tahu session mana
+yang dimiliki request.
+
+Poll tidak menjaga session tetap hidup: ia tidak memperbarui aktivitas
+terakhir session maupun masa berlaku cookie, jadi user yang hanya melakukan
+polling akan logout `SESSION_LIFETIME` menit setelah request biasa
+terakhirnya. Logout tidak berfungsi di route read-only: di sana
+`guard.logout()` tidak mengeluarkan user, jadi route logout tidak boleh
+menyebut `session.read`. `guard.login(user)` dan `guard.logout()` di sana
+adalah perubahan seperti yang lain: ditolak dalam mode debug, dan selain itu
+hanya berlaku untuk request itu, tanpa mengubah session, cookie remember,
+maupun remember token user di database. Validasi yang gagal di sana menjawab
+`422`, bukan kembali dengan error yang di-flash, karena tidak ada yang
+di-flash.
+
 ## Cookie
+<!-- sha256:e917c68bd424 -->
 
 `EncryptCookiesMiddleware` mengenkripsi setiap cookie yang di-set respons
 dan mendekripsi cookie yang dibawa request, dengan `Crypt` dan prefix nilai
@@ -155,6 +273,7 @@ terbaca oleh script atau sistem lain ditaruh di `withSession(cookiesExcept:
 ['theme'])`.
 
 ## CSRF
+<!-- sha256:3308c141e70e -->
 
 `VerifyCsrfTokenMiddleware` meloloskan `GET`, `HEAD`, dan `OPTIONS`, dan
 mewajibkan token session pada method lainnya, dari input `_token`, header
@@ -163,7 +282,9 @@ mewajibkan token session pada method lainnya, dari input `_token`, header
 dan Angular sebagai `X-XSRF-TOKEN`. Token yang hilang atau salah dijawab
 `419` dengan `{"message": "CSRF token mismatch."}`, seperti Laravel.
 Webhook dan endpoint lain yang dipanggil tanpa session melewati pemeriksaan
-lewat `withSession(csrfExcept: ['webhooks/*'])`.
+lewat `withSession(csrfExcept: ['webhooks/*'])`, atau pada route itu sendiri
+lewat `.withoutMiddleware(['csrf'])`; sekumpulan endpoint seperti itu juga
+bisa ditaruh di `api:` atau `then:`, di luar route web.
 
 ```html
 <form method="post" action="/profile">
@@ -172,23 +293,55 @@ lewat `withSession(csrfExcept: ['webhooks/*'])`.
 ```
 
 ## Login
+<!-- sha256:99f2d87d4b9c -->
 
 `SessionGuard` adalah session guard Laravel. Guard ini menyimpan id user pada
 key `login_web_<sha1>` yang sama, sehingga user yang login di salah satu
 aplikasi juga login di aplikasi lainnya.
 
 ```dart
-.withAuth((auth) => auth.session<User>('web', ModelUserProvider<User>(User.definition)))
+.withAuth(
+  (auth) => auth.session<User>('web', ModelUserProvider(User.definition)),
+)
 ```
 
+<!-- include: packages/daravel_session/test/guide_examples_test.dart#session-login -->
 ```dart
-final guard = App.make<AuthManager>().guard('web') as SessionGuard<User>;
+// lib/app/http/controllers/login_controller.dart
+final class LoginController {
+  SessionGuard<User> get guard => Auth.guard('web') as SessionGuard<User>;
 
-await guard.attempt({'email': email, 'password': password}); // false bila tidak cocok
-await guard.login(user);                                     // id session dan token baru
-await guard.logout();
-await request.session.invalidate();
+  Future<Object?> store(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    // A login gives the session a new id and CSRF token (Laravel's
+    // regenerate()), so an id fixed before it is worthless after it.
+    final loggedIn = await guard.attempt({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (!loggedIn) {
+      throw ValidationException.withMessages({
+        'email': ['These credentials do not match our records.'],
+      });
+    }
+    return Response.redirect('/dashboard');
+  }
+
+  Future<Object?> destroy(Request request) async {
+    await guard.logout();
+    await request.session.invalidate();
+    request.session.regenerateToken();
+    return Response.redirect('/');
+  }
+}
 ```
+<!-- /include -->
+
+`guard.login(user)` me-login-kan user yang sudah Anda pegang (misalnya
+setelah registrasi), dengan id session dan token baru yang sama.
 
 `attempt(..., remember: true)` juga menulis cookie `remember_web_<sha1>` dari
 Laravel. Cookie ini butuh kolom `remember_token` yang nullable, dan me-login-kan
@@ -207,22 +360,65 @@ Body form dibaca untuk `_method`-nya hanya bila path itu punya route `PUT`,
 mungkin dituju; route yang akhirnya dituju lalu memeriksa `bodyLimit`-nya
 sendiri terhadap apa yang sudah dibaca.
 
-Pasang `auth:web` setelah grup `web` pada route yang dilindungi. Mulai
-`COMPAT_LARAVEL_VERSION=12`, login juga menyimpan `password_hash_web` yang
-dibandingkan oleh `AuthenticateSession` dari Laravel.
+Pasang `Mw.auth(['web'])` (`auth:web`) setelah grup `web` pada route yang
+dilindungi. Mulai `COMPAT_LARAVEL_VERSION=12`, login juga menyimpan
+`password_hash_web` yang dibandingkan oleh `AuthenticateSession` dari
+Laravel.
+
+Guest yang ditolak `auth` dikirim ke halaman login bila request tidak
+mengharapkan JSON, sama seperti Laravel: ke route bernama `login`, atau ke
+tempat yang disebut `withMiddleware((m) => m.redirectGuestsTo('/login'))`
+(sebuah path, atau fungsi dari request yang memberikannya; `null` mempertahankan
+401). Request htmx mendapat 401 dengan header `HX-Redirect`, sehingga seluruh
+halaman pindah ke sana alih-alih form login ditukar ke dalam sebuah fragmen, dan
+request yang mengharapkan JSON tetap mendapat 401. Session menyimpan URL untuk
+kembali (`session.intendedUrl`, `url.intended` milik Laravel): halaman yang
+diminta beserta query string-nya, halaman tempat htmx berada, atau untuk POST
+halaman asalnya (URL situs lain tidak pernah disimpan). Setelah login,
+`request.redirectIntended()` menuju ke sana:
+
+```dart
+Application.configure(basePath: '.')
+    .withMiddleware((middleware) => middleware.redirectGuestsTo('/login'))
+    // ...
+
+router.post('/login', (request) async {
+  final ok = await guard.attempt({
+    'email': await request.input<String>('email'),
+    'password': await request.input<String>('password'),
+  });
+  if (ok) {
+    return request.redirectIntended(fallback: '/dashboard');
+  }
+  return Response.back(request);
+});
+```
+
+Route API yang dipanggil tanpa `Accept: application/json` (skrip, `curl`) juga
+di-redirect: kirim header itu, atau pertahankan 401 untuk API dengan
+`redirectGuestsTo((r) => r.path.startsWith('/api') ? null : '/login')`. URL dari
+origin lain tidak pernah disimpan: skema, host, dan port harus sama dengan yang
+dipakai klien (di belakang proxy tepercaya, yang diteruskan,
+`request.isSameOrigin(url)`), sehingga halaman `http` dari situs `https` juga
+tidak disimpan. `redirectIntended` hanya mengikuti path situs ini (satu `/`,
+bukan `//`) atau URL dari origin-nya, dan ke fallback bila tidak.
 
 ## Belum tercakup
+<!-- sha256:667357722420 -->
 
 Driver session `cookie`, `ViewErrorBag` (`back()->withErrors()`), dan session
-blocking (`Route::block`). Tabel
+blocking (`Route::block`; route polling bisa memakai
+[session read-only](#session-read-only-untuk-route-polling) sebagai gantinya). Tabel
 `sessions` dan format cookie Laravel adalah kontraknya; selebihnya adalah
 API Daravel sendiri.
 
 ## Padanan Laravel
+<!-- sha256:c9f41c6ce394 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 
 | Laravel | Daravel | API | Catatan |
 | :-- | :-- | :-- | :-- |
-| `Route::middleware('web')` | `.group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() mendaftarkan encrypt_cookies, session, dan csrf, serta grup web yang menjalankannya dengan urutan Laravel. |
+| `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() mendaftarkan encrypt_cookies, session, dan csrf, serta grup web yang menjalankannya dengan urutan Laravel; route withRouting(web:) menjalankannya, seperti routes/web.php, kecuali route itu sendiri menyebut grup ini atau middleware-nya. |
 | `SESSION_DRIVER=file\|database` | `SESSION_DRIVER=file\|database (array for tests)` | `SessionManager.extend` | Tabel sessions dan format file milik Laravel; extend() menambah driver. |
+| `redirect()->guest()`, `redirect()->intended()`, `$middleware->redirectGuestsTo()` | `request.redirectIntended(fallback: '/dashboard')`, `middleware.redirectGuestsTo('/login')` | `RequestSession.redirectIntended` | Browser yang ditolak auth dikirim ke redirectGuestsTo atau route bernama login, URL-nya disimpan sebagai url.intended; JSON tetap 401, htmx mendapat HX-Redirect. |

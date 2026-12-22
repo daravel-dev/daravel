@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:8b2ba0432113 -->
+<!-- source: README.md -->
+<!-- sha256:4c592aecb7a8 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_excel
@@ -14,27 +15,47 @@ sama dengan ekspor 10.000 baris.
 dart pub add daravel_excel
 ```
 
+Dengan `import 'package:daravel_excel/daravel_excel.dart';`:
+
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#readme-excel -->
 ```dart
-import 'package:daravel_excel/daravel_excel.dart';
-
-final class StudentsExport implements FromQuery, WithHeadings, WithMapping {
+final class ScoresExport implements FromQuery, WithHeadings, WithMapping {
   @override
-  Object query() => Student.query().orderBy('name');
+  Object query() => Student.query().orderBy(Student.cols.name);
 
   @override
-  List<Object?> headings() => ['NISN', 'Name', 'Score'];
+  List<Object?> headings() => ['NISN', 'Name', 'Average'];
 
   @override
   List<Object?> map(Object? row) {
-    final s = row! as Student;
-    return [s.nisn, s.name, s.score];
+    final student = row as Student;
+    return [student.nisn, student.name, student.averageScore];
   }
 }
 
-router.get('/students.xlsx', (_) => Excel.download(StudentsExport(), 'students.xlsx'));
-await Excel.store(StudentsExport(), 'reports/students.xlsx', disk: 's3');
-await Excel.import(StudentsImport(), (await request.file('spreadsheet'))!);
+// routes/web.dart
+void webRoutes(Router router) {
+  router.get(
+    '/students.xlsx',
+    (_) => Excel.download(ScoresExport(), 'students.xlsx'),
+  );
+  router.post('/students/import', (request) async {
+    final data = await request.validate({
+      'spreadsheet': Rules.required()
+          .file()
+          .mimes(['xlsx', 'xls', 'csv', 'txt'])
+          .extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt']),
+    });
+    await Excel.import(StudentsImport(1), data.file('spreadsheet'));
+    return Response.noContent();
+  });
+}
 ```
+<!-- /include -->
+
+`StudentsImport` adalah class impor (`ToModel`, `WithValidation`, ...)
+seperti di panduan, dan `Excel.store(export, path, disk: 's3')` menulis
+ekspor ke disk.
 
 - Ekspor dari query (per chunk), collection, atau stream, dengan heading,
   mapping, judul sheet, beberapa sheet, format angka, dan lebar kolom;
@@ -50,6 +71,7 @@ await Excel.import(StudentsImport(), (await request.file('spreadsheet'))!);
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/excel.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:45e952f2f2c9 -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC; "Excel" adalah merek dagang Microsoft

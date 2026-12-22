@@ -1,4 +1,5 @@
-<!-- source: livekit.md sha256:20155fec9b08 -->
+<!-- source: livekit.md -->
+<!-- sha256:20cef74f484d -->
 # LiveKit
 
 [LiveKit](https://livekit.io) membawa video, audio, dan berbagi layar
@@ -37,21 +38,34 @@ ditolak LiveKit dan memverifikasi webhook yang bisa dipalsukan siapa pun.
 secret kosong dengan alasan yang sama.
 
 ## Token
+<!-- sha256:865886d42e85 -->
 
 Client bergabung ke room dengan token yang ditandatangani server:
 
+<!-- include: packages/daravel_livekit/test/guide_examples_test.dart#livekit-token -->
 ```dart
-router.post('/classes/{id}/join', (request) async {
-  final user = (await Auth.user<User>())!;
-  final token = await Livekit.token(
-    identity: user.uuid,
-    name: user.name,
-    ttl: const Duration(hours: 2),
-    video: VideoGrant(roomJoin: true, room: 'class-7a', roomAdmin: user.isTeacher),
-  ).toJwt();
-  return {'token': token, 'url': Livekit.config.url};
-});
+// routes/api.dart
+void classRoutes(Router router) {
+  router.post('/classes/{id}/join', (request) async {
+    final user = await request.user<User>() ?? abort(401);
+    final token = await Livekit.token(
+      identity: user.uuid,
+      name: user.name,
+      ttl: 2.hours,
+      video: VideoGrant(
+        roomJoin: true,
+        room: 'class-7a',
+        roomAdmin: user.isTeacher,
+      ),
+    ).toJwt();
+    return {'token': token, 'url': Livekit.config.url};
+  });
+}
 ```
+<!-- /include -->
+
+`request.user<User>()` adalah user yang sedang login, atau null untuk
+tamu, yang mendapat 401 dari `?? abort(401)`.
 
 `VideoGrant` memakai field dari LiveKit (`roomJoin`, `room`, `roomAdmin`,
 `canPublish`, `canSubscribe`, `canPublishData`, `canPublishSources`,
@@ -61,19 +75,34 @@ berlaku 4 jam kecuali `ttl` menentukan lain.
 `LivekitToken.verify(jwt, apiKey: ..., apiSecret: ...)` membacanya kembali.
 
 ## Room dan participant
+<!-- sha256:63ea0887eff2 -->
 
+<!-- include: packages/daravel_livekit/test/guide_examples_test.dart#livekit-rooms -->
 ```dart
 final rooms = Livekit.rooms;
 
 if ((await rooms.listRooms(['class-7a'])).isEmpty) {
-  await rooms.createRoom('class-7a', maxParticipants: 40, metadata: '{"subject":"math"}');
+  await rooms.createRoom(
+    'class-7a',
+    maxParticipants: 40,
+    metadata: '{"subject":"math"}',
+  );
 }
 final present = await rooms.listParticipants('class-7a');
-await rooms.updateParticipant('class-7a', 'student-9', metadata: '{"hand":true}');
+await rooms.updateParticipant(
+  'class-7a',
+  'student-9',
+  metadata: '{"hand":true}',
+);
 await rooms.removeParticipant('class-7a', 'student-9');
-await rooms.sendData('class-7a', utf8.encode('{"type":"quiz"}'), topic: 'lk-chat');
+await rooms.sendData(
+  'class-7a',
+  utf8.encode('{"type":"quiz"}'),
+  topic: 'lk-chat',
+);
 await rooms.deleteRoom('class-7a');
 ```
+<!-- /include -->
 
 Setiap pemanggilan ditandatangani dengan token 10 menit yang hanya membawa
 grant yang dibutuhkannya (`roomCreate`, `roomList`, atau `roomAdmin` pada
@@ -88,20 +117,28 @@ diproses dan `sendData` dua kali berarti dua pesan. Client mengirim lewat
 HTTP client aplikasi, sehingga `Http.fake()` bisa menggantikannya di test.
 
 ## Webhook
+<!-- sha256:04c3b545308a -->
 
 LiveKit mengirim event (`room_started`, `room_finished`,
 `participant_joined`, `participant_left`, `track_published`,
 `egress_ended`, ...) yang ditandatangani dengan API secret:
 
+<!-- include: packages/daravel_livekit/test/guide_examples_test.dart#livekit-webhook -->
 ```dart
-router.post('/livekit/webhook', (request) async {
-  final event = await Livekit.webhook(request);
-  if (event.event == 'room_finished') {
-    await Meeting.query().where('livekit_room_name', event.room!.name).update({'status': 'FINISHED'});
-  }
-  return Response.noContent();
-});
+// routes/api.dart
+void webhookRoutes(Router router) {
+  router.post('/livekit/webhook', (request) async {
+    final event = await Livekit.webhook(request);
+    final room = event.room;
+    if (event.event == 'room_finished' && room != null) {
+      await Meeting.where(Meeting.cols.livekitRoomName.eq(room.name))
+          .update({'status': 'FINISHED'});
+    }
+    return Response.noContent();
+  });
+}
 ```
+<!-- /include -->
 
 `Livekit.webhook` mengecek token di `Authorization` (signature, `exp` yang
 belum lewat, diterbitkan atas API key) dan bahwa klaim `sha256`-nya adalah
@@ -118,6 +155,7 @@ pengecekan itu: route webhook yang menerima event tanpa tanda tangan
 membuat siapa pun bisa menandai sebuah rapat sudah selesai.
 
 ## Bersama Laravel
+<!-- sha256:23f0af952027 -->
 
 `bench/interop/livekit.sh` menjalankan SDK PHP LiveKit dan Daravel saling
 berhadapan: masing-masing memverifikasi token dari sisi lain, serta

@@ -12,7 +12,8 @@ enum StateScope {
   /// Fast, but every isolate has its own copy.
   isolate,
 
-  /// Consistent within one process: served by the coordinator isolate.
+  /// Consistent within one process: served by the coordinator in the main
+  /// isolate.
   process,
 
   /// Shared across processes/servers (Redis, database).
@@ -1365,10 +1366,19 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   int get _refillAt => bulkWindow < 2 ? 1 : bulkWindow ~/ 2;
 
   /// Sends as many waiting bulk calls as there is credit for: one as it
-  /// is, several as one [CoordinatorBatch].
+  /// is, several as one [CoordinatorBatch]. A call that cannot be sent
+  /// gives its credit back, and the next waiting ones go in the same loop
+  /// (not a call deeper per failure: thousands of unsendable calls in a
+  /// row do not grow the stack).
   void _sendWaiting() {
+    while (_sendWaitingOnce()) {}
+  }
+
+  /// One round of [_sendWaiting]: whether a call failed to go, so that
+  /// credit came back for the calls still waiting.
+  bool _sendWaitingOnce() {
     if (_closed || _bulkWaiting.isEmpty) {
-      return;
+      return false;
     }
     final now = _clock.elapsedMicroseconds;
     final requests = <CoordinatorRequest>[];
@@ -1407,14 +1417,31 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       );
     }
     if (requests.isEmpty) {
-      return;
+      return false;
     }
-    if (requests.length == 1) {
-      _target.send(requests.single);
-    } else {
-      _bulkBatches++;
-      _target.send(CoordinatorBatch(requests, _replies.sendPort));
+    if (requests.length > 1) {
+      try {
+        _target.send(CoordinatorBatch(requests, _replies.sendPort));
+        _bulkBatches++;
+        return false;
+      } on Object {
+        // A call of the batch cannot cross isolates, and the batch was not
+        // sent: each goes on its own, so only that call fails.
+      }
     }
+    var failed = false;
+    for (final request in requests) {
+      try {
+        _target.send(request);
+      } on Object catch (error, stackTrace) {
+        // Not sent (a socket or a ReceivePort in its arguments): it fails
+        // now, rather than at its timeout, and its credit comes back.
+        failed = true;
+        _bulkInFlight--;
+        _pending.remove(request.id)?.completer.completeError(error, stackTrace);
+      }
+    }
+    return failed;
   }
 
   /// Completes once no bulk call waits or is unanswered (each answered,
@@ -1512,18 +1539,29 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     );
     _pending[id] = call;
     _startSweeper();
-    _target.send(
-      CoordinatorRequest(
-        id: id,
-        service: service,
-        op: op,
-        args: args,
-        replyTo: _replies.sendPort,
-        deadline: args is ExpiringCoordinatorMessage
-            ? DateTime.now().microsecondsSinceEpoch + timeout.inMicroseconds
-            : 0,
-      ),
-    );
+    try {
+      _target.send(
+        CoordinatorRequest(
+          id: id,
+          service: service,
+          op: op,
+          args: args,
+          replyTo: _replies.sendPort,
+          deadline: args is ExpiringCoordinatorMessage
+              ? DateTime.now().microsecondsSinceEpoch + timeout.inMicroseconds
+              : 0,
+        ),
+      );
+    } on Object {
+      // Not sent (an argument that cannot cross isolates, a socket or a
+      // ReceivePort): the caller gets this error, and no call is left to
+      // time out later, unhandled.
+      _pending.remove(id);
+      if (bulk && _bulkInFlight > 0) {
+        _bulkInFlight--;
+      }
+      rethrow;
+    }
     return call.completer.future;
   }
 

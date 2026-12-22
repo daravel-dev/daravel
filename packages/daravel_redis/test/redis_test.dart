@@ -228,6 +228,83 @@ void main() {
       expect(await store.lockOwner('report'), isNull);
     });
 
+    test('the owner refreshes its lock in one script (#565)', () async {
+      Future<int> pttl() async =>
+          await client.command(['PTTL', '${prefix}report']) as int;
+      expect(
+        await store.acquireLock('report', 'a', const Duration(seconds: 1)),
+        isTrue,
+      );
+      expect(
+        await store.refreshLock('report', 'a', const Duration(minutes: 1)),
+        isTrue,
+      );
+      expect(await pttl(), greaterThan(50000));
+      // The time is set, not added.
+      expect(
+        await store.refreshLock('report', 'a', const Duration(seconds: 2)),
+        isTrue,
+      );
+      expect(await pttl(), inInclusiveRange(1, 2000));
+      // Another owner neither refreshes nor changes it.
+      expect(
+        await store.refreshLock('report', 'b', const Duration(minutes: 1)),
+        isFalse,
+      );
+      expect(await pttl(), inInclusiveRange(1, 2000));
+      expect(await store.lockOwner('report'), 'a');
+      // A free (released or expired) lock is not refreshed, nor taken.
+      expect(await store.releaseLock('report', 'a'), isTrue);
+      expect(
+        await store.refreshLock('report', 'a', const Duration(minutes: 1)),
+        isFalse,
+      );
+      expect(await store.lockOwner('report'), isNull);
+      expect(
+        await store.acquireLock('brief', 'a', const Duration(milliseconds: 50)),
+        isTrue,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(
+        await store.refreshLock('brief', 'a', const Duration(minutes: 1)),
+        isFalse,
+      );
+      expect(await store.lockOwner('brief'), isNull);
+      // Through Lock, and through the tags and the tiered store.
+      final lock = Lock(store, 'job', ttl: const Duration(seconds: 1));
+      expect(await lock.acquire(), isTrue);
+      expect(await lock.refresh(const Duration(minutes: 1)), isTrue);
+      expect(
+        await client.command(['PTTL', '${prefix}job']) as int,
+        greaterThan(50000),
+      );
+      final tagged = store.tags(['reports']) as LockRefreshingCacheStore;
+      expect(
+        await tagged.refreshLock('job', lock.owner, const Duration(minutes: 2)),
+        isTrue,
+      );
+      expect(
+        await tagged.refreshLock('job', 'b', const Duration(minutes: 2)),
+        isFalse,
+      );
+      final tiered = TieredStore(
+        RedisStore(client, prefix: '${prefix}tiered:'),
+        shared: store,
+      );
+      expect(
+        await tiered.refreshLock('job', lock.owner, const Duration(minutes: 3)),
+        isTrue,
+      );
+      expect(
+        await client.command(['PTTL', '${prefix}job']) as int,
+        greaterThan(170000),
+      );
+      expect(
+        await tiered.refreshLock('job', 'b', const Duration(minutes: 3)),
+        isFalse,
+      );
+    });
+
     test(
       'a rate limit window in one script: blocked hits do not count',
       () async {
@@ -673,8 +750,9 @@ void main() {
               .withRedis()
               .withEnv({
                 'APP_ENV': 'testing',
+                // Not the all-zero placeholder, which HS256 refuses.
                 'APP_KEY':
-                    'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                    'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
                 'DB_DATABASE': ':memory:',
                 'REDIS_URL': url,
                 'REDIS_CACHE_DB': '${server.database}',

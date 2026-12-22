@@ -65,6 +65,12 @@ final class DatabaseManager {
   /// Zone key of the active transaction level (its lock and executor).
   static const Symbol _scopeKey = #daravel.txScope;
 
+  // Paired with the connection name, these per-manager zone keys let the
+  // level readers see past transactions on other connections. Routing
+  // still uses only _scopeKey.
+  final Object _levelKey = Object();
+  final Object _wrapperKey = Object();
+
   /// The connections it manages.
   final DatabaseConfig config;
   final Logger? _logger;
@@ -92,11 +98,83 @@ final class DatabaseManager {
   /// The server sessions the open connections hold, by connection name, for
   /// the drivers that can end them from elsewhere
   /// ([SessionTerminatingDriver]); connections not opened yet and other
-  /// drivers are left out.
-  Map<String, List<String>> openSessions() => <String, List<String>>{
+  /// drivers are left out. A connection [closeAll] is closing, or left
+  /// behind when it did not close in time, is still listed while its
+  /// sessions are open: a transaction it holds keeps them, and a
+  /// PostgreSQL `LISTEN` connection outlives the pool's close until its
+  /// subscription is cancelled (#207).
+  Map<String, List<String>> openSessions() {
+    final sessions = <String, List<String>>{};
+    List<String> add(String name, DatabaseDriver driver) {
+      if (driver case final SessionTerminatingDriver terminating) {
+        final ids = terminating.sessionIds();
+        if (ids.isNotEmpty) {
+          (sessions[name] ??= <String>[]).addAll(ids);
+        }
+        return ids;
+      }
+      return const [];
+    }
+
+    _connections.forEach(add);
+    final gone = <DatabaseDriver>[];
+    _closing.forEach((driver, closed) {
+      if (add(driver.name, driver).isEmpty && closed) {
+        gone.add(driver);
+      }
+    });
+    gone.forEach(_closing.remove);
+    return sessions;
+  }
+
+  /// The names of the open connections on a SQLite file (not `:memory:`),
+  /// also one [closeAll] is still closing. Nothing can end them from
+  /// elsewhere: a worker isolate killed while it holds one keeps the
+  /// file's lock until the process exits (#207).
+  List<String> openSqliteFiles() {
+    bool onFile(String name, DatabaseDriver driver) =>
+        driver.dialect == SqlDialect.sqlite &&
+        config.connections[name]?.database != ':memory:';
+    return <String>{
+      for (final MapEntry(key: name, value: driver) in _connections.entries)
+        if (onFile(name, driver)) name,
+      for (final MapEntry(key: driver, value: closed) in _closing.entries)
+        if (!closed && onFile(driver.name, driver)) driver.name,
+    }.toList();
+  }
+
+  /// The drivers [closeAll] is closing, or left behind (their close timed
+  /// out or failed), with whether their close completed: their sessions
+  /// may still be open ([openSessions]), and one whose close completed is
+  /// dropped once it lists none.
+  final Map<DatabaseDriver, bool> _closing = <DatabaseDriver, bool>{};
+
+  /// Ends the server session [id] of the connection named [connection]
+  /// ([openSessions] of another manager, such as a killed worker's) from
+  /// this manager's own connection of that name: `pg_terminate_backend`,
+  /// `KILL CONNECTION`. True when the server ended it; false for a session
+  /// already gone, or a driver that cannot end sessions
+  /// ([SessionTerminatingDriver]). [proceed] is asked right before the
+  /// session is ended, once the connection is open and one of its pool's
+  /// is acquired: `false` ends nothing
+  /// ([SessionTerminatingDriver.terminateSession]).
+  Future<bool> terminateSession(
+    String connection,
+    String id, {
+    bool Function()? proceed,
+  }) async {
+    final driver = await this.connection(connection);
+    return driver is SessionTerminatingDriver &&
+        (proceed == null || proceed()) &&
+        await driver.terminateSession(id, proceed: proceed);
+  }
+
+  /// How the pools of the open connections are used, by connection name,
+  /// for the drivers that say ([PoolReportingDriver]): what
+  /// `db_pool_connections` and `db_pool_waiting` show on /metrics.
+  Map<String, PoolUsage> poolUsage() => <String, PoolUsage>{
     for (final MapEntry(:key, :value) in _connections.entries)
-      if (value case final SessionTerminatingDriver driver)
-        if (driver.sessionIds() case final ids when ids.isNotEmpty) key: ids,
+      if (value case final PoolReportingDriver driver) key: ?driver.poolUsage(),
   };
 
   /// A connection in logs: its name, then its driver (`[sqlite] (pgsql)`
@@ -322,6 +400,40 @@ final class DatabaseManager {
   bool inTransactionOn([String? connection]) =>
       _activeScope(connection) != null;
 
+  /// Whether this manager still counts the transaction of the current zone
+  /// on [connection] (the default connection when `null`) as open: false
+  /// outside one, and once it ended under the zone (PostgreSQL refused a
+  /// savepoint, a savepoint rollback failed, its timeout passed,
+  /// or its body returned). It runs no query, so no query listener sees
+  /// it, and it is the client's bookkeeping only: a transaction the
+  /// server rolled back (MySQL on a deadlock) still counts as open until a
+  /// savepoint's release or rollback fails. Ask it after running the work
+  /// that may have ended the transaction in a savepoint
+  /// (`transaction()` inside the transaction).
+  bool transactionUsableOn([String? connection]) {
+    final scope = _activeScope(connection);
+    return scope != null && !scope.isClosed;
+  }
+
+  /// Whether the current zone runs inside a transaction of this manager on
+  /// [connection] (the default connection when `null`): the innermost one,
+  /// as [inTransactionOn] sees, or one around a transaction on another
+  /// connection. A new transaction on such a connection would wait for the
+  /// one around it, which waits for this zone: on SQLite, for ever.
+  bool holdsTransactionOn([String? connection]) {
+    final name = connection ?? config.defaultConnection;
+    var scope = Zone.current[_scopeKey] as _TransactionScope?;
+    while (scope != null) {
+      if (identical(scope.owner, this) &&
+          scope.connectionName == name &&
+          !scope.isClosed) {
+        return true;
+      }
+      scope = scope._parent ?? scope.enclosing;
+    }
+    return false;
+  }
+
   /// The transaction of the current zone when it runs on [name] (the
   /// default connection when `null`) of this manager.
   _TransactionScope? _activeScope(String? name) {
@@ -335,6 +447,42 @@ final class DatabaseManager {
 
   /// Current savepoint depth (0 outside, 1 in the outer transaction).
   int get transactionDepth => Zone.current[depthKey] as int? ?? 0;
+
+  /// How many transaction levels are open on [connection] (the default
+  /// connection when `null`) in the current zone: 0 outside, 1 in a
+  /// transaction, one more for each savepoint inside it (Laravel's
+  /// `DB::transactionLevel()`). As in Laravel, the transaction of
+  /// [rollbackAfter] (refreshDatabase's) counts:
+  /// [applicationTransactionLevel] leaves it out.
+  int transactionLevel({String? connection}) =>
+      _countLevels(connection ?? config.defaultConnection);
+
+  /// [transactionLevel] without the transaction of [rollbackAfter]: 0 in
+  /// the body of a refreshDatabase test, 1 inside its first [transaction].
+  /// Outside such a wrapper, the same as [transactionLevel]. For code that
+  /// must own its transaction and checks it is not a savepoint of a
+  /// caller's ([inApplicationTransaction]).
+  int applicationTransactionLevel({String? connection}) =>
+      _countLevels(connection ?? config.defaultConnection, omitWrapper: true);
+
+  /// Whether a transaction of the application is open on the default
+  /// connection: [inTransaction] without the transaction of
+  /// [rollbackAfter], false in the body of a refreshDatabase test.
+  bool get inApplicationTransaction => applicationTransactionLevel() > 0;
+
+  int _countLevels(String name, {bool omitWrapper = false}) {
+    final wrapper = omitWrapper ? Zone.current[(_wrapperKey, name)] : null;
+    var scope = Zone.current[(_levelKey, name)] as _TransactionScope?;
+    var level = 0;
+    // Work that outlives a savepoint can still have an open parent.
+    while (scope != null && !identical(scope, wrapper)) {
+      if (!scope.isClosed) {
+        level++;
+      }
+      scope = scope._parent;
+    }
+    return level;
+  }
 
   /// Dialect of [name] (or the default connection) without connecting.
   SqlDialect dialectOf([String? name]) {
@@ -472,6 +620,8 @@ final class DatabaseManager {
   /// Nested calls create a savepoint that is released or rolled back with
   /// the nested callback. With [attempts] > 1, deadlocks and serialization
   /// failures retry the whole transaction, after a short random wait.
+  /// If a child savepoint cannot roll back, catching its error does not
+  /// let this level commit. It rolls back and throws a [StateError].
   ///
   /// With a [timeout], a body still running when it passes is given up: its
   /// transaction (or savepoint) rolls back, the connection goes back to the
@@ -492,6 +642,8 @@ final class DatabaseManager {
       return _savepoint(body, timeout);
     }
     final connectionName = connection ?? config.defaultConnection;
+    // A transaction on another connection this one runs inside.
+    final enclosing = Zone.current[_scopeKey] as _TransactionScope?;
     final driver = await this.connection(connection);
     var wait = retryBaseDelay;
     for (var attempt = 1; ; attempt++) {
@@ -506,17 +658,24 @@ final class DatabaseManager {
         if (watched) {
           begun = true;
           _notifyTransaction(
-            DbTransactionBeginning(connectionName, 1, poolWait: probe.waited),
+            DbTransactionBeginning(
+              connectionName,
+              1,
+              poolWait: probe.waited,
+              poolWaitMeasured: probe.measured,
+            ),
           );
           watch.start();
         }
-        final scope = _TransactionScope(tx, this, connectionName);
+        final scope = _TransactionScope(tx, this, connectionName)
+          ..enclosing = enclosing;
         return _bounded(
           runZoned<Future<T>>(
-            _unlessCancelled(body),
+            _checkedBody(body, scope),
             zoneValues: <Object?, Object?>{
               transactionKey: scope.executor,
               _scopeKey: scope,
+              (_levelKey, connectionName): scope,
               depthKey: 1,
               afterCommitKey: callbacks,
               afterRollbackKey: rollbacks,
@@ -528,11 +687,6 @@ final class DatabaseManager {
       });
       try {
         result = await (watched ? probe.run(run) : run());
-        if (watched) {
-          _notifyTransaction(
-            DbTransactionCommitted(connectionName, 1, watch.elapsed),
-          );
-        }
       } catch (error) {
         // Rolled back: what the body did for this attempt is undone (a
         // unique lock taken at dispatch), before any retry runs the body
@@ -559,10 +713,19 @@ final class DatabaseManager {
         }
         continue;
       }
-      // Committed. The callbacks run outside the retry above: one that
-      // fails with a deadlock or busy error (a query of its own) must not
-      // run the body, and its writes, a second time.
-      await _runAfterCommitCallbacks(callbacks);
+      // Committed. The listeners and callbacks run outside the retry
+      // above: one that fails with a deadlock or busy error (a query of its
+      // own) must not run the body, and its writes, a second time. A
+      // listener that throws still lets the callbacks run.
+      try {
+        if (watched) {
+          _notifyTransaction(
+            DbTransactionCommitted(connectionName, 1, watch.elapsed),
+          );
+        }
+      } finally {
+        await _runAfterCommitCallbacks(callbacks);
+      }
       return result;
     }
   }
@@ -613,14 +776,20 @@ final class DatabaseManager {
   /// [body] between two checks of the zone's [CancellationToken]: work that
   /// was given up (a job past its timeout) neither starts a transaction nor
   /// commits one; the [OperationCancelledException] rolls it back instead.
-  static Future<T> Function() _unlessCancelled<T>(Future<T> Function() body) =>
-      () async {
-        final token = CancellationToken.current;
-        token?.throwIfCancelled();
-        final result = await body();
-        token?.throwIfCancelled();
-        return result;
-      };
+  static Future<T> Function() _checkedBody<T>(
+    Future<T> Function() body,
+    _TransactionScope scope,
+  ) => () async {
+    final token = CancellationToken.current;
+    token?.throwIfCancelled();
+    final result = await body();
+    // A failed child rollback closed this level even if the body
+    // caught the error. Only check on success so an uncaught error
+    // reaches the driver and the retry classifier unchanged.
+    scope.ensureOpen('COMMIT');
+    token?.throwIfCancelled();
+    return result;
+  };
 
   Future<T> _savepoint<T>(Future<T> Function() body, Duration? timeout) {
     final parent = Zone.current[_scopeKey]! as _TransactionScope;
@@ -637,8 +806,18 @@ final class DatabaseManager {
       final scope = _TransactionScope(tx, this, parent.connectionName, parent);
       try {
         await tx.execute('SAVEPOINT $name');
-      } catch (_) {
+      } catch (error) {
         scope.close();
+        // PostgreSQL leaves this level aborted on a statement error.
+        // There is no child savepoint to roll back to for recovery.
+        if (tx.dialect == SqlDialect.postgres) {
+          parent.close(
+            StateError(
+              'The transaction can no longer be used: creating '
+              'savepoint $name failed ($error)',
+            ),
+          );
+        }
         rethrow;
       }
       final watch = Stopwatch()..start();
@@ -646,10 +825,11 @@ final class DatabaseManager {
       try {
         final result = await _bounded(
           runZoned<Future<T>>(
-            _unlessCancelled(body),
+            _checkedBody(body, scope),
             zoneValues: <Object?, Object?>{
               transactionKey: scope.executor,
               _scopeKey: scope,
+              (_levelKey, parent.connectionName): scope,
               depthKey: depth,
               afterCommitKey: callbacks,
               afterRollbackKey: rollbacks,
@@ -796,7 +976,9 @@ final class DatabaseManager {
   /// Runs [body] in a transaction that is always rolled back (Laravel
   /// `RefreshDatabase`). Application transactions inside become savepoints
   /// and their after-commit callbacks fire when they "commit", as they
-  /// would without the wrapper.
+  /// would without the wrapper. [inTransaction] and [transactionLevel]
+  /// count this transaction; [inApplicationTransaction] and
+  /// [applicationTransactionLevel] do not.
   Future<T> rollbackAfter<T>(
     Future<T> Function() body, {
     String? connection,
@@ -805,12 +987,14 @@ final class DatabaseManager {
       throw StateError('rollbackAfter cannot be nested inside a transaction.');
     }
     final connectionName = connection ?? config.defaultConnection;
+    final enclosing = Zone.current[_scopeKey] as _TransactionScope?;
     final driver = await this.connection(connection);
     final baseline = <FutureOr<void> Function()>[];
     late T result;
     try {
       await driver.transaction<void>((tx) {
-        final scope = _TransactionScope(tx, this, connectionName);
+        final scope = _TransactionScope(tx, this, connectionName)
+          ..enclosing = enclosing;
         return runZoned<Future<void>>(
           () async {
             result = await body();
@@ -819,6 +1003,8 @@ final class DatabaseManager {
           zoneValues: <Object?, Object?>{
             transactionKey: scope.executor,
             _scopeKey: scope,
+            (_levelKey, connectionName): scope,
+            (_wrapperKey, connectionName): scope,
             depthKey: 1,
             afterCommitKey: baseline,
             baselineKey: baseline,
@@ -851,9 +1037,66 @@ final class DatabaseManager {
         };
   }
 
-  static bool _isRetryable(DatabaseDriver driver, Object error) {
-    // A statement's error arrives wrapped; the driver knows its own.
+  /// Whether [error], thrown by a query on [connection], is the database
+  /// refusing the text of a bound value as the type of the column it is
+  /// compared with (PostgreSQL's [PostgresDriver.refusedValueCodes], or a
+  /// driver's [RefusedValueErrors]). Narrower than [isDataException]: an
+  /// error the query's own expressions raise on a row is none.
+  /// `cursorPaginate()` reads a cursor refused this way as no cursor.
+  Future<bool> isRefusedValue(Object error, {String? connection}) async {
     final cause = error is QueryException ? error.previous : error;
+    return PostgresDriver.isRefusedValue(cause) ||
+        switch (await this.connection(connection)) {
+          final RefusedValueErrors errors => errors.isRefusedValue(cause),
+          _ => false,
+        };
+  }
+
+  /// Logs, as a warning, that `cursorPaginate()` answered the first page
+  /// because the database refused a value of the cursor ([error] is that
+  /// statement's failure, on [connection]), so the failure leaves a trace
+  /// although no exception reaches the application.
+  ///
+  /// The record names the connection, the database's code of the error
+  /// (PostgreSQL's SQLSTATE, or a driver's [RefusedValueErrors.errorCode])
+  /// and the ordered [columns] of the query. It holds nothing the client
+  /// sent and does not grow with it: not the database's message, which
+  /// quotes the refused value, not the statement, its bindings or the
+  /// cursor. The code and the columns are cut at a fixed length.
+  Future<void> reportRefusedCursorValue(
+    QueryException error, {
+    required List<String> columns,
+    String? connection,
+  }) async {
+    final logger = _logger;
+    if (logger == null) {
+      return;
+    }
+    final cause = error.previous;
+    final code =
+        PostgresDriver.errorCode(cause) ??
+        switch (await this.connection(connection)) {
+          final RefusedValueErrors errors => errors.errorCode(cause),
+          _ => null,
+        };
+    logger.warning(
+      'A cursor value the database refused; the first page was returned.',
+      {
+        'connection': error.connectionName,
+        'code': _cut(code ?? 'unknown', 32),
+        'columns': _cut(columns.join(', '), 256),
+      },
+    );
+  }
+
+  /// [text], or its first [length] characters and `...`.
+  static String _cut(String text, int length) =>
+      text.length <= length ? text : '${text.substring(0, length)}...';
+
+  static bool _isRetryable(DatabaseDriver driver, Object error) {
+    // A package may wrap the statement failure with more context.
+    final failure = error is TransactionFailure ? error.cause : error;
+    final cause = failure is QueryException ? failure.previous : failure;
     return PostgresDriver.isRetryable(cause) ||
         switch (driver) {
           final RetryableErrors retryable => retryable.isRetryableError(cause),
@@ -874,10 +1117,29 @@ final class DatabaseManager {
   Future<void> closeAll({Duration timeout = closeTimeout}) async {
     final drivers = List<DatabaseDriver>.of(_connections.values);
     _connections.clear();
+    for (final driver in drivers) {
+      _closing[driver] = false;
+    }
     (Object, StackTrace)? failure;
     for (final driver in drivers) {
       try {
-        await driver.close().timeout(timeout);
+        // Inside the try: a close that throws at once is a failure like
+        // another, and the next drivers are still closed.
+        final closed = driver.close();
+        // A close that outlives the timeout still ends: the driver is
+        // dropped then, or, while it still lists a session (a PostgreSQL
+        // LISTEN connection), once it lists none ([openSessions]).
+        unawaited(
+          closed.then<void>((_) {
+            if (driver is SessionTerminatingDriver &&
+                driver.sessionIds().isNotEmpty) {
+              _closing[driver] = true;
+            } else {
+              _closing.remove(driver);
+            }
+          }, onError: (_) {}),
+        );
+        await closed.timeout(timeout);
         _logger?.debug(
           'Database connection ${_described(driver.name)} closed.',
         );
@@ -900,6 +1162,16 @@ final class DatabaseManager {
 
   String? _refusal;
 
+  /// The drivers of a database server, built in or registered for these
+  /// names: a connection of one with the database `:memory:` is refused.
+  static const Set<String> _serverDrivers = {
+    'pgsql',
+    'postgres',
+    'postgresql',
+    'mysql',
+    'mariadb',
+  };
+
   /// Makes every later attempt to open a connection throw a [StateError]
   /// that says [reason] (`Application.bootForInspection`: tooling that
   /// boots the application to read its registrations must not connect).
@@ -915,18 +1187,38 @@ final class DatabaseManager {
     if (connection == null) {
       throw ConfigException('Database connection [$name] is not configured.');
     }
+    // `:memory:` is SQLite's: on a server connection it is most likely
+    // testEnv's default left in place, and the server named in `.env`
+    // would be reached with its credentials before the name failed. It is
+    // refused everywhere (a production `.env`, `adopt`, an extra
+    // connection), and the message says the SQLite way back is for tests
+    // only. Refused here,
+    // before any driver (a registered one too, as package:daravel_mysql's)
+    // is made. Other drivers, an in-process one registered under its own
+    // name, may use `:memory:` as they like.
+    if (_serverDrivers.contains(connection.driver) &&
+        connection.database == ':memory:') {
+      throw ConfigException(
+        'Database connection ${_described(name)} has the database '
+        "`:memory:`, SQLite's in-memory name, which a ${connection.driver} "
+        'server does not serve, so it was refused before connecting. Give '
+        'it a real database (DB_DATABASE, and DB_HOST). In a test, where '
+        'testEnv() sets DB_DATABASE=:memory:, DB_URL=sqlite::memory: '
+        'instead runs every built-in connection on SQLite in memory, as '
+        'testEnv did before 1.29.',
+      );
+    }
     final custom = _driverFactories[connection.driver];
     if (custom != null) {
       return custom(name, connection);
     }
     switch (connection.driver) {
-      // Built in through 1.x; in 2.0 they move to package:daravel_sqlite
-      // and package:daravel_postgres and are registered like MySQL.
+      // Built in for now; a later 1.x minor release moves them to
+      // package:daravel_sqlite and package:daravel_postgres, registered
+      // like MySQL.
       case 'sqlite':
         return SqliteDriver.fromConfig(name, connection);
-      case 'pgsql':
-      case 'postgres':
-      case 'postgresql':
+      case final driver when DatabaseConfig.postgresDrivers.contains(driver):
         return PostgresDriver.fromConfig(name, connection);
       case 'mysql' || 'mariadb':
         throw UnsupportedError(
@@ -974,6 +1266,10 @@ final class _TransactionScope {
   final DatabaseManager owner;
   final String connectionName;
   final _TransactionScope? _parent;
+
+  /// For a transaction (not a savepoint): the one of the zone it began in,
+  /// on another connection or manager, if any.
+  _TransactionScope? enclosing;
   late final QueryExecutor executor;
   bool _closed = false;
   Object? _closedBy;

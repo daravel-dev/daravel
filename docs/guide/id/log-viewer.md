@@ -1,4 +1,5 @@
-<!-- source: log-viewer.md sha256:27a332bd0477 -->
+<!-- source: log-viewer.md -->
+<!-- sha256:bed960bbf19e -->
 # Log viewer
 
 `daravel_log_viewer` menyajikan sebuah halaman, dari aplikasi Anda, yang
@@ -21,10 +22,11 @@ dan pengaturan `LOG_VIEWER_*` ke `.env.example`. Dengan
 // bootstrap/app.dart
 import 'package:daravel_log_viewer/daravel_log_viewer.dart';
 
-Application createApp() => Application.configure(basePath: basePath)
-    .withLogViewer()
-    // ...
-    .create();
+Application createApp() =>
+    Application.configure(basePath: basePath)
+        .withLogViewer()
+        // ...
+        .create();
 ```
 
 Halamannya ada di `/log-viewer` (`LOG_VIEWER_PATH`, atau
@@ -36,6 +38,7 @@ LOG_STACK=console,daily
 ```
 
 ## Siapa yang boleh melihat
+<!-- sha256:cd156a0695db -->
 
 Log mengungkap banyak hal tentang sebuah aplikasi. Viewer hanya terbuka di
 `APP_ENV=local`. Di tempat lain (termasuk `testing` dan staging), setiap
@@ -44,7 +47,7 @@ route, termasuk unduh, hapus, dan tail langsung, menjawab 403 kecuali gate
 
 ```dart
 // bootstrap/policies.dart
-gate.define('viewLogViewer', (user, args) => user is User && user.isAdmin);
+gate.define('viewLogViewer', (user, _) => user is User && user.isAdmin);
 ```
 
 Tanpa session, `LogViewer.auth` memutuskan per request (opcodesio/log-viewer
@@ -58,6 +61,7 @@ aplikasi punya session.
 `LOG_VIEWER_ENABLED=false` mematikannya (404) di mana pun.
 
 ## Yang ditampilkan
+<!-- sha256:074cbf731484 -->
 
 - **File.** Semua file `.log` di folder tersebut, terbaru lebih dulu,
   beserta ukurannya; file `daravel-YYYY-MM-DD.log` dari Daravel dan
@@ -81,6 +85,7 @@ Keduanya terbaca. Baris yang bukan kedua format itu ditampilkan apa
 adanya.
 
 ## Data rahasia
+<!-- sha256:ba6606097821 -->
 
 Logger sudah mengganti nilai key `LOG_REDACT` saat entri ditulis. Viewer
 juga menyembunyikan, sebelum entri keluar dari server, nilai key
@@ -93,11 +98,17 @@ pada kedalaman berapa pun, dan di teks seperti `password=...`,
 Halaman ini tidak memuat apa pun dari host lain: script dan style-nya
 inline, diizinkan oleh nonce baru di `Content-Security-Policy` yang tidak
 mengizinkan apa pun selain itu, dan teks log selalu disisipkan sebagai
-teks, tidak pernah sebagai HTML. Nama file harus file `.log` yang langsung
+teks, tidak pernah sebagai HTML. Request htmx untuk halaman ini
+(`HX-Request: true`, yang dikirim link ber-`hx-boost`) dijawab `204` dengan
+`HX-Redirect` ke URL yang sama, sehingga htmx memuatnya sebagai halaman
+utuh: bila ditukar ke halaman lain, style-nya, yang ada di head, hilang
+(htmx 1.x dan 2.x hanya mengambil body), dan di bawah policy halaman itu
+script-nya tidak berjalan. Nama file harus file `.log` yang langsung
 berada di folder tersebut: path, `..`, file tersembunyi, dan link yang
 keluar dari folder dijawab 404.
 
 ## Pengaturan
+<!-- sha256:d5962ca57f21 -->
 
 | Variabel | Default | |
 | :-- | :-- | :-- |
@@ -111,6 +122,7 @@ keluar dari folder dijawab 404.
 | `LOG_VIEWER_MAX_SCAN_MB` | `64` | seberapa banyak isi file yang dibaca satu halaman terfilter sebelum menawarkan untuk lanjut |
 
 ## API
+<!-- sha256:1f6c663f2408 -->
 
 Halaman ini memakai endpoint JSON di bawah path-nya, yang juga bisa
 dipakai tool lain (di balik middleware yang sama):
@@ -124,6 +136,7 @@ dipakai tool lain (di balik middleware yang sama):
 | `DELETE /log-viewer/api/files?file=` | menghapus file (bila diizinkan) |
 
 ## File besar
+<!-- sha256:2af5bbc1dc78 -->
 
 `bench/bin/log_viewer_bench.dart` (build AOT, Windows 11, Dart 3.13.4):
 

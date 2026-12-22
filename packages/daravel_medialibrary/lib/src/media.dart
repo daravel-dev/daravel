@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:daravel/daravel.dart';
 
+import 'loaded_media.dart';
 import 'media_library.dart';
 
 /// A row of `media` (Spatie's `Media` model): a file attached to a model.
@@ -34,6 +35,34 @@ final class Media extends Model {
   /// Spatie's `findByUuid()`.
   static Future<Media?> findByUuid(String uuid) =>
       query().where('uuid', uuid).first();
+
+  /// Numbers the media [ids] in their order from [startOrder] (Spatie's
+  /// `setNewOrder()`): the first gets [startOrder], the next one more, and
+  /// so on. An id with no row takes no number. Each is saved as a model:
+  /// one whose order changes gets a new `updated_at`, one already at its
+  /// number is not written.
+  ///
+  /// ```dart
+  /// await Media.setNewOrder([3, 1, 2]);
+  /// ```
+  static Future<void> setNewOrder(List<int> ids, [int startOrder = 1]) async {
+    if (ids.isEmpty) {
+      return;
+    }
+    final rows = {
+      for (final media in await query().whereIn('id', ids).get())
+        media.id: media,
+    };
+    var order = startOrder;
+    for (final id in ids) {
+      final media = rows[id];
+      if (media == null) {
+        continue;
+      }
+      media.setAttr('order_column', order++);
+      await media.save();
+    }
+  }
 
   /// The row id.
   int get id => getAttr<num>('id').toInt();
@@ -155,7 +184,9 @@ final class Media extends Model {
 
   /// The directory of this media on its disks (Spatie's
   /// `DefaultPathGenerator`): `<prefix>/<id>`.
-  String get directory {
+  String get directory => _directoryOf(id);
+
+  static String _directoryOf(Object? id) {
     final prefix = MediaLibrary.config.prefix;
     return prefix.isEmpty ? '$id' : '$prefix/$id';
   }
@@ -176,6 +207,45 @@ final class Media extends Model {
     return MediaLibrary.config.versionUrls && updated != null
         ? '$url?v=${updated.millisecondsSinceEpoch ~/ 1000}'
         : url;
+  }
+
+  /// A URL of the file or of [conversion] that works until [expiration]
+  /// (Spatie's `getTemporaryUrl()`), from the disk's
+  /// [TemporaryUrlDisk.temporaryUrl]: the conversions disk for a
+  /// conversion. Without [expiration], it works for
+  /// `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` (5 minutes) from [Clock.now].
+  /// [responseContentType] and [responseContentDisposition] are Spatie's
+  /// `$options` an S3 disk takes (`ResponseContentType`,
+  /// `ResponseContentDisposition`). A disk without temporary URLs, such as
+  /// the local disks, throws a [StorageException].
+  ///
+  /// ```dart
+  /// final link = media.temporaryUrl(
+  ///   expiration: Clock.now().add(const Duration(minutes: 30)),
+  ///   responseContentDisposition: 'attachment; filename="${media.fileName}"',
+  /// );
+  /// ```
+  String temporaryUrl({
+    DateTime? expiration,
+    String conversion = '',
+    String? responseContentType,
+    String? responseContentDisposition,
+  }) {
+    final diskName = conversion.isEmpty ? disk : conversionsDisk;
+    final target = Storage.disk(diskName);
+    if (target is! TemporaryUrlDisk) {
+      throw StorageException(
+        'Disk [$diskName] does not support temporary URLs.',
+      );
+    }
+    return target.temporaryUrl(
+      path(conversion),
+      expiration:
+          expiration ??
+          Clock.now().add(MediaLibrary.config.temporaryUrlDefaultLifetime),
+      responseContentType: responseContentType,
+      responseContentDisposition: responseContentDisposition,
+    );
   }
 
   /// The URL of the first generated conversion of [conversions], else of
@@ -202,9 +272,15 @@ final class Media extends Model {
     'preview_url': hasGeneratedConversion('preview') ? url('preview') : '',
   };
 
-  /// Deletes the file, its conversions and the row; the rows of other
-  /// media keep their files.
+  /// Deletes the file and its conversions (the observer that calls it runs
+  /// once the row is deleted); the rows of other media keep their files.
+  /// The directory is the one of the row the media was read or last saved
+  /// as ([Model.keyForSaveQuery]), a whole number ([StateError] otherwise,
+  /// which the observer raises before the row is deleted). Saving a media
+  /// with another id does not move its files.
   Future<void> removeFiles() async {
+    // A number, as [id] reads it: never a directory named by other text.
+    final directory = _directoryOf(savedMediaId(this));
     await Storage.disk(disk).deleteDirectory(directory);
     if (conversionsDisk != disk) {
       await Storage.disk(conversionsDisk).deleteDirectory(directory);
@@ -254,6 +330,14 @@ final class _MediaObserver extends ModelObserver<Media> {
         media.setAttr(column, const <Object?>[]);
       }
     }
+    return null;
+  }
+
+  @override
+  Future<bool?> deleting(Media media) async {
+    // Before the row goes: an id that names no directory refuses the
+    // delete, rather than leaving the files of a deleted row.
+    savedMediaId(media);
     return null;
   }
 

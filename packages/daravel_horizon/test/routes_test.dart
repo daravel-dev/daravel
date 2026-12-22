@@ -506,6 +506,44 @@ void main() {
     expect((await client.get('/horizon/nope')).status, 404);
   });
 
+  test('an htmx request for a page loads it as a whole page (#670)', () async {
+    await boot();
+    const htmx = {'HX-Request': 'true', 'HX-Boosted': 'true'};
+    for (final path in ['/horizon', '/horizon/failed']) {
+      final boosted = await client.get(path, headers: htmx);
+      expect(boosted.status, 204, reason: path);
+      expect(boosted.headers['hx-redirect'], path);
+      expect(boosted.body, isNot(contains('<script')));
+    }
+    expect((await client.get('/horizon/nope', headers: htmx)).status, 404);
+    final api = await client.get('/horizon/api/stats', headers: htmx);
+    expect(api.status, 200);
+    expect(api.headers['hx-redirect'], isNull);
+  });
+
+  test('an htmx request for a closed page is refused, not redirected '
+      '(#670)', () async {
+    const htmx = {'HX-Request': 'true', 'HX-Boosted': 'true'};
+    await boot();
+    HorizonDashboard.auth((Request request) => false);
+    for (final path in ['/horizon', '/horizon/failed']) {
+      final closed = await client.get(path, headers: htmx);
+      expect(closed.status, 403, reason: path);
+      expect(closed.headers['hx-redirect'], isNull, reason: path);
+    }
+  }, tags: ['security']);
+
+  test('an htmx request for a disabled page is a 404, not a redirect '
+      '(#670)', () async {
+    const htmx = {'HX-Request': 'true', 'HX-Boosted': 'true'};
+    await boot({'HORIZON_ENABLED': 'false'});
+    for (final path in ['/horizon', '/horizon/failed']) {
+      final off = await client.get(path, headers: htmx);
+      expect(off.status, 404, reason: path);
+      expect(off.headers['hx-redirect'], isNull, reason: path);
+    }
+  }, tags: ['security']);
+
   test('the page needs the gate outside local too', () async {
     await boot({
       'APP_ENV': 'production',

@@ -55,6 +55,8 @@ abstract final class RuleParser {
         : segment.substring(colon + 1).split(',').map((a) => a.trim()).toList();
     num number(int i) => num.parse(args[i]);
     int integer(int i) => int.parse(args[i]);
+    // Laravel's validateBoolean: only a first parameter that is exactly `strict`.
+    final strict = args.isNotEmpty && args[0] == 'strict';
     return switch (name) {
       'required' => Rules.required(),
       'nullable' => Rules.nullable(),
@@ -116,13 +118,14 @@ abstract final class RuleParser {
       'multiple_of' => Rules.multipleOf(args[0]),
       'min_digits' => Rules.minDigits(integer(0)),
       'max_digits' => Rules.maxDigits(integer(0)),
+      'max_bytes' => Rules.maxBytes(integer(0)),
       'date_equals' => Rules.dateEquals(args[0]),
       'timezone' => Rules.timezone(_timezoneGroup(args)),
       'required_without' => Rules.requiredWithout(args),
       'string' => Rules.string(),
       'integer' || 'int' => Rules.integer(),
       'numeric' => Rules.numeric(),
-      'boolean' || 'bool' => Rules.boolean(),
+      'boolean' || 'bool' => Rules.boolean(strict: strict),
       'array' => Rules.array(args.isEmpty ? null : args),
       'list' => Rules.list(),
       'map' || 'object' => Rules.map(),

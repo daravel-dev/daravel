@@ -16,6 +16,7 @@ Application appWith({
   List<Object> middleware = const [],
   List<ServiceProvider> beforeReverb = const [],
   List<ServiceProvider> afterReverb = const [],
+  List<Migration> migrations = const [],
 }) {
   final builder =
       Application.configure(
@@ -41,6 +42,7 @@ Application appWith({
             ...env,
           })
           .withLogLevel(LogLevel.critical)
+          .withMigrations(migrations)
           .withBroadcasting(authMiddleware: const []);
   builder
     ..withProviders(beforeReverb)
@@ -121,6 +123,34 @@ void main() {
     expect((await client.get('/reverb/nope')).status, 404);
     expect(app.router.routes.map((r) => r.routeName), contains('reverb.index'));
   });
+
+  test('an htmx request for a page loads it as a whole page (#670)', () async {
+    final app = await booted(appWith());
+    final client = TestClient(app);
+    const htmx = {'HX-Request': 'true', 'HX-Boosted': 'true'};
+    for (final path in ['/reverb', '/reverb/workers']) {
+      final boosted = await client.get(path, headers: htmx);
+      expect(boosted.status, 204, reason: path);
+      expect(boosted.headers['hx-redirect'], path);
+      expect(boosted.body, isNot(contains('<script')));
+    }
+    expect((await client.get('/reverb/nope', headers: htmx)).status, 404);
+    final api = await client.get('/reverb/api/stats', headers: htmx);
+    expect(api.status, 200);
+    expect(api.headers['hx-redirect'], isNull);
+  });
+
+  test('an htmx request for a closed page is refused, not redirected '
+      '(#670)', () async {
+    ReverbDashboard.auth((_) => false);
+    final client = TestClient(await booted(appWith()));
+    const htmx = {'HX-Request': 'true', 'HX-Boosted': 'true'};
+    for (final path in ['/reverb', '/reverb/workers']) {
+      final closed = await client.get(path, headers: htmx);
+      expect(closed.status, 403, reason: path);
+      expect(closed.headers['hx-redirect'], isNull, reason: path);
+    }
+  }, tags: 'security');
 
   test('at the root, page URLs stay on this origin', () async {
     final app = await booted(appWith(dashboard: '/'));
@@ -218,6 +248,46 @@ void main() {
     expect(apps.body, isNot(contains(secretA)));
     expect(apps.body, isNot(contains(secretB)));
   }, tags: 'security');
+
+  test('api/apps of the reverb_apps table: a refused row is listed as '
+      'refused, the others as they are', () async {
+    final app = await booted(
+      appWith(
+        env: {'REVERB_APPS_PROVIDER': 'database'},
+        migrations: const [CreateReverbAppsTable()],
+      ),
+    );
+    await app.run(() => App.make<Migrator>().run());
+    await app.run(() async {
+      for (final row in <Map<String, Object?>>[
+        {'app_id': '8', 'key': 'key-c', 'secret': secretB},
+        {
+          'app_id': '9',
+          'key': 'key-d',
+          'secret': secretB,
+          'max_message_size': 0,
+        },
+        {
+          'app_id': '10',
+          'key': 'key-e',
+          'secret': secretB,
+          'allowed_origins': 'example.com,app.example.com',
+        },
+      ]) {
+        await DB.table('reverb_apps').insert(row);
+      }
+    });
+    final apps = await TestClient(app).get('/reverb/api/apps');
+    expect(apps.status, 200);
+    final list = (apps.jsonMap['apps']! as List).cast<Map<String, Object?>>();
+    expect(list.map((x) => x['id']), ['42', '10', '8', '9']);
+    expect(list[2]['refused'], isNull);
+    expect(list[2]['max_message_size'], 10000);
+    expect(list[3]['key'], 'key-d');
+    expect(list[3]['refused'], contains('max_message_size'));
+    expect(list[1]['refused'], contains('not JSON'));
+    expect(apps.body, isNot(contains(secretB)));
+  });
 
   test('outside local, 403 without a callback or gate, mutations '
       'too', () async {
