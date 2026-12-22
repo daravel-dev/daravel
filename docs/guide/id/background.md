@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:5e7c29acbd88 -->
+<!-- sha256:b16745e70320 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -120,10 +120,12 @@ menghitung nilai yang hilang: miss yang bersamaan dalam satu isolate
 berbagi perhitungan itu, dan pemanggil di tempat lain mengecek nilainya
 (awalnya setiap 10 ms, hingga setiap 100 ms) sampai nilai itu tersimpan
 atau batas waktu lock habis, yang melempar `LockTimeoutException`.
-`Cache.flexible` menghitung nilai yang hilang dengan cara yang sama, kecuali
-bahwa pemanggil di dalam `DB.transaction` menghitungnya sendiri: pemanggil yang
-akan ditunggunya bisa saja membutuhkan koneksi yang dipegang transaksi itu. Di
-Laravel, callback-nya dijalankan oleh setiap pemanggil yang mengalami miss.
+`Cache.flexible` menghitung nilai yang hilang dengan cara yang sama. Pada
+keduanya, pemanggil di dalam `DB.transaction` menghitungnya sendiri, tanpa
+lock: pemanggil yang akan ditunggunya bisa saja membutuhkan koneksi yang
+dipegang transaksi itu. Ambil nilai yang mahal sebelum transaksi dimulai, di
+sana miss yang bersamaan berbagi perhitungan. Di Laravel, callback `flexible`
+dijalankan oleh setiap pemanggil yang mengalami miss.
 Batas waktu lock adalah 10 detik
 (`Cache.store().remember(..., lockTimeout: 30.seconds)`, begitu juga
 `flexible`): sesuaikan dengan waktu yang dibutuhkan callback. Selama callback

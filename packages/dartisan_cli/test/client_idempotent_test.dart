@@ -124,8 +124,11 @@ void main() {
   /// The keys that came, by path.
   final keys = <String, List<String?>>{};
 
-  /// The answers `/api/flaky` gives before it succeeds.
+  /// What `/api/flaky` answers before its handler runs, one for each request.
   var refusals = <Response>[];
+
+  /// What the handler of `/api/broken` does after its work.
+  Object? Function() broken = () => null;
 
   int count(Request request) {
     keys
@@ -139,7 +142,12 @@ void main() {
 
   setUpAll(() async {
     app = Application.configure(basePath: Directory.systemTemp.path)
-        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'HTTP_CANCEL_ON_TIMEOUT': 'enforce',
+        })
+        .withLogLevel(LogLevel.emergency)
         .withRouting(
           api: (r) {
             Response order(Request request) =>
@@ -170,18 +178,37 @@ void main() {
                 .get('/list', (request) => {'run': count(request)})
                 .name('list.index');
             r
-                .post('/flaky', (request) {
-                  final run = count(request);
-                  return refusals.isEmpty
-                      ? Response.json({'order': run})
-                      : refusals.removeAt(0);
-                })
+                .post(
+                  '/flaky',
+                  (request) => Response.json({'order': runs[request.path]}),
+                )
+                .middleware([
+                  FunctionalMiddleware((request, next) async {
+                    count(request);
+                    return refusals.isEmpty
+                        ? await next(request)
+                        : refusals.removeAt(0);
+                  }),
+                ])
                 .name('flaky.store')
+                .idempotent();
+            r
+                .post('/broken', (request) async {
+                  await DB.transaction(
+                    () => DB.table('orders').insertGetId({'id': null}),
+                  );
+                  return broken();
+                })
+                .timeout(const Duration(milliseconds: 500))
+                .name('broken.store')
                 .idempotent();
           },
         )
         .create();
     await app.boot();
+    await app.run(
+      () => DB.statement('create table orders (id integer primary key)'),
+    );
     client = generateClient(
       routesUnder(app.router.routes, '/api'),
       packageName: 'app_client',
@@ -192,7 +219,8 @@ void main() {
 
   tearDownAll(() => app.shutdown());
 
-  setUp(() {
+  setUp(() async {
+    await app.run(() => DB.table('orders').delete());
     runs.clear();
     keys.clear();
     refusals = [];
@@ -426,6 +454,45 @@ void main() {
       expect(runs['/api/flaky'], 4);
     });
 
+    for (final (what, status, fail) in <(String, int, Object? Function())>[
+      ('a cache that is gone', 503, () => throw const _CacheGone()),
+      (
+        'a full pool',
+        503,
+        () =>
+            throw PoolExhaustedException('sqlite', const Duration(seconds: 1)),
+      ),
+      (
+        'an open breaker',
+        503,
+        () => throw const HttpException(
+          503,
+          'Down',
+          headers: {'retry-after': '1'},
+        ),
+      ),
+      ('a 502 it answers', 502, () => Response.json(const {}, status: 502)),
+      (
+        'a timeout that cancels it',
+        503,
+        () async {
+          await Future<void>.delayed(const Duration(milliseconds: 900));
+          return DB.table('orders').first();
+        },
+      ),
+    ]) {
+      test('a handler that committed and then met $what: one call, one '
+          'order, and the error says that the key is spent', () async {
+        broken = fail;
+        expect((await run('broken')).$1, 'api $status replayed');
+        expect(await app.run(() => DB.table('orders').count()), 1);
+        // The next tap has a key of its own.
+        broken = () => null;
+        expect((await run('broken')).$1, 'ok null');
+        expect(await app.run(() => DB.table('orders').count()), 2);
+      });
+    }
+
     test('a key of the caller lives longer than the call, and the retries '
         'can be off', () async {
       network.fates.add(_Fate.loseAnswer);
@@ -469,6 +536,13 @@ void main() {
       },
     );
   });
+}
+
+final class _CacheGone implements CacheUnreachableException {
+  const _CacheGone();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// One call of the generated client. Prints the outcome and the
@@ -555,6 +629,7 @@ Future<void> main(List<String> args) async {
           ),
         ).list.index(),
       'flaky' => api.flaky.store(),
+      'broken' => api.broken.store(),
       'own-key' => api.orders.store(
           item: 'tea',
           idempotencyKey: 'queue-7',
@@ -577,7 +652,7 @@ Future<void> main(List<String> args) async {
     };
     outcome = 'ok ${jsonEncode(answer)}';
   } on ApiException catch (e) {
-    outcome = 'api ${e.status}';
+    outcome = 'api ${e.status}${e.replayed ? ' replayed' : ''}';
   } on http.ClientException {
     outcome = 'lost';
   } on TimeoutException {

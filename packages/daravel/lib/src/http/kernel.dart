@@ -332,6 +332,7 @@ final class HttpKernel {
           if (route.formRequest != null || route.declaredRules != null) {
             await _validateDeclared(route, req);
           }
+          req.handlerBegan = true;
           final result = await route.handler(req);
           if (result is PreparedResponsable) {
             await result.prepare(req);
@@ -341,7 +342,7 @@ final class HttpKernel {
         rescue: token == null
             ? exceptions.handle
             : (error, stackTrace, req) =>
-                  _rescueCancellable(token, error, stackTrace, req),
+                  _rescueCancellable(token, timeout!, error, stackTrace, req),
       );
       final response = timeout == null
           ? await run()
@@ -355,15 +356,19 @@ final class HttpKernel {
 
   /// The answer to [error] of a route under [token]. A handler that ends
   /// because its request was cancelled has not failed: that is not
-  /// reported, and nobody gets this answer. Anything else is, by a handler
-  /// that may need a query for it, cancelled or not.
+  /// reported. Its client got the 503 of the [timeout] already; the same
+  /// words are for a repeat with its `Idempotency-Key`. Anything else is
+  /// reported, by a handler that may need a query for it, cancelled or not.
   Future<Response> _rescueCancellable(
     CancellationToken token,
+    Duration timeout,
     Object error,
     StackTrace stackTrace,
     Request request,
   ) async => token.isCancelled && error is OperationCancelledException
-      ? Response(status: 503)
+      ? Response.json({
+          'message': _Deadlines._timedOut(timeout).message,
+        }, status: 503)
       : await CancellationToken.uncancellable(
           () => exceptions.handle(error, stackTrace, request),
         );
