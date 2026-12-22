@@ -218,10 +218,14 @@ out of the history comes second.
 - Add a line to the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md) for
   user-visible changes, under `### Added`, `### Changed` or `### Fixed`
   (the section and its headers stay on `main`; do not add them again).
-  A change that adds an `export` to a package's top-level library also
-  names the new public names under "Upgrading can change what an
-  application sees", since they can clash with an application's own
-  classes; CI checks this (`dart run tool/changelog_check.dart`).
+  A change that makes a name public also names it, in backticks, under
+  "Upgrading can change what an application sees" (`### Upgrade notes` of
+  a fragment), since it can clash with an application's own classes. CI
+  checks this (`dart run tool/changelog_check.dart`): it compares the
+  `lib` lines of `api/*.txt` with those at the tag of the last release, so
+  the surface files have to be up to date, and the tag present
+  (`git fetch --tags`). Names of a new package or a new library of one are
+  exempt: no application imports it yet.
 
 ## Branches and releases
 

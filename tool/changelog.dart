@@ -751,6 +751,64 @@ List<String> addedExportsIn(String diff) {
   return added;
 }
 
+/// The names that the API surface [head] of a package (the text of its
+/// `api/<package>.txt`, tool/api/surface.dart) exports and [released], the
+/// same file at the last release, did not: each `lib <library> <name>` line
+/// that is new, as (library, name).
+///
+/// The names of a library that is new itself are left out: no application
+/// imports it yet, so they can clash with nothing.
+List<(String, String)> newPublicNames(String released, String head) {
+  Set<(String, String)> exported(String surface) => {
+    for (final line in normalizeChangelogText(surface).split('\n'))
+      if (line.split(' ') case ['lib', final library, final name, ...])
+        (library, name),
+  };
+  final before = exported(released);
+  final libraries = {for (final (library, _) in before) library};
+  return [
+    for (final entry in exported(head))
+      if (libraries.contains(entry.$1) && !before.contains(entry)) entry,
+  ];
+}
+
+/// The names that stand in backticks in an upgrade note written since
+/// [releasedVersion]: under [upgradeLabel] in a section of [changelog] above
+/// the header of that version (`## Unreleased`, and in a release commit the
+/// new version's), or under `### Upgrade notes` of one of [fragments].
+///
+/// `Name`, `Name()` and `Name<T>` all name `Name`; `Other.name` names
+/// `Other` only.
+Set<String> namesInUpgradeNotes(
+  String changelog,
+  List<Fragment> fragments, {
+  required String releasedVersion,
+}) {
+  final notes = <String>[
+    for (final fragment in fragments) ...?fragment.lines['Upgrade notes'],
+  ];
+  final header = '## $releasedVersion';
+  var inNotes = false;
+  for (final line in normalizeChangelogText(changelog).split('\n')) {
+    if (line == header || line.startsWith('$header ')) {
+      break;
+    }
+    if (line == upgradeLabel || line.startsWith('#')) {
+      inNotes = line == upgradeLabel;
+    } else if (inNotes) {
+      notes.add(line);
+    }
+  }
+  return {
+    for (final note in notes)
+      for (final code in _codeSpan.allMatches(note))
+        for (final name in _identifier.allMatches(code[1]!)) name[0]!,
+  };
+}
+
+final RegExp _codeSpan = RegExp('`([^`]+)`');
+final RegExp _identifier = RegExp(r'(?<![\w$.])[A-Za-z_$][\w$]*');
+
 /// [changelog] with `## Unreleased` released as [version]: the section's
 /// notes with those of [fragments], arranged by [assembleRelease] in the
 /// order of [version]'s kind ([releaseSections]), under `## <version>`,

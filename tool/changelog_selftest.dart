@@ -186,6 +186,7 @@ Future<void> main() async {
   _firstReleaseChecks(check);
   await _entryPointChecks(check);
   await _previewAndSwitchChecks(check);
+  await _newNameChecks(check);
   await _commandChecks(check);
   await _utf8Checks(check);
 
@@ -1165,6 +1166,208 @@ void _firstReleaseChecks(void Function(String, Object?, Object?) check) {
     check('release, a version that is not one', 'threw $e', 'an exit code');
   } finally {
     _delete(root);
+  }
+}
+
+/// A new public name is in an upgrade note (#1011): the `lib` lines of
+/// `api/<package>.txt` against those at the tag of the last release, in a
+/// full clone and in one as CI makes it.
+Future<void> _newNameChecks(
+  void Function(String, Object?, Object?) check,
+) async {
+  check(
+    'new names: a `lib` line that is new, in a library that is not',
+    newPublicNames(
+      'lib a.dart Old\nlib a.dart Gone\ntype Old class\n',
+      'lib a.dart Alias (from other)\r\nlib a.dart New [deprecated]\r\n'
+          'lib a.dart Old\r\nlib b.dart Other\r\ntop a method\r\n'
+          'type Whole class\r\n',
+    ),
+    ['(a.dart, Alias)', '(a.dart, New)'],
+  );
+  check(
+    'new names: a name a library exported and another one exports now',
+    newPublicNames(
+      'lib a.dart A\nlib b.dart B\n',
+      'lib a.dart A\nlib b.dart A\nlib b.dart B\n',
+    ),
+    ['(b.dart, A)'],
+  );
+  const older = '$upgradeLabel\n\n- `Older` is new.\n';
+  check(
+    'named: in backticks, in an upgrade note, above the last release',
+    namesInUpgradeNotes(
+      '# Changelog\n\n## Unreleased\n\n### Added\n\n- `Added` is there.\n\n'
+      '### Changed\n\n- `Changed` differs.\n\n$upgradeLabel\n\n'
+      '- `Plain`, `Called()`, `Generic<Inner>` and `Owner.member`; Bare.\n'
+      '  A second line: `Wrapped`.\n\n### Fixed\n\n- `Fixed`.\n\n'
+      '## 1.1.0\n\n### Changed\n\n$upgradeLabel\n\n- `Released`.\n\n'
+      '## 1.0.0 (2026-01-01)\n\n### Changed\n\n$older',
+      [
+        parseFragment(
+          'a',
+          '### Added\n\n- `InAdded`.\n\n### Upgrade notes\n\n- `InNotes`.\n',
+        ),
+      ],
+      releasedVersion: '1.0.0',
+    ).toList()..sort(),
+    [
+      'Called',
+      'Generic',
+      'InNotes',
+      'Inner',
+      'Owner',
+      'Plain',
+      'Released',
+      'Wrapped',
+    ],
+  );
+
+  const surface = 'lib daravel.dart Old\ntype Old class\n';
+  const surfaceWithNew =
+      'lib daravel.dart New\nlib daravel.dart Old\nlib testing.dart Fake\n'
+      'type New class\ntype Old class\n';
+  const refusal =
+      '1 These public names are new since v1.0.0, and no upgrade note names '
+      'them:\n  New (package:daravel/daravel.dart)\n';
+  final root = _workspace(replace: {'api/daravel.txt': surface});
+  final shallow = Directory.systemTemp.createTempSync('daravel_shallow_');
+  try {
+    final notes = File('${root.path}/changelog.d/c-more.md');
+    void write(String path, String text) => File('${root.path}/$path')
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(text);
+    Future<String> run(
+      Directory at,
+      String base, [
+      List<String> more = const [],
+    ]) async {
+      final said = StringBuffer();
+      final code = await checkCommand(
+        ['--base=$base', ...more],
+        root: at.path,
+        out: said,
+        err: said,
+      );
+      return '$code $said';
+    }
+
+    check(
+      'new names: without the tag of the last release it says so',
+      await run(root, 'HEAD'),
+      '0 CHANGELOG.md is in order, 2 fragment(s); public names not compared: '
+          'there is no tag v1.0.0 here (git fetch --tags).\n',
+    );
+    _git(root, ['tag', 'v1.0.0']);
+    check(
+      'new names: none since the last release',
+      await run(root, 'HEAD'),
+      '0 CHANGELOG.md is in order, 2 fragment(s).\n',
+    );
+
+    // No `export` line changes: the file of the class is exported whole. A
+    // new library and a new package clash with nothing.
+    write('api/daravel.txt', surfaceWithNew);
+    write('api/fresh.txt', 'lib fresh.dart Fresh\ntype Fresh class\n');
+    _commit(root, 'A new name');
+    check(
+      'new names: one that no note names is refused, and only that one',
+      (await run(root, 'HEAD~1')).startsWith('${refusal}Name each '),
+      true,
+    );
+    notes.writeAsStringSync(
+      '### Added\n\n- `New`: a class.\n\n'
+      '### Upgrade notes\n\n- `Newer` is a new name, New is not named.\n',
+    );
+    _commit(root, 'A note about another name');
+    check(
+      'new names: a note about another name does not do, nor one under '
+      '"### Added", nor the name without backticks',
+      (await run(root, 'HEAD~1')).startsWith(refusal),
+      true,
+    );
+
+    // As CI has it: two commits, no tags.
+    String clone(String name) {
+      final path = '${shallow.path}/$name';
+      _git(root, [
+        'clone',
+        '--quiet',
+        '--depth=2',
+        '--no-tags',
+        root.absolute.uri.toString(),
+        path,
+      ]);
+      return path;
+    }
+
+    final ci = Directory(clone('ci'));
+    check(
+      'new names: a shallow clone without the tag cannot compare',
+      (await run(ci, 'HEAD~1')).startsWith(
+        '0 CHANGELOG.md is in order, 3 fragment(s); public names not '
+        'compared: there is no tag v1.0.0 here',
+      ),
+      true,
+    );
+    check(
+      'new names: --fetch-release fetches the tag and compares',
+      (await run(ci, 'HEAD~1', ['--fetch-release'])).startsWith(refusal),
+      true,
+    );
+    check(
+      'new names: the base is still there after the fetch',
+      (await run(ci, 'HEAD~1')).startsWith(refusal),
+      true,
+    );
+    final cut = Directory(clone('cut'));
+    _git(cut, ['remote', 'set-url', 'origin', '${shallow.path}/nowhere']);
+    check(
+      'new names: a remote that does not answer is a failure (2), not a pass',
+      (await run(cut, 'HEAD~1', [
+        '--fetch-release',
+      ])).startsWith('2 git ls-remote '),
+      true,
+    );
+
+    notes.writeAsStringSync(
+      '### Upgrade notes\n\n- `New` is a new public name.\n',
+    );
+    _commit(root, 'A note that names it');
+    check(
+      'new names: the note that names it is in order',
+      await run(root, 'HEAD~1'),
+      '0 CHANGELOG.md is in order, 3 fragment(s) (1 new public name(s) since '
+          'v1.0.0).\n',
+    );
+
+    // The release moves the note under its version; its tag comes later.
+    final released = release(
+      root.path,
+      '1.1.0',
+      summary: 'A minor',
+      summaryId: 'Sebuah minor',
+      out: StringBuffer(),
+      err: StringBuffer(),
+    );
+    _commit(root, 'Release 1.1.0');
+    check(
+      'new names: a release commit has them under its version',
+      '$released ${await run(root, 'HEAD~1')}',
+      '0 0 CHANGELOG.md is in order (1 new public name(s) since v1.0.0).\n',
+    );
+    final after = Directory(clone('after'));
+    check(
+      'new names: a release without its tag yet is no failure',
+      await run(after, 'HEAD', ['--fetch-release']),
+      '0 CHANGELOG.md is in order; public names not compared: there is no tag '
+          'v1.1.0.\n',
+    );
+  } on Object catch (e) {
+    check('new names on a workspace', 'threw $e', 'the checks');
+  } finally {
+    _delete(root);
+    _delete(shallow);
   }
 }
 
