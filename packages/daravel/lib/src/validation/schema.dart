@@ -21,7 +21,8 @@ import 'rules.dart';
 /// `required`, `present`, `accepted` and `declined` (without `sometimes`)
 /// list the field as required, and so does a required field below it:
 /// without `address`, the server refuses the missing `address.city`.
-/// `nullable` adds `"null"` to its type, `min`/`max`/`between`/`size` map to
+/// `nullable` adds `"null"` to its type, unless another rule refuses null
+/// anyway (`required|nullable`), `min`/`max`/`between`/`size` map to
 /// the length, value or item bounds of the field's type, and `confirmed`
 /// adds the `<field>_confirmation` property.
 Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
@@ -64,6 +65,18 @@ final class _Node {
   late final bool _requiredBelow = children.values.any(
     (child) => child.required && !child._excludable,
   );
+
+  /// Whether null is refused although the rules say `nullable`, which only
+  /// skips the rules that are not implicit.
+  bool get _refusesNull =>
+      _requiredBelow ||
+      rules.any(
+        (rule) => switch (rule) {
+          RequiredRule() || FilledRule() => true,
+          AcceptanceRule(:final other) => other == null,
+          _ => false,
+        },
+      );
 
   /// Whether a rule can drop this field, or one it is below.
   late final bool _excludable =
@@ -129,7 +142,7 @@ final class _Node {
       schema['type'] = ['array', 'object'];
     }
     _applyBounds(schema);
-    if (!_requiredBelow && rules.any((r) => r is NullableRule)) {
+    if (!_refusesNull && rules.any((r) => r is NullableRule)) {
       final type = schema['type'];
       if (type is List<Object?>) {
         schema['type'] = [...type, 'null'];

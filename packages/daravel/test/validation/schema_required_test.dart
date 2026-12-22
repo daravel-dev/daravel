@@ -101,6 +101,31 @@ final List<(String, Map<String, Object>, Json)> cases = [
     },
   ),
   (
+    'nullable next to a rule that refuses null',
+    {
+      'a': 'nullable|string',
+      'b': 'required|nullable|string',
+      'c': 'sometimes|required|nullable|string',
+      'd': 'accepted|nullable',
+      'e': 'declined|nullable',
+      'f': 'filled|nullable|string',
+      'g': 'present|nullable|string',
+      'h': 'required_if:a,x|nullable|string',
+      'i.x': 'required|nullable',
+    },
+    {
+      'a': 'v',
+      'b': 'v',
+      'c': 'v',
+      'd': true,
+      'e': false,
+      'f': 'v',
+      'g': 'v',
+      'h': 'v',
+      'i': {'x': 1},
+    },
+  ),
+  (
     'confirmed below a parent',
     {'login.password': 'required|string|confirmed'},
     {
@@ -151,14 +176,17 @@ void main() {
               reason: '$path left out',
             );
             below as Json;
+            final type = below['type'];
+            final nullable =
+                below['nullable'] == true ||
+                type is List && type.contains('null');
+            // The rules of the field, when it has any.
+            final key = path.replaceAll(RegExp(r'\b\d+\b'), '*');
+            if (nullable || '${rules[key]}'.contains('nullable')) {
+              final withNull = edited(input, at, (map) => map[field] = null);
+              expect(nullable, await accepts(withNull), reason: '$path null');
+            }
             if (below['properties'] != null || below['items'] != null) {
-              final type = below['type'];
-              // Without a type rule the validator lets null pass where the
-              // schema says array or object: only a promise is checked.
-              if (type is List && type.contains('null')) {
-                final withNull = edited(input, at, (map) => map[field] = null);
-                expect(await accepts(withNull), isTrue, reason: '$path null');
-              }
               await check(below, (value! as Json)[field], [...at, field]);
             }
           }
