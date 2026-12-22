@@ -446,7 +446,7 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | key yang sama dengan path, query, atau body lain | `422` |
 | key yang sama setelah jawaban di bawah 400 | jawaban itu |
 | key yang sama setelah 4xx atau 5xx | dijalankan lagi |
-| cache store tidak bisa dihubungi | `503` dengan `Retry-After`; handler tidak dijalankan |
+| cache store tidak bisa dihubungi, atau terlalu lambat untuk menjaga key tetap terkunci | `503` dengan `Retry-After`; handler tidak dijalankan |
 
 **Siapa yang meminta.** Sebuah jawaban milik satu route, method, host, dan user,
 jadi key yang kebetulan sama atau ditebak oleh user lain tidak pernah
@@ -472,6 +472,12 @@ pun Anda menulis `.idempotent()`: user yang sudah tidak berhak mendapat `401`
 atau `403`, bukan jawaban yang tersimpan. Ia berjalan sebelum validasi yang
 dideklarasikan, karena bisa jadi request pertamalah yang membuat
 pengulangannya tidak valid (rule `unique` pada nomor pesanan).
+[Model binding](#route-model-binding) berjalan lebih awal: bila handler
+menghapus model yang di-bind route, seperti pada `DELETE /orders/{order}`,
+pengulangannya mendapat `404` dari binding, bukan jawaban yang tersimpan.
+Handler tidak berjalan dua kali, jadi client boleh menganggap `404` itu
+sebagai sudah selesai. Bila pengulangan harus mendapat jawaban yang sama
+dengan request pertama, cari modelnya di dalam handler, jangan lewat binding.
 
 **Yang tidak disimpan.** 4xx dan 5xx tidak disimpan, agar request yang sudah
 diperbaiki atau dikirim belakangan bisa berhasil. Apa pun yang sudah ditulis
@@ -485,11 +491,29 @@ tanpa `Retry-After` dan tidak dijalankan.
 di store yang Anda sebut dengan `store:`. Isinya adalah jawaban handler, jadi
 store itu harus sama tertutupnya dengan database Anda. Semua proses yang
 melayani route tersebut harus berbagi store yang sama: `database` atau
-`redis`. `process` dibagi oleh isolate dalam satu proses dan melupakan isinya
-saat restart, atau lebih awal bila penuh; `memory` milik tiap isolate
-sendiri. Server memberi peringatan untuk store seperti itu, dan menolak
-menyala dengannya bila `APP_PROCESSES` di atas 1 atau `APP_CLUSTERED` aktif.
-`cache:clear` juga menghapus jawaban-jawaban ini.
+`redis`.
+
+Tidak semua store menyimpan jawaban selama itu, dan pengulangan yang
+jawabannya sudah hilang dijalankan lagi:
+
+- `database` menyimpannya selama `ttl:` penuh.
+- `redis` juga, kecuali bila Redis membuang key saat memorinya penuh
+  (`maxmemory-policy` selain `noeviction`) atau restart tanpa persistence.
+- `process`, yang menjadi default, tidak menjanjikannya. Store ini dibagi
+  oleh isolate dalam satu proses, melupakan semuanya saat restart, berarti di
+  setiap deployment, dan bila sudah berisi `CACHE_PROCESS_MAX_ENTRIES`
+  (10 000) entri jenis apa pun, ia membuang yang paling lama tidak dipakai.
+  Server mencatat peringatan saat pertama kali yang terbuang adalah jawaban
+  tersimpan.
+- `memory` sama seperti itu untuk tiap isolate sendiri, tanpa peringatan
+  tersebut.
+
+Di production pakailah salah satu dari dua yang pertama, untuk seluruh
+aplikasi atau dengan `store:` untuk route itu saja; di sana `dartisan doctor`
+memberi peringatan untuk dua yang terakhir. Server memberi peringatan untuk
+store yang tidak dibagi antar-isolate, dan menolak menyala dengan store yang
+tidak dibagi antarproses bila `APP_PROCESSES` di atas 1 atau `APP_CLUSTERED`
+aktif. `cache:clear` juga menghapus jawaban-jawaban ini.
 
 **Bila store-nya gagal.** Catatan yang tidak bisa dibaca menghasilkan `503`,
 bukan eksekusi kedua, termasuk saat hanya data di Redis yang tidak terjangkau

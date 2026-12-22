@@ -90,7 +90,7 @@ try {
 ```
 
 ## Percobaan ulang yang aman
-<!-- sha256:f5e032ab06b0 -->
+<!-- sha256:eb3ba155959a -->
 
 Ponsel sering kehilangan koneksi, dan sering kali setelah server
 menyelesaikan pekerjaannya. Karena itu operasi tulis ke route dengan
@@ -107,10 +107,13 @@ detik, `502`, `503`, atau `504`, dan `409` dengan `Retry-After` (percobaan
 pertama masih berjalan di server). Jedanya berlipat dua dari setengah detik
 sampai paling lama 30 detik, sebagian acak, dan tidak pernah lebih pendek
 dari `Retry-After`. Setelah percobaan terakhir, error-nya dilempar. Percobaan
-yang kehabisan waktu dibatalkan sebelum percobaan berikutnya mulai, sehingga
-satu pemanggilan tidak pernah meng-upload dua kali bersamaan. `httpClient:`
-milik Anda sendiri yang tidak bisa membatalkan request tidak mendapat
-percobaan lagi begitu upload-nya sudah mulai.
+yang kehabisan waktu diminta batal sebelum percobaan berikutnya mulai, dan
+HTTP client bawaan lalu menghentikan upload-nya. `httpClient:` milik Anda
+sendiri yang tidak bisa membatalkan request tidak mendapat percobaan lagi
+begitu ia mulai membaca body sebagai stream. Client yang mengambil seluruh
+body sekaligus tidak bisa dikenali: ia mungkin masih meng-upload percobaan
+lama bersamaan dengan yang berikutnya, dan server hanya menjalankan salah
+satunya karena key-nya sama.
 
 Operasi tulis ke route tanpa opsi ini tidak pernah dikirim ulang: client tidak
 bisa tahu apakah pekerjaannya sudah dilakukan. `GET` aman diulang, tetapi
@@ -147,7 +150,10 @@ final key = newIdempotencyKey(); // disimpan bersama pesanan, sebelum dikirim
 await api.orders.store(productId: 7, idempotencyKey: key);
 ```
 
-Server mengingat sebuah key selama 24 jam, kecuali route menentukan lain.
+Server mengingat sebuah key selama 24 jam, kecuali route menentukan lain, dan
+hanya di [store yang menyimpannya selama itu](routing.md#percobaan-ulang-yang-aman):
+`database` atau `redis`, bukan `process` yang menjadi default. Antrean yang
+mengirim berjam-jam kemudian membutuhkan salah satunya.
 Kirim nilai yang sama setiap kali: nilai lain dengan key yang sama menjadi
 `422`, yang dilempar sebagai `ValidationException` tanpa error per field.
 

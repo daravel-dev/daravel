@@ -312,9 +312,11 @@ final class RetryPolicy {
   final Duration maxDelay;
 
   /// How long one try may take, with its upload and answer (`null`: no
-  /// limit). Only for requests that may be sent again. The try is aborted
-  /// before the next one starts; with an HTTP client that cannot abort, there
-  /// is no next one once its upload began.
+  /// limit). Only for requests that may be sent again. The try is told
+  /// to abort before the next one starts. With an HTTP client that cannot
+  /// abort, there is no next one once it began to read the body as a stream;
+  /// one that takes the whole body at once may still be sending it beside the
+  /// next try, under the same key.
   final Duration? timeout;
 
   /// Whether a GET or HEAD is sent again too.
@@ -364,7 +366,8 @@ final class _Try extends http.Request with http.Abortable {
   Future<void> get abortTrigger => _stopped.future;
 
   /// Aborts this try, which would give [answer]. Whether the next one may
-  /// start: a client that cannot abort may still send this body.
+  /// start: a client that cannot abort may still send this body. One that
+  /// takes [bodyBytes] instead of the stream is not noticed.
   Future<bool> stop(Future<Object?> answer) async {
     _stopped.complete();
     // `dart:io` cannot abort a connection that is still opening: [_body]

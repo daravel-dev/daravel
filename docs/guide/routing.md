@@ -415,7 +415,7 @@ Laravel has no such option in its core. The header follows the IETF draft
 | the same key with another path, query or body | `422` |
 | the same key after an answer below 400 | that answer |
 | the same key after a 4xx or 5xx | runs again |
-| the cache store cannot be reached | `503` with `Retry-After`; the handler does not run |
+| the cache store cannot be reached, or was too slow to keep the key locked | `503` with `Retry-After`; the handler does not run |
 
 **Who asks.** An answer belongs to one route, method, host and user, so a key
 another user happens to send, or guesses, never shows it. A guest is told
@@ -438,7 +438,12 @@ router
 write `.idempotent()`: a user who may no longer do this gets the `401` or
 `403`, not the stored answer. It runs before the declared validation, because
 the first request may be what makes the repeat invalid (a `unique` rule on
-the order number).
+the order number). [Model binding](#route-model-binding) comes earlier: when
+the handler deletes the model that the route binds, as in
+`DELETE /orders/{order}`, a repeat gets the `404` of the binding, not the
+stored answer. The handler does not run twice, so a client can take that
+`404` as done. To answer the repeat as the first request, look the model up in
+the handler instead of binding it.
 
 **What is not kept.** A 4xx or 5xx is not kept, so that a corrected or later
 request can succeed. Whatever the handler wrote before such an answer is
@@ -450,10 +455,26 @@ either. A repeat of a request whose answer was a stream or too large gets a
 **The store.** Answers are kept for 24 hours (`ttl:`) in `CACHE_STORE`, or
 in the store you name with `store:`. They hold what the handler answered, so
 the store must be as private as your database. Every process that serves the
-route must share the store: `database` or `redis`. `process` is shared by the
-isolates of one process and forgets at a restart, or earlier when it is full;
-`memory` is each isolate's own. The server warns about such a store, and
-refuses to start with one under `APP_PROCESSES` above 1 or `APP_CLUSTERED`.
+route must share the store: `database` or `redis`.
+
+Not every store keeps an answer that long, and a repeat whose answer is gone
+runs again:
+
+- `database` keeps it for the whole `ttl:`.
+- `redis` does too, unless Redis evicts keys when its memory is full
+  (`maxmemory-policy` other than `noeviction`) or restarts without
+  persistence.
+- `process`, the default, does not promise it. It is shared by the isolates
+  of one process, forgets everything at a restart, so at every deployment,
+  and when it holds `CACHE_PROCESS_MAX_ENTRIES` (10 000) entries of any kind
+  it drops the least recently used. The server logs a warning the first time
+  that is a stored answer.
+- `memory` is the same for each isolate alone, without that warning.
+
+In production use one of the first two, for the application or with `store:`
+for the route; `dartisan doctor` warns there about the other two. The server
+warns about a store its isolates do not share, and refuses to start with one
+its processes do not share under `APP_PROCESSES` above 1 or `APP_CLUSTERED`.
 `cache:clear` forgets the answers too.
 
 **When the store fails.** A record that cannot be read is a `503`, never a

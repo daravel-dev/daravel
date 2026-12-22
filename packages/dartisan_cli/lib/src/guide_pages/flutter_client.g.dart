@@ -102,10 +102,12 @@ It is sent again after a lost connection, no answer within 60 seconds, a
 `502`, `503` or `504`, and a `409` with `Retry-After` (the first try still
 runs on the server). The wait doubles from half a second to at most 30
 seconds, partly random, and is never shorter than `Retry-After`. After the
-last try its error is thrown. A try that timed out is aborted before the
-next one starts, so a call never uploads twice at once. An `httpClient:` of
-your own that cannot abort a request gets no further try once an upload has
-begun.
+last try its error is thrown. A try that timed out is told to abort before the
+next one starts, and the default HTTP client then stops its upload. An
+`httpClient:` of your own that cannot abort a request gets no further try once
+it began to read the body as a stream. One that takes the whole body at once
+cannot be noticed: it may still upload the old try beside the next, and the
+server runs only one of them because their key is the same.
 
 A write to a route without the option is never sent again: the client
 cannot know whether it was done. A `GET` can be repeated safely, but the
@@ -141,7 +143,10 @@ final key = newIdempotencyKey(); // stored with the order, before sending
 await api.orders.store(productId: 7, idempotencyKey: key);
 ```
 
-The server remembers a key for 24 hours, unless the route says otherwise.
+The server remembers a key for 24 hours, unless the route says otherwise, and
+only in a [store that keeps it that long](routing.md#safe-retries): `database`
+or `redis`, not the default `process`. A queue that sends hours later needs
+one of those.
 Send the same values each time: other values under the same key are a `422`,
 which is thrown as a `ValidationException` without field errors.
 
