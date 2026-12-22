@@ -14,6 +14,7 @@ import 'contracts.dart';
 import 'ed25519_key_pairs.dart';
 import 'es256.dart';
 import 'p256_encoding.dart';
+import 'rs256.dart';
 import 'hashing.dart' show constantTimeBytesEquals;
 import 'tokens.dart' show bearerTokenOf;
 
@@ -47,8 +48,8 @@ enum JwtAlgorithm {
   static JwtAlgorithm parse(String value) => values.firstWhere(
     (a) => a.header == value || a.name == value.toLowerCase(),
     orElse: () => throw ConfigException(
-      'Unsupported JWT algorithm [$value]; use HS256, EdDSA, ES256 or '
-      'RS256.',
+      'Unsupported JWT algorithm [$value]; use HS256, EdDSA or ES256, '
+      'or RS256 to verify only.',
     ),
   );
 }
@@ -293,29 +294,41 @@ final class Es256JwtKey extends JwtKey {
 }
 
 /// RSA public key for RS256 (RFC 7518 §3.3). It only verifies: Daravel
-/// signs its own tokens with HS256 or EdDSA, and RS256 keys are those an
-/// identity provider publishes, usually read from its JSON Web Key Set
-/// ([RsaJwtKey.fromJwk], [JsonWebKeySet]).
+/// signs its own tokens with HS256, EdDSA or ES256, and RS256 keys are
+/// those an identity provider publishes, usually read from its JSON Web
+/// Key Set ([RsaJwtKey.fromJwk], [JsonWebKeySet]).
 final class RsaJwtKey extends JwtKey {
-  /// A key from its [modulus] (`n`) and public [exponent] (`e`). A modulus
-  /// under 2048 bits is refused, as RFC 7518 §3.3 requires, and so is an
-  /// exponent that is even, under 3 or not under the modulus.
+  /// A key from its [modulus] (`n`) and public [exponent] (`e`); any other
+  /// than these is an [ArgumentError]:
+  ///
+  /// - a modulus of 2048 bits (the least RFC 7518 §3.3 allows) to 8192,
+  ///   and odd, as every product of two large primes is;
+  /// - an odd exponent from 65537 (FIPS 186-5 allows none under it) to
+  ///   under 2^32. The upper bounds keep the cost of a verification, which
+  ///   grows with both, to a few milliseconds.
   RsaJwtKey({required this.modulus, required this.exponent, super.kid}) {
-    if (modulus.bitLength < 2048) {
+    if (modulus.isNegative ||
+        modulus.bitLength < 2048 ||
+        modulus.bitLength > _maxBits) {
       throw ArgumentError.value(
         modulus.bitLength,
         'modulus',
-        'an RS256 key must be at least 2048 bits (RFC 7518 §3.3)',
+        'an RS256 key must be 2048 (RFC 7518 §3.3) to $_maxBits bits',
       );
     }
-    if (exponent < BigInt.from(3) || exponent.isEven || exponent >= modulus) {
-      throw ArgumentError.value(
-        exponent,
+    if (modulus.isEven) {
+      throw ArgumentError('an RSA modulus is odd', 'modulus');
+    }
+    if (exponent < _minExponent || exponent.bitLength > 32 || exponent.isEven) {
+      throw ArgumentError(
+        'an RSA public exponent must be odd, at least 65537 and under 2^32',
         'exponent',
-        'not an RSA public exponent',
       );
     }
   }
+
+  static const int _maxBits = 8192;
+  static final BigInt _minExponent = BigInt.from(65537);
 
   /// A key from an RSA JWK (RFC 7518 §6.3: `kty` `RSA`, base64url `n` and
   /// `e`, optional `kid`). Throws [FormatException] for anything else and
@@ -330,9 +343,16 @@ final class RsaJwtKey extends JwtKey {
     if (kid != null && kid is! String) {
       throw const FormatException('The JWK kid is not a string.');
     }
+    final modulus = JwtCodec._decode(n);
+    final exponent = JwtCodec._decode(e);
+    // Before the numbers are built, whose cost is quadratic; one zero byte
+    // in front is a sign byte some providers leave there.
+    if (modulus.length > _maxBits ~/ 8 + 1 || exponent.length > 5) {
+      throw const FormatException('The RSA JSON Web Key is too large.');
+    }
     return RsaJwtKey(
-      modulus: _unsigned(JwtCodec._decode(n)),
-      exponent: _unsigned(JwtCodec._decode(e)),
+      modulus: rsaInteger(modulus),
+      exponent: rsaInteger(exponent),
       kid: kid as String?,
     );
   }
@@ -348,15 +368,6 @@ final class RsaJwtKey extends JwtKey {
 
   @override
   JwtAlgorithm get algorithm => JwtAlgorithm.rs256;
-
-  /// The big-endian unsigned integer in [bytes] (OS2IP, RFC 8017 §4.2).
-  static BigInt _unsigned(List<int> bytes) {
-    var value = BigInt.zero;
-    for (final byte in bytes) {
-      value = (value << 8) | BigInt.from(byte);
-    }
-    return value;
-  }
 }
 
 /// Raised for malformed, expired, not-yet-valid or badly signed tokens.
@@ -706,53 +717,11 @@ final class JwtCodec {
           es256Verify(key._publicKey, input, signature),
         );
       case RsaJwtKey():
-        return Future<bool>.value(_verifyRs256(key, input, signature));
+        return Future<bool>.value(
+          rs256Verify(key.modulus, key.exponent, input, signature),
+        );
     }
   }
-
-  /// DER prefix of a SHA-256 `DigestInfo` (RFC 8017 §9.2, note 1).
-  static const List<int> _sha256DigestInfo = <int>[
-    0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, //
-    0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
-  ];
-
-  /// RSASSA-PKCS1-V1_5-VERIFY (RFC 8017 §8.2.2) with SHA-256. The expected
-  /// encoded message is built and compared whole (EMSA-PKCS1-v1_5,
-  /// §9.2): the padding is never parsed, which is how the 2006
-  /// Bleichenbacher forgery for small exponents got through verifiers.
-  static bool _verifyRs256(
-    RsaJwtKey key,
-    List<int> input,
-    List<int> signature,
-  ) {
-    final k = key.length;
-    if (signature.length != k) {
-      return false;
-    }
-    final s = RsaJwtKey._unsigned(signature);
-    if (s >= key.modulus) {
-      return false;
-    }
-    final m = s.modPow(key.exponent, key.modulus);
-    final em = Uint8List(k);
-    var rest = m;
-    for (var i = k - 1; i >= 0 && rest > BigInt.zero; i--) {
-      em[i] = (rest & _byteMask).toInt();
-      rest >>= 8;
-    }
-    final t = <int>[
-      ..._sha256DigestInfo,
-      ...crypto.sha256.convert(input).bytes,
-    ];
-    // k >= 256 (2048 bits), so there is room for t and 8+ bytes of 0xff.
-    final expected = Uint8List(k)
-      ..[1] = 0x01
-      ..fillRange(2, k - t.length - 1, 0xff)
-      ..setRange(k - t.length, k, t);
-    return constantTimeBytesEquals(expected, em);
-  }
-
-  static final BigInt _byteMask = BigInt.from(0xff);
 
   static Map<String, Object?> _json(String segment) {
     final decoded = jsonDecode(utf8.decode(_decode(segment)));

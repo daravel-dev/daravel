@@ -1,18 +1,24 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import '../foundation/clock.dart';
+import '../foundation/container.dart';
 import '../foundation/shared_result.dart';
+import '../foundation/url_redaction.dart';
 import '../http/client.dart';
+import '../logging/logger.dart';
 import 'jwt.dart';
 
 /// A JSON Web Key Set (RFC 7517 §5): the signature keys in it that Daravel
-/// verifies with, RSA ([RsaJwtKey], RS256) and OKP Ed25519
-/// ([Ed25519JwtKey], EdDSA).
+/// verifies with, RSA ([RsaJwtKey], RS256), EC P-256 ([Es256JwtKey],
+/// ES256) and OKP Ed25519 ([Ed25519JwtKey], EdDSA).
 ///
 /// Keys Daravel has no use for are skipped, not an error, because a
 /// provider's set may list them: encryption keys (`use: enc`, `key_ops`
 /// without `verify`), other algorithms and curves, symmetric (`oct`) keys,
-/// RSA keys under 2048 bits and malformed entries.
+/// RSA keys [RsaJwtKey] refuses (under 2048 bits, a small exponent) and
+/// malformed entries. A private key in the set is read as its public key.
 final class JsonWebKeySet {
   /// A set of [keys].
   JsonWebKeySet(List<JwtKey> keys) : keys = List<JwtKey>.unmodifiable(keys);
@@ -33,6 +39,11 @@ final class JsonWebKeySet {
     if (entries is! List<Object?>) {
       throw const FormatException('A JWKS document has a "keys" array.');
     }
+    if (entries.length > _maxEntries) {
+      throw const FormatException(
+        'A JWKS document has at most $_maxEntries keys.',
+      );
+    }
     return JsonWebKeySet(<JwtKey>[
       for (final entry in entries)
         if (entry is Map<String, Object?>) ?_key(entry),
@@ -42,15 +53,15 @@ final class JsonWebKeySet {
   /// The signature keys, in the document's order.
   final List<JwtKey> keys;
 
-  /// The key whose `kid` is [kid], if any.
-  JwtKey? byKid(String kid) {
-    for (final key in keys) {
-      if (key.kid == kid) {
-        return key;
-      }
-    }
-    return null;
-  }
+  /// The keys whose `kid` is [kid]: RFC 7517 §4.5 lets keys of different
+  /// types share one, and the token's algorithm tells them apart.
+  List<JwtKey> withKid(String kid) => [
+    for (final key in keys)
+      if (key.kid == kid) key,
+  ];
+
+  /// Providers publish a handful; each one costs time to read.
+  static const int _maxEntries = 100;
 
   static JwtKey? _key(Map<String, Object?> jwk) {
     final use = jwk['use'];
@@ -62,23 +73,28 @@ final class JsonWebKeySet {
       return null;
     }
     final alg = jwk['alg'];
+    final kid = jwk['kid'];
+    if (kid is! String?) {
+      return null;
+    }
     try {
       switch (jwk['kty']) {
         case 'RSA' when alg == null || alg == 'RS256':
           return RsaJwtKey.fromJwk(jwk);
+        case 'EC' when jwk['crv'] == 'P-256' && (alg == null || alg == 'ES256'):
+          return Es256JwtKey.fromJwk({...jwk}..remove('d'));
         case 'OKP'
             when jwk['crv'] == 'Ed25519' &&
                 (alg == null || alg == 'EdDSA' || alg == 'Ed25519'):
           final x = jwk['x'];
-          final kid = jwk['kid'];
-          if (x is! String || (kid != null && kid is! String)) {
+          if (x is! String) {
             return null;
           }
           final publicKey = base64Url.decode(base64Url.normalize(x));
           if (publicKey.length != 32) {
             return null;
           }
-          return Ed25519JwtKey(publicKey: publicKey, kid: kid as String?);
+          return Ed25519JwtKey(publicKey: publicKey, kid: kid);
         default:
           return null;
       }
@@ -107,33 +123,76 @@ final class JsonWebKeySet {
 /// [refetchInterval] and a day. A token whose `kid` is not in the set
 /// fetches it again, since providers rotate keys, but at most once per
 /// [refetchInterval], so tokens with made-up ids cannot turn every request
-/// into a fetch. Concurrent verifications share one fetch, and when a
-/// fetch fails the keys already held are kept.
+/// into a fetch. Concurrent verifications share one fetch.
+///
+/// When a fetch fails, the keys already held go on verifying for
+/// [maxStale] past their time, a warning is logged, and the fetch is tried
+/// again every [refetchInterval], without a request waiting for it. With no
+/// key held every token is refused, and the next fetch is 5 seconds later.
+///
+/// The key set decides whom the application believes, so the fetch is
+/// strict: https, no redirect followed, 10 seconds and 512 KiB at most. Only
+/// the keys of the set are used: a key or URL a token names in its own
+/// header (`jwk`, `jku`, `x5c`, `x5u`) is ignored.
 ///
 /// Keep one verifier per provider (a container singleton): the set lives
 /// in the instance, one copy per isolate.
 final class JwksVerifier {
-  /// A verifier for tokens signed with the keys at [uri]. [issuers], when
-  /// not empty, holds the accepted `iss` values; [audience] is required in
-  /// `aud`; [requiredClaims] must be present ([JwtCodec.requiredClaims]);
+  /// A verifier for tokens signed with the keys at [uri], an https URL
+  /// ([allowHttp] permits http, for a provider on the local machine).
+  ///
+  /// [issuers] holds the accepted `iss` values and [audience] is required
+  /// in `aud`. Both must be given, because leaving one out is a decision:
+  /// a provider signs the tokens of all its customers with the same keys,
+  /// so without [audience] a token issued to any other application passes.
+  /// `const {}` accepts every issuer and `null` every audience, for a
+  /// provider whose tokens lack the claim; check another claim in
+  /// [validate] then.
+  ///
+  /// [requiredClaims] must be present ([JwtCodec.requiredClaims]);
   /// [validate] may refuse a token with [JwtException] after every other
-  /// check. [fetch] replaces the HTTP request (by default `Http`, with a
-  /// 10-second timeout) and [clock] the time, both for tests.
+  /// check. [fetch] replaces the HTTP request (by default one through
+  /// `Http`) and [clock] the time, both for tests.
   JwksVerifier(
     this.uri, {
-    Set<String> issuers = const <String>{},
-    this.audience,
+    required Set<String> issuers,
+    required this.audience,
     List<String> requiredClaims = const <String>['exp'],
     this.leeway = const Duration(seconds: 30),
     this.defaultCacheFor = const Duration(hours: 1),
     this.refetchInterval = const Duration(minutes: 1),
+    this.maxStale = const Duration(days: 1),
     this.validate,
+    bool allowHttp = false,
     Future<ClientResponse> Function(Uri uri)? fetch,
     DateTime Function()? clock,
   }) : issuers = Set<String>.unmodifiable(issuers),
        requiredClaims = List<String>.unmodifiable(requiredClaims),
        _fetch = fetch ?? _httpGet,
-       _clock = clock ?? _utcNow;
+       _clock = clock ?? _utcNow {
+    if (uri.host.isEmpty ||
+        !(uri.isScheme('https') || (allowHttp && uri.isScheme('http')))) {
+      throw ArgumentError(
+        'A key set is fetched over https, got ${redactUrl('$uri')}: over '
+            'http, anybody on the way could replace the keys. allowHttp: '
+            'true permits it for a provider on the local machine.',
+        'uri',
+      );
+    }
+    if (audience?.isEmpty ?? false) {
+      throw ArgumentError('must not be empty', 'audience');
+    }
+    if (refetchInterval <= Duration.zero) {
+      throw ArgumentError.value(
+        refetchInterval,
+        'refetchInterval',
+        'must be positive',
+      );
+    }
+    if (maxStale.isNegative) {
+      throw ArgumentError.value(maxStale, 'maxStale', 'must not be negative');
+    }
+  }
 
   /// Firebase Authentication ID tokens of [projectId], with the checks of
   /// the Admin SDK's `verifyIdToken`: Google's `securetoken` keys, `aud`
@@ -202,7 +261,7 @@ final class JwksVerifier {
   /// The JWKS endpoint.
   final Uri uri;
 
-  /// Accepted `iss` values; empty accepts any.
+  /// Accepted `iss` values; empty accepts any, and a token without one.
   final Set<String> issuers;
 
   /// Required in `aud` when set.
@@ -217,8 +276,13 @@ final class JwksVerifier {
   /// How long a set is kept when its response has no `max-age`.
   final Duration defaultCacheFor;
 
-  /// The shortest time between two fetches.
+  /// The shortest time between two fetches, while keys are held.
   final Duration refetchInterval;
+
+  /// How long keys whose time is up go on verifying while no fetch
+  /// succeeds. After it every token is refused: a key the provider has
+  /// withdrawn does not stay trusted because its endpoint cannot be read.
+  final Duration maxStale;
 
   /// A last check of the verified claims; throws [JwtException] to refuse.
   final void Function(JwtClaims claims)? validate;
@@ -228,21 +292,56 @@ final class JwksVerifier {
 
   JsonWebKeySet? _set;
   DateTime? _expiresAt;
-  DateTime? _fetchedAt;
+  DateTime? _nextFetchAt;
+  bool _failing = false;
   SharedResult<void>? _inFlight;
+
+  static const Duration _fetchTimeout = Duration(seconds: 10);
+  static const int _maxSetBytes = 512 * 1024;
+  static const Duration _coldRetry = Duration(seconds: 5);
+  static const Duration _maxCacheFor = Duration(days: 1);
+
+  /// Well above any token that fits in a request header.
+  static const int _maxTokenLength = 64 * 1024;
+
+  /// The algorithms of the keys a [JsonWebKeySet] holds.
+  static const Set<String> _algorithms = {'RS256', 'ES256', 'EdDSA'};
 
   /// The claims of [token] once its signature, times, issuer, audience and
   /// required claims are checked; throws [JwtException] otherwise, also when
   /// no key can be loaded.
+  ///
+  /// The key is the one of the set whose `kid` the token names and whose
+  /// algorithm is the token's. A token without a `kid` is verified only
+  /// when the set has a single key of its algorithm (OpenID Connect Core
+  /// §10.1 requires a `kid` otherwise). Longer than 64 KiB, or with
+  /// critical header extensions (`crit`, RFC 7515 §4.1.11), it is refused.
   Future<JwtClaims> verify(String token) async {
+    if (token.length > _maxTokenLength) {
+      throw const JwtException('The token is too long.');
+    }
     final header = JwtCodec.decodeUnverified(token).header;
     final kid = header['kid'];
-    if (kid != null && kid is! String) {
+    if (kid is! String?) {
       throw const JwtException('Malformed token.');
     }
-    final keys = await _keysFor(kid as String?);
+    final algorithm = header['alg'];
+    // Before the keys, so that such a token fetches nothing.
+    if (!_algorithms.contains(algorithm)) {
+      throw const JwtException('Unsupported or missing alg header.');
+    }
+    if (header.containsKey('crit')) {
+      throw const JwtException('Unsupported critical header.');
+    }
+    final keys = [
+      for (final key in await _keysFor(kid))
+        if (key.algorithm.header == algorithm) key,
+    ];
     if (keys.isEmpty) {
       throw const JwtException('No key matches the token.');
+    }
+    if (kid == null && keys.length > 1) {
+      throw const JwtException('The token names none of several keys.');
     }
     final claims = await JwtCodec(
       keys: keys,
@@ -262,82 +361,145 @@ final class JwksVerifier {
   void flush() {
     _set = null;
     _expiresAt = null;
-    _fetchedAt = null;
+    _nextFetchAt = null;
+    _failing = false;
   }
 
+  /// The keys named [kid], or all of them for null; fetches the set when
+  /// none is held, its time is up or it has no such key.
   Future<List<JwtKey>> _keysFor(String? kid) async {
-    final now = _clock();
     final expires = _expiresAt;
-    if (_set == null || expires == null || !now.isBefore(expires)) {
-      await _refresh(force: _set == null);
-    } else if (kid != null && _set!.byKid(kid) == null) {
-      await _refresh(force: false);
+    if (_held == null) {
+      await _refresh();
+    } else if (!_clock().isBefore(expires!)) {
+      final refresh = _refresh();
+      if (_failing) {
+        // The last fetch failed, perhaps after a long wait: do not make
+        // every request wait for the next one too.
+        unawaited(refresh);
+      } else {
+        await refresh;
+      }
     }
-    final set = _set;
-    if (set == null) {
-      throw JwtException('The signing keys at $uri could not be loaded.');
+    var keys = _pick(kid);
+    if (keys.isEmpty) {
+      await _refresh();
+      keys = _pick(kid);
     }
-    if (kid == null) {
-      return set.keys;
-    }
-    final key = set.byKid(kid);
-    return key == null ? const <JwtKey>[] : <JwtKey>[key];
+    return keys;
   }
 
-  Future<void> _refresh({required bool force}) async {
-    final last = _fetchedAt;
-    if (!force &&
-        last != null &&
-        _clock().isBefore(last.add(refetchInterval))) {
+  List<JwtKey> _pick(String? kid) {
+    final set = _held;
+    if (set == null) {
+      throw JwtException('The signing keys at $_shownUri could not be loaded.');
+    }
+    return kid == null ? set.keys : set.withKid(kid);
+  }
+
+  /// The set, unless it is more than [maxStale] past its time.
+  JsonWebKeySet? get _held {
+    final expires = _expiresAt;
+    return expires == null || _clock().difference(expires) > maxStale
+        ? null
+        : _set;
+  }
+
+  /// Fetches the set, or waits for the fetch under way; neither when the
+  /// last one was too short ago. Never fails.
+  Future<void> _refresh() async {
+    final next = _nextFetchAt;
+    if (_inFlight == null && next != null && _clock().isBefore(next)) {
       return;
     }
     // One fetch for every caller, whatever zone (request) started it.
     final pending = _inFlight ??= SharedResult<void>(_load);
-    try {
-      await pending.value;
-    } finally {
-      if (identical(_inFlight, pending)) {
-        _inFlight = null;
-      }
+    await pending.done;
+    if (identical(_inFlight, pending)) {
+      _inFlight = null;
     }
   }
 
   Future<void> _load() async {
-    _fetchedAt = _clock();
-    final ClientResponse response;
+    _nextFetchAt = _clock().add(refetchInterval);
     try {
-      response = await _fetch(uri);
-    } on Object {
-      return; // keep the keys held, if any
-    }
-    if (!response.successful) {
-      return;
-    }
-    final JsonWebKeySet set;
-    try {
-      set = JsonWebKeySet.parse(response.body);
+      final response = await _fetch(uri).timeout(_fetchTimeout);
+      if (response.status != 200) {
+        final redirect = response.status ~/ 100 == 3
+            ? ' (a redirect is not followed: configure the final URL)'
+            : '';
+        return _failed('it answered ${response.status}$redirect');
+      }
+      if (response.body.length > _maxSetBytes) {
+        return _failed('it is larger than $_maxSetBytes bytes');
+      }
+      _set = JsonWebKeySet.parse(response.body);
+      _expiresAt = _clock().add(_cacheFor(response.header('cache-control')));
+      _failing = false;
+    } on ConnectionException catch (error) {
+      // The message holds the URL as redactUrl shows it.
+      _failed(error.message.replaceAll(redactUrl('$uri'), _shownUri));
+    } on ResponseTooLargeException {
+      _failed('it is larger than $_maxSetBytes bytes');
+    } on TimeoutException {
+      _failed('it did not answer within ${_fetchTimeout.inSeconds} seconds');
     } on FormatException {
-      return;
+      // Without the message, which quotes the document.
+      _failed('it is not a JSON Web Key Set');
+    } on Object catch (error) {
+      _failed('${error.runtimeType}');
     }
-    _set = set;
-    _expiresAt = _clock().add(_cacheFor(response.header('cache-control')));
   }
 
+  void _failed(String reason) {
+    _failing = true;
+    final held = _held != null;
+    if (!held && refetchInterval > _coldRetry) {
+      _nextFetchAt = _clock().add(_coldRetry);
+    }
+    final message =
+        'The JSON Web Key Set at $_shownUri could not be loaded: $reason. '
+        '${held ? 'The keys held go on verifying until '
+                  '${_expiresAt!.add(maxStale).toIso8601String()}.' //
+                  : 'Its tokens are refused.'}';
+    final logger = Container.currentOrNull?.tryMake<Logger>();
+    if (logger == null) {
+      stderr.writeln(message);
+    } else {
+      logger.warning(message);
+    }
+  }
+
+  /// [uri] for messages, without its user info and query, which may hold a
+  /// key of the application.
+  String get _shownUri => '${uri.origin}${uri.path}';
+
+  static final RegExp _maxAge = RegExp(
+    r'(?:^|[,\s])max-age="?(\d+)',
+    caseSensitive: false,
+  );
+
   Duration _cacheFor(String? cacheControl) {
-    final match = RegExp(r'(?:^|[,\s])max-age=(\d+)')
-        .firstMatch(cacheControl ?? '');
-    final seconds = int.tryParse(match?.group(1) ?? '');
+    final digits = _maxAge.firstMatch(cacheControl ?? '')?.group(1);
+    // Compared in seconds: a Duration of more would overflow.
+    final seconds = digits == null
+        ? null
+        : int.tryParse(digits) ?? _maxCacheFor.inSeconds;
     final wanted = seconds == null
         ? defaultCacheFor
+        : seconds > _maxCacheFor.inSeconds
+        ? _maxCacheFor
         : Duration(seconds: seconds);
     if (wanted < refetchInterval) {
       return refetchInterval;
     }
-    return wanted > const Duration(days: 1) ? const Duration(days: 1) : wanted;
+    return wanted > _maxCacheFor ? _maxCacheFor : wanted;
   }
 
   static Future<ClientResponse> _httpGet(Uri uri) =>
-      Http.timeout(const Duration(seconds: 10))
+      Http.timeout(_fetchTimeout)
+          .maxResponseSize(_maxSetBytes)
+          .withoutRedirecting()
           .acceptJson()
           .get(uri.toString());
 

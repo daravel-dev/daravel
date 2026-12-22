@@ -38,6 +38,15 @@ const _rfcToken =
 const _edD = 'nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A';
 const _edX = '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo';
 
+// RFC 7515 Appendix A.3: the ES256 example key.
+const _ecJwk = {
+  'kty': 'EC',
+  'crv': 'P-256',
+  'x': 'f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU',
+  'y': 'x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0',
+};
+const _ecD = 'jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI';
+
 List<int> _b64(String s) => base64Url.decode(base64Url.normalize(s));
 String _enc(List<int> b) => base64Url.encode(b).replaceAll('=', '');
 
@@ -216,7 +225,20 @@ void main() {
       expect(JwtAlgorithm.parse('RS256'), JwtAlgorithm.rs256);
     });
 
-    test('JWT_ALGO=RS256 is refused for the guard', () {
+    test('JWT_ALGO=RS256 stops the boot', () {
+      expect(
+        () => AuthConfig.fromEnv(Env.fromMap(const {'JWT_ALGO': 'RS256'})),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            contains('JwksVerifier'),
+          ),
+        ),
+      );
+    });
+
+    test('RS256 is refused for a guard configured in code', () {
       expect(
         () => AuthManager(
           const AuthConfig(jwtAlgorithm: JwtAlgorithm.rs256),
@@ -234,12 +256,13 @@ void main() {
   });
 
   group('JsonWebKeySet', () {
-    test('reads RSA and Ed25519 signature keys, skips the rest', () {
+    test('reads RSA, P-256 and Ed25519 signature keys, skips the rest', () {
       final set = JsonWebKeySet.parse(
         jsonEncode({
           'keys': [
             _rfcJwk(kid: 'rsa', extra: {'alg': 'RS256', 'use': 'sig'}),
             {'kty': 'OKP', 'crv': 'Ed25519', 'x': _edX, 'kid': 'ed'},
+            {..._ecJwk, 'kid': 'p256', 'alg': 'ES256'},
             _rfcJwk(kid: 'enc', extra: {'use': 'enc'}),
             _rfcJwk(
               kid: 'ops',
@@ -259,12 +282,12 @@ void main() {
           ],
         }),
       );
-      expect(set.keys.map((k) => k.kid), ['rsa', 'ed']);
-      expect(set.byKid('rsa'), isA<RsaJwtKey>());
-      final ed = set.byKid('ed')! as Ed25519JwtKey;
+      expect(set.keys.map((k) => k.kid), ['rsa', 'ed', 'p256']);
+      expect(set.withKid('rsa').single, isA<RsaJwtKey>());
+      final ed = set.withKid('ed').single as Ed25519JwtKey;
       expect(ed.publicKey, _b64(_edX));
       expect(ed.canSign, isFalse);
-      expect(set.byKid('enc'), isNull);
+      expect(set.withKid('enc'), isEmpty);
     });
 
     test('refuses documents that are not key sets', () {
@@ -289,6 +312,24 @@ void main() {
       final claims = await JwtCodec(keys: set.keys, clock: clock).verify(token);
       expect(claims.subject, '7');
     });
+  });
+
+  test('a private key in a set is read as its public key', () async {
+    final set = JsonWebKeySet.fromJson({
+      'keys': [
+        {..._ecJwk, 'd': _ecD, 'kid': 'ec'},
+      ],
+    });
+    final key = set.keys.single as Es256JwtKey;
+    expect(key.canSign, isFalse);
+    final token = await JwtCodec(
+      keys: [
+        Es256JwtKey.fromJwk(const {..._ecJwk, 'd': _ecD}, kid: 'ec'),
+      ],
+      clock: clock,
+    ).sign({'sub': '9'});
+    final claims = await JwtCodec(keys: [key], clock: clock).verify(token);
+    expect(claims.subject, '9');
   });
 
   group('JwksVerifier', () {
