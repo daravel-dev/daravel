@@ -382,6 +382,37 @@ void main() {
     );
   });
 
+  group('an image for a dense screen after a port', () {
+    test('is no password', () {
+      for (final url in [
+        'https://cdn.example.com:8443/logo@2x.png',
+        'http://localhost:3000/logo@3x.JPG?v=2#top',
+        'https://[::1]:8443/logo@2x.webp',
+        'https://a/r/https://cdn:8443/logo@2x.png',
+        'https://a/?img=https://cdn:8443/logo@2x.png',
+        'https://a/?img=${encode('https://cdn:8443/logo@2x.png')}&page=2',
+      ]) {
+        both(url, url);
+        expect(redactUrlPassword(url), url);
+      }
+    });
+
+    test('whatever else may be a password stays masked', () {
+      for (final (url, expected) in [
+        ('redis://my:1234/logo@2x.png', 'redis://my:***@2x.png'),
+        ('https://h:8443/$secret@2x.png/a', 'https://h:***@2x.png/a'),
+        ('https://h:8443/$secret@2x.zip', 'https://h:***@2x.zip'),
+        ('https://h:8443/$secret@cdn2x.png', 'https://h:***@cdn2x.png'),
+        ('https://h:8443/$secret@2x.png@h2/x', 'https://h:***@h2/x'),
+        ('https://h:8443/$secret@2x.png?a@h2', 'https://h:***@2x.png?a@h2'),
+        ('https://h:123456/$secret@2x.png', 'https://h:***@2x.png'),
+      ]) {
+        both(url, expected);
+        expect(redactUrlPassword(url), expected);
+      }
+    });
+  });
+
   test('a text masked twice stays the same', () {
     for (final url in [
       'https://[::1]:8443/a@$secret@b',

@@ -19,7 +19,7 @@
 /// | 1 | the authority holds an `@` | from its first `:` to its last `@` | `pgsql://u:p@ss@h/db` → `pgsql://u:***@h/db` |
 /// | 2 | no `@` in the authority; a `:` followed by something other than a port (a password holding `/`, `?` or `#`) | from that `:`, admitting the first `@` of the URL | `pgsql://u:pa/ss@h/db` → `pgsql://u:***@h/db` |
 /// | 3 | no `@`; a port, then `/` and one segment with an `@` after its first character and no `&`, `=` or `;` (a password of digits and one `/`) | from the `:`, admitting that `@` | `redis://my:1234/a@s@h/0` → `redis://my:***@h/0`; `https://h:8443/a@2x.png/app:s@f` → `https://h:***@2x.png/app:***@f` (the port goes too) |
-/// | 4 | no `@`; a port, otherwise | nothing in the authority | `https://h:8080/p?email=a@b`, `https://h:8080/files/a@2x.png`, `https://h:443/@user` stay |
+/// | 4 | no `@`; a port, otherwise; also a web URL that ends with an image for a dense screen (`@2x.png`), which no host is called | nothing in the authority | `https://h:8080/p?email=a@b`, `https://h:8080/files/a@2x.png`, `https://h:8080/a@2x.png`, `https://h:443/@user` stay |
 /// | 5 | every URL, after rows 1 to 4: its path, read from the end of the user info a row admitted, else from the end of the authority | admitting the first `@` of the path (before any `?` or `#`) whose segment holds a `:` and no `&`, `=` or `;`, from that segment's first `:` | `x://h/app:s@h1/p?email=a@b` → `x://h/app:***@h1/p?email=a@b`; `https://u:p@h:8443/x/app:s@f` → `https://u:***@h:8443/x/app:***@f`; `postgres//app:s@host` → `postgres//app:***@host` |
 ///
 /// Promised whole: a URL without user info, with a user and no `:`, or
@@ -285,7 +285,8 @@ int _afterPrefix(String url, int from, int limit, String prefix) {
           break;
         }
         if (c == 0x40) {
-          if (i == end + 1) {
+          if (i == end + 1 ||
+              (end - colon <= 6 && _isScaledImage(url, start, i, limit))) {
             break;
           }
           return (colon + 1, _userInfoEnd(url, i, limit));
@@ -297,6 +298,31 @@ int _afterPrefix(String url, int from, int limit, String prefix) {
   }
   return null;
 }
+
+/// Whether the `@` at [at] is that of an image for a dense screen
+/// (`https://cdn:8443/logo@2x.png`), with which the path of a web URL ends.
+/// It cannot be the end of a password: the host would be `2x.png`, and no
+/// top-level domain is called `png`. Another `@` later in the URL leaves
+/// the doubt, and the mask.
+bool _isScaledImage(String url, int start, int at, int limit) {
+  if (start < 3 || !url.startsWith('://', start - 3)) {
+    return false;
+  }
+  var end = at;
+  while (end < limit && !_endsAuthority(url.codeUnitAt(end))) {
+    end++;
+  }
+  return (end == limit || url.codeUnitAt(end) != 0x2f) &&
+      end - at <= 9 &&
+      _scaledImage.hasMatch(url.substring(at, end)) &&
+      _firstIn(url, 0x40, end, limit) < 0 &&
+      _isWebScheme(url, start);
+}
+
+final _scaledImage = RegExp(
+  r'^@[1-9]x\.(?:png|jpe?g|gif|webp|avif|svg)$',
+  caseSensitive: false,
+);
 
 /// The user info without a `:` of the URL whose authority is
 /// `url[start, end)`, or null: it is masked whole unless [loneUser] keeps
