@@ -1279,11 +1279,13 @@ final class RedisManager {
   /// The clients opened so far, by connection name.
   Map<String, RedisClient> get clients => Map.unmodifiable(_clients);
 
-  /// Closes every connection.
+  /// Closes every connection. One asked for afterwards opens as usual.
   Future<void> close() async {
-    for (final client in _clients.values) {
+    // Taken out first: one asked for meanwhile is a new one, which stays.
+    final clients = [..._clients.values];
+    _clients.clear();
+    for (final client in clients) {
       await client.close();
     }
-    _clients.clear();
   }
 }
