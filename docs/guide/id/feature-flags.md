@@ -10,7 +10,7 @@ dengan cara itulah sebuah fitur bisa berpindah dari satu framework ke yang
 lain.
 
 ## Mendefinisikan dan mengecek
-<!-- sha256:4bc7284fc146 -->
+<!-- sha256:5bf81cd45b51 -->
 
 Definisikan fitur saat boot, misalnya di service provider atau
 `bootstrap/app.dart`:
@@ -47,6 +47,11 @@ ada, string dan angka apa adanya, model sebagai `App\Models\User|1`
 lain. Fitur yang tidak didefinisikan dianggap tidak aktif dan tidak ada yang
 disimpan untuknya. Dalam satu request, job, atau command, setiap nilai
 dibaca sekali.
+
+Tanpa user (tamu, job, command), scope-nya kosong, dan scope itu dipakai
+bersama oleh semua tamu. Bila user tidak bisa dibaca karena store milik
+guard sedang mati, `Feature` tidak menganggapnya tamu: membaca atau
+mengubah flag melempar error dari guard, untuk JWT sebuah `503`.
 
 ## Mengubah nilai
 <!-- sha256:21ee5d6a3282 -->

@@ -43,6 +43,11 @@ implement `FeatureScope` for anything else. An undefined feature is
 inactive and nothing is stored for it. Within one request, job or command
 each value is read once.
 
+Without a user (a guest, a job, a command) the scope is none, which every
+guest shares. When the user cannot be read, because the store of the guard
+is down, `Feature` does not take them for a guest: reading or changing a
+flag throws the guard's error, for a JWT a `503`.
+
 ## Changing values
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-change -->
