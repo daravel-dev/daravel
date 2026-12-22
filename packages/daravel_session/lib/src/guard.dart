@@ -70,7 +70,12 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     final remembered = await _userFromRecaller(request);
     if (remembered != null) {
       request.attributes[_viaRememberAttribute] = true;
-      await _updateSession(session, remembered);
+      if (!session.isLeftAlone) {
+        await _updateSession(session, remembered);
+      }
+    } else if (id == null && session.outage != null) {
+      // Whether the session has a user is not known.
+      throw session.outage!;
     }
     return remembered;
   }
@@ -169,10 +174,11 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   /// Forgets the user and gives the session a new id, so that a request that
   /// is still running with the old one cannot save the user back. The rest of
   /// the session stays, as with Laravel's guard: call `session.invalidate()`
-  /// too on a logout route.
+  /// too on a logout route. A session that could not be read cannot be ended:
+  /// a [ServiceUnavailableHttpException].
   @override
   Future<void> logout() async {
-    final session = _session;
+    final session = _session..checkEnds();
     final current = await user();
     session.forget(sessionKey);
     if (AuthScope.request()?.cookie(recallerName) != null) {

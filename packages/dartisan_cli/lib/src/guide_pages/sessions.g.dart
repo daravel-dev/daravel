@@ -151,6 +151,14 @@ the store's prefix and the session id, and the entry expires with the
 session. Laravel offers the same handler (`CacheBasedSessionHandler`) through
 its `apc`, `memcached`, `dynamodb` and `redis` drivers.
 
+While that store cannot be read, a visitor who sent a session cookie is not
+taken for a guest. A request that asks a session guard for the user (`auth`,
+`Auth.user()`, a feature flag, an MCP request), logs out, or changed its
+session gets `503 Service Unavailable`. Any other page is served without a
+user, writes nothing and leaves the browser's cookies alone, so its visitor
+is still logged in once the store is back. A `POST` behind the CSRF check is
+refused with a `419`, since the token cannot be compared.
+
 ## The session
 
 ```dart

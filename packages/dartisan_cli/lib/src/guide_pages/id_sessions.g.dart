@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/sessions.md`.
 const String pageIdSessions =
-    r'''<!-- source: sessions.md sha256:e4a4d0e797f6 -->
+    r'''<!-- source: sessions.md sha256:fe8664174a8b -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -162,6 +162,15 @@ default (`CACHE_STORE`). Key-nya adalah prefix penyimpanan itu dan id
 session, dan entry-nya kedaluwarsa bersama session. Laravel menyediakan
 handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
+
+Selama penyimpanan itu tidak bisa dibaca, pengunjung yang mengirim cookie
+session tidak dianggap sebagai tamu. Request yang menanyakan user ke guard
+session (`auth`, `Auth.user()`, feature flag, request MCP), yang logout, atau
+yang mengubah session-nya dijawab `503 Service Unavailable`. Halaman lain
+tetap disajikan tanpa user, tidak menulis apa pun, dan tidak mengubah cookie
+di browser, sehingga pengunjungnya masih login setelah penyimpanan itu
+kembali. `POST` di balik pemeriksaan CSRF ditolak dengan `419`, karena
+token-nya tidak bisa dibandingkan.
 
 ## Session
 

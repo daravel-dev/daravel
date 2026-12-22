@@ -10,7 +10,11 @@ import 'session.dart';
 /// handlers implement it). [read] returns the serialized payload, or
 /// `null` for a missing or expired session.
 abstract interface class SessionHandler {
-  /// The payload of session [id], or null.
+  /// The payload of session [id], or null when there is none. A store that
+  /// cannot be read is an error, not null: the visitor would pass for a
+  /// guest. After a [ServiceUnavailableHttpException] a page that asks for
+  /// no user and leaves its session alone is still served; any other error
+  /// fails the request.
   Future<String?> read(String id);
 
   /// Stores [payload] as session [id].
@@ -172,7 +176,9 @@ final class FileSessionHandler
     if (error is PathNotFoundException) {
       return true;
     }
-    if (error is! PathAccessException) {
+    // Elsewhere it is a directory this user cannot enter, where every file
+    // seems to be missing.
+    if (error is! PathAccessException || !Platform.isWindows) {
       return false;
     }
     for (var i = 0; i < 20; i++) {
@@ -393,9 +399,25 @@ final class CacheSessionHandler implements ReplacingSessionHandler {
   /// How long a session lasts (the entry's TTL).
   final Duration lifetime;
 
+  /// The session. A store that answers a miss while it cannot be read
+  /// ([StrictReadCacheStore]) is asked strictly, and then throws a
+  /// [ServiceUnavailableHttpException]: a session that may well be there is
+  /// not a missing one.
   @override
   Future<String?> read(String id) async {
-    final value = await cache.get<Object>(id);
+    final Object? value;
+    if (cache.store case final StrictReadCacheStore store) {
+      try {
+        value = await store.getStrict('${cache.prefix}$id');
+      } on Exception catch (error, stack) {
+        Error.throwWithStackTrace(
+          ServiceUnavailableHttpException('Service Unavailable', error),
+          stack,
+        );
+      }
+    } else {
+      value = await cache.get<Object>(id);
+    }
     return value is String ? value : null;
   }
 

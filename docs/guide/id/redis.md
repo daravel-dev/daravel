@@ -1,4 +1,4 @@
-<!-- source: redis.md sha256:fb719b19e32c -->
+<!-- source: redis.md sha256:0a797a2490ab -->
 # Redis
 
 Di satu server, Daravel tidak membutuhkan Redis: coordinator, di main
@@ -316,9 +316,10 @@ tidak ikut mengompilasi CLI.
 - **Pembacaan cache fail-open:** saat Redis mati, pembacaan dianggap miss
   dan aplikasi menjawab dari sumber aslinya. Penulisan melempar exception.
   Kecuali denylist JWT: di sana miss berarti "tidak dicabut", jadi guard-nya
-  menjawab `503` ([Autentikasi](auth.md#jwt)). Store buatan sendiri yang
-  membungkus store Redis mengimplementasikan `StrictReadCacheStore` untuk
-  meneruskan pembacaan ketat.
+  menjawab `503` ([Autentikasi](auth.md#jwt)). Begitu juga session: di sana
+  miss berarti "tamu" ([Session](sessions.md#driver-redis-dan-cache)). Store
+  buatan sendiri yang membungkus store Redis mengimplementasikan
+  `StrictReadCacheStore` untuk meneruskan pembacaan ketat.
 - **Lock fail-closed** dan dimiliki pemiliknya, seperti `RedisLock` dari
   Laravel. Ini lock satu instance, bukan Redlock: failover dengan replikasi
   asinkron bisa menghilangkannya. Untuk pekerjaan yang tidak boleh berjalan
