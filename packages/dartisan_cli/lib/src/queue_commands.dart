@@ -58,9 +58,17 @@ final class QueueWorkCommand extends DaravelCommand {
       // A restart: the process manager must not wait for what the jobs left
       // running before it starts a fresh worker.
       CommandRun.leaveBehind();
+      if (_released && CommandRun.isScheduler) {
+        // At once: the scheduler's next worker would take the retry and run it
+        // beside the first handler.
+        await CommandRun.end(code);
+      }
     }
     return code;
   }
+
+  /// Whether a job went back on its queue while its handler still runs.
+  bool _released = false;
 
   Future<int> _work() => withApp((app) async {
     final r = argResults!;
@@ -89,9 +97,19 @@ final class QueueWorkCommand extends DaravelCommand {
       stopWhenEmpty: r['stop-when-empty'] as bool || r['once'] as bool,
       memory: memory,
     );
-    final worker = QueueWorker(App.make<QueueManager>(), logger: app.logger);
+    final manager = App.make<QueueManager>();
+    final released = manager.processor.timedOutAndReleased;
+    final worker = QueueWorker(manager, logger: app.logger);
     final stopWatching = watchStopSignals(worker.stop);
     final code = await worker.run(options).whenComplete(stopWatching);
+    _released = manager.processor.timedOutAndReleased > released;
+    if (_released && !CommandRun.endsProcess) {
+      app.logger.warning(
+        'queue:work released a job whose handler still runs in this process, '
+        'which goes on: the retry may run beside it. Run queue:work in a '
+        'process of its own when its jobs can time out.',
+      );
+    }
     stdout.writeln('Processed ${worker.processed} job(s).');
     return code;
   });
@@ -561,7 +579,7 @@ final class ScheduleRunCommand extends DaravelCommand {
     this._watchSignals = watchStopSignals,
     this._drain = Scheduler.defaultDrain,
     this._cleanup = scheduleCleanup,
-    this._exitProcess = exit,
+    this._exitProcess = CommandRun.endProcess,
   });
 
   /// Runs the scheduled commands.
@@ -594,7 +612,8 @@ final class ScheduleRunCommand extends DaravelCommand {
       // Each result as it comes: with sub-minute tasks the run lasts until
       // their last tick of the minute.
       final scheduler = app.scheduler(
-        commandRunner: dartisan.runNamed,
+        commandRunner: (command, args) =>
+            CommandRun.scheduled(() => dartisan.runNamed(command, args)),
         onResult: (result) => stdout.writeln(
           '${_timestamp(Clock.now())} Running [${result.task.name}] ... '
           '${_status(result)}',
@@ -672,7 +691,7 @@ final class ScheduleWorkCommand extends DaravelCommand {
     this._watchSignals = watchStopSignals,
     this._drain = Scheduler.defaultDrain,
     this._cleanup = scheduleCleanup,
-    this._exitProcess = exit,
+    this._exitProcess = CommandRun.endProcess,
   });
 
   /// Runs the scheduled commands.
@@ -702,7 +721,10 @@ final class ScheduleWorkCommand extends DaravelCommand {
   Future<int> run() async {
     Timer? deadline;
     final code = await withApp((app) async {
-      final scheduler = app.scheduler(commandRunner: dartisan.runNamed);
+      final scheduler = app.scheduler(
+        commandRunner: (command, args) =>
+            CommandRun.scheduled(() => dartisan.runNamed(command, args)),
+      );
       final stopWatching = _watchSignals(() => scheduler.stop(drain: _drain));
       stdout.writeln(
         'Schedule worker started (${app.config.section<AppConfig>().env}).',
