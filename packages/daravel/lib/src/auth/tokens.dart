@@ -230,33 +230,6 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
 
   QueryBuilder _query() => db.table(table);
 
-  QueryBuilder _rows() => _withDates(_query());
-
-  /// [query] with the dates of [_limits] as text too, on MySQL and MariaDB:
-  /// the zero date, which they store for one they cannot read without strict
-  /// mode, comes back from the driver as null, which would mean no limit.
-  static QueryBuilder _withDates(QueryBuilder query) =>
-      query.dialect?.isMySqlFamily ?? false
-      ? query
-            .select(['*'])
-            .selectRaw(
-              [
-                for (final column in _limits)
-                  'CAST($column AS CHAR) AS ${column}_text',
-              ].join(', '),
-            )
-      : query;
-
-  /// The token in a row of [_withDates].
-  static PersonalAccessToken _read(Map<String, Object?> row) =>
-      PersonalAccessToken.fromRow({
-        ...row,
-        for (final column in _limits)
-          column: row[column] ?? row['${column}_text'],
-      });
-
-  static const List<String> _limits = ['expires_at', 'created_at'];
-
   @override
   Future<T?> resolveUser(Request request) async {
     final bearer = bearerTokenOf(request);
@@ -284,19 +257,19 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
   Future<PersonalAccessToken?> findToken(String plainText) async {
     final separator = plainText.indexOf('|');
     if (separator == -1) {
-      final row = await _rows().where('token', _hash(plainText)).first();
-      return row == null ? null : _read(row);
+      final row = await _query().where('token', _hash(plainText)).first();
+      return row == null ? null : PersonalAccessToken.fromRow(row);
     }
     final id = _tokenId(plainText.substring(0, separator));
     final secret = plainText.substring(separator + 1);
     if (id == null || secret.isEmpty) {
       return null;
     }
-    final row = await _rows().where('id', id).first();
+    final row = await _query().where('id', id).first();
     if (row == null) {
       return null;
     }
-    final token = _read(row);
+    final token = PersonalAccessToken.fromRow(row);
     return constantTimeEquals(token.tokenHash, _hash(secret)) ? token : null;
   }
 
@@ -404,8 +377,8 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
 
   /// Lists the tokens of [user] (newest first).
   Future<List<PersonalAccessToken>> tokens(Authenticatable user) async {
-    final rows = await _withDates(_ownedBy(user)).orderBy('id', 'desc').get();
-    return rows.map(_read).toList();
+    final rows = await _ownedBy(user).orderBy('id', 'desc').get();
+    return rows.map(PersonalAccessToken.fromRow).toList();
   }
 
   /// Deletes tokens expired for longer than [olderThan]

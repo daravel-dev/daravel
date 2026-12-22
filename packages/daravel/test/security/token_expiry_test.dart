@@ -144,4 +144,28 @@ void _suite(Future<String?> Function() databaseUrl) {
     );
     expect(await accepted('created_at', 'soon'), isTrue, reason: 'no lifetime');
   });
+
+  test('a table without expires_at, as Sanctum 2 made it, still '
+      'authenticates', () async {
+    await boot('timestamp');
+    await app.run(() async {
+      final guard = TokenGuard<Member>(
+        name: 'api',
+        provider: ModelUserProvider<Member>(Member.definition),
+      );
+      final issued = await guard.issue(Member()..setAttr('id', 7), 'phone');
+      await DB.statement(
+        'ALTER TABLE personal_access_tokens DROP COLUMN expires_at',
+      );
+      for (final token in [
+        issued.plainTextToken,
+        issued.plainTextToken.split('|').last,
+      ]) {
+        final user = await guard.resolveUser(
+          Request.fake(headers: {'authorization': 'Bearer $token'}),
+        );
+        expect(user, isNotNull);
+      }
+    });
+  });
 }
