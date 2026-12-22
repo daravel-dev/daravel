@@ -3,12 +3,14 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:meta/meta.dart';
+import 'package:path/path.dart' as p;
 
 import '../http/server_engine.dart';
 import '../logging/logger.dart';
 import 'crash_window.dart';
 import 'memory_watch.dart';
 import 'ready_timeout.dart';
+import 'release_directory.dart';
 import 'supervisor.dart' show Supervisor;
 
 /// Runs the server as several operating-system processes on consecutive
@@ -32,7 +34,8 @@ import 'supervisor.dart' show Supervisor;
 /// A child that exits is restarted with a growing delay (1 second, then 2,
 /// 4, 8, at most 32, as crashes add up within a minute); crash
 /// [maxCrashesPerMinute] of a minute, over all children, stops everything
-/// with exit code 1, as in [Supervisor]. `SIGINT`/`SIGTERM` forward
+/// with exit code 1, as in [Supervisor], unless another child serves then:
+/// it serves on, and the restart is tried again. `SIGINT`/`SIGTERM` forward
 /// `SIGTERM` to every child (a kill on Windows) and wait for
 /// [ServeOptions.shutdownTimeout].
 ///
@@ -46,6 +49,8 @@ import 'supervisor.dart' show Supervisor;
 /// serves until every new child answers [readinessPath] with 200, then
 /// drains as on a stop; a new generation that does not get ready within
 /// [ServeOptions.readyTimeout] drains instead, and the old one serves on.
+/// A server started in the directory of its release runs the children of
+/// another one at the same place of that release ([releaseDirectory]).
 /// Generations alternate between the two banks, which [upstreamBlock]
 /// both lists: the proxy sends requests to the bank that answers.
 final class ProcessSupervisor {
@@ -70,11 +75,14 @@ final class ProcessSupervisor {
     Future<Process> Function(
       String executable,
       List<String> arguments, {
+      String? workingDirectory,
       Map<String, String>? environment,
     })?
     startProcess,
   }) : environment = Map.unmodifiable(environment),
        _executable = executable,
+       _startedIn = _currentDirectory(),
+       _startedFrom = _withoutLinks(executable),
        _watchSignal = watchSignal ?? ((signal) => signal.watch()),
        _hasTerminal = hasTerminal ?? _stdinIsTerminal,
        _startProcess = startProcess ?? Process.start;
@@ -140,7 +148,9 @@ final class ProcessSupervisor {
 
   /// Crash-loop threshold, as [Supervisor.maxCrashesPerMinute]: when this
   /// many processes have exited unexpectedly within a minute (the fifth
-  /// exit by default), the supervisor stops with exit code 1.
+  /// exit by default), the supervisor stops with exit code 1. Not while
+  /// another child accepts connections: that one is left to serve, and the
+  /// one that crashed is started again after 32 seconds.
   ///
   /// The processes a [swap] replaces are not counted, and the count starts
   /// again with the new generation. Any other exit counts, also one with
@@ -173,9 +183,61 @@ final class ProcessSupervisor {
   final Future<Process> Function(
     String executable,
     List<String> arguments, {
+    String? workingDirectory,
     Map<String, String>? environment,
   })
   _startProcess;
+
+  /// The directory the server was started in, which the deploys after it may
+  /// delete, and [executable] without its links; null when the directory was
+  /// gone already.
+  final String? _startedIn;
+  final String _startedFrom;
+
+  static String? _currentDirectory() {
+    try {
+      return Directory.current.path;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  static String _withoutLinks(String path) {
+    try {
+      return File(path).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      return path;
+    }
+  }
+
+  /// The directory a child started from [executable] runs in: that of its
+  /// release ([releaseDirectory]). Without it here, a child ran where this
+  /// process was started: after a swap in the release before, whose
+  /// `public/` it served, and nowhere once a deploy had deleted that one.
+  String? _directoryOf(String executable) {
+    final startedIn = _startedIn;
+    if (startedIn == null || !p.isAbsolute(executable)) {
+      return startedIn;
+    }
+    final directory = releaseDirectory(
+      startedIn: startedIn,
+      startedFrom: _startedFrom,
+      program: executable,
+    );
+    if (Directory(directory).existsSync()) {
+      return directory;
+    }
+    final bundle = bundleDirectory(executable, context: p.context);
+    if (!Directory(bundle).existsSync()) {
+      // The program is gone too: the start fails and says so.
+      return directory;
+    }
+    logger.error(
+      'The working directory $directory is gone: starting $executable in '
+      '$bundle, where .env, public/ and storage/ are read now.',
+    );
+    return bundle;
+  }
 
   final Map<int, Process> _children = <int, Process>{};
 
@@ -235,6 +297,8 @@ final class ProcessSupervisor {
         ? 'a swap is running'
         : _children.length < processes
         ? 'a process is not running'
+        : p.isAbsolute(_executable) && !File(_executable).existsSync()
+        ? 'its program $_executable is gone'
         : _heaviest() == null
         ? 'every process was started less than '
               '${MemoryProbe.current.minUptime.inMinutes} minutes ago, so the '
@@ -378,6 +442,7 @@ final class ProcessSupervisor {
       process = await _startProcess(
         executable,
         arguments,
+        workingDirectory: _directoryOf(executable),
         environment: <String, String>{
           ...environment,
           'APP_HOST': options.host,
@@ -594,18 +659,63 @@ final class ProcessSupervisor {
   void _crashed(int index, String what) {
     final backoff = _crashes.add();
     if (backoff == null) {
-      logger.error(
-        'Process $index $what. Crash loop: ${_crashes.length} '
-        'exits within a minute; stopping with exit code 1.',
-      );
+      unawaited(_crashLoop(index, what, _crashes.length));
+      return;
+    }
+    logger.error('Process $index $what; restarting in ${backoff.inSeconds}s.');
+    _restartAfter(backoff, index);
+  }
+
+  /// The crash of child [index] that reached [maxCrashesPerMinute], as crash
+  /// [count]: stops with exit code 1, for the process manager to start
+  /// everything again, unless another child serves. What stops this one from
+  /// starting (its release is deleted, its `.env` is refused) would stop
+  /// them all after that, so the one that serves is left alone.
+  Future<void> _crashLoop(int index, String what, int count) async {
+    final generation = _generation;
+    final loop =
+        'Process $index $what. Crash loop: $count exits within a '
+        'minute';
+    final serving = _started ? await _serving(except: index) : null;
+    if (_stopping || _generation != generation) {
+      return;
+    }
+    if (serving == null) {
+      logger.error('$loop; stopping with exit code 1.');
       _exitCode = 1;
       unawaited(stop());
       return;
     }
-    logger.error('Process $index $what; restarting in ${backoff.inSeconds}s.');
+    logger.error(
+      '$loop; process $serving serves on, trying again in '
+      '${_crashLoopDelay.inSeconds}s.',
+    );
+    _restartAfter(_crashLoopDelay, index);
+  }
+
+  /// The longest of [CrashWindow]'s delays.
+  static const Duration _crashLoopDelay = Duration(seconds: 32);
+
+  /// The index of a child that accepts connections and stays: not [except],
+  /// nor one that drains for its memory. Null when there is none.
+  Future<int?> _serving({required int except}) async {
+    final bank = _generation % 2;
+    for (final MapEntry(key: index, value: child)
+        in _children.entries.toList()) {
+      if (index != except &&
+          !identical(child, _recycled) &&
+          await _accepts(portOf(index, bank: bank)) &&
+          identical(_children[index], child)) {
+        return index;
+      }
+    }
+    return null;
+  }
+
+  void _restartAfter(Duration delay, int index) {
     final generation = _generation;
     late final Timer timer;
-    timer = Timer(backoff, () {
+    timer = Timer(delay, () {
       _restarts.remove(timer);
       unawaited(_respawn(index, generation));
     });

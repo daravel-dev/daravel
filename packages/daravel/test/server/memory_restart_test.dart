@@ -156,21 +156,22 @@ void main() {
         processes: held.length,
         logger: Logger(handlers: [log]),
         handleSignals: false,
-        startProcess: (executable, arguments, {environment}) async {
-          final index = int.parse(environment!['DARAVEL_PROCESS_INDEX']!);
-          final child = _FakeChild(
-            1000 + started.length,
-            index,
-            int.parse(environment['DARAVEL_PROCESS_GENERATION']!),
-          );
-          started.add(child);
-          memory.held![child.pid] = held[index];
-          unawaited(() async {
-            await beforeListening?.call(child);
-            await child.listen(int.parse(environment['APP_PORT']!));
-          }());
-          return child;
-        },
+        startProcess:
+            (executable, arguments, {workingDirectory, environment}) async {
+              final index = int.parse(environment!['DARAVEL_PROCESS_INDEX']!);
+              final child = _FakeChild(
+                1000 + started.length,
+                index,
+                int.parse(environment['DARAVEL_PROCESS_GENERATION']!),
+              );
+              started.add(child);
+              memory.held![child.pid] = held[index];
+              unawaited(() async {
+                await beforeListening?.call(child);
+                await child.listen(int.parse(environment['APP_PORT']!));
+              }());
+              return child;
+            },
       );
       await supervisor.start();
       addTearDown(supervisor.stop);
