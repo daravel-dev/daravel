@@ -293,7 +293,6 @@ final class _Checkout {
         'the openapi.json of `$command` at $ref',
       );
     } finally {
-      _force?.cancel();
       if (box != null) {
         await _remove(box, p.join(box.path, 'tree'));
       }
@@ -309,8 +308,7 @@ final class _Checkout {
       return;
     }
     process.kill();
-    _force?.cancel();
-    _force = Timer(
+    _force ??= Timer(
       const Duration(seconds: 5),
       () => process.kill(ProcessSignal.sigkill),
     );
@@ -352,8 +350,10 @@ final class _Checkout {
         _end(process);
       });
       code = await process.exitCode;
+      _running = null;
       limit.cancel();
       _force?.cancel();
+      _force = null;
       // What it started and left behind can hold the pipes open.
       await read.timeout(const Duration(seconds: 2), onTimeout: () => const []);
       for (final each in output) {
