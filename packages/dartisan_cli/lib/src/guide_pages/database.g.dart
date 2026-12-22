@@ -266,6 +266,21 @@ What does not change:
 `Cast.dateIn` a `DateTime` accessor, and leaves the `casts:` map as it is
 written.
 
+PostgreSQL's `infinity` and `-infinity`, in a `date`, `timestamp` or
+`timestamptz`, are not dates a `DateTime` can hold. A row gives them as text,
+`'infinity'`, as PDO does, also inside an array beside its `DateTime`s. A date
+cast throws a `FormatException` for them, as Carbon does in Laravel, and so
+does `toJson` of that model. For a column that holds them, leave the cast out,
+or say what they mean to the application:
+
+```dart
+// Never ends: null.
+'ends_at': Cast.custom<Object>(
+  get: (raw) => raw == 'infinity' ? null : Cast.dateTime.get(raw),
+  set: Cast.dateTime.set,
+),
+```
+
 ## Drivers and connections
 
 Each database client is a package. MySQL and MariaDB already work this way.

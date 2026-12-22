@@ -277,6 +277,22 @@ Yang tidak berubah:
 atau `Cast.dateIn` accessor `DateTime`, dan membiarkan map `casts:` seperti
 ditulis.
 
+`infinity` dan `-infinity` PostgreSQL, di kolom `date`, `timestamp`, atau
+`timestamptz`, bukan tanggal yang bisa disimpan `DateTime`. Baris hasil query
+memberikannya sebagai teks, `'infinity'`, seperti PDO, juga di dalam array di
+samping `DateTime` lainnya. Cast tanggal melempar `FormatException` untuk nilai
+itu, seperti Carbon di Laravel, dan begitu juga `toJson` model tersebut. Untuk
+kolom yang berisi nilai itu, jangan pakai cast tanggal, atau tentukan artinya
+bagi aplikasi:
+
+```dart
+// Tidak pernah berakhir: null.
+'ends_at': Cast.custom<Object>(
+  get: (raw) => raw == 'infinity' ? null : Cast.dateTime.get(raw),
+  set: Cast.dateTime.set,
+),
+```
+
 ## Driver dan koneksi
 
 Setiap client database adalah sebuah paket. MySQL dan MariaDB sudah bekerja

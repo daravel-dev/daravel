@@ -182,7 +182,7 @@ sedangkan nilai lama tidak, jadi nilai lama dikonversi ke arah sebaliknya,
 jam yang berulang di musim gugur tidak bisa dibedakan.
 
 ### Berbagi database dengan aplikasi Laravel yang tidak di UTC
-<!-- sha256:44707eeaa6c6 -->
+<!-- sha256:ee8ebbbd816e -->
 
 Aplikasi Laravel yang `app.timezone`-nya bukan `UTC` (misalnya
 `Asia/Makassar`, delapan jam di timur) menulis setiap tanggal sebagai jam
@@ -276,6 +276,22 @@ Yang tidak berubah:
 `dartisan model:sync` memberi kolom yang di-cast dengan `Cast.dateTimeIn`
 atau `Cast.dateIn` accessor `DateTime`, dan membiarkan map `casts:` seperti
 ditulis.
+
+`infinity` dan `-infinity` PostgreSQL, di kolom `date`, `timestamp`, atau
+`timestamptz`, bukan tanggal yang bisa disimpan `DateTime`. Baris hasil query
+memberikannya sebagai teks, `'infinity'`, seperti PDO, juga di dalam array di
+samping `DateTime` lainnya. Cast tanggal melempar `FormatException` untuk nilai
+itu, seperti Carbon di Laravel, dan begitu juga `toJson` model tersebut. Untuk
+kolom yang berisi nilai itu, jangan pakai cast tanggal, atau tentukan artinya
+bagi aplikasi:
+
+```dart
+// Tidak pernah berakhir: null.
+'ends_at': Cast.custom<Object>(
+  get: (raw) => raw == 'infinity' ? null : Cast.dateTime.get(raw),
+  set: Cast.dateTime.set,
+),
+```
 
 ## Driver dan koneksi
 <!-- sha256:e4bc39c1bebd -->

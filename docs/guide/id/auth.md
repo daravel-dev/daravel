@@ -22,7 +22,7 @@ atau `middleware.redirectGuestsTo('/login')`, sama seperti Laravel (lihat
 [Session](sessions.md)).
 
 ## Personal access token (Sanctum)
-<!-- sha256:03c4def03f25 -->
+<!-- sha256:29b4e601c572 -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-token -->
 ```dart
@@ -59,8 +59,11 @@ menyimpan SHA-256 dari semua bagian setelah `|`, dan `tokenable_type` adalah
 kelas Laravel milik model (`App\Models\User`). Token yang dibuat Laravel bisa
 dipakai login di Daravel, begitu juga sebaliknya. `SANCTUM_TOKEN_PREFIX`
 menambahkan `token_prefix` Sanctum; `AUTH_TOKEN_EXPIRATION` (menit)
-menetapkan masa berlaku global. `tokenCan`, `revokeCurrent`, `revokeAll`,
-dan `sanctum:prune-expired` tersedia di `Auth.tokenGuard()`.
+menetapkan masa berlaku global. Token yang `expires_at`-nya `NULL` (atau
+`infinity` di PostgreSQL) tidak pernah kedaluwarsa; token yang
+`expires_at`-nya bukan tanggal dianggap kedaluwarsa. `tokenCan`,
+`revokeCurrent`, `revokeAll`, dan `sanctum:prune-expired` tersedia di
+`Auth.tokenGuard()`.
 
 Setiap guard menyimpan token yang dipakainya untuk mengautentikasi request,
 dan hanya menjawab dari token yang diautentikasinya sendiri.

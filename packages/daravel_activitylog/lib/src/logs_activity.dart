@@ -410,10 +410,25 @@ Future<Map<String, Object?>> logChanges(Model model, LogOptions options) async {
   return changes;
 }
 
+/// [attribute] as the model gives it, or PostgreSQL's `infinity` as its text
+/// where a date cast refuses it: the row is already written when this is
+/// read, and what was written must be logged.
+Object? _attribute(Model model, String attribute) {
+  try {
+    return model.getAttr<Object?>(attribute);
+  } on FormatException {
+    final raw = model.attributes[attribute];
+    if (raw == 'infinity' || raw == '-infinity') {
+      return raw;
+    }
+    rethrow;
+  }
+}
+
 Object? _value(Model model, String attribute, {bool raw = false}) {
   final value = raw
       ? model.attributes[attribute]
-      : model.getAttr<Object?>(attribute);
+      : _attribute(model, attribute);
   if (value == null) {
     return null;
   }
@@ -461,7 +476,7 @@ Future<Map<String, Object?>> _relatedValue(
       break;
     }
   }
-  final value = current?.getAttr<Object?>(column);
+  final value = current == null ? null : _attribute(current, column);
   return {
     [...path, column].join('.'): value is DateTime ? jsonDate(value) : value,
   };
