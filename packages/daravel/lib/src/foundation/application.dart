@@ -209,6 +209,10 @@ final class Application {
   bool _draining = false;
   ServerEngine? _engine;
 
+  /// The shutdown timeout [serve] ran with: the release comes once [_engine]
+  /// is null again.
+  Duration? _servedTimeout;
+
   /// Channel to the process coordinator (`process`-scope rate limits, locks,
   /// cache). Set by the [Supervisor] before boot; in-process otherwise.
   CoordinatorChannel? coordinator;
@@ -3652,6 +3656,7 @@ final class Application {
       final resolved = options ?? ServeOptions.fromEnv(env);
       _ensureServeable(resolved);
       final metrics = container.make<AppMetrics>();
+      _servedTimeout = resolved.shutdownTimeout;
       final serving = engine = _engine = ServerEngine(
         this,
         resolved,
@@ -4460,7 +4465,7 @@ final class Application {
     // to the database, over a new connection. One that never ends must not
     // hold the shutdown: the log has as long as the requests had, together
     // with what closes after it.
-    final timeout = _shutdownTimeout(_engine?.options.shutdownTimeout);
+    final timeout = _shutdownTimeout(_servedTimeout);
     final logged = Stopwatch()..start();
     Duration left() => timeout - logged.elapsed;
     await step(

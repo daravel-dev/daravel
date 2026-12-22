@@ -728,6 +728,35 @@ void main() {
     await app.shutdown();
   });
 
+  test('a log that never closes has the shutdown timeout the server was '
+      'given', () async {
+    final app = build(const []).create();
+    await app.boot();
+    app.logger.addHandler(_OnClose(() => Completer<void>().future));
+    final started = Completer<void>();
+    final served = app.serve(
+      options: const ServeOptions(
+        port: 0,
+        shutdownTimeout: Duration(milliseconds: 200),
+        handleSignals: false,
+      ),
+      onStarted: (_) => started.complete(),
+    );
+    final outcome = expectLater(
+      served.timeout(const Duration(seconds: 10)),
+      throwsA(
+        isA<TimeoutException>().having(
+          (e) => e.message,
+          'message',
+          contains('the logger'),
+        ),
+      ),
+    );
+    await started.future;
+    app.shutdown().ignore();
+    await outcome;
+  });
+
   test('a log that never closes does not hold the shutdown after a boot '
       'that failed', () async {
     final app = build(

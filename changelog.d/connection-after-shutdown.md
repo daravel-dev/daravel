@@ -10,4 +10,5 @@
 
 ### Upgrade notes
 
-- Breaking: code that uses `DB`, a model, `Redis` or another user of a connection after `app.shutdown()` gets a `StateError`, where a new connection opened before. In a test, do the last queries before the shutdown. A `withShutdown` hook with `ShutdownPhase.close` that is added before `withRedis()` runs after Redis is closed, so it gets the error too: a hook that writes to Redis belongs in the default phase, `ShutdownPhase.flush`.
+- Breaking: code that uses `DB`, a model, `Redis` or another user of a connection after `app.shutdown()` gets a `StateError`, where a new connection opened before. In a test, do the last queries before the shutdown. A `withShutdown` hook with `ShutdownPhase.close` that is added before `withRedis()` runs after Redis is closed, so it gets the error too: a hook that writes to Redis belongs in the default phase, `ShutdownPhase.flush`. So does a log handler that writes to Redis only when it closes: write its lines out in such a hook.
+- A log handler that needs longer than `SHUTDOWN_TIMEOUT` to close is now left behind, and `Application.shutdown()` throws a `TimeoutException`. Raise the timeout, or have the handler limit its own wait below it.

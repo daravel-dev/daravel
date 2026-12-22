@@ -107,6 +107,7 @@ void _tests({required bool postgres}) {
   test('one that fails does not hide what failed before', () async {
     final (:outcome, after: _) = await run(then: 'fails', provider: 'fails');
     expect(outcome, contains('the provider failed'));
+    expect(await lines(), contains('the last line'));
   });
 
   for (final then in ['hangs', if (postgres) 'waits for a query']) {
@@ -126,5 +127,6 @@ void _tests({required bool postgres}) {
       timeout: '1s',
     );
     expect(outcome, contains('the provider failed'));
+    expect(await lines(), contains('the last line'));
   });
 }
