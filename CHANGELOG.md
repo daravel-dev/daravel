@@ -13,6 +13,12 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ## Unreleased
 
+A release candidate of 1.30.0, for trying it before the release. To try it, name the version in `pubspec.yaml`: `^1.30.0-rc.1` for `daravel` and for every other Daravel package the application uses. These are the notes of 1.30.0 as they stand.
+
+1.30 sizes a server by itself: without `APP_ISOLATES` it starts one HTTP isolate for each processor it may use (at most 8, and one with SQLite or with a store it knows to live in one isolate; state in your own static fields it cannot see), and those isolates share the default cache. A server of several processes (`APP_PROCESSES`) can swap to a new release on `SIGHUP`, the old processes serving until the new ones are ready. A guest who opens a page behind `auth` is sent to the login page, as in Laravel; `APP_DEBUG=true` shows an error page with the source, when it is there to read; and a limit in an eager load applies to each parent. New: ES256 for JWTs (`JWT_ALGO=ES256`), `dartisan route:explain`, `dartisan schema:diff` and `dartisan doctor --live`, roles per team in `daravel_permission`, reading `.xls` workbooks and styling the cells of `.xlsx` exports in `daravel_excel`, Pulse data of every server in one database (`PULSE_STORAGE_DRIVER=database`), file uploads and streamed downloads in the HTTP client, `TRUSTED_PROXIES`, and schedules that run every few seconds.
+
+The security fixes come first; the note on MySQL logins without TLS needs a setting of yours. Before upgrading an application, read [Upgrading to 1.30](docs/guide/upgrading.md#upgrading-to-130). Its first part, "Before you deploy", lists what reaches a production server without a change to the code: the number of isolates and the shared cache (`APP_ISOLATES=1` with `CACHE_STORE=memory` keeps those two as in 1.29), the redirect of guests, `request.ip` behind a proxy, settings that now stop the boot, and a connection that ends the database sessions of a killed worker (behind ProxySQL, MaxScale, or PgBouncer in transaction or statement mode, set `DB_TERMINATE_ORPHANED_SESSIONS=false`). The notes marked "Breaking" under Changed name what no longer compiles or reads differently.
+
 ### Added
 
 ### Changed
