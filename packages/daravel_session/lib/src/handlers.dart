@@ -295,7 +295,8 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
   /// row: MySQL's `ON DUPLICATE KEY UPDATE` answers to every unique index of
   /// the table (one an application added on `user_id`, say), so there it is
   /// an INSERT, and an UPDATE by the id when that is refused. A new session
-  /// that such an index refuses is not stored.
+  /// that such an index refuses is not stored; inside a transaction of
+  /// PostgreSQL the refusal ends the transaction and is thrown.
   @override
   Future<void> write(String id, String payload, {Request? request}) async {
     final values = await _values(id, payload, request);

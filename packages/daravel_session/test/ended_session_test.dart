@@ -381,9 +381,9 @@ void main() {
       await old.start();
       old.put(login, 1);
       await old.save();
-      final [moving, other] = [session(old.id), session(old.id)];
+      final held = handler.payloads[old.id]!;
+      final moving = session(old.id);
       await moving.start();
-      await other.start();
       await moving.regenerate(destroy: true);
       final place = '${sha1.convert(utf8.encode('moved:${old.id}'))}';
       expect(handler.payloads[place], text(moving.id));
@@ -391,12 +391,17 @@ void main() {
       // Written by another version, in the other format too.
       for (final own in [
         text(moving.id),
+        'a:1:{s:18:"__daravel_moved_to";s:40:"${moving.id}";}',
         '{"__daravel_moved_to":"${moving.id}"}',
       ]) {
+        await handler.write(old.id, held);
+        final other = session(old.id);
+        await other.start();
+        await handler.destroy(old.id);
         await handler.write(place, own);
         await other.regenerate(destroy: true);
         await other.save();
-        expect(other.isGone, isFalse);
+        expect(other.isGone, isFalse, reason: own);
         expect(handler.payloads, contains(other.id));
       }
     }
