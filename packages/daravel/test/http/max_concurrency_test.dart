@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 /// `HTTP_MAX_CONCURRENCY`: a worker runs the handlers of at most that many
 /// requests at once. The others wait their turn in arrival order, holding
 /// nothing but the request, and count as in flight while they wait.
@@ -595,6 +597,10 @@ void main() {
   });
 
   test('an open WebSocket holds a socket, not a handler', () async {
+    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     await serve(one);
     final socket = await WebSocket.connect(
       'ws://127.0.0.1:${engine.port}/socket',

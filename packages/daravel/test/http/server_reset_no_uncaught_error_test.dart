@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 /// Makes [socket]'s close reset the connection (`SO_LINGER` on, for 0
 /// seconds), as a client that crashes or a proxy that drops it does.
 void _resetOnClose(Socket socket) {
@@ -126,12 +128,20 @@ void main() {
 
   test('the control: an error nobody hears in a WebSocket route is logged '
       'as one, so the tests below would see a reset left unheard', () async {
+    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     await resetDuring('/leak', times: 1);
     expect(errors(), contains(contains('Connection reset by peer')));
   });
 
   test('a WebSocket route the client resets while it writes leaves no '
       'error', () async {
+    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     await resetDuring('/flood');
     expect(errors(), isEmpty);
   });

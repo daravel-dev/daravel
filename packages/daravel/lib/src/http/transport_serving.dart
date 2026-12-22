@@ -1,12 +1,14 @@
 part of 'server_engine.dart';
 
 /// Serving through a [ServerTransport] (`DARAVEL_ENGINE`, #762): the
-/// request scope, the limits and the log lines of [ServerEngine._handle],
-/// over a transport that reads and writes the wire itself.
+/// request scope, the limits (load shedding and the handler limit
+/// included) and the log lines of [ServerEngine._handle], over a transport
+/// that reads and writes the wire itself.
 ///
-/// Not here yet: load shedding ([ServeOptions.maxInFlight],
-/// [ServeOptions.maxQueueDelay]) and WebSockets, which a transport request
-/// asking for one is refused (`501`).
+/// What [ServerEngine._handle] learns has to be repeated here: the suites
+/// of packages/daravel/test/http that `daravel_relic_native` runs on its
+/// engine tell when it was not. Not here yet: WebSockets, which a transport
+/// request asking for one is refused (`501`).
 extension _TransportServing on ServerEngine {
   /// The transport [ServeOptions.engine] names and its name, or `null`
   /// for `dart:io`; a name the application registered nothing under is
@@ -59,6 +61,12 @@ extension _TransportServing on ServerEngine {
     _listener = listener;
     _transportName = name;
     kernel.defaultTimeout = options.requestTimeout;
+    // dartisan doctor --live: measured while the server runs.
+    app.startLiveDoctor();
+    if (_gate case final gate?) {
+      onHandlerLimit?.call(gate.limit);
+      onWaiting?.call(0);
+    }
     final address = listener.address;
     _listenerAuthority = address.type == InternetAddressType.IPv6
         ? '[${address.host}]:${listener.port}'
@@ -70,14 +78,6 @@ extension _TransportServing on ServerEngine {
       'Daravel server listening on http://${options.host}:${listener.port} '
       '($name engine, experimental)',
     );
-    // TODO(#753): re-hook load shedding (maxInFlight, maxQueueDelay and
-    // the pool waits #753 adds) for a transport, once #753 has landed.
-    if (options.maxInFlight != null || options.maxQueueDelay != null) {
-      _warnEngineOnce(
-        'The $name engine does not shed load yet (#753): '
-        'HTTP_MAX_IN_FLIGHT and HTTP_MAX_QUEUE_DELAY are not applied.',
-      );
-    }
     _zone = Zone.current;
     return true;
   }
@@ -209,14 +209,32 @@ extension _TransportServing on ServerEngine {
         ? '${target.path.isEmpty ? '/' : target.path}'
               '${target.hasQuery ? '?${target.query}' : ''}'
         : '$target';
+    final path = target.path;
+    // The health probes, `/metrics`, a broadcast being published and the
+    // live doctor are never refused, and never wait for a handler.
+    final exempt =
+        _neverShed.contains(path) ||
+        _isPublish(path) ||
+        _doctorAskedOf(exchange, path, headers);
+    if (!exempt && _overloaded) {
+      _countShed(exchange.method, path);
+      _answerEarly(
+        exchange,
+        HttpStatus.serviceUnavailable,
+        'Service Unavailable',
+        close: _stopping,
+        headers: const {'retry-after': '1'},
+      );
+      return;
+    }
     if (_headersOverLimit(exchange.method.length + targetText.length, (each) {
           for (final MapEntry(key: name, value: values) in headers.entries) {
             each(name, values);
           }
         })
         case final reason?) {
-      _countHeaderRefusal(exchange.method, target.path, reason);
-      _answerAndClose(
+      _countHeaderRefusal(exchange.method, path, reason);
+      _answerEarly(
         exchange,
         HttpStatus.requestHeaderFieldsTooLarge,
         'Request Header Fields Too Large',
@@ -224,6 +242,8 @@ extension _TransportServing on ServerEngine {
       return;
     }
     _inFlight++;
+    _startLagTimer();
+    _markLagBusy();
     var released = false;
     Zone? zone;
     void release() {
@@ -231,6 +251,7 @@ extension _TransportServing on ServerEngine {
         released = true;
         _requestZones.remove(zone);
         _inFlight--;
+        _markLagBusy();
         if (_inFlight == 0) {
           _idle?.complete();
           _idle = null;
@@ -254,6 +275,7 @@ extension _TransportServing on ServerEngine {
     }
     request.maxBodyBytes = options.maxBodyBytes;
     final head = exchange.method == 'HEAD';
+    final gate = exempt ? null : _gate;
 
     unawaited(
       app.container
@@ -266,9 +288,28 @@ extension _TransportServing on ServerEngine {
               try {
                 scope.put<Request>(request);
                 Response response;
+                // Held from here until the handler has answered or
+                // thrown: not while the response is written.
+                var holdsHandler = false;
+                _Turn? turn;
                 try {
-                  await prepare?.call(request);
-                  response = await kernel.handle(request);
+                  if (gate != null) {
+                    final wait = gate.enter();
+                    if (wait != null) {
+                      await wait;
+                    }
+                    holdsHandler = true;
+                  }
+                  if (gate != null && _controller != null) {
+                    turn = _Turn(_pools, gate);
+                    response = await ConnectionWaits.run(turn, () async {
+                      await prepare?.call(request);
+                      return kernel.handle(request);
+                    });
+                  } else {
+                    await prepare?.call(request);
+                    response = await kernel.handle(request);
+                  }
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
                   logger.error(
@@ -281,6 +322,12 @@ extension _TransportServing on ServerEngine {
                   response = laravelErrorResponse(const <String, Object?>{
                     'message': 'Server Error',
                   }, status: 500);
+                } finally {
+                  if (turn != null) {
+                    turn.end();
+                  } else if (holdsHandler) {
+                    gate?.leave();
+                  }
                 }
                 var close = _stopping;
                 if (response.webSocket != null) {
@@ -367,6 +414,23 @@ extension _TransportServing on ServerEngine {
     );
   }
 
+  /// [ServerEngine._doctorAsked] for a transport.
+  bool _doctorAskedOf(
+    ServerTransportExchange exchange,
+    String path,
+    Headers headers,
+  ) {
+    if (path != _doctorPath) {
+      return false;
+    }
+    final hosts = headers.all('host');
+    return isDirectLocalRequest(
+      exchange.remoteAddress,
+      hosts.length == 1 ? hosts.single : null,
+      [for (final entry in headers.entries) entry.key],
+    );
+  }
+
   /// Whether the body framing of [headers] is one every HTTP/1.1 parser
   /// reads the same way. Refused: a `Transfer-Encoding` whose last coding
   /// is not `chunked`, or that names `chunked` twice, or that comes with a
@@ -427,34 +491,38 @@ extension _TransportServing on ServerEngine {
       'Malformed request refused with $status: $error',
       <String, Object?>{'request_id': id},
     );
-    _answerAndClose(
+    _answerEarly(
       exchange,
       status,
       error is HttpException && status < 500 ? error.message : 'Bad Request',
     );
   }
 
-  /// Answers [status] with `{"message": message}` and closes the
-  /// connection, as `dart:io` answers a request refused before routing
-  /// ([ServerEngine._rejectMalformed], [ServerEngine._refuseHeaders]).
-  void _answerAndClose(
+  /// Answers [status] with `{"message": message}`, without routing or
+  /// scope, as `dart:io` answers a request refused before them
+  /// ([ServerEngine._rejectMalformed], [ServerEngine._refuseHeaders],
+  /// [ServerEngine._shedRequest]). [close] ends the connection after it.
+  void _answerEarly(
     ServerTransportExchange exchange,
     int status,
-    String message,
-  ) {
+    String message, {
+    bool close = true,
+    Map<String, Object> headers = const {},
+  }) {
     final body = utf8.encode(jsonEncode(<String, Object?>{'message': message}));
     unawaited(
       Future<void>.sync(
         () => exchange.respond(
           ServerTransportResponse(
             status: status,
-            headers: Headers(const <String, Object>{
+            headers: Headers(<String, Object>{
               'content-type': 'application/json; charset=utf-8',
               'cache-control': 'no-store',
+              ...headers,
             }),
             bytes: body,
             contentLength: body.length,
-            close: true,
+            close: close,
           ),
         ),
       ).catchError((Object _) {

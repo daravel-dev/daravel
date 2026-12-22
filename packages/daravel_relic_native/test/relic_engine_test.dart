@@ -813,6 +813,50 @@ void main() {
     );
   });
 
+  test('HTTP_MAX_QUEUE_DELAY: a request read while the loop is behind gets '
+      '503 with Retry-After, and the connection is kept', () async {
+    final (native, _) = await serve(
+      'relic',
+      options: const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        engine: 'relic',
+        maxQueueDelay: Duration(milliseconds: 100),
+      ),
+    );
+    // In flight, so the lag is measured.
+    final slow = _send(native.port!, _getClose('/slow'));
+    await entered.future;
+    final socket = await Socket.connect('127.0.0.1', native.port!);
+    addTearDown(socket.destroy);
+    final replies = _Replies(socket);
+    socket.write(_get('/hello', const [], false));
+    await replies.until('Hello');
+    // The request is sent, and the loop held before it can be read.
+    final raw = await RawSocket.connect('127.0.0.1', native.port!);
+    addTearDown(raw.close);
+    final refused = BytesBuilder();
+    raw.listen((event) {
+      if (event == RawSocketEvent.read) refused.add(raw.read()!);
+    });
+    raw.write(latin1.encode(_get('/hello', const [], false)));
+    final blocked = Stopwatch()..start();
+    while (blocked.elapsed < const Duration(seconds: 1)) {}
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (refused.isEmpty && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final reply = _Reply(latin1.decode(refused.takeBytes()), closed: false);
+    expect(reply.code, 503);
+    expect(reply.headers['retry-after'], '1');
+    expect(reply.headers['connection'], isNot('close'));
+    expect(reply.body, '{"message":"Service Unavailable"}');
+    expect(native.shedRequests, 1);
+    release.complete();
+    expect((await slow).body, 'slow');
+  });
+
   group('the drain', () {
     test('a request in flight is answered with Connection: close; one '
         'that arrives in the grace too; then the port is closed', () async {

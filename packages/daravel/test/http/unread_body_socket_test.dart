@@ -192,11 +192,6 @@ void main() {
   });
 
   test('a shed POST is refused without waiting for its body', () async {
-    if (dartIoOnly('load shedding is not applied on this engine yet (#753)')
-        case final why?) {
-      markTestSkipped(why);
-      return;
-    }
     final engine = await serve(maxInFlight: 1);
     final client = HttpClient();
     addTearDown(() => client.close(force: true));

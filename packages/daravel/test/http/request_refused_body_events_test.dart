@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 /// A chunked body that goes over `maxBodyBytes` is refused while it is
 /// read: the read fails with a `413`, and the rest of the body is left to
 /// the server, which answers and then closes the connection. Whatever
@@ -126,12 +128,17 @@ void main() {
     expect(errors, isEmpty, reason: 'no uncaught error in the request');
   }
 
+  final wholePieces = dartIoOnly(
+    'relic_native hands over a chunked body in pieces of 64 KiB, or when it '
+    'ends: the limit is not seen in the first 2 KiB',
+  );
+
   test('a streamed 413 to a client that stays silent', () async {
     await serve(answer: 'stream');
     final answer = await send('silent');
     expect(answer, startsWith('HTTP/1.1 413'));
     await expectSettled();
-  });
+  }, skip: wholePieces);
 
   test('a streamed 413 that fails to write, to a client that stays '
       'silent', () async {
@@ -153,7 +160,7 @@ void main() {
     final answer = await send('eof');
     expect(answer, eofAnswer);
     await expectSettled();
-  });
+  }, skip: wholePieces);
 
   test('two refused bodies at once, each in a request zone of its own: '
       'neither zone gets an error from its rest, both settle', () async {
@@ -168,5 +175,5 @@ void main() {
       );
     }
     await expectSettled();
-  });
+  }, skip: wholePieces);
 }

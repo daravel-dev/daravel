@@ -4,9 +4,12 @@
 // What differs is skipped by the tests themselves (`dartIoOnly`, in
 // packages/daravel/test/http/support/engine.dart), with the reason the
 // deployment guide lists. Left out: the WebSocket and realtime files
-// (WebSockets are served by dart:io only), load shedding (not applied on
-// this engine yet, #753), the files that start a server process of their
-// own, and those that read fixtures relative to packages/daravel.
+// (WebSockets are served by dart:io only), the framing filter in front of
+// dart:io's parser, the HTTP client's own files, those that start a server
+// process of their own, and those that read fixtures relative to
+// packages/daravel. A new file of packages/daravel/test/http that serves
+// through a socket goes in here too: it tells whether the transport's side
+// of the engine (transport_serving.dart) learned the same.
 // ignore_for_file: experimental_member_use
 @Timeout(Duration(minutes: 2))
 library;
@@ -124,6 +127,44 @@ import '../../daravel/test/http/unread_body_socket_test.dart'
     as http_unread_body_socket;
 import '../../daravel/test/http/upstream_proxy_test.dart'
     as http_upstream_proxy;
+import '../../daravel/test/http/auto_concurrency_test.dart'
+    as http_auto_concurrency;
+import '../../daravel/test/http/compress_offload_test.dart'
+    as http_compress_offload;
+import '../../daravel/test/http/drain_in_flight_test.dart'
+    as http_drain_in_flight;
+import '../../daravel/test/http/handler_limit_metrics_test.dart'
+    as http_handler_limit_metrics;
+import '../../daravel/test/http/ingress_copies_test.dart'
+    as http_ingress_copies;
+import '../../daravel/test/http/live_doctor_shed_test.dart'
+    as http_live_doctor_shed;
+import '../../daravel/test/http/load_shedding_test.dart' as http_load_shedding;
+import '../../daravel/test/http/max_concurrency_test.dart'
+    as http_max_concurrency;
+import '../../daravel/test/http/request_peer_test.dart' as http_request_peer;
+import '../../daravel/test/http/request_refused_body_events_test.dart'
+    as http_request_refused_body_events;
+import '../../daravel/test/http/response_pdf_test.dart' as http_response_pdf;
+import '../../daravel/test/http/response_reset_slot_test.dart'
+    as http_response_reset_slot;
+import '../../daravel/test/http/response_write_head_test.dart'
+    as http_response_write_head;
+import '../../daravel/test/http/route_binding_pipeline_test.dart'
+    as http_route_binding_pipeline;
+import '../../daravel/test/http/same_origin_test.dart' as http_same_origin;
+import '../../daravel/test/http/server_reset_no_uncaught_error_test.dart'
+    as http_server_reset_no_uncaught_error;
+import '../../daravel/test/http/sse_state_channel_test.dart'
+    as http_sse_state_channel;
+import '../../daravel/test/http/trust_proxies_hop_ports_test.dart'
+    as http_trust_proxies_hop_ports;
+import '../../daravel/test/http/trust_proxies_hops_test.dart'
+    as http_trust_proxies_hops;
+import '../../daravel/test/http/trusted_proxies_config_test.dart'
+    as http_trusted_proxies_config;
+import '../../daravel/test/http/upload_ole2_mime_test.dart'
+    as http_upload_ole2_mime;
 import '../../daravel/test/conformance/http_conformance_test.dart'
     as conformance_http_conformance;
 import '../../daravel/test/security/bearer_token_test.dart'
@@ -269,6 +310,45 @@ void main() {
   group('http/throttle_key_bound_test.dart', http_throttle_key_bound.main);
   group('http/unread_body_socket_test.dart', http_unread_body_socket.main);
   group('http/upstream_proxy_test.dart', http_upstream_proxy.main);
+  group('http/auto_concurrency_test.dart', http_auto_concurrency.main);
+  group('http/compress_offload_test.dart', http_compress_offload.main);
+  group('http/drain_in_flight_test.dart', http_drain_in_flight.main);
+  group(
+    'http/handler_limit_metrics_test.dart',
+    http_handler_limit_metrics.main,
+  );
+  group('http/ingress_copies_test.dart', http_ingress_copies.main);
+  group('http/live_doctor_shed_test.dart', http_live_doctor_shed.main);
+  group('http/load_shedding_test.dart', http_load_shedding.main);
+  group('http/max_concurrency_test.dart', http_max_concurrency.main);
+  group('http/request_peer_test.dart', http_request_peer.main);
+  group(
+    'http/request_refused_body_events_test.dart',
+    http_request_refused_body_events.main,
+  );
+  group('http/response_pdf_test.dart', http_response_pdf.main);
+  group('http/response_reset_slot_test.dart', http_response_reset_slot.main);
+  group('http/response_write_head_test.dart', http_response_write_head.main);
+  group(
+    'http/route_binding_pipeline_test.dart',
+    http_route_binding_pipeline.main,
+  );
+  group('http/same_origin_test.dart', http_same_origin.main);
+  group(
+    'http/server_reset_no_uncaught_error_test.dart',
+    http_server_reset_no_uncaught_error.main,
+  );
+  group('http/sse_state_channel_test.dart', http_sse_state_channel.main);
+  group(
+    'http/trust_proxies_hop_ports_test.dart',
+    http_trust_proxies_hop_ports.main,
+  );
+  group('http/trust_proxies_hops_test.dart', http_trust_proxies_hops.main);
+  group(
+    'http/trusted_proxies_config_test.dart',
+    http_trusted_proxies_config.main,
+  );
+  group('http/upload_ole2_mime_test.dart', http_upload_ole2_mime.main);
   group(
     'conformance/http_conformance_test.dart',
     conformance_http_conformance.main,
