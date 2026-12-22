@@ -227,6 +227,23 @@ final class Outlasting extends Job {
   }
 }
 
+/// Queries once it is told to go on.
+final class Querying extends Job {
+  const Querying();
+  static Completer<void> started = Completer<void>();
+  static Completer<void> goOn = Completer<void>();
+  @override
+  String get jobName => 'querying';
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async {
+    started.complete();
+    await goOn.future;
+    await DB.table('jobs').get();
+  }
+}
+
 /// A queue that [releases] a job as the test says and cannot delete one.
 final class _ReleaseQueue implements QueueDriver {
   _ReleaseQueue(this.releases);
@@ -248,6 +265,7 @@ final class _ReleaseQueue implements QueueDriver {
 
 final List<JobDefinition> definitions = [
   JobDefinition('greet', Greet.fromJson),
+  JobDefinition('querying', (_) => const Querying()),
   JobDefinition('lingering', (_) => const Lingering()),
   JobDefinition('outlasting', Outlasting.fromJson),
   JobDefinition('saved', (j) => Saved(j['value']! as int)),
@@ -1152,6 +1170,49 @@ void main() {
           throwsA(anything),
         );
         expect(told, 1);
+      });
+    });
+  }
+
+  for (final tries in [1, 3]) {
+    test('a job whose application shuts down under it stays reserved: the '
+        'closed pools do not fail it (tries $tries)', () async {
+      final folder = await Directory.systemTemp.createTemp('daravel_queue_');
+      addTearDown(() => folder.delete(recursive: true));
+      final env = {'DB_DATABASE': '${folder.path}/db.sqlite'};
+      await boot('database', env: env);
+      Querying.started = Completer<void>();
+      Querying.goOn = Completer<void>();
+      final first = app!;
+      final worked = first.run(() async {
+        await Queue.push(const Querying());
+        final queued = await Queue.connection().pop('default');
+        return Queue.manager.processor.process(
+          Queue.connection(),
+          queued!,
+          tries: tries,
+        );
+      });
+      final outcome = expectLater(
+        worked,
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('the application has shut down'),
+          ),
+        ),
+      );
+      await Querying.started.future;
+      await first.shutdown();
+      Querying.goOn.complete();
+      await outcome;
+      await boot('database', env: env);
+      await app!.run(() async {
+        final row = (await DB.table('jobs').get()).single;
+        expect(row['reserved_at'], isNotNull);
+        expect(row['attempts'], 1);
+        expect(await Queue.manager.processor.failedJobs.all(), isEmpty);
       });
     });
   }

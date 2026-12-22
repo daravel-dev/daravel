@@ -205,6 +205,49 @@ void main() {
 
   for (final command in ['schedule:run', 'schedule:work']) {
     test(
+      '$command ends within the time the retry waits, however long '
+      'SHUTDOWN_TIMEOUT is; an error the handler gets from the closed pools '
+      'does not touch its job',
+      timeout: const Timeout(Duration(minutes: 4)),
+      () async {
+        final sinceReleased = Stopwatch(), sinceLastStep = Stopwatch();
+        final (exit, output) = await run(
+          'queries',
+          [command],
+          onLine: (_, line) {
+            if (line == 'job released') {
+              sinceReleased.start();
+            } else if (line == 'the last step begins') {
+              sinceLastStep.start();
+            }
+          },
+          limit: const Duration(seconds: 115),
+        );
+        final log = output.join('\n');
+        expect(exit, 1, reason: log);
+        expect(sinceReleased.elapsed, lessThan(const Duration(minutes: 2)));
+        // The last step of the scheduler's shutdown would take thirty here.
+        expect(output, contains('the last step begins'), reason: log);
+        expect(
+          sinceLastStep.elapsed,
+          lessThan(const Duration(seconds: 15)),
+          reason: log,
+        );
+        expect(log, contains('the application has shut down'));
+        expect(
+          output.where((line) => line == 'attempt failed'),
+          hasLength(1),
+          reason: 'of the timeout, not of that error\n$log',
+        );
+        expect(output, contains('job released'), reason: log);
+        expect(output, isNot(contains('job failed')), reason: log);
+        expect(output, isNot(contains('job deleted')), reason: log);
+      },
+    );
+  }
+
+  for (final command in ['schedule:run', 'schedule:work']) {
+    test(
       '$command ends at once with 1 when such a job cannot be released: its '
       'reservation could end before the handler',
       timeout: const Timeout(Duration(minutes: 4)),
