@@ -109,7 +109,6 @@ void main() {
           'DB_DATABASE': ':memory:',
           'REDIS_URL': redis.url,
           'REDIS_COMMAND_TIMEOUT': '200ms',
-          'SESSION_LOTTERY': '0,100',
           ...env,
         })
         .withLogLevel(LogLevel.emergency)

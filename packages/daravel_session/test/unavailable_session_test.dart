@@ -242,7 +242,6 @@ void main() {
             'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
             'DB_DATABASE': ':memory:',
             'SESSION_DRIVER': 'switch',
-            'SESSION_LOTTERY': '0,100',
           })
           .withLogLevel(LogLevel.emergency)
           .create();
