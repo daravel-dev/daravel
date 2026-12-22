@@ -37,6 +37,10 @@ import 'publish_checks.dart';
 /// leading zeros, no `+build`) and comes after the version the workspace
 /// is at. A pre-release takes every note and fragment there is, like any
 /// release: `1.28.0` after `1.28.0-rc.1` has only what was written since.
+/// Breaking changes ship only in a minor release, with a `- Breaking:`
+/// upgrade note: a patch (or a pre-release of one) is refused while a
+/// fragment or a note by hand under `## Unreleased` holds such a note,
+/// each named by file and line.
 ///
 /// A package that was not on pub.dev yet says so under `## Unreleased` of
 /// its own CHANGELOG.md (a line that starts with `Not on pub.dev yet:`);
@@ -174,6 +178,9 @@ final class ReleasePlan {
 ///   commit contains only what the tool writes;
 /// - CHANGELOG.md and the fragments pass `validateReleaseInput` and hold a
 ///   note;
+/// - a patch release ([version] `x.y.z` with `z > 0`, or a pre-release of
+///   one) has no `- Breaking: ` note, in a fragment or by hand
+///   (`breakingNoteProblems`): breaking changes ship in a minor release;
 /// - every fragment is tracked by git and `git rm` would take it (no
 ///   uncommitted change);
 /// - every workspace pubspec is there with its `name:` and the current
@@ -285,6 +292,8 @@ ReleasePlan _plan(
   if (File('$root/CHANGELOG.md').existsSync()) {
     final input = readReleaseInput(root: root);
     problems.addAll(input.problems);
+    // Breaking changes ship in a minor release, never in a patch.
+    problems.addAll(breakingNoteProblems(target, input));
     if (input.problems.isEmpty) {
       try {
         changelog = releaseChangelog(
@@ -404,6 +413,40 @@ ReleasePlan _plan(
       first.start,
       '| `$target` | $text |\n',
     );
+  }
+  // The translation must be current before the release adds its row: the
+  // stamps refreshed below cover every section, and would otherwise
+  // certify one whose English changed without it.
+  final englishNow = File('$root/$_releases');
+  final translationNow = File('$root/$_releasesId');
+  if (englishNow.existsSync() && translationNow.existsSync()) {
+    for (final (:message, :restamp) in translationProblems(
+      'releases.md',
+      englishNow.readAsStringSync(),
+      translationNow.readAsStringSync(),
+    )) {
+      problems.add(
+        restamp
+            ? '$_releasesId is not current ($message): update it and run '
+                  '`dart run tool/docs/generate.dart --stamp=id/releases.md` '
+                  'first.'
+            : '$_releasesId: $message. Fix it by hand first.',
+      );
+    }
+  }
+  // Refuse mismatched sections before removing any fragments or writing files.
+  final english = writes[_releases];
+  final translation = writes[_releasesId];
+  if (english != null && translation != null) {
+    try {
+      writes[_releasesId] = stampedTranslation(
+        'releases.md',
+        english,
+        translation,
+      );
+    } on StateError catch (error) {
+      problems.add('$_releasesId: ${error.message}');
+    }
   }
   return plan(
     current: current,
@@ -560,8 +603,6 @@ int release(
       written.add(path);
       File('$root/$path').writeAsStringSync(text);
     }
-    // The table is in both languages, so the translation is current again.
-    stampTranslation(Directory('$root/docs/guide'), 'id/releases.md');
   } on Object catch (e) {
     errors.writeln(
       'The release stopped half-way: $e\n'

@@ -51,13 +51,23 @@ To enable proxy forwarding, register `TrustProxiesMiddleware` with your trusted 
 middleware.use([
   TrustProxiesMiddleware(
     proxies: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+    // What nginx sets with the usual proxy_set_header lines.
+    headers: {ForwardedHeader.forwardedFor, ForwardedHeader.forwardedProto},
   ),
 ]);
 ```
 <!-- /include -->
+Trust only the headers your proxies set or overwrite on every request: one a proxy passes through unchanged (nginx passes the client's `X-Forwarded-Host` and `-Port` unless told otherwise) lets the client choose the host and port. Or set `TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12` and `TRUSTED_HEADERS=for,proto` and Daravel mounts it for you ([Deployment](deployment.md#behind-a-load-balancer), which lists the headers each proxy sets).
+
 A request from an address outside `proxies` keeps its `X-Forwarded-*` headers, but they are ignored: `request.ip`, the scheme and the host stay those of the connection, keeping rate limits and audit logs reliable.
 
 The same check decides whether a proxy's request id is taken: with `REQUEST_ID_TRUST_HEADER` set, only a trusted peer's id in that header replaces the server's, and only 8 to 128 of `A-Za-z0-9._-` ([Operations](operations.md#request-ids-and-trace-context)).
+
+---
+
+## Request Framing
+
+Since 1.29, the default `dart:io` engine refuses with `400`, and closes the connection, a request with ambiguous body framing: one that carries `Transfer-Encoding: chunked` together with `Content-Length`, or names `chunked` more than once, as RFC 9112 allows. On a transfer coding that does not end in `chunked`, `dart:io` already closes the connection without a response.
 
 ---
 

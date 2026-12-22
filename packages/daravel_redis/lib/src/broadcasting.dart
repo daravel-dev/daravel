@@ -123,6 +123,34 @@ final class RedisChannelState implements ChannelState {
       ..sort((a, b) => a.order.compareTo(b.order));
   }
 
+  /// A presence join under a member limit, atomic: refused (`{0}`) when
+  /// the user is not a member and the channel holds the limit's number of
+  /// users, else the entry written (`{1, previous entry}`).
+  ///
+  /// KEYS: the channel's members only, so it runs on a cluster. ARGV:
+  /// the socket, the user, the limit, the entry.
+  static final RedisScript _joinCapped = RedisScript('''
+local users, count, member_already = {}, 0, false
+for _, raw in ipairs(redis.call('HVALS', KEYS[1])) do
+  local ok, member = pcall(cjson.decode, raw)
+  if ok and type(member) == 'table' and type(member.u) == 'string' then
+    if member.u == ARGV[2] then
+      member_already = true
+    end
+    if not users[member.u] then
+      users[member.u] = true
+      count = count + 1
+    end
+  end
+end
+if not member_already and count >= tonumber(ARGV[3]) then
+  return {0}
+end
+local previous = redis.call('HGET', KEYS[1], ARGV[1])
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[4])
+return {1, previous}
+''');
+
   static Map<String, Object?> _users(List<_Member> members) => {
     for (final m in members)
       if (m.userId != null) m.userId!: m.userInfo,
@@ -135,28 +163,59 @@ final class RedisChannelState implements ChannelState {
         final channel = args['channel']! as String;
         final userId = args['user_id'] as String?;
         final socket = args['socket']! as String;
+        final maxMembers = (args['max_members'] as num?)?.toInt() ?? 0;
         // A connection subscribing again replaces its entry (HSET), and is
         // not announced again, as in Reverb.
-        final previous = await client.command([
-          'HGET',
-          _members(channel),
-          socket,
-        ]);
-        final order = (await client.command(['INCR', _sequence]))! as int;
-        await (
-          client.command([
-            'HSET',
-            _members(channel),
-            socket,
-            jsonEncode({
-              's': instance,
-              'u': userId,
-              'i': args['user_info'],
-              'n': order,
-            }),
-          ]),
-          client.command(['SADD', _channels, channel]),
-        ).wait;
+        final Object? previous;
+        if (userId != null && maxMembers > 0) {
+          // A new user past the limit is refused, nothing written. The
+          // count and the write are one script, so joins at once, on any
+          // server, cannot both take the last place. The members of
+          // stopped servers go first, so they do not count.
+          await _live(channel);
+          final order = (await client.command(['INCR', _sequence]))! as int;
+          final reply =
+              (await client.eval(
+                    _joinCapped,
+                    keys: [_members(channel)],
+                    args: [
+                      socket,
+                      userId,
+                      maxMembers,
+                      jsonEncode({
+                        's': instance,
+                        'u': userId,
+                        'i': args['user_info'],
+                        'n': order,
+                      }),
+                    ],
+                  ))!
+                  as List;
+          if (reply.first == 0) {
+            return {'full': true, 'added': false, 'members': null};
+          }
+          previous = reply.length > 1 ? reply[1] : null;
+          // Its own command: one key per script keeps it to one slot of a
+          // cluster. Listing the channel again is harmless.
+          await client.command(['SADD', _channels, channel]);
+        } else {
+          previous = await client.command(['HGET', _members(channel), socket]);
+          final order = (await client.command(['INCR', _sequence]))! as int;
+          await (
+            client.command([
+              'HSET',
+              _members(channel),
+              socket,
+              jsonEncode({
+                's': instance,
+                'u': userId,
+                'i': args['user_info'],
+                'n': order,
+              }),
+            ]),
+            client.command(['SADD', _channels, channel]),
+          ).wait;
+        }
         if (userId == null) {
           return {'added': false, 'members': null};
         }
@@ -288,11 +347,13 @@ final class RedisBroadcastRelay implements BroadcastRelay {
       return;
     }
     await state.beat();
+    // Before the heartbeat: on a client closed meanwhile it throws, and
+    // the start fails with no timer left to keep the process alive.
+    final subscription = _subscription = client.subscribe([_topic]);
     _heartbeat = Timer.periodic(
       const Duration(seconds: 10),
       (_) => unawaited(state.beat().catchError((Object _) {})),
     );
-    final subscription = _subscription = client.subscribe([_topic]);
     subscription.messages.listen((message) {
       final Map<String, Object?> data;
       try {

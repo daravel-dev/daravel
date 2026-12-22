@@ -18,7 +18,7 @@ packages:
     source: hosted
     version: "0.3.26"
   analyzer:
-    dependency: transitive
+    dependency: "direct dev"
     description:
       name: analyzer
       sha256: "6c39bd5486a310e56217bed7cb1691377959f31be4227e41750107db7e6dd55c"
@@ -313,14 +313,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.1.0"
-  mysql_dart:
-    dependency: transitive
-    description:
-      name: mysql_dart
-      sha256: "9039ea301202d4a7c90e390d4fdae19678b8cc4b5a7a60e6c2e45556f9f8388a"
-      url: "https://pub.dev"
-    source: hosted
-    version: "4.0.1"
   native_toolchain_c:
     dependency: transitive
     description:
@@ -397,10 +389,10 @@ packages:
     dependency: transitive
     description:
       name: postgres
-      sha256: b4461cc5eb5043759b16217925f0ea76b14a7549732488d55d7293bc3078a414
+      sha256: "373876997402698c7c0e8f0a20faf0797eaf928fd8cb6f6f00387ad20b3b79d3"
       url: "https://pub.dev"
     source: hosted
-    version: "3.7.0"
+    version: "3.7.2"
   process:
     dependency: transitive
     description:

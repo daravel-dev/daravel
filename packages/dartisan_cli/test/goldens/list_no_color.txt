@@ -107,12 +107,16 @@ Available commands:
   request:sync          Write the typed input of form requests from their Field constants.
  route
   route:diff            Compare the Laravel application's routes with this one's.
+  route:explain         Explain how a request is routed: the route, its parameters, bindings and middleware, or why it misses.
   route:list            List all registered routes.
  schedule
   schedule:clear-cache  Delete the cached mutex files created by scheduler (the overlap locks of withoutOverlapping tasks).
+  schedule:interrupt    Interrupt the current schedule run.
   schedule:list         List all scheduled tasks.
   schedule:run          Run the scheduled commands that are due.
   schedule:work         Start the schedule worker (runs every minute).
+ schema
+  schema:diff           Compare the migrations' schema with a database (exit 1 on a difference, 2 when it could not run).
  security
   security:audit        Audit a running server for common deployment security mistakes.
  static

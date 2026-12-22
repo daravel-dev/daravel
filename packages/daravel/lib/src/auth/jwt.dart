@@ -12,16 +12,23 @@ import '../foundation/hmac_keys.dart';
 import '../http/request.dart';
 import 'contracts.dart';
 import 'ed25519_key_pairs.dart';
+import 'es256.dart';
+import 'p256_encoding.dart';
 import 'hashing.dart' show constantTimeBytesEquals;
 import 'tokens.dart' show bearerTokenOf;
 
-/// Signing algorithms (BLUEPRINT_V2 §7.6.2): HMAC-SHA256 and Ed25519.
+/// Signing algorithms (BLUEPRINT_V2 §7.6.2): HMAC-SHA256, Ed25519 and
+/// ECDSA P-256 with SHA-256.
 enum JwtAlgorithm {
   /// HMAC with SHA-256, with a shared secret.
   hs256('HS256'),
 
   /// Ed25519 signatures, with a key pair.
-  eddsa('EdDSA');
+  eddsa('EdDSA'),
+
+  /// ECDSA P-256 with SHA-256 (RFC 7518, section 3.4), with a key pair:
+  /// what tymon/jwt-auth and firebase/php-jwt call ES256.
+  es256('ES256');
 
   /// The algorithm written as [header] in the JWT header.
   const JwtAlgorithm(this.header);
@@ -29,11 +36,11 @@ enum JwtAlgorithm {
   /// Value of the `alg` header.
   final String header;
 
-  /// The algorithm named [value] (`HS256`, `EdDSA`).
+  /// The algorithm named [value] (`HS256`, `EdDSA`, `ES256`).
   static JwtAlgorithm parse(String value) => values.firstWhere(
     (a) => a.header == value || a.name == value.toLowerCase(),
     orElse: () => throw ConfigException(
-      'Unsupported JWT algorithm [$value]; use HS256 or EdDSA.',
+      'Unsupported JWT algorithm [$value]; use HS256, EdDSA or ES256.',
     ),
   );
 }
@@ -91,9 +98,9 @@ final class HmacJwtKey extends JwtKey {
 }
 
 /// Ed25519 key for EdDSA. Verification only needs [publicKey]; signing also
-/// needs the 32-byte [seed]. The key pair is derived from the seed at the
-/// key's first signature and used again by the later ones, for as long as
-/// the seed holds the same bytes.
+/// needs the 32-byte [seed]. Where the Dart implementation signs, the key
+/// pair is derived from the seed at the key's first signature and used
+/// again by the later ones, for as long as the seed holds the same bytes.
 final class Ed25519JwtKey extends JwtKey {
   /// An EdDSA key: [publicKey] verifies; [seed] (the private key) signs.
   const Ed25519JwtKey({required this.publicKey, this.seed, super.kid});
@@ -117,6 +124,163 @@ final class Ed25519JwtKey extends JwtKey {
     final pair = await cg.Ed25519().newKeyPairFromSeed(seed);
     final public = await pair.extractPublicKey();
     return Ed25519JwtKey(publicKey: public.bytes, seed: seed, kid: kid);
+  }
+}
+
+/// ECDSA P-256 key for ES256, as tymon/jwt-auth and firebase/php-jwt use
+/// it. Verification only needs [publicKey]; signing also needs
+/// [privateKey].
+///
+/// Signatures are the 64 bytes `r || s` of RFC 7518, section 3.4. On
+/// Linux the system's `libcrypto` signs and verifies (`NativeEcdsaP256`),
+/// elsewhere a Dart implementation. `libcrypto` signs with a random nonce
+/// and the Dart implementation with RFC 6979's, so the same claims give
+/// different tokens from one signature to the next; every one of them
+/// verifies, here and in PHP.
+final class Es256JwtKey extends JwtKey {
+  /// An ES256 key from [publicKey], the uncompressed point (65 bytes, `04
+  /// || x || y`), and [privateKey], the 32-byte scalar. Throws
+  /// [ArgumentError] when the point is not on P-256, the scalar is not
+  /// from 1 to n - 1, or the scalar is not that of the point.
+  factory Es256JwtKey({
+    required List<int> publicKey,
+    List<int>? privateKey,
+    String? kid,
+  }) {
+    if (!p256IsPublicKey(publicKey)) {
+      throw ArgumentError.value(
+        '${publicKey.length} bytes',
+        'publicKey',
+        'not an uncompressed point of P-256',
+      );
+    }
+    if (privateKey != null) {
+      if (!p256IsPrivateKey(privateKey)) {
+        throw ArgumentError.value(
+          '${privateKey.length} bytes',
+          'privateKey',
+          'not a P-256 private key',
+        );
+      }
+      if (!_samePoint(es256PublicKeyOf(privateKey), publicKey)) {
+        throw ArgumentError(
+          'the private key is not that of the public key',
+          'privateKey',
+        );
+      }
+    }
+    return Es256JwtKey._(
+      Uint8List.fromList(publicKey),
+      privateKey == null ? null : Uint8List.fromList(privateKey),
+      kid,
+    );
+  }
+
+  Es256JwtKey._(this._publicKey, this._privateKey, String? kid)
+    : super(kid: kid);
+
+  /// A key from PEM, as `openssl` writes it and tymon/jwt-auth reads it
+  /// (`JWT_PUBLIC_KEY`, `JWT_PRIVATE_KEY`): [privateKey] in SEC 1 (`BEGIN
+  /// EC PRIVATE KEY`) or PKCS#8 (`BEGIN PRIVATE KEY`), [publicKey] a
+  /// SubjectPublicKeyInfo (`BEGIN PUBLIC KEY`). Either may be left out:
+  /// the public key is derived from the private one when not given, and a
+  /// key without [privateKey] only verifies. A literal `\n` counts as a
+  /// line break, for a key kept on one line of `.env`. An encrypted key,
+  /// another curve or a malformed key is a [FormatException].
+  factory Es256JwtKey.fromPem({
+    String? privateKey,
+    String? publicKey,
+    String? kid,
+  }) {
+    Uint8List? scalar;
+    Uint8List? point;
+    if (privateKey != null) {
+      final pem = p256Pem(privateKey, const {'EC PRIVATE KEY', 'PRIVATE KEY'});
+      final key = p256PrivateKeyFromDer(pem.der);
+      scalar = key.privateKey;
+      point = key.publicKey;
+    }
+    if (publicKey != null) {
+      final given = p256PublicKeyFromSpki(
+        p256Pem(publicKey, const {'PUBLIC KEY'}).der,
+      );
+      point = given;
+    }
+    if (scalar == null && point == null) {
+      throw ArgumentError('give privateKey, publicKey or both');
+    }
+    try {
+      return Es256JwtKey(
+        publicKey: point ?? es256PublicKeyOf(scalar!),
+        privateKey: scalar,
+        kid: kid,
+      );
+    } on ArgumentError catch (error) {
+      throw FormatException('${error.message}.');
+    }
+  }
+
+  /// A key from a JWK of `kty` `EC` and `crv` `P-256` (RFC 7518, section
+  /// 6.2): `x` and `y`, and `d` to sign. [kid] defaults to the JWK's own.
+  /// Anything else is a [FormatException].
+  factory Es256JwtKey.fromJwk(Map<String, Object?> jwk, {String? kid}) {
+    if (jwk['kty'] != 'EC' || jwk['crv'] != 'P-256') {
+      throw const FormatException('Not an EC P-256 JWK.');
+    }
+    Uint8List coordinate(String name) {
+      final value = jwk[name];
+      if (value is! String) {
+        throw FormatException('The JWK has no "$name".');
+      }
+      final Uint8List bytes;
+      try {
+        bytes = base64Url.decode(
+          value.padRight((value.length + 3) ~/ 4 * 4, '='),
+        );
+      } on FormatException {
+        // A fresh exception: the decoder's quotes the input, which for
+        // "d" is the private key.
+        throw FormatException('The JWK\'s "$name" is not base64url.');
+      }
+      if (bytes.length != 32) {
+        throw FormatException('The JWK\'s "$name" is not 32 bytes.');
+      }
+      return bytes;
+    }
+
+    try {
+      return Es256JwtKey(
+        publicKey: [0x04, ...coordinate('x'), ...coordinate('y')],
+        privateKey: jwk.containsKey('d') ? coordinate('d') : null,
+        kid: kid ?? (jwk['kid'] is String ? jwk['kid']! as String : null),
+      );
+    } on ArgumentError catch (error) {
+      throw FormatException('${error.message}.');
+    }
+  }
+
+  final Uint8List _publicKey;
+  final Uint8List? _privateKey;
+
+  /// The uncompressed public point (65 bytes); a copy.
+  Uint8List get publicKey => Uint8List.fromList(_publicKey);
+
+  /// Whether this key can sign.
+  bool get canSign => _privateKey != null;
+
+  @override
+  JwtAlgorithm get algorithm => JwtAlgorithm.es256;
+
+  static bool _samePoint(List<int> a, List<int> b) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 }
 
@@ -431,9 +595,16 @@ final class JwtCodec {
             'This Ed25519 key has no private seed and cannot sign.',
           );
         }
-        // The key pair is derived from the seed at the first signature of
-        // the key, not for every token.
+        // With the Dart implementation the key pair is derived from the
+        // seed at the first signature of the key, not for every token.
         return signEd25519(key, seed, input);
+      case Es256JwtKey(:final _privateKey):
+        if (_privateKey == null) {
+          throw const ConfigException(
+            'This ES256 key has no private key and cannot sign.',
+          );
+        }
+        return es256Sign(_privateKey, input);
     }
   }
 
@@ -449,15 +620,10 @@ final class JwtCodec {
         if (signature.length != 64) {
           return Future<bool>.value(false);
         }
-        return cg.Ed25519().verify(
-          input,
-          signature: cg.Signature(
-            signature,
-            publicKey: cg.SimplePublicKey(
-              key.publicKey,
-              type: cg.KeyPairType.ed25519,
-            ),
-          ),
+        return verifyEd25519(key.publicKey, input, signature);
+      case Es256JwtKey():
+        return Future<bool>.value(
+          es256Verify(key._publicKey, input, signature),
         );
     }
   }

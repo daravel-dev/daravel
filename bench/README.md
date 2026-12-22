@@ -41,8 +41,12 @@ once, the worst case for the server. Expect the in-flight limit alone to
 change little: scenario 2's handler is synchronous SQLite work that finishes
 inside one event-loop turn, so the queue forms before the engine sees it;
 the queue-delay limit is the one that sees that queue (see
-`docs/guide/deployment.md#load-shedding`). `--scenarios` ids match
-exactly (`--scenarios=1` does not select 11).
+`docs/guide/deployment.md#load-shedding`). Every server of `bench.dart`
+runs with `HTTP_MAX_QUEUE_DELAY=0`, so the other scenarios measure it
+without load shedding, as before 1.29.0 made 500 ms the production
+default, and with `HTTP_MAX_CONCURRENCY=0`, without a handler limit; the
+limited servers of scenarios 11 and 12 set their own limits.
+`--scenarios` ids match exactly (`--scenarios=1` does not select 11).
 
 Scenario 11 is a closed loop: each client sends its next request as soon as
 one is answered, refusals included, so the number of waiting requests never
@@ -238,6 +242,29 @@ $B report --raw=results/<date>-medialibrary/raw
 The baseline before any change to the library is in
 [results/2026-12-12-medialibrary](results/2026-12-12-medialibrary/README.md).
 
+## Server-sent event fan-out
+
+`bin/sse_fanout.dart` measures the work of publishing a live view's state
+to many open `Response.sse` streams, in process and without sockets: each
+stream is `sseStream`, read to its end. Every tick publishes a four-event
+state (a 4 KB leaderboard and a countdown that change every tick, players
+every 5th and a phase every 15th) to N streams, in three ways: `naive`
+sends every event to every stream, `changed` goes through an
+`SseStateChannel` (only what changed, each frame encoded once) and
+`channel` adds a 10-second throttle to the leaderboard.
+
+```bash
+dart run bin/sse_fanout.dart --connections=1800 --ticks=120
+```
+
+On one core of the shared VPS (JIT, `taskset -c 12`), per tick:
+
+| Mode | ms | MB | KB per stream |
+| :-- | --: | --: | --: |
+| `naive` | 23.9 | 2.54 | 1.41 |
+| `changed` | 0.80 | 1.88 | 1.05 |
+| `channel` | 0.55 | 0.39 | 0.22 |
+
 ## CPU per request in pull requests
 
 `bin/perf_gate.dart` is not a throughput benchmark: it is the workload of
@@ -404,12 +431,14 @@ cd bench && dart run bin/chirper_summary.dart /tmp/chirper/out --json=summary.js
 Daravel runs with its defaults for one core: one HTTP isolate
 (`APP_ISOLATES` is 1 unless set) and a pool of 10 MySQL connections for it
 (`DB_POOL_SIZE`), with the settings of the `Dockerfile` that
-`dartisan new` writes; no load shedding, since `HTTP_MAX_QUEUE_DELAY` is
-off by default (a new project's `.env.example` sets 200 ms, and its
-Docker image has no `.env`). The results of 2026-12-13, what differs from
-the post (one machine with pinned cores instead of Laravel Cloud, the
-shared proxy, no TLS, the load generator on the same machine), and the
-post's Cloud numbers beside them as context are in
+`dartisan new` writes; no load shedding, since `HTTP_MAX_QUEUE_DELAY` is off by
+default in 1.28.2, the version `pubspec.lock` pins (a 1.28 project's
+`.env.example` sets 200 ms, and its Docker image has no `.env`). From
+1.29.0 it is 500 ms in production unless set, and new projects leave it
+unset. The results of 2026-12-13, what differs from the post (one machine
+with pinned cores instead of Laravel Cloud, the shared proxy, no TLS, the
+load generator on the same machine), and the post's Cloud numbers beside
+them as context are in
 [results/2026-12-13-chirper](results/2026-12-13-chirper/report.md). In
 short, median of three runs on one core: on the ramp, Daravel's best
 window without a failure held 259 requests a second (p99 20 ms), Laravel

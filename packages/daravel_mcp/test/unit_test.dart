@@ -242,10 +242,129 @@ void main() {
         issues.where((i) => i.level == ConfigIssueLevel.error),
         hasLength(2),
       );
+      // MCP_SESSION_STORE=memory is told by the server's isolate advice
+      // (withIsolateState), not in every isolate's boot.
       expect(
-        issues.where((i) => i.level == ConfigIssueLevel.warning),
-        hasLength(2),
+        issues.where((i) => i.level == ConfigIssueLevel.warning).single.message,
+        contains('MCP_ALLOWED_ORIGINS'),
       );
+    });
+
+    group('a session store kept in each isolate', () {
+      /// The HTTP isolates of an unset APP_ISOLATES here.
+      final auto = planServerSizing(
+        isolates: null,
+        pool: null,
+        server: true,
+        hashing: 1,
+        processors: usableProcessors,
+        memory: usableMemory,
+        budget: isolateRunBudget(),
+      ).isolates;
+
+      Future<Application> served(
+        Map<String, String> env, {
+        void Function(Router router)? routes,
+      }) async {
+        var builder = Application.configure(basePath: Directory.systemTemp.path)
+            .withEnv({
+              'APP_ENV': 'production',
+              'APP_KEY': 'base64:${'A' * 43}=',
+              'DB_CONNECTION': 'pgsql',
+              'LOG_CHANNEL': 'null',
+              ...env,
+            })
+            .withMcp();
+        if (routes != null) {
+          builder = builder.withRouting(api: routes);
+        }
+        final app = builder.create()..sizeForServing();
+        await app.boot();
+        addTearDown(app.shutdown);
+        return app;
+      }
+
+      test('holds an unset APP_ISOLATES to one isolate', () async {
+        final app = await served(const {'MCP_SESSION_STORE': 'memory'});
+        expect(app.env.integer('APP_ISOLATES'), 1);
+        expect(app.serverSizing!.isolateState, ['MCP_SESSION_STORE=memory']);
+      });
+
+      test('not the default process store', () async {
+        final app = await served(const {});
+        expect(app.env.integer('APP_ISOLATES'), auto);
+        expect(app.isolateScopedSettings(), isEmpty);
+      });
+
+      test('with a number of isolates: the advice', () async {
+        final app = await served(const {
+          'MCP_SESSION_STORE': 'memory',
+          'APP_ISOLATES': '4',
+        });
+        final advice = app.isolateLocalState(4).single;
+        expect(advice.setting, 'MCP_SESSION_STORE=memory');
+        expect(advice.advice, contains('404'));
+      });
+
+      const memoryEndpoint = "router.mcp('/api/mcp', sessionStore: 'memory')";
+
+      test('a stateful endpoint that names a store of each isolate: held '
+          'after boot', () async {
+        final app = await served(
+          const {},
+          routes: (router) => router
+            ..mcp('/mcp', server: testServer(), sessionStore: 'memory')
+            ..mcp(
+              '/mcp/public',
+              server: testServer(),
+              stateless: true,
+              sessionStore: 'array',
+            ),
+        );
+        expect(app.env.integer('APP_ISOLATES'), auto);
+        expect(app.holdForIsolateState(), [memoryEndpoint]);
+        expect(app.serverSizing!.isolates, 1);
+      }, skip: (auto ?? 1) > 1 ? null : 'one isolate here anyway');
+
+      test('a stateful endpoint that names a store of each isolate: the '
+          'advice to a number of isolates', () async {
+        final app = await served(
+          const {'APP_ISOLATES': '4'},
+          routes: (router) =>
+              router.mcp('/mcp', server: testServer(), sessionStore: 'memory'),
+        );
+        final advice = app.isolateLocalState(4).single;
+        expect(advice.setting, memoryEndpoint);
+        expect(advice.advice, contains('404'));
+      });
+
+      test('several processes: the process store of the stateful endpoints '
+          'is told, not that of stateless ones', () async {
+        final stateful = await served(
+          const {},
+          routes: (router) => router.mcp('/mcp', server: testServer()),
+        );
+        expect(stateful.isolateLocalState(4), isEmpty);
+        expect(
+          [for (final kept in stateful.processLocalState(2)) kept.setting],
+          ['MCP_SESSION_STORE=process'],
+        );
+        final stateless = await served(
+          const {},
+          routes: (router) =>
+              router.mcp('/mcp', server: testServer(), stateless: true),
+        );
+        expect(stateless.processLocalState(2), isEmpty);
+        final shared = await served(
+          const {},
+          routes: (router) => router.mcp(
+            '/mcp',
+            server: testServer(),
+            sessionStore: 'database',
+          ),
+        );
+        expect(shared.processLocalState(2), isEmpty);
+      });
     });
   });
 
@@ -281,6 +400,38 @@ void main() {
       expect(events.events.map((e) => e.$1), [1, 2]);
       expect(await two.run(() => store().delete(session.id!)), isTrue);
       expect(await one.run(() => store().find(session.id!)), isNull);
+    });
+
+    test('a session ended in another isolate is gone at once, past the '
+        'near cache of the process store', () async {
+      final coordinator = createStandardCoordinator();
+      addTearDown(coordinator.close);
+      final server = testServer();
+      // Two isolates: each a process store with its near copy
+      // (CACHE_PROCESS_L1_TTL), on one coordinator.
+      McpSessionStore isolate() => McpSessionStore(
+        server,
+        cache: CacheRepository(
+          ProcessStore(
+            LocalCoordinatorChannel(coordinator),
+            l1Ttl: const Duration(minutes: 5),
+          ),
+        ),
+        ttl: const Duration(minutes: 5),
+      );
+      final one = isolate();
+      final two = isolate();
+      final session = McpSession.fresh(
+        server,
+        id: McpSessionStore.newId(),
+        principal: 'Member:1',
+      );
+      // The save leaves its near copy in this isolate.
+      await one.save(session);
+      expect((await two.find(session.id!))?.principal, 'Member:1');
+      expect(await two.delete(session.id!), isTrue);
+      expect(await one.find(session.id!), isNull);
+      expect((one.cache.store as ProcessStore).l1Ttl, isNull);
     });
 
     test('session ids are 256-bit and never stored as keys', () async {

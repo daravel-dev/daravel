@@ -89,10 +89,13 @@ void main() {
       expect(manager.ports, [port, port + 1]);
       expect(await ask(port), {'index': 0, 'port': port, 'count': '2'});
       expect(await ask(port + 1), {'index': 1, 'port': port + 1, 'count': '2'});
-      expect(manager.upstreamBlock(), contains('server 127.0.0.1:$port;'));
       expect(
         manager.upstreamBlock(),
-        contains('server 127.0.0.1:${port + 1};'),
+        contains('server 127.0.0.1:$port max_fails=0;'),
+      );
+      expect(
+        manager.upstreamBlock(),
+        contains('server 127.0.0.1:${port + 1} max_fails=0;'),
       );
       await manager.stop();
       expect(manager.exitCode, 0);

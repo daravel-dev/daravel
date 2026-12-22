@@ -3,12 +3,14 @@ import 'dart:math';
 
 import '../foundation/clock.dart';
 
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../database/database_manager.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/config.dart';
+import '../foundation/cancellation.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/shared_result.dart';
@@ -79,6 +81,17 @@ abstract interface class TouchableCacheStore implements CacheStore {
 abstract interface class LockFlushingCacheStore implements CacheStore {
   /// Releases every lock of the store.
   Future<void> flushLocks();
+}
+
+/// A store whose locks their owner can extend (#565): [refreshLock] checks
+/// the owner and sets the new end in one step, so a lock that expired, or
+/// that another owner took meanwhile, is never extended. Laravel's locks
+/// have no such call. Every store of the framework has it ([Lock.refresh]
+/// uses it); a store of another package may not.
+abstract interface class LockRefreshingCacheStore implements CacheStore {
+  /// Makes the lock [name] last [ttl] from now when [owner] holds it and
+  /// it has not expired; returns whether it did. A free lock stays free.
+  Future<bool> refreshLock(String name, String owner, Duration ttl);
 }
 
 /// A store holding expired entries until they are read (files, rows):
@@ -171,24 +184,62 @@ final class Lock {
   /// A try the coordinator did not answer in time counts as not acquired
   /// (the store has released whatever it may have taken), so a stalled
   /// coordinator ends in [LockTimeoutException] like a held lock.
+  ///
+  /// Under a [CancellationToken] that is cancelled, the wait ends within
+  /// about 10 ms with [OperationCancelledException], and the lock
+  /// is not taken: one acquired as the token was cancelled is given back.
+  /// A [callback] already running is left to finish.
   Future<T> block<T>(
     Duration timeout,
     FutureOr<T> Function() callback, {
     Duration interval = const Duration(milliseconds: 100),
   }) async {
+    final token = CancellationToken.current;
     // A Stopwatch: the wait is wall time, and neither a frozen `Clock` nor
     // a system clock change may stretch or cut it.
     final waited = Stopwatch()..start();
-    while (!await _tryAcquire()) {
+    while (true) {
+      token?.throwIfCancelled();
+      if (await _tryAcquire()) {
+        if (token != null && token.isCancelled) {
+          try {
+            await release();
+          } on Object {
+            // The cancel is what the caller must see; the lock expires
+            // with its TTL.
+          }
+          token.throwIfCancelled();
+        }
+        break;
+      }
       if (waited.elapsed >= timeout) {
         throw LockTimeoutException(name, timeout);
       }
-      await Future<void>.delayed(interval);
+      await _pause(interval, token);
     }
     try {
       return await callback();
     } finally {
       await release();
+    }
+  }
+
+  /// How often a wait under a token looks at it.
+  static const Duration _cancelPoll = Duration(milliseconds: 10);
+
+  /// Sleeps [interval], or under [token] until it is cancelled, whichever
+  /// comes first.
+  static Future<void> _pause(
+    Duration interval,
+    CancellationToken? token,
+  ) async {
+    if (token == null) {
+      return Future<void>.delayed(interval);
+    }
+    final slept = Stopwatch()..start();
+    while (!token.isCancelled && slept.elapsed < interval) {
+      final left = interval - slept.elapsed;
+      await Future<void>.delayed(left < _cancelPoll ? left : _cancelPoll);
     }
   }
 
@@ -205,6 +256,36 @@ final class Lock {
 
   /// Releases only when this instance owns the lock.
   Future<bool> release() => _store.releaseLock(name, owner);
+
+  /// Makes the lock last [ttl] (the lock's own [ttl] unless given) from
+  /// now, when [owner] still holds it; returns whether it did. The owner
+  /// check and the new end are one step in the store, so a lock that
+  /// expired or that another owner took is never extended: false says the
+  /// work it guards is no longer protected.
+  ///
+  /// A time of zero or less is an [ArgumentError], and the lock stays as
+  /// it was: a refresh never frees a lock (that is [release]), whereas
+  /// [acquire] with such a [ttl] takes a lock that is free at once. A
+  /// store that does not implement [LockRefreshingCacheStore] (one of
+  /// another package) throws an [UnsupportedError].
+  Future<bool> refresh([Duration? ttl]) async {
+    final time = ttl ?? this.ttl;
+    if (time <= Duration.zero) {
+      throw ArgumentError.value(
+        time,
+        'ttl',
+        'A lock is refreshed for a time longer than zero.',
+      );
+    }
+    final store = _store;
+    if (store is! LockRefreshingCacheStore) {
+      throw UnsupportedError(
+        'The ${store.runtimeType} cache store cannot refresh a lock: it does '
+        'not implement LockRefreshingCacheStore.',
+      );
+    }
+    return store.refreshLock(name, owner, time);
+  }
 
   /// Releases the lock whoever holds it.
   Future<void> forceRelease() => _store.forceReleaseLock(name);
@@ -228,7 +309,7 @@ final class Lock {
 final class CacheConfig implements ConfigSection {
   /// Cache settings; usually from `.env` ([CacheConfig.fromEnv]).
   const CacheConfig({
-    this.defaultStore = 'memory',
+    this.defaultStore = 'process',
     this.prefix = 'daravel_cache_',
     this.path = 'storage/framework/cache',
     this.table = 'cache',
@@ -244,7 +325,7 @@ final class CacheConfig implements ConfigSection {
   factory CacheConfig.fromEnv(Env env) {
     final appName = env.string('APP_NAME', 'daravel');
     return CacheConfig(
-      defaultStore: switch (env.string('CACHE_STORE', 'memory')) {
+      defaultStore: switch (env.string('CACHE_STORE', 'process')) {
         CacheManager.arrayStore => 'memory',
         final store => store,
       },
@@ -266,9 +347,19 @@ final class CacheConfig implements ConfigSection {
     );
   }
 
-  /// `memory` | `process` | `file` | `database`. `CACHE_STORE=array`
-  /// (Laravel's in-memory store, common in `phpunit.xml`) reads as
-  /// `memory`.
+  /// `process` (the default) | `memory` | `file` | `database`.
+  /// `CACHE_STORE=array` (Laravel's in-memory store, common in
+  /// `phpunit.xml`) reads as `memory`.
+  ///
+  /// `process` is on the coordinator every application has: the
+  /// supervisor's in a server of several isolates, shared by them, and the
+  /// application's own otherwise (a server of one isolate, a console
+  /// command, a test, a `queue:work` process), where it lives as long as
+  /// that process. A JSON-shaped value crosses to it as JSON, so every
+  /// read gets a fresh object; any other value (a typed collection, a
+  /// `DateTime`) crosses as the object, copied between isolates, its type
+  /// kept ([ProcessStore.isJsonShaped]). `CACHE_STORE=memory` keeps values
+  /// in each isolate, as the default did before 1.30.
   final String defaultStore;
 
   /// The prefix of every key (`CACHE_PREFIX`).
@@ -350,16 +441,68 @@ final class CacheRepository {
   /// A repository over [store], prefixing every key with [prefix] (as the
   /// store shapes it, when it is [CachePrefixShaping]).
   CacheRepository(
+    CacheStore store, {
+    String prefix = '',
+    CacheStore? lockStore,
+    String? lockPrefix,
+    void Function(String key, Object error, StackTrace stack)? onRefreshError,
+    Duration refreshBackoff = const Duration(seconds: 5),
+    CacheStats? stats,
+    String? name,
+  }) : this.wired(
+         store,
+         prefix: prefix,
+         lockStore: lockStore,
+         lockPrefix: lockPrefix,
+         onRefreshError: onRefreshError,
+         refreshBackoff: refreshBackoff,
+         stats: stats,
+         name: name,
+       );
+
+  /// [CacheRepository], with what the framework wires in: the [events] its
+  /// reads dispatch to, and the tags of a repository made by [tags]. Not
+  /// public API.
+  @internal
+  CacheRepository.wired(
     this.store, {
     String prefix = '',
     this.lockStore,
     this._lockPrefix,
     this.onRefreshError,
     this.refreshBackoff = const Duration(seconds: 5),
+    CacheStats? stats,
+    this.name,
+    this.events,
+    this._tagNames = const [],
   }) : prefix = switch (store) {
          final CachePrefixShaping shaping => shaping.shapePrefix(prefix),
          _ => prefix,
-       };
+       },
+       stats = stats ?? CacheStats();
+
+  /// The reads, writes and forgets of this repository, which
+  /// `cache_operations_total` on /metrics shows by store (#689). A tagged
+  /// repository ([tags]) counts in its store's.
+  final CacheStats stats;
+
+  /// The store's name in the cache configuration, as [CacheHit] and
+  /// [CacheMissed] report it; null for a repository made by hand.
+  final String? name;
+
+  /// Where reads dispatch [CacheHit] and [CacheMissed] (Laravel's events
+  /// of the same names), only while one is listened to: otherwise a read
+  /// pays one comparison of [CacheEventSink.revision]. The framework's own
+  /// wiring ([CacheManager] sets it), not public API.
+  @internal
+  final CacheEventSink? events;
+
+  /// The tags of a repository made by [tags], as the events report them.
+  final List<String> _tagNames;
+
+  int _eventsRevision = -1;
+  bool _hitListened = false;
+  bool _missListened = false;
 
   /// Receives the error of a background [flexible] refresh, with the key
   /// (the application logs it as a warning). The caller already has the
@@ -405,6 +548,43 @@ final class CacheRepository {
   /// The store's scope.
   StateScope get scope => store.scope;
 
+  /// This cache without the near copy a store keeps in each isolate (the
+  /// `process` store with `CACHE_PROCESS_L1_TTL`): every read asks the
+  /// store that holds the value, so a write or a forget of another isolate
+  /// is seen at once. Sessions of the `cache` driver read through it. On
+  /// a tagged repository ([tags]) the tags' ids are read past it too, so a
+  /// flush of the tags elsewhere is seen at once; the order of `tags` and
+  /// `withoutNearCache` does not matter. The repository itself when its
+  /// store keeps no near copy.
+  CacheRepository withoutNearCache() {
+    final CacheStore direct;
+    switch (store) {
+      case final ProcessStore store when store.l1Ttl != null:
+        direct = store.withoutNearCache();
+      case TagSetCacheStore(
+            store: final ProcessStore inner,
+            :final names,
+            prefix: final tagPrefix,
+          )
+          when inner.l1Ttl != null:
+        direct = TagSetCacheStore(
+          inner.withoutNearCache(),
+          names,
+          prefix: tagPrefix,
+        );
+      default:
+        return this;
+    }
+    return CacheRepository(
+      direct,
+      prefix: prefix,
+      lockStore: lockStore,
+      lockPrefix: _lockPrefix,
+      onRefreshError: onRefreshError,
+      refreshBackoff: refreshBackoff,
+    );
+  }
+
   String _key(String key) => '$prefix$key';
 
   /// This cache with its entries tagged [names] (Laravel's `Cache::tags`):
@@ -416,23 +596,95 @@ final class CacheRepository {
     if (store is! TaggableCacheStore) {
       throw UnsupportedError('This cache store does not support tagging.');
     }
-    return CacheRepository(
+    return CacheRepository.wired(
       store.tags(names, prefix: prefix),
       lockStore: lockStore ?? store,
       lockPrefix: _lockPrefix ?? prefix,
       onRefreshError: onRefreshError,
       refreshBackoff: refreshBackoff,
+      stats: stats,
+      name: name,
+      events: events,
+      tagNames: names,
     );
   }
 
   /// The value of [key], or [fallback] when missing.
-  Future<T?> get<T>(String key, [T? fallback]) async {
+  @pragma('vm:prefer-inline')
+  Future<T?> get<T>(String key, [T? fallback]) =>
+      _listened ? _getHeard(key, fallback) : _get(key, fallback);
+
+  /// A read nobody listens to: a body of its own, which keeps nothing
+  /// across its `await` for an event, so that a hit allocates and costs
+  /// what it did before it was counted (#689; inlined [get] included).
+  Future<T?> _get<T>(String key, T? fallback) async {
     final value = await store.get(_key(key));
+    _counted(value);
     return value is T ? value : fallback;
   }
 
+  Future<T?> _getHeard<T>(String key, T? fallback) async {
+    final value = await store.get(_key(key));
+    if (_counted(value)) {
+      await _dispatchRead(key, value);
+    }
+    return value is T ? value : fallback;
+  }
+
+  /// Whether [events] listens to [CacheHit] or [CacheMissed]: asked of it
+  /// again only once its [CacheEventSink.revision] changed.
+  @pragma('vm:prefer-inline')
+  bool get _listened {
+    final events = this.events;
+    if (events != null && events.revision != _eventsRevision) {
+      _eventsRevision = events.revision;
+      _hitListened = events.hitsListened;
+      _missListened = events.missesListened;
+    }
+    return _hitListened || _missListened;
+  }
+
+  /// [value], read from the store, counted as a hit or a miss; whether
+  /// [events] wants to hear of it ([_dispatchRead]).
+  bool _counted(Object? value) {
+    _listened;
+    if (value == null) {
+      stats._misses++;
+      return _missListened;
+    }
+    stats._hits++;
+    return _hitListened;
+  }
+
+  Future<void> _dispatchRead(String key, Object? value) => events!.dispatch(
+    value == null
+        ? CacheMissed(name, key, tags: _tagNames)
+        : CacheHit(name, key, value, tags: _tagNames),
+  );
+
+  /// A read of the repository's own (a re-check under a lock), not counted.
+  Future<T?> _recheck<T>(String key) async {
+    final value = await store.get(_key(key));
+    return value is T ? value : null;
+  }
+
   /// Whether [key] holds a value.
-  Future<bool> has(String key) async => await store.get(_key(key)) != null;
+  @pragma('vm:prefer-inline')
+  Future<bool> has(String key) => _listened ? _hasHeard(key) : _has(key);
+
+  Future<bool> _has(String key) async {
+    final value = await store.get(_key(key));
+    _counted(value);
+    return value != null;
+  }
+
+  Future<bool> _hasHeard(String key) async {
+    final value = await store.get(_key(key));
+    if (_counted(value)) {
+      await _dispatchRead(key, value);
+    }
+    return value != null;
+  }
 
   /// Whether [key] holds nothing.
   Future<bool> missing(String key) async => !(await has(key));
@@ -440,22 +692,37 @@ final class CacheRepository {
   /// The values of [keys], null for the missing ones.
   Future<Map<String, Object?>> many(List<String> keys) async {
     final raw = await store.many(keys.map(_key).toList());
-    return <String, Object?>{for (final k in keys) k: raw[_key(k)]};
+    final values = <String, Object?>{for (final k in keys) k: raw[_key(k)]};
+    for (final MapEntry(:key, :value) in values.entries) {
+      if (_counted(value)) {
+        await _dispatchRead(key, value);
+      }
+    }
+    return values;
   }
 
   /// Stores [value] under [key], for [ttl] or forever.
-  Future<void> put(String key, Object? value, {Duration? ttl}) =>
-      store.put(_key(key), value, ttl: ttl);
+  Future<void> put(String key, Object? value, {Duration? ttl}) async {
+    await store.put(_key(key), value, ttl: ttl);
+    stats._writes++;
+  }
 
   /// Stores every entry of [values].
-  Future<void> putMany(Map<String, Object?> values, {Duration? ttl}) =>
-      store.putMany(<String, Object?>{
-        for (final e in values.entries) _key(e.key): e.value,
-      }, ttl: ttl);
+  Future<void> putMany(Map<String, Object?> values, {Duration? ttl}) async {
+    await store.putMany(<String, Object?>{
+      for (final e in values.entries) _key(e.key): e.value,
+    }, ttl: ttl);
+    stats._writes += values.length;
+  }
 
   /// Stores [value] only when [key] is missing; returns whether it did.
-  Future<bool> add(String key, Object? value, {Duration? ttl}) =>
-      store.add(_key(key), value, ttl: ttl);
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async {
+    final added = await store.add(_key(key), value, ttl: ttl);
+    if (added) {
+      stats._writes++;
+    }
+    return added;
+  }
 
   /// Adds [by] to the integer under [key].
   Future<int> increment(String key, [int by = 1]) =>
@@ -466,11 +733,19 @@ final class CacheRepository {
       store.decrement(_key(key), by);
 
   /// Stores [value] under [key] with no expiry.
-  Future<void> forever(String key, Object? value) =>
-      store.forever(_key(key), value);
+  Future<void> forever(String key, Object? value) async {
+    await store.forever(_key(key), value);
+    stats._writes++;
+  }
 
   /// Removes [key]; returns whether it existed.
-  Future<bool> forget(String key) => store.forget(_key(key));
+  Future<bool> forget(String key) async {
+    final forgotten = await store.forget(_key(key));
+    if (forgotten) {
+      stats._forgets++;
+    }
+    return forgotten;
+  }
 
   /// Laravel's `Cache::touch()`: a new [ttl] for [key], keeping its value.
   /// `false` when it is missing, and a [ttl] of zero or less forgets it.
@@ -585,7 +860,7 @@ final class CacheRepository {
     while (true) {
       if (await guard.acquire()) {
         try {
-          final again = await get<T>(key);
+          final again = await _recheck<T>(key);
           if (again != null) {
             return again;
           }
@@ -606,7 +881,7 @@ final class CacheRepository {
         ),
       );
       interval = min(interval * 2, 100);
-      final value = await get<T>(key);
+      final value = await _recheck<T>(key);
       if (value != null) {
         return value;
       }
@@ -636,6 +911,10 @@ final class CacheRepository {
   ) async {
     final (fresh, stale) = window;
     final raw = await store.get(_key(key));
+    if (_counted(raw)) {
+      // The value, not the map that keeps it with the time it was made.
+      await _dispatchRead(key, raw is Map<String, Object?> ? raw['v'] : raw);
+    }
     final now = Clock.now().toUtc().millisecondsSinceEpoch;
     if (raw is Map<String, Object?> && raw['v'] is T && raw['c'] is int) {
       final age = Duration(milliseconds: now - (raw['c'] as int));
@@ -652,6 +931,7 @@ final class CacheRepository {
       'v': value,
       'c': now,
     }, ttl: stale);
+    stats._writes++;
     return value;
   }
 
@@ -692,6 +972,7 @@ final class CacheRepository {
         'v': value,
         'c': Clock.now().toUtc().millisecondsSinceEpoch,
       }, ttl: stale);
+      stats._writes++;
     } catch (error, stack) {
       failed = true;
       _reportRefreshError(key, error, stack);
@@ -733,6 +1014,89 @@ final class CacheRepository {
     ttl: ttl,
     owner: owner,
   );
+}
+
+/// A cache event (Laravel's `Illuminate\Cache\Events\CacheEvent`): the
+/// store's name ([CacheRepository.name]), the key as the application gave
+/// it (without the prefix) and the tags of a tagged read.
+sealed class CacheEvent {
+  const CacheEvent(this.storeName, this.key, {this.tags = const []});
+
+  /// The store's name in the cache configuration, null for a repository
+  /// made by hand.
+  final String? storeName;
+
+  /// The key read.
+  final String key;
+
+  /// The tags of the repository that read it.
+  final List<String> tags;
+}
+
+/// A read found [value] under [key] (Laravel's `CacheHit`).
+final class CacheHit extends CacheEvent {
+  /// [key] of [storeName] held [value].
+  const CacheHit(super.storeName, super.key, this.value, {super.tags});
+
+  /// The value read.
+  final Object value;
+}
+
+/// A read found nothing under [key] (Laravel's `CacheMissed`).
+final class CacheMissed extends CacheEvent {
+  /// [key] of [storeName] held nothing.
+  const CacheMissed(super.storeName, super.key, {super.tags});
+}
+
+/// Where a repository's reads dispatch [CacheHit] and [CacheMissed]
+/// ([CacheRepository.events]): the application's event dispatcher, seen
+/// through `EventDispatcherCacheSink`. The framework's own wiring, not
+/// public API: listen to the events on the dispatcher instead.
+@internal
+abstract interface class CacheEventSink {
+  /// Changes whenever [hitsListened] or [missesListened] may have: a read
+  /// asks them again only then, and otherwise pays this comparison.
+  int get revision;
+
+  /// Whether a [CacheHit] would be heard.
+  bool get hitsListened;
+
+  /// Whether a [CacheMissed] would be heard.
+  bool get missesListened;
+
+  /// Dispatches [event] to its listeners.
+  Future<void> dispatch(CacheEvent event);
+}
+
+/// The operations of a cache repository, counted in plain fields so that
+/// a hit costs an increment and nothing else (#689): reads that found a
+/// value ([hits]) or none ([misses]), keys written ([writes]: `put`, each
+/// key of `putMany`, `forever`, an `add` that wrote, the write of a
+/// `remember` or `flexible` that missed) and keys forgotten ([forgets]).
+/// Laravel counts the same through its `CacheHit`, `CacheMissed`,
+/// `KeyWritten` and `KeyForgotten` events.
+final class CacheStats {
+  /// Counts of zero.
+  CacheStats();
+
+  // Counted by the repositories of this library only: read-only to
+  // everyone else.
+  int _hits = 0;
+  int _misses = 0;
+  int _writes = 0;
+  int _forgets = 0;
+
+  /// Reads that found a value.
+  int get hits => _hits;
+
+  /// Reads that found none.
+  int get misses => _misses;
+
+  /// Keys written.
+  int get writes => _writes;
+
+  /// Keys forgotten (`forget` of a key that was there).
+  int get forgets => _forgets;
 }
 
 /// Holds named stores (Laravel `CacheManager`).
@@ -790,6 +1154,12 @@ final class CacheManager {
   /// store resolved after it is set (see [CacheRepository.onRefreshError]).
   void Function(String key, Object error, StackTrace stack)? onRefreshError;
 
+  /// Where the stores resolved from now on dispatch [CacheHit] and
+  /// [CacheMissed] (the application sets its event dispatcher's). The
+  /// framework's own wiring, not public API.
+  @internal
+  CacheEventSink? events;
+
   /// Registers a store factory under [name]. [lockStore] overrides where
   /// its locks live (file stores delegate to the process store).
   void extend(
@@ -823,13 +1193,21 @@ final class CacheManager {
         '${_factories.keys.join(', ')}).',
       );
     }
-    return _stores[resolved] = CacheRepository(
+    return _stores[resolved] = CacheRepository.wired(
       entry.factory(),
       prefix: prefix,
       lockStore: entry.lockStore,
       onRefreshError: onRefreshError,
+      name: resolved,
+      events: events,
     );
   }
+
+  /// The operation counts of every store resolved so far, by name
+  /// (`cache_operations_total` on /metrics).
+  Map<String, CacheStats> get statistics => <String, CacheStats>{
+    for (final entry in _stores.entries) entry.key: entry.value.stats,
+  };
 
   /// Flushes every instantiated store.
   Future<void> flushAll() async {

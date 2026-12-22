@@ -1,4 +1,5 @@
-<!-- source: scout.md sha256:f418377b13d4 -->
+<!-- source: scout.md -->
+<!-- sha256:f1d3da6de2e9 -->
 # Pencarian (daravel_scout)
 
 `daravel_scout` adalah engine `database` dari Laravel Scout: pencarian berjalan di
@@ -11,6 +12,7 @@ dart pub add daravel_scout
 ```
 
 ## Mencari
+<!-- sha256:5f3da3f3f6ad -->
 
 Tambahkan `Searchable` ke model dan sebutkan kolom yang dicari. Model baru belum
 punya attribute, jadi `toSearchableArray` harus mencantumkannya, seperti di Scout.
@@ -49,6 +51,7 @@ dan `mode`. SQLite tidak punya full text search, jadi kolom full text melempar e
 di sana.
 
 ## Mencari berdasarkan makna
+<!-- sha256:74cf621d880d -->
 
 Tentukan kolom vector dan apa yang di-embed, lalu berikan Scout fungsi yang mengubah
 teks menjadi vector. Scout memakai `laravel/ai` untuk itu; di sini Anda yang
@@ -88,6 +91,7 @@ ter-select. Biayanya yang terukur ada di
 [README paket](https://github.com/daravel-dev/daravel/blob/main/packages/daravel_scout/README.id.md#rerank).
 
 ## Padanan Laravel
+<!-- sha256:a157570b02e8 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

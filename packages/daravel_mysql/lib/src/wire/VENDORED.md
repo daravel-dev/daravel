@@ -1,0 +1,191 @@
+# Vendored: mysql_dart 4.0.1
+
+This directory is the MySQL and MariaDB wire-protocol client of
+[mysql_dart](https://pub.dev/packages/mysql_dart) 4.0.1, vendored into
+`daravel_mysql` (#758) so fixes can ship with Daravel.
+
+- **Origin:** the mysql_dart 4.0.1 archive on pub.dev. Its `lib/` and
+  `test/` are identical to tag `v4.0.1` of
+  <https://github.com/insinfo/mysql.dart> (commit `865d9cf`), which was
+  also the upstream `main` when this copy was made (2026-12-14).
+- **License:** MIT, Copyright (c) 2022-2025 Isaque Neves, and for the
+  original work (<https://github.com/zim32/mysql.dart>) BSD, Copyright 2022
+  Georgiy Uvarov. The full text is in `../../../THIRD_PARTY_NOTICES.md`
+  (`packages/daravel_mysql/THIRD_PARTY_NOTICES.md`).
+- **Not public API,** except the four exception classes of `exception.dart`
+  (`MySQLException`, `MySQLServerException`, `MySQLClientException`,
+  `MySQLProtocolException`), which `package:daravel_mysql` exports: they
+  reach applications as the `previous` of a `QueryException`.
+
+## Layout
+
+Upstream's `lib/` is this directory, path for path
+(`lib/src/mysql_client/pool.dart` is `src/mysql_client/pool.dart` here),
+and upstream's `test/` is `packages/daravel_mysql/test/wire/`, so an
+upstream change applies with its own paths:
+
+```bash
+# in a clone of insinfo/mysql.dart, from the Daravel worktree root
+git -C <clone> diff v4.0.1 <new-ref> -- lib \
+  | git apply -p2 --directory=packages/daravel_mysql/lib/src/wire
+git -C <clone> diff v4.0.1 <new-ref> -- test \
+  | git apply -p2 --directory=packages/daravel_mysql/test/wire
+```
+
+A hunk whose context reaches the imports (rewritten, see below) or a line
+changed below does not apply: add `--reject`, and redo what the `.rej`
+files hold by hand.
+
+Not vendored: from the pub.dev archive, `example/`, `doc/`, `README.md`,
+`CHANGELOG.md`, `AGENTS.md`, `CLAUDE.md`, `SECURITY.md`,
+`analysis_options.yaml`, `pubspec.yaml` and `LICENSE` (its text is in
+`THIRD_PARTY_NOTICES.md`); the repository's other files (`tool/`,
+`scripts/`, `.github/`, `.gitignore`, `.pubignore`); and three files of
+`test/` that are not tests (`mysql_client.dart`, `mysql_client_socket.dart`,
+`mysql_client_tcp.dart`: an interactive script that asks on stdin before
+it drops and recreates a database; upstream's `dart test` does not run
+them either, since their names do not end in `_test.dart`).
+
+## Local changes
+
+Every change made to the upstream files, file by file, and the files
+Daravel added. Nothing else differs from 4.0.1.
+
+The library changes below are of three kinds: those that keep what the
+code does (headers, imports, analyzer fixes), under "Library:
+performance" those that change how the code works but not what it
+returns, and, under "Changes in behaviour", fixes made in Daravel.
+
+### Every vendored `.dart` file
+
+- A header of seven comment lines: the origin (mysql_dart 4.0.1 and the
+  upstream path), the copyright lines, where the licenses and this list
+  are, and `// @dart=3.6`.
+- `// @dart=3.6` keeps the language version upstream's pubspec declares
+  (`sdk: ^3.6.0`), as the code had as a dependency: the same language
+  semantics, and `dart format` keeps upstream's formatting (the formatter
+  uses the short style below language 3.7), so upstream diffs keep
+  applying. Daravel's packages are at language 3.14.
+- `package:mysql_dart/...` imports and exports are relative ones in
+  `lib/` (`import '../../exception.dart';`) and
+  `package:daravel_mysql/src/wire/...` in `test/wire/`.
+
+The fixtures under `test/wire/fixtures/` are JSON and have no header; they
+are unchanged.
+
+### Library (`lib/src/wire/`)
+
+None of these changes what the code does: each cast below is the one the
+compiler inserted implicitly before, and the type arguments are the ones
+inference chose or a `void` the value is never read through.
+
+| File | Change | Why |
+| :-- | :-- | :-- |
+| `src/mysql_client/connection.dart` | `// ignore_for_file: close_sinks` in the header | The lint's three findings are false positives: the `RawSocketAdapter` becomes the connection's socket, which `close()` and `_forceClose()` destroy, and the two result-set `StreamController`s are closed through their `_sink`, which the reading loop keeps as `sink` and closes. |
+| `src/mysql_client/connection.dart` | `ResultSetRow.typedColAt`: `unrepresentableDate(value as Object)` | `strict-casts`: `value` is `dynamic` and known to be non-null there. |
+| `src/mysql_client/pool.dart` | `MySQLConnectionPool({required String password, ...})` (was untyped) | `strict-inference`; the field it initialises, `_password`, is a `String`, so a non-`String` failed at run time before and fails to compile now. |
+| `src/mysql_client/pool.dart` | `Future<void>.delayed(...)` in the retry loop | `strict-inference`; the result is only awaited. |
+| `src/mysql_protocol/mysql_comm_packet.dart` | `_encodedDateTimeLength(param as DateTime)`, `_encodedTimeLength(param as DateTime)` | `strict-casts`: `param` is `dynamic`; the code that writes the same value casts it to `DateTime` too. |
+| `src/mysql_protocol/packet/packet_initial_handshake.dart` | `final int length = max(...)` (was `int`) | `prefer_final_locals` |
+| `src/utils/hex.dart` | `library;` (was `library hex;`) | `unnecessary_library_name` |
+| `src/mysql_protocol/packet/packet_empty_payload.dart` | one line wrapped by `dart format` | Upstream's file is not formatted. |
+
+### Library: performance (`lib/src/wire/`)
+
+These change how the code works, not what it returns.
+
+| File | Change | Why |
+| :-- | :-- | :-- |
+| `src/mysql_protocol/mysql_column_type.dart` | `_parseBinaryDateTime` and `_parseBinaryTime` write the text of a binary DATE, DATETIME, TIMESTAMP or TIME value as ASCII code units into a `Uint8List` with the new `_putPadded`, and make the string with `String.fromCharCodes`, instead of `padLeft`, interpolation and a `StringBuffer` (#750). Each field is padded as before, and one wider than its padding (a year above 9999, a TIME of 100 hours or more) is written whole as before: `test/wire/binary_temporal_text_test.dart` compares the text with upstream's code for edge values and 12,000 random ones. | Speed: every temporal value in the rows of a prepared statement (Daravel's queries with bindings) is read through these two functions, and upstream's code built a string for each field first. |
+
+### Changes in behaviour (`lib/src/wire/`)
+
+Unlike those above, these change what the client does.
+
+| File | Change | Why |
+| :-- | :-- | :-- |
+| `src/mysql_client/connection.dart` | `prepare()` and the auto-prepared statements of `execute()` go through the new `_prepareMakingRoom`: when the server refuses the prepare with error 1461 (`ER_MAX_PREPARED_STMT_COUNT_REACHED`, the same code on MySQL and MariaDB) while the connection keeps auto-prepared statements, the least recently used half of them (rounded up) is closed, counted in `evictions`, and the statement is prepared once more; a second refusal is thrown. Upstream threw the first refusal. | #781: `max_prepared_stmt_count` is shared by every connection of the server, and a connection that keeps statements can give some back instead of failing the query. |
+| `src/mysql_protocol/column_utils.dart`, `src/mysql_protocol/packet/packet_binary_result_set_row.dart` | `columnShouldBeBinary` is true for STRING, VAR_STRING and VARCHAR columns in the binary character set (63), as for the BLOB types, and `columnShouldBeTextual` for those types in any other character set; the binary-protocol row decoder asks it for STRING, VAR_STRING and VARCHAR instead of always decoding them as UTF-8. `BINARY(n)` and `VARBINARY(n)` (and `CAST(... AS BINARY)`, `UNHEX()`, `UUID_TO_BIN()`, `INET6_ATON()`, `CHAR()`) arrive as `Uint8List` in both protocols. Upstream decoded them as UTF-8 with malformed bytes replaced by U+FFFD. | #522: every byte that is not valid UTF-8 was lost on read (a binary UUID lost six of its sixteen), and a value that is valid UTF-8 arrived as text instead of its bytes. |
+| `src/mysql_client/connection.dart` | `AutoPreparedStatementCacheStats.prepares` (optional constructor parameter, 0 by default): every COM_STMT_PREPARE the connection sent, counted in `_prepare`. | #781: `daravel_mysql` counts prepares per connection name in its metrics. |
+| `src/mysql_client/caching_sha2_auth.dart` | `_validateRsaPublicKeyParameters` also refuses a modulus under 1024 bits (`_minRsaModulusBits`); upstream took any odd modulus up to 16384 bits. A key that short fails with `FormatException('Invalid RSA modulus')` before the password is encrypted with it. | #853: the same floor as the core's check of a pinned key (`DB_MYSQL_SERVER_PUBLIC_KEY`), so a key the server hands over is held to the rules of one that is configured; under 1024 bits an RSA key is too weak. |
+| `src/mysql_client/connection.dart` | `close()` before `connect()` has returned (state `fresh`, or the new `_connectRunning`, which covers the charset statement too) closes the socket with `_forceClose()`, and a `connect()` under way fails with `MySQLClientException('Connection closed')`. Upstream threw `Can not close connection` and left the connect running. | #884: nothing else could end a connect whose server stopped answering, in a TLS handshake or a statement, before its timeout. |
+| `src/mysql_client/connection.dart` | `executeIf(query, send)`: runs a statement without parameters as text only when `send()` answers true, asked in `_execute` after its last `await` and right before the command is written (a private `_NotSent` is thrown and caught for false); `_execute` takes the optional `send`. | #207: the `KILL CONNECTION` of an orphaned session asks whether the supervisor still runs as it is sent, with nothing awaited in between. |
+| `src/mysql_client/pool.dart` | `close()` also closes the connections being opened (the new `_connecting`, from `connect()` until the connection is added to the pool, `SET time_zone` and `onConnectionOpen` included), closing the socket of one that `close()` refuses because a statement is running. A connection whose TCP connect began before a `close()` is closed when it comes (the new `_closes` count). What waits for them fails with `Connection closed`. The pool still opens connections after a `close()`, as upstream's does. | #884: upstream's `close()` reached only the connections already in the pool, and a connect stalled in a TLS handshake or a statement ran on, then joined the closed pool. |
+| `src/mysql_client/connection.dart`, `src/mysql_client/pool.dart`, `src/mysql_protocol/packet/packet_handshake_response_41.dart`, `src/mysql_protocol/packet/packet_ssl_request.dart`, `src/mysql_protocol/mysql_packet.dart` | Connection attributes: `createConnection(connectAttributes:)` and `MySQLConnectionPool(connectAttributes:)` (a function asked once per new connection); `MySQLConnection.connectAttributes`; the new `mysqlCapFlagClientConnectAttrs` (`CLIENT_CONNECT_ATTRS`, 0x00100000). When attributes are given and the server announces the capability, the handshake response (and the TLS request before it) sets the flag, and the response ends with the attributes: their length, then each key and value as length-encoded strings. Upstream sent none. | #207: `daravel_mysql` tags each connection (`daravel_tag`) so that ending a killed worker's session checks, in `performance_schema.session_account_connect_attrs`, that the connection id still names that connection. |
+
+### Tests (`test/wire/`)
+
+- `binary_temporal_text_test.dart` is Daravel's, not upstream's: it
+  checks the binary DATE, DATETIME, TIMESTAMP and TIME text against a copy
+  of upstream's `_parseBinaryDateTime` and `_parseBinaryTime` (#750).
+- `coverage_types_test.dart`: "binary and varbinary keep every byte
+  value" expects bytes where upstream's "binary and varbinary are decoded
+  as UTF-8 text" expected text (#522).
+- `binary_string_columns_test.dart` is Daravel's, not upstream's: it
+  decodes BINARY, VARBINARY, BLOB, and ENUM and SET of the binary character
+  set, in both protocols as bytes and CHAR, VARCHAR, ENUM, SET and TEXT as
+  text (#522).
+- `test_config.dart`: the server comes from Daravel's integration
+  variables instead of upstream's `MYSQL_HOST`, `MYSQL_PORT`,
+  `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` and `MYSQL_CA_CERT`:
+  `DARAVEL_TEST_MYSQL_TLS` with the CA in `DARAVEL_TEST_MYSQL_TLS_CA` (both
+  set, as in CI) over TLS with the certificate verified, otherwise
+  `DARAVEL_TEST_MYSQL` without TLS (`MYSQL_SECURE=true` turns TLS on). New
+  `skipWithoutServer()`; `MYSQL_RESTART_COMMAND` is read as before.
+  Without TLS, `skipWithoutServer()` also registers a `setUpAll` that
+  opens one connection with `allowPublicKeyRetrieval: true`: MySQL 8's
+  `caching_sha2_password` accepts the tests' plain connections only once
+  the server has cached the user's hash (upstream's CI runs MySQL 8 and 9
+  over TLS, so its cache is always warm), and a fresh server or
+  `FLUSH PRIVILEGES` has none.
+- The eleven files that need a server (`concurrency`,
+  `coverage_matrix`, `coverage_recovery`, `coverage_types`,
+  `idle_disconnect`, `integrations`, `multi_statement`,
+  `mysql_connection`, `mysql_features`, `pool`, `regression_protocol`)
+  are `@Tags(['integration'])` and start `main()` with
+  `if (skipWithoutServer()) return;`. `tls_security_test.dart` is tagged
+  too; its last group needs the server and is skipped without TLS, as
+  upstream's is; the other groups start their own servers.
+- `mysql_features_test.dart`, "Auth: mysql_native_password": the current
+  user is expected to contain `mysqlTestUser` (was the literal `'dart'`,
+  upstream's CI user).
+- `fuzz_decoders_test.dart`, `protocol_faults_test.dart`: the fixtures are
+  read from `test/wire/fixtures`; the fuzz report names the first frame in
+  `package:daravel_mysql/src/wire/` (was `package:mysql_dart/`); the JSON
+  exchanges are read through `.cast<Map<String, dynamic>>()`
+  (`avoid_dynamic_calls`).
+- `protocol_faults_test.dart`: once a fault dropped the connection, the call
+  may also fail with the system's `SocketException` for a reset: closing a
+  connection can reset it when the server had not read all the client sent.
+  `connection_reset_test.dart` (Daravel's own) asks for a reset.
+- `strict-casts`, `strict-inference` and `strict-raw-types` (Daravel's
+  analyzer modes): `as String` / `as String?` on `colAt`/`colByName`
+  values (`dynamic`) in `concurrency`, `integrations`, `multi_statement`,
+  `mysql_features`, `pool` and `test_config`; `<Object?>[]` for two empty
+  expected lists in `coverage_matrix`; `<Future<dynamic>>[]` in
+  `mysql_features`; `Future<void>.delayed` in `pool`.
+- `prefer_final_locals`: `final` added by `dart fix` in
+  `column_type_test.dart` (7) and `mysql_packet_test.dart` (24).
+- `// ignore_for_file: cancel_subscriptions` in
+  `coverage_recovery_test.dart` and
+  `// ignore_for_file: cancel_subscriptions, close_sinks` in
+  `tls_security_test.dart`: the subscriptions and sockets the lints name
+  are the test's own: the sockets are destroyed by the test, and the
+  subscriptions end with their stream; making the lints pass would mean
+  restructuring the tests.
+- `dart format`: lines of `multi_statement_test.dart` and `pool_test.dart`
+  that upstream left unformatted, and, after the edits above, the lines
+  they lengthened in `protocol_faults_test.dart`,
+  `fuzz_decoders_test.dart`, `mysql_packet_test.dart` and
+  `mysql_features_test.dart`.
+
+## Analyzer and format
+
+The copy is analyzed like the rest of the workspace (`dart analyze
+--fatal-infos` with the root `analysis_options.yaml`): no directory is
+excluded, and the only suppressions added are the `ignore_for_file` lines
+above (upstream's own two `// ignore:` lines, in
+`src/mysql_client/raw_socket_adapter.dart` and `mysql_features_test.dart`,
+are kept).
+`// @dart=3.6` keeps `dart format` on upstream's short style, which the
+formatter uses for language versions below 3.7.

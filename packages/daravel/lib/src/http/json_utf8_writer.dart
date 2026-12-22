@@ -38,6 +38,8 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
+import '../database/column_rows.dart';
+
 /// The UTF-8 bytes of `jsonEncode(value, toEncodable: toEncodable)`, written
 /// in one pass without the intermediate string: the bytes of
 /// `utf8.encode(JsonEncoder(toEncodable).convert(value))` for every input,
@@ -208,6 +210,10 @@ final class _JsonUtf8Writer {
     List<Object?> list,
     Object? Function(Object? nonEncodable) toEncodable,
   ) {
+    if (list is ColumnRows) {
+      _writeRows(list, toEncodable);
+      return;
+    }
     _writeByte(0x5B); // [
     if (list.isNotEmpty) {
       _writeObject(list[0], toEncodable);
@@ -215,6 +221,30 @@ final class _JsonUtf8Writer {
         _writeByte(0x2C); // ,
         _writeObject(list[i], toEncodable);
       }
+    }
+    _writeByte(0x5D); // ]
+  }
+
+  // The driver owns these rows. No application code can mutate them
+  // while a value is written, so no per-row snapshot is needed.
+  void _writeRows(
+    ColumnRows page,
+    Object? Function(Object? nonEncodable) toEncodable,
+  ) {
+    _writeByte(0x5B); // [
+    final names = page.names;
+    final rows = page.rows;
+    for (var i = 0; i < rows.length; i++) {
+      if (i != 0) _writeByte(0x2C); // ,
+      _writeByte(0x7B); // {
+      final row = rows[i];
+      for (var j = 0; j < names.length; j++) {
+        if (j != 0) _writeByte(0x2C); // ,
+        _writeString(names[j]);
+        _writeByte(0x3A); // :
+        _writeObject(row[j], toEncodable);
+      }
+      _writeByte(0x7D); // }
     }
     _writeByte(0x5D); // ]
   }

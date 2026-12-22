@@ -1,4 +1,5 @@
-<!-- source: helpers.md sha256:565d1a64d037 -->
+<!-- source: helpers.md -->
+<!-- sha256:386f1b6599be -->
 # String, helper, dan koleksi
 
 Utilitas sehari-hari Laravel, dengan nama dan semantik yang sama sejauh
@@ -32,6 +33,7 @@ dataGet({
 <!-- /include -->
 
 ## `Str`
+<!-- sha256:39c4a9fb2230 -->
 
 | Kelompok | Method |
 | :-- | :-- |
@@ -58,6 +60,7 @@ Laravel. `isBlank`, `isFilled`, `orEmpty`, dan `nullIfBlank` bekerja pada
 `String?`.
 
 ## Waktu
+<!-- sha256:2efb05753ced -->
 
 ```dart
 await Cache.remember('leaderboard', 10.minutes, Leaderboard.compute);
@@ -81,6 +84,15 @@ post.createdAt.diffForHumans(locale: 'id'); // 5 menit yang lalu
   `isSameDay`, `isSameMonth`, `isSameYear`, dan
   `isBetween(start, end, inclusive:)`.
 - Semuanya membaca `Clock`, jadi `freezeTime()` dan `travel()` berlaku.
+- `isToday` sama dengan dari Carbon: sebuah tanggal adalah hari ini bila
+  harinya adalah hari ini di zonanya sendiri, jadi tanggal UTC dibandingkan
+  dengan hari ini di UTC, waktu `Clock.nowIn(zone)` dengan hari ini di zona
+  itu, dan tanggal lokal dengan hari ini di zona proses; `diffForHumans`
+  membaca waktu sekarang (atau `other:`) di zona tanggal itu dengan cara
+  yang sama. `today()` adalah tengah malam tanggal lokal proses. Jam yang dibekukan dihitung dari
+  instannya, apa pun zona tempat ia dibekukan: setelah
+  `Clock.travelTo(Clock.nowIn('Asia/Tokyo'))`, `today()` sama dengan
+  setelah `Clock.travelTo` instan yang sama dalam UTC.
 - `diffForHumans` sama dengan dari Carbon: satuan kalender utuh terbesar
   (`4 weeks ago`, lalu `1 month ago` dari tanggal yang sama di bulan
   sebelumnya), `from now` untuk masa depan, `before`/`after` dengan
@@ -88,6 +100,7 @@ post.createdAt.diffForHumans(locale: 'id'); // 5 menit yang lalu
   `dari sekarang`).
 
 ## `Number`
+<!-- sha256:99f25d69c842 -->
 
 `Number` dari Laravel, dengan output yang sama seperti format intl Laravel
 untuk locale `en` dan `id` (`Number.useLocale('id')` menetapkan default
@@ -110,6 +123,7 @@ menghasilkan `2`). Shortcut: `5242880.toFileSize()`, `1500.abbreviate()`,
 `150000.toCurrency(code: 'IDR')`, `22.ordinal()`.
 
 ## `DaravelUri`
+<!-- sha256:2f0338afcb7d -->
 
 `Uri` fluent Laravel, dengan nama lain karena `Uri` sudah dipakai `dart:core`. Setiap method
 mengembalikan objek baru, dan query dibaca serta ditulis seperti di PHP.
@@ -124,6 +138,7 @@ return url.redirect();
 ```
 
 ## Proses
+<!-- sha256:80f5c643aa91 -->
 
 `package:daravel/process.dart` menjalankan program lain. Library ini terpisah,
 karena `Process` di dalamnya akan bentrok dengan `Process` dari `dart:io` di file
@@ -146,6 +161,7 @@ final results = await Process.pool(commands, concurrency: 4);
 apa pun.
 
 ## Helper global
+<!-- sha256:2a5c09baa8cf -->
 
 | Helper | Catatan |
 | :-- | :-- |
@@ -167,6 +183,7 @@ adalah `Config.get<T>(key)` dan `__()` adalah `trans(key)`. Tidak ada
 `data_get`. `dd()` dan `dump()` tidak disediakan.
 
 ## Koleksi
+<!-- sha256:d574e4858eda -->
 
 Helper koleksi adalah extension pada `Iterable` apa pun (list, set, hasil
 query, koleksi model), jadi tidak ada yang perlu dikonversi: `pluck` (path
@@ -176,6 +193,7 @@ bertitik), `keyBy`, `groupBy`, `chunk`, `unique([by])`, `sumBy`, `avgBy`,
 menggantikannya.
 
 ## Padanan Laravel
+<!-- sha256:723a61840baa -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

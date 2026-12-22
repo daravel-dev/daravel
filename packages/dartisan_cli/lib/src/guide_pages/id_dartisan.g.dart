@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/dartisan.md`.
-const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:c696bce3cb56 -->
-# dartisan
+const String pageIdDartisan = r'''# dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
 mana pun:
@@ -26,6 +24,7 @@ sebuah command.
 | :-- | :-- |
 | `about` | Versi, environment, driver, dan path |
 | `doctor [--production]` | Mengecek konfigurasi, database, storage, dan port, di proyek atau di build bundle: jalankan di direktori bundle; di sana hanya pengecekan source tree (`package_config.json`) yang dilewati, lihat [Deployment](deployment.md#vps-dengan-systemd-dan-caddy) |
+| `doctor --live [--url] [--token] [--queues] [--json]` | Meminta server yang berjalan di mesin ini mendiagnosis dirinya sendiri (`DOCTOR_LIVE_TOKEN`): memori, readiness, pool database, queue, lag event loop dan error terakhir setiap isolate, lihat [Operasional](operations.md#bertanya-ke-server-yang-berjalan-doctor---live) |
 | `key:generate [--show] [--force]` | Menulis `APP_KEY` baru |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | File `.env` terenkripsi, lihat [Konfigurasi](configuration.md) |
 | `adopt <laravel-path> [--check]` | Berbagi database dan kunci dengan aplikasi Laravel, lihat [Migrasi dari Laravel](migrating-from-laravel.md) |
@@ -65,18 +64,23 @@ database dan Redis (`db:install`, `redis:install`).
 
 `dartisan upgrade` memindahkan proyek ke rilis terbaru di pub.dev: semua
 paket Daravel di `pubspec.yaml` (`daravel`, `dartisan_cli`, `daravel_test`,
-`daravel_lints`, dan paket driver) di-set ke `^<versi>`, lalu
+`daravel_lints`, dan paket driver) dipindahkan ke versi itu, lalu
 `dart pub upgrade` dijalankan, dan versi yang sama dari `dartisan` global
-diaktifkan. Paket dari git atau path, serta `dependency_overrides`, tidak
-diubah.
+diaktifkan. Caret atau rentang menjadi `^<versi>`; paket yang di-pin ke
+versi eksak (`daravel: 1.28.2`) tetap di-pin, ke `<versi>`, sehingga
+proyek yang tidak menyimpan `pubspec.lock` di git men-deploy versi yang
+sudah diuji. Paket dari git atau path, serta constraint yang dibagi lewat
+alias YAML atau ditulis sebagai block scalar, tidak diubah dan disebut
+namanya; paket tanpa constraint dan `dependency_overrides` tidak diubah.
 
 Sebuah rilis sampai di pub.dev paket demi paket. Sebelum menulis apa pun,
 `upgrade` menanyakan ke pub.dev setiap paket yang akan dipindahkannya (dan
 `dartisan_cli`, kecuali dengan `--no-global`) pada versi target; bila ada
 yang belum tersedia, paket itu disebut dan tidak ada yang diubah, jadi coba
-lagi sebentar kemudian (atau ambil inti saja dengan
-`dart pub upgrade daravel`). Bila `dart pub upgrade` gagal, `pubspec.yaml`
-dan `pubspec.lock` dikembalikan seperti semula.
+lagi sebentar kemudian (atau ambil yang sudah ada di pub.dev, dalam batas
+constraint proyek, dengan `dart pub upgrade daravel`). Bila
+`dart pub upgrade` gagal, `pubspec.yaml` dan `pubspec.lock` dikembalikan
+seperti semula.
 
 ```bash
 dartisan upgrade --check        # versi terpasang dan terbaru, tidak ada yang berubah
@@ -96,8 +100,9 @@ sebelum pindah ke versi minor baru.
 | :-- | :-- |
 | `serve [--watch] [--isolates=N] [--embed-queue] [--embed-scheduler]` | Server HTTP; `--watch` melakukan hot reload |
 | `test [--conformance] [--security] [--coverage]` | Menjalankan test |
-| `build [--with-cli] [--docker [--distroless]] [--no-sqlite] [--target-os] [--target-arch]` | Bundle native di `build/server/bundle`, opsional `Dockerfile` (`--distroless`: tanpa shell, non-root, lihat [Deployment](deployment.md#docker)); `--no-sqlite` tidak menyertakan library SQLite (aplikasi PostgreSQL/MySQL); `--target-os=linux` (dan `--target-arch=x64` atau `arm64`) mem-build untuk mesin lain, lihat [Deployment](deployment.md#build-di-satu-os-jalankan-di-os-lain) |
+| `build [--with-cli] [--include <path>] [--docker [--distroless]] [--no-sqlite] [--target-os] [--target-arch]` | Bundle native di `build/server/bundle`; `--include` menyalin file run-time (`public`, SQL, ...) ke dalamnya, lihat [Deployment](deployment.md#2-kompilasi-native-bundle); opsional `Dockerfile` (`--distroless`: tanpa shell, non-root, lihat [Deployment](deployment.md#docker)); `--no-sqlite` tidak menyertakan library SQLite (aplikasi PostgreSQL/MySQL); `--target-os=linux` (dan `--target-arch=x64` atau `arm64`) mem-build untuk mesin lain, lihat [Deployment](deployment.md#build-di-satu-os-jalankan-di-os-lain) |
 | `route:list` | Tabel route |
+| `route:explain <METHOD> <path> [--host] [--json]` | Mengapa sebuah request cocok dengan sebuah route, meleset (`404`, `405`) atau menjalankan middleware yang dijalankannya, tanpa server ([Routing](routing.md#menjelaskan-sebuah-request)) |
 | `openapi:generate [--output]` | OpenAPI 3.1 dari route dan metadata yang dideklarasikan |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | Paket client Dart/Flutter bertipe dari route, dengan rule validasi milik server ([Client Flutter](flutter-client.md)) |
 
@@ -113,10 +118,11 @@ sebelum pindah ke versi minor baru.
 | `db:install <driver> [--no-get]` | Menambahkan paket driver (`sqlite`, `pgsql`, `mysql`, `mariadb`) dan mendaftarkannya ([Database](database.md#driver-dan-koneksi)) |
 | `redis:install [--docker] [--server=valkey\|redis] [--no-get]` | Menambahkan daravel_redis, mendaftarkan `.withRedis()` beserta command-nya, mendokumentasikan key `.env`-nya, dan dengan `--docker` sebuah service Valkey ([Redis](redis.md)) |
 | `db:transfer --from --to [--dry-run] [--truncate] [--tables] [--no-migrate]` | Menyalin data ke database lain, setelah lebih dulu memigrasinya ([Database](database.md#menyalin-data-antar-database)) |
+| `schema:diff [--connection] [--scratch] [--tables] [--force]` | Membandingkan skema yang dibangun migrasi dengan sebuah database; keluar dengan kode 1 bila ada perbedaan, 2 bila tidak bisa berjalan ([Database](database.md#membandingkan-migrasi-dengan-database)) |
 | `db:backup [--output] [--keep=N]` | Backup database SQLite saat server berjalan ke `storage/backups` (lihat [Deployment](deployment.md#backup)) |
 | `tinker "<expression>"` | Mengevaluasi ekspresi Dart di aplikasi yang sudah di-boot |
 | `model:sync [Model...] [--typed-ids] [--check] [--boot] [--reset-regions]` | Membangkitkan ulang accessor bertipe sebuah model dari tabelnya, dan mengisi region `<dartisan:statics>` yang kosong, tanpa mengompilasi aplikasi (`--boot`: lewat aplikasi); `--typed-ids` mengikutsertakan model yang disinkronkan ke ID bertipe, dipertahankan run berikutnya, dan memberi tipe foreign key ke model itu ([Database](database.md#id-bertipe-opt-in)) |
-| `request:sync [Request] [--check]` | Menulis ulang input bertipe (region `<dartisan:input>`) form request dari konstanta `Field`-nya; `--check` keluar dengan kode 1 bila ada yang usang ([Validasi](validation.md#input-bertipe)) |
+| `request:sync [Request] [--check]` | Menulis ulang input bertipe (region `<dartisan:input>`) form request dari konstanta `Field`-nya; `--check` keluar dengan kode 1 bila ada yang usang, dan keduanya keluar dengan kode 1 selama ada `Field` tanpa getter ([Validasi](validation.md#input-bertipe)) |
 | `names:sync [--check] [--boot]` | Menulis `lib/app/names.dart` (pembangun URL `Routes.*`, `RouteNames`, `Abilities`, `RateLimiters`, `Guards`, `Disks`, `Connections`) dari aplikasi yang di-boot untuk inspeksi, tanpa koneksi (`--boot`: boot penuh) ([Routing](routing.md#fitur-route)) |
 | `model:show <Model> [--json]` | Tabel, atribut (tipe, cast, fillable, hidden), dan relasi sebuah model, dari `bootstrap/models.dart` |
 
@@ -128,12 +134,12 @@ sebelum pindah ke versi minor baru.
 | `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:prune-failed [--hours=24]` | Job yang gagal; `queue:prune-failed` menghapus job yang gagal lebih dari `--hours` jam yang lalu ([Queue](background.md#memangkas-job-gagal-dan-batch)) |
 | `queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]` | Menghapus baris lama `job_batches` milik Laravel: batch yang sudah selesai, dan dengan opsinya batch yang belum selesai dan yang dibatalkan ([Queue](background.md#memangkas-job-gagal-dan-batch)) |
 | `queue:clear`, `queue:pause`, `queue:continue`, `queue:restart` | Kendali queue |
-| `schedule:work`, `schedule:run`, `schedule:list`, `schedule:clear-cache` | Scheduler; `schedule:clear-cache` melepas lock `withoutOverlapping` yang tertinggal |
+| `schedule:work`, `schedule:run`, `schedule:list`, `schedule:clear-cache`, `schedule:interrupt` | Scheduler; `schedule:clear-cache` melepas lock `withoutOverlapping` yang tertinggal; `schedule:interrupt` menghentikan pengulangan sub-menit dari run yang sedang berjalan |
 | `cache:clear [--locks]`, `cache:prune-expired [store]`, `storage:link`, `static:hash`, `coordinator:stats [--url] [--token] [--json]` | Cache (lock tetap ada kecuali dengan `--locks`; entri kedaluwarsa dari store `database` dan `file`, lihat [Cache](background.md#cache)), link storage publik, versi file statis ([Respons](responses.md#file-statis)), coordinator server yang sedang berjalan beserta saran ([Operasional](operations.md#yang-dipantau)) |
 
 ## Generator
 
-`make:model [-m -f -s -c -p -r --api --all]`, `make:migration`,
+`make:model [-m -f -s -c -p -r --api --all --path]`, `make:migration`,
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
@@ -141,6 +147,28 @@ sebelum pindah ke versi minor baru.
 `make:provider`, `make:command`, dan
 `make:test`. Masing-masing menulis file dari template dan menambahkannya ke
 registry yang sesuai di `bootstrap/`.
+
+Model bisa disimpan di dalam folder. `make:model Billing/Invoice` menulis
+`lib/app/models/billing/invoice.dart`, seperti Laravel menulis
+`app/Models/Billing/Invoice.php`, dan `make:model Payment
+--path=lib/app/billing/models` menulis ke folder models milik sebuah modul.
+Setiap folder `models` di bawah `lib/app` ikut dihitung: `model:sync`
+menyinkronkan model di masing-masing folder dan meng-import typed id dari folder
+lain secara relatif terhadap file-nya, pemeriksaan registry `dartisan lint`
+meminta setiap model ada di `bootstrap/models.dart` berdasarkan path-nya, dan
+`string_column_name` membaca kolomnya. Generator lain menemukan model di mana
+pun letaknya (`make:policy InvoicePolicy --model=Invoice`). Job di folder `jobs`
+milik sebuah modul (`lib/app/billing/jobs`) diperiksa terhadap
+`bootstrap/jobs.dart` dengan cara yang sama. Nama folder dicocokkan persis
+seperti tertulis, termasuk huruf besar-kecilnya (`lib/app/Models` bukan folder
+models), dan `--path` harus tetap di dalam proyek: `..` yang mengarah ke luar
+ditolak. Satu nama class adalah satu model di seluruh proyek, karena registry
+dan barrel meng-import setiap model: `make:model` menolak class yang sudah
+dideklarasikan folder models lain, serta `model:sync` dan pemeriksaan registry
+melaporkan dua file yang mendeklarasikan class yang sama. Stub milik proyek
+meng-import model dengan `import '{{ modelImport }}';`; stub dengan
+`{{ modelFile }}` setelah `app/models/` juga mendapat path yang bersih ke model
+milik sebuah modul.
 
 ## Agen AI coding (MCP)
 
@@ -166,18 +194,20 @@ dengan itu, `run_command` hanya menawarkan daftar tetap, dibaca dengan cara
 dartisan sendiri membaca baris perintah (termasuk flag global, `--` dan
 alias):
 
-- selalu: `about`, `doctor`, `list`, `help`, `route:list`, `route:diff`,
-  `model:show`, `db:show`, `db:table`, `migrate:status`, `schedule:list`,
-  `queue:failed`, `security:audit`, semua `make:*`, `model:sync`,
-  `request:sync`, `names:sync`, `openapi:generate`, `stub:publish`, `lint`,
-  dan `migrate` (tanpa `--seed` bila `APP_ENV=production`);
+- selalu: `about`, `doctor`, `list`, `help`, `route:list`,
+  `route:explain`, `route:diff`, `model:show`, `db:show`, `db:table`,
+  `migrate:status`, `schedule:list`, `queue:failed`, `security:audit`,
+  semua `make:*`, `model:sync`, `request:sync`, `names:sync`,
+  `openapi:generate`, `stub:publish`, `lint`, dan `migrate` (tanpa `--seed` bila `APP_ENV=production`);
 - di luar production: `test` (test memakai database yang dipilih setup-nya),
   `migrate:fresh`, `migrate:reset`, `migrate:rollback`, `db:seed`,
   `cache:clear`, `storage:link`, `queue:retry`, `queue:forget`.
 
 Option yang membawa command yang ditawarkan keluar dari proyek ditolak:
 `route:diff --laravel` (menjalankan `php`; pakai `--laravel-json`) dan
-`security:audit --target` (yang diaudit adalah `APP_URL`). Path yang dibaca
+`security:audit --target` (yang diaudit adalah `APP_URL`). `doctor --token`
+juga ditolak: rahasia yang diberikan dalam tool call berakhir di transkrip,
+dan `doctor --live` membaca `DOCTOR_LIVE_TOKEN` dari `.env`. Path yang dibaca
 atau ditulis command yang ditawarkan (`openapi:generate --output`,
 `security:audit --output`, `route:diff --laravel-json`, berkas yang
 diberikan ke `test`) diselesaikan, termasuk link, dan harus tetap di dalam
@@ -197,7 +227,7 @@ command dengan `mcp:serve --allow-write --allow-command=<nama>` (ulangi
 untuk command lain) di `.mcp.json`. Command yang berjalan lama (`serve`,
 `mcp:serve`, `tinker`, `queue:work`, `schedule:work`) tidak bisa dibuka.
 Dengan `APP_ENV=production`, command yang mengubah data atau deployment juga
-tidak bisa dibuka (`db:restore`, `db:transfer`, `db:replicate`,
+tidak bisa dibuka (`db:restore`, `db:transfer`, `db:replicate`, `schema:diff`,
 `queue:flush`, `queue:prune-batches`, `queue:prune-failed`, `queue:clear`,
 `key:generate`, `env:decrypt`, `env:encrypt`, `down`, `up`, dan daftar di
 luar production). Deskripsi tool
@@ -226,12 +256,63 @@ Command ini menambahkan server `daravel` ke `.mcp.json` (server lain
 dipertahankan; `--force` mengganti entri `daravel` yang sudah ada) dan
 menulis konvensi Daravel di antara penanda `<!-- daravel:guidelines -->` di
 `AGENTS.md`. Menjalankannya lagi setelah upgrade memperbarui bagian itu dan
-membiarkan sisa file. Claude Code membaca `.mcp.json` dari proyek; untuk
-mendaftarkan server secara manual:
+membiarkan sisa file.
+
+Server dijalankan lewat `tool/dartisan_mcp.dart`, launcher yang ditulis
+`mcp:install`. `dart run bin/dartisan.dart` mengompilasi seluruh CLI dan
+menjalankan build hook setiap kali start, yang di Windows bisa memakan
+beberapa menit, melewati batas waktu koneksi client MCP. Launcher hanya
+mengimpor `dart:io`, jadi `dart tool/dartisan_mcp.dart` adalah perintah
+yang sama di Windows, Linux, dan macOS, dan `.mcp.json` yang di-commit
+berjalan di setiap mesin. Launcher menjalankan `mcp:serve` dari binary
+yang dibuat `dart build cli` dari `bin/dartisan.dart` di
+`.dart_tool/dartisan_mcp/`: sekitar satu detik.
+
+Bila `pubspec.yaml`, `pubspec.lock`, atau file Dart di `bin`, `bootstrap`,
+`config`, `database`, `lib` atau `routes` berubah sejak build terakhir
+dimulai, build itu tetap langsung melayani, karena sebuah build (setengah
+menit atau lebih) lebih lama daripada waktu tunggu client untuk server-nya.
+Build baru dimulai di background, dengan output-nya di
+`.dart_tool/dartisan_mcp/build.log`, dan start berikutnya memakainya.
+Sampai saat itu, server melaporkan route dan model dari build terakhir.
+Hanya start pertama, saat belum ada build sama sekali, yang menunggu build.
+Hanya satu build yang berjalan pada satu waktu, berapa pun client yang
+start: client yang start selama build pertama menunggunya, dan build di
+background mengalah pada build yang sudah berjalan. Dependency path di luar
+proyek tidak dipantau: setelah mengubahnya, jalankan
+`dart tool/dartisan_mcp.dart --build`, yang langsung mem-build dan
+menunggunya. Folder yang tidak bisa dibaca launcher disebutkan di stderr,
+dan perubahan di dalamnya tidak memicu build; folder lain tetap
+memicunya.
+
+`mcp:install` langsung mengompilasinya sekali dan keluar dengan kode 1 bila
+build itu gagal (`--no-build` menyerahkan build ke start pertama). Build
+baru dihitung setelah lengkap; build yang gagal dihapus, dan launcher
+melayani dari build lengkap terakhir, atau dengan `dart run` bila belum ada
+(yang dicetak `dart run` sebelum server menjawab lalu masuk ke stderr).
+Entri yang masih berupa default `dart run` lama diganti, dan `--force` juga
+menulis ulang launcher yang sudah diubah dan mengganti entri `daravel`
+apa pun.
+
+Claude Code membaca `.mcp.json` dari proyek; untuk mendaftarkan server
+secara manual:
 
 ```bash
-claude mcp add daravel -- dart run bin/dartisan.dart mcp:serve
+claude mcp add daravel -- dart tool/dartisan_mcp.dart
 ```
+
+Launcher paling berguna di Windows, karena di sana `dart run` bisa memakan
+beberapa menit. Setiap build masuk ke folder baru. Launcher dan server yang
+dijalankannya sama-sama memegang lock pada build itu: setelah server mulai
+melayani, build itu tetap ada selama server berjalan, juga bila launcher
+dimatikan. Launcher yang dimatikan saat server-nya masih start bisa
+kehilangan build itu oleh pembersihan dari build lain yang selesai saat
+itu. Build berikutnya yang berhasil menghapus build lama yang tidak dipegang
+server yang sedang berjalan, dan membiarkan yang lain untuk build
+sesudahnya. Ctrl+C
+menghentikan server (di Windows dengan mengakhirinya); client yang
+mengakhiri launcher dengan cara lain mengakhiri server saat client itu
+menutup input server.
 
 Entri `.mcp.json`, yang juga dibaca client MCP lain:
 
@@ -240,11 +321,18 @@ Entri `.mcp.json`, yang juga dibaca client MCP lain:
   "mcpServers": {
     "daravel": {
       "command": "dart",
-      "args": ["run", "bin/dartisan.dart", "mcp:serve"]
+      "args": ["tool/dartisan_mcp.dart"]
     }
   }
 }
 ```
+
+`doctor` memberi peringatan bila entri ini dijalankan dengan shell milik
+satu sistem operasi (`powershell`, `pwsh`, `cmd`, `bash`, `sh`, `zsh`,
+`fish`), yang mungkin tidak ada di mesin lain, dengan `dart run`, atau
+dengan script Dart yang tidak dimiliki proyek. `dartisan mcp:install
+--force` menulis entri di atas. `doctor --production` melewatinya: ini
+tooling mesin yang mengerjakan proyek, bukan tooling server.
 
 ### DDEV
 
@@ -266,8 +354,9 @@ di dalam container:
 
 Command ini juga menambahkan custom command `.ddev/commands/web/dartisan`
 bila belum ada, sehingga `ddev dartisan migrate` dan command lain juga
-berjalan di container. Entri yang masih berisi default host (`dart run ...`)
-diganti, karena tidak bisa berjalan di sana. Entri yang sudah Anda ubah
+berjalan di container. Entri yang masih berisi default host (launcher
+`dart tool/dartisan_mcp.dart`, atau `dart run ...` yang lama) diganti,
+karena tidak bisa berjalan di sana. Entri yang sudah Anda ubah
 dipertahankan. Setelah menambahkan DDEV ke proyek yang sudah ada, jalankan
 lagi `ddev dartisan mcp:install`. `dartisan new --mcp` berjalan sebelum DDEV
 dikonfigurasi, jadi yang ditulis adalah entri untuk host.
@@ -333,4 +422,77 @@ final class SendReports extends DaravelCommand {
 
 `dartisan make:command SendReports` menulis ini dan mendaftarkannya di
 `bootstrap/commands.dart`.
+
+Sebuah command bertanya dengan `ask`, `secret`, `confirm`, dan `choice`
+(padanan `$this->ask()` dan kawan-kawannya di Laravel, sejak 1.30):
+pertanyaannya ditulis ke stdout dan jawabannya adalah satu baris dari
+stdin.
+
+```dart
+final name = ask('What is the name?', defaultValue: 'Ana');
+final password = secret('Password?'); // tidak di-echo di terminal
+final role = choice('Which role?', ['admin', 'editor'], defaultValue: 'editor');
+if (!confirm('Create $name as $role?')) {
+  return 1;
+}
+```
+
+Jawaban kosong, atau akhir input (stdin tertutup, seperti di CI atau
+pipe), berarti nilai default: `''` untuk `ask` dan `secret` tanpa default,
+`false` untuk `confirm` kecuali `defaultValue: true`. `confirm` menerima
+`y`, `yes`, `n`, dan `no` dengan huruf besar atau kecil, dan bertanya lagi
+untuk jawaban lain; `choice` menerima sebuah opsi atau nomornya dan
+bertanya lagi untuk jawaban lain (pertanyaan beserta opsinya juga,
+seperti di Laravel), dan tanpa default, akhir input adalah
+error. `Command<int>` biasa mendapatkannya dengan `with ConsolePrompts`.
+Test menjawabnya dengan `expectsQuestion` dan kawan-kawannya
+([Testing](testing.md#command-dartisan)).
+
+### Berhenti dengan rapi
+
+Command yang menjalankan pekerjaan di latar belakang (sinkronisasi
+berkala, worker paralel, request yang masih berjalan setelah kode yang
+memulainya selesai) mendaftarkannya ke `app.shutdownScope`. Dengan begitu
+pekerjaan itu selesai sebelum aplikasi menutup koneksi Redis, database, dan
+broadcasting-nya. Dengan `trapStopSignals: true`, `SIGTERM` (dikirim
+systemd, Docker, dan Kubernetes) dan `SIGINT` (Ctrl+C) menghentikan scope
+alih-alih mengakhiri proses, seperti `$this->trap()` di Laravel:
+
+```dart
+@override
+Future<int> run() => withApp((app) async {
+  final scope = app.shutdownScope;
+  scope.periodic(const Duration(seconds: 5), syncPrices);
+  scope.track(warmCache().timeout(const Duration(seconds: 10)));
+  await scope.stopped; // SIGTERM atau SIGINT
+  return 0;
+}, trapStopSignals: true);
+```
+
+- `track(future)` membiarkan future itu selesai lebih dulu. Error-nya
+  di-log dan tidak diteruskan.
+- `periodic(period, task)` menjalankan `task` setiap `period`, satu per
+  satu, sampai scope berhenti. Yang sedang berjalan saat itu dibiarkan
+  selesai.
+- `stopping` dan `stopped` memberi tahu loop agar tidak memulai pekerjaan
+  baru. `stop()` menghentikan scope dari kode command sendiri.
+
+Saat command selesai, atau begitu sinyal berhenti datang, command dan
+pekerjaan yang didaftarkannya punya waktu `SHUTDOWN_TIMEOUT` (default 30s)
+untuk selesai. Setelah itu aplikasi di-shutdown. Pekerjaan yang masih
+berjalan saat itu ditinggalkan dan di-log sebagai warning, bersama error
+command itu sendiri bila ia melempar error, dan command keluar dengan kode
+1. Rilis berikutnya mungkin memberi drain yang dipaksa kode tersendiri, sama
+dengan milik server. Command dengan `trapStopSignals` lalu mengakhiri
+prosesnya, karena pekerjaan yang ditinggalkan bisa memegang timer atau
+socket yang membuat proses tetap hidup. Hal ini tidak terjadi bila
+scheduler menjalankannya di dalam prosesnya sendiri (`schedule.command`,
+`DartisanRunner.runNamed`): di sana command mengembalikan 1. Sinyal kedua
+langsung meninggalkan pekerjaan itu. Atur `SHUTDOWN_TIMEOUT` di bawah stop
+timeout service manager Anda: Docker menunggu 10s secara default,
+Kubernetes 30s, dan systemd 90s.
+
+Command yang tidak mendaftarkan apa pun dan tidak menangkap sinyal berjalan
+seperti sebelumnya: ia tidak membaca `SHUTDOWN_TIMEOUT`, dan sinyal langsung
+mengakhiri proses.
 ''';

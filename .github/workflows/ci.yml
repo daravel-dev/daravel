@@ -26,22 +26,30 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: ${{ matrix.os }} / Dart ${{ matrix.sdk }}
-    runs-on: ${{ matrix.os }}
+  # The test suites take most of a run, so each OS and SDK runs them in
+  # DARAVEL_CI_SHARDS jobs at once ("shard i of n"): every package's test
+  # files are dealt to the shards in turn (sorted by path). The checks that
+  # run once go where there is room: format, analyze, docs and the like to
+  # shard 1; WebSocket memory and the browser to 2; API, the example apps'
+  # lint, the starter's regions and the pub.dev dry-run to 3; the AOT
+  # bundle to 4 (Ubuntu's first run took 24, 16, 11 and 18 minutes with
+  # all of them on shard 1). The checks main's rules require keep their
+  # names: "<os> / Dart <sdk>" is a job at the end of this file that passes
+  # when every shard of its OS and SDK passed and left its marker. The
+  # shards of an OS share these steps (&test-steps).
+  test-linux:
+    name: ubuntu-latest / Dart stable / shard ${{ matrix.shard }} of 4
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # macOS is the job below (test-macos), which shares these steps.
-        os: [ubuntu-latest, windows-latest]
-        sdk: [stable]
-        include:
-          - os: ubuntu-latest
-            sdk: "3.14.0"
+        shard: [1, 2, 3, 4]
     env:
-      # The shared steps read the SDK from here, not from matrix.sdk:
-      # test-macos below has no matrix.
-      DARAVEL_CI_SDK: ${{ matrix.sdk }}
+      # The shared steps read the SDK and the shard from here, not from the
+      # matrix: the jobs that share them have different matrices.
+      DARAVEL_CI_SDK: stable
+      DARAVEL_CI_SHARD: ${{ matrix.shard }}
+      DARAVEL_CI_SHARDS: 4
     defaults:
       run:
         shell: bash
@@ -66,25 +74,29 @@ jobs:
         uses: ./.github/actions/sqlite3-prebuilt
 
       - name: Format
+        if: env.DARAVEL_CI_SHARD == '1'
         run: dart format --output=none --set-exit-if-changed .
 
       - name: Analyze
+        if: env.DARAVEL_CI_SHARD == '1'
         run: dart analyze --fatal-infos
 
       # Blueprint #142 F2: the guide pages, one generated file each, say
       # every text exactly. The include blocks are refreshed where
       # generate.dart looks (the guide and the READMEs), and only there.
       - name: Docs up to date (parity table, compiled examples, guide pages)
+        if: env.DARAVEL_CI_SHARD == '1'
         run: |
           dart run tool/docs/guide_pages_selftest.dart
           dart run tool/docs/includes_selftest.dart
+          dart run tool/docs/i18n_selftest.dart
           dart run tool/docs/generate.dart --check
 
       # The generated files match their generators: a case added to the
       # generated test alone is dropped at the next regeneration. Once, on
       # Linux: the output is the same on every OS.
       - name: Generated files up to date
-        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '1'
         run: |
           dart run tool/validation/generate_case_folding.dart --check
           cd packages/dartisan_cli
@@ -94,6 +106,7 @@ jobs:
       # a commit SHA, and no cycle in the publish jobs' needs; and what the
       # shell of release.yml does (on Linux, where it runs).
       - name: Every package has an example and a publish job after its dependencies
+        if: env.DARAVEL_CI_SHARD == '1'
         run: |
           dart run tool/publish_checks_selftest.dart
           dart run tool/publish_checks.dart
@@ -102,6 +115,7 @@ jobs:
       # Blueprint #136: every package has a sample app (or a planned one) and
       # apps/README.md is the generated matrix.
       - name: Sample applications
+        if: env.DARAVEL_CI_SHARD == '1'
         run: |
           dart run tool/sample_apps_selftest.dart
           dart run tool/sample_apps_check.dart
@@ -110,6 +124,7 @@ jobs:
       # maintainers keep local is tracked (tool/tracked_files.dart). By the
       # path alone: a secret inside a file is for GitHub's push protection.
       - name: No file that holds secrets or local data is tracked
+        if: env.DARAVEL_CI_SHARD == '1'
         run: |
           dart run tool/tracked_files_selftest.dart
           dart run tool/tracked_files_check.dart
@@ -118,6 +133,7 @@ jobs:
       # On a pull request, HEAD is GitHub's merge commit and HEAD^1 the base;
       # in a merge queue, HEAD is the group's commit and HEAD^1 its base.
       - name: Changelog
+        if: env.DARAVEL_CI_SHARD == '1'
         run: |
           dart run tool/changelog_selftest.dart
           case "${{ github.event_name }}" in pull_request|merge_group)
@@ -128,11 +144,29 @@ jobs:
             ;;
           esac
 
+      # The generator of api/<package>.txt (tool/api/model.dart) gives the
+      # lines its self-test expects. Blocking: a broken generator fails the
+      # build even while the check below only reports.
+      - name: API surface self-test
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
+        run: dart run tool/api/surface_selftest.dart
+
+      # api/<package>.txt lists each package's public API, so that a pull
+      # request shows what it changes there (tool/api/surface.dart). Report
+      # only for now: a stale file is a warning annotation and its diff is
+      # in the step summary; this step becomes blocking (no
+      # continue-on-error) after 1.30.0 final. Once, on Linux with the
+      # stable SDK, the SDK the files are written with.
+      - name: API surface (report only)
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
+        continue-on-error: true
+        run: dart run tool/api/surface.dart --check
+
       # The example applications are what users copy, so they pass the same
       # lint rules as a user's project (no_inline_js_interpolation included).
       # Once, on Linux: the rules read source, the same on every OS.
       - name: Lint the example applications
-        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
         run: |
           for app in apps/*/; do
             if [ -f "$app/bin/dartisan.dart" ]; then
@@ -145,7 +179,7 @@ jobs:
       # model accessors for the migrated schema, and form request inputs.
       # Once, on Linux: the output is the same on every OS.
       - name: Generated regions of the starter are up to date
-        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
         working-directory: apps/daravel_starter
         env:
           APP_ENV: local
@@ -155,7 +189,10 @@ jobs:
           dart run bin/dartisan.dart model:sync --check
           dart run bin/dartisan.dart request:sync --check
 
-      - name: Test (all packages)
+      # This shard's test files of a package, one per line: every
+      # `*_test.dart` under test/, sorted by path, dealt to the shards in
+      # turn, with find, sort and awk, the same on Linux, macOS and Windows.
+      - name: Test (all packages, this shard's files)
         env:
           # `dartisan new` end-to-end (pub get + analyze + test of a generated
           # project) runs once, on Linux.
@@ -164,29 +201,51 @@ jobs:
         # (merge queue, main, release branches); on a pull request only the
         # core's, as analyze above already checks the whole workspace on it.
         run: |
+          # find, sort and awk, not a `**` glob: macOS runs bash 3.2, which
+          # has no globstar and would match one directory level only.
+          shard_files() {
+            find test -name '*_test.dart' | LC_ALL=C sort |
+              awk -v n="$DARAVEL_CI_SHARDS" -v s="$DARAVEL_CI_SHARD" '(NR - 1) % n == s - 1'
+          }
+          run_shard() {
+            [ -d "$1/test" ] || return 0
+            local files
+            # A command substitution does not inherit -e: its status is
+            # checked here.
+            files=$(cd "$1" && shard_files) || { echo "::error::listing the tests of $1 failed"; return 1; }
+            if [ -z "$files" ]; then echo "== $1: no test file in shard $DARAVEL_CI_SHARD"; return 0; fi
+            echo "== $1 (shard $DARAVEL_CI_SHARD of $DARAVEL_CI_SHARDS, $(echo "$files" | wc -l) files)"
+            # shellcheck disable=SC2086 # one argument per file
+            (cd "$1" && dart test --reporter=expanded $files)
+          }
           if [ "${{ env.DARAVEL_CI_SDK }}" != stable ] && [ "${{ github.event_name }}" = pull_request ]; then
-            echo "== packages/daravel (oldest SDK, pull request)"
-            (cd packages/daravel && dart test --reporter=expanded)
+            run_shard packages/daravel
             exit 0
           fi
           for pkg in packages/daravel packages/daravel_lints packages/daravel_lints_plugin packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/daravel_mcp packages/daravel_relic_native packages/dartisan_cli apps/daravel_starter apps/virtual_classroom apps/websocket_demo apps/cat_exam_demo apps/horizon_demo apps/reverb_demo apps/mcp_demo apps/docs_mcp; do
-            if [ -d "$pkg/test" ]; then
-              echo "== $pkg"
-              (cd "$pkg" && dart test --reporter=expanded)
-            fi
+            run_shard "$pkg"
           done
+          # Kept for the socket step below.
+          declare -f shard_files run_shard > "$RUNNER_TEMP/shard.sh"
+
+      # The WebSocket memory tests load the machine (hundreds of
+      # connections, tens of MB through loopback): skipped in the run above
+      # (dart_test.yaml), run here alone so they slow no other test.
+      - name: Test (WebSocket memory, alone)
+        if: env.DARAVEL_CI_SHARD == '2'
+        run: (cd packages/daravel && dart test --tags memory --run-skipped --concurrency=1 --reporter=expanded)
 
       # The same suites again through a real ServerEngine socket instead of
       # Application.handle: dart:io's own behaviour (default headers, HEAD,
-      # lengths, compression) is only visible there.
+      # lengths, compression) is only visible there. Sharded as above.
       - name: Test over a real socket
         if: env.DARAVEL_CI_SDK == 'stable'
         env:
           DARAVEL_TEST_TRANSPORT: socket
         run: |
+          source "$RUNNER_TEMP/shard.sh"
           for pkg in packages/daravel packages/daravel_test packages/daravel_mcp apps/daravel_starter apps/mcp_demo apps/docs_mcp; do
-            echo "== $pkg (socket)"
-            (cd "$pkg" && dart test --reporter=expanded)
+            run_shard "$pkg"
           done
 
       # The same HTTP suites of packages/daravel on the relic engine
@@ -207,12 +266,12 @@ jobs:
       # The files that need dart:io are @TestOn('vm'). Chrome is on GitHub's
       # Ubuntu runners; locally this takes about 45 s.
       - name: Test daravel_reverb_client in a browser
-        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '2'
         working-directory: packages/daravel_reverb_client
         run: dart test -p chrome --reporter=expanded
 
       - name: Verify pub.dev packaging (dry-run)
-        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
         run: |
           for pkg in packages/daravel_lints packages/daravel_lints_plugin packages/daravel packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/daravel_mcp packages/daravel_relic_native packages/dartisan_cli; do
             echo "== $pkg"
@@ -222,33 +281,161 @@ jobs:
       # `dart build cli` (not `dart compile exe`): package:sqlite3 bundles
       # SQLite through a build hook, next to the executable.
       - name: Build AOT bundle
+        if: env.DARAVEL_CI_SHARD == '4'
         working-directory: apps/daravel_starter
         run: dart build cli -t bin/server.dart -o build/server
 
       - name: Smoke test AOT bundle
+        if: env.DARAVEL_CI_SHARD == '4'
         working-directory: apps/daravel_starter
         run: dart run tool/smoke.dart
 
-  # The steps of `test`, on macOS. macOS runners are the scarce ones, so a
-  # pull request's own run skips this job; the merge queue's run
-  # (merge_group), pushes to main and to the release branches run it. A
-  # skipped job counts as passed for a required check, and main's branch
-  # protection requires this check, so the merge queue still waits for it
-  # in the merge group: every commit merged into main is tested on macOS.
-  # No matrix, and the name written out: a skipped job does not expand
-  # matrix expressions in its name, and a job that runs with a matrix and a
-  # name without them gets the matrix values appended, e.g. "macos-latest /
-  # Dart stable (macos-latest, stable)", which is not the required check.
-  test-macos:
-    name: macos-latest / Dart stable
-    if: github.event_name != 'pull_request'
-    runs-on: macos-latest
+      # The job that carries this OS's required check counts the shards by
+      # these markers, not by needs.<job>.result alone, which can say
+      # success for a matrix entry cancelled before it got a runner. Last,
+      # so a marker means every step before it passed.
+      - name: Mark this shard as passed
+        run: echo "${{ github.sha }}" > "$RUNNER_TEMP/shard-passed"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shard-${{ runner.os }}-${{ env.DARAVEL_CI_SDK }}-${{ env.DARAVEL_CI_SHARD }}
+          path: ${{ runner.temp }}/shard-passed
+          # Kept a week: a re-run of failed jobs alone counts the markers of
+          # the shards that passed before.
+          retention-days: 7
+          # A re-run of a failed shard writes its marker again.
+          overwrite: true
+
+  # The oldest SDK the packages allow (3.14.0).
+  test-linux-oldest:
+    name: ubuntu-latest / Dart 3.14.0 / shard ${{ matrix.shard }} of 4
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
-      DARAVEL_CI_SDK: stable
+      DARAVEL_CI_SDK: "3.14.0"
+      DARAVEL_CI_SHARD: ${{ matrix.shard }}
+      DARAVEL_CI_SHARDS: 4
     defaults:
       run:
         shell: bash
     steps: *test-steps
+
+  test-windows:
+    name: windows-latest / Dart stable / shard ${{ matrix.shard }} of 4
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      DARAVEL_CI_SDK: stable
+      DARAVEL_CI_SHARD: ${{ matrix.shard }}
+      DARAVEL_CI_SHARDS: 4
+    defaults:
+      run:
+        shell: bash
+    steps: *test-steps
+
+  # The same steps on macOS. macOS runners are the scarce ones, so a pull
+  # request's own run skips these jobs; the merge queue's run (merge_group),
+  # pushes to main and to the release branches run them, and the job
+  # "macos-latest / Dart stable" below, which main's rules require, passes
+  # when they passed or were skipped: every commit merged into main is
+  # tested on macOS.
+  test-macos:
+    name: macos-latest / Dart stable / shard ${{ matrix.shard }} of 4
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      DARAVEL_CI_SDK: stable
+      DARAVEL_CI_SHARD: ${{ matrix.shard }}
+      DARAVEL_CI_SHARDS: 4
+    defaults:
+      run:
+        shell: bash
+    steps: *test-steps
+
+  # The checks main's rules require, by the names they had before the
+  # shards: each passes when its shards' job passed and all four shards
+  # left their marker. No matrix (a job with a matrix and a name without
+  # its values gets them appended, which is not the required name), and
+  # always(): a job whose needs failed is skipped, and a skipped job counts
+  # as passed.
+  ubuntu-stable:
+    name: ubuntu-latest / Dart stable
+    if: always()
+    needs: test-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.test-linux.result == 'success'
+        with:
+          pattern: shard-Linux-stable-*
+          path: shards
+      - name: Every shard of ubuntu-latest passed
+        run: |
+          test "${{ needs.test-linux.result }}" = success
+          test "$(ls shards | wc -l)" -eq 4
+
+  ubuntu-oldest:
+    name: ubuntu-latest / Dart 3.14.0
+    if: always()
+    needs: test-linux-oldest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.test-linux-oldest.result == 'success'
+        with:
+          pattern: shard-Linux-3.14.0-*
+          path: shards
+      - name: Every shard of ubuntu-latest on Dart 3.14.0 passed
+        run: |
+          test "${{ needs.test-linux-oldest.result }}" = success
+          test "$(ls shards | wc -l)" -eq 4
+
+  windows-stable:
+    name: windows-latest / Dart stable
+    if: always()
+    needs: test-windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.test-windows.result == 'success'
+        with:
+          pattern: shard-Windows-stable-*
+          path: shards
+      - name: Every shard of windows-latest passed
+        run: |
+          test "${{ needs.test-windows.result }}" = success
+          test "$(ls shards | wc -l)" -eq 4
+
+  macos-stable:
+    name: macos-latest / Dart stable
+    if: always()
+    needs: test-macos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.test-macos.result == 'success'
+        with:
+          pattern: shard-macOS-stable-*
+          path: shards
+      # Skipped on a pull request's own run (see test-macos), and only there.
+      - name: Every shard of macos-latest passed (none runs on a pull request)
+        run: |
+          case "${{ needs.test-macos.result }}" in
+            skipped) test "${{ github.event_name }}" = pull_request ;;
+            success) test "$(ls shards | wc -l)" -eq 4 ;;
+            *) exit 1 ;;
+          esac
 
   cross-build:
     # ADR-032 T3: a Linux bundle built on Windows, run on Linux by
@@ -549,7 +736,7 @@ jobs:
       # Triggers need a user with SUPER while binary logging is on
       # (single_statement_test.dart).
       DARAVEL_TEST_MYSQL_ROOT: mysql://root:secret@127.0.0.1:3306/daravel_test
-      DARAVEL_TEST_MARIADB: ${{ startsWith(matrix.server, 'mariadb') && '1' || '' }}
+      # The tests tell MariaDB from MySQL by the server's VERSION() (#808).
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 

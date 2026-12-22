@@ -1,7 +1,0 @@
-### Changed
-
-- `Model.toJson` writes a `Cast.dateTime` or `Cast.date` attribute that the driver gave as SQL date text (MySQL, MariaDB and SQLite: `Y-m-d` or `Y-m-d H:i:s`, with a space or a `T`, and a fraction of up to six digits) straight from that text, without reading it into a `DateTime` first; the JSON is the same, unless the model overrides `getAttr`. Other text, an attribute with an accessor, the other date casts and PostgreSQL's `DatabaseDateTime` values go through the `DateTime` as before. In an AOT microbenchmark (a page of 50 models, each with its author, 18,198 bytes, `TZ=UTC`, median of three runs) a page with SQL text dates took 113 µs instead of 136 µs (1.79 million instructions instead of 2.09 million); a page with `DatabaseDateTime` dates took 126 µs instead of 123 µs (2.00 million instructions instead of 1.94 million). End to end, `bench/chirper`'s feed on MySQL 8.4 (AOT, one core, 32 connections, median of three 15-second runs) answered 1,676 requests a second instead of 1,554, with a p99 of 25 ms instead of 27 ms (#750).
-
-### Upgrade notes
-
-- `toJson` no longer calls an overridden `getAttr` for a `Cast.dateTime` or `Cast.date` column whose value the driver gives as SQL date text (`Y-m-d`, optionally with ` H:i:s` or `TH:i:s` and up to six fraction digits, each field in range: always on MySQL and MariaDB, on SQLite when stored so), as Laravel's `attributesToArray` does not call `getAttribute`; an accessor is the hook for that, as in Laravel (#750).

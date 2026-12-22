@@ -1,4 +1,5 @@
-<!-- source: index.md sha256:27b8dfb8912c -->
+<!-- source: index.md -->
+<!-- sha256:7dd29fd68cb6 -->
 # Dokumentasi Daravel
 
 Daravel adalah framework backend untuk Dart yang mengikuti filosofi Laravel
@@ -26,6 +27,7 @@ proyek ini. Daravel berjalan di server Linux, macOS, dan Windows (pub.dev
 juga mencantumkan Flutter, karena paketnya Dart murni).
 
 ## Mengapa Daravel?
+<!-- sha256:bcbfb495b3e5 -->
 
 ![Graf node runtime Daravel. Client mencapai reverse proxy lewat HTTPS; proxy meneruskan HTTP ke port 8000, yang di-bind oleh setiap worker isolate dengan shared: true, sehingga sistem operasi memberikan setiap koneksi ke satu worker. Setiap worker menjalankan router, middleware, dan handler, memberi setiap request scope Zone untuk facade Auth, DB, Cache, dan Log serta DB.transaction, dan membuka koneksi database sendiri. Di main isolate, supervisor menjalankan, menjalankan ulang, menuntaskan, dan me-restart worker, dan coordinator menjaga rate limit fixed-window, nilai dan lock cache store process, denylist JWT, metrik gabungan, fan-out broadcast, dan anggota presence untuk semua worker. Redis atau database bersifat opsional, untuk beberapa server atau --processes.](../../brand/svg/daravel-runtime.svg)
 
@@ -55,6 +57,7 @@ Angka performa berasal dari harness yang bisa direproduksi, bukan dari klaim
 ([Performa](performance.md), [Benchmark](benchmarks.md)).
 
 ## Panduan
+<!-- sha256:e2b9edede985 -->
 
 1. [Memulai](getting-started.md): instalasi, membuat proyek, menjalankan, build.
 2. [Routing](routing.md): route, grup, middleware, resource, rate limit.

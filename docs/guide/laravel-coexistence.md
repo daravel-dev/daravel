@@ -47,6 +47,11 @@ used as they are. `Response.json(data, phpCompatible: true)` writes the
 bytes PHP's `json_encode()` would (`\/`, `\u` escapes, `[]` for an empty
 map), for clients that compare or sign a response body.
 
+The paginators follow the version too: `page` in each link of `paginate()`
+and `current_page_url` of `simplePaginate()` are written from 12,
+`next_cursor` and `prev_cursor` of `cursorPaginate()` from 9
+([Pagination](database.md#pagination)).
+
 Model JSON needs no version switch: Laravel 8 to 13 serialize a model the
 same way, and `Model.toJson` follows them. An `appends:` entry that names
 an existing attribute replaces it in place (same key position), and a

@@ -77,12 +77,9 @@ final class InputPath {
   /// a path: split at every dot, so a key that holds a dot comes back as
   /// several segments.
   ///
-  /// The only place where a rendered attribute becomes a path again
-  /// ([PathPattern.legacyOfConcrete] reads its asterisks back the same
-  /// way); a path that is kept from where it was made has no use for it.
-  /// Each attribute is built twice through it, once as expanded and once
-  /// as read back, a cost this change leaves as it is: it goes, and is
-  /// measured, when the validator keeps the path it found.
+  /// Only for a `ValidationContext` built from a dotted attribute alone;
+  /// the validator keeps the path it found, so a key that holds a dot or
+  /// an asterisk stays one key there (Laravel's `Validator::parseData`).
   static InputPath legacyReparse(String dotted) =>
       InputPath._([for (final part in dotted.split('.')) PathSegment(part)])
         .._dotted = dotted;
@@ -208,16 +205,13 @@ final class PathPattern {
     for (final part in _writtenParts(written)) part == '*' ? null : part,
   ]);
 
-  /// [concrete] as a pattern, for what is written below it: its segments
-  /// as they are, and one whose key is `*` a wildcard, as [parse] reads
-  /// its rendering. A key of the input that is an asterisk is then read as
-  /// any key: the other half of what [InputPath.legacyReparse] keeps, a
-  /// concrete attribute written out and read back as a rule key.
-  static PathPattern legacyOfConcrete(InputPath concrete) =>
-      PathPattern._(concrete.dotted, [
-        for (final segment in concrete.segments)
-          segment.key == '*' ? null : segment.key,
-      ]);
+  /// [concrete] as a pattern, for what is written below it: each segment
+  /// the key it is, a key that holds a dot or is an asterisk included, so
+  /// the pattern matches [concrete] alone.
+  static PathPattern exact(InputPath concrete) => PathPattern._(
+    concrete.dotted,
+    [for (final segment in concrete.segments) segment.key],
+  );
 
   /// The pattern as it was written: what `ValidationContext.pattern` holds
   /// and custom messages and attribute names are keyed by.

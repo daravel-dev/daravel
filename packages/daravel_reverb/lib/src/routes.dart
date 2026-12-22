@@ -153,13 +153,15 @@ abstract final class ReverbDashboard {
   }
 
   /// The applications served, without their secrets: those of
-  /// `REVERB_APP_*` and `REVERB_APPS`, or of the `reverb_apps` table.
+  /// `REVERB_APP_*` and `REVERB_APPS`, or of the `reverb_apps` table. A row
+  /// whose settings are refused is listed by its id and key with the
+  /// reason (`refused`), and the others still are.
   static Future<Map<String, Object?>> apps() async {
     final config = _container.make<ConfigRepository>();
     final reverb = config.section<ReverbConfig>();
     final settings = config.section<BroadcastConfig>();
     final own = settings.serves ? BroadcastApp.fromConfig(settings) : null;
-    final listed = <BroadcastApp>[];
+    final listed = <Map<String, Object?>>[];
     if (reverb.source == ReverbAppsSource.database) {
       final rows = await _container
           .make<DatabaseManager>()
@@ -168,8 +170,10 @@ abstract final class ReverbDashboard {
           .limit(500)
           .get();
       for (final row in rows) {
-        listed.add(
-          ReverbConfig.appFromMap({
+        final where = 'reverb_apps row ${row['app_id']}';
+        String? refused;
+        try {
+          final app = ReverbConfig.appFromMap({
             for (final MapEntry(:key, :value) in row.entries)
               key:
                   (key == 'allowed_origins' || key == 'rate_limiting') &&
@@ -177,18 +181,35 @@ abstract final class ReverbDashboard {
                       value.isNotEmpty
                   ? jsonDecode(value)
                   : value,
-          }, 'reverb_apps row ${row['app_id']}'),
-        );
+          }, where);
+          if (app.id != own?.id) {
+            listed.add(app.toPublicMap());
+          }
+        } on ConfigException catch (error) {
+          refused = error.message;
+        } on FormatException catch (error) {
+          refused = '$where: a JSON column is not JSON: ${error.message}.';
+        }
+        if (refused != null) {
+          listed.add({
+            'id': '${row['app_id']}',
+            'key': '${row['key']}',
+            'refused': refused,
+          });
+        }
       }
     } else {
-      listed.addAll(reverb.apps);
+      for (final app in reverb.apps) {
+        if (app.id != own?.id) {
+          listed.add(app.toPublicMap());
+        }
+      }
     }
     return {
       'provider': reverb.source.name,
       'apps': [
         if (own != null) {...own.toPublicMap(), 'settings': true},
-        for (final app in listed)
-          if (app.id != own?.id) app.toPublicMap(),
+        ...listed,
       ],
     };
   }

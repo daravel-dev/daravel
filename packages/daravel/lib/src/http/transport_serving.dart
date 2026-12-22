@@ -50,6 +50,12 @@ extension _TransportServing on ServerEngine {
       );
       return false;
     }
+    if (_stopping) {
+      // stop() came while the port was being bound and has drained what
+      // there was: nothing listens.
+      await listener.forceClose();
+      return true;
+    }
     _listener = listener;
     _transportName = name;
     kernel.defaultTimeout = options.requestTimeout;
@@ -79,11 +85,12 @@ extension _TransportServing on ServerEngine {
   /// The drain of [stop] on a transport, as close to `dart:io`'s as the
   /// transport allows: readiness fails already ([Application.markDraining]),
   /// and every response from now on carries `Connection: close`. For
-  /// [ServeOptions.drainGrace] the transport still accepts, so a
-  /// connection opened just before is answered, once; then it accepts no
-  /// new connection, closes the idle ones and waits for the requests in
-  /// flight, within [ServeOptions.shutdownTimeout], before it drops the
-  /// rest.
+  /// [ServeOptions.drainDelay] and then [ServeOptions.drainGrace] the
+  /// transport still accepts, so a connection opened just before the end is
+  /// answered, once; then it accepts no new connection, closes the idle
+  /// ones, and the requests in flight end (their responses written,
+  /// `terminate()` run), within [ServeOptions.shutdownTimeout], before the
+  /// rest is dropped. A stop with `force` meanwhile ends each wait.
   Future<void> _stopTransport({required bool force}) async {
     final listener = _listener;
     if (listener == null) {
@@ -91,22 +98,43 @@ extension _TransportServing on ServerEngine {
     }
     final drainWatch = Stopwatch()..start();
     try {
-      if (!force) {
-        final grace = options.drainGrace < options.shutdownTimeout
-            ? options.drainGrace
-            : options.shutdownTimeout;
-        if (grace > Duration.zero) {
-          await Future<void>.delayed(grace);
+      if (!force && !_forced) {
+        await _untilForced(_drainDelay);
+        final rest = options.shutdownTimeout - drainWatch.elapsed;
+        await _untilForced(
+          options.drainGrace < rest ? options.drainGrace : rest,
+        );
+      }
+      if (!force && !_forced) {
+        // Accepts nothing from this call on ([ServerTransportListener.close]):
+        // what a request that asked for the stop waits for. It cannot wait
+        // for the close itself, which waits for that request.
+        final closing = listener.close();
+        if (!_closed.isCompleted) {
+          _closed.complete();
         }
         final left = options.shutdownTimeout - drainWatch.elapsed;
+        final forced = _grace = Completer<void>();
         try {
-          await listener.close().timeout(
-            left.isNegative ? Duration.zero : left,
-          );
+          await Future.any<void>([
+            Future<void>(() async {
+              await closing;
+              // The transport knows of the responses only: the work after
+              // them (terminate(), deferred work) is in flight here too.
+              if (!_forced && _inFlight > 0) {
+                await (_idle ??= Completer<void>()).future;
+              }
+            }),
+            forced.future,
+          ]).timeout(left.isNegative ? Duration.zero : left);
         } on TimeoutException {
           logger.warning(
             'Shutdown timeout reached; closing remaining connections.',
           );
+        } finally {
+          if (identical(_grace, forced)) {
+            _grace = null;
+          }
         }
       }
     } catch (error, stackTrace) {
@@ -126,6 +154,22 @@ extension _TransportServing on ServerEngine {
         );
       }
     }
+  }
+
+  /// Waits [time] in the drain, or until a stop with `force`.
+  Future<void> _untilForced(Duration time) async {
+    if (time <= Duration.zero || _forced) {
+      return;
+    }
+    final waited = _grace = Completer<void>();
+    final timer = Timer(time, () {
+      if (identical(_grace, waited)) {
+        _grace = null;
+        waited.complete();
+      }
+    });
+    await waited.future;
+    timer.cancel();
   }
 
   /// [ServerEngine._handle] for a request a transport read.
@@ -181,10 +225,16 @@ extension _TransportServing on ServerEngine {
     }
     _inFlight++;
     var released = false;
+    Zone? zone;
     void release() {
       if (!released) {
         released = true;
+        _requestZones.remove(zone);
         _inFlight--;
+        if (_inFlight == 0) {
+          _idle?.complete();
+          _idle = null;
+        }
       }
     }
 
@@ -210,6 +260,9 @@ extension _TransportServing on ServerEngine {
           .runScoped<void>(
             'request',
             (scope) async {
+              if (!released) {
+                _requestZones.add(zone = Zone.current);
+              }
               try {
                 scope.put<Request>(request);
                 Response response;

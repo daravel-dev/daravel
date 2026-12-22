@@ -7,6 +7,23 @@ import 'support/test_databases.dart';
 
 void main() {
   forEachDatabase(cacheStoreConcurrencyTests);
+  test('many preserves aliases on a SQLite NOCASE cache table', () async {
+    final db = sqliteInMemory();
+    addTearDown(db.closeAll);
+    await db.statement(
+      'CREATE TABLE aliases ("key" TEXT COLLATE NOCASE PRIMARY KEY, '
+      'value TEXT NOT NULL, expiration INTEGER NOT NULL)',
+    );
+    final store = DatabaseStore(db, table: 'aliases', pruneLottery: (0, 1));
+    await store.put('User', 42);
+    expect(await store.many(['USER', 'user', 'missing']), {
+      'USER': 42,
+      'user': 42,
+      'missing': null,
+    });
+    expect(await store.many(['User', 'user']), {'User': 42, 'user': 42});
+  });
+
   // A database file shared by two pools, as worker isolates share it.
   group('sqlite file', () {
     late Directory dir;
@@ -44,6 +61,61 @@ void cacheStoreConcurrencyTests(DatabaseOpener open) {
   tearDown(() async {
     await first.closeAll();
     await second.closeAll();
+  });
+
+  test('many keeps request order across batches and includes misses', () async {
+    final store = DatabaseStore(first, pruneLottery: (0, 1));
+    final keys = [for (var i = 0; i < 52; i++) 'item-$i'];
+    await store.putMany({
+      for (final key in keys) key: [key],
+    });
+    final requested = [...keys.reversed, keys.first, 'missing', keys.last];
+    final (values, queries) = await first.captureQueries(
+      () => store.many(requested),
+    );
+    expect(values.keys, [...keys.reversed, 'missing']);
+    expect(values, {
+      for (final key in keys) key: [key],
+      'missing': null,
+    });
+    expect(queries.length, lessThanOrEqualTo(3));
+    final (empty, none) = await first.captureQueries(() => store.many([]));
+    expect(empty, isEmpty);
+    expect(none, isEmpty);
+  });
+
+  test('many resolves key spellings the same way as get', () async {
+    final store = DatabaseStore(first);
+    await store.put('User', 'Alice');
+    final keys = ['User', 'user', 'USER', 'missing'];
+    expect(await store.many(keys), {
+      for (final key in keys) key: await store.get(key),
+    });
+  });
+
+  test('many only deletes requested rows that are still expired', () async {
+    final store = DatabaseStore(first, pruneLottery: (0, 1));
+    await store.put('live', 7);
+    for (final key in ['old', 'stale', 'unrequested']) {
+      await store.put(key, 1, ttl: const Duration(seconds: -60));
+    }
+    await first.table('cache').insert({
+      'key': 'foreign',
+      'value': 'i:5;',
+      'expiration': DatabaseStore.foreverExpiration,
+    });
+    final (values, queries) = await first.captureQueries(
+      () => store.many(['old', 'live', 'stale', 'foreign']),
+    );
+    expect(values, {'old': null, 'live': 7, 'stale': null, 'foreign': null});
+    final deletes = queries.where(
+      (q) => q.sql.toUpperCase().startsWith('DELETE'),
+    );
+    expect(deletes.single.sql, contains('expiration'));
+    expect(
+      await first.table('cache').pluck('key'),
+      unorderedEquals(['live', 'unrequested', 'foreign']),
+    );
   });
 
   test('touch changes the expiration, not the value', () async {

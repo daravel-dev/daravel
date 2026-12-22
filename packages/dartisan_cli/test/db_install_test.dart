@@ -158,21 +158,27 @@ dev_dependencies:
       expect(addEnvExample(once, driverPackages['pgsql']!), once);
     });
 
-    test('PostgreSQL comes with an in-flight limit sized to its pool', () {
-      final block = addEnvExample('', driverPackages['pgsql']!);
+    test('no pool or in-flight number that would turn off the sizing of '
+        'APP_ISOLATES=auto', () {
       expect(
-        block,
+        addEnvExample('', driverPackages['pgsql']!),
         contains(
-          '# DB_POOL_SIZE=10\n'
-          '# Load shedding: about 4 x DB_POOL_SIZE requests at once per worker\n'
-          '# HTTP_MAX_IN_FLIGHT=40\n',
+          '# DB_SSLMODE=disable\n'
+          // A note, still one once its line is uncommented: a line without
+          // a value would stop the boot.
+          '# # DB_POOL_SIZE unset: sized for the isolates when APP_ISOLATES '
+          'is auto or unset, 10 connections for each with a number\n',
         ),
       );
-      // The other drivers are unchanged until they are measured.
-      expect(
-        addEnvExample('', driverPackages['mysql']!),
-        isNot(contains('HTTP_MAX_IN_FLIGHT')),
-      );
+      for (final driver in driverPackages.values) {
+        final block = addEnvExample('', driver);
+        expect(block, isNot(contains('DB_POOL_SIZE=')), reason: driver.title);
+        expect(
+          block,
+          isNot(contains('HTTP_MAX_IN_FLIGHT')),
+          reason: driver.title,
+        );
+      }
     });
   });
 

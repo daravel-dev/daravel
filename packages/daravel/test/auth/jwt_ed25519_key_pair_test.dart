@@ -26,6 +26,10 @@ void main() {
     '3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c',
   );
 
+  // The Dart implementation is what derives and keeps a key pair: these
+  // tests are about it. test/auth/native_ed25519_test.dart has libcrypto.
+  setUpAll(() => ed25519UseNative = false);
+
   DateTime clock() => DateTime.utc(2026, 11, 30, 12);
 
   /// A new key object with lists of its own.

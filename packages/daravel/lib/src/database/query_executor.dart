@@ -1,5 +1,9 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
+import 'column_rows.dart';
+
 /// SQL dialects known to the framework.
 enum SqlDialect {
   /// SQLite, through `package:sqlite3`.
@@ -78,14 +82,38 @@ abstract interface class NotifyingDriver implements DatabaseDriver {
 /// [terminateSession] on a driver of its own, so the server rolls their
 /// transactions back at once.
 abstract interface class SessionTerminatingDriver implements DatabaseDriver {
-  /// The server's ids of the sessions this driver's pool holds open
-  /// (PostgreSQL backend pids, MySQL connection ids), as strings.
+  /// The sessions this driver holds open: the server's id of each (a
+  /// PostgreSQL backend pid, a MySQL connection id) with what tells that
+  /// session from a later one given the same id.
   List<String> sessionIds();
 
   /// Ends the server session [id] (from [sessionIds] of a driver on the same
-  /// server), rolling back its transaction. `false` when the server knows
-  /// no such session; throws when the user may not end it.
-  Future<bool> terminateSession(String id);
+  /// server), rolling back its transaction, only while the id still names
+  /// that session. `false` when the server knows no such session, or the id
+  /// names another one now; throws [SessionReassignedException] when the
+  /// session now serves another client, or when the user may not end it.
+  ///
+  /// [proceed], when given, is asked once a connection to run on has been
+  /// acquired, right before the session is ended: `false` ends nothing and
+  /// returns `false` (its caller gave up, or is closing).
+  Future<bool> terminateSession(String id, {bool Function()? proceed});
+}
+
+/// Thrown by [SessionTerminatingDriver.terminateSession] when the id
+/// names a session that now serves another client: the server session is
+/// the one reported, but not its client any more, as when a pooler such
+/// as PgBouncer hands its server connections to whichever client needs
+/// one. Nothing was ended, and the other ids of that connection are no
+/// safer to end.
+final class SessionReassignedException implements Exception {
+  /// What changed hands.
+  const SessionReassignedException(this.message);
+
+  /// What changed hands.
+  final String message;
+
+  @override
+  String toString() => 'SessionReassignedException: $message';
 }
 
 /// A query that ran (Laravel's `QueryExecuted`), passed to
@@ -100,6 +128,7 @@ final class QueryExecuted {
     required this.time,
     required this.connectionName,
     this.poolWait = Duration.zero,
+    this.poolWaitMeasured = false,
   });
 
   /// The SQL, with placeholders.
@@ -118,6 +147,11 @@ final class QueryExecuted {
   /// which holds its connection, and on SQLite. A high value with a low
   /// [time] means the pool is too small, not that the database is slow.
   final Duration poolWait;
+
+  /// Whether a pooled driver measured [poolWait]. False inside a
+  /// transaction and on a driver without a pool (SQLite), where [poolWait]
+  /// is zero without having waited for anything.
+  final bool poolWaitMeasured;
 
   @override
   String toString() =>
@@ -145,10 +179,15 @@ final class DbTransactionBeginning extends TransactionEvent {
     super.connectionName,
     super.depth, {
     this.poolWait = Duration.zero,
+    this.poolWaitMeasured = false,
   });
 
   /// The wait for a connection; zero for a savepoint, which has one.
   final Duration poolWait;
+
+  /// Whether a pooled driver measured [poolWait]. False for a savepoint
+  /// and on a driver without a pool (SQLite).
+  final bool poolWaitMeasured;
 }
 
 /// A transaction or savepoint committed.
@@ -177,6 +216,46 @@ final class DbTransactionRolledBack extends TransactionEvent {
   final Object error;
 }
 
+/// A driver with a connection pool that says how it is used right now:
+/// `db_pool_connections` and `db_pool_waiting` on /metrics (#689).
+abstract interface class PoolReportingDriver implements DatabaseDriver {
+  /// The pool now; null while it is not open, or when the driver does not
+  /// count it (no metrics registry).
+  PoolUsage? poolUsage();
+}
+
+/// How a connection pool is used, at one moment.
+final class PoolUsage {
+  /// [inUse] connections lent out, [idle] ones open and free (null when
+  /// the driver cannot see them) and [waiting] queries or transactions
+  /// that asked for a connection and have none yet.
+  const PoolUsage({required this.inUse, required this.waiting, this.idle});
+
+  /// Connections lent to a query or a transaction.
+  final int inUse;
+
+  /// Connections open and free; null when the pool does not say
+  /// (PostgreSQL's).
+  final int? idle;
+
+  /// Queries and transactions waiting for a connection.
+  final int waiting;
+}
+
+/// Bound by the application while /metrics is enabled: the function a
+/// pooled driver of a connection reports each wait for a connection to
+/// (`db_pool_wait_seconds`, #689). `PostgresDriver.fromConfig` takes it
+/// from the container. The framework's own wiring, not public API.
+@internal
+final class PoolWaitMetrics {
+  /// Waits reported through [forConnection].
+  const PoolWaitMetrics(this.forConnection);
+
+  /// The function the driver of [connection] reports its waits to.
+  final void Function(Duration waited) Function(String connection)
+  forConnection;
+}
+
 /// Filled by a pooled driver with the time a query waited for a connection.
 /// It sits in the zone of a query only while a listener wants the number.
 final class PoolWaitProbe {
@@ -185,8 +264,20 @@ final class PoolWaitProbe {
   /// The probe of the running query, if any.
   static PoolWaitProbe? get current => Zone.current[_key] as PoolWaitProbe?;
 
+  Duration _waited = Duration.zero;
+  bool _measured = false;
+
   /// The time the query waited for a pooled connection.
-  Duration waited = Duration.zero;
+  Duration get waited => _waited;
+
+  /// Set by the driver once it has the connection.
+  set waited(Duration value) {
+    _waited = value;
+    _measured = true;
+  }
+
+  /// Whether a driver set [waited]: one without a pool never does.
+  bool get measured => _measured;
 
   /// Runs [body] with this probe in its zone.
   Future<T> run<T>(Future<T> Function() body) =>
@@ -195,8 +286,7 @@ final class PoolWaitProbe {
 
 /// Wraps an executor to report every query to [listeners]. Only used while
 /// listeners are registered, so queries cost nothing extra otherwise.
-final class ListeningQueryExecutor
-    implements QueryExecutor, UnpreparedExecutor {
+final class ListeningQueryExecutor implements ColumnSelect, UnpreparedExecutor {
   /// Reports the queries of [inner] on [connectionName] to [listeners].
   ListeningQueryExecutor(this.inner, this.connectionName, this.listeners);
 
@@ -226,6 +316,7 @@ final class ListeningQueryExecutor
       time: watch.elapsed - probe.waited,
       connectionName: connectionName,
       poolWait: probe.waited,
+      poolWaitMeasured: probe.measured,
     );
     for (final listener in List.of(listeners)) {
       listener(event);
@@ -238,6 +329,13 @@ final class ListeningQueryExecutor
     String sql, [
     List<Object?> bindings = const <Object?>[],
   ]) => _timed(sql, bindings, () => inner.select(sql, bindings));
+
+  @internal
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _timed(sql, bindings, () => ColumnSelect.run(inner, sql, bindings));
 
   @override
   Future<int> execute(
@@ -254,6 +352,13 @@ final class ListeningQueryExecutor
   @override
   Future<void> unprepared(String sql) =>
       _timed(sql, const <Object?>[], () => UnpreparedExecutor.run(inner, sql));
+}
+
+/// A transaction error that wraps a database failure. The transaction
+/// retry policy classifies [cause] as if it had been thrown directly.
+abstract interface class TransactionFailure implements Exception {
+  /// The original [QueryException] or driver error.
+  Object get cause;
 }
 
 /// A driver that recognises its own transient errors (deadlocks, lock
@@ -438,8 +543,7 @@ final class PoolExhaustedException extends QueryException {
 /// Laravel's `runQueryCallback` does. The exception is thrown with the
 /// driver's stack trace, or, when the driver failed without one, with the
 /// trace of the call that ran the query.
-final class QueryExceptionExecutor
-    implements QueryExecutor, UnpreparedExecutor {
+final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
   /// Wraps [inner], recognising unique violations through [errors].
   QueryExceptionExecutor(this.inner, this.connectionName, this.errors);
 
@@ -494,6 +598,13 @@ final class QueryExceptionExecutor
     String sql, [
     List<Object?> bindings = const <Object?>[],
   ]) => _guarded(sql, bindings, () => inner.select(sql, bindings));
+
+  @internal
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _guarded(sql, bindings, () => ColumnSelect.run(inner, sql, bindings));
 
   @override
   Future<int> execute(

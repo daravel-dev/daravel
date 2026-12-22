@@ -1,6 +1,6 @@
 name: daravel_bench
 description: Daravel benchmark harness (AOT servers, measured on loopback).
-version: 1.28.2
+version: 1.30.0-rc.1
 publish_to: none
 
 environment:

@@ -23,6 +23,7 @@ final class RedisStore
         WindowCounterStore,
         RateCounterStore,
         TaggableCacheStore,
+        LockRefreshingCacheStore,
         CachePrefixShaping {
   /// A cache store in Redis, sharing keys with Laravel's when the prefix
   /// matches.
@@ -274,6 +275,27 @@ return 0''');
   @override
   Future<bool> releaseLock(String name, String owner) async =>
       await lockClient.eval(_release, keys: [_lock(name)], args: [owner]) == 1;
+
+  /// Sets a new time to live when the lock is held for the owner: one
+  /// script, so no other owner's lock is ever extended (#565).
+  static final RedisScript _refresh = RedisScript('''
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+else
+  return 0
+end''');
+
+  /// `PEXPIRE` of the lock when it is held for [owner], in one script; an
+  /// expired lock is gone, so it is never refreshed. [ttl] counts in whole
+  /// milliseconds, one at least, as in [acquireLock].
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async =>
+      await lockClient.eval(
+        _refresh,
+        keys: [_lock(name)],
+        args: [owner, max(1, ttl.inMilliseconds)],
+      ) ==
+      1;
 
   @override
   Future<void> forceReleaseLock(String name) => lockClient.del([_lock(name)]);

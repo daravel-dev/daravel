@@ -756,6 +756,110 @@ void permissionTests({String? databaseUrl}) {
     });
   });
 
+  test(
+    'a role or permission that is not deleted keeps its assignments',
+    () async {
+      final app = await migrated();
+      await app.run(() async {
+        final keep = await Role.create('keep');
+        final x = await Permission.create('x');
+        await keep.givePermissionTo('x');
+        final di = await user('Di');
+        await di.assignRole(keep);
+        await di.givePermissionTo('x');
+
+        final ghostRole = Role()..setAttr('id', keep.id);
+        expect(await ghostRole.delete(), isFalse);
+        final ghostPermission = Permission()..setAttr('id', x.id);
+        expect(await ghostPermission.delete(), isFalse);
+        expect(await DB.table('role_has_permissions').count(), 1);
+        expect(await DB.table('model_has_roles').count(), 1);
+        expect(await DB.table('model_has_permissions').count(), 1);
+      });
+    },
+  );
+
+  test('a role or permission whose key was changed and not saved clears '
+      'the assignments of the row it deletes', () async {
+    final app = await migrated();
+    await app.run(() async {
+      if (databaseUrl == null) {
+        // The clean-up itself, not the cascades, is under test.
+        await DB.statement('PRAGMA foreign_keys = OFF');
+      }
+      final temp = await Role.create('temp');
+      final keep = await Role.create('keep');
+      await Permission.create('x');
+      final y = await Permission.create('y');
+      final z = await Permission.create('z');
+      await temp.givePermissionTo('x');
+      await keep.givePermissionTo(['x', 'y', 'z']);
+      final di = await user('Di');
+      await di.assignRole(temp);
+      await di.assignRole(keep);
+      await di.givePermissionTo('y');
+      await di.givePermissionTo('z');
+      final tempId = temp.id;
+      final yId = y.id;
+
+      temp.setAttr('id', keep.id);
+      await temp.delete();
+      expect(await DB.table('roles').where('id', tempId).first(), isNull);
+      expect(await di.getRoleNames(), ['keep']);
+      expect(
+        await DB.table('model_has_roles').where('role_id', tempId).count(),
+        0,
+      );
+      expect(
+        await DB.table('model_has_roles').where('role_id', keep.id).count(),
+        1,
+      );
+      expect(
+        await DB
+            .table('role_has_permissions')
+            .where('role_id', keep.id)
+            .count(),
+        3,
+      );
+      expect(
+        await DB.table('role_has_permissions').where('role_id', tempId).count(),
+        0,
+      );
+
+      y.setAttr('id', z.id);
+      await y.delete();
+      expect(await DB.table('permissions').where('id', yId).first(), isNull);
+      expect(
+        await DB
+            .table('model_has_permissions')
+            .where('permission_id', z.id)
+            .count(),
+        1,
+      );
+      expect(
+        await DB
+            .table('model_has_permissions')
+            .where('permission_id', yId)
+            .count(),
+        0,
+      );
+      expect(
+        await DB
+            .table('role_has_permissions')
+            .where('permission_id', yId)
+            .count(),
+        0,
+      );
+      expect(
+        await DB
+            .table('role_has_permissions')
+            .where('permission_id', z.id)
+            .count(),
+        1,
+      );
+    });
+  });
+
   test('wildcards, as Spatie with enable_wildcard_permission', () async {
     final app = await migrated({'PERMISSION_WILDCARD': 'true'});
     await app.run(() async {

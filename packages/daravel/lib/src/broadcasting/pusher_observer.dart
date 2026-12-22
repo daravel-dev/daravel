@@ -127,7 +127,9 @@ final class PusherObservers extends PusherObserver {
 
 /// Writes every frame and connection to [log] (`reverb:start --debug`, as
 /// Laravel's `reverb:start --debug`), with the `auth` signature and
-/// `channel_data` of subscriptions, and any secret, masked.
+/// `channel_data` of subscriptions, the members of presence channels, the
+/// `user_data` of a sign-in, and any secret, masked. It never throws: a
+/// frame it cannot show is logged as a placeholder.
 final class PusherFrameLog extends PusherObserver {
   /// Frames written to [log].
   const PusherFrameLog(this.log);
@@ -140,11 +142,22 @@ final class PusherFrameLog extends PusherObserver {
     'channel_data',
     'secret',
     'app_secret',
+    // Presence members: `user_info` of member_added, and the `hash` of
+    // every member's info in subscription_succeeded.
+    'user_info',
+    'hash',
+    // pusher:signin and pusher:signin_success.
+    'user_data',
   };
 
-  /// [payload] with its signatures and secrets masked; as it is when it is
-  /// not JSON.
+  /// [payload] with its signatures and secrets masked. A frame that is not
+  /// JSON (it could hold a secret) is shown as its length, a binary one as
+  /// its size, and a number JSON cannot write (`1e999` decodes to
+  /// infinity) as text.
   static String mask(Object? payload) {
+    if (payload is List<int>) {
+      return '[binary frame, ${payload.length} bytes]';
+    }
     if (payload is! String) {
       return '$payload';
     }
@@ -152,43 +165,96 @@ final class PusherFrameLog extends PusherObserver {
     try {
       decoded = jsonDecode(payload);
     } on FormatException {
-      return payload;
+      return _notJson(payload);
     }
     return jsonEncode(_walk(decoded));
   }
 
-  static Object? _walk(Object? value) {
+  static String _notJson(String text) =>
+      '[not JSON, ${text.length} characters]';
+
+  /// How deep [mask] looks; what is deeper is shown as [_tooDeep], never
+  /// as it is (it could hold a secret). Pusher frames are a few levels
+  /// deep. Recursing without a bound overflowed the stack on 4 500 nested
+  /// arrays, under 10 KB.
+  static const int _maxDepth = 32;
+  static const String _tooDeep = '[deeper than 32 levels]';
+
+  static Object? _walk(Object? value, [int depth = 0]) {
+    if (depth >= _maxDepth) {
+      return (value is num && value.isFinite) || value is bool || value == null
+          ? value
+          : _tooDeep;
+    }
     switch (value) {
+      // Infinity or NaN, which jsonEncode refuses.
+      case final double number when !number.isFinite:
+        return '$number';
       case final Map<String, Object?> map:
         return {
           for (final MapEntry(:key, :value) in map.entries)
-            key: _masked.contains(key) && value != null ? '***' : _walk(value),
+            key: _masked.contains(key) && value != null
+                ? '***'
+                : _walk(value, depth + 1),
         };
       case final List<Object?> list:
-        return [for (final v in list) _walk(v)];
-      // Pusher sends `data` as JSON text inside the frame.
-      case final String text when text.startsWith('{'):
+        return [for (final v in list) _walk(v, depth + 1)];
+      // Pusher sends `data` as JSON text inside the frame: an object, or an
+      // array, after any white space JSON allows (a secret inside must not
+      // show because the text began with a space or a `[`).
+      case final String text when _isJsonContainer(text):
         try {
-          return jsonEncode(_walk(jsonDecode(text)));
+          return jsonEncode(_walk(jsonDecode(text), depth + 1));
         } on FormatException {
-          return text;
+          return _notJson(text);
         }
       default:
         return value;
     }
   }
 
-  @override
-  void connectionOpened(String app) => log('[$app] connection opened');
+  /// Whether [text]'s first character that is not JSON white space opens
+  /// an object or an array.
+  static bool _isJsonContainer(String text) {
+    for (var i = 0; i < text.length; i++) {
+      switch (text.codeUnitAt(i)) {
+        case 0x20 || 0x09 || 0x0A || 0x0D:
+          continue;
+        case 0x7B || 0x5B:
+          return true;
+        default:
+          return false;
+      }
+    }
+    return false;
+  }
 
   @override
-  void connectionClosed(String app) => log('[$app] connection closed');
+  void connectionOpened(String app) => _write('[$app] connection opened');
 
   @override
-  void frame(String app, String socketId, String direction, Object? payload) =>
-      log(
-        '[$app] $socketId ${direction == 'in' ? '<-' : '->'} ${mask(payload)}',
-      );
+  void connectionClosed(String app) => _write('[$app] connection closed');
+
+  @override
+  void frame(String app, String socketId, String direction, Object? payload) {
+    String shown;
+    try {
+      shown = mask(payload);
+    } on Object {
+      shown = '[frame not shown]';
+    }
+    _write('[$app] $socketId ${direction == 'in' ? '<-' : '->'} $shown');
+  }
+
+  /// [log], which must not throw: an observer that throws closes the
+  /// client's connection.
+  void _write(String line) {
+    try {
+      log(line);
+    } on Object {
+      // Nowhere to report it; the connection goes on.
+    }
+  }
 }
 
 /// This isolate's Pusher activity by application, reported to the

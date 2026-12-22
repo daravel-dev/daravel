@@ -207,6 +207,65 @@ List<String> releaseSections(String version) => isPatchRelease(version)
     ? const ['Security', 'Fixed', 'Added', 'Changed']
     : const ['Security', 'Added', 'Changed', 'Fixed'];
 
+/// The prefix of a breaking note: the upgrade note of a change that
+/// Daravel ships only in a minor release of 1.x, never in a patch
+/// ([breakingNoteProblems]). Written exactly so, then the text; any other
+/// spelling is refused ([_breakingLookalike]).
+const String breakingPrefix = 'Breaking: ';
+
+/// A note that means to mark a breaking change: `breaking` in any case,
+/// with emphasis, brackets or spaces around it and `change` or `changes`
+/// after it, followed by a colon, a dash, or the end of its emphasis or
+/// brackets (`- Breaking change: …`, `- BREAKING CHANGE: …`,
+/// `- **BREAKING** …`, `- [Breaking] …`, `- Breaking — …`). The exact
+/// [breakingPrefix] matches too; [_noteProblem] lets that one through.
+/// `- Not breaking: …` and `- Breaking out of a loop: …` do not match.
+final RegExp _breakingLookalike = RegExp(
+  r'^[\s*_\[(]*breaking(?:[\s*_]+changes?)?'
+  r'(?:[*_\])]+|\s*[:—–]|\s+-\s)',
+  caseSensitive: false,
+);
+
+/// The word in capitals at the start of a note (`- BREAKING …`): a marker
+/// too, whatever follows it.
+final RegExp _breakingCapitals = RegExp(r'^[\s*_\[(]*BREAKING\b');
+
+/// A note written as a breaking note: [breakingPrefix], then its text.
+final RegExp _breakingExact = RegExp(r'^Breaking: \S');
+
+/// Why [input] cannot be released as [version]: one problem per
+/// `- Breaking: ` note ([breakingPrefix]) when [version] is a patch
+/// release, or a pre-release of one ([isPatchRelease]), each naming the
+/// file, the line number and the line, and the minor release to make
+/// instead. The notes by hand under `## Unreleased` of CHANGELOG.md come
+/// first, then those of the fragments. A minor or major release takes them
+/// (#857). Any other spelling of the marker is refused in the input itself
+/// ([_noteProblem]), so only the exact prefix is looked for here.
+List<String> breakingNoteProblems(String version, ReleaseInput input) {
+  if (!isPatchRelease(version)) {
+    return const [];
+  }
+  // After a pre-release of a minor (1.28.0-rc.1) that minor takes them.
+  final minor = nextMinorAfter(input.currentVersion ?? version);
+  String problem(String where, String line, String what) =>
+      '$where: ${_quoted(line)} is a breaking change, and $version is a '
+      'patch release: breaking changes ship only in a minor release '
+      '($minor) with their "- Breaking:" upgrade note, never in a patch. '
+      'Release $minor instead, or keep this $what out of the patch.';
+  final byHand = _scan(input.changelog, input.currentVersion);
+  return [
+    if (byHand != null)
+      for (final (i, line) in byHand.noteLines.indexed)
+        if (line.startsWith('- $breakingPrefix'))
+          problem('CHANGELOG.md:${byHand.noteNumbers[i]}', line, 'note'),
+    for (final MapEntry(key: fileName, value: text)
+        in input.fragmentFiles.entries)
+      for (final (i, line) in normalizeChangelogText(text).split('\n').indexed)
+        if (line.startsWith('- $breakingPrefix'))
+          problem('$fragmentsDirectory/$fileName:${i + 1}', line, 'fragment'),
+  ];
+}
+
 /// The minor release after [current] (`1.27.8` gives `1.28.0`, and so does
 /// its own pre-release `1.28.0-beta.1`): the version `--preview` shows
 /// when it is given none. Null when [current] is not a [releaseVersion].
@@ -246,18 +305,31 @@ final RegExp _securityLookalike = RegExp(
 ///   `- **Security:** x`, `- Security:  x`): a release would leave it
 ///   where it is, a security note among the fixes;
 /// - it is a `- Security: ` note among the upgrade notes, which are never
-///   moved.
+///   moved;
+/// - it marks a breaking change in any spelling but [breakingPrefix]
+///   followed at once by its text (`- Breaking change: x`,
+///   `- **BREAKING** x`, `- Breaking:x`): a patch release looks for that
+///   prefix alone ([breakingNoteProblems]).
 String? _noteProblem(String where, String line, String section) {
   final text = line.substring(2);
   if (text.trim().isEmpty) {
     return '$where: ${_quoted(line)}: the note is empty.';
   }
   if (!text.startsWith(securityPrefix)) {
-    return _securityLookalike.hasMatch(text)
-        ? '$where: ${_quoted(line)}: a security note starts with exactly '
-              '"- $securityPrefix" (a capital S, the colon, one space, no '
-              'emphasis) and then its text; as written, the note would '
-              'stay under its own section.'
+    if (_securityLookalike.hasMatch(text)) {
+      return '$where: ${_quoted(line)}: a security note starts with exactly '
+          '"- $securityPrefix" (a capital S, the colon, one space, no '
+          'emphasis) and then its text; as written, the note would stay '
+          'under its own section.';
+    }
+    return (_breakingLookalike.hasMatch(text) ||
+                _breakingCapitals.hasMatch(text)) &&
+            !_breakingExact.hasMatch(text)
+        ? '$where: ${_quoted(line)}: a breaking note starts with exactly '
+              '"- $breakingPrefix" (a capital B, the colon, one space, no '
+              'emphasis, no "change") and then its text, so that a patch '
+              'release can refuse it; a note about a name that reads so '
+              'puts the name in backticks.'
         : null;
   }
   final rest = text.substring(securityPrefix.length);
@@ -319,6 +391,9 @@ final class _Unreleased {
   /// lines under a note, a code block and the opening paragraphs are not
   /// notes).
   final List<String> noteLines = [];
+
+  /// The 1-based line number of each of [noteLines], in the same order.
+  final List<int> noteNumbers = [];
 
   /// Adds note [line] of [section] where it belongs; returns that list. A
   /// `- Security: ` note goes under `Security` without the prefix, also
@@ -458,6 +533,7 @@ _Unreleased? _scan(String changelog, [String? currentVersion]) {
         section.problems.add(wrong);
       }
       section.noteLines.add(line);
+      section.noteNumbers.add(i + 1);
       last = section.add(current, line);
       block = last;
     } else if (last != null &&
@@ -906,13 +982,15 @@ List<Fragment> _fragments(Map<String, String> files, List<String>? problems) {
 
 /// What a release reads: CHANGELOG.md and the fragments, checked.
 final class ReleaseInput {
-  /// The [changelog] and [fragments] with their [problems].
+  /// The [changelog] and [fragments] with their [problems], read from
+  /// [fragmentFiles].
   const ReleaseInput(
     this.changelog,
     this.fragments,
     this.problems,
-    this.currentVersion,
-  );
+    this.currentVersion, {
+    this.fragmentFiles = const {},
+  });
 
   /// The text of CHANGELOG.md ([normalizeChangelogText]).
   final String changelog;
@@ -923,6 +1001,10 @@ final class ReleaseInput {
 
   /// The valid fragments, in the order their files were given.
   final List<Fragment> fragments;
+
+  /// The fragment files as they were read, file name → text, valid or
+  /// not: where [breakingNoteProblems] finds a line's number.
+  final Map<String, String> fragmentFiles;
 
   /// What is wrong with the input, each with its file, and for a line its
   /// 1-based number and text. A release is refused unless this is empty.
@@ -949,7 +1031,13 @@ ReleaseInput validateReleaseInput(
     currentVersion: currentVersion,
   );
   final fragments = _fragments(fragmentFiles, problems);
-  return ReleaseInput(text, fragments, problems, currentVersion);
+  return ReleaseInput(
+    text,
+    fragments,
+    problems,
+    currentVersion,
+    fragmentFiles: fragmentFiles,
+  );
 }
 
 /// Where `daravelVersion` is declared, from the root of the repository.

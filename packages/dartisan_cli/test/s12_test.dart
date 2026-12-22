@@ -53,6 +53,7 @@ void main() {
         'name': 'n',
         'model': 'Thing',
         'modelFile': 'thing',
+        'modelImport': 'package:demo/app/models/thing.dart',
         // request.test (make:request --test)
         'file': 'thing_request',
         'function': 'thingFactory',
@@ -783,6 +784,53 @@ final class Score extends Model {
       expect(runtime(starter), runtime(dockerfileTemplate()));
       expect(dockerignoreTemplate, contains('!.env.encrypted'));
     });
+
+    test('the template and the starter leave HTTP_MAX_QUEUE_DELAY to the '
+        'production default', () {
+      // An explicit 200ms refused normal bursts once pool waits counted.
+      String block(String env) {
+        final lines = env.replaceAll('\r\n', '\n').split('\n');
+        final at = lines.indexWhere((l) => l.contains('HTTP_MAX_QUEUE_DELAY'));
+        final start = lines.lastIndexWhere(
+          (l) => l.startsWith('# Load shedding'),
+          at,
+        );
+        return lines.sublist(start, at + 1).join('\n');
+      }
+
+      final files = newProjectFiles(
+        package: 'blog',
+        appName: 'Blog',
+        source: const PathSource('/repo'),
+      );
+      final starter = File(
+        p.join(repoRoot, 'apps', 'daravel_starter', '.env.example'),
+      ).readAsStringSync();
+      for (final env in [files['.env']!, files['.env.example']!, starter]) {
+        expect(parseEnvKeys(env), isNot(contains('HTTP_MAX_QUEUE_DELAY')));
+        expect(env, contains('# HTTP_MAX_QUEUE_DELAY=500ms'));
+      }
+      expect(block(starter), block(files['.env.example']!));
+    });
+
+    test('the template and the starter leave APP_ISOLATES unset: auto, '
+        'with the opt-out said', () {
+      final files = newProjectFiles(
+        package: 'blog',
+        appName: 'Blog',
+        source: const PathSource('/repo'),
+      );
+      final starter = File(
+        p.join(repoRoot, 'apps', 'daravel_starter', '.env.example'),
+      ).readAsStringSync().replaceAll('\r\n', '\n');
+      for (final env in [files['.env']!, files['.env.example']!, starter]) {
+        expect(parseEnvKeys(env), isNot(contains('APP_ISOLATES')));
+        expect(env, contains('\n# APP_ISOLATES=auto\n'));
+        expect(env, contains('APP_ISOLATES=1'));
+        // Shared by the isolates: auto runs several.
+        expect(parseEnvKeys(env)['CACHE_STORE'], 'process');
+      }
+    });
   });
 
   group('new project', () {
@@ -823,6 +871,31 @@ final class Score extends Model {
       final key = parseEnvKeys(files['.env']!)['APP_KEY']!;
       expect(Encrypter.parseKey(key), hasLength(32));
       expect(parseEnvKeys(files['.env.example']!)['APP_KEY'], '');
+    });
+
+    test('both templates offer DB_STATEMENT_CACHE_SIZE=128 commented out, '
+        'with the server limit (#781)', () {
+      for (final template in ['api', 'minimal']) {
+        final example = newProjectFiles(
+          package: 'shop',
+          appName: 'Shop',
+          template: template,
+          source: const PubHostedSource(),
+        )['.env.example']!;
+        expect(
+          example,
+          allOf(
+            contains('\n# DB_STATEMENT_CACHE_SIZE=128\n'),
+            contains('max_prepared_stmt_count (16382 by default)'),
+          ),
+          reason: template,
+        );
+        expect(
+          parseEnvKeys(example).containsKey('DB_STATEMENT_CACHE_SIZE'),
+          isFalse,
+          reason: 'the default (32) applies until it is uncommented',
+        );
+      }
     });
 
     test('minimal template and git source', () {
@@ -1296,6 +1369,31 @@ final class Score extends Model {
       );
       expect(minimal.keys, contains('.github/workflows/ci.yml'));
       expect(minimal.keys, isNot(contains('docker-compose.yml')));
+    });
+
+    // #806: on SIGTERM the server waits up to SHUTDOWN_TIMEOUT for the
+    // requests in flight; Compose kills the container after
+    // stop_grace_period, 10 s unless set. The grace period must outlast the
+    // timeout, with two seconds for a supervisor; embedded workers stop
+    // within the same timeout (Operations guide, "Graceful shutdown").
+    test('Compose gives the server longer than it drains', () {
+      final compose = newProjectFiles(
+        package: 'shop',
+        appName: 'Shop',
+        source: const GitSource(),
+      )['docker-compose.yml']!;
+      final services = (loadYaml(compose) as YamlMap)['services'] as YamlMap;
+      final app = services['app'] as YamlMap;
+      final environment = app['environment'] as YamlMap;
+      int seconds(Object? value) {
+        final match = RegExp(r'^(\d+)s$').firstMatch('$value');
+        expect(match, isNotNull, reason: '$value');
+        return int.parse(match!.group(1)!);
+      }
+
+      final grace = seconds(app['stop_grace_period']);
+      final timeout = seconds(environment['SHUTDOWN_TIMEOUT']);
+      expect(grace, greaterThan(timeout + 2));
     });
 
     // #534: package:sqlite3's build hook downloads SQLite on the first run

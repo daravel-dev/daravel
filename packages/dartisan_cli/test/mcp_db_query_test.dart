@@ -6,10 +6,10 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
 /// `mcp:serve` db_query on SQLite, and on PostgreSQL / MySQL when
-/// `DARAVEL_TEST_PG` / `DARAVEL_TEST_MYSQL` are set; with
-/// `DARAVEL_TEST_MARIADB=1` the MySQL server is MariaDB and is also used
-/// through a `mariadb` connection.
-void main() {
+/// `DARAVEL_TEST_PG` / `DARAVEL_TEST_MYSQL` are set; when the MySQL server
+/// is MariaDB (its `VERSION()` says so), it is also used through a
+/// `mariadb` connection.
+Future<void> main() async {
   DatabaseManager fromUrl(String driver, String url) {
     final uri = Uri.parse(url);
     final user = uri.userInfo.split(':');
@@ -34,6 +34,18 @@ void main() {
     );
   }
 
+  final mysqlUrl = Platform.environment['DARAVEL_TEST_MYSQL'] ?? '';
+  var mariadb = false;
+  if (mysqlUrl.isNotEmpty) {
+    final probe = fromUrl('mysql', mysqlUrl);
+    try {
+      final version = (await probe.select('SELECT VERSION() AS v')).single['v'];
+      mariadb = MySqlDriver.isMariaDb('$version', SqlDialect.mysql);
+    } finally {
+      await probe.closeAll();
+    }
+  }
+
   final databases = <String, DatabaseManager Function()>{
     'sqlite': () => DatabaseManager(
       const DatabaseConfig(
@@ -49,12 +61,7 @@ void main() {
     if (Platform.environment['DARAVEL_TEST_MYSQL'] case final String url
         when url.isNotEmpty)
       'mysql': () => fromUrl('mysql', url),
-    if ((
-          Platform.environment['DARAVEL_TEST_MYSQL'],
-          Platform.environment['DARAVEL_TEST_MARIADB'],
-        )
-        case (final String url, '1') when url.isNotEmpty)
-      'mariadb': () => fromUrl('mariadb', url),
+    if (mariadb) 'mariadb': () => fromUrl('mariadb', mysqlUrl),
   };
 
   for (final MapEntry(key: name, value: open) in databases.entries) {
@@ -165,9 +172,7 @@ void main() {
               throwsA(anything),
             );
           },
-          skip:
-              name == 'mysql' &&
-                  Platform.environment['DARAVEL_TEST_MARIADB'] == '1'
+          skip: name == 'mysql' && mariadb
               ? 'MariaDB ignores the MAX_EXECUTION_TIME hint of a mysql connection'
               : false,
         );

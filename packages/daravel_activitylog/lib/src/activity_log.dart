@@ -256,7 +256,9 @@ final class ActivityLogger {
           'subject_type',
           Relation.morphClassOf(subject.modelDefinition),
         )
-        ..setAttr('subject_id', subject.key);
+        // The row the subject was read or last saved as: a deleted
+        // model whose key was changed is logged as the row it removed.
+        ..setAttr('subject_id', subject.keyForSaveQuery);
     }
     if (causer != null) {
       activity

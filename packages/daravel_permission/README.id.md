@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:3e91a5d7d43d -->
+<!-- source: README.md -->
+<!-- sha256:2c0f53c8af45 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_permission
@@ -48,6 +49,7 @@ router.get('/admin', admin.index).middleware([Mw.auth(), 'role:admin|editor']);
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/permissions.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:bd6db36988be -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC. spatie/laravel-permission adalah paket berlisensi

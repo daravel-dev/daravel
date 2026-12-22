@@ -100,8 +100,9 @@ abstract interface class ServerTransportListener {
   /// The port it listens on (the one bound for port 0).
   int get port;
 
-  /// Accepts no new connection, closes the idle ones and completes once
-  /// every request handed over has been answered and written.
+  /// Accepts no new connection from the moment it is called, closes the
+  /// idle ones and completes once every request handed over has been
+  /// answered and written.
   Future<void> close();
 
   /// Drops every connection at once, answered or not, and releases what

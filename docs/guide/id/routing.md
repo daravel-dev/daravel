@@ -1,4 +1,5 @@
-<!-- source: routing.md sha256:efb801daf754 -->
+<!-- source: routing.md -->
+<!-- sha256:9c04d879d33a -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -57,6 +58,7 @@ request sebelum action dan memberikan input yang sudah divalidasi kepadanya;
 resource dari model yang baru saja dibuat menjawab `201`.
 
 ### Route di luar `/api`
+<!-- sha256:786c0ea8f643 -->
 
 Route `api:` dipasang di bawah `apiPrefix` (`/api`). Aplikasi yang API-nya
 berada di tempat lain, atau di beberapa root, memasangnya sendiri dengan
@@ -79,6 +81,7 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
 `request()` di Laravel; nilainya `null` di luar request.
 
 ## Fitur route
+<!-- sha256:3343fbc57c51 -->
 
 - Verb: `get`, `post`, `put`, `patch`, `delete`, `options`, `any`,
   `match([...])`, `redirect`, `permanentRedirect`, `fallback`.
@@ -91,7 +94,10 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
 - `router.url('posts.show', params: {'post': 1})` membangun URL dari nama
   route; URL bertanda tangan (signed URL) tersedia untuk middleware
   `signed`.
-- `dart run bin/dartisan.dart route:list` mencetak tabelnya.
+- `dart run bin/dartisan.dart route:list` mencetak tabelnya, dan
+  `route:explain GET /posts/42` mengapa satu request cocok, meleset, atau
+  menjalankan middleware-nya
+  ([Menjelaskan sebuah request](#menjelaskan-sebuah-request)).
 - `dart run bin/dartisan.dart names:sync` menulis `lib/app/names.dart`: satu
   pembangun URL per route bernama (`Routes.postsShow(post: 1)`; parameter
   yang terlewat tidak bisa dikompilasi) serta `RouteNames`, `Abilities`,
@@ -125,6 +131,7 @@ be found."}`. Path yang dikenal dengan verb yang salah menjawab `405` dengan
 header `Allow` dan pesan dari Laravel.
 
 ## Validasi dan respons yang dideklarasikan
+<!-- sha256:08568b34bff7 -->
 
 Sebuah route bisa mendeklarasikan input dan output-nya, sehingga kernel
 memvalidasi sebelum handler berjalan dan `dartisan openapi:generate`
@@ -155,6 +162,7 @@ mendokumentasikan keduanya:
   (`x-daravel-action` di OpenAPI).
 
 ### Referensi API langsung
+<!-- sha256:dcf3605936cd -->
 
 Secara lokal (`APP_ENV=local`), `GET /docs/api` menyajikan referensi
 interaktif untuk setiap route (Scalar, seperti Laravel Scramble atau `/docs`
@@ -172,6 +180,7 @@ menambahkan `null`, dan `min`/`max`/`between`/`size` dipetakan ke batas
 yang sesuai dengan tipenya.
 
 ## Membaca input
+<!-- sha256:9244074d2954 -->
 
 Query string sudah ada di memori sejak awal, jadi pembaca bertipenya tidak
 butuh `await`; body dibaca sekali secara asinkron, lalu input yang sudah
@@ -208,6 +217,7 @@ melihat input transformer seperti `TrimStrings`, sebagaimana query bag
 Laravel.
 
 ## Middleware
+<!-- sha256:a6bb21589ed4 -->
 
 Middleware global dikonfigurasi di `bootstrap/app.dart`
 (`withMiddleware((m) => m.use([...]))`), grup dengan `m.group('api', [...])`,
@@ -219,8 +229,16 @@ Route `withRouting(web:)` menjalankan middleware group `web`, seperti
 `routes/web.php` di Laravel, bila aplikasi sudah mendaftarkannya saat route
 dipasang (`withSession()` dari `daravel_session` mendaftarkannya, lihat
 [Session](sessions.md)); tanpa group itu, route web tidak menjalankan group
-apa pun. `webMiddleware:` menyebut apa yang dijalankan sebagai gantinya:
-`const []` untuk tidak ada, `['web', 'auth']` untuk daftar Anda sendiri.
+apa pun. Bila `webMiddleware:` tidak diberikan dan sebuah route web
+menjalankan sendiri middleware dari group itu (route menyebut group itu
+atau salah satu middleware-nya dan tidak mengecualikannya dengan
+`withoutMiddleware`; untuk group tanpa middleware, route menyebut group
+itu), aplikasi memilih per group route apa yang dijalankan, seperti
+sebelum 1.29: tidak ada route web yang dipasang di group itu, dan boot
+mencatat notice (lihat [Upgrade ke 1.29](upgrading.md#upgrade-ke-129)). `webMiddleware:`
+menyebut apa yang dijalankan sebagai gantinya, dan tidak ada yang
+diputuskan dalam hal itu: `const []` untuk tidak ada, `['web', 'auth']`
+untuk daftar Anda sendiri.
 
 Route `withRouting(api:)` menjalankan middleware group `api` dengan cara
 yang sama, seperti `routes/api.php` di Laravel
@@ -250,10 +268,15 @@ setelah di-trim, sehingga `'throttle:60, 1'` sama dengan `'throttle:60,1'`
 middleware kecuali keduanya memberikan instance yang sama (Laravel
 menyisakan satu).
 
-Karena group `web` adalah middleware terluar route web, middleware yang
-ditulis sebuah group sebelumnya (`middleware: ['x', 'web']`) berjalan
-sesudahnya, sama seperti di Laravel; `webMiddleware: ['x', 'web']`
-menaruhnya di depan. Group `api` juga menjadi middleware terluar route api
+Bila route web dipasang di group `web`, group itu menjadi middleware
+terluarnya: dengan `webMiddleware: ['web']`, middleware yang ditulis sebuah
+group sebelumnya (`middleware: ['x', 'web']`) berjalan sesudahnya, sama
+seperti di Laravel, kecuali prioritas middleware mengurutkannya lain;
+`webMiddleware: ['x', 'web']` menaruhnya di depan, kecuali di situ pun
+prioritas mengurutkannya lain. Bila
+dibiarkan memutuskan sendiri, route seperti itu menyebut group tersebut,
+sehingga tidak ada yang dipasang dan `x` berjalan lebih dulu, seperti di
+1.28, kecuali prioritas middleware mengurutkannya lain. Group `api` juga menjadi middleware terluar route api
 dengan cara yang sama, dan `apiMiddleware: ['x', 'api']` menaruh `x` di
 depan.
 
@@ -323,6 +346,7 @@ didaftarkan paket (`role`, `permission`, `session`, `csrf`, `teobiefy`, ...)
 ditulis sebagai string: paket-paket itu belum punya token.
 
 ## Rate limiting
+<!-- sha256:5eecd60760f0 -->
 
 Limiter bernama didefinisikan di `withRateLimits` dan diterapkan dengan
 `Mw.throttle('<name>')` (`throttle:<name>`):
@@ -397,6 +421,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Subdomain
+<!-- sha256:8d6c057a9c96 -->
 
 Group atau route bisa dibatasi untuk satu host:
 
@@ -420,6 +445,7 @@ dengan skema dari base URL. Di belakang proxy, `TrustProxies` menentukan host
 yang dipakai.
 
 ## Signed URL
+<!-- sha256:8d03c5b3a03d -->
 
 ```dart
 router.get('/unsubscribe/{user}', unsubscribe)
@@ -468,9 +494,11 @@ bentuk lama itu, selama server dengan 1.28 atau sebelumnya masih harus
 menerimanya (saat rolling deploy, atau agar rollback tetap mungkin); Laravel
 tidak menerimanya. Penerimaan bentuk hasil decode inilah yang membuat URL
 yang ditandatangani 1.28 dan sebelumnya tetap lolos; karena mengubah apa yang
-lolos, penerimaan itu hanya akan dihapus di versi mayor.
+lolos, penerimaan itu hanya akan dihapus di rilis minor, dengan catatan
+upgrade breaking, tidak pernah di rilis patch.
 
 ## Route model binding
+<!-- sha256:068180d8f286 -->
 
 Ikat parameter ke model secara eksplisit, karena handler Dart tidak punya tipe
 parameter yang membedakan model dari id:
@@ -503,7 +531,70 @@ MySQL mengikat baris hasil koersi nilai itu (`abc` menjadi 0). Kolom uuid,
 tanggal, atau boolean yang diberi nilai berbentuk lain juga menjadi 404, begitu
 pula primary key uuid.
 
+## Menjelaskan sebuah request
+<!-- sha256:12f2793ccc03 -->
+
+`route:explain` menjawab mengapa satu request sampai ke sebuah route,
+meleset darinya, atau menjalankan middleware yang dijalankannya, tanpa
+menyalakan server:
+
+```bash
+dart run bin/dartisan.dart route:explain GET /posts/42
+dart run bin/dartisan.dart route:explain POST /webhooks/stripe --json
+dart run bin/dartisan.dart route:explain GET /dashboard --host=admin.example.com
+dart run bin/dartisan.dart route:explain GET https://acme.example.com/exams/7
+```
+
+Untuk request yang cocok, perintah ini menampilkan nama, method, URI,
+action, dan domain route. Setiap parameter dilengkapi asalnya dan
+constraint yang diperiksa saat lookup (`where` atau `Router.pattern`).
+Jika nama parameter pada path dan host sama, nilai dari path diutamakan.
+Nilai default diberikan setelah lookup sehingga constraint tidak diperiksa
+untuk nilai tersebut.
+
+Daftar binding menampilkan model, kolom, scope, dan apakah pencarian
+mencakup model yang di-soft delete. Jika scope bergantung pada apakah
+resolver khusus `Router.bind` mengembalikan model, JSON menampilkan
+`scoped: null`. Daftar berhenti pada primary key integer atau bertipe
+khusus yang tidak valid. Handler `missing()` milik route akan menjawab
+jika ada. Jika tidak, responsnya 404.
+
+Middleware ditampilkan sesuai urutan konfigurasi, beserta asalnya
+(global, grup, route, atau binding) dan nama grup seperti `web`.
+Middleware setelah binding yang ditolak ditandai `unreachable`. Perintah
+ini juga menunjukkan entri duplikat dan entri yang dikecualikan oleh
+`withoutMiddleware`.
+
+Untuk request yang meleset, perintah ini menampilkan 405 beserta method
+yang diizinkan atau 404. Untuk setiap route dengan bentuk path yang sama,
+perintah ini menjelaskan method, constraint, atau domain yang membuatnya
+tidak cocok. Respons `OPTIONS` otomatis, route fallback (hanya `GET` dan
+`HEAD`), dan penerusan oleh `withUpstream` juga ditampilkan. Exit code
+bernilai 0 jika route cocok, sekalipun binding akan gagal. Semua hasil
+lainnya, termasuk fallback, menghasilkan exit code 1.
+
+`--host` mengesampingkan host dari URL absolut, yang diutamakan atas
+`APP_URL`. Path yang diawali `//` tetap memakai kedua garis miring.
+Query string diabaikan. Dengan `--json`, stdout berisi hasil
+`RouteExplanation.toJson()` ditambah `request.hostFrom`. Pesan saat boot
+dan shutdown masuk ke stderr. Output dari detached task milik aplikasi
+(`runDetached`) selama boot tidak dialihkan dan bisa masuk ke stdout. Jika
+laporan dibaca oleh sebuah tool, gunakan `--output=<path>`: file tersebut
+hanya berisi laporan, berupa JSON dengan `--json` atau teks tanpanya. Perintah ini juga tersedia lewat
+`run_command` di `mcp:serve`.
+
+CLI melakukan boot aplikasi secara penuh seperti pada `route:list`.
+Service provider dapat menjalankan query database. Perintah ini memanggil
+`HttpKernel.explain(method, path, host:)` yang memakai lookup router dan
+urutan middleware kernel. Metode ini melewati query binding milik
+framework dan tidak memanggil middleware, resolver binding, atau handler
+route. Fungsi `IdType.parse` yang disediakan aplikasi tetap dipanggil dan
+dapat menjalankan query. Berikan method dan host seperti setelah
+middleware global menangani field `_method` pada form atau host yang
+diteruskan proxy tepercaya.
+
 ## Padanan Laravel
+<!-- sha256:b47a20cd245b -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

@@ -1,4 +1,5 @@
-<!-- source: validation.md sha256:dc51b6fd6ab3 -->
+<!-- source: validation.md -->
+<!-- sha256:041e9e6d6d9b -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -53,6 +54,7 @@ sebagai locale kedua: set `request.attributes['locale'] = 'id'` (misalnya di
 sebuah middleware).
 
 ### Nama field dalam pesan
+<!-- sha256:bef94db0e869 -->
 
 Sebuah pesan menampilkan nama pertama yang ditemukan untuk field-nya:
 
@@ -80,7 +82,9 @@ Sebuah pesan menampilkan nama pertama yang ditemukan untuk field-nya:
 
 Untuk field dari rule ber-wildcard, keduanya membaca entri pada key item-nya
 (`items.0.price`) dan, bila tidak ada, entri pada key rule-nya
-(`items.*.price`). Nama yang kosong atau `'0'` dianggap tidak diberikan,
+(`items.*.price`), kecuali bila key item-nya memuat titik: Laravel
+mencocokkan `*` pada key rule dengan teks tanpa titik, sehingga
+`items.*.price` tidak menamai `items.a.b.price`. Nama yang kosong atau `'0'` dianggap tidak diberikan,
 seperti di Laravel. Field lain yang disebut sebuah rule (`:other` pada
 `same`, `:values` pada `required_with`, `:date` pada `after`) ditampilkan
 dengan cara yang sama. Lihat [Lokalisasi](localization.md) untuk cara
@@ -110,6 +114,7 @@ baris-baris ini, sehingga pesannya bisa menyebut sebuah field dengan nama
 yang berbeda dari pesan server.
 
 ## Semantik yang dikunci ke Laravel
+<!-- sha256:51601c4dd258 -->
 
 - `nullable` menghentikan rule berikutnya bila nilainya `null`.
 - Field yang tidak ada dan tidak `required` melewati rule non-implisit;
@@ -118,7 +123,12 @@ yang berbeda dari pesan server.
 - `bail` berhenti pada kegagalan pertama sebuah field.
 - Data bersarang memakai path bertitik dan wildcard `*`. `*` juga cocok
   dengan key kosong, yang dilaporkan sebagai segmen kosong (`.role` untuk
-  `{"": {"role": …}}`).
+  `{"": {"role": …}}`), dan dengan key yang memuat titik atau asterisk
+  sebagai satu key, yang dilaporkan dengan titiknya apa adanya
+  (`items.a.b.role` untuk `{"items": {"a.b": {"role": …}}}`); `validated()`
+  menyimpannya seperti yang dikirim. Pesan kustom untuk key rule
+  (`items.*.role.in`) tidak berlaku untuk key yang memuat titik, seperti di
+  Laravel; pesan untuk field-nya (`items.a.b.role.in`) berlaku.
 - `validated()` mempertahankan bentuk tiap tingkat seperti yang dikirim:
   objek JSON tetap map dengan key-nya (juga bila key-nya angka), list
   tetap list. Di bawah rule `array`, `list()` membaca map dengan key
@@ -127,12 +137,23 @@ yang berbeda dari pesan server.
   menerima list, agar jawabannya `422`.
 
 ## Aturan lainnya
+<!-- sha256:3f0571941f26 -->
 
 - **Perbandingan:** `gt`, `gte`, `lt`, dan `lte` menerima angka jika nilainya
   numerik, atau field lain dengan tipe yang sama. Angka dibandingkan sebagai
   desimal eksak.
 - **Angka:** `decimal:2` dan `decimal:0,4`, `multiple_of:5`, `min_digits:3`,
   `max_digits:5`.
+- **Byte (Daravel):** `max_bytes:65535` (`Rules.string().maxBytes(65535)`)
+  membatasi panjang string setelah di-encode sebagai UTF-8, untuk kolom yang
+  dibatasi dalam byte: `TEXT` MySQL atau MariaDB menampung 65.535 byte, dan
+  di bawah `utf8mb4` satu karakter memakan 1 sampai 4 byte. `max` menghitung
+  karakter, sehingga `max:65535` meloloskan teks yang ditolak kolom (*Data
+  too long*, sebuah `500` dalam mode strict) dan `max:16383` menolak teks
+  ASCII panjang yang sebenarnya muat. Tipe lain lolos: rule mereka sendiri
+  yang berlaku. Pesannya menyebut batasnya sebagai `:max` (*maksimal 65535
+  byte*). Laravel tidak punya rule ini; aplikasi di sana menulis rule
+  kustom.
 - **Kondisi:** `required_with_all`, `required_without_all`,
   `required_if_accepted`, `present_if`, `prohibited_if`, `prohibited_unless`,
   `prohibits`.
@@ -147,7 +168,14 @@ yang berbeda dari pesan server.
   seperti Laravel 13: pada `items.*.tags.*`, tag dari semua item dibandingkan,
   dan `1`, `1.0`, `'1.0'`, serta `true` dianggap satu nilai kecuali Anda
   menulis `distinct:strict`; `distinct:ignore_case` mengabaikan huruf besar
-  kecil. `in_array:others.*` membandingkan secara ketat (`1` bukan `'1'`).
+  kecil. `in_array:others.*` membandingkan secara ketat (`1` bukan `'1'`)
+  dengan setiap nilai di bawah pola, dan `*` di sana menerima teks apa pun,
+  termasuk titik. Key data yang memuat titik tetap satu key, seperti di
+  Laravel: `in_array:a.b` membaca key `b` dari `a`, tidak pernah key `a.b`,
+  yang hanya terjangkau oleh `*` (`in_array:a*`), dan
+  `{"a.b": 1, "a": {"b": 2}}` memberi kedua nilainya kepada `in_array:*`.
+  Seperti di Laravel, rule key maupun parameter tidak punya cara untuk
+  meng-escape titik.
 - **Tanggal:** `after`, `after_or_equal`, `before`, `before_or_equal`, dan
   `date_equals` membandingkan nilai dengan tanggal (`after:2026-01-01`),
   tanggal relatif (`after_or_equal:today`), atau field lain
@@ -200,6 +228,7 @@ satu query, seperti di Laravel. Batasi panjang list dengan `max`
 list.
 
 ### Mode email dan `active_url`
+<!-- sha256:6d9faff79c31 -->
 
 `email` menerima mode dari Laravel, `email:rfc,dns` atau
 `Rules.email(rfc: true, dns: true)`; setiap mode yang diberikan harus lolos,
@@ -242,6 +271,7 @@ untuk menanyakan record MX, `dns` hanya melihat A dan AAAA (domain yang hanya
 punya MX gagal, dan null MX tidak terlihat).
 
 ### User yang sedang login: `current_password` dan `can`
+<!-- sha256:df62da86d202 -->
 
 ```dart
 'current_password': Rules.required().currentPassword(), // atau guard: 'api'
@@ -295,6 +325,7 @@ terus mengembalikan `forEach` berhenti dengan galat setelah
 `Validator.maxRuleNesting` (8) tingkat; Laravel tidak punya batas.
 
 ## Form request
+<!-- sha256:651fffb5e810 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#form-request -->
 ```dart
@@ -324,6 +355,7 @@ memberikan input yang sudah divalidasi kepada handler, dan
 [Routing](routing.md#validasi-dan-respons-yang-dideklarasikan).
 
 ### Input bertipe
+<!-- sha256:3ff47c2bb128 -->
 
 `make:request` menulis request bertipe: setiap input adalah konstanta
 `Field<T>`, rule-nya memakai field tersebut sebagai kunci, dan input type-nya
@@ -361,8 +393,13 @@ bertipe (`input.stars` adalah `int?`, dikonversi dari `'4'`).
 `dart run bin/dartisan.dart request:sync` menulis ulang region
 `<dartisan:input>` setelah Anda menambah, mengganti nama, atau mengubah tipe
 sebuah field; `request:sync --check` tidak menulis apa pun dan keluar dengan
-kode 1 bila ada region yang usang, untuk CI. Input type yang Anda deklarasikan
-sendiri, tanpa region, dibiarkan apa adanya.
+kode 1 bila ada region yang usang, untuk CI. Setiap
+`static const x = Field<T>('key')` di kelas request mendapat getter,
+bagaimanapun `dart format` membungkusnya. `Field` yang tidak bisa dibuatkan
+getter (tanpa argumen tipe, key yang bukan satu string literal) disebutkan
+beserta alasannya, dan `request:sync` maupun `--check` keluar dengan kode 1
+sampai diperbaiki. Input type yang Anda deklarasikan sendiri, tanpa region,
+dibiarkan apa adanya.
 
 `request:sync` hanya membaca dan menulis kode sumber, sehingga `dartisan`
 global menjalankannya di `dartisan_cli` milik proyek (`dart run
@@ -404,6 +441,7 @@ menyebut nama request, dan rule yang gagal atau field yang salah tipe,
 tidak pernah nilai input-nya.
 
 ## Upload file
+<!-- sha256:f222e161cb2b -->
 
 Body `multipart/form-data` di-parse saat datang: field menjadi input seperti
 form, dan setiap file dialirkan ke file sementara (dihapus setelah respons)
@@ -442,6 +480,19 @@ router.post('/avatar', (request) async {
 - Tipe dideteksi dari isinya (PDF, gambar, file Office dan OpenDocument,
   arsip, teks), tidak pernah dari nama file: file teks bernama `photo.png`
   bukan gambar.
+- File compound OLE2, wadah format Office biner, diberi tipe dari stream
+  di root direktorinya, seperti libmagic memberinya tipe: stream
+  `Workbook` atau `Book` menjadikannya `application/vnd.ms-excel` (`xls`,
+  jadi `mimes:xls` menerima workbook Excel lama seperti di Laravel),
+  `WordDocument` `application/msword` (`doc`), `PowerPoint Document`
+  `application/vnd.ms-powerpoint` (`ppt`), dan `EncryptedPackage`
+  (`.xlsx` atau `.docx` yang dilindungi password)
+  `application/encrypted`. File OLE2 lain, atau yang direktorinya tidak
+  bisa dibaca, adalah `application/x-ole-storage`, yang tidak cocok
+  dengan ekstensi mana pun. Stream milik objek yang disematkan tidak
+  dihitung: dokumen Word yang memuat workbook adalah `doc`. Direktori
+  dibaca dari file bila letaknya melewati 64 KiB pertama, paling banyak
+  128 sektor.
 - Teks dibedakan dari biner seperti `finfo` PHP (libmagic) membedakannya,
   dari 64 KiB pertama: UTF-8 (dengan karakter yang terpotong di 64 KiB),
   UTF-16 dengan byte order mark, dan teks 8-bit seperti Windows-1252, yang
@@ -488,8 +539,10 @@ response.assertOk();
 <a id="where-daravel-differs-from-laravel"></a>
 
 ## Perbedaan Daravel dari Laravel
+<!-- sha256:9d31698b4638 -->
 
 ### `ValidationException` adalah `HttpException`
+<!-- sha256:379fc22297bd -->
 
 `ValidationException` milik Laravel meng-extend `Exception`. Milik Daravel
 meng-extend `HttpException` dengan status `422`, dan tetap begitu selama
@@ -502,6 +555,7 @@ renderer-nya sebelum renderer untuk `HttpException`: renderer pertama yang
 cocok yang menjawab.
 
 ### `boolean` menerima lebih banyak
+<!-- sha256:d8b2678cdf83 -->
 
 `boolean` biasa meloloskan `true`, `false`, `1`, `0`, `'1'`, dan `'0'`,
 seperti Laravel, dan juga `'true'`, `'false'`, `1.0`, dan `0.0`, yang
@@ -523,6 +577,7 @@ string dan tidak pernah lolos `boolean:strict`; pakai `boolean` biasa
 untuk input form.
 
 ### Nilai dari request ditampilkan sampai 255 karakter
+<!-- sha256:bfcf9106a681 -->
 
 Bila pesan menampilkan nilai yang dikirim request, Daravel menampilkan
 paling banyak 255 karakter darinya, diikuti `...`; Laravel menampilkannya
@@ -549,6 +604,7 @@ menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
 (`'x.required_if': 'A company needs a tax number.'`).
 
 ### Placeholder hanya dibaca dari template
+<!-- sha256:014f50440b96 -->
 
 Daravel mencari placeholder sebuah pesan hanya di teks template-nya:
 `:attribute` lebih dulu, lalu setiap parameter rule sesuai urutannya. Nama
@@ -579,6 +635,7 @@ pesannya:
 `messages: {'range.between': 'The range (:min to :max) is not met.'}`.
 
 ## Padanan Laravel
+<!-- sha256:160dc253151e -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

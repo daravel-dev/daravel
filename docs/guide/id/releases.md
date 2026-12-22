@@ -1,4 +1,5 @@
-<!-- source: releases.md sha256:2a14e01c0adb -->
+<!-- source: releases.md -->
+<!-- sha256:925a482af796 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -10,6 +11,14 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.30.0-rc.1` | Kandidat rilis 1.30.0. Jumlah isolate HTTP mengikuti prosesor secara default (paling banyak 8) dengan cache yang dipakai bersama, pergantian server multi-proses yang sedang berjalan ke rilis baru, tamu dikirim ke halaman login, halaman error debug, limit eager load per parent, token ES256, route:explain, schema:diff, dan doctor --live, role per tim, pembacaan workbook .xls dan gaya sel di ekspor .xlsx, data Pulse semua server di satu database, TRUSTED_PROXIES, dan perbaikan keamanan untuk error key EdDSA, gambar yang lama dikonversi, log debug Pusher, dan login MySQL tanpa TLS |
+| `1.29.2` | TrustProxiesMiddleware dengan trustAll mengambil klien dari hop terdekat ke peer; peer IPv4-mapped cocok dengan rentang IPv4 |
+| `1.29.1` | Timer provider yang melempar error setelah boot tidak lagi mengakhiri worker; paket yang di-pin ke versi eksak tetap di-pin oleh dartisan upgrade; catatan panduan tentang queue yang diambil embedded queue worker dan mcp:serve di Windows |
+| `1.29.0` | Daravel 1.29.0. Load shedding aktif secara default di produksi, stop yang menunggu request yang sedang berjalan dan menghentikan embedded worker dalam satu SHUTDOWN_TIMEOUT, batas handler per worker saat pool database sibuk, group middleware api dan web di route file-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 di media library, dan EdDSA lewat libcrypto di Linux |
+| `1.29.0-rc.4` | Kandidat rilis keempat 1.29.0. Route web yang menjalankan middleware grup web sendiri kembali memilih per grup route, embedded worker berhenti dalam satu SHUTDOWN_TIMEOUT, sinyal stop saat start tidak menyisakan server yang melayani, dartisan upgrade mengatur semua paket Daravel dan menyebut apa yang perlu dicek |
+| `1.29.0-rc.3` | Kandidat rilis ketiga 1.29.0. Tiap worker menentukan batas handler-nya sendiri selama handler-nya mengantre untuk pool database yang sibuk (HTTP_MAX_CONCURRENCY bernilai auto bila tidak diatur), /metrics menampilkan batas itu dan request yang mengantre, paginateJson mengembalikan satu halaman kolom sebagai JSON |
+| `1.29.0-rc.2` | Kandidat rilis kedua 1.29.0. Graceful shutdown menunggu request yang sedang berjalan, batas header diterapkan dengan lebih dari satu isolate, HTTP_MAX_CONCURRENCY membatasi request yang ditangani satu worker sekaligus |
+| `1.29.0-rc.1` | Kandidat rilis 1.29.0. Load shedding aktif secara default di produksi, group middleware web dan api di setiap route file-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 dan temporary URL di media library, client MySQL dan MariaDB disertakan di dalam daravel_mysql, response daravel_teobiefy terkompresi Zstandard, token EdDSA ditandatangani dan diverifikasi oleh libcrypto sistem di Linux, dan perbaikan keamanan untuk secret JWT HS256 yang seluruhnya byte nol |
 | `1.28.2` | Perbaikan keamanan: media library menolak file yang nama dan isinya tidak sepakat sebagai halaman atau XML, misalnya gambar bernama .html |
 | `1.28.1` | Start dengan beberapa isolate yang gagal sebagian kini menghentikan worker yang sudah berjalan; dartisan new menulis proyek yang lolos langkah format CI-nya sendiri dan menyimpan pustaka SQLite CI; client:flutter memvalidasi field file sebagai file |
 | `1.28.0` | Kolom, relasi, form request, dan token middleware bertipe, semua rule validasi Laravel 13, Dart 3.14 atau lebih baru, paket baru daravel_horizon, daravel_reverb, daravel_reverb_client, daravel_mcp, dan daravel_lints_plugin, serta perbaikan keamanan untuk TLS database, SQL berisi beberapa statement, JWT tanpa exp, konversi gambar, key rate limit, dan daftar perintah yang diizinkan untuk run_command MCP di produksi |
@@ -75,9 +84,17 @@ Catatan lengkapnya ada di
 dan di halaman [rilis GitHub](https://github.com/daravel-dev/daravel/releases).
 
 ## Versioning
+<!-- sha256:aa132558cdde -->
 
-- API Dart mengikuti SemVer: rilis `1.x` menambah fitur dan memperbaiki bug
-  tanpa merusak kode yang ada; perubahan yang merusak menunggu `2.0`.
+- Daravel tetap di `1.x`; tidak ada rencana `2.0`. Rilis patch (`1.29.1`)
+  hanya memperbaiki bug dan tidak pernah merusak kode yang ada. Perubahan
+  yang merusak API Dart hanya dirilis di rilis minor (`1.30.0`), tidak
+  pernah di patch, dan disertai catatan `Breaking:` di bawah "Upgrading can
+  change what an application sees" pada entri changelog rilis itu,
+  `dart fix` (`fix_data.yaml`) bila perubahannya mekanis, serta deprecation
+  paling sedikit satu rilis minor lebih dulu bila API lama murah untuk
+  dipertahankan. Aplikasi yang baru mengambil rilis minor setelah membaca
+  catatannya dapat memakai `>=1.29.0 <1.30.0` alih-alih `^1.29.0`.
 - Format yang berhadapan dengan Laravel (JSON error dan paginasi, token
   Sanctum, hash bcrypt, payload `Crypt`, tabel bersama) dikunci suite
   konformansi. Format itu hanya berubah agar lebih sesuai dengan Laravel, dan
@@ -98,6 +115,7 @@ dan di halaman [rilis GitHub](https://github.com/daravel-dev/daravel/releases).
   ```
 
 ## Branch
+<!-- sha256:e154970e2a35 -->
 
 Seperti Laravel, Daravel menyimpan satu branch per versi mayor. `main` adalah
 tempat pengembangan; `1.x` mengikuti rilis `1.x` terbaru. Dokumentasi ini

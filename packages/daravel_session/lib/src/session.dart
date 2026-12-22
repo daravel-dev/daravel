@@ -60,6 +60,9 @@ final class Session implements SessionStore {
   String _format;
   final Map<String, Object?> _attributes = <String, Object?>{};
   bool _started = false;
+  bool _readOnly = false;
+  bool _warned = false;
+  void Function(String change)? _onWrite;
 
   /// The session id (the cookie value).
   @override
@@ -67,6 +70,30 @@ final class Session implements SessionStore {
 
   /// Whether [start] has run.
   bool get isStarted => _started;
+
+  /// Whether the session is read-only (`session.read`, a polling route):
+  /// it is never saved, and a change stays in this request.
+  bool get isReadOnly => _readOnly;
+
+  /// Makes the session read-only after [start]: nothing is written back,
+  /// and each change first calls [onWrite] (which may throw), then stays
+  /// in this request. [StartSessionMiddleware] makes the session of a
+  /// `session.read` route read-only.
+  void makeReadOnly({void Function(String change)? onWrite}) {
+    _readOnly = true;
+    _onWrite = onWrite;
+  }
+
+  /// Called before each change: on a read-only session, the `onWrite` of
+  /// [makeReadOnly] for the first change (each, while it throws).
+  void _writing(String change) {
+    if (!_readOnly || _warned) {
+      return;
+    }
+    // One that throws (debug mode) throws for every change.
+    _onWrite?.call(change);
+    _warned = true;
+  }
 
   /// Every attribute, including the framework's `_token`, `_flash` and
   /// `_previous` entries.
@@ -122,8 +149,12 @@ final class Session implements SessionStore {
     _started = true;
   }
 
-  /// Ages the flash data and writes the attributes back.
+  /// Ages the flash data and writes the attributes back. A read-only
+  /// session ([isReadOnly]) is not saved.
   Future<void> save({Request? request}) async {
+    if (_readOnly) {
+      return;
+    }
     ageFlashData();
     final serialized = _format == 'json'
         ? jsonEncode(_attributes)
@@ -197,7 +228,10 @@ final class Session implements SessionStore {
   void forget(String key) => _remove(key);
 
   /// Removes every value.
-  void flush() => _attributes.clear();
+  void flush() {
+    _writing('flush()');
+    _attributes.clear();
+  }
 
   // -- Flash data -----------------------------------------------------------
 
@@ -268,9 +302,11 @@ final class Session implements SessionStore {
     regenerateToken();
   }
 
-  /// A new id without a new token (Laravel's `migrate`).
+  /// A new id without a new token (Laravel's `migrate`). A read-only
+  /// session destroys nothing.
   Future<void> migrate({bool destroy = false}) async {
-    if (destroy) {
+    _writing('a new id');
+    if (destroy && !_readOnly) {
       await handler.destroy(_id);
     }
     _id = generateId();
@@ -343,6 +379,14 @@ final class Session implements SessionStore {
   /// Sets the previous URL.
   set previousUrl(String? url) => put('_previous.url', url);
 
+  /// The URL a guest was going to when the `auth` middleware sent them to
+  /// the login page (Laravel's `url.intended`, read by
+  /// `redirect()->intended()`). See [RequestSession.redirectIntended].
+  String? get intendedUrl => get<String>('url.intended');
+
+  /// Sets the intended URL (Laravel's `redirect()->setIntendedUrl()`).
+  set intendedUrl(String? url) => put('url.intended', url);
+
   // -- Dot-notation storage ---------------------------------------------------
   //
   // `_flash.new` is stored as PHP does: `['_flash' => ['new' => [...]]]`.
@@ -361,6 +405,7 @@ final class Session implements SessionStore {
   }
 
   void _set(String key, Object? value) {
+    _writing("put('$key')");
     final parts = key.split('.');
     Map<Object?, Object?> node = _attributes;
     for (final part in parts.take(parts.length - 1)) {
@@ -377,6 +422,7 @@ final class Session implements SessionStore {
   }
 
   void _remove(String key) {
+    _writing("forget('$key')");
     final parts = key.split('.');
     Map<Object?, Object?> node = _attributes;
     for (final part in parts.take(parts.length - 1)) {
@@ -407,6 +453,37 @@ extension RequestSession on Request {
 
   /// The session, or `null` when none was started.
   Session? get sessionOrNull => attributes[sessionAttribute] as Session?;
+
+  /// Laravel's `redirect()->intended($fallback)`: a redirect to the URL the
+  /// guest was going to before the login page ([Session.intendedUrl],
+  /// which it forgets), else to [fallback]. For the route that logs in:
+  ///
+  /// ```dart
+  /// if (await guard.attempt(credentials)) {
+  ///   return request.redirectIntended(fallback: '/dashboard');
+  /// }
+  /// ```
+  ///
+  /// The stored URL is followed only when it is a path of this site (one
+  /// `/`, not `//` or `/\`) or an absolute URL of its origin
+  /// ([Request.isSameOrigin]); anything else, set by hand or by another
+  /// application sharing the session, goes to [fallback].
+  Response redirectIntended({String fallback = '/', int status = 302}) {
+    final intended = session.pull<Object?>('url.intended');
+    return Response.redirect(
+      intended is String && _ownUrl(intended) ? intended : fallback,
+      status: status,
+    );
+  }
+
+  bool _ownUrl(String url) {
+    if (url.startsWith('/')) {
+      return !url.startsWith('//') &&
+          !url.contains(r'\') &&
+          !url.codeUnits.any((unit) => unit <= 0x20 || unit == 0x7f);
+    }
+    return isSameOrigin(url);
+  }
 
   /// Key of the session in [Request.attributes].
   static const String sessionAttribute = SessionStore.attribute;

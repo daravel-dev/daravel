@@ -66,13 +66,35 @@ extension McpRouter on Router {
       maxBodyBytes: maxBodyBytes,
       maxBatchSize: maxBatchSize,
     );
-    return match(
+    final route = match(
       const <String>['GET', 'POST', 'DELETE'],
       path,
       endpoint.handle,
     ).summary('MCP endpoint (${server.name})').tags(const <String>['MCP']);
+    (_endpoints[this] ??= []).add((
+      path: route.path,
+      stateless: stateless,
+      sessionStore: sessionStore,
+    ));
+    return route;
   }
+
+  static final Expando<List<McpEndpointSessions>> _endpoints = Expando();
+
+  /// The endpoints `mcp` registered on [router], in order: the session
+  /// store each overrides ([McpEndpointSessions.sessionStore], null for
+  /// `MCP_SESSION_STORE`), for [McpConfig.isolateState].
+  static List<McpEndpointSessions> endpointsOf(Router router) =>
+      List.unmodifiable(_endpoints[router] ?? const <McpEndpointSessions>[]);
 }
+
+/// An endpoint of `router.mcp`: its [path], whether it is [stateless], and
+/// the [sessionStore] it names (null: `MCP_SESSION_STORE`).
+typedef McpEndpointSessions = ({
+  String path,
+  bool stateless,
+  String? sessionStore,
+});
 
 /// The handler of `router.mcp`: the Streamable HTTP transport of the
 /// 2025-11-25 specification (and the revisions before it) for one server.

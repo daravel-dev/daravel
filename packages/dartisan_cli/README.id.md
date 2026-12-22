@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:911ae8d9d6fa -->
+<!-- source: README.md -->
+<!-- sha256:b9e8f1a4b02d -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # dartisan_cli
@@ -49,6 +50,7 @@ Untuk menanamkan runner di entrypoint Anda sendiri, lihat
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/dartisan.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:811d367bcca5 -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" dan
 "Flutter" adalah merek dagang Google LLC. Daravel adalah proyek independen,

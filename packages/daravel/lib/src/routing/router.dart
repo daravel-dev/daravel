@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart' show internal;
+
 import '../database/column_values.dart';
 import '../database/database_manager.dart';
 import '../database/orm/model.dart';
@@ -20,6 +22,7 @@ import '../validation/validated_data.dart';
 import 'domain_pattern.dart';
 import 'radix_tree.dart';
 import 'resource_controller.dart';
+import 'route_explanation.dart';
 import '../support/str.dart';
 import 'route_entry.dart';
 import 'url_signer.dart';
@@ -45,6 +48,12 @@ final class _GroupAttributes {
   final bool scopeBindings;
   final String? domain;
 }
+
+/// Why a route does not answer ([Router._rejection]).
+typedef _Rejection = ({
+  Map<String, String> captured,
+  ({String parameter, String value, RegExp pattern})? constraint,
+});
 
 final class _Binder {
   const _Binder(this.resolve, {required this.orFail});
@@ -224,6 +233,7 @@ final class Router {
   /// Registers [handler] for the given [methods].
   RouteEntry match(List<String> methods, String path, Handler handler) {
     _ensureNotCompiled();
+    RouteEntry.refuseWhileDeciding(this, 'A route was registered');
     final attributes = _current;
     final entry = RouteEntry(
       methods: methods
@@ -252,6 +262,7 @@ final class Router {
   /// Registers the route used when nothing else matches a `GET` request.
   RouteEntry fallback(Handler handler) {
     _ensureNotCompiled();
+    RouteEntry.refuseWhileDeciding(this, 'A fallback route was registered');
     final entry = RouteEntry(
       methods: const <String>['GET', 'HEAD'],
       path: '/{fallbackPlaceholder*}',
@@ -493,11 +504,7 @@ final class Router {
     if (key == null) {
       return null;
     }
-    final scoped =
-        parent is Model &&
-        !(route?.preventsScopedBindings ?? false) &&
-        ((route?.enforcesScopedBindings ?? false) ||
-            (route?.bindingFields.containsKey(param) ?? false));
+    final scoped = parent is Model && _scopes(route, param);
     final query = scoped
         ? _relationOn(parent, param).queryFor(parent, manager)
         : definition.query();
@@ -525,6 +532,64 @@ final class Router {
       }
       rethrow;
     }
+  }
+
+  /// Whether the model of [param] is looked up through the model bound
+  /// before it, when there is one.
+  static bool _scopes(RouteEntry? route, String param) =>
+      !(route?.preventsScopedBindings ?? false) &&
+      ((route?.enforcesScopedBindings ?? false) ||
+          (route?.bindingFields.containsKey(param) ?? false));
+
+  /// The bindings [resolveBindings] would run for [route] with
+  /// [parameters] (as the kernel binds them: default values included), in
+  /// order, through the first refused key. This skips model lookups and
+  /// `bind` resolvers but calls the model's `IdType.parse` for typed keys.
+  List<RouteBindingExplanation> explainBindings(
+    RouteEntry route,
+    Map<String, String> parameters,
+  ) {
+    final explained = <RouteBindingExplanation>[];
+    bool? previousIsModel = false;
+    for (final MapEntry(:key, :value) in parameters.entries) {
+      final binder = _binders[key];
+      final definition = _models[key];
+      if (binder != null) {
+        explained.add(
+          RouteBindingExplanation(
+            parameter: key,
+            value: value,
+            orFail: binder.orFail,
+          ),
+        );
+        // A custom resolver may return a model or another value.
+        previousIsModel = null;
+      } else if (definition != null) {
+        final column = route.bindingFields[key] ?? definition.primaryKey;
+        final refused =
+            column == definition.primaryKey &&
+            _keyValue(definition, column, value) == null;
+        explained.add(
+          RouteBindingExplanation(
+            parameter: key,
+            value: value,
+            model: definition,
+            column: column,
+            scoped: _scopes(route, key) ? previousIsModel : false,
+            withTrashed: route.includesTrashed && definition.softDeletes,
+            refused: refused,
+            missingHandler: route.missingHandler != null,
+          ),
+        );
+        if (refused) {
+          break;
+        }
+        previousIsModel = true;
+      } else {
+        previousIsModel = false;
+      }
+    }
+    return explained;
   }
 
   /// A word in an integer key can only miss, and PostgreSQL would refuse it.
@@ -572,8 +637,49 @@ final class Router {
   /// route names are unique. Optional parameters are expanded into one tree
   /// entry per prefix (`/posts/{id?}` → `/posts` and `/posts/{id}`).
   void compile(MiddlewareRegistry registry) {
-    _trees.clear();
-    final names = <String>{};
+    if (_compiling) {
+      throw StateError(
+        'Router.compile() was called while it compiles: a middleware '
+        'factory must not compile its router.',
+      );
+    }
+    _compiling = true;
+    try {
+      if (beforeCompile case final before?) {
+        before(registry);
+        beforeCompile = null;
+      }
+      _compile(registry);
+    } on Object {
+      // The routes it did not reach keep nothing of this attempt (what
+      // withRouting(web:) expanded) for the next.
+      forgetExpansions();
+      rethrow;
+    } finally {
+      _compiling = false;
+    }
+  }
+
+  bool _compiling = false;
+
+  /// Drops what `withRouting(web:)` expanded on every route for its
+  /// decision: the decision or the compile failed.
+  @internal
+  void forgetExpansions() {
+    for (final route in [..._routes, ?_fallback]) {
+      route.forgetExpansion();
+    }
+  }
+
+  /// Runs once as the next [compile] starts, with its registry, and again
+  /// on a compile after one it failed in: `withRouting(web:)` decides there
+  /// whether to mount the web routes in the `web` group.
+  @internal
+  void Function(MiddlewareRegistry registry)? beforeCompile;
+
+  /// Every route, the fallback last, in the order [compile] resolves them.
+  @internal
+  List<RouteEntry> get compileOrder {
     // A leaf tries its routes in order: the more specific goes first, as a
     // static segment does before a parameter. Otherwise `{tenant}.example.com`
     // would swallow `admin.example.com`, or a plain route any domain route.
@@ -581,15 +687,23 @@ final class Router {
         route.domainPattern?.names.isEmpty ?? false;
     bool parameter(RouteEntry route) =>
         route.domainPattern?.names.isNotEmpty ?? false;
-    final all = <RouteEntry>[
+    return [
       ..._routes.where(literal),
       ..._routes.where(parameter),
       ..._routes.where((route) => route.domainPattern == null),
       ?_fallback,
     ];
+  }
+
+  void _compile(MiddlewareRegistry registry) {
+    _trees.clear();
+    final names = <String>{};
+    final all = compileOrder;
     _hasDomains = all.any((route) => route.domainPattern != null);
     for (final route in all) {
-      route.resolveMiddleware(registry);
+      if (!route.takeEarlyResolution()) {
+        route.resolveMiddleware(registry);
+      }
       final name = route.routeName;
       if (name != null && !names.add(name)) {
         throw StateError('Duplicate route name [$name].');
@@ -634,18 +748,31 @@ final class Router {
   String? _hostName(String? host) =>
       host == null || !_hasDomains ? null : DomainPattern.normalize(host);
 
+  /// The predicate of a lookup without a host, the common case: torn off
+  /// once for the router, not a closure per lookup.
+  late final MatchPredicate<RouteEntry> _acceptWithoutHost =
+      _acceptsWithoutHost;
+
+  /// A domain route needs a host.
+  bool _acceptsWithoutHost(RouteEntry route, Map<String, String> params) =>
+      route.domainPattern == null &&
+      route.matchesConstraints(params, _patterns);
+
   RouteMatch<RouteEntry>? _lookupIn(String method, String path, String? host) {
-    final match = _trees[method]?.lookup(
+    // The router's predicates only read the map.
+    final match = _trees[method]?.lookupTrusted(
       path,
-      accept: (route, params) {
-        final domain = route.domainPattern;
-        if (domain == null) {
-          return route.matchesConstraints(params, _patterns);
-        }
-        final captured = host == null ? null : domain.match(host);
-        return captured != null &&
-            route.matchesConstraints({...captured, ...params}, _patterns);
-      },
+      accept: host == null
+          ? _acceptWithoutHost
+          : (route, params) {
+              final domain = route.domainPattern;
+              if (domain == null) {
+                return route.matchesConstraints(params, _patterns);
+              }
+              final captured = domain.match(host);
+              return captured != null &&
+                  route.matchesConstraints({...captured, ...params}, _patterns);
+            },
     );
     final domain = match?.value.domainPattern;
     if (match == null || domain == null || domain.names.isEmpty) {
@@ -656,6 +783,97 @@ final class Router {
       ...domain.match(host!)!,
       ...match.params,
     });
+  }
+
+  /// Which captures came from the host alone. Only explanations need
+  /// this distinction. Replay the winning route in its tree to recover the
+  /// path captures before merging, including a supplied optional parameter
+  /// whose value happens to equal the host's.
+  @internal
+  Set<String> hostOnlyParameters(RouteEntry route, String path) {
+    final names = route.domainPattern?.names;
+    if (names == null || names.isEmpty || route.isFallback) {
+      return const {};
+    }
+    final match = _trees[route.methods.first]!.lookupTrusted(
+      path,
+      accept: (candidate, _) => identical(candidate, route),
+    )!;
+    return names.toSet()..removeAll(match.params.keys);
+  }
+
+  /// Why [route], reached by the path with [params], does not answer
+  /// [host] (a normalized host name, `null` for none): its domain does not
+  /// match, or a parameter fails its constraint; `null` when it answers.
+  /// The check [lookup] makes (without allocating there), with the reason,
+  /// for [candidates]. A rejection holds the parameters checked (the
+  /// host's too) and the constraint that failed, `null` when the domain
+  /// did not match.
+  _Rejection? _rejection(
+    RouteEntry route,
+    Map<String, String> params,
+    String? host,
+  ) {
+    final domain = route.domainPattern;
+    var captured = params;
+    if (domain != null) {
+      final fromHost = host == null ? null : domain.match(host);
+      if (fromHost == null) {
+        return (captured: params, constraint: null);
+      }
+      captured = {...fromHost, ...params};
+    }
+    final failed = route.failedConstraint(captured, _patterns);
+    return failed == null ? null : (captured: captured, constraint: failed);
+  }
+
+  /// The routes whose path has the shape of [path] that do not answer
+  /// [method] on [host], and why: another method, a parameter that fails
+  /// its constraint, or a domain that does not match. They are the routes
+  /// [lookup] reaches in its trees, each once, in registration order;
+  /// the fallback route is not among them. For `dartisan route:explain`
+  /// of a request [lookup] does not match (or matches the fallback only).
+  List<RouteCandidate> candidates(String method, String path, {String? host}) {
+    _ensureCompiled();
+    final upper = method.toUpperCase();
+    final name = _hostName(host);
+    // By route: one in several trees (GET and HEAD) is listed once, and
+    // its reason is the same in each.
+    final found = <RouteEntry, RouteCandidate>{};
+    for (final tree in _trees.values) {
+      // Every route the lookup reaches, none accepted: the tree's own walk.
+      tree.lookupTrusted(
+        path,
+        accept: (route, params) {
+          if (_rejection(route, params, name) case (
+            :final captured,
+            :final constraint,
+          )) {
+            found[route] = RouteCandidate(
+              route: route,
+              parameters: Map<String, String>.of(captured),
+              rejection: constraint == null
+                  ? RouteRejection.domain
+                  : RouteRejection.constraint,
+              parameter: constraint?.parameter,
+              value: constraint?.value,
+              pattern: constraint?.pattern.pattern,
+            );
+          } else if (!route.methods.contains(upper) &&
+              !(upper == 'HEAD' && route.methods.contains('GET'))) {
+            found[route] = RouteCandidate(
+              route: route,
+              parameters: Map<String, String>.of(params),
+              rejection: RouteRejection.method,
+            );
+          }
+          return false;
+        },
+      );
+    }
+    final order = {for (final (i, route) in _routes.indexed) route: i};
+    return found.values.toList()
+      ..sort((a, b) => order[a.route]!.compareTo(order[b.route]!));
   }
 
   /// Methods that have a route for [path] (used for `405` / `OPTIONS`).

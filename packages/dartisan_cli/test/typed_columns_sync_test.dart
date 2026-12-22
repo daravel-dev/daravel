@@ -30,6 +30,7 @@ void main() {
     ColumnInfo(name: 'key', type: 'VARCHAR', nullable: true),
     ColumnInfo(name: 'class', type: 'VARCHAR', nullable: true),
     ColumnInfo(name: 'remember_token', type: 'VARCHAR', nullable: true),
+    ColumnInfo(name: 'key_for_save_query', type: 'VARCHAR', nullable: true),
     ColumnInfo(name: 'created_at', type: 'TIMESTAMP', nullable: true),
   ];
 
@@ -49,6 +50,7 @@ void main() {
       'key': (null, 'key'),
       'class': (null, 'classColumn'),
       'remember_token': (null, 'rememberToken'),
+      'key_for_save_query': (null, 'keyForSaveQuery'),
       'created_at': ('createdAt', 'createdAt'),
     });
     // Same every time.

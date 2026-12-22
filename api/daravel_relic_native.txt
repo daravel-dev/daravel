@@ -1,0 +1,3 @@
+lib daravel_relic_native.dart RelicEngineApplicationBuilder
+member RelicEngineApplicationBuilder.withRelicEngine method -> ApplicationBuilder
+type RelicEngineApplicationBuilder extension on ApplicationBuilder

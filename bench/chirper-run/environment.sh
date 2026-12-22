@@ -17,7 +17,7 @@ dirty=$(git -C "$REPO" status --porcelain -- bench/chirper bench/chirper-run | h
 echo "commit:        $(git -C "$REPO" rev-parse HEAD)${dirty:+ with bench/chirper and bench/chirper-run not yet committed}"
 echo "machine:       x86_64 Linux, Docker $(docker version --format '{{.Server.Version}}'), pinned cores"
 echo "upstream:      laravel/laravel-framework-benchmarking-2026@820bd6cde24f4b7cd7d0956874f724309ea0cb3e (files checked by bench/chirper-run/upstream.sha256)"
-echo "daravel:       daravel $(lock daravel), daravel_mysql $(lock daravel_mysql), dartisan_cli $(lock dartisan_cli), mysql_dart $(lock mysql_dart) (pub.dev, bench/chirper/pubspec.lock)"
+echo "daravel:       daravel $(lock daravel), daravel_mysql $(lock daravel_mysql), dartisan_cli $(lock dartisan_cli), mysql_dart $(v=$(lock mysql_dart); echo "${v:-4.0.1 vendored in daravel_mysql}") (pub.dev, bench/chirper/pubspec.lock)"
 echo "dart:          3.14.2, AOT (dart:3.14.2@sha256:5785392039a40391f13e9c437676e9801b2457e9345d62d262e00b4ac6c4b591)"
 echo "laravel php:   $(in_image "$P-laravel-php:local" 'cd /srv/app && php artisan --version'), octane $(in_image "$P-laravel-php:local" "cd /srv/app && php -r 'echo json_decode(file_get_contents(\"vendor/composer/installed.json\"), true)[\"packages\"][array_search(\"laravel/octane\", array_column(json_decode(file_get_contents(\"vendor/composer/installed.json\"), true)[\"packages\"], \"name\"))][\"version\"];'")"
 echo "php:           $(in_image "$P-laravel-php:local" 'php -v | head -1')"

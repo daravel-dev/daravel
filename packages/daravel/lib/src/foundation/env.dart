@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import 'exceptions.dart';
+import 'url_redaction.dart';
 
 /// Decrypts the contents of an encrypted environment file with [key]
 /// (`EnvironmentEncrypter.decrypt` in the application).
@@ -238,6 +239,12 @@ final class Env {
   // Typed accessors
   // ---------------------------------------------------------------------------
 
+  /// This environment with [values] over it (the numbers that
+  /// `APP_ISOLATES=auto` and `DB_POOL_SIZE=auto` stand for); itself when
+  /// [values] is empty.
+  Env overriddenBy(Map<String, String> values) =>
+      values.isEmpty ? this : Env._(<String, String>{..._values, ...values});
+
   /// Whether [key] is defined (possibly with an empty value).
   bool has(String key) => _values.containsKey(key);
 
@@ -335,7 +342,21 @@ final class Env {
         'or 500ms, got "$raw".',
       );
     }
-    final amount = int.parse(match.group(1)!);
+    // Microseconds per unit: a Duration holds at most 2^63 - 1 of them.
+    final perUnit = switch (match.group(2)) {
+      'ms' => Duration.microsecondsPerMillisecond,
+      'm' => Duration.microsecondsPerMinute,
+      'h' => Duration.microsecondsPerHour,
+      'd' => Duration.microsecondsPerDay,
+      _ => Duration.microsecondsPerSecond,
+    };
+    final amount = int.tryParse(match.group(1)!);
+    if (amount == null || amount > 0x7fffffffffffffff ~/ perUnit) {
+      throw EnvException(
+        'Environment variable [$key] is too large for a duration, got '
+        '"$raw".',
+      );
+    }
     return switch (match.group(2)) {
       'ms' => Duration(milliseconds: amount),
       'm' => Duration(minutes: amount),
@@ -377,8 +398,10 @@ final class Env {
     }
     final parsed = Uri.tryParse(raw.trim());
     if (parsed == null || !parsed.hasScheme || !parsed.hasAuthority) {
+      // The value may carry a password or a token: quoted redacted.
       throw EnvException(
-        'Environment variable [$key] must be an absolute URL, got "$raw".',
+        'Environment variable [$key] must be an absolute URL, got '
+        '"${redactUrl(raw)}".',
       );
     }
     return parsed;

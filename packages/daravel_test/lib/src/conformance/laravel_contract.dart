@@ -48,6 +48,15 @@ abstract final class LaravelContract {
   /// :1547-1560, `src/Illuminate/Support/Str.php` :519-551).
   static const String emptyKeyDotPath = '.allowed.0.code';
 
+  /// The error key of a failure under a wildcard whose data key holds a
+  /// dot (`{"items": {"a.b": {"role": "admin"}}}` against
+  /// `items.*.role`): `Validator::parseData` replaces the `.` and `*` of
+  /// every data key with placeholders, so `a.b` is one key that the `*`
+  /// matches, and `addFailure` writes the dot back in the key of the
+  /// message (`replacePlaceholderInString`, `laravel/framework` 12.x
+  /// `src/Illuminate/Validation/Validator.php` :394-447, :1034-1057).
+  static const String dottedKeyErrorKey = 'items.a.b.role';
+
   /// `AbstractRouteCollection::handleMatchedRoute` (404).
   static String routeNotFound(String path) =>
       'The route $path could not be found.';
@@ -115,7 +124,9 @@ abstract final class LaravelContract {
     'total',
   ];
 
-  /// `Paginator::toArray()` key order (`simplePaginate`).
+  /// `Paginator::toArray()` key order (`simplePaginate`) in Laravel 12 and
+  /// 13; Laravel 8 to 11 write no `current_page_url` (it came in 12.15.0),
+  /// and neither does the paginator under their `COMPAT_LARAVEL_VERSION`.
   static const List<String> simplePaginatorKeys = <String>[
     'current_page',
     'current_page_url',
@@ -129,7 +140,9 @@ abstract final class LaravelContract {
     'to',
   ];
 
-  /// `CursorPaginator::toArray()` key order.
+  /// `CursorPaginator::toArray()` key order from Laravel 9; Laravel 8
+  /// writes no `next_cursor` or `prev_cursor` (they came in 9.1.0), and
+  /// neither does the paginator under `COMPAT_LARAVEL_VERSION=8`.
   static const List<String> cursorPaginatorKeys = <String>[
     'data',
     'path',

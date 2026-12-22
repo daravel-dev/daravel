@@ -1,4 +1,5 @@
-<!-- source: horizon.md sha256:cd202523731a -->
+<!-- source: horizon.md -->
+<!-- sha256:5a248149c042 -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
@@ -16,6 +17,7 @@ dalam satu proses, pool yang mengikuti beban, job yang memblokir worker-nya
 dihentikan, atau dashboard-nya.
 
 ## Yang dibutuhkan
+<!-- sha256:8e0037411e9e -->
 
 - **Queue yang dibaca setiap isolate**: `QUEUE_CONNECTION=database` (tabel
   `jobs` dari `CreateJobsTable`, yang bisa dipakai bersama aplikasi Laravel)
@@ -32,6 +34,7 @@ dihentikan, atau dashboard-nya.
   persiapan), `database`, atau `redis`. Lihat [Store](#store).
 
 ## Instalasi
+<!-- sha256:7d0eb041f141 -->
 
 ```bash
 dart pub add daravel_horizon      # atau: dartisan pub:add horizon
@@ -89,6 +92,7 @@ setiap aplikasi; perintahnya berada di library tersendiri
 `default`.
 
 ## Supervisor
+<!-- sha256:8594cfa89a54 -->
 
 Sebuah `SupervisorPlan` menjelaskan satu supervisor:
 
@@ -154,6 +158,7 @@ pun menjadi peringatan konfigurasi: berikan `waits:` bila koneksi queue
 bukan `database` atau tidak ada supervisor yang mengerjakan `default`.
 
 ### Strategi balance
+<!-- sha256:5f3aaf28f9ec -->
 
 | `balance` | Pool | Worker |
 | :-- | :-- | :-- |
@@ -162,6 +167,7 @@ bukan `database` atau tidak ada supervisor yang mengerjakan `default`.
 | `auto` | Mulai dari `minProcesses`, lalu mengikuti beban | Dibagi ke queue menurut kebutuhannya |
 
 ### Yang diputuskan auto-scaler
+<!-- sha256:eb2dbd78600e -->
 
 Setiap `balanceCooldown`, master mengevaluasi setiap supervisor `auto`
 dengan `decide`, fungsi murni dari plan, ukuran pool, dan, per queue:
@@ -209,6 +215,7 @@ tunggu dibaca saat supervisor dievaluasi: untuk `off` dan `simple`, sekali,
 saat Horizon start.
 
 ### Pengaturan
+<!-- sha256:9dbce0a2ac1f -->
 
 Pengaturan lainnya berasal dari `.env`:
 
@@ -232,6 +239,7 @@ Pengaturan lainnya berasal dari `.env`:
 | `HORIZON_FAST_TERMINATION` | `false` | Dibaca demi kesetaraan dengan Laravel Horizon; tidak dipakai apa pun |
 
 ## Menjalankannya
+<!-- sha256:48b79081cac1 -->
 
 ```bash
 dart run bin/dartisan.dart horizon                       # proses tersendiri
@@ -246,6 +254,7 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
 [anggaran koneksi](operations.md#koneksi-database).
 
 ### Berhenti
+<!-- sha256:6ba64fd1fb85 -->
 
 - **`dartisan horizon`** menghentikan supervisor-nya saat menerima
   `SIGINT`, `SIGTERM` (tidak dipantau di Windows), atau
@@ -276,6 +285,7 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
   mengambil job lagi.
 
 ### Di bawah orchestrator
+<!-- sha256:9f34508491fa -->
 
 Kubernetes, systemd, Docker, dan Supervisor mengirim `SIGTERM`, menunggu
 masa tenggang, lalu membunuh prosesnya: Kubernetes
@@ -319,6 +329,7 @@ Hubungan ketiga angka itu:
   kembali setelah `QUEUE_RETRY_AFTER`.
 
 ### Timeout dan `retry_after`
+<!-- sha256:34ae62d2a98d -->
 
 Worker yang menjalankan job dinilai dari job itu, bukan dari heartbeat-nya:
 handler yang melakukan pekerjaan sinkron memblokir isolate-nya dan tidak
@@ -342,6 +353,7 @@ batasan yang diketahui.
   worker-nya lalu dibunuh oleh `retry_after`, sebelum timeout-nya.
 
 ### Worker yang dibunuh dan yang crash
+<!-- sha256:87dc96f2b15c -->
 
 | Yang terjadi | Worker | Job-nya |
 | :-- | :-- | :-- |
@@ -383,6 +395,7 @@ dua heartbeat sebelum dianggap hilang, bila itu lebih lama dari empat
 heartbeat (7 detik dengan nilai default).
 
 ## Store
+<!-- sha256:eb51a0e26245 -->
 
 `HORIZON_STORE` menentukan tempat Horizon menyimpan yang ditampilkan
 dashboard: job yang selesai (nama, queue, tag, waktu jalan, worker, baris
@@ -425,16 +438,22 @@ void consoleRoutes(Schedule schedule) {
 ```
 
 ## Dashboard
+<!-- sha256:15f0f8fa56ba -->
 
 `withHorizon` menyajikan dashboard di `HORIZON_PATH`: halamannya di
 `/horizon` dan di `/horizon/{tab}` (`dashboard`, `monitoring`, `metrics`,
 `workload`, `pending`, `completed`, `silenced`, `failed`), dan JSON API-nya
 di bawah `/horizon/api`. `dartisan horizon --dashboard=[host]:port`
 menyajikan route ini, dan hanya route ini, dari proses yang menjalankan
-Horizon; host-nya `127.0.0.1` bila tidak ditulis. Dengan
+Horizon; host-nya `127.0.0.1` bila tidak ditulis. Server itu menerapkan
+batas request dan timeout yang dibaca `serve` dari environment
+(`HTTP_MAX_HEADERS`, `HTTP_MAX_QUEUE_DELAY`, `HTTP_REQUEST_TIMEOUT` dan yang
+lain di [Konfigurasi](configuration.md#variabel-umum)), dan nilai yang
+ditolak `serve` menghentikan command sebelum supervisor-nya mulai. Dengan
 `HORIZON_ENABLED=false` setiap route menjawab 404.
 
 ### Siapa yang boleh membukanya
+<!-- sha256:5229068b0372 -->
 
 Setiap request, ke halaman maupun ke API, diotorisasi setelah middleware
 route oleh `DashboardGate`, aturan yang dipakai bersama oleh
@@ -486,6 +505,7 @@ yang sama, dan htmx memuatnya sebagai halaman utuh alih-alih menukarnya ke
 halaman itu.
 
 ### JSON API
+<!-- sha256:5697e33dc802 -->
 
 Route-nya memakai nama Laravel Horizon (`horizon.stats.index`, ...);
 `stream` dan `retry-all` adalah tambahan, begitu pula `horizon.view`,
@@ -506,6 +526,7 @@ route sebuah tab dashboard. Path berada di bawah
 | `POST /jobs/retry-all` | Mem-push kembali paling banyak 1.000 job gagal, atau sebanyak yang sempat dalam 10 detik, per request. Jawabannya menyebut berapa yang `remaining`; panggil lagi dengan `after` dan `up_to` yang diberikannya. 409 selama ada yang lain berjalan |
 
 ## Perintah
+<!-- sha256:22deae964bfb -->
 
 | Perintah | Fungsi |
 | :-- | :-- |
@@ -529,6 +550,7 @@ membaca perintah setiap detik dan menulis statusnya setiap lima detik;
 master yang diam selama 15 detik terbaca `inactive`.
 
 ## Perbedaan dari Laravel Horizon
+<!-- sha256:d63a0ea0006d -->
 
 - **Worker adalah isolate dalam satu proses**, bukan proses. `nice` tidak
   berpengaruh, `HORIZON_MEMORY_LIMIT` mengukur seluruh proses (isolate

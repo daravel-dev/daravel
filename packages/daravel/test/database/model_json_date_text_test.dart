@@ -84,6 +84,28 @@ void main() {
     expect(json(null, 'datetime'), isNull);
   });
 
+  test('successive dates overwrite the time and every fractional digit', () {
+    Object? json(String raw, [String key = 'datetime']) =>
+        dateRow(raw, key).toJson()[key];
+
+    final first = json('2024-02-29 23:58:57.987654');
+    expect(json('2025-12-31 12:34:56.12345x'), isNull);
+    expect(json('2000-01-01'), '2000-01-01T00:00:00.000000Z');
+    for (var digits = 6; digits >= 0; digits--) {
+      final fraction = '123456'.substring(0, digits);
+      final suffix = digits == 0 ? '' : '.$fraction';
+      expect(
+        json('2026-03-04T05:06:07$suffix'),
+        "2026-03-04T05:06:07.${fraction.padRight(6, '0')}Z",
+      );
+    }
+    expect(
+      json('2026-01-02 23:59:59.999999', 'date'),
+      '2026-01-02T00:00:00.000000Z',
+    );
+    expect(first, '2024-02-29T23:58:57.987654Z');
+  });
+
   test('a date the driver gave as text is written from the text, not '
       'through an overridden getAttr; a DateTime goes through it', () {
     Map<String, Object?> json(Object? dt, Object? day) =>

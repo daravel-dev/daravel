@@ -1,0 +1,952 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+/// The body framing of the requests on one connection, read from its bytes
+/// before `dart:io` reads them ([RequestFramingSocket]).
+///
+/// A request with ambiguous framing, one that carries
+/// `Transfer-Encoding: chunked` together with a `Content-Length` or that
+/// names `chunked` more than once, is refused (RFC 9112 §6.1). `dart:io`
+/// does not always expose `Content-Length` when `Transfer-Encoding` is
+/// present, so the head is read here, from the bytes, as `dart:io`'s
+/// parser reads it (`_HttpParser` of Dart 3.14), and each body is skipped
+/// as it skips it, to find the next head. Such a head is handed on with
+/// the [marker] header added and an empty chunked body, and nothing after
+/// it is: the engine answers it 400 and closes the connection
+/// ([isRefused]).
+///
+/// What `dart:io` refuses itself (a transfer coding that does not end in
+/// `chunked`, a `Content-Length` that is not digits or comes twice, a
+/// trailer, a CR without its LF, a head over its size limit) is left to
+/// it, and fails closed here: the bytes up to the one `dart:io` fails on,
+/// or to the end of the head it refuses, are handed on, and nothing after
+/// them. Should a later SDK accept one of these, the connection stalls
+/// rather than going on unchecked. Only after an upgrade, when the
+/// connection is no longer HTTP, are the bytes handed on as they are.
+final class RequestFraming {
+  /// The header a refused head is handed on with: its name is drawn at
+  /// random once per process, so a client cannot send it to be refused.
+  static final String marker = 'x-daravel-framing-${_token()}';
+
+  static String _token() {
+    final random = Random.secure();
+    return [
+      for (var i = 0; i < 8; i++)
+        random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ].join();
+  }
+
+  /// Whether [request] is one whose framing was refused (see the class).
+  static bool isRefused(HttpRequest request) => request.headers[marker] != null;
+
+  static final Uint8List _markerLine = latin1.encode('$marker: 1\r\n');
+  static final Uint8List _emptyBody = latin1.encode('0\r\n\r\n');
+
+  /// `dart:io`'s limit on the bytes of a head (`_headerTotalSizeLimit`). A
+  /// header value kept here counts no more bytes than `dart:io` counted
+  /// for it: one kept past this limit is in a head `dart:io` refused.
+  static const int _headLimit = 1024 * 1024;
+
+  static const int _cr = 13;
+  static const int _lf = 10;
+  static const int _sp = 32;
+  static const int _ht = 9;
+  static const int _colon = 58;
+
+  /// `HTTP` and `HTTP/1.1`, as dart:io matches a request line's version.
+  static const List<int> _http = [0x48, 0x54, 0x54, 0x50];
+  static const List<int> _http11 = [
+    0x48, 0x54, 0x54, 0x50, 0x2f, 0x31, 0x2e, 0x31, //
+  ];
+  static const int _semicolon = 59;
+
+  static final Uint8List _transferEncoding = latin1.encode('transfer-encoding');
+  static final Uint8List _contentLength = latin1.encode('content-length');
+  static final Uint8List _connection = latin1.encode('connection');
+
+  _Mode _mode = _Mode.requestLine;
+
+  // The request line being read: where in `HTTP/1.1` it is, and how long
+  // its target is.
+  int _index = 0;
+  int _uriLength = 0;
+
+  /// A CR that may begin the empty line ending a head, held back from the
+  /// end of the last chunk so the marker can still go before it.
+  bool _heldCr = false;
+
+  // The head being read.
+  final Uint8List _name = Uint8List(17);
+  int _nameLength = 0;
+  _Header _header = _Header.other;
+  Uint8List _value = Uint8List(64);
+  int _valueLength = 0;
+  bool _transfer = false;
+  bool _chunked = false;
+  int _chunkedCount = 0;
+  int _lengths = 0;
+
+  /// The first `Content-Length`, as dart:io reads it (-1: it fails).
+  int _length = 0;
+  bool _upgrade = false;
+
+  // The body being skipped: what is left of it, or of its current chunk.
+  int _remaining = 0;
+
+  /// What of [chunk] to hand on to `dart:io`, in order: [chunk] itself as
+  /// long as nothing is refused, or `null` for nothing.
+  Uint8List? take(Uint8List chunk) {
+    if (_mode == _Mode.pass) {
+      return chunk;
+    }
+    if (_mode == _Mode.refused || _mode == _Mode.failed || chunk.isEmpty) {
+      return null;
+    }
+    final held = _heldCr;
+    _heldCr = false;
+    // Where the empty line that may end the head begins: an index in
+    // [chunk], or -1 for the CR held back from the last chunk.
+    var blank = -1;
+    final n = chunk.length;
+    var i = 0;
+    ByteData? words;
+    loop:
+    while (i < n) {
+      switch (_mode) {
+        // The request line, as dart:io reads it: a method, which may hold
+        // one byte of any value right after an `H`, `HT`, `HTT` or `HTTP`
+        // that does not go on as `HTTP/` (dart:io first reads it as a
+        // response's version), a target, and
+        // `HTTP/1.0` or `HTTP/1.1` and whatever follows up to the CR LF.
+        case _Mode.requestLine:
+          final byte = chunk[i++];
+          if (byte == 0x48) {
+            _index = 1;
+            _mode = _Mode.methodOrVersion;
+          } else if (byte == _cr || byte == _lf || byte == _sp) {
+            _mode = _Mode.failed; // dart:io fails on it
+          } else {
+            _mode = _Mode.method;
+          }
+        case _Mode.methodOrVersion:
+          final byte = chunk[i++];
+          if (_index < 4 && byte == _http[_index]) {
+            _index++;
+          } else if (_index == 4 && byte == 0x2f) {
+            _mode = _Mode.failed; // a response line
+          } else {
+            _uriLength = 0;
+            _mode = byte == _sp ? _Mode.target : _Mode.method;
+          }
+        case _Mode.method:
+          while (i < n) {
+            final byte = chunk[i++];
+            if (byte == _sp) {
+              _uriLength = 0;
+              _mode = _Mode.target;
+              break;
+            }
+            if (byte == _cr || byte == _lf) {
+              _mode = _Mode.failed; // dart:io fails on it
+              break;
+            }
+          }
+        case _Mode.target:
+          while (i < n) {
+            final byte = chunk[i++];
+            if (byte == _sp) {
+              _index = 0;
+              _mode = _uriLength == 0 ? _Mode.failed : _Mode.version;
+              break;
+            }
+            if (byte == _cr || byte == _lf) {
+              _mode = _Mode.failed; // dart:io fails on it
+              break;
+            }
+            _uriLength++;
+          }
+        case _Mode.version:
+          while (i < n && _mode == _Mode.version) {
+            final byte = chunk[i++];
+            if (_index < _http11.length - 1) {
+              if (byte != _http11[_index++]) {
+                _mode = _Mode.failed; // dart:io fails on it
+              }
+            } else if (_index == _http11.length - 1) {
+              _index++;
+              if (byte != 0x30 && byte != 0x31) {
+                _mode = _Mode.failed; // dart:io fails on it
+              }
+            } else if (byte == _cr) {
+              _mode = _Mode.requestLineLf;
+            } else if (byte == _lf) {
+              _mode = _Mode.headerStart;
+            }
+            // dart:io ignores anything else after the version.
+          }
+        case _Mode.requestLineLf:
+          _mode = chunk[i++] == _lf ? _Mode.headerStart : _Mode.failed;
+        case _Mode.headerStart:
+          final byte = chunk[i++];
+          if (byte == _cr) {
+            blank = i - 1;
+            _mode = _Mode.headEnding;
+          } else if (byte == _lf) {
+            blank = i - 1;
+            _headEnd();
+          } else {
+            _startName(byte);
+          }
+        case _Mode.name:
+          while (i < n) {
+            final byte = chunk[i++];
+            if (byte == _colon) {
+              _header = _headerNamed();
+              _mode = _header == _Header.other
+                  ? _Mode.skipLine
+                  : _Mode.valueStart;
+              break;
+            }
+            if (byte == _cr || byte == _lf) {
+              _mode = _Mode.failed; // dart:io fails on it
+              break;
+            }
+            if (_nameLength < _name.length) {
+              _name[_nameLength++] = _lower(byte);
+            } else {
+              _nameLength = _name.length + 1; // longer than any read here
+            }
+          }
+        case _Mode.skipLine:
+          // A header not read here: on to the CR or LF that ends its line
+          // (dart:io fails on a CR that no LF follows).
+          i = _lineBreak(chunk, words ??= ByteData.sublistView(chunk), i);
+          if (i < n) {
+            _mode = chunk[i++] == _lf ? _Mode.foldOrEnd : _Mode.foldOrEndCr;
+          }
+        case _Mode.valueStart:
+          final byte = chunk[i++];
+          if (byte == _cr) {
+            _mode = _Mode.foldOrEndCr;
+          } else if (byte == _lf) {
+            _mode = _Mode.foldOrEnd;
+          } else if (byte != _sp && byte != _ht) {
+            _addToValue(byte);
+            if (_mode == _Mode.valueStart) {
+              _mode = _Mode.value;
+            }
+          }
+        case _Mode.value:
+          final byte = chunk[i++];
+          if (byte == _cr) {
+            _mode = _Mode.foldOrEndCr;
+          } else if (byte == _lf) {
+            _mode = _Mode.foldOrEnd;
+          } else {
+            _addToValue(byte);
+          }
+        case _Mode.foldOrEndCr:
+          // dart:io fails on anything but the LF.
+          _mode = chunk[i++] == _lf ? _Mode.foldOrEnd : _Mode.failed;
+        case _Mode.foldOrEnd:
+          final byte = chunk[i++];
+          if (byte == _sp || byte == _ht) {
+            // obs-fold: one SP in the value, as dart:io reads it.
+            if (_header == _Header.other) {
+              _mode = _Mode.skipLine;
+            } else {
+              _addToValue(_sp);
+              if (_mode == _Mode.foldOrEnd) {
+                _mode = _Mode.valueStart;
+              }
+            }
+            break;
+          }
+          _endHeader();
+          if (byte == _cr) {
+            blank = i - 1;
+            _mode = _Mode.headEnding;
+          } else if (byte == _lf) {
+            blank = i - 1;
+            _headEnd();
+          } else {
+            _startName(byte);
+          }
+        case _Mode.headEnding:
+          if (chunk[i++] == _lf) {
+            _headEnd();
+          } else {
+            _mode = _Mode.failed; // dart:io fails on it
+          }
+        case _Mode.body || _Mode.chunkData:
+          final skipped = min(_remaining, n - i);
+          i += skipped;
+          _remaining -= skipped;
+          if (_remaining == 0) {
+            if (_mode == _Mode.body) {
+              _nextHead();
+            } else {
+              _mode = _Mode.chunkDataEnd;
+            }
+          }
+        case _Mode.chunkSize:
+          final byte = chunk[i++];
+          if (byte == _cr) {
+            _mode = _Mode.chunkSizeEnd;
+          } else if (byte == _lf) {
+            _chunkSizeRead();
+          } else if (byte == _semicolon) {
+            _mode = _Mode.chunkExtension;
+          } else {
+            final digit = _hexDigit(byte);
+            if (digit < 0 || _remaining > _chunkSizeLimit >> 4) {
+              _mode = _Mode.failed; // dart:io fails on it
+            } else {
+              _remaining = _remaining * 16 + digit;
+            }
+          }
+        case _Mode.chunkExtension:
+          final byte = chunk[i++];
+          if (byte == _cr) {
+            _mode = _Mode.chunkSizeEnd;
+          } else if (byte == _lf) {
+            _chunkSizeRead();
+          }
+        case _Mode.chunkSizeEnd:
+          if (chunk[i++] == _lf) {
+            _chunkSizeRead();
+          } else {
+            _mode = _Mode.failed;
+          }
+        case _Mode.chunkDataEnd:
+          final byte = chunk[i++];
+          if (byte == _lf) {
+            _mode = _Mode.chunkSize;
+          } else if (byte == _cr) {
+            _mode = _Mode.chunkDataEndLf;
+          } else {
+            _mode = _Mode.failed;
+          }
+        case _Mode.chunkDataEndLf:
+          _mode = chunk[i++] == _lf ? _Mode.chunkSize : _Mode.failed;
+        case _Mode.lastChunkEnd:
+          // dart:io takes any number of CRs before the LF here.
+          final byte = chunk[i++];
+          if (byte == _lf) {
+            _nextHead();
+          } else if (byte != _cr) {
+            _mode = _Mode.failed;
+          }
+        case _Mode.refused:
+          // The head that ended just before i is refused: the marker goes
+          // before the empty line that ended it, the rest is dropped.
+          return _refuse(chunk, held, blank, i);
+        case _Mode.failed:
+          // dart:io fails on the byte just before i: nothing after it.
+          return _handOn(chunk, held, i);
+        case _Mode.pass:
+          break loop;
+      }
+    }
+    if (_mode == _Mode.refused) {
+      return _refuse(chunk, held, blank, n);
+    }
+    if (_mode == _Mode.failed) {
+      return _handOn(chunk, held, n);
+    }
+    var end = n;
+    if (_mode == _Mode.headEnding) {
+      // The chunk ends on a CR that may begin the empty line: held back.
+      _heldCr = true;
+      end = n - 1;
+    }
+    if (!held && end == n) {
+      return chunk;
+    }
+    return _handOn(chunk, held, end);
+  }
+
+  /// The [held] CR, if any, and [chunk] up to [end]; `null` for nothing.
+  static Uint8List? _handOn(Uint8List chunk, bool held, int end) {
+    if (!held) {
+      return end == 0 ? null : Uint8List.sublistView(chunk, 0, end);
+    }
+    final out = BytesBuilder(copy: false)
+      ..addByte(_cr)
+      ..add(Uint8List.sublistView(chunk, 0, end));
+    return out.takeBytes();
+  }
+
+  /// [chunk] up to [end], where a refused head ends, with the marker
+  /// before the empty line that ends it (at [blank], or before the [held]
+  /// CR for -1) and an empty chunked body after it.
+  Uint8List _refuse(Uint8List chunk, bool held, int blank, int end) {
+    final out = BytesBuilder(copy: false);
+    if (blank < 0) {
+      out.add(_markerLine);
+      if (held) {
+        out.addByte(_cr);
+      }
+      out.add(Uint8List.sublistView(chunk, 0, end));
+    } else {
+      if (held) {
+        out.addByte(_cr);
+      }
+      out
+        ..add(Uint8List.sublistView(chunk, 0, blank))
+        ..add(_markerLine)
+        ..add(Uint8List.sublistView(chunk, blank, end));
+    }
+    out.add(_emptyBody);
+    return out.takeBytes();
+  }
+
+  /// What [take] held back at the end of the stream, or `null`.
+  Uint8List? flush() {
+    if (!_heldCr) {
+      return null;
+    }
+    _heldCr = false;
+    return Uint8List.fromList(const [_cr]);
+  }
+
+  /// A header name starting with [byte]. Only names that start with `t`
+  /// or `c` are read on: the others are none of those read here.
+  void _startName(int byte) {
+    final lower = _lower(byte);
+    if (lower != 0x74 && lower != 0x63) {
+      _header = _Header.other;
+      _mode = _Mode.skipLine;
+      return;
+    }
+    _nameLength = 1;
+    _name[0] = lower;
+    _mode = _Mode.name;
+  }
+
+  _Header _headerNamed() {
+    bool named(Uint8List name) {
+      if (_nameLength != name.length) {
+        return false;
+      }
+      for (var i = 0; i < name.length; i++) {
+        if (_name[i] != name[i]) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    if (named(_transferEncoding)) {
+      return _Header.transferEncoding;
+    }
+    if (named(_contentLength)) {
+      return _Header.contentLength;
+    }
+    if (named(_connection)) {
+      return _Header.connection;
+    }
+    return _Header.other;
+  }
+
+  void _addToValue(int byte) {
+    if (_header == _Header.other) {
+      return;
+    }
+    if (_valueLength == _value.length) {
+      if (_valueLength >= _headLimit) {
+        _mode = _Mode.failed; // dart:io refused this head already
+        return;
+      }
+      _value = Uint8List(_valueLength * 2)..setRange(0, _valueLength, _value);
+    }
+    _value[_valueLength++] = byte;
+  }
+
+  /// The header just read, as `dart:io` takes it (`_HttpParser`, at the end
+  /// of a header field).
+  void _endHeader() {
+    if (_header == _Header.other) {
+      return;
+    }
+    final bytes = _value;
+    var length = _valueLength;
+    _valueLength = 0;
+    while (length > 0 &&
+        (bytes[length - 1] == _sp || bytes[length - 1] == _ht)) {
+      length--;
+    }
+    switch (_header) {
+      case _Header.transferEncoding:
+        _transfer = true;
+        final value = latin1.decode(bytes.sublist(0, length));
+        final tokens = _tokens(value);
+        if (tokens.isNotEmpty) {
+          _chunked = tokens.last.trim().toLowerCase() == 'chunked';
+        }
+        // How often the head names `chunked` is counted as a list reads
+        // (RFC 9110 §5.6.1: an empty element is passed over), not from
+        // the tokens above, which are split as dart:io splits them: there
+        // a comma that starts an element stays in its token.
+        _chunkedCount += value
+            .split(',')
+            .where((element) => element.trim().toLowerCase() == 'chunked')
+            .length;
+      case _Header.contentLength:
+        if (_lengths++ == 0) {
+          _length = _contentLengthOf(bytes, length);
+        }
+      case _Header.connection:
+        if (_hasUpgrade(bytes, length)) {
+          _upgrade = true;
+        }
+      case _Header.other:
+        break;
+    }
+    _header = _Header.other;
+  }
+
+  /// The end of a head: on to its body, as `dart:io` frames it
+  /// (`_HttpParser._headersEnd`), unless it is refused.
+  void _headEnd() {
+    if (_transfer && _chunked && (_lengths > 0 || _chunkedCount > 1)) {
+      _mode = _Mode.refused;
+      return;
+    }
+    if (_transfer && !_chunked) {
+      _mode = _Mode.failed; // dart:io refuses it
+      return;
+    }
+    if (_upgrade) {
+      _mode = _Mode.pass; // the connection is no longer HTTP
+      return;
+    }
+    if (_transfer) {
+      _resetHead();
+      _remaining = 0;
+      _mode = _Mode.chunkSize;
+      return;
+    }
+    if (_lengths > 1) {
+      _mode = _Mode.failed; // dart:io refuses it
+      return;
+    }
+    final length = _lengths == 1 ? _length : 0;
+    if (length < 0) {
+      _mode = _Mode.failed; // dart:io refuses it
+      return;
+    }
+    _resetHead();
+    if (length == 0) {
+      _mode = _Mode.requestLine;
+    } else {
+      _remaining = length;
+      _mode = _Mode.body;
+    }
+  }
+
+  void _chunkSizeRead() {
+    _mode = _remaining > 0 ? _Mode.chunkData : _Mode.lastChunkEnd;
+  }
+
+  void _nextHead() {
+    _resetHead();
+    _mode = _Mode.requestLine;
+  }
+
+  void _resetHead() {
+    _nameLength = 0;
+    _header = _Header.other;
+    _valueLength = 0;
+    _transfer = false;
+    _chunked = false;
+    _chunkedCount = 0;
+    _lengths = 0;
+    _length = 0;
+    _upgrade = false;
+  }
+
+  /// The index of the first CR or LF in [chunk] from [from], or its
+  /// length: eight bytes at a time through [words] (a view of [chunk]),
+  /// then one.
+  static int _lineBreak(Uint8List chunk, ByteData words, int from) {
+    const lfs = 0x0A0A0A0A0A0A0A0A;
+    const crs = 0x0D0D0D0D0D0D0D0D;
+    const ones = 0x0101010101010101;
+    const highs = 0x8080808080808080;
+    final n = chunk.length;
+    var i = from;
+    while (i + 8 <= n) {
+      final word = words.getUint64(i, Endian.little);
+      final lf = word ^ lfs;
+      final cr = word ^ crs;
+      if ((((lf - ones) & ~lf) | ((cr - ones) & ~cr)) & highs != 0) {
+        break; // a CR or LF among these eight
+      }
+      i += 8;
+    }
+    while (i < n && chunk[i] != _lf && chunk[i] != _cr) {
+      i++;
+    }
+    return i;
+  }
+
+  /// `dart:io`'s `_chunkSizeLimit`.
+  static const int _chunkSizeLimit = 0x7FFFFFFF;
+
+  static int _hexDigit(int byte) {
+    if (byte >= 0x30 && byte <= 0x39) {
+      return byte - 0x30;
+    }
+    final lower = byte | 0x20;
+    if (lower >= 0x61 && lower <= 0x66) {
+      return lower - 0x61 + 10;
+    }
+    return -1;
+  }
+
+  /// `dart:io`'s `_HttpParser._toLowerCaseByte`.
+  static int _lower(int byte) =>
+      (((byte - 0x41) & 0x7f) < 26) ? (byte | 0x20) : byte;
+
+  /// `dart:io`'s `_HttpParser._tokenizeFieldValue`.
+  static List<String> _tokens(String value) {
+    final length = value.length;
+    final tokens = <String>[];
+    var start = 0;
+    while (start < length) {
+      var end = start + 1;
+      while (end < length && value.codeUnitAt(end) != 0x2c) {
+        end++;
+      }
+      final comma = end;
+      while (start < end && _isOws(value.codeUnitAt(end - 1))) {
+        end--;
+      }
+      tokens.add(value.substring(start, end));
+      start = comma + 1;
+      while (start < length && _isOws(value.codeUnitAt(start))) {
+        start++;
+      }
+    }
+    return tokens;
+  }
+
+  static bool _isOws(int unit) => unit == _sp || unit == _ht;
+
+  /// Whether the `Connection` value in [bytes] (up to [length]) has an
+  /// `upgrade` token, as `dart:io` splits it ([_tokens]) and compares it.
+  static bool _hasUpgrade(Uint8List bytes, int length) {
+    const upgrade = 'upgrade';
+    var start = 0;
+    while (start < length) {
+      var end = start + 1;
+      while (end < length && bytes[end] != 0x2c) {
+        end++;
+      }
+      final comma = end;
+      while (start < end && _isOws(bytes[end - 1])) {
+        end--;
+      }
+      if (end - start == upgrade.length) {
+        var same = true;
+        for (var i = 0; i < upgrade.length && same; i++) {
+          same = upgrade.codeUnitAt(i) == _lower(bytes[start + i]);
+        }
+        if (same) {
+          return true;
+        }
+      }
+      start = comma + 1;
+      while (start < length && _isOws(bytes[start])) {
+        start++;
+      }
+    }
+    return false;
+  }
+
+  /// The length `dart:io` reads from a `Content-Length` value in [bytes]
+  /// (up to [length]; `_HttpHeaders._addContentLength`), or -1 where it
+  /// fails.
+  static int _contentLengthOf(Uint8List bytes, int length) {
+    if (length == 0) {
+      return -1;
+    }
+    var number = 0;
+    var digits = 0;
+    for (var i = 0; i < length; i++) {
+      final digit = bytes[i] ^ 0x30;
+      if (digit > 9) {
+        return -1;
+      }
+      number = number * 10 + digit;
+      if (number != 0) {
+        digits++;
+      }
+    }
+    return digits >= 16 ? -1 : number;
+  }
+}
+
+enum _Mode {
+  requestLine,
+  methodOrVersion,
+  method,
+  target,
+  version,
+  headerStart,
+  name,
+  requestLineLf,
+  skipLine,
+  valueStart,
+  value,
+  foldOrEndCr,
+  foldOrEnd,
+  headEnding,
+  body,
+  chunkSize,
+  chunkExtension,
+  chunkSizeEnd,
+  chunkData,
+  chunkDataEnd,
+  chunkDataEndLf,
+  lastChunkEnd,
+
+  /// A head was refused: nothing more is handed on.
+  refused,
+
+  /// `dart:io` fails on what was handed on last: nothing more is.
+  failed,
+
+  /// Handed on as it is: the connection was upgraded.
+  pass,
+}
+
+enum _Header { transferEncoding, contentLength, connection, other }
+
+/// A connection the engine's `dart:io` server reads through
+/// [RequestFraming]; everything else is the socket's.
+final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
+  /// [inner], read through [RequestFraming].
+  RequestFramingSocket(this._inner, {this.stallCheck = defaultStallCheck})
+    : _peer = _peerOf(_inner);
+
+  final Socket _inner;
+
+  /// The writes under way, failed by [_failPending].
+  final Set<Completer<void>> _pending = <Completer<void>>{};
+
+  /// Armed while a write is under way: [_onCheck] asks the socket about
+  /// the writes still under way when it fires.
+  Timer? _check;
+
+  /// How long a write may be under way before the socket is checked, and
+  /// how often it is checked from then on.
+  final Duration stallCheck;
+
+  /// [stallCheck] of the engine's connections.
+  static const Duration defaultStallCheck = Duration(seconds: 1);
+
+  /// [write] (a flush, a stream added), failed once the connection has
+  /// closed under it (#958). `dart:io` reads a connection only between its
+  /// requests: a client that resets it while a request is handled closes
+  /// the socket, whose writes then neither complete nor fail, not even
+  /// once it is destroyed, and the response with its slot waited for the
+  /// whole drain.
+  ///
+  /// One timer per socket, armed by a write when none is: when it fires
+  /// with a write still under way, the socket is asked for its peer, which
+  /// a closed socket cannot tell, and the timer is armed again; with none,
+  /// it lapses. A write that ends before it fires asks nothing. A
+  /// connection that is always writing (a WebSocket, a server-sent event
+  /// stream) is asked once per [stallCheck]: one system call a second per
+  /// such connection.
+  Future<void> _settled(Future<void> write) {
+    final settled = Completer<void>();
+    _pending.add(settled);
+    _check ??= Timer(stallCheck, _onCheck);
+    write.then(
+      (_) {
+        // Still under way unless failed by [_failPending].
+        if (_pending.remove(settled)) {
+          settled.complete();
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (_pending.remove(settled)) {
+          settled.completeError(error, stackTrace);
+        }
+      },
+    );
+    return settled.future;
+  }
+
+  void _onCheck() {
+    _check = null;
+    if (_pending.isEmpty) {
+      return;
+    }
+    if (_closedUnderWrite) {
+      _inner.destroy();
+      _failPending();
+      return;
+    }
+    _check = Timer(stallCheck, _onCheck);
+  }
+
+  /// Whether the socket has closed while `dart:io` still holds it: it can
+  /// no longer tell its peer. It asks [_inner], never [remoteAddress],
+  /// which answers from what was read at accept, whatever the socket has
+  /// become. The address, not the port: a Unix domain socket tells its
+  /// port (0) without looking. A socket that `dart:io` has not marked as
+  /// closing yet asks the system, which fails (`ENOTCONN`) once the reset
+  /// came: an [OSError].
+  bool get _closedUnderWrite {
+    try {
+      _inner.remoteAddress;
+      return false;
+    } on SocketException {
+      return true;
+    } on OSError {
+      return true;
+    }
+  }
+
+  /// Fails every write under way, and stops the check: its socket is
+  /// gone.
+  void _failPending() {
+    _check?.cancel();
+    _check = null;
+    final pending = _pending.toList();
+    _pending.clear();
+    for (final write in pending) {
+      write.completeError(
+        const SocketException('The connection was closed during a write.'),
+      );
+    }
+  }
+
+  /// The peer's address and port and the local port, read once as the
+  /// connection is accepted: `dart:io` asks the socket for all three each
+  /// time a request reads its connection info, and has none once the
+  /// socket is gone. Null when the socket could not tell them then either;
+  /// it is asked again.
+  final ({InternetAddress address, int port, int local})? _peer;
+
+  static ({InternetAddress address, int port, int local})? _peerOf(
+    Socket socket,
+  ) {
+    try {
+      return (
+        address: socket.remoteAddress,
+        port: socket.remotePort,
+        // Kept by the socket once read: no system call after the first.
+        local: socket.port,
+      );
+    } on SocketException {
+      return null;
+    } on OSError {
+      return null;
+    }
+  }
+
+  final RequestFraming _framing = RequestFraming();
+
+  @override
+  StreamSubscription<Uint8List> listen(
+    void Function(Uint8List event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => _inner
+      .transform(
+        StreamTransformer<Uint8List, Uint8List>.fromHandlers(
+          handleData: (bytes, sink) {
+            if (_framing.take(bytes) case final handed?) {
+              sink.add(handed);
+            }
+          },
+          handleDone: (sink) {
+            if (_framing.flush() case final held?) {
+              sink.add(held);
+            }
+            sink.close();
+          },
+        ),
+      )
+      .listen(
+        onData,
+        onError: onError,
+        onDone: onDone,
+        cancelOnError: cancelOnError,
+      );
+
+  @override
+  Encoding get encoding => _inner.encoding;
+  @override
+  set encoding(Encoding value) => _inner.encoding = value;
+
+  @override
+  void add(List<int> data) => _inner.add(data);
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) =>
+      _inner.addError(error, stackTrace);
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) =>
+      _settled(_inner.addStream(stream));
+
+  @override
+  Future<void> close() => _inner.close();
+
+  @override
+  void destroy() {
+    _inner.destroy();
+    _failPending();
+  }
+
+  @override
+  Future<void> get done => _inner.done;
+
+  @override
+  Future<void> flush() => _settled(_inner.flush());
+
+  @override
+  void write(Object? object) => _inner.write(object);
+
+  @override
+  void writeAll(Iterable<Object?> objects, [String separator = '']) =>
+      _inner.writeAll(objects, separator);
+
+  @override
+  void writeCharCode(int charCode) => _inner.writeCharCode(charCode);
+
+  @override
+  void writeln([Object? object = '']) => _inner.writeln(object);
+
+  @override
+  int get port => _peer?.local ?? _inner.port;
+
+  @override
+  int get remotePort => _peer?.port ?? _inner.remotePort;
+
+  @override
+  InternetAddress get address => _inner.address;
+
+  @override
+  InternetAddress get remoteAddress => _peer?.address ?? _inner.remoteAddress;
+
+  @override
+  bool setOption(SocketOption option, bool enabled) =>
+      _inner.setOption(option, enabled);
+
+  @override
+  Uint8List getRawOption(RawSocketOption option) => _inner.getRawOption(option);
+
+  @override
+  void setRawOption(RawSocketOption option) => _inner.setRawOption(option);
+}

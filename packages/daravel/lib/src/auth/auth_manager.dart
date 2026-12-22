@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File, FileSystemException;
 
 import '../database/orm/keys.dart';
 import '../foundation/config.dart';
@@ -119,10 +120,13 @@ final class AuthConfig implements ConfigSection {
   /// The `aud` claim written and required (`JWT_AUDIENCE`).
   final String? jwtAudience;
 
-  /// Base64 Ed25519 public key (EdDSA).
+  /// The public key (`JWT_PUBLIC_KEY`): base64 Ed25519 for EdDSA; for
+  /// ES256 a PEM `BEGIN PUBLIC KEY`, or `file://` and the path of one.
   final String? jwtPublicKey;
 
-  /// Base64 Ed25519 32-byte seed (EdDSA signing).
+  /// The private key (`JWT_PRIVATE_KEY`): the base64 Ed25519 32-byte seed
+  /// for EdDSA; for ES256 a PEM EC private key (SEC 1 or PKCS#8), or
+  /// `file://` and the path of one.
   final String? jwtPrivateKey;
 
   /// The key id written in the JWT header.
@@ -325,7 +329,8 @@ final class AuthManager {
   }
 
   /// Registers a [JwtGuard]; the codec defaults to the `JWT_*` settings
-  /// (HS256 with `JWT_SECRET` or `APP_KEY`, or EdDSA with `JWT_PUBLIC_KEY`).
+  /// (HS256 with `JWT_SECRET` or `APP_KEY`, EdDSA with `JWT_PUBLIC_KEY`, or
+  /// ES256 with `JWT_PUBLIC_KEY` and `JWT_PRIVATE_KEY` in PEM).
   JwtGuard<T> jwt<T extends Authenticatable>(
     String name,
     UserProvider<T> provider, {
@@ -361,11 +366,58 @@ final class AuthManager {
     return guard;
   }
 
+  /// The ES256 key of `JWT_PUBLIC_KEY` and `JWT_PRIVATE_KEY`, PEM or
+  /// `file://` paths as tymon/jwt-auth takes them.
+  Es256JwtKey _es256Key() {
+    String? read(String variable, String? value) {
+      if (value == null || value.trim().isEmpty) {
+        return null;
+      }
+      if (!value.startsWith('file://')) {
+        return value;
+      }
+      final path = value.substring('file://'.length);
+      try {
+        return File(path).readAsStringSync();
+      } on FileSystemException catch (error) {
+        throw ConfigException(
+          '$variable: "$path" cannot be read: '
+          '${error.osError?.message ?? error.message}.',
+        );
+      }
+    }
+
+    final public = read('JWT_PUBLIC_KEY', config.jwtPublicKey);
+    final private = read('JWT_PRIVATE_KEY', config.jwtPrivateKey);
+    if (public == null && private == null) {
+      throw const ConfigException(
+        'JWT_ALGO=ES256 requires JWT_PUBLIC_KEY to verify and '
+        'JWT_PRIVATE_KEY to sign: PEM, or file:// and a path, as '
+        'tymon/jwt-auth reads them. Generate a key with `openssl ecparam '
+        '-name prime256v1 -genkey -noout -out jwt-private.pem`.',
+      );
+    }
+    try {
+      return Es256JwtKey.fromPem(
+        privateKey: private,
+        publicKey: public,
+        kid: config.jwtKid,
+      );
+    } on FormatException catch (error) {
+      throw ConfigException(
+        'JWT_ALGO=ES256: JWT_PUBLIC_KEY / JWT_PRIVATE_KEY is not a P-256 '
+        'key: ${error.message}',
+      );
+    }
+  }
+
   /// Builds the codec described by [config].
   JwtCodec defaultJwtCodec() {
     final keys = <JwtKey>[];
     final publicKey = config.jwtPublicKey;
-    if (config.jwtAlgorithm == .eddsa) {
+    if (config.jwtAlgorithm == .es256) {
+      keys.add(_es256Key());
+    } else if (config.jwtAlgorithm == .eddsa) {
       if (publicKey == null || publicKey.isEmpty) {
         throw const ConfigException(
           'JWT_ALGO=EdDSA requires JWT_PUBLIC_KEY (and JWT_PRIVATE_KEY to '
@@ -373,10 +425,25 @@ final class AuthManager {
         );
       }
       final seed = config.jwtPrivateKey;
+      // A fresh error naming the variable: base64.decode's quotes its
+      // input, which for JWT_PRIVATE_KEY is the private seed.
+      List<int> decode(String name, String value) {
+        try {
+          return base64.decode(value);
+        } on FormatException {
+          throw ConfigException(
+            'JWT_ALGO=EdDSA: $name is not base64. Generate the keys with '
+            '`dartisan jwt:keygen`.',
+          );
+        }
+      }
+
       keys.add(
         Ed25519JwtKey(
-          publicKey: base64.decode(publicKey),
-          seed: seed == null || seed.isEmpty ? null : base64.decode(seed),
+          publicKey: decode('JWT_PUBLIC_KEY', publicKey),
+          seed: seed == null || seed.isEmpty
+              ? null
+              : decode('JWT_PRIVATE_KEY', seed),
           kid: config.jwtKid,
         ),
       );
@@ -615,7 +682,8 @@ final class AuthManager {
 }
 
 /// `auth` / `auth:token,jwt` — tries each guard in order and activates the
-/// first that authenticates; otherwise 401 `{"message":"Unauthenticated."}`.
+/// first that authenticates; otherwise 401 `{"message":"Unauthenticated."}`,
+/// or a redirect to the login page for a browser ([guestRedirectFor]).
 final class AuthenticateMiddleware implements RunsBeforeBindings {
   /// The `auth` middleware: 401 unless one of [guards] (the default one
   /// when empty) authenticates the request.
@@ -634,7 +702,10 @@ final class AuthenticateMiddleware implements RunsBeforeBindings {
         return next(request);
       }
     }
-    throw AuthenticationException(guards: names);
+    throw AuthenticationException(
+      guards: names,
+      redirectTo: guestRedirectFor(request),
+    );
   }
 }
 

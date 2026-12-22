@@ -1,9 +1,9 @@
 import 'dart:async';
 
-import '../database/orm/model.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../logging/logger.dart';
+import 'data_path.dart';
 
 /// Global helpers with Laravel's semantics (BLUEPRINT_V2 §7.12). `abort`,
 /// `abortIf` and `abortUnless` live with the HTTP exceptions; `env` with the
@@ -13,9 +13,15 @@ import '../logging/logger.dart';
 /// The current time from [Clock] (frozen by `freezeTime()` in tests).
 DateTime now() => Clock.now();
 
-/// Today at midnight, local time ([Clock] aware).
+/// Today at midnight, local time ([Clock] aware): the process-local date
+/// of [Clock.now]'s instant, whatever zone the clock was frozen in
+/// (Laravel's `today()` reads the default zone the same way).
 DateTime today() {
-  final current = Clock.now();
+  // `toLocal()` of a `TZDateTime` (`Clock.nowIn`) would answer
+  // package:timezone's local zone, and a UTC time's fields its UTC date.
+  final current = DateTime.fromMicrosecondsSinceEpoch(
+    Clock.now().microsecondsSinceEpoch,
+  );
   return DateTime(current.year, current.month, current.day);
 }
 
@@ -48,27 +54,7 @@ Object? dataGet(Object? target, String path, [Object? fallback]) {
   if (path.isEmpty) {
     return target ?? fallback;
   }
-  Object? current = target;
-  for (final segment in path.split('.')) {
-    switch (current) {
-      case final Map<Object?, Object?> map when map.containsKey(segment):
-        current = map[segment];
-      case final List<Object?> list:
-        final index = int.tryParse(segment);
-        if (index == null || index < 0 || index >= list.length) {
-          return fallback;
-        }
-        current = list[index];
-      case final Model model:
-        current = model.toMap()[segment];
-        if (current == null) {
-          return fallback;
-        }
-      default:
-        return fallback;
-    }
-  }
-  return current;
+  return readDataPath(target, path.split('.'), fallback);
 }
 
 /// Runs [callback] up to [times] times until it succeeds (`retry()`).
