@@ -28,11 +28,15 @@ permissions:
 jobs:
   # The test suites take most of a run, so each OS and SDK runs them in
   # DARAVEL_CI_SHARDS jobs at once ("shard i of n"): every package's test
-  # files are dealt to the shards in turn (sorted by path), and the checks
-  # that run once (format, analyze, docs, ...) go to shard 1. The checks
-  # main's rules require keep their names: "<os> / Dart <sdk>" is the job
-  # at the end of this file that passes when every shard of its OS and SDK
-  # passed. The shards of an OS share these steps (&test-steps).
+  # files are dealt to the shards in turn (sorted by path). The checks that
+  # run once go where there is room: format, analyze, docs and the like to
+  # shard 1; WebSocket memory and the browser to 2; API, the example apps'
+  # lint, the starter's regions and the pub.dev dry-run to 3; the AOT
+  # bundle to 4 (Ubuntu's first run took 24, 16, 11 and 18 minutes with
+  # all of them on shard 1). The checks main's rules require keep their
+  # names: "<os> / Dart <sdk>" is a job at the end of this file that passes
+  # when every shard of its OS and SDK passed and left its marker. The
+  # shards of an OS share these steps (&test-steps).
   test-linux:
     name: ubuntu-latest / Dart stable / shard ${{ matrix.shard }} of 4
     runs-on: ubuntu-latest
@@ -144,7 +148,7 @@ jobs:
       # lines its self-test expects. Blocking: a broken generator fails the
       # build even while the check below only reports.
       - name: API surface self-test
-        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '1'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
         run: dart run tool/api/surface_selftest.dart
 
       # api/<package>.txt lists each package's public API, so that a pull
@@ -154,7 +158,7 @@ jobs:
       # continue-on-error) after 1.30.0 final. Once, on Linux with the
       # stable SDK, the SDK the files are written with.
       - name: API surface (report only)
-        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '1'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
         continue-on-error: true
         run: dart run tool/api/surface.dart --check
 
@@ -162,7 +166,7 @@ jobs:
       # lint rules as a user's project (no_inline_js_interpolation included).
       # Once, on Linux: the rules read source, the same on every OS.
       - name: Lint the example applications
-        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '1'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
         run: |
           for app in apps/*/; do
             if [ -f "$app/bin/dartisan.dart" ]; then
@@ -175,7 +179,7 @@ jobs:
       # model accessors for the migrated schema, and form request inputs.
       # Once, on Linux: the output is the same on every OS.
       - name: Generated regions of the starter are up to date
-        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '1'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
         working-directory: apps/daravel_starter
         env:
           APP_ENV: local
