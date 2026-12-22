@@ -773,6 +773,59 @@ final class PostgresDriver
   Future<void> unprepared(String sql) =>
       _measured(sql, const <Object?>[], (e) => e.unprepared(sql));
 
+  /// [date] as PostgreSQL's text output for the type [oid] (what PDO gives
+  /// Laravel): `2024-01-01`, `2024-01-01 10:00:00.5`, `...+00` for a
+  /// `timestamptz`, which the driver reads in UTC.
+  @visibleForTesting
+  static String dateText(DateTime date, int oid) {
+    final utc = date.toUtc();
+    final year = utc.year;
+    final isDate = oid == _PgExecutor._date;
+    final isZoned = oid == _PgExecutor._timestamptz;
+    final micros = utc.millisecond * 1000 + utc.microsecond;
+    if (year < 0 || year > 9999) {
+      // A year of five or six digits, or a negative one, as `padLeft` gives it.
+      String two(int value) => value.toString().padLeft(2, '0');
+      final day =
+          '${year.toString().padLeft(4, '0')}-${two(utc.month)}-${two(utc.day)}';
+      if (isDate) {
+        return day;
+      }
+      final fraction = micros == 0
+          ? ''
+          : '.${micros.toString().padLeft(6, '0').replaceFirst(RegExp(r'0+$'), '')}';
+      return '$day ${two(utc.hour)}:${two(utc.minute)}:${two(utc.second)}'
+          '$fraction${isZoned ? '+00' : ''}';
+    }
+    // The usual four-digit year: digits written into a template, as
+    // [jsonDate] does.
+    final out = _dateTextUnits;
+    _putDigits(out, 0, 4, year);
+    _putDigits(out, 5, 2, utc.month);
+    _putDigits(out, 8, 2, utc.day);
+    if (isDate) {
+      return String.fromCharCodes(out, 0, 10);
+    }
+    _putDigits(out, 11, 2, utc.hour);
+    _putDigits(out, 14, 2, utc.minute);
+    _putDigits(out, 17, 2, utc.second);
+    var end = 19;
+    if (micros != 0) {
+      out[19] = 0x2E; // .
+      _putDigits(out, 20, 6, micros);
+      end = 26;
+      while (out[end - 1] == 0x30) {
+        end--;
+      }
+    }
+    if (isZoned) {
+      out[end++] = 0x2B; // +
+      out[end++] = 0x30;
+      out[end++] = 0x30;
+    }
+    return String.fromCharCodes(out, 0, end);
+  }
+
   /// What `package:postgres` says when no connection became free within
   /// [connectTimeout].
   static const String _poolTimeout = 'Failed to acquire pool lock.';
@@ -1041,7 +1094,10 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     for (final MapEntry(:key, :value) in columns.entries) {
       switch (map[key]) {
         case final DateTime date:
-          map[key] = DatabaseDateTime(date, dateText(date, value));
+          map[key] = DatabaseDateTime(
+            date,
+            PostgresDriver.dateText(date, value),
+          );
         case final pg.UndecodedBytes raw:
           map[key] = raw.isBinary
               ? networkText(raw.bytes, value)
@@ -1063,25 +1119,6 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     final bits = bytes[1];
     final address = InternetAddress.fromRawAddress(raw).address;
     return oid == _cidr || bits != raw.length * 8 ? '$address/$bits' : address;
-  }
-
-  /// [date] as PostgreSQL's text output for the type [oid] (what PDO gives
-  /// Laravel): `2024-01-01`, `2024-01-01 10:00:00.5`, `...+00` for a
-  /// `timestamptz`, which the driver reads in UTC.
-  static String dateText(DateTime date, int oid) {
-    String two(int value) => value.toString().padLeft(2, '0');
-    final utc = date.toUtc();
-    final day =
-        '${utc.year.toString().padLeft(4, '0')}-${two(utc.month)}-${two(utc.day)}';
-    if (oid == _date) {
-      return day;
-    }
-    final micros = utc.millisecond * 1000 + utc.microsecond;
-    final fraction = micros == 0
-        ? ''
-        : '.${micros.toString().padLeft(6, '0').replaceFirst(RegExp(r'0+$'), '')}';
-    return '$day ${two(utc.hour)}:${two(utc.minute)}:${two(utc.second)}'
-        '$fraction${oid == _timestamptz ? '+00' : ''}';
   }
 
   @override
@@ -1112,5 +1149,17 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
       return null;
     }
     return result.first.first;
+  }
+}
+
+/// `0000-00-00 00:00:00` and room for a fraction and `+00`.
+final Uint8List _dateTextUnits = Uint8List(29)
+  ..setAll(0, '0000-00-00 00:00:00'.codeUnits);
+
+/// Writes [value] as [width] decimal digits into [out] at [at].
+void _putDigits(Uint8List out, int at, int width, int value) {
+  for (var i = at + width - 1; i >= at; i--) {
+    out[i] = 0x30 + value % 10;
+    value ~/= 10;
   }
 }
