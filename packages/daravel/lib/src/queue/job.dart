@@ -6,6 +6,7 @@ import '../cache/cache.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../foundation/cancellation.dart';
+import '../foundation/past_deadline.dart';
 import '../foundation/config.dart';
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
@@ -266,7 +267,8 @@ final class JobContext {
 
   /// Why [cancellation] is cancelled at the job's timeout.
   @internal
-  String get givenUp => 'Job attempt $attempt of $id was given up';
+  PastDeadline get givenUp =>
+      PastDeadline('Job attempt $attempt of $id was given up');
 
   /// Whether nobody waits for the handler any more, which may still run. A
   /// `sync` job cancelled with the work around it is not: that work waits

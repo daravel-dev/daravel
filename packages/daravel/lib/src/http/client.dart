@@ -10,6 +10,7 @@ import 'package:mime/mime.dart';
 import 'package:path/path.dart' as p;
 
 import '../foundation/cancellation.dart';
+import '../foundation/past_deadline.dart';
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/glob.dart';
@@ -1094,6 +1095,10 @@ final class PendingRequest {
   /// (12 s) after the first, or sooner; one caller that waits 30 s for each
   /// call never has five of them within a minute.
   ///
+  /// A call cut off by the deadline of the request or job that made it is a
+  /// failure too once it has run for 10 s. One cut off sooner, or cancelled
+  /// for another reason, counts neither way.
+  ///
   /// When [coolDown] has passed one call goes through while the others
   /// still fail: an answer below 500 lets every call through again, another
   /// failure starts the cool-down again.
@@ -1280,6 +1285,11 @@ final class PendingRequest {
       } on ConnectionException catch (e, s) {
         error = e;
         stackTrace = s;
+      } on OperationCancelledException catch (e) {
+        if (e.reason is PastDeadline) {
+          guard?.cutOff();
+        }
+        rethrow;
       } finally {
         guard?.leave(response, error);
       }

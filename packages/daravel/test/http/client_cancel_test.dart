@@ -76,6 +76,9 @@ void main() {
             router
                 .get('/call', (_) => Http.get(_url))
                 .timeout(const Duration(milliseconds: 200));
+            router
+                .get('/breaker', (_) => _guarded())
+                .timeout(const Duration(milliseconds: 200));
           },
         )
         .create();
@@ -280,6 +283,43 @@ void main() {
     });
   });
 
+  // `Http.breaker` with a service that hangs until the deadline of the work,
+  // by the time the call had: Clock, which the breaker reads, moves on.
+  for (final work in ['request', 'job']) {
+    for (final (ran, counts) in [
+      (const Duration(milliseconds: 9999), false),
+      (const Duration(seconds: 10), true),
+    ]) {
+      test('a call that the deadline of its $work cut off after $ran '
+          '${counts ? 'is a failure' : 'counts neither way'} for the '
+          'breaker', () async {
+        Clock.fake(DateTime.utc(2026, 12, 22, 12));
+        addTearDown(Clock.restore);
+        onRequest = () => Clock.travel(ran);
+        if (work == 'request') {
+          final answer = await app.handle(Request.fake(path: '/breaker'));
+          expect(answer.status, 503);
+        } else {
+          await app.run(() async {
+            _breaker = true;
+            addTearDown(() => _breaker = false);
+            await Queue.push(const _Calls());
+          });
+        }
+        await waitFor(() => closed.isNotEmpty && closed.single);
+        onRequest = null;
+        answer = 'HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n';
+        await app.run(() async {
+          await expectLater(
+            _guarded(),
+            counts ? throwsA(isA<HttpBreakerException>()) : completes,
+          );
+        });
+        expect(sockets, hasLength(counts ? 1 : 2));
+      });
+    }
+  }
+
   test('of a request past its timeout is stopped with enforce', () async {
     final watch = Stopwatch()..start();
     expect((await app.handle(Request.fake(path: '/call'))).status, 503);
@@ -307,6 +347,12 @@ void main() {
 
 late String _url;
 
+/// Whether [_Calls] calls through the breaker.
+bool _breaker = false;
+
+Future<ClientResponse> _guarded() =>
+    Http.breaker(service: 'slow', failures: 1).get(_url);
+
 final class _Calls extends Job {
   const _Calls();
 
@@ -320,5 +366,6 @@ final class _Calls extends Job {
   Map<String, Object?> toJson() => const {};
 
   @override
-  Future<void> handle(JobContext ctx) async => Http.get(_url);
+  Future<void> handle(JobContext ctx) async =>
+      _breaker ? _guarded() : Http.get(_url);
 }

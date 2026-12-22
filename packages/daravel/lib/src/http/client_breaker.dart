@@ -73,6 +73,13 @@ final class HttpBreakers {
     return BreakerTry._(this, breaker, settings);
   }
 
+  /// How long a try must have run for the service to answer for it when the
+  /// deadline of the request or job that made it cut it off: such a try may
+  /// also have had only a moment left. Without this a service that hangs
+  /// would never open the breaker while the request's timeout is no longer
+  /// than the call's, as by default (30 s both).
+  static const Duration answerable = Duration(seconds: 10);
+
   /// When to come back if that hangs on a call that is running.
   static const Duration _soon = Duration(seconds: 1);
 
@@ -276,7 +283,9 @@ final class BreakerTry {
   final _Breaker _breaker;
   final BreakerSettings _settings;
   final int _changes;
+  final DateTime _began = Clock.now();
   bool _excused = false;
+  bool _cutOff = false;
 
   /// Whether another try may follow this one.
   bool get mayFollow => _breaker.state == BreakerState.closed;
@@ -285,14 +294,20 @@ final class BreakerTry {
   /// may be behind a connection of its own.
   void excuse() => _excused = true;
 
+  /// The deadline of the work that made the try cut it off: a failure of
+  /// the service once it had [HttpBreakers.answerable] to answer.
+  void cutOff() =>
+      _cutOff = Clock.now().difference(_began) >= HttpBreakers.answerable;
+
   /// The try ended with [response] or [error], or with neither: something
   /// else failed, or the work it belongs to was cancelled, which tells
-  /// nothing about the service.
+  /// nothing about the service unless it was [cutOff] late.
   void leave(ClientResponse? response, ConnectionException? error) {
     final breaker = _breaker..running -= 1;
     if (_changes == breaker.changes) {
       final failure = switch ((response, error)) {
         _ when _excused => null,
+        _ when _cutOff => 'no answer before the deadline of its caller',
         (_, final error?) => error.isTimeout ? 'timeout' : 'connection error',
         (final response?, _) when response.serverError =>
           'HTTP ${response.status}',

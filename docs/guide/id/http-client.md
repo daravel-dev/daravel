@@ -90,7 +90,7 @@ Future<Object?> createCharge(String apiKey) async {
   `throwIfServerError`.
 
 ## Saat sebuah layanan mati
-<!-- sha256:8e9e0df37b03 -->
+<!-- sha256:114a0d66174a -->
 
 Saat sebuah API eksternal menggantung, setiap request Anda yang
 memanggilnya menunggu sampai timeout habis. `breaker()` berhenti memanggil
@@ -186,13 +186,15 @@ menampilkan `http_client_breaker_state{service,state}` dan
 `http_client_breaker_refused_total{service,reason}`
 ([Operasional](operations.md)).
 
-Panggilan yang dibatalkan bersama request atau job yang membuatnya
-(`HTTP_CANCEL_ON_TIMEOUT=enforce`, job yang melewati `timeout`-nya) tidak
-dihitung sebagai gagal maupun berhasil: sisa waktunya mungkin tinggal
-sesaat. Karena itu buat `timeout` panggilan jauh lebih pendek daripada
-timeout request (default keduanya 30 detik); bila tidak, layanan yang
-menggantung tidak pernah membuka breaker. Dengan `observe` panggilan itu
-berjalan sampai `timeout`-nya sendiri, dan hasilnya dihitung.
+Panggilan yang terputus karena waktu request atau job-nya habis
+(`HTTP_CANCEL_ON_TIMEOUT=enforce`, job yang melewati `timeout`-nya) dihitung
+gagal bila sudah berjalan 10 detik. Yang lebih singkat tidak dihitung sebagai
+gagal maupun berhasil, karena sisa waktunya mungkin tinggal sesaat; begitu
+pula panggilan yang dibatalkan karena alasan lain. Dengan `observe` panggilan
+itu berjalan sampai `timeout`-nya sendiri, dan hasilnya dihitung. Bila request
+Anda punya waktu kurang dari 10 detik, beri panggilan itu `timeout` yang lebih
+pendek daripada request-nya; bila tidak, layanan yang menggantung tidak pernah
+membuka breaker.
 
 Breaker bekerja dengan `Http.fake` seperti dengan jaringan, dan membaca
 `Clock.now()`, sehingga tes membukanya dengan stub yang gagal dan melewati
