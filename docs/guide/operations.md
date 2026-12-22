@@ -501,7 +501,10 @@ With `APP_PROCESSES` the limit is that of all processes together. Their
 supervisor watches it, and instead of ending the server it drains the process
 that holds the most memory and starts it again, while the others serve; the
 next one follows only once that one listens again and the memory is still too
-high. `SERVER_MEMORY_FAIL_READINESS` does nothing there. With `APP_ISOLATES`
+high. When its boot hangs, it is stopped and tried again
+([Deployment](deployment.md#several-processes)); the memory is watched on, but no
+other process is taken away until it listens, which is logged once as
+`no restart`. `SERVER_MEMORY_FAIL_READINESS` does nothing there. With `APP_ISOLATES`
 the isolates share one heap, so the whole process restarts.
 
 Without a limit of its own (a virtual machine, macOS, Windows) nothing is

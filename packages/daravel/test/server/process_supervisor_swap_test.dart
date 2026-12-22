@@ -683,21 +683,41 @@ void main() {
     expect(children.sublist(4).map((c) => c.signals), everyElement(isEmpty));
   });
 
-  test('a process started again that does not listen in time is killed, which '
-      'is one more crash; one that does is left alone', () async {
-    final log = MemoryHandler();
+  /// What a process that does not end on its own got: the stop signal, then
+  /// the kill.
+  final stoppedThenKilled = [
+    if (!Platform.isWindows) ProcessSignal.sigterm,
+    ProcessSignal.sigkill,
+  ];
+
+  /// Child 1 started again as `children[2]`, which hangs in its boot without
+  /// exiting, until it was told to stop.
+  Future<ProcessSupervisor> hanging({
+    required bool stubbornly,
+    Logger? logger,
+  }) async {
     final manager = await started(
       readyTimeout: const Duration(milliseconds: 600),
-      logger: Logger(handlers: [log]),
+      logger: logger,
     );
-    // Its boot hangs without exiting.
     silent.add(port + 1);
+    stubborn = stubbornly;
     children[1].exit(1);
     await pumpUntil(
-      () => children.length == 3 && children[2].exited,
+      () => children.length == 3 && children[2].signals.isNotEmpty,
       timeout: 10,
     );
-    expect(children[2].signals, [ProcessSignal.sigkill]);
+    return manager;
+  }
+
+  test('a process started again that does not listen in time is told to stop, '
+      'which is one more crash; one that does is left alone', () async {
+    final log = MemoryHandler();
+    final manager = await hanging(
+      stubbornly: false,
+      logger: Logger(handlers: [log]),
+    );
+    expect(children[2].signals, [_stopSignal]);
     expect(
       log.hasLogged(
         LogLevel.error,
@@ -714,6 +734,73 @@ void main() {
     expect(children[0].signals, isEmpty);
     expect(manager.exitCode, 0);
   });
+
+  test(
+    'one that does not stop either is killed after the shutdown timeout, and '
+    'started again',
+    timeout: const Timeout(Duration(seconds: 60)),
+    () async {
+      await hanging(stubbornly: true);
+      expect(children[2].exited, Platform.isWindows);
+      await pumpUntil(() => children[2].exited, timeout: 10);
+      expect(children[2].signals, stoppedThenKilled);
+      silent.clear();
+      await pumpUntil(() => children.length == 4, timeout: 10);
+      expect(children[0].signals, isEmpty);
+    },
+  );
+
+  test(
+    'a swap takes over from one that was told to stop: it is not told twice, '
+    'and nothing of its generation starts again',
+    timeout: const Timeout(Duration(seconds: 60)),
+    () async {
+      final manager = await hanging(stubbornly: true);
+      stubborn = false;
+      expect(await manager.swap(), isA<Swapped>());
+      expect(children[2].exited, isTrue);
+      expect(children[2].signals, stoppedThenKilled);
+      expect(children[0].signals, [_stopSignal]);
+      // Longer than the pause before a restart.
+      await Future<void>.delayed(const Duration(milliseconds: 2500));
+      expect(children, hasLength(5));
+      expect(children.sublist(3).map((c) => c.signals), everyElement(isEmpty));
+    },
+    skip: Platform.isWindows ? 'it is killed at once there' : false,
+  );
+
+  test(
+    'a stop does not tell it twice either, and kills it with the rest',
+    timeout: const Timeout(Duration(seconds: 60)),
+    () async {
+      final manager = await hanging(stubbornly: true);
+      await manager.stop();
+      expect(children[2].signals, stoppedThenKilled);
+      expect(children[0].signals, [_stopSignal]);
+      expect(children, hasLength(3));
+      expect(manager.exitCode, 0);
+    },
+    skip: Platform.isWindows ? 'it is killed at once there' : false,
+  );
+
+  test(
+    'an old child restarting while the swap takes over, whose boot hangs, is '
+    'killed after the shutdown timeout',
+    timeout: const Timeout(Duration(seconds: 60)),
+    () async {
+      final manager = await started();
+      final hold = holdFirstGeneration = Completer<void>();
+      children[0].exit(1);
+      await pumpUntil(() => held == 1);
+      expect(await manager.swap(), isA<Swapped>());
+      silent.add(port);
+      stubborn = true;
+      hold.complete();
+      await pumpUntil(() => children.length == 5);
+      await pumpUntil(() => children[4].exited, timeout: 10);
+      expect(children[4].signals, stoppedThenKilled);
+    },
+  );
 
   test('an old child that crashed during a swap is not restarted once the '
       'new generation took over', () async {

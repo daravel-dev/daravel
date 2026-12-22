@@ -72,6 +72,17 @@ void main() {
       expect(waits.skip(5), everyElement(const Duration(seconds: 32)));
     });
 
+    test('wait for each start in a row that did not listen too, however far '
+        'apart they are', () {
+      final crashes = window(5);
+      final waits = <int>[];
+      for (var i = 0; i < 7; i++) {
+        now = const Duration(minutes: 2) * i;
+        waits.add(crashes.add(unready: i + 1)!.inSeconds);
+      }
+      expect(waits, [1, 2, 4, 8, 16, 32, 32]);
+    });
+
     test('are forgotten a whole minute later, and by a clear', () {
       const minute = Duration(minutes: 1);
       const moment = Duration(milliseconds: 1);

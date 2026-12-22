@@ -318,6 +318,13 @@ final class ProcessSupervisor {
   /// The child being replaced for its memory, whose exit is no crash.
   Process? _recycled;
 
+  /// The children that were asked to stop.
+  final Expando<bool> _asked = Expando<bool>();
+
+  /// The indexes whose child exited and does not listen again yet, with how
+  /// many starts in a row did not listen in time.
+  final Map<int, int> _down = <int, int>{};
+
   /// How long each child has run.
   final Expando<Stopwatch> _uptime = Expando<Stopwatch>();
 
@@ -327,8 +334,9 @@ final class ProcessSupervisor {
     restart: _recycle,
     cannotRestart: () => _swapping
         ? 'a swap is running'
-        : _children.length < processes
-        ? 'a process is not running'
+        : _down.isNotEmpty
+        ? 'process ${_down.keys.first} is started again and does not listen '
+              'yet'
         : p.isAbsolute(_executable) && !File(_executable).existsSync()
         ? 'its program $_executable is gone'
         : _heaviest() == null
@@ -437,11 +445,8 @@ final class ProcessSupervisor {
     if (generation != _generation) {
       // A swap took over while it started: drained with the generation
       // it belongs to.
-      _outgoing.add(process);
       unawaited(process.exitCode.then((code) => _onExit(index, process, code)));
-      process.kill(
-        Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
-      );
+      unawaited(_retire([process]));
       return process;
     }
     _children[index] = process;
@@ -450,11 +455,7 @@ final class ProcessSupervisor {
       // stop() ran during the start and signalled only the others; done
       // waits for this one's exit. After the shutdown timeout nothing
       // waits any more, so it is killed outright.
-      process.kill(
-        Platform.isWindows || _done.isCompleted
-            ? ProcessSignal.sigkill
-            : ProcessSignal.sigterm,
-      );
+      _drain(process);
     }
     return process;
   }
@@ -592,6 +593,7 @@ final class ProcessSupervisor {
       _finishIfStopped();
       return;
     }
+    _down.putIfAbsent(index, () => 0);
     if (identical(_recycled, process)) {
       unawaited(_respawn(index, _generation));
       return;
@@ -599,18 +601,34 @@ final class ProcessSupervisor {
     _crashed(index, 'exited ($code)');
   }
 
-  /// Asks [child] to stop. Not the one being replaced for its memory, which
-  /// was asked: a child listens for the signal no more once it drains, so a
-  /// second one would end it at once, with its requests in flight.
+  /// Asks [child] to stop, once: a child listens for the signal no more when
+  /// it drains, so a second one would end it at once, with its requests in
+  /// flight. Windows has no signal to ask with: it is killed there.
   void _drain(Process child) {
-    if (!identical(_recycled, child)) {
-      child.kill(
-        // Once [done] has completed nothing waits for it any more.
-        Platform.isWindows || _done.isCompleted
-            ? ProcessSignal.sigkill
-            : ProcessSignal.sigterm,
-      );
+    if (_asked[child] ?? false) {
+      return;
     }
+    _asked[child] = true;
+    child.kill(
+      // Once [done] has completed nothing waits for it any more.
+      Platform.isWindows || _done.isCompleted
+          ? ProcessSignal.sigkill
+          : ProcessSignal.sigterm,
+    );
+  }
+
+  /// Asks [child] to stop and waits until it has exited; it is killed when
+  /// it has not after the shutdown timeout.
+  Future<void> _end(Process child) async {
+    _drain(child);
+    await child.exitCode.timeout(
+      options.shutdownTimeout + const Duration(seconds: 2),
+      onTimeout: () {
+        logger.warning('Process ${child.pid} did not stop in time; killing.');
+        child.kill(ProcessSignal.sigkill);
+        return child.exitCode;
+      },
+    );
   }
 
   /// The index of the child that holds the most memory, of those that have
@@ -633,7 +651,9 @@ final class ProcessSupervisor {
   /// Drains the heaviest child, starts it again on its port and waits until
   /// it listens: the others serve meanwhile, and the next one is replaced
   /// only then. Old before new, since both at once is what the limit has no
-  /// room for.
+  /// room for. When the new one does not listen in time, the memory is read
+  /// again ([_endUnlessListening] sees to the process), but no other child is
+  /// taken away while [_down] names one.
   Future<void> _recycle() async {
     final index = _heaviest();
     final process = _children[index];
@@ -654,25 +674,14 @@ final class ProcessSupervisor {
       return;
     }
     logger.warning('Replacing process $index (pid ${process.pid}).');
-    _drain(process);
     _recycled = process;
-    await process.exitCode.timeout(
-      options.shutdownTimeout + const Duration(seconds: 2),
-      onTimeout: () {
-        logger.warning('Process ${process.pid} did not stop in time; killing.');
-        process.kill(ProcessSignal.sigkill);
-        return process.exitCode;
-      },
-    );
-    while (!_stopping && _generation == generation) {
-      try {
-        return await _waitReady(index, generation: generation);
-      } on TimeoutException catch (error) {
-        logger.error('${error.message} No other process is replaced.');
-      } on StateError {
-        // Stopping, or a swap took over.
-        return;
-      }
+    await _end(process);
+    try {
+      await _waitReady(index, generation: generation);
+    } on TimeoutException {
+      // Logged where it is ended.
+    } on StateError {
+      // Stopping, or a swap took over.
     }
   }
 
@@ -689,7 +698,7 @@ final class ProcessSupervisor {
   /// Counts a crash of child [index], which [what] tells, and starts it
   /// again after a delay, or gives up. A restart that fails is one too.
   void _crashed(int index, String what) {
-    final backoff = _crashes.add();
+    final backoff = _crashes.add(unready: _down[index] ?? 0);
     if (backoff == null) {
       unawaited(_crashLoop(index, what, _crashes.length));
       return;
@@ -729,13 +738,13 @@ final class ProcessSupervisor {
   static const Duration _crashLoopDelay = Duration(seconds: 32);
 
   /// The index of a child that answers requests and stays: not [except],
-  /// nor one that drains for its memory. Null when there is none.
+  /// nor one that was asked to stop. Null when there is none.
   Future<int?> _serving({required int except}) async {
     final bank = _generation % 2;
     for (final MapEntry(key: index, value: child)
         in _children.entries.toList()) {
       if (index != except &&
-          !identical(child, _recycled) &&
+          !(_asked[child] ?? false) &&
           await _answers(portOf(index, bank: bank)) &&
           identical(_children[index], child)) {
         return index;
@@ -770,36 +779,41 @@ final class ProcessSupervisor {
       }
       return;
     }
-    await _killUnlessListening(index, process, generation % 2);
+    await _endUnlessListening(index, process, generation % 2);
   }
 
-  /// Kills child [index] of [bank], started again as [process], when it does
+  /// Stops child [index] of [bank], started again as [process], when it does
   /// not listen within [ServeOptions.readyTimeout]: a boot that hangs would
   /// leave its port closed for good. Its exit counts as a crash.
-  Future<void> _killUnlessListening(
-    int index,
-    Process process,
-    int bank,
-  ) async {
+  Future<void> _endUnlessListening(int index, Process process, int bank) async {
     final port = portOf(index, bank: bank);
     final watch = Stopwatch()..start();
     // Until it exits, is stopped, or a swap replaces it.
-    while (!_stopping && identical(_children[index], process)) {
-      if (await _accepts(port, within: const Duration(milliseconds: 500))) {
+    bool current() => !_stopping && identical(_children[index], process);
+    while (current()) {
+      final listens = await _accepts(
+        port,
+        within: const Duration(milliseconds: 500),
+      );
+      if (!current()) {
+        return;
+      }
+      if (listens) {
+        _down.remove(index);
         return;
       }
       if (watch.elapsed < options.readyTimeout) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
-      } else if (!_stopping && identical(_children[index], process)) {
-        logger.error(
-          'Process $index (pid ${process.pid}) was started again and did not '
-          'listen on port $port within '
-          '${readyTimeoutText(options.readyTimeout)} (SERVER_READY_TIMEOUT); '
-          'killing it.',
-        );
-        process.kill(ProcessSignal.sigkill);
-        return;
+        continue;
       }
+      _down[index] = (_down[index] ?? 0) + 1;
+      logger.error(
+        'Process $index (pid ${process.pid}) was started again and did not '
+        'listen on port $port within '
+        '${readyTimeoutText(options.readyTimeout)} (SERVER_READY_TIMEOUT); '
+        'stopping it.',
+      );
+      return _end(process);
     }
   }
 
@@ -1003,6 +1017,7 @@ final class ProcessSupervisor {
     _executable = executable;
     _token = token;
     _crashes.clear();
+    _down.clear();
     _moveLogs(executable);
     await _retire(old);
     return Swapped(generation, watch.elapsed);
