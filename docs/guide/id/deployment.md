@@ -551,7 +551,7 @@ yang tidak dibagi antarproses, atau yang ditolak `APP_CLUSTERED=true`,
 di-rollback, sama seperti server dengan pengaturan itu menolak start.
 
 ### Beberapa replika
-<!-- sha256:87e548e27d5c -->
+<!-- sha256:ff4f91cb2d80 -->
 
 Replika dari satu server di belakang load balancer (Kubernetes, ECS, Cloud
 Run, beberapa VM) sering masing-masing berjalan dengan `APP_PROCESSES=1`,
@@ -605,7 +605,7 @@ bisa menjalankan proses dengan `.env` lain; selain itu, sebelum queue dan
 scheduler tertanam start. `queue:work`, `schedule:run`,
 dan command lain tidak menjalankannya, jadi beri mereka environment yang
 sama dengan replika. `dartisan doctor` melaporkan apa yang ditolak
-`APP_CLUSTERED=true` sebagai error; peringatannya tidak ikut dilaporkan,
+`APP_CLUSTERED=true` atau `APP_PROCESSES` sebagai error; peringatannya tidak ikut dilaporkan,
 karena akan menggagalkan `doctor --production`. Laravel tidak punya
 pemeriksaan seperti ini (`CACHE_STORE` default-nya `database`): ini
 tambahan Daravel.

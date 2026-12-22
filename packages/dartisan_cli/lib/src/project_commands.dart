@@ -1449,18 +1449,10 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (production && processes != null) {
-      try {
-        checks.addAll(_topologyChecks(app, serve?.isolates, processes, cores));
-      } on EnvException catch (error) {
-        // Its opt-out cannot be read: serve refuses it.
-        checks.add(
-          DoctorCheck(
-            CheckStatus.error,
-            'The process settings are refused',
-            error.message,
-          ),
-        );
+    if (processes != null) {
+      checks.addAll(_processChecks(app, processes));
+      if (production && serve != null) {
+        checks.addAll(_topologyChecks(serve.isolates, processes, cores));
       }
     }
     final logLevel = LogLevel.parse(env.string('LOG_LEVEL', 'debug'));
@@ -1475,17 +1467,27 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (connection?.driver == 'sqlite' &&
-        connection?.database == ':memory:' &&
-        serve != null &&
-        serve.isolates > 1) {
-      checks.add(
-        const DoctorCheck(
-          CheckStatus.error,
-          'In-memory SQLite cannot be shared across isolates',
-          'Use a file database or APP_ISOLATES=1.',
-        ),
-      );
+    if (serve != null) {
+      // ignore: invalid_use_of_internal_member (the rule of the server)
+      if (app.inMemoryDatabaseRefusal(serve) case final refused?) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.error,
+            'In-memory SQLite cannot be shared across isolates',
+            refused,
+          ),
+        );
+      }
+      // ignore: invalid_use_of_internal_member (the rule of the server)
+      if (app.embeddedWorkersRefusal(serve) case final refused?) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.error,
+            'The embedded workers are refused',
+            refused,
+          ),
+        );
+      }
     }
 
     if (serve != null) {
@@ -1564,24 +1566,6 @@ final class DoctorCommand extends DaravelCommand {
     return checks;
   }
 
-  /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
-  /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [local], as
-  /// `NAME=store`, as `Application.serveWith` lists them (its list is
-  /// private; doctor_test.dart checks that the two agree). An unset
-  /// `CACHE_LIMITER` is the `process` store.
-  static List<String> _unsharedStores(Application app, Set<String> local) {
-    final cache = app.config.section<CacheConfig>();
-    final queue = app.config.section<QueueConfig>();
-    return <String>[
-      if (local.contains(cache.defaultStore))
-        'CACHE_STORE=${cache.defaultStore}',
-      if (cache.limiter == null || local.contains(cache.limiter))
-        'CACHE_LIMITER=${cache.limiter ?? 'process'}',
-      if (local.contains(queue.uniqueLockStore))
-        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
-    ];
-  }
-
   /// `APP_CLUSTERED=true` (#734): the stores `serveWith` refuses there, in
   /// every environment, are an error, as they are for `serve`. Unset, a
   /// production server only logs a warning, which doctor leaves out:
@@ -1608,12 +1592,8 @@ final class DoctorCommand extends DaravelCommand {
       return const [];
     }
     // In the order of serve: the opt-out is read only for unshared stores.
-    final unshared = _unsharedStores(app, const {
-      'array',
-      'memory',
-      'process',
-      'file',
-    });
+    // ignore: invalid_use_of_internal_member (the rule of the server)
+    final unshared = app.storesNotShared(instances: true);
     if (unshared.isEmpty) {
       return const [];
     }
@@ -1644,22 +1624,58 @@ final class DoctorCommand extends DaravelCommand {
     ];
   }
 
+  /// The stores `serve` refuses with [processes] above 1 (ADR-027), in
+  /// every environment, are an error, as they are there. What it only warns
+  /// of when it starts is a notice.
+  static List<DoctorCheck> _processChecks(Application app, int processes) {
+    if (processes <= 1) {
+      return const [];
+    }
+    try {
+      if (app.env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE')) {
+        return const [];
+      }
+    } on EnvException catch (error) {
+      return [
+        DoctorCheck(
+          CheckStatus.error,
+          'The process settings are refused',
+          error.message,
+        ),
+      ];
+    }
+    // ignore: invalid_use_of_internal_member (the rule of the server)
+    final unshared = app.storesNotShared(instances: false);
+    if (unshared.isNotEmpty) {
+      return [
+        DoctorCheck(
+          CheckStatus.error,
+          'APP_PROCESSES=$processes with per-process state: '
+              '${unshared.join(', ')}',
+          'serve refuses to start: point these at database or redis, or '
+              'set APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept '
+              'per-process caches, rate limits and locks.',
+        ),
+      ];
+    }
+    // ignore: invalid_use_of_internal_member (the rule of the server)
+    final advice = app.ownFileStoreAdvice(processes);
+    return [
+      if (advice != null)
+        DoctorCheck(
+          CheckStatus.notice,
+          'APP_PROCESSES=$processes with a cache store of your own called file',
+          advice,
+        ),
+    ];
+  }
+
   /// `--production` only (ADR-031): how to spread [isolates] over
-  /// processes, and the VM option for allocation-heavy endpoints. The
-  /// advice is a notice; stores that `serve` refuses under
-  /// `APP_PROCESSES > 1` (ADR-027) are an error, as they are there.
-  ///
-  /// [isolates] is null when `serve` refuses its settings: only the store
-  /// check, which does not need it, runs then.
-  List<DoctorCheck> _topologyChecks(
-    Application app,
-    int? isolates,
-    int processes,
-    int cores,
-  ) {
-    final env = app.env;
+  /// processes, and the VM option for allocation-heavy endpoints. Advice,
+  /// so notices.
+  List<DoctorCheck> _topologyChecks(int isolates, int processes, int cores) {
     final checks = <DoctorCheck>[];
-    if (isolates != null && processes <= 1 && isolates >= 4) {
+    if (processes <= 1 && isolates >= 4) {
       final suggested = cores ~/ 2 < 1 ? 1 : cores ~/ 2;
       checks.add(
         DoctorCheck(
@@ -1673,23 +1689,7 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (processes > 1 && !env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE')) {
-      // The same stores Application._ensureProcessesShareState refuses.
-      final unshared = _unsharedStores(app, const {'memory', 'process'});
-      if (unshared.isNotEmpty) {
-        checks.add(
-          DoctorCheck(
-            CheckStatus.error,
-            'APP_PROCESSES=$processes with per-process state: '
-                '${unshared.join(', ')}',
-            'serve refuses to start: point these at database or redis, or '
-                'set APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept '
-                'per-process caches, rate limits and locks.',
-          ),
-        );
-      }
-    }
-    if (isolates != null && (isolates > 1 || processes > 1)) {
+    if (isolates > 1 || processes > 1) {
       checks.add(
         const DoctorCheck(
           CheckStatus.notice,
@@ -1779,7 +1779,12 @@ final class DoctorCommand extends DaravelCommand {
       (name) => auth.guard(name) is JwtGuard<Authenticatable>,
     );
     final cacheStore = app.config.section<CacheConfig>().defaultStore;
-    if (hasJwt && (cacheStore == 'memory' || cacheStore == 'process')) {
+    // A store of the application's own may have one of these names.
+    bool isVolatile(String store) =>
+        const {'memory', 'process'}.contains(store) &&
+        // ignore: invalid_use_of_internal_member (the rule of the server)
+        !app.isOwnSharedStore(store);
+    if (hasJwt && isVolatile(cacheStore)) {
       checks.add(
         DoctorCheck(
           CheckStatus.warning,
@@ -1797,7 +1802,7 @@ final class DoctorCommand extends DaravelCommand {
       for (final route in app.router.routes)
         if (route.idempotency case final idempotency?)
           idempotency.store ?? cacheStore,
-    }.intersection(const {'memory', 'process'});
+    }.where(isVolatile);
     for (final store in volatile) {
       checks.add(
         DoctorCheck(

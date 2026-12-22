@@ -1429,7 +1429,7 @@ if (DB.inApplicationTransaction) {
 ```
 
 Dart bisa menjalankan beberapa hal sekaligus di dalam satu transaksi, hal
-yang tidak bisa dilakukan PHP, jadi dua aturan menjaganya tetap aman:
+yang tidak bisa dilakukan PHP, jadi tiga aturan menjaganya tetap aman:
 
 - Transaksi bersarang yang dimulai bersamaan (`Future.wait([DB.transaction(...),
   DB.transaction(...)])`) berjalan satu per satu, karena savepoint di sebuah
@@ -1449,6 +1449,16 @@ yang tidak bisa dilakukan PHP, jadi dua aturan menjaganya tetap aman:
   yang menyebut savepoint yang masih terbuka, menjalankan callback rollback,
   dan tidak mengirim job apa pun, karena pekerjaan bersarangnya belum punya
   hasil akhir.
+- Callback milik transaksi bersarang (`DB.afterRollback`, dan `afterCommit`
+  dalam test dengan `refreshDatabase`) berjalan lebih dulu: query dan
+  transaksi bersarang berikutnya dari body di sekitarnya menunggu sampai
+  callback itu selesai. Karena itu, di dalam callback, atau di dalam
+  transaksi yang dimulainya, jangan menunggu pekerjaan body tersebut (query,
+  `Cache.remember` yang sudah dimulainya, transaksi bersarang, atau server
+  yang dijalankan test dan membaca database): keduanya akan saling menunggu,
+  sampai `timeout:` transaksi atau selamanya. `await` transaksi yang dimulai
+  callback, dan kerjakan apa yang membutuhkan body itu setelah
+  `DB.transaction` bersarang selesai.
 
 Transaksi menahan koneksinya sampai selesai, sehingga body yang menunggu
 panggilan eksternal yang lambat bisa menghabiskan pool.

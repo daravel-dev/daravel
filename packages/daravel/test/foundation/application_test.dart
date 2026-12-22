@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -45,6 +47,27 @@ final class _CacheProvider extends DeferredServiceProvider {
   @override
   Future<void> boot(Container container) async {
     log.add('cache.boot');
+  }
+}
+
+/// Boots until [open] ends.
+final class _SlowProvider extends ServiceProvider {
+  _SlowProvider(this.open) {
+    open.ignore();
+  }
+
+  final Future<void> open;
+  final Completer<void> started = Completer<void>();
+  bool booted = false;
+
+  @override
+  void register(Container container) {}
+
+  @override
+  Future<void> boot(Container container) async {
+    started.complete();
+    await open;
+    booted = true;
   }
 }
 
@@ -196,6 +219,51 @@ void main() {
     );
     await app.run(() async => expect(Config.get<String>('app.name'), 'Frozen'));
     await app.shutdown();
+  });
+
+  test('requests that come during the boot wait for its end', () async {
+    final open = Completer<void>();
+    final provider = _SlowProvider(open.future);
+    final app = _builder({})
+        .withProviders([provider])
+        .withRouting(api: (router) => router.get('/up', (_) => provider.booted))
+        .create();
+    addTearDown(app.shutdown);
+    var answered = 0;
+    Future<String> ask() async {
+      final response = await app.handle(Request.fake(path: '/api/up'));
+      answered++;
+      return utf8.decode(await response.bodyBytes());
+    }
+
+    final first = ask();
+    await provider.started.future;
+    final second = ask();
+    await pumpEventQueue();
+    expect(answered, 0);
+    expect(app.booted, isFalse);
+
+    open.complete();
+    expect(await Future.wait([first, second]), ['true', 'true']);
+    expect(await ask(), 'true');
+  });
+
+  test('a boot that failed refuses every request with its error', () async {
+    final app = _builder({})
+        .withProviders([_SlowProvider(Future.error(StateError('no boot')))])
+        .create();
+    for (var i = 0; i < 2; i++) {
+      await expectLater(
+        app.handle(Request.fake(path: '/api/up')),
+        throwsA(isA<StateError>().having((e) => e.message, '', 'no boot')),
+      );
+      expect(app.booted, isFalse);
+    }
+    await app.shutdown();
+    await expectLater(
+      app.handle(Request.fake(path: '/api/up')),
+      throwsStateError,
+    );
   });
 
   test('shutdown is safe before boot, as a failed setUp leaves it', () async {

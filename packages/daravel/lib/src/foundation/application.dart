@@ -209,6 +209,10 @@ final class Application {
   bool _draining = false;
   ServerEngine? _engine;
 
+  /// The shutdown timeout [serve] ran with: the release comes once [_engine]
+  /// is null again.
+  Duration? _servedTimeout;
+
   /// Channel to the process coordinator (`process`-scope rate limits, locks,
   /// cache). Set by the [Supervisor] before boot; in-process otherwise.
   CoordinatorChannel? coordinator;
@@ -912,6 +916,24 @@ final class Application {
     }
   }
 
+  /// The shutdown timeout: [given] by the code, else `SHUTDOWN_TIMEOUT`.
+  Duration _shutdownTimeout(Duration? given) {
+    if (given != null) {
+      return given;
+    }
+    final unset = const ServeOptions().shutdownTimeout;
+    if (!_hasLogger) {
+      // The boot has not read the environment yet.
+      return unset;
+    }
+    try {
+      return env.duration('SHUTDOWN_TIMEOUT', unset);
+    } on Object {
+      // Refused by the server once it has booted.
+      return unset;
+    }
+  }
+
   /// What stops this application while it starts, on its own or under
   /// [serveWith] ([StartStop]); [given] is the shutdown timeout that the
   /// code set, which the environment does not change.
@@ -926,22 +948,7 @@ final class Application {
         shutdown().ignore();
       }
     },
-    within: () {
-      if (given != null) {
-        return given;
-      }
-      final unset = const ServeOptions().shutdownTimeout;
-      if (!_hasLogger) {
-        // The boot has not read the environment yet.
-        return unset;
-      }
-      try {
-        return env.duration('SHUTDOWN_TIMEOUT', unset);
-      } on Object {
-        // Refused by the server once it has booted.
-        return unset;
-      }
-    },
+    within: () => _shutdownTimeout(given),
     onOverdue: (within) async {
       if (_hasLogger) {
         logger.warning(
@@ -2777,7 +2784,10 @@ final class Application {
     Request request, {
     FutureOr<void> Function()? prepare,
   }) async {
-    await boot();
+    // Not awaited again by every request: a boot happens once.
+    if (!_booted) {
+      await boot();
+    }
     Future<void>? streaming;
     return container.runScoped<Response>('request', (scope) async {
       scope.put<Request>(request);
@@ -3679,6 +3689,7 @@ final class Application {
       final resolved = options ?? ServeOptions.fromEnv(env);
       _ensureServeable(resolved);
       final metrics = container.make<AppMetrics>();
+      _servedTimeout = resolved.shutdownTimeout;
       final serving = engine = _engine = ServerEngine(
         this,
         resolved,
@@ -3784,7 +3795,7 @@ final class Application {
     if (env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE')) {
       return;
     }
-    final unshared = _unsharedStores(const {'memory', 'process'});
+    final unshared = storesNotShared(instances: false);
     if (unshared.isNotEmpty) {
       throw ConfigException(
         'APP_PROCESSES=$processes runs $processes separate processes, so '
@@ -3804,23 +3815,30 @@ final class Application {
   /// [StateScope.process] is left alone: [FileStore] says so too, and so does
   /// one of your own that writes to the disk.
   void _warnOfOwnFileStore(int processes) {
+    if (ownFileStoreAdvice(processes) case final advice?) {
+      logger.warning(advice);
+    }
+  }
+
+  /// What [_warnOfOwnFileStore] logs, or null. For a server that
+  /// [_ensureProcessesShareState] lets start. For `dartisan doctor`.
+  @internal
+  String? ownFileStoreAdvice(int processes) {
     if (env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE') ||
         !_isOwnStore('file') ||
         !_bootedStoreIsIsolateLocal('file', locks: true)) {
-      return;
+      return null;
     }
     final unshared = _unsharedStores(const {'file'});
-    if (unshared.isNotEmpty) {
-      logger.warning(
-        'APP_PROCESSES=$processes runs $processes separate processes, and '
-        'the application has a cache store of its own called file that each '
-        'isolate keeps for itself: ${unshared.join(', ')}. Point them at '
-        'database or redis (CACHE_STORE, CACHE_LIMITER, '
-        'QUEUE_UNIQUE_LOCK_STORE), or set '
-        'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept per-process '
-        'caches, rate limits and locks.',
-      );
-    }
+    return unshared.isEmpty
+        ? null
+        : 'APP_PROCESSES=$processes runs $processes separate processes, and '
+              'the application has a cache store of its own called file that '
+              'each isolate keeps for itself: ${unshared.join(', ')}. Point '
+              'them at database or redis (CACHE_STORE, CACHE_LIMITER, '
+              'QUEUE_UNIQUE_LOCK_STORE), or set '
+              'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept per-process '
+              'caches, rate limits and locks.';
   }
 
   /// What a server with [isolates] HTTP isolates is told of a cache store
@@ -3956,19 +3974,32 @@ final class Application {
     }
   }
 
+  /// The stores `serveWith` refuses with `APP_PROCESSES` above 1, or with
+  /// [instances] under `APP_CLUSTERED=true`, as `NAME=store`. The scopes of
+  /// the built-in ones: `memory` (`array`) is the isolate's, `process` the
+  /// process's, and `file` the machine's, which its processes share and
+  /// other instances do not. `dartisan doctor` asks this too.
+  @internal
+  List<String> storesNotShared({required bool instances}) =>
+      _unsharedStores({'memory', 'process', if (instances) 'file'});
+
+  /// Whether [name] names a store of [ApplicationBuilder.withCacheStore]
+  /// that every server shares, whatever the built-in store of that name
+  /// does. `dartisan doctor` asks this too.
+  @internal
+  bool isOwnSharedStore(String name) =>
+      _isOwnStore(name) &&
+      _bootedStoreScope(name, locks: true) == StateScope.cluster;
+
   /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
-  /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [local], as
+  /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [stores], as
   /// `NAME=store`. An unset `CACHE_LIMITER` is the `process` store. With
   /// them the stores routes name in `idempotent(store:)`. `array` is the
   /// `memory` store. One of [ApplicationBuilder.withCacheStore] that took a
   /// name of [stores] is left out when every server shares it.
   List<String> _unsharedStores(Set<String> stores) {
     final local = {...stores, CacheManager.arrayStore}
-      ..removeWhere(
-        (name) =>
-            _isOwnStore(name) &&
-            _bootedStoreScope(name, locks: true) == StateScope.cluster,
-      );
+      ..removeWhere(isOwnSharedStore);
     final cache = config.section<CacheConfig>();
     final queue = config.section<QueueConfig>();
     return <String>[
@@ -4005,9 +4036,7 @@ final class Application {
         (clustered == null && !config.section<AppConfig>().isProduction)) {
       return;
     }
-    // The scopes of the built-in stores: memory (array) is the isolate's,
-    // process the process's, file the machine's (StateScope.process).
-    final unshared = _unsharedStores(const {'memory', 'process', 'file'});
+    final unshared = storesNotShared(instances: true);
     if (unshared.isEmpty || _allowsUnsharedState(strict: clustered == true)) {
       return;
     }
@@ -4139,6 +4168,27 @@ final class Application {
   /// The names [ApplicationBuilder.withEmbeddedWorker] registered.
   Iterable<String> get embeddedWorkerNames => _builder._embeddedWorkers.keys;
 
+  /// Why `serveWith` would refuse the embedded workers of [options], or
+  /// null. For `dartisan doctor`.
+  @internal
+  String? embeddedWorkersRefusal(ServeOptions options) =>
+      _refusal(() => _ensureEmbeddedWorkers(options.embedWorkers));
+
+  /// Why `serveWith` would refuse to share an in-memory SQLite database
+  /// with the isolates of [options], or null. For `dartisan doctor`.
+  @internal
+  String? inMemoryDatabaseRefusal(ServeOptions options) =>
+      _refusal(() => _ensureDatabaseServeable(options));
+
+  static String? _refusal(void Function() ensure) {
+    try {
+      ensure();
+      return null;
+    } on ConfigException catch (refused) {
+      return refused.message;
+    }
+  }
+
   /// Refuses an embedded worker name nothing registered.
   void _ensureEmbeddedWorkers(List<String> names) {
     final unknown = [
@@ -4179,6 +4229,10 @@ final class Application {
     // unknown DARAVEL_ENGINE only after its boot.
     selectHttpEngine(resolved.engine);
     _ensureQueueServeable(resolved);
+    _ensureDatabaseServeable(resolved);
+  }
+
+  void _ensureDatabaseServeable(ServeOptions resolved) {
     final db = config.section<DatabaseConfig>();
     final connection = db.connections[db.defaultConnection];
     if (connection?.driver != 'sqlite' || connection?.database != ':memory:') {
@@ -4247,11 +4301,14 @@ final class Application {
   /// database and the logger. The providers and the hooks of a phase go in
   /// reverse order, the last one added first.
   ///
-  /// The database opens no connection afterwards: work that still runs and
-  /// asks for one gets a [StateError].
+  /// A log handler may still write to the database when it closes: what is
+  /// opened for that is closed again, within the shutdown timeout
+  /// (`SHUTDOWN_TIMEOUT`). The database opens no connection afterwards: work
+  /// that still runs and asks for one gets a [StateError].
   ///
   /// Each of these runs also when one before it fails. The first failure is
-  /// thrown once all have run, and any other is logged.
+  /// thrown once all have run, and any other is logged, or written to stderr
+  /// once the log has closed.
   ///
   /// An application is released once: calls at the same time or later get
   /// the result of that release. A call during [boot] ends it after the step
@@ -4396,6 +4453,7 @@ final class Application {
     final hooks = [..._builder._shutdownHooks.reversed];
     final clock = Stopwatch()..start();
     (Object, StackTrace)? first;
+    var logClosed = false;
     Future<void> step(String what, FutureOr<void> Function() body) async {
       _releasingStep = what;
       try {
@@ -4404,15 +4462,13 @@ final class Application {
           await done;
         } else {
           // At least a moment, also for the steps after a slow one.
-          final left = within - clock.elapsed;
-          const moment = Duration(milliseconds: 500);
-          await done.timeout(left > moment ? left : moment);
+          await done.timeout(_atLeastAMoment(within - clock.elapsed));
         }
       } on Object catch (error, stackTrace) {
         if (within == null && first == null) {
           first = (error, stackTrace);
         } else {
-          _reportReleaseFailure(what, error, stackTrace);
+          _reportReleaseFailure(what, error, stackTrace, logClosed: logClosed);
         }
       }
       _releasingStep = null;
@@ -4490,36 +4546,68 @@ final class Application {
       _holdsWorkers = false;
       return Concurrency.releaseApplication(held: held);
     });
-    await step('the database connections', () {
+    await step(
+      'the database connections',
+      () => container.resolved<DatabaseManager>()?.closeAll(),
+    );
+    Container.removeRoot(container);
+    // After the others, whose failures it takes; its own go to stderr. A
+    // handler may still write to the database, over a new connection.
+    await step('the logger', () {
+      logClosed = true;
+      return _hasLogger ? logger.close() : null;
+    });
+    await step('the database connections opened since', () async {
       // Work that outlives the application (a job past its timeout) may
       // still ask for one, also from a manager made only then: nothing
       // would close it, and its socket would keep the process alive.
       container.extend<DatabaseManager>(
-        (manager, _) =>
-            manager..refuseConnections('the application has shut down'),
+        (manager, _) => manager
+          ..refuseConnections('the application has shut down')
+          ..onCloseWarning = _writeToStderr,
       );
-      return container.resolved<DatabaseManager>()?.closeAll();
+      // That work may also hold one it got meanwhile: a stop that waited for
+      // it is no failure.
+      final limit = _atLeastAMoment(_shutdownTimeout(_servedTimeout));
+      await container.resolved<DatabaseManager>()?.closeAll().timeout(
+        limit,
+        onTimeout: () => _writeToStderr(
+          'Shutdown: a database connection opened while the log closed is '
+          'still in use after ${limit.inMilliseconds / 1000}s; leaving it '
+          'behind.',
+        ),
+      );
     });
-    Container.removeRoot(container);
-    // Last: it takes the failures of all the others.
-    await step('the logger', () => _hasLogger ? logger.close() : null);
     return first;
   }
 
-  void _reportReleaseFailure(String what, Object error, StackTrace stackTrace) {
+  /// [left], or a moment when there is less.
+  static Duration _atLeastAMoment(Duration left) {
+    const moment = Duration(milliseconds: 500);
+    return left > moment ? left : moment;
+  }
+
+  void _reportReleaseFailure(
+    String what,
+    Object error,
+    StackTrace stackTrace, {
+    required bool logClosed,
+  }) {
     final message = 'Shutdown: releasing $what failed';
     try {
-      if (_hasLogger) {
+      if (_hasLogger && !logClosed) {
         logger.error(message, error: error, stackTrace: stackTrace);
       } else {
-        // The boot failed before it read how to log.
-        stderr.writeln('$message: $error');
+        // The boot failed before it read how to log, or the log has closed.
+        _writeToStderr('$message: $error');
       }
     } on Object {
       // A log that fails, or an error that cannot say what it is, keeps
       // nothing from being released.
     }
   }
+
+  static void _writeToStderr(String message) => stderr.writeln(message);
 }
 
 /// When a hook of [ApplicationBuilder.withShutdown] runs, which says what it
