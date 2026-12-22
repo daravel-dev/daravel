@@ -388,6 +388,84 @@ the `Limit.by` value) reads and clears the same counter:
 those counted before the upgrade are not read again, and every limit starts
 over once.
 
+## Safe retries
+
+A phone sends `POST /orders`, the server writes the order, and the answer is
+lost on the way back. The app cannot know which of the two failed, and
+sending again could make a second order. `.idempotent()` makes sending
+again safe:
+
+```dart
+router
+    .post('/orders', orders.store)
+    .middleware([Mw.auth(['token'])])
+    .rules({'product_id': 'required|integer'})
+    .idempotent();
+```
+
+The client sends a key of its own choice in the `Idempotency-Key` header, a
+new one for each order and the same one each time it sends that order again.
+The first request runs; a repeat gets its status, headers and body with
+`Idempotency-Replayed: true`, and the handler does not run. The
+[Flutter client](flutter-client.md#safe-retries) does this by itself.
+Laravel has no such option in its core. The header follows the IETF draft
+`draft-ietf-httpapi-idempotency-key-header`.
+
+| Request | Answer |
+| :-- | :-- |
+| no key | runs as without the option; `400` with `.idempotent(required: true)` |
+| a malformed key: not 1 to 255 visible ASCII characters, or with a comma, a backslash or a quote inside (the draft's quotes around it are optional) | `400` |
+| the same key while the first request still runs | `409` with `Retry-After` |
+| the same key with another path, query or body | `422` |
+| the same key after an answer below 400 | that answer |
+| the same key after a 4xx or 5xx | runs again |
+| the cache store cannot be reached | `503` with `Retry-After`; the handler does not run |
+
+**Who asks.** An answer belongs to one route, method and user, so a key
+another user happens to send, or guesses, never shows it. A guest is told
+apart by the client address, as `throttle` does. A phone that moves from
+Wi-Fi to the mobile network has another address, and its repeat runs again:
+put a route whose repeats matter behind `auth`.
+
+**Where it runs.** After every other middleware of the route, wherever you
+write `.idempotent()`: a user who may no longer do this gets the `401` or
+`403`, not the stored answer. It runs before the declared validation, because
+the first request may be what makes the repeat invalid (a `unique` rule on
+the order number).
+
+**What is not kept.** A 4xx or 5xx is not kept, so that a corrected or later
+request can succeed. Whatever the handler wrote before such an answer is
+written again by the next one: write in a transaction. `Set-Cookie`, headers
+of the connection, a stream and a body above 256 KiB are not kept
+either. A repeat of a request whose answer was a stream or too large gets a
+`409` without `Retry-After` and does not run.
+
+**The store.** Answers are kept for 24 hours (`ttl:`) in `CACHE_STORE`, or
+in the store you name with `store:`. They hold what the handler answered, so
+the store must be as private as your database. Every process that serves the
+route must share the store: `database` or `redis`. `process` is shared by the
+isolates of one process and forgets at a restart, or earlier when it is full;
+`memory` is each isolate's own. The server warns about such a store, and
+refuses to start with one under `APP_PROCESSES` above 1 or `APP_CLUSTERED`.
+`cache:clear` forgets the answers too.
+
+**It is not exactly-once.** This protects against a request that is repeated.
+The answer is stored after the handler, not in the transaction of its
+database writes. If the process dies between the two, the key stays locked for
+`lockFor:` (30 seconds by default) and then a repeat runs the handler again.
+Where that must never happen, keep the key in a column with a unique index as
+well. A slow handler is no problem: it extends its lock while it runs. Open
+the transaction in the handler, not in a middleware around it: with the
+`database` store the lock would be part of that transaction, unseen by
+others until the commit.
+
+A multipart form is read to compare it, so `request.bodyStream()` is empty
+in such a route; use `request.file(...)`. For a browser app
+on another origin, expose `Retry-After` in your CORS settings
+(`exposedHeaders`), or the client cannot see it and takes the `409` of a
+running request as final; when you list `allowedHeaders`, add
+`Idempotency-Key`.
+
 ## Subdomains
 
 A group or a route can answer on one host only:

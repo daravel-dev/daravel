@@ -1,0 +1,9 @@
+### Added
+
+- Routes: `.idempotent()` makes a repeated write safe. A request that comes again with the same `Idempotency-Key` header gets the first answer (with `Idempotency-Replayed: true`) and does not run again; the same key with another body is a 422, one whose first request still runs a 409 with `Retry-After`, and a cache store that cannot be reached a 503 before the handler runs. Answers below 400 are kept per user, route and method for 24 hours (`ttl:`) in `CACHE_STORE` or `store:`; `required: true` refuses a request without a key. OpenAPI documents the header and the answers, `route:explain` shows the middleware, and the server warns about, or with several processes refuses, a store the processes do not share. It protects against repeated requests and is not exactly-once: see "Safe retries" in the routing guide.
+- `client:flutter`: a write to an `.idempotent()` route is sent again after a lost connection, a timeout, a 502, 503 or 504, or a 409 with `Retry-After`, with one key for all its tries. `RetryPolicy` sets or turns off the retries of the client or of one call, and `idempotencyKey:` with `newIdempotencyKey()` serves an offline queue. Other writes are never sent again, and a GET only with `RetryPolicy(reads: true)`.
+
+### Upgrade notes
+
+- `package:daravel/daravel.dart` exports one new name, `IdempotentMiddleware`, and `RouteEntry` has the new members `idempotent` and `idempotency`. An application that declares the same class name and imports the library gets its own; two libraries that export it need a `hide`.
+- A client generated again by `client:flutter` has the new names `RetryPolicy` and `newIdempotencyKey`, and `DaravelClient.send` and `download` take the new optional parameters `idempotencyKey` and `retry`. A subclass or a hand-written fake that overrides one of the two must accept them too. Nothing is sent more than once until a route has `.idempotent()` or the policy has `reads: true`.

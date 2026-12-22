@@ -415,6 +415,87 @@ key yang dihitung middleware (nama limiter, titik dua, lalu nilai
 yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
+## Percobaan ulang yang aman
+
+Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
+jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
+gagal, dan mengirim ulang bisa menghasilkan pesanan kedua. `.idempotent()`
+membuat pengiriman ulang aman:
+
+```dart
+router
+    .post('/orders', orders.store)
+    .middleware([Mw.auth(['token'])])
+    .rules({'product_id': 'required|integer'})
+    .idempotent();
+```
+
+Klien mengirim key pilihannya sendiri di header `Idempotency-Key`: key baru
+untuk setiap pesanan, dan key yang sama setiap kali pesanan itu dikirim
+ulang. Request pertama dijalankan; pengulangannya mendapat status, header,
+dan body yang sama dengan tambahan `Idempotency-Replayed: true`, dan handler
+tidak dijalankan. [Client Flutter](flutter-client.md#percobaan-ulang-yang-aman)
+melakukannya sendiri. Laravel tidak punya opsi seperti ini di core-nya.
+Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
+
+| Request | Jawaban |
+| :-- | :-- |
+| tanpa key | berjalan seperti tanpa opsi ini; `400` dengan `.idempotent(required: true)` |
+| key yang bentuknya salah: bukan 1 sampai 255 karakter ASCII yang terlihat, atau berisi koma, backslash, atau tanda kutip (tanda kutip pembungkus dari draft boleh ada, boleh tidak) | `400` |
+| key yang sama saat request pertama masih berjalan | `409` dengan `Retry-After` |
+| key yang sama dengan path, query, atau body lain | `422` |
+| key yang sama setelah jawaban di bawah 400 | jawaban itu |
+| key yang sama setelah 4xx atau 5xx | dijalankan lagi |
+| cache store tidak bisa dihubungi | `503` dengan `Retry-After`; handler tidak dijalankan |
+
+**Siapa yang meminta.** Sebuah jawaban milik satu route, method, dan user,
+jadi key yang kebetulan sama atau ditebak oleh user lain tidak pernah
+menampilkannya. Tamu dibedakan dengan alamat kliennya, seperti pada
+`throttle`. Ponsel yang pindah dari Wi-Fi ke jaringan seluler berganti
+alamat, dan pengulangannya dijalankan lagi: taruh route yang pengulangannya
+penting di balik `auth`.
+
+**Di mana ia berjalan.** Setelah semua middleware lain di route itu, di mana
+pun Anda menulis `.idempotent()`: user yang sudah tidak berhak mendapat `401`
+atau `403`, bukan jawaban yang tersimpan. Ia berjalan sebelum validasi yang
+dideklarasikan, karena bisa jadi request pertamalah yang membuat
+pengulangannya tidak valid (rule `unique` pada nomor pesanan).
+
+**Yang tidak disimpan.** 4xx dan 5xx tidak disimpan, agar request yang sudah
+diperbaiki atau dikirim belakangan bisa berhasil. Apa pun yang sudah ditulis
+handler sebelum jawaban seperti itu akan ditulis lagi oleh request
+berikutnya: menulislah di dalam transaksi. `Set-Cookie`, header milik
+koneksi, stream, dan body di atas 256 KiB juga tidak disimpan. Pengulangan
+request yang jawabannya berupa stream atau terlalu besar mendapat `409`
+tanpa `Retry-After` dan tidak dijalankan.
+
+**Store-nya.** Jawaban disimpan selama 24 jam (`ttl:`) di `CACHE_STORE`, atau
+di store yang Anda sebut dengan `store:`. Isinya adalah jawaban handler, jadi
+store itu harus sama tertutupnya dengan database Anda. Semua proses yang
+melayani route tersebut harus berbagi store yang sama: `database` atau
+`redis`. `process` dibagi oleh isolate dalam satu proses dan melupakan isinya
+saat restart, atau lebih awal bila penuh; `memory` milik tiap isolate
+sendiri. Server memberi peringatan untuk store seperti itu, dan menolak
+menyala dengannya bila `APP_PROCESSES` di atas 1 atau `APP_CLUSTERED` aktif.
+`cache:clear` juga menghapus jawaban-jawaban ini.
+
+**Ini bukan exactly-once.** Yang dicegah adalah request yang diulang. Jawaban
+disimpan setelah handler selesai, bukan di dalam transaksi penulisan
+database-nya. Bila proses mati di antara keduanya, key tetap terkunci selama
+`lockFor:` (default 30 detik), lalu pengulangannya menjalankan handler lagi.
+Bila itu sama sekali tidak boleh terjadi, simpan juga key-nya di kolom dengan
+unique index. Handler yang lambat bukan masalah: lock-nya diperpanjang selama
+ia berjalan. Buka transaksi di dalam handler, bukan di middleware yang
+membungkusnya: dengan store `database`, lock-nya akan ikut transaksi itu dan
+tidak terlihat oleh yang lain sampai commit.
+
+Form multipart dibaca untuk dibandingkan, jadi `request.bodyStream()` kosong
+di route seperti ini; pakai `request.file(...)`. Untuk aplikasi browser
+di origin lain, buka `Retry-After` di pengaturan CORS Anda
+(`exposedHeaders`). Tanpa itu client tidak bisa melihatnya dan menganggap
+`409` dari request yang masih berjalan sebagai jawaban akhir. Bila Anda
+mendaftar `allowedHeaders` satu per satu, tambahkan `Idempotency-Key`.
+
 ## Subdomain
 
 Group atau route bisa dibatasi untuk satu host:

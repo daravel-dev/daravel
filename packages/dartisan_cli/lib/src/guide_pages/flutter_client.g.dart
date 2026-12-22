@@ -87,6 +87,57 @@ try {
 }
 ```
 
+## Safe retries
+
+A phone loses connections, often after the server has done the work. A write
+to a route with [`.idempotent()`](routing.md#safe-retries) is therefore sent
+again by the client, with one random `Idempotency-Key` for all tries of a
+call, so the server runs it once:
+
+```dart
+final order = await api.orders.store(productId: 7); // up to 6 tries, 1 order
+```
+
+It is sent again after a lost connection, no answer within 60 seconds, a
+`502`, `503` or `504`, and a `409` with `Retry-After` (the first try still
+runs on the server). The wait doubles from half a second to at most 30
+seconds, partly random, and is never shorter than `Retry-After`. After the
+last try its error is thrown.
+
+A write to a route without the option is never sent again: the client
+cannot know whether it was done. A `GET` can be repeated safely, but the
+client does so only when you ask, so that a screen without a network says
+so at once:
+
+```dart
+final api = AppClient(
+  retry: const RetryPolicy(
+    retries: 3,
+    delay: Duration(milliseconds: 250),
+    maxDelay: Duration(seconds: 10),
+    timeout: Duration(seconds: 20),
+    reads: true, // GET too
+  ),
+);
+```
+
+The `timeout` covers one whole try, uploads included: raise it for large
+files. `RetryPolicy.none` turns retries off, for the client or, as `retry:`,
+for one call.
+
+When every try failed, the order may still exist. To send it later without a
+second one, make the key yourself and keep it with the order, as an offline
+queue does:
+
+```dart
+final key = newIdempotencyKey(); // stored with the order, before sending
+await api.orders.store(productId: 7, idempotencyKey: key);
+```
+
+The server remembers a key for 24 hours, unless the route says otherwise.
+Send the same values each time: other values under the same key are a `422`,
+which is thrown as a `ValidationException` without field errors.
+
 ## Validation on the device
 
 Each input class has the server's rules as `static const rules`, a
