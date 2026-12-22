@@ -5,13 +5,16 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 
 import '../dartisan_cli.dart';
+import 'runner_environment.dart';
 
 /// `dartisan route:explain <METHOD> <path>`: why a request matches a
 /// route, misses (`404`, `405`) or runs the middleware it runs, from the
 /// application's own router and kernel (`HttpKernel.explain`), without
 /// starting a server or looking up bound models. Application boot and
 /// typed key parsers may run queries. Exit code 0 when a route answers,
-/// 1 otherwise (the fallback route answering too).
+/// 1 otherwise (the fallback route answering too), and 2 when the
+/// application did not boot or failed while it explained: no report is
+/// written then, so a file `--output` names is an older one.
 final class RouteExplainCommand extends DaravelCommand {
   /// The `dartisan route:explain` command.
   RouteExplainCommand(super.createApp) {
@@ -91,23 +94,42 @@ final class RouteExplainCommand extends DaravelCommand {
     });
 
     final int code;
-    if (asJson) {
-      // Keep stdout for the document, including during boot and shutdown;
-      // with --output too, so that --json means the same with a file.
-      // Detached work forks from the root zone and is not redirected:
-      // --output is the file that holds the report alone.
-      final diagnostics = stderr;
-      code = await IOOverrides.runZoned(
-        () => runZoned(
-          explain,
-          zoneSpecification: ZoneSpecification(
-            print: (_, _, _, line) => diagnostics.writeln(line),
+    try {
+      if (asJson) {
+        // Keep stdout for the document, including during boot and shutdown;
+        // with --output too, so that --json means the same with a file.
+        // Detached work forks from the root zone and is not redirected:
+        // --output is the file that holds the report alone.
+        final diagnostics = stderr;
+        code = await IOOverrides.runZoned(
+          () => runZoned(
+            explain,
+            zoneSpecification: ZoneSpecification(
+              print: (_, _, _, line) => diagnostics.writeln(line),
+            ),
           ),
-        ),
-        stdout: () => diagnostics,
+          stdout: () => diagnostics,
+        );
+      } else {
+        code = await explain();
+      }
+    } on Object catch (error, stackTrace) {
+      // Not the 1 the runner gives an error, which is a miss here.
+      stderr.writeln(
+        commandFailureReport(
+              error,
+              stackTrace,
+              r.arguments,
+              environment: runnerEnvironment(runner),
+            ) ??
+            'Error: $error\n$stackTrace',
       );
-    } else {
-      code = await explain();
+      return 2;
+    }
+    if (report.isEmpty) {
+      // withApp logged the error and returned 1: it does when work that the
+      // application tracks was still running at SHUTDOWN_TIMEOUT.
+      return 2;
     }
     if (file != null) {
       await File(file).writeAsString(report.toString());

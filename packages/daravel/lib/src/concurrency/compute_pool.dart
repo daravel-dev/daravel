@@ -11,7 +11,10 @@ import 'isolate_payload.dart';
 /// queue is full, or no worker was free within `queueTimeout`.
 final class ComputePoolSaturatedError extends StateError {
   /// The pool refused a task, saying why in [message].
-  ComputePoolSaturatedError(super.message);
+  ComputePoolSaturatedError(super.message, {this.queueFull = false});
+
+  /// Whether the wait queue was full; else no worker was free in time.
+  final bool queueFull;
 }
 
 /// Warm worker isolates, spawned on demand up to [maxWorkers].
@@ -172,6 +175,7 @@ final class ComputePool {
       if (limit != null && _waiters.length >= limit) {
         throw ComputePoolSaturatedError(
           'The compute pool queue is full ($limit tasks waiting).',
+          queueFull: true,
         );
       }
     }

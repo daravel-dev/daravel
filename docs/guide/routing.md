@@ -521,7 +521,9 @@ lists routes of the same path shape and explains which method, constraint
 or domain ruled each out. It also reports automatic `OPTIONS` responses,
 the fallback route (`GET` and `HEAD` only) and forwarding by `withUpstream`.
 The exit code is 0 for a route match, even if binding would fail. All other
-outcomes, including fallback, exit with 1.
+outcomes, including fallback, exit with 1. When the application does not
+boot, or fails while it explains, the exit code is 2 and no report is
+written: a file that an earlier run wrote with `--output` stays as it was.
 
 `--host` overrides the host of an absolute URL, which takes precedence
 over `APP_URL`. A path beginning with `//` keeps both slashes. Query strings
