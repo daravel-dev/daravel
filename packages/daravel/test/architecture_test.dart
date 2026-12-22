@@ -572,6 +572,8 @@ const Map<String, String> _knownFutureFields = {
   'broadcasting/cluster.dart:_loop':
       'the relay loop, awaited only by close() at shutdown',
   'broadcasting/cluster.dart:_wake': 'wakes the relay loop; one owner',
+  'cache/cache.dart:_turn':
+      'completed with no error, by a joined caller in its finally',
   'cache/stores.dart:_lastRun':
       'background prune: never fails (catchError), awaited by tests only',
   'cache/stores.dart:_pruning': 'background prune: never fails (catchError)',

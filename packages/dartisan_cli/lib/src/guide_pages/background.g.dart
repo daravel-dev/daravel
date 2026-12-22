@@ -89,6 +89,18 @@ is seen at once in the others.
 default did before 1.30; `APP_ISOLATES=auto` then holds the server to one
 isolate ([Operations](operations.md#app_isolatesauto)).
 
+What `get`, `remember`, `rememberForever` and `flexible` give you is yours
+alone to change on a store that keeps JSON (`redis`, `file`, `database`, and
+`process` for a JSON-shaped value), whether it was stored, you computed it or
+you waited for another caller that did; `memory`, `tiered`, and `process` for
+any other value may give every caller the one object they keep, so copy it
+before you change it.
+Who waited gets a copy with the types the callback gave it, objects of your
+own included, made as a message to another isolate is: a model in it uses the
+database of the application, also when it was loaded through another
+`DatabaseManager`. A value that cannot be sent to another isolate (it holds a
+socket) stays one object for all who waited.
+
 `Cache.flexible` serves the stale value while one background refresh per
 key runs. When that refresh fails, the error is logged (the caller already
 has its value) and the key is not refreshed again for 5 seconds, so a

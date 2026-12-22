@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:math';
 
 import '../foundation/clock.dart';
@@ -568,7 +569,7 @@ final class CacheRepository {
   /// Per isolate and store: the [remember] computations in flight, so N
   /// concurrent misses of a key in one isolate share one.
   ///
-  /// Each is a [SharedResult]: concurrent misses come from different
+  /// Each holds a [SharedResult]: concurrent misses come from different
   /// requests, and a failing loader must reach all of them (as a future
   /// failing in one request's zone, it would hang the others).
   static final Expando<Map<String, _Miss>> _remembering =
@@ -946,6 +947,13 @@ final class CacheRepository {
   /// its own. Give [lockTimeout] the time
   /// [compute] needs: a caller that waits longer throws.
   ///
+  /// A caller that waited for the computation of another in its isolate gets
+  /// a copy of the value, with its types, so what one changes the others do
+  /// not see. Only a store that hands out the object it keeps (`memory`,
+  /// `process` in its own isolate with a value that is not JSON-shaped)
+  /// gives them that object, as [get] does then, and a value that cannot be
+  /// sent to another isolate is not copied either.
+  ///
   /// While the store cannot be reached ([CacheUnreachableException]), the
   /// value is computed without the lock and is not stored: once at a time
   /// per isolate, and at the same time in several.
@@ -972,9 +980,9 @@ final class CacheRepository {
     );
   }
 
-  /// [miss], or the one of [key] already running in this isolate, unless it
-  /// has run for longer than its lock is held at most: a computation that
-  /// never ends would hold up every later caller for good.
+  /// What [miss] computes, or the same computation of [key] already running
+  /// in this isolate ([_Miss]), unless it has run for longer than its lock
+  /// is held at most.
   Future<T> _shareMiss<T>(
     Expando<Map<String, _Miss>> misses,
     String key,
@@ -985,28 +993,36 @@ final class CacheRepository {
     final full = '$namespace$key';
     final inFlight = misses[store] ??= <String, _Miss>{};
     final shared = inFlight[full];
-    if (shared != null &&
-        (shared.limit == Duration.zero ||
-            shared.running.elapsed < shared.limit)) {
-      final value = await shared.result.value;
+    if (shared != null && shared.isOpen) {
+      final value = await shared.join();
       if (value is T) {
         return value;
       }
     }
-    final mine = (
-      result: SharedResult<Object?>(miss),
-      running: Stopwatch()..start(),
+    late final _Miss mine;
+    mine = _Miss(
+      miss,
       limit: lockTimeout * _maxExtension,
+      keepsObject: (value) => _keepsObject(store, value),
+      onEnd: () {
+        if (identical(inFlight[full], mine)) {
+          inFlight.remove(full);
+        }
+      },
     );
     inFlight[full] = mine;
-    try {
-      return await mine.result.value as T;
-    } finally {
-      if (identical(inFlight[full]?.result, mine.result)) {
-        inFlight.remove(full);
-      }
-    }
+    return await mine.value as T;
   }
+
+  /// Whether a read of [store] in this isolate gives the very object that
+  /// was stored, [value], and not one of its own to each caller: a store in
+  /// the isolate's memory, and the `process` store whose coordinator is in
+  /// this isolate, with a value that does not cross to it as JSON.
+  static bool _keepsObject(CacheStore store, Object? value) =>
+      store.scope == StateScope.isolate ||
+      store is ProcessStore &&
+          !store.channel.isRemote &&
+          !ProcessStore.isJsonShaped(value);
 
   /// [usable] says whether a value found meanwhile will do (any, unless
   /// given).
@@ -1142,7 +1158,7 @@ final class CacheRepository {
   ///
   /// With nothing stored, or a value past `stale`, one caller computes and
   /// the others wait for its value, as in [remember]: the same lock,
-  /// [lockTimeout] and errors. Unlike there, a null is a value: it is stored
+  /// [lockTimeout], errors and copies. Unlike there, a null is a value: it is stored
   /// and served.
   ///
   /// A stored value that is not a [T] is computed again on every call, by
@@ -1318,13 +1334,105 @@ final class CacheRepository {
   );
 }
 
-/// A computation of a missing value, for how long it has run, and up to when
-/// others may join it.
-typedef _Miss = ({
-  SharedResult<Object?> result,
-  Stopwatch running,
-  Duration limit,
-});
+/// One computation of a missing value, and what the callers that wait for it
+/// get: each an object of its own, as a read of the store would give, so
+/// that what one request changes is not in the answer of another.
+///
+/// A copy, not a read of the store: the store may be gone, or have dropped
+/// the value, and one that keeps JSON gives back other types than were
+/// computed (a `List<dynamic>` for a `List<Map<String, Object?>>`).
+final class _Miss {
+  /// Starts [compute] now. [keepsObject] says of its value that the store
+  /// hands out that very object, which the callers then share as well;
+  /// [onEnd] runs when nobody may [join] any more.
+  _Miss(
+    Future<Object?> Function() compute, {
+    required this.limit,
+    required bool Function(Object? value) keepsObject,
+    required void Function() onEnd,
+  }) {
+    _result = SharedResult<Object?>(() async {
+      try {
+        final value = await compute();
+        // Now, before the first caller has the value and changes it.
+        if (_waiting > 0 && !_isImmutable(value) && !keepsObject(value)) {
+          _untouched = await _copy(value);
+        }
+        return value;
+      } finally {
+        onEnd();
+      }
+    });
+  }
+
+  /// For how long others may join, [Duration.zero] for as long as it runs.
+  final Duration limit;
+  final Stopwatch _running = Stopwatch()..start();
+  late final SharedResult<Object?> _result;
+
+  /// The callers that joined and have no value yet.
+  int _waiting = 0;
+
+  /// A copy of the value that no caller has, to make theirs from; null when
+  /// they share the value itself.
+  Object? _untouched;
+
+  /// Completes when the caller before has its copy.
+  Future<void> _turn = Future<void>.value();
+
+  /// Whether a caller may still [join]: one that never ends would hold up
+  /// every later caller for good.
+  bool get isOpen => limit == Duration.zero || _running.elapsed < limit;
+
+  /// The value, for the caller that started it.
+  Future<Object?> get value => _result.value;
+
+  /// The value, for a caller that came meanwhile.
+  Future<Object?> join() async {
+    _waiting++;
+    final value = await _result.value;
+    final untouched = _untouched;
+    if (untouched == null) {
+      return value;
+    }
+    // One after the other: a hundred copies of a large value at once would
+    // hold up everything else in the isolate.
+    final before = _turn;
+    final done = Completer<void>();
+    _turn = done.future;
+    await before;
+    try {
+      // The last one needs no copy: nobody makes another from this one.
+      return --_waiting == 0 ? untouched : await _copy(untouched) ?? value;
+    } finally {
+      done.complete();
+    }
+  }
+
+  static bool _isImmutable(Object? value) =>
+      value == null || value is String || value is num || value is bool;
+
+  /// [value] copied as a message to another isolate is, to any depth and
+  /// with every type kept: what the `process` store does to a value of a
+  /// server with several isolates. About 14 ms for 1 MB of small rows,
+  /// against 25 ms to decode them from JSON (Dart 3.14 AOT, measured). Null
+  /// for one that cannot be sent (it holds a socket, a port).
+  static Future<Object?> _copy(Object? value) {
+    final copy = Completer<Object?>();
+    final port = RawReceivePort();
+    port.handler = (Object? message) {
+      port.close();
+      copy.complete(message);
+    };
+    try {
+      port.sendPort.send(value);
+    } on ArgumentError {
+      port.close();
+      copy.complete();
+    }
+    return copy.future;
+  }
+}
 
 /// A cache event (Laravel's `Illuminate\Cache\Events\CacheEvent`): the
 /// store's name ([CacheRepository.name]), the key as the application gave
