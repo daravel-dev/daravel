@@ -243,9 +243,11 @@ Di proyek dari `dartisan new`, controller dan route-nya sudah ada: ganti
 `Auth.issueToken(user, 'api')` dengan `Auth.issueJwt(user)` dan pakai
 hasilnya langsung sebagai token (berupa string, tanpa `.plainTextToken`),
 lalu ganti `Auth.tokenGuard().revokeCurrent()` dengan
-`Auth.jwtGuard().invalidate()`. Setelah itu satu test dari template tidak
-berlaku lagi: hapus `tokens are Sanctum tokens` di
-`test/conformance/api_contract_test.dart`, karena JWT bukan token Sanctum.
+`Auth.jwtGuard().invalidate()`. Hapus juga tugas `tokens:prune` dari
+`routes/console.dart`: tugas itu menghapus personal access token yang
+kedaluwarsa dan gagal bila tidak ada guard token yang terdaftar. Setelah itu
+satu test dari template tidak berlaku lagi: hapus `tokens are Sanctum tokens`
+di `test/conformance/api_contract_test.dart`, karena JWT bukan token Sanctum.
 `test/feature/auth_test.dart` tetap seperti adanya.
 
 ### ES256

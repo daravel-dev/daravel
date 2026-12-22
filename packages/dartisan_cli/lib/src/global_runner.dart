@@ -93,8 +93,10 @@ final class GlobalDartisanRunner extends CommandRunner<int>
   /// reads through the application, in its `bin/dartisan.dart`.
   ///
   /// So are the generators (`make:*`, `stub:publish`): they write files
-  /// from templates and add registry entries, and need no application
-  /// (compiling it took 13 of the 14 seconds of a `make:event`).
+  /// from templates and add registry entries, and need no application.
+  /// `dart run bin/dartisan.dart` compiles the framework and the CLI with
+  /// it each time (14 seconds for a `make:event`), while `dart run
+  /// dartisan_cli:dartisan` keeps a compiled copy of the CLI (1 second).
   static bool runsFromSource(List<String> args, {required bool inProject}) {
     if (!inProject) {
       return false;

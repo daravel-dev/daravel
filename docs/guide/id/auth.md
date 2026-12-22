@@ -161,7 +161,7 @@ menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`,
 implementasi Dart yang menandatangani dan memverifikasi.
 
 ### Register, login, dan logout dengan JWT
-<!-- sha256:1302729b76cf -->
+<!-- sha256:f047f541db44 -->
 
 Proyek baru login dengan personal access token. Untuk memakai JWT sebagai
 gantinya, daftarkan guard-nya dan jadikan guard default, sehingga `Mw.auth()`
@@ -244,9 +244,11 @@ Di proyek dari `dartisan new`, controller dan route-nya sudah ada: ganti
 `Auth.issueToken(user, 'api')` dengan `Auth.issueJwt(user)` dan pakai
 hasilnya langsung sebagai token (berupa string, tanpa `.plainTextToken`),
 lalu ganti `Auth.tokenGuard().revokeCurrent()` dengan
-`Auth.jwtGuard().invalidate()`. Setelah itu satu test dari template tidak
-berlaku lagi: hapus `tokens are Sanctum tokens` di
-`test/conformance/api_contract_test.dart`, karena JWT bukan token Sanctum.
+`Auth.jwtGuard().invalidate()`. Hapus juga tugas `tokens:prune` dari
+`routes/console.dart`: tugas itu menghapus personal access token yang
+kedaluwarsa dan gagal bila tidak ada guard token yang terdaftar. Setelah itu
+satu test dari template tidak berlaku lagi: hapus `tokens are Sanctum tokens`
+di `test/conformance/api_contract_test.dart`, karena JWT bukan token Sanctum.
 `test/feature/auth_test.dart` tetap seperti adanya.
 
 ### ES256

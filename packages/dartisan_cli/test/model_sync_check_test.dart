@@ -101,6 +101,37 @@ void main() {
     expect(await run(['model:sync', '--boot', 'Note']), 0);
   });
 
+  test('a missing table is not taken for one of another connection', () async {
+    expect(await run(['migrate']), 0);
+    final order = File(p.join(model.parent.path, 'order.dart'));
+    final source = _model
+        .replaceAll('Note', 'Order')
+        .replaceAll('notes', 'orders');
+    for (final text in [
+      // The typed token of a column of that name.
+      source.replaceFirst(
+        '  // </dartisan:accessors>',
+        "  static const cols = (connection: ModelColumn<Order, String>('connection'));\n"
+            '  // </dartisan:accessors>',
+      ),
+      // Another query of the file.
+      source.replaceFirst(
+        '  // <dartisan:accessors>',
+        "  static void old() => DB.table('orders', connection: 'legacy');\n\n"
+            '  // <dartisan:accessors>',
+      ),
+      // The default connection, by its name.
+      source.replaceFirst(
+        "table: 'orders',",
+        "table: 'orders', connection: 'sqlite',",
+      ),
+    ]) {
+      order.writeAsStringSync(text);
+      expect(await run(['model:sync', '--boot', '--check', 'Order']), 1);
+      expect(await run(['model:sync', '--boot']), 1, reason: text);
+    }
+  });
+
   test('a model that is not synced from this database does not', () async {
     expect(await run(['migrate']), 0);
     // On another connection: model:sync reads the default one only.

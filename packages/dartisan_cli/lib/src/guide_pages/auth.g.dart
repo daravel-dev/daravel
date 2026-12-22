@@ -234,6 +234,8 @@ In a project from `dartisan new` the controller and the routes are there
 already: write `Auth.issueJwt(user)` for `Auth.issueToken(user, 'api')` and
 use its result as the token (it is a string, without `.plainTextToken`), and
 write `Auth.jwtGuard().invalidate()` for `Auth.tokenGuard().revokeCurrent()`.
+Remove the `tokens:prune` task from `routes/console.dart` as well: it deletes
+expired personal access tokens and fails when no token guard is registered.
 One test of the template then no longer applies: delete
 `tokens are Sanctum tokens` in `test/conformance/api_contract_test.dart`,
 since a JWT is not one. `test/feature/auth_test.dart` stays as it is.

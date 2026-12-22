@@ -2,6 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:analyzer/dart/analysis/utilities.dart' show parseString;
+import 'package:analyzer/dart/ast/ast.dart'
+    show ArgumentList, NamedArgument, SimpleStringLiteral;
+import 'package:analyzer/dart/ast/visitor.dart' show RecursiveAstVisitor;
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
@@ -2929,6 +2933,22 @@ final class ModelSyncCommand extends DaravelCommand {
         : builtInStubs['model.id']!;
   }
 
+  /// Whether the model in [source] names a connection other than the
+  /// default one of [db]. Only what its `ModelDefinition(...)` is given
+  /// counts: a column or another query's argument can be called
+  /// `connection` too. A value that is not a plain string counts as another.
+  static bool _ownConnection(String source, DatabaseManager db) {
+    final found = _DefinitionConnection();
+    parseString(content: source, throwIfDiagnostics: false).unit.accept(found);
+    final argument = found.argument;
+    return argument != null &&
+        switch (argument.argumentExpression) {
+          SimpleStringLiteral(:final value) =>
+            value != db.config.defaultConnection,
+          _ => true,
+        };
+  }
+
   @override
   String get name => 'model:sync';
 
@@ -3110,7 +3130,7 @@ regions.''';
         // The schema read is the default connection's, so the table of a
         // model with a connection of its own is no failure; neither is a
         // model without the region, which is never written.
-        if (RegExp(r'\bconnection:\s*\S').hasMatch(source)) {
+        if (_ownConnection(source, App.make<DatabaseManager>())) {
           stdout.writeln(
             '${model.className}: table [${model.table}] is not on the default '
             'connection, the only one model:sync reads; skipped.',
@@ -3234,6 +3254,22 @@ regions.''';
             (synced > 0 || only.isEmpty)
         ? 0
         : 1;
+  }
+}
+
+/// Finds the `connection:` argument of `ModelDefinition<X>(...)`.
+final class _DefinitionConnection extends RecursiveAstVisitor<void> {
+  NamedArgument? argument;
+
+  @override
+  void visitArgumentList(ArgumentList node) {
+    if (node.parent?.beginToken.lexeme == 'ModelDefinition') {
+      argument ??= node.arguments
+          .whereType<NamedArgument>()
+          .where((a) => a.name.lexeme == 'connection')
+          .firstOrNull;
+    }
+    super.visitArgumentList(node);
   }
 }
 
