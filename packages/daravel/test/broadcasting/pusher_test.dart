@@ -480,6 +480,97 @@ void main() {
     await teo.close();
   });
 
+  test('one publish on a presence channel is read once, however many '
+      'connections get it, and each still hears what is new to it', () async {
+    const room = 'presence-chat.1';
+    final clients = <_Client>[];
+    for (var i = 0; i < 6; i++) {
+      final client = await connect();
+      final (_, auth) = await authorize(
+        client.socketId,
+        room,
+        token: i == 0 ? 'user-1' : 'user-2',
+      );
+      await client.subscribe(
+        room,
+        auth: auth['auth']! as String,
+        channelData: auth['channel_data']! as String,
+      );
+      clients.add(client);
+    }
+    // The first heard Ana join; the others joined after that.
+    expect(
+      (await clients.first.next())['event'],
+      'pusher_internal:member_added',
+    );
+
+    final server = app.container.make<BroadcastManager>().server!;
+    final before = server.framesDecoded;
+    for (var i = 0; i < 5; i++) {
+      await server.publish(
+        'order.shipped',
+        [room],
+        {'id': i},
+        exceptSocket: clients.last.socketId,
+      );
+    }
+    for (final client in clients.take(5)) {
+      for (var i = 0; i < 5; i++) {
+        final frame = await client.next();
+        expect(frame['event'], 'order.shipped');
+        expect(jsonDecode(frame['data']! as String), {'id': i});
+      }
+    }
+    expect(server.framesDecoded - before, 5);
+
+    // Two publishes at once, one of them of another channel, and a member
+    // event: to each the right frame, in order.
+    await clients.first.subscribe('news');
+    final broadcaster = app.container.make<Broadcaster>();
+    final relayed = server.framesDecoded;
+    broadcaster
+      ..deliverLocally(
+        room,
+        '\n${jsonEncode({
+          'channel': room,
+          'data': jsonEncode({'user_id': '3'}),
+          // Not first: another server may write the keys in any order.
+          'event': 'pusher_internal:member_added',
+        })}',
+      )
+      ..deliverLocally(
+        'news',
+        '\n${jsonEncode({'event': 'headline', 'channel': 'news'})}',
+      )
+      ..deliverLocally(
+        room,
+        '\n${jsonEncode({
+          'event': 'pusher_internal:member_added',
+          'data': jsonEncode({'user_id': '3'}),
+          'channel': room,
+        })}',
+      )
+      ..deliverLocally(
+        room,
+        '\n${jsonEncode({'event': 'last', 'channel': room})}',
+      );
+    for (final client in clients) {
+      final events = [
+        for (var i = 0; i < (client == clients.first ? 3 : 2); i++)
+          (await client.next())['event'],
+      ];
+      expect(events.where((event) => event != 'headline'), [
+        'pusher_internal:member_added',
+        'last',
+      ], reason: 'the sender of the publishes above included');
+      expect(events.contains('headline'), client == clients.first);
+    }
+    expect(server.framesDecoded - relayed, 3, reason: 'by a relay too');
+    for (final client in clients) {
+      await client.close();
+    }
+  });
+
   test('client events reach the others on private channels only', () async {
     Future<_Client> join() async {
       final client = await connect();
