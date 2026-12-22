@@ -478,24 +478,21 @@ void main() {
           return owner != null && current != null && current != owner;
         });
 
-    test('one without a wait is not dropped by a worker of an earlier '
-        'release that takes it before its dispatch has returned', () async {
-      await push(1);
-      bool? dropped;
-      queue.inserted = (payload) async =>
-          dropped = await earlierWorkerDrops(payload.toJson());
-      await push(2, Duration.zero);
-      expect(dropped, isFalse);
-    });
-
-    test('an earlier release still drops one that was replaced', () async {
-      final payloads = <Map<String, Object?>>[];
-      queue.inserted = (payload) async => payloads.add(payload.toJson());
-      await push(1);
-      await push(2);
-      expect(await earlierWorkerDrops(payloads.first), isTrue);
-      expect(await earlierWorkerDrops(payloads.last), isFalse);
-    });
+    for (final delay in [Duration.zero, null]) {
+      test('a worker of an earlier release does not drop the newest whose '
+          'dispatch has not noted it, or never could (delay $delay)', () async {
+        await push(1);
+        late Map<String, Object?> newest;
+        queue.inserted = (payload) async {
+          newest = payload.toJson();
+          expect(await earlierWorkerDrops(newest), isFalse);
+          store.down = true;
+        };
+        await push(2, delay);
+        store.down = false;
+        expect(await earlierWorkerDrops(newest), isFalse);
+      });
+    }
 
     test('one of an earlier release, made while the push of this one is '
         'under way, keeps the key', () async {
@@ -522,12 +519,13 @@ void main() {
       final names = <String>[];
       queue.inserted = (payload) async => names.add(payload.debounceOwner!);
       await push(1);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       await push(2);
       final moments = [
         for (final name in names) int.parse(name.split(':').first),
       ];
       expect(moments.first, greaterThan(ahead));
-      expect(moments.last, greaterThan(moments.first));
+      expect(moments.last, moments.first + 1);
       Clock.travel(const Duration(minutes: 1));
       await work(app);
       expect(ran, [2]);
@@ -558,9 +556,13 @@ void main() {
       final key = JobProcessor.debounceKey(const Sync(0));
       await Queue.push(const Sync(1));
       final before = await keys.get<Object>(key);
+      // Not counted inside: on MySQL a counter in the database could not be
+      // raised past what the transaction does not see.
+      final counted = await keys.get<Object>('$key:dispatches');
       await DB.transaction(() async {
         await Queue.manager.push(const Sync(2), afterCommit: false);
         expect(await keys.get<Object>(key), before);
+        expect(await keys.get<Object>('$key:dispatches'), counted);
       });
       expect(await keys.get<Object>(key), isNot(before));
       Clock.travel(const Duration(minutes: 1));
@@ -582,10 +584,12 @@ void main() {
         // Its owner is a random part alone.
         final row = (await DB.table('jobs').first())!;
         final payload = row['payload']! as String;
-        final owner = RegExp(r'"debounceOwner":"(\d+:([^"]+))"')
+        final owner = RegExp(r'"debounceDispatch":"(\d+:([^"]+))"')
             .firstMatch(payload)!;
         await DB.table('jobs').update({
-          'payload': payload.replaceAll(owner[1]!, owner[2]!),
+          'payload': payload
+              .replaceAll(owner[1]!, owner[2]!)
+              .replaceAll('debounceDispatch', 'debounceOwner'),
         });
         await Queue.manager.processor.debounceStore!()!.put(
           JobProcessor.debounceKey(const Sync(1)),

@@ -1952,13 +1952,14 @@ final class QueueManager {
           overdue,
           undo,
         ) = await CancellationToken.uncancellable(
-          () => keys.prepare(locks.wait ?? debounce),
+          () => keys.prepare(
+            locks.wait ?? debounce,
+            inTransaction: database?.inTransaction ?? false,
+          ),
         );
-        final wait = locks.wait ??= overdue ? Duration.zero : debounce;
         locks
-          ..owner = wait < const Duration(seconds: 1)
-              ? '$token${JobPayload.debouncedAtOnce}'
-              : token
+          ..wait ??= overdue ? Duration.zero : debounce
+          ..owner = token
           ..replaced = replaced
           ..undoDebounce = undo;
         // The sync queue runs the job here, and a cancel must reach it.
@@ -2694,14 +2695,24 @@ final class _Debounce {
   /// The place of a new dispatch in the order of all, above [current]. A
   /// counter that is new, or that the store lost, starts at the time in
   /// microseconds, which is above all that were counted from an earlier time.
-  Future<int> _nextMoment(String? current) async {
-    await store.add(
-      _countKey,
-      DateTime.now().microsecondsSinceEpoch,
-      ttl: _grace * 2,
-    );
-    final next = await store.increment(_countKey);
+  ///
+  /// Inside a transaction it is the time alone, above what is counted: a
+  /// counter in the database would hold up every other dispatch until the
+  /// commit, and MySQL could not raise it past a change that the transaction
+  /// does not see.
+  Future<int> _nextMoment(String? current, bool inTransaction) async {
+    final now = DateTime.now().microsecondsSinceEpoch;
     final last = _momentOf(current) ?? 0;
+    if (inTransaction) {
+      return math.max(now, last + 1);
+    }
+    await store.add(_countKey, now, ttl: _grace * 2);
+    var next = await store.increment(_countKey);
+    if (next == 1) {
+      // It ended between the two: the new one has no end and no start.
+      await store.touch(_countKey, _grace * 2);
+      next = await store.increment(_countKey, now);
+    }
     return next > last
         ? next
         : await store.increment(_countKey, last + 1 - next);
@@ -2726,8 +2737,9 @@ final class _Debounce {
   /// the burst passed [Job.debounceMaxWait], and how to undo what that wrote
   /// when the push then fails. It owns the key only once it is queued ([own]).
   Future<(String, String?, bool, Future<void> Function()?)> prepare(
-    Duration wait,
-  ) async {
+    Duration wait, {
+    required bool inTransaction,
+  }) async {
     String? current;
     try {
       // Strictly: a dispatch without the store throws, on Redis too.
@@ -2735,7 +2747,8 @@ final class _Debounce {
     } on DamagedCacheEntryException {
       // Nobody can own it: the next one writes it anew.
     }
-    final owner = '${await _nextMoment(current)}:${const Uuid().v4()}';
+    final owner =
+        '${await _nextMoment(current, inTransaction)}:${const Uuid().v4()}';
     // Before the owner is written: whoever writes one after this reads it.
     await expect(wait);
     final maxWait = job.debounceMaxWait;
