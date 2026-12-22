@@ -303,10 +303,7 @@ final class JwksVerifier {
         if (claims.kid?.isEmpty ?? true) {
           throw const JwtException('The token names no key.');
         }
-        // The codec takes a list that holds the audience, too.
-        if (claims.audience != projectId) {
-          throw const JwtException('Invalid audience.');
-        }
+        _onlyAudience(claims, projectId);
         final sub = _textSubject(claims);
         if (sub.length > 128) {
           throw const JwtException('Invalid subject.');
@@ -326,11 +323,20 @@ final class JwksVerifier {
   }
 
   /// Google Sign-In ID tokens for the OAuth client [clientId]: RS256 with
-  /// Google's OAuth 2.0 keys, `aud` the client id, `iss`
+  /// Google's OAuth 2.0 keys, `aud` the client id itself, `iss`
   /// `https://accounts.google.com` or `accounts.google.com`, `exp` and
   /// `iat` present, and `sub` a text that is not empty. The times allow 30
-  /// seconds of clock skew. The other claims (`hd`, the Workspace domain;
-  /// `azp`; `nonce`) are left to the caller.
+  /// seconds of clock skew. The other claims are left to the caller: `hd`
+  /// (the Workspace domain), `azp`, `nonce`, and two that decide who gets
+  /// in:
+  ///
+  /// - `email` belongs to the user only when `email_verified` is true; know
+  ///   a user by `sub`, never by an `email` alone.
+  /// - Tokens of service accounts pass too: Google signs them with the same
+  ///   keys and issuer, for any `aud` the owner of the account asks for, so
+  ///   anybody with a Google Cloud project can have one for [clientId]. To
+  ///   let in only those who signed in to your client, check that `azp` is
+  ///   one of your own client ids.
   factory JwksVerifier.google(
     String clientId, {
     Future<ClientResponse> Function(Uri uri)? fetch,
@@ -349,10 +355,21 @@ final class JwksVerifier {
     fetch: fetch,
     clock: clock,
     elapsed: elapsed,
-    validate: _textSubject,
+    validate: (claims) {
+      _onlyAudience(claims, clientId);
+      _textSubject(claims);
+    },
   );
 
   static const Duration _presetLeeway = Duration(seconds: 30);
+
+  /// Refuses an `aud` that is a list, which the codec takes when it holds
+  /// [audience]: the tokens of the presets are for one recipient.
+  static void _onlyAudience(JwtClaims claims, String audience) {
+    if (claims.audience != audience) {
+      throw const JwtException('Invalid audience.');
+    }
+  }
 
   /// The `sub` of [claims], which [JwtClaims.subject] would make a text of
   /// whatever it is.

@@ -595,6 +595,31 @@ void main() {
     }
   });
 
+  test('JwksVerifier.google takes the client id as aud, not a list that '
+      'holds it', () async {
+    final v = JwksVerifier.google(
+      'my-app',
+      fetch: fetch,
+      clock: () => now,
+      elapsed: () => elapsed,
+    );
+    String google(Object? aud) => tokenOf(
+      claims: claimsOf({'iss': 'https://accounts.google.com', 'aud': aud}),
+    );
+    expect((await v.verify(google('my-app'))).subject, 'user-1');
+    for (final aud in <Object?>[
+      ['my-app'],
+      ['my-app', 'other'],
+      ['other', 'my-app'],
+    ]) {
+      await expectLater(
+        v.verify(google(aud)),
+        refused('Invalid audience.'),
+        reason: '$aud',
+      );
+    }
+  });
+
   group('the key set', () {
     test('its size is counted in bytes', () async {
       // 200,000 characters, 600,000 bytes.
