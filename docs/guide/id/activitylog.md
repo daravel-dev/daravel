@@ -148,7 +148,7 @@ nilainya, seperti di Spatie. `causedByAnonymous()`, `withProperty()`,
 `createdAt()`, dan `tap((activity) => ...)` bekerja seperti di Spatie.
 
 ## Causer
-<!-- sha256:4f54d9b768bf -->
+<!-- sha256:8b99c9da1a04 -->
 
 Causer adalah user terautentikasi pada request (dari guard yang disebut
 `ACTIVITY_LOGGER_AUTH_GUARD`, atau guard request bila tidak diisi), bila
@@ -166,6 +166,14 @@ Keduanya hanya berlaku selama callback berjalan: apa yang di Spatie
 disimpan di singleton, di sini dibatasi pada sebuah zone, sehingga satu
 request tidak pernah mematikan pencatatan untuk request lain yang berjalan
 bersamaan.
+
+Observer mencari causer sebelum baris model ditulis. Bila user tidak bisa
+dibaca karena store milik guard sedang mati, penulisan gagal dengan error
+dari guard (untuk JWT sebuah `503`) dan tidak ada baris yang tertinggal,
+jadi client boleh mengirim request itu lagi. `activity()` yang Anda catat
+sendiri setelah menulis, dan model tercatat yang hanya disentuh model lain
+(`touches`), menanyakan user setelah baris pertama ditulis: masukkan kedua
+penulisan itu ke dalam satu `DB.transaction`.
 
 ## Batch
 <!-- sha256:48cb296743dc -->

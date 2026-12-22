@@ -340,9 +340,9 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
 
   /// `user_id`, the authenticated user's id (Laravel's `Guard::id()`), null
   /// for a guest: the default guard's, or when that is no session guard, the
-  /// one a session guard logged in to this session. Nothing without a guard, or when the guard
-  /// cannot read the user: the response is made by now, so that is no reason
-  /// to fail it, and the row keeps the user it has.
+  /// one a session guard logged in to this session. Nothing without a guard,
+  /// or when the guard cannot read the user: the response is made by now, so
+  /// that is no reason to fail it, and the row keeps the user it has.
   Future<Map<String, Object?>> _user() async {
     try {
       final auth = Container.current.tryMake<AuthManager>();
@@ -400,10 +400,18 @@ final class CacheSessionHandler implements ReplacingSessionHandler {
 
   /// The session, read strictly ([CacheRepository.getStrict]): a cache that
   /// cannot be read is a [ServiceUnavailableHttpException], not a missing
-  /// session.
+  /// session. An entry that is damaged is one: what it held is lost, and an
+  /// error would refuse its visitor for as long as the cookie lives. The
+  /// next write replaces it.
   @override
   Future<String?> read(String id) =>
-      ServiceUnavailableHttpException.guard(() => cache.getStrict<String>(id));
+      ServiceUnavailableHttpException.guard(() async {
+        try {
+          return await cache.getStrict<String>(id);
+        } on DamagedCacheEntryException {
+          return null;
+        }
+      });
 
   /// Stores the session; a [ServiceUnavailableHttpException] when the cache
   /// does not take it, as from [destroy].

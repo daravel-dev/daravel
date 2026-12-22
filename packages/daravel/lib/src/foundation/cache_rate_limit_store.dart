@@ -67,9 +67,36 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   };
 
   /// A store that cannot be read is an error, as the other limiters' is: a
-  /// miss would say that nobody has used the limit.
-  static Future<Object?> _read(CacheStore store, String key) =>
+  /// miss would say that nobody has used the limit. A damaged entry is a
+  /// miss: what it counted is lost, the hits start over with the next
+  /// attempt, and an error would leave the limit off until somebody removes
+  /// the entry.
+  static Future<Object?> _read(CacheStore store, String key) async {
+    try {
+      return await _strict(store, key);
+    } on DamagedCacheEntryException {
+      return null;
+    }
+  }
+
+  static Future<Object?> _strict(CacheStore store, String key) =>
       store is StrictReadCacheStore ? store.getStrict(key) : store.get(key);
+
+  /// The end of the window; a damaged one is lost, and the window starts
+  /// again, since `add` leaves its entry alone.
+  static Future<Object?> _windowEnd(
+    CacheStore store,
+    String key,
+    Duration decay,
+  ) async {
+    try {
+      return await _strict(store, key);
+    } on DamagedCacheEntryException {
+      final end = _nowMs + decay.inMilliseconds;
+      await store.put(key, end, ttl: decay);
+      return end;
+    }
+  }
 
   /// Where a [WindowCounterStore] keeps the window of [key]: a key of its
   /// own, since its value format differs from the two-key algorithm's.
@@ -177,7 +204,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
         await store.put(hitsKey, 1, ttl: decay);
       }
     }
-    final resetAtMs = _int(await _read(store, timerKey));
+    final resetAtMs = _int(await _windowEnd(store, timerKey, decay));
     final resetAt = DateTime.fromMillisecondsSinceEpoch(
       resetAtMs == 0 ? _nowMs + decay.inMilliseconds : resetAtMs,
       isUtc: true,
@@ -284,7 +311,7 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     if (await attempts(key, decay) < maxAttempts) {
       return Duration.zero;
     }
-    final resetAtMs = _int(await _read(store, '$prefix$key:timer'));
+    final resetAtMs = _int(await _windowEnd(store, '$prefix$key:timer', decay));
     return resetAtMs == 0
         ? Duration.zero
         : _until(DateTime.fromMillisecondsSinceEpoch(resetAtMs, isUtc: true));

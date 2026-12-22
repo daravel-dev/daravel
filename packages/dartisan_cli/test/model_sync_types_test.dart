@@ -430,6 +430,83 @@ void main() {
     }
   });
 
+  // #1042: a model just created holds the DateTime it wrote, one read from
+  // SQLite or MySQL the driver's text; getAttr gives both as a DateTime.
+  group('the timestamps a model writes, without a cast,', () {
+    ModelSource parse(String options) => ModelSource.parse(
+      _ticket.replaceFirst(
+        '    factory: Ticket.new,\n',
+        '    factory: Ticket.new,\n    $options\n',
+      ),
+    )!;
+    AccessorPlan plan(
+      String options, {
+      SqlDialect dialect = SqlDialect.sqlite,
+      String type = 'TIMESTAMP',
+    }) => planAccessors(parse(options), [
+      for (final name in ['made_at', 'created_at', 'updated_at', 'deleted_at'])
+        ColumnInfo(name: name, type: type, nullable: true),
+    ], dialect: dialect);
+
+    List<String> dates(AccessorPlan plan) => [
+      for (final line in plan.lines)
+        if (RegExp(r"^  DateTime\? get \w+ => getAttr\('(\w+)'\);$")
+                .firstMatch(line)
+            case final match?)
+          match.group(1)!,
+    ];
+
+    test('are DateTime accessors and columns, without a hint', () {
+      for (final (dialect, type) in [
+        (SqlDialect.sqlite, 'TIMESTAMP'),
+        (SqlDialect.mysql, 'timestamp'),
+      ]) {
+        final made = plan('softDeletes: true,', dialect: dialect, type: type);
+        expect(dates(made), ['created_at', 'updated_at', 'deleted_at']);
+        expect(
+          made.lines,
+          contains(
+            "    createdAt: ModelColumn<Ticket, DateTime?>('created_at'),",
+          ),
+        );
+        // A date the model does not write is the driver's text, as before.
+        expect(
+          made.lines,
+          contains("  String? get madeAt => getAttr('made_at');"),
+        );
+        expect(made.warnings.where((w) => w.contains(_date)), [
+          'Column [made_at]: $_date.',
+        ]);
+      }
+    });
+
+    test('are those its definition names', () {
+      expect(dates(plan('')), ['created_at', 'updated_at']);
+      expect(dates(plan('timestamps: false,')), isEmpty);
+      // Not told from the source, or only named in a comment.
+      expect(dates(plan('timestamps: _stamped,')), isEmpty);
+      expect(dates(plan('// softDeletes: true, timestamps: false,')), [
+        'created_at',
+        'updated_at',
+      ]);
+      expect(dates(plan("createdAt: 'made_at',")), ['made_at', 'updated_at']);
+      expect(
+        dates(
+          plan("softDeletes: true, timestamps: false, deletedAt: 'made_at',"),
+        ),
+        ['made_at'],
+      );
+    });
+
+    test('keep the type of a column that holds no date text', () {
+      final made = plan("dateFormat: 'U',", type: 'INTEGER');
+      expect(
+        made.lines,
+        contains("  int? get createdAt => getAttr('created_at');"),
+      );
+    });
+  });
+
   test('the enumeration of #351 gets a String accessor', () {
     const source = _ticket;
     // As MySqlSchemaGrammar.columnInfo reads information_schema.columns

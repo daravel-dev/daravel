@@ -31,12 +31,16 @@ import '../../daravel/test/database/generated_columns_test.dart'
     show generatedColumnTests;
 import '../../daravel/test/database/model_lost_updates_test.dart'
     show modelLostUpdateTests;
+import '../../daravel/test/database/model_uncast_timestamps_test.dart'
+    show uncastTimestampTests;
 import '../../daravel/test/database/orm_eager_limit_test.dart'
     show eagerLimitTests;
 import '../../daravel/test/database/or_where_variants_test.dart'
     show orWhereVariantTests;
 import '../../daravel/test/database/orm_polymorphic_test.dart';
 import '../../daravel/test/database/orm_self_relations_and_aggregates_test.dart';
+import '../../daravel/test/database/paginate_totals_test.dart'
+    show paginationTotalTests;
 import '../../daravel/test/database/pagination_cursor_values_test.dart'
     show cursorValueTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
@@ -84,6 +88,7 @@ void main() {
 
   group('polymorphic relations', () => polymorphicTests(open));
   group('lost updates (#851)', () => modelLostUpdateTests(open));
+  group('timestamps without a cast', () => uncastTimestampTests(open));
   group('eager-load limit per parent (#869)', () => eagerLimitTests(open));
   group(
     'self relations and aggregates',
@@ -115,6 +120,7 @@ void main() {
     ),
   );
   group('statement stacking (DB-1)', () => statementStackingTests(open));
+  group('pagination totals', () => paginationTotalTests(open));
   group('cursor values', () => cursorValueTests(open));
   group('whereLike (#740)', () => whereLikeTests(open));
   group('generated columns (#541, #478)', () => generatedColumnTests(open));

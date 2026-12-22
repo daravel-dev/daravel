@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import '../auth/auth_manager.dart';
 import '../auth/contracts.dart';
 import '../cache/cache.dart';
+import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
 import '../http/headers.dart';
 import '../http/http_exceptions.dart';
@@ -155,6 +156,8 @@ final class IdempotentMiddleware implements Middleware {
     Future<T> reach<T>(Future<T> Function() call) async {
       try {
         return await call();
+      } on OperationCancelledException {
+        rethrow; // The request ran past its timeout: not the store's fault.
       } on Object catch (error, stackTrace) {
         logger?.error(
           'Idempotency: the cache store could not be reached; the request '
@@ -225,11 +228,9 @@ final class IdempotentMiddleware implements Middleware {
       if (_isFinal(response)) {
         // From here a second run would be a second order: until the record
         // is written, the lock stays and only time ends it.
-        release = await _store(
-          cache,
-          record,
-          _encode(response, fingerprint),
-          logger,
+        // The same when the request was cancelled at its timeout meanwhile.
+        release = await CancellationToken.uncancellable(
+          () => _store(cache, record, _encode(response, fingerprint), logger),
         );
       }
       return response;
@@ -363,11 +364,13 @@ final class IdempotentMiddleware implements Middleware {
 
   /// Extends [lock] at each [_beat] until it is cancelled. An error is tried
   /// again at the next one; a lock that is gone (the isolate stood still for
-  /// longer than [lockFor]) cannot be taken back, and [onLost] is told.
+  /// longer than [lockFor]) cannot be taken back, and [onLost] is told. Not
+  /// cancelled with the request: its handler runs on.
   Timer _keepAlive(Lock lock, void Function() onLost) =>
       Timer.periodic(_beat, (timer) async {
         try {
-          if (!await lock.refresh() && timer.isActive) {
+          if (!await CancellationToken.uncancellable(lock.refresh) &&
+              timer.isActive) {
             timer.cancel();
             onLost();
           }

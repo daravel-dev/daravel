@@ -7,7 +7,7 @@ import 'package:test/test.dart';
 
 import '../database/support/test_databases.dart';
 
-final class Member extends Model {
+final class Member extends Model with AuthenticatableModel {
   static final ModelDefinition<Member> definition = ModelDefinition<Member>(
     table: 'members',
     factory: Member.new,
@@ -154,6 +154,121 @@ void main() {
         expect(await Feature.active('checkout'), isTrue);
         expect(await Feature.inactive('beta'), isTrue);
       });
+    });
+  });
+
+  group('while the user cannot be read', () {
+    late Application app;
+    late TestClient client;
+    Object? outage;
+
+    setUp(() async {
+      outage = null;
+      app = Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withAuth(
+            (auth) => auth.register(
+              'token',
+              ClosureGuard<Member>(
+                name: 'token',
+                resolver: (request) {
+                  if (request.bearerToken() == null) {
+                    return null;
+                  }
+                  if (outage case final error?) {
+                    throw error;
+                  }
+                  return Member.withId(7);
+                },
+              ),
+            ),
+          )
+          .withLogLevel(LogLevel.emergency)
+          .withRouting(
+            apiPrefix: '',
+            api: (router) {
+              router.get(
+                '/flag',
+                (_) async => {'on': await Feature.active('new-checkout')},
+              );
+              router.post('/opt-in', (_) async {
+                await Feature.activate('new-checkout');
+                return {'ok': true};
+              });
+              router.post('/opt-out', (_) async {
+                await Feature.deactivate('new-checkout');
+                return {'ok': true};
+              });
+              router.post('/forget', (_) async {
+                await Feature.forget('new-checkout');
+                return {'ok': true};
+              });
+              router.get('/behind', (_) => {'ok': true}).middleware(const [
+                'feature:new-checkout',
+              ]);
+            },
+          )
+          .create();
+      await app.boot();
+      app.container.make<FeatureManager>().define('new-checkout', (_) => false);
+      client = TestClient(app);
+    });
+    tearDown(() => app.shutdown());
+
+    Future<Object?> guestFlag() =>
+        app.run(() => Feature.forScope(null).value('new-checkout'));
+
+    test('activate answers 503 and leaves the flag of the guests', () async {
+      expect(await guestFlag(), isFalse);
+      outage = const ServiceUnavailableHttpException();
+      final user = client.withToken('7');
+      (await user.post('/opt-in')).assertStatus(503);
+      expect(await guestFlag(), isFalse);
+
+      await app.run(() => Feature.forScope(null).activate('new-checkout'));
+      (await user.post('/opt-out')).assertStatus(503);
+      (await user.post('/forget')).assertStatus(503);
+      expect(await guestFlag(), isTrue);
+    });
+
+    test('nor is the flag read for a guest', () async {
+      await app.run(() => Feature.forScope(null).activate('new-checkout'));
+      outage = const ServiceUnavailableHttpException();
+      final user = client.withToken('7');
+      (await user.get('/flag')).assertStatus(503);
+      (await user.get('/behind')).assertStatus(503);
+    });
+
+    test('any error of the guard is an outage, a StateError too', () async {
+      for (final error in [
+        StateError('PostgreSQL connection [main] is not open'),
+        const SocketException('refused'),
+      ]) {
+        outage = error;
+        final user = client.withToken('7');
+        (await user.post('/opt-in')).assertStatus(500);
+        expect(await guestFlag(), isFalse);
+      }
+    });
+
+    test('no guard, no request or no application is no user', () async {
+      Future<Object?> flag() =>
+          app.container.make<FeatureManager>().value('new-checkout');
+      await app.run(() => Feature.forScope(null).activate('new-checkout'));
+      outage = const ServiceUnavailableHttpException();
+      expect(await app.run(flag), isTrue, reason: 'a job or a command');
+      expect(await flag(), isTrue, reason: 'no scope');
+      app.container.make<AuthManager>().shouldUse('none');
+      (await client.withToken('7').get('/flag')).assertOk();
+      await app.shutdown();
+      expect(await FeatureManager(ArrayFeatureStore()).value('x'), isFalse);
+    });
+
+    test('a guest is still a guest', () async {
+      outage = const ServiceUnavailableHttpException();
+      final flag = await client.get('/flag');
+      flag.assertOk();
+      expect(jsonDecode(flag.body), {'on': false});
     });
   });
 }

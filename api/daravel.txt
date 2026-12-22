@@ -575,6 +575,8 @@ ctor DailyFileHandler.new(days:) optional int = 14
 ctor DailyFileHandler.new(maxPendingBytes:) optional int = LogLineQueue.defaultMaxPendingBytes
 ctor DailyFileHandler.new(name:) optional String = 'daravel'
 ctor DailyFileHandler.new(retryAfter:) optional Duration = const Duration(seconds: 5)
+ctor DamagedCacheEntryException.new const generative
+ctor DamagedCacheEntryException.new(0) required String
 ctor DaravelException.new const generative
 ctor DaravelException.new(0) required String
 ctor DaravelQueryException.new const generative
@@ -3077,6 +3079,7 @@ lib daravel.dart CursorPaginator
 lib daravel.dart CustomCast
 lib daravel.dart DB
 lib daravel.dart DailyFileHandler
+lib daravel.dart DamagedCacheEntryException
 lib daravel.dart DaravelDateTime
 lib daravel.dart DaravelDuration
 lib daravel.dart DaravelDurationInt
@@ -5067,6 +5070,8 @@ member AuthManager.once(guard:) optional String?
 member AuthManager.onceUsingId method <T extends Authenticatable> -> Future<T?>
 member AuthManager.onceUsingId(0) required Object
 member AuthManager.onceUsingId(guard:) optional String?
+member AuthManager.optionalUser method -> Future<Authenticatable?>
+member AuthManager.optionalUser(guard:) optional String?
 member AuthManager.register method -> void
 member AuthManager.register(0) required String
 member AuthManager.register(1) required Guard<Authenticatable>
@@ -6703,6 +6708,8 @@ member DailyFileHandler.pathFor method -> String
 member DailyFileHandler.pathFor(0) required DateTime
 member DailyFileHandler.pendingBytes getter -> int
 member DailyFileHandler.retryAfter field final Duration
+member DamagedCacheEntryException.location field final String
+member DamagedCacheEntryException.toString method -> String
 member DaravelDateTime.addMonths method -> DateTime
 member DaravelDateTime.addMonths(0) required int
 member DaravelDateTime.addMonthsNoOverflow method -> DateTime
@@ -7973,6 +7980,10 @@ member FileStore.put method -> Future<void>
 member FileStore.put(0) required String
 member FileStore.put(1) required Object?
 member FileStore.put(ttl:) optional Duration?
+member FileStore.putDurably method -> Future<void>
+member FileStore.putDurably(0) required String
+member FileStore.putDurably(1) required Object?
+member FileStore.putDurably(ttl:) optional Duration?
 member FileStore.putMany method -> Future<void>
 member FileStore.putMany(0) required Map<String, Object?>
 member FileStore.putMany(ttl:) optional Duration?
@@ -16966,6 +16977,7 @@ type CursorPaginator <T> final class implements JsonSerializable, Responsable
 type CustomCast <T> final class extends Cast
 type DB abstract final class
 type DailyFileHandler final class implements LogHandler
+type DamagedCacheEntryException final class implements Exception
 type DaravelDateTime extension on DateTime
 type DaravelDuration extension on Duration
 type DaravelDurationInt extension on int
