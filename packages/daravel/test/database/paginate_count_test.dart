@@ -196,11 +196,20 @@ void main() {
     expect(none.total, 0);
   });
 
-  // The count of these need not be the number of their rows (or, for a
-  // lock, it locks): their total is what it was, the count's. That of a
-  // grouped query is the first group's, which this does not hold it to.
-  final counted = <String, (QueryBuilder Function(QueryBuilder), int?)>{
-    'grouped': ((q) => q.select(['kind']).groupBy(['kind']), null),
+  // The count of these need not be the number of their rows, or it is
+  // read from a subquery, or it locks.
+  final counted = <String, (QueryBuilder Function(QueryBuilder), int)>{
+    'grouped': ((q) => q.select(['kind']).groupBy(['kind']), 2),
+    'grouped, with having': (
+      (q) =>
+          q.select(['kind']).groupBy(['kind']).havingRaw('COUNT(*) > ?', [2]),
+      1,
+    ),
+    'distinct': ((q) => q.select(['kind']).distinct(), 2),
+    'of a union': (
+      (q) => q.select(['kind']).unionAll(db.table('items').select(['kind'])),
+      10,
+    ),
     'with a raw column': ((q) => q.selectRaw('DISTINCT kind'), 5),
     'with a raw order': ((q) => q.orderByRaw('id % 2'), 5),
     'with a raw expression as an order column': (
@@ -216,38 +225,7 @@ void main() {
         () => shape(db.table('items')).paginate(),
       );
       expect(statements, ['count', 'rows']);
-      if (total != null) {
-        expect(page.total, total);
-      }
-    });
-  }
-
-  // With canned answers, as SQLite refuses these or their count: `HAVING`
-  // without a group is MySQL's, a filter of rows there, and the count of a
-  // `DISTINCT` or a union is not written as a database takes it.
-  for (final (name, shape) in <(String, QueryBuilder Function(QueryBuilder))>[
-    ('having', (q) => q.havingRaw('id > 1')),
-    ('distinct', (q) => q.select(['kind']).distinct()),
-    ('union', (q) => q.union(q.clone())),
-  ]) {
-    test('a $name query is counted first', () async {
-      final driver = _Answering([
-        [
-          {'aggregate': 1},
-        ],
-        [
-          {'kind': 'a'},
-        ],
-      ]);
-      final answering = DatabaseManager(
-        _config,
-        drivers: {'sqlite': (_, _) => driver},
-      );
-      addTearDown(answering.closeAll);
-      await shape(answering.table('items')).paginate();
-      expect(driver.statements, hasLength(2));
-      expect(driver.statements.first, contains('COUNT('));
-      expect(driver.statements.last, isNot(contains('COUNT(')));
+      expect(page.total, total);
     });
   }
 
