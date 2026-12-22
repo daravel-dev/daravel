@@ -3,6 +3,8 @@ import 'dart:io' as io;
 import 'package:daravel/process.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// The Dart VM is the one command every platform of the suite has.
 final String dart = io.Platform.resolvedExecutable;
 
@@ -100,7 +102,7 @@ void main() {
 
     test('a timeout kills it', () {
       final dir = io.Directory.systemTemp.createTempSync('daravel_process');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirectory(dir));
       final file = io.File('${dir.path}/sleep.dart')
         ..writeAsStringSync(
           "void main() async { await Future<void>.delayed(const Duration(minutes: 1)); }",

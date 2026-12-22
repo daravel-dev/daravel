@@ -346,17 +346,22 @@ hanya dipakai tanpa header itu.
 `CompressResponseMiddleware` meng-gzip body minimal 1 KB bertipe teks, JSON,
 XML, SVG, atau JavaScript untuk client yang mengirim `Accept-Encoding: gzip`
 (JSON biasanya menyusut 70–90%), memasang `Vary: Accept-Encoding`, dan
-mengubah `ETag` kuat menjadi lemah. Stream dibiarkan. Body 1 MiB atau
-lebih (`offloadAbove`) dikompresi di isolate worker `Concurrency`, sehingga
-request lain di isolate itu tidak menunggunya (sekitar 6 ms per MB pada
-level default); `offloadAbove: null` membuat setiap body tetap di event
-loop. Saat pool tidak bisa menjalankannya (dimatikan, kehilangan worker,
-atau menolak karena `Concurrency.maxQueue` dibatasi), body dikompresi di
-event loop. Dengan antrean default yang tidak dibatasi, body besar
-menunggu worker yang kosong. Pool setiap isolate menjalankan sampai
-`Concurrency.maxWorkers` worker, sehingga `serve --isolates=N` bisa
-menjalankan N kali sebanyak itu. Di belakang proxy yang
-sudah mengompresi (`encode` di Caddy, `gzip` di nginx), jangan pakai
+mengubah `ETag` kuat menjadi lemah. `304` dari `cache.headers` mendapat `Vary`
+dan `ETag` lemah yang sama dengan `200` yang dikompresi, sehingga cache bisa
+memperbarui salinannya; `304` yang dibuat sendiri oleh handler dikirim apa
+adanya. Stream dibiarkan. Body 1 MiB atau lebih (`offloadAbove`) dikompresi di
+isolate worker `Concurrency`, sehingga request lain di isolate itu tidak
+menunggunya (4 sampai 24 ms per MiB pada level default, makin lama bila isi
+body makin sedikit berulang); `offloadAbove: null` membuat setiap body tetap
+di event loop. Body besar menunggu worker paling lama 2 detik
+(`HTTP_COMPRESS_OFFLOAD_WAIT`, atau `offloadWait` pada middleware). Bila semua
+worker tetap sibuk selama itu, atau `Concurrency.maxQueue` yang dibatasi
+menolaknya, body dikirim tanpa kompresi: mengompresinya di event loop akan
+menahan semua request lain justru saat server sedang sibuk. Bila pool gagal
+(dimatikan, atau kehilangan worker), body dikompresi di event loop. Pool
+setiap isolate menjalankan sampai `Concurrency.maxWorkers` worker, sehingga
+`serve --isolates=N` bisa menjalankan N kali sebanyak itu. Di belakang proxy
+yang sudah mengompresi (`encode` di Caddy, `gzip` di nginx), jangan pakai
 middleware ini.
 
 ```dart
@@ -726,6 +731,16 @@ Disk membaca dari awal untuk mencapai sebuah range, yang di S3 berarti mengunduh
 bagian sebelumnya. Jangan menyusun path `Response.file` dari input pengguna; disk
 memeriksa path-nya sendiri.
 
+Yang diperiksa adalah apakah path tetap berada di dalam disk, bukan di dalam
+satu foldernya: `tenants/1/$name` dengan nama `../2/invoice.pdf` adalah file
+milik tenant 2, dan disk lokal mengikuti symbolic link. Beri setiap tenant disk
+sendiri, dengan foldernya sebagai root, bukan folder di disk bersama:
+
+```dart
+final disk = LocalDisk('tenant', 'storage/app/tenants/${tenant.id}');
+return disk.response(name, request: request);
+```
+
 ### Konten yang dibuat untuk request
 
 File yang tidak pernah ada di disk, dibuat untuk request ini, diunduh tanpa
@@ -868,7 +883,8 @@ berupa lokasi (`file`, `line`, `column`, `member`, `application`) tanpa
 source-nya. Source, request, query, dan solusi hanya ada di halaman,
 seperti di Laravel, karena body JSON sering berakhir di log klien API;
 tidak ada yang dibaca untuknya. Error HTTP (404,
-403, 422, ...) tetap memakai response-nya sendiri. Halaman paling besar
+403, 422, ...) tetap memakai response-nya sendiri, kecuali untuk request
+yang tidak dijawab route mana pun (lihat di bawah). Halaman paling besar
 256 KiB: laporan yang lebih besar dipangkas. Halaman dikirim dengan
 `cache-control: no-store` dan Content-Security-Policy yang hanya
 menjalankan script miliknya sendiri (disebut lewat hash-nya) serta tidak
@@ -876,6 +892,34 @@ mengizinkan `<base>`, pengiriman form, atau framing; tautan `docs` sebuah
 solusi hanya menjadi tautan bila `http:` atau `https:`. Executable hasil kompilasi
 (`dart compile exe`) biasanya tidak punya source untuk dibaca, jadi
 frame-nya tampil tanpa excerpt.
+
+Request yang tidak dijawab route mana pun diberi tahu apa yang seharusnya
+berhasil. Sebuah 404 menyebut paling banyak tiga path terdekat beserta
+route-nya: ada segmen yang salah ketik, kurang atau lebih satu segmen di
+salah satu ujung (`/api` yang terlupa), domain yang lain, atau constraint yang tidak
+dipenuhi path itu. Sebuah 405 menyebut method yang tersedia dan route yang
+memilikinya. Browser mendapatkannya di halaman error, dengan status dan
+header `Allow` yang sama; client JSON mendapatkannya sebagai `solutions` di
+samping `message` yang selalu ada:
+
+```json
+{
+    "message": "The route usres could not be found.",
+    "solutions": [
+        {
+            "title": "Did you mean /users?",
+            "description": "The nearest routes: GET|HEAD /users (users.index), POST /users (users.store).",
+            "command": "dartisan route:list"
+        }
+    ]
+}
+```
+
+Renderer yang Anda daftarkan untuk exception itu tetap didahulukan, dan 404
+yang dilempar handler (`abort(404)`, `findOrFail`) tetap memakai body-nya.
+Tanpa `APP_DEBUG` tidak ada route yang dicari atau disebut, dan dengan
+`APP_ENV=production` tidak pernah, juga dengan
+`APP_ALLOW_DEBUG_IN_PRODUCTION=true`.
 
 Solusi adalah perbaikan yang ditampilkan di halaman: exception bisa
 menyebut solusinya sendiri (`implements ProvidesSolution`), provider yang

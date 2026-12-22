@@ -6,6 +6,8 @@ import 'package:daravel/src/http/json_nesting.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// A JSON body nested as deep as PHP's `json_decode` depth (512) or deeper
 /// is read as no input at all, as Laravel 13 reads it: `Request::json()`
 /// is `(array) json_decode($content, true)`, and past the depth that is
@@ -328,32 +330,16 @@ void main() {
       expect(nesting('[[1]]', stopAt: 3), 2);
     });
 
-    test('linear in the length, whatever the nesting', () {
-      // n against 8n, the fastest of three runs, under 20x: linear is 8x,
-      // quadratic 64x, so a noisy runner (a Windows CI host measured
-      // 10.7x for 4n) still cannot pass a quadratic one.
-      Duration time(List<int> bytes) {
-        var best = const Duration(days: 1);
-        for (var run = 0; run < 3; run++) {
-          final watch = Stopwatch()..start();
-          jsonNesting(bytes);
-          watch.stop();
-          if (watch.elapsed < best) {
-            best = watch.elapsed;
-          }
-        }
-        return best;
-      }
-
+    test('linear in the length, whatever the nesting', () async {
       for (final shape in <List<int> Function(int n)>[
         (n) => utf8.encode('${'[' * n}${']' * n}'),
         (n) => utf8.encode('[${'"\\"[{",' * n}1]'),
         (n) => utf8.encode('${'{"a":[' * n}1${']}' * n}'),
       ]) {
-        final small = time(shape(125000));
-        final large = time(shape(1000000));
-        final ratio = large.inMicroseconds / (small.inMicroseconds + 1);
-        expect(ratio, lessThan(20), reason: '$small -> $large');
+        await expectLinear(2000, (n) {
+          final bytes = shape(n);
+          return () => jsonNesting(bytes);
+        });
       }
     });
   });

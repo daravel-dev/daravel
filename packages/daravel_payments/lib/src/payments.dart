@@ -312,6 +312,9 @@ final class PaymentManager {
   /// Starts a payment at [gateway] and records it as `pending`. An order id
   /// longer than 255 Unicode characters throws [ArgumentError] before the
   /// gateway is called or the database is touched.
+  ///
+  /// A [CancellationToken] cancelled before stops it; one cancelled while
+  /// the gateway is asked does not, so that the payment is recorded.
   Future<PaymentCheckout> checkout(
     PaymentRequest request, {
     String? gateway,
@@ -324,24 +327,28 @@ final class PaymentManager {
       );
     }
     final target = this.gateway(gateway);
-    final checkout = await target.create(request);
-    final now = Clock.now().toUtc();
-    await DB.table(transactionsTable).insert({
-      'order_id': request.orderId,
-      'gateway': target.name,
-      'gateway_reference': checkout.reference,
-      'amount': request.amount,
-      'currency': request.currency.toUpperCase(),
-      'status': PaymentStatus.pending.name,
-      'payer_email': request.customer?.email,
-      'payer_name': request.customer?.name,
-      'metadata': request.metadata.isEmpty
-          ? null
-          : jsonEncode(request.metadata),
-      'created_at': now,
-      'updated_at': now,
+    // Unbroken: once the request is sent the payment may be made, whether
+    // its answer is read or not, and its webhook would find no order.
+    return CancellationToken.unbroken(() async {
+      final checkout = await target.create(request);
+      final now = Clock.now().toUtc();
+      await DB.table(transactionsTable).insert({
+        'order_id': request.orderId,
+        'gateway': target.name,
+        'gateway_reference': checkout.reference,
+        'amount': request.amount,
+        'currency': request.currency.toUpperCase(),
+        'status': PaymentStatus.pending.name,
+        'payer_email': request.customer?.email,
+        'payer_name': request.customer?.name,
+        'metadata': request.metadata.isEmpty
+            ? null
+            : jsonEncode(request.metadata),
+        'created_at': now,
+        'updated_at': now,
+      });
+      return checkout;
     });
-    return checkout;
   }
 
   /// The payment of [orderId], if recorded.

@@ -113,16 +113,6 @@ void main() {
       final routes = jsonDecode(text) as List<Object?>;
       expect((routes.single! as Map<String, Object?>)['middleware'], kept);
     });
-
-    test('daragic:export lists the middleware that run', () async {
-      final dam = await buildDam(app, only: {'routes'});
-      final routes = (dam['routes']! as List<Object?>)
-          .cast<Map<String, Object?>>();
-      final route = routes.singleWhere(
-        (route) => route['name'] == 'one-throttle',
-      );
-      expect(route['middleware'], kept);
-    });
   });
 
   group('client:flutter', () {

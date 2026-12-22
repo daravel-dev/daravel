@@ -1,8 +1,9 @@
 import 'dart:collection';
-import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
+
+import '../support/growth.dart';
 
 /// `distinct` on values nested very deep, on values that contain
 /// themselves, and on objects.
@@ -298,34 +299,16 @@ void main() {
       expect(await found(same, [1, file()]), isFalse);
     });
 
-    // Growth, not a wall-clock bound, as in `distinct_linear_test.dart`:
-    // 16 000 objects over 1 000, each the fastest of three. Linear is
-    // about 16; scanning the objects for every item was about 256.
     for (final rule in rules) {
       test('linear in the number of objects: $rule', () async {
-        Future<int> fastest(int n) async {
-          final data = {
+        Validator validator(int n) => Validator(
+          {
             'items': [for (var i = 0; i < n; i++) Object()],
-          };
-          var best = 1 << 62;
-          for (var i = 0; i < 3; i++) {
-            final watch = Stopwatch()..start();
-            final errors = await Validator(data, {'items.*': rule}).run();
-            best = min(best, watch.elapsedMicroseconds);
-            expect(errors, isEmpty);
-          }
-          return best;
-        }
-
-        await fastest(100);
-        final small = await fastest(1000);
-        final large = await fastest(16000);
-        expect(
-          // Under 5 ms the ratio is timer noise: linear either way.
-          large < 5000 || large / max(small, 1) < 100,
-          isTrue,
-          reason: '1 000: $small us, 16 000: $large us',
+          },
+          {'items.*': rule},
         );
+        expect(await validator(1000).run(), isEmpty);
+        await expectLinear(250, (n) => validator(n).run);
       });
     }
   });
@@ -385,11 +368,6 @@ void main() {
     });
   });
 
-  test('the depth constant of 1.27.8 keeps its name and value', () {
-    // Nothing reads it; code written against 1.27.8 may name it.
-    expect(DistinctRule.distinctKeyDepth, 512);
-  });
-
   group('records', () {
     // A record is no PHP value: it equals nothing, itself included, and
     // costs constant time. Kept in a list and scanned for every item, 4 000
@@ -417,33 +395,16 @@ void main() {
       expect(errors.keys, ['value']);
     });
 
-    // Growth, not a wall-clock bound: 16 000 records over 1 000, each the
-    // fastest of three. Linear is about 16, a scan per item about 256.
     for (final rule in ['distinct', 'distinct:strict', 'in_array:items.*']) {
-      test('linear in the number of records: $rule', () async {
-        Future<int> fastest(int n) async {
+      test(
+        'linear in the number of records: $rule',
+        () => expectLinear(250, (n) {
           final data = {
             'items': [for (var i = 0; i < n; i++) (i,)],
           };
-          var best = 1 << 62;
-          for (var i = 0; i < 3; i++) {
-            final watch = Stopwatch()..start();
-            await Validator(data, {'items.*': rule}).run();
-            best = min(best, watch.elapsedMicroseconds);
-          }
-          return best;
-        }
-
-        await fastest(100);
-        final small = await fastest(1000);
-        final large = await fastest(16000);
-        expect(
-          // Under 5 ms the ratio is timer noise: linear either way.
-          large < 5000 || large / max(small, 1) < 100,
-          isTrue,
-          reason: '1 000: $small us, 16 000: $large us',
-        );
-      });
+          return () => Validator(data, {'items.*': rule}).run();
+        }),
+      );
     }
   });
 }

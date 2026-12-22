@@ -99,11 +99,12 @@ final class Limit {
   /// algorithm (an [AlgorithmRateLimitStore]) counts a fixed window.
   final RateLimitAlgorithm algorithm;
 
-  /// Whether a request is refused (429) when the store cannot count it,
-  /// rather than let through. Rate limiting fails open by default
-  /// (ADR-003): a coordinator that times out must not take the site down.
-  /// A limit guarding credentials (login, OTP, password reset) should fail
-  /// closed, so that overloading the coordinator does not lift it.
+  /// Whether a request is refused (429) when the store cannot count it. By
+  /// default the server then counts it by itself (ADR-003): the limit holds
+  /// per server, or per isolate while the coordinator does not answer, and
+  /// an outage takes no page down. A limit that must not be exceeded by a
+  /// single attempt over all servers together fails closed, and with it
+  /// everybody is refused until the store is back.
   final bool failClosed;
 
   /// Whether this is [Limit.none].
@@ -190,13 +191,24 @@ final class RateLimitResult {
     );
   }
 
+  /// This result, [degraded]: counted by a store that stands in for the one
+  /// that could not.
+  RateLimitResult asDegraded() => RateLimitResult(
+    allowed: allowed,
+    limit: limit,
+    remaining: remaining,
+    resetAt: resetAt,
+    retryAfter: retryAfter,
+    degraded: true,
+  );
+
   /// Whether the attempt was counted.
   final bool allowed;
 
   /// Whether the store could not reach its counters (a coordinator error or
-  /// timeout), so this result was not counted anywhere: [allowed] is then
-  /// the store's fallback, true when it fails open. [RateLimiter.attempt]
-  /// with `failClosed` refuses such an attempt.
+  /// timeout, a cache that is gone), so this attempt was counted on this
+  /// server only, or refused by a store that fails closed.
+  /// [RateLimiter.attempt] with `failClosed` refuses such an attempt.
   final bool degraded;
 
   /// The attempts allowed per window.
@@ -592,11 +604,12 @@ final class _Lease {
   final int expiresAt;
 }
 
-/// Process-wide counters via the coordinator. Fails **open** on coordinator
-/// errors/timeouts (the request is allowed and [onError] is notified), the
-/// documented default for rate limiting (§5.2), unless [failClosed]. Either
-/// way the result is [RateLimitResult.degraded], so a [Limit.failClosed]
-/// limit refuses it even in a store that fails open.
+/// Process-wide counters via the coordinator. An attempt the coordinator
+/// cannot count (an error, a timeout) is counted in this isolate's memory and
+/// [onError] is notified, so an overloaded coordinator neither takes the site
+/// down nor lifts a limit (§5.2); [failClosed] refuses it instead. Either way
+/// the result is [RateLimitResult.degraded], so a [Limit.failClosed] limit
+/// refuses it too.
 ///
 /// Across isolates, hot keys with generous limits are served from local
 /// leases: a worker takes a batch of hits in one round trip and spends them
@@ -631,17 +644,20 @@ final class ProcessRateLimitStore implements RateLimitStore {
   /// The channel to the coordinator.
   final CoordinatorChannel channel;
 
-  /// How long to wait for the coordinator before letting a request through
-  /// (or refusing it, when [failClosed]).
+  /// How long to wait for the coordinator before counting a request in this
+  /// isolate (or refusing it, when [failClosed]).
   final Duration timeout;
 
   /// Called when the coordinator fails or times out.
   final void Function(Object error)? onError;
 
   /// Whether every attempt the coordinator cannot count is refused, for
-  /// every limit, instead of let through. [Limit.failClosed] does it for
-  /// one limit only.
+  /// every limit, instead of counted in this isolate. [Limit.failClosed]
+  /// does it for one limit only.
   final bool failClosed;
+
+  /// What the coordinator could not count.
+  late final MemoryRateLimitStore _own = MemoryRateLimitStore(maxKeys: maxKeys);
 
   /// How long a refused attempt is told to wait when the coordinator could
   /// not count it ([failClosed]).
@@ -759,13 +775,7 @@ final class ProcessRateLimitStore implements RateLimitStore {
       onError?.call(error);
       return failClosed
           ? RateLimitResult.refusedUncounted(maxAttempts)
-          : RateLimitResult(
-              allowed: true,
-              limit: maxAttempts,
-              remaining: maxAttempts - 1,
-              resetAt: Clock.now().toUtc().add(decay),
-              degraded: true,
-            );
+          : _own.attemptSync(key, maxAttempts, decay).asDegraded();
     }
   }
 
@@ -987,6 +997,7 @@ final class ProcessRateLimitStore implements RateLimitStore {
     _leases.remove(key);
     _batch.remove(key);
     _blocked.remove(key);
+    _own._buckets.remove(key);
     return _call(RateLimitMessage('clear', key));
   }
 
@@ -995,6 +1006,7 @@ final class ProcessRateLimitStore implements RateLimitStore {
     _leases.clear();
     _batch.clear();
     _blocked.clear();
+    _own._buckets.clear();
     return _call(const RateLimitMessage('flush', ''));
   }
 }
@@ -1055,8 +1067,8 @@ final class RateLimiter {
 
   /// Records an attempt; [algorithm] counts it as [Limit.slidingWindow] or
   /// [Limit.gcra] where the store can, else as a fixed window. With
-  /// [failClosed], an attempt the store let through without counting it
-  /// ([RateLimitResult.degraded]) is refused instead.
+  /// [failClosed], an attempt the store could not count
+  /// ([RateLimitResult.degraded]) is refused.
   Future<RateLimitResult> attempt(
     String key,
     int maxAttempts,
@@ -1072,7 +1084,7 @@ final class RateLimiter {
             store.supports(algorithm)
         ? await store.attemptWith(algorithm, stored, maxAttempts, decay)
         : await store.attempt(stored, maxAttempts, decay);
-    return failClosed && result.degraded && result.allowed
+    return failClosed && result.degraded
         ? RateLimitResult.refusedUncounted(maxAttempts)
         : result;
   }

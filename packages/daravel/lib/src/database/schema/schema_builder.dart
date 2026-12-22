@@ -1,3 +1,4 @@
+import '../../foundation/cancellation.dart';
 import '../query_executor.dart';
 import 'blueprint.dart';
 import 'schema_grammars.dart';
@@ -250,11 +251,17 @@ final class SchemaBuilder {
     if (grammar is SqliteSchemaGrammar) {
       await _executor.execute('PRAGMA foreign_keys = OFF');
     }
-    for (final table in tables) {
-      await dropIfExists(table);
-    }
-    if (grammar is SqliteSchemaGrammar) {
-      await _executor.execute('PRAGMA foreign_keys = ON');
+    try {
+      for (final table in tables) {
+        await dropIfExists(table);
+      }
+    } finally {
+      if (grammar is SqliteSchemaGrammar) {
+        // Or the connection goes on without them.
+        await CancellationToken.uncancellable(
+          () => _executor.execute('PRAGMA foreign_keys = ON'),
+        );
+      }
     }
   }
 

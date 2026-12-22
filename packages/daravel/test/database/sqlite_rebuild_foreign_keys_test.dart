@@ -90,6 +90,70 @@ void main() {
       expect(await foreignKeys(), 0);
     });
 
+    // The connection is used again: without its foreign keys, every later
+    // write on it would go unchecked.
+    for (final (name, change) in [
+      (
+        'a rebuild',
+        (SchemaBuilder s) => s.table('parents', rebuilds['change()']!),
+      ),
+      ('dropAllTables', (SchemaBuilder s) => s.dropAllTables()),
+    ]) {
+      test('$name cancelled after any of its statements leaves foreign keys '
+          'on', () async {
+        for (var after = 1; ; after++) {
+          final token = CancellationToken();
+          var ran = 0;
+          final stop = db.listen((event) {
+            if (++ran == after) {
+              token.cancel('timeout');
+            }
+          });
+          try {
+            await token.run(
+              // Made here: an executor from before does not tell the listener.
+              () async => change(SchemaBuilder(await db.executor())),
+            );
+          } on OperationCancelledException {
+            // As it should.
+          }
+          stop();
+          expect(await foreignKeys(), 1, reason: 'cancelled after $after');
+          if (!token.isCancelled) {
+            expect(after, greaterThan(3));
+            break;
+          }
+        }
+      });
+    }
+
+    test('a migration outside a transaction that ran is recorded, and one '
+        'undone is not, when cancelled at its last statement', () async {
+      Future<Object?> cancelledAt(
+        String sql,
+        Future<Object?> Function(Migrator) run,
+      ) async {
+        final token = CancellationToken();
+        final stop = db.listen((event) {
+          if (event.sql.startsWith(sql)) {
+            token.cancel('timeout');
+          }
+        });
+        await token.run(() => run(Migrator(db, const [_CreateNote()])));
+        stop();
+        expect(token.isCancelled, isTrue);
+        return db.table('migrations').pluck('migration');
+      }
+
+      expect(await cancelledAt('CREATE TABLE "note"', (m) => m.run()), [
+        '2026_12_22_000000_create_note',
+      ]);
+      expect(
+        await cancelledAt('DROP TABLE IF EXISTS "note"', (m) => m.rollback()),
+        isEmpty,
+      );
+    });
+
     test(
       'a violation the rebuild makes fails it and changes nothing',
       () async {
@@ -299,4 +363,21 @@ final class _ChangeParents extends Migration {
 
   @override
   Future<void> down(SchemaBuilder schema) async {}
+}
+
+final class _CreateNote extends Migration {
+  const _CreateNote();
+
+  @override
+  bool get withinTransaction => false;
+
+  @override
+  String get name => '2026_12_22_000000_create_note';
+
+  @override
+  Future<void> up(SchemaBuilder schema) =>
+      schema.create('note', (t) => t.integer('id'));
+
+  @override
+  Future<void> down(SchemaBuilder schema) => schema.dropIfExists('note');
 }

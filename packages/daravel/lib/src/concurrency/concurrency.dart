@@ -98,8 +98,8 @@ abstract final class Concurrency {
   /// wait for a worker other callers keep busy. Without [concurrency] a call
   /// hands the pool at most [maxWorkers] tasks at a time. Under a
   /// `CancellationToken` that is cancelled, a task no worker has taken yet
-  /// fails with `OperationCancelledException` and never starts; a running
-  /// one is left to finish.
+  /// fails at once with `OperationCancelledException` and never starts; a
+  /// running one is left to finish.
   static Future<List<T>> run<T>(
     List<FutureOr<T> Function()> tasks, {
     int? concurrency,
@@ -132,6 +132,22 @@ abstract final class Concurrency {
     concurrency,
     (task, token) => _pool.runBytes(task, timeout: timeout, token: token),
   );
+
+  /// [runBytes] of one [task] that waits at most [queueTimeout] for a
+  /// worker, the start of a new one included ([ComputePool.run] says what
+  /// zero does): past it the pool drops the task, which then never runs,
+  /// and the call fails with a [ComputePoolSaturatedError], as under a full
+  /// queue. A task a worker has taken is not timed.
+  @internal
+  static Future<Uint8List> runBytesWithin(
+    FutureOr<Uint8List> Function() task,
+    Duration queueTimeout,
+  ) async => (await _runAll(
+    [task],
+    1,
+    (task, token) =>
+        _pool.runBytes(task, queueTimeout: queueTimeout, token: token),
+  )).single;
 
   static Future<List<T>> _runAll<T>(
     List<FutureOr<T> Function()> tasks,

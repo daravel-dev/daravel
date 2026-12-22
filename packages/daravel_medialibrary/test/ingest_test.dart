@@ -173,7 +173,10 @@ final class TrackedDisk implements Disk {
   @override
   Future<void> makeDirectory(String path) => _inner.makeDirectory(path);
   @override
-  Future<bool> deleteDirectory(String path) => _inner.deleteDirectory(path);
+  Future<bool> deleteDirectory(String path) async {
+    CancellationToken.current?.throwIfCancelled(); // As one over HTTP does.
+    return _inner.deleteDirectory(path);
+  }
 }
 
 Uint8List jpeg(int width, int height) {
@@ -250,6 +253,103 @@ void main() {
     }
     apps.clear();
     dir.deleteSync(recursive: true);
+  });
+
+  group('cancelled work', () {
+    /// Runs [work] under a token cancelled once a statement with [sql] ran,
+    /// and says whether it was finished.
+    Future<bool> cancelledAt(
+      String sql,
+      Future<Object?> Function() work,
+    ) async {
+      final token = CancellationToken();
+      late final void Function() stop;
+      stop = DB.listen((event) {
+        if (event.sql.toLowerCase().startsWith(sql)) {
+          stop();
+          token.cancel('timeout');
+        }
+      });
+      try {
+        await token.run(work);
+        return true;
+      } on OperationCancelledException {
+        return false;
+      } finally {
+        expect(token.isCancelled, isTrue, reason: 'no statement `$sql`');
+      }
+    }
+
+    test('adds a file with all that belongs to it, or nothing', () async {
+      final app = await migrated({'MEDIA_DISK': 'tracked'});
+      await app.run(() async {
+        final album = await Album.definition.query().create({'title': 'A'});
+        Future<Media> add(String name) => album
+            .addMediaFromBytes(jpeg(64, 48), fileName: name)
+            .toMediaCollection('cover');
+        Future<Object> names() =>
+            Media.query().builder.orderBy('id').pluck('file_name');
+        final old = await add('old.jpg');
+        final before = filesUnder(dir.path)..sort();
+
+        expect(
+          await cancelledAt('insert into "media"', () => add('no.jpg')),
+          isFalse,
+        );
+        expect(await names(), ['old.jpg']);
+        expect(filesUnder(dir.path)..sort(), before);
+
+        // Once the old cover goes, the new one is the cover.
+        expect(
+          await cancelledAt('delete from "media"', () => add('new.jpg')),
+          isTrue,
+        );
+        expect(await names(), ['new.jpg']);
+        final media = (await Media.query().first())!;
+        expect(media.generatedConversions, {'thumb': true, 'queued': true});
+        expect(await tracked.exists(old.path()), isFalse);
+      });
+    });
+
+    test(
+      'in a transaction keeps the files of the media that come back',
+      () async {
+        final app = await migrated();
+        await app.run(() async {
+          final album = await Album.definition.query().create({'title': 'A'});
+          Future<Media> add(String name) => album
+              .addMediaFromBytes(jpeg(64, 48), fileName: name)
+              .toMediaCollection('cover');
+          final old = await add('old.jpg');
+          final token = CancellationToken();
+          await expectLater(
+            token.run(
+              () => DB.transaction(() async {
+                await add('new.jpg');
+                token.cancel('timeout');
+              }),
+            ),
+            throwsA(isA<OperationCancelledException>()),
+          );
+          expect(await Media.query().builder.pluck('file_name'), ['old.jpg']);
+          expect(await Storage.disk(old.disk).exists(old.path()), isTrue);
+          await DB.transaction(() => add('new.jpg'));
+          expect(await Storage.disk(old.disk).exists(old.path()), isFalse);
+        });
+      },
+    );
+
+    test('that deleted a media deletes its files', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final album = await Album.definition.query().create({'title': 'A'});
+        final media = await album
+            .addMediaFromBytes(jpeg(64, 48), fileName: 'a.jpg')
+            .toMediaCollection('photos');
+        expect(await cancelledAt('delete from "media"', media.delete), isTrue);
+        expect(filesUnder('${dir.path}/tracked'), isEmpty);
+      });
+    });
   });
 
   group('streaming', () {

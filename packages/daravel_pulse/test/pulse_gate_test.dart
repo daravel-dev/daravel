@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_pulse/daravel_pulse.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// Lets a request through untouched: middleware that is not
 /// authorization, like `throttle`.
 final class _Passthrough implements Middleware {
@@ -36,6 +38,7 @@ Application supervisedPulse() {
         'APP_KEY': _key,
         'DB_DATABASE': ':memory:',
         'LOG_LEVEL': 'emergency',
+        'PULSE_PUBLISH_SECONDS': '60',
       })
       .withMiddleware((m) => m.use(const [_Isolate()]))
       .withPulse()
@@ -55,7 +58,7 @@ void main() {
     Pulse.auth(null);
     await app?.shutdown();
     app = null;
-    dir.deleteSync(recursive: true);
+    await deleteTempDirectory(dir);
   });
 
   Future<Application> boot({
@@ -215,6 +218,11 @@ void main() {
         request.headers.set('x-pulse', 'let-me-in');
         final response = await request.close();
         await utf8.decodeStream(response);
+        // Recorded, where the dashboard is not.
+        final other = await client.getUrl(
+          Uri.parse('http://127.0.0.1:$port/other'),
+        );
+        await utf8.decodeStream(await other.close());
         seen
             .putIfAbsent(response.headers.value('x-isolate') ?? '', () => {})
             .add(response.statusCode);
@@ -224,5 +232,9 @@ void main() {
     }
     expect(seen.keys, hasLength(2));
     expect(seen.values, everyElement({200}));
+    // Their next reports are due in a minute: nothing to wait for (#1038).
+    final watch = Stopwatch()..start();
+    await supervisor.stop();
+    expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
   }, timeout: const Timeout(Duration(minutes: 2)));
 }

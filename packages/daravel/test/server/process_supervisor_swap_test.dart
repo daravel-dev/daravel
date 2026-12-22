@@ -5,6 +5,8 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// `ProcessSupervisor.swap()` (#447): a new generation of the children on
 /// the other bank of ports, from the executable at the launcher's path; it
 /// takes over once every new child answers its readiness path with 200,
@@ -50,6 +52,9 @@ void main() {
   /// The readiness requests each port got.
   final hits = <int, int>{};
 
+  /// Ports whose children answer their readiness and never end the body.
+  final endless = <int>{};
+
   /// Ports whose children do not listen.
   final silent = <int>{};
 
@@ -69,6 +74,7 @@ void main() {
     ready.clear();
     hits.clear();
     silent.clear();
+    endless.clear();
     holdFirstGeneration = null;
     held = 0;
     stubborn = false;
@@ -119,6 +125,12 @@ void main() {
         request.response.headers.set('x-daravel-process-token', token);
       }
       request.response.statusCode = status;
+      if (endless.contains(at)) {
+        request.response
+          ..bufferOutput = false
+          ..write('ok');
+        return;
+      }
       unawaited(request.response.close());
     });
   }
@@ -246,7 +258,22 @@ void main() {
     expect(manager.ports, [port + 2, port + 3]);
   });
 
-  test('a generation that is not ready in time is killed and the old one '
+  test('a child whose readiness answer never ends is not ready, within the '
+      'ready timeout', () async {
+    final manager = await started(
+      readyTimeout: const Duration(milliseconds: 800),
+    );
+    endless.add(port + 2);
+    final watch = Stopwatch()..start();
+    final result = await manager.swap().timeout(const Duration(seconds: 20));
+    expect(result, isA<SwapRolledBack>());
+    expect((result as SwapRolledBack).reason, contains('${port + 2}'));
+    // Not the five seconds one answer may take.
+    expect(watch.elapsed, lessThan(const Duration(seconds: 4)));
+    expect(manager.generation, 0);
+  });
+
+  test('a generation that is not ready in time is stopped and the old one '
       'serves on', () async {
     final manager = await started(
       readyTimeout: const Duration(milliseconds: 800),
@@ -257,8 +284,12 @@ void main() {
     expect((result as SwapRolledBack).reason, contains('${port + 2}'));
     // What it last answered: a readiness path behind authentication, say.
     expect(result.reason, contains('401'));
-    expect(children[2].signals, [ProcessSignal.sigkill]);
-    expect(children[3].signals, [ProcessSignal.sigkill]);
+    expect(
+      result.reason,
+      contains('(/up/ready) within 0.8s (SERVER_READY_TIMEOUT)'),
+    );
+    expect(children[2].signals, [_stopSignal]);
+    expect(children[3].signals, [_stopSignal]);
     expect(children[0].signals, isEmpty);
     expect(manager.generation, 0);
     expect(manager.ports, [port, port + 1]);
@@ -267,6 +298,55 @@ void main() {
     expect(await manager.swap(), isA<Swapped>());
     expect(manager.generation, 1);
   });
+
+  test('a rollback tells what the readiness answered, not that the last try '
+      'was cut short', () async {
+    final manager = await started(
+      readyTimeout: const Duration(milliseconds: 300),
+    );
+    // Each round: refused at first, then an answer that the end of the time
+    // cuts off.
+    for (var round = 0; round < 8; round++) {
+      ready[port + 2] = 401;
+      hits.clear();
+      final outcome = manager.swap();
+      await pumpUntil(() => (hits[port + 2] ?? 0) >= 1);
+      ready[port + 2] = -1;
+      final reason = (await outcome as SwapRolledBack).reason;
+      expect(reason, contains('last: answered 401'));
+    }
+  });
+
+  test('a rollback lets a new process that listens finish its requests, '
+      'and ends once it has', () async {
+    final manager = await started(
+      readyTimeout: const Duration(milliseconds: 800),
+    );
+    // The proxy sends requests to a process that answers its readiness,
+    // while another one of the generation is not ready.
+    ready[port + 3] = 503;
+    stubborn = true;
+    var over = false;
+    final outcome = manager.swap().whenComplete(() => over = true);
+    await pumpUntil(
+      () => children.length == 4 && children[2].signals.isNotEmpty,
+      timeout: 10,
+    );
+    expect(children[2].signals, [_stopSignal]);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(over, isFalse, reason: 'its port is not free yet');
+    expect(
+      (await manager.swap() as SwapRolledBack).reason,
+      contains('already'),
+    );
+    children[2].exit();
+    // The other one ignores the signal: killed after the shutdown timeout.
+    expect(await outcome, isA<SwapRolledBack>());
+    expect(children[2].signals, [_stopSignal]);
+    expect(children[3].signals, [_stopSignal, ProcessSignal.sigkill]);
+    expect(children[0].signals, isEmpty);
+    expect(manager.generation, 0);
+  }, testOn: '!windows');
 
   test(
     'a new child that exits before it is ready rolls back at once',
@@ -315,9 +395,9 @@ void main() {
       'bank; the crashes count from the swap', () async {
     final manager = await started(
       nextExecutable: () => 'release-2/server',
-      maxCrashesPerMinute: 1,
+      maxCrashesPerMinute: 2,
     );
-    // One crash of the old generation: restarted, the limit reached.
+    // One crash of the old generation: restarted, one below the limit.
     children[1].exit(1);
     await pumpUntil(() => children.length == 3, timeout: 5);
     expect(await manager.swap(), isA<Swapped>());
@@ -339,6 +419,48 @@ void main() {
     final watch = Stopwatch()..start();
     await manager.stop();
     expect(watch.elapsed, lessThan(const Duration(milliseconds: 1500)));
+  });
+
+  test('the processes a swap replaces are not crashes', () async {
+    final manager = await started(maxCrashesPerMinute: 1);
+    // Each ends two processes, where one crash would stop the server.
+    expect(await manager.swap(), isA<Swapped>());
+    expect(await manager.swap(), isA<Swapped>());
+    expect(manager.exitCode, 0);
+    expect(children, hasLength(6), reason: 'no exit was restarted');
+    expect(children.sublist(4).map((c) => c.signals), everyElement(isEmpty));
+  });
+
+  test('a process started again that does not listen in time is killed, which '
+      'is one more crash; one that does is left alone', () async {
+    final log = MemoryHandler();
+    final manager = await started(
+      readyTimeout: const Duration(milliseconds: 600),
+      logger: Logger(handlers: [log]),
+    );
+    // Its boot hangs without exiting.
+    silent.add(port + 1);
+    children[1].exit(1);
+    await pumpUntil(
+      () => children.length == 3 && children[2].exited,
+      timeout: 10,
+    );
+    expect(children[2].signals, [ProcessSignal.sigkill]);
+    expect(
+      log.hasLogged(
+        LogLevel.error,
+        'did not listen on port ${port + 1} within 0.6s '
+        '(SERVER_READY_TIMEOUT)',
+      ),
+      isTrue,
+    );
+    silent.clear();
+    await pumpUntil(() => children.length == 4, timeout: 10);
+    expect(log.hasLogged(LogLevel.error, 'restarting in 2s'), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 1000));
+    expect(children[3].signals, isEmpty);
+    expect(children[0].signals, isEmpty);
+    expect(manager.exitCode, 0);
   });
 
   test('an old child that crashed during a swap is not restarted once the '
@@ -387,6 +509,23 @@ void main() {
     expect(result, isA<SwapRolledBack>());
     expect((result as SwapRolledBack).reason, contains('stopping'));
     expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+  });
+
+  test('stop() during a swap does not wait for a new process that does not '
+      'answer its readiness: the ready one drains', () async {
+    final manager = await started(readyTimeout: const Duration(seconds: 30));
+    ready[port + 3] = -1;
+    final outcome = manager.swap();
+    await pumpUntil(
+      () => hits.containsKey(port + 2) && hits.containsKey(port + 3),
+    );
+    final watch = Stopwatch()..start();
+    await manager.stop();
+    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    expect([
+      for (final child in children) child.signals,
+    ], everyElement([_stopSignal]));
+    expect(await outcome, isA<SwapRolledBack>());
   });
   test('a port of the other bank already in use refuses the swap before '
       'anything starts', () async {
@@ -485,12 +624,13 @@ void main() {
     'a stop that times out kills the generation a swap is starting',
     () async {
       final manager = await started(readyTimeout: const Duration(seconds: 30));
-      // Its readiness never answers: the swap waits on it.
+      // Its readiness never answers, and it ignores the signal.
       ready[port + 2] = -1;
+      stubborn = true;
       final outcome = manager.swap();
       await pumpUntil(() => (hits[port + 2] ?? 0) >= 1);
       await manager.stop();
-      expect(children[2].signals, contains(ProcessSignal.sigkill));
+      expect(children[2].signals, [_stopSignal, ProcessSignal.sigkill]);
       expect(await outcome, isA<SwapRolledBack>());
     },
     timeout: const Timeout(Duration(seconds: 30)),
@@ -518,7 +658,7 @@ void main() {
   test('a swap starts the release a symlink points to then, and restarts '
       'of that generation stay on it when the symlink moves', () async {
     final dir = await Directory.systemTemp.createTemp('swap_symlink_');
-    addTearDown(() => dir.delete(recursive: true));
+    addTearDown(() => deleteTempDirectory(dir));
     for (final release in ['release-1', 'release-2']) {
       final file = File('${dir.path}/$release/server');
       await file.create(recursive: true);

@@ -3,6 +3,8 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// `gt`, `gte`, `lt`, `lte`, `decimal` and `multiple_of` read a numeric
 /// value without `BigInt.parse` of its digits, which was quadratic in their
 /// length (1 000 000 digits held a request for 35 to 46 s). The results are
@@ -209,18 +211,6 @@ void main() {
     }
   });
 
-  // Growth, not a wall-clock bound: the fastest of three at n, 8n and 64n
-  // digits. Linear is 8 per step; the code before took about 50.
-  Future<int> fastest(Map<String, Object?> data, String rule) async {
-    var best = 1 << 62;
-    for (var i = 0; i < 3; i++) {
-      final watch = Stopwatch()..start();
-      await Validator(data, {'f': rule}).run();
-      best = min(best, watch.elapsedMicroseconds);
-    }
-    return best;
-  }
-
   String ones(int n) => '1' * n;
   for (final (rule, make) in [
     ('gt:5', ones),
@@ -239,17 +229,12 @@ void main() {
     ('min_digits:5', ones),
     ('in:1,2,3', ones),
   ]) {
-    test('$rule grows linearly with the digits', () async {
-      const n = 8000;
-      final times = [
-        for (final size in [n, 8 * n, 64 * n])
-          await fastest({'f': make(size), 'b': ones(size ~/ 2 + 1)}, rule),
-      ];
-      expect(
-        times[2] / max(times[1], 2000),
-        lessThan(32),
-        reason: '$rule: $times µs',
-      );
-    });
+    test(
+      '$rule grows linearly with the digits',
+      () => expectLinear(2000, (n) {
+        final data = {'f': make(n), 'b': ones(n ~/ 2 + 1)};
+        return () => Validator(data, {'f': rule}).run();
+      }),
+    );
   }
 }

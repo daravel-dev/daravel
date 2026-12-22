@@ -49,6 +49,11 @@ lain. Fitur yang tidak didefinisikan dianggap tidak aktif dan tidak ada yang
 disimpan untuknya. Dalam satu request, job, atau command, setiap nilai
 dibaca sekali.
 
+Tanpa user (tamu, job, command), scope-nya kosong, dan scope itu dipakai
+bersama oleh semua tamu. Bila user tidak bisa dibaca karena store milik
+guard sedang mati, `Feature` tidak menganggapnya tamu: membaca atau
+mengubah flag melempar error dari guard, untuk JWT sebuah `503`.
+
 ## Mengubah nilai
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-change -->

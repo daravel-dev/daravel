@@ -9,7 +9,8 @@ extension S3ApplicationBuilder on ApplicationBuilder {
   /// `Storage.disk('s3')` (or every `Storage` call, with
   /// `FILESYSTEM_DISK=s3`) reads and writes the bucket.
   ApplicationBuilder withS3({String disk = 's3'}) {
-    final opened = <S3Disk>[];
+    // By application: one builder can create several.
+    final opened = Expando<List<S3Disk>>();
     return withConfig<S3Config>(S3Config.fromEnv)
         .withConfigCheck(S3Config.check)
         .withBindings(
@@ -20,17 +21,17 @@ extension S3ApplicationBuilder on ApplicationBuilder {
                   disk,
                   c.make<ConfigRepository>().section<S3Config>(),
                 );
-                opened.add(s3);
+                (opened[container] ??= []).add(s3);
                 return s3;
               }),
           ),
         )
-        .withShutdown((_) async {
-          for (final s3 in opened) {
+        .withShutdown((container) async {
+          for (final s3 in opened[container] ?? const <S3Disk>[]) {
             s3.client.close();
           }
-          opened.clear();
-        });
+          opened[container] = null;
+        }, phase: ShutdownPhase.close);
   }
 }
 

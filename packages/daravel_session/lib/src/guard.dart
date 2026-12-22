@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 
+import 'idempotent_route.dart';
 import 'session.dart';
 
 /// Laravel's `SessionGuard`: the user id lives in the session under the same
@@ -29,7 +30,14 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   final String? hashKey;
 
   /// Laravel's `getName()`.
-  String get sessionKey => 'login_${name}_$_classHash';
+  String get sessionKey => sessionKeyOf(name);
+
+  /// The [sessionKey] of the guard called [name].
+  static String sessionKeyOf(String name) => 'login_${name}_$_classHash';
+
+  /// Whether a session holds a user of some session guard under [key].
+  static bool isSessionKey(String key) =>
+      key.startsWith('login_') && key.endsWith('_$_classHash');
 
   /// Laravel's `getRecallerName()`.
   String get recallerName => 'remember_${name}_$_classHash';
@@ -182,8 +190,10 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     return token;
   }
 
-  /// Forgets the user. Like Laravel's guard this keeps the session itself:
-  /// call `session.invalidate()` too on a logout route.
+  /// Forgets the user and gives the session a new id, so that a request that
+  /// is still running with the old one cannot save the user back. The rest of
+  /// the session stays, as with Laravel's guard: call `session.invalidate()`
+  /// too on a logout route.
   ///
   /// On a read-only session (`session.read`) it is a write like any other:
   /// refused in debug mode, otherwise logged, and the user is forgotten
@@ -194,6 +204,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     final session = _session;
     final current = await user();
     session.forget(sessionKey);
+    warnOfIdempotentRoute();
     AuthScope.request()?.attributes[_loggedOutAttribute] = true;
     if (session.isReadOnly) {
       forgetUser();
@@ -206,6 +217,9 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     if (current != null && token != null && token.isNotEmpty) {
       await _cycleRememberToken(current);
     }
+    // After the remember token: a request that finds the session gone would
+    // log in again with the old one.
+    await session.migrate(destroy: true);
     forgetUser();
   }
 

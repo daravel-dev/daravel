@@ -119,7 +119,8 @@ outside a request.
 
 Unknown routes answer `404 {"message": "The route api/x could not be
 found."}`. A known path with the wrong verb answers `405` with an `Allow`
-header and Laravel's message.
+header and Laravel's message. With `APP_DEBUG=true` both also name
+[the routes you may have meant](responses.md#the-debug-error-page).
 
 ## Declared validation and responses
 
@@ -161,7 +162,17 @@ browser needs internet access; the JSON does not.
 
 `rulesToJsonSchema(rules)` is the conversion used for the request schema:
 dotted keys nest, `*` becomes array items, `nullable` adds `null`, and
-`min`/`max`/`between`/`size` map to the bound that fits the type.
+`min`/`max`/`between`/`size` map to the bound that fits the type. When
+`address.city` is required, `address` is too: without it, the server answers
+422. Below `*` only the elements that were sent are checked, so
+`items.*.id` does not make `items` required. `required|nullable` does not
+allow null, because the server refuses it.
+
+A field that only some requests need is optional in the schema, and its
+`description` names the condition: `required_if:kind,company` gives
+"Required when `kind` is `company`.", and
+`exclude_unless:kind,company|required` gives "Ignored unless `kind` is
+`company`. Required otherwise."
 
 ## Reading input
 
@@ -351,20 +362,22 @@ whole limit as a burst after a quiet period). Both need
 `CACHE_LIMITER=redis` with [daravel_redis](redis.md#rate-limit-algorithms);
 other stores count them as a fixed window.
 
-When the coordinator cannot answer in time (an overloaded process, say),
-rate limiting fails open: the request goes through uncounted and a warning
-is logged (at most once a second, counting the ones it skipped), so a
-slow coordinator never takes the site down. The same holds when the cache
-store behind `CACHE_LIMITER=database` or `redis` fails: the request goes
-through instead of failing with a `500`. A limit that
-guards credentials (login, OTP, password reset) should fail closed, so that
-flooding the server does not lift it: such a request gets the `429` with
-`Retry-After: 1` instead.
+When the store of the limits cannot count, the server counts by itself: a
+login limit of 5 per minute is then 5 per minute on each server, so an outage
+neither lifts it nor locks everybody out. With `CACHE_LIMITER=database` or
+`redis` that is the coordinator, for all isolates together; while the
+coordinator does not answer in time (an overloaded process, say), it is each
+isolate. A warning is logged, at most once a second, with the number of those
+it skipped. The shared counts go on where they were once the store is back.
+
+A limit that must hold over all servers whatever happens can fail closed:
+while its store cannot count, every request gets the `429` with
+`Retry-After: 1`, those of your users too.
 
 ```dart
 limiter.define(
-  'login',
-  (request) => Limit.perMinute(5).by(request.ip).failsClosed(),
+  'sms',
+  (request) => Limit.perHour(3).by(request.ip).failsClosed(),
 );
 ```
 
@@ -383,6 +396,195 @@ the `Limit.by` value) reads and clears the same counter:
 `limiter.attempts(...)`. Since 1.28.0 counters are stored under the hash:
 those counted before the upgrade are not read again, and every limit starts
 over once.
+
+## Safe retries
+
+A phone sends `POST /orders`, the server writes the order, and the answer is
+lost on the way back. The app cannot know which of the two failed, and
+sending again could make a second order. `.idempotent()` makes sending
+again safe:
+
+```dart
+router
+    .post('/orders', orders.store)
+    .middleware([Mw.auth(['token'])])
+    .rules({'product_id': 'required|integer'})
+    .idempotent();
+```
+
+The client sends a key of its own choice in the `Idempotency-Key` header, a
+new one for each order and the same one each time it sends that order again.
+The first request runs; a repeat gets its status, headers and body with
+`Idempotency-Replayed: true`, and the handler does not run. The
+[Flutter client](flutter-client.md#safe-retries) does this by itself.
+Laravel has no such option in its core. The header follows the IETF draft
+`draft-ietf-httpapi-idempotency-key-header`.
+
+| Request | Answer |
+| :-- | :-- |
+| no key | runs as without the option; `400` with `.idempotent(required: true)` |
+| a malformed key: not 1 to 255 visible ASCII characters, or with a comma, a backslash or a quote inside (the draft's quotes around it are optional); or the header sent twice | `400` |
+| the same key while the first request still runs | `409` with `Retry-After` |
+| the same key with another path, query or body | `422` |
+| the same key after an answer below 400 | that answer |
+| the same key after the handler answered a 4xx or 5xx | runs again |
+| the same key after the handler answered below 400 and something after it failed (a middleware, the save of the session, the timeout of the route) | the answer of the handler |
+| the cache store cannot be reached, or was too slow to keep the key locked | `503` with `Retry-After`; the handler does not run |
+
+**Who asks.** An answer belongs to one route, method, host and user, so a key
+another user happens to send, or guesses, never shows it. The user is the
+one of the guard that `auth` let in (without `auth`, of the default guard),
+and user 7 of two guards is two users: a repeat that signs in through another
+guard runs again. A handler that asks a guard itself
+(`request.user(guard: 'admins')`) must put `auth:admins` on the route, or the
+answer belongs to the user of the default guard, or to a guest. A guest is told
+apart by the client address, as `throttle` does; behind a proxy that is not
+in `TRUSTED_PROXIES` all guests have one address. A phone that moves from
+Wi-Fi to the mobile network has another address, and its repeat runs again:
+put a route whose repeats matter behind `auth`.
+
+**Tenants.** User 7 of one tenant and user 7 of another are the same user to
+the framework. Tenants told apart by the host are safe as they are. An
+application that finds its tenant in another way, such as a header, must put
+it into the scope, or one tenant can be shown the answer of another:
+
+```dart
+router
+    .post('/orders', orders.store)
+    .idempotent(scope: (request) => request.header('X-Tenant'));
+```
+
+The middleware that finds the tenant can say it once for all routes instead:
+
+```dart
+IdempotentMiddleware.tellApart(request, 'tenant', tenant.id);
+```
+
+The current team of [permissions](permissions.md#teams) is told apart
+without either, when a middleware sets it: the form request and the handler
+are too late.
+
+**Where it runs.** After every other middleware of the route, wherever you
+write `.idempotent()`: a user who may no longer do this gets the `401` or
+`403`, not the stored answer. It runs before the declared validation, because
+the first request may be what makes the repeat invalid (a `unique` rule on
+the order number). Of the form request declared with `.validates()` only
+`authorize()` is asked again before a repeat gets the stored answer, and a
+"no" is its `403`: let it answer who may do this, not whether it was done
+already. A check inside the handler (`Gate.authorize`, a form request
+you run yourself) is not asked, since the handler does not run: put a right
+that can be taken away in a middleware such as `can:`, or in `authorize()`.
+[Model binding](#route-model-binding) comes earlier: when
+the handler deletes the model that the route binds, as in
+`DELETE /orders/{order}`, a repeat gets the `404` of the binding, not the
+stored answer. The handler does not run twice, so a client can take that
+`404` as done. To answer the repeat as the first request, look the model up in
+the handler instead of binding it.
+
+**Not for a login.** A stored answer cannot hold a session: a repeat of
+`POST /login` would say "logged in" without the cookie that makes it true,
+and for 24 hours that key could not log in. Leave `.idempotent()` off a
+route whose result is the session: login, logout, a two-factor step.
+Repeating those is safe without it. The session package logs a warning the
+first time the handler of such a route logs in or out, or gives the session
+a new id, under a key; it still keeps the answer, because a checkout that
+also logs in must not run twice. Other values that a handler put into the
+session or flashed are not put there again by a repeat either.
+
+**What is not kept.** A 4xx or 5xx is not kept, so that a corrected or later
+request can succeed. Whatever the handler wrote before such an answer is
+written again by the next one: write in a transaction. `Set-Cookie`, headers
+of the connection, a stream and a body above 256 KiB are not kept
+either. A repeat of a request whose answer was a stream or too large gets a
+`409` without `Retry-After` and does not run. A repeat has the cookies that
+the session middleware sets for the one who sends it, but a page in a stored
+answer still holds the CSRF token of the first.
+
+**The store.** Answers are kept for 24 hours (`ttl:`) in `CACHE_STORE`, or
+in the store you name with `store:`. They hold what the handler answered, so
+the store must be as private as your database. Every process that serves the
+route must share the store: `database` or `redis`.
+
+Not every store keeps an answer that long, and a repeat whose answer is gone
+runs again:
+
+- `database` keeps it for the whole `ttl:`.
+- `redis` does too, unless Redis evicts keys when its memory is full
+  (`maxmemory-policy` other than `noeviction`) or restarts without
+  persistence.
+- `process`, the default, does not promise it. It is shared by the isolates
+  of one process, forgets everything at a restart, so at every deployment,
+  and when it holds `CACHE_PROCESS_MAX_ENTRIES` (10 000) entries of any kind
+  it drops the least recently used. The server logs a warning the first time
+  that is a stored answer.
+- `memory` is the same for each isolate alone, without that warning.
+
+In production use one of the first two, for the application or with `store:`
+for the route; `dartisan doctor` warns there about the other two. The server
+warns about a store its isolates do not share, and refuses to start with one
+its processes do not share under `APP_PROCESSES` above 1 or `APP_CLUSTERED`.
+`cache:clear` forgets the answers too.
+
+**Keys cost storage.** The client makes up the keys, and each new one keeps
+an answer of up to 256 KiB (about 350 KiB as stored) for the whole `ttl:`.
+The framework sets no limit of its own, not for guests either: 1,000 such
+answers took some 370 MiB of the `process` store, and a client that fills it
+pushes out the answers of others. Put `throttle` on a route that guests may
+call; it runs first, so what it refuses keeps nothing. `dartisan doctor`
+names the routes in production that have neither `throttle` nor `auth`.
+
+**When the store fails.** A record that cannot be read is a `503`, never a
+second run, also when only the values of Redis are gone and its locks still
+work. The stores of the framework report such an error. A store of your own
+whose `get` takes an error for a missing key must implement
+`StrictReadCacheStore`: without it the middleware cannot see the failure, and
+a repeat runs the handler again.
+
+A store that hangs without an error delays the request by the store's own
+timeouts. With Redis a command waits up to `REDIS_COMMAND_TIMEOUT` (1
+second), after up to `REDIS_CONNECT_TIMEOUT` (2 seconds) when it needs a new
+connection. With `database` those are `DB_QUERY_TIMEOUT` (30 seconds) and
+`DB_CONNECT_TIMEOUT` (10 seconds). The first failure ends the request, so
+before the handler that is one such wait, or two when the store begins to
+hang just after it gave the lock. After the handler the answer is written up
+to three times, with 1.2 seconds of pauses: a store that began to hang
+meanwhile delays a finished answer by about 4 seconds on an open Redis.
+
+**It is not exactly-once.** This protects against a request that is repeated.
+The answer is stored after the handler, not in the transaction of its
+database writes. If the process dies between the two, the key stays locked for
+`lockFor:` (30 seconds by default, at least 2) and then a repeat runs the
+handler again.
+Where that must never happen, keep the key in a column with a unique index as
+well. A slow handler extends its lock while it runs, for 30 times `lockFor:`
+(15 minutes by default) or for the timeout of the request, whichever is
+longer. One that still runs then, because what it waits for never answers,
+loses its key, the log says so, and a repeat runs beside it: raise `lockFor:`
+for a handler that needs longer. Open
+the transaction in the handler, not in a middleware around it: with the
+`database` store the lock would be part of that transaction, unseen by
+others until the commit.
+
+**What makes it another request.** The path, the query, the media type and
+the body (of a form with files: its fields and the name, type and content of
+each file). A [signed URL](#signed-urls) made anew has another signature and
+is a `422`; send the first URL again, and once that has expired the repeat
+gets the `403` of `signed`. Other headers are not compared: a repeat with
+another `Accept` or `If-Match` gets the stored answer. `GET`, `HEAD` and
+`OPTIONS` of the same route ignore the key.
+
+**The body.** A request with a key is compared with the first one, so its
+body is read before the handler runs. Any body but a multipart form is held
+in memory whole, up to the body limit of the route: do not raise that limit
+far on such a route, also when its handler reads `request.bodyStream()`. The
+files of a multipart form are read as for `request.file(...)`; use that,
+since `request.bodyStream()` is empty after it.
+
+For a browser app
+on another origin, expose `Retry-After` in your CORS settings
+(`exposedHeaders`), or the client cannot see it and takes the `409` of a
+running request as final; when you list `allowedHeaders`, add
+`Idempotency-Key`.
 
 ## Subdomains
 
@@ -521,7 +723,9 @@ lists routes of the same path shape and explains which method, constraint
 or domain ruled each out. It also reports automatic `OPTIONS` responses,
 the fallback route (`GET` and `HEAD` only) and forwarding by `withUpstream`.
 The exit code is 0 for a route match, even if binding would fail. All other
-outcomes, including fallback, exit with 1.
+outcomes, including fallback, exit with 1. When the application does not
+boot, or fails while it explains, the exit code is 2 and no report is
+written: a file that an earlier run wrote with `--output` stays as it was.
 
 `--host` overrides the host of an absolute URL, which takes precedence
 over `APP_URL`. A path beginning with `//` keeps both slashes. Query strings

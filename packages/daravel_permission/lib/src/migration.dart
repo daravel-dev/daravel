@@ -850,7 +850,9 @@ final class AddPermissionTeamFields extends Migration {
       });
     } finally {
       if (foreignKeys) {
-        await db.execute('PRAGMA foreign_keys = ON');
+        await CancellationToken.uncancellable(
+          () => db.execute('PRAGMA foreign_keys = ON'),
+        );
       }
     }
   }

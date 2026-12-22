@@ -7,6 +7,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 const _pubspec = '''
 name: shop
 environment:
@@ -438,7 +440,7 @@ packages:
           .writeAsStringSync('// app');
     });
 
-    tearDown(() => project.deleteSync(recursive: true));
+    tearDown(() => deleteTempDirectory(project));
 
     test('--check changes nothing', () async {
       expect(await run(['upgrade', '--check']), 0);
@@ -775,6 +777,87 @@ packages:
       expect(notes[0], startsWith('.env.example: HTTP_MAX_QUEUE_DELAY=200ms'));
       expect(notes[1], startsWith('.env.staging: HTTP_MAX_QUEUE_DELAY=300ms'));
       expect(upgradeNotes(project.path, from: '1.27.0', to: '1.28.1'), isEmpty);
+    });
+
+    test('a Dart file that names what 1.31 removed, from 1.31 on', () {
+      write('bootstrap/auth.dart', '''
+final auth = AuthManager(
+  config,
+  onWarning: print,
+);
+''');
+      write('app/guard.dart', 'AuthScope.state().token = key;\n');
+      write('app/rules.dart', 'final d = DistinctRule.distinctKeyDepth;\n');
+      write(
+        'bin/mcp.dart',
+        'final a = [...mcpRefusedCommands, ...mcpProductionRefused];\n',
+      );
+      write('tool/export.dart', "run('dart', ['daragic:export']);\n");
+      write('client/lib/src/runtime.dart', 'typedef Page<T> = ApiPage<T>;\n');
+      // Names of the application's own, and files that are not its source.
+      write('app/own.dart', '''
+session.token = AuthManager(config).guard().name;
+PostgresDriver.fromConfig(name, config, onWarning: print);
+AuthScope.state().tokenOf('api');
+class Page<T> {}
+''');
+      write('.dart_tool/x.dart', 'mcpRefusedCommands');
+      write('build/x.dart', 'mcpRefusedCommands');
+      write(
+        'pub-cache/hosted/pub.dev/dartisan_cli-1.30.0/lib/x.dart',
+        'mcpRefusedCommands',
+      );
+      write(
+        'app/locks.dart',
+        "QueueLockKeys.legacyUnique('job', '1');\n"
+            "QueueLockKeys.unique('Job', '1');\n",
+      );
+      write('app/locks_in_use.dart', "QueueLockKeys.unique('Job', '1');\n");
+      final expected = [
+        allOf(
+          startsWith('${p.join('app', 'guard.dart')}: '),
+          contains('tokenOf'),
+        ),
+        startsWith('${p.join('app', 'locks.dart')}: the lock names of 1.27 '),
+        startsWith('${p.join('app', 'rules.dart')}: DistinctRule.'),
+        allOf(
+          startsWith('${p.join('bin', 'mcp.dart')}: mcpRefusedCommands '),
+          contains('mcpNeverOffered'),
+        ),
+        allOf(
+          startsWith('${p.join('bin', 'mcp.dart')}: mcpProductionRefused '),
+          contains('mcpProductionOnlyInTerminal'),
+        ),
+        allOf(
+          startsWith('${p.join('bootstrap', 'auth.dart')}: may pass '),
+          contains('dart fix'),
+        ),
+        allOf(
+          startsWith(p.join('client', 'lib', 'src', 'runtime.dart')),
+          contains('ApiPage'),
+        ),
+        startsWith('${p.join('tool', 'export.dart')}: `dartisan daragic:'),
+      ];
+      for (final to in ['1.31.0', '1.31.0-rc.1', '1.32.4']) {
+        expect(
+          upgradeNotes(project.path, from: '1.30.0', to: to),
+          expected,
+          reason: to,
+        );
+      }
+      expect(upgradeNotes(project.path, to: '1.31.0'), expected);
+      // Only the move that crosses 1.31 reads the project.
+      for (final (from, to) in [
+        ('1.29.0', '1.30.0'),
+        ('1.31.0-rc.1', '1.31.0'),
+        ('1.31.0', '1.32.0'),
+      ]) {
+        expect(
+          upgradeNotes(project.path, from: from, to: to),
+          isEmpty,
+          reason: '$from to $to',
+        );
+      }
     });
 
     test('a version too large for an int still gets the notes', () {

@@ -7,6 +7,8 @@ import 'package:daravel/src/foundation/glob.dart';
 import 'package:daravel/src/http/multipart.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// A backslash, built in code (escapes in a test's source are easy to get
 /// wrong, and these patterns are made of them).
 final String b = String.fromCharCode(92);
@@ -62,14 +64,13 @@ void main() {
       expect(globMatches('ab*ba', 'aba'), isFalse);
     });
 
-    test('a host of 64 000 characters against *.*.*.example.com: linear '
-        '(the regular expression took over 100 s at 8 000)', () {
-      final host = '${'a.' * 32000}x';
-      final watch = Stopwatch()..start();
-      expect(globMatches('*.*.*.example.com', host), isFalse);
-      // Linear: a few ms (cold); the regular expression took 79 to over
-      // 100 s. 1 s leaves room for a slow CI runner.
-      expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+    // It took over 100 s on 8 000 characters.
+    test('a long host against *.*.*.example.com: linear', () async {
+      await expectLinear(100, (n) {
+        final host = '${'a.' * (n ~/ 2)}x';
+        expect(globMatches('*.*.*.example.com', host), isFalse);
+        return () => globMatches('*.*.*.example.com', host);
+      });
     });
   });
 
@@ -106,14 +107,13 @@ void main() {
       ));
     });
 
-    test('64 000 letters without "=": linear (the regular expression took '
-        '79 s)', () {
-      final header = 'a' * 64000;
-      final watch = Stopwatch()..start();
-      expect(dispositionParameters(header), isEmpty);
-      // Linear: a few ms (cold); the regular expression took 79 to over
-      // 100 s. 1 s leaves room for a slow CI runner.
-      expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+    // It took 79 s on 64 000 letters.
+    test('letters without "=": linear', () async {
+      await expectLinear(250, (n) {
+        final header = 'a' * n;
+        expect(dispositionParameters(header), isEmpty);
+        return () => dispositionParameters(header).length;
+      });
     });
   });
 }

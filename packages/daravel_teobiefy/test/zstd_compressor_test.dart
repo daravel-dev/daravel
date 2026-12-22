@@ -7,6 +7,8 @@ import 'package:daravel_teobiefy/src/zstd_decoder.dart';
 import 'package:daravel_teobiefy/src/zstd_compressor.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// The `zstd` command line, when the machine has one: the reference
 /// decoder reads every frame the encoder writes.
 final String? _zstd = [
@@ -424,7 +426,7 @@ void main() {
   group('the zstd command line', () {
     late Directory directory;
     setUp(() => directory = Directory.systemTemp.createTempSync('zstd776'));
-    tearDown(() => directory.deleteSync(recursive: true));
+    tearDown(() => deleteTempDirectory(directory));
 
     test('tests and decodes every frame, within a 1 MiB window', () {
       final random = Random(4);

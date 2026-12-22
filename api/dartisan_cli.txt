@@ -5,6 +5,8 @@ ctor AccessorPlan.new(0) required List<String>
 ctor AccessorPlan.new(1) required List<String>
 ctor AdoptCommand.new generative
 ctor AdoptCommand.new(root:) optional String?
+ctor ApiBreakingCommand.new generative
+ctor ApiBreakingCommand.new(0) required Application Function()
 ctor AuditCheck.new const generative
 ctor AuditCheck.new(0) required String
 ctor AuditCheck.new(1) required String
@@ -25,6 +27,9 @@ ctor CacheClearCommand.new generative
 ctor CacheClearCommand.new(0) required Application Function()
 ctor CachePruneExpiredCommand.new generative
 ctor CachePruneExpiredCommand.new(0) required Application Function()
+ctor CheckCommand.new generative
+ctor CheckCommand.new(createApp:) optional Application Function()?
+ctor CheckCommand.new(dart:) optional Future<ProcessResult> Function(List<String>, String)?
 ctor ClientFlutterCommand.new generative
 ctor ClientFlutterCommand.new(0) required Application Function()
 ctor ClientWatcher.new generative
@@ -56,8 +61,6 @@ ctor CoordinatorReport.parse factory
 ctor CoordinatorReport.parse(0) required String
 ctor CoordinatorStatsCommand.new generative
 ctor CoordinatorStatsCommand.new(0) required Application Function()
-ctor DaragicExportCommand.new generative
-ctor DaragicExportCommand.new(0) required Application Function()
 ctor DaravelCommand.new generative
 ctor DaravelCommand.new(0) required Application Function()
 ctor DartisanRunner.new generative
@@ -210,6 +213,7 @@ ctor ModelSource.new(guarded:) optional List<String> = const <String>['*']
 ctor ModelSource.new(primaryKey:) required String
 ctor ModelSource.new(relations:) optional List<({String kind, String name, String? related})> = const <ModelRelation>[]
 ctor ModelSource.new(table:) required String
+ctor ModelSource.new(timestampColumns:) optional Set<String> = const <String>{}
 ctor ModelSyncCommand.new generative
 ctor ModelSyncCommand.new(0) required Application Function()
 ctor ModelsBarrel.new generative
@@ -396,6 +400,7 @@ lib dartisan_cli.dart AboutCommand
 lib dartisan_cli.dart AccessorPlan
 lib dartisan_cli.dart AdoptCommand
 lib dartisan_cli.dart Ansi
+lib dartisan_cli.dart ApiBreakingCommand
 lib dartisan_cli.dart AppFactory
 lib dartisan_cli.dart ApplicationShutdownScope
 lib dartisan_cli.dart AuditCheck
@@ -405,6 +410,7 @@ lib dartisan_cli.dart AuditSeverity
 lib dartisan_cli.dart BuildCommand
 lib dartisan_cli.dart CacheClearCommand
 lib dartisan_cli.dart CachePruneExpiredCommand
+lib dartisan_cli.dart CheckCommand
 lib dartisan_cli.dart CheckStatus
 lib dartisan_cli.dart ClientFlutterCommand
 lib dartisan_cli.dart ClientWatcher
@@ -415,7 +421,6 @@ lib dartisan_cli.dart ConsolePrompts
 lib dartisan_cli.dart ConstraintRewrite
 lib dartisan_cli.dart CoordinatorReport
 lib dartisan_cli.dart CoordinatorStatsCommand
-lib dartisan_cli.dart DaragicExportCommand
 lib dartisan_cli.dart DaravelCommand
 lib dartisan_cli.dart DartRunner
 lib dartisan_cli.dart DartisanConsole
@@ -581,7 +586,6 @@ lib dartisan_cli.dart bodyLimitsCheck
 lib dartisan_cli.dart bootFailureHints
 lib dartisan_cli.dart buildBundleRoot
 lib dartisan_cli.dart buildCliArguments
-lib dartisan_cli.dart buildDam
 lib dartisan_cli.dart buildOpenApi (from daravel)
 lib dartisan_cli.dart buildTargetArchitectures
 lib dartisan_cli.dart buildTargetOses
@@ -597,10 +601,6 @@ lib dartisan_cli.dart columnType
 lib dartisan_cli.dart composeFiles
 lib dartisan_cli.dart connectionFromSpec
 lib dartisan_cli.dart countAnalyzeErrors
-lib dartisan_cli.dart damLock
-lib dartisan_cli.dart damSections
-lib dartisan_cli.dart damUnsupported
-lib dartisan_cli.dart damVersion
 lib dartisan_cli.dart daravelCheckoutOf
 lib dartisan_cli.dart daravelConventions
 lib dartisan_cli.dart daravelPackages
@@ -660,10 +660,8 @@ lib dartisan_cli.dart mcpOfferedOutsideProduction
 lib dartisan_cli.dart mcpPositional
 lib dartisan_cli.dart mcpProductionOnlyInTerminal
 lib dartisan_cli.dart mcpProductionRefusal
-lib dartisan_cli.dart mcpProductionRefused
 lib dartisan_cli.dart mcpProjectPath
 lib dartisan_cli.dart mcpProtocolVersions
-lib dartisan_cli.dart mcpRefusedCommands
 lib dartisan_cli.dart mcpRunCommandVariable
 lib dartisan_cli.dart mcpServerEntry
 lib dartisan_cli.dart mcpServerEntryFor
@@ -766,6 +764,9 @@ member Ansi.gray value
 member Ansi.green value
 member Ansi.red value
 member Ansi.yellow value
+member ApiBreakingCommand.description getter -> String
+member ApiBreakingCommand.name getter -> String
+member ApiBreakingCommand.run method -> Future<int>
 member ApplicationShutdownScope.shutdownScope getter -> ShutdownScope
 member AuditCheck.id field final String
 member AuditCheck.name field final String
@@ -796,6 +797,11 @@ member CacheClearCommand.run method -> Future<int>
 member CachePruneExpiredCommand.description getter -> String
 member CachePruneExpiredCommand.name getter -> String
 member CachePruneExpiredCommand.run method -> Future<int>
+member CheckCommand.createApp field final Application Function()?
+member CheckCommand.dart field final Future<ProcessResult> Function(List<String>, String)?
+member CheckCommand.description getter -> String
+member CheckCommand.name getter -> String
+member CheckCommand.run method -> Future<int>
 member CheckStatus.error value
 member CheckStatus.notice value
 member CheckStatus.ok value
@@ -875,10 +881,6 @@ member CoordinatorReport.slowQueueLag field static const Duration
 member CoordinatorStatsCommand.description getter -> String
 member CoordinatorStatsCommand.name getter -> String
 member CoordinatorStatsCommand.run method -> Future<int>
-member DaragicExportCommand.description getter -> String
-member DaragicExportCommand.hidden getter -> bool
-member DaragicExportCommand.name getter -> String
-member DaragicExportCommand.run method -> Future<int>
 member DaravelCommand.createApp field final Application Function()
 member DaravelCommand.withApp method -> Future<int>
 member DaravelCommand.withApp(0) required FutureOr<int> Function(Application)
@@ -1214,6 +1216,7 @@ member ModelSource.parse(0) required String
 member ModelSource.primaryKey field final String
 member ModelSource.relations field final List<({String kind, String name, String? related})>
 member ModelSource.table field final String
+member ModelSource.timestampColumns field final Set<String>
 member ModelSyncCommand.description getter -> String
 member ModelSyncCommand.inEntryFlag field static const String
 member ModelSyncCommand.name getter -> String
@@ -1705,7 +1708,7 @@ top addRedisService(0) required String
 top addRedisService(server:) optional String = 'valkey'
 top adoptedEnvKeys const List<String>
 top agentGuidelines function -> String
-top agentGuidelines(server:) optional String = 'dart $mcpLauncherPath'
+top agentGuidelines(server:) optional String? = 'dart $mcpLauncherPath'
 top analyzeErrors function -> Future<Map<String, int>?>
 top analyzeErrors(0) required String
 top analyzeErrors(1) required List<String>
@@ -1731,17 +1734,13 @@ top buildCliArguments(output:) required String
 top buildCliArguments(target:) required String
 top buildCliArguments(targetArch:) optional String?
 top buildCliArguments(targetOs:) optional String?
-top buildDam function -> Future<Map<String, Object?>> [deprecated]
-top buildDam(0) required Application
-top buildDam(only:) optional Set<String>?
-top buildDam(projectRoot:) optional String?
 top buildTargetArchitectures const List<String>
 top buildTargetOses const List<String>
 top builtInStubs const Map<String, String>
 top bundleExecutableName function -> String
 top bundleExecutableName(0) required String
 top bundleExecutableName(1) required String?
-top canonical function -> Object?
+top canonical function -> Object? [deprecated]
 top canonical(0) required Object?
 top ciVariables const List<String>
 top cleanImportPaths function -> String
@@ -1771,11 +1770,6 @@ top countAnalyzeErrors(0) required String
 top countAnalyzeErrors(1) required String
 top countAnalyzeErrors(2) required List<String>
 top countAnalyzeErrors(exitCode:) optional int = 0
-top damLock function -> Map<String, Object?> [deprecated]
-top damLock(0) required Map<String, Object?>
-top damSections const List<String> [deprecated]
-top damUnsupported const List<String> [deprecated]
-top damVersion const String [deprecated]
 top daravelCheckoutOf function -> String?
 top daravelCheckoutOf(executable:) optional String?
 top daravelCheckoutOf(packageRoot:) optional String?
@@ -1914,14 +1908,12 @@ top mcpProductionOnlyInTerminal const Set<String>
 top mcpProductionRefusal function -> String?
 top mcpProductionRefusal(0) required String
 top mcpProductionRefusal(1) required ArgResults
-top mcpProductionRefused const Set<String> [deprecated]
 top mcpProjectPath function -> String
 top mcpProjectPath(0) required String
 top mcpProjectPath(1) required String
 top mcpProjectPath(write:) required bool
 top mcpProjectPath(writeDefault:) optional String?
 top mcpProtocolVersions const List<String>
-top mcpRefusedCommands const Set<String> [deprecated]
 top mcpRunCommandVariable const String
 top mcpServerEntry const Map<String, Object?>
 top mcpServerEntryFor function -> Map<String, Object?>
@@ -2171,6 +2163,7 @@ type AboutCommand final class extends DaravelCommand
 type AccessorPlan final class
 type AdoptCommand final class extends Command<int>
 type Ansi enum
+type ApiBreakingCommand final class extends DaravelCommand
 type AppFactory typedef Application Function()
 type ApplicationShutdownScope extension on Application
 type AuditCheck final class
@@ -2180,6 +2173,7 @@ type AuditSeverity enum
 type BuildCommand final class extends Command<int>
 type CacheClearCommand final class extends DaravelCommand
 type CachePruneExpiredCommand final class extends DaravelCommand
+type CheckCommand final class extends Command<int>
 type CheckStatus enum
 type ClientFlutterCommand final class extends DaravelCommand
 type ClientWatcher final class
@@ -2190,7 +2184,6 @@ type ConsolePrompts mixin
 type ConstraintRewrite typedef ({List<String> local, String pubspec, List<String> updated})
 type CoordinatorReport final class
 type CoordinatorStatsCommand final class extends DaravelCommand
-type DaragicExportCommand final class extends DaravelCommand [deprecated]
 type DaravelCommand abstract class extends Command<int> with ConsolePrompts
 type DartRunner typedef Future<int> Function(List<String>, {String? workingDirectory})
 type DartisanConsole mixin on CommandRunner<int>

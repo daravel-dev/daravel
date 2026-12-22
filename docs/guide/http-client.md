@@ -29,7 +29,15 @@ Future<Object?> createCharge(String apiKey) async {
   connection is closed), `maxResponseSize(bytes)` (32 MiB by default,
   `HttpClientFactory.maxResponseBytes`; a larger body throws
   `ResponseTooLargeException` and closes the connection, `null` for no
-  limit).
+  limit), `withoutRedirecting()` (a redirect is returned as the response;
+  by default up to five are followed, to any host: those of `get` and
+  `head`, and the `303` of a `post`, with a `GET`).
+- A request belongs to the work that sends it: when a job passes its
+  `timeout`, or an HTTP request its own with `HTTP_CANCEL_ON_TIMEOUT=enforce`
+  ([operations](operations.md)), the connection is closed and the call throws
+  `OperationCancelledException`, which `retry` does not try again. The other
+  side may have received it: send an idempotency key with a payment, and run
+  a call that must not be cut off in `CancellationToken.uncancellable`.
 - `retry(times, delay:, when:)` tries up to `times` times when the connection
   fails or the response is 4xx/5xx, or when `when(response, error)` says so,
   and returns the last response. Laravel's `retry` throws a
@@ -39,8 +47,14 @@ Future<Object?> createCharge(String apiKey) async {
   TLS failures included; its message shows the URL with the password and
   the values of sensitive query and fragment parameters (`token`,
   `api_key`, `signature`, `key[]`, `#access_token=`, ...) masked, each
-  value up to the next `&` or `#`, and the request keeps the URL for
-  code.
+  value up to the next `&` or `#`. A percent-encoded URL in a value or in
+  the path that holds such a secret is shown as `***` whole
+  (`?next=***`), and so is the secret part of a Slack or Discord webhook
+  or a Telegram bot URL (`https://hooks.slack.com/***`). The request keeps
+  the URL for code. For your own messages, `redactUrl(url)` and
+  `redactUrlInText(text)` do the same;
+  `secretPaths: [...secretUrlPaths, 'chat.example.com/hooks/']`
+  adds an address whose path is a secret to that call.
   As in Laravel, every failed response is retried by default.
   `backoff:` replaces the fixed delay (`Http.exponentialBackoff()`, or
   `Http.backoffSequence([...])` for Laravel's `retry(3, [100, 200])`),
@@ -69,6 +83,102 @@ Future<Object?> createCharge(String apiKey) async {
   `serverError`, `failed`, `bodyBytes` (the body as received, for binary
   responses), and `throwIfFailed` / `throwIfClientError` /
   `throwIfServerError`.
+
+## When a service is down
+
+When an external API hangs, every request of yours that calls it waits for
+the whole timeout. `breaker()` stops calling a service that keeps failing,
+and tries it again later. It is off unless you ask for it, and is
+Daravel-only: Laravel has no equivalent in its HTTP client.
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#http-client-breaker -->
+```dart
+/// Every call to the gateway starts here, so that all share the settings.
+PendingRequest gateway() => Http.baseUrl('https://api.example.com')
+    .timeout(5.seconds)
+    .breaker(
+      service: 'payments',
+      failures: 5,
+      within: 1.minutes,
+      coolDown: 30.seconds,
+      maxConcurrent: 20,
+    );
+
+Future<Object?> chargeStatus(String id) async {
+  try {
+    final response = await gateway().get('/v1/charges/$id');
+    return response.throwIfFailed().json('status');
+  } on HttpBreakerException catch (error) {
+    // Nothing was sent. Without this catch the client gets a 503.
+    return {'status': 'unknown', 'retry_after': error.retryAfter.inSeconds};
+  }
+}
+```
+<!-- /include -->
+
+- **Opens** when at least `failures` calls (5) failed within `within`
+  (1 minute, counted in tenths, so up to 6 s more) and they are at least `share` (0.5, half) of the calls that
+  finished. A failure is a connection error, a timeout or a 5xx answer. A
+  4xx is an answer, and an error of your own code, a disk or an attachment
+  is not the service's; a timeout counts even when a slow disk or
+  attachment caused it. A busy service with a few errors stays in use;
+  `share: 0` opens on the number alone.
+- **A service that dies** after a busy minute is not kept in use by its
+  old successes: `share` is also met when it is met over the latest part of
+  the window. When every call fails, the breaker opens once a fifth of
+  `within` (12 s) has passed since the first failure and `failures` calls
+  have failed within the window, or sooner. One caller that
+  waits 30 s for each call never gets to five in a minute: shorten its
+  `timeout`, or raise `within`. With a service that hangs the first failures come only when the
+  first calls time out, so keep `timeout` short for busy callers too.
+- **While open**, calls throw `HttpBreakerException` at once and nothing is
+  sent. `service` names the service and `retryAfter` says how long until it
+  is tried again.
+- **After `coolDown`** (30 s) the next call goes through and the others
+  still fail. An answer below 500 closes the breaker; another failure
+  starts the cool-down again. That call is one of your own, a `POST`
+  perhaps, not a health check.
+- **`service`** is the name that calls share, whatever their URL. Without
+  it each host and port counts for itself. Configure a service in one
+  function, as above: the settings are those of each call, except `within`,
+  of which one holds for all calls to the service.
+- **`maxConcurrent`** refuses a call at once while that many to the service
+  are running (`isFull` is true then). There is no limit by default. Set it
+  for a service that may hang: the breaker only learns of that when the
+  first calls time out, and until then nothing else bounds how many wait.
+
+`HttpBreakerException` is a `ConnectionException`, so code that already
+falls back when the service cannot be reached does so here too. A request
+that does not catch it is answered `503 Service Unavailable` with
+`Retry-After`, and the body does not name the service. The
+`ConnectionException` of a call that was made stays a 500.
+
+With `retry`, every try counts. Once the breaker is open no further try is
+made, and the call ends with the answer or error of its own last try. A
+call that is refused at the start is not retried. A `sink` counts as part
+of its call: a download that breaks off is a failure. For several calls at
+once (`Future.wait`), each one counts.
+
+Each isolate counts for itself: with 8 workers, each has to see enough
+failures of its own before it stops calling, and each sends its own call
+after the cool-down. `maxConcurrent` is per isolate too. The log has one
+line for each change of state, and none for a request that ended in
+`HttpBreakerException` (full services warn once a minute at most), and `/metrics` shows
+`http_client_breaker_state{service,state}` and
+`http_client_breaker_refused_total{service,reason}`
+([Operations](operations.md)).
+
+A call that is cut off because the time of its request or job ran out
+(`HTTP_CANCEL_ON_TIMEOUT=enforce`, a job past its `timeout`) counts as a
+failure once it has run for 10 s. A shorter one counts neither way, since it
+may have had only a moment left, and so does a call that is cancelled for
+another reason. With `observe` the call goes on to its own `timeout`, and
+what comes of it counts. Where requests have less than 10 s, give the call a
+`timeout` below theirs, or a service that hangs never opens the breaker.
+
+The breaker works with `Http.fake` as with the network, and reads
+`Clock.now()`, so a test opens it with failing stubs and passes the
+cool-down with `travel`. `Http.factory.restore()` forgets every service.
 
 ## Uploads
 
@@ -134,7 +244,8 @@ response.header('content-type');
   `maxResponseSize` (32 MiB by default) or pass `null` for larger files.
   When either runs out, the connection is closed and nothing is kept:
   `sinkToFile` writes to a temporary file beside the target and renames it
-  when complete, and the local disk does the same.
+  when complete, and the local disk does the same. Once the whole body has
+  arrived, the disk takes the time it needs to finish.
 - An error of the disk or file, such as a `FileSystemException`, is thrown
   as it is, not as a `ConnectionException`, and the connection is closed.
 - With `retry`, only the try that succeeds is written.

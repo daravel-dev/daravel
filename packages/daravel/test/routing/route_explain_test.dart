@@ -22,6 +22,16 @@ final class Login implements RunsBeforeBindings {
   Future<Response> handle(Request request, Next next) => next(request);
 }
 
+/// Supplies the key of a route without parameters, before the bindings.
+final class SuppliesItem implements RunsBeforeBindings {
+  const SuppliesItem();
+  @override
+  Future<Response> handle(Request request, Next next) {
+    request.bindRoute(request.route!, const {'item': '7'});
+    return next(request);
+  }
+}
+
 final class Global implements Middleware {
   const Global();
   @override
@@ -430,6 +440,42 @@ void main() {
         [for (final m in kernel.explain('GET', '/plain').middleware) m.label],
         ['Global'],
       );
+    });
+
+    test('a route without parameters lists the bindings behind a '
+        'RunsBeforeBindings, which may supply them', () async {
+      final bound = <Object?>[];
+      final (router: _, :kernel) = build((r) {
+        r.bind('item', (value, request) => 'bound $value');
+        r
+            .get('/mine', (request) {
+              bound.add(request.binding<String>('item'));
+              return 'x';
+            })
+            .middleware(['stamp', const SuppliesItem(), 'first']);
+        r.get('/plain', (_) => 'x').middleware(['stamp']);
+      });
+      List<(String, MiddlewareOrigin)> running(String path) => [
+        for (final m in kernel.explain('GET', path).middleware)
+          if (m.status == MiddlewareStatus.runs) (m.label, m.origin),
+      ];
+      expect(kernel.explain('GET', '/mine').parameters, isEmpty);
+      expect(running('/mine'), [
+        ('Global', MiddlewareOrigin.global),
+        ('first', MiddlewareOrigin.route),
+        ('stamp', MiddlewareOrigin.route),
+        ('SuppliesItem', MiddlewareOrigin.route),
+        ('SubstituteBindings', MiddlewareOrigin.bindings),
+      ]);
+      // Without one the bindings would run first, with nothing to bind.
+      expect(running('/plain'), [
+        ('Global', MiddlewareOrigin.global),
+        ('stamp', MiddlewareOrigin.route),
+      ]);
+      // As the kernel runs it: the key the middleware supplied is bound.
+      final response = await kernel.handle(Request.fake(path: '/mine'));
+      expect(response.status, 200);
+      expect(bound, ['bound 7']);
     });
 
     test('a miss runs the global middleware only', () {

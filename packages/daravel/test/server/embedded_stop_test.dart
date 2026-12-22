@@ -9,6 +9,8 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// The embedded workers are asked to stop when the server starts draining,
 /// while its requests finish, so both share one SHUTDOWN_TIMEOUT; serveWith
 /// returns once they have stopped (fixtures/embedded_stop_server.dart).
@@ -31,7 +33,7 @@ void main() {
     bool drainFirst = false,
   }) async {
     final directory = await Directory.systemTemp.createTemp('daravel_stop_');
-    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(() => deleteTempDirectory(directory));
     final process = await Process.start(
       Platform.resolvedExecutable,
       [script, '$isolates'],
@@ -177,7 +179,7 @@ void main() {
     final port = probe.port;
     await probe.close();
     final directory = await Directory.systemTemp.createTemp('daravel_started_');
-    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(() => deleteTempDirectory(directory));
     var closed = 0;
     final app = Application.configure(basePath: directory.path)
         .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -205,7 +207,7 @@ void main() {
     final port = probe.port;
     await probe.close();
     final directory = await Directory.systemTemp.createTemp('daravel_serve_');
-    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(() => deleteTempDirectory(directory));
     var closed = 0;
     final app = Application.configure(basePath: directory.path)
         .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -243,7 +245,7 @@ void main() {
     final taken = await ServerSocket.bind('127.0.0.1', 0);
     addTearDown(taken.close);
     final directory = await Directory.systemTemp.createTemp('daravel_bind_');
-    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(() => deleteTempDirectory(directory));
     var closed = 0;
     final app = Application.configure(basePath: directory.path)
         .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})

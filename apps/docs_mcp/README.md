@@ -4,8 +4,9 @@ English · [Bahasa Indonesia](README.id.md)
 
 The public Model Context Protocol server of the Daravel guide, served at
 `https://mcp.daravel.dev/mcp`. Any MCP client can search and read the
-latest guide, from the main branch, in English and Indonesian, without
-an account. It is built with [`daravel_mcp`](../../packages/daravel_mcp) and
+guide in English and Indonesian without an account. The default is the
+guide from the main branch at build time. The server uses
+[`daravel_mcp`](../../packages/daravel_mcp) and
 reuses the guide and the search of `dartisan mcp:serve` from
 [`dartisan_cli`](../../packages/dartisan_cli) (`guidePages`, `searchGuide`,
 `daravelConventions`).
@@ -46,11 +47,19 @@ structured output:
 Resources: `daravel://guide/index` (the English pages, in Markdown) and the
 template `daravel://guide/{locale}/{page}`.
 
+Pass `version` to `docs_search`, `docs_read` and `docs_pages`. Keep the same
+version when following a search hit. For example, use `"version": "1.29"`
+for a project on 1.29 if the server offers it. Append `?version=1.29` to
+either resource URI. The default is `main`. The tool schemas list the
+available versions, as does the error for an unknown version. Both text
+and structured results identify the guide version. `conventions` always
+uses the compiled CLI.
+
 `GET /` answers with the server's name, version, endpoint and the lines
 above, as JSON. A browser, whose `Accept` prefers `text/html`, gets a
 page instead, in the Aurora look: the endpoint with a copy button, how to
 connect Claude Code, Claude (a custom connector) and other clients, the
-tools and resources with their titles, where the guide comes from (main), the
+tools and resources with their titles, where the guide comes from, the
 limits, and a "Try a search" box that calls `docs_search` on the
 server's own `/mcp` (the page's origin is `APP_URL`'s, which the endpoint
 accepts; the search counts towards the rate limit). What the page says
@@ -83,6 +92,13 @@ are no sessions. `dart run bin/dartisan.dart doctor --production` passes with
 `APP_ENV=production` and a generated `APP_KEY`. The guide also runs over
 stdio: `dart run bin/dartisan.dart mcp:app daravel-docs`.
 
+To serve release guides, set `DOCS_MCP_VERSIONS_DIR` to a directory with
+files such as `1.29/routing.md` and `1.29/id/routing.md`. Use numeric
+`major.minor` directories. With no directory, only `main` is available.
+Each worker reads and indexes the Markdown once at startup, skipping
+symbolic links. Requests only look up data in memory. Restart after
+replacing files. Startup fails above 512 KiB per file, 16 MiB total or 2,048 files.
+
 ## Protection
 
 - At most `DOCS_MCP_RATE_LIMIT` requests a minute (120) per client on
@@ -108,9 +124,37 @@ from the repository root. It holds the AOT-compiled server and `dartisan`
 without privileges that may write only under `storage/`:
 
 ```bash
-docker build -f apps/docs_mcp/Dockerfile -t daravel-docs-mcp .
+docker build -f apps/docs_mcp/Dockerfile -t daravel-docs-mcp \
+  --build-arg DARAVEL_REVISION="$(git rev-parse HEAD)" \
+  --build-arg DARAVEL_BUILT_AT="$(date -u +%FT%TZ)" .
 docker run --network host -e APP_KEY=base64:... daravel-docs-mcp
 ```
+
+Put optional release directories under `apps/docs_mcp/versions/` before
+building. Docker copies them to `/app/versions`. Dart 3.14.2's
+`dart build cli` does not pass defines to the compiler, so Docker writes
+the two constants before compiling both binaries. For local runs use
+`dart run --define=DARAVEL_REVISION=... --define=DARAVEL_BUILT_AT=... bin/server.dart`.
+
+`GET /` includes the full commit (`revision`) and UTC build time
+(`built_at`) in JSON. The HTML page links the short SHA to GitHub and
+shows the date. MCP instructions give both values. Each is omitted if
+unset. The hourly **Docs MCP freshness** workflow also runs on demand.
+It fails if it cannot verify the revision or if any change to
+`docs/guide` on main has been missing for over an hour. Run
+`dart tool/docs_mcp_fresh_selftest.dart` at the repository root for the
+offline fixtures.
+
+The **Docs MCP image** workflow builds this image for `linux/amd64` and
+`linux/arm64` when a push to main changes what it contains, and on demand
+(after a stable release, for its guide). `tool/ci/docs_mcp_versions.sh`
+adds the guides of the three newest stable minors. The workflow starts the
+image, compares every page it serves with the source
+(`tool/docs_mcp_image_check.dart`), and only then pushes it to
+`ghcr.io/daravel-dev/docs-mcp`, tagged with the full commit and `latest`,
+with a build provenance attestation. Run
+`dart tool/docs_mcp_image_selftest.dart` at the repository root to test
+both programs.
 
 Run it with `--network host`: the server listens on `127.0.0.1:8080` of
 the host, next to cloudflared, and sees it at `127.0.0.1`, the proxy it

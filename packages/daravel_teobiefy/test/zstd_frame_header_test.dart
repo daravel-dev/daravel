@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:daravel_teobiefy/daravel_teobiefy.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// The `zstd` command line, when the machine has one.
 final String? _zstd = [
   '/usr/bin/zstd',
@@ -105,7 +107,7 @@ void main() {
 
       test('zstd -lv reports the same decompressed sizes', () {
         final directory = Directory.systemTemp.createTempSync('zstdfcs');
-        addTearDown(() => directory.deleteSync(recursive: true));
+        addTearDown(() => deleteTempDirectory(directory));
         for (final size in sizes) {
           final path = '${directory.path}/$size.zst';
           File(path)

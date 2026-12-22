@@ -42,6 +42,17 @@ Future<String> encryptCookie(Application app, String name, String value) =>
       return encrypter.encryptString('$prefix$value');
     });
 
+/// What `SessionConfig.check` says of an application with [values].
+Iterable<ConfigIssue> _check(Map<String, String> values) {
+  final env = Env.fromMap(values);
+  return SessionConfig.check(
+    env,
+    ConfigRepository()
+      ..register(AppConfig.fromEnv(env))
+      ..register(SessionConfig.fromEnv(env)),
+  );
+}
+
 void main() {
   late Directory base;
   late Application app;
@@ -866,39 +877,183 @@ void main() {
       }
     });
   });
-  test('production: an https APP_URL with a session cookie that is not '
-      'Secure warns (#350)', () {
-    List<String> warnings(Map<String, String> values) {
-      final env = Env.fromMap(values);
-      final config = ConfigRepository()
-        ..register(AppConfig.fromEnv(env))
-        ..register(SessionConfig.fromEnv(env));
-      return [
-        for (final issue in SessionConfig.check(env, config))
-          if (issue.level == ConfigIssueLevel.warning) issue.message,
-      ];
-    }
-
-    const https = {'APP_ENV': 'production', 'APP_URL': 'https://shop.test'};
-    for (final secure in [null, 'false']) {
-      final found = warnings({...https, 'SESSION_SECURE_COOKIE': ?secure});
-      expect(found, hasLength(1), reason: 'SESSION_SECURE_COOKIE=$secure');
+  test('null in .env means not set, as in Laravel: SESSION_DOMAIN and '
+      'SESSION_HTTP_ONLY', () {
+    SessionConfig read(String line) =>
+        SessionConfig.fromEnv(Env.fromMap(Env.parse(line)));
+    for (final value in [
+      'null',
+      'NULL',
+      '(null)',
+      '"null"',
+      "' null '",
+      "' '",
+      '',
+    ]) {
+      expect(read('SESSION_DOMAIN=$value').domain, isNull, reason: value);
+      expect(read('SESSION_HTTP_ONLY=$value').httpOnly, isTrue, reason: value);
       expect(
-        found.single,
-        allOf(
-          contains('APP_URL=https://shop.test'),
-          contains('SESSION_SECURE_COOKIE=true'),
-        ),
+        read('APP_URL=https://a.test\nSESSION_SECURE_COOKIE=$value').secure,
+        isTrue,
+        reason: value,
       );
     }
-    expect(warnings({...https, 'SESSION_SECURE_COOKIE': 'true'}), isEmpty);
-    expect(
-      warnings({...https, 'APP_URL': 'HTTPS://SHOP.TEST'}),
-      hasLength(1),
-      reason: 'the scheme in any case',
+    expect(read('SESSION_DOMAIN=.shop.test').domain, '.shop.test');
+    expect(read('SESSION_HTTP_ONLY=false').httpOnly, isFalse);
+    expect(read('SESSION_HTTP_ONLY=true').httpOnly, isTrue);
+  });
+
+  group('SESSION_SECURE_COOKIE (#844)', () {
+    const http = {'APP_URL': 'http://shop.test'};
+    const https = {'APP_URL': 'https://shop.test'};
+
+    test('unset, the cookie is Secure exactly when APP_URL is https, in every '
+        'APP_ENV; an explicit value wins', () {
+      const urls = <String?, bool>{
+        null: false,
+        '': false,
+        'http://shop.test': false,
+        'http://shop.test/?next=https://pay.test': false,
+        'httpsx://shop.test': false,
+        'shop.test': false,
+        'https://shop.test': true,
+        'https://shop.test:8443/app': true,
+        'HTTPS://SHOP.TEST': true,
+      };
+      for (final MapEntry(key: url, value: isHttps) in urls.entries) {
+        for (final env in [null, 'local', 'testing', 'staging', 'production']) {
+          for (final (explicit, expected) in [
+            (null, isHttps),
+            ('', isHttps),
+            // What env() of Laravel reads as null.
+            ('null', isHttps),
+            ('NULL', isHttps),
+            ('(null)', isHttps),
+            ('true', true),
+            ('1', true),
+            ('false', false),
+            ('0', false),
+          ]) {
+            final values = {
+              'APP_URL': ?url,
+              'APP_ENV': ?env,
+              'SESSION_SECURE_COOKIE': ?explicit,
+            };
+            expect(
+              SessionConfig.fromEnv(Env.fromMap(values)).secure,
+              expected,
+              reason: '$values',
+            );
+          }
+        }
+      }
+    });
+
+    test('an https APP_URL makes SESSION_SAME_SITE=none enough by itself', () {
+      List<String> issues(Map<String, String> values) => [
+        for (final issue in _check(values)) issue.message,
+      ];
+      const none = {'SESSION_SAME_SITE': 'none'};
+      expect(issues({...https, ...none}), isEmpty);
+      expect(issues({...http, ...none}), [contains('SameSite=None')]);
+      expect(issues({...https, ...none, 'SESSION_SECURE_COOKIE': 'false'}), [
+        contains('SameSite=None'),
+        // APP_ENV is production when it is not set.
+        contains('is https'),
+      ]);
+    });
+
+    test(
+      'production: an https APP_URL with an explicit false warns (#350)',
+      () {
+        List<String> warnings(Map<String, String> values) => [
+          for (final issue in _check({'APP_ENV': 'production', ...values}))
+            if (issue.level == ConfigIssueLevel.warning) issue.message,
+        ];
+
+        for (final url in ['https://shop.test', 'HTTPS://SHOP.TEST']) {
+          expect(
+            warnings({'APP_URL': url, 'SESSION_SECURE_COOKIE': 'false'}).single,
+            allOf(
+              contains('APP_URL=$url'),
+              contains('SESSION_SECURE_COOKIE=true'),
+            ),
+          );
+          expect(warnings({'APP_URL': url}), isEmpty);
+        }
+        expect(warnings({...https, 'SESSION_SECURE_COOKIE': 'true'}), isEmpty);
+        expect(warnings({...http, 'SESSION_SECURE_COOKIE': 'false'}), isEmpty);
+        expect(
+          warnings({
+            ...https,
+            'APP_ENV': 'local',
+            'SESSION_SECURE_COOKIE': 'false',
+          }),
+          isEmpty,
+        );
+      },
     );
-    expect(warnings({...https, 'APP_URL': 'http://shop.test'}), isEmpty);
-    expect(warnings({...https, 'APP_ENV': 'local'}), isEmpty);
+
+    /// The attributes of the cookie [name] that [response] sets.
+    List<String> attributes(TestResponse response, String name) => response
+        .headers
+        .all('set-cookie')
+        .singleWhere((line) => line.startsWith('$name='))
+        .split('; ')
+        .skip(1)
+        .toList();
+
+    Future<void> serve(Map<String, String> env) async {
+      await app.shutdown();
+      app = build(env);
+      await app.boot();
+      client = TestClient(app);
+    }
+
+    test('the session and the XSRF-TOKEN cookie carry Secure once', () async {
+      for (final (env, times) in [
+        (https, 1),
+        ({...https, 'SESSION_SECURE_COOKIE': 'true'}, 1),
+        ({...https, 'SESSION_SECURE_COOKIE': 'false'}, 0),
+        (http, 0),
+        ({...http, 'SESSION_SECURE_COOKIE': 'true'}, 1),
+      ]) {
+        await serve(env);
+        final response = await client.get('/get');
+        for (final name in ['my_app_session', 'XSRF-TOKEN']) {
+          expect(
+            attributes(response, name).where((a) => a == 'secure'),
+            hasLength(times),
+            reason: '$name with $env',
+          );
+        }
+      }
+    });
+
+    test('a site reached over plain http while APP_URL is https loses its '
+        'session, until SESSION_SECURE_COOKIE=false', () async {
+      // As a browser on http://: it drops a Secure cookie, which the jar
+      // of TestClient.browser() keeps.
+      Future<Object?> nameAfterTwoVisits() async {
+        final first = await client.get('/put');
+        final kept = [
+          for (final line in first.headers.all('set-cookie'))
+            if (!line.split('; ').contains('secure')) line.split(';').first,
+        ];
+        final second = await client.get(
+          '/get',
+          headers: {if (kept.isNotEmpty) 'cookie': kept.join('; ')},
+        );
+        return second.jsonMap['name'];
+      }
+
+      await serve(https);
+      expect(await nameAfterTwoVisits(), isNull);
+      await serve({...https, 'SESSION_SECURE_COOKIE': 'false'});
+      expect(await nameAfterTwoVisits(), 'Jane');
+      await serve(http);
+      expect(await nameAfterTwoVisits(), 'Jane');
+    });
   });
 
   test('SessionConfig reads Laravel\'s variables', () {

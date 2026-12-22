@@ -10,6 +10,7 @@ import '../database/connection_waits.dart';
 import '../foundation/application.dart';
 import '../foundation/env.dart';
 import '../foundation/processors.dart';
+import '../foundation/retry_after.dart';
 import '../foundation/shared_result.dart';
 import '../logging/logger.dart';
 import 'direct_local_request.dart';
@@ -115,6 +116,93 @@ final class EmbeddedQueueWorkers {
       '${queues.join(',')}${processes == 1 ? '' : '*$processes'}';
 }
 
+/// When a server that nears the memory limit of its container warns, and
+/// when it restarts (`SERVER_MEMORY_*`), in percent of the limit.
+///
+/// At the limit the kernel kills the process: every isolate, and every
+/// request in flight. `Application.serveWith` and [Supervisor] read the
+/// memory in use (without the page cache, which the kernel drops first)
+/// every five seconds, and act on five readings in a row. Without a limit
+/// of a cgroup (another system than Linux, a server that may use the whole
+/// machine) nothing is read.
+final class MemoryThresholds {
+  /// Warns at [warnPercent] and restarts at [restartPercent]; null is never.
+  const MemoryThresholds({
+    this.warnPercent = 80,
+    this.restartPercent,
+    this.failReadiness = false,
+  }) : assert(
+         !failReadiness || (warnPercent != null && restartPercent != null),
+         'failReadiness needs warnPercent and restartPercent',
+       );
+
+  /// Reads `SERVER_MEMORY_WARN_PERCENT` (80), `SERVER_MEMORY_RESTART_PERCENT`
+  /// (off) and `SERVER_MEMORY_FAIL_READINESS` (false); `0` is never. A child
+  /// of `APP_PROCESSES` watches nothing: its supervisor does, for all.
+  factory MemoryThresholds.fromEnv(Env env) {
+    if (env.has('DARAVEL_PROCESS_INDEX')) {
+      return never;
+    }
+    const warnAt = 'SERVER_MEMORY_WARN_PERCENT';
+    const restartAt = 'SERVER_MEMORY_RESTART_PERCENT';
+    const unready = 'SERVER_MEMORY_FAIL_READINESS';
+    int? percent(String name, int fallback) {
+      final value = env.integer(name, fallback);
+      if (value < 0 || value > 100) {
+        throw ArgumentError.value(value, name, 'must be from 0 (off) to 100');
+      }
+      return value == 0 ? null : value;
+    }
+
+    final warn = percent(warnAt, 80);
+    final restart = percent(restartAt, 0);
+    final failReadiness = env.boolean(unready);
+    if (warn != null && restart != null && restart <= warn) {
+      throw ArgumentError.value(
+        restart,
+        restartAt,
+        'must be above $warnAt ($warn)',
+      );
+    }
+    if (failReadiness && (warn == null || restart == null)) {
+      // With no requests its memory need not fall again: only the restart
+      // brings the instance back.
+      throw ArgumentError.value(true, unready, 'needs $warnAt and $restartAt');
+    }
+    return MemoryThresholds(
+      warnPercent: warn,
+      restartPercent: restart,
+      failReadiness: failReadiness,
+    );
+  }
+
+  /// Watches nothing.
+  static const MemoryThresholds never = MemoryThresholds(warnPercent: null);
+
+  /// The exit code of a server that stopped at [restartPercent], for its
+  /// process manager to start it again: that of `queue:work --memory`.
+  static const int exitCode = 12;
+
+  /// Logs one warning from this part of the limit on.
+  final int? warnPercent;
+
+  /// Drains as on `SIGTERM` and exits with [exitCode] from this part on; the
+  /// supervisor of `APP_PROCESSES` replaces the process that holds the most
+  /// memory instead, one at a time.
+  final int? restartPercent;
+
+  /// Whether `/up/ready` fails from [warnPercent] on, so that a load
+  /// balancer stops sending requests before the restart, which then comes
+  /// after a minute at the latest. Only with other instances to take them.
+  /// The processes of `APP_PROCESSES` ignore it: one at a time fails its
+  /// readiness, while it drains.
+  final bool failReadiness;
+
+  /// The first of the two, or null when neither is set.
+  @internal
+  int? get first => warnPercent ?? restartPercent;
+}
+
 /// Options for [Application.serve].
 final class ServeOptions {
   /// Options for serving; the defaults come from `.env` through
@@ -144,6 +232,7 @@ final class ServeOptions {
     this.accessLog = true,
     this.drainGrace = const Duration(milliseconds: 250),
     this.drainDelay = Duration.zero,
+    this.memory = const MemoryThresholds(),
   });
 
   /// The body limit a request starts with: [Request.defaultMaxBodyBytes]
@@ -214,6 +303,8 @@ final class ServeOptions {
         const Duration(seconds: 30),
       ),
       drainDelay: env.duration('SHUTDOWN_DRAIN_DELAY', Duration.zero),
+      memory: MemoryThresholds.fromEnv(env),
+      readyTimeout: _readyTimeoutFromEnv(env),
       requestTimeout: env.duration(
         'HTTP_REQUEST_TIMEOUT',
         const Duration(seconds: 30),
@@ -266,6 +357,22 @@ final class ServeOptions {
       accessLog: env.boolean('HTTP_ACCESS_LOG', true),
       handleSignals: handleSignals,
     );
+  }
+
+  /// `SERVER_READY_TIMEOUT`: 30 seconds when unset or empty. No worker is
+  /// ready in no time, so `0` would end every start: it is refused rather
+  /// than read as "no limit", which `0` means for other settings.
+  static Duration _readyTimeoutFromEnv(Env env) {
+    const name = 'SERVER_READY_TIMEOUT';
+    final value = env.duration(name, const Duration(seconds: 30));
+    if (value <= Duration.zero) {
+      throw ArgumentError.value(
+        env.maybeString(name),
+        name,
+        'must be longer than 0, such as 90s or 2m',
+      );
+    }
+    return value;
   }
 
   /// A limit from [name]: unset means [fallback], `0` no limit.
@@ -422,6 +529,12 @@ final class ServeOptions {
   /// half of it (a longer one is cut, with a warning at the start).
   final Duration drainDelay;
 
+  /// When the server warns of its memory, and when it restarts
+  /// (`SERVER_MEMORY_WARN_PERCENT`, `SERVER_MEMORY_RESTART_PERCENT`).
+  /// `Application.serveWith` and the supervisors read it; a
+  /// [ServerEngine] on its own does not.
+  final MemoryThresholds memory;
+
   /// Default handler timeout (routes may override with `RouteEntry.timeout`);
   /// `null` disables it.
   final Duration? requestTimeout;
@@ -430,7 +543,10 @@ final class ServeOptions {
   /// supervisor leave signals to the supervisor).
   final bool handleSignals;
 
-  /// How long the supervisor waits for every worker to bind.
+  /// How long the supervisor waits for a worker isolate to boot and bind
+  /// the port, at the start and after a restart, and that of `APP_PROCESSES`
+  /// for a process, at the start and in a swap (`SERVER_READY_TIMEOUT`,
+  /// 30 s).
   final Duration readyTimeout;
 
   /// Runs a queue worker in its own isolate next to the HTTP workers
@@ -467,7 +583,7 @@ final class ServeOptions {
 
   /// Load shedding (`HTTP_MAX_IN_FLIGHT`, `serve --max-in-flight`): the
   /// most requests one worker isolate handles at once. Beyond it a request
-  /// is refused at once with `503 Service Unavailable` and `Retry-After: 1`,
+  /// is refused at once with `503 Service Unavailable` and `Retry-After`,
   /// before routing, middleware or a request scope run, so an overloaded
   /// worker fails fast instead of queueing until every client times out.
   /// The health probes are never refused. `null` (the default) sets no
@@ -1501,9 +1617,9 @@ final class ServerEngine {
     if (body != null) {
       final refusal = Response(
         status: HttpStatus.serviceUnavailable,
-        headers: Headers(const <String, Object>{
+        headers: Headers(<String, Object>{
           'content-type': 'application/json',
-          'retry-after': '1',
+          'retry-after': RetryAfterSpread.next(),
           'cache-control': 'no-store',
         }),
         body: BytesBody(utf8.encode('{"message":"Service Unavailable"}')),
@@ -1518,7 +1634,7 @@ final class ServerEngine {
     final response = httpRequest.response
       ..statusCode = HttpStatus.serviceUnavailable
       ..headers.contentType = ContentType.json
-      ..headers.set(HttpHeaders.retryAfterHeader, '1')
+      ..headers.set(HttpHeaders.retryAfterHeader, RetryAfterSpread.next())
       ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
     response.write('{"message":"Service Unavailable"}');
     unawaited(
@@ -2002,11 +2118,12 @@ final class ServerEngine {
       _idle?.complete();
       _idle = null;
     }
-    return _askedFromRequest() ? _closed.future : done;
+    return askedFromRequest ? _closed.future : done;
   }
 
   /// Whether the code running now belongs to a request in flight here.
-  bool _askedFromRequest() {
+  @internal
+  bool get askedFromRequest {
     if (_requestZones.isEmpty) {
       return false;
     }
@@ -2184,7 +2301,14 @@ final class ServerEngine {
     }
   }
 
+  /// Whether `SIGINT` or `SIGTERM` stopped this server: its process is to
+  /// end.
+  @internal
+  bool get stoppedBySignal => _stoppedBySignal;
+  bool _stoppedBySignal = false;
+
   void _onSignal(String name) {
+    _stoppedBySignal = true;
     logger.info('Received $name, shutting down gracefully...');
     unawaited(stop());
   }
@@ -2317,12 +2441,17 @@ final class ServerEngine {
       // next to a `Content-Length`, or `chunked` named twice) and was
       // refused before dart:io read it ([RequestFraming]). RFC 9112 §6.1
       // lets a server refuse a request with both headers, and forbids
-      // applying `chunked` twice. Answered 400, the connection closed,
-      // before anything else reads it.
+      // applying `chunked` twice. Or it has more than one `Host` line
+      // (§3.2). Answered 400, the connection closed, before anything else
+      // reads it.
       _rejectMalformed(
         httpRequest,
         RequestId.generate(),
-        const BadRequestHttpException('Malformed request framing.'),
+        BadRequestHttpException(
+          RequestFraming.hadManyHosts(httpRequest)
+              ? 'Malformed request URI or Host.'
+              : 'Malformed request framing.',
+        ),
       );
       return;
     }

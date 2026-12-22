@@ -983,7 +983,9 @@ final class HorizonMaster {
         } on Object catch (e) {
           failed++;
           logger.error(
-            'Could not end session $id ($connection) of ${w.name}: $e',
+            // Its number: the whole id also names the database user.
+            'Could not end session ${id.split(':').first} ($connection) of '
+            '${w.name}: $e',
           );
         }
       }

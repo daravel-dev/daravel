@@ -60,40 +60,53 @@ Angka performa berasal dari harness yang bisa direproduksi, bukan dari klaim
 ## Panduan
 
 1. [Memulai](getting-started.md): instalasi, membuat proyek, menjalankan, build.
-2. [Routing](routing.md): route, grup, middleware, resource, rate limit.
-3. [Validasi](validation.md): rule, form request, format 422.
-4. [Database](database.md): migrasi, query builder, model, paginasi.
-5. [Query filter](query-filters.md): listing yang difilter, dimuat, diurutkan, dan dipaging dari query string, dengan format laravel-teorion.
-6. [Replikasi SQLite](sqlite-replication.md): database di-stream ke S3 setiap kali berubah dan di-restore saat container menyala, seperti Litestream.
-7. [Respons dan resource](responses.md): JSON, API resource, error.
-8. [Autentikasi dan otorisasi](auth.md): token, JWT, hashing, Crypt, gate.
-9. [Session, cookie, dan CSRF](sessions.md): session yang kompatibel dengan Laravel di file atau tabel `sessions`, cookie terenkripsi, dan token CSRF.
-10. [Role dan permission](permissions.md): role di database pada tabel spatie/laravel-permission, middleware, dan gate.
-11. [Activity log](activitylog.md): siapa mengubah apa pada model Anda, dan aktivitas yang dicatat manual, di tabel spatie/laravel-activitylog.
-12. [Log viewer](log-viewer.md): halaman yang membaca file log dari ujungnya, memfilter, dan mengikutinya secara live, dengan data rahasia disensor.
-13. [Pulse](pulse.md): dashboard tentang apa yang sedang dikerjakan aplikasi (request, request dan query lambat, exception, queue dan job) dari semua worker isolate.
-14. [Cache, event, queue, penjadwalan](background.md).
-15. [Mail dan notifikasi](mail.md): SMTP, mailable, serta notifikasi mail dan database.
-16. [Broadcasting](broadcasting.md): Laravel Echo, protokol Pusher seperti Reverb, channel private dan presence.
-17. [Excel dan CSV](excel.md): ekspor dan impor dengan concern Laravel Excel, di-stream dengan memori konstan, impor tervalidasi dengan nomor baris.
-18. [Media library](medialibrary.md): file dan gambar yang dilekatkan ke model di tabel media Spatie, dengan konversi gambar murni Dart.
-19. [Pembayaran](payments.md): Midtrans, Xendit, dan Stripe di balik satu API, dengan webhook yang diverifikasi dan diterapkan tepat sekali.
-20. [LiveKit](livekit.md): kelas video dan rapat lewat WebRTC: access token, room dan participant, webhook yang terverifikasi.
-21. [Google](google.md): Google Calendar user lewat OAuth dengan refresh, service account, event dengan tamu dan link Google Meet.
-22. [Teobiefy](teobiefy.md): payload API terenkripsi yang kompatibel dengan protokol teobiefy v1 di Laravel (handshake X25519, ChaCha20-Poly1305).
-23. [Redis](redis.md): cache, lock, rate limit, queue, dan broadcasting lintas server, saat satu server tidak cukup.
-24. [String, helper, dan koleksi](helpers.md): `Str`, `retry`, `once`, `pluck`, ...
-25. [HTTP client](http-client.md): request keluar dengan `Http`, retry, dan `Http.fake()`.
-26. [Client Flutter](flutter-client.md): client bertipe yang dihasilkan dari route, dengan validasi di perangkat.
-27. [Testing](testing.md): `TestClient`, helper database, fake, konformansi.
-28. [Deployment](deployment.md): bundle native, Docker, Cloud Run, VPS (systemd + Caddy).
-29. [Koeksistensi dengan Laravel](laravel-coexistence.md): kontrak kompatibilitas.
-30. [Migrasi dari Laravel](migrating-from-laravel.md): pindahkan endpoint satu per satu di balik proxy.
-31. [Keamanan](security.md): default yang aman dan suite keamanan.
-32. [Performa](performance.md): harness benchmark.
-33. [Operasional](operations.md): isolate, koneksi database, load shedding, metrik, dan shutdown di production.
-34. [Benchmark](benchmarks.md): Daravel dibandingkan dengan Laravel Octane dan klasik, serta cara mereproduksinya.
-35. [Tabel paritas Laravel ⇄ Daravel](../parity.md) (dihasilkan otomatis, dalam bahasa Inggris).
+2. [Konfigurasi](configuration.md): environment, `.env`, pengaturan bertipe, dan file terenkripsi.
+3. [Arsitektur](architecture.md): siklus request, container, registry, isolate, dan zone, di bagian yang berbeda dari Laravel.
+4. [dartisan](dartisan.md): CLI-nya: command, generator, `dartisan check`, dan server MCP untuk coding agent.
+5. [Routing](routing.md): route, grup, middleware, resource, rate limit.
+6. [Validasi](validation.md): rule, form request, format 422.
+7. [Database](database.md): migrasi, query builder, model, paginasi.
+8. [ORM](orm.md): model, kolom dan relasi bertipe, eager loading, cast, scope, event.
+9. [Query filter](query-filters.md): listing yang difilter, dimuat, diurutkan, dan dipaging dari query string, dengan format laravel-teorion.
+10. [Replikasi SQLite](sqlite-replication.md): database di-stream ke S3 setiap kali berubah dan di-restore saat container menyala, seperti Litestream.
+11. [Respons dan resource](responses.md): JSON, API resource, error.
+12. [Autentikasi dan otorisasi](auth.md): token, JWT, hashing, Crypt, gate.
+13. [Session, cookie, dan CSRF](sessions.md): session yang kompatibel dengan Laravel di file atau tabel `sessions`, cookie terenkripsi, dan token CSRF.
+14. [Role dan permission](permissions.md): role di database pada tabel spatie/laravel-permission, middleware, dan gate.
+15. [Activity log](activitylog.md): siapa mengubah apa pada model Anda, dan aktivitas yang dicatat manual, di tabel spatie/laravel-activitylog.
+16. [Log viewer](log-viewer.md): halaman yang membaca file log dari ujungnya, memfilter, dan mengikutinya secara live, dengan data rahasia disensor.
+17. [Pulse](pulse.md): dashboard tentang apa yang sedang dikerjakan aplikasi (request, request dan query lambat, exception, queue dan job) dari semua worker isolate.
+18. [Cache, event, queue, penjadwalan](background.md): cache dan lock, event, job dan batch di queue, tugas terjadwal.
+19. [Horizon](horizon.md): worker queue di bawah supervisor yang menyesuaikan jumlahnya dengan beban, dan dashboard-nya.
+20. [Mail dan notifikasi](mail.md): SMTP, mailable, serta notifikasi mail dan database.
+21. [Broadcasting](broadcasting.md): Laravel Echo, protokol Pusher seperti Reverb, channel private dan presence.
+22. [Excel dan CSV](excel.md): ekspor dan impor dengan concern Laravel Excel, di-stream dengan memori konstan, impor tervalidasi dengan nomor baris.
+23. [PDF](pdf.md): tiga cara membuat PDF, serta cara menyajikan dan menyimpannya.
+24. [Media library](medialibrary.md): file dan gambar yang dilekatkan ke model di tabel media Spatie, dengan konversi gambar murni Dart.
+25. [Pembayaran](payments.md): Midtrans, Xendit, dan Stripe di balik satu API, dengan webhook yang diverifikasi dan diterapkan tepat sekali.
+26. [LiveKit](livekit.md): kelas video dan rapat lewat WebRTC: access token, room dan participant, webhook yang terverifikasi.
+27. [Google](google.md): Google Calendar user lewat OAuth dengan refresh, service account, event dengan tamu dan link Google Meet.
+28. [Teobiefy](teobiefy.md): payload API terenkripsi yang kompatibel dengan protokol teobiefy v1 di Laravel (handshake X25519, ChaCha20-Poly1305).
+29. [Redis](redis.md): cache, lock, rate limit, queue, dan broadcasting lintas server, saat satu server tidak cukup.
+30. [S3](s3.md): facade `Storage` di S3, R2, MinIO, dan layanan lain yang kompatibel.
+31. [Scout](scout.md): pencarian di tabel model itu sendiri, berdasarkan kata atau makna.
+32. [String, helper, dan koleksi](helpers.md): `Str`, `retry`, `once`, `pluck`, ...
+33. [Lokalisasi](localization.md): terjemahan, bentuk jamak, dan locale sebuah request.
+34. [Feature flag](feature-flags.md): Laravel Pennant: fitur ditentukan sekali per scope dan disimpan.
+35. [HTTP client](http-client.md): request keluar dengan `Http`, retry, dan `Http.fake()`.
+36. [Server MCP](mcp.md): tool, resource, dan prompt yang ditawarkan aplikasi Anda ke client AI.
+37. [Client Flutter](flutter-client.md): client bertipe yang dihasilkan dari route, dengan validasi di perangkat.
+38. [Testing](testing.md): `TestClient`, helper database, fake, konformansi.
+39. [Deployment](deployment.md): bundle native, Docker, Cloud Run, VPS (systemd + Caddy).
+40. [Koeksistensi dengan Laravel](laravel-coexistence.md): kontrak kompatibilitas.
+41. [Migrasi dari Laravel](migrating-from-laravel.md): pindahkan endpoint satu per satu di balik proxy.
+42. [Upgrade](upgrading.md): yang perlu diubah saat pindah ke rilis minor baru.
+43. [Rilis](releases.md): jalur rilis dan isi setiap versi.
+44. [Keamanan](security.md): default yang aman dan suite keamanan.
+45. [Performa](performance.md): harness benchmark.
+46. [Operasional](operations.md): isolate, koneksi database, load shedding, metrik, dan shutdown di production.
+47. [Benchmark](benchmarks.md): Daravel dibandingkan dengan Laravel Octane dan klasik, serta cara mereproduksinya.
+48. [Tabel paritas Laravel ⇄ Daravel](../parity.md): setiap API Laravel dan bentuknya di Daravel (dihasilkan otomatis, dalam bahasa Inggris).
 
 English: [Daravel documentation](../index.md).
 

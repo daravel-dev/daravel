@@ -180,6 +180,24 @@ void main() {
       },
     );
 
+    test('a session that was deleted is not written back', () async {
+      final handler = await handlerOf(app);
+      const id = 'EndedWhileARequestRanSessionOfFortyChars';
+      final key = '${prefix}shop-cache-$id';
+      await app.run(() async {
+        await handler.write(id, 'one');
+        await raw.command(['EXPIRE', key, 60]);
+        expect(await handler.replace(id, 'two'), isTrue);
+        expect(await handler.read(id), 'two');
+        // For the whole lifetime again.
+        expect(await raw.command(['TTL', key]), greaterThan(60));
+        expect(await handler.destroy(id), isTrue);
+        expect(await handler.replace(id, 'three'), isFalse);
+        expect(await handler.read(id), isNull);
+        expect(await handler.destroy(id), isFalse);
+      });
+    });
+
     test('Daravel reads what Laravel wrote', () async {
       final handler = await handlerOf(app);
       const id = 'LaravelWroteThisSessionIdOfFortyChars123';

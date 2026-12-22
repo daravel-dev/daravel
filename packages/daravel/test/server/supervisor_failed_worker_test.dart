@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
 import 'support/free_port.dart';
 
 /// A provider whose boot throws: the worker reports WorkerFailed and
@@ -407,10 +408,10 @@ void main() {
       final logs = Directory(badShutdownLogs);
       badShutdownApp = null;
       addTearDown(() async {
-        // The hook threw before the application closed its logger, so its
-        // daily file is still open; Windows refuses to delete an open file.
+        // What serveWith logs last can open the daily file again; Windows
+        // refuses to delete an open file.
         await badShutdownApp?.logger.close();
-        if (logs.existsSync()) logs.deleteSync(recursive: true);
+        await deleteTempDirectory(logs);
       });
       await expectLater(
         Application.serveWith(
@@ -436,17 +437,16 @@ void main() {
                 file.readAsStringSync(),
             ].join();
       final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (!logged().contains('the shutdown hook fails') &&
-          DateTime.now().isBefore(deadline)) {
+      // Once by worker 1, whose boot failed, and once by this isolate.
+      int lines() =>
+          'releasing a withShutdown hook failed","error":'
+                  '"Bad state: the shutdown hook fails'
+              .allMatches(logged())
+              .length;
+      while (lines() < 2 && DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
-      expect(
-        logged(),
-        allOf(
-          contains('Shutdown after the failed supervisor start failed'),
-          contains('the shutdown hook fails'),
-        ),
-      );
+      expect(lines(), 2);
       await expectNothingListens(port);
     }, timeout: const Timeout(Duration(minutes: 1)));
   });

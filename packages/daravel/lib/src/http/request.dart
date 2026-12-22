@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
+import '../foundation/cancellation.dart';
 import '../foundation/slashes.dart';
 import '../foundation/container.dart';
 import '../foundation/env.dart';
@@ -72,8 +73,8 @@ final class Request {
   /// see `parseHostAuthority`), userinfo in an absolute-form target, or a
   /// header value [Headers] refuses (control characters). The path and
   /// query always come from the request line. (Of several `Host` headers `dart:io` keeps the
-  /// last; RFC 9112 §3.2 asks for 400, which it does not give.) The
-  /// engine answers 400; without this the error would escape the server's
+  /// last; the server engine refuses such a request before, as RFC 9112 §3.2
+  /// asks.) The engine answers 400; without this the error would escape the server's
   /// listen callback and take the serving isolate down.
   factory Request.fromHttpRequest(
     HttpRequest httpRequest, {
@@ -752,6 +753,15 @@ final class Request {
         ? const <String, String>{}
         : Map.unmodifiable(params);
   }
+
+  /// Cancelled when the request runs past its timeout and
+  /// `HTTP_CANCEL_ON_TIMEOUT` is `enforce`; with `observe` it never is. The
+  /// handler and the route's middleware run with it as
+  /// [CancellationToken.current], so queries and transactions follow it by
+  /// themselves: a long loop of the handler's own checks
+  /// `request.cancellation.throwIfCancelled()`.
+  CancellationToken get cancellation => _cancellation ??= CancellationToken();
+  CancellationToken? _cancellation;
 
   /// [bindRoute] for the kernel, whose [params] is a map of its own, fresh
   /// for this request and changed by nothing after: held behind an

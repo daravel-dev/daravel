@@ -153,7 +153,7 @@ final class BroadcastManager {
       return;
     }
     final db = database;
-    if ((afterCommit ?? config.afterCommit) && db != null && db.inTransaction) {
+    if ((afterCommit ?? config.afterCommit) && db != null) {
       await db.afterCommit(
         () => _sendNow(event, channels, data, exceptSocket, source),
       );

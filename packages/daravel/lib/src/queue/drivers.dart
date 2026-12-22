@@ -8,7 +8,9 @@ import 'package:uuid/uuid.dart';
 
 import '../database/database_manager.dart';
 import '../database/orm/casts.dart';
+import '../foundation/cancellation.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/wait_marks.dart';
 import '../logging/context.dart';
 import '../logging/logger.dart';
 import '../database/query/query_builder.dart';
@@ -932,10 +934,16 @@ final class DatabaseQueue
     // Wakes idle workers on every machine (PostgreSQL; sent at commit when
     // pushed inside a transaction). Delayed jobs wait for their time.
     if (delay == null || delay <= Duration.zero) {
-      await db.notify(_channel, queue, connection);
+      await _wake(queue);
     }
     return id!;
   }
+
+  /// Tells the workers of [queue]. Also in cancelled work: the job is there,
+  /// and a dispatch that threw now would be made again by its caller.
+  Future<void> _wake(String queue) => CancellationToken.uncancellable(
+    () => db.notify(_channel, queue, connection),
+  );
 
   /// The notification channel of this jobs table.
   String get _channel => 'daravel_queue_$table';
@@ -1498,7 +1506,7 @@ final class DatabaseQueue
       'available_at': _now,
     });
     if (reclaimed > 0) {
-      await db.notify(_channel, queue, connection);
+      await _wake(queue);
     }
     return reclaimed > 0;
   }
@@ -1534,7 +1542,15 @@ final class SyncQueue implements NonDatabaseQueueDriver {
     if (run == null) {
       throw StateError('SyncQueue has no processor attached.');
     }
-    await run(payload, queue);
+    // The job would run in work that was given up. Refused here, not failed:
+    // like a query, it did not start.
+    CancellationToken.current?.throwIfCancelled();
+    final mark = WaitMark.enter(WaitKind.syncJob, payload.displayName);
+    try {
+      await run(payload, queue);
+    } finally {
+      mark?.leave();
+    }
     return id;
   }
 

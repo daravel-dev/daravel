@@ -93,6 +93,42 @@ final class ObservedPerson extends Model {
   ModelDefinition<ObservedPerson> get modelDefinition => definition;
 }
 
+/// Notes the generated column each `*ed` hook of a save sees, then sets it.
+final class _SetsGeneratedLate extends ModelObserver<LatePerson> {
+  const _SetsGeneratedLate();
+
+  bool? _see(String event, LatePerson model) {
+    LatePerson.saw.add((event, model['full_name']));
+    model.setAttr('full_name', 'from $event');
+    return null;
+  }
+
+  @override
+  bool? created(LatePerson model) => _see('created', model);
+
+  @override
+  bool? updated(LatePerson model) => _see('updated', model);
+
+  @override
+  bool? saved(LatePerson model) => _see('saved', model);
+}
+
+/// The same table, with [_SetsGeneratedLate].
+final class LatePerson extends Model {
+  static final List<(String, Object?)> saw = [];
+  static final ModelDefinition<LatePerson> definition =
+      ModelDefinition<LatePerson>(
+        table: 'people',
+        factory: LatePerson.new,
+        guarded: const [],
+        timestamps: false,
+        generated: const ['full_name', 'name_length', 'meta'],
+        observers: const [_SetsGeneratedLate()],
+      );
+  @override
+  ModelDefinition<LatePerson> get modelDefinition => definition;
+}
+
 void main() {
   late Directory base;
   late Application app;
@@ -209,7 +245,7 @@ void main() {
   });
 
   test('a generated column set on a new model is never dirty, and the '
-      'insert neither names it as changed nor keeps it', () {
+      'insert does not keep it', () {
     return app.run(() async {
       final person = Person()
         ..setAttr('first', 'Ada')
@@ -221,13 +257,13 @@ void main() {
       expect(person.getDirty(), {'first': 'Ada', 'last': 'Lovelace'});
 
       await person.save();
-      expect(person.getChanges(), {
+      // An insert reports no changes, as in Laravel (#851).
+      expect(person.getChanges(), isEmpty);
+      expect(person.attributes, {
         'id': person.key,
         'first': 'Ada',
         'last': 'Lovelace',
       });
-      expect(person.wasChanged('full_name'), isFalse);
-      expect(person.wasChanged('Name_Length'), isFalse);
       expect(person.isDirty(), isFalse);
       // Not written, so not held as if the database had it.
       expect(person.hasAttribute('full_name'), isFalse);
@@ -487,10 +523,7 @@ void main() {
       expect(await person.save(), isTrue);
       expect(person.hasAttribute('full_name'), isFalse);
       expect(person.hasAttribute('name_length'), isFalse);
-      expect(
-        person.getChanges().keys,
-        unorderedEquals(['id', 'first', 'last']),
-      );
+      expect(person.attributes.keys, unorderedEquals(['id', 'first', 'last']));
 
       final read = (await ObservedPerson.definition.query().find(person.key!))!
         ..setAttr('first', 'Grace');
@@ -506,6 +539,41 @@ void main() {
         expect(sql.toLowerCase(), isNot(contains('full_name')));
         expect(sql.toLowerCase(), isNot(contains('name_length')));
       }
+    });
+  });
+
+  test('a generated column set by a created, updated or saved observer is '
+      'not kept, and those observers see the one read', () {
+    return app.run(() async {
+      LatePerson.saw.clear();
+      final person = LatePerson()
+        ..setAttr('first', 'Ada')
+        ..setAttr('last', 'Lovelace')
+        ..setAttr('full_name', 'written');
+      expect(await person.save(), isTrue);
+      // The save drops one before its observers run.
+      expect(LatePerson.saw, [('created', null), ('saved', 'from created')]);
+      expect(person.hasAttribute('full_name'), isFalse);
+      expect(person.original.containsKey('full_name'), isFalse);
+
+      LatePerson.saw.clear();
+      final read = (await LatePerson.definition.query().find(person.key!))!
+        ..setAttr('first', 'Grace')
+        ..setAttr('full_name', 'written');
+      expect(await read.save(), isTrue);
+      expect(LatePerson.saw, [
+        ('updated', 'Ada Lovelace'),
+        ('saved', 'from updated'),
+      ]);
+      expect(read['full_name'], 'Ada Lovelace', reason: 'as read');
+      expect(read.original['full_name'], 'Ada Lovelace', reason: 'as read');
+
+      // A save with nothing to write.
+      LatePerson.saw.clear();
+      read.setAttr('full_name', 'written');
+      expect(await read.save(), isTrue);
+      expect(LatePerson.saw, [('saved', 'Ada Lovelace')]);
+      expect(read['full_name'], 'Ada Lovelace', reason: 'as read');
     });
   });
 

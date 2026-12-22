@@ -192,7 +192,9 @@ abstract final class DB {
     timeout: timeout,
   );
 
-  /// Whether the current zone is inside a transaction.
+  /// Whether the default connection has an open transaction body in this
+  /// zone. Late work can see false while COMMIT is pending. A released
+  /// savepoint follows its parent ([DatabaseManager.inTransactionOn]).
   static bool get inTransaction => manager.inTransaction;
 
   /// Open transaction levels on [connection], including savepoints and
@@ -209,9 +211,9 @@ abstract final class DB {
   /// excluding refreshDatabase's wrapper.
   static bool get inApplicationTransaction => manager.inApplicationTransaction;
 
-  /// Runs [callback] if the active transaction level rolls back
-  /// (`DB::afterRollBack`, [DatabaseManager.afterRollback]); nothing
-  /// outside a transaction.
+  /// Runs [callback] after rollback, or starts it immediately if the level
+  /// already rolled back. Outside a transaction it does nothing. See
+  /// [DatabaseManager.afterRollback].
   static void afterRollback(FutureOr<void> Function() callback) =>
       manager.afterRollback(callback);
 

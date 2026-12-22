@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/validation/rule_names.dart';
 import 'package:daravel_lints/daravel_lints.dart';
 import 'package:test/test.dart';
 
@@ -19,6 +20,49 @@ void main() {
   test('the lint knows exactly the rules RuleParser parses', () {
     expect(parserNames, hasLength(greaterThan(60)));
     expect(InvalidValidationRule.knownRules, unorderedEquals(parserNames));
+  });
+
+  test('an unknown rule names the nearest known one, here and in the lint', () {
+    String? parserSays(String dsl) {
+      try {
+        RuleParser.parse(dsl);
+        return null;
+      } on ArgumentError catch (error) {
+        return '${error.message}';
+      }
+    }
+
+    for (final (written, meant) in [
+      ('emial', 'email'),
+      ('requird', 'required'),
+      ('requiredIf:a,b', 'required_if'),
+      ('Required', 'required'),
+      ('starts-with:a', 'starts_with'),
+      ('uniqe:users', 'unique'),
+      ('nulable', 'nullable'),
+      ('mim:3', 'min'),
+      ('date_formt:Y', 'date_format'),
+    ]) {
+      expect(parserSays(written), contains('did you mean "$meant"?'));
+      expect(
+        InvalidValidationRule.problemIn(written),
+        contains('did you mean "$meant"?'),
+      );
+    }
+    // Nothing near: no guess.
+    for (final written in ['zzz', 'phone_number', 'x', '']) {
+      expect(parserSays('$written:1') ?? '', isNot(contains('did you mean')));
+      expect(
+        InvalidValidationRule.problemIn('$written:1'),
+        isNot(contains('did you mean')),
+      );
+    }
+    // A name from outside does not make the search long.
+    expect(parserSays('r' * 100000), isNot(contains('did you mean')));
+  });
+
+  test('the parser suggests from every rule it parses', () {
+    expect(RuleNames.all, unorderedEquals(parserNames));
   });
 
   test('the lint flags the encodings EncodingRule does not check', () {

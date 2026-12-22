@@ -406,6 +406,50 @@ void main() {
     });
   }
 
+  // The server has rolled back and is in autocommit: what is sent after such
+  // an error would stay. The turn passes on in the pass that reads the error.
+  for (final code in [1213, 1020]) {
+    for (final pieces in ['one piece', 'bytes']) {
+      for (final caught in [true, false]) {
+        test(
+            'error $code in $pieces, ${caught ? 'caught' : 'not caught'}: '
+            'nothing queued behind it is sent', () async {
+          final reply = _reply([
+            [0xff, code & 255, code >> 8, ...ascii.encode('#40001lost')]
+          ]);
+          server.replyTo['FAILS'] = pieces == 'bytes'
+              ? _cut(reply, [for (var i = 1; i < reply.length; i++) i])
+              : [reply];
+          server.commands.clear();
+          final queued = <Future<Object?>>[];
+          final lost = isA<MySQLServerException>()
+              .having((error) => error.errorCode, 'errorCode', code);
+          await expectLater(connection.transactional((c) async {
+            await c.execute('BEFORE');
+            final failing = c.execute('FAILS');
+            for (var i = 0; i < 20; i++) {
+              queued.add(c
+                  .execute(
+                      i.isEven ? 'BEHIND' : 'BEHIND ?', i.isEven ? null : [i])
+                  .then<Object?>((_) => null,
+                      onError: (Object error) => error));
+            }
+            if (!caught) {
+              await failing;
+            }
+            await expectLater(failing, throwsA(lost));
+            await expectLater(c.execute('LATER'), throwsA(lost));
+          }), throwsA(lost));
+          expect(await Future.wait(queued), everyElement(lost));
+          expect(server.commands,
+              ['START TRANSACTION', 'BEFORE', 'FAILS', 'ROLLBACK']);
+          await connection.execute('NEXT');
+          expect(server.commands.last, 'NEXT');
+        });
+      }
+    }
+  }
+
   test('a paused stream stops reading from the server', () async {
     // 64 MiB in one result, far more than the system's buffers hold.
     final row = _textRow([Uint8List(1 << 16)..fillRange(0, 1 << 16, 0x61)]);
@@ -643,6 +687,12 @@ class _Server {
   ];
   late List<Uint8List> prepare;
 
+  /// The replies to these statements, in place of [reply].
+  final replyTo = <String, List<Uint8List>>{};
+
+  /// The statements that came as text, and `execute` for each other one.
+  final commands = <String>[];
+
   /// The bytes of the last reply the system took.
   int written = 0;
 
@@ -693,6 +743,8 @@ class _Server {
         final end = 4 + (pending[0] | pending[1] << 8 | pending[2] << 16);
         if (pending.length < end) return;
         final command = pending[4];
+        final sql =
+            command == 0x03 ? utf8.decode(pending.sublist(5, end)) : 'execute';
         pending = pending.sublist(end);
         if (!loggedIn) {
           loggedIn = true;
@@ -700,7 +752,8 @@ class _Server {
         } else if (command == 0x16) {
           unawaited(_send(client, prepare));
         } else if (command == 0x03 || command == 0x17) {
-          unawaited(_send(client, reply));
+          commands.add(sql);
+          unawaited(_send(client, replyTo[sql] ?? reply));
         }
       }
     }, onError: (_) {}, onDone: client.destroy);

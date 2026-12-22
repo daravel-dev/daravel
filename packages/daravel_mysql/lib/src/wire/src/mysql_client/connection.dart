@@ -59,6 +59,10 @@ class AutoPreparedStatementCacheStats {
   });
 }
 
+/// Daravel: whether a KILL sent over [killer] reaches the session [threadId]
+/// of the connection that asks ([MySQLConnection.executeWithin]).
+typedef MayKill = Future<bool> Function(MySQLConnection killer, int threadId);
+
 /// Main class to interact with MySQL database
 ///
 /// Use [MySQLConnection.createConnection] to create connection
@@ -108,6 +112,19 @@ class MySQLConnection {
   /// the callback, does not hide it) and the value is the transaction's gate
   /// (work the callback left running does not join a later transaction).
   final Object _transactionZoneKey = Object();
+
+  /// Daravel: the error at which the server rolled back the transaction that
+  /// [transactional] runs, until the next one starts. The session is in
+  /// autocommit then, so nothing more of the callback is sent
+  /// ([_inTransactionOf]).
+  MySQLServerException? _transactionEndedBy;
+
+  /// Daravel: the errors at which the server rolls back the whole
+  /// transaction, not the statement: a deadlock (1213), and MariaDB's 1020
+  /// for a row changed since the snapshot (`innodb_snapshot_isolation`, on
+  /// by default since 11.6). A lock wait timeout (1205) is not one, unless
+  /// the server runs with `innodb_rollback_on_timeout`.
+  static bool _endsTransaction(int code) => code == 1213 || code == 1020;
 
   /// See `queueConcurrentCalls` in [createConnection].
   final bool _queueConcurrentCalls;
@@ -992,6 +1009,42 @@ class MySQLConnection {
       _serialized(() =>
           _execute(query, params, iterable, queryTimeout, numbers: numbers));
 
+  /// Daravel: [execute] with a time limit asked for when the command's turn
+  /// comes, after those queued before it, and again once it is prepared.
+  /// [limit] may throw instead: the command is then not sent.
+  ///
+  /// The limit covers the prepare too. Past it the command is stopped with
+  /// `KILL QUERY` when [mayKill] says so of the connection that would send
+  /// it, given this one's thread id; otherwise, or when the server does not
+  /// answer within [_stopGrace], this connection is closed. [numbers] as in
+  /// [execute].
+  Future<IResultSet> executeWithin(
+    String query,
+    Object? params,
+    Duration? Function() limit,
+    MayKill mayKill, {
+    bool numbers = false,
+  }) =>
+      _serialized(() => _execute(query, params, false, null,
+          limit: limit, mayKill: mayKill, numbers: numbers));
+
+  /// Daravel: [prepare], bounded as [executeWithin].
+  Future<PreparedStmt> prepareWithin(
+    String query,
+    Duration? Function() limit,
+    MayKill mayKill,
+  ) =>
+      _serialized(() {
+        // Before it is sent: it may throw.
+        final timeout = limit();
+        return _applyQueryTimeout(
+            _prepareMakingRoom(query, false), timeout, mayKill);
+      });
+
+  /// Daravel: how long the KILL of [executeWithin], and then the reply to
+  /// the command it stopped, may each take.
+  static const _stopGrace = Duration(seconds: 5);
+
   /// Daravel: runs [query], a statement without parameters, only when
   /// [send] answers true, asked right before the command is written, with
   /// no `await` in between; false when it was not sent. The KILL of an
@@ -1013,6 +1066,8 @@ class MySQLConnection {
     Duration? queryTimeout, {
     bool Function()? send,
     bool numbers = false,
+    Duration? Function()? limit,
+    MayKill? mayKill,
   }) async {
     if (!_connected) {
       throw MySQLClientException("Can not execute query: connection closed");
@@ -1031,8 +1086,13 @@ class MySQLConnection {
     }
 
     if (plan.usePrepared) {
-      final stmt = await _getOrCreateAutoPreparedStmt(
+      // Before anything is sent: it may throw.
+      final prepareTimeout = limit?.call();
+      final preparing = _getOrCreateAutoPreparedStmt(
           plan.query, iterable, plan.positionalParams);
+      final stmt = limit == null
+          ? await preparing
+          : await _applyQueryTimeout(preparing, prepareTimeout, mayKill);
       // As in PreparedStmt.execute: extra parameters were silently ignored,
       // missing ones sent a malformed packet.
       if (stmt.numOfParams != plan.positionalParams.length) {
@@ -1040,12 +1100,16 @@ class MySQLConnection {
           "Can not execute query: number of passed params != number of prepared params",
         );
       }
+      final timeout = limit == null ? queryTimeout : limit();
       final futureResult =
           _executePreparedStmt(stmt, plan.positionalParams, iterable, numbers);
-      return _applyQueryTimeout(futureResult, queryTimeout);
+      return _applyQueryTimeout(futureResult, timeout, mayKill);
     }
 
     query = plan.query;
+    if (limit != null) {
+      queryTimeout = limit();
+    }
 
     if (_autoPreparedStmtCache.isNotEmpty && _schemaChange.hasMatch(query)) {
       _invalidateAutoPreparedStmts();
@@ -1393,7 +1457,7 @@ class MySQLConnection {
 
     _socket.add(encodedPacket);
 
-    return _applyQueryTimeout(completer.future, queryTimeout);
+    return _applyQueryTimeout(completer.future, queryTimeout, mayKill);
   }
 
   /// Execute [callback] inside database transaction
@@ -1435,8 +1499,12 @@ class MySQLConnection {
 
   /// Runs [command] in its turn (see [_commandTail]). Outside the running
   /// transaction, waits for it first.
-  Future<T> _serialized<T>(Future<T> Function() command) async {
-    if (!_queueConcurrentCalls) return command();
+  ///
+  /// Daravel: a command of a transaction the server has rolled back is not
+  /// sent, unless [always] (it closes a prepared statement).
+  Future<T> _serialized<T>(Future<T> Function() command,
+      {bool always = false}) async {
+    if (!_queueConcurrentCalls) return _inTransactionOf(command, always);
     // No await before the command is queued when there is no transaction:
     // the call order is the execution order.
     while (_transactionGate != null && !_inOwnTransaction) {
@@ -1449,11 +1517,35 @@ class MySQLConnection {
       if (previous != null) {
         await previous;
       }
-      return await command();
+      return await _inTransactionOf(command, always);
     } finally {
       _releaseTurnWhenIdle(turn);
     }
   }
+
+  /// Daravel: runs [command] at its turn, or, when it belongs to a
+  /// transaction the server has rolled back, throws the error that ended it.
+  /// Asked here, not when the command is queued: it may have waited behind
+  /// the one that failed.
+  Future<T> _inTransactionOf<T>(
+      Future<T> Function() command, bool always) async {
+    if (!_inOwnTransaction) return command();
+    if (_transactionEndedBy case final error? when !always) throw _ended(error);
+    try {
+      return await command();
+    } on MySQLServerException catch (error) {
+      if (_endsTransaction(error.errorCode)) _transactionEndedBy ??= error;
+      rethrow;
+    }
+  }
+
+  /// Daravel: with the code of [error], so that what retries a transaction
+  /// at that code does here too.
+  static MySQLServerException _ended(MySQLServerException error) =>
+      MySQLServerException(
+          "The transaction was rolled back by the server at an earlier error, "
+          "and nothing more of it is sent: ${error.message}",
+          error.errorCode);
 
   void _releaseTurnWhenIdle(Completer<void> turn) {
     if (_connected && _state == _MySQLConnectionState.waitingCommandResponse) {
@@ -1476,15 +1568,21 @@ class MySQLConnection {
   Future<T> _runTransaction<T>(
       FutureOr<T> Function(MySQLConnection conn) callback) async {
     // A failing START or ROLLBACK leaves no transaction state behind.
+    _transactionEndedBy = null;
     await execute("START TRANSACTION");
 
     try {
       final result = await callback(this);
+      // Daravel: throws when the server has rolled back, though the callback
+      // caught that error.
       await execute("COMMIT");
       return result;
     } catch (e, stackTrace) {
       try {
-        await execute("ROLLBACK");
+        // Daravel: sent also when the server has rolled back, and only it:
+        // statements of the callback may still wait for their turn.
+        await _serialized(() => _execute("ROLLBACK", null, false, null),
+            always: true);
       } catch (_) {
         // The transaction could not be rolled back (connection busy or
         // broken): close it, so the open transaction cannot leak into the
@@ -1755,10 +1853,11 @@ class MySQLConnection {
     }
   }
 
-  Future<IResultSet> _applyQueryTimeout(
-    Future<IResultSet> future,
-    Duration? queryTimeout,
-  ) async {
+  Future<T> _applyQueryTimeout<T>(
+    Future<T> future,
+    Duration? queryTimeout, [
+    MayKill? mayKill,
+  ]) async {
     if (queryTimeout == null) {
       return future;
     }
@@ -1768,8 +1867,12 @@ class MySQLConnection {
       // The statement kept running on the server and the connection stayed
       // "busy" until it finished. Interrupt it and wait for its reply, so the
       // connection is ready for the next command when the error is thrown.
-      await _killRunningQuery();
       try {
+        if (mayKill == null) {
+          await _killRunningQuery();
+        } else if (!await _killRunningQuery(mayKill).timeout(_stopGrace)) {
+          throw MySQLClientException("Query not stopped");
+        }
         await _waitForState(_MySQLConnectionState.connectionEstablished)
             .timeout(const Duration(seconds: 5));
       } catch (_) {
@@ -1781,8 +1884,11 @@ class MySQLConnection {
 
   /// `KILL QUERY <thread id>` through a short-lived second connection (the
   /// MySQL protocol has no in-band cancel). Errors are ignored.
-  Future<void> _killRunningQuery() async {
-    if (_serverConnectionId == 0) return;
+  ///
+  /// Daravel: false when it was not sent or failed; after a timeout of this
+  /// future it may still be sent, so the connection must be closed then.
+  Future<bool> _killRunningQuery([MayKill? mayKill]) async {
+    if (_serverConnectionId == 0) return false;
     MySQLConnection? killer;
     try {
       // The host as given, not the resolved address: the certificate names
@@ -1802,9 +1908,14 @@ class MySQLConnection {
         socketTimeout: _socketTimeout,
       );
       await killer.connect();
+      if (mayKill != null && !await mayKill(killer, _serverConnectionId)) {
+        return false;
+      }
       await killer.execute('KILL QUERY $_serverConnectionId');
+      return true;
     } catch (_) {
       // Best effort: the caller still gets the timeout.
+      return false;
     } finally {
       try {
         await killer?.close();
@@ -3122,8 +3233,9 @@ class PreparedStmt {
   /// Use this method to prevent memory leaks for long running connections
   /// All prepared statements are automatically deallocated by database when connection is closed
   Future<void> deallocate() {
-    return _connection
-        ._serialized(() => _connection._deallocatePreparedStmt(this));
+    return _connection._serialized(
+        () => _connection._deallocatePreparedStmt(this),
+        always: true);
   }
 }
 

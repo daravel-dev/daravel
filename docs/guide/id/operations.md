@@ -9,7 +9,7 @@ membahas angkanya. Ukur di perangkat Anda sendiri sebelum menetapkan salah
 satunya ([Benchmark](benchmarks.md) menunjukkan caranya).
 
 ## Isolate
-<!-- sha256:a1d4c7caae32 -->
+<!-- sha256:84dd101dc909 -->
 
 `APP_ISOLATES=N` menjalankan supervisor dan N worker isolate di satu port.
 Setiap worker punya event loop sendiri, sehingga satu worker memakai paling
@@ -26,13 +26,13 @@ hanya berjalan di satu isolate.
   jumlah core host: dua vCPU berarti `APP_ISOLATES=2`. Di Linux, nilai
   bawaan yang bergantung pada prosesor (`HASH_CONCURRENCY`,
   `Concurrency.maxWorkers`, `REVERB_SERVER_ISOLATES`) dan
-  `dartisan doctor` mengikuti batas itu: kuota CPU cgroup v2
+  `dartisan doctor` mengikuti batas itu: kuota CPU cgroup, v2 atau v1
   (`docker run --cpus`, CPU limit Kubernetes, `CPUQuota=` systemd) dan
   prosesor yang boleh dipakai proses (`--cpuset-cpus`, `taskset`). Pecahan
   prosesor tidak dihitung: 1,5 menjadi 1. `usableProcessors` adalah angka
   itu untuk kode Anda sendiri. Yang tidak terbaca: kuota yang hanya
-  dipasang di pod dan tidak terlihat dari container, CPU request tanpa
-  limit, dan kuota cgroup v1. Di sana, atur sendiri nilai-nilai itu.
+  dipasang di pod dan tidak terlihat dari container, serta CPU request
+  tanpa limit. Di sana, atur sendiri nilai-nilai itu.
 - Isolate yang lebih banyak daripada core hanya menambah context switch,
   bukan throughput.
 - Endpoint yang banyak melakukan alokasi per request (seribu baris lebar
@@ -100,7 +100,7 @@ hanya berjalan di satu isolate.
   hanya untuk argumen kecil.
 
 ### `APP_ISOLATES=auto`
-<!-- sha256:57480aa2ad0f -->
+<!-- sha256:a8a6a7d5b0b8 -->
 
 `APP_ISOLATES=auto`, juga `APP_ISOLATES` yang tidak diisi (atau kosong),
 membiarkan server memilih jumlahnya saat start: satu isolate HTTP untuk
@@ -120,14 +120,17 @@ setiap prosesor yang boleh dipakai, dibagi di antara proses
   dikenal isolate lain), `MCP_SESSION_STORE=memory` dan endpoint
   `router.mcp` stateful yang `sessionStore`-nya penyimpanan seperti itu
   (daravel_mcp),
-- batas memori container, dengan hitungan 256 MiB per isolate (patokan
-  kasar, bukan jaminan bahwa semuanya muat),
+- batas memori container (cgroup v2 atau v1), atau memori mesin bila tidak
+  ada batas, dengan hitungan 256 MiB per isolate (patokan kasar, bukan
+  jaminan bahwa semuanya muat). Ini hanya di Linux: di sistem lain `auto`
+  tidak mengetahui memorinya. Program lain di mesin itu tidak ikut
+  dihitung: tulis angka bila database berjalan di mesin yang sama,
 - jumlah isolate yang dijalankan Dart VM pada saat yang sama (flag di
   `DART_VM_OPTIONS`, seperti `--new_gen_semi_max_size`, mengubahnya),
 - 8, dan `MAX` dari `auto:MAX`.
 
 Setiap proses tetap mendapat paling sedikit satu isolate HTTP, juga bila
-prosesnya lebih banyak daripada prosesor atau batas memorinya kecil. Selain
+prosesnya lebih banyak daripada prosesor atau memorinya sedikit. Selain
 itu, `auto` tidak pernah menjalankan lebih dari itu (`auto:MAX` hanya
 menurunkannya): tulis angka bila Anda ingin lebih.
 Server mencatat pilihannya beserta alasannya, dan menyebut `(the default)`
@@ -136,7 +139,7 @@ menampilkan baris yang sama untuk environment dan `DART_VM_OPTIONS` yang
 dibacanya, tanpa opsi yang diberikan ke `serve`:
 
 ```text
-APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
+APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by 1 GiB of memory). Database pool: 10 each, 40 connections at most.
 APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=memory keeps its state in each isolate). Database pool: 10 each, 10 connections at most.
 ```
 
@@ -260,8 +263,8 @@ isolate HTTP alih-alih 7, tetapi endpoint yang banyak
   Saat banjir login, p99 `/up` naik dari sekitar 4 ms dengan satu isolate
   HTTP menjadi sekitar 7–8 ms dengan `auto` di 2 dan 4 prosesor (di 8 prosesor
   sekitar 5 ms pada keduanya; dengan flag di atas, 10 ms).
-- Memori bertambah bersama jumlah isolate, karena itulah batas memori
-  container ikut menahan jumlahnya.
+- Memori bertambah bersama jumlah isolate, karena itulah memori container
+  atau mesin ikut menahan jumlahnya.
 - State yang disimpan di setiap isolate terbagi di antara isolate. Karena
   itulah `auto` ditahan pada 1 dengan penyimpanan cache `memory`,
   `CACHE_LIMITER` di memori, `PENNANT_STORE=array`, atau sesi di memori.
@@ -358,11 +361,11 @@ pilihan yang tepat untuk production dengan beberapa isolate (lihat
 [Database](database.md#sqlite-atau-postgresql)).
 
 ## Load shedding
-<!-- sha256:3bc56da1011d -->
+<!-- sha256:e358bcfbd456 -->
 
 Tanpa batas, worker yang kelebihan beban mengantrekan setiap request sampai
 semuanya timeout bersamaan. Dua batas per worker menolak kelebihannya dengan
-`503` dan `Retry-After: 1` sebagai gantinya
+`503` dan `Retry-After` 1 sampai 3 detik sebagai gantinya
 ([Load shedding](deployment.md#load-shedding)):
 
 - `HTTP_MAX_QUEUE_DELAY` (`500ms` di production bila tidak di-set, `0`
@@ -385,6 +388,164 @@ koneksi tidak lagi dihitung, kecuali terhadap batas atasnya. `0` mematikannya
 
 Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
+
+## Request yang melewati timeout
+<!-- sha256:c5a59460beb2 -->
+
+Request yang handler-nya belum menjawab dalam `HTTP_REQUEST_TIMEOUT` (30 detik,
+atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
+handler-nya, tetapi Dart tidak bisa menghentikan handler yang sedang berjalan:
+pekerjaannya terus berjalan sampai selesai, memegang koneksi database-nya, dan
+masih bisa melakukan commit setelah klien diberi tahu bahwa request-nya gagal.
+`HTTP_CANCEL_ON_TIMEOUT=observe`, nilai default, tidak mengubah hal itu, tetapi
+membuatnya terlihat:
+
+- Saat timeout, sebuah `warning` dengan id dan route request menyebutkan apa
+  yang sedang ditunggu: `GET /reports/{id} timed out after 30.0s and its work
+  still runs: waiting on query [pgsql] for 29.4s`. Yang disebut adalah koneksi,
+  host, lock, atau job-nya, tidak pernah SQL atau URL-nya.
+- `http_request_timeouts_total{mode,waiting_on}` menghitungnya.
+- Saat pekerjaan itu akhirnya selesai, `warning` kedua menyebutkan berapa lama
+  sesudahnya, dan `http_request_overrun_seconds{mode}` mencatatnya.
+
+| `waiting_on` | Pekerjaan sedang berada di |
+| :-- | :-- |
+| `query` | sebuah query, atau menunggu koneksi dari pool untuk query itu |
+| `transaction` | `DB.transaction` tanpa query yang berjalan: di antara dua query di dalamnya, menunggu koneksi untuk memulai, atau sedang commit |
+| `http` | request dari klien `Http`, termasuk percobaan ulangnya |
+| `lock` | `Cache.lock(...).block`, sebelum lock didapat |
+| `after_commit` | callback yang berjalan setelah commit |
+| `sync_job` | job dari antrean `sync` |
+| `handler` | bukan salah satu di atas: komputasi, timer, body request, perintah Redis |
+
+Bila ada beberapa sekaligus, yang disebut adalah yang paling menjelaskan:
+transaksi hanya disebut bila tidak ada query yang berjalan di dalamnya. `query`
+atau `transaction` yang terus muncul mengarah ke database (indeks yang kurang,
+row lock) atau ke pool yang terlalu kecil; `http` mengarah ke timeout klien yang
+lebih panjang daripada timeout request. Stream atau WebSocket yang tetap terbuka
+setelah handler-nya selesai bukan request yang melewati timeout.
+
+`HTTP_CANCEL_ON_TIMEOUT=enforce` juga membatalkan pekerjaan itu, sehingga
+koneksinya dikembalikan dan ia tidak menulis lagi setelah klien diberi tahu
+bahwa request-nya gagal:
+
+| Saat timeout, pekerjaan sedang berada di | Yang terjadi |
+| :-- | :-- |
+| `DB.transaction`, tanpa query yang berjalan | langsung di-rollback; apa pun yang masih dicoba di dalamnya melempar `OperationCancelledException` |
+| sebuah query | PostgreSQL, MySQL, dan MariaDB menghentikannya, transaksinya di-rollback, dan koneksinya kembali ke pool. SQLite menjalankan statement sekaligus, jadi tidak ada yang sedang berjalan saat timeout |
+| menunggu koneksi dari pool | tidak ada yang dijalankan pada koneksi yang didapat kemudian |
+| request dari klien `Http`, atau jeda sebelum mencoba lagi | koneksinya ditutup, dan tidak dicoba lagi |
+| `Cache.lock(...).block` | berhenti menunggu, dan lock tidak diambil |
+| job dari antrean `sync` | job dibatalkan dan gagal, tanpa percobaan ulang |
+| callback after-commit | callback berjalan sampai selesai: transaksinya sudah di-commit |
+| selain itu | terus berjalan sampai query, lock, atau dispatch berikutnya, yang melempar exception |
+
+Query dihentikan dengan cancel request PostgreSQL, atau dengan `KILL QUERY`
+lewat koneksi kedua di MySQL dan MariaDB, sehingga kedua server itu perlu
+ruang untuk satu koneksi tambahan saat itu. Di belakang load balancer, koneksi
+kedua itu bisa sampai ke server lain: `KILL` hanya dikirim di server yang
+menjalankan query-nya. Bila tidak bisa dikirim, atau server tidak menjawab
+dalam 5 detik, koneksi query itu sendiri ditutup, pool membuka yang baru, dan
+server mungkin menjalankan statement-nya sampai selesai. Query yang sedang
+dijalankan sebuah tool MCP tidak dihentikan: transaksinya di-rollback setelah
+query itu selesai.
+
+Handler yang menjawab tepat waktu bisa meninggalkan pekerjaan yang tidak
+ditunggunya. Yang dimulai pekerjaan itu setelah jawaban tidak lagi dibatasi
+waktu request, tetapi query atau request `Http` yang sudah berjalan tetap
+memakai sisa waktu request-nya. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
+`CancellationToken.uncancellable`.
+
+Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu
+detik atau lebih. Exception yang mengakhiri handler yang dibatalkan tidak
+dilaporkan sebagai galat. Middleware global, `terminate()`, dan callback
+`request.defer` tetap berjalan seperti pada jawaban lain.
+
+Proyek dari `dartisan new` sudah memiliki `enforce` di `.env`-nya. Untuk proyek
+yang lebih lama, `dartisan doctor --production` memberi catatan bahwa nilainya
+belum diatur, tanpa menggagalkan pemeriksaan.
+
+Yang sudah ditulis handler di luar transaksi sebelum timeout tetap ada.
+Sebelum menyalakan `enforce`, biarkan `observe` berjalan sehari dan periksa
+route yang disebutnya: taruh penulisan yang terdiri dari beberapa langkah di
+dalam `DB.transaction`, dan pekerjaan yang harus selesai di job antrean.
+Panggil `request.cancellation.throwIfCancelled()` di dalam loop panjang milik
+Anda sendiri, dan bungkus pembersihan yang memerlukan query dengan
+`CancellationToken.uncancellable`. Commit yang sudah dikerjakan database tetap
+berhasil, jadi `503` tidak membuktikan bahwa tidak ada yang tertulis.
+
+## Mendekati batas memori
+<!-- sha256:f02afd8e6fd3 -->
+
+Pada batas memori container-nya (`docker run --memory`, limit Kubernetes,
+`MemoryMax=` systemd) kernel mematikan proses: semua isolate beserta semua
+request yang sedang berjalan. Server membaca memorinya setiap lima detik
+dan, setelah lima pembacaan berturut-turut sejak 80% dari batas itu,
+mencatat satu peringatan berisi angkanya. Server juga bisa memulai ulang
+dirinya sebelum dimatikan, dan itu Anda yang mengaktifkannya:
+
+| Variabel | Default | Yang terjadi |
+| :-- | :-- | :-- |
+| `SERVER_MEMORY_WARN_PERCENT` | `80` | Satu peringatan di log; berikutnya baru muncul setelah memori sempat turun lima poin di bawahnya. `0` mematikannya |
+| `SERVER_MEMORY_RESTART_PERCENT` | `0` (mati) | Server melakukan drain seperti saat `SIGTERM` ([Graceful shutdown](#graceful-shutdown)) lalu keluar dengan kode 12, seperti `queue:work --memory`. `90` adalah nilai yang baik |
+| `SERVER_MEMORY_FAIL_READINESS` | `false` | Sejak peringatan, `/up/ready` menjawab `503` (`/up` tetap `200`); membutuhkan kedua setting di atas |
+
+Yang dihitung adalah yang tidak bisa diambil kembali oleh kernel: memori
+cgroup tanpa page cache-nya. Server yang banyak membaca atau menulis file
+mengisi cache sampai ke batas, dan itu tidak merugikan apa pun. Angkanya
+lebih kecil daripada working set yang ditampilkan `kubectl top`, yang ikut
+menghitung cache yang baru dipakai. Dart membiarkan sampah memori sampai
+heap-nya cukup besar dan tidak mengetahui batas itu, jadi angka di sebuah
+peringatan bisa memuat sampah. Sebelum restart, dan sebelum readiness gagal,
+server membersihkannya, paling sering sekali semenit, lalu membaca lagi. Itu
+menghentikan isolate sesaat (sekitar 200 ms untuk heap 500 MiB, lebih lama
+untuk heap yang lebih besar, dan setelah itu load shedding bisa menolak
+request yang sempat menunggu), jadi tidak dilakukan untuk peringatan saja.
+
+**Aktifkan restart bila ada yang menjalankan server kembali**: Kubernetes,
+`restart: unless-stopped` atau `on-failure`, `Restart=on-failure` pada
+systemd. Tanpa itu, server yang berhenti karena memorinya akan tetap mati;
+karena itulah default-nya mati. Dengan satu instance, selama satu kali boot
+tidak ada server, sama seperti setelah dimatikan kernel, tetapi request yang
+sedang berjalan tetap dijawab. Tidak ada restart, dan readiness pun tidak
+gagal:
+
+- dalam lima menit pertama setelah start: batas yang terlalu kecil untuk
+  aplikasi akan membuatnya restart terus-menerus;
+- selama server sendiri memegang kurang dari separuh memori itu: restart
+  tidak membebaskan yang dipegang program lain di container.
+
+Masing-masing dicatat sekali sebagai `no restart`, beserta alasannya. Server
+yang naik dari ambang ke batas dalam waktu kurang dari sekitar 25 detik,
+yaitu waktu lima pembacaan, tetap dimatikan kernel: sisakan ruang di antara
+keduanya.
+
+**Gagalkan readiness hanya bila ada instance lain** di belakang load
+balancer yang memeriksa `/up/ready`. Pada satu-satunya instance, peringatan
+berubah menjadi gangguan layanan, dan bila semua instance terisi dengan laju
+yang sama, semuanya keluar sekaligus. Ini jarang diperlukan: drain itu
+sendiri sudah menjawab `503`, dan `SHUTDOWN_DRAIN_DELAY` memberi load
+balancer waktu untuk melihatnya. Instance yang bertahan di atas batas
+peringatan sekitar satu menit dengan readiness gagal akan restart, juga di
+bawah batas restart, karena tanpa request memorinya belum tentu bergerak
+lagi. Ia kembali menjawab `200` saat memorinya turun.
+
+Dengan `APP_PROCESSES`, batas itu milik semua proses bersama-sama.
+Supervisor-nya yang memantau, dan alih-alih mengakhiri server ia melakukan
+drain pada proses yang memegang memori terbanyak lalu menjalankannya lagi,
+sementara yang lain tetap melayani; proses berikutnya baru menyusul setelah
+proses itu menerima koneksi lagi dan memori masih terlalu tinggi.
+`SERVER_MEMORY_FAIL_READINESS` tidak berpengaruh di sana. Dengan
+`APP_ISOLATES`, semua isolate berbagi satu heap, jadi seluruh proses yang
+restart.
+
+Tanpa batas sendiri (virtual machine, macOS, Windows) tidak ada yang dibaca:
+program lain juga memakai memori mesin itu. Pada server yang dijalankan
+systemd, isi `MemoryMax=` agar batasnya ada. Yang memantau adalah
+`serveWith` (`bin/server.dart`, `dartisan serve`); aplikasi yang memanggil
+`serve()` sendiri tidak. Restart menyembunyikan kebocoran memori, bukan
+memperbaikinya: perhatikan `process_resident_memory_bytes` selama beberapa
+hari.
 
 ## Di belakang reverse proxy
 <!-- sha256:a9a20f203c41 -->
@@ -506,7 +667,7 @@ Sampai saat itu, teruskan `request.traceContext` secara manual di tempat
 yang membutuhkannya.
 
 ## Yang dipantau
-<!-- sha256:1b2abb53c220 -->
+<!-- sha256:72680d9f1955 -->
 
 Aktifkan `/metrics` (`METRICS_ENABLED=true`, dengan `METRICS_TOKEN` di
 production) dan scrape dengan Prometheus. Di bawah supervisor, angka dari
@@ -516,6 +677,9 @@ setiap worker digabungkan.
 | :-- | :-- |
 | `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): latensi yang dirasakan user, tanpa waktu menunggu giliran handler (`http_requests_waiting`, bila `HTTP_MAX_CONCURRENCY` membatasi worker) |
 | `http_requests_shed_total{worker}` | laju yang terus-menerus: server kelebihan beban |
+| `http_responses_uncompressed_total{reason}` | laju yang terus-menerus: `CompressResponseMiddleware` membiarkan body 1 MiB atau lebih tanpa kompresi, sehingga server mengirim lebih banyak byte dari biasanya, karena tidak ada isolate worker yang bebas pada waktunya (`wait`, `HTTP_COMPRESS_OFFLOAD_WAIT`) atau `Concurrency.maxQueue` tercapai (`queue_full`); lihat [Kompresi](responses.md#caching-dan-kompresi) |
+| `http_request_timeouts_total{mode,waiting_on}`, `http_request_overrun_seconds{mode}` | laju yang terus-menerus: request yang dijawab `503` saat timeout sementara pekerjaannya terus berjalan, menurut apa yang ditunggunya, dan berapa lama pekerjaan itu masih berjalan; lihat [Request yang melewati timeout](#request-yang-melewati-timeout) |
+| `http_client_breaker_state{service,state}`, `http_client_breaker_refused_total{service,reason}` | dengan `Http.breaker`: laju penolakan yang terus-menerus, karena sebuah layanan eksternal terus gagal (`open`) atau `maxConcurrent` panggilan sedang berjalan (`full`). Statusnya adalah jumlah worker isolate yang tidak memanggil layanan itu; sebuah worker baru keluar dari `open` saat panggilan berikutnya mencoba layanan itu, jadi dengan sedikit traffic status itu bertahan setelah layanan pulih; lihat [Saat sebuah layanan mati](http-client.md#saat-sebuah-layanan-mati) |
 | `http_response_write_failures_total{worker}` | laju yang terus-menerus: response yang tidak dapat ditulis utuh (stream yang tidak sesuai dengan panjang yang dideklarasikannya, sumber yang gagal), masing-masing dicatat sebagai `Failed to write response` |
 | `http_server_uncaught_errors_total{worker}` | nilai apa pun di atas nol: error yang tidak ditangkap oleh apa pun di dalam server, dicatat pada level `error` sebagai `Uncaught error in the server's zone` beserta stack trace-nya (paling banyak satu baris per detik, yang menyebutkan berapa banyak lagi yang datang sejak baris terakhir); server tetap melayani. Termasuk error dari timer atau subscription stream yang dimulai provider saat server mem-boot aplikasi; error selagi boot masih berjalan justru menggagalkan start, dan `OutOfMemoryError` atau `StackOverflowError` mengakhiri worker |
 | `http_requests_in_flight{worker}` | satu worker jauh lebih sibuk daripada yang lain: distribusi koneksi (lihat di atas) |
@@ -523,6 +687,7 @@ setiap worker digabungkan.
 | `http_handler_limit{worker}` | batas yang diterapkan tiap worker. Dengan `HTTP_MAX_CONCURRENCY=auto` nilainya 65536 (atau batas atas yang Anda berikan) selama tidak ada yang ditahan, dan lebih rendah selama handler mengantre untuk koneksi pool yang sibuk: mendekati ukuran pool itu, ditambah handler yang menunggu hal lain. Nilai yang bertahan rendah berarti database sudah di batasnya, atau pool terlalu kecil |
 | `http_requests_total{status}` | porsi `5xx` |
 | `process_resident_memory_bytes` | pertumbuhan terus-menerus selama berjam-jam atau berhari-hari |
+| `health_check_up{check,critical,worker}` | `0`: sebuah pengecekan `/up/ready` gagal saat terakhir dijalankan. Dengan `critical="false"` (Redis sebagai cache) readiness tetap `200`, jadi di sinilah kegagalannya terlihat |
 | `db_pool_waiting{connection,worker}`, `db_pool_wait_seconds{connection}` | angka yang terus di atas nol, atau p99 tunggu yang naik: query menunggu salah satu dari `DB_POOL_SIZE` koneksi worker. Bersama `db_pool_connections{state="in_use"}` yang mendekati ukuran pool, pool terlalu kecil untuk bebannya atau database terlalu lambat; baca [Koneksi database](#koneksi-database) sebelum menaikkannya |
 | `db_pool_connections{connection,state,worker}` | `in_use` dibandingkan `DB_POOL_SIZE`; `idle` (hanya MySQL dan MariaDB: pool PostgreSQL tidak memberi tahu berapa koneksi yang dibukanya) yang tetap tinggi di setiap worker: pool lebih besar dari yang dibutuhkan |
 | `cache_operations_total{store,result}` | porsi miss (`rate(...{result="miss"}[5m]) / rate(...{result=~"hit\|miss"}[5m])`) yang naik: key kedaluwarsa terlalu cepat atau di-flush, dan pekerjaan di baliknya berjalan lagi |
@@ -534,7 +699,7 @@ setiap worker digabungkan.
 | `coordinator_rejected_total`, `coordinator_in_flight_peak` dibandingkan `coordinator_max_queue` | penolakan apa pun, atau puncak yang mendekati batas |
 | `coordinator_call_timeouts_total{service}` | laju yang terus-menerus |
 | `metrics_series_dropped_total{metric}` | nilai apa pun di atas nol: sebuah label dari metrik itu menerima nilai yang tidak terbatas |
-| `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | di atas sekitar 25 ms: pesan menunggu selama itu di event loop coordinator (termasuk service sinkron seperti rate limit dan lock, yang tidak dihitung `coordinator_in_flight`), dan rate limit, yang menunggu 50 ms, mulai fail-open |
+| `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | di atas sekitar 25 ms: pesan menunggu selama itu di event loop coordinator (termasuk service sinkron seperti rate limit dan lock, yang tidak dihitung `coordinator_in_flight`), dan rate limit, yang menunggu 50 ms, mulai dihitung per isolate |
 | `coordinator_expired_total` | laju yang terus-menerus: coordinator membuang percobaan rate limit dan pengambilan lock yang pemanggilnya sudah timeout, alih-alih menghitung atau memberikannya padahal tidak ada lagi yang menunggu |
 | `coordinator_health{state}` | `lagging` atau `saturated` lebih dari sesaat: lihat [Seberapa banyak yang dipikul coordinator](#seberapa-banyak-yang-dipikul-coordinator) |
 | `coordinator_deferred`, `coordinator_shed_total{service}` | panggilan yang sedang ditahan coordinator (panggilan cache dan presence selama ia jenuh; broadcast, publish metrik, dan laporan worker selama ia tertinggal), dan panggilan yang ditolak selama ia jenuh |
@@ -577,7 +742,7 @@ paling baik dipantau dari sisi database (`pg_stat_activity` di
 PostgreSQL), dibandingkan dengan rumus di atas.
 
 ### Seberapa banyak yang dipikul coordinator
-<!-- sha256:60e8863c6311 -->
+<!-- sha256:dbb34837961d -->
 
 Satu proses punya satu coordinator, di event loop supervisor, dan
 coordinator itu menjawab setiap isolate proses tersebut satu pesan demi
@@ -615,9 +780,9 @@ keadaannya, langsung menggagalkannya alih-alih mengirimnya
 lebih terlihat di sana daripada di `coordinator_shed_total`. Percobaan
 rate limit atau pengambilan lock yang sampai setelah pemanggilnya menyerah
 dibuang (`coordinator_expired_total`). Panggilan rate limit yang tidak
-dijawab coordinator dalam 50 ms tidak dihitung: percobaan diloloskan,
+dijawab coordinator dalam 50 ms dihitung di isolate yang memintanya,
 dengan warning (`Rate limiter could not count an attempt`, paling banyak
-satu per detik), kecuali limit-nya fail closed. `dartisan
+satu per detik); limit yang fail closed menolaknya. `dartisan
 coordinator:stats` menampilkan lag antrean, panggilan yang kedaluwarsa dan
 ditolak, serta round trip setiap service untuk server yang sedang
 berjalan, beserta sarannya; baca `coordinator_health`,
@@ -632,15 +797,17 @@ masing-masing punya coordinator, tetapi tetap membutuhkan store itu,
 begitu pula [beberapa replika](deployment.md#beberapa-replika).
 
 ### Bertanya ke server yang berjalan: `doctor --live`
-<!-- sha256:ac7388434084 -->
+<!-- sha256:f5bb45a66157 -->
 
 `dartisan doctor --live` meminta server yang berjalan di mesin ini
 mendiagnosis dirinya sendiri, lalu mencetak temuannya beserta apa yang
 perlu dilakukan, satu pengecekan per baris, seperti `doctor`. Hasil
 keluarnya 1 bila ada pengecekan yang gagal. Setiap jawaban mencakup:
 
-- memori: RSS proses, dibandingkan dengan batas memorinya (cgroup v2);
-- readiness: setiap pengecekan `/up/ready`, termasuk error-nya. Untuk setiap
+- memori: RSS proses, dibandingkan dengan batas memorinya (cgroup v2 atau
+  v1), bila ada;
+- readiness: setiap pengecekan `/up/ready`, termasuk error-nya (peringatan,
+  bukan error, untuk pengecekan yang tidak kritis). Untuk setiap
   error di jawaban ini, server mengambil baris pertama, menyensor URL
   dan DSN, lalu membatasi hasilnya hingga 300 karakter termasuk elipsis;
 - koneksi database default: sebuah `SELECT 1`, waktu tunggunya untuk
@@ -716,7 +883,7 @@ query-nya. Di dalam container, jalankan di dalamnya:
 `docker compose exec app bin/dartisan doctor --live`.
 
 ## Graceful shutdown
-<!-- sha256:55b57cc21fe9 -->
+<!-- sha256:3a98a87f32b4 -->
 
 Saat menerima `SIGTERM` (atau `SIGINT`), server berhenti menerima koneksi,
 `/up` menjawab `503` sehingga load balancer berhenti mengirim trafik,
@@ -742,6 +909,15 @@ tambah dua detik:
 - Cloud Run menghentikan container 10 detik setelah `SIGTERM`, jadi pakai
   `SHUTDOWN_TIMEOUT=8s` di sana.
 - Dengan systemd, jaga `TimeoutStopSec` tetap di atasnya.
+
+Setelah request terakhir, server melepas semua yang dipegang aplikasi
+(provider, hook `withShutdown`, koneksi). Bila yang menghentikannya sinyal,
+atau batas memorinya sendiri, pelepasan itu beserta apa yang dilakukan `main`
+Anda setelah `serveWith` mendapat waktu `SHUTDOWN_TIMEOUT` ditambah dua
+detik. Setelah itu proses diakhiri, dan log menyebut langkah mana yang masih
+berjalan, atau bahwa sesuatu dari aplikasi (timer, listener, koneksi yang
+terbuka) menahan prosesnya. Jalankan timer dengan `runDetached`, atau
+batalkan di `shutdown` provider-nya, maka ia tidak menahan penghentian.
 
 Proxy atau load balancer yang memeriksa `/up/ready` baru menyadari `503`
 pada pemeriksaan berikutnya, dan sementara itu masih membuka koneksi;

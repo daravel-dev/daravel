@@ -114,20 +114,25 @@ void main() {
   });
 
   final pg = Platform.environment['DARAVEL_TEST_PG'];
-  group('postgres', () {
-    setUp(() {
-      final uri = Uri.parse(pg!);
-      final user = uri.userInfo.split(':');
-      return boot({
-        'DB_CONNECTION': 'pgsql',
-        'DB_HOST': uri.host,
-        'DB_PORT': '${uri.port}',
-        'DB_DATABASE': uri.path.replaceFirst('/', ''),
-        'DB_USERNAME': user.first,
-        'DB_PASSWORD': user[1],
-        'DB_SSLMODE': 'disable',
+  group(
+    'postgres',
+    () {
+      setUp(() {
+        final uri = Uri.parse(pg!);
+        final user = uri.userInfo.split(':');
+        return boot({
+          'DB_CONNECTION': 'pgsql',
+          'DB_HOST': uri.host,
+          'DB_PORT': '${uri.port}',
+          'DB_DATABASE': uri.path.replaceFirst('/', ''),
+          'DB_USERNAME': user.first,
+          'DB_PASSWORD': user[1],
+          'DB_SSLMODE': 'disable',
+        });
       });
-    });
-    suite();
-  }, skip: pg == null ? 'needs DARAVEL_TEST_PG' : false);
+      suite();
+    },
+    tags: 'integration',
+    skip: pg == null ? 'needs DARAVEL_TEST_PG' : false,
+  );
 }

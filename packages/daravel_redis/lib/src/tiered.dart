@@ -91,6 +91,8 @@ final class RedisInvalidations {
           }
         });
         await Future.any([for (final c in connections) c.done]);
+      } on RedisUnavailableException {
+        // It loads its data set, or a cluster is down: reconnect below.
       } on RedisCommandException catch (error) {
         // HELLO or CLIENT TRACKING refused: Redis before 6, or a proxy.
         unsupported = error.message;
@@ -143,10 +145,12 @@ final class _Entry {
 final class TieredStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         WindowCounterStore,
         RateCounterStore,
         TaggableCacheStore,
-        LockRefreshingCacheStore {
+        LockRefreshingCacheStore,
+        StrictReadCacheStore {
   /// Redis behind a per-isolate copy invalidated through Redis.
   TieredStore(
     this.values, {
@@ -231,6 +235,16 @@ final class TieredStore
 
   @override
   Future<Object?> get(String key) async {
+    try {
+      return await getStrict(key);
+    } on CacheUnreachableException {
+      return null; // fail open, as the redis store
+    }
+  }
+
+  /// The local copy while Redis reports writes to it, or what Redis holds.
+  @override
+  Future<Object?> getStrict(String key) async {
     invalidations.start();
     final full = values.keyOf(key);
     if (invalidations.live) {
@@ -250,16 +264,10 @@ final class TieredStore
     final session = _session;
     _reads.update(full, (n) => n + 1, ifAbsent: () => 1);
     try {
-      final List<Object?> replies;
-      try {
-        replies = await values.client.pipeline([
-          ['GET', full],
-          ['PTTL', full],
-        ]);
-      } on RedisConnectionException {
-        return null; // fail open, as the redis store
-      }
-      final [raw, ttl] = replies;
+      final [raw, ttl] = await values.client.pipeline([
+        ['GET', full],
+        ['PTTL', full],
+      ]);
       if (raw is RedisCommandException) {
         throw raw;
       }
@@ -302,8 +310,17 @@ final class TieredStore
   }
 
   @override
-  Future<Map<String, Object?>> many(List<String> keys) async {
-    final found = await Future.wait(keys.map(get));
+  Future<Map<String, Object?>> many(List<String> keys) => _each(keys, get);
+
+  @override
+  Future<Map<String, Object?>> manyStrict(List<String> keys) =>
+      _each(keys, getStrict);
+
+  static Future<Map<String, Object?>> _each(
+    List<String> keys,
+    Future<Object?> Function(String key) read,
+  ) async {
+    final found = await Future.wait(keys.map(read));
     return {for (var i = 0; i < keys.length; i++) keys[i]: found[i]};
   }
 
@@ -321,6 +338,10 @@ final class TieredStore
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) =>
       _write(key, () => values.add(key, value, ttl: ttl));
+
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) =>
+      _write(key, () => values.replace(key, value, ttl: ttl));
 
   @override
   Future<int> increment(String key, [int by = 1]) =>

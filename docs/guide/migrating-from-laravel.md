@@ -378,8 +378,3 @@ A typical turn: the agent reads the Laravel controller and its tests, asks
 `routes` and `schema` what the Daravel side has, generates the model and
 the form request with `run_command`, writes the handler, and runs `test`.
 You review a diff of one endpoint.
-
-`dartisan daragic:export`, which wrote the application's structure as a
-file for a generator, is deprecated and will be removed in a later 1.x minor
-release; the `routes`, `schema` and `models` tools answer the same questions
-live.

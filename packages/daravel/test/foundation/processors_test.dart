@@ -233,15 +233,238 @@ void main() {
       write('/host/cgroup/pod/cpu.max', '200000 100000\n');
       expect(read(), 2);
     });
+  });
 
-    test('cgroup v1 is not read', () {
-      write('/proc/self/cgroup', '4:cpu,cpuacct:/docker/id\n');
+  group('cgroup v1', () {
+    /// A container as Docker makes one on a v1 host: each hierarchy mounted
+    /// from the container's own group, `/docker/id`.
+    void container({
+      String cpu = '/docker/id',
+      String memory = '/docker/id',
+      String mounted = '/docker/id',
+      String unified = '',
+    }) {
+      write(
+        '/proc/self/cgroup',
+        '12:cpuset:/docker/id\n'
+            '9:memory:$memory\n'
+            '4:cpu,cpuacct:$cpu\n'
+            '1:name=systemd:/docker/id\n'
+            '$unified',
+      );
       write(
         '/proc/self/mountinfo',
-        '36 25 0:31 / /sys/fs/cgroup/cpu rw - cgroup cgroup rw,cpu\n',
+        '22 1 8:1 / / rw - ext4 /dev/sda1 rw\n'
+            '30 25 0:26 $mounted /sys/fs/cgroup/systemd ro - cgroup cgroup '
+            'rw,name=systemd\n'
+            '33 25 0:29 $mounted /sys/fs/cgroup/cpu,cpuacct ro,nosuid '
+            'master:14 - cgroup cgroup rw,cpu,cpuacct\n'
+            '34 25 0:30 $mounted /sys/fs/cgroup/cpuset ro - cgroup cgroup '
+            'rw,cpuset\n'
+            '36 25 0:32 $mounted /sys/fs/cgroup/memory ro - cgroup cgroup '
+            'rw,memory\n',
       );
+    }
+
+    void quota(String value, {String period = '100000', String at = ''}) {
+      write('/sys/fs/cgroup/cpu,cpuacct$at/cpu.cfs_quota_us', '$value\n');
+      write('/sys/fs/cgroup/cpu,cpuacct$at/cpu.cfs_period_us', '$period\n');
+    }
+
+    void limit(String value, {String at = ''}) =>
+        write('/sys/fs/cgroup/memory$at/memory.limit_in_bytes', '$value\n');
+
+    int? memory() => readMemoryLimit(root: root.path, linux: true);
+
+    test('the quota of a container held to one processor', () {
+      container();
+      quota('100000');
+      expect(read(processors: 16), 1);
+    });
+
+    for (final (value, period, count) in [
+      ('250000', '100000', 2),
+      ('40000', '10000', 4),
+      ('50000', '100000', 1),
+      ('-1', '100000', 48),
+      ('0', '100000', 48),
+      ('x', '100000', 48),
+      ('200000', '0', 48),
+      ('200000', '', 48),
+    ]) {
+      test('a quota of $value in a period of "$period" is $count', () {
+        container();
+        quota(value, period: period);
+        expect(read(), count);
+      });
+    }
+
+    test('a quota without its period limits nothing', () {
+      container();
+      write('/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us', '200000\n');
       expect(read(), 48);
     });
+
+    test('a process that may not read a file is not limited by it', () {
+      container();
+      expect(read(), 48);
+      expect(memory(), isNull);
+    });
+
+    test('the memory limit of a container', () {
+      container();
+      limit('536870912');
+      expect(memory(), 536870912);
+    });
+
+    test('the limit of a parent that is not mounted here', () {
+      container();
+      limit('9223372036854771712');
+      String stat(int bytes) =>
+          'cache 0\nrss 4096\nhierarchical_memory_limit $bytes\n'
+          'hierarchical_memsw_limit 9223372036854771712\ntotal_cache 0\n';
+      const file = '/sys/fs/cgroup/memory/memory.stat';
+      write(file, stat(536870912));
+      expect(memory(), 536870912);
+      // The group's own, when it is the smaller one.
+      limit('268435456');
+      expect(memory(), 268435456);
+      limit('9223372036854771712');
+      write(file, stat(9223372036854771712));
+      expect(memory(), isNull);
+      write(file, 'hierarchical_memory_limit x\n');
+      expect(memory(), isNull);
+    });
+
+    for (final value in [
+      // What the kernel writes for no limit: the most its page counter
+      // holds, with pages of 4 KiB and of 64 KiB.
+      '9223372036854771712',
+      '9223372036854710272',
+      '-1',
+      '',
+      'x',
+    ]) {
+      test('a memory limit of "$value" is none', () {
+        container();
+        limit(value);
+        expect(memory(), isNull);
+      });
+    }
+
+    test('each hierarchy has a group of its own, and the tightest of it '
+        'and its parents counts', () {
+      container(cpu: '/a/b', memory: '/c/d', mounted: '/');
+      quota('300000', at: '/a');
+      quota('800000', at: '/a/b');
+      limit('2147483648', at: '/c');
+      limit('4294967296', at: '/c/d');
+      // Groups of the other hierarchy: not this process's.
+      quota('100000', at: '/c');
+      limit('1024', at: '/a');
+      expect(read(), 3);
+      expect(memory(), 2147483648);
+    });
+
+    test('a mount of another group limits nothing', () {
+      container(mounted: '/docker/other');
+      quota('100000');
+      limit('1024');
+      expect(read(), 48);
+      expect(memory(), isNull);
+    });
+
+    test('a hierarchy of another controller is not read', () {
+      container();
+      write('/sys/fs/cgroup/cpuset/cpu.cfs_quota_us', '100000\n');
+      write('/sys/fs/cgroup/cpuset/cpu.cfs_period_us', '100000\n');
+      write('/sys/fs/cgroup/cpuset/memory.limit_in_bytes', '1024\n');
+      expect(read(), 48);
+      expect(memory(), isNull);
+    });
+
+    test('next to cgroup v2 (hybrid), both are read', () {
+      container(unified: '0::/docker/id\n');
+      File('${root.path}/proc/self/mountinfo').writeAsStringSync(
+        '31 25 0:27 /docker/id /sys/fs/cgroup/unified ro - cgroup2 cgroup '
+        'rw\n',
+        mode: FileMode.append,
+      );
+      quota('400000');
+      limit('2147483648');
+      expect(read(), 4);
+      expect(memory(), 2147483648);
+      write('/sys/fs/cgroup/unified/cpu.max', '200000 100000\n');
+      write('/sys/fs/cgroup/unified/memory.max', '1073741824\n');
+      expect(read(), 2);
+      expect(memory(), 1073741824);
+    });
+
+    test('a colon in the name of a group', () {
+      container(cpu: '/a:b', mounted: '/');
+      quota('200000', at: '/a:b');
+      expect(read(), 2);
+    }, testOn: '!windows');
+  });
+
+  group('the usable memory', () {
+    int? memory({bool linux = true}) =>
+        readUsableMemory(root: root.path, linux: linux);
+
+    /// A machine with [kib] of memory.
+    void machine(Object kib) => write(
+      '/proc/meminfo',
+      'MemTotal:       $kib kB\nMemFree:         1024 kB\n'
+          'SwapTotal:       4096 kB\n',
+    );
+
+    void limited(String value) {
+      process('/', const {});
+      write('/sys/fs/cgroup/memory.max', '$value\n');
+    }
+
+    test("without a limit, the machine's", () {
+      machine(1003520);
+      expect(memory(), 1003520 * 1024);
+      limited('max');
+      expect(memory(), 1003520 * 1024);
+      // Not a limit: nothing kills the process at that size.
+      expect(readMemoryLimit(root: root.path, linux: true), isNull);
+    });
+
+    test('the limit, when it is smaller', () {
+      machine(16384256);
+      limited('536870912');
+      expect(memory(), 536870912);
+    });
+
+    test("the machine's, when the limit is larger", () {
+      machine(1003520);
+      limited('8589934592');
+      expect(memory(), 1003520 * 1024);
+    });
+
+    test('a limit where the machine cannot be read', () {
+      limited('536870912');
+      expect(memory(), 536870912);
+    });
+
+    for (final kib in ['x', '-1', '0', '99999999999999999999']) {
+      test('MemTotal of "$kib" says nothing', () {
+        machine(kib);
+        expect(memory(), isNull);
+      });
+    }
+
+    test('nothing to read, and other systems: unknown', () {
+      expect(memory(), isNull);
+      machine(1003520);
+      expect(memory(linux: false), isNull);
+    });
+
+    test('of this process on Linux is known', () {
+      expect(usableMemory, greaterThan(0));
+    }, testOn: 'linux');
   });
 
   group('the memory limit', () {
@@ -313,7 +536,113 @@ void main() {
     });
 
     test('this process: none, or at least a byte', () {
-      expect(usableMemory, anyOf(isNull, greaterThan(0)));
+      expect(memoryLimit, anyOf(isNull, greaterThan(0)));
+    });
+  });
+
+  group('the memory in use', () {
+    const mib = 1024 * 1024;
+
+    MemoryUse? use({bool linux = true}) =>
+        readMemoryUse(root: root.path, linux: linux);
+
+    /// The group [at] under the mount point, with [current] MiB counted by
+    /// the kernel, [active] and [inactive] of them page cache.
+    void group(
+      String at, {
+      required String max,
+      required int current,
+      int active = 0,
+      int inactive = 0,
+      int slab = 0,
+    }) {
+      write('/sys/fs/cgroup$at/memory.max', '$max\n');
+      write('/sys/fs/cgroup$at/memory.current', '${current * mib}\n');
+      write(
+        '/sys/fs/cgroup$at/memory.stat',
+        'anon 1\nfile ${(active + inactive) * mib}\n'
+            'inactive_anon 7\nactive_anon 7\n'
+            'inactive_file ${inactive * mib}\nactive_file ${active * mib}\n'
+            'slab_reclaimable ${slab * mib}\nslab_unreclaimable 9\n',
+      );
+    }
+
+    test('leaves out what the kernel can drop: the page cache, active or '
+        'not, and its own caches', () {
+      process('/', const {});
+      group(
+        '',
+        max: '${512 * mib}',
+        current: 500,
+        active: 150,
+        inactive: 100,
+        slab: 10,
+      );
+      expect(use(), (used: 240 * mib, limit: 512 * mib));
+    });
+
+    test('is never less than nothing: the two files are read one after the '
+        'other', () {
+      process('/', const {});
+      group('', max: '${512 * mib}', current: 10, inactive: 11);
+      expect(use(), (used: 0, limit: 512 * mib));
+    });
+
+    test('of the group closest to its limit, not of the smallest limit', () {
+      process('/a/b', const {});
+      group('/a', max: '${1024 * mib}', current: 900);
+      group('/a/b', max: '${512 * mib}', current: 100);
+      expect(use(), (used: 900 * mib, limit: 1024 * mib));
+    });
+
+    test('without a limit, or with one the machine cannot reach: nothing', () {
+      process('/', const {});
+      group('', max: 'max', current: 100);
+      expect(use(), isNull);
+      group('', max: '${2048 * mib}', current: 100);
+      expect(use(), isNotNull);
+      write('/proc/meminfo', 'MemTotal:       ${2048 * 1024} kB\n');
+      expect(use(), isNull);
+    });
+
+    test('nothing to read, a limit of 0, and other systems: nothing', () {
+      expect(use(), isNull);
+      process('/', const {});
+      write('/sys/fs/cgroup/memory.max', '${512 * mib}\n');
+      expect(use(), isNull, reason: 'no memory.current');
+      group('', max: '0', current: 1);
+      expect(use(), isNull);
+      group('', max: '${512 * mib}', current: 1);
+      expect(use(linux: false), isNull);
+    });
+
+    test('cgroup v1', () {
+      write('/proc/self/cgroup', '9:memory:/docker/id\n');
+      write(
+        '/proc/self/mountinfo',
+        '36 25 0:32 /docker/id /sys/fs/cgroup/memory ro - cgroup cgroup '
+            'rw,memory\n',
+      );
+      const at = '/sys/fs/cgroup/memory';
+      write('$at/memory.limit_in_bytes', '${512 * mib}\n');
+      write('$at/memory.usage_in_bytes', '${300 * mib}\n');
+      write(
+        '$at/memory.stat',
+        'inactive_file 1\nhierarchical_memory_limit ${512 * mib}\n'
+            'total_inactive_file ${50 * mib}\ntotal_active_file '
+            '${20 * mib}\n',
+      );
+      expect(use(), (used: 230 * mib, limit: 512 * mib));
+    });
+
+    test('of one process: what is its own, not the files it maps', () {
+      write(
+        '/proc/42/status',
+        'Name:\tserver\nVmRSS:\t  900 kB\nRssAnon:\t  500 kB\n'
+            'RssFile:\t  300 kB\nRssShmem:\t  100 kB\n',
+      );
+      expect(readHeldMemory(42, root: root.path), 600 * 1024);
+      expect(readHeldMemory(43, root: root.path), 0);
     });
   });
 

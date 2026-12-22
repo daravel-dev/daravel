@@ -16,14 +16,18 @@ import 'tags.dart';
 /// Laravel's `serialize()` writes it; both are read. Locks are Laravel's
 /// `RedisLock`:
 /// `SET name owner NX PX` and a release that checks the owner. Reads fail
-/// open (a dropped connection is a miss); writes and locks throw.
+/// open (a dropped connection is a miss, and so is a server that cannot
+/// serve now, [RedisUnavailableException]), except the strict ones
+/// ([getStrict], [manyStrict]); writes and locks throw.
 final class RedisStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         WindowCounterStore,
         RateCounterStore,
         TaggableCacheStore,
         LockRefreshingCacheStore,
+        StrictReadCacheStore,
         CachePrefixShaping {
   /// A cache store in Redis, sharing keys with Laravel's when the prefix
   /// matches.
@@ -127,23 +131,31 @@ final class RedisStore
   @override
   Future<Object?> get(String key) async {
     try {
-      return decode(await client.get(_key(key)));
-    } on RedisConnectionException {
+      return await getStrict(key);
+    } on CacheUnreachableException {
       return null;
     }
   }
 
   @override
+  Future<Object?> getStrict(String key) async =>
+      decode(await client.get(_key(key)));
+
+  @override
   Future<Map<String, Object?>> many(List<String> keys) async {
+    try {
+      return await manyStrict(keys);
+    } on CacheUnreachableException {
+      return {for (final key in keys) key: null};
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>> manyStrict(List<String> keys) async {
     if (keys.isEmpty) {
       return const {};
     }
-    List<Object?> values;
-    try {
-      values = (await client.command(['MGET', ...keys.map(_key)]))! as List;
-    } on RedisConnectionException {
-      values = List.filled(keys.length, null);
-    }
+    final values = (await client.command(['MGET', ...keys.map(_key)]))! as List;
     return {
       for (var i = 0; i < keys.length; i++)
         keys[i]: decode(values[i] as String?),
@@ -164,6 +176,10 @@ final class RedisStore
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) =>
       client.set(_key(key), encode(value), ttl: ttl, onlyIfAbsent: true);
+
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) =>
+      client.set(_key(key), encode(value), ttl: ttl, onlyIfPresent: true);
 
   @override
   Future<int> increment(String key, [int by = 1]) async =>
@@ -342,10 +358,18 @@ return {1, hits, redis.call('PTTL', KEYS[1])}''');
 
   @override
   Future<({int hits, DateTime resetAt})?> currentWindow(String key) async {
-    final (raw, ttl) = await (
-      client.get(_key(key)),
-      client.command(['PTTL', _key(key)]),
-    ).wait;
+    // One pipeline: of two commands sent apart, a lost connection is two
+    // errors in one, which nobody takes for an outage.
+    final replies = await client.pipeline([
+      ['GET', _key(key)],
+      ['PTTL', _key(key)],
+    ]);
+    for (final reply in replies) {
+      if (reply is RedisCommandException) {
+        throw reply;
+      }
+    }
+    final [raw as String?, ttl] = replies;
     if (raw == null) {
       return null;
     }

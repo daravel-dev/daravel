@@ -7,6 +7,8 @@ import 'package:dartisan_cli/src/region_format.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// The repository root, from where this package's library is.
 final String repoRoot = p.normalize(
   p.join(
@@ -31,7 +33,7 @@ void main() {
     root = await Directory.systemTemp.createTemp('dartisan_new_format_');
   });
 
-  tearDown(() => root.delete(recursive: true));
+  tearDown(() => deleteTempDirectory(root));
 
   for (final template in const ['api', 'minimal']) {
     test('dart format changes nothing in a new $template project', () async {

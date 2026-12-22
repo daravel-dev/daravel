@@ -3,3 +3,5 @@ build/
 coverage/
 *.sqlite
 .dart_tool/
+# Code against removed APIs, for test/fix_data_test.dart in the repository.
+test_fixes/

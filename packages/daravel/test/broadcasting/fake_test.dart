@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -71,20 +72,40 @@ void main() {
     () async {
       await app.run(() async {
         final fake = Broadcast.fake();
+        final resume = Completer<void>();
+        late Future<void> later;
         try {
           await DB.transaction(() async {
             await Broadcast.event(OrderShipped(1));
+            later = resume.future.then((_) => Broadcast.event(OrderShipped(3)));
             throw StateError('rolled back');
           });
         } on StateError {
           // Rolled back.
         }
+        resume.complete();
+        await later;
         fake.assertNothingBroadcasted();
         await DB.transaction(() => Broadcast.event(OrderShipped(2)));
         fake.assertBroadcasted<OrderShipped>(where: (e) => e.id == 2);
       });
     },
   );
+
+  test('a late broadcast after commit is sent once', () async {
+    await app.run(() async {
+      final fake = Broadcast.fake();
+      final resume = Completer<void>();
+      late Future<void> later;
+      await DB.transaction(() async {
+        later = resume.future.then((_) => Broadcast.event(OrderShipped(7)));
+      });
+      fake.assertNothingBroadcasted();
+      resume.complete();
+      await later;
+      fake.assertBroadcastedTimes<OrderShipped>(1);
+    });
+  });
 
   test('restore() sends again', () async {
     await app.run(() async {

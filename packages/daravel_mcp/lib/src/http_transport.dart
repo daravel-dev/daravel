@@ -608,13 +608,16 @@ final class McpHttpEndpoint {
     return (session: session, refusal: null);
   }
 
-  /// Who the middleware authenticated, as `Type:id`, or null for a guest.
+  /// Who the middleware authenticated, as `Type:id`, or null for a guest
+  /// and without authentication. A user who cannot be read is not a guest:
+  /// their session would be open to whoever knows its id.
   static Future<String?> _principal() async {
+    final auth = Container.current.tryMake<AuthManager>();
+    final user = await auth?.optionalUser();
     try {
-      final user = await Auth.user<Authenticatable>();
       return user == null ? null : '${user.runtimeType}:${user.authIdentifier}';
-    } on Object {
-      return null; // No authentication configured.
+    } on StateError {
+      return null; // A model not saved yet, as a test may act as.
     }
   }
 

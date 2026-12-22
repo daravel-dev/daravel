@@ -71,7 +71,8 @@ abstract base class RedisClient {
 
   /// Sends one command (`['SET', 'key', 'value']`) and returns its reply:
   /// a `String`, `int`, `List`, `null`, ... An error reply throws
-  /// [RedisCommandException]; a dropped connection or a timeout,
+  /// [RedisCommandException] ([RedisUnavailableException] when the server
+  /// cannot serve now); a dropped connection or a timeout,
   /// [RedisConnectionException].
   ///
   /// A blocking command ([blockingTimeout]: `BLPOP`, `XREADGROUP … BLOCK`,
@@ -228,12 +229,13 @@ abstract base class RedisClient {
       (await command(['GET', key])) as String?;
 
   /// `SET`; [ttl] sets `PX`, [onlyIfAbsent] `NX` (then `false` when the key
-  /// existed).
+  /// existed), [onlyIfPresent] `XX` (then `false` when it did not).
   Future<bool> set(
     String key,
     Object value, {
     Duration? ttl,
     bool onlyIfAbsent = false,
+    bool onlyIfPresent = false,
   }) async =>
       await command([
         'SET',
@@ -241,6 +243,7 @@ abstract base class RedisClient {
         value,
         if (ttl != null) ...['PX', max(1, ttl.inMilliseconds)],
         if (onlyIfAbsent) 'NX',
+        if (onlyIfPresent) 'XX',
       ]) ==
       'OK';
 
@@ -263,9 +266,12 @@ abstract base class RedisClient {
 /// reports ([RedisMode.sentinel]).
 ///
 /// With Sentinel, every connection asks the Sentinels for the master, then
-/// checks with `ROLE` that the server is one; after a failover the old
-/// master refuses writes (`READONLY`), and the refused command is sent
-/// again to the new one (it did not run, so this is safe).
+/// checks with `ROLE` that the server is one. After a failover the old
+/// master is a replica and refuses writes (`READONLY`): the client connects
+/// again and sends the refused command once more (it did not run, so this
+/// is safe). Without Sentinel too, since the address may be a name or a
+/// proxy that leads to the new master by now, but there at most once a
+/// second: the server may be a replica for good.
 final class RedisNodeClient extends RedisClient {
   /// A client of one node, or of the master a sentinel set names.
   RedisNodeClient(super.config) : _sentinels = [...config.nodes], super._();
@@ -428,15 +434,38 @@ final class RedisNodeClient extends RedisClient {
     return opening.value;
   }
 
-  /// Whether [error] says the server stopped being the master.
-  bool _demoted(RedisCommandException error) =>
-      config.mode == RedisMode.sentinel && error.code == 'READONLY';
+  /// Since the last [_leave] without Sentinel.
+  final Stopwatch _sinceLeft = Stopwatch();
 
-  Future<void> _reconnect() async {
+  /// Stops using [replica], a connection whose server says it is no master
+  /// ([RedisUnavailableException.fromReplica]); whether to try another one.
+  bool _leave(RedisConnection replica) {
+    if (!identical(_connection, replica)) {
+      return true; // Another command has left it already.
+    }
+    if (config.mode != RedisMode.sentinel) {
+      if (_sinceLeft.isRunning &&
+          _sinceLeft.elapsed < const Duration(seconds: 1)) {
+        return false;
+      }
+      _sinceLeft
+        ..reset()
+        ..start();
+    }
     _failovers++;
-    final stale = _connection;
     _connection = null;
-    await stale?.close();
+    unawaited(_drain(replica));
+    return true;
+  }
+
+  /// Closes [left] once what is on its way has its replies, also a command
+  /// of a caller that was given the connection just before it was left:
+  /// hence at least one pause. Each command has its own timeout.
+  static Future<void> _drain(RedisConnection left) async {
+    do {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    } while (!left.isClosed && left.inFlight > 0);
+    await left.close();
   }
 
   /// Connections of blocking commands between two of them, so a worker
@@ -454,13 +483,13 @@ final class RedisNodeClient extends RedisClient {
     if (blocks != null) {
       return _blocking(args, blocks, timeout);
     }
+    final connection = await _open();
     try {
-      return await (await _open()).send(args, timeout: timeout, undo: undo);
-    } on RedisCommandException catch (error) {
-      if (!_demoted(error)) {
+      return await connection.send(args, timeout: timeout, undo: undo);
+    } on RedisUnavailableException catch (error) {
+      if (!error.fromReplica || !_leave(connection)) {
         rethrow;
       }
-      await _reconnect();
       return (await _open()).send(args, timeout: timeout, undo: undo);
     }
   }
@@ -489,9 +518,13 @@ final class RedisNodeClient extends RedisClient {
       final reply = await connection.send(args, timeout: limit);
       await _release(connection);
       return reply;
-    } on RedisCommandException {
-      // An error reply leaves the connection in step.
-      await _release(connection);
+    } on RedisCommandException catch (error) {
+      if (error is RedisUnavailableException && error.fromReplica) {
+        await connection.close(); // The next one may reach the master.
+      } else {
+        // An error reply leaves the connection in step.
+        await _release(connection);
+      }
       rethrow;
     } on Object {
       await connection.close();
@@ -512,7 +545,7 @@ final class RedisNodeClient extends RedisClient {
   @override
   Future<List<Object?>> pipeline(List<List<Object?>> commands) async {
     final connection = await _open();
-    return Future.wait([
+    final replies = await Future.wait([
       for (final args in commands)
         connection
             .send(args)
@@ -524,6 +557,11 @@ final class RedisNodeClient extends RedisClient {
                   : Error.throwWithStackTrace(error, stack),
             ),
     ]);
+    if (replies.any((r) => r is RedisUnavailableException && r.fromReplica)) {
+      // Not sent again: the others of the pipeline ran.
+      _leave(connection);
+    }
+    return replies;
   }
 
   @override
@@ -746,9 +784,15 @@ final class RedisClusterClient extends RedisClient {
   Future<String> _address(int? slot) async {
     await _ensureMap();
     if (slot == null) {
-      final masters = await this.masters();
+      var masters = await this.masters();
       if (masters.isEmpty) {
-        throw const RedisCommandException('CLUSTERDOWN No master serves slots');
+        await refresh();
+        masters = await this.masters();
+      }
+      if (masters.isEmpty) {
+        throw const RedisUnavailableException(
+          'CLUSTERDOWN No master serves slots',
+        );
       }
       return masters.first;
     }
@@ -758,7 +802,7 @@ final class RedisClusterClient extends RedisClient {
       address = _slots![slot];
     }
     if (address.isEmpty) {
-      throw RedisCommandException('CLUSTERDOWN Hash slot $slot not served');
+      throw RedisUnavailableException('CLUSTERDOWN Hash slot $slot not served');
     }
     return address;
   }
@@ -895,6 +939,10 @@ final class RedisClusterClient extends RedisClient {
         return reply;
       }
       return await node.command(args, timeout: timeout, undo: undo);
+    } on RedisUnavailableException {
+      // Its slot may be served elsewhere: as for a lost connection.
+      unawaited(refresh().catchError((Object _) {}));
+      rethrow;
     } on RedisCommandException catch (error) {
       if (redirects >= _maxRedirects) {
         rethrow;

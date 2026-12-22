@@ -83,14 +83,20 @@ member ActivityLogConfig.tableName field final String
 member ActivityLogConfig.toMap method -> Map<String, Object?>
 member ActivityLogObserver.created method -> Future<bool?>
 member ActivityLogObserver.created(0) required T
+member ActivityLogObserver.creating method -> Future<bool?>
+member ActivityLogObserver.creating(0) required T
 member ActivityLogObserver.deleted method -> Future<bool?>
 member ActivityLogObserver.deleted(0) required T
+member ActivityLogObserver.deleting method -> Future<bool?>
+member ActivityLogObserver.deleting(0) required T
 member ActivityLogObserver.doNotRecordEvents field final List<String>
 member ActivityLogObserver.eventsToBeRecorded method -> List<String>
 member ActivityLogObserver.eventsToBeRecorded(0) required Model
 member ActivityLogObserver.recordEvents field final List<String>?
 member ActivityLogObserver.restored method -> Future<bool?>
 member ActivityLogObserver.restored(0) required T
+member ActivityLogObserver.restoring method -> Future<bool?>
+member ActivityLogObserver.restoring(0) required T
 member ActivityLogObserver.updated method -> Future<bool?>
 member ActivityLogObserver.updated(0) required T
 member ActivityLogObserver.updating method -> Future<bool?>

@@ -5,6 +5,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/concurrency/compute_pool.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// Holds its worker until [path] exists: the test decides when it ends, so
 /// nothing depends on how long anything takes.
 int holdUntil(String path) {
@@ -18,6 +20,17 @@ int holdUntil(String path) {
   return 0;
 }
 
+/// Turns the event loop until [ready].
+Future<void> pumpUntil(bool Function() ready) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 30));
+  while (!ready()) {
+    if (DateTime.now().isAfter(deadline)) {
+      throw StateError('Never ready.');
+    }
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
 FutureOr<int> Function() holder(String path) =>
     () => holdUntil(path);
 
@@ -29,7 +42,7 @@ void main() {
     dir = Directory.systemTemp.createTempSync('daravel_pool_');
     gate = '${dir.path}/release';
   });
-  tearDown(() => dir.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(dir));
 
   void release() => File(gate).writeAsStringSync('go');
 
@@ -97,6 +110,151 @@ void main() {
     });
   });
 
+  group('ComputePool, a worker slow to start', () {
+    late Completer<void> start;
+    late int spawns;
+
+    /// A pool whose workers start once [start] is completed.
+    ComputePool slowPool({int workers = 1, int? maxQueue}) {
+      final pool = ComputePool(
+        () => workers,
+        maxQueue: () => maxQueue,
+        beforeSpawn: () {
+          spawns++;
+          return start.future;
+        },
+      );
+      addTearDown(pool.shutdown);
+      return pool;
+    }
+
+    setUp(() {
+      start = Completer<void>();
+      spawns = 0;
+    });
+
+    test('queueTimeout covers the start; the worker that comes later serves '
+        'the next task', () async {
+      final pool = slowPool();
+      await expectLater(
+        pool.run(() => 1, queueTimeout: const Duration(milliseconds: 1)),
+        throwsA(isA<ComputePoolSaturatedError>()),
+      );
+      final next = pool.run(() => 2);
+      expect(pool.waiting, 1);
+      start.complete();
+      expect(await next, 2);
+      expect((spawns, pool.size), (1, 1));
+    });
+
+    test('timeout covers the start, and costs no worker', () async {
+      final pool = slowPool();
+      await expectLater(
+        pool.run(() => 1, timeout: const Duration(milliseconds: 1)),
+        throwsA(isA<TimeoutException>()),
+      );
+      // The shorter one ends the wait, also when queueTimeout is zero.
+      await expectLater(
+        slowPool().run(
+          () => 1,
+          timeout: const Duration(milliseconds: 1),
+          queueTimeout: Duration.zero,
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      start.complete();
+      await pumpUntil(() => pool.size == 1);
+      expect(await pool.run(() => 2, queueTimeout: Duration.zero), 2);
+      expect(pool.size, 1);
+    });
+
+    test('shutdown fails a task that waits for the start, which no later '
+        'worker runs; the next task gets a worker of its own', () async {
+      final pool = slowPool(workers: 2);
+      final waiting = expectLater(pool.run(() => 1), throwsStateError);
+      final slow = start;
+      start = Completer<void>()..complete();
+      await pool.shutdown();
+      // Its worker is idle after this, while the first start still waits.
+      expect(await pool.run(() => 2), 2);
+      slow.complete();
+      await waiting;
+      expect(await pool.run(() => 3), 3);
+      expect(pool.size, 1, reason: 'the worker of before was stopped');
+    });
+
+    test('a task whose start outlives its wait and a shutdown fails by its '
+        'wait', () async {
+      final pool = slowPool();
+      final waiting = expectLater(
+        pool.run(() => 1, queueTimeout: const Duration(milliseconds: 1)),
+        throwsA(isA<ComputePoolSaturatedError>()),
+      );
+      await pool.shutdown();
+      await waiting;
+      start.complete();
+      expect(await pool.run(() => 2), 2);
+    });
+
+    test('a worker that comes free first serves a task that waits for a '
+        'start', () async {
+      start.complete();
+      final pool = slowPool(workers: 2);
+      final busy = pool.run(holder(gate));
+      await pumpUntil(() => pool.size == 1);
+      start = Completer<void>();
+      final starting = pool.run(() => 1);
+      expect(spawns, 2);
+      release();
+      expect(await busy, 0);
+      expect(await starting, 1, reason: 'the second never started');
+      expect(pool.size, 1);
+      start.complete();
+      await pumpUntil(() => pool.size == 2);
+    });
+
+    test('a zero queueTimeout waits for the worker it starts', () async {
+      final pool = slowPool();
+      var done = false;
+      final first = pool.run(() => 1, queueTimeout: Duration.zero);
+      unawaited(first.whenComplete(() => done = true));
+      for (var i = 0; i < 20; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(done, isFalse);
+      start.complete();
+      expect(await first, 1);
+    });
+
+    test('a zero or negative queueTimeout with every worker busy is refused '
+        'at once: no waiter, no timer, no place of maxQueue', () async {
+      final pool = slowPool(maxQueue: 1);
+      final first = pool.run(() => 1);
+      var timers = 0;
+      for (final wait in [Duration.zero, const Duration(seconds: -1)]) {
+        final refused = runZoned(
+          () => pool.run(() => 2, queueTimeout: wait),
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) {
+              timers++;
+              return parent.createTimer(zone, duration, callback);
+            },
+          ),
+        );
+        final failed = expectLater(
+          refused,
+          throwsA(isA<ComputePoolSaturatedError>()),
+        );
+        expect(pool.waiting, 0);
+        await failed;
+      }
+      expect(timers, 0);
+      final queued = pool.run(() => 3);
+      start.complete();
+      expect(await Future.wait([first, queued]), [1, 3]);
+    });
+  });
+
   test('Concurrency.maxQueue refuses tasks past it', () async {
     Concurrency.maxWorkers = 1;
     Concurrency.maxQueue = 0;
@@ -141,6 +299,17 @@ void main() {
       expect(hashed, startsWith(r'$2y$04$'));
     });
 
+    test('refused hashes spread Retry-After, and one exception keeps its '
+        'value', () {
+      final seen = <String?>{};
+      for (var i = 0; i < 300; i++) {
+        final error = HashingSaturatedException('full $i');
+        seen.add(error.headers['Retry-After']);
+        expect(error.headers, same(error.headers));
+      }
+      expect(seen, {'1', '2', '3'});
+    });
+
     test('a full queue is a 503, and checkAgainstDummy runs again after a '
         'refused check', () async {
       final hash = manager(concurrency: 1, maxQueue: 1);
@@ -152,7 +321,11 @@ void main() {
         throwsA(
           isA<HashingSaturatedException>()
               .having((e) => e.status, 'status', 503)
-              .having((e) => e.headers['Retry-After'], 'Retry-After', '1'),
+              .having(
+                (e) => e.headers['Retry-After'],
+                'Retry-After',
+                anyOf('1', '2', '3'),
+              ),
         ),
       );
       // The check against the dummy hash is refused too, and the next runs.

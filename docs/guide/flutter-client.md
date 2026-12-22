@@ -83,6 +83,69 @@ try {
 }
 ```
 
+## Safe retries
+
+A phone loses connections, often after the server has done the work. A write
+to a route with [`.idempotent()`](routing.md#safe-retries) is therefore sent
+again by the client, with one random `Idempotency-Key` for all tries of a
+call, so the server runs it once:
+
+```dart
+final order = await api.orders.store(productId: 7); // up to 6 tries, 1 order
+```
+
+It is sent again after a lost connection, no answer within 60 seconds, a
+`502`, `503` or `504`, and a `409` with `Retry-After` (the first try still
+runs on the server). The wait doubles from half a second to at most 30
+seconds, partly random, and is never shorter than `Retry-After`. After the
+last try its error is thrown. A try that timed out is told to abort before the
+next one starts, and the default HTTP client then stops its upload. An
+`httpClient:` of your own that cannot abort a request gets no further try once
+it began to read the body as a stream. One that takes the whole body at once
+cannot be noticed: it may still upload the old try beside the next, and the
+server runs only one of them because their key is the same.
+
+A write to a route without the option is never sent again: the client
+cannot know whether it was done. A `GET` can be repeated safely, but the
+client does so only when you ask, so that a screen without a network says
+so at once:
+
+```dart
+final api = AppClient(
+  retry: const RetryPolicy(
+    retries: 3,
+    delay: Duration(milliseconds: 250),
+    maxDelay: Duration(seconds: 10),
+    timeout: Duration(seconds: 20),
+    reads: true, // GET too
+    maxBytes: 32 * 1024 * 1024, // forms with files, 16 MiB by default
+  ),
+);
+```
+
+The `timeout` covers one whole try, uploads included: raise it for large
+files. A form with files is held in memory so that it can be sent again,
+because `package:http` gives the bytes of a file only once. Above `maxBytes`
+(16 MiB unless you set it) it is read from its files while it is sent: once,
+without a retry or a `timeout`. `RetryPolicy.none` turns retries off, for the client or, as `retry:`,
+for one call.
+
+When every try failed, the order may still exist. To send it later without a
+second one, make the key yourself and keep it with the order, as an offline
+queue does:
+
+```dart
+final key = newIdempotencyKey(); // stored with the order, before sending
+await api.orders.store(productId: 7, idempotencyKey: key);
+```
+
+The server remembers a key for 24 hours, unless the route says otherwise, and
+only in a [store that keeps it that long](routing.md#safe-retries): `database`
+or `redis`, not the default `process`. A queue that sends hours later needs
+one of those.
+Send the same values each time: other values under the same key are a `422`,
+which is thrown as a `ValidationException` without field errors.
+
 ## Validation on the device
 
 Each input class has the server's rules as `static const rules`, a
@@ -107,10 +170,15 @@ rules count kilobytes. The generator's test runs both on the same inputs and
 expects the same messages.
 
 Rules that need the server, such as `unique`, `exists`, dates, file types,
-closures and wildcard (`tags.*`) rules, are left out. The input class lists
-them ("Checked by the server only"), and so does the command's output. The
+closures and wildcard (`tags.*`) rules, are left out. So is every rule of a
+field that an `exclude` rule can drop, and of what is below it. The input class
+lists them ("Checked by the server only"), and so does the command's output. The
 server stays the authority: a client that passes still gets a 422 when, for
 example, the email is taken.
+
+A field that is null is not sent, except one with `present|nullable`: the
+server refuses the request without its key. In a query and next to a file,
+where there is no null, it is sent as an empty text.
 
 `confirmed` compares two fields, so a single-field validator skips it unless
 you pass the other values: `validatePassword(value, {'password_confirmation':
@@ -251,3 +319,119 @@ to `dartisan serve --watch`:
 ```bash
 dart run bin/dartisan.dart client:flutter --output=../mobile/packages/app_client --state=riverpod --watch
 ```
+
+## Old versions of the app
+
+People keep an old version of a mobile app installed for months. Before a
+release, `dartisan api:breaking` compares the API as it is now with the one
+an old client was built for, and names each change that breaks that client:
+
+```bash
+dart run bin/dartisan.dart api:breaking --against=v1.2.0
+```
+
+```text
+BREAKING GET /api/users/{id} (UserController@show): response 200: field "data.email" removed
+WARNING POST /api/orders (OrderController@store): response 201: field "data.status" new value "held"
+1 breaking, 1 warning, 0 unknown (against openapi.json committed at v1.2.0, 3f32102)
+5 responses declare no body, 2 requests declare no rules; a change there is not seen
+```
+
+| Finding | What it means | Examples |
+| :-- | :-- | :-- |
+| `BREAKING` | The old client fails, or loses something it reads | a route removed; a new required field; a stricter rule (of [those it sees](#what-it-does-not-see)); a login now needed; a response field removed, retyped or now nullable |
+| `WARNING` | The generated client goes on, the app around it may not expect this | a new enum value; `200` that became `201` with a body old clients read; a request field that is now ignored |
+| `UNKNOWN` | The two versions differ and the documents do not say enough to judge | a response that no longer has `.returns(...)`; a changed `pattern` |
+
+What is added and optional is no finding, and neither is documentation.
+
+| Option | Meaning |
+| :-- | :-- |
+| `--against` | A git ref (tag, branch, commit) or an OpenAPI 3 document in JSON, relative to the project |
+| `--allow` | A file of accepted findings |
+| `--strict` | A `WARNING` or an `UNKNOWN` fails too |
+| `--json` | The result as JSON, with the list of the bodies that are not declared (`unseen`) |
+
+The exit code is `0` when nothing breaks, `1` when something does (only
+`BREAKING` counts, unless `--strict`), and `2` when it could not compare.
+
+For a git ref, the command reads the `openapi.json` committed there. A new
+project keeps that file out of git, so most often there is none: then the
+command checks the ref out in a temporary git worktree, runs `dart pub get`
+and that version's own `openapi:generate` there with a copy of your current
+`.env` files, and removes the worktree and the copy, also after an error or
+Ctrl-C. The last lines say which of the two it was. The old application
+boots with your current settings, so its database is the one in your
+`.env`. When it does not boot, what it printed is not shown, because it can
+hold values of the `.env`. Each step has ten minutes; one that waits for
+something longer is stopped, with exit code 2. To save the time this takes, remove
+`openapi.json` from `.gitignore` and commit it with each release.
+
+### Accepting a change
+
+A finding you accept goes into a file, as printed, under a `#` line with the
+reason. The reason counts for the lines below it, up to the next empty line;
+a finding without one is refused:
+
+```text
+# No app since 3.1 shows the address, and 3.0 is refused at the start.
+BREAKING GET /api/users/{id} (UserController@show): response 200: field "data.email" removed
+```
+
+```bash
+dart run bin/dartisan.dart api:breaking --against=v1.2.0 --allow=api-accepted.txt
+```
+
+### In CI
+
+Compare with the release that the oldest app still in use was built for.
+`actions/checkout` fetches one commit only, so the step fetches the tag
+first:
+
+```yaml
+- run: cp .env.example .env
+- name: Changes that break installed apps
+  run: |
+    git fetch --depth=1 origin tag v1.2.0
+    dart run bin/dartisan.dart api:breaking --against=v1.2.0 --allow=api-accepted.txt
+```
+
+### What it does not see
+
+The command compares two OpenAPI documents, so it is silent about what they
+do not hold. No finding is no proof for these:
+
+- **Guards.** `auth` and `auth:<guard>` are documented alike: a route that
+  moves to another guard is not a finding. Neither is a middleware that is
+  not recognised by its alias.
+- **Most rules.** The document holds the types, `required`, `present`,
+  `accepted`, `declined`, `sometimes`, `nullable`, `confirmed`, `in` and
+  enums, `regex`, `digits` and `digits_between` (added: `BREAKING`, changed:
+  `UNKNOWN`), the formats of `email`, `url`, `uuid`, `date` and passwords,
+  that a field is a file, and `min`, `max`, `between` and `size` of a
+  string, a number, a list or a file (there `UNKNOWN`). Any other rule that
+  is added or made stricter is no finding: `prohibited`, comparisons
+  (`after`, `gt`, `same`), `starts_with`, `not_in`, the types that `mimes`
+  allows, `exists`, `unique`, closures and rules of your own without a
+  `schemaHint`.
+- **Conditions.** A field that only some requests need (`required_if`,
+  `required_with`, `exclude_unless:kind,company|required`, `Rules.when`) is
+  optional in the document. Its description names the condition, and a
+  description is not compared, except that of a file (`UNKNOWN`): such a field
+  that is new is no finding, although the server refuses old clients that meet
+  the condition.
+- **WebSocket routes.** They are not in the document, so one that is removed
+  or changed is no finding.
+- **Validation in the handler.** `request.validate(...)` is not in the
+  document; `.validates(...)` and `.rules(...)` are.
+- **Bodies that nobody declared.** A response without `.returns(...)` and a
+  request without rules. The last line counts them, and `--json` lists them.
+- **Behaviour.** The same field with another meaning, order or unit.
+
+A document written by an older Daravel, committed or generated from the old
+ref, can also differ because `openapi:generate` itself has learned to say
+more since. Before 1.31 it called `address` optional when `address.city` is
+required, allowed null for `required|nullable`, and did not know `present`,
+`accepted`, `declined` and `digits`: compared with such a version these are
+`BREAKING`, although the server always refused the request. Accept those
+findings with that reason.

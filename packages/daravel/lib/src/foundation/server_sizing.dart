@@ -2,8 +2,8 @@ import 'dart:math' as math;
 
 import 'exceptions.dart';
 
-/// The memory `APP_ISOLATES=auto` counts for each HTTP isolate when the
-/// process has a memory limit: 256 MiB. A rule of thumb, not what an
+/// The memory `APP_ISOLATES=auto` counts for each HTTP isolate, of the
+/// memory limit of the process or of the machine: 256 MiB. A rule of thumb, not what an
 /// isolate uses, which depends on the application (from under 100 MiB to
 /// several GiB for one process in the measurements of Blueprint #177): it
 /// keeps a small container from starting many isolates, and cannot promise
@@ -19,7 +19,8 @@ enum SizingLimit {
   /// The usable processors, shared by the processes.
   processors,
 
-  /// The memory limit of the process ([autoIsolateMemory] for each).
+  /// The memory limit of the process, or the memory of the machine
+  /// ([autoIsolateMemory] for each).
   memory,
 
   /// The isolates the VM runs at a time, or [autoIsolateCeiling].
@@ -82,7 +83,8 @@ final class ServerSizing {
   /// The usable processors.
   final int processors;
 
-  /// The memory limit of the process in bytes; null without one.
+  /// The memory the process may use in bytes (its limit, or what the
+  /// machine has); null when it is not known.
   final int? memory;
 
   /// What held [isolates] to its number; null when [isolates] is.
@@ -209,7 +211,7 @@ final class ServerSizing {
             'in each isolate$afterBoot',
       null || SizingLimit.processors => usable,
       SizingLimit.memory =>
-        '$usable; held to $isolates by the ${_size(memory!)} memory limit',
+        '$usable; held to $isolates by ${_size(memory!)} of memory',
       SizingLimit.vm =>
         '$usable; held to $isolates by the isolates the VM runs at a time',
       SizingLimit.maximum =>
@@ -243,7 +245,7 @@ final class ServerSizing {
 /// when they are `auto`, as values of the environment.
 ///
 /// `APP_ISOLATES=auto` (or `auto:MAX`) is one HTTP isolate for each
-/// processor of each of the [processes], held to the [memory] limit
+/// processor of each of the [processes], held to the [memory]
 /// ([autoIsolateMemory] each), to the isolates the VM runs at a time
 /// ([budget], less the main isolate and the [embedded] ones, shared with
 /// [hashing] isolates each), to [autoIsolateCeiling] and to `MAX`, and to 1

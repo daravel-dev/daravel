@@ -110,6 +110,6 @@ void main() {
           expect(await rows().avg('i'), isNull);
         });
       });
-    });
+    }, tags: name == 'PostgreSQL' ? 'integration' : null);
   }
 }

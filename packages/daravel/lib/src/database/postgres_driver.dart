@@ -4,14 +4,17 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha1;
 import 'package:meta/meta.dart';
 
 import 'package:postgres/postgres.dart' as pg;
 import 'package:stack_trace/stack_trace.dart' show Chain, Trace;
 
+import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
+import 'advisory_lock.dart';
 import 'connection_waits.dart';
 import 'database_config.dart';
 import 'query_executor.dart';
@@ -47,6 +50,7 @@ final class PostgresDriver
         NotifyingDriver,
         PoolReportingDriver,
         SessionTerminatingDriver,
+        AdvisoryLockingDriver,
         QueryErrors,
         UnpreparedExecutor {
   /// SQLSTATE 23505 (`unique_violation`), as Laravel checks it.
@@ -108,18 +112,19 @@ final class PostgresDriver
   ///
   /// `DB_SSLMODE` is read by [sslModeFor]; a value it does not know exactly
   /// is reported once, at boot, through [onWarning] (standard error by
-  /// default). `DB_SSLROOTCERT`, `DB_SSLCERT` and `DB_SSLKEY` (or
-  /// `?sslrootcert=`, `?sslcert=`, `?sslkey=` in `DB_URL`) are read by
-  /// [securityContextOf], as Laravel's `PostgresConnector` passes them to
-  /// libpq.
+  /// default), and so is a server that refuses to identify a session
+  /// ([sessionIds]), once per SQLSTATE, when a connection opens. `DB_SSLROOTCERT`,
+  /// `DB_SSLCERT` and `DB_SSLKEY` (or `?sslrootcert=`, `?sslcert=`,
+  /// `?sslkey=` in `DB_URL`) are read by [securityContextOf], as Laravel's
+  /// `PostgresConnector` passes them to libpq.
   factory PostgresDriver.fromConfig(
     String name,
     ConnectionConfig connection, {
     void Function(String message)? onWarning,
   }) {
     final ssl = sslModeFor(connection);
+    final void Function(String) warn = onWarning ?? stderr.writeln;
     if (ssl.warning case final warning?) {
-      final void Function(String) warn = onWarning ?? stderr.writeln;
       warn('[$name] $warning');
     }
     final rootCert = _path(connection.options['sslrootcert']);
@@ -161,6 +166,7 @@ final class PostgresDriver
           connection.options['idle_transaction_timeout'],
         ),
       )
+      .._warn = warn
       ..poolWaits = Container.currentOrNull
           ?.tryMake<PoolWaitMetrics>()
           ?.forConnection(name);
@@ -380,15 +386,17 @@ final class PostgresDriver
   final Expando<String> _names = Expando<String>('application_name');
 
   /// [applicationName] and a tag of 12 hex digits, cut to the 63 bytes the
-  /// server keeps.
+  /// server keeps. The server rewrites anything but printable ASCII (to `?`,
+  /// or `\xc3` since PostgreSQL 16), so the name read back would never be the
+  /// one set: such a character is a `?` here already.
   String _taggedName() {
     final tag =
         ' #${[for (var i = 0; i < 6; i++) _tags.nextInt(256).toRadixString(16).padLeft(2, '0')].join()}';
-    var name = applicationName;
-    while (utf8.encode(name).length + tag.length > 63) {
-      name = name.substring(0, name.length - 1);
-    }
-    return '$name$tag';
+    final name = applicationName.replaceAll(
+      RegExp(r'[^\x20-\x7e]', unicode: true),
+      '?',
+    );
+    return '${name.substring(0, min(name.length, 63 - tag.length))}$tag';
   }
 
   /// Runs between the statement that sets a connection's tagged name and
@@ -402,7 +410,57 @@ final class PostgresDriver
   /// Tags [connection]'s `application_name` and lists its session: the
   /// backend pid, the backend's start and the name, as the server keeps
   /// them, so that [terminateSession] ends that session only.
+  ///
+  /// A server that refuses one of the statements, with whatever SQLSTATE (a
+  /// role without the privilege, a proxy, a statement cancelled in time),
+  /// leaves the session unlisted, and so never ended; the connection is
+  /// used all the same, and [_tellRefusal] says so.
   Future<void> _identify(pg.Connection connection) async {
+    try {
+      await _tagAndRead(connection);
+    } on pg.ServerException catch (error) {
+      if (error.severity != pg.Severity.error ||
+          !connection.isOpen ||
+          connection.transactionStatus != pg.TransactionStatus.idle) {
+        // Closed, or left inside a transaction: not one to use.
+        rethrow;
+      }
+      _backends.remove(connection);
+      _tellRefusal(error);
+    }
+  }
+
+  /// Where [_tellRefusal] writes: [PostgresDriver.fromConfig]'s
+  /// `onWarning`. Not the application's log: a connection may open in a
+  /// request's zone (the class says more).
+  void Function(String message) _warn = stderr.writeln;
+
+  /// The SQLSTATEs [_tellRefusal] told, at most [_maxRefusalsTold].
+  final Set<String?> _refusalsTold = <String?>{};
+  static const int _maxRefusalsTold = 5;
+
+  /// Tells a refusal of [_identify], once per SQLSTATE: a statement
+  /// cancelled once must not hide a missing privilege found later.
+  void _tellRefusal(pg.ServerException error) {
+    if (_refusalsTold.length >= _maxRefusalsTold ||
+        !_refusalsTold.add(error.code)) {
+      return;
+    }
+    final reason = const LineSplitter().convert(error.message).firstOrNull;
+    try {
+      _warn(
+        '[$name] PostgreSQL refused a statement that identifies the session '
+        '(${error.code}: ${reason ?? ''}). The connection works without it, '
+        'but a session that is not identified is not ended when its worker '
+        'crashes or is killed: its transactions and locks stay until the '
+        'server ends it (DB_IDLE_TRANSACTION_TIMEOUT) or the process exits.',
+      );
+    } catch (_) {
+      // Nobody to tell: advice only, the connection works.
+    }
+  }
+
+  Future<void> _tagAndRead(pg.Connection connection) async {
     final tagged = _names[connection] ??= _taggedName();
     await connection.execute(
       pg.Sql(r"SELECT set_config('application_name', $1, false)"),
@@ -527,7 +585,9 @@ final class PostgresDriver
 
   /// The sessions of the open connections: `<pid>:<backend start>:<name>`,
   /// the backend pid, its start (seconds since the epoch, as text) and its
-  /// tagged `application_name` ([applicationName]).
+  /// tagged `application_name` ([applicationName]). A session the server
+  /// refuses to tag or to show is left out: nothing proves it is this
+  /// driver's, so it is never ended.
   @override
   List<String> sessionIds() => [
     for (final entry in _backends.entries)
@@ -563,11 +623,11 @@ final class PostgresDriver
       return false;
     }
     final name = parts.skip(2).join(':');
-    // One statement: the check, the end and, for a backend that changed
-    // hands, the name it carries now, so the reassignment is told without
-    // another statement that could stall past the supervisor's wait.
+    // One statement: the check, the end and whether the backend changed
+    // hands, so the reassignment is told without another statement that
+    // could stall past the supervisor's wait.
     const sql =
-        r'SELECT application_name AS name, application_name = $3 AS ours, '
+        r'SELECT application_name = $3 AS ours, '
         r'CASE WHEN application_name = $3 THEN pg_terminate_backend(pid) '
         r'ELSE false END AS ended FROM pg_stat_activity WHERE pid = $1::int '
         r'AND extract(epoch from backend_start)::text = $2';
@@ -576,9 +636,9 @@ final class PostgresDriver
     final outcome = await _acquiring(
       () => _session.withConnection((connection) async {
         if (proceed != null && !proceed()) {
-          return (ended: false, other: null);
+          return (ended: false, reassigned: false);
         }
-        final executor = _PgExecutor(connection);
+        final executor = _PgExecutor(connection, queryTimeout);
         var sent = 0;
         // Each statement of the ending; nothing awaited before the first.
         Future<List<Map<String, Object?>>> run(
@@ -593,19 +653,20 @@ final class PostgresDriver
 
         final rows = await run(sql, [pid, parts[1], name]);
         if (rows.isEmpty) {
-          return (ended: false, other: null);
+          return (ended: false, reassigned: false);
         }
         if (rows.first['ours'] != true) {
-          return (ended: false, other: '${rows.first['name'] ?? ''}');
+          return (ended: false, reassigned: true);
         }
-        return (ended: rows.first['ended'] == true, other: null);
+        return (ended: rows.first['ended'] == true, reassigned: false);
       }),
       sql: sql,
     );
-    if (outcome.other case final other?) {
+    if (outcome.reassigned) {
+      // Without either name: this is logged, and the other one belongs to
+      // another application.
       throw SessionReassignedException(
-        'backend $pid now carries the application_name "$other", not '
-        '"$name"',
+        'backend $pid now carries another application_name',
       );
     }
     return outcome.ended;
@@ -728,6 +789,11 @@ final class PostgresDriver
           );
         } catch (error, stackTrace) {
           out.addError(error, stackTrace);
+          // Closed here, not by the onCancel that the end of the stream
+          // brings: a paused listener has that only once it resumes.
+          final opened = connection;
+          connection = null;
+          await opened?.close(force: true);
           await out.close();
         }
       },
@@ -739,6 +805,112 @@ final class PostgresDriver
     );
     return out.stream;
   }
+
+  /// PostgreSQL's advisory lock of a transaction
+  /// (`pg_try_advisory_xact_lock`) that stays open on a connection of its
+  /// own until the lock is released.
+  ///
+  /// Not the lock of a session (`pg_advisory_lock`): behind PgBouncer in
+  /// transaction mode that one is taken on whatever server connection the
+  /// statement got, stays on it after it went back to the pooler, and is
+  /// released on another. A transaction keeps its server connection until it
+  /// ends, in every mode that has transactions, so its lock is held as long
+  /// as it should be and never longer.
+  ///
+  /// The transaction is idle and `READ COMMITTED`, so it holds no snapshot:
+  /// it does not hold back vacuum, and a `CREATE INDEX CONCURRENTLY` does
+  /// not wait for it.
+  ///
+  /// The lock is one per schema, the one unqualified tables are created in
+  /// (`current_schema()` with this connection's [searchPath]): applications
+  /// and tenants that share a database, each with a `migrations` table of
+  /// its own, do not wait for each other.
+  @override
+  Future<AdvisoryLock?> advisoryLock(
+    String name, {
+    required Duration wait,
+    void Function()? onWait,
+  }) async {
+    AdvisoryLock.checkedName(name);
+    final connection = await pg.Connection.open(
+      _endpoint,
+      settings: pg.ConnectionSettings(
+        sslMode: _pgSslMode,
+        securityContext: securityContext,
+        connectTimeout: connectTimeout,
+        queryTimeout: queryTimeout,
+        applicationName: applicationName,
+      ),
+    );
+    // The simple protocol: no prepared statement for a pooler to lose.
+    Future<pg.Result> run(String sql) =>
+        connection.execute(sql, queryMode: pg.QueryMode.simple);
+    try {
+      final taken = await AdvisoryLock.poll(
+        () async {
+          // Bounded: a pooler without a connection to give may answer
+          // after minutes, or never.
+          await run('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+              .timeout(wait + connectTimeout);
+          // The server's limits on a transaction that is long (since 17) or
+          // idle, for this one: it is both by design. The second is not off
+          // but longer than the keep-alive, for a host that vanished.
+          await run(
+            "SELECT set_config(name, CASE name WHEN 'transaction_timeout' "
+            "THEN '0' ELSE '${AdvisoryLock.silenceLimit.inMilliseconds}' END, "
+            "true) FROM pg_settings WHERE name IN ('transaction_timeout', "
+            "'idle_in_transaction_session_timeout')",
+          );
+          if (searchPath.isNotEmpty) {
+            // Undone by the ROLLBACK that ends the transaction.
+            await run(searchPathStatement(searchPath));
+          }
+          final schema = await run(
+            "SELECT coalesce(current_schema(), '')::text AS schema",
+          );
+          final key = advisoryKey(name, '${schema.first.first}');
+          final rows = await run(
+            'SELECT pg_try_advisory_xact_lock($key)::int AS taken',
+          );
+          if ('${rows.first.first}' == '1') {
+            return true;
+          }
+          await run('ROLLBACK');
+          return false;
+        },
+        wait: wait,
+        onWait: onWait,
+      );
+      if (!taken) {
+        await connection.close();
+        return null;
+      }
+    } catch (_) {
+      await connection.close(force: true);
+      rethrow;
+    }
+    return AdvisoryLock(
+      check: () async {
+        await run('SELECT 1');
+        return true;
+      },
+      release: () async {
+        try {
+          await run('ROLLBACK');
+        } finally {
+          await connection.close();
+        }
+      },
+    );
+  }
+
+  /// The key of the advisory lock [name] of [schema]: the first 56 bits of
+  /// a SHA-1 over both. PostgreSQL keeps the keys of each database apart.
+  static int advisoryKey(String name, String schema) => sha1
+      .convert(utf8.encode('daravel:$name:$schema'))
+      .bytes
+      .take(7)
+      .fold(0, (key, byte) => key << 8 | byte);
 
   pg.Pool<Object?> get _session {
     final pool = _pool;
@@ -857,7 +1029,8 @@ final class PostgresDriver
   }
 
   /// Asks for the connection itself when a listener or the handler limit
-  /// wants the wait; the pool's own `execute` hides it.
+  /// wants the wait, or a [CancellationToken] may end the work during it;
+  /// the pool's own `execute` hides it.
   Future<T> _measured<T>(
     String sql,
     List<Object?> bindings,
@@ -867,9 +1040,10 @@ final class PostgresDriver
     final probe = PoolWaitProbe.current;
     final waits = ConnectionWaits.current;
     final poolWait = poolWaits;
-    if (probe == null && waits == null && poolWait == null) {
+    final token = CancellationToken.current;
+    if (probe == null && waits == null && poolWait == null && token == null) {
       return _acquiring(
-        () => run(_PgExecutor(pool)),
+        () => run(_PgExecutor(pool, queryTimeout)),
         sql: sql,
         bindings: bindings,
       );
@@ -882,7 +1056,8 @@ final class PostgresDriver
         ended?.call(connected: true);
         try {
           _connected(watch.elapsed, probe, poolWait);
-          final result = await run(_PgExecutor(connection));
+          // Work given up while it waited runs nothing: see [_PgExecutor].
+          final result = await run(_PgExecutor(connection, queryTimeout));
           // As the pool's own `execute` does: a statement that leaves a
           // transaction open is an error, not something to drop quietly
           // (`withConnection` then closes the connection, rolling it back).
@@ -938,6 +1113,7 @@ final class PostgresDriver
         ? null
         : (Stopwatch()..start());
     final ended = ConnectionWaits.current?.begin(pool, maxConnections);
+    final token = CancellationToken.current;
     _inFlight++;
     final outcome =
         await _acquiring(
@@ -946,9 +1122,10 @@ final class PostgresDriver
               ended?.call(connected: true);
               try {
                 _connected(watch?.elapsed ?? Duration.zero, probe, poolWait);
+                token?.throwIfCancelled();
                 return _TxOutcome<T>.value(
                   await connection.runTx<T>(
-                    (session) => body(_PgExecutor(session)),
+                    (session) => body(_PgExecutor(session, queryTimeout)),
                   ),
                 );
               } on pg.PgException {
@@ -1008,9 +1185,27 @@ final class _TxOutcome<T> {
 }
 
 final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
-  _PgExecutor(this._session);
+  _PgExecutor(this._session, this._queryTimeout);
 
   final pg.Session _session;
+  final Duration _queryTimeout;
+
+  /// The limit of the next statement when the work it belongs to has less
+  /// time left than [_queryTimeout]; null keeps that one. The package
+  /// cancels the statement on the server (CancelRequest) once it passes,
+  /// and gives the connection to the next one only when that is done.
+  Duration? get _limit {
+    final left = _left;
+    return left == null || left >= _queryTimeout ? null : left;
+  }
+
+  /// The time the work of the next statement has left; null for no limit.
+  /// Throws when that work was given up.
+  static Duration? get _left {
+    final token = CancellationToken.current;
+    token?.throwIfCancelled();
+    return token?.remaining;
+  }
 
   @override
   SqlDialect get dialect => SqlDialect.postgres;
@@ -1020,12 +1215,14 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     Object? parameters,
     pg.QueryMode? queryMode,
     bool ignoreRows = false,
+    Duration? timeout,
   }) => _traced(
     () => _session.execute(
       sql,
       parameters: parameters,
       queryMode: queryMode,
       ignoreRows: ignoreRows,
+      timeout: timeout,
     ),
   );
 
@@ -1055,6 +1252,7 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     final result = await _execute(
       pg.Sql(sql),
       parameters: _normalize(bindings),
+      timeout: _limit,
     );
     final text = <String, int>{
       for (final column in result.schema.columns)
@@ -1135,8 +1333,15 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
 
   @override
   Future<void> unprepared(String sql) async {
-    // A String, not pg.Sql: no placeholder parsing, sent as it is.
-    await _execute(sql, queryMode: pg.QueryMode.simple, ignoreRows: true);
+    // A String, not pg.Sql: no placeholder parsing, sent as it is. The
+    // package does not hold a simple query to [_queryTimeout], so all the
+    // time left is given to it.
+    await _execute(
+      sql,
+      queryMode: pg.QueryMode.simple,
+      ignoreRows: true,
+      timeout: _left,
+    );
   }
 
   @override
@@ -1144,6 +1349,7 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     final result = await _execute(
       pg.Sql(sql),
       parameters: _normalize(bindings),
+      timeout: _limit,
     );
     return result.affectedRows;
   }
@@ -1156,6 +1362,7 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     final result = await _execute(
       pg.Sql(sql),
       parameters: _normalize(bindings),
+      timeout: _limit,
     );
     if (result.isEmpty || result.first.isEmpty) {
       return null;

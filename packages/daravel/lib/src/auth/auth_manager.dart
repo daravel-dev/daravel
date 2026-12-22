@@ -41,6 +41,19 @@ final class AuthConfig implements ConfigSection {
     this.jwtRequiredClaims = const ['exp'],
   });
 
+  static const ConfigException _rs256Guard = ConfigException(
+    'JWT_ALGO=RS256 is for verifying tokens of an identity provider '
+    '(JwksVerifier); the JWT guard signs its own tokens with HS256, '
+    'EdDSA or ES256.',
+  );
+
+  /// `JWT_ALGO`; RS256, which only verifies, stops the boot as any other
+  /// algorithm the guard cannot sign with.
+  static JwtAlgorithm _guardAlgorithm(String value) {
+    final algorithm = JwtAlgorithm.parse(value);
+    return algorithm == .rs256 ? throw _rs256Guard : algorithm;
+  }
+
   /// The settings in `AUTH_*`, `JWT_*` and `SANCTUM_*`.
   factory AuthConfig.fromEnv(Env env) => AuthConfig(
     defaultGuard: env.string('AUTH_GUARD', 'token'),
@@ -53,7 +66,7 @@ final class AuthConfig implements ConfigSection {
     jwtPreviousSecrets: _splitPreviousSecrets(
       env.maybeString('JWT_PREVIOUS_SECRETS'),
     ),
-    jwtAlgorithm: JwtAlgorithm.parse(env.string('JWT_ALGO', 'HS256')),
+    jwtAlgorithm: _guardAlgorithm(env.string('JWT_ALGO', 'HS256')),
     jwtTtl: Duration(minutes: env.integer('JWT_TTL', 60)),
     jwtLeeway: Duration(seconds: env.integer('JWT_LEEWAY', 30)),
     jwtIssuer: env.maybeString('JWT_ISSUER'),
@@ -233,20 +246,11 @@ final class AuthManager {
   /// [onConfigWarning] is told, once per manager, about each entry of
   /// [AuthConfig.jwtPreviousSecrets] the JWT guards skip, by its position,
   /// never its value.
-  ///
-  /// [onWarning] is taken for code written against 1.27.12, where
-  /// [register] warned about the two registrations it refuses now; it is
-  /// never called.
   AuthManager(
     this.config, {
     this._appKey,
     this.jwtDenylist,
     this._onConfigWarning,
-    @Deprecated(
-      'Never called since 1.28.0: register refuses what 1.27.12 warned '
-      'about. Remove the argument.',
-    )
-    void Function(String message)? onWarning,
   });
 
   /// The auth settings.
@@ -415,6 +419,11 @@ final class AuthManager {
   JwtCodec defaultJwtCodec() {
     final keys = <JwtKey>[];
     final publicKey = config.jwtPublicKey;
+    if (config.jwtAlgorithm == .rs256) {
+      // Without this, a config made in code would fall through to the HMAC
+      // branch below.
+      throw AuthConfig._rs256Guard;
+    }
     if (config.jwtAlgorithm == .es256) {
       keys.add(_es256Key());
     } else if (config.jwtAlgorithm == .eddsa) {
@@ -555,6 +564,31 @@ final class AuthManager {
   /// The authenticated user of the guard, or null.
   Future<T?> user<T extends Authenticatable>({String? guard}) async =>
       await this.guard(guard).user() as T?;
+
+  /// The authenticated user, for code that also runs where there is nobody
+  /// to ask (a log, a feature flag, a policy): null for a guest, and also
+  /// without a guard of that name and outside a request (a job, a command),
+  /// where [user] may throw a [StateError].
+  ///
+  /// Nothing else is taken for a guest: when the guard cannot read the user
+  /// (its store is down), its error goes on to the caller. Code that caught
+  /// it and went on would do for every guest what one user asked for.
+  Future<Authenticatable?> optionalUser({String? guard}) async {
+    final Guard<Authenticatable> asked;
+    try {
+      asked = this.guard(guard);
+    } on StateError {
+      return null;
+    }
+    try {
+      return await asked.user();
+    } on StateError {
+      if (AuthScope.request() == null) {
+        return null;
+      }
+      rethrow;
+    }
+  }
 
   /// The authenticated user's id, or null.
   Future<Object?> id({String? guard}) => this.guard(guard).id();

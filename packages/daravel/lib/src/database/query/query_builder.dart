@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
@@ -1215,9 +1216,11 @@ final class QueryBuilder {
     }
     Future<String> read() async => _serverVersions[driver] =
         '${(await executor.select(executor.dialect == .sqlite ? 'SELECT sqlite_version() AS v' : 'SELECT VERSION() AS v')).first['v']}';
-    if (_db.inTransactionOn(_connection)) {
+    if (Zone.current[DatabaseManager.transactionKey] != null) {
       // A read started outside the transaction may wait for the connection
-      // it holds: read on that connection instead.
+      // it holds: read on that connection instead. Work left over from a
+      // transaction that has ended still sees the key, and its executor only
+      // throws: that error is not one to share.
       return read();
     }
     final pending = _versionReads[driver] ??= SharedResult(read);
@@ -1355,6 +1358,13 @@ final class QueryBuilder {
   Future<bool> doesntExist() async => !(await exists());
 
   /// The number of matching rows, or of non-null values of [column].
+  ///
+  /// This and the other aggregates read the rows of a union, or of a query
+  /// with `having`, as a subquery: [column] is then one the query selects,
+  /// and its limit and offset hold. Without a [column], the rows of a
+  /// [distinct] query are its distinct ones (Laravel counts them all).
+  /// With [groupBy] alone it is, as in Laravel, the count of the first
+  /// group; [paginate] tells the number of groups.
   Future<int> count([Object column = '*']) async =>
       (_numeric(await _aggregate('count', column)) ?? 0).toInt();
 
@@ -1391,13 +1401,88 @@ final class QueryBuilder {
     ),
   };
 
-  Future<Object?> _aggregate(String function, Object column) async {
-    final query = _ast.clone()
-      ..aggregate = AggregateClause(function, column)
-      ..orders.clear()
-      ..limit = null
-      ..offset = null;
+  Future<Object?> _aggregate(String function, Object column) {
+    final aggregate = AggregateClause(function, column);
+    if (_ast.unions.isNotEmpty || _ast.havings.isNotEmpty) {
+      final rows = _ast.clone();
+      if (rows.limit == null && rows.offset == null) {
+        // Which rows there are does not depend on their order.
+        rows.orders.clear();
+      }
+      return _runAggregate(_over(rows, aggregate));
+    }
+    final query = _allRows();
+    return _runAggregate(
+      // `COUNT(DISTINCT *)` is not SQL.
+      query.distinct && column == '*'
+          ? _over(query, aggregate)
+          : (query..aggregate = aggregate),
+    );
+  }
+
+  /// The number of rows [paginate] walks, those of every page: what the
+  /// query returns without its limit and offset, as Laravel's
+  /// `getCountForPagination`. Laravel counts a [distinct] query without
+  /// its `DISTINCT`, and so tells pages it does not have.
+  Future<int> _countForPagination() async {
+    final query = _allRows();
+    const count = AggregateClause('count', '*');
+    final total = await _runAggregate(
+      query.distinct ||
+              query.groups.isNotEmpty ||
+              query.havings.isNotEmpty ||
+              query.unions.isNotEmpty
+          ? _over(query, count)
+          : (query..aggregate = count),
+      // PostgreSQL refuses to lock what an aggregate reads, and the page
+      // locks its own rows. MySQL and MariaDB lock what they count, as in
+      // Laravel: without the lock the count would read the transaction's
+      // snapshot, and the page the rows as they are now.
+      unlockOnPostgres: query,
+    );
+    return (_numeric(total) ?? 0).toInt();
+  }
+
+  /// A copy of the query without its order, limit and offset.
+  QueryAst _allRows() => _ast.clone()
+    ..orders.clear()
+    ..limit = null
+    ..offset = null;
+
+  static final RegExp _asAlias = RegExp(r'\s+as\s+', caseSensitive: false);
+
+  /// [aggregate] over the rows that [rows] returns, as a subquery.
+  static QueryAst _over(QueryAst rows, AggregateClause aggregate) {
+    final column = aggregate.column;
+    if (rows.columns.isEmpty && rows.unions.isEmpty) {
+      // `*` would select the joined tables' columns too, and MySQL refuses
+      // a subquery with two columns of one name. As in Laravel, an
+      // aggregate of a column selects that one, and the count of a page
+      // (here `count()` too) the columns of the query's own table.
+      if (column is String && column != '*') {
+        rows.columns.add(column);
+      } else if (rows.joins.isNotEmpty && !rows.distinct) {
+        // The alias may be in the table's name: `posts as p`.
+        final name = rows.tableAlias ?? rows.table.split(_asAlias).last.trim();
+        rows.columns.add('$name.*');
+      }
+    }
+    return QueryAst('aggregate_table')
+      ..fromSubQuery = rows
+      ..distinct = rows.distinct && column != '*'
+      ..aggregate = aggregate;
+  }
+
+  /// The value of the aggregate [query]; [unlockOnPostgres], it or its
+  /// subquery, loses its lock there.
+  Future<Object?> _runAggregate(
+    QueryAst query, {
+    QueryAst? unlockOnPostgres,
+  }) async {
     final executor = await _db.executor(_connection);
+    if (executor.dialect == .postgres) {
+      unlockOnPostgres?.lock = LockMode.none;
+    }
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileSelect(query);
     final rows = await executor.select(compiled.sql, compiled.bindings);
@@ -1412,6 +1497,15 @@ final class QueryBuilder {
   /// beyond the last is an empty page with the same metadata (its offset
   /// bounded by [Pagination.maxOffset]); [perPage] is read as at least 1
   /// and at most [Pagination.maxPerPage].
+  ///
+  /// The first page is read before it is counted, and one that is not full
+  /// is not counted: its rows are the total. The count comes first on a
+  /// later page, and for a query that is grouped, distinct or a union, that
+  /// has a `having`, raw SQL in the selection or the order, or a row lock.
+  ///
+  /// The total of a query that is grouped, distinct, a union or has a
+  /// `having` is the number of rows it returns, counted as a subquery:
+  /// MySQL and MariaDB refuse one that selects two columns of one name.
   Future<LengthAwarePaginator<Map<String, Object?>>> paginate({
     int? page,
     int perPage = 15,
@@ -1458,6 +1552,24 @@ final class QueryBuilder {
     return Response.json(result.toJson());
   }
 
+  /// Whether the first page may be read before it is counted.
+  ///
+  /// Not where raw SQL in the selection or the order may hold an aggregate,
+  /// a `DISTINCT` or a function that returns a set: the count need not be
+  /// the number of rows. Nor where the rows are counted as a subquery,
+  /// though that is their number: a selection which only the subquery
+  /// refuses would fail once there is a full page of rows, and not before.
+  /// A locked query is left out as its count locks too: every matching row
+  /// on MySQL, which a page alone does not.
+  bool get _readsFirstPageFirst =>
+      !_ast.distinct &&
+      _ast.groups.isEmpty &&
+      _ast.havings.isEmpty &&
+      _ast.unions.isEmpty &&
+      _ast.lock == LockMode.none &&
+      !_ast.columns.any((column) => column is RawExpression) &&
+      !_ast.orders.any((o) => o.raw != null || o.column is RawExpression);
+
   Future<LengthAwarePaginator<Map<String, Object?>>> _page(
     int? page,
     int perPage,
@@ -1469,10 +1581,23 @@ final class QueryBuilder {
     final current = Pagination.pageNumber(page, pageName);
     final size = Pagination.pageSize(perPage);
     final base = path ?? Pagination.resolvePath();
-    final total = await count();
-    final items = total == 0
-        ? <Map<String, Object?>>[]
-        : await clone().forPage(current, size)._get(positional: positional);
+    final int total;
+    final List<Map<String, Object?>> items;
+    if (current == 1 && _readsFirstPageFirst) {
+      // The rows first: a first page that is not full is all of them, and
+      // the count is one round trip more to read what is known.
+      final first = clone().forPage(1, size);
+      items = await first._get(positional: positional);
+      // At least the rows just read, should some be deleted in between.
+      total = items.length < size
+          ? items.length
+          : math.max(items.length, await first._countForPagination());
+    } else {
+      total = await _countForPagination();
+      items = total == 0
+          ? <Map<String, Object?>>[]
+          : await clone().forPage(current, size)._get(positional: positional);
+    }
     return LengthAwarePaginator(
       items: items,
       total: total,

@@ -7,8 +7,11 @@ import 'package:daravel_payments/daravel_payments.dart';
 import 'package:test/test.dart';
 
 final class _EventGateway implements PaymentGateway {
-  _EventGateway(this.event);
+  _EventGateway(this.event, {this.onCreate});
   final PaymentEvent event;
+
+  /// Called when a payment is made.
+  final void Function()? onCreate;
   @override
   String get name => 'fixture';
   @override
@@ -17,13 +20,15 @@ final class _EventGateway implements PaymentGateway {
   Future<PaymentEvent> status(String orderId, {String? reference}) async =>
       event;
   @override
-  Future<PaymentCheckout> create(PaymentRequest request) async =>
-      PaymentCheckout(
-        gateway: name,
-        orderId: request.orderId,
-        reference: request.orderId,
-        redirectUrl: 'https://example.test/pay',
-      );
+  Future<PaymentCheckout> create(PaymentRequest request) async {
+    onCreate?.call();
+    return PaymentCheckout(
+      gateway: name,
+      orderId: request.orderId,
+      reference: request.orderId,
+      redirectUrl: 'https://example.test/pay',
+    );
+  }
 }
 
 Map<String, String> _mysqlEnv(String url) {
@@ -97,6 +102,58 @@ void main() {
         amount: 100,
         currency: 'IDR',
         raw: raw,
+      );
+
+      test(
+        'a payment made by cancelled work is recorded',
+        () => app.run(() async {
+          final token = CancellationToken();
+          Payment.manager.register(
+            _EventGateway(event(), onCreate: () => token.cancel('timeout')),
+          );
+          final checkout = await token.run(
+            () => Payment.manager.checkout(
+              const PaymentRequest(orderId: 'late', amount: 100),
+              gateway: 'fixture',
+            ),
+          );
+          expect(checkout.reference, 'late');
+          final record = await Payment.manager.find('late');
+          expect(record?.status, PaymentStatus.pending);
+        }),
+      );
+
+      test(
+        'a request sent to the gateway by work cancelled meanwhile is '
+        'waited for, and cancelled work sends none',
+        () => app.run(() async {
+          final token = CancellationToken();
+          var sent = 0;
+          Payment.manager.register(
+            _EventGateway(
+              event(),
+              onCreate: () {
+                sent++;
+                token.cancel('timeout');
+                // As the Http client does before and while it waits.
+                CancellationToken.current?.throwIfCancelled();
+              },
+            ),
+          );
+          Future<PaymentCheckout> checkout(String orderId) => token.run(
+            () => Payment.manager.checkout(
+              PaymentRequest(orderId: orderId, amount: 100),
+              gateway: 'fixture',
+            ),
+          );
+          await checkout('sent');
+          expect(await Payment.manager.find('sent'), isNotNull);
+          await expectLater(
+            checkout('none'),
+            throwsA(isA<OperationCancelledException>()),
+          );
+          expect(sent, 1);
+        }),
       );
 
       for (final bytes in [65535, 65536, 1 << 20]) {

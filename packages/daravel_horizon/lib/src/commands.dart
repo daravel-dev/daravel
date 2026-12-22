@@ -124,6 +124,7 @@ final class HorizonCommand extends DaravelCommand {
         middleware: app.kernel.middleware,
         exceptions: app.kernel.exceptions,
         logger: app.logger,
+        cancelOnTimeout: app.kernel.cancelOnTimeout,
       ),
       logger: app.logger,
     );

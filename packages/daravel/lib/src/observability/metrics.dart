@@ -10,6 +10,8 @@ import '../database/query_executor.dart';
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../http/client.dart' show HttpBreakerException;
+import '../http/client_breaker.dart' show BreakerState;
 import '../http/middleware.dart';
 import '../http/request.dart';
 import '../http/response.dart';
@@ -761,6 +763,17 @@ final class AppMetrics {
       'http_request_duration_seconds',
       'HTTP request latency by method and route.',
     );
+    timeouts = registry.counter(
+      'http_request_timeouts_total',
+      'Requests that ran past their timeout, by mode '
+          '(HTTP_CANCEL_ON_TIMEOUT) and by what their work waited on '
+          '(query, transaction, http, lock, after_commit, sync_job, '
+          'handler).',
+    );
+    overrun = registry.histogram(
+      'http_request_overrun_seconds',
+      'How long the work of a request ran on past its timeout, by mode.',
+    );
     inFlight = registry.gauge(
       'http_requests_in_flight',
       'Requests currently being handled, by worker isolate.',
@@ -793,6 +806,13 @@ final class AppMetrics {
       'Responses that could not be written whole (a body that did not '
           'match its declared length, a source that failed), by worker '
           'isolate.',
+    );
+    uncompressed = registry.counter(
+      'http_responses_uncompressed_total',
+      'Large responses CompressResponseMiddleware left uncompressed because '
+          'no worker isolate was free, by reason (wait: none came free '
+          'within HTTP_COMPRESS_OFFLOAD_WAIT, queue_full: '
+          'Concurrency.maxQueue refused it).',
     );
     uncaughtErrors = registry.counter(
       'http_server_uncaught_errors_total',
@@ -946,6 +966,12 @@ final class AppMetrics {
   /// Request durations.
   late final Histogram duration;
 
+  /// Requests that ran past their timeout.
+  late final Counter timeouts;
+
+  /// How long the work of such a request ran on.
+  late final Histogram overrun;
+
   /// Requests in progress.
   late final Gauge inFlight;
 
@@ -966,6 +992,14 @@ final class AppMetrics {
 
   /// Responses that could not be written whole.
   late final Counter writeFailures;
+
+  /// Large responses left uncompressed because no worker was free.
+  late final Counter uncompressed;
+
+  /// Counts one response left uncompressed for [reason] (`wait`,
+  /// `queue_full`).
+  void recordUncompressed(String reason) =>
+      uncompressed.inc({'reason': reason});
 
   /// Errors nothing in the server caught.
   late final Counter uncaughtErrors;
@@ -1059,6 +1093,15 @@ final class AppMetrics {
   void recordWaiting(int change) =>
       waiting._incKey(_workerKey, change.toDouble());
 
+  /// Counts one request that ran past its timeout while its work waited
+  /// on [waitingOn], under the [mode] of `HTTP_CANCEL_ON_TIMEOUT`.
+  void recordTimeout(String mode, String waitingOn) =>
+      timeouts.inc({'mode': mode, 'waiting_on': waitingOn});
+
+  /// Records that the work of such a request ended [past] its timeout.
+  void recordOverrun(String mode, Duration past) =>
+      overrun.observe(past.inMicroseconds / 1e6, {'mode': mode});
+
   /// Counts one response this worker could not write whole.
   void recordWriteFailure() => writeFailures._incKey(_workerKey);
 
@@ -1123,6 +1166,36 @@ final class AppMetrics {
       )
       .labelled({'connection': connection});
 
+  /// Shows that this isolate's `Http.breaker` of [service] is in [state].
+  @internal
+  void recordBreaker(String service, BreakerState state) {
+    final gauge = registry.gauge(
+      'http_client_breaker_state',
+      'Worker isolates whose Http.breaker of a service is open or '
+          'half_open (one call tries it again), by service and state. No '
+          'series before the first change.',
+    );
+    for (final shown in const [BreakerState.open, BreakerState.halfOpen]) {
+      gauge.set(shown == state ? 1 : 0, {
+        'service': service,
+        'state': shown.label,
+      });
+    }
+  }
+
+  /// Counts a call that `Http.breaker` refused.
+  @internal
+  void recordBreakerRefusal(HttpBreakerException refusal) => registry
+      .counter(
+        'http_client_breaker_refused_total',
+        'Outgoing calls that Http.breaker did not make, by service and '
+            'reason (open, full).',
+      )
+      .inc({
+        'service': refusal.service,
+        'reason': refusal.isFull ? 'full' : 'open',
+      });
+
   /// Shows the database pools and the cache stores on /metrics, read at
   /// render time from [pools] and [caches] (#689):
   /// `db_pool_connections{connection,state,worker}` (`in_use`, and `idle`
@@ -1130,12 +1203,32 @@ final class AppMetrics {
   /// `cache_operations_total{store,result}` (`hit`, `miss`, `write`,
   /// `forget`). The pool gauges carry the worker isolate, since each one
   /// has its own pool; the cache counts are summed over the isolates.
+  /// `health_check_up{check,critical,worker}` is what each readiness check
+  /// answered last ([health]), with no series before the first probe.
   @internal
   void watchResources({
     required Map<String, PoolUsage> Function() pools,
     required Map<String, CacheStats> Function() caches,
+    required Map<String, ({bool ok, bool critical})> Function() health,
   }) {
     registry
+      ..gauge(
+        'health_check_up',
+        'Whether a readiness check passed (1) or failed (0) when /up/ready '
+            'last ran it, by check, whether it is critical, and worker '
+            'isolate.',
+        collectSeries: () => [
+          for (final MapEntry(key: check, value: result) in health().entries)
+            (
+              {
+                'check': check,
+                'critical': '${result.critical}',
+                'worker': _worker,
+              },
+              result.ok ? 1 : 0,
+            ),
+        ],
+      )
       ..gauge(
         'db_pool_connections',
         'Pooled database connections by connection, state (in_use, idle) '

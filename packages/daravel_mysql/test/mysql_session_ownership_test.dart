@@ -479,10 +479,17 @@ void main() {
       await driver.select('SELECT 1');
       final own = (driver as SessionTerminatingDriver).sessionIds().single;
       expect(_parts(own).user, name);
-      if (_parts(own).tag == '-') {
-        markTestSkipped('the server does not show connection attributes');
+      // Asked of the server's settings, not read off the id or its
+      // attributes: a tag lost by a mistake must fail here, not skip.
+      final settings = (await driver.select(
+        "SHOW VARIABLES WHERE Variable_name IN ('performance_schema', "
+        "'performance_schema_session_connect_attrs_size')",
+      )).map((row) => row.values.last);
+      if (settings.contains('OFF') || settings.contains('0')) {
+        markTestSkipped('the server does not keep connection attributes');
         return;
       }
+      expect(_parts(own).tag, isNot('-'));
       expect(await tenantKiller.terminateSession('mysql', own), isTrue);
       await until(() async => !await alive(_parts(own).id), 'it gone');
     }, skip: rootSkip);

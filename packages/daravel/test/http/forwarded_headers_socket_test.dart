@@ -211,7 +211,7 @@ void main() {
     expect(spoofedHost, startsWith('HTTP/1.1 403'));
   });
 
-  test('of two Host headers the last counts (dart:io keeps only it); '
+  test('two Host headers are a 400 (dart:io would keep the last); '
       "HTTP/1.0 without Host gets the listener's address; IPv6 literals "
       'and ports are kept', () async {
     final (engine, _, _) = await serve();
@@ -219,7 +219,7 @@ void main() {
       engine,
       get('/echo', ['Host: a.example', 'Host: b.example']),
     );
-    expect(body(twice), containsPair('host', 'b.example'));
+    expect(twice, startsWith('HTTP/1.1 400'));
     final old = await send(engine, 'GET /echo HTTP/1.0\r\n\r\n');
     expect(body(old), containsPair('host', '127.0.0.1'));
     expect(

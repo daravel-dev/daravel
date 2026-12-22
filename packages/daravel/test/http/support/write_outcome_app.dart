@@ -5,6 +5,8 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 
+import '../../support/temp_directory.dart';
+
 /// At the start of every chunk the bodies of this application are made of:
 /// a log record must never hold it.
 const String bodyMarker = 'BODY-MARKER-7f3a91';
@@ -525,7 +527,7 @@ final class WriteOutcomeApp {
     }
     _upstreamSockets.clear();
     if (_temp.existsSync()) {
-      await _temp.delete(recursive: true);
+      await deleteTempDirectory(_temp);
     }
   }
 }

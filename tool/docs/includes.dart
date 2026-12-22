@@ -14,20 +14,42 @@ List<String> includeReadmes() => [
   ],
 ];
 
-final RegExp _include = RegExp(
-  r'<!-- include: ([^#\s]+)#([\w-]+) -->\n.*?<!-- /include -->',
-  dotAll: true,
+// An opening tag ends its line; one inside a sentence is a mention of the
+// syntax.
+final RegExp _opening = RegExp(
+  r'<!-- include: ([^#\s]+)#([\w-]+) -->(?=\r?\n|$)',
 );
+const String _closing = '<!-- /include -->';
 
-/// Replaces include blocks with the referenced regions.
-String expandIncludes(String markdown) => markdown.replaceAllMapped(_include, (
-  match,
-) {
-  final path = match.group(1)!;
-  final region = match.group(2)!;
-  final code = extractRegion(File(path).readAsStringSync(), region, path);
-  return '<!-- include: $path#$region -->\n```dart\n$code\n```\n<!-- /include -->';
-});
+/// Replaces include blocks with the referenced regions. Throws a
+/// [StateError] that names the line of a block whose closing tag is
+/// missing: up to the closing tag of the next block it would take the text
+/// between the two. A block gets the line endings of its opening tag.
+String expandIncludes(String markdown) {
+  final out = StringBuffer();
+  var end = 0;
+  for (final opening in _opening.allMatches(markdown)) {
+    final path = opening[1]!;
+    final region = opening[2]!;
+    final close = markdown.indexOf(_closing, opening.end);
+    final next = _opening.allMatches(markdown, opening.end).firstOrNull;
+    if (close == -1 || (next != null && next.start < close)) {
+      final line =
+          1 + '\n'.allMatches(markdown.substring(0, opening.start)).length;
+      throw StateError(
+        'The include of $path#$region on line $line has no closing '
+        '$_closing${next == null ? '' : ' before the next include'}.',
+      );
+    }
+    final code = extractRegion(File(path).readAsStringSync(), region, path);
+    final newline = markdown.startsWith('\r', opening.end) ? '\r\n' : '\n';
+    out
+      ..write(markdown.substring(end, opening.end))
+      ..write('\n```dart\n$code\n```\n$_closing'.replaceAll('\n', newline));
+    end = close + _closing.length;
+  }
+  return '${out..write(markdown.substring(end))}';
+}
 
 /// Lines between `// #region name` and `// #endregion name`, dedented.
 String extractRegion(String source, String region, String path) {

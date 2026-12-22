@@ -49,7 +49,21 @@ sealed class ResponseBody {
 /// No body.
 final class EmptyBody extends ResponseBody {
   /// The empty body.
-  const EmptyBody();
+  const EmptyBody() : withheldType = null, withheldLength = 0;
+
+  /// The body of a `304` whose `200` would have had [withheldLength] bytes
+  /// of [withheldType]: `CompressResponseMiddleware` needs both to give the
+  /// `304` the headers it would have given the `200`.
+  @internal
+  const EmptyBody.withheld(this.withheldType, this.withheldLength);
+
+  /// The `Content-Type` of the body left out; null when none was.
+  @internal
+  final String? withheldType;
+
+  /// The length of the body left out, in bytes.
+  @internal
+  final int withheldLength;
 }
 
 /// A body held in memory.
@@ -203,8 +217,9 @@ final class Response {
   /// Raw bytes with an explicit content type.
   /// Laravel's `back()`: to the `Referer` when it is a URL of this site
   /// (`Request.isSameOrigin`: the scheme, host and port the client used,
-  /// the forwarded ones behind a trusted proxy), else [previous] (the
-  /// session's previous URL), else [fallback]. A foreign `Referer` is
+  /// the forwarded ones behind a trusted proxy), else to [previous] (the
+  /// session's previous URL) when it is one too, or a path of this site
+  /// (one `/`, not `//`), else to [fallback]. A foreign URL in either is
   /// ignored, so it cannot make this an open redirect.
   ///
   /// Inertia needs 303 after PUT, PATCH and DELETE: browsers repeat the
@@ -219,7 +234,9 @@ final class Response {
     return Response.redirect(
       referer != null && request.isSameOrigin(referer)
           ? referer
-          : previous ?? fallback,
+          : previous != null && _ofThisSite(request, previous)
+          ? previous
+          : fallback,
       status:
           status ??
           (request.headers.first('x-inertia') == 'true' &&
@@ -228,6 +245,12 @@ final class Response {
               : 302),
     );
   }
+
+  static bool _ofThisSite(Request request, String url) => url.startsWith('/')
+      ? !url.startsWith('//') &&
+            !url.contains(r'\') &&
+            !url.codeUnits.any((unit) => unit <= 0x20 || unit == 0x7f)
+      : request.isSameOrigin(url);
 
   /// `response()->download()`: [fileOrPath], a `File` or a path, as an
   /// attachment. [deleteFileAfterSend] removes it once it was sent, for a

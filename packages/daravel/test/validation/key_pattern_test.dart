@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
@@ -44,46 +45,84 @@ void main() {
     expect(matched, greaterThan(2000));
   });
 
-  // Growth through the validator, not a wall-clock bound: one input key of
-  // 4n characters over n, each the fastest of three. Linear is about 4;
-  // the regex was about 16 with two `*` and 64 with three.
-  Future<int> fastest(Map<String, Object?> data, String rule) async {
-    var best = 1 << 62;
-    for (var i = 0; i < 3; i++) {
+  // How many times as long [run] takes with 16 times [n] as with [n]: 16
+  // when it is linear, 256 when it is quadratic. The limit of 64 is four
+  // times away from both.
+  //
+  // The small size runs 16 times in one timed span, so the two spans of
+  // linear work are about as long and a busy machine takes about as much
+  // from each (#583, #1018). The spans take turns, and the fastest of each
+  // size counts: interruptions only ever add time. While the ratio is over
+  // the limit after five turns, it pauses and goes on, up to 25 turns;
+  // quadratic work stays over it, and is not measured for longer than 10
+  // seconds.
+  const limit = 64;
+  Future<({double ratio, String spans})> growth(
+    int n,
+    FutureOr<void> Function(int n) run,
+  ) async {
+    Future<int> micros(int n, int times) async {
       final watch = Stopwatch()..start();
-      await Validator(data, {'items.*': rule}).run();
-      best = min(best, watch.elapsedMicroseconds);
+      for (var i = 0; i < times; i++) {
+        await run(n);
+      }
+      return max(watch.elapsedMicroseconds, 1);
     }
-    return best;
+
+    final total = Stopwatch()..start();
+    await micros(n, 16);
+    await micros(16 * n, 1);
+    var small = 1 << 62;
+    var large = 1 << 62;
+    double ratio() => 16 * large / small;
+    for (var turn = 0; turn < 25; turn++) {
+      if (turn > 0 && turn % 5 == 0) {
+        if (ratio() < limit) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      small = min(small, await micros(n, 16));
+      large = min(large, await micros(16 * n, 1));
+      if (total.elapsed > const Duration(seconds: 10)) {
+        break;
+      }
+    }
+    return (
+      ratio: ratio(),
+      spans: '16 times $n: $small µs, once ${16 * n}: $large µs',
+    );
   }
 
-  for (final (name, rule, key) in [
-    ('two stars', 'in_array:a.*.b.*.c', (int n) => 'a${'.b' * n}x'),
-    ('three stars', 'in_array:a.*.b.*.b.*.c', (int n) => 'a${'.b' * n}x'),
+  test('the measure tells quadratic work (the regex) from linear', () async {
+    final regex = reference('a.*.b.*.c', crossDots: true);
+    final quadratic = await growth(125, (n) => regex.hasMatch('a${'.b' * n}x'));
+    expect(quadratic.ratio, greaterThan(limit), reason: quadratic.spans);
+  });
+
+  // Through the validator, as a client's key reaches the pattern. The keys
+  // hold no dot: the dot of a key is never the dot of a pattern (#832), so
+  // a key of `.b.b.b` fails at the first one, whatever the matcher costs.
+  // The key for three stars is short: the regex took 4 seconds for 1 000
+  // characters, and hours for 16 000.
+  for (final (name, base, attribute, rule, key) in [
+    ('two stars', 1000, 'item', 'in_array:a*b*c', (int n) => 'a${'b' * n}x'),
+    ('three stars', 64, 'item', 'in_array:a*b*b*c', (int n) => 'a${'b' * n}x'),
     (
       'a literal tail that does not match',
-      'in_array:a.*.b.*.c',
-      (int n) => 'a${'.b' * n}.c.d',
+      1000,
+      'item',
+      'in_array:a*b*c',
+      (int n) => 'a${'b' * n}cd',
     ),
-    (
-      'distinct, one key per star',
-      'distinct',
-      (int n) => 'items.${'b' * (2 * n)}',
-    ),
+    ('distinct', 1000, 'a*b*c', 'distinct', (int n) => 'a${'b' * n}x'),
   ]) {
     test('linear in the length of a key: $name', () async {
-      Map<String, Object?> data(int n) => {
-        'items': [1],
-        key(n): 1,
-      };
-      await fastest(data(100), rule);
-      final small = await fastest(data(4000), rule);
-      final large = await fastest(data(16000), rule);
-      expect(
-        large < 5000 || large / max(small, 1) < 10,
-        isTrue,
-        reason: '4 000: $small µs, 16 000: $large µs',
+      final (:ratio, :spans) = await growth(
+        base,
+        (n) => Validator({attribute: 1, key(n): 1}, {attribute: rule}).run(),
       );
+      expect(ratio, lessThan(limit), reason: spans);
     });
   }
 }

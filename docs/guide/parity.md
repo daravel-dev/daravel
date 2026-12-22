@@ -26,6 +26,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->whereUuid('id')` | `.whereUuid('id')` |  |
 | `public function store(StorePostRequest $request)` | `.validates(const StorePostRequest())` | Validated before the handler; read with request.validated(). |
 | `$request->validated()` | `request.validated()` |  |
+| `(none in core; third-party packages)` | `.idempotent()` | Daravel only: a request repeated with the same Idempotency-Key gets the first answer and does not run again. |
 | `(Scribe / Scramble response annotations)` | `.returns(schema, name:, shape:)` | Used by dartisan openapi:generate. |
 | `route('users.show', ['id' => 1])` | `router.url('users.show', {'id': 1})` |  |
 | `route('users.show', $user) (names checked by the IDE plugin)` | `Routes.usersShow(user: user), written by dartisan names:sync` | names:sync boots the application for inspection (Application.bootForInspection): no connection, nothing sent. |
@@ -400,6 +401,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$model->getChanges()` | `model.getChanges()` |  |
 | `$model->refresh() / fresh()` | `await model.refresh() / fresh()` | **async** |
 | `$model->load('posts')` | `await model.load('posts')` | **async** |
+| `Model::preventSilentlyDiscardingAttributes()` | `Model.preventSilentlyDiscardingAttributes = true` | While it is off, debug mode and tests log a warning that names the dropped attributes. |
 | `Model::automaticallyEagerLoadRelationships()` | `Model.automaticallyEagerLoad = true` | through load and loadMissing: related never queries |
 | `->withRelationshipAutoloading()` | `.withRelationshipAutoloading()` |  |
 | `$model->toArray() / toJson()` | `model.toJson()` |  |
@@ -455,6 +457,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$table->timestamps() / softDeletes() / rememberToken()` | `table.timestamps() / softDeletes() / rememberToken()` |  |
 | `$table->integer('n')->virtualAs($expression) / storedAs($expression)` | `table.integer('n').virtualAs(expression) / storedAs(expression)` | PostgreSQL gets storedAs only, as in Laravel; MariaDB needs nullable() on a generated column. |
 | `return new class extends Migration { up / down }` | `final class CreateX extends Migration { up / down }` |  |
+| `php artisan migrate --isolated` | `dartisan migrate` | Always on, for migrate:rollback, migrate:reset and migrate:fresh too, and held in the database itself (PostgreSQL advisory lock, MySQL GET_LOCK, a lock file beside SQLite) instead of the cache. The second command waits up to DB_MIGRATION_LOCK_TIMEOUT seconds (60) for the first to finish, then finds nothing to migrate, or fails with exit code 1; Laravel's ends at once with exit code 0 (or the one given to --isolated) while the first still runs. |
 | `class DatabaseSeeder extends Seeder` | `final class DatabaseSeeder extends Seeder` |  |
 | `User::factory()->count(3)->create()` | `UserFactory().count(3).create()` |  |
 
@@ -473,6 +476,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$user->createToken($name, $abilities)` | `await Auth.issueToken(user, name, abilities: [...])` | **async** |
 | `$user->currentAccessToken()->delete()` | `await Auth.tokenGuard().revokeCurrent()` | **async** |
 | `JWT_ALGO=ES256 with JWT_PUBLIC_KEY / JWT_PRIVATE_KEY (tymon/jwt-auth, firebase/php-jwt)` | `JWT_ALGO=ES256 / Es256JwtKey.fromPem(privateKey: ..., publicKey: ...)` | PEM text or file:// paths, unencrypted (no JWT_PASSPHRASE). Signatures are not deterministic on either side; every one verifies on both. |
+| `JWT::decode($jwt, JWK::parseKeySet($jwks)) (firebase/php-jwt)` | `JwtCodec(keys: JsonWebKeySet.parse(jwks).keys).verify(jwt)` | **async**; RS256 (RSA, 2048 bits or more), ES256 (EC P-256) and EdDSA (OKP Ed25519) keys verify; RS256 keys never sign. This checks the signature and, where present, exp, nbf and iat, as JWT::decode does: give JwtCodec issuer:, audience: and requiredClaims: to check the rest, or use JwksVerifier. Keys for encryption, other algorithms and malformed entries are skipped. |
+| `new CachedKeySet($jwksUri, ...) (firebase/php-jwt)` | `JwksVerifier(uri, issuers: {...}, audience: ...)` | **async**; Fetches the provider's key set on first use, keeps it for its Cache-Control max-age less Age, refetches for an unknown kid at most once a minute, over https without redirects; issuers and audience are required arguments, which php-jwt leaves to the caller to check; presets JwksVerifier.firebase(projectId) and JwksVerifier.google(clientId). |
 | `config('jwt.required_claims') (tymon/jwt-auth)` | `JWT_REQUIRED_CLAIMS=exp,... / JwtCodec(requiredClaims: [...])` | The JWT guard requires exp by default (jwt-auth requires iss, iat, exp, nbf, sub and jti); empty requires nothing. A token without a required claim is refused like any invalid one, and an exp, nbf or iat outside the finite NumericDate range DateTime can hold always is. |
 | `$user->tokenCan('posts:read')` | `await Auth.tokenGuard().tokenCan('posts:read')` | **async** |
 | `Hash::make / check / needsRehash` | `await Hash.make / check, Hash.needsRehash` |  |
@@ -490,7 +495,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | :-- | :-- | :-- |
 | `Cache::get / put / forget / has` | `await Cache.get / put / forget / has` | **async** |
 | `Cache::remember($key, $ttl, fn)` | `await Cache.remember(key, ttl, () async {...})` | **async** |
-| `Cache::flexible($key, [$fresh, $stale], fn)` | `await Cache.flexible(...)` | **async** |
+| `Cache::flexible($key, [$fresh, $stale], fn)` | `await Cache.flexible(...)` | **async**; With nothing stored one caller computes and the others wait for its value, as remember does; Laravel runs the callback in every caller that misses. |
 | `Event::listen(CacheHit::class / CacheMissed::class, fn)` | `Event.listen<CacheHit>(fn) / Event.listen<CacheMissed>(fn)` | Dispatched by every read (get, has, many, remember, flexible) while one of them, or CacheEvent, is listened to; a read nobody listens to dispatches nothing. KeyWritten and KeyForgotten are not dispatched: cache_operations_total on /metrics counts writes and forgets by store. |
 | `Cache::tags(['people'])->put($key, $value, $ttl)` | `await Cache.tags(['people']).put(key, value, ttl: ttl)` | **async**; memory, process and redis stores (Laravel's layout on Redis); file and database cannot tag, as in Laravel. |
 | `Cache::lock('name', 10)->get(fn)` | `await Cache.lock('name', ...)` | On the file store the lock holds across processes sharing the directory (a lock file) and across each process's isolates (the coordinator), both taken and released together. |
@@ -570,6 +575,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Http::retry(3, [100, 200, 500])` | `Http.retry(3, backoff: Http.backoffSequence([...]))` |  |
 | `Http::retry(3, 100, fn ($exception, $request) => ...)` | `Http.retry(3, when: (response, error) => ...)` | Every failed response is retried by default, as in Laravel; when: Http.retryOnConnectionOr5xx leaves other 4xx alone. |
 | `(none)` | `Http.retry(5, backoff: Http.exponentialBackoff(), jitter: 0.2, honorRetryAfter: true)` | Daravel-only: exponential waits, jitter and Retry-After on 429/503. |
+| `Http::withoutRedirecting()->get($url)` | `await Http.withoutRedirecting().get(url)` | **async**; The 3xx is the response. Without it up to five redirects of a GET or HEAD, and the 303 of a POST, are followed. |
+| `(none)` | `Http.breaker(service: 'payments', failures: 5, coolDown: 30.seconds, maxConcurrent: 20)` | Daravel-only: calls to a service that keeps failing (5 failures a minute that are half of its calls) throw HttpBreakerException at once (503 with Retry-After when uncaught) until one call after the cool-down succeeds; counted per isolate. |
 | `Http::fake([...]) / Http::assertSent(...)` | `Http.fake({...}).assertSent(...)` |  |
 | `Http::attach('file', fopen($path, 'r'), 'photo.jpg')->post($url, $data)` | `await Http.attach('file', File(path), filename: 'photo.jpg').post(url, form: data)` | **async**; Streamed: a File or Stream is read as the connection sends it; exact Content-Length when every length is known, else chunked. A request with a Stream part is not retried. |
 | `Http::assertSent(fn ($request) => $request->hasFile('file', $contents, $name))` | `http.assertSent((request) => request.hasFile('file', contents: contents, filename: name))` | The fake reads every part into request.parts (ClientPart). |

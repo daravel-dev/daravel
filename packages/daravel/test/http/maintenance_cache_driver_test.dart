@@ -378,6 +378,37 @@ void main() {
       });
     });
 
+    test(
+      'a payload the file store cannot read is an error, not "up"',
+      () async {
+        final dir = base();
+        final cache = CacheRepository(FileStore(dir.path, pruneInterval: null));
+        final mode = CacheBasedMaintenanceMode(cache);
+        expect(await mode.active(), isFalse);
+        expect(await mode.read(), isNull);
+        await mode.activate(MaintenanceModeDriver.payload());
+        final middleware = PreventRequestsDuringMaintenance.using(
+          mode,
+          checkInterval: Duration.zero,
+        );
+        expect(await send(middleware), 503);
+
+        // A directory in its place: there, and not readable, for root too.
+        final file = dir
+            .listSync(recursive: true)
+            .whereType<File>()
+            .singleWhere((f) => f.path.endsWith('.json'));
+        file.deleteSync();
+        Directory(file.path).createSync();
+        expect(await sendAfterRead(middleware), 503);
+        await expectLater(mode.active(), throwsA(isA<FileSystemException>()));
+        await expectLater(
+          mode.deactivate(),
+          throwsA(isA<FileSystemException>()),
+        );
+      },
+    );
+
     test('before any read succeeds, it answers as down (fails closed); '
         'health stays open', () async {
       final app = await boot(base());

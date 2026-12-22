@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mcp/daravel_mcp.dart';
-import 'package:docs_mcp/mcp/docs_server.dart' show docsMaxBatchSize;
+import 'package:docs_mcp/mcp/docs_server.dart' show BuildInfo, docsMaxBatchSize;
 import 'package:docs_mcp/web/home_page.dart';
 
 import '../bootstrap/app.dart' show DocsMcpConfig;
@@ -17,7 +17,7 @@ import '../bootstrap/app.dart' show DocsMcpConfig;
 /// bytes, cached for good, so the page's `Content-Security-Policy` allows
 /// no inline code. Both answers of `/` are `Cache-Control: no-cache`, so
 /// a cache in front never answers one for the other.
-void registerRoutes(Router router, McpServerDefinition docs) {
+void registerRoutes(Router router, McpServerDefinition docs, BuildInfo build) {
   String endpoint() {
     final url = Config.section<AppConfig>().url;
     return '${url.endsWith('/') ? url.substring(0, url.length - 1) : url}/mcp';
@@ -33,6 +33,7 @@ void registerRoutes(Router router, McpServerDefinition docs) {
       final html = page ??= utf8.encode(
         homePage(
           server: docs,
+          build: build,
           endpoint: endpoint(),
           rateLimit: Config.section<DocsMcpConfig>().rateLimit,
           maxBatchSize: docsMaxBatchSize,
@@ -50,6 +51,8 @@ void registerRoutes(Router router, McpServerDefinition docs) {
       'name': docs.name,
       'title': docs.title,
       'version': docs.version,
+      if (build.revision.isNotEmpty) 'revision': build.revision,
+      if (build.builtAt.isNotEmpty) 'built_at': build.builtAt,
       'mcp': mcp,
       'transport': 'streamable-http',
       'connect': {
