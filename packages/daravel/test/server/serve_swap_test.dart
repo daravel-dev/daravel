@@ -339,7 +339,7 @@ final class _Load {
         } on Object catch (error) {
           failures.add('$error');
         }
-        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
       }
     } finally {
       client.close(force: true);
