@@ -514,7 +514,9 @@ on):
   the cache store remembers the newest one until an hour (or ten times
   `debounceFor`, when that is longer) after the last older one fell due. If the
   store loses that, or a queue stands still for longer, the older ones run too:
-  a debounced job must be safe to run twice.
+  a debounced job must be safe to run twice. While that store is down, its jobs
+  wait between tries as those of `WithoutOverlapping` do, and one on its last
+  try runs, replaced or not: with `tries: 1`, the default, that is at once.
 
 ### Pruning failed jobs and batches
 

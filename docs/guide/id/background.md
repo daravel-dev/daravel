@@ -285,7 +285,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:a16da8dce148 -->
+<!-- sha256:1f62eee814a3 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -563,7 +563,10 @@ Horizon):
   sampai satu jam (atau sepuluh kali `debounceFor`, bila itu lebih lama) setelah
   dispatch lama yang terakhir jatuh tempo. Bila store kehilangan catatan itu, atau
   queue berhenti lebih lama dari itu, dispatch lama ikut berjalan: job yang
-  di-debounce harus aman dijalankan dua kali.
+  di-debounce harus aman dijalankan dua kali. Selama store itu mati, job-nya
+  menunggu di antara percobaan seperti job `WithoutOverlapping`, dan job pada
+  percobaan terakhirnya dijalankan, sudah digantikan atau belum: dengan
+  `tries: 1`, nilai default, itu berarti langsung.
 
 ### Memangkas job gagal dan batch
 <!-- sha256:3a9d378141a4 -->

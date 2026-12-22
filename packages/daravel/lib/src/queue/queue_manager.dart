@@ -429,15 +429,38 @@ final class JobProcessor {
       return .failed;
     }
     unawaited(_releaseAgain()); // Also where no worker loop runs (`sync`).
+    final maxTries = (tries ?? payload.maxTries);
     final debounce = _debounceOf(payload, job);
     if (debounce != null) {
-      if (await debounce.isSuperseded(payload.debounceOwner!)) {
+      var superseded = false;
+      try {
+        superseded = await debounce.isSuperseded(payload.debounceOwner!);
+        if (!superseded) {
+          // Also asks a store that answers a lost connection as a miss.
+          await debounce.endBurst();
+        }
+      } on Object catch (error) {
+        final wait = _outageWait(payload, backoff, queued.attempts);
+        final last =
+            driver is SyncQueue ||
+            _isLastTry(payload, queued.attempts, maxTries, wait);
+        logger?.warning(
+          'Could not ask whether the debounced job ${payload.displayName} was '
+          'replaced by a newer one; '
+          '${last ? 'on its last try it counts as the newest' : 'it is tried '
+                    'again in ${wait.inSeconds}s'}: $error',
+        );
+        if (!last) {
+          await driver.release(queued, wait);
+          return .released;
+        }
+        // Rather an older one too often than the newest one never.
+      }
+      if (superseded) {
         await _finish(driver, queued, payload);
         return .deleted;
       }
-      await debounce.endBurst();
     }
-    final maxTries = (tries ?? payload.maxTries);
     final ctx = JobContext(
       id: queued.id,
       attempt: queued.attempts,
@@ -650,18 +673,9 @@ final class JobProcessor {
       await _fail(driver, queued, error, trace ?? StackTrace.current, job: job);
       return .failed;
     }
-    var delay = _backoff(
-      backoff ?? [for (final s in payload.backoffSeconds) Duration(seconds: s)],
-      queued.attempts,
-    );
-    if (ctx.lockStoreFailed) {
-      // At once, again and again, it used up its tries within seconds.
-      final outage = QueueWorker.errorBackoff(
-        const Duration(seconds: 5),
-        queued.attempts,
-      );
-      delay = delay > outage ? delay : outage;
-    }
+    final delay = ctx.lockStoreFailed
+        ? _outageWait(payload, backoff, queued.attempts)
+        : _backoffOf(payload, backoff, queued.attempts);
     logger?.warning(
       'Job ${payload.displayName} attempt ${queued.attempts} failed; '
       'retrying in ${delay.inSeconds}s: $error',
@@ -880,6 +894,49 @@ final class JobProcessor {
       return _clock().millisecondsSinceEpoch ~/ 1000 >= retryUntil;
     }
     return maxTries > 0 && attempts >= maxTries;
+  }
+
+  /// Whether a job released for [wait] now may find no try left: its tries
+  /// or the attempts the database queue can count are used up, or its
+  /// `retryUntil` comes before the try after the next one (the next one may
+  /// be late, when the workers are busy).
+  bool _isLastTry(
+    JobPayload payload,
+    int attempts,
+    int maxTries,
+    Duration wait,
+  ) {
+    final retryUntil = payload.retryUntil;
+    return attempts >= DatabaseQueue.maxAttempts ||
+        _exhausted(payload, attempts, maxTries) ||
+        retryUntil != null &&
+            _clock().add(wait * 2).millisecondsSinceEpoch ~/ 1000 >= retryUntil;
+  }
+
+  static Duration _backoffOf(
+    JobPayload payload,
+    List<Duration>? backoff,
+    int attempt,
+  ) => _backoff(
+    backoff ?? [for (final s in payload.backoffSeconds) Duration(seconds: s)],
+    attempt,
+  );
+
+  /// The wait after a try that a store of the queue's own (locks, debounce
+  /// keys) kept from running: 5 seconds, then longer, up to a minute, or the
+  /// job's backoff when that is longer. At once, again and again, a job used
+  /// up its tries within seconds.
+  static Duration _outageWait(
+    JobPayload payload,
+    List<Duration>? backoff,
+    int attempt,
+  ) {
+    final own = _backoffOf(payload, backoff, attempt);
+    final outage = QueueWorker.errorBackoff(
+      const Duration(seconds: 5),
+      attempt,
+    );
+    return own > outage ? own : outage;
   }
 
   static Duration _backoff(List<Duration> backoff, int attempt) {
