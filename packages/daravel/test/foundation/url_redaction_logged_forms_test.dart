@@ -282,6 +282,13 @@ void main() {
         ('pgsql://u:one $secret@db refused', 'pgsql://u:***@db refused'),
         ("'pgsql://u:one $secret@db', x", "'pgsql://u:***@db', x"),
         ('pgsql://u:one $secret@10.0.0.5', 'pgsql://u:***@10.0.0.5'),
+        // The full stop of the sentence is no part of the host.
+        ('pgsql://u:one $secret@10.0.0.5.', 'pgsql://u:***@10.0.0.5.'),
+        (
+          'pgsql://u:one $secret@10.0.0.5. Retrying',
+          'pgsql://u:***@10.0.0.5. Retrying',
+        ),
+        ('pgsql://u:one $secret@db.', 'pgsql://u:***@db.'),
         ('pgsql://u:one $secret@[::1]', 'pgsql://u:***@[::1]'),
       ]) {
         expect(redactUrlInText(text), expected, reason: text);
