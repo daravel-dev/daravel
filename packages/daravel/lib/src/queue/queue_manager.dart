@@ -1364,6 +1364,14 @@ final class QueueManager {
       if (!db.inTransaction) {
         // The zone may outlive a commit or rollback. Let the database
         // route the push before taking any unique lock.
+        var dropped = false;
+        db.afterRollback(() {
+          dropped = true;
+          _logDropped(job);
+        });
+        if (dropped) {
+          return null;
+        }
         Object? id;
         await db.afterCommit(() async {
           id = await _pushNow(job, targetQueue, targetConnection, delay);
@@ -1385,6 +1393,9 @@ final class QueueManager {
       db.afterRollback(take.rollBack);
       final locks = await _takeLocks(job, delay, take);
       if (locks == null) {
+        if (take.rolledBack) {
+          _logDropped(job);
+        }
         return null;
       }
       await db.afterCommit(() async {
@@ -1417,6 +1428,15 @@ final class QueueManager {
     }
     return _pushNow(job, targetQueue, targetConnection, delay);
   }
+
+  /// Says why a push of late work (a timer or an un-awaited future started
+  /// in a transaction's body) queued nothing. One made in time is dropped by
+  /// a rollback too, as its caller expects, and is not logged.
+  void _logDropped(Job job) => logger?.debug(
+    'Job ${job.displayName} was not pushed: the transaction it was dispatched '
+    'from has rolled back. Start work that must outlive the transaction '
+    'outside its body, or push with afterCommit: false.',
+  );
 
   /// `DebounceLock::acquire`: the last dispatch owns the key, and each job
   /// checks it when it runs, so this works on every driver. Answers the

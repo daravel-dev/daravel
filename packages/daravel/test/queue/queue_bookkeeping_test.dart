@@ -398,6 +398,88 @@ void main() {
     });
   }, timeout: const Timeout(Duration(seconds: 6)));
 
+  // Issue #1025: a timer started in a body that rolled back loses every
+  // push of its own; the log says so.
+  group('a push that its rolled-back transaction drops is logged', () {
+    const reason = 'has rolled back';
+
+    test('late, after the rollback, and not after a commit', () async {
+      await boot();
+      await app!.run(() async {
+        final spy = Log.spy();
+        for (final commit in [true, false]) {
+          final resume = Completer<void>();
+          late Future<Object?> later;
+          final done = DB.transaction(() async {
+            later = resume.future.then(
+              (_) => Queue.manager.push(const Plain('late')),
+            );
+            if (!commit) {
+              // Not late: dropped as expected, without a line.
+              await Queue.manager.push(const Plain('in time'));
+              throw StateError('abort');
+            }
+          });
+          await (commit ? done : expectLater(done, throwsStateError));
+          expect(spy.matching(LogLevel.debug, reason), isEmpty);
+          resume.complete();
+          expect(await later, commit ? isNotNull : isNull);
+        }
+        expect(await Queue.size(), 1);
+        final lines = spy.matching(LogLevel.debug, reason);
+        expect(lines, hasLength(1));
+        expect(lines.single.message, contains('Plain'));
+      });
+    });
+
+    test('while it was taking its unique lock', () async {
+      await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+      await app!.run(() async {
+        final spy = Log.spy();
+        final acquiring = Completer<void>();
+        final answer = Completer<void>();
+        flaky.beforeAcquire = () {
+          flaky.beforeAcquire = null;
+          acquiring.complete();
+          return answer.future;
+        };
+        late Future<Object?> push;
+        await expectLater(
+          DB.transaction(() async {
+            push = Queue.manager.push(const Plain('unique'));
+            await acquiring.future;
+            throw StateError('abort');
+          }),
+          throwsStateError,
+        );
+        answer.complete();
+        expect(await push, isNull);
+        final lines = spy.matching(LogLevel.debug, reason);
+        expect(lines.single.message, contains('Plain'));
+      });
+    });
+
+    test('an after-commit callback of the application', () async {
+      await boot();
+      await app!.run(() async {
+        final spy = Log.spy();
+        late Zone ended;
+        await expectLater(
+          DB.transaction<void>(() async {
+            ended = Zone.current;
+            throw StateError('abort');
+          }),
+          throwsStateError,
+        );
+        await ended.run(
+          () => DB.manager.afterCommit(() => fail('it rolled back')),
+        );
+        spy.assertLogged(LogLevel.debug, 'after-commit callback');
+        expect(spy.matching(LogLevel.debug, reason), hasLength(1));
+      });
+    });
+  });
+
   // Issue #1024: the lock of a push whose transaction rolled back, still
   // being taken, made the next push of that id look like a duplicate.
   group('a unique push still taking its lock when its transaction rolls '

@@ -955,6 +955,11 @@ final class DatabaseManager {
       await result.value;
     } else if (scope.outcome != _Outcome.rolledBack) {
       scope.commits.add(callback);
+    } else {
+      _logger?.debug(
+        'Dropped an after-commit callback: the transaction it was registered '
+        'from has rolled back.',
+      );
     }
   }
 
