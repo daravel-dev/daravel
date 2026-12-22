@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -244,6 +246,98 @@ void main() {
     },
   );
 
+  // The order of the keys and of the rules decides what is excluded in
+  // time, so every combination is asked, not only those a person thinks of.
+  test('random rules: required and nullable as every input shows', () async {
+    const seed = 20261222;
+    final random = Random(seed);
+    const words = [
+      'sometimes',
+      'exclude_if:p,1',
+      'exclude_if:q,1',
+      'required',
+      'present',
+      'filled',
+      'nullable',
+    ];
+    const absent = Object();
+    // Every value of `a`, `a.b` and `a.b.c`.
+    final values = <Object?>[
+      absent,
+      null,
+      for (final b in <Object?>[
+        absent,
+        null,
+        for (final c in <Object?>[absent, null, 1])
+          {'z': 1, if (c != absent) 'c': c},
+      ])
+        {'z': 1, if (b != absent) 'b': b},
+    ];
+    final inputs = [
+      for (final p in [0, 1])
+        for (final q in [0, 1])
+          for (final a in values) {'p': p, 'q': q, if (a != absent) 'a': a},
+    ];
+    for (var round = 0; round < 1500; round++) {
+      final rules = <String, Object>{
+        for (final key in ['a', 'a.b', 'a.b.c']..shuffle(random))
+          if (random.nextInt(5) > 0)
+            key: ([
+              for (final word in words)
+                if (random.nextInt(3) == 0) word,
+            ]..shuffle(random)).join('|'),
+      }..removeWhere((_, value) => value == '');
+      final errors = [
+        for (final input in inputs) (await Validator(input, rules).run()).keys,
+      ];
+      Json? schema = rulesToJsonSchema(rules);
+      for (final path in [
+        ['a'],
+        ['a', 'b'],
+        ['a', 'b', 'c'],
+      ]) {
+        final key = path.join('.');
+        final properties = schema!['properties'] as Json? ?? const {};
+        final field = properties[path.last] as Json?;
+        if (field == null) {
+          break;
+        }
+        // The inputs that hold the parent, by what they have at the field.
+        var missing = true;
+        var isNull = true;
+        for (final (index, input) in inputs.indexed) {
+          Object? parent = input;
+          for (final part in path.take(path.length - 1)) {
+            parent = parent is Map ? parent[part] : null;
+          }
+          if (parent is! Map) {
+            continue;
+          }
+          final refused = errors[index].any(
+            (error) => error == key || error.startsWith('$key.'),
+          );
+          if (!parent.containsKey(path.last)) {
+            missing = missing && refused;
+          } else if (parent[path.last] == null) {
+            isNull = isNull && refused;
+          }
+        }
+        final reason = 'seed $seed, round $round, $key of $rules';
+        final required = schema['required'] as List<Object?>? ?? const [];
+        expect(required.contains(path.last), missing, reason: reason);
+        if ('${rules[key]}'.split('|').contains('nullable')) {
+          final type = field['type'];
+          expect(
+            field['nullable'] == true || type is List && type.contains('null'),
+            !isNull,
+            reason: '$reason, null',
+          );
+        }
+        schema = field;
+      }
+    }
+  });
+
   // A condition has no word in a JSON Schema of single fields: the schema
   // allows what some request may do, and the description names the rest.
   group('a condition: optional when the server accepts it once,', () {
@@ -464,6 +558,37 @@ void main() {
             },
             'description': 'Ignored when `kind` is `a`. Required otherwise.',
           },
+        },
+      });
+    });
+
+    test('the fields above that can be excluded, in time', () {
+      Json below(Map<String, Object> rules) {
+        final a = (rulesToJsonSchema(rules)['properties']! as Json)['a']!;
+        final b = ((a as Json)['properties']! as Json)['b']! as Json;
+        return (b['properties']! as Json)['c']! as Json;
+      }
+
+      const a = 'exclude_if:kind,a|array';
+      expect(below({'a': a, 'a.b': a, 'a.b.c': 'required'}), {
+        'description': 'Required, unless `a` or `a.b` is ignored.',
+      });
+      // The key before that of `a` is read before `a` is excluded.
+      expect(below({'a.b.c': 'required', 'a': a}), isEmpty);
+    });
+
+    test('nullable under a condition in code', () async {
+      final rules = {
+        'note': [
+          Rules.string(),
+          Rules.whenInput((input) => input['draft'] == 1, [Rules.nullable()]),
+        ],
+      };
+      final input = {'draft': 1, 'note': null};
+      expect(await Validator(input, rules).passes(), isTrue);
+      expect(rulesToJsonSchema(rules)['properties'], {
+        'note': {
+          'type': ['string', 'null'],
         },
       });
     });

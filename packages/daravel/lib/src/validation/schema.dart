@@ -28,9 +28,11 @@ import 'rules.dart';
 ///
 /// A field that only some requests need (`required_if`, `exclude_if` before
 /// `required`, a rule in [Rules.when]) is optional here, and its
-/// `description` names the condition.
+/// `description` names the condition. What a [Rules.forEach] callback returns
+/// is not seen.
 Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
   final root = _Node();
+  var order = 0;
   for (final MapEntry(key: path, value: parsed) in RuleParser.parseMap(
     rules,
   ).entries) {
@@ -45,7 +47,9 @@ Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
           ? (parent.items ??= _Node(parent, path))
           : parent.children.putIfAbsent(part, () => _Node(parent, path));
     }
-    node.rules.addAll(parsed);
+    node
+      ..order = order++
+      ..rules.addAll(parsed);
   }
   return root.toSchema(isRoot: true);
 }
@@ -63,53 +67,71 @@ final class _Node {
   final List<Rule> rules = <Rule>[];
   _Node? items;
 
+  /// The place of the key among the rules: the validator goes through them
+  /// in this order, and an exclude rule only stops what comes later.
+  int order = 0;
+
+  /// The keys that ask for this field, by their [order]: its own, and those
+  /// of the named fields below it. The validator looks for `address.city`
+  /// whether `address` was sent, is null or has the rule `sometimes`; what
+  /// `*` stands for it only looks for in the elements there are
+  /// ([PathPattern.expand]).
+  late final List<int> _demands = [
+    if (rules.any(_requires) && !rules.any(_canBe<SometimesRule>)) order,
+    ..._demandsBelow,
+  ];
+
+  late final List<int> _demandsBelow = [
+    for (final child in children.values)
+      for (final demand in child._demands)
+        if (!child._excludes(demand, missing: true)) demand,
+  ];
+
+  /// Whether some input excludes this field before [demand] is read. When it
+  /// is [missing], `sometimes` ends its rules before an exclude rule runs.
+  bool _excludes(int demand, {required bool missing}) {
+    if (missing && rules.any((rule) => rule is SometimesRule)) {
+      return false;
+    }
+    return demand == order
+        ? rules
+              .takeWhile((rule) => !(missing ? _requires : _refusesNull)(rule))
+              .any(_canBe<ExcludeRule>)
+        : demand > order && rules.any(_canBe<ExcludeRule>);
+  }
+
+  /// The fields above this one that some input excludes, and this one with
+  /// them, before [demand] is read.
+  Iterable<_Node> _excludedAbove(int demand) sync* {
+    if (parent case final parent?) {
+      yield* parent._excludedAbove(demand);
+      if (parent._excludes(demand, missing: false)) {
+        yield parent;
+      }
+    }
+  }
+
   /// Whether the validator refuses every input without this field. What it
   /// refuses under a condition only is optional, and [_conditions] says when.
-  bool get required => _needed && !_ignored;
-
-  /// Whether the field is required when no rule excludes it.
-  late final bool _needed =
-      _neededBelow || rules.any(_requires) && !rules.any(_canBe<SometimesRule>);
-
-  /// Whether a named field below this one is required. The validator looks
-  /// for `address.city` whether `address` was sent, is null or has the rule
-  /// `sometimes`; what `*` stands for it only looks for in the elements
-  /// there are ([PathPattern.expand]).
-  late final bool _neededBelow = children.values.any(
-    (child) => child._needed && !child._excludedFirst,
+  late final bool required = _demands.any(
+    (demand) =>
+        !_excludes(demand, missing: true) && _excludedAbove(demand).isEmpty,
   );
-
-  /// Whether some input excludes this field, or one it is below, before it
-  /// is found to be missing.
-  bool get _ignored => _excludedFirst || _excludedAbove != null;
-
-  /// The rules run in their order: in `required|exclude_if:a,1` the second
-  /// one comes too late.
-  late final bool _excludedFirst = rules
-      .takeWhile((rule) => !_requires(rule))
-      .any(_canBe<ExcludeRule>);
-
-  /// The outermost field above this one that can be excluded, and this one
-  /// with it.
-  late final _Node? _excludedAbove = switch (parent) {
-    null => null,
-    final parent =>
-      parent._excludedAbove ??
-          (parent.rules.any(_canBe<ExcludeRule>) ? parent : null),
-  };
 
   /// Whether null is refused although the rules say `nullable`, which only
   /// skips the rules that are not implicit.
-  bool get _refusesNull =>
-      !_ignored &&
-      (_neededBelow ||
-          rules.any(
-            (rule) => switch (rule) {
-              RequiredRule() || FilledRule() => true,
-              AcceptanceRule(:final other) => other == null,
-              _ => false,
-            },
-          ));
+  bool get _neverNull =>
+      [if (rules.any(_refusesNull)) order, ..._demandsBelow].any(
+        (demand) =>
+            !_excludes(demand, missing: false) &&
+            _excludedAbove(demand).isEmpty,
+      );
+
+  static bool _refusesNull(Rule rule) => switch (rule) {
+    RequiredRule() || FilledRule() => true,
+    AcceptanceRule(:final other) => other == null,
+    _ => false,
+  };
 
   static bool _requires(Rule rule) =>
       rule.implicit && rule.schemaHint['required'] == true;
@@ -125,15 +147,15 @@ final class _Node {
   /// sentences: a JSON Schema of single fields has no keyword for it.
   List<String> get _conditions {
     final ignored = rules.map(_ignoredWhen).nonNulls.toList();
-    final above = _excludedAbove;
+    final above = {for (final demand in _demands) ..._excludedAbove(demand)};
     return [
       ...ignored,
       if (required || ignored.contains('Ignored.'))
         ...const <String>[]
-      else if (_needed)
-        ignored.isEmpty && above != null
-            ? 'Required, unless `${above.path}` is ignored.'
-            : 'Required otherwise.'
+      else if (_demands.any((demand) => _excludes(demand, missing: true)))
+        'Required otherwise.'
+      else if (_demands.isNotEmpty)
+        'Required, unless ${_or(above.map((node) => node.path))} is ignored.'
       else if (rules.any((rule) => rule is SometimesRule))
         ...const <String>[]
       else if (rules.any(_requires))
@@ -260,7 +282,7 @@ final class _Node {
       schema['type'] = ['array', 'object'];
     }
     _applyBounds(schema);
-    if (!_refusesNull && rules.any((r) => r is NullableRule)) {
+    if (!_neverNull && rules.any(_canBe<NullableRule>)) {
       final type = schema['type'];
       if (type is List<Object?>) {
         schema['type'] = [...type, 'null'];
