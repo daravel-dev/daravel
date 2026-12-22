@@ -58,6 +58,23 @@ void main() {
     } catch (_) {}
   });
 
+  test('inOneTurn inside inOneTurn is part of the outer turn', () async {
+    final order = <String>[];
+    Future<void> run(String name) => conn
+        .execute("insert into mysql_dart_queue (name) values ('$name')")
+        .then((_) => order.add(name));
+    late final Future<void> outside;
+    await conn.inOneTurn(() async {
+      await conn.inOneTurn(() async {
+        await run('a');
+      });
+      outside = Zone.root.run(() => run('c'));
+      await run('b');
+    }).timeout(const Duration(seconds: 10));
+    await outside;
+    expect(order, ['a', 'b', 'c']);
+  });
+
   test('concurrent commands run one at a time, in call order', () async {
     final results = await Future.wait([
       for (var i = 0; i < 40; i++)
