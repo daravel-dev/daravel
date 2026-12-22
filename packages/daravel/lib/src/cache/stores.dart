@@ -2274,20 +2274,40 @@ final class DatabaseStore
     return updated > 0;
   }
 
-  /// One UPDATE. MySQL counts the rows it changed, so the same value in the
-  /// same second counts none: then the row is looked up.
+  /// One UPDATE, whose count of rows is the answer. MySQL and MariaDB count
+  /// the rows it changed, not those it found: none is a missing key, or the
+  /// same value in the same second. Only a locked row tells which: with a
+  /// plain look-up, another request could add, change or forget the key
+  /// between the two statements, and the answer would be about its value.
   @override
-  Future<bool> replace(String key, Object? value, {Duration? ttl}) async =>
-      await db
-              .table(table, connection: connection)
-              .where('key', key)
-              .where('expiration', '>', _now)
-              .update(<String, Object?>{
-                'value': _encode(value),
-                'expiration': _expiration(ttl),
-              }) >
-          0 ||
-      await _row(key) != null;
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    QueryBuilder held() => db
+        .table(table, connection: connection)
+        .where('key', key)
+        .where('expiration', '>', _now);
+    Future<int> update() => held().update(<String, Object?>{
+      'value': _encode(value),
+      'expiration': _expiration(ttl),
+    });
+
+    if (await update() > 0) {
+      return true;
+    }
+    if (!db.dialectOf(connection).isMySqlFamily) {
+      return false;
+    }
+    Future<bool> updateLocked() async {
+      if (await held().lockForUpdate().first() == null) {
+        return false;
+      }
+      await update();
+      return true;
+    }
+
+    return db.inTransactionOn(connection)
+        ? updateLocked()
+        : db.transaction(updateLocked, connection: connection);
+  }
 
   /// The longest key the `cache` and `cache_locks` tables hold (Laravel's
   /// `string('key')`, 255 characters).

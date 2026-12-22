@@ -19,6 +19,8 @@ import '../../daravel/test/database/cache_lock_insert_test.dart'
     show cacheLockInsertTests;
 import '../../daravel/test/database/cache_lock_refresh_test.dart'
     show cacheLockRefreshTests;
+import '../../daravel/test/database/cache_replace_race_test.dart'
+    show AfterUpdateDriver, cacheReplaceRaceTests;
 import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
 import '../../daravel/test/database/datetime_precision_test.dart'
@@ -102,6 +104,20 @@ void main() {
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));
   group('cache lock insert (LK-1)', () => cacheLockInsertTests(open));
   group('cache lock refresh (#565)', () => cacheLockRefreshTests(open));
+  group(
+    'cache replace beside another writer',
+    () => cacheReplaceRaceTests(
+      (after) => DatabaseManager(
+        config,
+        drivers: {
+          'mysql': (name, connection) => AfterUpdateDriver(
+            MySqlDriver.fromConfig(name, connection),
+            after,
+          ),
+        },
+      ),
+    ),
+  );
   group('JSON column values (#531)', () => jsonColumnValueTests(open));
   group('date queries and guards', () => dateQueryAndGuardTests(open));
   group('or* where forms (#542)', () => orWhereVariantTests(open));
