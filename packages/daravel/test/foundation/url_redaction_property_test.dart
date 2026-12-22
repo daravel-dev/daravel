@@ -260,6 +260,26 @@ void main() {
     expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
   });
 
+  test('P1 for a password with spaces in text (#1035): 5 000 between benign '
+      'URLs', () {
+    final failures = <String>[];
+    for (var seed = 0; seed < 5000; seed++) {
+      final r = Random(seed);
+      final (s, t) = (secret(), secret());
+      final scheme = ['pgsql', 'redis', 'amqp', 'mysql'][r.nextInt(4)];
+      final password = ['one $s', '$s two', '$s/x two'][r.nextInt(3)];
+      final first = benign(r);
+      final last = benign(r);
+      final text =
+          '$first failed: $scheme://app:$password@db/shop?token=$t, $last';
+      final out = redactUrlInText(text);
+      if (out != '$first failed: $scheme://app:***@db/shop?token=*** $last') {
+        failures.add('seed $seed: $text -> $out');
+      }
+    }
+    expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
+  });
+
   test('P4: 20 000 arbitrary strings never throw', () {
     // Non-ASCII (one and two code units), lone and broken `%`, brackets,
     // `'`, `(` and `)` (which do not cut a token), and every character the
@@ -351,6 +371,9 @@ void main() {
       'one value encoded twice': (n) =>
           'x://h?a=x%253A%252F%252Fh${'%253Fa%253Dx%25253A' * (n ~/ 19)}',
       'broken escapes': (n) => 'x://h?a=%3A%2F%2F${'%%4' * (n ~/ 3)}',
+      'passwords with a space': (n) => 'x://u:p q@h ' * (n ~/ 13),
+      'passwords without an @': (n) => 'x://u:p q ' * (n ~/ 11),
+      'one password, a long line': (n) => 'x://u:p ${'q ' * (n ~/ 2)}',
       'webhooks': (n) => 'https://discord.com/api/v9/webhooks/x;' * (n ~/ 38),
       'slashes in a webhook path': (n) =>
           'https://discord.com/api/${'/' * n}webhooks/x',

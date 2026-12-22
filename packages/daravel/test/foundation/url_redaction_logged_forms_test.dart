@@ -157,6 +157,88 @@ void main() {
     });
   });
 
+  group('a password with a space in text', () {
+    test('of a scheme that is not of the web is masked to its `@`', () {
+      for (final scheme in [
+        'postgres',
+        'mysql',
+        'redis',
+        'amqp',
+        'git+https',
+      ]) {
+        expect(
+          redactUrlInText(
+            'connection failed: $scheme://app:correct $secret@db.internal/shop',
+          ),
+          'connection failed: $scheme://app:***@db.internal/shop',
+        );
+      }
+      for (final (text, expected) in [
+        (
+          'redis://:one two $secret@h:6379/0 refused',
+          'redis://:***@h:6379/0 refused',
+        ),
+        ('mysql://u:pa/x\t$secret@h/db', 'mysql://u:***@h/db'),
+        // The pairs of the URL after the space are read as well.
+        (
+          'pgsql://u:one $secret@h/db?sslpassword=$secret&x=1 end',
+          'pgsql://u:***@h/db?sslpassword=***&x=1 end',
+        ),
+        (
+          'https://a/?next=pgsql://u:one $secret@h/db',
+          'https://a/?next=pgsql://u:***@h/db',
+        ),
+        (
+          'a pgsql://u:one $secret@h/db b mysql://v:two $secret@i/db c',
+          'a pgsql://u:***@h/db b mysql://v:***@i/db c',
+        ),
+        // Under a sensitive name the whole value goes.
+        (
+          'https://a/?dsn=pgsql://u:one $secret@h/db&x=1',
+          'https://a/?dsn=***&x=1',
+        ),
+        ('pgsql://u:1one $secret@h/db', 'pgsql://u:***@h/db'),
+        ('pgsql://u:one $secret@x@h/db', 'pgsql://u:***@h/db'),
+        ('redis://se://one $secret@h', 'redis://se:***@h'),
+      ]) {
+        expect(redactUrlInText(text), expected, reason: text);
+      }
+    });
+
+    test('is looked for within the line and before the next URL only', () {
+      for (final text in [
+        'pgsql://u:one\nmail ops@example.com',
+        'pgsql://u:one\r\nmail ops@example.com',
+        'pgsql://u:one two, see https://h/files/a@2x.png',
+      ]) {
+        expect(redactUrlInText(text), text);
+      }
+    });
+
+    test('a port, a finished URL or a web URL is left whole', () {
+      for (final text in [
+        'redis://cache:6379 refused, ask ops@example.com',
+        'redis://cache:6379, ask ops@example.com',
+        '(redis://cache:6379): ask ops@example.com',
+        'redis://cache: refused, ask ops@example.com',
+        "'redis://cache': ask ops@example.com",
+        'mongodb://a:27017,b:27017/db is down, ask ops@example.com',
+        'pgsql://db.internal:5432/shop refused, ask ops@example.com',
+        'pgsql://[::1]:5432/shop refused, ask ops@example.com',
+        'pgsql://db.internal/shop refused, ask ops@example.com',
+        'https://a/?n=redis://cache:6379&page=2 failed for ops@example.com',
+        'https://h:8080/a failed for ops@example.com',
+        'sqlite:///srv/a:b.sqlite failed for ops@example.com',
+      ]) {
+        expect(redactUrlInText(text), text);
+      }
+      expect(
+        redactUrlInText('pgsql://u:$secret@h/db failed for ops@example.com'),
+        'pgsql://u:***@h/db failed for ops@example.com',
+      );
+    });
+  });
+
   group('a webhook URL whose path is the secret', () {
     test('is masked after the known part of its path', () {
       for (final (url, expected) in [
@@ -279,6 +361,25 @@ void main() {
       const url = 'https://hooks.slack.com/services/x';
       expect(redactUrl(url, secretPaths: const []), url);
     });
+  });
+
+  test('the documented limits stay as documented', () {
+    // Each is left on purpose; a change here is a decision.
+    for (final text in [
+      'https://a/?next=${encode(encode(encode('https://u:$secret@h')))}',
+      'https://a/?state=${encode('{"token":"$secret"}')}',
+      'https://a/?next=https%3A%2F%2Fu%3Apa&$secret%40h',
+      'pgsql://u:1234 $secret@h',
+      'pgsql://u: $secret@h',
+      'redis://one $secret@h',
+      'https://u:one $secret@h',
+    ]) {
+      expect(redactUrlInText(text), text);
+    }
+    expect(
+      redactUrlInText('pgsql://u:p@x $secret@h'),
+      'pgsql://u:***@x $secret@h',
+    );
   });
 
   test('a text masked twice stays the same', () {

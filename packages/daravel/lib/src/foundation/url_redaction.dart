@@ -1063,6 +1063,17 @@ List<_Span> _pairSpans(
 /// token after its first `?` or `#` are masked as in [redactUrl]. Text
 /// before the first URL stays, and so does every URL without credentials.
 ///
+/// A password with a space, which no URL holds but a connection string
+/// typed by hand can, is masked for every scheme that is not of the web: up
+/// to the first `@` in the rest of the line, before the next `scheme://`
+/// (`postgres://app:correct horse@db` → `postgres://app:***@db`). Not when
+/// the `:` is followed by a port (`redis://cache:6379 refused, ask
+/// ops@example.com` stays), or by the space itself (`redis://cache: …`).
+///
+/// Known limits, besides those of [redactUrl]: a password whose space comes
+/// first, or after digits only (`pgsql://u:1234 x@h`) or after an `@`
+/// (`pgsql://u:p@x y@h`), a user without a password that holds a space, and
+/// a password with a space in a web URL are not masked past the space.
 /// Matrix parameters before a query and text without a scheme remain
 /// outside the redactor's contract.
 ///
@@ -1073,7 +1084,7 @@ String redactUrlInText(
   List<String> secretPaths = secretUrlPaths,
 }) {
   final rules = (names: names, secretPaths: secretPaths, inText: true);
-  return _settled(text, (text) => _redactTokens(text, rules));
+  return _settled(text, (text) => _redactText(text, rules));
 }
 
 /// [text] masked by [redact] until that changes nothing, so that a line
@@ -1091,6 +1102,25 @@ String _settled(String text, String Function(String text) redact) {
     masked = next;
   }
   return masked;
+}
+
+/// One round of [redactUrlInText].
+String _redactText(String text, _Rules rules) {
+  final passwords = _spacedPasswords(text);
+  if (passwords.isEmpty) {
+    return _redactTokens(text, rules);
+  }
+  // What follows such a password is read as a token of its own, as without
+  // it, then together with what comes before: the rest of the URL may hold
+  // more (`…horse@db/shop?password=…`).
+  final out = StringBuffer();
+  var from = 0;
+  for (final (start, at) in passwords) {
+    out.write(_redactTokens('${text.substring(from, start)}***@', rules));
+    from = at + 1;
+  }
+  out.write(_redactTokens(text.substring(from), rules));
+  return _redactTokens(out.toString(), rules);
 }
 
 String _redactTokens(String text, _Rules rules) {
@@ -1130,6 +1160,93 @@ String _redactTextToken(
     loneUser: .authority,
     decodings: decodings,
   );
+}
+
+/// The password of every URL of [text] that a space cuts before its `@`
+/// (`postgres://app:correct horse@db`): where it starts, and its `@`, the
+/// first one in the rest of the line, before the next `scheme://`. The URLs
+/// of the web are left out, and so is a `:` that reads as a port or as the
+/// end of a phrase ([_isPortInProse]). Each URL is read up to the next one,
+/// so the time is linear.
+List<(int, int)> _spacedPasswords(String text) {
+  final starts = _urlStarts(text);
+  if (starts.isEmpty) {
+    return const [];
+  }
+  final (authorities, limits) = _urls(text, starts.first.$2, starts);
+  final spans = <(int, int)>[];
+  for (var i = 0; i < authorities.length; i++) {
+    final start = authorities[i];
+    final limit = limits[i];
+    var token = start;
+    while (token < limit && !_isTextBoundary(text.codeUnitAt(token))) {
+      token++;
+    }
+    if (token == limit ||
+        !_isSpaceInLine(text.codeUnitAt(token)) ||
+        _firstIn(text, 0x40, start, token) >= 0 ||
+        _isWebScheme(text, start)) {
+      continue;
+    }
+    var end = start;
+    while (end < token && !_endsAuthority(text.codeUnitAt(end))) {
+      end++;
+    }
+    final colon = _authorityColon(text, start, end);
+    if (colon < 0 || _isPortInProse(text, colon + 1, end, token)) {
+      continue;
+    }
+    for (var at = token; at < limit; at++) {
+      final c = text.codeUnitAt(at);
+      if (c == 0x0a || c == 0x0d) {
+        break;
+      }
+      if (c == 0x40) {
+        var last = at;
+        for (var j = at + 1; j < limit; j++) {
+          final c = text.codeUnitAt(j);
+          if (_isTextBoundary(c) || _endsAuthority(c)) {
+            break;
+          }
+          if (c == 0x40) {
+            last = j;
+          }
+        }
+        spans.add((colon + 1, last));
+        break;
+      }
+    }
+  }
+  return spans;
+}
+
+/// Whether [c] is white space, or another control character, that does not
+/// end a line.
+bool _isSpaceInLine(int c) => c <= 0x20 && c != 0x0a && c != 0x0d;
+
+/// Whether what follows a `:` at `text[from, end)`, in an authority that
+/// ends at [end] and a token that ends at [token], is no password: nothing
+/// (`redis://cache: refused`), or the digits of a port, then the end, the
+/// next host or pair (`a:27017,b:27017`, `cache:6379&page=2`), or only
+/// closing punctuation (`(redis://cache:6379).`).
+bool _isPortInProse(String text, int from, int end, int token) {
+  if (from == end) {
+    return end == token;
+  }
+  var i = from;
+  while (i < end && _isPort(text, i, i + 1)) {
+    i++;
+  }
+  if (i == from) {
+    return false;
+  }
+  if (i == end || ',;|&'.contains(text[i])) {
+    return true;
+  }
+  while (i < end && ".:!)]'".contains(text[i])) {
+    i++;
+  }
+  return i == end;
 }
 
 bool _isLetter(int c) => (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7a;
