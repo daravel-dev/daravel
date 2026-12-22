@@ -69,7 +69,7 @@ you mean them (a public catalogue), and write your rule elsewhere, such as
 `=> user is User && user.isEditor`. Three more things to know:
 
 - A policy only counts where something asks it: `Mw.can(...)` or
-  `can:create,post` on a route, `Gate.allows`, `Gate.authorize`. A route
+  `can:update,post` on a route, `Gate.allows`, `Gate.authorize`. A route
   that asks nobody is open to whoever reaches it, whatever the policy says.
 - A stub you published (`stub:publish`) is still used: change
   `policy.model` there too, or the next policy is open again.
@@ -91,6 +91,7 @@ cluster is down), an application answers like this:
 | reads or changes a session kept in Redis | the page of a guest, or a `500` when the session was saved; the stored session could be lost | `503`, and everybody is still signed in afterwards |
 | a page of the `web` group that never touches its session | `500` | served |
 | carries a JWT whose denylist is in Redis | `503` | the same |
+| arrives while the site is `down`, kept with `APP_MAINTENANCE_DRIVER=cache` | served, as if the site were up | the maintenance page; a server that starts during the outage answers `503` on every route, also when the site is up |
 | `/up/ready`, Redis only a cache or a queue | `503` on every instance | `200` with `"status": "degraded"`, once Redis was reached since the start |
 | `/up/ready`, sessions or a JWT denylist in Redis | `503` | the same |
 
@@ -110,9 +111,9 @@ What to do:
   once a second at most, with the number of the others as `suppressed`.
 - **Your database** gets the load of `Cache.remember` while Redis is down.
 - **Clients** should repeat a `503` after its `Retry-After`, 1 to 3 seconds.
-  When Redis is lost during a request, the route may have run: a request
-  that changed its session gets the `503` after it, and what it wrote to the
-  database stays.
+  That is safe for a request that only reads. One that writes may have
+  written before Redis failed (an order is saved, then its job cannot be
+  pushed), so repeat it only on a route with `.idempotent()`.
 - A **session handler or cache store of your own** gives the same answers
   only when it throws what the framework expects: a
   `ServiceUnavailableHttpException` from the handler's `read` and `write`, a
@@ -124,13 +125,17 @@ The way back, where you need it:
   did.
 - `request.session.isUnavailable` tells a page that its session cannot be
   read, so that it can show what a guest sees instead of the `503`.
-- A renderer brings the `500` back for the errors of the cache and the pool:
+- Renderers bring the `500` back for the errors of the cache and the pool.
+  Put them into the `withExceptions` that `bootstrap/app.dart` has; a second
+  one would replace it:
 
 ```dart
-.withExceptions((e) => e.render<PoolExhaustedException>(
-      (error, request) =>
-          Response.json({'message': 'Server Error'}, status: 500),
-    ))
+.withExceptions((e) {
+  Response failed(Object error, Request request) =>
+      Response.json({'message': 'Server Error'}, status: 500);
+  e.render<PoolExhaustedException>(failed);
+  e.render<CacheUnreachableException>(failed);
+})
 ```
 
 ## Checklist
@@ -161,7 +166,9 @@ nothing to migrate. What to look at:
   `ENFORCING` mode) needs the way back.
 
 The way back: `DB_MIGRATION_LOCK_TIMEOUT=off` migrates without a lock, as
-1.30 did ([Database](database.md#migrations)).
+1.30 did ([Database](database.md#migrations)). A default connection that you
+add in code (`withDatabaseConnection`) does not read the variable: give it
+`options: {'migration_lock_timeout': 'off'}`, or the number of seconds.
 
 ### 2. Models: what counts as a change
 
@@ -170,7 +177,7 @@ a map or bytes in place. The state of a model now follows Laravel's.
 
 ```bash
 git grep -nE '(getChanges|wasChanged|getDirty|isDirty|isClean|replicate)\(|\.original\b' -- '*.dart'
-git grep -nE 'Cast\.(json|custom|vector)|ModelObserver<|jsonb?\(|binary\(' -- '*.dart'
+git grep -nE 'Cast\.(json|custom|vector)|ModelObserver<|table\.(jsonb?|binary)\(' -- '*.dart'
 ```
 
 The first search finds the code that asks. The second finds the observers,
@@ -186,9 +193,11 @@ code does with those.
 
   Each read copies the whole value, so read a large one once, before a loop.
 - **In `created`, `updated` and `saved` observers** `isDirty()` is true for
-  what the save wrote. Ask `wasChanged()` or `wasRecentlyCreated`.
+  what the save wrote, where it was false. In `saved` it tells whether this
+  save wrote anything; `wasChanged()` there can speak of the save before.
 - **After an insert** `getChanges()` is empty and `wasChanged()` is false.
-  Read `attributes`, and ask `wasRecentlyCreated`.
+  Read `attributes`, and ask `wasRecentlyCreated`. An insert after a
+  `delete()` stamps `created_at` again.
 - **After a `save()` that wrote nothing** `getChanges()` still holds the
   changes of the save before. Ask `isDirty()` before you save.
 - **A value in another form is no change**: `'5'` for `5`, `1` for `true` on
@@ -215,8 +224,11 @@ dartisan lint
 git grep -nE 'eagerError: true|\.ignore\(\)|unawaited\(' -- '*.dart'
 ```
 
-`dartisan lint` reports a call that is a statement of its own
-(`unawaited_in_db_transaction`), but not one kept in a variable. When the
+`dartisan lint` reports a query or `DB.transaction` that is a statement of
+its own (`unawaited_in_db_transaction`). A method of yours that opens the
+nested transaction is found by `dart analyze` with the rule
+`unawaited_futures`, which a project of `dartisan new` has on. Neither finds a
+future kept in a variable. When the
 outer body returned first, 1.30 committed the writes of the nested one and
 dropped its queued jobs. 1.31 rolls everything back and throws a
 `StateError` that names the open savepoint. Await every nested call. There
@@ -255,7 +267,7 @@ Affected: an application that deploys while the old version still runs, and
 has unique or debounced jobs or uses `WithoutOverlapping`.
 
 ```bash
-git grep -nE 'uniqueId|debounceId|WithoutOverlapping|QueueLockKeys' -- '*.dart'
+git grep -nE 'uniqueId|debounceId|debounceFor|WithoutOverlapping|QueueLockKeys' -- '*.dart'
 ```
 
 1.28 to 1.30 took each lock under two names, the one of 1.27 and Laravel's.
@@ -297,8 +309,8 @@ it still counts. In production on `https`, remove it.
 **The number of isolates.** Affected: a Linux server without
 `APP_ISOLATES`, or with `auto`, that has less than about 2 GiB of memory, or
 runs in a container on a cgroup v1 host. `auto` now counts the memory of the
-machine too: with 8 processors and 1 GiB it starts three isolates, where it
-started eight. `dartisan doctor` prints the number and the reason, and the
+machine too: a virtual machine with 8 processors and 1 GiB starts three
+isolates, where it started seven. `dartisan doctor` prints the number and the reason, and the
 server logs the same line. The way back is a number: `APP_ISOLATES=8`.
 
 **A crash loop.** Affected: a server with `APP_PROCESSES` above 1. It stops
@@ -321,7 +333,8 @@ git grep -nE 'withShutdown|implements ServiceProvider|\bshutdown\(|ProcessSuperv
   never made: `(c) async => c.resolved<SearchClient>()?.close()`.
 - `ServiceProvider` has a method `shutdown(Container)`, which the framework
   calls. A method of yours with that name and another signature no longer
-  compiles: rename it.
+  compiles: rename it. A class that says `implements ServiceProvider` has to
+  add the method, or say `extends`.
 - An application is released once. After `shutdown()`, or after a `serve()`
   that failed, build a new one instead of using it again.
 
@@ -401,13 +414,15 @@ A committed `openapi.json` changes in the same way with the next
 ### 11. JWTs from another issuer
 
 Affected: an application whose JWTs are not all signed by Daravel,
-tymon/jwt-auth or firebase/php-jwt, or that has its own `JwtDenylist`.
+tymon/jwt-auth or firebase/php-jwt, one that issues tokens with
+`'exp': null`, and one that has its own `JwtDenylist`.
 
 ```bash
-git grep -nE 'JwtCodec|JwtDenylist' -- '*.dart'
+git grep -nE "JwtCodec|JwtDenylist|'(exp|nbf|iat)': null" -- '*.dart'
 ```
 
-Take one token of each issuer and verify it with 1.31. Now refused, where
+The search does not see an issuer that you accept through `JWT_SECRET` or
+`JWT_PUBLIC_KEY` alone: ask who else signs with that key. Take one token of each issuer and verify it with 1.31. Now refused, where
 they were accepted:
 
 - base64 with `=`, `+` or `/` in place of base64url without padding;
@@ -417,7 +432,8 @@ they were accepted:
 - with an `audience`, an `aud` list that holds something other than text.
 
 There is no setting that accepts them: have the issuer write standard
-tokens. A `JwtDenylist` of your own gets `9999-12-31T23:59:59Z` as
+tokens. For one of your own without an end, sign it with `JwtCodec.sign` and
+leave `exp` out. A `JwtDenylist` of your own gets `9999-12-31T23:59:59Z` as
 `expiresAt` for a token without `exp`, so its column must hold that date.
 
 If you accept tokens without `exp` (an empty `JWT_REQUIRED_CLAIMS`), revoke
@@ -468,7 +484,7 @@ hide the package's name in that file, or rename yours.
 - `Cache.flexible` computes a missing value once, as `Cache.remember` does,
   and callers in other isolates wait for it. When the callback takes more
   than 10 seconds they get a `LockTimeoutException`: pass a longer
-  `lockTimeout:`.
+  `lockTimeout:` to `Cache.store().flexible(...)`.
 - `HASH_QUEUE_TIMEOUT` covers the start of a hashing isolate too. A value of
   a few milliseconds can refuse the first logins of a process.
 - `SIGTERM` while a server still boots lets the provider that is booting

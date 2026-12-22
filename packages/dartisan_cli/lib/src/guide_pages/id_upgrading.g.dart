@@ -82,7 +82,7 @@ misalnya `=> user is User && user.isEditor`. Tiga hal lagi yang perlu
 diketahui:
 
 - Policy hanya berlaku di tempat yang menanyakannya: `Mw.can(...)` atau
-  `can:create,post` di route, `Gate.allows`, `Gate.authorize`. Route yang
+  `can:update,post` di route, `Gate.allows`, `Gate.authorize`. Route yang
   tidak menanyakannya terbuka bagi siapa pun yang bisa mencapainya, apa pun
   isi policy-nya.
 - Stub yang sudah Anda publish (`stub:publish`) tetap dipakai: ubah juga
@@ -106,6 +106,7 @@ replica, atau cluster-nya mati), aplikasi menjawab seperti ini:
 | membaca atau mengubah session yang disimpan di Redis | halaman untuk tamu, atau `500` saat session disimpan; session yang tersimpan bisa hilang | `503`, dan semua orang tetap login sesudahnya |
 | halaman di grup `web` yang tidak pernah menyentuh session-nya | `500` | dilayani |
 | membawa JWT yang denylist-nya ada di Redis | `503` | sama |
+| datang saat situs sedang `down`, yang disimpan dengan `APP_MAINTENANCE_DRIVER=cache` | dilayani, seolah situsnya aktif | halaman maintenance; server yang start selama gangguan menjawab `503` di semua route, juga bila situsnya aktif |
 | `/up/ready`, Redis hanya untuk cache atau antrean | `503` di semua instance | `200` dengan `"status": "degraded"`, setelah Redis pernah tercapai sejak start |
 | `/up/ready`, session atau denylist JWT ada di Redis | `503` | sama |
 
@@ -127,9 +128,9 @@ Yang perlu dikerjakan:
   `suppressed`.
 - **Database Anda** menanggung beban `Cache.remember` selama Redis mati.
 - **Klien** sebaiknya mengulang `503` setelah `Retry-After`-nya, 1 sampai 3
-  detik. Bila Redis hilang di tengah sebuah request, route-nya mungkin sudah
-  berjalan: request yang mengubah session-nya mendapat `503` sesudah itu, dan
-  apa yang ditulisnya ke database tetap tersimpan.
+  detik. Itu aman untuk request yang hanya membaca. Request yang menulis
+  mungkin sudah menulis sebelum Redis gagal (pesanan tersimpan, lalu job-nya
+  tidak bisa di-push), jadi ulangi hanya di route dengan `.idempotent()`.
 - **Session handler atau cache store buatan Anda** memberi jawaban yang sama
   hanya bila melempar apa yang diharapkan framework:
   `ServiceUnavailableHttpException` dari `read` dan `write` milik handler,
@@ -142,13 +143,17 @@ Jalan kembalinya, di tempat Anda membutuhkannya:
 - `request.session.isUnavailable` memberi tahu sebuah halaman bahwa
   session-nya tidak bisa dibaca, sehingga halaman itu bisa menampilkan apa
   yang dilihat tamu, bukan `503`.
-- Sebuah renderer mengembalikan `500` untuk error dari cache dan pool:
+- Renderer mengembalikan `500` untuk error dari cache dan pool. Tulis di dalam
+  `withExceptions` yang sudah ada di `bootstrap/app.dart`; yang kedua akan
+  menggantikannya:
 
 ```dart
-.withExceptions((e) => e.render<PoolExhaustedException>(
-      (error, request) =>
-          Response.json({'message': 'Server Error'}, status: 500),
-    ))
+.withExceptions((e) {
+  Response failed(Object error, Request request) =>
+      Response.json({'message': 'Server Error'}, status: 500);
+  e.render<PoolExhaustedException>(failed);
+  e.render<CacheUnreachableException>(failed);
+})
 ```
 
 ## Daftar periksa
@@ -183,7 +188,9 @@ perlu dimigrasi. Yang perlu diperhatikan:
   `ENFORCING`) memerlukan jalan kembali di bawah ini.
 
 Jalan kembalinya: `DB_MIGRATION_LOCK_TIMEOUT=off` menjalankan migration tanpa
-lock, seperti di 1.30 ([Database](database.md#migrasi)).
+lock, seperti di 1.30 ([Database](database.md#migrasi)). Koneksi default yang
+Anda tambahkan di kode (`withDatabaseConnection`) tidak membaca variabel itu:
+beri `options: {'migration_lock_timeout': 'off'}`, atau jumlah detiknya.
 
 ### 2. Model: apa yang dihitung sebagai perubahan
 
@@ -193,7 +200,7 @@ mengikuti Laravel.
 
 ```bash
 git grep -nE '(getChanges|wasChanged|getDirty|isDirty|isClean|replicate)\(|\.original\b' -- '*.dart'
-git grep -nE 'Cast\.(json|custom|vector)|ModelObserver<|jsonb?\(|binary\(' -- '*.dart'
+git grep -nE 'Cast\.(json|custom|vector)|ModelObserver<|table\.(jsonb?|binary)\(' -- '*.dart'
 ```
 
 Pencarian pertama menemukan kode yang bertanya. Yang kedua menemukan
@@ -210,10 +217,12 @@ dilakukan kode Anda dengannya.
   Setiap pembacaan menyalin seluruh nilainya, jadi baca nilai yang besar
   sekali saja, sebelum perulangan.
 - **Di observer `created`, `updated`, dan `saved`**, `isDirty()` bernilai true
-  untuk apa yang ditulis save itu. Tanyakan `wasChanged()` atau
-  `wasRecentlyCreated`.
+  untuk apa yang ditulis save itu, yang dulu false. Di `saved` nilainya
+  menunjukkan apakah save ini menulis sesuatu; `wasChanged()` di sana bisa
+  berbicara tentang save sebelumnya.
 - **Setelah insert**, `getChanges()` kosong dan `wasChanged()` bernilai false.
-  Baca `attributes`, dan tanyakan `wasRecentlyCreated`.
+  Baca `attributes`, dan tanyakan `wasRecentlyCreated`. Insert setelah
+  `delete()` mengisi `created_at` dengan waktu yang baru.
 - **Setelah `save()` yang tidak menulis apa pun**, `getChanges()` masih berisi
   perubahan dari save sebelumnya. Tanyakan `isDirty()` sebelum menyimpan.
 - **Nilai dalam bentuk lain bukan perubahan**: `'5'` untuk `5`, `1` untuk
@@ -242,8 +251,11 @@ dartisan lint
 git grep -nE 'eagerError: true|\.ignore\(\)|unawaited\(' -- '*.dart'
 ```
 
-`dartisan lint` melaporkan panggilan yang berdiri sendiri sebagai statement
-(`unawaited_in_db_transaction`), tetapi tidak yang disimpan di variabel. Bila
+`dartisan lint` melaporkan query atau `DB.transaction` yang berdiri sendiri
+sebagai statement (`unawaited_in_db_transaction`). Method Anda yang membuka
+transaksi di dalamnya ditemukan oleh `dart analyze` dengan aturan
+`unawaited_futures`, yang sudah aktif di proyek dari `dartisan new`. Keduanya
+tidak menemukan future yang disimpan di variabel. Bila
 body transaksi luar selesai lebih dulu, 1.30 meng-commit tulisan transaksi di
 dalamnya dan membuang job antreannya. 1.31 me-rollback semuanya dan melempar
 `StateError` yang menyebut savepoint yang masih terbuka. Await setiap
@@ -286,7 +298,7 @@ dan punya unique job atau job dengan debounce, atau memakai
 `WithoutOverlapping`.
 
 ```bash
-git grep -nE 'uniqueId|debounceId|WithoutOverlapping|QueueLockKeys' -- '*.dart'
+git grep -nE 'uniqueId|debounceId|debounceFor|WithoutOverlapping|QueueLockKeys' -- '*.dart'
 ```
 
 1.28 sampai 1.30 mengambil setiap lock dengan dua nama, yaitu nama dari 1.27
@@ -328,8 +340,8 @@ baris itu masih berlaku. Di produksi dengan `https`, hapus baris tersebut.
 **Jumlah isolate.** Yang terdampak: server Linux tanpa `APP_ISOLATES`, atau
 dengan `auto`, yang memorinya kurang dari sekitar 2 GiB, atau yang berjalan di
 container pada host cgroup v1. `auto` sekarang juga menghitung memori
-mesinnya: dengan 8 prosesor dan 1 GiB server menjalankan tiga isolate, yang
-sebelumnya delapan. `dartisan doctor` menampilkan jumlah dan alasannya, dan
+mesinnya: mesin virtual dengan 8 prosesor dan 1 GiB menjalankan tiga isolate,
+yang sebelumnya tujuh. `dartisan doctor` menampilkan jumlah dan alasannya, dan
 server mencatat baris yang sama di log. Jalan kembalinya adalah sebuah angka:
 `APP_ISOLATES=8`.
 
@@ -355,7 +367,8 @@ git grep -nE 'withShutdown|implements ServiceProvider|\bshutdown\(|ProcessSuperv
   tidak pernah dibuat: `(c) async => c.resolved<SearchClient>()?.close()`.
 - `ServiceProvider` punya method `shutdown(Container)`, yang dipanggil
   framework. Method Anda dengan nama itu dan signature lain tidak lagi bisa
-  di-compile: ganti namanya.
+  di-compile: ganti namanya. Class yang menulis `implements ServiceProvider`
+  harus menambahkan method itu, atau menulis `extends`.
 - Sebuah aplikasi dilepas satu kali. Setelah `shutdown()`, atau setelah
   `serve()` yang gagal, buat aplikasi baru dan jangan memakai yang lama lagi.
 
@@ -439,14 +452,16 @@ yang sudah ada.
 ### 11. JWT dari penerbit lain
 
 Yang terdampak: aplikasi yang JWT-nya tidak semuanya ditandatangani oleh
-Daravel, tymon/jwt-auth, atau firebase/php-jwt, atau yang punya `JwtDenylist`
-sendiri.
+Daravel, tymon/jwt-auth, atau firebase/php-jwt, yang menerbitkan token dengan
+`'exp': null`, atau yang punya `JwtDenylist` sendiri.
 
 ```bash
-git grep -nE 'JwtCodec|JwtDenylist' -- '*.dart'
+git grep -nE "JwtCodec|JwtDenylist|'(exp|nbf|iat)': null" -- '*.dart'
 ```
 
-Ambil satu token dari setiap penerbit dan verifikasi dengan 1.31. Yang kini
+Pencarian ini tidak melihat penerbit yang Anda terima hanya lewat `JWT_SECRET`
+atau `JWT_PUBLIC_KEY`: tanyakan siapa lagi yang menandatangani dengan kunci
+itu. Ambil satu token dari setiap penerbit dan verifikasi dengan 1.31. Yang kini
 ditolak, padahal dulu diterima:
 
 - base64 dengan `=`, `+`, atau `/`, bukan base64url tanpa padding;
@@ -456,7 +471,8 @@ ditolak, padahal dulu diterima:
 - dengan `audience`, list `aud` yang memuat sesuatu selain teks.
 
 Tidak ada pengaturan yang menerimanya: minta penerbitnya menulis token yang
-standar. `JwtDenylist` buatan Anda menerima `9999-12-31T23:59:59Z` sebagai
+standar. Untuk token Anda sendiri yang tanpa batas waktu, tandatangani dengan
+`JwtCodec.sign` dan jangan sertakan `exp`. `JwtDenylist` buatan Anda menerima `9999-12-31T23:59:59Z` sebagai
 `expiresAt` untuk token tanpa `exp`, jadi kolomnya harus bisa menyimpan
 tanggal itu.
 
@@ -509,7 +525,8 @@ ganti nama milik Anda.
 - `Cache.flexible` menghitung nilai yang belum ada satu kali, seperti
   `Cache.remember`, dan pemanggil di isolate lain menunggunya. Bila
   callback-nya lebih lama dari 10 detik, mereka mendapat
-  `LockTimeoutException`: berikan `lockTimeout:` yang lebih panjang.
+  `LockTimeoutException`: berikan `lockTimeout:` yang lebih panjang pada
+  `Cache.store().flexible(...)`.
 - `HASH_QUEUE_TIMEOUT` juga mencakup waktu start sebuah isolate hashing. Nilai
   beberapa milidetik bisa menolak login-login pertama sebuah proses.
 - `SIGTERM` selagi server masih boot membiarkan provider yang sedang boot
