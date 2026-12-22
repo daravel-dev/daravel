@@ -1,0 +1,3 @@
+### Upgrade notes
+
+- Breaking: a `DB.transaction` that a listener (`DB.listen`, `DB.listenTransactions`, `Event.listen<TransactionCommitted>`) starts inside another transaction, and that is still open when the body around it returns, now always rolls that body back with a `StateError`. Before, it did not count when the event came from the framework's own work, such as the unique lock of a job or a cache write in the database: the transaction could commit with half of the listener's writes and without its `afterCommit` callbacks. Write from the events of the outermost transaction (`depth` 1), or do not start a transaction in the listener.

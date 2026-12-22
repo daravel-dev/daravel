@@ -287,10 +287,23 @@ final class DatabaseManager {
   }
 
   void _notifyTransaction(TransactionEvent event) {
-    for (final listener in _transactionListeners) {
-      listener(event);
+    final listeners = _transactionListeners;
+    if (listeners.isNotEmpty) {
+      _outsideHeldWork(() {
+        for (final listener in listeners) {
+          listener(event);
+        }
+      });
     }
   }
+
+  /// Calls [listeners], also when the event comes from the framework's own
+  /// work ([holdOpen]): what they start is not part of that work, and a
+  /// transaction they leave open must count as open.
+  static void _outsideHeldWork(void Function() listeners) =>
+      Zone.current[_heldKey] == null
+      ? listeners()
+      : runZoned(listeners, zoneValues: {_heldKey: null});
 
   List<DatabaseObstacle> _obstacles = const <DatabaseObstacle>[];
 
@@ -388,8 +401,13 @@ final class DatabaseManager {
   /// Reports [event] to listeners, captures and duration handlers. Runs in
   /// the zone of the query.
   void _dispatch(QueryExecuted event) {
-    for (final listener in _queryListeners) {
-      listener(event);
+    final listeners = _queryListeners;
+    if (listeners.isNotEmpty) {
+      _outsideHeldWork(() {
+        for (final listener in listeners) {
+          listener(event);
+        }
+      });
     }
     final captures = Zone.current[_captureKey] as List<List<QueryExecuted>>?;
     if (captures != null) {
@@ -402,7 +420,7 @@ final class DatabaseManager {
       final time = _queryTime()..total += event.time;
       for (final entry in handlers) {
         if (time.total > entry.threshold && time.fired.add(entry)) {
-          entry.handler(event);
+          _outsideHeldWork(() => entry.handler(event));
         }
       }
     }

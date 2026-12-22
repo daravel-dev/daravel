@@ -385,5 +385,54 @@ void transactionConcurrencyTests(DatabaseOpener open) {
       resume.complete();
       await expectLater(child, throwsStateError);
     });
+
+    // A listener is the application's: what it leaves open counts, also when
+    // the event is one of a savepoint the application did not ask for.
+    for (final kind in ['transaction', 'query']) {
+      test('a transaction that a $kind listener starts during one and does '
+          'not await rolls the body back', () async {
+        final events = <String>[];
+        Future<void>? listened;
+        void listener() {
+          if (listened != null) {
+            return;
+          }
+          listened = db.transaction(() async {
+            await insert('listener');
+            await db.afterCommit(() => events.add('listener committed'));
+            await insert('listener again');
+          })..ignore();
+        }
+
+        final remove = kind == 'transaction'
+            ? db.listenTransactions((event) {
+                if (event is DbTransactionCommitted && event.depth == 2) {
+                  listener();
+                }
+              })
+            : db.listen((event) {
+                if (event.sql.toLowerCase().contains('count(')) {
+                  listener();
+                }
+              });
+        addTearDown(remove);
+        await expectLater(
+          db
+              .transaction(() async {
+                await insert('parent');
+                if (kind == 'transaction') {
+                  cache.add('k', 1).ignore();
+                } else {
+                  db.holdOpen(() => db.table('tx_items').count()).ignore();
+                }
+              })
+              .timeout(limit),
+          throwsA(namesTheChild),
+        );
+        await expectLater(listened, throwsStateError);
+        expect(events, isEmpty);
+        expect(await names(), isEmpty);
+      });
+    }
   });
 }
