@@ -432,6 +432,21 @@ void main() {
     });
   });
 
+  test('a fake queue: the assertions are methods of the fake', () async {
+    await app.run(() async {
+      // #region queue-fake
+      final jobs = Queue.fake();
+      await Queue.dispatch(const PublishPost(1)).onQueue('posts');
+      jobs.assertPushed<PublishPost>((job) => job.postId == 1);
+      // #endregion queue-fake
+      expect(jobs.pushedTimes<PublishPost>(), 1);
+      expect(
+        () => jobs.assertPushed<PublishPost>((job) => job.postId == 2),
+        throwsStateError,
+      );
+    });
+  });
+
   test('the job publishes its post', () async {
     await app.run(() async {
       final post = await Post.create({'title': 'Hello'});

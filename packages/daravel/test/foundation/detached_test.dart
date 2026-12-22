@@ -16,7 +16,11 @@ void main() {
     uncaught.clear();
     closed = false;
     app = Application.configure(basePath: Directory.systemTemp.path)
-        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'DB_LOG_CONNECTIONS': 'true',
+        })
         .withLogLevel(LogLevel.debug)
         .create();
     await app.boot();

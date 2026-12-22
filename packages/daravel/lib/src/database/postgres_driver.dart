@@ -107,18 +107,19 @@ final class PostgresDriver
   ///
   /// `DB_SSLMODE` is read by [sslModeFor]; a value it does not know exactly
   /// is reported once, at boot, through [onWarning] (standard error by
-  /// default). `DB_SSLROOTCERT`, `DB_SSLCERT` and `DB_SSLKEY` (or
-  /// `?sslrootcert=`, `?sslcert=`, `?sslkey=` in `DB_URL`) are read by
-  /// [securityContextOf], as Laravel's `PostgresConnector` passes them to
-  /// libpq.
+  /// default), and so is a server that refuses to identify a session
+  /// ([sessionIds]), once per SQLSTATE, when a connection opens. `DB_SSLROOTCERT`,
+  /// `DB_SSLCERT` and `DB_SSLKEY` (or `?sslrootcert=`, `?sslcert=`,
+  /// `?sslkey=` in `DB_URL`) are read by [securityContextOf], as Laravel's
+  /// `PostgresConnector` passes them to libpq.
   factory PostgresDriver.fromConfig(
     String name,
     ConnectionConfig connection, {
     void Function(String message)? onWarning,
   }) {
     final ssl = sslModeFor(connection);
+    final void Function(String) warn = onWarning ?? stderr.writeln;
     if (ssl.warning case final warning?) {
-      final void Function(String) warn = onWarning ?? stderr.writeln;
       warn('[$name] $warning');
     }
     final rootCert = _path(connection.options['sslrootcert']);
@@ -160,6 +161,7 @@ final class PostgresDriver
           connection.options['idle_transaction_timeout'],
         ),
       )
+      .._warn = warn
       ..poolWaits = Container.currentOrNull
           ?.tryMake<PoolWaitMetrics>()
           ?.forConnection(name);
@@ -401,7 +403,57 @@ final class PostgresDriver
   /// Tags [connection]'s `application_name` and lists its session: the
   /// backend pid, the backend's start and the name, as the server keeps
   /// them, so that [terminateSession] ends that session only.
+  ///
+  /// A server that refuses one of the statements, with whatever SQLSTATE (a
+  /// role without the privilege, a proxy, a statement cancelled in time),
+  /// leaves the session unlisted, and so never ended; the connection is
+  /// used all the same, and [_tellRefusal] says so.
   Future<void> _identify(pg.Connection connection) async {
+    try {
+      await _tagAndRead(connection);
+    } on pg.ServerException catch (error) {
+      if (error.severity != pg.Severity.error ||
+          !connection.isOpen ||
+          connection.transactionStatus != pg.TransactionStatus.idle) {
+        // Closed, or left inside a transaction: not one to use.
+        rethrow;
+      }
+      _backends.remove(connection);
+      _tellRefusal(error);
+    }
+  }
+
+  /// Where [_tellRefusal] writes: [PostgresDriver.fromConfig]'s
+  /// `onWarning`. Not the application's log: a connection may open in a
+  /// request's zone (the class says more).
+  void Function(String message) _warn = stderr.writeln;
+
+  /// The SQLSTATEs [_tellRefusal] told, at most [_maxRefusalsTold].
+  final Set<String?> _refusalsTold = <String?>{};
+  static const int _maxRefusalsTold = 5;
+
+  /// Tells a refusal of [_identify], once per SQLSTATE: a statement
+  /// cancelled once must not hide a missing privilege found later.
+  void _tellRefusal(pg.ServerException error) {
+    if (_refusalsTold.length >= _maxRefusalsTold ||
+        !_refusalsTold.add(error.code)) {
+      return;
+    }
+    final reason = const LineSplitter().convert(error.message).firstOrNull;
+    try {
+      _warn(
+        '[$name] PostgreSQL refused a statement that identifies the session '
+        '(${error.code}: ${reason ?? ''}). The connection works without it, '
+        'but a session that is not identified is not ended when its worker '
+        'crashes or is killed: its transactions and locks stay until the '
+        'server ends it (DB_IDLE_TRANSACTION_TIMEOUT) or the process exits.',
+      );
+    } catch (_) {
+      // Nobody to tell: advice only, the connection works.
+    }
+  }
+
+  Future<void> _tagAndRead(pg.Connection connection) async {
     final tagged = _names[connection] ??= _taggedName();
     await connection.execute(
       pg.Sql(r"SELECT set_config('application_name', $1, false)"),
@@ -526,7 +578,9 @@ final class PostgresDriver
 
   /// The sessions of the open connections: `<pid>:<backend start>:<name>`,
   /// the backend pid, its start (seconds since the epoch, as text) and its
-  /// tagged `application_name` ([applicationName]).
+  /// tagged `application_name` ([applicationName]). A session the server
+  /// refuses to tag or to show is left out: nothing proves it is this
+  /// driver's, so it is never ended.
   @override
   List<String> sessionIds() => [
     for (final entry in _backends.entries)
@@ -725,6 +779,11 @@ final class PostgresDriver
           );
         } catch (error, stackTrace) {
           out.addError(error, stackTrace);
+          // Closed here, not by the onCancel that the end of the stream
+          // brings: a paused listener has that only once it resumes.
+          final opened = connection;
+          connection = null;
+          await opened?.close(force: true);
           await out.close();
         }
       },

@@ -42,6 +42,13 @@ dart run tool/docs/generate.dart --check
 Run tests from inside each package directory. `DARAVEL_E2E=1` enables the
 `dartisan new` end-to-end test in `packages/dartisan_cli`.
 
+Recovery scenarios on real drivers (a cancelled wait for a connection, a
+worker that is killed) carry the tag `resilience` beside `integration`:
+`DARAVEL_TEST_PG=postgres://… dart test --tags resilience` in
+`packages/daravel`, `DARAVEL_TEST_MYSQL=mysql://…` in
+`packages/daravel_mysql`. A scenario that is not handled yet is skipped
+with its issue; `--run-skipped` shows how it fails.
+
 ### CPU per request
 
 A pull request that touches `packages/daravel`, `packages/daravel_mysql`,

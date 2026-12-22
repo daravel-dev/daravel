@@ -97,6 +97,24 @@ dartisan make:job PublishPost
 Templates live in `dartisan_cli`; `stub:publish` copies them into `stubs/`
 so you can change them.
 
+### A new table, in order
+
+Migrate before you write code that reads the new columns:
+
+```bash
+dartisan make:model Order --migration
+# write the columns into the new file in database/migrations/
+dartisan migrate
+dartisan model:sync      # writes order.total, Order.cols.total, ... into the model
+# then the controller, requests, resources and policy that use them
+```
+
+`dartisan migrate` compiles the whole application, `model:sync` does not but
+needs the table. Code that already says `order.total` therefore stops the
+migration that `total` comes from. When that happened, comment out the
+routes and the entries in `bootstrap/` that lead to the code, with their
+imports, run the two commands and put the lines back.
+
 ## Strings or typed
 
 Daravel takes the strings Laravel taught you: middleware aliases, column and
@@ -110,6 +128,15 @@ compiler checks it, the editor lists what fits after `Mw.`, `Post.cols.` or
 `Rules.required().`, and when a column or relation is renamed, `model:sync`
 writes the new token, so every place still using the old one stops compiling
 instead of failing when it runs.
+
+For that reason we recommend the typed form for rules and columns, and a new
+project asks for it: its `analysis_options.yaml` turns on
+`string_validation_rule` and `string_column_name`, so `dartisan lint` and
+`test/architecture_test.dart` report a string such as
+`Post.where('views', '>=', 10)` or `Post.query().orderByDesc('id')`, though
+it works. `dartisan lint --fix` rewrites such strings. To write Laravel's
+strings instead, set the two rules to `false`; leave `prefer_sql_identifier`
+on, which is about safety, not style.
 
 <!-- strings-and-typed-table -->
 

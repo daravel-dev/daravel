@@ -5,6 +5,9 @@ concurrency: 1
 tags:
   # Needs a MySQL or MariaDB server (DARAVEL_TEST_MYSQL); skipped without it.
   integration:
+  # Recovery scenarios on a real server (#993), tagged `integration` too; see
+  # packages/daravel/dart_test.yaml.
+  resilience:
   # single_statement_test.dart: excluded from the integration runs and run
   # by name in a dart test process of its own (CI), since it loaded the
   # runs that shared a process with it (#403).

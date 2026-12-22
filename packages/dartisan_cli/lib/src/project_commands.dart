@@ -2,6 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:analyzer/dart/analysis/utilities.dart' show parseString;
+import 'package:analyzer/dart/ast/ast.dart'
+    show ArgumentList, NamedArgument, SimpleStringLiteral;
+import 'package:analyzer/dart/ast/visitor.dart' show RecursiveAstVisitor;
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
@@ -2906,7 +2910,7 @@ final class ModelSyncCommand extends DaravelCommand {
         negatable: false,
         help:
             'Write nothing; exit 1 when a model is out of date with the '
-            'schema (for CI).',
+            'schema or its table does not exist (for CI).',
       )
       ..addFlag(
         'typed-ids',
@@ -2927,6 +2931,22 @@ final class ModelSyncCommand extends DaravelCommand {
     return custom.existsSync()
         ? custom.readAsStringSync()
         : builtInStubs['model.id']!;
+  }
+
+  /// Whether the model in [source] names a connection other than the
+  /// default one of [db]. Only what its `ModelDefinition(...)` is given
+  /// counts: a column or another query's argument can be called
+  /// `connection` too. A value that is not a plain string counts as another.
+  static bool _ownConnection(String source, DatabaseManager db) {
+    final found = _DefinitionConnection();
+    parseString(content: source, throwIfDiagnostics: false).unit.accept(found);
+    final argument = found.argument;
+    return argument != null &&
+        switch (argument.argumentExpression) {
+          SimpleStringLiteral(:final value) =>
+            value != db.config.defaultConnection,
+          _ => true,
+        };
   }
 
   @override
@@ -3100,15 +3120,29 @@ regions.''';
     var synced = 0;
     var withPaths = 0;
     var stale = 0;
+    var withoutTable = 0;
     for (final (:file, :source, :model, :columns, :typed) in models) {
       if (only.isNotEmpty &&
           !only.contains(p.basenameWithoutExtension(file.path))) {
         continue;
       }
       if (columns == null) {
+        // The schema read is the default connection's, so the table of a
+        // model with a connection of its own is no failure; neither is a
+        // model without the region, which is never written.
+        if (_ownConnection(source, App.make<DatabaseManager>())) {
+          stdout.writeln(
+            '${model.className}: table [${model.table}] is not on the default '
+            'connection, the only one model:sync reads; skipped.',
+          );
+          continue;
+        }
         stdout.writeln(
           '${model.className}: table [${model.table}] does not exist; run migrate first.',
         );
+        if (source.contains('// <dartisan:accessors>')) {
+          withoutTable++;
+        }
         continue;
       }
       var foreign = (
@@ -3214,9 +3248,28 @@ regions.''';
     if (synced == 0 && only.isEmpty) {
       stdout.writeln('No models synced.');
     }
-    return stale == 0 && missing.isEmpty && (synced > 0 || only.isEmpty)
+    return stale == 0 &&
+            withoutTable == 0 &&
+            missing.isEmpty &&
+            (synced > 0 || only.isEmpty)
         ? 0
         : 1;
+  }
+}
+
+/// Finds the `connection:` argument of `ModelDefinition<X>(...)`.
+final class _DefinitionConnection extends RecursiveAstVisitor<void> {
+  NamedArgument? argument;
+
+  @override
+  void visitArgumentList(ArgumentList node) {
+    if (node.parent?.beginToken.lexeme == 'ModelDefinition') {
+      argument ??= node.arguments
+          .whereType<NamedArgument>()
+          .where((a) => a.name.lexeme == 'connection')
+          .firstOrNull;
+    }
+    super.visitArgumentList(node);
   }
 }
 

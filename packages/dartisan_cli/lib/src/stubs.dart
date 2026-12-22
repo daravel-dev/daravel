@@ -462,17 +462,19 @@ const String _policyModel = r'''
 import 'package:daravel/daravel.dart';
 import '{{ modelImport }}';
 
+/// Every ability is refused until you say here who may do it; `user` is
+/// null for a guest.
 final class {{ class }} extends Policy<{{ model }}> {
   const {{ class }}();
 
   @override
-  Object? viewAny(Authenticatable? user) => true;
+  Object? viewAny(Authenticatable? user) => false;
 
   @override
-  Object? view(Authenticatable? user, {{ model }} model) => true;
+  Object? view(Authenticatable? user, {{ model }} model) => false;
 
   @override
-  Object? create(Authenticatable? user) => user != null;
+  Object? create(Authenticatable? user) => false;
 
   @override
   Object? update(Authenticatable? user, {{ model }} model) => false;

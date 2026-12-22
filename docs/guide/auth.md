@@ -147,6 +147,95 @@ times as fast as the Dart implementation (about 0.05 ms to sign a token and
 it), on other systems, or with `DARAVEL_NATIVE_CRYPT=false`, the Dart
 implementation signs and verifies.
 
+### Register, login and logout with JWT
+
+A new project logs in with personal access tokens. To use JWT instead,
+register that guard and make it the default one, so that `Mw.auth()` and
+`Auth.user()` ask it (`shouldUse` wins over `AUTH_GUARD` in `.env`):
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-guard -->
+```dart
+.withAuth((auth) {
+  auth
+    ..jwt<User>('jwt', ModelUserProvider(User.definition))
+    ..shouldUse('jwt'); // the guard of Mw.auth() and Auth.user()
+})
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-controller -->
+```dart
+// lib/app/http/controllers/auth_controller.dart
+final class AuthController {
+  Future<Object?> register(Request request) async {
+    final data = await request.validate({
+      'name': Rules.required().string().max(255),
+      'email': Rules.required().email().unique('users'),
+      'password': Rules.required().string().min(8).confirmed(),
+    });
+    final user = await User.create({
+      'name': data.string('name'),
+      'email': data.string('email'),
+      'password': await Hash.make(data.string('password')),
+    });
+    return Response.created(await _token(user));
+  }
+
+  Future<Object?> login(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    final user = await Auth.retrieveByCredentials<User>({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (user == null) {
+      throw ValidationException.withMessages({
+        'email': ['These credentials do not match our records.'],
+      });
+    }
+    return _token(user);
+  }
+
+  Future<Object?> logout(Request request) async {
+    await Auth.jwtGuard().invalidate(); // the token of this request
+    return Response.noContent();
+  }
+
+  Future<Map<String, Object?>> _token(User user) async => {
+    'token': await Auth.issueJwt(user),
+    'token_type': 'Bearer',
+  };
+}
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-jwt-routes -->
+```dart
+// routes/api.dart
+void apiRoutes(Router router) {
+  final auth = AuthController();
+
+  router.post('/auth/register', auth.register).middleware([
+    Mw.throttle('register'),
+  ]);
+  router.post('/auth/login', auth.login).middleware([Mw.throttle('login')]);
+  router.post('/auth/logout', auth.logout).middleware([Mw.auth()]);
+}
+```
+<!-- /include -->
+
+In a project from `dartisan new` the controller and the routes are there
+already: write `Auth.issueJwt(user)` for `Auth.issueToken(user, 'api')` and
+use its result as the token (it is a string, without `.plainTextToken`), and
+write `Auth.jwtGuard().invalidate()` for `Auth.tokenGuard().revokeCurrent()`.
+Remove the `tokens:prune` task from `routes/console.dart` as well: it deletes
+expired personal access tokens and fails when no token guard is registered.
+One test of the template then no longer applies: delete
+`tokens are Sanctum tokens` in `test/conformance/api_contract_test.dart`,
+since a JWT is not one. `test/feature/auth_test.dart` stays as it is.
+
 ### ES256
 
 `JWT_ALGO=ES256` signs with ECDSA P-256 and SHA-256, as tymon/jwt-auth and
@@ -325,8 +414,17 @@ final class PostPolicy extends Policy<Post> {
   const PostPolicy();
 
   @override
+  bool create(Authenticatable? user) => user is User && user.isEditor;
+
+  @override
   bool update(Authenticatable? user, Post post) =>
       user is User && user.id == post.userId;
+
+  @override
+  AuthResponse delete(Authenticatable? user, Post post) =>
+      user is User && user.isEditor
+      ? const AuthResponse.allow()
+      : const AuthResponse.deny('Only an editor deletes a post.');
 }
 ```
 <!-- /include -->
@@ -346,7 +444,28 @@ void registerPolicies(AuthorizationGate gate) {
 
 `Gate.allows`, `Gate.denies`, `Gate.authorize` (403 with `This action is
 unauthorized.`) and the `Mw.can('update', ['post'])` middleware
-(`can:update,post`) work like Laravel's. Policy methods default to `false`.
+(`can:update,post`) work like Laravel's. Policy methods default to `false`,
+and the ones `make:policy --model` writes answer `false` until you change
+them.
+
+`viewAny` and `create` get the user only, the others the user and the model;
+the user is `null` for a guest. A policy method, and the callback of
+`gate.define`, answers `true`, `false` or an `AuthResponse` with a message,
+or a `Future` of one of these; anything else, `null` included, refuses.
+Declare the type you return (`bool`, `Future<bool>`, `AuthResponse`), as
+above. An ability without a model, such as `create`, is asked with the class:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-gate-calls -->
+```dart
+final bool may = await Gate.allows('create', [Post]);
+final AuthResponse answer = await Gate.inspect('delete', [post]);
+await Gate.authorize('create', [Post]); // or a 403
+```
+<!-- /include -->
+
+`allows` and `denies` return a `Future<bool>`, so `await` them; `authorize`
+and `inspect` return a `Future<AuthResponse>`. `Mw.can` passes route
+parameters only, so check `create` in the handler.
 
 ## Laravel equivalents
 
