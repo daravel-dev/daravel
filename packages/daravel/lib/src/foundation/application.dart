@@ -4293,16 +4293,6 @@ final class Application {
       _metricsTimer = null;
       _liveDoctor?.stop();
     });
-    // A worker's last bulk calls (its final reports, records, metrics)
-    // reach the coordinator before it says it exited (K1b), bounded;
-    // first, while the channel's timeout sweep (a detached task) still
-    // runs.
-    await step('the coordinator channel', () async {
-      final channel = coordinator;
-      if (channel is RemoteCoordinatorChannel) {
-        await channel.flush();
-      }
-    });
     // What works on its own stops first: timers and loops started
     // outside requests (runDetached), then what the providers started,
     // so that the hooks after them write out all of what it left.
@@ -4315,6 +4305,15 @@ final class Application {
       await step('${provider.runtimeType}', () => provider.shutdown(container));
     }
     await runHooks(ShutdownPhase.flush);
+    // A worker's last bulk calls (its final reports, records, metrics)
+    // reach the coordinator before it says it exited (K1b), bounded;
+    // after the last that make some.
+    await step('the coordinator channel', () async {
+      final channel = coordinator;
+      if (channel is RemoteCoordinatorChannel) {
+        await channel.flush();
+      }
+    });
     // Nothing sends any more: the clients close, those of the framework
     // before those of the packages, which some of them use (a broadcaster
     // on Redis).

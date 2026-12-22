@@ -35,8 +35,8 @@ final class _Held with PrioritizedService implements CoordinatorService {
 }
 
 /// A worker's application shutting down with bulk calls still in its
-/// channel's buffer (K1b): they are flushed, bounded, before the detached
-/// tasks (the channel's timeout sweep among them) stop.
+/// channel's buffer (K1b): they are flushed, bounded, once the providers and
+/// the flush hooks are done.
 void main() {
   late Coordinator coordinator;
   late _Held held;
@@ -107,5 +107,53 @@ void main() {
     channel.close();
     final results = await Future.wait(answers);
     expect(results.whereType<CoordinatorException>(), hasLength(4));
+  });
+
+  test('bulk calls that a shutdown hook makes reach the coordinator too '
+      '(#1038)', () async {
+    final answers = <Future<Object?>>[];
+    final hooked = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withShutdown((_) async {
+          for (var n = 0; n < 4; n++) {
+            answers.add(channel.callBulk('held', 'x', {'n': n}));
+          }
+        })
+        .create();
+    hooked.coordinator = channel;
+    await hooked.boot();
+    final answering = Timer.periodic(
+      const Duration(milliseconds: 5),
+      (_) => held.releaseAll(),
+    );
+    addTearDown(answering.cancel);
+    await hooked.shutdown();
+    // As a worker does once its application has shut down.
+    channel.close();
+    expect(await Future.wait(answers), [0, 1, 2, 3]);
+  });
+
+  test('a call that a shutdown hook makes times out, also while an earlier '
+      'one is unanswered (#1038)', () async {
+    final timedOut = throwsA(isA<CoordinatorTimeoutException>());
+    late final Future<void> checked;
+    final hooked = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withShutdown((_) async {
+          await expectLater(channel.call('held', 'x', {'n': 1}), timedOut);
+        })
+        .create();
+    hooked.coordinator = channel;
+    await hooked.boot();
+    await hooked.run(() async {
+      checked = expectLater(
+        channel.call('held', 'x', {
+          'n': 0,
+        }, timeout: const Duration(milliseconds: 300)),
+        timedOut,
+      );
+    });
+    await hooked.shutdown().timeout(const Duration(seconds: 10));
+    await checked;
   });
 }

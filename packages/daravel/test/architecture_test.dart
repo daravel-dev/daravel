@@ -543,7 +543,7 @@ const Map<String, (int, String)> _knownLongLived = {
   'server/coordinator.dart': (
     2,
     'the coordinator and its lag probe (_probeLag), created at boot; the '
-        "channels' timeout sweep runs detached",
+        "channels' timeout sweep is a timer of the root zone",
   ),
   'server/memory_watch.dart': (
     1,

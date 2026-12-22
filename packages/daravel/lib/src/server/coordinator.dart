@@ -4,7 +4,6 @@ import 'dart:isolate';
 
 import 'package:meta/meta.dart';
 
-import '../foundation/detached.dart';
 import '../foundation/exceptions.dart';
 
 /// Where a piece of state lives (ADR-003).
@@ -1471,14 +1470,14 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   /// Monotonic clock for deadlines; one sweep [Timer] enforces every call's
   /// timeout instead of a timer per call (the happy path allocates none).
   final Stopwatch _clock = Stopwatch()..start();
-  Detached<Timer>? _sweeper;
+  Timer? _sweeper;
 
   /// Starts the timeout sweep, once, outside the request or job whose call
   /// starts it: it lives as long as calls are pending, not as long as that
-  /// request (Review #149).
-  void _startSweeper() => _sweeper ??= runDetached(
+  /// request (Review #149). Nor as long as the application's detached tasks:
+  /// what a provider or a hook calls at the shutdown times out too.
+  void _startSweeper() => _sweeper ??= Zone.root.run(
     () => Timer.periodic(sweepInterval, (_) => _sweep()),
-    name: 'coordinator call timeouts',
   );
 
   /// Interval of the timeout sweep (timeouts fire within this much).
@@ -1602,7 +1601,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       _creditBack();
     }
     if (_pending.isEmpty && _bulkWaiting.isEmpty) {
-      _sweeper?.cancel().ignore();
+      _sweeper?.cancel();
       _sweeper = null;
     }
   }
@@ -1756,7 +1755,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   /// Closes the channel.
   void close() {
     _closed = true;
-    _sweeper?.cancel().ignore();
+    _sweeper?.cancel();
     _sweeper = null;
     _replies.close();
     for (final call in _pending.values) {
