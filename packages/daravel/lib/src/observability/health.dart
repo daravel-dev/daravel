@@ -4,6 +4,7 @@ import '../cache/cache.dart';
 import '../cache/stores.dart';
 import '../database/database_manager.dart';
 import '../server/coordinator.dart';
+import '../support/str.dart';
 
 /// Outcome of one [HealthCheck].
 final class HealthResult {
@@ -119,7 +120,10 @@ final class CacheHealthCheck implements LeveledHealthCheck {
   @override
   Future<HealthResult> check() async {
     final repository = _cache().store(store);
-    final key = 'daravel:health:${DateTime.now().microsecondsSinceEpoch}';
+    // Random, not the time: servers that share the store and are asked at
+    // the same moment (a balancer checks them all at once) had one key, and
+    // the first to delete it failed the others.
+    final key = 'daravel:health:${Str.random(20)}';
     await repository.put(key, 1, ttl: const Duration(seconds: 10));
     final value = await repository.get<int>(key);
     await repository.forget(key);
