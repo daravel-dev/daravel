@@ -18,7 +18,6 @@ import 'image_size.dart';
 import 'input_path.dart';
 import 'key_pattern.dart';
 import 'object_rules.dart';
-import 'pattern_match.dart';
 import 'php_compare.dart';
 import 'php_date_format.dart';
 import 'php_email_filter.dart';
@@ -452,7 +451,8 @@ abstract final class Rules {
 
   /// `regex`: matches [pattern]. A value too long for the regular
   /// expression engine (millions of characters, or under one million when
-  /// [pattern] captures several groups in a repeat) fails.
+  /// [pattern] captures several groups in a repeat) fails, and costs the
+  /// process memory it does not get back: put `bail` and a `max` first.
   static Rule regex(RegExp pattern) => RegexRule(pattern);
 
   /// `not_regex`: does not match [pattern]. A value too long for the
@@ -1245,7 +1245,22 @@ abstract class _PatternRule extends Rule {
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
-    return value is String && (matchesInput(pattern, value) ?? false)
+    return value is String && pattern.hasMatch(value) ? null : name;
+  }
+}
+
+/// A rule for a value made of certain characters only. It looks for one
+/// that is not: the engine keeps a stack for `[...]+` that grows with the
+/// value, and gives up from about 4 200 000 characters (see [RegexRule]).
+abstract class _CharactersRule extends _PatternRule {
+  const _CharactersRule();
+
+  /// One character that [pattern] does not allow.
+  RegExp get _other;
+  @override
+  String? passes(ValidationContext c) {
+    final value = c.value;
+    return value is String && value.isNotEmpty && !_other.hasMatch(value)
         ? null
         : name;
   }
@@ -1380,7 +1395,8 @@ final class ActiveUrlRule extends Rule {
     }
     final host = phpUrlHost(value);
     if (host == null ||
-        !(matchesInput(_dnsName, host) ?? false) ||
+        host.length > _longestName ||
+        !_dnsName.hasMatch(host) ||
         isIpLiteral(host)) {
       return name;
     }
@@ -1390,6 +1406,9 @@ final class ActiveUrlRule extends Rule {
     }
     return await _resolver(context).hasAddress(ascii) ? null : name;
   }
+
+  /// The most characters of a name DNS can hold.
+  static const int _longestName = 253;
 
   // Labels of letters, digits, '-' and '_', none empty.
   static final RegExp _dnsName = RegExp(
@@ -1511,7 +1530,7 @@ final class JsonRule extends Rule {
 }
 
 /// `alpha`: see [Rules.alpha].
-final class AlphaRule extends _PatternRule {
+final class AlphaRule extends _CharactersRule {
   /// The alpha rule; use [Rules.alpha].
   const AlphaRule();
   static final RegExp _alpha = RegExp(r'^[\p{L}\p{M}]+$', unicode: true);
@@ -1519,10 +1538,13 @@ final class AlphaRule extends _PatternRule {
   String get name => 'alpha';
   @override
   RegExp get pattern => _alpha;
+  static final RegExp _refused = RegExp(r'[^\p{L}\p{M}]', unicode: true);
+  @override
+  RegExp get _other => _refused;
 }
 
 /// `alpha_num`: see [Rules.alphaNum].
-final class AlphaNumRule extends _PatternRule {
+final class AlphaNumRule extends _CharactersRule {
   /// The alpha_num rule; use [Rules.alphaNum].
   const AlphaNumRule();
   static final RegExp _alphaNum = RegExp(
@@ -1533,10 +1555,13 @@ final class AlphaNumRule extends _PatternRule {
   String get name => 'alpha_num';
   @override
   RegExp get pattern => _alphaNum;
+  static final RegExp _refused = RegExp(r'[^\p{L}\p{M}\p{N}]', unicode: true);
+  @override
+  RegExp get _other => _refused;
 }
 
 /// `alpha_dash`: see [Rules.alphaDash].
-final class AlphaDashRule extends _PatternRule {
+final class AlphaDashRule extends _CharactersRule {
   /// The alpha_dash rule; use [Rules.alphaDash].
   const AlphaDashRule();
   static final RegExp _alphaDash = RegExp(
@@ -1547,6 +1572,9 @@ final class AlphaDashRule extends _PatternRule {
   String get name => 'alpha_dash';
   @override
   RegExp get pattern => _alphaDash;
+  static final RegExp _refused = RegExp(r'[^\p{L}\p{M}\p{N}_-]', unicode: true);
+  @override
+  RegExp get _other => _refused;
 }
 
 /// `ascii`: see [Rules.ascii].
@@ -1587,6 +1615,12 @@ final class UppercaseRule extends Rule {
 }
 
 /// `regex` and `not_regex`: see [Rules.regex].
+///
+/// The regular expression engine keeps a stack of its own, up to 64 MiB,
+/// that grows with the text a repeat such as `[a-z]+` matches. When it is
+/// full, the engine throws a [StackOverflowError] and the process never
+/// gets those 64 MiB back (Dart 3.14). The value fails then, and a warning
+/// says so.
 final class RegexRule extends Rule {
   /// Matches [pattern], or must not when [negate].
   const RegexRule(this.pattern, {this.negate = false});
@@ -1607,10 +1641,31 @@ final class RegexRule extends Rule {
     if (value is! String) {
       return name;
     }
-    // A value the engine gives up on fails `not_regex` too: whether it
-    // holds what the pattern refuses is not known.
-    final matches = matchesInput(pattern, value);
-    return matches != null && matches != negate ? null : name;
+    final bool matches;
+    try {
+      matches = pattern.hasMatch(value);
+    } on StackOverflowError {
+      _warnGaveUp(c, value.length);
+      // Of `not_regex` too: whether the value holds what the pattern
+      // refuses is not known.
+      return name;
+    }
+    return matches != negate ? null : name;
+  }
+
+  void _warnGaveUp(ValidationContext context, int length) {
+    final message =
+        'Validation: the $name rule of "${context.pattern}" gave up on a '
+        'value of $length characters, which fails. Each such value costs '
+        'the process about 64 MiB until it ends: bound the length first '
+        '(bail|max:10000|$name:...).';
+    final logger = (context.container ?? Container.currentOrNull)
+        ?.tryMake<Logger>();
+    if (logger == null) {
+      stderr.writeln(message);
+    } else {
+      logger.warning(message);
+    }
   }
 }
 
@@ -2451,19 +2506,12 @@ bool? _hasAffix(Object? value, List<String> affixes, {required bool start}) {
 /// Parses ISO-8601 dates/datetimes and `yyyy-MM-dd`.
 DateTime? parseDate(Object? value) => switch (value) {
   DateTime() => value,
-  String() => _tryParseDate(value.trim()),
+  // No date is as long as this: [DateTime.tryParse] reads with a pattern,
+  // which gives up on millions of digits (see [RegexRule]).
+  String() when value.length > 1 << 20 => null,
+  String() => DateTime.tryParse(value.trim()),
   _ => null,
 };
-
-/// [DateTime.tryParse] reads with a regular expression, whose engine gives
-/// up on millions of digits after the second (see [matchesInput]): no date.
-DateTime? _tryParseDate(String text) {
-  try {
-    return DateTime.tryParse(text);
-  } on StackOverflowError {
-    return null;
-  }
-}
 
 /// `date`: see [Rules.date].
 final class DateRule extends Rule {
