@@ -55,6 +55,9 @@ void main() {
         expect(await client.command(['ZCARD', list]), 0);
         await tagged.put('John', null, ttl: const Duration(minutes: 1));
         expect(await tagged.replace('John', 'x'), isTrue);
+        // Kept for good now, so on the list for good too.
+        final entry = '${namespace(['people'])}:John';
+        expect(await client.command(['ZSCORE', list, entry]), '-1');
         expect(await tagged.get<String>('John'), 'x');
         await tagged.flush();
         expect(await tagged.replace('John', 'y'), isFalse);

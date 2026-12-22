@@ -1186,8 +1186,9 @@ final class FileStore
       });
 
   /// Without the key's lock, whose file would stay for every key ever
-  /// replaced (one per session): it is a [put] after a look, and a [forget]
-  /// between the two is undone.
+  /// replaced (one per session): it is a [put] after a look. A [forget]
+  /// between the two is undone, and as with [put] a [touch] or an [increment]
+  /// at the same moment may write the value it read before.
   @override
   Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
     if (await _read(key) == null) {
