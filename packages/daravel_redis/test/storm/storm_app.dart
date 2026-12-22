@@ -47,7 +47,6 @@ Future<Application> bootStormApp(
         // A file, not memory: the store of real sessions.
         'DB_DATABASE': '${base.path}/storm.sqlite',
         'SESSION_DRIVER': 'database',
-        'SESSION_LOTTERY': '0,100',
         'REDIS_URL': redis.url,
         'REDIS_COMMAND_TIMEOUT': '200ms',
         ...env,
