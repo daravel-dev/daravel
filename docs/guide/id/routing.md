@@ -356,7 +356,7 @@ didaftarkan paket (`role`, `permission`, `session`, `csrf`, `teobiefy`, ...)
 ditulis sebagai string: paket-paket itu belum punya token.
 
 ## Rate limiting
-<!-- sha256:904e1034bd3c -->
+<!-- sha256:30c70028da8c -->
 
 Limiter bernama didefinisikan di `withRateLimits` dan diterapkan dengan
 `Mw.throttle('<name>')` (`throttle:<name>`):
@@ -401,7 +401,9 @@ sehingga gangguan tidak mencabut batas itu dan tidak pula mengunci semua
 orang. Dengan `CACHE_LIMITER=database` atau `redis`, penghitungnya adalah
 coordinator, untuk semua isolate bersama-sama; selama coordinator tidak
 menjawab tepat waktu (misalnya proses sedang kelebihan beban), penghitungnya
-setiap isolate. Sebuah peringatan dicatat di log, paling banyak sekali per
+setiap isolate. Setiap proses punya coordinator sendiri: dengan
+`APP_PROCESSES=4`, batas 5 itu menjadi sampai 20 per menit di server tersebut
+selama gangguan. Sebuah peringatan dicatat di log, paling banyak sekali per
 detik, beserta jumlah yang dilewati. Hitungan bersama berlanjut dari angka
 terakhirnya begitu store kembali.
 

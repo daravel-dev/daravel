@@ -367,7 +367,9 @@ login limit of 5 per minute is then 5 per minute on each server, so an outage
 neither lifts it nor locks everybody out. With `CACHE_LIMITER=database` or
 `redis` that is the coordinator, for all isolates together; while the
 coordinator does not answer in time (an overloaded process, say), it is each
-isolate. A warning is logged, at most once a second, with the number of those
+isolate. Each process has a coordinator of its own: with `APP_PROCESSES=4`
+the limit of 5 is up to 20 per minute on that server during the outage. A
+warning is logged, at most once a second, with the number of those
 it skipped. The shared counts go on where they were once the store is back.
 
 A limit that must hold over all servers whatever happens can fail closed:
