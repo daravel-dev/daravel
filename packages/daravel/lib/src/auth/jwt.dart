@@ -517,7 +517,8 @@ final class JwtCodec {
   /// When set, `iss` is added on sign and required on verify.
   final String? issuer;
 
-  /// When set, `aud` is added on sign and required on verify.
+  /// When set, `aud` is added on sign and required on verify: as the claim
+  /// itself or in its list, which must hold texts only.
   final String? audience;
 
   /// Claims a token must carry to verify (tymon/jwt-auth's
@@ -656,7 +657,9 @@ final class JwtCodec {
     if (audience != null) {
       final aud = payload['aud'];
       final ok = aud is List<Object?>
-          ? aud.contains(audience)
+          // Texts only (RFC 7519 §4.1.3): a list with anything else is no
+          // audience, whatever else it holds.
+          ? aud.every((entry) => entry is String) && aud.contains(audience)
           : aud == audience;
       if (!ok) {
         throw const JwtException('Invalid audience.');

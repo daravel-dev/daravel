@@ -168,6 +168,46 @@ void main() {
     expect((await codec.verify(without)).subject, '1');
   });
 
+  test('an aud list holds texts only', () async {
+    final api = JwtCodec.hs256(secret, audience: 'api');
+    String withAud(Object? aud) =>
+        signed(header, rsa.segment({'sub': '1', 'aud': aud}));
+    for (final aud in <Object?>[
+      ['api', 7],
+      [null, 'api'],
+      ['api', true],
+      [
+        'api',
+        ['other'],
+      ],
+      [
+        {'id': 'x'},
+        'api',
+      ],
+    ]) {
+      await expectLater(
+        api.verify(withAud(aud)),
+        throwsA(
+          isA<JwtException>().having(
+            (e) => e.message,
+            'message',
+            'Invalid audience.',
+          ),
+        ),
+        reason: '$aud',
+      );
+      // Not read where no audience is asked for.
+      expect((await codec.verify(withAud(aud))).subject, '1');
+    }
+    for (final aud in <Object?>[
+      'api',
+      ['api'],
+      ['other', 'api'],
+    ]) {
+      expect((await api.verify(withAud(aud))).subject, '1');
+    }
+  });
+
   group('tokens of the issuers in use verify', () {
     test('tymon/jwt-auth', () async {
       final claims = await JwtCodec(
