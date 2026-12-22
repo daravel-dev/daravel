@@ -94,12 +94,16 @@ void main() {
 
   const limit = Duration(seconds: 2);
 
+  /// Whether this runs in the transaction level of [caller], and the rows it
+  /// sees there. Not the same zone: a callback of a savepoint has one of its
+  /// own inside the caller's.
   Future<(bool, int)> observe(Zone caller) async {
     final rows = await db
         .table('items')
         .count()
         .timeout(limit, onTimeout: () => -1);
-    return (identical(Zone.current, caller), rows);
+    const level = DatabaseManager.transactionKey;
+    return (identical(Zone.current[level], caller[level]), rows);
   }
 
   for (final timeout in [false, true]) {
@@ -430,5 +434,38 @@ void main() {
       });
     });
     expect(ran, isEmpty);
+  });
+
+  test('a retried transaction runs the callbacks of its savepoints for each attempt, '
+      'before the next savepoint', () async {
+    final events = <String>[];
+    var attempt = 0;
+    await db
+        .transaction(() async {
+          attempt++;
+          final a = db
+              .transaction<void>(() async {
+                db.afterRollback(() async {
+                  await db.statement(
+                    "INSERT INTO items VALUES ('undo $attempt')",
+                  );
+                  events.add('undo $attempt');
+                });
+                throw ArgumentError('no');
+              })
+              .onError<ArgumentError>((_, _) {});
+          await Future.wait([
+            a,
+            db.transaction(() async => events.add('sibling $attempt')),
+          ]);
+          if (attempt == 1) {
+            throw StateError('deadlock');
+          }
+        }, attempts: 2)
+        .timeout(limit);
+    expect(events, ['undo 1', 'sibling 1', 'undo 2', 'sibling 2']);
+    expect(await db.select('SELECT name FROM items'), [
+      {'name': 'undo 2'},
+    ]);
   });
 }
