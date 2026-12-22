@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:5053854ae881 -->
+const String pageIdAuth = r'''<!-- source: auth.md sha256:3d8aa0e38a85 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -151,10 +151,6 @@ harus dibuang, server mencatat peringatan satu kali. Tentukan ukurannya
 dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `database` atau Redis.
 
-Panggil `invalidate()` sebelum pekerjaan yang lambat di route logout. Bila
-request mencapai batas waktunya sebelum pemanggilan itu, client menerima `503`
-dan token-nya masih berlaku, jadi harus mencoba lagi.
-
 Selama store itu tidak bisa dibaca (Redis atau database mati), request yang
 membawa token dijawab `503 Service Unavailable`: tidak diketahui apakah token
 itu sudah dicabut, jadi token tidak diterima, dan jawabannya bukan `401`,
@@ -162,6 +158,10 @@ yang membuat client membuang token yang masih sah. Itu berlaku di tempat
 user-nya ditanyakan: oleh `auth`, `request.user()`, feature flag, atau sesi
 MCP. Request tanpa token dan route yang tidak pernah menanyakannya tetap
 berjalan.
+
+Panggil `invalidate()` sebelum pekerjaan yang lambat di route logout. Bila
+request mencapai batas waktunya sebelum pemanggilan itu, client menerima `503`
+dan token-nya masih berlaku, jadi harus mencoba lagi.
 
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
