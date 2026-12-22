@@ -1,0 +1,97 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel/src/foundation/processors.dart';
+import 'package:daravel/src/server/memory_watch.dart';
+
+/// `Application.serveWith` with one isolate for stop_held_test.dart:
+///
+///     held_server <port> [memory|hook]
+///
+/// `GET /flexible` keeps a value that is stale after 50 ms; its second
+/// computation never ends. `GET /remember` never ends. `GET /timer` leaves a
+/// periodic timer running. With `hook`, a `withShutdown` hook never ends;
+/// with `memory`, the server is over its memory limit once `GET /timer` was
+/// called.
+var _left = false;
+
+final class _High extends MemoryProbe {
+  const _High();
+
+  @override
+  Duration get every => const Duration(milliseconds: 50);
+
+  @override
+  Duration get minUptime => Duration.zero;
+
+  @override
+  MemoryUse? read() => (used: _left ? 95 << 20 : 1 << 20, limit: 100 << 20);
+}
+
+Future<void> main(List<String> arguments) async {
+  final hook = arguments.contains('hook');
+  if (arguments.contains('memory')) {
+    MemoryProbe.current = const _High();
+  }
+  Application createApp() {
+    var runs = 0;
+    var app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({
+          'APP_ENV': 'local',
+          'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          'CACHE_STORE': 'process',
+          'QUEUE_CONNECTION': 'sync',
+          'SERVER_EMBED_QUEUE': 'false',
+          'LOG_CHANNEL': 'console',
+          'SHUTDOWN_TIMEOUT': '1s',
+          'HTTP_REQUEST_TIMEOUT': '1s',
+          'SERVER_MEMORY_RESTART_PERCENT': '90',
+        })
+        .withHealthChecks(const [], defaults: false)
+        .withRouting(
+          apiPrefix: '',
+          api: (router) => router
+            ..get('/flexible', (_) async {
+              final value = await Cache.flexible(
+                'held',
+                (50.milliseconds, 1.hours),
+                () async {
+                  if (runs++ > 0) {
+                    await Completer<void>().future;
+                  }
+                  return runs;
+                },
+              );
+              return {'value': value};
+            })
+            ..get(
+              '/remember',
+              (_) => Cache.remember(
+                'held-for-ever',
+                1.hours,
+                () => Completer<String>().future,
+              ),
+            )
+            ..get('/timer', (_) {
+              Timer.periodic(const Duration(seconds: 1), (_) {});
+              _left = true;
+              return {'timer': true};
+            }),
+        );
+    if (hook) {
+      app = app.withShutdown(
+        (_) => Stream<void>.periodic(const Duration(seconds: 1)).drain<void>(),
+      );
+    }
+    return app.create();
+  }
+
+  exitCode = await Application.serveWith(
+    createApp,
+    host: '127.0.0.1',
+    port: int.parse(arguments.first),
+    isolates: 1,
+  );
+  stdout.writeln('served');
+}

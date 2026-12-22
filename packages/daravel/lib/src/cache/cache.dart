@@ -14,6 +14,7 @@ import '../foundation/config.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/lock_extensions.dart';
 import '../foundation/shared_result.dart';
 import '../foundation/wait_marks.dart';
 import '../server/coordinator.dart';
@@ -1147,7 +1148,7 @@ final class CacheRepository {
     // Wall time, as the wait for the lock.
     final held = Stopwatch()..start();
     var asking = false;
-    return Timer.periodic(every, (timer) async {
+    return LockExtensions.periodic(every, (timer) async {
       if (held.elapsed >= guard.ttl * _maxExtension) {
         timer.cancel();
         return;

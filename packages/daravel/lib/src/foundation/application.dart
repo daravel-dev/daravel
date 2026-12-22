@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import 'clock.dart';
+import 'lock_extensions.dart';
 import 'maintenance_mode.dart';
 
 import '../auth/auth_manager.dart';
@@ -1076,6 +1077,7 @@ final class Application {
           ),
         ),
       )
+      ..instance<LockExtensions>(LockExtensions())
       ..instance<Router>(router)
       ..instance<MiddlewareRegistry>(middleware)
       ..instance<ExceptionHandler>(exceptions)
@@ -4115,6 +4117,11 @@ final class Application {
       () => container.resolved<HttpClientFactory>()?.close(),
     );
     await runHooks(ShutdownPhase.close);
+    // Not earlier: what a provider or a hook still writes out may hold one.
+    await step(
+      'the lock extensions',
+      () => container.resolved<LockExtensions>()?.stop(),
+    );
     await step(
       'the hashing isolates',
       () => container.resolved<HashManager>()?.close(),

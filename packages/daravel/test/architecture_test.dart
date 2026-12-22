@@ -460,11 +460,6 @@ const Map<String, (int, String)> _knownLongLived = {
     'the relay loop\'s notifications; the loop starts detached',
   ),
   'broadcasting/pusher_server.dart': (1, 'per WebSocket connection'),
-  'cache/cache.dart': (
-    1,
-    'extends the lock of one computation of remember or flexible, in the '
-        'zone that runs it; cancelled when it ends',
-  ),
   'database/advisory_lock.dart': (
     1,
     'keeps the session of one lock alive while its holder works (the '
@@ -484,6 +479,11 @@ const Map<String, (int, String)> _knownLongLived = {
         'when the DatabaseManager is made (no stream, no zone kept)',
   ),
   'foundation/embedded_workers.dart': (4, 'embedded workers, at boot'),
+  'foundation/lock_extensions.dart': (
+    1,
+    'extends the lock of one computation of the cache, in the zone that runs '
+        'it; cancelled when it ends or the application shuts down',
+  ),
   'http/buffered_web_socket.dart': (
     3,
     'per WebSocket connection: the application\'s listen, the server\'s '
