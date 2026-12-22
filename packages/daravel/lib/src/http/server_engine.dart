@@ -894,6 +894,13 @@ final class ServerEngine {
   ServerTransportListener? _listener;
   String? _transportName;
 
+  /// Whether the [ServerTransport] failed to close: it may still hold
+  /// connections of this isolate, which the supervisor then counts as lost
+  /// to it.
+  @internal
+  bool get transportHeld => _transportHeld;
+  bool _transportHeld = false;
+
   /// The engine warnings logged in this isolate ([ServeOptions.engine]),
   /// each once however many servers it runs.
   static final Set<String> _engineWarnings = <String>{};

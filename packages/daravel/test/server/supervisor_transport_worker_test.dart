@@ -19,32 +19,42 @@ final class _LosesWorker1 extends ServiceProvider {
   }
 }
 
-Application _app(List<ServiceProvider> providers) =>
+Application _app(
+  List<ServiceProvider> providers, {
+  ServerTransport transport = const _SharedTransport(),
+}) =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
-        .withHttpEngine('shared', (_) => const _SharedTransport())
+        .withHttpEngine('shared', (_) => transport)
         .withProviders(providers)
         .create();
 
 /// Top-level factories: sendable to worker isolates.
 Application losingApp() => _app([_LosesWorker1()]);
 Application steadyApp() => _app(const []);
+Application heldApp() =>
+    _app(const [], transport: const _SharedTransport(held: true));
 
 /// A transport whose isolates share a server that is not told of an
 /// isolate's end. It listens on nothing: only the workers' lives matter.
 final class _SharedTransport implements ServerTransport {
-  const _SharedTransport();
+  const _SharedTransport({this.held = false});
+
+  /// Whether closing it fails.
+  final bool held;
 
   @override
   Future<ServerTransportListener> bind(
     ServeOptions options,
     void Function(ServerTransportExchange exchange) onExchange,
-  ) async => const _SharedListener();
+  ) async => _SharedListener(held: held);
 }
 
 final class _SharedListener implements ServerTransportListener {
-  const _SharedListener();
+  const _SharedListener({required this.held});
+
+  final bool held;
 
   @override
   InternetAddress get address => InternetAddress.loopbackIPv4;
@@ -56,7 +66,11 @@ final class _SharedListener implements ServerTransportListener {
   Future<void> close() async {}
 
   @override
-  Future<void> forceClose() async {}
+  Future<void> forceClose() async {
+    if (held) {
+      throw StateError('still held');
+    }
+  }
 }
 
 /// A worker lost on a [ServerTransport] (#762): its isolates share one
@@ -100,6 +114,17 @@ void main() {
       contains(startsWith('Worker 1 ended without closing the shared engine')),
     );
     expect(messages(log), isNot(contains(contains('respawning'))));
+  });
+
+  test('a worker whose transport failed to close counts as lost', () async {
+    final (supervisor, log) = await start(heldApp, engine: 'shared');
+    unawaited(supervisor.rollingRestart());
+    await supervisor.done.timeout(const Duration(seconds: 20));
+    expect(supervisor.exitCode, 1);
+    expect(
+      messages(log),
+      contains(contains('ended without closing the shared engine')),
+    );
   });
 
   test('on dart:io it is replaced', () async {

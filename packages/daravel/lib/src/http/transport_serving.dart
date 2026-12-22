@@ -147,6 +147,7 @@ extension _TransportServing on ServerEngine {
       try {
         await listener.forceClose();
       } catch (error, stackTrace) {
+        _transportHeld = true;
         logger.error(
           'Error while closing server',
           error: error,

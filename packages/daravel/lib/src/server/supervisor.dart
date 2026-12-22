@@ -1264,11 +1264,13 @@ final class Supervisor {
           );
           if (transport != null) {
             unawaited(
-              engine.done.then(
-                (_) => spawn.supervisor.send(
-                  _TransportClosed(spawn.index, spawn.generation),
-                ),
-              ),
+              engine.done.then((_) {
+                if (!engine.transportHeld) {
+                  spawn.supervisor.send(
+                    _TransportClosed(spawn.index, spawn.generation),
+                  );
+                }
+              }),
             );
           }
         },
