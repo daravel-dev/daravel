@@ -1931,7 +1931,16 @@ fungsi yang menghapus listener tersebut.
 Saat semua koneksi di pool tetap sibuk selama `DB_CONNECT_TIMEOUT`, query
 atau transaksi melempar `PoolExhaustedException` (sebuah `QueryException`)
 di PostgreSQL, MySQL, dan MariaDB: pool terlalu kecil untuk bebannya, atau
-transaksi memegang koneksinya terlalu lama, bukan query yang lambat.
+transaksi memegang koneksinya terlalu lama, bukan query yang lambat. Request
+yang tidak menangkapnya dijawab seperti [load
+shedding](deployment.md#load-shedding), yaitu `503` dengan `Retry-After` dan
+`{"message": "Service Unavailable"}`, dan log hanya mendapat paling banyak
+satu baris per detik, yang mencatat jumlah sisanya (`suppressed`). Klien yang
+otomatis mengulang `503` bisa mengulang apa yang sudah dikerjakan request itu
+sebelum query yang tidak mendapat koneksi, sama seperti setelah `5xx` lain:
+kumpulkan penulisan seperti itu dalam satu transaksi, yang mengambil
+koneksinya lebih dulu. Di job atau command, ini tetap error seperti yang
+lain.
 
 Untuk anggaran waktu, bukan query lambat satu per satu,
 `whenQueryingForLongerThan` dari Laravel menjumlahkan query setiap request,
