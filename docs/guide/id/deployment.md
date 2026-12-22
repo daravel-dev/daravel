@@ -270,7 +270,7 @@ dihasilkan men-set `PORT=8080` sebagai default yang bisa ditimpa platform.
 `SIGTERM` menuntaskan request yang sedang berjalan dalam `SHUTDOWN_TIMEOUT`.
 
 ## Konkurensi
-<!-- sha256:b0e5cabaeccf -->
+<!-- sha256:7debd414b799 -->
 
 `APP_ISOLATES=N` (atau `serve --isolates=N`) menjalankan supervisor dan N
 worker isolate yang berbagi satu port. State per proses (rate limit,
@@ -287,8 +287,12 @@ untuk production dengan `APP_ISOLATES` lebih dari 1
 isolate, koneksi, dan batas ada di [Operasional](operations.md).
 
 Server mulai melayani setelah semua worker siap. Worker yang melaporkan
-error, berhenti, atau belum siap dalam 30 detik menggagalkan start, dan
-worker yang sudah siap dihentikan. Worker yang kemudian berhenti tanpa
+error, berhenti, atau belum siap dalam `SERVER_READY_TIMEOUT` (30 detik)
+menggagalkan start, dan worker yang sudah siap dihentikan. Semua worker
+melakukan boot pada saat yang sama, jadi pekerjaan provider saat boot
+memakan waktu lebih lama daripada di satu isolate: naikkan batas waktunya
+bila memang perlu, atau pindahkan pekerjaan itu dari boot. Worker yang
+kemudian berhenti tanpa
 diminta dijalankan lagi setelah 1 detik, lalu setelah 2, 4, dan 8 detik
 seiring bertambahnya henti seperti itu dalam satu menit. Henti tak terduga
 yang kelima dalam satu menit adalah crash loop: server berhenti, dan
@@ -406,7 +410,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:67f579bf7be2 -->
+<!-- sha256:828add041f40 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -416,7 +420,10 @@ isolate tetap di throughput satu isolate, sedangkan empat proses memberi
 server di port berurutan, `APP_PORT` sampai `APP_PORT + N - 1`,
 menjalankan ulang proses yang mati, dan menghentikan semuanya bersama saat
 `SIGTERM`; perintah ini mencetak blok `upstream` nginx untuk dipasang di
-depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Setiap proses
+depannya (Caddy: `reverse_proxy` dengan alamat yang sama). Proses yang
+berhenti tanpa diminta dijalankan lagi seperti worker isolate, setelah 1, 2,
+4, dan 8 detik, dan henti seperti itu yang kelima dalam satu menit, dihitung
+dari semua proses, menghentikan server dengan exit code 1. Setiap proses
 punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
@@ -427,7 +434,7 @@ melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
 
 ### Berganti ke rilis baru
-<!-- sha256:0f3f829e1081 -->
+<!-- sha256:e31959c9cc57 -->
 
 Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
 prosesnya dengan proses baru tanpa satu request pun ditolak:
@@ -439,8 +446,9 @@ prosesnya dengan proses baru tanpa satu request pun ditolak:
    berikutnya. Blok `upstream` yang dicetak mencantumkan kedua bank.
 2. Supervisor menunggu sampai setiap proses baru menjawab `/up/ready`
    dengan `200` (health path dari `withRouting`, ditambah `/ready`; port
-   yang menerima koneksi bila tidak ada), dalam
-   `ServeOptions.readyTimeout` (30 detik).
+   yang menerima koneksi bila tidak ada), dalam `SERVER_READY_TIMEOUT`
+   (30 detik). Itu mencakup seluruh start sebuah proses, termasuk
+   isolate-isolatenya.
 3. Lalu generasi lama dihentikan seperti oleh `SIGTERM`: `/up/ready`
    menjawab `503`, proses berhenti menerima koneksi, dan request yang
    sedang berjalan selesai dalam `SHUTDOWN_TIMEOUT`. Sejak itu proses

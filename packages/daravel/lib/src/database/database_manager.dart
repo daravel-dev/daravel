@@ -203,9 +203,19 @@ final class DatabaseManager {
     final shared = SharedResult<DatabaseDriver>(
       () => runDetachedAsync(
         () => Future<DatabaseDriver>.microtask(() async {
+          final closes = _closes;
           try {
             final driver = _createDriver(connectionName);
             await driver.connect();
+            if (closes != _closes) {
+              // closeAll came meanwhile and did not know of it: nothing
+              // would close it any more. Listed until it is closed.
+              await _close(driver, closeTimeout);
+              throw StateError(
+                'Database connection ${_described(connectionName)} was '
+                'closed while it was opening.',
+              );
+            }
             _connections[connectionName] = driver;
             _logger?.debug(
               'Database connection ${_described(connectionName)} opened.',
@@ -1151,7 +1161,12 @@ final class DatabaseManager {
   /// throws or takes longer (a pool waiting for an abandoned transaction)
   /// is logged and left behind, and the others are still closed. The first
   /// error is rethrown once all were tried; a timeout is only logged.
+  ///
+  /// A connection still opening is not waited for: it is closed as soon as
+  /// it is open, and who asked for it gets a [StateError]. One asked for
+  /// after this call opens as usual.
   Future<void> closeAll({Duration timeout = closeTimeout}) async {
+    _closes++;
     final drivers = List<DatabaseDriver>.of(_connections.values);
     _connections.clear();
     for (final driver in drivers) {
@@ -1159,43 +1174,55 @@ final class DatabaseManager {
     }
     (Object, StackTrace)? failure;
     for (final driver in drivers) {
-      try {
-        // Inside the try: a close that throws at once is a failure like
-        // another, and the next drivers are still closed.
-        final closed = driver.close();
-        // A close that outlives the timeout still ends: the driver is
-        // dropped then, or, while it still lists a session (a PostgreSQL
-        // LISTEN connection), once it lists none ([openSessions]).
-        unawaited(
-          closed.then<void>((_) {
-            if (driver is SessionTerminatingDriver &&
-                driver.sessionIds().isNotEmpty) {
-              _closing[driver] = true;
-            } else {
-              _closing.remove(driver);
-            }
-          }, onError: (_) {}),
-        );
-        await closed.timeout(timeout);
-        _logger?.debug(
-          'Database connection ${_described(driver.name)} closed.',
-        );
-      } on TimeoutException {
-        _logger?.warning(
-          'Database connection [${driver.name}] did not close within '
-          '$timeout; leaving it behind.',
-        );
-      } on Object catch (error, stack) {
-        _logger?.warning(
-          'Database connection [${driver.name}] failed to close: $error',
-        );
-        failure ??= (error, stack);
-      }
+      final failed = await _close(driver, timeout);
+      failure ??= failed;
     }
     if (failure case (final error, final stack)) {
       Error.throwWithStackTrace(error, stack);
     }
   }
+
+  /// Closes [driver] within [timeout], and returns its failure.
+  Future<(Object, StackTrace)?> _close(
+    DatabaseDriver driver,
+    Duration timeout,
+  ) async {
+    _closing[driver] = false;
+    try {
+      // Inside the try: a close that throws at once is a failure like
+      // another, and the next drivers are still closed.
+      final closed = driver.close();
+      // A close that outlives the timeout still ends: the driver is
+      // dropped then, or, while it still lists a session (a PostgreSQL
+      // LISTEN connection), once it lists none ([openSessions]).
+      unawaited(
+        closed.then<void>((_) {
+          if (driver is SessionTerminatingDriver &&
+              driver.sessionIds().isNotEmpty) {
+            _closing[driver] = true;
+          } else {
+            _closing.remove(driver);
+          }
+        }, onError: (_) {}),
+      );
+      await closed.timeout(timeout);
+      _logger?.debug('Database connection ${_described(driver.name)} closed.');
+    } on TimeoutException {
+      _logger?.warning(
+        'Database connection [${driver.name}] did not close within '
+        '$timeout; leaving it behind.',
+      );
+    } on Object catch (error, stack) {
+      _logger?.warning(
+        'Database connection [${driver.name}] failed to close: $error',
+      );
+      return (error, stack);
+    }
+    return null;
+  }
+
+  /// How many times [closeAll] was called: one still opening compares it.
+  int _closes = 0;
 
   String? _refusal;
 

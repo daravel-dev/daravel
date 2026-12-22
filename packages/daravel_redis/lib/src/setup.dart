@@ -113,7 +113,12 @@ extension RedisApplicationBuilder on ApplicationBuilder {
           return HealthResult.ok({'ms': watch.elapsedMicroseconds / 1000});
         }),
       ])
-      .withShutdown((c) async => c.resolved<RedisManager>()?.close());
+      // After what still writes to it (Horizon's last records), whichever of
+      // the two comes first in the builder.
+      .withShutdown(
+        (c) async => c.resolved<RedisManager>()?.close(),
+        phase: ShutdownPhase.close,
+      );
 }
 
 /// `HORIZON_STORE=redis`: on `HORIZON_STORE_CONNECTION` (the default

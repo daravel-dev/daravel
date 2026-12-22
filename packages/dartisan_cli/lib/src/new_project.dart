@@ -571,6 +571,9 @@ APP_PORT=8000
 # HTTP_MULTIPART_MAX_PART_HEADERS=100
 # Seconds a keep-alive connection may sit idle before the server closes it.
 # HTTP_IDLE_TIMEOUT=60
+# How long a response of 1 MiB or more waits for a free worker isolate of
+# CompressResponseMiddleware before it is sent uncompressed.
+# HTTP_COMPRESS_OFFLOAD_WAIT=2s
 
 DB_CONNECTION=sqlite
 DB_DATABASE=database/database.sqlite

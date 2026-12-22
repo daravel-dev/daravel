@@ -67,10 +67,12 @@ workers share the one of their process. Against `memory`, what changes:
   crosses as the object, copied between isolates, so
   `Cache.get<Map<String, int>>` and `Cache.remember` find it again. Where
   the coordinator is the application's own (one isolate, a command, a
-  test), or from the near copy of `CACHE_PROCESS_L1_TTL`, a read gives the
-  object stored, as with `memory`: do not change it after caching it. With
-  several isolates every read is a copy, also in the isolate that stored
-  it. A value that cannot be sent between isolates (a closure, a socket)
+  test), a read gives the object stored, as with `memory`: do not change
+  it after you cache or read it. With several isolates every read is a
+  copy, also in the isolate that stored it, unless `CACHE_PROCESS_L1_TTL`
+  is set: the near copy is then one object that the reads of an isolate
+  share, in the isolate that stored the value the very object stored, so
+  the same rule holds. A value that cannot be sent between isolates (a closure, a socket)
   fails with several isolates, at once, with the error of the send.
 - The store keeps `CACHE_PROCESS_MAX_ENTRIES` (10 000) values for the
   whole server, the least recently used going first.

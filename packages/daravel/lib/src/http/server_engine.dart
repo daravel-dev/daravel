@@ -215,6 +215,7 @@ final class ServeOptions {
         const Duration(seconds: 30),
       ),
       drainDelay: env.duration('SHUTDOWN_DRAIN_DELAY', Duration.zero),
+      readyTimeout: _readyTimeoutFromEnv(env),
       requestTimeout: env.duration(
         'HTTP_REQUEST_TIMEOUT',
         const Duration(seconds: 30),
@@ -267,6 +268,22 @@ final class ServeOptions {
       accessLog: env.boolean('HTTP_ACCESS_LOG', true),
       handleSignals: handleSignals,
     );
+  }
+
+  /// `SERVER_READY_TIMEOUT`: 30 seconds when unset or empty. No worker is
+  /// ready in no time, so `0` would end every start: it is refused rather
+  /// than read as "no limit", which `0` means for other settings.
+  static Duration _readyTimeoutFromEnv(Env env) {
+    const name = 'SERVER_READY_TIMEOUT';
+    final value = env.duration(name, const Duration(seconds: 30));
+    if (value <= Duration.zero) {
+      throw ArgumentError.value(
+        env.maybeString(name),
+        name,
+        'must be longer than 0, such as 90s or 2m',
+      );
+    }
+    return value;
   }
 
   /// A limit from [name]: unset means [fallback], `0` no limit.
@@ -431,7 +448,10 @@ final class ServeOptions {
   /// supervisor leave signals to the supervisor).
   final bool handleSignals;
 
-  /// How long the supervisor waits for every worker to bind.
+  /// How long the supervisor waits for a worker isolate to boot and bind
+  /// the port, at the start and after a restart, and that of `APP_PROCESSES`
+  /// for a process, at the start and in a swap (`SERVER_READY_TIMEOUT`,
+  /// 30 s).
   final Duration readyTimeout;
 
   /// Runs a queue worker in its own isolate next to the HTTP workers

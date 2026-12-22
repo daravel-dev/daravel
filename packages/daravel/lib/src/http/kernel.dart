@@ -304,6 +304,11 @@ final class HttpKernel {
   /// The middleware [_routeMiddleware] gives [route] for [params], built
   /// without its cache: the cache keeps the bindings layer of the first
   /// kernel that dispatches the route, which an explanation must not be.
+  ///
+  /// One layer can differ. Without parameters and with the bindings first,
+  /// they have nothing to do: they are left out here, and by the kernel
+  /// that owns the cache, but any other kernel of the router runs the
+  /// owner's layer, which then does nothing.
   List<Middleware> _explainedMiddleware(
     RouteEntry route,
     Map<String, String> params,

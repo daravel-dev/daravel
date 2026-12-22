@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:fdf0ffac6f59 -->
+<!-- sha256:99b4c3578733 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -74,11 +74,14 @@ Dibanding `memory`, yang berubah:
   atau objek milik Anda berpindah sebagai objek itu sendiri, disalin
   antar-isolate, sehingga `Cache.get<Map<String, int>>` dan
   `Cache.remember` menemukannya lagi. Bila coordinator milik aplikasi
-  sendiri (satu isolate, command, test), atau dari salinan dekat
-  `CACHE_PROCESS_L1_TTL`, pembacaan memberi objek yang disimpan, seperti
-  pada `memory`: jangan mengubahnya setelah di-cache. Dengan beberapa
-  isolate setiap pembacaan adalah salinan, juga di isolate yang
-  menyimpannya. Nilai yang tidak bisa dikirim antar-isolate (closure,
+  sendiri (satu isolate, command, test), pembacaan memberi objek yang
+  disimpan, seperti pada `memory`: jangan mengubahnya setelah menyimpan
+  atau membacanya. Dengan beberapa isolate setiap pembacaan adalah
+  salinan, juga di isolate yang menyimpannya, kecuali bila
+  `CACHE_PROCESS_L1_TTL` diisi: salinan dekat lalu menjadi satu objek yang
+  dipakai bersama oleh semua pembacaan di isolate itu, dan di isolate yang
+  menyimpan nilainya, objek itulah yang disimpan tadi, jadi aturan yang
+  sama berlaku. Nilai yang tidak bisa dikirim antar-isolate (closure,
   socket) gagal bila ada beberapa isolate, saat itu juga, dengan error
   dari pengirimannya.
 - Penyimpanan ini menyimpan `CACHE_PROCESS_MAX_ENTRIES` (10 000) nilai

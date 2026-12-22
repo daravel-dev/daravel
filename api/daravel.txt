@@ -426,6 +426,7 @@ ctor CompressResponseMiddleware.new const generative
 ctor CompressResponseMiddleware.new(level:) optional int = 6
 ctor CompressResponseMiddleware.new(minLength:) optional int = 1024
 ctor CompressResponseMiddleware.new(offloadAbove:) optional int? = 1 << 20
+ctor CompressResponseMiddleware.new(offloadWait:) optional Duration?
 ctor Concurrency.new generative
 ctor ConditionalRule.new const generative
 ctor ConditionalRule.new(0) required String
@@ -2685,10 +2686,12 @@ ctor WithoutOverlapping.new(store:) optional String?
 ctor WorkerAwareService.new generative
 ctor WorkerDrained.new const generative
 ctor WorkerDrained.new(0) required int
+ctor WorkerDrained.new(generation:) optional int?
 ctor WorkerFailed.new const generative
 ctor WorkerFailed.new(0) required int
 ctor WorkerFailed.new(1) required String
 ctor WorkerFailed.new(generation:) optional int?
+ctor WorkerFailed.new(releasing:) optional bool = false
 ctor WorkerOptions.new const generative
 ctor WorkerOptions.new(backoff:) optional List<Duration>?
 ctor WorkerOptions.new(connection:) optional String?
@@ -3530,6 +3533,7 @@ lib daravel.dart ShadowParityRunner
 lib daravel.dart SharedResult
 lib daravel.dart ShouldBroadcast
 lib daravel.dart ShouldQueue
+lib daravel.dart ShutdownPhase
 lib daravel.dart SimplePaginator
 lib daravel.dart SingleAppProvider
 lib daravel.dart SizeRule
@@ -4030,6 +4034,7 @@ lib foundation.dart ScopeRequiredException
 lib foundation.dart ServerSizing
 lib foundation.dart ServiceProvider
 lib foundation.dart SharedResult
+lib foundation.dart ShutdownPhase
 lib foundation.dart SizingLimit
 lib foundation.dart TranslationLines
 lib foundation.dart TypedId
@@ -4756,6 +4761,7 @@ member ApplicationBuilder.withSharedDisk(1) required String Function(ConfigRepos
 member ApplicationBuilder.withSharedDisk(holds:) required String
 member ApplicationBuilder.withShutdown method -> ApplicationBuilder
 member ApplicationBuilder.withShutdown(0) required Future<void> Function(Container)
+member ApplicationBuilder.withShutdown(phase:) optional ShutdownPhase = ShutdownPhase.flush
 member ApplicationBuilder.withStatic method -> ApplicationBuilder
 member ApplicationBuilder.withStatic(0) required String
 member ApplicationBuilder.withStatic(buildDirectory:) optional String = 'build'
@@ -6089,6 +6095,7 @@ member CompressResponseMiddleware.handle(1) required Future<Response> Function(R
 member CompressResponseMiddleware.level field final int
 member CompressResponseMiddleware.minLength field final int
 member CompressResponseMiddleware.offloadAbove field final int?
+member CompressResponseMiddleware.offloadWait field final Duration?
 member Concurrency.defer static method -> Future<void>
 member Concurrency.defer(0) required List<FutureOr<void> Function()>
 member Concurrency.fake static method <R> -> Future<R>
@@ -14726,6 +14733,8 @@ member ServiceProvider.boot method -> FutureOr<void>
 member ServiceProvider.boot(0) required Container
 member ServiceProvider.register method -> FutureOr<void>
 member ServiceProvider.register(0) required Container
+member ServiceProvider.shutdown method -> FutureOr<void>
+member ServiceProvider.shutdown(0) required Container
 member SessionReassignedException.message field final String
 member SessionReassignedException.toString method -> String
 member SessionStore.all abstract getter -> Map<String, Object?>
@@ -14815,6 +14824,8 @@ member ShouldBroadcast.toOthers method -> ShouldBroadcast
 member ShouldQueue.connection getter -> String?
 member ShouldQueue.delay getter -> Duration?
 member ShouldQueue.queue getter -> String?
+member ShutdownPhase.close value
+member ShutdownPhase.flush value
 member SimplePaginator.appends method -> SimplePaginator<T>
 member SimplePaginator.appends(0) required Map<String, String>
 member SimplePaginator.currentPage field final int
@@ -15271,7 +15282,7 @@ member Supervisor.options field final ServeOptions
 member Supervisor.ownsCoordinator field final bool
 member Supervisor.ports getter -> List<int>
 member Supervisor.rollingRestart method -> Future<RollingRestart>
-member Supervisor.rollingRestart(readyTimeout:) optional Duration = const Duration(seconds: 30)
+member Supervisor.rollingRestart(readyTimeout:) optional Duration?
 member Supervisor.run method -> Future<int>
 member Supervisor.sessionReportInterval field static const Duration
 member Supervisor.start method -> Future<void>
@@ -15831,10 +15842,12 @@ member WithoutOverlapping.shared field final bool
 member WithoutOverlapping.store field final String?
 member WorkerAwareService.forgetWorker abstract method -> void
 member WorkerAwareService.forgetWorker(0) required String
+member WorkerDrained.generation field final int?
 member WorkerDrained.index field final int
 member WorkerFailed.error field final String
 member WorkerFailed.generation field final int?
 member WorkerFailed.index field final int
+member WorkerFailed.releasing field final bool
 member WorkerOptions.backoff field final List<Duration>?
 member WorkerOptions.connection field final String?
 member WorkerOptions.extendEvery field final Duration?
@@ -17234,6 +17247,7 @@ type ShadowParityRunner final class
 type SharedResult <T> final class
 type ShouldBroadcast abstract mixin class
 type ShouldQueue abstract mixin class
+type ShutdownPhase enum
 type SimplePaginator <T> final class implements JsonSerializable, Responsable
 type SingleAppProvider final class implements BroadcastAppProvider
 type SizeRule final class extends Rule

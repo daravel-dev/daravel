@@ -218,7 +218,52 @@ Application neverReadyApp() =>
         .withProviders([_NeverBoots()])
         .create();
 
+/// Boots in the main isolate, never in a worker.
+final class _NeverBootsInWorker extends ServiceProvider {
+  @override
+  Future<void> boot(Container container) async {
+    if (container.make<Application>().supervised) {
+      await Completer<void>().future;
+    }
+  }
+}
+
+/// A file database: serveWith refuses an in-memory one with several
+/// isolates.
+Application slowWorkerApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': '${Directory.systemTemp.path}/daravel_slow_$pid.db',
+          'SERVER_READY_TIMEOUT': '1500ms',
+        })
+        .withLogLevel(LogLevel.critical)
+        .withProviders([_NeverBootsInWorker()])
+        .create();
+
 void supervisorRobustnessTests() {
+  test('SERVER_READY_TIMEOUT bounds the wait for the workers of a '
+      'server', () async {
+    final watch = Stopwatch()..start();
+    await expectLater(
+      Application.serveWith(
+        slowWorkerApp,
+        host: '127.0.0.1',
+        port: await freePort(),
+        isolates: 2,
+      ),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('within 1.5s. Set SERVER_READY_TIMEOUT'),
+        ),
+      ),
+    );
+    // Not the 30 seconds it is without the setting.
+    expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
+  });
+
   test(
     'a worker that never becomes ready is killed, not left behind',
     () async {
@@ -240,7 +285,10 @@ void supervisorRobustnessTests() {
           isA<StateError>().having(
             (e) => e.message,
             'message',
-            'Worker 0 did not become ready within 0s.',
+            // It names the setting of its timeout.
+            'Worker 0 did not become ready within 0.5s. Set '
+                'SERVER_READY_TIMEOUT to a longer time when its boot needs '
+                'it.',
           ),
         ),
       );

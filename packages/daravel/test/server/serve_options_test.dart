@@ -39,4 +39,54 @@ void main() {
     expect(options.port, 8000);
     expect(options.host, '127.0.0.1');
   });
+
+  group('SERVER_READY_TIMEOUT', () {
+    test('is 30 seconds when unset or empty', () {
+      for (final values in const [
+        <String, String>{},
+        {'SERVER_READY_TIMEOUT': ''},
+      ]) {
+        expect(resolve(values).readyTimeout, const Duration(seconds: 30));
+      }
+    });
+
+    test('is a duration, a bare number being seconds', () {
+      for (final (value, expected) in const [
+        ('2m', Duration(minutes: 2)),
+        ('90', Duration(seconds: 90)),
+        ('500ms', Duration(milliseconds: 500)),
+      ]) {
+        expect(resolve({'SERVER_READY_TIMEOUT': value}).readyTimeout, expected);
+      }
+    });
+
+    test('that is not a duration is refused as SHUTDOWN_TIMEOUT is', () {
+      for (final value in const ['soon', '-5s']) {
+        expect(
+          () => resolve({'SERVER_READY_TIMEOUT': value}),
+          throwsA(
+            isA<EnvException>().having(
+              (e) => e.message,
+              'message',
+              contains('[SERVER_READY_TIMEOUT] must be a duration'),
+            ),
+          ),
+          reason: value,
+        );
+      }
+    });
+
+    test('of 0 is refused: no worker would ever be ready', () {
+      expect(
+        () => resolve(const {'SERVER_READY_TIMEOUT': '0'}),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.name,
+            'name',
+            'SERVER_READY_TIMEOUT',
+          ),
+        ),
+      );
+    });
+  });
 }
