@@ -10,7 +10,7 @@ import 'project_commands.dart';
 /// application and prints the result (models and collections as JSON):
 ///
 /// ```bash
-/// dartisan tinker "await User.query().where('active', true).count()"
+/// dartisan tinker "await User.query().where('email', 'ana@example.com').count()"
 /// dartisan tinker "await Hash.make('secret')"
 /// ```
 ///

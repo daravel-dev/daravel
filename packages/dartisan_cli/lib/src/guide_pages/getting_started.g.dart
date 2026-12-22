@@ -289,7 +289,7 @@ Some APIs take only strings so far:
 ```bash
 dartisan db:show                      # tables with column and row counts
 dartisan db:table users --limit=5     # columns, then the first rows
-dartisan tinker "await User.query().where('active', true).count()"
+dartisan tinker "await User.query().where('email', 'test@example.com').count()"
 ```
 
 `tinker` evaluates one Dart expression inside the booted application (models
