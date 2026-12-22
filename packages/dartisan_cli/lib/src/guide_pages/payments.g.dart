@@ -129,6 +129,8 @@ In a transaction the record is only as good as the transaction:
   and the gateway's reference. Notifications for it are answered 409.
 - **Your own code rolls the transaction back** after the checkout, by throwing,
   which includes an error of a nested `DB.transaction` that it does not catch: the record goes with it, and notifications for the order are answered 409.
+- **The transaction is tried again** (`attempts:`): each attempt asks the gateway
+  for a payment of its own, and only the record of the last one stays.
 
 ## Notifications
 

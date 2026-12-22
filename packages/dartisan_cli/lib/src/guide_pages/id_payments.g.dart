@@ -139,6 +139,8 @@ Di dalam transaksi, catatan itu hanya bertahan bila transaksinya bertahan:
 - **Kode Anda sendiri membatalkan transaksi** setelah checkout, dengan melempar
   exception, termasuk error dari `DB.transaction` bersarang yang tidak ditangkap:
   catatannya ikut hilang, dan notifikasi untuk order itu dijawab 409.
+- **Transaksi dicoba lagi** (`attempts:`): setiap percobaan meminta pembayaran
+  sendiri ke gateway, dan hanya catatan dari percobaan terakhir yang tersimpan.
 
 ## Notifikasi
 

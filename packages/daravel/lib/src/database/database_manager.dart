@@ -505,6 +505,18 @@ final class DatabaseManager {
     return scope != null && (scope.returned || scope._closedBy != null);
   }
 
+  /// For a callback of [afterRollback], in the zone that registered it:
+  /// whether the whole transaction rolled back to run once more (`attempts:`
+  /// of [transaction]). The next attempt does all of its work again.
+  @internal
+  bool get transactionRetried {
+    var scope = _activeScope(null);
+    while (scope?._parent != null) {
+      scope = scope!._parent;
+    }
+    return scope?.retried ?? false;
+  }
+
   /// Whether this manager still counts the transaction of the current zone
   /// on [connection] (the default connection when `null`) as open: false
   /// outside one, and once it ended under the zone (PostgreSQL refused a
@@ -818,8 +830,13 @@ final class DatabaseManager {
         // unique lock taken at dispatch), before any retry runs the body
         // again. Their errors are logged; the transaction's is the one the
         // caller sees.
+        final again = attempt < attempts && _isRetryable(driver, error);
         if (attemptScope case final scope?) {
-          scope.rolledBack();
+          // A cancelled call ends before the next attempt.
+          final cancelled = CancellationToken.current?.isCancelled ?? false;
+          scope
+            ..retried = again && !cancelled
+            ..rolledBack();
           await scope.finish();
         }
         // No connection, no BEGIN: nothing to pair a rollback with.
@@ -828,7 +845,7 @@ final class DatabaseManager {
             DbTransactionRolledBack(connectionName, 1, watch.elapsed, error),
           );
         }
-        if (attempt >= attempts || !_isRetryable(driver, error)) {
+        if (!again) {
           rethrow;
         }
         _logger?.warning(
@@ -1728,6 +1745,9 @@ final class _TransactionScope {
 
   /// Whether the body returned, and only the end of the level was to come.
   bool returned = false;
+
+  /// Whether this attempt of a transaction failed and another one follows.
+  bool retried = false;
   final _SavepointQueue _children = _SavepointQueue();
 
   /// The queue for a query or savepoint of the current zone: that of the

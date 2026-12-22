@@ -459,7 +459,8 @@ final class PaymentManager {
   /// payment is recorded once that transaction has rolled back, and a
   /// warning names it: the rest of the transaction, such as the order, is
   /// gone. A transaction whose body throws, also the error of a nested one,
-  /// takes the record with it.
+  /// takes the record with it, and so does an attempt that another follows
+  /// (`attempts:`): that one starts a payment of its own.
   Future<PaymentCheckout> checkout(
     PaymentRequest request, {
     String? gateway,
@@ -517,7 +518,8 @@ final class PaymentManager {
         // The payment is there whatever becomes of a transaction around
         // this. When that rolls back and its body did not ask for it (a
         // cancel, a timeout, a failed COMMIT), the row is written
-        // once more, after the rollback.
+        // once more, after the rollback. Not when the body runs again: it
+        // starts a payment of its own, perhaps of another amount.
         if (!DB.inTransaction) {
           DB.afterRollback(save); // None, or given up already.
         } else {
@@ -525,8 +527,12 @@ final class PaymentManager {
           final body = Zone.current;
           // ignore: invalid_use_of_internal_member (asked for payments)
           bool givenUp() => body.run(() => db.transactionGivenUp);
+          // ignore: invalid_use_of_internal_member (asked for payments)
+          bool retried() => body.run(() => db.transactionRetried);
           DB.afterRollback(
-            () => (caller?.isCancelled ?? false) || givenUp() ? save() : null,
+            () => !retried() && ((caller?.isCancelled ?? false) || givenUp())
+                ? save()
+                : null,
           );
         }
       }
@@ -811,8 +817,13 @@ final class PaymentManager {
       // for one around a transaction on another connection, which takes no
       // callback from here and lends no connection either.
       Future<void> save() => _save(request, checkout, gateway, attempt);
-      DB.afterRollback(save);
-      return DB.manager.afterCommit(save);
+      final db = DB.manager;
+      final around = Zone.current;
+      // ignore: invalid_use_of_internal_member (asked for payments)
+      bool retried() => around.run(() => db.transactionRetried);
+      // An attempt that follows runs the checkout again.
+      DB.afterRollback(() => retried() ? null : save());
+      return db.afterCommit(save);
     }
     final logger = Container.currentOrNull?.tryMake<Logger>();
     final context = _context(request, checkout, gateway);
