@@ -304,7 +304,10 @@ CLI.
 ## Guarantees
 
 - **Cache reads fail open:** with Redis down, a read is a miss and the
-  application answers from the source. Writes throw.
+  application answers from the source. Writes throw. The JWT denylist is
+  the exception: a miss would mean "not revoked", so its guard answers `503`
+  ([Authentication](auth.md#jwt)). A store of your own that wraps a Redis
+  store implements `StrictReadCacheStore` to pass strict reads on.
 - **Locks fail closed** and belong to their owner, as Laravel's
   `RedisLock`. They are single-instance locks, not Redlock: a failover with
   asynchronous replication can lose one. For work that must never run twice
