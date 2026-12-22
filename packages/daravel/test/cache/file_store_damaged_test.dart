@@ -252,7 +252,7 @@ void main() {
     await IOOverrides.runWithIOOverrides(() async {
       await store.put('jwt_denylist:a', 1);
       expect(disk.writes, [false]);
-      expect(disk.opened, 0);
+      expect(disk.flushed, 0);
       final running = store.put('jwt_denylist:a', 2);
       final denylist = CacheJwtDenylist(() => store);
       await Future.wait([
@@ -261,7 +261,7 @@ void main() {
         store.put('jwt_denylist:a', 3),
       ]);
       expect(disk.writes, [false, false, true]);
-      expect(disk.opened, 1);
+      expect(disk.flushed, 1);
       await denylist.add('b', DateTime.utc(9999)); // A token without `exp`.
       expect(disk.writes.last, isTrue);
       expect(await denylist.contains('b'), isTrue);
@@ -369,8 +369,8 @@ final class _Disk extends IOOverrides {
   /// Per write, whether it was flushed.
   final List<bool> writes = [];
 
-  /// Files opened, which only the flush after a rename does.
-  int opened = 0;
+  /// Files flushed by themselves, as after a rename.
+  int flushed = 0;
 
   @override
   File createFile(String path) => _File(super.createFile(path), this);
@@ -398,10 +398,8 @@ final class _File implements File {
   Future<File> rename(String newPath) => _file.rename(newPath);
 
   @override
-  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) {
-    _disk.opened++;
-    return _file.open(mode: mode);
-  }
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async =>
+      _Handle(await _file.open(mode: mode), _disk);
 
   @override
   Future<File> writeAsString(
@@ -413,6 +411,25 @@ final class _File implements File {
     _disk.writes.add(flush);
     return _file.writeAsString(contents, flush: flush);
   }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _Handle implements RandomAccessFile {
+  _Handle(this._handle, this._disk);
+
+  final RandomAccessFile _handle;
+  final _Disk _disk;
+
+  @override
+  Future<RandomAccessFile> flush() {
+    _disk.flushed++;
+    return _handle.flush();
+  }
+
+  @override
+  Future<void> close() => _handle.close();
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
