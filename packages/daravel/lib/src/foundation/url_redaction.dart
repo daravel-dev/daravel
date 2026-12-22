@@ -123,6 +123,8 @@ void _passwordSpans(
   int limit,
   List<_Span> spans, {
   required _LoneUser loneUser,
+  List<String> secretPaths = const [],
+  bool inQuery = false,
 }) {
   // The authority runs to the first `/`, `?` or `#` (RFC 3986 §3.2).
   var end = start;
@@ -149,6 +151,112 @@ void _passwordSpans(
   if (segment != null) {
     spans.add((segment.$1, segment.$2, '***'));
   }
+  if (secretPaths.isNotEmpty) {
+    // The host stands after the user info, masked or not. User info that
+    // runs past the authority may be a port and a path instead: both read.
+    final at = _lastIn(url, 0x40, start, end);
+    for (final (host, path) in [
+      (at < 0 ? start : at + 1, end),
+      if (user != null && user.$2 >= end) (user.$2 + 1, path),
+    ]) {
+      final secret = _secretPathSpan(
+        url,
+        host,
+        path,
+        limit,
+        secretPaths,
+        inQuery: inQuery,
+      );
+      if (secret != null) {
+        spans.add((secret.$1, secret.$2, '***'));
+      }
+    }
+  }
+}
+
+/// What follows the known part of a path of [secretPaths] in the URL whose
+/// host starts at [host] and whose path starts at [path], up to its `?` or
+/// `#`, or null. [inQuery] says that the URL is nested in a query, where an
+/// `&` ends it too.
+(int, int)? _secretPathSpan(
+  String url,
+  int host,
+  int path,
+  int limit,
+  List<String> secretPaths, {
+  required bool inQuery,
+}) {
+  if (path >= limit || url.codeUnitAt(path) != 0x2f) {
+    return null;
+  }
+  final port = _firstIn(url, 0x3a, host, path);
+  var name = _percentDecoded(url.substring(host, port < 0 ? path : port))
+      .toLowerCase();
+  if (name.endsWith('.')) {
+    name = name.substring(0, name.length - 1);
+  }
+  for (final entry in secretPaths) {
+    final slash = entry.indexOf('/');
+    final known = (slash < 0 ? entry : entry.substring(0, slash)).toLowerCase();
+    if (name != known && !name.endsWith('.$known')) {
+      continue;
+    }
+    final from = _afterPrefix(
+      url,
+      path,
+      limit,
+      slash < 0 ? '/' : entry.substring(slash).toLowerCase(),
+    );
+    if (from < 0) {
+      continue;
+    }
+    var end = from;
+    while (end < limit) {
+      final c = url.codeUnitAt(end);
+      if (c == 0x3f || c == 0x23 || (inQuery && c == 0x26)) {
+        break;
+      }
+      end++;
+    }
+    if (end > from) {
+      return (from, end);
+    }
+  }
+  return null;
+}
+
+/// Where the path of [url] at [from] goes on after [prefix], or -1 when it
+/// does not start with it. A `*` of [prefix] is one segment, a `/` one or
+/// more, and the letters compare percent-decoded, whatever their case.
+int _afterPrefix(String url, int from, int limit, String prefix) {
+  var i = from;
+  for (var p = 0; p < prefix.length; p++) {
+    final want = prefix.codeUnitAt(p);
+    final start = i;
+    if (want == 0x2f || want == 0x2a) {
+      while (i < limit &&
+          !(url.codeUnitAt(i) == 0x3f || url.codeUnitAt(i) == 0x23) &&
+          (url.codeUnitAt(i) == 0x2f) == (want == 0x2f)) {
+        i++;
+      }
+      if (i == start) {
+        return -1;
+      }
+      continue;
+    }
+    if (i >= limit) {
+      return -1;
+    }
+    var c = url.codeUnitAt(i++);
+    if (c == 0x25 && i + 1 < limit && !_isBrokenEscape(url, i - 1)) {
+      c = _hexValue(url.codeUnitAt(i)) << 4 | _hexValue(url.codeUnitAt(i + 1));
+      i += 2;
+    }
+    if ((_isLetter(c) ? c | 0x20 : c) != want) {
+      return -1;
+    }
+  }
+  return i;
 }
 
 /// The user info span rows 1 to 4 of [redactUrlPassword]'s table admit in
@@ -435,6 +543,25 @@ bool isSensitiveKeyName(String key, [List<String> names = sensitiveKeyNames]) {
 /// `key`, an OAuth `code`, `auth`, `pass`. `design=` and `keyword=` stay.
 const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 
+/// Web addresses whose path is the secret, for [redactUrl] and
+/// [redactUrlInText]: incoming webhooks of Slack and Discord, and the API of
+/// a Telegram bot. What follows the entry in the path is shown as `***`.
+///
+/// An entry is a host, which stands for its subdomains and every port too,
+/// and the start of a path, in which a `*` is one segment
+/// (`chat.example.com/hooks/*/`); a host alone masks its whole path. An
+/// application passes `[...secretUrlPaths, 'chat.example.com/hooks/']`.
+const List<String> secretUrlPaths = <String>[
+  'hooks.slack.com/',
+  'hooks.slack-gov.com/',
+  'discord.com/api/webhooks/',
+  'discord.com/api/*/webhooks/',
+  'discordapp.com/api/webhooks/',
+  'discordapp.com/api/*/webhooks/',
+  'api.telegram.org/bot',
+  'api.telegram.org/file/bot',
+];
+
 /// [url] for messages and logs: the password in its user info masked
 /// ([redactUrlPassword]), and the value of every `name=value` pair whose
 /// name is sensitive replaced by `***`; other pairs stay
@@ -473,6 +600,9 @@ const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 ///   `***` whole (`?next=https%3A%2F%2Fu%3Ap%40h` → `?next=***`), and stays
 ///   as it is otherwise. It is decoded once, and once more for a value
 ///   encoded twice.
+/// - The part of the path that is the secret of a webhook is masked for the
+///   addresses of [secretPaths] ([secretUrlPaths]:
+///   `https://hooks.slack.com/***`), nested ones too.
 /// - Masking the result again changes nothing.
 /// - Known limits: a name encoded twice (`%2574oken`) is not recognised,
 ///   as a server does not read it as `token` either; a fragment without
@@ -491,8 +621,9 @@ String redactUrl(
   String url, {
   bool loneUserIsPassword = false,
   List<String> names = sensitiveKeyNames,
+  List<String> secretPaths = secretUrlPaths,
 }) {
-  final rules = (names: names, inText: false);
+  final rules = (names: names, secretPaths: secretPaths, inText: false);
   return _settled(
     url,
     (url) => _redactWhole(
@@ -505,7 +636,7 @@ String redactUrl(
 
 /// What the caller of [redactUrl] or [redactUrlInText] asked to mask, and
 /// which of the two it called.
-typedef _Rules = ({List<String> names, bool inText});
+typedef _Rules = ({List<String> names, List<String> secretPaths, bool inText});
 
 /// How many times a value is percent-decoded to find a nested URL.
 const _decodings = 2;
@@ -544,7 +675,13 @@ String _redactUrls(
   required _LoneUser loneUser,
   required int decodings,
 }) {
-  final passwords = _urlSpans(text, start, starts, loneUser: loneUser);
+  final passwords = _urlSpans(
+    text,
+    start,
+    starts,
+    loneUser: loneUser,
+    secretPaths: rules.secretPaths,
+  );
   final masked = _replaceSpans(text, [
     ...passwords,
     ..._pairSpans(text, from, rules.names),
@@ -732,8 +869,10 @@ List<_Span> _urlSpans(
   int start,
   List<(int, int)> starts, {
   _LoneUser loneUser = .keep,
+  List<String> secretPaths = const [],
 }) {
   final (authorities, limits) = _urls(text, start, starts);
+  final query = secretPaths.isEmpty ? -1 : _queryStart(text, 0, text.length);
   final spans = <_Span>[];
   var inQuery = false;
   for (var i = 0; i < authorities.length; i++) {
@@ -748,6 +887,8 @@ List<_Span> _urlSpans(
         .authority when inQuery => .nested,
         _ => loneUser,
       },
+      secretPaths: secretPaths,
+      inQuery: query >= 0 && query < authorities[i],
     );
     if (loneUser == .authority && !inQuery) {
       // What this URL has outside its passwords, whose spans are in order.
@@ -926,8 +1067,12 @@ List<_Span> _pairSpans(
 /// outside the redactor's contract.
 ///
 /// Time linear in the text.
-String redactUrlInText(String text, {List<String> names = sensitiveKeyNames}) {
-  final rules = (names: names, inText: true);
+String redactUrlInText(
+  String text, {
+  List<String> names = sensitiveKeyNames,
+  List<String> secretPaths = secretUrlPaths,
+}) {
+  final rules = (names: names, secretPaths: secretPaths, inText: true);
   return _settled(text, (text) => _redactTokens(text, rules));
 }
 

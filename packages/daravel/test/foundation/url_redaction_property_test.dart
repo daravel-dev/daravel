@@ -351,6 +351,9 @@ void main() {
       'one value encoded twice': (n) =>
           'x://h?a=x%253A%252F%252Fh${'%253Fa%253Dx%25253A' * (n ~/ 19)}',
       'broken escapes': (n) => 'x://h?a=%3A%2F%2F${'%%4' * (n ~/ 3)}',
+      'webhooks': (n) => 'https://discord.com/api/v9/webhooks/x;' * (n ~/ 38),
+      'slashes in a webhook path': (n) =>
+          'https://discord.com/api/${'/' * n}webhooks/x',
     };
     for (final MapEntry(key: name, value: build) in shapes.entries) {
       final small = build(256 * kib);

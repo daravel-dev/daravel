@@ -157,6 +157,130 @@ void main() {
     });
   });
 
+  group('a webhook URL whose path is the secret', () {
+    test('is masked after the known part of its path', () {
+      for (final (url, expected) in [
+        (
+          'https://hooks.slack.com/services/T0/B0/$secret',
+          'https://hooks.slack.com/***',
+        ),
+        (
+          'https://hooks.slack.com/workflows/T0/A0/1/$secret',
+          'https://hooks.slack.com/***',
+        ),
+        (
+          'https://discord.com/api/webhooks/123/$secret?wait=true',
+          'https://discord.com/api/webhooks/***?wait=true',
+        ),
+        (
+          'https://ptb.discord.com/api/v10/webhooks/123/$secret/messages/9',
+          'https://ptb.discord.com/api/v10/webhooks/***',
+        ),
+        (
+          'https://discordapp.com/api/webhooks/123/$secret',
+          'https://discordapp.com/api/webhooks/***',
+        ),
+        (
+          'https://api.telegram.org/bot12:$secret/sendMessage',
+          'https://api.telegram.org/bot***',
+        ),
+        (
+          'https://api.telegram.org/file/bot12:$secret/photos/a.jpg',
+          'https://api.telegram.org/file/bot***',
+        ),
+        // However the host and the path are written.
+        (
+          'HTTPS://Hooks.Slack.COM.:443//services/$secret',
+          'HTTPS://Hooks.Slack.COM.:443//***',
+        ),
+        (
+          'https://u:$secret@hooks.slack.com/services/$secret',
+          'https://u:***@hooks.slack.com/***',
+        ),
+        (
+          'https://api.telegram.org/%62ot12:$secret/x',
+          'https://api.telegram.org/%62ot***',
+        ),
+        // Nested in a path or a query, raw or encoded.
+        (
+          'https://proxy/r/https://hooks.slack.com/services/$secret',
+          'https://proxy/r/https://hooks.slack.com/***',
+        ),
+        (
+          'https://a/?url=https://hooks.slack.com/services/T0/$secret&page=2',
+          'https://a/?url=https://hooks.slack.com/***&page=2',
+        ),
+        (
+          'https://a/?url=${encode('https://discord.com/api/webhooks/1/$secret')}&page=2',
+          'https://a/?url=***&page=2',
+        ),
+      ]) {
+        both(url, expected);
+      }
+      expect(
+        redactUrl('//hooks.slack.com/services/$secret'),
+        '//hooks.slack.com/***',
+      );
+      expect(
+        redactUrlInText(
+          'POST https://hooks.slack.com/services/T0/$secret failed',
+        ),
+        'POST https://hooks.slack.com/*** failed',
+      );
+    });
+
+    test('other URLs of these hosts, and hosts like them, stay', () {
+      for (final url in [
+        'https://hooks.slack.com/',
+        'https://hooks.slack.com',
+        'https://slack.com/api/chat.postMessage',
+        'https://discord.com/api/v10/channels/1/messages',
+        'https://discord.com/api/webhooks',
+        'https://discord.com/channels/1/2',
+        'https://core.telegram.org/bots/api',
+        'https://api.telegram.org/',
+        'https://nothooks.slack.com.example/services/T0/B0/x',
+        'https://mydiscord.com/api/webhooks/1/x',
+        'https://h/discord.com/api/webhooks/1/x',
+        'https://h/?host=hooks.slack.com/services/x',
+      ]) {
+        both(url, url);
+      }
+    });
+
+    test('an application adds its own', () {
+      const paths = [
+        ...secretUrlPaths,
+        'chat.example.com/in/*/',
+        'hook.example.org',
+      ];
+      for (final (url, expected) in [
+        (
+          'https://chat.example.com/in/7/$secret',
+          'https://chat.example.com/in/7/***',
+        ),
+        (
+          'https://hook.example.org/$secret?x=1',
+          'https://hook.example.org/***?x=1',
+        ),
+        (
+          'https://hooks.slack.com/services/$secret',
+          'https://hooks.slack.com/***',
+        ),
+        ('https://chat.example.com/in/7', 'https://chat.example.com/in/7'),
+        (
+          'https://a/?u=${encode('https://hook.example.org/$secret')}',
+          'https://a/?u=***',
+        ),
+      ]) {
+        expect(redactUrl(url, secretPaths: paths), expected);
+        expect(redactUrlInText(url, secretPaths: paths), expected);
+      }
+      const url = 'https://hooks.slack.com/services/x';
+      expect(redactUrl(url, secretPaths: const []), url);
+    });
+  });
+
   test('a text masked twice stays the same', () {
     for (final url in [
       'https://[::1]:8443/a@$secret@b',
