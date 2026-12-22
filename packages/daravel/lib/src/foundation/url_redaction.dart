@@ -649,7 +649,11 @@ String redactUrl(
   List<String> names = sensitiveKeyNames,
   List<String> secretPaths = secretUrlPaths,
 }) {
-  final rules = (names: names, secretPaths: secretPaths, inText: false);
+  final rules = (
+    names: _normalizedNames(names),
+    secretPaths: secretPaths,
+    inText: false,
+  );
   return _settled(
     url,
     (url) => _redactWhole(
@@ -660,8 +664,19 @@ String redactUrl(
   );
 }
 
-/// What the caller of [redactUrl] or [redactUrlInText] asked to mask, and
-/// which of the two it called.
+/// [names] as [isSensitiveKeyName] compares them: once for a text, not once
+/// for each pair in it.
+List<String> _normalizedNames(List<String> names) =>
+    identical(names, sensitiveKeyNames)
+    ? _normalizedDefaults
+    : [for (final name in names) normalizeKeyName(name)];
+
+final List<String> _normalizedDefaults = [
+  for (final name in sensitiveKeyNames) normalizeKeyName(name),
+];
+
+/// What the caller of [redactUrl] or [redactUrlInText] asked to mask, its
+/// names normalized, and which of the two it called.
 typedef _Rules = ({List<String> names, List<String> secretPaths, bool inText});
 
 /// How many times a value is percent-decoded to find a nested URL.
@@ -1109,7 +1124,11 @@ String redactUrlInText(
   List<String> names = sensitiveKeyNames,
   List<String> secretPaths = secretUrlPaths,
 }) {
-  final rules = (names: names, secretPaths: secretPaths, inText: true);
+  final rules = (
+    names: _normalizedNames(names),
+    secretPaths: secretPaths,
+    inText: true,
+  );
   return _settled(text, (text) => _redactText(text, rules));
 }
 
@@ -1324,9 +1343,12 @@ bool _isTextBoundary(int c) =>
 /// name of its own (`product[id]code`), and an array index (`[0]`) names
 /// nothing.
 bool _isSensitiveUrlName(String name, List<String> names) {
-  bool matches(String value) =>
-      isSensitiveKeyName(value, names) ||
-      _exactUrlKeyNames.contains(normalizeKeyName(value));
+  bool matches(String value) {
+    final normalized = normalizeKeyName(value);
+    return names.any(normalized.contains) ||
+        _exactUrlKeyNames.contains(normalized);
+  }
+
   if (matches(name)) {
     return true;
   }
