@@ -126,7 +126,7 @@ dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
-<!-- sha256:ba712617741e -->
+<!-- sha256:2367fa203e92 -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
@@ -156,7 +156,7 @@ id yang kedaluwarsa dibuang lebih dulu, dan bila id yang masih berlaku
 harus dibuang, server mencatat peringatan satu kali. Tentukan ukurannya
 dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `database` atau Redis. Id token tanpa `exp`, yang hanya lolos bila
-`JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya (sepuluh tahun di
+`JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya (paling lama sepuluh tahun di
 store `database`), jadi id semacam itu terus bertambah.
 
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem

@@ -148,7 +148,8 @@ final class JsonWebKeySet {
 /// other: a key published in that time is refused until it is over. A key
 /// replaced under the `kid` it had is seen when the set's life is over, or
 /// after [flush]. Time passes by the wall clock and by one that is never set
-/// back, whichever shows more of it.
+/// back, whichever shows more of it, so neither a clock set back nor a
+/// suspended machine prolongs a life by itself.
 ///
 /// **When a fetch fails**, the keys already held go on verifying for
 /// [maxStale] past their time, whatever `must-revalidate` says, and a
@@ -605,7 +606,9 @@ final class JwksVerifier {
   /// The time since [moment], by the clock that shows more of it. The wall
   /// clock may be set back, and the one of [Stopwatch] may stand still
   /// while the machine is suspended; either alone would let keys live on
-  /// whose time is up. A wall clock set forward only costs a fetch.
+  /// whose time is up. Both at once still do: a wall clock set back by an
+  /// hour hides an hour of sleep. One set forward ends lives early: that
+  /// costs a fetch, and the keys held if the provider is down.
   Duration _since(_Moment moment) =>
       _longer(_elapsed() - moment.elapsed, _clock().difference(moment.wall));
 
