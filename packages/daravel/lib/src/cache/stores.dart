@@ -1126,7 +1126,7 @@ final class FileStore
     final hash = p.basenameWithoutExtension(file.path);
     try {
       if (!await File(_mutexPath(hash)).exists()) {
-        await _pruneEntry(file);
+        await _pruneEntry(file, unlessMutex: hash);
       } else if (!_queued.containsKey(hash)) {
         await _exclusiveHash(hash, () => _pruneEntry(file), wait: false);
       }
@@ -1732,7 +1732,7 @@ final class FileStore
             final hasMutex = await File(_mutexPath(hash)).exists();
             if (hasMutex
                 ? await _exclusiveHash(hash, () => _pruneEntry(file)) ?? false
-                : await _pruneEntry(file)) {
+                : await _pruneEntry(file, unlessMutex: hash)) {
               pruned++;
             }
           }
@@ -1744,9 +1744,16 @@ final class FileStore
     return pruned;
   }
 
-  Future<bool> _pruneEntry(File file) async {
+  /// Deletes the entry in [file] if it expired; whether it did. The caller
+  /// holds the mutex of its key, or the key has none: with [unlessMutex], the
+  /// name of that mutex, nothing is deleted once there is one, since an `add`
+  /// or an `increment` made it and writes the entry.
+  Future<bool> _pruneEntry(File file, {String? unlessMutex}) async {
     final exp = _decode(await file.readAsBytes()).expiresAt;
     if (exp == null || exp > _now) {
+      return false;
+    }
+    if (unlessMutex != null && File(_mutexPath(unlessMutex)).existsSync()) {
       return false;
     }
     await _delete(file);

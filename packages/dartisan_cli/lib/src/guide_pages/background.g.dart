@@ -31,8 +31,9 @@ Windows). `add`, `increment`, `decrement` and `touch` on the `file` store
 are one step for every caller on the machine: the isolates of a server, its
 processes, queue workers, a `dartisan` command. The callers of one key take
 turns, other keys do not wait, and one that dies leaves no lock behind. A
-turn costs less than a millisecond, but a key that every request counts is
-faster on `process` or Redis. `put`, `replace` and `forget` do not wait for
+turn costs less than a millisecond, handing it to another isolate or process
+one or two more, so a key that every request counts is faster on `process`
+or Redis. `put`, `replace` and `forget` do not wait for
 a turn: an `increment` or a `touch` at the same moment can write the value
 it had read over theirs.
 `increment` on the `database` store counts only a whole number
