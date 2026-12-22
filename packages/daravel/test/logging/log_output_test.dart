@@ -185,6 +185,22 @@ void main() {
       );
     }
 
+    test('its first line, after the release was deleted, goes to the shared '
+        'storage', () async {
+      final logs = Directory(p.join(dir.path, 'shared', 'logs'))
+        ..createSync(recursive: true);
+      Link(p.join(release.path, 'storage')).createSync(logs.parent.path);
+      await run(() async {
+        await deleteTempDirectory(release);
+        await log(tomorrow, 'late');
+      });
+      expect(release.existsSync(), isFalse);
+      expect(err, isEmpty);
+      expect(messagesIn(File(p.join(logs.path, 'daravel-2026-11-07.log'))), [
+        'late',
+      ]);
+    });
+
     test('it stays in the shared storage that the release linked to', () async {
       final shared = Directory(p.join(dir.path, 'shared'))..createSync();
       Link(p.join(release.path, 'storage')).createSync(shared.path);
