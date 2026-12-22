@@ -465,7 +465,9 @@ const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 ///   outside ASCII, so `t%00oken` and `tok%ZZen` read as `token` and
 ///   `café_token` as `caf_token`; a pair without a raw `=` is decoded
 ///   first (`token%3Dvalue`).
-///   No name makes it throw.
+///   No name makes it throw. An encoded `=` inside a name is dropped too
+///   (`passwo%3Drd=…`).
+/// - Masking the result again changes nothing.
 /// - Known limits: a name encoded twice (`%2574oken`) is not recognised,
 ///   as a server does not read it as `token` either; a fragment without
 ///   `=` is left alone. Percent-encoded nested URLs and matrix parameters
@@ -481,17 +483,26 @@ String redactUrl(
   String url, {
   bool loneUserIsPassword = false,
   List<String> names = sensitiveKeyNames,
+}) => _settled(
+  url,
+  (url) => _redactWhole(
+    url,
+    names,
+    loneUser: loneUserIsPassword ? .password : .keep,
+  ),
+);
+
+/// One round of [redactUrl].
+String _redactWhole(
+  String url,
+  List<String> names, {
+  required _LoneUser loneUser,
 }) {
   final separator = url.indexOf('://');
   final start = separator > 0 && _isScheme(url, separator)
       ? separator + 3
       : (url.startsWith('//') ? 2 : 0);
-  final passwords = _urlSpans(
-    url,
-    start,
-    _urlStarts(url),
-    loneUser: loneUserIsPassword ? .password : .keep,
-  );
+  final passwords = _urlSpans(url, start, _urlStarts(url), loneUser: loneUser);
   return _replaceSpans(url, [
     ...passwords,
     ..._pairSpans(url, 0, names),
@@ -727,7 +738,27 @@ List<_Span> _pairSpans(
 /// Time linear in the text.
 /// Percent-encoded nested URLs, matrix parameters before a query, and text
 /// without a scheme remain outside the redactor's contract.
-String redactUrlInText(String text, {List<String> names = sensitiveKeyNames}) {
+String redactUrlInText(String text, {List<String> names = sensitiveKeyNames}) =>
+    _settled(text, (text) => _redactTokens(text, names));
+
+/// [text] masked by [redact] until that changes nothing, so that a line
+/// masked twice (in a message, then in the log) stays the same: a mask can
+/// change how the rest reads, as when it takes the `://` or the `?` that
+/// ended a URL. Each round only masks more; two are enough for all but
+/// contrived texts, and the bound keeps the time linear.
+String _settled(String text, String Function(String text) redact) {
+  var masked = text;
+  for (var round = 0; round < 4; round++) {
+    final next = redact(masked);
+    if (next == masked) {
+      break;
+    }
+    masked = next;
+  }
+  return masked;
+}
+
+String _redactTokens(String text, List<String> names) {
   final out = StringBuffer();
   var start = 0;
   for (var i = 0; i <= text.length; i++) {
@@ -796,7 +827,11 @@ bool _isTextBoundary(int c) =>
     if (inner > 0 && _isSensitiveUrlName(decoded.substring(0, inner), names)) {
       return (0, '${decoded.substring(0, inner)}=***');
     }
-    if (equals >= 0 && _isSensitiveUrlName(decoded, names)) {
+    if (equals >= 0 &&
+        (_isSensitiveUrlName(decoded, names) ||
+            // An encoded `=` inside the name (`passwo%3Drd=…`).
+            (inner >= 0 &&
+                _isSensitiveUrlName(decoded.replaceAll('=', ''), names)))) {
       return (equals + 1, '***');
     }
   }
