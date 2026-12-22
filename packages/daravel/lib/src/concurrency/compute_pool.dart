@@ -461,7 +461,7 @@ FutureOr<Object> Function() _sendsBytes(FutureOr<Uint8List> Function() task) =>
 Object? _fromWire(Object? wire) => IsolatePayload.fromWire(wire!);
 
 void _workerMain(SendPort ready) {
-  // The pool kills this isolate.
+  // Never let go: the inbox keeps this isolate until the pool kills it.
   keepTimer();
   final inbox = RawReceivePort();
   inbox.handler = (Object? message) {
