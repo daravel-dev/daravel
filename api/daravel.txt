@@ -422,6 +422,7 @@ ctor CompressResponseMiddleware.new const generative
 ctor CompressResponseMiddleware.new(level:) optional int = 6
 ctor CompressResponseMiddleware.new(minLength:) optional int = 1024
 ctor CompressResponseMiddleware.new(offloadAbove:) optional int? = 1 << 20
+ctor CompressResponseMiddleware.new(offloadWait:) optional Duration?
 ctor Concurrency.new generative
 ctor ConditionalRule.new const generative
 ctor ConditionalRule.new(0) required String
@@ -6066,6 +6067,7 @@ member CompressResponseMiddleware.handle(1) required Future<Response> Function(R
 member CompressResponseMiddleware.level field final int
 member CompressResponseMiddleware.minLength field final int
 member CompressResponseMiddleware.offloadAbove field final int?
+member CompressResponseMiddleware.offloadWait field final Duration?
 member Concurrency.defer static method -> Future<void>
 member Concurrency.defer(0) required List<FutureOr<void> Function()>
 member Concurrency.fake static method <R> -> Future<R>

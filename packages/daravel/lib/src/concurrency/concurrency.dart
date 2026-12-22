@@ -133,6 +133,21 @@ abstract final class Concurrency {
     (task, token) => _pool.runBytes(task, timeout: timeout, token: token),
   );
 
+  /// [runBytes] of one [task] that waits at most [queueTimeout] for a
+  /// worker: past it the pool drops the task, which then never runs, and
+  /// the call fails with a [ComputePoolSaturatedError], as under a full
+  /// queue. A task a worker has taken is not timed.
+  @internal
+  static Future<Uint8List> runBytesWithin(
+    FutureOr<Uint8List> Function() task,
+    Duration queueTimeout,
+  ) async => (await _runAll(
+    [task],
+    1,
+    (task, token) =>
+        _pool.runBytes(task, queueTimeout: queueTimeout, token: token),
+  )).single;
+
   static Future<List<T>> _runAll<T>(
     List<FutureOr<T> Function()> tasks,
     int? concurrency,
