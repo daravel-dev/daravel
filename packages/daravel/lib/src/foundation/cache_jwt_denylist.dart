@@ -11,7 +11,7 @@ part of 'application.dart';
 /// the guard fail, never admit.
 ///
 /// The id of a token without `exp` is stored with `forever`, which is ten
-/// years in the database store, as in Laravel.
+/// years in the database store, as in Laravel, and to 2038 at most.
 ///
 /// It lives in the composition root because it joins the auth and cache
 /// modules, which may not import each other.

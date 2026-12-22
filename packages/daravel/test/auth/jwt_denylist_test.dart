@@ -144,6 +144,25 @@ void main() {
     );
   }
 
+  test('the end written to the cache table fits its 32-bit column', () async {
+    final app = await worker(
+      LocalCoordinatorChannel(createStandardCoordinator()),
+      env: {'JWT_REQUIRED_CLAIMS': '', 'CACHE_STORE': 'database'},
+    );
+    await app.run(() => App.make<Migrator>().run());
+    addTearDown(Clock.restore);
+    // Ten years from here are past 2038-01-19, which MySQL and PostgreSQL
+    // refuse in an INT; SQLite, which this test runs on, does not.
+    Clock.fake(DateTime.utc(2030));
+    await app.run(() async {
+      final guard = Auth.jwtGuard();
+      await guard.invalidate(await guard.codec.sign({'sub': '1', 'jti': 'a'}));
+      final row = await DB.table('cache').first();
+      expect(row!['expiration'], 0x7fffffff);
+      expect(await guard.denylist!.contains('a'), isTrue);
+    });
+  });
+
   test('a denylist is told an end no clock reaches for a token without '
       'exp', () async {
     final list = _Told();
