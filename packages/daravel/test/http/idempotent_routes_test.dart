@@ -39,6 +39,22 @@ final class _Refused implements Exception {
   const _Refused();
 }
 
+/// Allows what [allowed] says when it is asked.
+final class _ReportForm extends FormRequest {
+  _ReportForm(this.allowed);
+
+  final Future<bool> Function(Request request) allowed;
+
+  @override
+  Future<bool> authorize(Request request) => allowed(request);
+
+  @override
+  Map<String, Object> rules(Request request) => {'item': 'required'};
+
+  @override
+  String get forbiddenMessage => 'No reports for you.';
+}
+
 /// What a [_BreakableStore] can be asked for.
 enum _Op { read, write, lock }
 
@@ -320,6 +336,74 @@ void main() {
         );
         expect(await json(response), {'order': order}, reason: tenant);
       }
+    });
+  });
+
+  group('a form request that no longer allows it', () {
+    late bool allowed;
+
+    setUp(() async {
+      allowed = true;
+      await boot((r) {
+        r
+            .post('/reports', create)
+            .validates(_ReportForm((request) async => allowed))
+            .idempotent(store: 'breakable');
+        r
+            .post(
+              '/stream',
+              (_) => Response.stream(
+                Stream.value(utf8.encode('${++runs}')),
+                contentType: 'text/plain',
+              ),
+            )
+            .validates(_ReportForm((request) async => allowed))
+            .idempotent();
+      });
+    });
+
+    test('a repeat gets its 403, not the stored answer', () async {
+      expect((await send('/reports')).status, 201);
+      expect((await send('/reports')).headers['idempotency-replayed'], 'true');
+      allowed = false;
+      final refused = await send('/reports');
+      expect(refused.status, 403);
+      expect(await json(refused), {'message': 'No reports for you.'});
+      expect(refused.headers.has('idempotency-replayed'), isFalse);
+      allowed = true;
+      expect(await json(await send('/reports')), {'order': 1});
+      expect(runs, 1);
+    });
+
+    test('nor is it told that its request was completed', () async {
+      await send('/stream');
+      expect((await send('/stream')).status, 409);
+      allowed = false;
+      expect((await send('/stream')).status, 403);
+      expect(runs, 1);
+    });
+
+    test('also when the first finished between the two looks', () async {
+      await send('/reports');
+      final record = store.locks.single.replaceFirst('lock:', '');
+      final answer = await store.getStrict(record);
+      expect(answer, isNotNull);
+      await store._memory.forget(record);
+      final second = Completer<void>();
+      store
+        ..reads = 0
+        ..slowReads[2] = second.future;
+      allowed = false;
+      final repeat = send('/reports');
+      while (store.reads < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      await store._memory.put(record, answer);
+      second.complete();
+      expect((await repeat).status, 403);
+      allowed = true;
+      expect((await send('/reports')).headers['idempotency-replayed'], 'true');
+      expect(runs, 1);
     });
   });
 

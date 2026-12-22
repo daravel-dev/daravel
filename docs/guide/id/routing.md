@@ -421,7 +421,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:e44ca7447466 -->
+<!-- sha256:4813eb731995 -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -477,7 +477,14 @@ router
 pun Anda menulis `.idempotent()`: user yang sudah tidak berhak mendapat `401`
 atau `403`, bukan jawaban yang tersimpan. Ia berjalan sebelum validasi yang
 dideklarasikan, karena bisa jadi request pertamalah yang membuat
-pengulangannya tidak valid (rule `unique` pada nomor pesanan).
+pengulangannya tidak valid (rule `unique` pada nomor pesanan). Dari form
+request yang dideklarasikan dengan `.validates()`, hanya `authorize()` yang
+ditanya lagi sebelum pengulangan mendapat jawaban tersimpan, dan jawaban
+"tidak" menghasilkan `403`: pakailah untuk menentukan siapa yang berhak, bukan
+apakah hal itu sudah pernah dilakukan. Pemeriksaan di dalam handler
+(`Gate.authorize`, atau form request yang Anda jalankan sendiri) tidak
+ditanya, karena handler tidak berjalan: taruh hak yang bisa dicabut di
+middleware seperti `can:`, atau di `authorize()`.
 [Model binding](#route-model-binding) berjalan lebih awal: bila handler
 menghapus model yang di-bind route, seperti pada `DELETE /orders/{order}`,
 pengulangannya mendapat `404` dari binding, bukan jawaban yang tersimpan.

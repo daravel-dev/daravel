@@ -442,7 +442,13 @@ router
 write `.idempotent()`: a user who may no longer do this gets the `401` or
 `403`, not the stored answer. It runs before the declared validation, because
 the first request may be what makes the repeat invalid (a `unique` rule on
-the order number). [Model binding](#route-model-binding) comes earlier: when
+the order number). Of the form request declared with `.validates()` only
+`authorize()` is asked again before a repeat gets the stored answer, and a
+"no" is its `403`: let it answer who may do this, not whether it was done
+already. A check inside the handler (`Gate.authorize`, a form request
+you run yourself) is not asked, since the handler does not run: put a right
+that can be taken away in a middleware such as `can:`, or in `authorize()`.
+[Model binding](#route-model-binding) comes earlier: when
 the handler deletes the model that the route binds, as in
 `DELETE /orders/{order}`, a repeat gets the `404` of the binding, not the
 stored answer. The handler does not run twice, so a client can take that

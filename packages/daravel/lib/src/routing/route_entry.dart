@@ -535,7 +535,9 @@ final class RouteEntry {
   /// named: a stored answer is only for who may still ask for it, and the
   /// headers and cookies those middleware add are made anew. It runs before
   /// [validates]: the first request may have made the repeat invalid (a
-  /// `unique` rule), which must get the answer and not a 422.
+  /// `unique` rule), which must get the answer and not a 422. The
+  /// `authorize` of that form request is asked again before a repeat gets
+  /// the stored answer; a check inside the handler is not.
   ///
   /// It is not exactly-once: the answer is stored after the handler, not in
   /// its database transaction. When the process dies in between, a repeat

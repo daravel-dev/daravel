@@ -138,7 +138,7 @@ final class IdempotentMiddleware implements Middleware {
     // does), and here a miss runs the handler.
     final known = await reach(() => cache.getStrict<String>(record));
     if (known != null) {
-      return _replay(known, fingerprint);
+      return _replay(request, known, fingerprint);
     }
     // A name of its own: Redis keeps locks and values in one key space.
     final lock = cache.lock('idempotency:lock:$id', ttl: lockFor);
@@ -165,7 +165,7 @@ final class IdempotentMiddleware implements Middleware {
       // The holder before this one may have finished since the first look.
       final finished = await reach(() => cache.getStrict<String>(record));
       if (finished != null) {
-        return _replay(finished, fingerprint);
+        return await _replay(request, finished, fingerprint);
       }
       // After a slow read the lock may be gone all the same (the isolate
       // stood still, or the locks could not be reached). Nothing has run
@@ -388,13 +388,24 @@ final class IdempotentMiddleware implements Middleware {
     });
   }
 
-  static Response _replay(String record, String fingerprint) {
+  /// The answer of [record], for a [request] that is the same and is still
+  /// allowed. The middleware of the route have asked already, its form
+  /// request has not: it runs with the validation, after this.
+  static Future<Response> _replay(
+    Request request,
+    String record,
+    String fingerprint,
+  ) async {
     final stored = jsonDecode(record) as Map<String, Object?>;
     if (stored['f'] != fingerprint) {
       throw const HttpException(
         422,
         'This Idempotency-Key was used for another request.',
       );
+    }
+    final form = request.route?.formRequest;
+    if (form != null && !await form.authorize(request)) {
+      throw ForbiddenHttpException(form.forbiddenMessage);
     }
     final body = stored['b'] as String?;
     if (body == null) {
