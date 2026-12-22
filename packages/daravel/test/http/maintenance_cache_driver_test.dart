@@ -222,6 +222,60 @@ void main() {
     await until(b, '/api/ping', 200);
   });
 
+  test('a down that Laravel wrote to a shared cache table means down, without '
+      'its options, until up on either side', () async {
+    final app = await boot(
+      base(),
+      env: {'APP_MAINTENANCE_DRIVER': 'cache', 'CACHE_STORE': 'database'},
+    );
+    await app.run(
+      () async => const CreateCacheTable().up(
+        SchemaBuilder(await app.container.make<DatabaseManager>().executor()),
+      ),
+    );
+    expect(await status(app, '/api/ping'), 200);
+    // `php artisan down --retry=60 --secret=preview-123`.
+    Future<void> artisanDown() => app.run(
+      () => DB.table('cache').insert({
+        'key': 'laravel-cache-illuminate:foundation:down',
+        'value':
+            'a:7:{s:6:"except";a:0:{}s:8:"redirect";N;s:5:"retry";i:60;'
+            's:7:"refresh";N;s:6:"secret";s:11:"preview-123";'
+            's:6:"status";i:503;s:8:"template";N;}',
+        'expiration': 2147483647,
+      }),
+    );
+    Future<int> rows() => app.run(() => DB.table('cache').count());
+
+    await artisanDown();
+    await until(app, '/api/ping', 503);
+    final answer = await app.handle(Request.fake(path: '/api/ping'));
+    expect(answer.headers.has('retry-after'), isFalse);
+    expect(await status(app, '/preview-123'), 503, reason: 'no bypass');
+    expect(await status(app, '/up'), 200, reason: 'health stays up');
+
+    // `dartisan up` takes Laravel's row out.
+    expect(await app.run(app.maintenanceMode.deactivate), isTrue);
+    expect(await rows(), 0);
+    await until(app, '/api/ping', 200);
+
+    // And so does `artisan up`.
+    await artisanDown();
+    await until(app, '/api/ping', 503);
+    await app.run(() => DB.table('cache').delete());
+    await until(app, '/api/ping', 200);
+
+    // `dartisan down` replaces it, with options.
+    await artisanDown();
+    await app.run(
+      () => app.maintenanceMode.activate(
+        MaintenanceModeDriver.payload(secret: 'mine-12345'),
+      ),
+    );
+    await until(app, '/mine-12345', 302);
+    expect(await rows(), 1);
+  });
+
   group('driver selection', () {
     test('file is the default and keeps the down file', () async {
       final dir = base();

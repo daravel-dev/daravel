@@ -126,14 +126,15 @@ bertipe statis. Daravel mempertahankan tujuannya dan mengubah mekanismenya:
 **Nilai cache.** Kedua framework bisa memakai satu tabel `cache`, tetapi Laravel
 menyimpan teks `serialize()` dan Daravel menyimpan JSON. Nilai tulisan pihak lain
 dibaca sebagai cache miss di sini (di bawah key denylist JWT atau `.idempotent()`,
-yang hanya ditulis Daravel, request-nya ditolak), dan dengan key yang sama
-keduanya akan saling menimpa. Lock job di queue (job unik, `WithoutOverlapping`,
-debounce) juga entri cache, dengan nama key Laravel
-(`laravel_unique_job:<job>:<id>` sesudah awalan), dan kedua aplikasi hanya melihat
-lock satu sama lain bila `CACHE_PREFIX`-nya sama. Jadi untuk saat ini awalan
-adalah pilihan. Awalan berbeda memisahkan nilai, tetapi job unik yang sama lalu
-bisa tertunda di kedua aplikasi sekaligus. Awalan yang sama membagi lock, dan
-kedua aplikasi lalu saling menimpa nilai pada key yang sama.
+yang hanya ditulis Daravel, request-nya ditolak, dan di bawah key maintenance mode
+artinya [down](deployment.md#beberapa-server)), dan dengan key yang sama keduanya
+akan saling menimpa. Lock job di queue (job unik, `WithoutOverlapping`, debounce)
+juga entri cache, dengan nama key Laravel (`laravel_unique_job:<job>:<id>` sesudah
+awalan), dan kedua aplikasi hanya melihat lock satu sama lain bila
+`CACHE_PREFIX`-nya sama. Jadi untuk saat ini awalan adalah pilihan. Awalan berbeda
+memisahkan nilai, tetapi job unik yang sama lalu bisa tertunda di kedua aplikasi
+sekaligus. Awalan yang sama membagi lock, dan kedua aplikasi lalu saling menimpa
+nilai pada key yang sama.
 
 Key lock sesudah awalan adalah milik Laravel:
 `laravel_unique_job:<displayName>:<uniqueId>` untuk job unik,

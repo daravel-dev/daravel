@@ -13,12 +13,13 @@ import 'cache.dart';
 /// application whose `cache.prefix` is the same, on a store both can read
 /// (Redis with `REDIS_SERIALIZER=php`), sees one maintenance state.
 ///
-/// The store is read strictly ([CacheRepository.getStrict]): one that
+/// The store is read strictly ([CacheRepository.getIntact]): one that
 /// cannot be read is an error, on which the middleware keeps the state it
 /// has. Read as a missing payload it would say "up", and an outage would
-/// open a site that is down. A damaged payload
-/// ([DamagedCacheEntryException]) means down, as one that is no map does:
-/// only `dartisan down` writes one, and `dartisan up` removes it.
+/// open a site that is down. A payload that is there and cannot be read
+/// means down, without options, as one that is no map does: only `down`
+/// writes one, Laravel's too (its `serialize()` text in a shared `cache`
+/// table), and `up` on either side removes it.
 final class CacheBasedMaintenanceMode implements MaintenanceModeDriver {
   /// Maintenance mode under [key] in [store].
   CacheBasedMaintenanceMode(this.store, {this.key = laravelKey});
@@ -37,7 +38,7 @@ final class CacheBasedMaintenanceMode implements MaintenanceModeDriver {
 
   Future<Object?> _payload() async {
     try {
-      return await store.getStrict<Object>(key);
+      return await store.getIntact(key);
     } on DamagedCacheEntryException {
       return '';
     }

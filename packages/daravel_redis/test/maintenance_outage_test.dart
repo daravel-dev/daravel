@@ -96,4 +96,27 @@ void main() {
     expect(await mode.deactivate(), isTrue);
     expect(await afterNextRead(app), 200);
   });
+
+  test('a down that Laravel wrote under the key is honoured with its options, '
+      'and one that cannot be read means down', () async {
+    final app = await boot('redis');
+    await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+    final key = redis.keys.single;
+    final client = RedisClient(RedisConnectionConfig.fromUrl(redis.url));
+    addTearDown(client.close);
+    const laravel =
+        'a:3:{s:5:"retry";i:60;s:6:"secret";s:11:"preview-123";'
+        's:6:"status";i:503;}';
+    await client.set(key, laravel);
+    expect(await app.maintenanceMode.read(), {
+      'retry': 60,
+      'secret': 'preview-123',
+      'status': 503,
+    });
+    await client.set(key, laravel.substring(0, 40));
+    expect(await app.maintenanceMode.read(), isEmpty);
+    expect(await afterNextRead(app), 503);
+    expect(await app.maintenanceMode.deactivate(), isTrue);
+    expect(redis.keys, isEmpty);
+  });
 }

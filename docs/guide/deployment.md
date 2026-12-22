@@ -1761,13 +1761,19 @@ instead. `down` and `up` print `Failed to enter maintenance mode: ...`
 
 A Laravel application sees the same state when both use one Redis with
 the same `REDIS_PREFIX` and `CACHE_PREFIX` (Laravel's `cache.prefix`,
-`laravel-cache-` for an `APP_NAME` of Laravel), and `REDIS_SERIALIZER=php`
-so both read the payload
-([Redis](redis.md#with-laravel-on-the-same-redis)). Do not share a
-`database` cache table and prefix with Laravel for this: Daravel reads
-Laravel's `serialize()` text there as a miss, and Laravel's `unserialize`
-fails on the JSON Daravel writes, so after a Daravel `down` every Laravel
-request fails. Keep a different `CACHE_PREFIX` for each on a shared table.
+`laravel-cache-` for an `APP_NAME` of Laravel), and
+`REDIS_SERIALIZER=php` so both read the payload
+([Redis](redis.md#with-laravel-on-the-same-redis)).
+
+Do not share a `database` cache table and prefix with Laravel for this.
+After `php artisan down` Daravel is down too, until `up` on either side,
+but it cannot read Laravel's `serialize()` text there: `--secret`,
+`--except`, `--retry` and the other options have no effect, so nobody
+gets past it, and only the health routes answer. The other way round
+Laravel's `unserialize` fails on the JSON Daravel writes, so after a
+Daravel `down` every Laravel request fails. Keep a different
+`CACHE_PREFIX` for each on a shared table: then each has a maintenance
+mode of its own.
 
 ## Production checklist
 

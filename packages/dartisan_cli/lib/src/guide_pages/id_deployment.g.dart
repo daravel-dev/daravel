@@ -1877,14 +1877,19 @@ keluar dengan kode 1 bila store gagal, seperti command Laravel.
 
 Aplikasi Laravel melihat state yang sama bila keduanya memakai satu Redis
 dengan `REDIS_PREFIX` dan `CACHE_PREFIX` yang sama (`cache.prefix` Laravel,
-`laravel-cache-` untuk `APP_NAME` Laravel), dan `REDIS_SERIALIZER=php`
-agar keduanya bisa membaca payload itu
-([Redis](redis.md#bersama-laravel-di-redis-yang-sama)). Jangan berbagi
-tabel cache `database` dan prefix dengan Laravel untuk ini: Daravel
-membaca teks `serialize()` Laravel di sana sebagai miss, dan `unserialize`
-Laravel gagal pada JSON yang ditulis Daravel, sehingga setelah `down` dari
-Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang berbeda
-untuk masing-masing pada tabel bersama.
+`laravel-cache-` untuk `APP_NAME` Laravel), dan `REDIS_SERIALIZER=php` agar
+keduanya bisa membaca payload itu
+([Redis](redis.md#bersama-laravel-di-redis-yang-sama)).
+
+Jangan berbagi tabel cache `database` dan prefix dengan Laravel untuk ini.
+Setelah `php artisan down`, Daravel ikut down sampai ada `up` di salah satu
+sisi, tetapi ia tidak bisa membaca teks `serialize()` Laravel di sana:
+`--secret`, `--except`, `--retry`, dan opsi lainnya tidak berlaku, jadi tidak
+ada yang bisa melewatinya, dan hanya route health yang menjawab. Sebaliknya,
+`unserialize` Laravel gagal pada JSON yang ditulis Daravel, sehingga setelah
+`down` dari Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang
+berbeda untuk masing-masing pada tabel bersama: dengan begitu masing-masing
+punya maintenance mode sendiri.
 
 ## Daftar periksa produksi
 
