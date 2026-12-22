@@ -94,6 +94,13 @@ di proyek yang CLI-nya lebih tua dari command ini. Baca
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md)
 sebelum pindah ke versi minor baru.
 
+Setelah selesai, `upgrade` menampilkan apa yang perlu dilihat di proyek
+sebelum deploy, misalnya berkas yang menyebut API yang dihapus versi baru.
+Yang ia ketahui adalah catatan versinya sendiri: jalankan
+`dartisan self-update` dulu untuk mendapat catatan rilis terbaru. Lalu
+`dart fix --apply` membuat perubahan yang mekanis, dan `dart analyze`
+menemukan sisanya.
+
 ## Serve, test, dan build
 
 | Command | Fungsinya |

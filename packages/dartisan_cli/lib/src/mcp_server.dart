@@ -412,33 +412,6 @@ String mcpProjectPath(
   return real;
 }
 
-/// Commands `run_command` never starts: long-running or interactive.
-@Deprecated(
-  'run_command offers mcpOfferedCommands (and mcpOfferedOutsideProduction '
-  'outside production) and refuses any other command; see mcpNeverOffered.',
-)
-const Set<String> mcpRefusedCommands = mcpNeverOffered;
-
-/// Commands `run_command` refuses when `APP_ENV=production`.
-@Deprecated(
-  'run_command offers mcpOfferedCommands (and mcpOfferedOutsideProduction '
-  'outside production) and refuses any other command; see '
-  'mcpProductionOnlyInTerminal.',
-)
-const Set<String> mcpProductionRefused = {
-  'migrate:fresh',
-  'migrate:reset',
-  'migrate:rollback',
-  'db:seed',
-  'queue:flush',
-  'queue:clear',
-  'key:generate',
-  'env:decrypt',
-  // Maintenance mode from an agent, and env:encrypt --prune deletes .env.
-  'down',
-  'env:encrypt',
-};
-
 /// Runs a dartisan command for `run_command`: exit code and output.
 typedef McpCommandRunner =
     Future<({int exitCode, String stdout, String stderr})> Function(

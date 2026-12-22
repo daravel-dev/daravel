@@ -18,6 +18,9 @@ analyzer:
     # bench/chirper is an application of its own on the published
     # packages (not a workspace member); analyze it from its directory.
     - "bench/chirper/**"
+    # Code written against removed APIs, for `dart fix` (fix_data_test.dart
+    # of each package): it has errors by design.
+    - "packages/*/test_fixes/**"
 
 linter:
   rules:

@@ -777,6 +777,64 @@ packages:
       expect(upgradeNotes(project.path, from: '1.27.0', to: '1.28.1'), isEmpty);
     });
 
+    test('a Dart file that names what 1.31 removed, from 1.31 on', () {
+      write('bootstrap/auth.dart', '''
+final auth = AuthManager(
+  config,
+  onWarning: print,
+);
+''');
+      write('app/guard.dart', 'AuthScope.state().token = key;\n');
+      write('app/rules.dart', 'final d = DistinctRule.distinctKeyDepth;\n');
+      write(
+        'bin/mcp.dart',
+        'final a = [...mcpRefusedCommands, ...mcpProductionRefused];\n',
+      );
+      write('tool/export.dart', "run('dart', ['daragic:export']);\n");
+      write('client/lib/src/runtime.dart', 'typedef Page<T> = ApiPage<T>;\n');
+      // Names of the application's own, and files that are not its source.
+      write('app/own.dart', '''
+session.token = AuthManager(config).guard().name;
+PostgresDriver.fromConfig(name, config, onWarning: print);
+AuthScope.state().tokenOf('api');
+class Page<T> {}
+''');
+      write('.dart_tool/x.dart', 'mcpRefusedCommands');
+      write('build/x.dart', 'mcpRefusedCommands');
+      final expected = [
+        allOf(
+          startsWith('${p.join('app', 'guard.dart')}: '),
+          contains('tokenOf'),
+        ),
+        startsWith('${p.join('app', 'rules.dart')}: DistinctRule.'),
+        allOf(
+          startsWith('${p.join('bin', 'mcp.dart')}: mcpRefusedCommands '),
+          contains('mcpNeverOffered'),
+        ),
+        allOf(
+          startsWith('${p.join('bin', 'mcp.dart')}: mcpProductionRefused '),
+          contains('mcpProductionOnlyInTerminal'),
+        ),
+        allOf(
+          startsWith('${p.join('bootstrap', 'auth.dart')}: AuthManager('),
+          contains('dart fix'),
+        ),
+        allOf(
+          startsWith(p.join('client', 'lib', 'src', 'runtime.dart')),
+          contains('ApiPage'),
+        ),
+        startsWith('${p.join('tool', 'export.dart')}: `dartisan daragic:'),
+      ];
+      for (final to in ['1.31.0', '1.31.0-rc.1', '1.32.4']) {
+        expect(
+          upgradeNotes(project.path, from: '1.30.0', to: to),
+          expected,
+          reason: to,
+        );
+      }
+      expect(upgradeNotes(project.path, from: '1.29.0', to: '1.30.0'), isEmpty);
+    });
+
     test('a version too large for an int still gets the notes', () {
       write('.env', 'HTTP_MAX_QUEUE_DELAY=200ms\n');
       expect(

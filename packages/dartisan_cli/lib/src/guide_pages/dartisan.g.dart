@@ -94,6 +94,12 @@ whose own CLI is older than the commands. Read the
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md)
 before moving to a new minor version.
 
+When it is done, `upgrade` lists what to look at in the project before a
+deploy, such as a file that names an API the new version removed. It knows
+the notes of its own version: run `dartisan self-update` first to get those
+of the latest release. `dart fix --apply` then makes the changes that are
+mechanical, and `dart analyze` finds the rest.
+
 ## Serve, test and build
 
 | Command | What it does |

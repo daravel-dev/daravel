@@ -86,7 +86,6 @@ ctor AuthManager.new(0) required AuthConfig
 ctor AuthManager.new(appKey:) optional String?
 ctor AuthManager.new(jwtDenylist:) optional JwtDenylist?
 ctor AuthManager.new(onConfigWarning:) optional void Function(String)?
-ctor AuthManager.new(onWarning:) optional void Function(String)? [deprecated]
 ctor AuthResponse.allow const generative
 ctor AuthResponse.allow(0) optional String?
 ctor AuthResponse.deny const generative
@@ -4969,8 +4968,6 @@ member AuthState.resolved field final Set<String>
 member AuthState.setToken method -> void
 member AuthState.setToken(0) required String
 member AuthState.setToken(1) required Object?
-member AuthState.token getter -> Object? [deprecated]
-member AuthState.token= setter Object? [deprecated]
 member AuthState.tokenOf method -> Object?
 member AuthState.tokenOf(0) required String
 member AuthState.users field final Map<String, Authenticatable?>
@@ -7281,7 +7278,6 @@ member DiskWriteOptionsSupport.putWithOptions(0) required String
 member DiskWriteOptionsSupport.putWithOptions(1) required Object
 member DiskWriteOptionsSupport.putWithOptions(2) required DiskWriteOptions
 member DiskWriteOptionsSupport.storesWriteOptions getter -> bool
-member DistinctRule.distinctKeyDepth field static const int [deprecated]
 member DistinctRule.ignoreCase field final bool
 member DistinctRule.name getter -> String
 member DistinctRule.passes method -> String?

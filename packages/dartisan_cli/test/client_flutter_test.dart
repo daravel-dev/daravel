@@ -421,9 +421,8 @@ void main() {
   test('pages are ApiPage, so Flutter apps need no `hide Page`', () {
     final runtime = file('lib/src/runtime.dart');
     expect(runtime, contains('final class ApiPage<T> {'));
-    expect(runtime, isNot(contains('final class Page<T>')));
-    // The old name still compiles, deprecated.
-    expect(runtime, contains('typedef Page<T> = ApiPage<T>;'));
+    // Nor under its old name, which 1.31 removed (#843).
+    expect(runtime, isNot(matches(RegExp(r'\b(class|typedef) Page\b'))));
   });
 
   test('204 responses are Future<void>', () {
