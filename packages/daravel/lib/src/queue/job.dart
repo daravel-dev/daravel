@@ -86,7 +86,9 @@ abstract class Job {
   /// it. Cannot be combined with [uniqueId].
   Duration? get debounceFor => null;
 
-  /// Runs at the latest this long after the first of a burst.
+  /// Lets a long burst through: the first dispatch this long after the
+  /// burst's first one does not wait [debounceFor]. It runs once a worker
+  /// takes it, unless the next dispatch replaces it before that.
   Duration? get debounceMaxWait => null;
 
   /// The id that groups debounced dispatches; empty for no debounce.

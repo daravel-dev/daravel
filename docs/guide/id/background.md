@@ -273,7 +273,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:591fcd891e61 -->
+<!-- sha256:d43dff5a3150 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -529,7 +529,12 @@ Horizon):
   menghabiskan jatah percobaan.
 - `Duration? get debounceFor` hanya menjalankan dispatch terakhir dari satu burst
   dengan `debounceId` yang sama, selama itu setelahnya. `debounceMaxWait` meloloskan
-  burst yang panjang, dan job tidak bisa debounced sekaligus unique. Dispatch yang
+  burst yang panjang: dispatch pertama setelah waktu itu tidak menunggu. Dispatch
+  itu tetap harus diambil worker sebelum digantikan dispatch berikutnya. Jadi bila
+  jarak antar-dispatch lebih pendek daripada waktu tunggu job akan worker (antrean
+  menumpuk, atau jeda 3 detik worker menganggur di MySQL, `--sleep`), burst bisa
+  berjalan lebih lambat dari waktu itu, atau baru setelah burst berakhir. Job tidak
+  bisa debounced sekaligus unique. Dispatch yang
   sudah digantikan oleh yang lebih baru tidak berjalan setelahnya, berapa pun
   delay-nya sendiri, dan tidak dicoba lagi: cache store mengingat yang terbaru
   sampai satu jam (atau sepuluh kali `debounceFor`, bila itu lebih lama) setelah

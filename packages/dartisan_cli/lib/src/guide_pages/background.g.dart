@@ -486,8 +486,13 @@ on):
   missing model now fails a job at once, as in Laravel, instead of using up its
   tries.
 - `Duration? get debounceFor` runs only the last dispatch of a burst with the same
-  `debounceId`, that long after it. `debounceMaxWait` lets a long burst through,
-  and a job cannot be both debounced and unique. A dispatch that a newer one
+  `debounceId`, that long after it. `debounceMaxWait` lets a long burst through:
+  the first dispatch after that time does not wait. It still has to be taken by
+  a worker before the next dispatch replaces it, so with dispatches closer
+  together than the time a job waits for a worker (a backlog, or the 3 seconds
+  between two looks of an idle worker on MySQL, `--sleep`), a burst can run
+  later than that, or only once it ends. A job cannot be both debounced and
+  unique. A dispatch that a newer one
   replaced does not run after it, whatever its own delay, nor is it tried again:
   the cache store remembers the newest one until an hour (or ten times
   `debounceFor`, when that is longer) after the last older one fell due. If the
