@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import 'package:postgres/postgres.dart' as pg;
+import 'package:stack_trace/stack_trace.dart' show Chain, Trace;
 
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
@@ -624,13 +625,15 @@ final class PostgresDriver
         connectTimeout: connectTimeout,
         queryTimeout: queryTimeout,
         applicationName: applicationName,
+        // Taken by [_traced] when a statement fails, not on every one.
+        ignoreStackTraces: true,
         onOpen: _configure,
       ),
     );
     _opening = pool;
     // Fail fast on bad credentials/hosts instead of at the first query.
     try {
-      await pool.execute(pg.Sql('SELECT 1'));
+      await _traced(() => pool.execute(pg.Sql('SELECT 1')));
       if (!identical(_opening, pool)) {
         // close() came while it connected: package:postgres cannot end a
         // connect under way, so the pool is closed now it has arrived.
@@ -885,33 +888,50 @@ final class PostgresDriver
     _inFlight++;
     final outcome =
         await _acquiring(
-          () => pool.withConnection((connection) async {
-            ended?.call(connected: true);
-            try {
-              _connected(watch?.elapsed ?? Duration.zero, probe, poolWait);
-              return _TxOutcome<T>.value(
-                await connection.runTx<T>(
-                  (session) => body(_PgExecutor(session)),
-                ),
-              );
-            } on pg.PgException {
-              // The pool's own judgement: it keeps the connection unless the
-              // error broke it.
-              rethrow;
-            } catch (error, stack) {
-              // A connection the error did break (a fatal server error behind a
-              // QueryException, a failed ROLLBACK) is closed by now, and the
-              // pool discards closed connections whatever the outcome.
-              return _TxOutcome<T>.error(error, stack);
-            } finally {
-              _lent--;
-            }
-          }),
+          () => _traced(
+            () => pool.withConnection((connection) async {
+              ended?.call(connected: true);
+              try {
+                _connected(watch?.elapsed ?? Duration.zero, probe, poolWait);
+                return _TxOutcome<T>.value(
+                  await connection.runTx<T>(
+                    (session) => body(_PgExecutor(session)),
+                  ),
+                );
+              } on pg.PgException {
+                // The pool's own judgement: it keeps the connection unless the
+                // error broke it.
+                rethrow;
+              } catch (error, stack) {
+                // A connection the error did break (a fatal server error behind a
+                // QueryException, a failed ROLLBACK) is closed by now, and the
+                // pool discards closed connections whatever the outcome.
+                return _TxOutcome<T>.error(error, stack);
+              } finally {
+                _lent--;
+              }
+            }),
+          ),
         ).whenComplete(() {
           _inFlight--;
           ended?.call(connected: false);
         });
     return outcome.unwrap();
+  }
+}
+
+/// Runs [run] and, when it fails, adds the trace of the code awaiting it to
+/// the error's, which begins at the socket. package:postgres adds one too,
+/// but takes it before every statement; it is told not to
+/// (`ignoreStackTraces`), and a statement that succeeds costs no trace.
+Future<T> _traced<T>(Future<T> Function() run) async {
+  try {
+    return await run();
+  } on Exception catch (error, stack) {
+    Error.throwWithStackTrace(
+      error,
+      Chain([Trace.from(stack), Trace.current()]),
+    );
   }
 }
 
@@ -942,6 +962,20 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
   @override
   SqlDialect get dialect => SqlDialect.postgres;
 
+  Future<pg.Result> _execute(
+    Object sql, {
+    Object? parameters,
+    pg.QueryMode? queryMode,
+    bool ignoreRows = false,
+  }) => _traced(
+    () => _session.execute(
+      sql,
+      parameters: parameters,
+      queryMode: queryMode,
+      ignoreRows: ignoreRows,
+    ),
+  );
+
   static List<Object?> _normalize(List<Object?> bindings) => [
     for (final value in bindings)
       switch (value) {
@@ -965,7 +999,7 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     String sql, [
     List<Object?> bindings = const [],
   ]) async {
-    final result = await _session.execute(
+    final result = await _execute(
       pg.Sql(sql),
       parameters: _normalize(bindings),
     );
@@ -1053,16 +1087,12 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
   @override
   Future<void> unprepared(String sql) async {
     // A String, not pg.Sql: no placeholder parsing, sent as it is.
-    await _session.execute(
-      sql,
-      queryMode: pg.QueryMode.simple,
-      ignoreRows: true,
-    );
+    await _execute(sql, queryMode: pg.QueryMode.simple, ignoreRows: true);
   }
 
   @override
   Future<int> execute(String sql, [List<Object?> bindings = const []]) async {
-    final result = await _session.execute(
+    final result = await _execute(
       pg.Sql(sql),
       parameters: _normalize(bindings),
     );
@@ -1074,7 +1104,7 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     String sql, [
     List<Object?> bindings = const [],
   ]) async {
-    final result = await _session.execute(
+    final result = await _execute(
       pg.Sql(sql),
       parameters: _normalize(bindings),
     );
