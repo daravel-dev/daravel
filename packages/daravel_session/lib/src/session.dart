@@ -81,6 +81,10 @@ final class Session implements SessionStore {
   /// [start] read, or the one [migrate] left behind.
   String? _before;
 
+  /// The session [migrate] found moved or ended by another request while
+  /// somebody was still logged in to this one.
+  String? _elsewhere;
+
   /// The id [migrate] stored the session under before its [save].
   String? _early;
   bool _gone = false;
@@ -614,10 +618,15 @@ final class Session implements SessionStore {
       if (_usersKept.isNotEmpty) {
         if (await _move(old)) {
           _before = _stored = _early = _id;
+        } else {
+          _elsewhere = old;
         }
       } else if (!await _destroy(old)) {
         await _endMoved(old);
       }
+    } else if (_elsewhere case final moved? when destroy && !_readOnly) {
+      // The last of several guards logs out now, or the whole session ends.
+      await _endMoved(moved);
     }
   }
 

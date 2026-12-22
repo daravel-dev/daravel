@@ -475,6 +475,35 @@ void main() {
     expect(await items(), isEmpty);
   });
 
+  test('and wait for work of the transaction that registers one of its own '
+      'late', () async {
+    await limited(
+      () => db.rollbackAfter(() async {
+        final committed = Completer<void>();
+        await db.transaction(() async {
+          await db.statement("INSERT INTO items VALUES ('body')");
+          Future<void> work() async {
+            await committed.future;
+            await db.afterCommit(() async {
+              await db.statement("INSERT INTO items VALUES ('late query')");
+              await db.transaction(
+                () => db.statement("INSERT INTO items VALUES ('late')"),
+              );
+            });
+          }
+
+          final late = work();
+          await db.afterCommit(() {
+            committed.complete();
+            return late;
+          });
+        });
+        expect(await items(), ['body', 'late query', 'late']);
+      }),
+    );
+    expect(await items(), isEmpty);
+  });
+
   test('an after-commit callback that throws inside a test baseline leaves '
       'the committed rows and the baseline usable', () async {
     await limited(

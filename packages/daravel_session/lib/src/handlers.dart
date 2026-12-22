@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import 'guard.dart';
 import 'session.dart';
+import 'session_file.dart';
 
 /// Where sessions are kept (PHP's `SessionHandlerInterface`, as Laravel's
 /// handlers implement it). [read] returns the serialized payload, or
@@ -109,48 +110,37 @@ final class FileSessionHandler
 
   /// The session, or null when its file is missing, expired, or deleted
   /// while being read (a sweep in another isolate or process, or Laravel's).
+  /// Access refused on a file that stays is an error.
   @override
   Future<String?> read(String id) async {
     final file = _file(id);
     try {
-      final modified = await file.lastModified();
-      if (Clock.now().difference(modified) > lifetime) {
-        return null;
-      }
-      return await file.readAsString();
-    } on FileSystemException catch (error) {
-      if (await _goneOrGoing(file, error)) {
-        return null;
-      }
-      rethrow;
+      return await whileBusy(() async {
+        final modified = await file.lastModified();
+        return Clock.now().difference(modified) > lifetime
+            ? null
+            : await file.readAsString();
+      });
+    } on PathNotFoundException {
+      return null;
     }
   }
 
+  /// Writes a file beside the session's and renames it over that one: a
+  /// request that reads meanwhile gets the old session or the new one, not an
+  /// empty file.
   @override
   Future<void> write(String id, String payload, {Request? request}) async {
     final file = _file(id);
     file.parent.createSync(recursive: true);
-    await file.writeAsString(payload, flush: true);
+    await replaceFile(file, payload);
   }
 
-  /// Writes over the session's file if it is there. The look and the open
-  /// have nothing of this isolate between them; a deletion after them takes
-  /// the file with what is written to it.
+  /// As [write], where the session's file still is. The look and the rename
+  /// have nothing of this isolate between them.
   @override
-  Future<bool> replace(String id, String payload, {Request? request}) async {
-    final file = _file(id);
-    if (!file.existsSync()) {
-      return false;
-    }
-    final open = file.openSync(mode: FileMode.writeOnly);
-    try {
-      await open.writeString(payload);
-      await open.flush();
-    } finally {
-      await open.close();
-    }
-    return true;
-  }
+  Future<bool> replace(String id, String payload, {Request? request}) =>
+      replaceFile(_file(id), payload, replacing: true);
 
   /// Deletes the session's file; one that is gone already, or being deleted
   /// by a sweep elsewhere, is done (as Laravel's `Filesystem::delete`).
@@ -161,39 +151,12 @@ final class FileSessionHandler
 
   @override
   Future<bool> remove(String id) async {
-    final file = _file(id);
     try {
-      await file.delete();
+      await whileBusy(_file(id).delete);
       return true;
-    } on FileSystemException catch (error) {
-      if (!await _goneOrGoing(file, error)) {
-        rethrow;
-      }
+    } on PathNotFoundException {
       return false;
     }
-  }
-
-  /// Whether [error] on [file] means the file is gone or going: not found,
-  /// or refused while another isolate or process deletes it (Windows
-  /// refuses access to a file whose deletion is pending), which shows as
-  /// the file disappearing within a few milliseconds. Access refused on a
-  /// file that stays is an error.
-  static Future<bool> _goneOrGoing(File file, FileSystemException error) async {
-    if (error is PathNotFoundException) {
-      return true;
-    }
-    // Elsewhere it is a directory this user cannot enter, where every file
-    // seems to be missing.
-    if (error is! PathAccessException || !Platform.isWindows) {
-      return false;
-    }
-    for (var i = 0; i < 20; i++) {
-      if (!await file.exists()) {
-        return true;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-    }
-    return false;
   }
 
   /// One bounded round: skips the [gcPosition] entries examined before,
@@ -205,7 +168,8 @@ final class FileSessionHandler
   /// ahead of the resume position move the listing up, so some expired
   /// files are reached only on the next pass. Names starting with `.`
   /// (`.gitignore`, `.gitkeep`) are never deleted, as Laravel's
-  /// `ignoreDotFiles(true)`.
+  /// `ignoreDotFiles(true)`, but for a file that [write] was writing when its
+  /// process died an hour ago or more.
   @override
   Future<void> gc(Duration lifetime) async {
     final dir = Directory(directory);
@@ -232,13 +196,16 @@ final class FileSessionHandler
         break;
       }
       examined++;
-      if (entry is! File || p.basename(entry.path).startsWith('.')) {
+      if (entry is! File) {
         continue;
       }
+      final name = p.basename(entry.path);
       try {
         final stat = await entry.stat();
         if (stat.type == FileSystemEntityType.file &&
-            stat.modified.isBefore(cutoff)) {
+            (name.startsWith('.')
+                ? isLeftBehind(name, stat.modified)
+                : stat.modified.isBefore(cutoff))) {
           await entry.delete();
           deleted++;
         }
