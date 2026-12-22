@@ -1621,7 +1621,8 @@ final class MySqlDriver
   ///
   /// When it fails, its connection is closed, not lent again: the script may
   /// have stopped inside a transaction of its own, before the `COMMIT`, or
-  /// after a `SET`. The server then rolls that transaction back.
+  /// after a `SET`. The server rolls a transaction back that is open when the
+  /// connection ends; a script it still runs then may go on to its `COMMIT`.
   @override
   Future<void> unprepared(String sql) => _withConnection((c) async {
     try {
