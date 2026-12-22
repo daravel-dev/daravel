@@ -303,7 +303,11 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   `token.remaining` is the time left, for a client with a timeout of its own.
   `WithoutOverlapping` keeps its lock until `expiresAfter`. A worker whose job
   timed out and was released stops with exit code 1, so the process manager
-  starts a fresh one. A worker that ends for any other reason (`--max-time`,
+  starts a fresh one. It does so too when the queue's store is down and the
+  job can be neither released nor failed: the job stays reserved
+  until `retry_after`, and runs again then if it has tries left. The process
+  manager also sets the wait between two starts (see the units in
+  [Deployment](deployment.md)). A worker that ends for any other reason (`--max-time`,
   a stop signal) does not wait for such a handler either: once its
   application has shut down, the process ends, with whatever the handler
   still did. The same goes for any command whose jobs ran past their

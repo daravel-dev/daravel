@@ -1685,7 +1685,7 @@ setiap beberapa menit. Untuk queue yang terus sibuk, jalankan `queue:work`
 di VM (bagian berikut).
 
 ## VPS dengan systemd dan Caddy
-<!-- sha256:85a9c3e3b0e9 -->
+<!-- sha256:7b9113167318 -->
 
 Build bundle di mesin dengan OS dan arsitektur CPU yang sama dengan server
 (atau di CI), dengan `bin/dartisan` disertakan:
@@ -1780,6 +1780,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/dartisan queue:work --max-time=3600
 Restart=always
+RestartSec=2
 TimeoutStopSec=90
 
 # /etc/systemd/system/api-schedule.service
@@ -1788,11 +1789,24 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/dartisan schedule:work
 Restart=always
+RestartSec=2
 ```
 
 `--max-time` me-restart queue worker setiap jam, dan `dartisan queue:restart`
 meminta worker yang sedang berjalan keluar setelah job-nya selesai (misalnya
 di akhir deploy). Set `TimeoutStopSec` di atas durasi job terlama.
+
+Worker juga berakhir, dengan exit code 1, bila sebuah job melewati `timeout`
+dan masih bisa dijalankan lagi. Worker tidak menunggu dulu sebelum berakhir:
+jeda antara dua start adalah urusan process manager. Pertahankan
+`RestartSec=2`: dengan bawaan systemd yang 100 ms, worker yang berakhir lima
+kali dalam 10 detik (misalnya karena job dengan timeout satu detik) tidak
+dijalankan lagi sama sekali (`StartLimitBurst`). Di container pakai
+`restart: unless-stopped` (Docker menunggu makin lama setiap kali worker cepat
+berakhir) atau `restartPolicy: Always` di Kubernetes; `on-failure` tidak
+menjalankan lagi worker yang berakhir karena `--max-time`, yang exit code-nya
+0. Worker yang dijalankan saat store antreannya mati tidak berakhir: ia
+bertanya lagi dengan jeda yang makin panjang.
 
 Caddy mengakhiri TLS (sertifikat otomatis) dan mengompresi respons.
 `/etc/caddy/Caddyfile`:

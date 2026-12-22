@@ -387,9 +387,10 @@ final class JobProcessor {
       QueueLockKeys.debounce(job.displayName, job.debounceId);
   final DateTime Function() _clock;
 
-  /// How many jobs were released after a timeout with their handler still
-  /// running (Dart cannot cancel it): the worker stops when it grows, so
-  /// the process is restarted and attempt 1 does not run next to attempt 2.
+  /// How many jobs can run again after a timeout with their handler still
+  /// running (Dart cannot cancel it): released, or still reserved because
+  /// the queue could not be told. The worker stops when it grows, so the
+  /// process is restarted and attempt 1 does not run next to attempt 2.
   int timedOutAndReleased = 0;
 
   /// Called before a job is released with its handler still running, in a
@@ -399,9 +400,9 @@ final class JobProcessor {
   @internal
   Duration Function()? onHandlerLeft;
 
-  /// Called after [onHandlerLeft] when the release failed, or was not answered
-  /// in time: the job stays reserved, and another worker takes it once that
-  /// ends, however long the process goes on.
+  /// Called after [onHandlerLeft] when the job could not be released or
+  /// failed, or its release was not answered in time: it stays reserved, and
+  /// another worker takes it once that ends, however long the process goes on.
   @internal
   void Function()? onStillReserved;
 
@@ -679,11 +680,38 @@ final class JobProcessor {
     }
     // A timeout counts towards maxExceptions too, as in Laravel's timeout
     // handler (failsAfterTimeout, for a worker killed past it, is this rule).
+    // The handler's future was abandoned, not cancelled: it is still running.
+    // A job on its last try never runs again, whatever becomes of it here.
+    final canRunBeside =
+        timedOut &&
+        ctx.abandoned &&
+        !_exhausted(payload, queued.attempts, maxTries);
+    // A step that fails (the store is down) leaves the job reserved: it runs
+    // again once that ends, also one that was to fail with tries left.
+    void stillReserved() {
+      if (canRunBeside) {
+        timedOutAndReleased++;
+        onHandlerLeft?.call();
+        onStillReserved?.call();
+      }
+    }
+
+    Future<T> orStillReserved<T>(Future<T> step) async {
+      try {
+        return await step;
+      } on Object {
+        stillReserved();
+        rethrow;
+      }
+    }
+
     final exhausted =
         failure != null ||
         missingModel ||
         (timedOut
-            ? await failsAfterTimeout(payload, queued.attempts, tries: maxTries)
+            ? await orStillReserved(
+                failsAfterTimeout(payload, queued.attempts, tries: maxTries),
+              )
             : _exhausted(payload, queued.attempts, maxTries) ||
                   !ctx.lockStoreFailed && await _exceptionsExhausted(payload));
     await _announce(
@@ -699,20 +727,21 @@ final class JobProcessor {
         stackTrace: trace,
       ),
     );
-    var processEnds = Duration.zero;
-    if (timedOut && ctx.abandoned && !exhausted) {
-      // The handler's future was abandoned, not cancelled: it is still
-      // running while the job is released for another attempt. The worker
-      // that sees this stops after its bookkeeping, so the process is
-      // restarted (as Laravel kills a worker on timeout) and attempt 1 does
-      // not go on next to attempt 2.
-      timedOutAndReleased++;
-      processEnds = onHandlerLeft?.call() ?? Duration.zero;
-    }
     if (exhausted) {
-      await _fail(driver, queued, error, trace ?? StackTrace.current, job: job);
+      final removed = await orStillReserved(
+        _fail(driver, queued, error, trace ?? StackTrace.current, job: job),
+      );
+      if (!removed) {
+        stillReserved();
+      }
       return .failed;
     }
+    // The worker that sees the job released beside its handler stops after its
+    // bookkeeping, so the process is restarted (as Laravel kills a worker on
+    // timeout) and attempt 1 does not go on next to attempt 2.
+    final processEnds = canRunBeside
+        ? onHandlerLeft?.call() ?? Duration.zero
+        : Duration.zero;
     var delay = ctx.lockStoreFailed
         ? _outageWait(payload, backoff, queued.attempts)
         : _backoffOf(payload, backoff, queued.attempts);
@@ -724,15 +753,15 @@ final class JobProcessor {
       'retrying in ${delay.inSeconds}s: $error',
     );
     final release = _release(driver, queued, delay, debounce);
-    if (processEnds == Duration.zero) {
-      return release;
+    final outcome = await orStillReserved(
+      processEnds == Duration.zero
+          ? release
+          : release.timeout(_releasePatience),
+    );
+    if (canRunBeside) {
+      timedOutAndReleased++;
     }
-    try {
-      return await release.timeout(_releasePatience);
-    } on Object {
-      onStillReserved?.call();
-      rethrow;
-    }
+    return outcome;
   }
 
   _Debounce? _debounceOf(JobPayload payload, Job job) {
@@ -1162,7 +1191,10 @@ final class JobProcessor {
   /// as a whole, [_failAttempts] times in all, and not the removal alone. After the
   /// last one the error is thrown: nothing is recorded, and the job stays
   /// reserved until `retry_after` and is failed again then.
-  Future<({Object id})?> _recordThenFinish(
+  ///
+  /// Answers the id of the record and whether the job left the queue; null
+  /// when another worker has the job.
+  Future<({Object id, bool removed})?> _recordThenFinish(
     QueueDriver driver,
     QueuedJob queued,
     Object error,
@@ -1218,7 +1250,7 @@ final class JobProcessor {
               released = true;
               await _releaseUnique(queued.payload);
             }
-            return (id: id!);
+            return (id: id!, removed: true);
           },
           connection: driver.connection,
           attempts: _failAttempts,
@@ -1241,9 +1273,11 @@ final class JobProcessor {
       }
       rethrow;
     }
+    var removed = true;
     try {
       await _finish(driver, queued, queued.payload);
     } on Object catch (removeError, removeTrace) {
+      removed = false;
       logger?.error(
         'Job ${queued.id} is in failed_jobs but could not be removed from '
         'queue [${queued.queue}]; it may run again',
@@ -1252,10 +1286,12 @@ final class JobProcessor {
         context: <String, Object?>{'job_id': queued.id, 'queue': queued.queue},
       );
     }
-    return (id: id);
+    return (id: id, removed: removed);
   }
 
-  Future<void> _fail(
+  /// Fails [queued] for good; false when it is still in the queue all the
+  /// same, and runs again once its reservation ends.
+  Future<bool> _fail(
     QueueDriver driver,
     QueuedJob queued,
     Object error,
@@ -1264,7 +1300,7 @@ final class JobProcessor {
   }) async {
     final recorded = await _recordThenFinish(driver, queued, error, stackTrace);
     if (recorded == null) {
-      return; // Another worker runs it: no record, no hook, no event.
+      return true; // Another worker runs it: no record, no hook, no event.
     }
     final failedId = recorded.id;
     logger?.error(
@@ -1294,6 +1330,7 @@ final class JobProcessor {
         failedId: failedId,
       ),
     );
+    return recorded.removed;
   }
 
   static DateTime _utcNow() => Clock.now().toUtc();
@@ -2277,7 +2314,7 @@ final class QueueWorker {
   static const int exitMemoryLimit = 12;
 
   /// Set when the worker must be restarted rather than resumed: a job
-  /// timed out and was released while its handler still runs in this
+  /// timed out and can run again while its handler still runs in this
   /// process. [run] then returns 1, like `queue:restart`.
   bool _restart = false;
 
@@ -2624,14 +2661,16 @@ final class QueueWorker {
               );
             }
           }
-        }
-        if (processor.timedOutAndReleased != before) {
-          _logger?.warning(
-            'Job ${job.payload.displayName} timed out and was released while '
-            'its handler still runs; the worker stops for a restart.',
-          );
-          _restart = true;
-          _stop = true;
+          // Also when the job could not be released: this worker would take
+          // it itself after retry_after.
+          if (processor.timedOutAndReleased != before) {
+            _logger?.warning(
+              'Job ${job.payload.displayName} timed out and can run again '
+              'while its handler still runs; the worker stops for a restart.',
+            );
+            _restart = true;
+            _stop = true;
+          }
         }
         return true;
       } on CorruptPayloadException catch (error, stackTrace) {
