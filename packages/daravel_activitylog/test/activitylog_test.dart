@@ -436,6 +436,42 @@ void activitylogTests({String? databaseUrl}) {
     });
   });
 
+  test('a save that changes the key is logged as the row it is now', () async {
+    final before = Assessment.options;
+    addTearDown(() => Assessment.options = before);
+    Assessment.options = LogOptions.defaults().logAll();
+    final app = await migrated();
+    await app.run(() async {
+      final model = await assessment({'title': 'First'});
+      model.forceFill({'id': 77, 'title': 'Moved'});
+      await model.save();
+      final updated = (await activities()).last;
+      expect(updated.event, 'updated');
+      expect(updated.getAttr<Object?>('subject_id'), 77);
+      final attributes =
+          updated.properties['attributes']! as Map<String, Object?>;
+      expect(attributes['id'], 77);
+      expect(attributes['title'], 'Moved');
+    });
+  });
+
+  test('an increment of a model whose key was changed and not saved is '
+      'logged as the row it wrote', () async {
+    final before = Assessment.options;
+    addTearDown(() => Assessment.options = before);
+    Assessment.options = LogOptions.defaults().logAll();
+    final app = await migrated();
+    await app.run(() async {
+      final model = await assessment({'title': 'First', 'score': 1});
+      final key = model.key;
+      model.setAttr('id', 77);
+      await model.increment('score');
+      final updated = (await activities()).last;
+      expect(updated.event, 'updated');
+      expect(updated.getAttr<Object?>('subject_id'), key);
+    });
+  });
+
   test('a soft delete of a model whose key was changed logs, in old, the key '
       'it was deleted by', () async {
     final app = await migrated();
