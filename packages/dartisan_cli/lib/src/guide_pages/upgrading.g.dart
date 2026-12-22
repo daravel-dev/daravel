@@ -46,7 +46,23 @@ not concern you, unless the item says otherwise.
    - A small machine can start fewer HTTP isolates, and shutdown hooks run
      in another order (item 7).
    - `paginate()` tells another total for a grouped query (item 8).
-   - A JWT written in an unusual form is refused (item 11).
+   - On SQLite, a migration that creates a trigger again after changing its
+     table can fail (item 9).
+   - A JWT written in an unusual form is refused (item 12).
+
+What the tools find, so that you need not search for it:
+
+| Command | Finds |
+| :-- | :-- |
+| `dart fix --apply` | repairs `AuthManager(onWarning:)` and `mcpRefusedCommands` (item 14) |
+| `dartisan upgrade` | names each Dart file with something 1.31 removed (item 14), and an old Flutter client (item 11) |
+| `dart analyze` | the rest of item 14, the name clashes of item 15, a `shutdown` of your own in a provider (item 7); once generated again, the fields a Flutter client must pass (item 11) and the timestamps that became a `DateTime` (item 10) |
+| `dartisan lint` | a nested transaction that is not awaited (item 3) |
+| `dartisan model:sync --check` | the models whose timestamps change their type (item 10) |
+| `dartisan migrate` | says before it changes anything that a pooler or a SQLite lock file is in the way (item 1), and names the trigger, index or view that stops a change (item 9) |
+| `dartisan doctor` | the number of isolates and its reason (item 7); with `--production` a session cookie that is not `Secure` on `https` (item 6) |
+
+No tool finds the others: items 2, 4, 5, 8, 12 and 13 need their searches.
 
 The way back to 1.30 is the old `pubspec.yaml` and `pubspec.lock` from git,
 then `dart pub get`. Do not write `^1.30.0` for it, which allows 1.31 too.
@@ -92,7 +108,7 @@ cluster is down), an application answers like this:
 | reads with `Cache.get` | served, as a miss | the same |
 | `Cache.remember`, `rememberForever`, `flexible` | `500` | served; the value is computed again each time, once at a time per isolate |
 | `Cache.put`, a lock, a pushed job, and does not catch the error | `500` | `503` with `Retry-After` |
-| reads or changes a session kept in Redis | the page of a guest, or a `500` when the session was saved; the stored session could be lost | `503`, and everybody is still signed in afterwards |
+| reads or changes a session kept in Redis | answered as for a guest; a route of the `web` group then failed with a `500` when the session was saved, or replaced the stored one | `503`, and everybody is still signed in afterwards |
 | a page of the `web` group that never touches its session | `500` | served |
 | carries a JWT whose denylist is in Redis | `503` | the same |
 | arrives while the site is `down`, kept with `APP_MAINTENANCE_DRIVER=cache` | served, as if the site were up | the maintenance page; a server that starts during the outage answers `503` on every route, also when the site is up |
@@ -209,7 +225,13 @@ code does with those.
   writes nothing and does not touch `updated_at`.
 - **`created_at` or `updated_at` set to `null`** is stored as `NULL` on
   insert. Leave it unset to have it filled in.
-- **`replicate()`** copies the loaded relations as well.
+- **`replicate()`** copies the loaded relations as well, and `deleted_at` on
+  a model without soft deletes: `replicate(except: ['deleted_at'])`.
+- **An `updating` observer that puts every change back** leaves nothing to
+  write: `updated_at` stays and `updated` does not fire. Call `touch()`.
+- **In `original`, `getDirty()` and `getChanges()`** a map is a
+  `Map<String, dynamic>` and a list of maps a `List<Object?>`. A cast to a
+  narrower type throws; read the value with `getAttr`.
 - **`increment()` on a model that was never saved** throws a `StateError`.
 - **A value set before `increment()` of the same column**, and not saved, is
   written by the next `save()`, over the counter in the row. Drop the
@@ -218,10 +240,10 @@ code does with those.
 There is no setting that brings the old behaviour back. The differences
 from Laravel that remain are in [Models](orm.md).
 
-### 3. A nested transaction must be awaited
+### 3. Transactions
 
-Affected: code that starts a `DB.transaction` inside another one and does
-not wait for it.
+**A nested one must be awaited.** Affected: code that starts a
+`DB.transaction` inside another one and does not wait for it.
 
 ```bash
 dartisan lint
@@ -237,6 +259,19 @@ outer body returned first, 1.30 committed the writes of the nested one and
 dropped its queued jobs. 1.31 rolls everything back and throws a
 `StateError` that names the open savepoint. Await every nested call. There
 is no way back: the old outcome was half a transaction.
+
+**A deadlock ends it.** Affected: code on MySQL or MariaDB that catches a
+database error inside the body of a `DB.transaction` and goes on.
+
+```bash
+git grep -nE 'on (Query|Database)\w*Exception|attempts:' -- '*.dart'
+```
+
+At a deadlock (error 1213, and 1020 on MariaDB 11.6 and newer) the server has
+already undone the whole transaction. `DB.transaction` returned normally
+then, and what the body wrote afterwards stayed. Now it fails with that
+error, or runs again with `attempts:`. Catch the error around
+`DB.transaction`, not inside it.
 
 ### 4. A queued job past its timeout is stopped
 
@@ -310,17 +345,20 @@ it still counts. In production on `https`, remove it.
 
 ### 7. How a server starts and stops
 
-**The number of isolates.** Affected: a Linux server without
-`APP_ISOLATES`, or with `auto`, that has less than about 2 GiB of memory, or
-runs in a container on a cgroup v1 host. `auto` now counts the memory of the
-machine too: a virtual machine with 8 processors and 1 GiB starts three
-isolates, where it started seven. `dartisan doctor` prints the number and the reason, and the
-server logs the same line. The way back is a number: `APP_ISOLATES=8`.
+**The number of isolates.** Affected: a Linux server without `APP_ISOLATES`,
+or with `auto`, that has less than about 2 GiB of memory, or runs in a
+container on a cgroup v1 host. `auto` now counts the memory of the machine
+too: a virtual machine with 8 processors and 1 GiB starts three isolates,
+where it started seven. `dartisan doctor` prints the number and the reason,
+and the server logs the same line. The way back is a number:
+`APP_ISOLATES=8`.
 
 **A crash loop.** Affected: a server with `APP_PROCESSES` above 1. It stops
 with exit code 1 at the fifth unexpected exit within a minute, counted over
 all its processes, where it stopped at the sixth. With five processes or
-more, one failure that ends them all is enough. Run it under something that
+more, one failure that ends them all is enough. A
+`ProcessSupervisor(maxCrashesPerMinute: N)` of your own stops at crash N, not
+N + 1. Run the server under something that
 starts it again: systemd, or a container with a restart policy.
 
 **What runs at a stop.** Affected: code with a `withShutdown` hook, or a
@@ -341,6 +379,13 @@ git grep -nE 'withShutdown|implements ServiceProvider|\bshutdown\(|ProcessSuperv
   add the method, or say `extends`.
 - An application is released once. After `shutdown()`, or after a `serve()`
   that failed, build a new one instead of using it again.
+- `await app.shutdown()` while the application serves waits until everything
+  is released. A loop that a provider's `shutdown()` waits for must not await
+  it: each would wait for the other.
+- After a signal the process ends, also when a timer or a hook of yours is
+  still running: hooks, providers and what `main` does after the server have
+  `SHUTDOWN_TIMEOUT` and two seconds together (32 by default). Raise it when
+  yours need longer.
 
 There is no setting for the old order. The new one is in
 [Architecture](architecture.md).
@@ -359,21 +404,50 @@ git grep -nE 'groupBy\(|having(Raw)?\(|\.union(All)?\(' -- '*.dart'
   `last_page` and `links` change and missing pages appear. Remove a total
   that you corrected yourself.
 - **`count()`, `sum()` and the others with `having` or a union** read the
-  rows of the query, with the columns it selects: `sum('orders.amount')`
-  needs an `amount` in the selection. With `groupBy` alone they still give
-  the value of the first group.
+  rows of the query, with the columns it selects, its `limit` included.
+  `sum('orders.amount')` fails there: select what is summed,
+  `selectRaw('user_id, SUM(amount) AS amount')`, and then `sum('amount')`.
+  With `groupBy` alone they still give the value of the first group.
 - **MySQL and MariaDB** refuse to count such a query when it selects two
   columns of one name, such as `posts.id` and `users.id` (error 1060). Give
   one of them an alias.
 
 No setting brings the old totals back.
 
-### 9. Tests, CI and scripts
+### 9. SQLite: a change that rebuilds the table
+
+Affected: migrations for SQLite that change a column, or add or drop a unique
+column or a foreign key. Tests that migrate an SQLite database from nothing
+run your old migrations too, so run `dart test` before you search.
+
+```bash
+git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(' -- '*.dart'
+```
+
+SQLite cannot make such a change in place, so Daravel writes the table again.
+1.31 keeps what this used to lose: triggers, `CHECK`s and the `WHERE` of an
+index.
+
+- **A migration that creates a trigger again** after such a change fails with
+  "trigger already exists". Remove that statement, or put
+  `DROP TRIGGER IF EXISTS` before it.
+- **Dropping a column that a trigger, a view, or the `WHERE` or expression of
+  an index reads** fails and names the object. Drop that object before the
+  change and create it again after it. A column of a composite primary key
+  cannot be dropped.
+- **A table that 1.30 or an earlier version rebuilt** has lost those parts,
+  and the upgrade does not bring them back. Compare `sqlite_master` with your
+  migrations. A database migrated from nothing has them again, so a test that
+  inserts a value outside an `enumeration` can fail now.
+
+There is no way back in a setting.
+
+### 10. Tests, CI and scripts
 
 - **Tests that count queries.** The first page of `paginate()` runs no
   `COUNT(*)` when it is not full, and runs its `SELECT` first when it is.
   The JSON is the same. Correct the number or the order in a test that
-  checks it:
+  checks it, and in a fake database driver that answers in order:
 
   ```bash
   git grep -nE 'withQueryCount|captureQueries|DB\.listen' -- '*.dart'
@@ -397,7 +471,7 @@ No setting brings the old totals back.
 - **Log lines `Database connection [...] opened.`** need
   `DB_LOG_CONNECTIONS=true`.
 
-### 10. A Flutter client that is generated again
+### 11. A Flutter client that is generated again
 
 Affected: an application with a client from `dartisan client:flutter`.
 Nothing changes until you generate it again. Then:
@@ -405,17 +479,20 @@ Nothing changes until you generate it again. Then:
 - `Page` is gone; write `ApiPage`.
 - A field that the server already required is now required in the client
   too: a parent whose child is required, and fields with `present`,
-  `accepted` or `declined`, unless they are `nullable`. Code that left one out got a `422`, and now does
-  not compile until it passes it.
+  `accepted` or `declined`. Code that left one out got a `422`, and now does
+  not compile until it passes it. A field that a rule frees some requests
+  from (`exclude_if`, `Rules.when`) has become optional, and nullable.
 - The package needs `http` 1.5.0 or later. The command keeps your
   `pubspec.yaml` and says when to raise it.
 - A class of yours that overrides `DaravelClient.send` or `download` has to
   accept `idempotencyKey` and `retry`.
 
 A committed `openapi.json` changes in the same way with the next
-`openapi:generate`. The way back is to keep the client you have.
+`openapi:generate`, and so do the input schemas of MCP tools; no request is
+answered differently. `dartisan api:breaking --against=<ref>` lists the
+differences. The way back is to keep the client you have.
 
-### 11. JWTs from another issuer
+### 12. JWTs from another issuer
 
 Affected: an application whose JWTs are not all signed by Daravel,
 tymon/jwt-auth or firebase/php-jwt, one that issues tokens with
@@ -426,8 +503,8 @@ git grep -nE "JwtCodec|JwtDenylist|'(exp|nbf|iat)': null" -- '*.dart'
 ```
 
 The search does not see an issuer that you accept through `JWT_SECRET` or
-`JWT_PUBLIC_KEY` alone: ask who else signs with that key. Take one token of each issuer and verify it with 1.31. Now refused, where
-they were accepted:
+`JWT_PUBLIC_KEY` alone: ask who else signs with that key. Take one token of
+each issuer and verify it with 1.31. Now refused, where they were accepted:
 
 - base64 with `=`, `+` or `/` in place of base64url without padding;
 - an `alg` in another case (`hs256`);
@@ -440,11 +517,25 @@ tokens. For one of your own without an end, sign it with `JwtCodec.sign` and
 leave `exp` out. A `JwtDenylist` of your own gets `9999-12-31T23:59:59Z` as
 `expiresAt` for a token without `exp`, so its column must hold that date.
 
-If you accept tokens without `exp` (an empty `JWT_REQUIRED_CLAIMS`), revoke
-again those you revoked before the upgrade: their entry still ends after 365
-days, and they would be valid again.
+### 13. `daravel_permission`: a team must be saved
 
-### 12. Code that no longer compiles
+Affected: an application with roles per team that passes a team model.
+
+```bash
+git grep -nE 'team:|setPermissionsTeamId\(' -- '*.dart'
+```
+
+A team that was not saved, so without a key, throws an `ArgumentError` in
+`Role.create`, `Role.findByName` and `Role.findById`, in checks such as
+`hasRole(..., team:)`, and in `setPermissionsTeamId`. It counted as no team
+before. Save the team first. Where you mean no team, pass `null`, and
+`global: true` to `Role.create`. There is no way back in a setting.
+
+`Role.create` and `Role.findOrCreate` throw the database's
+`UniqueConstraintViolationException`, no longer `RoleAlreadyExists`, when a
+unique index refuses the row and no role of that name is there.
+
+### 14. Code that no longer compiles
 
 `dart analyze` finds these; `dart fix --apply` repairs the two marked with
 an asterisk.
@@ -462,7 +553,7 @@ an asterisk.
 A `switch` over `JwtAlgorithm` or `JwtKey` that names every case needs one
 more, for `rs256` and `RsaJwtKey`.
 
-### 13. New public names can clash with yours
+### 15. New public names can clash with yours
 
 A file that uses one of the names below, and imports both the package and
 another library that declares it, no longer compiles (`ambiguous_import`):
@@ -470,10 +561,10 @@ hide the package's name in that file, or rename yours.
 
 - `package:daravel`: `AdvisoryLock`, `AdvisoryLockingDriver`,
   `CacheTypeException`, `CacheUnreachableException`, `CancelOnTimeout`,
-  `DatabaseObstacle`, `HttpBreakerException`, `IdempotentMiddleware`,
-  `JsonWebKeySet`, `JwksVerifier`, `JwtKeysUnavailableException`,
-  `LeveledHealthCheck`, `MemoryThresholds`, `MigrationLockException`,
-  `RsaJwtKey`, `ShutdownPhase` and `secretUrlPaths`
+  `DamagedCacheEntryException`, `DatabaseObstacle`, `HttpBreakerException`,
+  `IdempotentMiddleware`, `JsonWebKeySet`, `JwksVerifier`,
+  `JwtKeysUnavailableException`, `LeveledHealthCheck`, `MemoryThresholds`,
+  `MigrationLockException`, `RsaJwtKey`, `ShutdownPhase` and `secretUrlPaths`
 - `package:daravel_redis`: `RedisUnavailableException`
 - `package:daravel_test`: `RedisOutage`, `Storm` and `TestRedis`
 - `package:dartisan_cli`: `ApiBreakingCommand` and `CheckCommand`
@@ -489,6 +580,11 @@ hide the package's name in that file, or rename yours.
   and callers in other isolates wait for it. When the callback takes more
   than 10 seconds they get a `LockTimeoutException`: pass a longer
   `lockTimeout:` to `Cache.store().flexible(...)`.
+- Callers that waited together for one `Cache.remember` or `flexible` get a
+  copy each, where the store keeps JSON (`redis`, `file`, `database`,
+  `tiered`). They shared one object, and a change to it.
+- With `APP_DEBUG=true` a `404` or `405` that no route answers has a
+  `solutions` key in its JSON, and a browser gets the error page.
 - `HASH_QUEUE_TIMEOUT` covers the start of a hashing isolate too. A value of
   a few milliseconds can refuse the first logins of a process.
 - `SIGTERM` while a server still boots lets the provider that is booting
@@ -900,10 +996,9 @@ name under "Upgrading can change what an application sees"
 
 - While the cache store that holds the JWT denylist cannot be read, a
   request with a valid JWT gets `503 Service Unavailable` where its user is
-  asked for. With `redis`, `tiered` or `file` it was served without asking
-  whether the token was revoked; with `database` it was a `500`. A cache
-  store of your own that wraps one of the first three must implement
-  `StrictReadCacheStore` and pass `getStrict` and `manyStrict` on
+  asked for, with every store. A cache store of your own that wraps a
+  `redis`, `tiered` or `file` store must implement `StrictReadCacheStore`
+  and pass `getStrict` and `manyStrict` on
   ([Authentication](auth.md#jwt)).
 - `Schema.getColumns` on PostgreSQL gives the type of a time or timestamp
   column with its precision: `timestamp(0) without time zone`. Code that

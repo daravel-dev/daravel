@@ -17,7 +17,7 @@ membaca file yang dilacak git. Bila pencarian tidak menemukan apa-apa,
 butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
 
 ## Sebelum deploy
-<!-- sha256:9cf962cec68a -->
+<!-- sha256:3caf0c192d79 -->
 
 1. Baca [Periksa policy Anda](#periksa-policy-anda). Upgrade tidak
    mengubahnya, dan hanya bagian inilah yang menyangkut siapa yang boleh
@@ -52,7 +52,24 @@ butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
      hook shutdown berubah (butir 7).
    - `paginate()` menyebut total yang lain untuk query yang dikelompokkan
      (butir 8).
-   - JWT yang ditulis dalam bentuk tidak lazim ditolak (butir 11).
+   - Di SQLite, migration yang membuat ulang trigger setelah mengubah tabelnya
+     bisa gagal (butir 9).
+   - JWT yang ditulis dalam bentuk tidak lazim ditolak (butir 12).
+
+Yang ditemukan alatnya, sehingga tidak perlu Anda cari sendiri:
+
+| Perintah | Yang ditemukan |
+| :-- | :-- |
+| `dart fix --apply` | memperbaiki `AuthManager(onWarning:)` dan `mcpRefusedCommands` (butir 14) |
+| `dartisan upgrade` | menyebut setiap file Dart yang memakai sesuatu yang dihapus 1.31 (butir 14), dan klien Flutter yang lama (butir 11) |
+| `dart analyze` | sisa butir 14, bentrokan nama di butir 15, method `shutdown` milik Anda di sebuah provider (butir 7); setelah digenerate ulang, field yang wajib dikirim klien Flutter (butir 11) dan timestamp yang menjadi `DateTime` (butir 10) |
+| `dartisan lint` | transaksi di dalam transaksi yang tidak di-await (butir 3) |
+| `dartisan model:sync --check` | model yang tipe timestamp-nya berubah (butir 10) |
+| `dartisan migrate` | memberi tahu, sebelum mengubah apa pun, bahwa pooler atau file lock SQLite menghalangi (butir 1), dan menyebut trigger, index, atau view yang menghentikan sebuah perubahan (butir 9) |
+| `dartisan doctor` | jumlah isolate dan alasannya (butir 7); dengan `--production`, cookie session yang tidak `Secure` di `https` (butir 6) |
+
+Sisanya tidak ditemukan alat mana pun: butir 2, 4, 5, 8, 12, dan 13 memerlukan
+pencariannya masing-masing.
 
 Jalan kembali ke 1.30 adalah `pubspec.yaml` dan `pubspec.lock` yang lama dari
 git, lalu `dart pub get`. Jangan menulis `^1.30.0` untuk itu, karena
@@ -92,7 +109,7 @@ diketahui:
   yang Anda tambahkan mungkin menanyakannya.
 
 ## Saat Redis mati
-<!-- sha256:572914b83b3c -->
+<!-- sha256:76fa75e730d8 -->
 
 Yang terdampak: aplikasi dengan `daravel_redis`, dan setiap alert, dashboard,
 atau klien yang menghitung jawaban `500`. Selama Redis tidak bisa dihubungi,
@@ -104,7 +121,7 @@ replica, atau cluster-nya mati), aplikasi menjawab seperti ini:
 | membaca dengan `Cache.get` | dilayani, sebagai miss | sama |
 | `Cache.remember`, `rememberForever`, `flexible` | `500` | dilayani; nilainya dihitung ulang setiap kali, satu per satu di tiap isolate |
 | `Cache.put`, lock, job yang di-push, dan error-nya tidak ditangkap | `500` | `503` dengan `Retry-After` |
-| membaca atau mengubah session yang disimpan di Redis | halaman untuk tamu, atau `500` saat session disimpan; session yang tersimpan bisa hilang | `503`, dan semua orang tetap login sesudahnya |
+| membaca atau mengubah session yang disimpan di Redis | dijawab seperti untuk tamu; route di grup `web` lalu gagal dengan `500` saat session disimpan, atau mengganti session yang tersimpan | `503`, dan semua orang tetap login sesudahnya |
 | halaman di grup `web` yang tidak pernah menyentuh session-nya | `500` | dilayani |
 | membawa JWT yang denylist-nya ada di Redis | `503` | sama |
 | datang saat situs sedang `down`, yang disimpan dengan `APP_MAINTENANCE_DRIVER=cache` | dilayani, seolah situsnya aktif | halaman maintenance; server yang start selama gangguan menjawab `503` di semua route, juga bila situsnya aktif |
@@ -196,7 +213,7 @@ Anda tambahkan di kode (`withDatabaseConnection`) tidak membaca variabel itu:
 beri `options: {'migration_lock_timeout': 'off'}`, atau jumlah detiknya.
 
 ### 2. Model: apa yang dihitung sebagai perubahan
-<!-- sha256:9db20be39e49 -->
+<!-- sha256:68a9d45e6dcc -->
 
 Yang terdampak: kode yang menanyakan ke model apa yang berubah, dan kode yang
 mengedit list, map, atau byte di tempat. Status sebuah model sekarang
@@ -234,7 +251,14 @@ dilakukan kode Anda dengannya.
   `save()` lalu tidak menulis apa pun dan tidak mengubah `updated_at`.
 - **`created_at` atau `updated_at` yang diisi `null`** disimpan sebagai `NULL`
   saat insert. Jangan mengisinya bila Anda ingin nilainya diisi otomatis.
-- **`replicate()`** ikut menyalin relasi yang sudah dimuat.
+- **`replicate()`** ikut menyalin relasi yang sudah dimuat, dan `deleted_at`
+  pada model tanpa soft delete: `replicate(except: ['deleted_at'])`.
+- **Observer `updating` yang mengembalikan semua perubahan** tidak menyisakan
+  apa pun untuk ditulis: `updated_at` tetap dan `updated` tidak dipicu.
+  Panggil `touch()`.
+- **Di `original`, `getDirty()`, dan `getChanges()`** sebuah map bertipe
+  `Map<String, dynamic>` dan list berisi map bertipe `List<Object?>`. Cast ke
+  tipe yang lebih sempit melempar error; baca nilainya dengan `getAttr`.
 - **`increment()` pada model yang belum pernah disimpan** melempar
   `StateError`.
 - **Nilai yang diisi sebelum `increment()` pada kolom yang sama**, dan belum
@@ -245,11 +269,11 @@ dilakukan kode Anda dengannya.
 Tidak ada pengaturan yang mengembalikan perilaku lama. Perbedaan dengan
 Laravel yang masih ada dijelaskan di [Model](orm.md).
 
-### 3. Transaksi di dalam transaksi harus di-await
-<!-- sha256:a7c66dbadbf7 -->
+### 3. Transaksi
+<!-- sha256:b15e7dfa9e20 -->
 
-Yang terdampak: kode yang memulai `DB.transaction` di dalam transaksi lain dan
-tidak menunggunya.
+**Transaksi di dalam transaksi harus di-await.** Yang terdampak: kode yang
+memulai `DB.transaction` di dalam transaksi lain dan tidak menunggunya.
 
 ```bash
 dartisan lint
@@ -266,6 +290,19 @@ dalamnya dan membuang job antreannya. 1.31 me-rollback semuanya dan melempar
 `StateError` yang menyebut savepoint yang masih terbuka. Await setiap
 panggilan di dalamnya. Tidak ada jalan kembali: hasil yang lama adalah
 transaksi setengah jadi.
+
+**Deadlock mengakhirinya.** Yang terdampak: kode di MySQL atau MariaDB yang
+menangkap error database di dalam body `DB.transaction` lalu melanjutkan.
+
+```bash
+git grep -nE 'on (Query|Database)\w*Exception|attempts:' -- '*.dart'
+```
+
+Saat deadlock (error 1213, dan 1020 di MariaDB 11.6 atau lebih baru), server
+sudah membatalkan seluruh transaksi. Dulu `DB.transaction` tetap selesai
+secara normal, dan apa yang ditulis body sesudahnya tersimpan. Sekarang ia
+gagal dengan error itu, atau berjalan lagi dengan `attempts:`. Tangkap
+error-nya di luar `DB.transaction`, bukan di dalamnya.
 
 ### 4. Job antrean yang melewati timeout dihentikan
 <!-- sha256:4bf354c90f01 -->
@@ -344,7 +381,7 @@ Selama ini `dartisan install session` menulis persis baris itu di `.env`, dan
 baris itu masih berlaku. Di produksi dengan `https`, hapus baris tersebut.
 
 ### 7. Cara server start dan berhenti
-<!-- sha256:3a2556aa81e1 -->
+<!-- sha256:be285951186a -->
 
 **Jumlah isolate.** Yang terdampak: server Linux tanpa `APP_ISOLATES`, atau
 dengan `auto`, yang memorinya kurang dari sekitar 2 GiB, atau yang berjalan di
@@ -358,8 +395,9 @@ server mencatat baris yang sama di log. Jalan kembalinya adalah sebuah angka:
 Server berhenti dengan exit code 1 pada proses kelima yang keluar tak terduga
 dalam satu menit, dihitung dari semua prosesnya; sebelumnya pada yang keenam.
 Dengan lima proses atau lebih, satu kegagalan yang mengakhiri semuanya sudah
-cukup. Jalankan di bawah sesuatu yang menyalakannya lagi: systemd, atau
-container dengan restart policy.
+cukup. `ProcessSupervisor(maxCrashesPerMinute: N)` buatan Anda berhenti pada
+crash ke-N, bukan N + 1. Jalankan server di bawah sesuatu yang menyalakannya
+lagi: systemd, atau container dengan restart policy.
 
 **Apa yang berjalan saat berhenti.** Yang terdampak: kode dengan hook
 `withShutdown`, atau service provider yang punya method bernama `shutdown`.
@@ -380,12 +418,19 @@ git grep -nE 'withShutdown|implements ServiceProvider|\bshutdown\(|ProcessSuperv
   harus menambahkan method itu, atau menulis `extends`.
 - Sebuah aplikasi dilepas satu kali. Setelah `shutdown()`, atau setelah
   `serve()` yang gagal, buat aplikasi baru dan jangan memakai yang lama lagi.
+- `await app.shutdown()` selagi aplikasi melayani request menunggu sampai
+  semuanya dilepas. Perulangan yang ditunggu oleh `shutdown()` sebuah provider
+  tidak boleh meng-await-nya: keduanya akan saling menunggu.
+- Setelah sebuah sinyal, prosesnya berakhir, juga bila timer atau hook Anda
+  masih berjalan: hook, provider, dan apa yang dikerjakan `main` setelah
+  server bersama-sama punya waktu `SHUTDOWN_TIMEOUT` ditambah dua detik (32
+  secara default). Naikkan bila milik Anda butuh lebih lama.
 
 Tidak ada pengaturan untuk urutan yang lama. Urutan yang baru ada di
 [Arsitektur](architecture.md).
 
 ### 8. Total dari query yang dikelompokkan
-<!-- sha256:7d327e0b4182 -->
+<!-- sha256:1d001e3a83b9 -->
 
 Yang terdampak: kode yang memanggil `paginate()`, `count()`, `sum()`,
 `avg()`, `min()`, atau `max()` pada query dengan `groupBy`, `having`, atau
@@ -400,22 +445,54 @@ git grep -nE 'groupBy\(|having(Raw)?\(|\.union(All)?\(' -- '*.dart'
   pertama, jadi `total`, `last_page`, dan `links` berubah dan halaman yang
   hilang kini muncul. Hapus total yang Anda koreksi sendiri.
 - **`count()`, `sum()`, dan lainnya dengan `having` atau union** membaca
-  baris hasil query, dengan kolom yang dipilihnya: `sum('orders.amount')`
-  memerlukan `amount` di dalam select. Dengan `groupBy` saja, hasilnya tetap
-  nilai kelompok pertama.
+  baris hasil query, dengan kolom yang dipilihnya, termasuk `limit`-nya.
+  `sum('orders.amount')` gagal di sana: pilih dulu apa yang dijumlahkan,
+  `selectRaw('user_id, SUM(amount) AS amount')`, lalu `sum('amount')`. Dengan
+  `groupBy` saja, hasilnya tetap nilai kelompok pertama.
 - **MySQL dan MariaDB** menolak menghitung query seperti itu bila ia memilih
   dua kolom dengan nama yang sama, misalnya `posts.id` dan `users.id` (error
   1060). Beri alias pada salah satunya.
 
 Tidak ada pengaturan yang mengembalikan total yang lama.
 
-### 9. Test, CI, dan script
-<!-- sha256:252363be0a05 -->
+### 9. SQLite: perubahan yang menulis ulang tabel
+<!-- sha256:9aee2c3da3b4 -->
+
+Yang terdampak: migration untuk SQLite yang mengubah kolom, atau menambah atau
+menghapus kolom unique atau foreign key. Test yang memigrasi database SQLite
+dari kosong ikut menjalankan migration lama Anda, jadi jalankan `dart test`
+sebelum mencari.
+
+```bash
+git grep -nEi 'create trigger|\.change\(\)|dropColumn\(|dropForeign\(' -- '*.dart'
+```
+
+SQLite tidak bisa melakukan perubahan seperti itu di tempat, jadi Daravel
+menulis ulang tabelnya. 1.31 mempertahankan apa yang dulu hilang: trigger,
+`CHECK`, dan `WHERE` milik index.
+
+- **Migration yang membuat ulang trigger** setelah perubahan seperti itu gagal
+  dengan "trigger already exists". Hapus statement itu, atau tulis
+  `DROP TRIGGER IF EXISTS` sebelumnya.
+- **Menghapus kolom yang dibaca trigger, view, atau `WHERE` atau ekspresi
+  sebuah index** gagal dan menyebut objeknya. Hapus objek itu sebelum
+  perubahan dan buat lagi sesudahnya. Kolom dari primary key gabungan tidak
+  bisa dihapus.
+- **Tabel yang ditulis ulang oleh 1.30 atau sebelumnya** sudah kehilangan
+  bagian-bagian itu, dan upgrade tidak mengembalikannya. Bandingkan
+  `sqlite_master` dengan migration Anda. Database yang dimigrasi dari kosong
+  memilikinya lagi, jadi test yang menyimpan nilai di luar sebuah
+  `enumeration` kini bisa gagal.
+
+Tidak ada pengaturan untuk kembali.
+
+### 10. Test, CI, dan script
+<!-- sha256:c56ed1ebc9a7 -->
 
 - **Test yang menghitung query.** Halaman pertama `paginate()` tidak
   menjalankan `COUNT(*)` bila tidak penuh, dan menjalankan `SELECT`-nya lebih
   dulu bila penuh. JSON-nya sama. Perbaiki jumlah atau urutannya di test yang
-  memeriksanya:
+  memeriksanya, dan di driver database palsu yang menjawab berurutan:
 
   ```bash
   git grep -nE 'withQueryCount|captureQueries|DB\.listen' -- '*.dart'
@@ -440,29 +517,31 @@ Tidak ada pengaturan yang mengembalikan total yang lama.
 - **Baris log `Database connection [...] opened.`** memerlukan
   `DB_LOG_CONNECTIONS=true`.
 
-### 10. Klien Flutter yang digenerate ulang
-<!-- sha256:13d32deaf7b5 -->
+### 11. Klien Flutter yang digenerate ulang
+<!-- sha256:d52bf74797b6 -->
 
 Yang terdampak: aplikasi dengan klien dari `dartisan client:flutter`. Tidak
 ada yang berubah sampai Anda men-generate-nya lagi. Setelah itu:
 
 - `Page` sudah tidak ada; tulis `ApiPage`.
 - Field yang memang sudah diwajibkan server kini juga wajib di klien: induk
-  yang anaknya wajib, dan field dengan `present`, `accepted`, atau `declined`,
-  kecuali yang `nullable`.
+  yang anaknya wajib, dan field dengan `present`, `accepted`, atau `declined`.
   Kode yang tidak mengirimnya dulu mendapat `422`, dan kini tidak bisa
-  di-compile sampai mengirimnya.
+  di-compile sampai mengirimnya. Field yang dibebaskan sebuah aturan untuk
+  sebagian request (`exclude_if`, `Rules.when`) menjadi opsional dan nullable.
 - Paketnya memerlukan `http` 1.5.0 atau lebih baru. Perintah itu membiarkan
   `pubspec.yaml` Anda dan memberi tahu bila versinya perlu dinaikkan.
 - Class Anda yang meng-override `DaravelClient.send` atau `download` harus
   menerima `idempotencyKey` dan `retry`.
 
 `openapi.json` yang di-commit berubah dengan cara yang sama pada
-`openapi:generate` berikutnya. Jalan kembalinya adalah tetap memakai klien
+`openapi:generate` berikutnya, begitu juga skema input tool MCP; tidak ada
+request yang dijawab berbeda. `dartisan api:breaking --against=<ref>`
+menampilkan perbedaannya. Jalan kembalinya adalah tetap memakai klien
 yang sudah ada.
 
-### 11. JWT dari penerbit lain
-<!-- sha256:745b023a79a7 -->
+### 12. JWT dari penerbit lain
+<!-- sha256:73a652655655 -->
 
 Yang terdampak: aplikasi yang JWT-nya tidak semuanya ditandatangani oleh
 Daravel, tymon/jwt-auth, atau firebase/php-jwt, yang menerbitkan token dengan
@@ -485,16 +564,33 @@ ditolak, padahal dulu diterima:
 
 Tidak ada pengaturan yang menerimanya: minta penerbitnya menulis token yang
 standar. Untuk token Anda sendiri yang tanpa batas waktu, tandatangani dengan
-`JwtCodec.sign` dan jangan sertakan `exp`. `JwtDenylist` buatan Anda menerima `9999-12-31T23:59:59Z` sebagai
-`expiresAt` untuk token tanpa `exp`, jadi kolomnya harus bisa menyimpan
-tanggal itu.
+`JwtCodec.sign` dan jangan sertakan `exp`. `JwtDenylist` buatan Anda menerima
+`9999-12-31T23:59:59Z` sebagai `expiresAt` untuk token tanpa `exp`, jadi
+kolomnya harus bisa menyimpan tanggal itu.
 
-Bila Anda menerima token tanpa `exp` (`JWT_REQUIRED_CLAIMS` kosong), cabut
-sekali lagi token yang Anda cabut sebelum upgrade: catatannya tetap berakhir
-setelah 365 hari, dan token itu akan berlaku lagi.
+### 13. `daravel_permission`: team harus sudah disimpan
+<!-- sha256:d1c18b132c69 -->
 
-### 12. Kode yang tidak lagi bisa di-compile
-<!-- sha256:7b73010dd0fc -->
+Yang terdampak: aplikasi dengan role per team yang mengirim model team.
+
+```bash
+git grep -nE 'team:|setPermissionsTeamId\(' -- '*.dart'
+```
+
+Team yang belum disimpan, jadi tanpa key, melempar `ArgumentError` di
+`Role.create`, `Role.findByName`, dan `Role.findById`, di pemeriksaan seperti
+`hasRole(..., team:)`, dan di `setPermissionsTeamId`. Dulu itu dianggap tanpa
+team. Simpan team-nya lebih dulu. Bila maksud Anda memang tanpa team, kirim
+`null`, dan `global: true` ke `Role.create`. Tidak ada pengaturan untuk
+kembali.
+
+`Role.create` dan `Role.findOrCreate` melempar
+`UniqueConstraintViolationException` dari database, bukan lagi
+`RoleAlreadyExists`, bila sebuah index unique menolak barisnya dan tidak ada
+role dengan nama itu.
+
+### 14. Kode yang tidak lagi bisa di-compile
+<!-- sha256:b50655915394 -->
 
 `dart analyze` menemukan semua ini; `dart fix --apply` memperbaiki dua yang
 bertanda bintang.
@@ -512,8 +608,8 @@ bertanda bintang.
 `switch` atas `JwtAlgorithm` atau `JwtKey` yang menyebut semua kasus
 memerlukan satu lagi, untuk `rs256` dan `RsaJwtKey`.
 
-### 13. Nama publik baru bisa bentrok dengan nama Anda
-<!-- sha256:ba1415bb99af -->
+### 15. Nama publik baru bisa bentrok dengan nama Anda
+<!-- sha256:69b7c56b6a11 -->
 
 File yang memakai salah satu nama di bawah, dan mengimpor paketnya sekaligus
 library lain yang mendeklarasikannya, tidak lagi bisa di-compile
@@ -522,16 +618,17 @@ ganti nama milik Anda.
 
 - `package:daravel`: `AdvisoryLock`, `AdvisoryLockingDriver`,
   `CacheTypeException`, `CacheUnreachableException`, `CancelOnTimeout`,
-  `DatabaseObstacle`, `HttpBreakerException`, `IdempotentMiddleware`,
-  `JsonWebKeySet`, `JwksVerifier`, `JwtKeysUnavailableException`,
-  `LeveledHealthCheck`, `MemoryThresholds`, `MigrationLockException`,
-  `RsaJwtKey`, `ShutdownPhase`, dan `secretUrlPaths`
+  `DamagedCacheEntryException`, `DatabaseObstacle`, `HttpBreakerException`,
+  `IdempotentMiddleware`, `JsonWebKeySet`, `JwksVerifier`,
+  `JwtKeysUnavailableException`, `LeveledHealthCheck`, `MemoryThresholds`,
+  `MigrationLockException`, `RsaJwtKey`, `ShutdownPhase`, dan
+  `secretUrlPaths`
 - `package:daravel_redis`: `RedisUnavailableException`
 - `package:daravel_test`: `RedisOutage`, `Storm`, dan `TestRedis`
 - `package:dartisan_cli`: `ApiBreakingCommand` dan `CheckCommand`
 
 ## Yang juga perlu diketahui
-<!-- sha256:01c4ddab9ff6 -->
+<!-- sha256:edd9a4a4ab1a -->
 
 - `Retry-After` dari request yang ditolak (load shedding, antrean hashing atau
   konversi yang penuh) bernilai 1, 2, atau 3 detik, yang sebelumnya selalu 1.
@@ -543,6 +640,12 @@ ganti nama milik Anda.
   callback-nya lebih lama dari 10 detik, mereka mendapat
   `LockTimeoutException`: berikan `lockTimeout:` yang lebih panjang pada
   `Cache.store().flexible(...)`.
+- Pemanggil yang bersama-sama menunggu satu `Cache.remember` atau `flexible`
+  masing-masing mendapat salinan, bila store-nya menyimpan JSON (`redis`,
+  `file`, `database`, `tiered`). Dulu mereka berbagi satu objek, termasuk
+  perubahan padanya.
+- Dengan `APP_DEBUG=true`, `404` atau `405` yang tidak dijawab route mana pun
+  punya key `solutions` di JSON-nya, dan browser mendapat halaman error.
 - `HASH_QUEUE_TIMEOUT` juga mencakup waktu start sebuah isolate hashing. Nilai
   beberapa milidetik bisa menolak login-login pertama sebuah proses.
 - `SIGTERM` selagi server masih boot membiarkan provider yang sedang boot
@@ -1004,14 +1107,12 @@ nama baru di bawah "Upgrading can change what an application sees"
 ([Versioning](releases.md#versioning)).
 
 ### Yang juga perlu diketahui untuk 1.30
-<!-- sha256:48b1ffeb3d5d -->
+<!-- sha256:a7b39e6cd541 -->
 
 - Selama cache store yang menyimpan denylist JWT tidak bisa dibaca, request
   yang membawa JWT yang sah dijawab `503 Service Unavailable` di tempat
-  user-nya ditanyakan. Dengan `redis`, `tiered`, atau `file`, request itu
-  dulu dilayani tanpa memeriksa apakah token-nya sudah dicabut; dengan
-  `database` jawabannya `500`. Cache store buatan Anda yang membungkus salah
-  satu dari tiga yang pertama harus mengimplementasikan
+  user-nya ditanyakan, dengan store mana pun. Cache store buatan Anda yang
+  membungkus store `redis`, `tiered`, atau `file` harus mengimplementasikan
   `StrictReadCacheStore` dan meneruskan `getStrict` dan `manyStrict`
   ([Autentikasi](auth.md#jwt)).
 - `Schema.getColumns` di PostgreSQL memberi tipe kolom time atau timestamp
