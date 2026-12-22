@@ -769,7 +769,9 @@ final class HttpClientFactory {
         failed.completeError(error);
       }
     });
-    final writing = sink.write(body.stream);
+    // A disk of the application may throw at once, with the timer and the
+    // reading already begun.
+    final writing = Future<void>.sync(() => sink.write(body.stream));
     try {
       await Future.any([writing, failed.future]);
     } on Object catch (error, stackTrace) {
