@@ -20,7 +20,11 @@ void main() {
   final uri = Uri.parse(url);
   final user = uri.userInfo.split(':');
 
-  DatabaseManager release({String wait = '10', String? database}) {
+  DatabaseManager release({
+    String wait = '10',
+    String? database,
+    List<String> initCommands = const [],
+  }) {
     final db = DatabaseManager(
       DatabaseConfig(
         defaultConnection: 'mysql',
@@ -33,7 +37,11 @@ void main() {
             username: user.first,
             password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
             // The migrations have one connection: the lock takes none of it.
-            options: {'pool': 1, 'migration_lock_timeout': wait},
+            options: {
+              'pool': 1,
+              'migration_lock_timeout': wait,
+              'init_commands': initCommands,
+            },
           ),
         },
       ),
@@ -102,6 +110,40 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     final other = release(wait: '0', database: 'daravel_lock_two');
     expect(await Migrator(other, [_Table('lock_a', [])]).run(), ['lock_a']);
+    gate.complete();
+    await holding;
+  });
+
+  test('the database an init command moves to is the one locked', () async {
+    final admin = release();
+    try {
+      await admin.unprepared('CREATE DATABASE IF NOT EXISTS daravel_lock_two');
+    } on QueryException catch (error) {
+      markTestSkipped('this user may not create a database: $error');
+      return;
+    }
+    addTearDown(
+      () => release().unprepared('DROP DATABASE IF EXISTS daravel_lock_two'),
+    );
+    final entered = Completer<void>();
+    final gate = Completer<void>();
+    final holding =
+        Migrator(
+          release(initCommands: ['USE daravel_lock_two']),
+          const [],
+        ).locked(() {
+          entered.complete();
+          return gate.future;
+        });
+    await entered.future;
+    await expectLater(
+      Migrator(
+        release(wait: '0', database: 'daravel_lock_two'),
+        const [],
+      ).run(),
+      throwsA(isA<MigrationLockException>()),
+    );
+    expect(await Migrator(release(wait: '0'), const []).run(), isEmpty);
     gate.complete();
     await holding;
   });

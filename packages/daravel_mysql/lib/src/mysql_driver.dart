@@ -1262,6 +1262,11 @@ final class MySqlDriver
 
     try {
       await connection.connect(timeoutMs: connectTimeout.inMilliseconds);
+      // As the pool's connections: a `USE` moves the migrations to another
+      // database, and DATABASE() of the lock's name with them.
+      for (final command in initCommands) {
+        await connection.execute(command);
+      }
       // Silent between two checks: longer than a short setting of the server,
       // and shorter than its default of 8 hours, for a host that vanished.
       await connection.execute(
