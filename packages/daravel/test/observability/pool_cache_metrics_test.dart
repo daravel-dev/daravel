@@ -294,7 +294,7 @@ void main() {
       final heard = <CacheEvent>[];
       app.container.make<EventDispatcher>().listen<CacheMissed>(heard.add);
       await app.run(() => Cache.get<int>('nothing'));
-      expect(heard.single.storeName, 'memory');
+      expect(heard.single.storeName, 'process');
       expect(heard.single.key, 'nothing');
       expect(
         app.container.resolved<PoolWaitMetrics>(),
@@ -415,15 +415,15 @@ void main() {
       );
       expect(
         text,
-        contains('cache_operations_total{result="hit",store="memory"} 1'),
+        contains('cache_operations_total{result="hit",store="process"} 1'),
       );
       expect(
         text,
-        contains('cache_operations_total{result="miss",store="memory"} 1'),
+        contains('cache_operations_total{result="miss",store="process"} 1'),
       );
       expect(
         text,
-        contains('cache_operations_total{result="write",store="memory"} 1'),
+        contains('cache_operations_total{result="write",store="process"} 1'),
       );
     });
   });

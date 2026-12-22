@@ -181,6 +181,88 @@ void main() {
     expect(remote.bulkInFlight, 0);
   });
 
+  test('a waiting call whose arguments cannot be sent fails at once when '
+      'its batch goes; the others of the batch are answered, and the '
+      'credits come back', () async {
+    final remote = channel();
+    final port = ReceivePort();
+    addTearDown(port.close);
+    const timeout = Duration(milliseconds: 300);
+    final first = [
+      for (var n = 0; n < 4; n++)
+        remote.callBulk('held', 'x', {'n': n}, timeout: timeout),
+    ];
+    await until(() => held.received.length == 4, 'the window');
+    final sendable = remote.callBulk('held', 'x', {'n': 4}, timeout: timeout);
+    final unsendable = remote.callBulk('held', 'x', {
+      'n': port,
+    }, timeout: timeout);
+    final last = remote.callBulk('held', 'x', {'n': 5}, timeout: timeout);
+    expect(remote.bulkWaiting, 3);
+    final failed = Stopwatch()..start();
+    final fails = expectLater(unsendable, throwsArgumentError);
+    held.hold = false;
+    held.releaseAll();
+    expect(await Future.wait(first), [0, 1, 2, 3]);
+    await fails;
+    expect(failed.elapsed, lessThan(timeout), reason: 'not at its timeout');
+    expect(await sendable, 4);
+    expect(await last, 5);
+    expect(held.received, [0, 1, 2, 3, 4, 5]);
+    expect(remote.pending, 0);
+    expect(remote.bulkInFlight, 0);
+    expect(remote.bulkWaiting, 0);
+  });
+
+  test('when the call that cannot be sent was the only one in flight, the '
+      'next waiting call goes at once', () async {
+    final remote = channel(window: 1);
+    final port = ReceivePort();
+    addTearDown(port.close);
+    const timeout = Duration(milliseconds: 300);
+    final first = remote.callBulk('held', 'x', {'n': 0}, timeout: timeout);
+    await until(() => held.received.length == 1, 'the window');
+    final fails = expectLater(
+      remote.callBulk('held', 'x', {'n': port}, timeout: timeout),
+      throwsArgumentError,
+    );
+    final next = remote.callBulk('held', 'x', {'n': 1}, timeout: timeout);
+    held.hold = false;
+    held.releaseAll();
+    expect(await first, 0);
+    await fails;
+    expect(await next, 1);
+    expect(remote.bulkInFlight, 0);
+    expect(remote.pending, 0);
+  });
+
+  test('a long run of waiting calls that cannot be sent fails each in one '
+      'loop, the stack not growing with the run', () async {
+    const run = 100000;
+    final remote = channel(window: 1, buffer: run + 2);
+    final port = ReceivePort();
+    addTearDown(port.close);
+    const timeout = Duration(seconds: 60);
+    final first = remote.callBulk('held', 'x', {'n': 0}, timeout: timeout);
+    await until(() => held.received.length == 1, 'the window');
+    var failed = 0;
+    final failures = [
+      for (var i = 0; i < run; i++)
+        remote
+            .callBulk('held', 'x', {'n': port}, timeout: timeout)
+            .then<void>((_) {}, onError: (Object _) => failed++),
+    ];
+    final next = remote.callBulk('held', 'x', {'n': 1}, timeout: timeout);
+    held.hold = false;
+    held.releaseAll();
+    expect(await first, 0);
+    await Future.wait(failures);
+    expect(failed, run);
+    expect(await next, 1);
+    expect(remote.bulkInFlight, 0);
+    expect(remote.pending, 0);
+  });
+
   test('a full buffer refuses a new call, or drops the oldest waiting one '
       '(its future fails)', () async {
     final refusing = channel(window: 1, buffer: 2);

@@ -113,9 +113,11 @@ enum CheckStatus {
 
 /// What `serve` reads from [env], or why it refuses it (an [EnvException]
 /// or an [ArgumentError] from [ServeOptions.fromEnv]).
-(ServeOptions?, String?) _serveOptionsOf(Env env) {
+/// [isolates] is the number a server runs when it differs from [env]'s
+/// (`APP_ISOLATES=auto` held to 1 after boot).
+(ServeOptions?, String?) _serveOptionsOf(Env env, {int? isolates}) {
   try {
-    return (ServeOptions.fromEnv(env), null);
+    return (ServeOptions.fromEnv(env, isolates: isolates), null);
   } on EnvException catch (error) {
     return (null, error.message);
   } on ArgumentError catch (error) {
@@ -671,6 +673,10 @@ final class DoctorCommand extends DaravelCommand {
       app.sizeForServing(vmArguments: vmOptions(dartVmOptions));
       try {
         await app.boot();
+        // As serve does: APP_ISOLATES=auto chose several isolates, and the
+        // booted application shows a store of one isolate the environment
+        // did not. Held to 1, without a second boot.
+        app.holdForIsolateState();
       } catch (error) {
         checks.add(
           DoctorCheck(CheckStatus.error, 'Application boot', '$error'),
@@ -1111,7 +1117,10 @@ final class DoctorCommand extends DaravelCommand {
     }
     // `serve` would refuse to start: an error, and the checks that need
     // what it reads are left out.
-    final (serve, refused) = _serveOptionsOf(env);
+    final (serve, refused) = _serveOptionsOf(
+      env,
+      isolates: app.serverSizing?.isolates,
+    );
     if (refused != null) {
       checks.add(
         DoctorCheck(
@@ -1293,9 +1302,36 @@ final class DoctorCommand extends DaravelCommand {
           ),
         );
       }
+      // What serve refuses when it starts, in the process that starts the
+      // others with APP_PROCESSES.
+      if (app.queueRefusal(serve) case final refused?) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.error,
+            'The queue settings are refused',
+            refused,
+          ),
+        );
+      }
+    }
+    // What serve warns of once with APP_PROCESSES.
+    if (processes != null) {
+      for (final kept in app.processLocalState(processes)) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.warning,
+            '${kept.setting} differs between the $processes processes',
+            kept.advice,
+          ),
+        );
+      }
     }
     final cores = usableProcessors;
-    if (serve != null && serve.isolates == 1 && cores > 1) {
+    // What auto chose is said in its line, with why.
+    if (serve != null &&
+        serve.isolates == 1 &&
+        cores > 1 &&
+        app.serverSizing?.isolates == null) {
       checks.add(
         DoctorCheck(
           CheckStatus.notice,
@@ -1719,6 +1755,7 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     // Settings serve refuses are reported with the other app checks.
+    // Only the limits are read here: the number of isolates does not count.
     final (serve, _) = _serveOptionsOf(app.env);
     if (serve != null && serve.maxBodyBytes == null) {
       checks.add(

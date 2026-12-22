@@ -46,6 +46,9 @@ const Map<String, Set<String>> allowedDependencies = {
     'validation',
     'database',
     'storage',
+    // gzip of a large body on a worker isolate (#165). Concurrency reads
+    // the scope's Request back: a cycle on purpose, as `auth` hashing.
+    'concurrency',
   },
   // Password hashing runs on a bounded compute pool (#163).
   'auth': {'foundation', 'http', 'database', 'concurrency'},

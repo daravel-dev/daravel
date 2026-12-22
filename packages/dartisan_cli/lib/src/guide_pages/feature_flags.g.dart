@@ -82,5 +82,7 @@ router.get('/api/v2/scores', scores.index).middleware([
 `PENNANT_STORE` (Laravel's variable) picks `database` (the default; add
 `CreateFeaturesTable()` to `bootstrap/migrations.dart`, which new projects
 include) or `array` (memory, per isolate; the default when
-`APP_ENV=testing`).
+`APP_ENV=testing`). With `array` an unset `APP_ISOLATES` holds the server
+to one isolate, and a server of several warns: a feature activated in one
+isolate would be inactive in another.
 ''';

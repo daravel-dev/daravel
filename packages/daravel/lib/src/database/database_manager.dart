@@ -330,6 +330,40 @@ final class DatabaseManager {
   bool inTransactionOn([String? connection]) =>
       _activeScope(connection) != null;
 
+  /// Whether this manager still counts the transaction of the current zone
+  /// on [connection] (the default connection when `null`) as open: false
+  /// outside one, and once it ended under the zone (PostgreSQL refused a
+  /// savepoint, a savepoint rollback failed, its timeout passed,
+  /// or its body returned). It runs no query, so no query listener sees
+  /// it, and it is the client's bookkeeping only: a transaction the
+  /// server rolled back (MySQL on a deadlock) still counts as open until a
+  /// savepoint's release or rollback fails. Ask it after running the work
+  /// that may have ended the transaction in a savepoint
+  /// (`transaction()` inside the transaction).
+  bool transactionUsableOn([String? connection]) {
+    final scope = _activeScope(connection);
+    return scope != null && !scope.isClosed;
+  }
+
+  /// Whether the current zone runs inside a transaction of this manager on
+  /// [connection] (the default connection when `null`): the innermost one,
+  /// as [inTransactionOn] sees, or one around a transaction on another
+  /// connection. A new transaction on such a connection would wait for the
+  /// one around it, which waits for this zone: on SQLite, for ever.
+  bool holdsTransactionOn([String? connection]) {
+    final name = connection ?? config.defaultConnection;
+    var scope = Zone.current[_scopeKey] as _TransactionScope?;
+    while (scope != null) {
+      if (identical(scope.owner, this) &&
+          scope.connectionName == name &&
+          !scope.isClosed) {
+        return true;
+      }
+      scope = scope._parent ?? scope.enclosing;
+    }
+    return false;
+  }
+
   /// The transaction of the current zone when it runs on [name] (the
   /// default connection when `null`) of this manager.
   _TransactionScope? _activeScope(String? name) {
@@ -480,6 +514,8 @@ final class DatabaseManager {
   /// Nested calls create a savepoint that is released or rolled back with
   /// the nested callback. With [attempts] > 1, deadlocks and serialization
   /// failures retry the whole transaction, after a short random wait.
+  /// If a child savepoint cannot roll back, catching its error does not
+  /// let this level commit. It rolls back and throws a [StateError].
   ///
   /// With a [timeout], a body still running when it passes is given up: its
   /// transaction (or savepoint) rolls back, the connection goes back to the
@@ -500,6 +536,8 @@ final class DatabaseManager {
       return _savepoint(body, timeout);
     }
     final connectionName = connection ?? config.defaultConnection;
+    // A transaction on another connection this one runs inside.
+    final enclosing = Zone.current[_scopeKey] as _TransactionScope?;
     final driver = await this.connection(connection);
     var wait = retryBaseDelay;
     for (var attempt = 1; ; attempt++) {
@@ -523,10 +561,11 @@ final class DatabaseManager {
           );
           watch.start();
         }
-        final scope = _TransactionScope(tx, this, connectionName);
+        final scope = _TransactionScope(tx, this, connectionName)
+          ..enclosing = enclosing;
         return _bounded(
           runZoned<Future<T>>(
-            _unlessCancelled(body),
+            _checkedBody(body, scope),
             zoneValues: <Object?, Object?>{
               transactionKey: scope.executor,
               _scopeKey: scope,
@@ -541,11 +580,6 @@ final class DatabaseManager {
       });
       try {
         result = await (watched ? probe.run(run) : run());
-        if (watched) {
-          _notifyTransaction(
-            DbTransactionCommitted(connectionName, 1, watch.elapsed),
-          );
-        }
       } catch (error) {
         // Rolled back: what the body did for this attempt is undone (a
         // unique lock taken at dispatch), before any retry runs the body
@@ -572,10 +606,19 @@ final class DatabaseManager {
         }
         continue;
       }
-      // Committed. The callbacks run outside the retry above: one that
-      // fails with a deadlock or busy error (a query of its own) must not
-      // run the body, and its writes, a second time.
-      await _runAfterCommitCallbacks(callbacks);
+      // Committed. The listeners and callbacks run outside the retry
+      // above: one that fails with a deadlock or busy error (a query of its
+      // own) must not run the body, and its writes, a second time. A
+      // listener that throws still lets the callbacks run.
+      try {
+        if (watched) {
+          _notifyTransaction(
+            DbTransactionCommitted(connectionName, 1, watch.elapsed),
+          );
+        }
+      } finally {
+        await _runAfterCommitCallbacks(callbacks);
+      }
       return result;
     }
   }
@@ -626,14 +669,20 @@ final class DatabaseManager {
   /// [body] between two checks of the zone's [CancellationToken]: work that
   /// was given up (a job past its timeout) neither starts a transaction nor
   /// commits one; the [OperationCancelledException] rolls it back instead.
-  static Future<T> Function() _unlessCancelled<T>(Future<T> Function() body) =>
-      () async {
-        final token = CancellationToken.current;
-        token?.throwIfCancelled();
-        final result = await body();
-        token?.throwIfCancelled();
-        return result;
-      };
+  static Future<T> Function() _checkedBody<T>(
+    Future<T> Function() body,
+    _TransactionScope scope,
+  ) => () async {
+    final token = CancellationToken.current;
+    token?.throwIfCancelled();
+    final result = await body();
+    // A failed child rollback closed this level even if the body
+    // caught the error. Only check on success so an uncaught error
+    // reaches the driver and the retry classifier unchanged.
+    scope.ensureOpen('COMMIT');
+    token?.throwIfCancelled();
+    return result;
+  };
 
   Future<T> _savepoint<T>(Future<T> Function() body, Duration? timeout) {
     final parent = Zone.current[_scopeKey]! as _TransactionScope;
@@ -650,8 +699,18 @@ final class DatabaseManager {
       final scope = _TransactionScope(tx, this, parent.connectionName, parent);
       try {
         await tx.execute('SAVEPOINT $name');
-      } catch (_) {
+      } catch (error) {
         scope.close();
+        // PostgreSQL leaves this level aborted on a statement error.
+        // There is no child savepoint to roll back to for recovery.
+        if (tx.dialect == SqlDialect.postgres) {
+          parent.close(
+            StateError(
+              'The transaction can no longer be used: creating '
+              'savepoint $name failed ($error)',
+            ),
+          );
+        }
         rethrow;
       }
       final watch = Stopwatch()..start();
@@ -659,7 +718,7 @@ final class DatabaseManager {
       try {
         final result = await _bounded(
           runZoned<Future<T>>(
-            _unlessCancelled(body),
+            _checkedBody(body, scope),
             zoneValues: <Object?, Object?>{
               transactionKey: scope.executor,
               _scopeKey: scope,
@@ -818,12 +877,14 @@ final class DatabaseManager {
       throw StateError('rollbackAfter cannot be nested inside a transaction.');
     }
     final connectionName = connection ?? config.defaultConnection;
+    final enclosing = Zone.current[_scopeKey] as _TransactionScope?;
     final driver = await this.connection(connection);
     final baseline = <FutureOr<void> Function()>[];
     late T result;
     try {
       await driver.transaction<void>((tx) {
-        final scope = _TransactionScope(tx, this, connectionName);
+        final scope = _TransactionScope(tx, this, connectionName)
+          ..enclosing = enclosing;
         return runZoned<Future<void>>(
           () async {
             result = await body();
@@ -921,8 +982,9 @@ final class DatabaseManager {
       text.length <= length ? text : '${text.substring(0, length)}...';
 
   static bool _isRetryable(DatabaseDriver driver, Object error) {
-    // A statement's error arrives wrapped; the driver knows its own.
-    final cause = error is QueryException ? error.previous : error;
+    // A package may wrap the statement failure with more context.
+    final failure = error is TransactionFailure ? error.cause : error;
+    final cause = failure is QueryException ? failure.previous : failure;
     return PostgresDriver.isRetryable(cause) ||
         switch (driver) {
           final RetryableErrors retryable => retryable.isRetryableError(cause),
@@ -1073,6 +1135,10 @@ final class _TransactionScope {
   final DatabaseManager owner;
   final String connectionName;
   final _TransactionScope? _parent;
+
+  /// For a transaction (not a savepoint): the one of the zone it began in,
+  /// on another connection or manager, if any.
+  _TransactionScope? enclosing;
   late final QueryExecutor executor;
   bool _closed = false;
   Object? _closedBy;

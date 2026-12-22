@@ -127,7 +127,7 @@ membandingkan waktu modifikasi berkas dengan `Clock.now()`, jadi `travel()`
 di uji membuat berkas menua.
 
 ### Driver redis dan cache
-<!-- sha256:01f2f8bf0404 -->
+<!-- sha256:a02cfde71e08 -->
 
 `SESSION_DRIVER=redis` membutuhkan `daravel_redis` dan `withRedis()` di
 samping `withSession()`, dengan urutan mana pun. Driver ini sama dengan driver
@@ -157,7 +157,15 @@ Redis yang sama. Set prefix secara eksplisit: default yang diturunkan dari
 `SESSION_DRIVER=cache` menyimpan session di penyimpanan cache apa pun:
 `SESSION_STORE` menyebut namanya, dan tanpa variabel itu dipakai penyimpanan
 default (`CACHE_STORE`). Key-nya adalah prefix penyimpanan itu dan id
-session, dan entry-nya kedaluwarsa bersama session. Laravel menyediakan
+session, dan entry-nya kedaluwarsa bersama session. Di penyimpanan
+`process` driver ini membaca melewati salinan dekat
+`CACHE_PROCESS_L1_TTL`: logout di satu isolate langsung terlihat di isolate
+lain. Sesi yang disimpan di setiap isolate (`SESSION_DRIVER=array`, atau
+driver `cache` di penyimpanan `memory`) menahan `APP_ISOLATES` yang tidak
+diisi pada satu isolate, dan server dengan beberapa isolate memberi
+warning; dengan `APP_PROCESSES` di atas 1 server juga memberi warning untuk
+driver `cache` di penyimpanan `process`, yang disimpan tiap proses
+([Operasional](operations.md#app_isolatesauto)). Laravel menyediakan
 handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 

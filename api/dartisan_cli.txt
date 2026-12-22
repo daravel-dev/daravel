@@ -294,6 +294,8 @@ ctor RouteDiff.compute(0) required Iterable<({String method, String uri})>
 ctor RouteDiff.compute(1) required Iterable<({String method, String uri})>
 ctor RouteDiffCommand.new generative
 ctor RouteDiffCommand.new(0) required Application Function()
+ctor RouteExplainCommand.new generative
+ctor RouteExplainCommand.new(0) required Application Function()
 ctor RouteListCommand.new generative
 ctor RouteListCommand.new(0) required Application Function()
 ctor ScheduleClearCacheCommand.new generative
@@ -518,6 +520,7 @@ lib dartisan_cli.dart RequestSyncCommand
 lib dartisan_cli.dart RetryAllTotals
 lib dartisan_cli.dart RouteDiff
 lib dartisan_cli.dart RouteDiffCommand
+lib dartisan_cli.dart RouteExplainCommand
 lib dartisan_cli.dart RouteKey
 lib dartisan_cli.dart RouteListCommand
 lib dartisan_cli.dart ScheduleClearCacheCommand
@@ -1436,6 +1439,10 @@ member RouteDiff.total getter -> int
 member RouteDiffCommand.description getter -> String
 member RouteDiffCommand.name getter -> String
 member RouteDiffCommand.run method -> Future<int>
+member RouteExplainCommand.description getter -> String
+member RouteExplainCommand.invocation getter -> String
+member RouteExplainCommand.name getter -> String
+member RouteExplainCommand.run method -> Future<int>
 member RouteListCommand.description getter -> String
 member RouteListCommand.name getter -> String
 member RouteListCommand.run method -> Future<int>
@@ -2288,6 +2295,7 @@ type RequestSyncCommand final class extends Command<int>
 type RetryAllTotals typedef ({int retried, int skipped})
 type RouteDiff final class
 type RouteDiffCommand final class extends DaravelCommand
+type RouteExplainCommand final class extends DaravelCommand
 type RouteKey typedef ({String method, String uri})
 type RouteListCommand final class extends DaravelCommand
 type ScheduleClearCacheCommand final class extends DaravelCommand

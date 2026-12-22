@@ -141,7 +141,8 @@ limiting gagal terbuka, lock gagal tertutup.
 State itu milik satu proses. `StateScope.process` cocok untuk satu server
 atau container yang diskalakan dengan `APP_ISOLATES=N`: setiap worker
 berbagi rate limit serta lock dan nilai di cache store `process`, tanpa
-Redis (store `memory`, `CACHE_STORE` bawaan, dimiliki tiap worker sendiri).
+Redis (store `process` adalah `CACHE_STORE` bawaan; store `memory` dimiliki
+tiap worker sendiri).
 Beberapa container atau server (Kubernetes, Cloud Run) masing-masing punya
 coordinator sendiri, sehingga limit 60 menjadi 60 per replika dan sebuah
 lock hanya berlaku di salah satunya. Di sana state harus ber-scope

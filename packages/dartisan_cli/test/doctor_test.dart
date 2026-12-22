@@ -157,6 +157,66 @@ void main() {
     );
   });
 
+  test('the queue settings serve refuses are an error, as when it '
+      'starts', () async {
+    List<DoctorCheck> refused(List<DoctorCheck> checks) => [
+      for (final c in checks)
+        if (c.title == 'The queue settings are refused') c,
+    ];
+    final memory = refused(
+      await diagnose({'APP_ISOLATES': '2', 'QUEUE_CONNECTION': 'memory'}),
+    );
+    expect(memory.single.status, CheckStatus.error);
+    expect(memory.single.detail, contains('QUEUE_CONNECTION=memory'));
+    // Locks of one isolate behind a store of values shared by name.
+    final locks = await inProject(
+      () => DoctorCommand(
+        () => Application.configure(basePath: root.path)
+            .withEnv({
+              'APP_ENV': 'local',
+              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_PORT': '0',
+              'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+              'APP_ISOLATES': '3',
+              'APP_PROCESSES': '2',
+              'CACHE_STORE': 'database',
+              'CACHE_LIMITER': 'database',
+              'QUEUE_UNIQUE_LOCK_STORE': 'shared',
+            })
+            .withBindings(
+              (c) => c.make<CacheManager>().extend(
+                'shared',
+                () => FileStore(root.path),
+                lockStore: MemoryStore(),
+              ),
+            )
+            .create(),
+      ).diagnose(),
+    );
+    expect(
+      refused(locks).single.detail,
+      contains('QUEUE_UNIQUE_LOCK_STORE=shared keeps unique-job'),
+    );
+    expect(refused(await diagnose({'APP_ISOLATES': '2'})), isEmpty);
+  });
+
+  test('warns of sessions that differ between processes', () async {
+    final checks = await diagnose({
+      'APP_PROCESSES': '2',
+      'SESSION_DRIVER': 'array',
+    });
+    final check = checks.singleWhere(
+      (c) => c.title == 'SESSION_DRIVER=array differs between the 2 processes',
+    );
+    expect(check.status, CheckStatus.warning);
+    expect(check.detail, startsWith('With 2 processes, SESSION_DRIVER=array '));
+    expect(
+      (await diagnose({'APP_PROCESSES': '2', 'SESSION_DRIVER': 'database'}))
+          .where((c) => c.title.contains('differs between')),
+      isEmpty,
+    );
+  });
+
   test('notes a log level below warning, not warning itself', () async {
     expect(
       notices(await diagnose({'LOG_LEVEL': 'info'})),
@@ -242,6 +302,108 @@ void main() {
     );
     // Numbers given: nothing was sized.
     expect(sizing(await diagnose({'APP_ISOLATES': '2'})), isNull);
+  });
+
+  test('CACHE_STORE unset is the process store: auto is not held for '
+      'it', () async {
+    final checks = await diagnose(const {
+      'DB_CONNECTION': 'pgsql',
+      'DB_HOST': '127.0.0.1',
+      'DB_PORT': '1',
+    });
+    final line = [
+      for (final c in checks)
+        if (c.title == 'What a server starts with') c.detail,
+    ].single;
+    expect(line, isNot(contains('CACHE_STORE')));
+    expect(
+      line,
+      startsWith(
+        'APP_ISOLATES=auto (the default): ${planServerSizing(isolates: null, pool: null, server: true, processors: usableProcessors, memory: usableMemory, budget: isolateRunBudget()).isolates} HTTP',
+      ),
+    );
+  });
+
+  group('APP_ISOLATES unset is auto:', () {
+    DoctorCheck? sizing(List<DoctorCheck> checks) => [
+      for (final c in checks)
+        if (c.title == 'What a server starts with') c,
+    ].firstOrNull;
+
+    test('the start line says it is the default, and the note of one isolate '
+        'is not made', () async {
+      final checks = await diagnose(const {});
+      expect(
+        sizing(checks)?.detail,
+        'APP_ISOLATES=auto (the default): 1 HTTP isolate (SQLite: one '
+        'isolate writes).',
+      );
+      expect(notices(checks), isNot(contains(startsWith('APP_ISOLATES=1'))));
+    });
+
+    test(
+      'a store of one isolate that only the booted application shows: '
+      'held as a server holds it, booted once',
+      () async {
+        final plan = planServerSizing(
+          isolates: null,
+          pool: null,
+          server: true,
+          processors: usableProcessors,
+          memory: usableMemory,
+          budget: isolateRunBudget(),
+        );
+        var created = 0;
+        final checks = await inProject(
+          () => DoctorCommand(() {
+            created++;
+            return Application.configure(basePath: root.path)
+                .withEnv({
+                  'APP_ENV': 'local',
+                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_PORT': '0',
+                  'DB_CONNECTION': 'pgsql',
+                  'DB_HOST': '127.0.0.1',
+                  'DB_PORT': '1',
+                  'CACHE_STORE': 'local',
+                })
+                .withCacheStore('local', (c) => MemoryStore())
+                .create();
+          }).diagnose(),
+        );
+        expect(created, 1);
+        expect(
+          sizing(checks)?.detail,
+          'APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=local '
+          'keeps its state in each isolate; seen once booted, so the database '
+          'pool and hashing were sized for ${plan.isolates}). Database pool: '
+          '${plan.pool} each, ${plan.pool} connections at most.',
+        );
+        expect(
+          notices(checks),
+          contains(
+            'Connection pool: ${plan.pool} × 1 isolates = ${plan.pool} per '
+            'instance (max_connections check skipped)',
+          ),
+        );
+        expect(
+          notices(checks),
+          isNot(contains(startsWith('CACHE_STORE=local kept in each'))),
+        );
+      },
+      skip:
+          planServerSizing(
+                isolates: null,
+                pool: null,
+                server: true,
+                processors: usableProcessors,
+                memory: usableMemory,
+                budget: isolateRunBudget(),
+              ).isolates ==
+              1
+          ? 'auto is one isolate here anyway'
+          : null,
+    );
   });
 
   test('DB_POOL_SIZE=auto: the pool the server sizes', () async {
@@ -791,7 +953,7 @@ Future<void> main() async {
     expect(
       titled(unshared, CheckStatus.error),
       contains(
-        'APP_PROCESSES=2 with per-process state: CACHE_STORE=memory, '
+        'APP_PROCESSES=2 with per-process state: CACHE_STORE=process, '
         'CACHE_LIMITER=process, QUEUE_UNIQUE_LOCK_STORE=process',
       ),
     );
@@ -805,7 +967,7 @@ Future<void> main() async {
       titled(refusedToo, CheckStatus.error),
       containsAll([
         'The server settings are refused',
-        'APP_PROCESSES=2 with per-process state: CACHE_STORE=memory, '
+        'APP_PROCESSES=2 with per-process state: CACHE_STORE=process, '
             'CACHE_LIMITER=process, QUEUE_UNIQUE_LOCK_STORE=process',
       ]),
     );
@@ -919,7 +1081,7 @@ Future<void> main() async {
         final checks = await run({'APP_CLUSTERED': 'true'});
         expect(clusterChecks(checks), [
           'error: APP_CLUSTERED=true with state other instances would not '
-              'see: CACHE_STORE=memory, CACHE_LIMITER=process, '
+              'see: CACHE_STORE=process, CACHE_LIMITER=process, '
               'QUEUE_UNIQUE_LOCK_STORE=process',
         ]);
         final check = checks.singleWhere(
@@ -1271,13 +1433,14 @@ Future<void> main() async {
       await inProject(() => DoctorCommand(jwtApp(env)).diagnose()),
       CheckStatus.warning,
     );
+    // Unset is the process store.
     expect(
       await warnings(const {}),
-      contains('JWT denylist in the memory cache store in production'),
+      contains('JWT denylist in the process cache store in production'),
     );
     expect(
-      await warnings(const {'CACHE_STORE': 'process'}),
-      contains('JWT denylist in the process cache store in production'),
+      await warnings(const {'CACHE_STORE': 'memory'}),
+      contains('JWT denylist in the memory cache store in production'),
     );
     expect(
       await warnings(const {'CACHE_STORE': 'database'}),

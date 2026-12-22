@@ -96,13 +96,41 @@ final class CacheHealthCheck implements HealthCheck {
 /// Runs every check with a timeout and builds the `/up/ready` payload.
 final class HealthChecker {
   /// Runs [checks], each limited to [timeout].
-  HealthChecker(this.checks, {this.timeout = const Duration(seconds: 2)});
+  HealthChecker(
+    this.checks, {
+    this.timeout = const Duration(seconds: 2),
+    Duration? abandonAfter,
+  }) : abandonAfter = abandonAfter ?? defaultAbandonAfter(timeout);
+
+  /// The default of [abandonAfter] for [timeout]: 30 timeouts, and at
+  /// least a minute, past PostgreSQL's 30 s `query_timeout` and a pool
+  /// wait, so a database check that ends at all ends before it.
+  static Duration defaultAbandonAfter(Duration timeout) {
+    final scaled = timeout * 30;
+    const floor = Duration(minutes: 1);
+    return scaled > floor ? scaled : floor;
+  }
+
+  /// How long a run that timed out keeps its check from starting again.
+  /// Past it the run is given up on and the next probe starts the check
+  /// anew: a check that never ends (a future nothing completes) would
+  /// otherwise fail readiness until the process restarts.
+  final Duration abandonAfter;
 
   /// The checks run.
   final List<HealthCheck> checks;
 
   /// How long one check may take.
   final Duration timeout;
+
+  /// The runs of checks that passed [timeout] and have not ended, with when
+  /// they started. A timeout only stops waiting: the check goes on, and a
+  /// `SELECT 1` on a database that does not answer holds its pool
+  /// connection until the database's own timeout. Until such a run ends
+  /// its check is not started again, so a probe every few seconds holds
+  /// one connection, not one more each time (#165).
+  final Map<HealthCheck, Stopwatch> _overdue =
+      Map<HealthCheck, Stopwatch>.identity();
 
   /// `{status: ok|failing, checks: {name: {ok, ms, error?}}}`.
   Future<({bool healthy, Map<String, Object?> body})> run() async {
@@ -120,15 +148,43 @@ final class HealthChecker {
   Future<(String, Map<String, Object?>)> _run(HealthCheck check) async {
     final stopwatch = Stopwatch()..start();
     HealthResult result;
+    if (_overdue[check] case final since? when since.elapsed >= abandonAfter) {
+      // Given up on: it may still end, but no longer holds the check back.
+      _overdue.remove(check);
+    }
+    if (_overdue[check] case final since?) {
+      result = HealthResult.failed(
+        'Timed out, and still running ${since.elapsed.inMilliseconds}ms '
+        'after it started: not started again until it ends.',
+      );
+      return _entry(check, stopwatch, result);
+    }
+    // A check that throws at once fails as one whose future fails.
+    final running = Future.sync(check.check);
     try {
-      result = await check.check().timeout(timeout);
+      result = await running.timeout(timeout);
     } on TimeoutException {
+      _overdue[check] = stopwatch;
+      // Ended, well or not: it may run again. Its result is dropped.
+      running.whenComplete(() {
+        if (identical(_overdue[check], stopwatch)) {
+          _overdue.remove(check);
+        }
+      }).ignore();
       result = HealthResult.failed(
         'Timed out after ${timeout.inMilliseconds}ms.',
       );
     } catch (error) {
       result = HealthResult.failed('$error');
     }
+    return _entry(check, stopwatch, result);
+  }
+
+  (String, Map<String, Object?>) _entry(
+    HealthCheck check,
+    Stopwatch stopwatch,
+    HealthResult result,
+  ) {
     return (
       check.name,
       <String, Object?>{

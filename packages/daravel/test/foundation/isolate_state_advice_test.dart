@@ -9,7 +9,14 @@ void main() {
     ApplicationBuilder Function(ApplicationBuilder builder)? configure,
   }) async {
     var builder = Application.configure(basePath: Directory.systemTemp.path)
-        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:', ...env});
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          // Shared: with APP_ENV=testing the default is the array store,
+          // which would be named too (server_sizing_boot_test pins it).
+          'PENNANT_STORE': 'database',
+          ...env,
+        });
     if (configure != null) {
       builder = configure(builder);
     }
@@ -33,6 +40,7 @@ void main() {
           'cached in one is not seen by another, and two of them can hold '
           'the same Cache.lock(). Use CACHE_STORE=process on one machine, or '
           'database or redis for several.',
+      scope: StateScope.isolate,
     ));
   });
 
@@ -69,6 +77,7 @@ void main() {
           'each, so a client can get up to 3 times its limit. Leave '
           'CACHE_LIMITER unset (the coordinator counts for every isolate) or '
           'set it to process.',
+      scope: StateScope.isolate,
     ));
   });
 
