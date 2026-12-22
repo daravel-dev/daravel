@@ -390,7 +390,7 @@ Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
 ## Request yang melewati timeout
-<!-- sha256:47248937bb1c -->
+<!-- sha256:cbf8e936263b -->
 
 Request yang handler-nya belum menjawab dalam `HTTP_REQUEST_TIMEOUT` (30 detik,
 atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
@@ -439,6 +439,10 @@ bahwa request-nya gagal:
 | job dari antrean `sync` | job dibatalkan dan gagal, tanpa percobaan ulang |
 | callback after-commit | callback berjalan sampai selesai: transaksinya sudah di-commit |
 | selain itu | terus berjalan sampai query, lock, atau dispatch berikutnya, yang melempar exception |
+
+Panggilan yang sudah dimulai oleh payment gateway atau driver antrean buatan
+Anda sendiri tidak diakhiri oleh pembatalan, jadi beri klien-nya timeout.
+Gateway milik `daravel_payments` memakai timeout klien `Http` (30 detik).
 
 Query dihentikan dengan cancel request PostgreSQL, atau dengan `KILL QUERY`
 lewat koneksi kedua di MySQL dan MariaDB, sehingga kedua server itu perlu

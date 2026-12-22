@@ -294,8 +294,10 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   `CancellationToken.current`: a `DB.transaction` it is still in rolls back
   with `OperationCancelledException` instead of committing. Its next query,
   `Cache.lock`, `Http` request or dispatch throws that exception and does
-  nothing. The query it is in is stopped on PostgreSQL, MySQL and MariaDB, and
-  the connection of its `Http` request is closed.
+  nothing. Only a dispatch from a `DB.transaction` that has committed is still
+  queued, as the change it belongs to is there. The query the handler is in is
+  stopped on PostgreSQL, MySQL and MariaDB, and the connection of its `Http`
+  request is closed.
   `token.remaining` is the time left, for a client with a timeout of its own.
   `WithoutOverlapping` keeps its lock until `expiresAfter`. A worker whose job
   timed out and was released stops with exit code 1, so the process manager
