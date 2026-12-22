@@ -8,7 +8,9 @@ part of 'application.dart';
 /// the coordinator's `jwtDenylist` store: a token revoked on one isolate
 /// must be refused on all of them, and the ids must not share an LRU with
 /// application keys that could evict them (#169). A store that fails makes
-/// the guard fail, never admit.
+/// the guard fail, never admit: [contains] reads strictly
+/// ([StrictReadCacheStore]) and answers a store it cannot read with a
+/// [ServiceUnavailableHttpException].
 ///
 /// The id of a token without `exp` is stored with `forever`, which is ten
 /// years in the database store, as in Laravel, and to 2038 at most.
@@ -42,7 +44,24 @@ final class CacheJwtDenylist implements JwtDenylist {
     }
   }
 
+  /// Whether [jti] is revoked; a [ServiceUnavailableHttpException] when the
+  /// store cannot tell. Not "no" (a revoked token would be admitted), and
+  /// not a 401: clients throw their token away on one, and every user would
+  /// be logged out by a short outage.
   @override
-  Future<bool> contains(String jti) async =>
-      await store.get('$prefix$jti') != null;
+  Future<bool> contains(String jti) async {
+    final key = '$prefix$jti';
+    final store = this.store;
+    try {
+      final revoked = store is StrictReadCacheStore
+          ? await store.getStrict(key)
+          : await store.get(key);
+      return revoked != null;
+    } on Exception catch (error, stack) {
+      Error.throwWithStackTrace(
+        ServiceUnavailableHttpException('Service Unavailable', error),
+        stack,
+      );
+    }
+  }
 }

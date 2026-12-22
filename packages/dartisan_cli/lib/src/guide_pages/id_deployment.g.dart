@@ -1554,6 +1554,17 @@ untuk masing-masing pada tabel bersama.
   dimulai lagi setelah itu alih-alih membuat readiness gagal sampai server
   di-restart. Tanpa `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
   yang gagal (host, connection string): itu masuk ke log.
+- Pengecekan yang gagal menjawab `503`, kecuali bila tidak kritis: setelah
+  pernah lolos di worker itu, jawabannya tetap `200` dengan
+  `"status": "degraded"` dan pengecekannya ditandai `"critical": false`.
+  Pakai ini untuk layanan yang dipakai bersama oleh semua instance dan tidak
+  mutlak diperlukan request: `503` dari semuanya sekaligus tidak menolong
+  siapa pun. Pengecekan cache di Redis dan Redis itu sendiri bekerja seperti
+  ini ([Redis](redis.md#konfigurasi)); pengecekan buatan sendiri kritis
+  kecuali dinyatakan lain: `CallbackHealthCheck('search', ping, critical:
+  false)` di `withHealthChecks`, atau class yang mengimplementasikan
+  `LeveledHealthCheck`. Pasang alert pada metrik `health_check_up`, yang
+  memuat keduanya.
 - Jalankan `queue:work` dan `schedule:work` sebagai proses terpisah.
 - Beberapa replika: `APP_CLUSTERED=true`, dengan `CACHE_STORE`,
   `CACHE_LIMITER`, dan `QUEUE_UNIQUE_LOCK_STORE` di `database` atau Redis

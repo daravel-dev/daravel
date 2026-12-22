@@ -159,6 +159,12 @@ dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya (paling lama sepuluh tahun di
 store `database`), jadi id semacam itu terus bertambah.
 
+Selama store itu tidak bisa dibaca (Redis atau database mati), request yang
+membawa token dijawab `503 Service Unavailable`: tidak diketahui apakah token
+itu sudah dicabut, jadi token tidak diterima, dan jawabannya bukan `401`,
+yang membuat client membuang token yang masih sah. Request tanpa token dan
+route tanpa guard tetap berjalan.
+
 Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
 puluh kali lebih cepat daripada implementasi Dart (sekitar 0,05 ms untuk

@@ -146,6 +146,12 @@ Redis. The id of a token without `exp`, which passes only where
 `JWT_REQUIRED_CLAIMS` leaves `exp` out, is kept for good (ten years at most in the
 `database` store), so such ids add up.
 
+While that store cannot be read (Redis or the database is down), a request
+with a token gets `503 Service Unavailable`: whether the token was revoked
+is not known, so it is not admitted, and it is not a `401`, on which a
+client would throw a good token away. A request without a token, and a
+route without the guard, go on.
+
 On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
 (OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty
 times as fast as the Dart implementation (about 0.05 ms to sign a token and

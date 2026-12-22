@@ -492,6 +492,7 @@ of every worker are merged.
 | `http_handler_limit{worker}` | the limit each worker applies. With `HTTP_MAX_CONCURRENCY=auto` it is 65536 (or the upper bound you gave) while nothing is held back, and lower while handlers queue for the connections of a busy pool: near the size of that pool, plus the handlers that wait for something else. One that stays down means the database is at its limit, or the pool is too small |
 | `http_requests_total{status}` | the share of `5xx` |
 | `process_resident_memory_bytes` | steady growth over hours or days |
+| `health_check_up{check,critical,worker}` | `0`: a check of `/up/ready` failed when it last ran. With `critical="false"` (Redis as a cache) the readiness stays `200`, so this is where it shows |
 | `db_pool_waiting{connection,worker}`, `db_pool_wait_seconds{connection}` | a number that stays above zero, or a p99 wait that climbs: queries wait for one of the worker's `DB_POOL_SIZE` connections. Next to `db_pool_connections{state="in_use"}` near the pool's size, the pool is too small for the load or the database too slow; see [Database connections](#database-connections) before raising it |
 | `db_pool_connections{connection,state,worker}` | `in_use` against `DB_POOL_SIZE`; `idle` (MySQL and MariaDB only: PostgreSQL's pool does not say how many it holds open) that stays high on every worker: a pool larger than it needs to be |
 | `cache_operations_total{store,result}` | the share of misses (`rate(...{result="miss"}[5m]) / rate(...{result=~"hit\|miss"}[5m])`) climbing: keys expire too soon or are flushed, and the work behind them runs again |
@@ -601,7 +602,8 @@ line, as `doctor` does. It exits with 1 when a check fails. Each answer covers:
 
 - memory: the process's RSS, against its memory limit (cgroup v2 or v1), when
   it has one;
-- readiness: each check of `/up/ready`, its error included. For each error
+- readiness: each check of `/up/ready`, its error included (a warning, not
+  an error, for one that is not critical). For each error
   in the answer, the server takes the first line, redacts URLs and DSNs,
   then limits the result to 300 characters including the ellipsis;
 - the default database connection: a `SELECT 1`, the time it waited for a

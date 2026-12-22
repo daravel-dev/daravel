@@ -75,6 +75,32 @@ abstract interface class TouchableCacheStore implements CacheStore {
   Future<bool> touch(String key, Duration ttl);
 }
 
+/// A store that can say that it could not be read. `get` and `many` of a
+/// store may take an error for a miss, so that a page is computed rather
+/// than refused while the cache is gone (daravel_redis's stores, the `file`
+/// store); a caller for whom a miss decides something (a revoked token, a
+/// session) must not. A store whose `get` and `many` throw such an error
+/// need not implement this: [CacheRepository.getStrict] reads it as it is.
+///
+/// A store that wraps another passes these on to the store it wraps, or a
+/// strict read through it is no stricter than [CacheStore.get].
+abstract interface class StrictReadCacheStore implements CacheStore {
+  /// [get], throwing when the store could not be read: null only when it
+  /// holds no value for [key].
+  Future<Object?> getStrict(String key);
+
+  /// [many], throwing when the store could not be read.
+  Future<Map<String, Object?>> manyStrict(List<String> keys);
+}
+
+/// What a store throws, from [StrictReadCacheStore.getStrict], a write or a
+/// lock, when it cannot be reached (daravel_redis's
+/// `RedisConnectionException`), as opposed to one that answered with an
+/// error. [CacheRepository.remember] and [CacheRepository.flexible] then
+/// compute without the store; a store of your own gets the same by throwing
+/// an exception that implements this.
+abstract interface class CacheUnreachableException implements Exception {}
+
 /// A store whose locks live apart from its values, so `flush()` keeps them
 /// (Laravel's `ArrayStore` and `DatabaseStore` flush keep their locks):
 /// [flushLocks] releases every lock, whoever holds it.
@@ -688,6 +714,37 @@ final class CacheRepository {
     return value is T ? value : null;
   }
 
+  /// The read of [remember] and [flexible]: as [get], a store that cannot
+  /// be read is a miss, and `down` says that it cannot be reached.
+  Future<({Object? value, bool down})> _probe(String key) async {
+    final full = _key(key);
+    final store = this.store;
+    Object? value;
+    var down = false;
+    if (store is StrictReadCacheStore) {
+      try {
+        value = await store.getStrict(full);
+      } on CacheUnreachableException {
+        down = true;
+      } on Exception {
+        value = await store.get(full); // What the store makes of it.
+      }
+    } else {
+      value = await store.get(full);
+    }
+    return (value: value, down: down);
+  }
+
+  /// Stores what [remember] or [flexible] computed; a store that is gone
+  /// by now keeps nothing, and the caller has its value.
+  Future<void> _keep(String key, Object? value, Duration? ttl) async {
+    try {
+      await put(key, value, ttl: ttl);
+    } on CacheUnreachableException {
+      // The next call computes again.
+    }
+  }
+
   /// Whether [key] holds a value.
   @pragma('vm:prefer-inline')
   Future<bool> has(String key) => _listened ? _hasHeard(key) : _has(key);
@@ -710,8 +767,14 @@ final class CacheRepository {
   Future<bool> missing(String key) async => !(await has(key));
 
   /// The values of [keys], null for the missing ones.
-  Future<Map<String, Object?>> many(List<String> keys) async {
-    final raw = await store.many(keys.map(_key).toList());
+  Future<Map<String, Object?>> many(List<String> keys) async =>
+      _found(keys, await store.many(keys.map(_key).toList()));
+
+  /// What the store answered for [keys], under their own names, counted.
+  Future<Map<String, Object?>> _found(
+    List<String> keys,
+    Map<String, Object?> raw,
+  ) async {
     final values = <String, Object?>{for (final k in keys) k: raw[_key(k)]};
     for (final MapEntry(:key, :value) in values.entries) {
       if (_counted(value)) {
@@ -719,6 +782,34 @@ final class CacheRepository {
       }
     }
     return values;
+  }
+
+  /// [get] for a caller that must not take a cache that is gone for a
+  /// missing key (a revocation, a session): an error of the store is thrown
+  /// where [get] of a store that fails open (Redis, files) is a miss. Null
+  /// or [fallback] only when the store holds no value of type [T]. See
+  /// [StrictReadCacheStore].
+  Future<T?> getStrict<T>(String key, [T? fallback]) async {
+    final store = this.store;
+    final value = store is StrictReadCacheStore
+        ? await store.getStrict(_key(key))
+        : await store.get(_key(key));
+    if (_counted(value)) {
+      await _dispatchRead(key, value);
+    }
+    return value is T ? value : fallback;
+  }
+
+  /// [many], as strict as [getStrict].
+  Future<Map<String, Object?>> manyStrict(List<String> keys) async {
+    final store = this.store;
+    final full = keys.map(_key).toList();
+    return _found(
+      keys,
+      store is StrictReadCacheStore
+          ? await store.manyStrict(full)
+          : await store.many(full),
+    );
   }
 
   /// Stores [value] under [key], for [ttl] or forever.
@@ -845,21 +936,30 @@ final class CacheRepository {
   /// callers of its isolate as long: give what it waits for a timeout of
   /// its own. Give [lockTimeout] the time
   /// [compute] needs: a caller that waits longer throws.
+  ///
+  /// While the store cannot be reached ([CacheUnreachableException]), the
+  /// value is computed without the lock and is not stored: once at a time
+  /// per isolate, and at the same time in several.
   Future<T> remember<T>(
     String key,
     Duration? ttl,
     FutureOr<T> Function() compute, {
     Duration lockTimeout = const Duration(seconds: 10),
   }) async {
-    final cached = await get<T>(key);
-    if (cached != null) {
-      return cached;
+    final (value: cached, :down) = await _probe(key);
+    if (_counted(cached)) {
+      await _dispatchRead(key, cached);
+    }
+    if (cached case final T hit when hit != null) {
+      return hit;
     }
     return _shareMiss<T>(
       _remembering,
       key,
       lockTimeout,
-      () => _rememberMiss<T>(key, ttl, compute, lockTimeout),
+      () async => down
+          ? await compute()
+          : await _rememberMiss<T>(key, ttl, compute, lockTimeout),
     );
   }
 
@@ -912,7 +1012,17 @@ final class CacheRepository {
     final waited = Stopwatch()..start();
     var interval = 10;
     while (true) {
-      if (await guard.acquire()) {
+      final bool acquired;
+      try {
+        acquired = await guard.acquire();
+      } on CacheUnreachableException {
+        // Nobody can hold the lock. The values may be on another server
+        // than the locks, so what is computed is still offered to them.
+        final value = await compute();
+        await _keep(key, value, ttl);
+        return value;
+      }
+      if (acquired) {
         final extending = _extend(guard);
         try {
           final again = await _recheck<T>(key);
@@ -920,11 +1030,15 @@ final class CacheRepository {
             return again;
           }
           final value = await compute();
-          await put(key, value, ttl: ttl);
+          await _keep(key, value, ttl);
           return value;
         } finally {
           extending?.cancel();
-          await guard.release();
+          try {
+            await guard.release();
+          } on CacheUnreachableException {
+            // It ends with its time to live.
+          }
         }
       }
       if (waited.elapsed >= lockTimeout) {
@@ -1008,7 +1122,8 @@ final class CacheRepository {
   /// it). Its error goes to [onRefreshError], never to the zone (where it
   /// would end a script or an isolate), and the key is not refreshed again
   /// for [refreshBackoff], so a failing loader is not run on every stale
-  /// hit.
+  /// hit. While the store cannot be reached, the value is computed as
+  /// [remember] does then.
   Future<T> flexible<T>(
     String key,
     (Duration fresh, Duration stale) window,
@@ -1016,7 +1131,7 @@ final class CacheRepository {
     Duration lockTimeout = const Duration(seconds: 10),
   }) async {
     final (fresh, stale) = window;
-    final raw = await store.get(_key(key));
+    final (value: raw, :down) = await _probe(key);
     if (_counted(raw)) {
       // The value, not the map that keeps it with the time it was made.
       await _dispatchRead(key, raw is Map<String, Object?> ? raw['v'] : raw);
@@ -1029,6 +1144,9 @@ final class CacheRepository {
       return (raw! as Map<String, Object?>)['v'] as T;
     }
     return _shareMiss<T>(_flexing, key, lockTimeout, () async {
+      if (down) {
+        return compute();
+      }
       Future<Map<String, Object?>> make() async => <String, Object?>{
         'v': await compute(),
         'c': Clock.now().toUtc().millisecondsSinceEpoch,
@@ -1056,7 +1174,7 @@ final class CacheRepository {
           _reportRefreshError(key, error, stack);
         }
         entry = await make();
-        await put(key, entry, ttl: stale);
+        await _keep(key, entry, stale);
       }
       return entry['v'] as T;
     });

@@ -963,7 +963,8 @@ final class FileStore
         TouchableCacheStore,
         LockFlushingCacheStore,
         LockRefreshingCacheStore,
-        PrunableCacheStore {
+        PrunableCacheStore,
+        StrictReadCacheStore {
   /// A store of one file per key in [directory].
   FileStore(
     this.directory, {
@@ -1037,21 +1038,34 @@ final class FileStore
       return null;
     }
     try {
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is! Map<String, Object?>) {
-        return null;
-      }
-      final exp = decoded['e'] as int?;
-      if (exp != null && exp <= _now) {
-        await _delete(file);
-        return null;
-      }
-      return decoded;
-    } on FormatException {
-      return null;
+      return await _entry(file);
     } on FileSystemException {
       return null;
     }
+  }
+
+  /// The live entry in [file]; null for one that expired (deleted here) or
+  /// that is not one this store wrote.
+  static Future<Map<String, Object?>?> _entry(File file) async {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(await file.readAsString());
+    } on FormatException {
+      return null;
+    }
+    if (decoded is! Map<String, Object?>) {
+      return null;
+    }
+    final exp = decoded['e'] as int?;
+    if (exp != null && exp <= _now) {
+      try {
+        await _delete(file);
+      } on FileSystemException {
+        // Expired all the same; the next prune takes it.
+      }
+      return null;
+    }
+    return decoded;
   }
 
   /// Writes are atomic across processes: the payload goes to a temporary
@@ -1386,6 +1400,35 @@ final class FileStore
 
   @override
   Future<Object?> get(String key) async => (await _read(key))?['v'];
+
+  /// [get], but a file that is there and cannot be read (no permission, no
+  /// file descriptor left, a share that is gone) is an error. One that
+  /// Windows refuses for the moment another process replaces it is tried
+  /// again, as [_delete] does.
+  @override
+  Future<Object?> getStrict(String key) async {
+    final file = File(_path(key));
+    final waited = Stopwatch()..start();
+    for (var wait = 1; ; wait = min(wait * 2, 20)) {
+      try {
+        return (await _entry(file))?['v'];
+      } on PathNotFoundException {
+        return null;
+      } on FileSystemException catch (error) {
+        if (error.osError == null) {
+          return null; // Read, but not text: not an entry of this store.
+        }
+        if (!_busy(error) || waited.elapsed > _replaceTimeout) {
+          rethrow;
+        }
+      }
+      await Future<void>.delayed(Duration(milliseconds: wait));
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>> manyStrict(List<String> keys) async =>
+      <String, Object?>{for (final k in keys) k: await getStrict(k)};
 
   @override
   Future<bool> touch(String key, Duration ttl) => _exclusive(key, () async {

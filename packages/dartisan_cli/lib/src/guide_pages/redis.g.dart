@@ -98,11 +98,21 @@ Daravel (`dartisan cache:clear`) rather than from Laravel.
 | `REDIS_SENTINEL_USERNAME`, `REDIS_SENTINEL_PASSWORD` | none | The Sentinels' own credentials |
 | `REDIS_SERIALIZER` | `json` | `php` writes cached values as Laravel's `serialize()`; both are always read |
 | `REDIS_TIERED_MAX_KEYS`, `REDIS_TIERED_TTL` | `10000`, `60s` | The `tiered` store's entries per isolate and their longest life |
+| `REDIS_HEALTH_CRITICAL` | by use | `true` fails `/up/ready` while Redis is down, `false` never does once it was reached; unset, it goes by what is in Redis (below) |
 | `QUEUE_REDIS_ENGINE` | `list` | `stream` keeps jobs in a stream with a consumer group |
 | `QUEUE_REDIS_NAMESPACE` | `daravel` | The queues' key space, apart from Laravel's `queues:` |
 
-`/up/ready` gains a `redis` check (`PING`). Passwords never appear in logs or
-errors.
+`/up/ready` gains a `redis` check (`PING`), whose failure takes an instance
+out of rotation only when no request could be authenticated without Redis:
+sessions in it (`SESSION_DRIVER=redis`, or `cache` on a `redis` or `tiered`
+store), or a JWT guard with `CACHE_STORE=redis` or `tiered`, whose denylist
+is there. Otherwise all instances would leave the load balancer at once for
+a cache they can do without: the answer stays `200` with
+`"status": "degraded"`. A server that has not reached Redis since it started
+is not ready either way, so a wrong `REDIS_URL` does not pass a deployment.
+A queue in Redis does not count: only the requests that push a job fail.
+`REDIS_HEALTH_CRITICAL=true` or `false` decides instead of this rule.
+Passwords never appear in logs or errors.
 
 ## Sentinel and Cluster
 
@@ -304,7 +314,15 @@ CLI.
 ## Guarantees
 
 - **Cache reads fail open:** with Redis down, a read is a miss and the
-  application answers from the source. Writes throw.
+  application answers from the source. `Cache.remember`, `rememberForever`
+  and `flexible` compute without the lock and store nothing: once at a time
+  per isolate for a key, so the source gets more load than usual. Writes of
+  your own (`Cache.put`) throw. Where a miss decides
+  something (is this token revoked?), read with
+  `Cache.store().getStrict(key)` or `manyStrict(keys)`, which throw
+  instead; the JWT denylist does, and its guard then answers `503`
+  ([Authentication](auth.md#jwt)). A store of your own that wraps another
+  implements `StrictReadCacheStore` to pass them on.
 - **Locks fail closed** and belong to their owner, as Laravel's
   `RedisLock`. They are single-instance locks, not Redlock: a failover with
   asynchronous replication can lose one. For work that must never run twice

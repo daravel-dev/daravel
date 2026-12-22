@@ -1145,12 +1145,32 @@ final class AppMetrics {
   /// `cache_operations_total{store,result}` (`hit`, `miss`, `write`,
   /// `forget`). The pool gauges carry the worker isolate, since each one
   /// has its own pool; the cache counts are summed over the isolates.
+  /// `health_check_up{check,critical,worker}` is what each readiness check
+  /// answered last ([health]), with no series before the first probe.
   @internal
   void watchResources({
     required Map<String, PoolUsage> Function() pools,
     required Map<String, CacheStats> Function() caches,
+    required Map<String, ({bool ok, bool critical})> Function() health,
   }) {
     registry
+      ..gauge(
+        'health_check_up',
+        'Whether a readiness check passed (1) or failed (0) when /up/ready '
+            'last ran it, by check, whether it is critical, and worker '
+            'isolate.',
+        collectSeries: () => [
+          for (final MapEntry(key: check, value: result) in health().entries)
+            (
+              {
+                'check': check,
+                'critical': '${result.critical}',
+                'worker': _worker,
+              },
+              result.ok ? 1 : 0,
+            ),
+        ],
+      )
       ..gauge(
         'db_pool_connections',
         'Pooled database connections by connection, state (in_use, idle) '
