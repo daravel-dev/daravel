@@ -1,6 +1,7 @@
 import '../middleware.dart';
 import '../request.dart';
 import '../response.dart';
+import 'vary.dart';
 
 /// CORS configuration (`config/cors.php` parity).
 final class CorsConfig {
@@ -76,17 +77,8 @@ final class CorsMiddleware implements Middleware {
   /// `CorsService::varyHeader` appends). Unlike it, an `origin` in another
   /// case is not added twice, and `*` (which varies on everything) is left
   /// as it is.
-  static String _varyOrigin(Response response) {
-    final fields = [
-      for (final value in response.headers.all('vary'))
-        for (final field in value.split(','))
-          if (field.trim().isNotEmpty) field.trim(),
-    ];
-    if (fields.any((f) => f == '*' || f.toLowerCase() == 'origin')) {
-      return fields.join(', ');
-    }
-    return [...fields, 'Origin'].join(', ');
-  }
+  static String _varyOrigin(Response response) =>
+      varyWith(response.headers, 'Origin');
 
   @override
   Future<Response> handle(Request request, Next next) async {

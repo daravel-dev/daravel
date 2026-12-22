@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -98,8 +99,9 @@ void main() {
     expect(Isolate.current.debugName, isNot('daravel-compute'));
   });
 
-  test('a pool that refuses the task (maxQueue) leaves it to be compressed '
-      'here', () async {
+  /// Takes the pool's one worker until the function it returns is called,
+  /// so a test decides when a worker is free, not the clock.
+  Future<Future<void> Function()> holdTheWorker() async {
     final (workers, queue) = (Concurrency.maxWorkers, Concurrency.maxQueue);
     addTearDown(() async {
       Concurrency.maxWorkers = workers;
@@ -107,30 +109,300 @@ void main() {
       await Concurrency.shutdown();
     });
     Concurrency.maxWorkers = 1;
-    Concurrency.maxQueue = 0;
-    // The busy task says when it holds the one worker.
     final started = ReceivePort();
-    final holding = started.sendPort;
-    final busy = Concurrency.run<void>([
-      () {
-        holding.send(null);
-        sleep(const Duration(seconds: 2));
-      },
-    ]);
-    await started.first;
-    await expectLater(
-      Concurrency.run<int>([() => 1]),
-      throwsA(isA<StateError>()),
-      reason: 'the one worker is busy and nothing may wait',
+    final busy = Concurrency.run<void>([_holder(started.sendPort)]);
+    final gate = await started.first as SendPort;
+    return () async {
+      gate.send(null);
+      await busy;
+    };
+  }
+
+  /// A 1 MiB answer sent as the application gave it.
+  void expectSentAsIs(Response response, List<int> sent, Uint8List bytes) {
+    expect(response.status, 200);
+    expect(response.headers.first('content-encoding'), isNull);
+    expect(sent, same(bytes));
+  }
+
+  test('a full queue (maxQueue) leaves the body uncompressed', () async {
+    final release = await holdTheWorker();
+    Concurrency.maxQueue = 0;
+    final large = body(1 << 20);
+    final (response, sent) = await compress(
+      const CompressResponseMiddleware(),
+      large,
     );
+    expectSentAsIs(response, sent, large);
+    await release();
+  });
+
+  test('workers busy for offloadWait leave the body uncompressed, and the '
+      'task never runs', () async {
+    final release = await holdTheWorker();
+    final ran = ReceivePort();
+    addTearDown(ran.close);
+    final runs = <Object?>[];
+    ran.listen(runs.add);
+    addTearDown(() => CompressResponseMiddleware.debugOffload = null);
+    // The hand-over of the middleware, with a task that says it ran.
+    CompressResponseMiddleware.debugOffload = (task) =>
+        Concurrency.runBytesWithin(
+          _reporting(task, ran.sendPort),
+          const Duration(milliseconds: 1),
+        );
+    final large = body(1 << 20);
+    final (response, sent) = await compress(
+      const CompressResponseMiddleware(),
+      large,
+    );
+    expectSentAsIs(response, sent, large);
+    await release();
+    // The one worker runs tasks in turn: had the pool kept the first one,
+    // it would have run, and reported, before this one.
+    await Concurrency.runBytesWithin(
+      _reporting(() => Uint8List(1), ran.sendPort),
+      const Duration(minutes: 1),
+    );
+    while (runs.isEmpty) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(runs, [1], reason: 'only the task after it ran');
+
+    CompressResponseMiddleware.debugOffload = null;
+    final (after, gzipped) = await compress(
+      const CompressResponseMiddleware(),
+      large,
+    );
+    expect(after.headers.first('content-encoding'), 'gzip');
+    expect(gzip.decode(gzipped), large);
+  });
+
+  test('an uncompressed answer keeps its strong ETag and length, and varies '
+      'by Accept-Encoding', () async {
+    final release = await holdTheWorker();
+    final large = body(1 << 20);
+    Future<Response> send(Map<String, String> headers) =>
+        const CompressResponseMiddleware(offloadWait: Duration.zero).handle(
+          Request.fake(path: '/', headers: {'accept-encoding': 'gzip'}),
+          (_) async => Response(
+            headers: Headers({'content-type': 'text/plain', ...headers}),
+            body: BytesBody(large),
+          ),
+        );
+    final response = await send({
+      'etag': '"a"',
+      'content-length': '${large.length}',
+    });
+    expect(response.headers.first('etag'), '"a"');
+    expect(response.headers.first('content-length'), '${large.length}');
+    expect(response.headers.first('vary'), 'Accept-Encoding');
+    expect(
+      (await send({'vary': 'Origin'})).headers.first('vary'),
+      'Origin, Accept-Encoding',
+    );
+    expect(
+      (await send({'vary': 'accept-encoding'})).headers.first('vary'),
+      'accept-encoding',
+    );
+    await release();
+  });
+
+  test('the wait: offloadWait, else HTTP_COMPRESS_OFFLOAD_WAIT, else 2 s; '
+      'a worker that comes free in time compresses', () async {
+    final release = await holdTheWorker();
+    final large = body(1 << 20);
+
+    /// The wait the pool was given: its timer is caught, and fired by hand.
+    Future<Duration> waitOf(
+      CompressResponseMiddleware middleware, [
+      Map<String, String>? env,
+    ]) async {
+      final timers = <(Duration, void Function())>[];
+      final container = Container();
+      if (env != null) {
+        container.instance<Env>(Env.fromMap(env));
+      }
+      final answer = container.runBound(
+        () => runZoned(
+          () => compress(middleware, large),
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) {
+              timers.add((duration, callback));
+              return parent.createTimer(zone, const Duration(days: 1), () {});
+            },
+          ),
+        ),
+      );
+      while (timers.isEmpty) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      final (duration, fire) = timers.single;
+      fire();
+      final (response, sent) = await answer;
+      expectSentAsIs(response, sent, large);
+      return duration;
+    }
+
+    const plain = CompressResponseMiddleware();
+    expect(await waitOf(plain), const Duration(seconds: 2));
+    expect(await waitOf(plain, const {}), const Duration(seconds: 2));
+    const env = {'HTTP_COMPRESS_OFFLOAD_WAIT': '750ms'};
+    expect(await waitOf(plain, env), const Duration(milliseconds: 750));
+    expect(
+      await waitOf(
+        const CompressResponseMiddleware(offloadWait: Duration(seconds: 9)),
+        env,
+      ),
+      const Duration(seconds: 9),
+    );
+
+    final waiting = compress(
+      const CompressResponseMiddleware(offloadWait: Duration(minutes: 1)),
+      large,
+    );
+    await release();
+    final (response, gzipped) = await waiting;
+    expect(response.headers.first('content-encoding'), 'gzip');
+    expect(gzip.decode(gzipped), large);
+  });
+
+  test('a request cancelled while its body waits fails with the '
+      'cancellation at once', () async {
+    final release = await holdTheWorker();
+    final token = CancellationToken();
+    final answer = token.run(
+      () => compress(
+        const CompressResponseMiddleware(offloadWait: Duration(hours: 1)),
+        body(1 << 20),
+      ),
+    );
+    final failed = expectLater(
+      answer,
+      throwsA(isA<OperationCancelledException>()),
+    );
+    await pumpEventQueue();
+    token.cancel('client gone');
+    await failed;
+    await release();
+  });
+
+  test('no wait (zero or less) with every worker busy: sent at once, with '
+      'no place of maxQueue taken', () async {
+    final release = await holdTheWorker();
+    Concurrency.maxQueue = 1;
+    final large = body(1 << 20);
+    for (final wait in [Duration.zero, const Duration(seconds: -1)]) {
+      final (response, sent) = await compress(
+        CompressResponseMiddleware(offloadWait: wait),
+        large,
+      );
+      expectSentAsIs(response, sent, large);
+    }
+    final queued = Concurrency.run<int>([() => 1]);
+    await release();
+    expect(await queued, [1]);
+  });
+
+  test('no wait on a pool without workers starts one', () async {
+    await Concurrency.shutdown();
+    addTearDown(Concurrency.shutdown);
     final large = body(1 << 20);
     final (response, gzipped) = await compress(
-      const CompressResponseMiddleware(),
+      const CompressResponseMiddleware(offloadWait: Duration.zero),
       large,
     );
     expect(response.headers.first('content-encoding'), 'gzip');
     expect(gzip.decode(gzipped), large);
-    await busy;
+  });
+
+  test('a setting that cannot be read is an error, not a pool that '
+      'failed', () async {
+    final container = Container()
+      ..instance<Env>(
+        Env.fromMap(const {'HTTP_COMPRESS_OFFLOAD_WAIT': 'soon'}),
+      );
+    await expectLater(
+      container.runBound(
+        () => compress(const CompressResponseMiddleware(), body(1 << 20)),
+      ),
+      throwsA(isA<EnvException>()),
+    );
+  });
+
+  group('Vary', () {
+    Future<List<String>> varyOf(List<String> lines, {int size = 2048}) async {
+      final response = await const CompressResponseMiddleware().handle(
+        Request.fake(path: '/', headers: {'accept-encoding': 'gzip'}),
+        (_) async => Response(
+          headers: Headers({'content-type': 'text/plain', 'vary': lines}),
+          body: BytesBody(body(size)),
+        ),
+      );
+      return response.headers.all('vary');
+    }
+
+    test('every line is kept: a shared cache must not mix users', () async {
+      expect(await varyOf(['Origin', 'Cookie']), [
+        'Origin, Cookie, Accept-Encoding',
+      ]);
+      expect(await varyOf(['Origin', 'Accept-Encoding', 'Cookie']), [
+        'Origin, Accept-Encoding, Cookie',
+      ]);
+    });
+
+    test('* covers everything, and names are compared whole', () async {
+      expect(await varyOf(['*']), ['*']);
+      expect(await varyOf(['X-Accept-Encoding']), [
+        'X-Accept-Encoding, Accept-Encoding',
+      ]);
+      expect(await varyOf(['accept-encoding']), ['accept-encoding']);
+    });
+
+    test('on a body sent as it is too', () async {
+      final release = await holdTheWorker();
+      Concurrency.maxQueue = 0;
+      expect(await varyOf(['Origin', 'Cookie'], size: 1 << 20), [
+        'Origin, Cookie, Accept-Encoding',
+      ]);
+      await release();
+    });
+  });
+
+  test('a compressed answer keeps the exception it was rendered '
+      'from', () async {
+    final error = StateError('boom');
+    final response = await const CompressResponseMiddleware().handle(
+      Request.fake(path: '/', headers: {'accept-encoding': 'gzip'}),
+      (_) async => Response(
+        status: 500,
+        headers: Headers({'content-type': 'application/json'}),
+        body: BytesBody(body(2048)),
+      ).withException(error),
+    );
+    expect(response.headers.first('content-encoding'), 'gzip');
+    expect(response.exception, same(error));
+  });
+
+  test('a wait that is no duration stops the boot', () async {
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'HTTP_COMPRESS_OFFLOAD_WAIT': 'soon',
+        })
+        .create();
+    addTearDown(app.shutdown);
+    await expectLater(
+      app.boot(),
+      throwsA(
+        isA<EnvException>().having(
+          (e) => e.message,
+          'message',
+          contains('HTTP_COMPRESS_OFFLOAD_WAIT'),
+        ),
+      ),
+    );
   });
 
   test('a pool that fails the task (shut down, a worker that died) leaves '
@@ -184,3 +456,18 @@ void main() {
     );
   });
 }
+
+/// A task that holds its worker until it is sent a message on the port it
+/// sends to [started]. Built here, so it captures nothing of a test.
+Future<void> Function() _holder(SendPort started) => () async {
+  final gate = ReceivePort();
+  started.send(gate.sendPort);
+  await gate.first;
+};
+
+/// [task], reporting the length of its result to [ran] when it runs.
+Uint8List Function() _reporting(Uint8List Function() task, SendPort ran) => () {
+  final result = task();
+  ran.send(result.length);
+  return result;
+};
