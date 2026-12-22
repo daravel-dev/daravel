@@ -520,7 +520,8 @@ void main() {
     ]) {
       test(
         'a chain of $name: linear in its depth',
-        () => expectLinear(1000, (n) => walk({'others': chain(n)}, 'others.*')),
+        () =>
+            expectLinear(16000, (n) => walk({'others': chain(n)}, 'others.*')),
       );
     }
 
@@ -538,7 +539,7 @@ void main() {
       test(
         'a wide list of $name: linear in its length',
         () => expectLinear(
-          1000,
+          16000,
           (n) => walk({
             'others': [for (var i = 0; i < n; i++) item(i)],
           }, other),

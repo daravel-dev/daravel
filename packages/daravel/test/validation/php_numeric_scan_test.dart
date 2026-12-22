@@ -197,7 +197,7 @@ void main() {
   ]) {
     test(
       '$name grows linearly',
-      () => expectLinear(2000, (n) {
+      () => expectLinear(512000, (n) {
         final (data, rules) = make('1' * n);
         return () => Validator(data, rules).run();
       }),

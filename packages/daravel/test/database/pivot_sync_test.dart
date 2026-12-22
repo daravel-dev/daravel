@@ -5,6 +5,7 @@ import 'package:daravel/src/database/orm/pivot_changes.dart';
 import 'package:test/test.dart';
 
 import '../support/growth.dart';
+import '../support/in_time.dart';
 
 final class Reader extends Model {
   static final ModelDefinition<Reader> definition = ModelDefinition<Reader>(
@@ -166,7 +167,7 @@ void main() {
         (wanted, current) => pivotSyncChanges(wanted, current, detaching: true),
         pivotToggleChanges,
       ]) {
-        await expectLinear(500, (n) {
+        await expectLinear(20000, (n) {
           final current = [for (var i = 0; i < n; i++) i];
           final wanted = [for (var i = n ~/ 2; i < n + n ~/ 2; i++) i];
           return () => changes(wanted, current);
@@ -176,24 +177,30 @@ void main() {
 
     test(
       'a 20,000 by 20,000 sync, in batches the database takes',
-      () => app.run(() async {
-        final reader = (await Reader.definition.query().find(1))!;
-        final db = App.make<DatabaseManager>();
-        await labels().attach(reader, db, [
-          for (var i = 1; i <= 20000; i++) i,
-        ], const {});
-        expect(await attached(), hasLength(20000));
-        final result = await labels().sync(reader, db, [
-          for (var i = 10001; i <= 30000; i++) i,
-        ]);
-        expect(result['attached'], [for (var i = 20001; i <= 30000; i++) i]);
-        expect(result['detached'], [for (var i = 1; i <= 10000; i++) i]);
-        expect(result['updated'], isEmpty);
-        final now = await attached();
-        expect(now, hasLength(20000));
-        expect(now.first, 10001);
-        expect(now.last, 30000);
-      }),
+      () => app.run(
+        () => expectInTime(() async {
+          await DB.table('label_reader').delete();
+          final reader = (await Reader.definition.query().find(1))!;
+          final db = App.make<DatabaseManager>();
+          await labels().attach(reader, db, [
+            for (var i = 1; i <= 20000; i++) i,
+          ], const {});
+          expect(await attached(), hasLength(20000));
+          final watch = Stopwatch()..start();
+          final result = await labels().sync(reader, db, [
+            for (var i = 10001; i <= 30000; i++) i,
+          ]);
+          watch.stop();
+          expect(result['attached'], [for (var i = 20001; i <= 30000; i++) i]);
+          expect(result['detached'], [for (var i = 1; i <= 10000; i++) i]);
+          expect(result['updated'], isEmpty);
+          final now = await attached();
+          expect(now, hasLength(20000));
+          expect(now.first, 10001);
+          expect(now.last, 30000);
+          return late(watch.elapsed, const Duration(seconds: 1), 'the sync');
+        }),
+      ),
     );
 
     test(

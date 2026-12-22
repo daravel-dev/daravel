@@ -4,6 +4,8 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/in_time.dart';
+
 /// A bulk service whose answers wait until the test lets them go: what it
 /// received, in order, and how many it holds unanswered.
 final class _Held with PrioritizedService implements CoordinatorService {
@@ -515,39 +517,47 @@ void main() {
 
   test('lagging with only bulk calls put off, a normal call is served '
       'without waiting behind them', () async {
-    final slow = _SlowBulk(const Duration(milliseconds: 3));
+    // Short beside the second a call may take, on a busy machine too: that it
+    // waits for no bulk call is seen from the order below.
+    final slow = _SlowBulk(const Duration(milliseconds: 1));
     final ordered = _Ordered();
     coordinator
       ..register(slow)
       ..register(ordered);
-    for (var i = 0; i < 3; i++) {
-      coordinator.observeLag(const Duration(milliseconds: 10));
-    }
-    expect(coordinator.state, CoordinatorState.lagging);
     final channels = [for (var i = 0; i < 10; i++) channel(window: 16)];
-    final bulk = [
-      for (final c in channels)
-        for (var i = 0; i < 16; i++)
-          c.callBulk('slowbulk', 'x', {
-            'n': i,
-          }, timeout: const Duration(seconds: 30)),
-    ];
-    await until(() => coordinator.deferred > 0, 'bulk calls put off');
-    var slowServedThen = -1;
-    ordered.onServed = () => slowServedThen = slow.served;
-    // The order is what counts, not the time: the bulk calls keep this
-    // isolate busy for half a second at least, and a loaded machine makes
-    // that longer than a call waits by default.
-    await channels.first.call('ordered', 'x', {
-      'n': 1,
-    }, timeout: const Duration(seconds: 30));
-    await Future.wait(bulk);
-    expect(
-      slowServedThen,
-      lessThan(160),
-      reason: 'answered before every bulk call was served',
-    );
-  });
+    await expectInTime(() async {
+      slow.served = 0;
+      for (var i = 0; i < 3; i++) {
+        coordinator.observeLag(const Duration(milliseconds: 10));
+      }
+      expect(coordinator.state, CoordinatorState.lagging);
+      final watch = Stopwatch()..start();
+      final bulk = [
+        for (final c in channels)
+          for (var i = 0; i < 16; i++)
+            c.callBulk('slowbulk', 'x', {
+              'n': i,
+            }, timeout: const Duration(seconds: 30)),
+      ];
+      await until(() => coordinator.deferred > 0, 'bulk calls put off');
+      var slowServedThen = -1;
+      ordered.onServed = () => slowServedThen = slow.served;
+      final call = Stopwatch()..start();
+      await channels.first.call('ordered', 'x', {
+        'n': 1,
+      }, timeout: const Duration(seconds: 30));
+      call.stop();
+      await Future.wait(bulk);
+      expect(
+        slowServedThen,
+        lessThan(160),
+        reason: 'answered before every bulk call was served',
+      );
+      // The time a call waits by default, and ten seconds for the bulk.
+      return late(call.elapsed, const Duration(seconds: 1), 'the call') ??
+          late(watch.elapsed, const Duration(seconds: 10), 'the bulk calls');
+    });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('under bulk traffic that never pauses, the coordinator turns healthy '
       'once the lag is gone, its calls put off still run out, and each '

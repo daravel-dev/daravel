@@ -89,7 +89,7 @@ void main() {
       for (final rule in ['email:rfc', 'email:strict']) {
         test(
           '$name, $rule',
-          () => expectLinear(2000, (n) {
+          () => expectLinear(100000, (n) {
             final data = {'v': shape(n)};
             return () => Validator(data, {'v': rule}).run();
           }),

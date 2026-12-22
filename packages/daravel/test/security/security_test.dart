@@ -443,10 +443,20 @@ void main() {
     for (final rule in rules) {
       test('$rule scales linearly on 100 KB input', () async {
         for (final MapEntry(key: label, value: shape) in shapes.entries) {
-          final (:ratio, :spans) = await measureGrowth(6250, (n) {
-            final data = {'v': shape(n)};
-            return () => Validator(data, {'v': rule}).fails();
-          });
+          const within = Duration(milliseconds: 250);
+          final (:ratio, :large, :spans) = await measureGrowth(
+            100000,
+            within: within,
+            (n) {
+              final data = {'v': shape(n)};
+              return () => Validator(data, {'v': rule}).fails();
+            },
+          );
+          expect(
+            large,
+            lessThan(within.inMicroseconds),
+            reason: '$rule on $label: $spans',
+          );
           expect(
             ratio,
             lessThan(growthLimit),

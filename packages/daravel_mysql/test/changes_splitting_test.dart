@@ -151,7 +151,9 @@ void main() {
   test('many comments are scanned in linear time', () async {
     for (final unit in ['/**/', '/* a */ ', '-- x\n', '#\n']) {
       for (final tail in ['select 1', 'set x = 1']) {
-        await expectLinear(500, (n) {
+        await expectLinear(10000, within: const Duration(milliseconds: 200), (
+          n,
+        ) {
           final sql = '${unit * n}$tail';
           expect(
             MySqlDriver.changesSplitting(sql),

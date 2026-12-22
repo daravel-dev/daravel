@@ -5,6 +5,9 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/validation/php_email_filter.dart';
 import 'package:test/test.dart';
 
+import '../support/in_time.dart';
+import '../support/own_time.dart';
+
 /// `email:filter` and `email:filter_unicode` against PHP itself: every case
 /// of `fixtures/php_filter_email.json` was run through
 /// `filter_var($email, FILTER_VALIDATE_EMAIL)` and with
@@ -64,8 +67,7 @@ void main() {
 
   // PHP's regex, run by Dart's engine, took 18 s on the first shape at
   // n = 22 (57 characters) and does not finish at 100; PCRE stops at its
-  // backtrack limit. Each check here takes well under a millisecond, so the
-  // bound leaves a busy machine all the room it needs.
+  // backtrack limit. Each check here must take well under a millisecond.
   group('linear time on the inputs that make the regex backtrack', () {
     final q = String.fromCharCode(0x22);
     final bs = String.fromCharCode(0x5C);
@@ -89,13 +91,15 @@ void main() {
             shape(320).substring(0, 320),
           ];
           for (final input in inputs) {
-            final watch = Stopwatch()..start();
-            await check(input);
-            expect(
-              watch.elapsed,
-              lessThan(const Duration(seconds: 5)),
-              reason: '${input.length} characters',
-            );
+            await expectInTime(() async {
+              final time = OwnTime();
+              await check(input);
+              return late(
+                Duration(microseconds: time.elapsedMicroseconds),
+                const Duration(milliseconds: 50),
+                '${input.length} characters',
+              );
+            });
           }
         });
       }

@@ -9,6 +9,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/http/websocket_stats.dart';
 import 'package:test/test.dart';
 
+import '../support/in_time.dart';
 import 'support/raw_ws_client.dart';
 import 'support/websocket_counts.dart';
 
@@ -82,7 +83,8 @@ void main() {
   /// The cell is about that moment, and on a busy machine it comes later
   /// than any fixed delay. Ten seconds at most: the checks say what is
   /// missing.
-  Future<void> arrived(String handler, String hold) async {
+  Future<Duration> arrived(String handler, String hold) async {
+    final watch = Stopwatch()..start();
     final count = switch (hold) {
       _ when handler == 'reads' => 'chunkPeak',
       'tail' || 'tail-pieces' => 'unparsedPeak',
@@ -94,7 +96,11 @@ void main() {
         DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
+    return watch.elapsed;
   }
+
+  /// How long the handler of a cell waited until the guard held its data.
+  var arrival = Duration.zero;
 
   /// What a handler of [kind] does with [socket], once the guard holds
   /// [hold] when given; [end] is how the session ends (two ends joined by
@@ -112,7 +118,7 @@ void main() {
       reading = socket.listen((_) {})..pause();
     }
     if (hold != null) {
-      await arrived(kind, hold);
+      arrival = await arrived(kind, hold);
     }
     final done = socket.done;
     if (end.contains('server-close')) {
@@ -317,146 +323,160 @@ void main() {
   for (final end in ends) {
     for (final handler in handlers) {
       for (final hold in holds) {
-        test('$end, handler $handler, guard holding $hold: the session ends '
-            'and holds nothing', () async {
-          final (app, engine) = await serve();
-          try {
-            WebSocketGuardStats.reset();
-            final tail = hold.startsWith('tail');
-            final route = tail ? '/end16' : '/end';
-            final client = await RawWsClient.connect(
-              engine.port!,
-              '$route?handler=$handler&end=$end&hold=$hold',
-            );
-            if (end.contains('overflow')) {
-              client.pauseReading();
-            }
-            final bytes = data(hold);
-            if (hold == 'tail-pieces') {
-              for (var at = 0; at < bytes.length; at += 1024) {
-                client.socket.add(
-                  Uint8List.sublistView(
-                    bytes,
-                    at,
-                    min(at + 1024, bytes.length),
-                  ),
-                );
+        test(
+          '$end, handler $handler, guard holding $hold: the session ends '
+          'and holds nothing',
+          () => expectInTime(() async {
+            final (app, engine) = await serve();
+            try {
+              WebSocketGuardStats.reset();
+              final tail = hold.startsWith('tail');
+              final route = tail ? '/end16' : '/end';
+              final client = await RawWsClient.connect(
+                engine.port!,
+                '$route?handler=$handler&end=$end&hold=$hold',
+              );
+              if (end.contains('overflow')) {
+                client.pauseReading();
               }
-            } else {
-              client.socket.add(bytes);
-            }
-            // TCP holds the client back when the handler does not read:
-            // the flush does not complete then, and nothing more can be
-            // sent until it does.
-            final flushed = client.socket.flush().then<bool>(
-              (_) => true,
-              onError: (Object _) => false,
-            );
-            await flushed.timeout(
-              const Duration(seconds: 1),
-              onTimeout: () => false,
-            );
-            await arrived(handler, hold);
-            await Future<void>.delayed(const Duration(milliseconds: 200));
-            Future<bool> sent(List<int> frame) async {
-              if (!await flushed.timeout(
-                const Duration(seconds: 10),
+              final bytes = data(hold);
+              if (hold == 'tail-pieces') {
+                for (var at = 0; at < bytes.length; at += 1024) {
+                  client.socket.add(
+                    Uint8List.sublistView(
+                      bytes,
+                      at,
+                      min(at + 1024, bytes.length),
+                    ),
+                  );
+                }
+              } else {
+                client.socket.add(bytes);
+              }
+              // TCP holds the client back when the handler does not read:
+              // the flush does not complete then, and nothing more can be
+              // sent until it does.
+              final flushed = client.socket.flush().then<bool>(
+                (_) => true,
+                onError: (Object _) => false,
+              );
+              await flushed.timeout(
+                const Duration(seconds: 1),
                 onTimeout: () => false,
-              )) {
-                return false;
+              );
+              await arrived(handler, hold);
+              await Future<void>.delayed(const Duration(milliseconds: 200));
+              Future<bool> sent(List<int> frame) async {
+                if (!await flushed.timeout(
+                  const Duration(seconds: 10),
+                  onTimeout: () => false,
+                )) {
+                  return false;
+                }
+                client.socket.add(frame);
+                return true;
               }
-              client.socket.add(frame);
-              return true;
-            }
 
-            var reached = true;
-            final compound = end.contains('+');
-            switch (end) {
-              case 'client-close':
-                reached = await sent(
-                  RawWsClient.frame(0x8, const [0x03, 0xE8]),
-                );
-              case 'client-gone':
-                client.socket.destroy();
-              case 'stop':
+              var reached = true;
+              final compound = end.contains('+');
+              switch (end) {
+                case 'client-close':
+                  reached = await sent(
+                    RawWsClient.frame(0x8, const [0x03, 0xE8]),
+                  );
+                case 'client-gone':
+                  client.socket.destroy();
+                case 'stop':
+                  await engine.stop();
+                case 'violation':
+                  // A frame of a reserved opcode.
+                  reached = await sent(RawWsClient.frame(0x3, const []));
+                case 'cancel':
+                  // A handler that cancels keeps the socket: the client is
+                  // read on, and its close ends the session.
+                  await Future<void>.delayed(const Duration(milliseconds: 400));
+                  reached = await sent(
+                    RawWsClient.frame(0x8, const [0x03, 0xE8]),
+                  );
+                case 'violation+stop':
+                  await sent(RawWsClient.frame(0x3, const []));
+                  await Future<void>.delayed(const Duration(milliseconds: 100));
+                  await engine.stop();
+                case 'overflow+client-gone':
+                  // The handler's sends overflow from 300 ms on (the client
+                  // does not read), and the session is closed as a slow
+                  // client's; then the client goes.
+                  await Future<void>.delayed(const Duration(milliseconds: 600));
+                  client.socket.destroy();
+                case 'server-close+cancel':
+                  // Both the handler's (300 ms): nothing from the client.
+                  break;
+              }
+              // A handler that pauses for good keeps its session: while it
+              // holds what the client sent, the client's close or going away
+              // waits behind it, and while TCP is held back what the client
+              // sends next is not read, or cannot even be sent (documented).
+              // A violation the guard reads ends it all the same. The server
+              // ending the session releases everything; each pair of ends has
+              // one from the server.
+              final stuck =
+                  !compound &&
+                  (!reached ||
+                      (handler == 'paused' &&
+                          (end == 'client-close' ||
+                              end == 'client-gone' ||
+                              (end == 'violation' && hold != 'assembling'))));
+              if (stuck) {
+                await Future<void>.delayed(const Duration(seconds: 1));
+                expect(engine.openWebSockets, 1, reason: 'kept while paused');
                 await engine.stop();
-              case 'violation':
-                // A frame of a reserved opcode.
-                reached = await sent(RawWsClient.frame(0x3, const []));
-              case 'cancel':
-                // A handler that cancels keeps the socket: the client is
-                // read on, and its close ends the session.
-                await Future<void>.delayed(const Duration(milliseconds: 400));
-                reached = await sent(
-                  RawWsClient.frame(0x8, const [0x03, 0xE8]),
+              }
+              final deadline = DateTime.now().add(const Duration(seconds: 15));
+              while (engine.openWebSockets > 0 &&
+                  DateTime.now().isBefore(deadline)) {
+                await Future<void>.delayed(const Duration(milliseconds: 20));
+              }
+              expect(engine.openWebSockets, 0, reason: 'the session ended');
+              // Within the grace the server's side of the socket closes (seen
+              // once the client reads again).
+              if (end.contains('overflow')) {
+                client.resumeReading();
+              }
+              final closed = DateTime.now().add(const Duration(seconds: 8));
+              while (!client.ended && DateTime.now().isBefore(closed)) {
+                await Future<void>.delayed(const Duration(milliseconds: 20));
+              }
+              if (!end.contains('client-gone')) {
+                expect(client.ended, isTrue, reason: 'the socket was closed');
+              }
+              client.socket.destroy();
+              await expectWebSocketCountsReleased();
+              final counts = WebSocketGuardStats.toJson();
+              expect(counts['pinned'], 0);
+              if (tail && handler != 'reads') {
+                // The cell is what it says: a rest of a chunk was left
+                // unparsed, on every system.
+                expect(
+                  counts['unparsedPeak'],
+                  greaterThan(0),
+                  reason: 'a tail',
                 );
-              case 'violation+stop':
-                await sent(RawWsClient.frame(0x3, const []));
-                await Future<void>.delayed(const Duration(milliseconds: 100));
-                await engine.stop();
-              case 'overflow+client-gone':
-                // The handler's sends overflow from 300 ms on (the client
-                // does not read), and the session is closed as a slow
-                // client's; then the client goes.
-                await Future<void>.delayed(const Duration(milliseconds: 600));
-                client.socket.destroy();
-              case 'server-close+cancel':
-                // Both the handler's (300 ms): nothing from the client.
-                break;
-            }
-            // A handler that pauses for good keeps its session: while it
-            // holds what the client sent, the client's close or going away
-            // waits behind it, and while TCP is held back what the client
-            // sends next is not read, or cannot even be sent (documented).
-            // A violation the guard reads ends it all the same. The server
-            // ending the session releases everything; each pair of ends has
-            // one from the server.
-            final stuck =
-                !compound &&
-                (!reached ||
-                    (handler == 'paused' &&
-                        (end == 'client-close' ||
-                            end == 'client-gone' ||
-                            (end == 'violation' && hold != 'assembling'))));
-            if (stuck) {
-              await Future<void>.delayed(const Duration(seconds: 1));
-              expect(engine.openWebSockets, 1, reason: 'kept while paused');
+              }
+              // No timer of the session is left either: the socket is gone.
+              expect(await gracesWithin(const Duration(seconds: 7)), 0);
+              // Before the handler that listens late does so.
+              return late(
+                arrival,
+                const Duration(milliseconds: 150),
+                'the data',
+              );
+            } finally {
               await engine.stop();
+              await app.shutdown();
             }
-            final deadline = DateTime.now().add(const Duration(seconds: 15));
-            while (engine.openWebSockets > 0 &&
-                DateTime.now().isBefore(deadline)) {
-              await Future<void>.delayed(const Duration(milliseconds: 20));
-            }
-            expect(engine.openWebSockets, 0, reason: 'the session ended');
-            // Within the grace the server's side of the socket closes (seen
-            // once the client reads again).
-            if (end.contains('overflow')) {
-              client.resumeReading();
-            }
-            final closed = DateTime.now().add(const Duration(seconds: 8));
-            while (!client.ended && DateTime.now().isBefore(closed)) {
-              await Future<void>.delayed(const Duration(milliseconds: 20));
-            }
-            if (!end.contains('client-gone')) {
-              expect(client.ended, isTrue, reason: 'the socket was closed');
-            }
-            client.socket.destroy();
-            await expectWebSocketCountsReleased();
-            final counts = WebSocketGuardStats.toJson();
-            expect(counts['pinned'], 0);
-            if (tail && handler != 'reads') {
-              // The cell is what it says: a rest of a chunk was left
-              // unparsed, on every system.
-              expect(counts['unparsedPeak'], greaterThan(0), reason: 'a tail');
-            }
-            // No timer of the session is left either: the socket is gone.
-            expect(await gracesWithin(const Duration(seconds: 7)), 0);
-          } finally {
-            await engine.stop();
-            await app.shutdown();
-          }
-        }, timeout: const Timeout(Duration(seconds: 60)));
+          }),
+          timeout: const Timeout(Duration(minutes: 3)),
+        );
       }
     }
   }

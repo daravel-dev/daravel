@@ -80,7 +80,7 @@ void main() {
   void linear(String name, Work Function(String label) prepare) {
     test(
       '$name: linear in the distinct code points of a label',
-      () => expectLinear(1000, (n) => prepare(distinct(n))),
+      () => expectLinear(16000, (n) => prepare(distinct(n))),
     );
   }
 
@@ -118,7 +118,7 @@ void main() {
   ]) {
     test(
       'active_url: linear in the length of the host, $name',
-      () => expectLinear(2000, (n) {
+      () => expectLinear(100000, (n) {
         final host = url(n);
         return () => validate(host, 'active_url');
       }),

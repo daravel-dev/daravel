@@ -195,7 +195,7 @@ void main() {
     test('reading a long value takes time in proportion to it', () async {
       for (final type in ['bigint', 'numeric']) {
         final column = of(type);
-        await expectLinear(1000, (n) {
+        await expectLinear(1600000, (n) {
           final zeros = '0' * n;
           return () => column.parse(zeros);
         });

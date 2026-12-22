@@ -308,7 +308,7 @@ void main() {
           {'items.*': rule},
         );
         expect(await validator(1000).run(), isEmpty);
-        await expectLinear(250, (n) => validator(n).run);
+        await expectLinear(16000, (n) => validator(n).run);
       });
     }
   });
@@ -398,7 +398,7 @@ void main() {
     for (final rule in ['distinct', 'distinct:strict', 'in_array:items.*']) {
       test(
         'linear in the number of records: $rule',
-        () => expectLinear(250, (n) {
+        () => expectLinear(16000, (n) {
           final data = {
             'items': [for (var i = 0; i < n; i++) (i,)],
           };

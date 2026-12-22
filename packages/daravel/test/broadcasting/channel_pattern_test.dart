@@ -86,9 +86,10 @@ void main() {
       test(label, () async {
         final compiled = ChannelPattern(pattern);
         expect(compiled.match(name(10)), isNull);
-        // Both sizes are small enough for the matcher's table to be an ordinary
-        // allocation: past that threshold, linear work jumps by a few times.
-        await expectLinear(500, (n) {
+        // Where the matcher's table outgrows an ordinary allocation, a
+        // character costs several times as much: at 33 000 characters here,
+        // before 200 000 on macOS. Both sizes are past that.
+        await expectLinear(3200000, within: const Duration(seconds: 5), (n) {
           final long = name(n);
           return () => compiled.match(long);
         });

@@ -337,43 +337,51 @@ void main() {
 
   group('linear in the length', () {
     const theme = MailTheme(appName: 'App');
-    for (final (label, run) in <(String, void Function(int))>[
-      ('markdownToText, < without >', (n) => markdownToText('<' * n)),
-      ('markdownToText, [ without ]', (n) => markdownToText('[' * n)),
+    for (final (label, run, size) in <(String, void Function(int), int)>[
+      ('markdownToText, < without >', (n) => markdownToText('<' * n), 3200000),
+      ('markdownToText, [ without ]', (n) => markdownToText('[' * n), 3200000),
       (
         'markdownToText, <a  without >',
         (n) => markdownToText('<a ' * (n ~/ 3)),
+        3200000,
       ),
       (
         'markdownToText, <a href=" without >',
         (n) => markdownToText('<a href="' * (n ~/ 9)),
+        3200000,
       ),
       (
         'markdownToText, [x]( without )',
         (n) => markdownToText('[x](' * (n ~/ 4)),
+        3200000,
       ),
       (
         'markdownToText, buttons without a closing tag',
         (n) => markdownToText('<x-mail::button url="u">' * (n ~/ 24)),
+        3200000,
       ),
       (
         'MailTheme.render, panels without a closing tag',
         (n) => theme.render('<x-mail::panel>' * (n ~/ 15)),
+        512000,
       ),
       // Button attributes: a run of word characters without `="`.
       (
         'MailTheme.render, a button with a long attribute run',
         (n) => theme.render('<x-mail::button ${'a' * n}>x</x-mail::button>'),
+        512000,
       ),
       // An HTML block passes through markdown as it is, so its tags reach
       // the inline styles without a `>`.
       (
         'MailTheme.render, <p  then <a  without >',
         (n) => theme.render('<p ${'<a ' * (n ~/ 3)}'),
+        512000,
       ),
       (
         'MailTheme.render, <p  repeated without >',
         (n) => theme.render('<p ${'<p ' * (n ~/ 3)}'),
+        512000,
       ),
       (
         'MailTheme.layout, a footer of <a  without style=',
@@ -381,6 +389,7 @@ void main() {
           appName: 'App',
           footer: '<p ${'<a ' * (n ~/ 3)}',
         ).layout('b'),
+        512000,
       ),
       (
         'MailTheme.layout, a footer of <a style=" without >',
@@ -388,6 +397,7 @@ void main() {
           appName: 'App',
           footer: '<p ${'<a style="' * (n ~/ 10)}',
         ).layout('b'),
+        512000,
       ),
       (
         'MailAddress.parse, a run of spaces',
@@ -398,12 +408,14 @@ void main() {
             // Not an address; the time is what counts.
           }
         },
+        3200000,
       ),
     ]) {
       test(
         label,
         () => expectLinear(
-          2000,
+          size,
+          within: const Duration(seconds: 10),
           (n) =>
               () => run(n),
         ),

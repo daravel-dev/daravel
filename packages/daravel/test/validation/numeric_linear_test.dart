@@ -231,7 +231,7 @@ void main() {
   ]) {
     test(
       '$rule grows linearly with the digits',
-      () => expectLinear(2000, (n) {
+      () => expectLinear(512000, (n) {
         final data = {'f': make(n), 'b': ones(n ~/ 2 + 1)};
         return () => Validator(data, {'f': rule}).run();
       }),

@@ -174,9 +174,9 @@ void main() {
   // them once is linear and reading them for each attribute quadratic.
   test('a long other field is read as a number once', () async {
     const rules = {'items.*.x': 'accepted_if:b,1,2,3'};
-    await expectLinear(50, (n) {
+    await expectLinear(4000, within: const Duration(seconds: 2), (n) {
       final data = {
-        'b': '9' * (40 * n),
+        'b': '9' * (250 * n),
         'items': [for (var i = 0; i < n; i++) <String, Object?>{}],
       };
       return () async => expect(await Validator(data, rules).run(), isEmpty);

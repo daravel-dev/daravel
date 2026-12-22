@@ -908,7 +908,7 @@ void main() {
     for (final MapEntry(:key, :value) in shapes.entries) {
       test(
         key,
-        () => expectLinear(250, (n) {
+        () => expectLinear(16000, (n) {
           final data = {
             'items': [for (var i = 0; i < n; i++) value(i)],
           };
