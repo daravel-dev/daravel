@@ -70,7 +70,12 @@ final class QueueConfig implements ConfigSection {
   static Iterable<ConfigIssue> check(Env env, ConfigRepository config) {
     final queue = config.section<QueueConfig>();
     if (queue.defaultConnection != 'database' ||
-        !const {'memory', 'process', 'file'}.contains(queue.uniqueLockStore)) {
+        !const {
+          'memory',
+          CacheManager.arrayStore,
+          'process',
+          'file',
+        }.contains(queue.uniqueLockStore)) {
       return const [];
     }
     return [
