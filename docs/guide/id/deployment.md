@@ -410,7 +410,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:c80a96b24937 -->
+<!-- sha256:e312e3194af2 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -435,7 +435,10 @@ berikutnya makin panjang bila start macet berturut-turut, paling lama 32 detik. 
 yang melayani, lima start berturut-turut yang tidak sampai listen juga
 menghentikan server dengan exit code 1, berapa pun lamanya: dengan dua proses
 dan timeout bawaan setelah kira-kira tiga menit. Process manager lalu
-menjalankannya dari awal. Database yang mati bukan alasan untuk berhenti:
+menjalankannya dari awal. Selama program lain memakai port milik proses yang
+berhenti, proses itu tidak dijalankan: galat di log menyebut port-nya, dan itu
+dihitung sebagai start seperti itu. Database yang mati bukan alasan untuk
+berhenti:
 proses-prosesnya tetap listen tanpanya, dan `/up/ready` menjawab 503 sampai
 database itu kembali. Hanya aplikasi yang menunggu database di boot-nya sendiri
 (service provider yang menjalankan query) yang tidak sampai ke sana. Setiap

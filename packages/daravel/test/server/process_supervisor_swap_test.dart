@@ -63,6 +63,10 @@ void main() {
   /// Ports whose children do not listen.
   final silent = <int>{};
 
+  /// Ports that another program has: a child there exits when it comes to
+  /// listen, after its boot.
+  final doomed = <int>{};
+
   /// While set, a start of the first generation waits for it.
   Completer<void>? holdFirstGeneration;
 
@@ -79,6 +83,7 @@ void main() {
     ready.clear();
     hits.clear();
     silent.clear();
+    doomed.clear();
     endless.clear();
     guarded.clear();
     holdFirstGeneration = null;
@@ -109,6 +114,10 @@ void main() {
   Future<void> serve(_FakeChild child) async {
     final at = int.parse(child.environment['APP_PORT']!);
     if (silent.contains(at)) {
+      return;
+    }
+    if (doomed.contains(at)) {
+      Timer(const Duration(milliseconds: 300), () => child.exit(255));
       return;
     }
     final server = await HttpServer.bind('127.0.0.1', at, shared: true);
@@ -156,6 +165,7 @@ void main() {
     Stream<ProcessSignal> Function(ProcessSignal signal)? watchSignal,
     bool terminal = false,
     bool Function()? hasTerminal,
+    Duration Function()? elapsed,
   }) => ProcessSupervisor(
     executable: executable,
     arguments: const ['serve'],
@@ -171,6 +181,7 @@ void main() {
     handleSignals: watchSignal != null,
     watchSignal: watchSignal,
     hasTerminal: hasTerminal ?? () => terminal,
+    elapsed: elapsed,
     onSwap: onSwap,
     readinessPath: '/up/ready',
     nextExecutable: nextExecutable,
@@ -204,6 +215,7 @@ void main() {
     Stream<ProcessSignal> Function(ProcessSignal signal)? watchSignal,
     bool terminal = false,
     bool Function()? hasTerminal,
+    Duration Function()? elapsed,
   }) async {
     final manager = supervisor(
       readyTimeout: readyTimeout,
@@ -215,6 +227,7 @@ void main() {
       watchSignal: watchSignal,
       terminal: terminal,
       hasTerminal: hasTerminal,
+      elapsed: elapsed,
     );
     addTearDown(manager.stop);
     await manager.start();
@@ -496,13 +509,59 @@ void main() {
     // Its replacement is still booting when the other child crashes.
     silent.add(port);
     children[0].exit(255);
-    await foreign(port);
     await pumpUntil(() => children.length == 3, timeout: 10);
+    await foreign(port);
     children[1].exit(255);
     await pumpUntil(() => log.hasLogged(LogLevel.error, 'Crash loop'));
     expect(log.hasLogged(LogLevel.error, 'serves on'), isFalse);
     await manager.done.timeout(const Duration(seconds: 20));
     expect(manager.exitCode, 1);
+  });
+
+  test(
+    'other programs on the ports of the children that exited stop the '
+    'server, however slow the boots are: none is taken for a child',
+    () async {
+      final log = MemoryHandler();
+      var minutes = 0;
+      final manager = await started(
+        maxCrashesPerMinute: 3,
+        logger: Logger(handlers: [log]),
+        // No two exits within a minute.
+        elapsed: () => Duration(minutes: minutes += 2),
+      );
+      for (final child in children.toList()) {
+        final at = int.parse(child.environment['APP_PORT']!);
+        doomed.add(at);
+        child.exit(255);
+        await child.exitCode;
+        await foreign(at);
+      }
+      await manager.done.timeout(const Duration(seconds: 15));
+      expect(manager.exitCode, 1);
+      expect(children, hasLength(2), reason: 'no port to start one on');
+      expect(
+        log.hasLogged(
+          LogLevel.error,
+          'could not be started: another program listens on port $port',
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  test('a child is started again once another program has left its '
+      'port', () async {
+    final manager = await started();
+    children[0].exit(255);
+    await children[0].exitCode;
+    final other = await foreign(port);
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    expect(children, hasLength(2));
+    await other.close(force: true);
+    await pumpUntil(() => children.length == 3, timeout: 10);
+    expect(children[2].environment['APP_PORT'], '$port');
+    expect(manager.exitCode, 0);
   });
 
   test('a child that is not ready, its store down, holds the server up in a '

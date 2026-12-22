@@ -5,3 +5,7 @@
 ### Upgrade notes
 
 - A server of `APP_PROCESSES` above 1 needs something that starts it again (systemd, or a container with a restart policy). An application that waits for its database or another service in its own boot (a service provider that runs a query) can now end with exit code 1 when all its processes start anew while that service does not answer. With fewer than five processes it was tried again until the service was back.
+
+### Fixed
+
+- A server of `APP_PROCESSES` above 1 no longer takes another program on the port of a process that exited for that process. It started the process again and again without an end, also when none served. It does not start one now while the port is taken: an error names the port, and it counts as a start that did not come to listen.
