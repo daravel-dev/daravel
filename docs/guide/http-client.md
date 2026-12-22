@@ -70,6 +70,87 @@ Future<Object?> createCharge(String apiKey) async {
   responses), and `throwIfFailed` / `throwIfClientError` /
   `throwIfServerError`.
 
+## When a service is down
+
+When an external API hangs, every request of yours that calls it waits for
+the whole timeout. `breaker()` stops calling a service that keeps failing,
+and tries it again later. It is off unless you ask for it, and is
+Daravel-only: Laravel has no equivalent in its HTTP client.
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#http-client-breaker -->
+```dart
+/// Every call to the gateway starts here, so that all share the settings.
+PendingRequest gateway() => Http.baseUrl('https://api.example.com')
+    .timeout(5.seconds)
+    .breaker(
+      service: 'payments',
+      failures: 5,
+      within: 1.minutes,
+      coolDown: 30.seconds,
+      maxConcurrent: 20,
+    );
+
+Future<Object?> chargeStatus(String id) async {
+  try {
+    final response = await gateway().get('/v1/charges/$id');
+    return response.throwIfFailed().json('status');
+  } on HttpBreakerException catch (error) {
+    // Nothing was sent. Without this catch the client gets a 503.
+    return {'status': 'unknown', 'retry_after': error.retryAfter.inSeconds};
+  }
+}
+```
+<!-- /include -->
+
+- **Opens** after `failures` failures (5) within `within` (1 minute): a
+  connection error, a timeout or a 5xx answer. A 4xx is an answer, and an
+  error of your own code, a disk or an attachment is not the service's.
+  Calls that succeed in between do not reset the count, so raise `failures`
+  for a service you call many times a second.
+- **While open**, calls throw `HttpBreakerException` at once and nothing is
+  sent. `service` names the service and `retryAfter` says how long until it
+  is tried again.
+- **After `coolDown`** (30 s) the next call goes through and the others
+  still fail. An answer below 500 closes the breaker; another failure
+  starts the cool-down again. That call is one of your own, a `POST`
+  perhaps, not a health check.
+- **`service`** is the name that calls share, whatever their URL. Without
+  it each host and port counts for itself. The settings are those of each
+  call, so configure a service in one function, as above.
+- **`maxConcurrent`** refuses a call at once while that many to the service
+  are running (`isFull` is true then). There is no limit by default. Set it
+  for a service that may hang: the breaker only learns of that when the
+  first calls time out, and until then nothing else bounds how many wait.
+
+`HttpBreakerException` is a `ConnectionException`, so code that already
+falls back when the service cannot be reached does so here too. A request
+that does not catch it is answered `503 Service Unavailable` with
+`Retry-After`, and the body does not name the service. The
+`ConnectionException` of a call that was made stays a 500.
+
+With `retry`, every try counts. Once the breaker is open no further try is
+made, and the call ends with the answer or error of its own last try. A
+call that is refused at the start is not retried. A `sink` counts as part
+of its call: a download that breaks off is a failure. For several calls at
+once (`Future.wait`), each one counts.
+
+Each isolate counts for itself: with 8 workers, up to 8 × `failures` calls
+fail before every worker has stopped calling, and each sends its own call
+after the cool-down. `maxConcurrent` is per isolate too. The log has one
+line for each change of state and none for each refused call (a full
+service warns once a minute at most), and `/metrics` shows
+`http_client_breaker_state{service,state}` and
+`http_client_breaker_refused_total{service,reason}`
+([Operations](operations.md)).
+
+A request that ran past its own timeout does not cancel the call it waits
+for, also with `HTTP_CANCEL_ON_TIMEOUT=enforce`: the call goes on to its
+own `timeout`, and what comes of it counts.
+
+The breaker works with `Http.fake` as with the network, and reads
+`Clock.now()`, so a test opens it with failing stubs and passes the
+cool-down with `travel`. `Http.factory.restore()` forgets every service.
+
 ## Uploads
 
 `attach(name, contents)` sends the request as `multipart/form-data`, as

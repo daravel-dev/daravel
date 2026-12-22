@@ -73,6 +73,98 @@ Future<Object?> createCharge(String apiKey) async {
   biner), serta `throwIfFailed` / `throwIfClientError` /
   `throwIfServerError`.
 
+## Saat sebuah layanan mati
+<!-- sha256:583d0d585e6d -->
+
+Saat sebuah API eksternal menggantung, setiap request Anda yang
+memanggilnya menunggu sampai timeout habis. `breaker()` berhenti memanggil
+layanan yang terus gagal, lalu mencobanya lagi nanti. Fitur ini mati kecuali
+Anda memintanya, dan hanya ada di Daravel: HTTP client Laravel tidak punya
+padanannya.
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#http-client-breaker -->
+```dart
+/// Every call to the gateway starts here, so that all share the settings.
+PendingRequest gateway() => Http.baseUrl('https://api.example.com')
+    .timeout(5.seconds)
+    .breaker(
+      service: 'payments',
+      failures: 5,
+      within: 1.minutes,
+      coolDown: 30.seconds,
+      maxConcurrent: 20,
+    );
+
+Future<Object?> chargeStatus(String id) async {
+  try {
+    final response = await gateway().get('/v1/charges/$id');
+    return response.throwIfFailed().json('status');
+  } on HttpBreakerException catch (error) {
+    // Nothing was sent. Without this catch the client gets a 503.
+    return {'status': 'unknown', 'retry_after': error.retryAfter.inSeconds};
+  }
+}
+```
+<!-- /include -->
+
+- **Terbuka** setelah `failures` kegagalan (5) dalam rentang `within`
+  (1 menit): error koneksi, timeout, atau jawaban 5xx. 4xx tetap sebuah
+  jawaban, dan error dari kode Anda sendiri, disk, atau lampiran bukan
+  kesalahan layanan itu. Panggilan yang berhasil di antaranya tidak
+  mengulang hitungan dari nol, jadi naikkan `failures` untuk layanan yang
+  Anda panggil berkali-kali per detik.
+- **Selama terbuka**, panggilan langsung melempar `HttpBreakerException`
+  dan tidak ada yang dikirim. `service` menyebut nama layanannya dan
+  `retryAfter` menyatakan berapa lama lagi sampai layanan itu dicoba
+  kembali.
+- **Setelah `coolDown`** (30 detik), panggilan berikutnya diteruskan
+  sedangkan yang lain tetap gagal. Jawaban di bawah 500 menutup breaker;
+  satu kegagalan lagi memulai `coolDown` dari awal. Panggilan itu adalah
+  panggilan Anda sendiri, bisa saja sebuah `POST`, bukan health check.
+- **`service`** adalah nama yang dipakai bersama oleh panggilan-panggilan,
+  apa pun URL-nya. Tanpa nama, setiap host dan port dihitung sendiri.
+  Pengaturannya mengikuti tiap panggilan, jadi atur sebuah layanan di satu
+  fungsi seperti di atas.
+- **`maxConcurrent`** langsung menolak panggilan selama sebanyak itu
+  panggilan ke layanan tersebut sedang berjalan (`isFull` bernilai true).
+  Secara default tidak ada batas. Pasang batas untuk layanan yang bisa
+  menggantung: breaker baru mengetahuinya saat panggilan pertama kena
+  timeout, dan sebelum itu tidak ada hal lain yang membatasi berapa banyak
+  yang menunggu.
+
+`HttpBreakerException` adalah `ConnectionException`, sehingga kode yang
+sudah punya jalan cadangan saat layanan tidak bisa dijangkau juga
+memakainya di sini. Request yang tidak menangkapnya dijawab
+`503 Service Unavailable` dengan `Retry-After`, dan body-nya tidak menyebut
+nama layanan. `ConnectionException` dari panggilan yang benar-benar dikirim
+tetap menjadi 500.
+
+Dengan `retry`, setiap percobaan dihitung. Begitu breaker terbuka tidak ada
+percobaan lagi, dan panggilan berakhir dengan jawaban atau error dari
+percobaan terakhirnya sendiri. Panggilan yang ditolak sejak awal tidak
+diulang. `sink` termasuk bagian dari panggilannya: unduhan yang terputus
+adalah kegagalan. Untuk beberapa panggilan sekaligus (`Future.wait`),
+masing-masing dihitung.
+
+Setiap isolate menghitung sendiri: dengan 8 worker, hingga 8 × `failures`
+panggilan gagal sebelum semua worker berhenti memanggil, dan masing-masing
+mengirim panggilannya sendiri setelah `coolDown`. `maxConcurrent` juga
+berlaku per isolate. Log berisi satu baris untuk setiap perubahan status dan
+tidak satu pun untuk tiap panggilan yang ditolak (layanan yang penuh
+memberi peringatan paling banyak sekali semenit), dan `/metrics`
+menampilkan `http_client_breaker_state{service,state}` dan
+`http_client_breaker_refused_total{service,reason}`
+([Operasional](operations.md)).
+
+Request yang melewati timeout-nya sendiri tidak membatalkan panggilan yang
+ditunggunya, juga dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: panggilan itu
+berjalan terus sampai `timeout`-nya sendiri, dan hasilnya tetap dihitung.
+
+Breaker bekerja dengan `Http.fake` seperti dengan jaringan, dan membaca
+`Clock.now()`, sehingga tes membukanya dengan stub yang gagal dan melewati
+`coolDown` dengan `travel`. `Http.factory.restore()` melupakan semua
+layanan.
+
 ## Unggahan
 <!-- sha256:ef47a5053d33 -->
 
