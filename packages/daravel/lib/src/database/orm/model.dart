@@ -1520,6 +1520,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     // The model's sum is the row's only when both started from one value
     // and no observer set another.
     final wasUnsaved = _unsure.contains(column) || _isUnsaved(column);
+    final rowBefore = _row;
     // What the write leaves in [column], once it ran.
     final ({Object? value})? rowColumn;
     // Whether this call set the updated_at it writes, and its value: not
@@ -1552,7 +1553,10 @@ abstract base class Model implements JsonSerializable, Responsable {
       }
       // An updating observer saved or refreshed the model: the row holds
       // the model's value, and the statement raises that one.
+      // Told by the saved state, not by equal values: an observer can also
+      // set the column back to the value read, which is a change to keep.
       final raisesModels =
+          !identical(_row, rowBefore) &&
           !given.containsKey(column) &&
           _attributes.containsKey(column) &&
           !_unsure.contains(column) &&

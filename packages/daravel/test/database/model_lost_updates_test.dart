@@ -1051,6 +1051,17 @@ void modelLostUpdateTests(DatabaseOpener open) {
       expect(await stored(doc, 'hits'), 50);
     });
 
+    test('that an updating observer put back to the one read', () async {
+      final doc = await make({'hits': 5});
+      DocObserver.on['updating'] = (m) => m.setAttr('hits', 5);
+      await doc.increment('hits');
+      DocObserver.on.clear();
+      expect(await stored(doc, 'hits'), 6);
+      expect(doc.getDirty(), {'hits': 5});
+      await doc.save();
+      expect(await stored(doc, 'hits'), 5);
+    });
+
     test('that an updating observer set and saved', () async {
       final doc = await make({'hits': 1});
       DocObserver.on['updating'] = (m) async {
