@@ -987,8 +987,8 @@ class MySQLConnection {
     Duration? Function() limit,
     MayKill mayKill,
   ) =>
-      _serialized(() => _execute(query, params, false, null,
-          limit: limit, mayKill: mayKill));
+      _serialized(() =>
+          _execute(query, params, false, null, limit: limit, mayKill: mayKill));
 
   /// Daravel: [prepare], bounded as [executeWithin].
   Future<PreparedStmt> prepareWithin(
