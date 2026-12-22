@@ -75,8 +75,8 @@ final class Session implements SessionStore {
   bool _gone = false;
 
   /// The `login_<guard>_<sha1>` keys (Laravel's `SessionGuard::getName`)
-  /// [start] read.
-  Set<String> _users = const {};
+  /// [start] read, with the ids of the users.
+  Map<String, Object?> _users = const {};
 
   /// Those a login of this request put.
   final Set<String> _loggedIn = {};
@@ -130,7 +130,7 @@ final class Session implements SessionStore {
       if (data != null) {
         _attributes.addAll(data);
         _format = looksPhpSerialized(text) ? 'php' : 'json';
-        _users = data.keys.where(_isLogin).toSet();
+        _users = _logins(data);
       }
     }
     if (!has('_token')) {
@@ -140,6 +140,11 @@ final class Session implements SessionStore {
   }
 
   static bool _isLogin(String key) => _login.hasMatch(key);
+
+  static Map<String, Object?> _logins(Map<String, Object?> attributes) => {
+    for (final MapEntry(:key, :value) in attributes.entries)
+      if (_isLogin(key)) key: value,
+  };
 
   static final RegExp _login = RegExp(r'^login_.+_[0-9a-f]{40}$');
 
@@ -190,13 +195,13 @@ final class Session implements SessionStore {
   static String _forwarding(String id) =>
       '${sha1.convert(utf8.encode('moved:$id'))}';
 
-  /// What the session [id] holds now, under its present id when it moved
-  /// ([migrate]); empty when it ended.
-  Future<Map<String, Object?>> _follow(String id) async {
+  /// What the session [id] is now: its present id, another one
+  /// when it moved ([migrate]), and what it holds. Null when it ended.
+  Future<(String, Map<String, Object?>)?> _follow(String id) async {
     // As often as a session changes its id while one request runs.
     for (var hops = 0; hops < 20; hops++) {
       if (await handler.read(id) case final payload?) {
-        return _parse(await _decrypt(payload)) ?? const {};
+        return (id, _parse(await _decrypt(payload)) ?? const {});
       }
       final forward = await handler.read(_forwarding(id));
       final next = forward == null
@@ -207,13 +212,13 @@ final class Session implements SessionStore {
       }
       id = next;
     }
-    return const {};
+    return null;
   }
 
   /// The logins [start] read that are still in this session, other than those
   /// this request made itself.
   List<String> get _usersKept => [
-    for (final key in _users)
+    for (final key in _users.keys)
       if (_attributes.containsKey(key) && !_loggedIn.contains(key)) key,
   ];
 
@@ -229,7 +234,7 @@ final class Session implements SessionStore {
       // under the new id. A login of this request stands.
       final users = _usersKept;
       if (_before case final before? when users.isNotEmpty) {
-        final now = await _follow(before);
+        final now = (await _follow(before))?.$2 ?? const {};
         users.removeWhere((key) => now[key] == _attributes[key]);
       }
       if (users.isNotEmpty) {
@@ -276,6 +281,18 @@ final class Session implements SessionStore {
     );
     await handler.write(_forwarding(old), await _encrypted({_movedTo: _id}));
     _before = _stored = _early = _id;
+  }
+
+  /// Ends the session that was [old] and has moved, when this request logs
+  /// out: with the users this one had, and no login since.
+  Future<void> _endMoved(String old) async {
+    if (_users.isEmpty || _attributes.keys.any(_isLogin)) {
+      return;
+    }
+    if (await _follow(old) case (final id, final now)?
+        when _logins(now).entries.every((e) => _users[e.key] == e.value)) {
+      await _destroy(id);
+    }
   }
 
   Future<bool> _destroy(String id) async {
@@ -428,7 +445,9 @@ final class Session implements SessionStore {
     if ((destroy || _early == old) && _stored == old) {
       final ended = !await _destroy(old);
       _stored = _early = null;
-      if (!ended && _usersKept.isNotEmpty) {
+      if (ended) {
+        await _endMoved(old);
+      } else if (_usersKept.isNotEmpty) {
         await _forward(old);
       }
     }

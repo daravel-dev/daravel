@@ -181,6 +181,31 @@ void main() {
         }
       });
 
+      test('a logout ends the session where it has moved meanwhile', () async {
+        for (final logoutLast in [true, false]) {
+          final jar = _Jar();
+          await get('/login?id=1', jar);
+          final (moving, out) = (jar.copy(), jar.copy());
+          final logout = await slow('/logout?gate=a', out);
+          final move = await slow('/regenerate-at-once?gate=b', moving);
+          for (final finish in logoutLast ? [move, logout] : [logout, move]) {
+            await finish();
+          }
+          expect(await body('/who', moving), 'guest', reason: '$logoutLast');
+          expect(await body('/who', out), 'guest', reason: '$logoutLast');
+        }
+      });
+
+      test('but not the login of another user there', () async {
+        final jar = _Jar();
+        await get('/login?id=1', jar);
+        final (other, out) = (jar.copy(), jar.copy());
+        final logout = await slow('/logout?gate=a', out);
+        await get('/login-admin?id=2', other);
+        await logout();
+        expect(await body('/who-all', other), 'web 1 admin 2');
+      });
+
       test('the place of the id before is no session', () async {
         final jar = _Jar();
         await get('/login?id=1', jar);
