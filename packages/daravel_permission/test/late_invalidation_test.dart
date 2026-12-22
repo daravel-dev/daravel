@@ -42,7 +42,7 @@ void main() {
         () => shared,
       );
       await registrar.forgetCachedPermissions();
-      expect(await shared.get<int>('daravel_permission:version'), 1);
+      expect(await shared.get<int>('daravel_permission:version'), isNotNull);
     },
   );
 
@@ -79,7 +79,7 @@ void main() {
             await registrar.forgetCachedPermissions();
           }
         });
-        expect(await shared.get<int>('daravel_permission:version'), 1);
+        expect(await shared.get<int>('daravel_permission:version'), isNotNull);
       });
     }, timeout: const Timeout(Duration(seconds: 5)));
   }
@@ -123,7 +123,7 @@ void main() {
         }
         expect(rolledBack, fail);
         expect(before, isNull, reason: 'other isolates still see old rows');
-        expect(await shared.get<int>(key), fail ? isNull : 1);
+        expect(await shared.get<int>(key), fail ? isNull : isNotNull);
       });
     }, timeout: const Timeout(Duration(seconds: 5)));
   }

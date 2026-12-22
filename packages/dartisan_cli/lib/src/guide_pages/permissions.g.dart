@@ -215,6 +215,14 @@ cache store shared between servers (`CACHE_STORE=database` or `redis`),
 on every server. A change made by a
 Laravel application shows within `PERMISSION_CACHE_TTL` (5 minutes).
 
+Clearing the cache changes nothing in this: the shared version then gets a
+new value, and each server reads roles and permissions again. While the
+cache store cannot be reached, checks read the database about once a second
+for each model, and a change is saved but throws the store's error, because
+the other servers do not know of it yet. They do once the store is back and
+a role or permission is checked on the server that made the change. After a
+command that failed this way, run `dartisan permission:cache-reset`.
+
 ## Teams
 
 With `PERMISSION_TEAMS=true` (Spatie's `permission.teams`), roles and their
@@ -243,7 +251,9 @@ read as one, and any other text, or a negative key, throws an
 `ArgumentError` rather than reach the database, which could cut `'7-west'`
 to `7` (and MySQL writes `-1` as `0`). The same holds for a team
 given as `team:` to a check, a lookup or `Role.create`, and `--team` of
-the commands takes decimal digits only (not `0x7` or `+7`).
+the commands takes decimal digits only (not `0x7` or `+7`). A team model
+that was not saved has no key and throws an `ArgumentError` too; only
+`null` means no team, or in `Role.create` and the lookups the current one.
 
 Teams keyed by UUIDs (or any other text) are not supported yet: the team
 columns are `unsignedBigInteger`, and changing the migration's column type
