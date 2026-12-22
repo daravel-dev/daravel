@@ -3,9 +3,11 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:meta/meta.dart';
+import 'package:path/path.dart' as p;
 
 import '../http/server_engine.dart';
 import '../logging/logger.dart';
+import 'release_directory.dart';
 
 /// Runs the server as several operating-system processes on consecutive
 /// ports, for a reverse proxy to balance (ADR-027): `APP_PROCESSES=N` or
@@ -27,8 +29,9 @@ import '../logging/logger.dart';
 ///
 /// A child that exits is restarted with a growing delay; more than
 /// [maxCrashesPerMinute] crashes in a minute stop everything with exit
-/// code 1. `SIGINT`/`SIGTERM` forward `SIGTERM` to every child (a kill on
-/// Windows) and wait for [ServeOptions.shutdownTimeout].
+/// code 1, unless another child serves then: it serves on, and the restart
+/// is tried again. `SIGINT`/`SIGTERM` forward `SIGTERM` to every child (a
+/// kill on Windows) and wait for [ServeOptions.shutdownTimeout].
 ///
 /// [swap] (`SIGHUP`) replaces the children with a new generation started
 /// from the executable now at the launcher's path ([nextExecutable]), on
@@ -36,6 +39,8 @@ import '../logging/logger.dart';
 /// serves until every new child answers [readinessPath] with 200, then
 /// drains as on a stop; a new generation that does not get ready within
 /// [ServeOptions.readyTimeout] is killed, and the old one serves on.
+/// A server started in the directory of its release runs the children of
+/// another one at the same place of that release ([releaseDirectory]).
 /// Generations alternate between the two banks, which [upstreamBlock]
 /// both lists: the proxy sends requests to the bank that answers.
 final class ProcessSupervisor {
@@ -60,11 +65,14 @@ final class ProcessSupervisor {
     Future<Process> Function(
       String executable,
       List<String> arguments, {
+      String? workingDirectory,
       Map<String, String>? environment,
     })?
     startProcess,
   }) : environment = Map.unmodifiable(environment),
        _executable = executable,
+       _startedIn = _currentDirectory(),
+       _startedFrom = _withoutLinks(executable),
        _watchSignal = watchSignal ?? ((signal) => signal.watch()),
        _hasTerminal = hasTerminal ?? _stdinIsTerminal,
        _startProcess = startProcess ?? Process.start;
@@ -128,7 +136,9 @@ final class ProcessSupervisor {
   /// process's), before the per-child port and index.
   final Map<String, String> environment;
 
-  /// Crashes in a minute after which a process is not restarted.
+  /// Crashes in a minute after which the supervisor stops with exit code 1.
+  /// Not while another child answers requests: that one is left to serve,
+  /// and the one that crashed is started again after 32 seconds.
   final int maxCrashesPerMinute;
 
   /// Whether `SIGINT` and `SIGTERM` stop the processes, and `SIGHUP`
@@ -156,9 +166,61 @@ final class ProcessSupervisor {
   final Future<Process> Function(
     String executable,
     List<String> arguments, {
+    String? workingDirectory,
     Map<String, String>? environment,
   })
   _startProcess;
+
+  /// The directory the server was started in, which the deploys after it may
+  /// delete, and [executable] without its links; null when the directory was
+  /// gone already.
+  final String? _startedIn;
+  final String _startedFrom;
+
+  static String? _currentDirectory() {
+    try {
+      return Directory.current.path;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  static String _withoutLinks(String path) {
+    try {
+      return File(path).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      return path;
+    }
+  }
+
+  /// The directory a child started from [executable] runs in: that of its
+  /// release ([releaseDirectory]). Without it here, a child ran where this
+  /// process was started: after a swap in the release before, whose
+  /// `public/` it served, and nowhere once a deploy had deleted that one.
+  String? _directoryOf(String executable) {
+    final startedIn = _startedIn;
+    if (startedIn == null || !p.isAbsolute(executable)) {
+      return startedIn;
+    }
+    final directory = releaseDirectory(
+      startedIn: startedIn,
+      startedFrom: _startedFrom,
+      program: executable,
+    );
+    if (Directory(directory).existsSync()) {
+      return directory;
+    }
+    final bundle = bundleDirectory(executable, context: p.context);
+    if (!Directory(bundle).existsSync()) {
+      // The program is gone too: the start fails and says so.
+      return directory;
+    }
+    logger.error(
+      'The working directory $directory is gone: starting $executable in '
+      '$bundle, where .env, public/ and storage/ are read now.',
+    );
+    return bundle;
+  }
 
   final Map<int, Process> _children = <int, Process>{};
 
@@ -191,6 +253,13 @@ final class ProcessSupervisor {
   final List<StreamSubscription<ProcessSignal>> _signals = [];
   final Completer<void> _done = Completer<void>();
   bool _stopping = false;
+
+  /// The restarts that wait: [stop] cancels them, or their timers would hold
+  /// this process open after it.
+  final Set<Timer> _restarts = <Timer>{};
+
+  /// Whether [start] is over: a crash loop before that fails the start.
+  bool _started = false;
   int _exitCode = 0;
 
   /// Spawns whose `Process.start` has not returned yet: [done] waits for
@@ -241,6 +310,7 @@ final class ProcessSupervisor {
       await _spawn(i);
     }
     await Future.wait([for (var i = 0; i < processes; i++) _waitReady(i)]);
+    _started = true;
     logger.info(
       'Daravel: $processes processes listening on ${options.host}:'
       '${ports.first}-${ports.last}. Proxy upstream:\n${upstreamBlock()}',
@@ -322,6 +392,7 @@ final class ProcessSupervisor {
       process = await _startProcess(
         executable,
         arguments,
+        workingDirectory: _directoryOf(executable),
         environment: <String, String>{
           ...environment,
           'APP_HOST': options.host,
@@ -429,27 +500,84 @@ final class ProcessSupervisor {
       _finishIfStopped();
       return;
     }
+    _crashed(index, 'exited ($code)');
+  }
+
+  /// Child [index] ended unasked, or could not be started again ([what]).
+  void _crashed(int index, String what) {
     final now = DateTime.now();
     _crashes
       ..removeWhere((t) => now.difference(t) > const Duration(minutes: 1))
       ..add(now);
     if (_crashes.length > maxCrashesPerMinute) {
-      logger.error(
-        'Process $index exited ($code); ${_crashes.length} exits in a '
-        'minute, stopping.',
-      );
+      unawaited(_crashLoop(index, what, _crashes.length));
+      return;
+    }
+    logger.error('Process $index $what; restarting.');
+    _restartAfter(Duration(seconds: _crashes.length), index);
+  }
+
+  /// The crash of child [index] past [maxCrashesPerMinute], as crash
+  /// [count]: stops with exit code 1, for the process manager to start
+  /// everything again, unless another child serves. What stops this one from
+  /// starting (its release is deleted, its `.env` is refused) would stop
+  /// them all after that, so the one that serves is left alone.
+  Future<void> _crashLoop(int index, String what, int count) async {
+    final generation = _generation;
+    final loop = 'Process $index $what; $count exits in a minute';
+    final serving = _started ? await _serving(except: index) : null;
+    if (_stopping || _generation != generation) {
+      return;
+    }
+    if (serving == null) {
+      logger.error('$loop, stopping.');
       _exitCode = 1;
       unawaited(stop());
       return;
     }
-    logger.error('Process $index exited ($code); restarting.');
+    logger.error(
+      'Crash loop: $loop; process $serving serves on, trying again in '
+      '${_crashLoopDelay.inSeconds}s.',
+    );
+    _restartAfter(_crashLoopDelay, index);
+  }
+
+  static const Duration _crashLoopDelay = Duration(seconds: 32);
+
+  /// The index of a child that answers requests, not [except]; null when
+  /// there is none.
+  Future<int?> _serving({required int except}) async {
+    final bank = _generation % 2;
+    for (final MapEntry(key: index, value: child)
+        in _children.entries.toList()) {
+      if (index != except &&
+          await _answers(portOf(index, bank: bank)) &&
+          identical(_children[index], child)) {
+        return index;
+      }
+    }
+    return null;
+  }
+
+  void _restartAfter(Duration delay, int index) {
     final generation = _generation;
-    Timer(Duration(seconds: _crashes.length), () {
+    late final Timer timer;
+    timer = Timer(delay, () async {
+      _restarts.remove(timer);
       // A swap in the meantime put a child of the new generation there.
-      if (!_stopping && _generation == generation) {
-        unawaited(_spawn(index));
+      if (_stopping || _generation != generation) {
+        return;
+      }
+      try {
+        await _spawn(index);
+      } on Object catch (error) {
+        // Its program is gone, say. Not caught, it ended this process.
+        if (!_stopping && _generation == generation) {
+          _crashed(index, 'could not be started ($error)');
+        }
       }
     });
+    _restarts.add(timer);
   }
 
   /// Asks every child to stop and waits up to the shutdown timeout before
@@ -459,6 +587,10 @@ final class ProcessSupervisor {
       return done;
     }
     _stopping = true;
+    for (final timer in _restarts) {
+      timer.cancel();
+    }
+    _restarts.clear();
     // Before the first await: a start that returns during it signals its
     // own child, which this loop must not signal again. The generation a
     // swap replaced is already draining.
@@ -661,6 +793,31 @@ final class ProcessSupervisor {
       },
     );
     return Swapped(generation, watch.elapsed);
+  }
+
+  /// Whether the child on [port] answers a request, with any status: its
+  /// store may be down. A connect alone says nothing of a child whose event
+  /// loop hangs, for which the system accepts. Without a [readinessPath],
+  /// that it accepts must do.
+  Future<bool> _answers(int port) async {
+    final path = readinessPath;
+    if (path == null) {
+      return _accepts(port);
+    }
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 1)
+      ..idleTimeout = Duration.zero;
+    try {
+      final request = await client
+          .get(options.host, port, path)
+          .timeout(const Duration(seconds: 2));
+      await request.close().timeout(const Duration(seconds: 5));
+      return true;
+    } on Object {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   /// Whether something accepts a connection on [port].
