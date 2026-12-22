@@ -11,8 +11,10 @@ import 'exceptions.dart';
 /// past its timeout) keeps running until it returns. The token marks that
 /// work as given up, and code that reaches a point of no return checks it:
 /// `DB.transaction` rolls back instead of committing when the
-/// token of its zone is cancelled, so a handler that outlived its timeout
-/// cannot write after the job was released or recorded as failed.
+/// token of its zone is cancelled, and a query, a `Cache.lock` or a dispatch
+/// to a queue does not start, so a handler that outlived its timeout cannot
+/// write after the job was released or recorded as failed. What must run
+/// all the same goes through [uncancellable].
 ///
 /// [run] makes a token [current] for everything its body starts, across
 /// `await`s and timers. Work that waits (a lock, a queue) can give up as
@@ -110,6 +112,24 @@ final class CancellationToken {
   /// Runs [body] with this token as [current].
   R run<R>(R Function() body) =>
       runZoned(body, zoneValues: <Object?, Object?>{_key: this});
+
+  /// Runs [body] with no [current] token: for what cancelled work must still
+  /// do, or the cancel does harm. Giving back a lock, undoing half a change,
+  /// and work whose result others wait for run to their end this way.
+  ///
+  /// ```dart
+  /// try {
+  ///   await upload(file);
+  /// } on Object {
+  ///   await CancellationToken.uncancellable(() => row.delete());
+  ///   rethrow;
+  /// }
+  /// ```
+  ///
+  /// Keep [body] short: nothing stops it.
+  static R uncancellable<R>(R Function() body) => current == null
+      ? body()
+      : runZoned(body, zoneValues: <Object?, Object?>{_key: null});
 }
 
 /// A callback of [CancellationToken.onCancel].
@@ -135,13 +155,14 @@ final class CancellationListener {
 }
 
 /// Thrown by [CancellationToken.throwIfCancelled]: the work was given up,
-/// and what it was about to do (commit a transaction) did not happen.
+/// and what it was about to do (run a query, commit a transaction) did not
+/// happen.
 final class OperationCancelledException extends DaravelException {
   /// The work was cancelled because of [reason].
   OperationCancelledException(this.reason)
     : super(
         'The operation was cancelled${reason == null ? '' : ': $reason'}; '
-        'nothing was committed.',
+        'its next step did not run.',
       );
 
   /// What [CancellationToken.cancel] was given.

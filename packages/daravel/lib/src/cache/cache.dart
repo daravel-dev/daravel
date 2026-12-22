@@ -254,8 +254,17 @@ final class Lock {
     }
   }
 
-  /// Takes the lock if it is free; returns whether it did.
-  Future<bool> acquire() => _store.acquireLock(name, owner, ttl);
+  /// Takes the lock if it is free; returns whether it did. Under a
+  /// [CancellationToken] already cancelled it throws
+  /// [OperationCancelledException] instead.
+  Future<bool> acquire() async {
+    CancellationToken.current?.throwIfCancelled();
+    // Cancelled half-way, a store that needs several queries would leave a
+    // lock behind that nobody knows of.
+    return CancellationToken.uncancellable(
+      () => _store.acquireLock(name, owner, ttl),
+    );
+  }
 
   Future<bool> _tryAcquire() async {
     try {
@@ -265,8 +274,10 @@ final class Lock {
     }
   }
 
-  /// Releases only when this instance owns the lock.
-  Future<bool> release() => _store.releaseLock(name, owner);
+  /// Releases only when this instance owns the lock. Work that was
+  /// cancelled still gives its locks back.
+  Future<bool> release() =>
+      CancellationToken.uncancellable(() => _store.releaseLock(name, owner));
 
   /// Makes the lock last [ttl] (the lock's own [ttl] unless given) from
   /// now, when [owner] still holds it; returns whether it did. The owner
@@ -299,7 +310,8 @@ final class Lock {
   }
 
   /// Releases the lock whoever holds it.
-  Future<void> forceRelease() => _store.forceReleaseLock(name);
+  Future<void> forceRelease() =>
+      CancellationToken.uncancellable(() => _store.forceReleaseLock(name));
 
   /// The current owner, or null when the lock is free.
   Future<String?> currentOwner() => _store.lockOwner(name);
@@ -956,8 +968,10 @@ final class CacheRepository {
     if (!refreshing.add(full)) {
       return; // Already refreshing in this isolate.
     }
+    // For the callers after this one, which got its value already.
     unawaited(
-      _refresh(key, stale, compute).whenComplete(() => refreshing.remove(full)),
+      CancellationToken.uncancellable(() => _refresh(key, stale, compute))
+          .whenComplete(() => refreshing.remove(full)),
     );
   }
 

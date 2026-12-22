@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:uuid/uuid.dart';
 
+import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 
 import '../cache/cache.dart';
@@ -368,6 +369,12 @@ final class JobProcessor {
 
   /// Processes [queued] from [driver]. [tries]/[backoff] override the job's
   /// own values when the worker was started with `--tries/--backoff`.
+  ///
+  /// Inside cancellable work (the `sync` queue runs a job in the request
+  /// that dispatches it) the handler is cancelled with that work: its
+  /// [JobContext.cancellation] follows the [CancellationToken] of the
+  /// caller. The bookkeeping around it is not, so the job is still recorded
+  /// as failed and its unique lock given back.
   Future<JobOutcome> process(
     QueueDriver driver,
     QueuedJob queued, {
@@ -376,6 +383,32 @@ final class JobProcessor {
     Duration? timeout,
     Duration? extendEvery,
     void Function(QueuedJob job, DateTime until)? onReservationExtended,
+  }) {
+    final caller = CancellationToken.current;
+    return CancellationToken.uncancellable(
+      () => _process(
+        driver,
+        queued,
+        caller: caller,
+        tries: tries,
+        backoff: backoff,
+        timeout: timeout,
+        extendEvery: extendEvery,
+        onReservationExtended: onReservationExtended,
+      ),
+    );
+  }
+
+  Future<JobOutcome> _process(
+    QueueDriver driver,
+    QueuedJob queued, {
+    required CancellationToken? caller,
+    required int? tries,
+    required List<Duration>? backoff,
+    required Duration? timeout,
+    required Duration? extendEvery,
+    required void Function(QueuedJob job, DateTime until)?
+    onReservationExtended,
   }) async {
     final payload = queued.payload;
     final Job job;
@@ -476,6 +509,11 @@ final class JobProcessor {
     // and started attempt 2 beside attempt 1 in this very worker.
     (Object, StackTrace)? stray;
     var running = true;
+    void follow() => ctx.cancellation.cancel(caller?.reason);
+    if (caller != null && caller.isCancelled) {
+      follow(); // Before the handler, not in a microtask of its own.
+    }
+    final following = caller?.onCancel(follow);
     try {
       await ctx.cancellation.run(
         // Whether a failure is retried: not on `sync`, which runs the job
@@ -526,6 +564,7 @@ final class JobProcessor {
       trace = s;
     } finally {
       running = false;
+      following?.remove();
       heartbeat?.cancel();
     }
     final strayError = stray;
@@ -1501,7 +1540,15 @@ final class QueueManager {
   /// at the push ([_pushHeld]): taken at a dispatch inside a transaction, it
   /// would make the job still queued drop itself while the transaction is
   /// open, and a rollback would then lose both.
+  ///
+  /// A cancel stops it before the first lock or not at all: between the two
+  /// it would leave one behind for `uniqueFor`.
   Future<_DispatchLocks?> _takeLocks(Job job, Duration? delay) async {
+    CancellationToken.current?.throwIfCancelled();
+    return CancellationToken.uncancellable(() => _lockDispatch(job, delay));
+  }
+
+  Future<_DispatchLocks?> _lockDispatch(Job job, Duration? delay) async {
     String? uniqueKey;
     Lock? unique;
     Lock? legacyUnique;
@@ -1565,10 +1612,9 @@ final class QueueManager {
         if (store == null) {
           throw const ConfigException('Debounced jobs need a cache store.');
         }
-        final (token, overdue, undo) = await _acquireDebounce(
-          store,
-          job,
-          debounce,
+        // Whole, or a cancel in the middle would lose [undo].
+        final (token, overdue, undo) = await CancellationToken.uncancellable(
+          () => _acquireDebounce(store, job, debounce),
         );
         locks
           ..owner = token
@@ -2214,7 +2260,9 @@ final class _DispatchLocks {
     try {
       await unique?.release();
       await legacyUnique?.release();
-      await undoDebounce?.call();
+      if (undoDebounce case final undo?) {
+        await CancellationToken.uncancellable(undo);
+      }
     } on Object catch (error, stackTrace) {
       logger?.error(
         'Could not undo the locks of a failed push of ${job.displayName}',

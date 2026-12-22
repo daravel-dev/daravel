@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'cancellation.dart';
+
 /// The result of one computation awaited by several callers that may run
 /// in different zones: requests, jobs, connections.
 ///
@@ -13,7 +15,9 @@ import 'dart:async';
 /// and [value] raises that error again, with its own stack trace, in the
 /// zone of each caller, the one that started it included. Programming
 /// errors ([Error]) are raised to every caller the same way; nothing is
-/// swallowed, and no error is left uncaught in any zone.
+/// swallowed, and no error is left uncaught in any zone. The computation is
+/// not cancelled with the caller that started it
+/// ([CancellationToken.uncancellable]): the others still wait for it.
 ///
 /// ```dart
 /// final pending = _inFlight[key] ??= SharedResult(() => load(key));
@@ -31,7 +35,7 @@ final class SharedResult<T> {
 
   static Future<_Outcome<T>> _settle<T>(Future<T> Function() compute) async {
     try {
-      return _Outcome<T>.value(await compute());
+      return _Outcome<T>.value(await CancellationToken.uncancellable(compute));
     } on Object catch (error, stackTrace) {
       return _Outcome<T>.error(error, stackTrace);
     }

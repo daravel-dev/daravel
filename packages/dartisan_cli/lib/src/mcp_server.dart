@@ -1228,7 +1228,11 @@ Future<({List<Map<String, Object?>> rows, bool truncated})> readOnlySelect(
         rows = await db.select(query, bindings);
       } finally {
         if (dialect == SqlDialect.sqlite) {
-          await db.statement('PRAGMA query_only = OFF');
+          // Also when the client cancelled the call: the connection serves
+          // the next one.
+          await CancellationToken.uncancellable(
+            () => db.statement('PRAGMA query_only = OFF'),
+          );
         }
       }
       throw const _Rollback();

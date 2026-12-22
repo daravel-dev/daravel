@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:meta/meta.dart';
 
+import '../foundation/cancellation.dart';
 import '../foundation/wait_marks.dart';
 import 'column_rows.dart';
 
@@ -565,6 +566,8 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
     List<Object?> bindings,
     Future<T> Function() run,
   ) async {
+    // Work that was given up (a job past its timeout) starts nothing more.
+    CancellationToken.current?.throwIfCancelled();
     final mark = WaitMark.enter(WaitKind.query, connectionName);
     try {
       return await run();
@@ -572,6 +575,9 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
       rethrow;
     } on TransactionTimeoutException {
       // Not the query's failure: the transaction it was part of timed out.
+      rethrow;
+    } on OperationCancelledException {
+      // Nor this: the work it was part of was given up.
       rethrow;
     } on Exception catch (error, stack) {
       // A driver that completes a query from a socket callback may fail it

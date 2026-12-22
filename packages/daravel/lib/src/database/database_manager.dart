@@ -648,6 +648,8 @@ final class DatabaseManager {
     final driver = await this.connection(connection);
     var wait = retryBaseDelay;
     for (var attempt = 1; ; attempt++) {
+      // Before the wait for a connection that would then do nothing.
+      CancellationToken.current?.throwIfCancelled();
       final callbacks = <FutureOr<void> Function()>[];
       final rollbacks = <FutureOr<void> Function()>[];
       final T result;
@@ -811,6 +813,7 @@ final class DatabaseManager {
       // body returned without awaiting this call): a SAVEPOINT now would
       // run outside any transaction, or in the one around it, and commit.
       parent.ensureOpen('SAVEPOINT');
+      CancellationToken.current?.throwIfCancelled();
       final tx = parent.connection;
       final depth = transactionDepth + 1;
       final name = 'daravel_sp_$depth';
@@ -943,12 +946,13 @@ final class DatabaseManager {
     pending?.add(callback);
   }
 
+  /// Also in cancelled work, whose transaction rolls back because of that.
   Future<void> _runRollbackCallbacks(
     List<FutureOr<void> Function()> callbacks,
   ) async {
     for (final callback in callbacks) {
       try {
-        await callback();
+        await CancellationToken.uncancellable(callback);
       } on Object catch (error, stackTrace) {
         _logger?.error(
           'A transaction rollback callback failed',
@@ -964,14 +968,15 @@ final class DatabaseManager {
   /// logged, and the first is rethrown to the caller of `transaction()`
   /// once all have run. Laravel stops at the first (`executeCallbacks` is a
   /// plain `foreach`); with unique locks taken at dispatch that would leave
-  /// the next job unpushed and its lock held until `uniqueFor`.
+  /// the next job unpushed and its lock held until `uniqueFor`. A cancel
+  /// does not stop them either: the transaction has committed.
   Future<void> _runAfterCommitCallbacks(
     List<FutureOr<void> Function()> callbacks,
   ) async {
     (Object, StackTrace)? first;
     for (final callback in callbacks) {
       try {
-        await callback();
+        await CancellationToken.uncancellable(callback);
       } on Object catch (error, stackTrace) {
         _logger?.error(
           'An after-commit callback failed',

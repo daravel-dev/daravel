@@ -5804,6 +5804,8 @@ member CancellationToken.reason getter -> Object?
 member CancellationToken.run method <R> -> R
 member CancellationToken.run(0) required R Function()
 member CancellationToken.throwIfCancelled method -> void
+member CancellationToken.uncancellable static method <R> -> R
+member CancellationToken.uncancellable(0) required R Function()
 member CancellationToken.whenCancelled getter -> Future<void>
 member Cast.boolean field static const Cast
 member Cast.custom static method <T> -> Cast
