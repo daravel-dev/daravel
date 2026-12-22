@@ -4,12 +4,14 @@
 
 ### Changed
 
+- Losing the store of a `redis` or `cache` session between its read and its save no longer fails every request with a 500 after its route ran. A request that changed its session gets 503 without a cookie, since the change is lost; one that did not gets its answer, with a warning in the log.
 - After a failover behind one address (a managed service's primary endpoint, a proxy), the Redis client leaves a server that answers `READONLY` or `MASTERDOWN` and sends the command once more over a new connection, at most one a second; before, only with Sentinel, and otherwise every write failed until the connection dropped.
 
 ### Upgrade notes
 
 - While Redis loads its data set after a restart, is a replica or has its cluster down, a cache read (`Cache.get`, `many`) is a miss, and `remember` and `flexible` compute without storing; they threw a `RedisCommandException` before. A cache pointed at a replica by mistake therefore shows in `Cache.put`, locks and the `cache` health check, no longer in `remember`.
-- New public names: `RedisUnavailableException`.
+- `CacheSessionHandler.write` and `destroy` throw a `ServiceUnavailableHttpException` with the error of the cache as its cause, where they threw that error; so do `session.regenerate(destroy: true)` and `invalidate()`. A `SessionHandler` of your own gets the rule above by throwing one from `write`; any other error of its `write` stays a 500.
+- New public names: `RedisUnavailableException`, `Session.lostChanges`.
 - With `APP_MAINTENANCE_DRIVER=cache` on a `redis`, `tiered` or `file` store that cannot be read, the guide's rule now holds: a server keeps the state it read last, and one that starts during the outage answers 503 until it can read the store; before, both answered as up.
 
 ### Fixed

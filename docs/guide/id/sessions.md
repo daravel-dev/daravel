@@ -170,7 +170,7 @@ handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 
 #### Saat penyimpanannya mati
-<!-- sha256:96e871f3ea60 -->
+<!-- sha256:055aaed33cc6 -->
 
 Selama penyimpanan driver `redis` atau `cache` tidak bisa dibaca, isi sebuah
 session tidak diketahui, dan session itu tidak dianggap kosong. Request yang
@@ -190,9 +190,20 @@ router.get('/', (request) async => {
 });
 ```
 
-Penyimpanan yang hilang di antara pembacaan dan penyimpanan session di akhir
-request tetap menggagalkan request itu dengan `500`, setelah route-nya
-berjalan.
+Bila penyimpanannya hilang di antara pembacaan dan penyimpanan session di
+akhir request, route-nya sudah berjalan. Request yang mengubah session-nya
+(login, keranjang, pesan flash) lalu dijawab `503` tanpa cookie, karena
+perubahannya hilang sedangkan jawaban route mengatakan sebaliknya; apa yang
+dikerjakan route di tempat lain, di database, tetap tersimpan. Pengunjung
+baru, yang session-nya belum pernah tersimpan, juga dijawab `503`. Request
+yang tidak mengubah session-nya mendapat jawabannya, dan sebuah peringatan
+dicatat di log. Pada penyimpanan yang tidak menerima penulisan (replica
+Redis), inilah yang dialami setiap request.
+
+Di belakang load balancer, semua ini tidak tercapai selama `/up/ready`
+gagal: dengan session di Redis, server keluar dari rotasi saat Redis mati
+([Redis](redis.md)). Atur `REDIS_HEALTH_CRITICAL=false` agar halaman yang
+bisa berjalan tanpa session tetap disajikan.
 
 ## Session
 <!-- sha256:8fcd8cfb108d -->

@@ -45,6 +45,11 @@ import 'session.dart';
 /// writes anything or sets a cookie, so the stored session and the
 /// browser's cookies are as they were once the store is back.
 ///
+/// When the store is lost between the read and the save, the route has run.
+/// A request that changed its session gets 503 all the same, without a
+/// cookie: the change is lost, and an answer that says "logged in" would be
+/// wrong. One that did not has its answer, for nothing of it is lost.
+///
 /// A change to a read-only session stays in the request; in debug mode
 /// (`APP_DEBUG`) it throws a [StateError], so a route is not marked
 /// read-only by mistake, and otherwise the first one is logged as a
@@ -121,7 +126,20 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
         request.header('purpose') != 'prefetch') {
       session.previousUrl = request.url;
     }
-    await session.save(request: request);
+    try {
+      await session.save(request: request);
+    } on ServiceUnavailableHttpException catch (error) {
+      if (session.lostChanges) {
+        // A login, a cart, a flashed message is gone: the answer the route
+        // made says otherwise.
+        rethrow;
+      }
+      _served(
+        request,
+        'without renewing its session, which could not be saved',
+        error,
+      );
+    }
     var result = response;
     for (final MapEntry(key: name, value: (value, maxAge))
         in session.queuedCookies.entries) {
@@ -166,14 +184,17 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     final response = await next(request);
     if (response.status < 500) {
       // One that touched the session is in the log as a 503 already.
-      Log.logger.warning(
-        'Served ${request.methodText} ${request.route?.path ?? '(no route)'} '
-        'without its session, which could not be read',
-        <String, Object?>{'error': redactUrlInText('$error')},
-      );
+      _served(request, 'without its session, which could not be read', error);
     }
     return response;
   }
+
+  static void _served(Request request, String how, Object error) =>
+      Log.logger.warning(
+        'Served ${request.methodText} ${request.route?.path ?? '(no route)'} '
+        '$how',
+        <String, Object?>{'error': redactUrlInText('$error')},
+      );
 
   /// Sweeps for a request that wins the lottery: a handler that
   /// [SweepsInRounds] detached ([SessionGarbageCollector]), any other in

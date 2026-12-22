@@ -18,7 +18,9 @@ abstract interface class SessionHandler {
   /// any other error fails the request.
   Future<String?> read(String id);
 
-  /// Stores [payload] as session [id].
+  /// Stores [payload] as session [id]. A [ServiceUnavailableHttpException]
+  /// says that the store is gone: a request that did not change its session
+  /// is answered all the same, any other gets the 503.
   Future<void> write(String id, String payload, {Request? request});
 
   /// Deletes session [id].
@@ -351,9 +353,11 @@ final class CacheSessionHandler implements SessionHandler {
   /// cannot be read is a [ServiceUnavailableHttpException], not a missing
   /// session.
   @override
-  Future<String?> read(String id) async {
+  Future<String?> read(String id) => _or503(() => cache.getStrict<String>(id));
+
+  static Future<T> _or503<T>(Future<T> Function() ask) async {
     try {
-      return await cache.getStrict<String>(id);
+      return await ask();
     } on Exception catch (error, stack) {
       Error.throwWithStackTrace(
         ServiceUnavailableHttpException('Service Unavailable', error),
@@ -362,14 +366,14 @@ final class CacheSessionHandler implements SessionHandler {
     }
   }
 
+  /// Stores the session; a [ServiceUnavailableHttpException] when the cache
+  /// does not take it, as from [destroy].
   @override
   Future<void> write(String id, String payload, {Request? request}) =>
-      cache.put(id, payload, ttl: lifetime);
+      _or503(() => cache.put(id, payload, ttl: lifetime));
 
   @override
-  Future<void> destroy(String id) async {
-    await cache.forget(id);
-  }
+  Future<void> destroy(String id) => _or503(() => cache.forget(id));
 
   /// Nothing to do: the store expires sessions (Laravel returns 0).
   @override
