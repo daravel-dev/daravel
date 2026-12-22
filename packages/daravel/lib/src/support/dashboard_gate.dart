@@ -3,6 +3,7 @@ import 'dart:async';
 import '../foundation/config.dart';
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
+import '../http/http_exceptions.dart';
 import '../http/middleware.dart';
 import '../http/request.dart';
 import '../http/response.dart';
@@ -26,8 +27,11 @@ abstract final class DashboardGate {
   /// Whether [request] may open the dashboard that [ability] guards; a
   /// [callback] decides before the gate. A callback or gate that throws is
   /// a no, logged with [name] (`Horizon dashboard authorization failed`).
-  /// Never throws: a configuration or logger that cannot be resolved is a
-  /// no too.
+  /// A configuration or logger that cannot be resolved is a no too.
+  ///
+  /// It throws nothing but a [ServiceUnavailableHttpException] of the
+  /// callback or the gate, which answers 503: the session or the denylist
+  /// that says who asks cannot be read, and a 403 would be wrong.
   static Future<bool> allows(
     Request request, {
     required String ability,
@@ -45,6 +49,8 @@ abstract final class DashboardGate {
         return await callback(request);
       }
       return Gate.has(ability) && await Gate.allows(ability);
+    } on ServiceUnavailableHttpException {
+      rethrow;
     } on Object catch (e, stack) {
       try {
         Container.current.make<Logger>().error(

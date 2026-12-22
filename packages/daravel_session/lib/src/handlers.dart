@@ -8,10 +8,19 @@ import 'package:path/path.dart' as p;
 /// handlers implement it). [read] returns the serialized payload, or
 /// `null` for a missing or expired session.
 abstract interface class SessionHandler {
-  /// The payload of session [id], or null.
+  /// The payload of session [id], or null when there is none.
+  ///
+  /// A handler whose store cannot be reached must not answer null: the
+  /// request would run as a guest's, and its empty session would be saved
+  /// over the stored one. One that throws a
+  /// [ServiceUnavailableHttpException] lets [StartSessionMiddleware] serve
+  /// the pages that never touch the session and answer 503 for the rest;
+  /// any other error fails the request.
   Future<String?> read(String id);
 
-  /// Stores [payload] as session [id].
+  /// Stores [payload] as session [id]. A [ServiceUnavailableHttpException]
+  /// says that the store is gone: a request that did not change its session
+  /// is answered all the same, any other gets the 503.
   Future<void> write(String id, String payload, {Request? request});
 
   /// Deletes session [id].
@@ -340,20 +349,24 @@ final class CacheSessionHandler implements SessionHandler {
   /// How long a session lasts (the entry's TTL).
   final Duration lifetime;
 
+  /// The session, read strictly ([CacheRepository.getStrict]): a cache that
+  /// cannot be read is a [ServiceUnavailableHttpException], not a missing
+  /// session.
   @override
-  Future<String?> read(String id) async {
-    final value = await cache.get<Object>(id);
-    return value is String ? value : null;
-  }
+  Future<String?> read(String id) =>
+      ServiceUnavailableHttpException.guard(() => cache.getStrict<String>(id));
 
+  /// Stores the session; a [ServiceUnavailableHttpException] when the cache
+  /// does not take it, as from [destroy].
   @override
   Future<void> write(String id, String payload, {Request? request}) =>
-      cache.put(id, payload, ttl: lifetime);
+      ServiceUnavailableHttpException.guard(
+        () => cache.put(id, payload, ttl: lifetime),
+      );
 
   @override
-  Future<void> destroy(String id) async {
-    await cache.forget(id);
-  }
+  Future<void> destroy(String id) =>
+      ServiceUnavailableHttpException.guard(() => cache.forget(id));
 
   /// Nothing to do: the store expires sessions (Laravel returns 0).
   @override

@@ -86,7 +86,7 @@ route itu, yang menjawab `419`. Bebaskan route itu dengan
 itu, atau `webMiddleware:`.
 
 ## Pengaturan
-<!-- sha256:d91137eae64e -->
+<!-- sha256:25dd71e80ee1 -->
 
 | Variabel | Default | Fungsi |
 | :-- | :-- | :-- |
@@ -97,10 +97,21 @@ itu, atau `webMiddleware:`.
 | `SESSION_TABLE`, `SESSION_CONNECTION` | `sessions`, default | Tabel dan koneksi driver `database`; `SESSION_CONNECTION` juga koneksi Redis untuk driver `redis` |
 | `SESSION_STORE` | `CACHE_STORE` | Penyimpanan cache untuk driver `cache`, `session.store` dari Laravel |
 | `SESSION_PATH`, `SESSION_DOMAIN` | `/`, tidak ada | Cakupan cookie |
-| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `false`, `true`, `lax` | Flag cookie; `SESSION_SAME_SITE=none` butuh flag secure, dan dengan `APP_ENV=production` `APP_URL` `https` tanpa `SESSION_SECURE_COOKIE=true` mencatat peringatan saat boot (kegagalan `doctor --production`) |
+| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `true` dengan `APP_URL` `https`, selain itu `false`; `true`; `lax` | Flag cookie; `SESSION_SAME_SITE=none` butuh flag secure, dan dengan `APP_ENV=production` `APP_URL` `https` dengan `SESSION_SECURE_COOKIE=false` mencatat peringatan saat boot (kegagalan `doctor --production`) |
 | `SESSION_ENCRYPT` | `false` | Simpan payload terenkripsi dengan `Crypt`, seperti `EncryptedStore` Laravel (`Crypt::encrypt(serialize($attributes))`) |
 | `SESSION_PARTITIONED_COOKIE` | `false` | `Partitioned` (CHIPS) pada cookie session dan `XSRF-TOKEN`, untuk aplikasi yang disematkan di situs lain |
 | `SESSION_SERIALIZATION` | `php`, `json` dengan `COMPAT_LARAVEL_VERSION=13` | Format session baru, `session.serialization` dari Laravel |
+
+Tanpa `SESSION_SECURE_COOKIE`, cookie session, `XSRF-TOKEN`, dan remember-me
+bersifat Secure bila `APP_URL` diawali `https://` (sebelum 1.31 tidak). Browser membuang cookie
+Secure yang datang lewat `http` biasa, jadi situs yang dibuka lewat `http`
+padahal `APP_URL`-nya `https` memulai session baru di setiap request, dan
+form-nya dijawab `419`: layani situs itu lewat `https` saja, atau isi
+`SESSION_SECURE_COOKIE=false`. Yang menentukan adalah skema yang dipakai
+browser: di belakang proxy yang mengakhiri TLS, browser tetap memakai `https`,
+dan cookie-nya berfungsi. Sebelum 1.31, `dartisan install session` menulis
+`SESSION_SECURE_COOKIE=false` ke `.env`: hapus baris itu di tempat situsnya
+berjalan dengan `https`.
 
 Kedua format selalu dibaca, dan session yang tersimpan ditulis kembali dalam
 format aslinya, sehingga Daravel tidak pernah me-logout pengguna dari aplikasi
@@ -168,6 +179,42 @@ driver `cache` di penyimpanan `process`, yang disimpan tiap proses
 ([Operasional](operations.md#app_isolatesauto)). Laravel menyediakan
 handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
+
+#### Saat penyimpanannya mati
+<!-- sha256:055aaed33cc6 -->
+
+Selama penyimpanan driver `redis` atau `cache` tidak bisa dibaca, isi sebuah
+session tidak diketahui, dan session itu tidak dianggap kosong. Request yang
+membaca atau mengubah session-nya (`Auth.check()`, middleware `auth`, token
+CSRF di sebuah form, setiap `POST` di belakang `csrf`) dijawab
+`503 Service Unavailable`. Halaman di grup `web` yang tidak pernah
+menyentuhnya tetap disajikan, dan sebuah peringatan dicatat di log. Keduanya
+tidak menulis ke penyimpanan dan tidak mengirim cookie, jadi semua orang
+masih login setelah penyimpanan itu kembali. Dengan
+`request.session.isUnavailable`, sebuah halaman bisa berjalan tanpanya:
+
+```dart
+router.get('/', (request) async => {
+  'name': request.session.isUnavailable
+      ? null
+      : request.session.get<String>('name'),
+});
+```
+
+Bila penyimpanannya hilang di antara pembacaan dan penyimpanan session di
+akhir request, route-nya sudah berjalan. Request yang mengubah session-nya
+(login, keranjang, pesan flash) lalu dijawab `503` tanpa cookie, karena
+perubahannya hilang sedangkan jawaban route mengatakan sebaliknya; apa yang
+dikerjakan route di tempat lain, di database, tetap tersimpan. Pengunjung
+baru, yang session-nya belum pernah tersimpan, juga dijawab `503`. Request
+yang tidak mengubah session-nya mendapat jawabannya, dan sebuah peringatan
+dicatat di log. Pada penyimpanan yang tidak menerima penulisan (replica
+Redis), inilah yang dialami setiap request.
+
+Di belakang load balancer, semua ini tidak tercapai selama `/up/ready`
+gagal: dengan session di Redis, server keluar dari rotasi saat Redis mati
+([Redis](redis.md)). Atur `REDIS_HEALTH_CRITICAL=false` agar halaman yang
+bisa berjalan tanpa session tetap disajikan.
 
 ## Session
 <!-- sha256:8fcd8cfb108d -->

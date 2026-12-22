@@ -42,11 +42,14 @@ final class OrphanedSessionEnder {
       return Future.value(false);
     }
     final manager = _manager ??= _open();
-    final ending = manager.terminateSession(
-      connection,
-      id,
-      proceed: () => !_closed && (proceed?.call() ?? true),
-    );
+    final ending = manager
+        .terminateSession(
+          connection,
+          id,
+          proceed: () => !_closed && (proceed?.call() ?? true),
+        )
+        // The close came while its connection opened: it ended nothing.
+        .onError<StateError>((_, _) => false, test: (_) => _closed);
     final tracked = ending.then<void>((_) {}, onError: (Object _) {});
     _running.add(tracked);
     unawaited(tracked.whenComplete(() => _running.remove(tracked)));

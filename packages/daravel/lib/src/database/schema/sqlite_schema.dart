@@ -1,3 +1,4 @@
+import '../../foundation/cancellation.dart';
 import '../query_executor.dart';
 import 'blueprint.dart';
 import 'sqlite_ddl.dart';
@@ -288,9 +289,12 @@ final class SqliteTableRebuilder {
     final foreignKeysOn = await _foreignKeysOn();
     var switchedOff = false;
     if (foreignKeysOn) {
-      // A no-op inside a transaction: read it back.
-      await _executor.execute('PRAGMA foreign_keys = OFF');
-      switchedOff = !await _foreignKeysOn();
+      // A no-op inside a transaction: read it back. Whole, or a cancel in
+      // the middle would leave them off for good.
+      switchedOff = await CancellationToken.unbroken(() async {
+        await _executor.execute('PRAGMA foreign_keys = OFF');
+        return !await _foreignKeysOn();
+      });
       if (!switchedOff) {
         await _refuseActions(table);
       }
@@ -308,8 +312,10 @@ final class SqliteTableRebuilder {
         await _executor.execute('RELEASE SAVEPOINT daravel_rebuild');
       } catch (_) {
         try {
-          await _executor.execute('ROLLBACK TO SAVEPOINT daravel_rebuild');
-          await _executor.execute('RELEASE SAVEPOINT daravel_rebuild');
+          await CancellationToken.uncancellable(() async {
+            await _executor.execute('ROLLBACK TO SAVEPOINT daravel_rebuild');
+            await _executor.execute('RELEASE SAVEPOINT daravel_rebuild');
+          });
         } on Object {
           // After some errors (an I/O error, a full disk) SQLite can have
           // rolled the whole transaction back itself, savepoint included.
@@ -319,7 +325,10 @@ final class SqliteTableRebuilder {
       }
     } finally {
       if (switchedOff) {
-        await _executor.execute('PRAGMA foreign_keys = ON');
+        // Or the connection goes back to the pool without them.
+        await CancellationToken.uncancellable(
+          () => _executor.execute('PRAGMA foreign_keys = ON'),
+        );
       }
     }
   }
@@ -649,6 +658,9 @@ final class SqliteTableRebuilder {
         await _executor.select('EXPLAIN $sql');
       } on QueryException catch (error) {
         result[object] = '${error.previous}'.split('\n').first.trim();
+      } on OperationCancelledException {
+        // Says nothing about the object.
+        rethrow;
       } on Exception catch (error) {
         result[object] = '$error'.split('\n').first.trim();
       }

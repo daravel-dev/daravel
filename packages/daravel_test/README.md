@@ -32,6 +32,8 @@ void main() {
   `withoutExceptionHandling`, and fluent `TestResponse` assertions.
 - `refreshDatabase`, `assertDatabaseHas` / `Missing` / `Count`.
 - Time travel (`freezeTime`, `travel`, `travelTo`) over Daravel's `Clock`.
+- `Storm`: what your application answers while Redis, the database or an
+  upstream fails, and `TestRedis`, a small Redis in the test's process.
 - `db.dartisan(commands, ['stock:report'])`: a `dartisan` command run in
   the test's application, with `expectsQuestion`, `expectsOutput`,
   `expectsTable` and `assertExitCode` (Laravel's `$this->artisan()`).

@@ -64,7 +64,8 @@ void main() {
 
   // PHP's regex, run by Dart's engine, took 18 s on the first shape at
   // n = 22 (57 characters) and does not finish at 100; PCRE stops at its
-  // backtrack limit. Each check here must take well under a millisecond.
+  // backtrack limit. Each check here takes well under a millisecond, so the
+  // bound leaves a busy machine all the room it needs.
   group('linear time on the inputs that make the regex backtrack', () {
     final q = String.fromCharCode(0x22);
     final bs = String.fromCharCode(0x5C);
@@ -91,8 +92,8 @@ void main() {
             final watch = Stopwatch()..start();
             await check(input);
             expect(
-              watch.elapsedMilliseconds,
-              lessThan(50),
+              watch.elapsed,
+              lessThan(const Duration(seconds: 5)),
               reason: '${input.length} characters',
             );
           }

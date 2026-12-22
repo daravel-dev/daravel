@@ -37,6 +37,9 @@ extension RedisApplicationBuilder on ApplicationBuilder {
   ///   a boot warning when a public host is reached without TLS.
   ///
   /// Nothing connects until something uses Redis.
+  ///
+  /// The check is critical, so that `/up/ready` fails with it, when requests
+  /// are authenticated through Redis ([RedisConfig.healthCritical]).
   ApplicationBuilder withRedis() => withConfig<RedisConfig>(RedisConfig.fromEnv)
       .withConfigCheck(RedisConfig.check)
       .withConfigCheck(checkRedisSessions)
@@ -106,14 +109,64 @@ extension RedisApplicationBuilder on ApplicationBuilder {
           ),
         );
       })
-      .withHealthChecks([
-        CallbackHealthCheck('redis', () async {
-          final watch = Stopwatch()..start();
-          await Redis.command(['PING']);
-          return HealthResult.ok({'ms': watch.elapsedMicroseconds / 1000});
-        }),
-      ])
-      .withShutdown((c) async => c.resolved<RedisManager>()?.close());
+      .withHealthChecks(const [_RedisHealthCheck()])
+      // After what still writes to it (Horizon's last records), whichever of
+      // the two comes first in the builder.
+      .withShutdown(
+        (c) async => c.resolved<RedisManager>()?.close(),
+        phase: ShutdownPhase.close,
+      );
+}
+
+/// `PING` on the default connection.
+final class _RedisHealthCheck implements LeveledHealthCheck {
+  const _RedisHealthCheck();
+
+  @override
+  String get name => 'redis';
+
+  @override
+  Future<HealthResult> check() async {
+    final watch = Stopwatch()..start();
+    await Redis.command(['PING']);
+    return HealthResult.ok({'ms': watch.elapsedMicroseconds / 1000});
+  }
+
+  @override
+  bool get critical {
+    final container = Container.current;
+    return container
+            .make<ConfigRepository>()
+            .section<RedisConfig>()
+            .healthCritical ??
+        _authenticatesRequests(container);
+  }
+}
+
+/// Whether a request cannot tell who sent it while Redis is gone: its
+/// session, or the JWT ids that were revoked, are there. A queue in Redis
+/// is no reason: only the requests that push a job fail.
+bool _authenticatesRequests(Container container) {
+  final config = container.make<ConfigRepository>();
+  bool inRedis(CacheStore store) => store is RedisStore || store is TieredStore;
+  if (config.hasSection<SessionConfig>()) {
+    final session = config.section<SessionConfig>();
+    if (session.driver == 'redis' ||
+        session.driver == 'cache' &&
+            inRedis(
+              container.make<CacheManager>().store(session.store).store,
+            )) {
+      return true;
+    }
+  }
+  final auth = container.make<AuthManager>();
+  return auth.guardNames.map(auth.guard).any((guard) {
+    if (guard is! JwtGuard) {
+      return false;
+    }
+    final denylist = guard.denylist;
+    return denylist is CacheJwtDenylist && inRedis(denylist.store);
+  });
 }
 
 /// `HORIZON_STORE=redis`: on `HORIZON_STORE_CONNECTION` (the default

@@ -609,13 +609,17 @@ final class McpHttpEndpoint {
   }
 
   /// Who the middleware authenticated, as `Type:id`, or null for a guest.
+  /// A guard that cannot tell throws: taken for a guest, a user would start
+  /// a session that any guest may use, or be refused their own.
   static Future<String?> _principal() async {
+    final Guard<Authenticatable> guard;
     try {
-      final user = await Auth.user<Authenticatable>();
-      return user == null ? null : '${user.runtimeType}:${user.authIdentifier}';
-    } on Object {
+      guard = Auth.guard();
+    } on StateError {
       return null; // No authentication configured.
     }
+    final user = await guard.user();
+    return user == null ? null : '${user.runtimeType}:${user.authIdentifier}';
   }
 
   /// Whether a browser at [origin] may call: no `Origin` (not a browser

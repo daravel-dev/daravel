@@ -1,0 +1,13 @@
+# Data for `dart fix`: mechanical changes for the breaking changes of a 1.x
+# minor release (CONTRIBUTING.md, "Branches and releases"). Each transform
+# has a golden test in test_fixes/, run by test/fix_data_test.dart.
+version: 1
+transforms:
+  - title: "Rename to 'mcpNeverOffered'"
+    date: 2026-12-22
+    element:
+      uris: ['dartisan_cli.dart']
+      variable: 'mcpRefusedCommands'
+    changes:
+      - kind: 'rename'
+        newName: 'mcpNeverOffered'

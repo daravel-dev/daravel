@@ -10,6 +10,7 @@ export 'src/database/connection_waits.dart';
 export 'src/database/database_config.dart';
 export 'src/database/database_manager.dart';
 export 'src/database/legacy_key.dart';
+export 'src/database/advisory_lock.dart';
 export 'src/database/query_executor.dart' hide PoolWaitMetrics;
 export 'src/database/schema/blueprint.dart';
 export 'src/database/schema/migration.dart';
@@ -44,6 +45,7 @@ export 'src/foundation/server_sizing.dart'
 export 'src/foundation/php_serialize.dart';
 export 'src/foundation/version.dart';
 export 'src/foundation/xxh128.dart';
+export 'src/http/cancel_on_timeout.dart';
 export 'src/http/client.dart';
 export 'src/http/error_report.dart'
     show
@@ -99,6 +101,7 @@ export 'src/support/brand.dart';
 export 'src/support/dashboard_gate.dart';
 export 'src/support/collection.dart';
 export 'src/support/helpers.dart';
+export 'src/support/idempotent_middleware.dart';
 export 'src/support/request_id.dart';
 export 'src/support/trace_context.dart';
 export 'src/support/number.dart';

@@ -89,6 +89,73 @@ try {
 }
 ```
 
+## Percobaan ulang yang aman
+
+Ponsel sering kehilangan koneksi, dan sering kali setelah server
+menyelesaikan pekerjaannya. Karena itu operasi tulis ke route dengan
+[`.idempotent()`](routing.md#percobaan-ulang-yang-aman) dikirim ulang oleh
+client, dengan satu `Idempotency-Key` acak untuk semua percobaan dalam satu
+pemanggilan, sehingga server menjalankannya satu kali:
+
+```dart
+final order = await api.orders.store(productId: 7); // sampai 6 percobaan, 1 pesanan
+```
+
+Request dikirim ulang setelah koneksi terputus, tidak ada jawaban dalam 60
+detik, `502`, `503`, atau `504`, dan `409` dengan `Retry-After` (percobaan
+pertama masih berjalan di server). Jedanya berlipat dua dari setengah detik
+sampai paling lama 30 detik, sebagian acak, dan tidak pernah lebih pendek
+dari `Retry-After`. Setelah percobaan terakhir, error-nya dilempar. Percobaan
+yang kehabisan waktu diminta batal sebelum percobaan berikutnya mulai, dan
+HTTP client bawaan lalu menghentikan upload-nya. `httpClient:` milik Anda
+sendiri yang tidak bisa membatalkan request tidak mendapat percobaan lagi
+begitu ia mulai membaca body sebagai stream. Client yang mengambil seluruh
+body sekaligus tidak bisa dikenali: ia mungkin masih meng-upload percobaan
+lama bersamaan dengan yang berikutnya, dan server hanya menjalankan salah
+satunya karena key-nya sama.
+
+Operasi tulis ke route tanpa opsi ini tidak pernah dikirim ulang: client tidak
+bisa tahu apakah pekerjaannya sudah dilakukan. `GET` aman diulang, tetapi
+client hanya melakukannya bila Anda minta, agar layar tanpa jaringan
+langsung memberi tahu:
+
+```dart
+final api = AppClient(
+  retry: const RetryPolicy(
+    retries: 3,
+    delay: Duration(milliseconds: 250),
+    maxDelay: Duration(seconds: 10),
+    timeout: Duration(seconds: 20),
+    reads: true, // GET juga
+    maxBytes: 32 * 1024 * 1024, // form berisi file, default 16 MiB
+  ),
+);
+```
+
+`timeout` berlaku untuk satu percobaan utuh, termasuk upload: naikkan untuk
+file besar. Form berisi file ditampung di memori agar bisa dikirim ulang,
+karena `package:http` hanya memberikan isi sebuah file satu kali. Di atas
+`maxBytes` (16 MiB bila tidak Anda atur) form dibaca langsung dari file-nya
+selama dikirim: satu kali, tanpa percobaan ulang dan tanpa `timeout`.
+`RetryPolicy.none` mematikan percobaan ulang, untuk seluruh client
+atau, sebagai `retry:`, untuk satu pemanggilan.
+
+Saat semua percobaan gagal, pesanannya bisa saja sudah ada. Untuk
+mengirimnya nanti tanpa membuat pesanan kedua, buat sendiri key-nya dan
+simpan bersama pesanannya, seperti yang dilakukan antrean offline:
+
+```dart
+final key = newIdempotencyKey(); // disimpan bersama pesanan, sebelum dikirim
+await api.orders.store(productId: 7, idempotencyKey: key);
+```
+
+Server mengingat sebuah key selama 24 jam, kecuali route menentukan lain, dan
+hanya di [store yang menyimpannya selama itu](routing.md#percobaan-ulang-yang-aman):
+`database` atau `redis`, bukan `process` yang menjadi default. Antrean yang
+mengirim berjam-jam kemudian membutuhkan salah satunya.
+Kirim nilai yang sama setiap kali: nilai lain dengan key yang sama menjadi
+`422`, yang dilempar sebagai `ValidationException` tanpa error per field.
+
 ## Validasi di perangkat
 
 Setiap kelas input menyimpan rule server sebagai `static const rules`,
@@ -113,10 +180,15 @@ rule ukurannya dihitung dalam kilobyte. Test generator menjalankan keduanya
 pada input yang sama dan mengharapkan pesan yang sama.
 
 Rule yang butuh server, seperti `unique`, `exists`, tanggal, tipe file,
-closure, dan rule wildcard (`tags.*`), tidak disertakan. Kelas input
-mencantumkannya ("Checked by the server only"), begitu pula output
+closure, dan rule wildcard (`tags.*`), tidak disertakan. Begitu juga semua
+rule milik field yang bisa diabaikan oleh rule `exclude`, beserta field di
+bawahnya. Kelas input mencantumkannya ("Checked by the server only"), begitu pula output
 command-nya. Server tetap menjadi penentu: client yang lolos tetap bisa
 mendapat 422 bila, misalnya, email-nya sudah dipakai.
+
+Field yang null tidak dikirim, kecuali yang memakai `present|nullable`: server
+menolak request tanpa key-nya. Di query dan di samping file, yang tidak
+mengenal null, field itu dikirim sebagai teks kosong.
 
 `confirmed` membandingkan dua field, jadi validator satu field melewatinya
 kecuali Anda memberikan nilai lainnya: `validatePassword(value,
@@ -261,4 +333,128 @@ di dalam proyek. Biarkan berjalan di samping `dartisan serve --watch`:
 ```bash
 dart run bin/dartisan.dart client:flutter --output=../mobile/packages/app_client --state=riverpod --watch
 ```
+
+## Aplikasi versi lama
+
+Orang bisa berbulan-bulan memakai versi lama sebuah aplikasi mobile. Sebelum
+rilis, `dartisan api:breaking` membandingkan API yang sekarang dengan API
+yang menjadi dasar client lama, lalu menyebutkan setiap perubahan yang
+merusak client itu:
+
+```bash
+dart run bin/dartisan.dart api:breaking --against=v1.2.0
+```
+
+```text
+BREAKING GET /api/users/{id} (UserController@show): response 200: field "data.email" removed
+WARNING POST /api/orders (OrderController@store): response 201: field "data.status" new value "held"
+1 breaking, 1 warning, 0 unknown (against openapi.json committed at v1.2.0, 3f32102)
+5 responses declare no body, 2 requests declare no rules; a change there is not seen
+```
+
+| Temuan | Artinya | Contoh |
+| :-- | :-- | :-- |
+| `BREAKING` | Client lama gagal, atau kehilangan sesuatu yang dibacanya | route dihapus; field wajib baru; rule lebih ketat ([yang terlihat](#yang-tidak-terlihat)); kini harus login; field response dihapus, berganti tipe, atau kini bisa null |
+| `WARNING` | Client hasil generate tetap jalan, tetapi aplikasi di sekitarnya mungkin tidak menduganya | nilai enum baru; `200` menjadi `201` dengan body yang masih terbaca client lama; field request yang kini diabaikan |
+| `UNKNOWN` | Kedua versi berbeda dan dokumennya tidak cukup untuk menilai | response yang tidak lagi punya `.returns(...)`; `pattern` yang berubah |
+
+Tambahan yang opsional bukan temuan, begitu juga perubahan dokumentasi.
+
+| Opsi | Artinya |
+| :-- | :-- |
+| `--against` | Ref git (tag, branch, commit) atau dokumen OpenAPI 3 dalam JSON, relatif terhadap proyek |
+| `--allow` | File berisi temuan yang diterima |
+| `--strict` | `WARNING` atau `UNKNOWN` juga membuatnya gagal |
+| `--json` | Hasil dalam JSON, beserta daftar body yang tidak dideklarasikan (`unseen`) |
+
+Exit code-nya `0` bila tidak ada yang rusak, `1` bila ada (hanya `BREAKING`
+yang dihitung, kecuali dengan `--strict`), dan `2` bila tidak bisa
+membandingkan.
+
+Untuk ref git, command ini membaca `openapi.json` yang di-commit di sana.
+Proyek baru tidak menyimpan file itu di git, jadi biasanya tidak ada. Bila
+begitu, command ini melakukan checkout ref tersebut di git worktree
+sementara, menjalankan `dart pub get` dan `openapi:generate` milik versi itu
+dengan salinan file `.env` Anda yang sekarang, lalu menghapus worktree
+beserta salinannya, juga setelah error atau Ctrl-C. Baris-baris terakhir
+menyebutkan mana dari keduanya yang dipakai. Aplikasi lama itu boot dengan
+pengaturan Anda yang sekarang, jadi database-nya adalah yang ada di `.env`
+Anda. Bila gagal boot, keluarannya tidak ditampilkan karena bisa memuat
+nilai dari `.env`. Setiap langkah diberi waktu sepuluh menit; yang menunggu
+lebih lama dihentikan, dengan exit code 2. Untuk menghemat waktunya, hapus `openapi.json` dari
+`.gitignore` dan commit file itu di setiap rilis.
+
+### Menerima sebuah perubahan
+
+Temuan yang Anda terima ditulis ke sebuah file, persis seperti yang dicetak,
+di bawah baris `#` yang berisi alasannya. Alasan itu berlaku untuk
+baris-baris di bawahnya sampai baris kosong berikutnya; temuan tanpa alasan
+ditolak:
+
+```text
+# No app since 3.1 shows the address, and 3.0 is refused at the start.
+BREAKING GET /api/users/{id} (UserController@show): response 200: field "data.email" removed
+```
+
+```bash
+dart run bin/dartisan.dart api:breaking --against=v1.2.0 --allow=api-accepted.txt
+```
+
+### Di CI
+
+Bandingkan dengan rilis yang menjadi dasar aplikasi tertua yang masih
+dipakai. `actions/checkout` hanya mengambil satu commit, jadi langkah ini
+mengambil tag-nya dulu:
+
+```yaml
+- run: cp .env.example .env
+- name: Changes that break installed apps
+  run: |
+    git fetch --depth=1 origin tag v1.2.0
+    dart run bin/dartisan.dart api:breaking --against=v1.2.0 --allow=api-accepted.txt
+```
+
+### Yang tidak terlihat
+
+Command ini membandingkan dua dokumen OpenAPI, jadi ia diam soal hal yang
+tidak ada di dalamnya. Untuk hal-hal berikut, tidak ada temuan bukan berarti
+aman:
+
+- **Guard.** `auth` dan `auth:<guard>` didokumentasikan sama: route yang
+  pindah ke guard lain bukan temuan. Begitu juga middleware yang tidak
+  dikenali dari aliasnya.
+- **Sebagian besar rule.** Yang tercatat di dokumen adalah tipe, `required`,
+  `present`, `accepted`, `declined`, `sometimes`, `nullable`, `confirmed`,
+  `in` dan enum, `regex`, `digits` dan `digits_between` (ditambahkan:
+  `BREAKING`, diubah: `UNKNOWN`), format dari `email`, `url`, `uuid`, `date`,
+  dan password, apakah sebuah field berupa file, serta `min`, `max`,
+  `between`, dan `size` pada string, angka, list, atau file (untuk file:
+  `UNKNOWN`). Rule lain yang ditambahkan atau diperketat tidak menjadi
+  temuan: `prohibited`, perbandingan (`after`, `gt`, `same`), `starts_with`,
+  `not_in`, tipe yang diizinkan `mimes`, `exists`, `unique`, closure, dan
+  rule buatan Anda sendiri yang tidak punya `schemaHint`.
+- **Syarat.** Field yang hanya dibutuhkan sebagian request (`required_if`,
+  `required_with`, `exclude_unless:kind,company|required`, `Rules.when`)
+  bersifat opsional di dokumen. Description-nya menyebutkan syaratnya, tetapi
+  description tidak dibandingkan, kecuali milik file (`UNKNOWN`): field baru
+  seperti itu tidak menjadi temuan, meskipun server menolak client lama yang
+  memenuhi syaratnya.
+- **Route WebSocket.** Route ini tidak ada di dokumen, jadi yang dihapus atau
+  berubah tidak menjadi temuan.
+- **Validasi di dalam handler.** `request.validate(...)` tidak ada di
+  dokumen; `.validates(...)` dan `.rules(...)` ada.
+- **Body yang tidak dideklarasikan.** Response tanpa `.returns(...)` dan
+  request tanpa rule. Baris terakhir menghitungnya, dan `--json` menyebutkan
+  daftarnya.
+- **Perilaku.** Field yang sama dengan arti, urutan, atau satuan yang
+  berbeda.
+
+Dokumen dari Daravel yang lebih lama, baik yang di-commit maupun yang
+dibangkitkan dari ref lama, juga bisa berbeda karena `openapi:generate`
+sendiri kini mencatat lebih banyak hal. Sebelum 1.31, `address` disebut
+opsional padahal `address.city` wajib, `required|nullable` disebut membolehkan
+null, dan `present`, `accepted`, `declined`, serta `digits` belum dikenal.
+Bila dibandingkan dengan versi seperti itu, semuanya muncul sebagai
+`BREAKING`, meskipun server memang selalu menolak request tersebut. Terima
+temuan itu dengan alasan ini.
 ''';

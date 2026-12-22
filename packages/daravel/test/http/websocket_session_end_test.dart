@@ -77,10 +77,43 @@ void main() {
     'server-close+cancel',
   ];
 
-  /// What a handler of [kind] does with [socket]; [end] is how the session
-  /// ends (two ends joined by `+`), the handler's part of it.
-  Future<void> handle(WebSocket socket, String kind, String end) async {
+  /// Waits until the guard holds what the client of the cell sent, [hold]
+  /// (a handler that reads leaves it nothing to hold: until it was read).
+  /// The cell is about that moment, and on a busy machine it comes later
+  /// than any fixed delay. Ten seconds at most: the checks say what is
+  /// missing.
+  Future<void> arrived(String handler, String hold) async {
+    final count = switch (hold) {
+      _ when handler == 'reads' => 'chunkPeak',
+      'tail' || 'tail-pieces' => 'unparsedPeak',
+      'held' => 'heldPeak',
+      _ => 'assemblingPeak',
+    };
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (WebSocketGuardStats.toJson()[count] == 0 &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+
+  /// What a handler of [kind] does with [socket], once the guard holds
+  /// [hold] when given; [end] is how the session ends (two ends joined by
+  /// `+`), the handler's part of it.
+  Future<void> handle(
+    WebSocket socket,
+    String kind,
+    String end,
+    String? hold,
+  ) async {
     StreamSubscription<dynamic>? reading;
+    if (kind == 'reads') {
+      reading = socket.listen((_) {});
+    } else if (kind == 'paused' || kind == 'resumes') {
+      reading = socket.listen((_) {})..pause();
+    }
+    if (hold != null) {
+      await arrived(kind, hold);
+    }
     final done = socket.done;
     if (end.contains('server-close')) {
       Timer(const Duration(milliseconds: 300), () {
@@ -98,17 +131,12 @@ void main() {
       }());
     }
     switch (kind) {
-      case 'never':
+      case 'never' || 'reads' || 'paused':
         break;
       case 'late':
         await Future<void>.delayed(const Duration(milliseconds: 150));
         reading = socket.listen((_) {});
-      case 'reads':
-        reading = socket.listen((_) {});
-      case 'paused':
-        reading = socket.listen((_) {})..pause();
       case 'resumes':
-        reading = socket.listen((_) {})..pause();
         Timer(const Duration(milliseconds: 600), () => reading?.resume());
     }
     if (end.contains('cancel')) {
@@ -133,6 +161,7 @@ void main() {
                 socket,
                 request.uri.queryParameters['handler']!,
                 request.uri.queryParameters['end']!,
+                request.uri.queryParameters['hold'],
               ),
               compress: false,
               maxPayloadBytes: 1 << 20,
@@ -148,6 +177,7 @@ void main() {
                 socket,
                 request.uri.queryParameters['handler']!,
                 request.uri.queryParameters['end']!,
+                request.uri.queryParameters['hold'],
               ),
               compress: false,
               maxPayloadBytes: 16 << 10,
@@ -296,7 +326,7 @@ void main() {
             final route = tail ? '/end16' : '/end';
             final client = await RawWsClient.connect(
               engine.port!,
-              '$route?handler=$handler&end=$end',
+              '$route?handler=$handler&end=$end&hold=$hold',
             );
             if (end.contains('overflow')) {
               client.pauseReading();
@@ -326,6 +356,7 @@ void main() {
               const Duration(seconds: 1),
               onTimeout: () => false,
             );
+            await arrived(handler, hold);
             await Future<void>.delayed(const Duration(milliseconds: 200));
             Future<bool> sent(List<int> frame) async {
               if (!await flushed.timeout(

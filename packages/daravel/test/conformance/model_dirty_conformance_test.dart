@@ -92,12 +92,6 @@ const _fields = [
 ];
 
 // Why Daravel answers differently, one reason per kind of difference.
-const _rawCompare =
-    'Daravel compares an attribute with its original as stored (deep '
-    'equality); Laravel\'s originalIsEquivalent compares numeric values by '
-    'their text, a cast attribute through its cast (a float within an '
-    'epsilon, a boolean as a boolean, a decimal at its scale), a date by its '
-    'instant and JSON decoded, so a value read in another form is not dirty';
 const _castOnSet =
     'Daravel stores what the cast gives when the value is set; Laravel '
     'stores a value as given (dates and JSON aside) and casts it to read '
@@ -117,13 +111,6 @@ const _dateOffset =
     'Laravel stores its wall clock in that offset';
 const _dateStorage =
     'Laravel stores a date cast as Y-m-d H:i:s; Daravel as Y-m-d';
-const _cleanSaveChanges =
-    'Daravel\'s save() of a clean model empties getChanges(); Laravel '
-    'leaves the changes of the last write';
-const _insertChanges =
-    'Daravel\'s getChanges() after an insert holds every attribute written; '
-    'Laravel does not sync the changes on insert, so they stay as they were '
-    '(none on a new model)';
 const _incrementChanges =
     'Daravel\'s increment() names in getChanges() only the columns it '
     'wrote (#835, beyond Laravel); Laravel syncs every dirty attribute';
@@ -131,28 +118,17 @@ const _incrementStamp =
     'Daravel\'s increment() sets updated_at on the model and marks it saved '
     '(#835, beyond Laravel); Laravel writes it to the row only';
 const _incrementNotSaved =
-    'increment() on a model that does not exist: Laravel runs it on the '
-    'whole table, with no key, and leaves the model as it was; Daravel '
-    'writes by the model\'s key (no row here) and the model takes the '
-    'value, saved';
-const _createdAtNull =
-    'Laravel keeps a created_at set to null on insert (it is dirty, so not '
-    'stamped); Daravel stamps a null created_at';
-const _replicateDeletedAt =
-    'Daravel\'s replicate() leaves out deleted_at, on a model without soft '
-    'deletes too; Laravel leaves out only the key, the timestamps and the '
-    'unique ids';
-const _replicateRelations =
-    'Laravel\'s replicate() copies the loaded relations; Daravel\'s does '
-    'not';
+    'increment() on a model that does not exist and has no key: Laravel '
+    'runs it on the whole table and leaves the model as it was; Daravel '
+    'throws a StateError (save it first) and writes nothing';
 const _stampHeld =
     'Daravel holds the DateTime it stamps on created_at, updated_at and '
     'deleted_at, and a DateTime set on a column without a date cast, until '
-    'the row is read again; Laravel holds the text Y-m-d H:i:s. The same '
-    'instant set in the other form is then dirty in Daravel and not in '
-    'Laravel, and a dirty updated_at is not stamped by the next save '
-    '(timestamps-same-instant). The DateTime also shows in '
-    'increment-timestamps and timestamps-insert-null-created-at';
+    'the row is read again; Laravel holds the text Y-m-d H:i:s. Both '
+    'compare a date as the column stores it, so the same instant in the '
+    'other form is clean in both (timestamps-same-instant). The DateTime '
+    'also shows in increment-timestamps and '
+    'timestamps-insert-null-created-at';
 const _castSaved =
     'Daravel writes what the cast gives to the row (the integer 7, the '
     'decimal "1.50", a date cast as Y-m-d); Laravel writes the value as '
@@ -181,29 +157,20 @@ const _dirtiness = ['dirty', 'isDirty', 'dirtyKeys'];
 /// for each. Issue #851 sorts these into what Daravel should align with
 /// Laravel and what it keeps by design.
 final knownDifferences = <String, String>{
-  ..._differ('uncast-numeric-string', _rawCompare, _dirtiness, [0]),
-  ..._differ('uncast-float-original', _rawCompare, _dirtiness, [0]),
   ..._differ('int-cast', _castOnSet, ['attributes'], [0, 1, 2, 3]),
   ..._differ('int-cast', _castOnSet, ['dirty'], [3]),
-  ..._differ('int-cast-string-original', _rawCompare, _dirtiness, [1, 2]),
   ..._differ('int-cast-string-original', _castOnSet, ['attributes'], [2]),
   ..._differ('float-cast', _castOnSet, ['attributes'], [0]),
-  ..._differ('float-cast', _rawCompare, _dirtiness, [1]),
   ..._differ(
     'float-cast-null-original',
     _castOnSet,
     ['attributes', 'dirty'],
     [0],
   ),
-  ..._differ('float-cast-string-original', _rawCompare, _dirtiness, [1]),
   ..._differ('decimal-cast', _castOnSet, ['attributes'], [0, 1, 2]),
-  ..._differ('decimal-cast-float-original', _rawCompare, _dirtiness, [1]),
-  ..._differ('boolean-cast', _rawCompare, ['dirty'], [0, 1, 2, 4]),
-  ..._differ('boolean-cast', _rawCompare, ['isDirty', 'dirtyKeys'], [0, 1, 2]),
   ..._differ('boolean-cast', _castOnSet, ['attributes'], [1, 2, 4]),
-  ..._differ('boolean-cast-zero', _rawCompare, _dirtiness, [0, 1, 2]),
+  ..._differ('boolean-cast', _castOnSet, ['dirty'], [4]),
   ..._differ('boolean-cast-zero', _castOnSet, ['attributes'], [1, 2]),
-  ..._differ('array-cast-spacing', _rawCompare, _dirtiness, [1]),
   ..._differ(
     'array-cast-number-kind',
     _jsonZeroFraction,
@@ -212,17 +179,8 @@ final knownDifferences = <String, String>{
   ),
   ..._differ('json-cast-list', _jsonString, ['attributes', ..._dirtiness], [1]),
   ..._differ('datetime-cast', _dateOffset, ['attributes', ..._dirtiness], [3]),
-  ..._differ('datetime-cast-fraction-original', _rawCompare, _dirtiness, [1]),
-  ..._differ('datetime-cast-iso-original', _rawCompare, _dirtiness, [0]),
   ..._differ('date-cast', _dateStorage, ['attributes'], [0, 1, 2, 3]),
   ..._differ('date-cast', _dateStorage, ['dirty'], [3]),
-  ..._differ(
-    'save-changes',
-    _cleanSaveChanges,
-    ['changes', 'wasChanged'],
-    [1, 3],
-  ),
-  ..._differ('save-insert', _insertChanges, ['changes', 'wasChanged'], [0]),
   ..._differ('increment', _incrementChanges, ['changes'], [0]),
   ..._differ(
     'increment-timestamps',
@@ -233,7 +191,17 @@ final knownDifferences = <String, String>{
   ..._differ(
     'increment-not-saved',
     _incrementNotSaved,
-    ['attributes', 'original', ..._dirtiness, 'rows'],
+    [
+      'attributes',
+      'original',
+      ..._dirtiness,
+      'changes',
+      'wasChanged',
+      'exists',
+      'relations',
+      'rows',
+      'error',
+    ],
     [0],
   ),
   ..._differ('touch', _stampHeld, ['attributes', 'original', 'changes'], [0]),
@@ -245,28 +213,11 @@ final knownDifferences = <String, String>{
   ),
   ..._differ('timestamps-insert', _stampHeld, ['attributes', 'original'], [0]),
   ..._differ(
-    'timestamps-insert',
-    _insertChanges,
-    ['changes', 'wasChanged'],
-    [0],
-  ),
-  ..._differ(
     'timestamps-insert-null-created-at',
-    _createdAtNull,
-    ['attributes', 'original', 'rows'],
+    _stampHeld,
+    ['attributes', 'original'],
     [0],
   ),
-  ..._differ(
-    'timestamps-insert-null-created-at',
-    _insertChanges,
-    ['changes', 'wasChanged'],
-    [0],
-  ),
-  ..._differ('replicate', _replicateDeletedAt, ['attributes'], [0, 1]),
-  ..._differ('replicate', _replicateDeletedAt, ['original', 'rows'], [1]),
-  ..._differ('replicate', _replicateDeletedAt, ['dirty', 'dirtyKeys'], [0]),
-  ..._differ('replicate', _replicateRelations, ['relations'], [0, 1]),
-  ..._differ('replicate', _insertChanges, ['changes', 'wasChanged'], [1]),
   ..._differ('key-change-increment', _incrementChanges, ['changes'], [0]),
   ..._differ('soft-delete', _stampHeld, ['attributes', 'original'], [0]),
   ..._differ(
@@ -284,9 +235,7 @@ final knownDifferences = <String, String>{
   ),
   ..._differ('timestamps-same-instant', _stampHeld, ['attributes'], [1, 2]),
   ..._differ('timestamps-same-instant', _stampHeld, ['original'], [0, 2]),
-  ..._differ('timestamps-same-instant', _stampHeld, _dirtiness, [0, 1]),
   ..._differ('timestamps-same-instant', _stampHeld, ['changes'], [0, 1, 2]),
-  ..._differ('timestamps-same-instant', _stampHeld, ['rows'], [2]),
 };
 
 /// Eloquent's dirty and original state against Daravel's: each scenario

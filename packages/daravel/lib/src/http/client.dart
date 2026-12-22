@@ -5,15 +5,23 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
+import 'package:meta/meta.dart';
 import 'package:mime/mime.dart';
 import 'package:path/path.dart' as p;
 
+import '../foundation/cancellation.dart';
+import '../foundation/past_deadline.dart';
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/glob.dart';
 import '../foundation/url_redaction.dart';
+import '../foundation/wait_marks.dart';
 import '../storage/storage.dart' show Disk;
+import 'client_breaker.dart';
 import 'headers.dart';
+import 'http_exceptions.dart' show HttpException;
+import 'request.dart' show Request;
+import 'response.dart' show Response;
 
 /// Outgoing HTTP requests, like Laravel's `Http` facade:
 ///
@@ -103,6 +111,24 @@ abstract final class Http {
     jitter: jitter,
     honorRetryAfter: honorRetryAfter,
     maxRetryAfter: maxRetryAfter,
+  );
+
+  /// A request that fails at once while its [service] keeps failing
+  /// (see [PendingRequest.breaker]).
+  static PendingRequest breaker({
+    String? service,
+    int failures = 5,
+    double share = 0.5,
+    Duration within = const Duration(minutes: 1),
+    Duration coolDown = const Duration(seconds: 30),
+    int? maxConcurrent,
+  }) => request().breaker(
+    service: service,
+    failures: failures,
+    share: share,
+    within: within,
+    coolDown: coolDown,
+    maxConcurrent: maxConcurrent,
   );
 
   /// Waits of [base], then [factor] times longer after each try, at most
@@ -283,11 +309,39 @@ final class HttpClientFactory {
     _fake ??= HttpFake._();
   }
 
-  /// Removes the fake (tests that share an application).
+  /// Removes the fake and forgets the failures [PendingRequest.breaker]
+  /// counted (tests that share an application).
   void restore() {
     _fake = null;
     _preventStray = false;
+    breakers.clear();
   }
+
+  final List<({String pattern, Uri to, Object id})> _diversions = [];
+
+  /// Sends the requests whose URL matches [pattern] (as in [fake]) to the
+  /// server at [to] instead, over the network and before any fake: for
+  /// tests of an upstream that hangs or misbehaves (`Storm` of
+  /// `daravel_test`). Errors name the URL asked for. The returned function
+  /// ends it.
+  void Function() divert(String pattern, Uri to) {
+    final diversion = (pattern: pattern, to: to, id: Object());
+    _diversions.add(diversion);
+    return () => _diversions.remove(diversion);
+  }
+
+  Uri? _diverted(Uri url) {
+    for (final (:pattern, :to, id: _) in _diversions) {
+      if (HttpFake._matches(pattern, '$url')) {
+        return url.replace(scheme: to.scheme, host: to.host, port: to.port);
+      }
+    }
+    return null;
+  }
+
+  /// The services of [PendingRequest.breaker], as this isolate sees them.
+  @internal
+  final HttpBreakers breakers = HttpBreakers();
 
   /// The largest response body read by default (32 MiB); larger ones throw
   /// [ResponseTooLargeException]. `PendingRequest.maxResponseSize` changes
@@ -312,10 +366,14 @@ final class HttpClientFactory {
     int? maxBytes, [
     _Sink? sink,
     bool followRedirects = true,
+    BreakerTry? guard,
   ]) async {
+    final token = CancellationToken.current;
+    token?.throwIfCancelled();
     final fake = _fake;
     final multipart = request._multipart;
-    if (fake != null) {
+    final diverted = _diversions.isEmpty ? null : _diverted(request.url);
+    if (fake != null && diverted == null) {
       // The fake records every part read, so tests can assert on them.
       final recorded = multipart == null
           ? request
@@ -334,26 +392,34 @@ final class HttpClientFactory {
       ..idleTimeout = const Duration(seconds: 5)
       ..connectionTimeout = connectTimeout
       ..maxConnectionsPerHost = maxConnectionsPerHost;
-    // One deadline for the whole request: each phase gets what is left.
+    // One deadline for the whole request: each phase gets what is left, or
+    // what the work this request belongs to has left.
     final elapsed = Stopwatch()..start();
     Duration left() {
+      token?.throwIfCancelled();
       final remaining = timeout - elapsed.elapsed;
       if (remaining <= Duration.zero) {
         throw TimeoutException('The request ran out of time.', timeout);
       }
-      return remaining;
+      final work = token?.remaining;
+      return work != null && work < remaining ? work : remaining;
     }
 
     io.HttpClientRequest? outgoing;
     try {
-      final opening = client.openUrl(request.method, request.url);
+      final opening = client.openUrl(request.method, diverted ?? request.url);
       try {
-        outgoing = await opening.timeout(left());
-      } on TimeoutException {
-        // The connection may still open: close it then.
-        unawaited(
-          opening.then<void>((late) => late.abort(), onError: (Object _) {}),
+        outgoing = await _unlessCancelled<io.HttpClientRequest>(
+          opening.timeout(left()),
+          token,
         );
+      } on Object catch (error) {
+        if (error is TimeoutException || error is OperationCancelledException) {
+          // The connection may still open: close it then.
+          unawaited(
+            opening.then<void>((late) => late.abort(), onError: (Object _) {}),
+          );
+        }
         rethrow;
       }
       if (!followRedirects) {
@@ -368,14 +434,28 @@ final class HttpClientFactory {
         // Streamed part by part: addStream waits for the socket, so a file
         // is never held in memory. Without every length, chunked.
         outgoing.contentLength = bodyLength ?? -1;
-        await outgoing.addStream(multipart.body()).timeout(left());
+        await _unlessCancelled(
+          outgoing.addStream(multipart.body()).timeout(left()),
+          token,
+        );
       } else if (request.body.isNotEmpty) {
         final bytes = utf8.encode(request.body);
         outgoing
           ..contentLength = bytes.length
           ..add(bytes);
       }
-      final incoming = await outgoing.close().timeout(left());
+      final incoming = await _unlessCancelled(
+        outgoing.close().timeout(left()),
+        token,
+      );
+      final Duration rest;
+      try {
+        rest = left();
+      } on Object {
+        // Aborting the request no longer closes it once the answer came.
+        _closeUnread(incoming);
+        rethrow;
+      }
       final headers = Headers();
       incoming.headers.forEach((name, values) {
         for (final value in values) {
@@ -385,11 +465,12 @@ final class HttpClientFactory {
       if (sink != null && incoming.statusCode ~/ 100 == 2) {
         final written = await _sinkBody(
           incoming,
-          left(),
+          rest,
           maxBytes,
           request.url,
           outgoing,
           sink,
+          token,
         );
         return ClientResponse(
           incoming.statusCode,
@@ -400,10 +481,11 @@ final class HttpClientFactory {
       }
       final bytes = await _readBody(
         incoming,
-        left(),
+        rest,
         maxBytes,
         request.url,
         outgoing,
+        token,
       );
       return ClientResponse(
         incoming.statusCode,
@@ -414,16 +496,24 @@ final class HttpClientFactory {
     } on _BodyError catch (error) {
       // An attachment failed to read (or gave another length than it
       // said): its own error, not a connection one.
+      guard?.excuse();
       outgoing?.abort();
       Error.throwWithStackTrace(error.error, error.stackTrace);
     } on _SinkError catch (error) {
       // The disk or file failed: its own error, not a connection one.
+      guard?.excuse();
       outgoing?.abort();
       Error.throwWithStackTrace(error.error, error.stackTrace);
+    } on OperationCancelledException {
+      // Nobody waits for the answer. Not a ConnectionException: that one is
+      // tried again.
+      outgoing?.abort();
+      rethrow;
     } on TimeoutException {
       // Stop the exchange: the server sees the connection close, and no
       // more of the body is read into memory.
       outgoing?.abort();
+      token?.throwIfCancelled(); // The time was that of the work.
       throw ConnectionException(
         'Request to ${_shown(request.url)} timed out after '
         '${_duration(timeout)}.',
@@ -457,27 +547,70 @@ final class HttpClientFactory {
     }
   }
 
+  /// [phase] of a request, or [OperationCancelledException] as soon as
+  /// [token] is cancelled; how [phase] ends then is no longer of interest.
+  static Future<T> _unlessCancelled<T>(
+    Future<T> phase,
+    CancellationToken? token,
+  ) {
+    if (token == null) {
+      return phase;
+    }
+    final result = Completer<T>();
+    final listener = token.onCancel(() {
+      if (!result.isCompleted) {
+        result.completeError(
+          OperationCancelledException(token.reason),
+          StackTrace.current,
+        );
+      }
+    });
+    phase.then(
+      (value) {
+        listener.remove();
+        if (!result.isCompleted) {
+          result.complete(value);
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        listener.remove();
+        if (!result.isCompleted) {
+          result.completeError(error, stackTrace);
+        }
+      },
+    );
+    return result.future;
+  }
+
   /// Reads [incoming] within [timeout], refusing more than [maxBytes]. On
-  /// either, the subscription is cancelled and the request aborted, so the
-  /// connection closes instead of streaming on into this isolate.
+  /// either, or when [token] is cancelled, the subscription is cancelled
+  /// and the request aborted, so the connection closes instead of streaming
+  /// on into this isolate.
   static Future<Uint8List> _readBody(
     io.HttpClientResponse incoming,
     Duration timeout,
     int? maxBytes,
     Uri url,
     io.HttpClientRequest outgoing,
+    CancellationToken? token,
   ) {
     _refuseDeclared(incoming, maxBytes, url);
     final done = Completer<Uint8List>();
     final body = BytesBuilder(copy: false);
     late final StreamSubscription<List<int>> subscription;
     late final Timer timer;
+    CancellationListener? cancelled;
+
+    void settle() {
+      timer.cancel();
+      cancelled?.remove();
+    }
 
     void fail(Object error) {
       if (done.isCompleted) {
         return;
       }
-      timer.cancel();
+      settle();
       unawaited(subscription.cancel().catchError((Object _) {}));
       outgoing.abort();
       done.completeError(error);
@@ -496,17 +629,20 @@ final class HttpClientFactory {
       },
       onError: (Object error) {
         if (!done.isCompleted) {
-          timer.cancel();
+          settle();
           done.completeError(error);
         }
       },
       onDone: () {
         if (!done.isCompleted) {
-          timer.cancel();
+          settle();
           done.complete(body.takeBytes());
         }
       },
       cancelOnError: true,
+    );
+    cancelled = token?.onCancel(
+      () => fail(OperationCancelledException(token.reason)),
     );
     return done.future;
   }
@@ -514,6 +650,14 @@ final class HttpClientFactory {
   /// How long a failed download waits for its sink to remove what it
   /// wrote.
   static const Duration _sinkCleanup = Duration(seconds: 2);
+
+  /// Closes the connection of a response whose body nobody listens to.
+  static void _closeUnread(io.HttpClientResponse incoming) => unawaited(
+    incoming.detachSocket().then<void>(
+      (socket) => socket.destroy(),
+      onError: (Object _) {},
+    ),
+  );
 
   /// Throws when [incoming] says it is longer than [maxBytes]; not a byte
   /// of it is read: the socket is closed under the client.
@@ -523,12 +667,7 @@ final class HttpClientFactory {
     Uri url,
   ) {
     if (maxBytes != null && incoming.contentLength > maxBytes) {
-      unawaited(
-        incoming.detachSocket().then<void>(
-          (socket) => socket.destroy(),
-          onError: (Object _) {},
-        ),
-      );
+      _closeUnread(incoming);
       throw ResponseTooLargeException(url, maxBytes);
     }
   }
@@ -536,9 +675,9 @@ final class HttpClientFactory {
   /// Streams [incoming] into [sink] within [timeout], refusing more than
   /// [maxBytes], and returns the bytes written. The sink takes the body as
   /// fast as it writes it (the socket waits for it), so the body is never
-  /// held whole. On the deadline or the limit the request is aborted and
-  /// the sink sees an error, so it keeps no partial file. An error of the
-  /// sink itself comes out as a [_SinkError].
+  /// held whole. On the deadline, the limit or the cancel of [token] the
+  /// request is aborted and the sink sees an error, so it keeps no partial
+  /// file. An error of the sink itself comes out as a [_SinkError].
   static Future<int> _sinkBody(
     io.HttpClientResponse incoming,
     Duration timeout,
@@ -546,6 +685,7 @@ final class HttpClientFactory {
     Uri url,
     io.HttpClientRequest outgoing,
     _Sink sink,
+    CancellationToken? token,
   ) async {
     _refuseDeclared(incoming, maxBytes, url);
     var written = 0;
@@ -566,12 +706,7 @@ final class HttpClientFactory {
       closed = true;
       final listened = subscription;
       if (listened == null) {
-        unawaited(
-          incoming.detachSocket().then<void>(
-            (socket) => socket.destroy(),
-            onError: (Object _) {},
-          ),
-        );
+        _closeUnread(incoming);
       } else {
         unawaited(listened.cancel().catchError((Object _) {}));
       }
@@ -618,6 +753,9 @@ final class HttpClientFactory {
       timeout,
       () => fail(TimeoutException('The response body was too slow.', timeout)),
     );
+    final cancelled = token?.onCancel(
+      () => fail(OperationCancelledException(token.reason)),
+    );
     final writing = sink.write(body.stream);
     try {
       await Future.any([writing, failed.future]);
@@ -634,6 +772,7 @@ final class HttpClientFactory {
       throw _SinkError(error, stackTrace);
     } finally {
       timer.cancel();
+      cancelled?.remove();
     }
     return written;
   }
@@ -700,6 +839,7 @@ final class PendingRequest {
   double _retryJitter = 0;
   bool _honorRetryAfter = false;
   Duration _maxRetryAfter = const Duration(seconds: 10);
+  BreakerSettings? _breaker;
   bool _asForm = false;
   _Sink? _sink;
 
@@ -938,6 +1078,86 @@ final class PendingRequest {
     return this;
   }
 
+  /// Stops calling [service] for a while once it keeps failing, so that
+  /// with one that hangs not every caller waits for its timeout.
+  /// Daravel-only.
+  ///
+  /// Calls throw [HttpBreakerException] at once when at least [failures]
+  /// tries have failed [within] a sliding window (connection errors,
+  /// timeouts and 5xx; not 4xx), and they are at least [share] of the tries
+  /// that finished: half of them, so that a busy service with a few errors
+  /// stays in use. With a [share] of 0 the number alone decides.
+  ///
+  /// Old successes do not hide that a service has died: the share is met
+  /// too when it is met over the latest part of the window, a fifth of it
+  /// or more. When every call fails, the breaker opens at the first failure
+  /// that is number [failures] or later and comes a fifth of [within]
+  /// (12 s) after the first, or sooner; one caller that waits 30 s for each
+  /// call never has five of them within a minute.
+  ///
+  /// A call cut off by the deadline of the request or job that made it is a
+  /// failure too once it has run for 10 s. One cut off sooner, or cancelled
+  /// for another reason, counts neither way.
+  ///
+  /// When [coolDown] has passed one call goes through while the others
+  /// still fail: an answer below 500 lets every call through again, another
+  /// failure starts the cool-down again.
+  ///
+  /// Every try of [retry] counts. Once the breaker has opened no further
+  /// try is made, and the call ends with the answer or the error of its
+  /// own last try. A call refused at the start is not retried.
+  ///
+  /// With [maxConcurrent], a call made while that many run is refused at
+  /// once too ([HttpBreakerException.isFull]): it bounds what waits on a
+  /// service in the time before its first timeouts.
+  ///
+  /// Calls that name the same [service] share the count, whatever their
+  /// URL; without a name it is the host and port of the URL. The settings are
+  /// those of each call, except [within], of which one holds for all calls
+  /// to a service: configure a service in one place. The window is counted
+  /// in tenths and may be up to one longer. Each isolate counts for
+  /// itself.
+  PendingRequest breaker({
+    String? service,
+    int failures = 5,
+    double share = 0.5,
+    Duration within = const Duration(minutes: 1),
+    Duration coolDown = const Duration(seconds: 30),
+    int? maxConcurrent,
+  }) {
+    if (service != null && service.isEmpty) {
+      throw ArgumentError.value(service, 'service', 'must not be empty');
+    }
+    if (failures < 1) {
+      throw ArgumentError.value(failures, 'failures', 'must be 1 or more');
+    }
+    if (!(share >= 0 && share <= 1)) {
+      throw ArgumentError.value(share, 'share', 'must be from 0 to 1');
+    }
+    if (within <= Duration.zero) {
+      throw ArgumentError.value(within, 'within', 'must be above zero');
+    }
+    if (coolDown <= Duration.zero) {
+      throw ArgumentError.value(coolDown, 'coolDown', 'must be above zero');
+    }
+    if (maxConcurrent != null && maxConcurrent < 1) {
+      throw ArgumentError.value(
+        maxConcurrent,
+        'maxConcurrent',
+        'must be 1 or more',
+      );
+    }
+    _breaker = (
+      service: service,
+      failures: failures,
+      share: share,
+      within: within,
+      coolDown: coolDown,
+      maxConcurrent: maxConcurrent,
+    );
+    return this;
+  }
+
   /// The wait after try [attempt], which got [response].
   Duration _retryWait(int attempt, ClientResponse? response) {
     if (_honorRetryAfter &&
@@ -1022,10 +1242,37 @@ final class PendingRequest {
     String? body,
   }) async {
     final request = _build(method, url, query, json, form, body);
+    final mark = WaitMark.enter(WaitKind.http, request.url.host);
+    try {
+      return await _sendRetrying(request);
+    } finally {
+      mark?.leave();
+    }
+  }
+
+  Future<ClientResponse> _sendRetrying(ClientRequest request) async {
+    ClientResponse? response;
+    ConnectionException? error;
+    StackTrace? stackTrace;
+    ClientResponse outcome() => error == null
+        ? response!
+        : Error.throwWithStackTrace(error, stackTrace!);
+
     for (var attempt = 1; ; attempt++) {
-      ClientResponse? response;
-      Object? error;
-      StackTrace? stackTrace;
+      BreakerTry? guard;
+      if (_breaker case final settings?) {
+        try {
+          guard = _factory.breakers.enter(request.url, settings);
+        } on HttpBreakerException {
+          if (attempt == 1) {
+            rethrow;
+          }
+          // Others opened it during the wait: this call's own last answer
+          // says more than the refusal.
+          return outcome();
+        }
+      }
+      response = error = stackTrace = null;
       try {
         response = await _factory._send(
           request,
@@ -1033,25 +1280,34 @@ final class PendingRequest {
           _maxResponseBytesSet ? _maxResponseBytes : _factory.maxResponseBytes,
           _sink,
           _followRedirects,
+          guard,
         );
       } on ConnectionException catch (e, s) {
         error = e;
         stackTrace = s;
+      } on OperationCancelledException catch (e) {
+        if (e.reason is PastDeadline) {
+          guard?.cutOff();
+        }
+        rethrow;
+      } finally {
+        guard?.leave(response, error);
       }
       final retryable =
           _retryWhen?.call(response, error) ??
           (error != null || response!.failed);
       // A stream attachment was read by this try: it cannot be sent again.
       final once = request._multipart?.oneShot ?? false;
-      if (attempt >= _tries || !retryable || once) {
-        if (error != null) {
-          Error.throwWithStackTrace(error, stackTrace!);
-        }
-        return response!;
+      final refused = guard != null && !guard.mayFollow;
+      if (attempt >= _tries || !retryable || once || refused) {
+        return outcome();
       }
       final wait = _retryWait(attempt, response);
       if (wait > Duration.zero) {
-        await _factory._sleep(wait);
+        await HttpClientFactory._unlessCancelled(
+          _factory._sleep(wait),
+          CancellationToken.current,
+        );
       }
     }
   }
@@ -1717,6 +1973,55 @@ final class ConnectionException extends DaravelException {
   /// so the server may have received or processed it. A retry policy must
   /// not resend a non-idempotent request when this is true.
   final bool mayHaveBeenSent;
+}
+
+/// A call that [PendingRequest.breaker] did not make: its service kept
+/// failing, or has as many calls running as it may. Nothing was sent.
+///
+/// A [ConnectionException], so code that falls back when the service cannot
+/// be reached falls back here too. Uncaught in a request it is answered
+/// `503 Service Unavailable` with `Retry-After`, and does not name the
+/// service. The log has a line when the breaker opens, not one per call.
+final class HttpBreakerException extends ConnectionException
+    implements HttpException {
+  /// A call to [service] refused for [retryAfter]. The message is one a
+  /// client may read, as of every [HttpException]; [toString] names the
+  /// service.
+  HttpBreakerException(this.service, this.retryAfter, {this.isFull = false})
+    : super('Service Unavailable');
+
+  /// The name given to `breaker`, or the host and port.
+  final String service;
+
+  /// When a call may go through again: the rest of the cool-down, or 1 s
+  /// when that hangs on calls that are running.
+  final Duration retryAfter;
+
+  /// Whether `maxConcurrent` refused the call, not a failing service.
+  final bool isFull;
+
+  @override
+  int get status => 503;
+
+  @override
+  Map<String, String> get headers => {'retry-after': _seconds(retryAfter)};
+
+  /// Rounded up: a client that comes back sooner is refused again.
+  static String _seconds(Duration wait) =>
+      '${(wait.inMilliseconds / 1000).ceil()}';
+
+  @override
+  bool get prettyJson => true;
+
+  @override
+  Response? render(Request request) => null;
+
+  @override
+  String toString() => isFull
+      ? 'HttpBreakerException: the HTTP service [$service] has as many calls '
+            'running as it may (maxConcurrent)'
+      : 'HttpBreakerException: the HTTP service [$service] keeps failing and '
+            'is not called for another ${_seconds(retryAfter)}s';
 }
 
 /// A response body larger than the request allows

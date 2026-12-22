@@ -1947,6 +1947,32 @@ void windowFunctionRefusalTests() {
     expect(fake.queries, hasLength(1));
   });
 
+  // Issue #1025: the load outside a transaction got the StateError of the
+  // executor that belongs to the ended one.
+  test('a load left over from an ended transaction does not fail the '
+      'concurrent load of another caller', () async {
+    final (db, fake) = server('mysql', '8.0.36');
+    late Zone ended;
+    await db.transaction(() async => ended = Zone.current);
+    final leftOver = ended.run(() => eagerLoad(db));
+    final other = eagerLoad(db);
+    await Future.wait([
+      expectLater(
+        leftOver,
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('after its transaction finished'),
+          ),
+        ),
+      ),
+      other,
+    ]);
+    expect(fake.versionQueries, 1);
+    expect(fake.queries, hasLength(1));
+  });
+
   for (final (driver, version, probes) in [
     ('mysql', '8.0.36', 1),
     ('mysql', '8.4.3', 1),

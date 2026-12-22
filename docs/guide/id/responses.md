@@ -324,7 +324,7 @@ void webRoutes(Router router) {
   `<body hx-headers='{"X-CSRF-TOKEN": "..."}'>`.
 
 ## Caching dan kompresi
-<!-- sha256:ced5344579e1 -->
+<!-- sha256:39fb7f9d3bab -->
 
 Middleware `cache.headers` dari Laravel memasang `Cache-Control`, `ETag`,
 dan `Last-Modified` pada respons `GET`/`HEAD` yang sukses, dan menjawab
@@ -352,17 +352,22 @@ hanya dipakai tanpa header itu.
 `CompressResponseMiddleware` meng-gzip body minimal 1 KB bertipe teks, JSON,
 XML, SVG, atau JavaScript untuk client yang mengirim `Accept-Encoding: gzip`
 (JSON biasanya menyusut 70–90%), memasang `Vary: Accept-Encoding`, dan
-mengubah `ETag` kuat menjadi lemah. Stream dibiarkan. Body 1 MiB atau
-lebih (`offloadAbove`) dikompresi di isolate worker `Concurrency`, sehingga
-request lain di isolate itu tidak menunggunya (sekitar 6 ms per MB pada
-level default); `offloadAbove: null` membuat setiap body tetap di event
-loop. Saat pool tidak bisa menjalankannya (dimatikan, kehilangan worker,
-atau menolak karena `Concurrency.maxQueue` dibatasi), body dikompresi di
-event loop. Dengan antrean default yang tidak dibatasi, body besar
-menunggu worker yang kosong. Pool setiap isolate menjalankan sampai
-`Concurrency.maxWorkers` worker, sehingga `serve --isolates=N` bisa
-menjalankan N kali sebanyak itu. Di belakang proxy yang
-sudah mengompresi (`encode` di Caddy, `gzip` di nginx), jangan pakai
+mengubah `ETag` kuat menjadi lemah. `304` dari `cache.headers` mendapat `Vary`
+dan `ETag` lemah yang sama dengan `200` yang dikompresi, sehingga cache bisa
+memperbarui salinannya; `304` yang dibuat sendiri oleh handler dikirim apa
+adanya. Stream dibiarkan. Body 1 MiB atau lebih (`offloadAbove`) dikompresi di
+isolate worker `Concurrency`, sehingga request lain di isolate itu tidak
+menunggunya (4 sampai 24 ms per MiB pada level default, makin lama bila isi
+body makin sedikit berulang); `offloadAbove: null` membuat setiap body tetap
+di event loop. Body besar menunggu worker paling lama 2 detik
+(`HTTP_COMPRESS_OFFLOAD_WAIT`, atau `offloadWait` pada middleware). Bila semua
+worker tetap sibuk selama itu, atau `Concurrency.maxQueue` yang dibatasi
+menolaknya, body dikirim tanpa kompresi: mengompresinya di event loop akan
+menahan semua request lain justru saat server sedang sibuk. Bila pool gagal
+(dimatikan, atau kehilangan worker), body dikompresi di event loop. Pool
+setiap isolate menjalankan sampai `Concurrency.maxWorkers` worker, sehingga
+`serve --isolates=N` bisa menjalankan N kali sebanyak itu. Di belakang proxy
+yang sudah mengompresi (`encode` di Caddy, `gzip` di nginx), jangan pakai
 middleware ini.
 
 ```dart

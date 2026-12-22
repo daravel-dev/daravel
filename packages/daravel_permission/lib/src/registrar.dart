@@ -201,7 +201,9 @@ final class PermissionRegistrar {
     await DB.manager.afterCommit(_forget);
   }
 
-  Future<void> _forget() async {
+  /// Also in cancelled work: the change is in the database already, and
+  /// without a new version the other isolates would not hear of it.
+  Future<void> _forget() => CancellationToken.uncancellable(() async {
     _local.clear();
     _allPermissions.clear();
     _knownVersion = await _shared().increment(_versionKey);
@@ -215,7 +217,7 @@ final class PermissionRegistrar {
         // within versionCheck.
       }
     }
-  }
+  });
 
   /// The coordinator channel a revocation is announced on, so the other
   /// worker isolates drop their caches at once instead of at their next

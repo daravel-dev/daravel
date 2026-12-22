@@ -886,7 +886,12 @@ final class SchemaDiffCommand extends DaravelCommand {
             scratchConfig = ConnectionConfig(
               driver: given.driver,
               database: path,
-              options: given.options,
+              options: <String, Object?>{
+                ...given.options,
+                // Made by this run and for it alone: nobody to lock out,
+                // and the lock would leave its file beside it.
+                'migration_lock_timeout': 'off',
+              },
             );
           } on FileSystemException catch (error) {
             stderr.writeln(

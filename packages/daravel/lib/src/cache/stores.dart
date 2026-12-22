@@ -963,7 +963,8 @@ final class FileStore
         TouchableCacheStore,
         LockFlushingCacheStore,
         LockRefreshingCacheStore,
-        PrunableCacheStore {
+        PrunableCacheStore,
+        StrictReadCacheStore {
   /// A store of one file per key in [directory].
   FileStore(
     this.directory, {
@@ -1037,21 +1038,34 @@ final class FileStore
       return null;
     }
     try {
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is! Map<String, Object?>) {
-        return null;
-      }
-      final exp = decoded['e'] as int?;
-      if (exp != null && exp <= _now) {
-        await _delete(file);
-        return null;
-      }
-      return decoded;
-    } on FormatException {
-      return null;
+      return await _entry(file);
     } on FileSystemException {
       return null;
     }
+  }
+
+  /// The live entry in [file]; null for one that expired (deleted here) or
+  /// that is not one this store wrote.
+  static Future<Map<String, Object?>?> _entry(File file) async {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(await file.readAsString());
+    } on FormatException {
+      return null;
+    }
+    if (decoded is! Map<String, Object?>) {
+      return null;
+    }
+    final exp = decoded['e'] as int?;
+    if (exp != null && exp <= _now) {
+      try {
+        await _delete(file);
+      } on FileSystemException {
+        // Expired all the same; the next prune takes it.
+      }
+      return null;
+    }
+    return decoded;
   }
 
   /// Writes are atomic across processes: the payload goes to a temporary
@@ -1387,9 +1401,42 @@ final class FileStore
   @override
   Future<Object?> get(String key) async => (await _read(key))?['v'];
 
+  /// [get], but a file that is there and cannot be read (no permission, no
+  /// file descriptor left, a share that is gone) is an error. One that
+  /// Windows refuses for the moment another process replaces it is tried
+  /// again, as [_delete] does.
+  @override
+  Future<Object?> getStrict(String key) async => (await _readStrict(key))?['v'];
+
+  /// [_read] for what is written back: an entry that cannot be read is not
+  /// a missing one, whose count would start over.
+  Future<Map<String, Object?>?> _readStrict(String key) async {
+    final file = File(_path(key));
+    final waited = Stopwatch()..start();
+    for (var wait = 1; ; wait = min(wait * 2, 20)) {
+      try {
+        return await _entry(file);
+      } on PathNotFoundException {
+        return null;
+      } on FileSystemException catch (error) {
+        if (error.osError == null) {
+          return null; // Read, but not text: not an entry of this store.
+        }
+        if (!_busy(error) || waited.elapsed > _replaceTimeout) {
+          rethrow;
+        }
+      }
+      await Future<void>.delayed(Duration(milliseconds: wait));
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>> manyStrict(List<String> keys) async =>
+      <String, Object?>{for (final k in keys) k: await getStrict(k)};
+
   @override
   Future<bool> touch(String key, Duration ttl) => _exclusive(key, () async {
-    final entry = await _read(key);
+    final entry = await _readStrict(key);
     if (entry == null) {
       return false;
     }
@@ -1417,7 +1464,7 @@ final class FileStore
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) =>
       _exclusive(key, () async {
-        if (await _read(key) != null) {
+        if (await _readStrict(key) != null) {
           return false;
         }
         await _write(key, value, ttl);
@@ -1428,7 +1475,7 @@ final class FileStore
   /// lost to one made at the same time.
   @override
   Future<int> increment(String key, [int by = 1]) => _exclusive(key, () async {
-    final current = await _read(key);
+    final current = await _readStrict(key);
     final value = current?['v'];
     final next = (value is num ? value.toInt() : 0) + by;
     final exp = current?['e'] as int?;
@@ -1918,8 +1965,19 @@ final class DatabaseStore
   /// overflow (2038).
   static const int foreverTtlSeconds = 315360000;
 
-  /// The `expiration` written by [forever] right now.
-  static int get foreverExpiration => _now + foreverTtlSeconds;
+  /// The `expiration` written by [forever] right now: ten years from now,
+  /// or the last second the column holds (2038-01-19), which is nearer from
+  /// 2028-01-22 on. Once that second has come it would be an entry expired
+  /// already: ten years again then, which only a wider column holds, and
+  /// a narrow one refuses.
+  static int get foreverExpiration {
+    final now = _now;
+    final end = now + foreverTtlSeconds;
+    return now < _maxExpiration ? min(end, _maxExpiration) : end;
+  }
+
+  /// The largest value of a 32-bit `integer` column.
+  static const int _maxExpiration = 0x7fffffff;
 
   @override
   StateScope get scope => StateScope.cluster;
@@ -2082,7 +2140,12 @@ final class DatabaseStore
     Future<void> insert() => db.table(into, connection: connection).insert(row);
     try {
       if (db.inTransactionOn(connection)) {
-        await db.transaction(insert, connection: connection);
+        // One statement: a transaction whose body returns without awaiting
+        // it (a dispatch taking its lock) waits for it.
+        await db.holdOpen(
+          () => db.transaction(insert, connection: connection),
+          connection: connection,
+        );
       } else {
         await insert();
       }

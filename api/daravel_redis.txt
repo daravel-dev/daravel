@@ -30,6 +30,7 @@ ctor RedisConfig.fromEnv factory
 ctor RedisConfig.fromEnv(0) required Env
 ctor RedisConfig.new const generative
 ctor RedisConfig.new(connections:) optional Map<String, RedisConnectionConfig> = const {'default' : RedisConnectionConfig(), 'cache' : RedisConnectionConfig(database: 1)}
+ctor RedisConfig.new(healthCritical:) optional bool?
 ctor RedisConfig.new(lockConnection:) optional String = 'default'
 ctor RedisConfig.new(prefix:) optional String = 'daravel-database-'
 ctor RedisConfig.new(queueEngine:) optional RedisQueueEngine = RedisQueueEngine.list
@@ -130,6 +131,9 @@ ctor RedisTaggedCacheStore.new(prefix:) optional String = ''
 ctor RedisThrottleBuilder.new generative
 ctor RedisThrottleBuilder.new(0) required RedisClient
 ctor RedisThrottleBuilder.new(1) required String
+ctor RedisUnavailableException.new const generative
+ctor RedisUnavailableException.new(0) required String
+ctor RedisUnavailableException.new(code:) optional String?
 ctor RespDecoder.new generative
 ctor RespDecoder.new(0) required void Function(Object?)
 ctor RespDecoder.new(maxBulkBytes:) optional int = 512 * 1024 * 1024
@@ -192,6 +196,7 @@ lib daravel_redis.dart RedisStore
 lib daravel_redis.dart RedisSubscription
 lib daravel_redis.dart RedisTaggedCacheStore
 lib daravel_redis.dart RedisThrottleBuilder
+lib daravel_redis.dart RedisUnavailableException
 lib daravel_redis.dart RedisUndo
 lib daravel_redis.dart RespDecoder
 lib daravel_redis.dart RespError
@@ -358,6 +363,7 @@ member RedisConfig.check(1) required ConfigRepository
 member RedisConfig.connection method -> RedisConnectionConfig
 member RedisConfig.connection(0) optional String = 'default'
 member RedisConfig.connections field final Map<String, RedisConnectionConfig>
+member RedisConfig.healthCritical field final bool?
 member RedisConfig.key getter -> String
 member RedisConfig.lockConnection field final String
 member RedisConfig.prefix field final String
@@ -635,6 +641,8 @@ member RedisStore.forget method -> Future<bool>
 member RedisStore.forget(0) required String
 member RedisStore.get method -> Future<Object?>
 member RedisStore.get(0) required String
+member RedisStore.getStrict method -> Future<Object?>
+member RedisStore.getStrict(0) required String
 member RedisStore.hitGcra method -> Future<({bool allowed, int remaining, Duration resetIn, Duration retryAfter})>
 member RedisStore.hitGcra(0) required String
 member RedisStore.hitGcra(1) required int
@@ -658,6 +666,8 @@ member RedisStore.lockOwner method -> Future<String?>
 member RedisStore.lockOwner(0) required String
 member RedisStore.many method -> Future<Map<String, Object?>>
 member RedisStore.many(0) required List<String>
+member RedisStore.manyStrict method -> Future<Map<String, Object?>>
+member RedisStore.manyStrict(0) required List<String>
 member RedisStore.prefix field final String
 member RedisStore.put method -> Future<void>
 member RedisStore.put(0) required String
@@ -711,6 +721,8 @@ member RedisTaggedCacheStore.forget method -> Future<bool>
 member RedisTaggedCacheStore.forget(0) required String
 member RedisTaggedCacheStore.get method -> Future<Object?>
 member RedisTaggedCacheStore.get(0) required String
+member RedisTaggedCacheStore.getStrict method -> Future<Object?>
+member RedisTaggedCacheStore.getStrict(0) required String
 member RedisTaggedCacheStore.increment method -> Future<int>
 member RedisTaggedCacheStore.increment(0) required String
 member RedisTaggedCacheStore.increment(1) optional int = 1
@@ -720,6 +732,8 @@ member RedisTaggedCacheStore.lockOwner method -> Future<String?>
 member RedisTaggedCacheStore.lockOwner(0) required String
 member RedisTaggedCacheStore.many method -> Future<Map<String, Object?>>
 member RedisTaggedCacheStore.many(0) required List<String>
+member RedisTaggedCacheStore.manyStrict method -> Future<Map<String, Object?>>
+member RedisTaggedCacheStore.manyStrict(0) required List<String>
 member RedisTaggedCacheStore.names field final List<String>
 member RedisTaggedCacheStore.prefix field final String
 member RedisTaggedCacheStore.put method -> Future<void>
@@ -751,6 +765,11 @@ member RedisThrottleBuilder.sleep(0) required Duration
 member RedisThrottleBuilder.then method <T> -> Future<T>
 member RedisThrottleBuilder.then(0) required FutureOr<T> Function()
 member RedisThrottleBuilder.then(1) optional FutureOr<T> Function(LimiterTimeoutException)?
+member RedisUnavailableException.code getter -> String
+member RedisUnavailableException.fromReplica getter -> bool
+member RedisUnavailableException.ofReply static method -> RedisCommandException
+member RedisUnavailableException.ofReply(0) required String
+member RedisUnavailableException.toString method -> String
 member RespDecoder.add method -> void
 member RespDecoder.add(0) required List<int>
 member RespDecoder.maxBulkBytes field final int
@@ -782,6 +801,8 @@ member TieredStore.forget method -> Future<bool>
 member TieredStore.forget(0) required String
 member TieredStore.get method -> Future<Object?>
 member TieredStore.get(0) required String
+member TieredStore.getStrict method -> Future<Object?>
+member TieredStore.getStrict(0) required String
 member TieredStore.hitGcra method -> Future<({bool allowed, int remaining, Duration resetIn, Duration retryAfter})>
 member TieredStore.hitGcra(0) required String
 member TieredStore.hitGcra(1) required int
@@ -802,6 +823,8 @@ member TieredStore.lockOwner method -> Future<String?>
 member TieredStore.lockOwner(0) required String
 member TieredStore.many method -> Future<Map<String, Object?>>
 member TieredStore.many(0) required List<String>
+member TieredStore.manyStrict method -> Future<Map<String, Object?>>
+member TieredStore.manyStrict(0) required List<String>
 member TieredStore.maxAge field final Duration
 member TieredStore.maxKeys field final int
 member TieredStore.put method -> Future<void>
@@ -871,7 +894,7 @@ type RedisConcurrencyLimiter final class
 type RedisConfig final class implements ConfigSection
 type RedisConnection final class
 type RedisConnectionConfig final class
-type RedisConnectionException final class implements Exception
+type RedisConnectionException final class implements CacheUnreachableException
 type RedisDurationLimiter final class
 type RedisEventStream final class
 type RedisFunnelBuilder final class
@@ -892,12 +915,13 @@ type RedisQueueEngine enum
 type RedisScript final class
 type RedisSerializer enum
 type RedisStatsCommand final class extends DaravelCommand
-type RedisStore final class implements CachePrefixShaping, LockRefreshingCacheStore, RateCounterStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
+type RedisStore final class implements CachePrefixShaping, LockRefreshingCacheStore, RateCounterStore, StrictReadCacheStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
 type RedisSubscription final class
-type RedisTaggedCacheStore final class implements LockRefreshingCacheStore, TaggedCacheStore
+type RedisTaggedCacheStore final class implements LockRefreshingCacheStore, StrictReadCacheStore, TaggedCacheStore
 type RedisThrottleBuilder final class
+type RedisUnavailableException final class extends RedisCommandException implements CacheUnreachableException
 type RedisUndo typedef List<Object?> Function(Duration)
 type RespDecoder final class
 type RespError final class
 type RespPush final class
-type TieredStore final class implements LockRefreshingCacheStore, RateCounterStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
+type TieredStore final class implements LockRefreshingCacheStore, RateCounterStore, StrictReadCacheStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore

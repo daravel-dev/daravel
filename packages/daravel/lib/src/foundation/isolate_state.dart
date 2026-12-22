@@ -78,7 +78,39 @@ typedef _RegisteredIsolateCheck = ({
 const List<_RegisteredIsolateCheck> _coreIsolateChecks = [
   (check: _sessionsFromEnv, settings: {'SESSION_DRIVER', 'SESSION_STORE'}),
   (check: _mcpSessionsFromEnv, settings: {'MCP_SESSION_STORE'}),
+  (check: _idempotentRoutes, settings: {}),
 ];
+
+/// The cache stores [routes] name in `idempotent(store:)`. The default
+/// store is `CACHE_STORE`, which is told of by itself.
+Set<String> _idempotencyStores(Iterable<RouteEntry> routes) => {
+  for (final route in routes) ?route.idempotency?.store,
+};
+
+/// `idempotent(store:)` on a store of one isolate or one process. The
+/// `file` store counts as neither: the processes of a machine share it.
+Iterable<IsolateScopedSetting> _idempotentRoutes(
+  IsolateStateQuery query,
+) sync* {
+  for (final store in _idempotencyStores(query.app?.router.routes ?? [])) {
+    final scope = query.cacheStoreScope(store, locks: true);
+    final instead = switch (scope) {
+      StateScope.isolate => 'process on one machine, or database or redis',
+      StateScope.process when store != 'file' => 'database or redis',
+      _ => null,
+    };
+    if (scope != null && instead != null) {
+      yield (
+        setting: 'idempotent(store: $store)',
+        advice:
+            'idempotent(store: $store) keeps answers in each ${scope.name}: '
+            'a repeated request that reaches another one runs again. Use '
+            '$instead.',
+        scope: scope,
+      );
+    }
+  }
+}
 
 const String _lostLogins =
     'a login handled by one is unknown to the others, which log the user '

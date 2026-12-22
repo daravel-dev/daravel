@@ -590,6 +590,7 @@ final class DatabaseConfig implements ConfigSection {
   const DatabaseConfig({
     required this.defaultConnection,
     required this.connections,
+    this.logConnections = false,
   });
 
   /// Reads `DB_*` variables. `DB_CONNECTION` selects the default connection
@@ -606,8 +607,15 @@ final class DatabaseConfig implements ConfigSection {
       final value => p.join(basePath, value),
     };
 
+    // Seconds, or `off`; `Migrator` reads it.
+    final migrationLock = env.maybeString('DB_MIGRATION_LOCK_TIMEOUT');
+
     final connections = <String, ConnectionConfig>{
-      'sqlite': ConnectionConfig(driver: 'sqlite', database: sqlitePath),
+      'sqlite': ConnectionConfig(
+        driver: 'sqlite',
+        database: sqlitePath,
+        options: <String, Object?>{'migration_lock_timeout': ?migrationLock},
+      ),
       'pgsql': ConnectionConfig(
         driver: 'pgsql',
         database: database ?? 'daravel',
@@ -627,6 +635,7 @@ final class DatabaseConfig implements ConfigSection {
           // Seconds; 0 for none. The drivers' defaults apply when unset.
           'connect_timeout': env.maybeString('DB_CONNECT_TIMEOUT'),
           'query_timeout': env.maybeString('DB_QUERY_TIMEOUT'),
+          'migration_lock_timeout': ?migrationLock,
           // Seconds; unset or 0 for none (the server's setting).
           'idle_transaction_timeout': env.maybeString(
             'DB_IDLE_TRANSACTION_TIMEOUT',
@@ -657,6 +666,7 @@ final class DatabaseConfig implements ConfigSection {
                 env.maybeString('MYSQL_ATTR_SSL_CA'),
             'connect_timeout': env.maybeString('DB_CONNECT_TIMEOUT'),
             'query_timeout': env.maybeString('DB_QUERY_TIMEOUT'),
+            'migration_lock_timeout': ?migrationLock,
             'idle_transaction_timeout': env.maybeString(
               'DB_IDLE_TRANSACTION_TIMEOUT',
             ),
@@ -687,6 +697,7 @@ final class DatabaseConfig implements ConfigSection {
     final url = env.maybeString('DB_URL');
     return DatabaseConfig(
       defaultConnection: defaultConnection,
+      logConnections: env.boolean('DB_LOG_CONNECTIONS', false),
       connections: url == null || url.isEmpty
           ? connections
           : {
@@ -717,6 +728,13 @@ final class DatabaseConfig implements ConfigSection {
   /// The connections by name.
   final Map<String, ConnectionConfig> connections;
 
+  /// Whether a connection that opens or closes is logged at `debug`
+  /// (`DB_LOG_CONNECTIONS`). Off by default: a new project logs at `debug`
+  /// to the console, and the two lines were part of the output of every
+  /// test, `migrate` and `tinker`. A connection that fails to close is
+  /// logged as a warning either way.
+  final bool logConnections;
+
   /// Whether the default connection is a SQLite *file* that [isolates]
   /// isolates would share. It works (WAL, `busy_timeout`), but a writer
   /// waiting for another isolate's lock blocks its whole event loop, since
@@ -736,6 +754,7 @@ final class DatabaseConfig implements ConfigSection {
       ? this
       : DatabaseConfig(
           defaultConnection: defaultConnection,
+          logConnections: logConnections,
           connections: <String, ConnectionConfig>{...connections, ...extra},
         );
 
@@ -745,6 +764,7 @@ final class DatabaseConfig implements ConfigSection {
   @override
   Map<String, Object?> toMap() => <String, Object?>{
     'default': defaultConnection,
+    'log_connections': logConnections,
     'connections': <String, Object?>{
       for (final entry in connections.entries) entry.key: entry.value.toMap(),
     },

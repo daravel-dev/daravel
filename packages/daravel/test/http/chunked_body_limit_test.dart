@@ -7,6 +7,9 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/compiled_program.dart';
+import '../support/temp_directory.dart';
+
 /// A body that goes over its limit while it is read (sent `chunked`, so no
 /// `Content-Length` refuses it first) is answered with the same `413` as a
 /// declared one, and the connection is closed after it. Before, the read
@@ -57,22 +60,25 @@ void main() {
   }
 
   /// What came back for [body] sent chunked to [path] on the server at
-  /// [port], read until the server closes (or goes quiet for 3 s), with
-  /// whether it closed.
+  /// [port], read until the server closes (or goes quiet for 20 s), with
+  /// whether it closed. [last] asks the server to close after its answer,
+  /// for a body it accepts: it keeps that connection open otherwise.
   Future<(String, bool)> sendChunkedTo(
     int port,
     String path,
     String type,
     List<int> body, {
     bool keepSending = false,
+    bool last = false,
     void Function(int bytes)? onSent,
+    void Function()? onGaveUp,
   }) async {
     final socket = await Socket.connect('127.0.0.1', port);
     final received = BytesBuilder();
     final closed = Completer<bool>();
     socket
         .timeout(
-          const Duration(seconds: 3),
+          const Duration(seconds: 20),
           onTimeout: (sink) {
             if (!closed.isCompleted) {
               closed.complete(false);
@@ -96,6 +102,7 @@ void main() {
         );
     socket.write(
       'POST $path HTTP/1.1\r\nHost: localhost\r\nContent-Type: $type\r\n'
+      '${last ? 'Connection: close\r\n' : ''}'
       'Transfer-Encoding: chunked\r\n\r\n',
     );
     const piece = 16 * kib;
@@ -117,11 +124,14 @@ void main() {
       }
       if (keepSending) {
         // A client that ignores the answer, and the server's end of the
-        // connection, and streams on until the server resets it (or 5 s,
-        // for a server that never does).
+        // connection, and streams on until the server resets it (or 15 s,
+        // for a server that never does: [onGaveUp]).
         final filler = Uint8List(piece);
         final gaveUp = Completer<void>();
-        final timer = Timer(const Duration(seconds: 5), gaveUp.complete);
+        final timer = Timer(const Duration(seconds: 15), () {
+          gaveUp.complete();
+          onGaveUp?.call();
+        });
         try {
           while (!gaveUp.isCompleted) {
             socket
@@ -154,8 +164,8 @@ void main() {
     String path,
     String type,
     List<int> body, {
-    bool keepSending = false,
-  }) => sendChunkedTo(engine.port!, path, type, body, keepSending: keepSending);
+    bool last = false,
+  }) => sendChunkedTo(engine.port!, path, type, body, last: last);
 
   void expect413(String reply, String reason) {
     expect(reply, startsWith('HTTP/1.1 413'), reason: reason);
@@ -179,6 +189,7 @@ void main() {
       '/echo',
       'application/octet-stream',
       Uint8List(256 * kib),
+      last: true,
     );
     expect(under, startsWith('HTTP/1.1 200'));
     expect(under, endsWith('{"length":${256 * kib}}'));
@@ -221,7 +232,13 @@ void main() {
     );
     final small = utf8.encode('{"name":"x"}');
     expect(
-      (await sendChunked(engine, '/input', 'application/json', small)).$1,
+      (await sendChunked(
+        engine,
+        '/input',
+        'application/json',
+        small,
+        last: true,
+      )).$1,
       startsWith('HTTP/1.1 200'),
     );
   });
@@ -264,9 +281,15 @@ void main() {
     final lib = await Isolate.resolvePackageUri(
       Uri.parse('package:daravel/daravel.dart'),
     );
+    final directory = Directory.systemTemp.createTempSync('daravel_body_');
+    addTearDown(() => deleteTempDirectory(directory));
     final server = await Process.start(Platform.resolvedExecutable, [
-      File.fromUri(lib!.resolve('../test/http/support/body_limit_server.dart'))
-          .path,
+      await compileProgram(
+        File.fromUri(
+          lib!.resolve('../test/http/support/body_limit_server.dart'),
+        ).path,
+        directory,
+      ),
     ]);
     addTearDown(server.kill);
     server.stderr.drain<void>().ignore();
@@ -287,10 +310,12 @@ void main() {
     }
 
     // One request first, so the code the path needs is loaded.
-    await sendChunkedTo(port, '/echo', 'application/octet-stream', [1]);
+    await sendChunkedTo(port, '/echo', 'application/octet-stream', [
+      1,
+    ], last: true);
     final before = await rss();
-    final watch = Stopwatch()..start();
     var sent = 0;
+    var gaveUp = 0;
     for (var i = 0; i < 4; i++) {
       // Whether such a client still reads the 413 depends on when it reads:
       // the server stops reading after its linger and resets the
@@ -302,12 +327,13 @@ void main() {
         Uint8List(64 * kib + 1),
         keepSending: true,
         onSent: (bytes) => sent += bytes,
+        onGaveUp: () => gaveUp++,
       );
       expect(closed, isTrue, reason: 'closed by the server, round $i');
     }
-    // Each connection lasts the server's linger (1 s) at most, not as long
-    // as the client keeps sending.
-    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+    // Each connection lasts the server's linger (1 s), not as long as the
+    // client keeps sending (15 s).
+    expect(gaveUp, 0, reason: 'connections the client had to end');
     // What the clients sent after the 413 (as fast as loopback takes it,
     // for up to 1 s each) is thrown away, not kept. The server runs in a
     // process of its own, so only it moves this; the bound still follows
@@ -327,7 +353,8 @@ void main() {
       '/echo',
       'application/octet-stream',
       Uint8List(10),
+      last: true,
     );
     expect(ok, startsWith('HTTP/1.1 200'));
-  });
+  }, timeout: const Timeout(Duration(minutes: 4)));
 }

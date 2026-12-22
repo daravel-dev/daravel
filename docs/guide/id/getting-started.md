@@ -72,7 +72,7 @@ commit-nya sendiri; `--path-deps` ditolak di sana, karena `dart pub cache
 clean` menghapus pub cache.
 
 ## Struktur proyek
-<!-- sha256:80beca35cc2e -->
+<!-- sha256:e8f18d2cc211 -->
 
 Tata letaknya mengikuti Laravel 12:
 
@@ -85,6 +85,7 @@ Tata letaknya mengikuti Laravel 12:
 | `lib/app/models`, `jobs`, `events`, `listeners`, `policies` | domain |
 | `database/migrations`, `seeders`, `factories` | skema dan data |
 | `test/feature`, `test/unit`, `test/conformance` | test |
+| `AGENTS.md` | Konvensi Daravel untuk coding agent AI ([dartisan](dartisan.md#agen-ai-coding-mcp)) |
 
 Daravel tidak memakai reflection maupun code generation saat build. Apa yang
 ditemukan Laravel secara otomatis dicantumkan secara eksplisit di
@@ -104,8 +105,27 @@ dartisan make:job PublishPost
 Template-nya ada di `dartisan_cli`; `stub:publish` menyalinnya ke `stubs/`
 agar bisa Anda ubah.
 
+### Urutan untuk tabel baru
+<!-- sha256:6786ab165f49 -->
+
+Jalankan migrasi sebelum menulis kode yang membaca kolom barunya:
+
+```bash
+dartisan make:model Order --migration
+# write the columns into the new file in database/migrations/
+dartisan migrate
+dartisan model:sync      # writes order.total, Order.cols.total, ... into the model
+# then the controller, requests, resources and policy that use them
+```
+
+`dartisan migrate` mengompilasi seluruh aplikasi; `model:sync` tidak, tetapi
+membutuhkan tabelnya. Jadi kode yang sudah menulis `order.total` menghentikan
+migrasi yang justru membuat `total`. Bila itu terjadi, jadikan komentar route
+dan entri di `bootstrap/` yang menuju kode itu, beserta import-nya, jalankan
+kedua perintah tersebut, lalu kembalikan baris-baris itu.
+
 ## String atau bertipe
-<!-- sha256:2c0ecc198858 -->
+<!-- sha256:daede45ecabc -->
 
 Daravel menerima string yang Anda kenal dari Laravel: alias middleware, nama
 kolom dan relasi, string aturan validasi. Sebagian besar juga punya bentuk
@@ -119,6 +139,16 @@ yang cocok setelah `Mw.`, `Post.cols.`, atau `Rules.required().`, dan saat
 sebuah kolom atau relasi diganti namanya, `model:sync` menulis token yang baru,
 sehingga setiap tempat yang masih memakai yang lama berhenti dikompilasi,
 bukannya gagal saat berjalan.
+
+Karena itu kami menyarankan bentuk bertipe untuk aturan validasi dan kolom,
+dan proyek baru memintanya: `analysis_options.yaml`-nya menyalakan
+`string_validation_rule` dan `string_column_name`, sehingga `dartisan lint`
+dan `test/architecture_test.dart` melaporkan string seperti
+`Post.where('views', '>=', 10)` atau `Post.query().orderByDesc('id')`,
+meskipun string itu berfungsi. `dartisan lint --fix` menulis ulang string
+semacam itu. Kalau Anda lebih suka string ala Laravel, ubah kedua aturan itu
+menjadi `false`; biarkan `prefer_sql_identifier` menyala, karena aturan itu
+soal keamanan, bukan gaya.
 
 <!-- strings-and-typed-table -->
 

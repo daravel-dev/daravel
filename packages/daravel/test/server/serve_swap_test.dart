@@ -9,6 +9,7 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/compiled_program.dart';
 import '../support/temp_directory.dart';
 
 /// #447: a server of two processes (fixtures/swap_server.dart) swapped to
@@ -21,8 +22,6 @@ import '../support/temp_directory.dart';
 /// drains. A swap to code that never gets ready rolls back, and the
 /// clients see nothing of it.
 void main() {
-  final script = p.join('test', 'server', 'fixtures', 'swap_server.dart');
-
   Future<int> freePorts() async {
     final random = Random();
     while (true) {
@@ -52,9 +51,13 @@ void main() {
       final version = File(p.join(directory.path, 'version'))
         ..writeAsStringSync('1');
       final port = await freePorts();
+      final program = await compileProgram(
+        p.join('test', 'server', 'fixtures', 'swap_server.dart'),
+        directory,
+      );
       final server = await Process.start(
         Platform.resolvedExecutable,
-        [script, '$port'],
+        [program, '$port'],
         environment: {'SERVED_DIRECTORY': directory.path},
       );
       final output = <String>[];
@@ -111,9 +114,9 @@ void main() {
 
       // New code at the launcher's path, then SIGHUP.
       version.writeAsStringSync('2');
-      // On a slow runner the new processes, which compile from source under
-      // the load, can miss the 30 seconds they have to get ready: the swap
-      // rolls back, as it should, and is asked for again.
+      // On a slow runner the new processes can miss the 30 seconds they have
+      // to get ready under the load: the swap rolls back, as it should, and
+      // is asked for again.
       for (var attempt = 1; ; attempt++) {
         output.removeWhere((line) => line.contains(_rolledBack));
         server.kill(ProcessSignal.sighup);

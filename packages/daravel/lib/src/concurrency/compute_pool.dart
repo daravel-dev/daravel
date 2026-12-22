@@ -8,10 +8,13 @@ import '../foundation/cancellation.dart';
 import 'isolate_payload.dart';
 
 /// Thrown by [ComputePool.run] when the pool cannot take the task: its wait
-/// queue is full, or no worker freed up within `queueTimeout`.
+/// queue is full, or no worker was free within `queueTimeout`.
 final class ComputePoolSaturatedError extends StateError {
   /// The pool refused a task, saying why in [message].
-  ComputePoolSaturatedError(super.message);
+  ComputePoolSaturatedError(super.message, {this.queueFull = false});
+
+  /// Whether the wait queue was full; else no worker was free in time.
+  final bool queueFull;
 }
 
 /// Warm worker isolates, spawned on demand up to [maxWorkers].
@@ -44,6 +47,10 @@ final class ComputePool {
   final Set<_Worker> _workers = <_Worker>{};
   final List<_Worker> _idle = <_Worker>[];
   final ListQueue<_Waiter> _waiters = ListQueue<_Waiter>();
+
+  /// Tasks a worker is being started for: not counted against [maxQueue],
+  /// and served by a worker that comes free sooner.
+  final ListQueue<_Waiter> _starting = ListQueue<_Waiter>();
   int _spawning = 0;
 
   /// Bumped by [shutdown], so a spawn in flight knows it is too late.
@@ -52,7 +59,7 @@ final class ComputePool {
   /// Workers alive right now.
   int get size => _workers.length;
 
-  /// Tasks waiting for a worker right now.
+  /// Tasks waiting for a busy worker right now.
   int get waiting => _waiters.length;
 
   /// Runs [task] on a worker. An error comes back with its stack trace and
@@ -61,12 +68,16 @@ final class ComputePool {
   /// [timeout] runs from this call, so it covers the wait for a worker as
   /// well as the task: past it the call fails with a [TimeoutException],
   /// and a task already running costs the worker its isolate.
-  /// [queueTimeout] bounds the wait alone and fails with
-  /// [ComputePoolSaturatedError], like a full queue.
+  /// [queueTimeout] bounds the wait alone, for a busy worker or for one
+  /// that starts, and fails with [ComputePoolSaturatedError], like a full
+  /// queue. Zero or less never waits for a busy worker: with none idle and
+  /// no room for another, the call fails at once. A worker the call starts
+  /// is then waited for as long as its start takes ([timeout] still bounds
+  /// it). A worker that started too late serves the next task.
   ///
   /// When [token] is cancelled before a worker takes the task, the call
-  /// fails with [OperationCancelledException] and the task never starts;
-  /// a task already sent to its worker is left to finish.
+  /// fails at once with [OperationCancelledException] and the task never
+  /// starts; a task already sent to its worker is left to finish.
   Future<T> run<T>(
     FutureOr<T> Function() task, {
     Duration? timeout,
@@ -124,7 +135,7 @@ final class ComputePool {
     CancellationToken? token,
   ) async {
     token?.throwIfCancelled();
-    final worker = await _acquire(timeout, queueTimeout);
+    final worker = await _acquire(timeout, queueTimeout, token);
     if (token != null && token.isCancelled) {
       _release(worker);
       token.throwIfCancelled();
@@ -132,48 +143,61 @@ final class ComputePool {
     return worker;
   }
 
-  Future<_Worker> _acquire(Duration? timeout, Duration? queueTimeout) async {
+  Future<_Worker> _acquire(
+    Duration? timeout,
+    Duration? queueTimeout,
+    CancellationToken? token,
+  ) async {
     if (_idle.isNotEmpty) {
       return _idle.removeLast();
     }
-    if (_workers.length + _spawning >= math.max(1, maxWorkers())) {
+    final starts = _workers.length + _spawning < math.max(1, maxWorkers());
+    // Without a wait, a worker this call starts is still waited for: timing
+    // its start would refuse every task of a pool that has none yet.
+    final queueWait =
+        starts && queueTimeout != null && queueTimeout <= Duration.zero
+        ? null
+        : queueTimeout;
+    // The earlier of the two limits ends the wait.
+    final queueFirst =
+        queueWait != null && (timeout == null || queueWait < timeout);
+    final wait = queueFirst ? queueWait : timeout;
+    Object waitedOut() => queueFirst
+        ? ComputePoolSaturatedError('No compute worker was free within $wait.')
+        : TimeoutException('No compute worker was free in time.', wait);
+    if (!starts) {
+      if (wait != null && wait <= Duration.zero) {
+        // At once: a waiter would take a place of [maxQueue] until its
+        // timer ran.
+        throw waitedOut();
+      }
       final limit = maxQueue();
       if (limit != null && _waiters.length >= limit) {
         throw ComputePoolSaturatedError(
           'The compute pool queue is full ($limit tasks waiting).',
+          queueFull: true,
         );
       }
-      final waiter = _Waiter();
+    }
+    final waiter = _Waiter();
+    void giveUp(Object error) {
+      _waiters.remove(waiter);
+      _starting.remove(waiter);
+      waiter.completeError(error);
+    }
+
+    if (wait != null) {
+      waiter.timer = Timer(wait, () => giveUp(waitedOut()));
+    }
+    waiter.cancelled = token?.onCancel(
+      () => giveUp(OperationCancelledException(token.reason)),
+    );
+    if (starts) {
+      unawaited(_spawnFor(waiter));
+    } else {
       _waiters.add(waiter);
-      // The earlier of the two limits ends the wait.
-      final queueFirst =
-          queueTimeout != null && (timeout == null || queueTimeout < timeout);
-      final wait = queueFirst ? queueTimeout : timeout;
-      if (wait != null) {
-        waiter.timer = Timer(wait, () {
-          if (waiter.completer.isCompleted) {
-            return;
-          }
-          _waiters.remove(waiter);
-          waiter.completeError(
-            queueFirst
-                ? ComputePoolSaturatedError(
-                    'No compute worker was free within $wait.',
-                  )
-                : TimeoutException('No compute worker was free in time.', wait),
-          );
-        });
-      }
-      return waiter.completer.future;
     }
-    _spawning++;
-    try {
-      return await _spawn();
-    } finally {
-      _spawning--;
-      // This spawn may have failed while others queued behind it.
-      _serveWaiters();
-    }
+    return waiter.completer.future;
   }
 
   Future<_Worker> _spawn() async {
@@ -202,6 +226,8 @@ final class ComputePool {
     }
     if (_waiters.isNotEmpty) {
       _waiters.removeFirst().complete(worker);
+    } else if (_starting.isNotEmpty) {
+      _starting.removeFirst().complete(worker);
     } else {
       _idle.add(worker);
     }
@@ -217,7 +243,9 @@ final class ComputePool {
     }
   }
 
+  /// Starts a worker for [waiter], unless one comes free sooner.
   Future<void> _spawnFor(_Waiter waiter) async {
+    _starting.add(waiter);
     _spawning++;
     _Worker? worker;
     try {
@@ -226,11 +254,12 @@ final class ComputePool {
       waiter.completeError(error, stackTrace);
     } finally {
       _spawning--;
+      _starting.remove(waiter);
     }
     if (worker == null) {
       _serveWaiters();
     } else if (waiter.completer.isCompleted) {
-      // It timed out meanwhile: the worker serves the next one.
+      // It gave up or was served meanwhile: the worker serves the next one.
       _release(worker);
     } else {
       waiter.complete(worker);
@@ -245,6 +274,9 @@ final class ComputePool {
     _idle.clear();
     final waiters = _waiters.toList();
     _waiters.clear();
+    // Each fails when its start ends ([_spawn] sees the new epoch), or by
+    // its own limits; a worker started after this must not run it.
+    _starting.clear();
     for (final waiter in waiters) {
       waiter.completeError(StateError('The compute pool was shut down.'));
     }
@@ -257,13 +289,21 @@ final class _Waiter {
   final Completer<_Worker> completer = Completer<_Worker>();
   Timer? timer;
 
+  /// Ends the wait when the caller's token is cancelled.
+  CancellationListener? cancelled;
+
   void complete(_Worker worker) {
-    timer?.cancel();
+    _stopListening();
     completer.complete(worker);
   }
 
-  void completeError(Object error, [StackTrace? stackTrace]) {
+  void _stopListening() {
     timer?.cancel();
+    cancelled?.remove();
+  }
+
+  void completeError(Object error, [StackTrace? stackTrace]) {
+    _stopListening();
     if (!completer.isCompleted) {
       completer.completeError(error, stackTrace);
     }

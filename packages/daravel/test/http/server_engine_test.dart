@@ -5,15 +5,20 @@ import 'package:test/test.dart';
 
 void main() {
   test('the access log measures the response, not deferred work', () async {
+    // From before the request to the start of the deferred work: the server
+    // measures inside this span, however slow the machine is.
+    final watch = Stopwatch();
+    var deferredAt = Duration.zero;
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withRouting(
           apiPrefix: '',
           api: (router) {
             router.get('/slow-defer', (request) {
-              request.defer(
-                () => Future<void>.delayed(const Duration(milliseconds: 400)),
-              );
+              request.defer(() {
+                deferredAt = watch.elapsed;
+                return Future<void>.delayed(const Duration(seconds: 1));
+              });
               return 'ok';
             });
           },
@@ -33,12 +38,13 @@ void main() {
 
     final client = HttpClient();
     addTearDown(() => client.close(force: true));
+    watch.start();
     final request = await client.getUrl(
       Uri.parse('http://127.0.0.1:${engine.port}/slow-defer'),
     );
     await (await request.close()).drain<void>();
 
-    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
     LogRecord? access;
     while (access == null && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -50,7 +56,7 @@ void main() {
     final ms = double.parse(
       RegExp(r'([\d.]+)ms$').firstMatch(access!.message)!.group(1)!,
     );
-    expect(ms, lessThan(300));
+    expect(ms, lessThanOrEqualTo(deferredAt.inMicroseconds / 1000));
   });
   test('HTTP_ACCESS_LOG=false writes no access line', () async {
     expect(ServeOptions.fromEnv(Env.fromMap(const {})).accessLog, isTrue);

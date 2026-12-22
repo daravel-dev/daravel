@@ -278,7 +278,13 @@ void main() {
     }
     await running.timeout(const Duration(seconds: 10));
     expect(runError, isA<TimeoutException>());
-    expect('$runError', contains('did not listen on port'));
+    expect(
+      '$runError',
+      allOf(
+        contains('did not listen on port'),
+        contains('within 0s. Set SERVER_READY_TIMEOUT'),
+      ),
+    );
     expect('$runStack', contains('_waitReady'));
     expect(signalsAtFailure, [
       [graceful],

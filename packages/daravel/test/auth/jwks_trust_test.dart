@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -151,6 +152,33 @@ void main() {
       );
       expect(fetches, 3);
     });
+
+    test('called over and over, it holds up no verification', () async {
+      final v = verifier();
+      final gates = <Completer<ClientResponse>>[];
+      answer = () {
+        gates.add(Completer<ClientResponse>());
+        return gates.last.future;
+      };
+      Object? error;
+      unawaited(
+        v
+            .verify(tokenOf())
+            .then<void>((_) {}, onError: (Object e) => error = e),
+      );
+      // Each fetch ends after a flush made while it ran.
+      for (var round = 1; round <= 10 && error == null; round++) {
+        await pumpEventQueue();
+        v.flush();
+        gates.last.complete(ClientResponse.fake({'keys': served}));
+        await pumpEventQueue();
+      }
+      expect(error, isA<JwtKeysUnavailableException>());
+      expect(fetches, 3);
+      // Left alone, the next one succeeds.
+      answer = null;
+      expect((await v.verify(tokenOf())).subject, 'user-1');
+    });
   });
 
   group('lifetime', () {
@@ -188,6 +216,45 @@ void main() {
       }
     });
 
+    test('Expires counts where there is no max-age', () async {
+      String at(Duration offset) => HttpDate.format(testNow.add(offset));
+      const minute = Duration(minutes: 1);
+      const hour = Duration(hours: 1);
+      for (final (response, lifetime) in [
+        ({'expires': at(hour * 2), 'date': at(Duration.zero)}, hour * 2),
+        // From Date, whatever the clock here says; from now without one.
+        ({'expires': at(hour * 9), 'date': at(hour * 6)}, hour * 3),
+        ({'expires': at(hour * 2)}, hour * 2),
+        ({'expires': at(hour * 2), 'date': 'nonsense'}, hour * 2),
+        (
+          {
+            'expires': at(hour * 2),
+            'date': at(Duration.zero),
+            'cache-control': 'public',
+            'age': '1800',
+          },
+          const Duration(minutes: 90),
+        ),
+        ({'expires': at(hour * 999), 'date': at(Duration.zero)}, hour * 24),
+        // Past, or no date at all: stale already (RFC 9111 §5.3).
+        ({'expires': at(-hour), 'date': at(Duration.zero)}, minute),
+        ({'expires': '0'}, minute),
+        ({'expires': '-1'}, minute),
+        ({'expires': ''}, minute),
+        // max-age, no-store and no-cache win.
+        (
+          {'expires': at(hour * 2), 'cache-control': 'max-age=600'},
+          minute * 10,
+        ),
+        ({'expires': '0', 'cache-control': 'max-age=600'}, minute * 10),
+        ({'expires': at(hour * 2), 'cache-control': 'no-store'}, minute),
+      ]) {
+        elapsed = Duration.zero;
+        now = testNow;
+        await livesFor(lifetime, response);
+      }
+    });
+
     test('a refetchInterval beyond the longest life is refused', () {
       JwksVerifier with_(Duration interval) =>
           verifier(refetchInterval: interval);
@@ -212,14 +279,60 @@ void main() {
         now = testNow.add(const Duration(hours: 1)).subtract(back);
         await expectLater(v.verify(lasting), unavailable);
       }
-      // Nor does a clock set forward end a life early.
-      answer = null;
-      pass(const Duration(seconds: 5));
-      await v.verify(lasting);
-      fetches = 0;
-      now = now.add(const Duration(days: 2));
-      await v.verify(lasting);
-      expect(fetches, 0);
+    });
+
+    test(
+      'goes on while the machine sleeps and its timer stands still',
+      () async {
+        // Only the wall clock moves.
+        Future<void> sleeps(Duration duration) async => now = now.add(duration);
+        final v = verifier();
+        await v.verify(lasting);
+        await sleeps(const Duration(minutes: 59));
+        await v.verify(lasting);
+        expect(fetches, 1);
+        // The key is withdrawn meanwhile, and refused once the hour is over.
+        served = [rsaJwk(kid: 'k2')];
+        await sleeps(const Duration(minutes: 1));
+        await expectLater(
+          v.verify(lasting),
+          refused('No key matches the token.'),
+        );
+        expect(fetches, 2);
+
+        // So are keys past maxStale while the provider is down.
+        served = [rsaJwk()];
+        final other = verifier();
+        await other.verify(lasting);
+        answer = () async => ClientResponse.fake('', status: 503);
+        await sleeps(const Duration(hours: 25));
+        await expectLater(
+          other.verify(lasting),
+          throwsA(isA<JwtKeysUnavailableException>()),
+        );
+      },
+    );
+
+    test('a clock set forward during the fetch and back after it prolongs '
+        'no life while the machine runs', () async {
+      final v = verifier(maxStale: Duration.zero);
+      // Set forward by a year during the fetch, and back after it.
+      answer = () async {
+        now = now.add(const Duration(days: 365));
+        return ClientResponse.fake({'keys': served}, headers: headers);
+      };
+      await v.verify(
+        tokenOf(
+          claims: claimsOf({'exp': secondsAt(const Duration(days: 999))}),
+        ),
+      );
+      now = testNow;
+      answer = () async => ClientResponse.fake('', status: 503);
+      pass(const Duration(hours: 1));
+      await expectLater(
+        v.verify(lasting),
+        throwsA(isA<JwtKeysUnavailableException>()),
+      );
     });
 
     test('a set past maxStale is dropped for good', () async {
@@ -564,6 +677,31 @@ void main() {
         v.verify(tokenOf(claims: google(sub))),
         refused(),
         reason: '$sub',
+      );
+    }
+  });
+
+  test('JwksVerifier.google takes the client id as aud, not a list that '
+      'holds it', () async {
+    final v = JwksVerifier.google(
+      'my-app',
+      fetch: fetch,
+      clock: () => now,
+      elapsed: () => elapsed,
+    );
+    String google(Object? aud) => tokenOf(
+      claims: claimsOf({'iss': 'https://accounts.google.com', 'aud': aud}),
+    );
+    expect((await v.verify(google('my-app'))).subject, 'user-1');
+    for (final aud in <Object?>[
+      ['my-app'],
+      ['my-app', 'other'],
+      ['other', 'my-app'],
+    ]) {
+      await expectLater(
+        v.verify(google(aud)),
+        refused('Invalid audience.'),
+        reason: '$aud',
       );
     }
   });

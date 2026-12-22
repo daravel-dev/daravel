@@ -541,7 +541,16 @@ void main() {
           .addMediaFromBytes(jpeg(20, 20), fileName: 'two.jpg')
           .toMediaCollection();
       folder('invoices').createSync(recursive: true);
-      for (final id in <Object>['invoices', second.id + 0.5, 1e20]) {
+      for (final id in <Object>[
+        'invoices',
+        second.id + 0.5,
+        1e20,
+        // Text that is not an integer's own: refused as well.
+        '0${second.id}',
+        '+${second.id}',
+        '${second.id}.5',
+        '1e20',
+      ]) {
         final ghost = await post
             .addMediaFromBytes(jpeg(20, 20), fileName: 'ghost.jpg')
             .toMediaCollection();
@@ -552,14 +561,31 @@ void main() {
         await ghost.save();
         await expectLater(ghost.delete(), throwsStateError, reason: '$id');
       }
-      // Saved as text that names its own row: refused before the row goes.
+      expect(folder('invoices').existsSync(), isTrue);
+      expect(folder('${second.id}').existsSync(), isTrue);
+      // The text of its own id is no change (`"2"` and `2` are equivalent),
+      // so nothing is written and it is still saved as the integer.
       final text = (await Media.query().where('id', second.id).first())!;
       text.setAttr('id', '${second.id}');
+      expect(text.isDirty('id'), isFalse);
       await text.save();
-      await expectLater(text.delete(), throwsStateError);
-      expect(await Media.query().where('id', second.id).first(), isNotNull);
-      expect(folder('${second.id}').existsSync(), isTrue);
+      expect(text.keyForSaveQuery, second.id);
+      expect(savedMediaId(text), second.id);
+      expect(await text.delete(), isTrue);
+      expect(await Media.query().where('id', second.id).first(), isNull);
+      expect(folder('${second.id}').existsSync(), isFalse);
       expect(folder('invoices').existsSync(), isTrue);
+
+      // Saved as the text of another integer: that is its row.
+      final moved = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'moved.jpg')
+          .toMediaCollection();
+      moved.setAttr('id', '977');
+      await moved.save();
+      expect(moved.keyForSaveQuery, '977');
+      expect(savedMediaId(moved), 977);
+      expect(await moved.delete(), isTrue);
+      expect(await Media.query().where('id', 977).first(), isNull);
     });
   });
 

@@ -8,3 +8,6 @@ tags:
   integration:
   # Laravel key layouts, checked against laravel/framework tags.
   conformance:
+  # The release gate of an outage: a small application on a socket while
+  # Redis, the database or an upstream fails (test/storm/).
+  storm:

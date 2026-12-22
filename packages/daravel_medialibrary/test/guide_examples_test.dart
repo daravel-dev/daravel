@@ -263,7 +263,8 @@ void main() {
     });
   });
 
-  test('a page of posts and their thumbs in three queries', () async {
+  test('a page of posts and their thumbs in two queries, three when the '
+      'page is full', () async {
     await app.run(() async {
       for (var i = 0; i < 5; i++) {
         await (await Post.query().create({}))
@@ -271,12 +272,17 @@ void main() {
             .toMediaCollection('cover');
       }
       final (urls, count, _) = await DB.withQueryCount(thumbs);
-      // The count, the page and the media of the page.
-      expect(count, 3);
+      // The page and its media: a first page that is not full needs no count.
+      expect(count, 2);
       expect(urls, [
         for (var i = 0; i < 5; i++)
           'https://example.test/storage/${i + 1}/conversions/cover$i-thumb.jpg',
       ]);
+      for (var i = 0; i < 15; i++) {
+        await Post.query().create({});
+      }
+      final (_, full, _) = await DB.withQueryCount(thumbs);
+      expect(full, 3);
     });
   });
 

@@ -80,7 +80,9 @@ final RegExp _conflictEnd = RegExp(r'^>{7}(?: |\r?$)', multiLine: true);
 /// it, named by the line of its first `<<<<<<<`.
 String? _unresolved(String name, String text) {
   final start = _conflictStart.firstMatch(text);
-  if (start == null || !_conflictEnd.hasMatch(text.substring(start.end))) {
+  // From an offset in the whole text, not in a substring: that would begin
+  // a new "line" right after the opening marker.
+  if (start == null || _conflictEnd.allMatches(text, start.end).isEmpty) {
     return null;
   }
   final line = 1 + '\n'.allMatches(text.substring(0, start.start)).length;

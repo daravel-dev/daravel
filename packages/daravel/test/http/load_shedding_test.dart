@@ -145,7 +145,10 @@ void main() {
 
       final refused = await get('/fast');
       expect(refused.statusCode, 503);
-      expect(refused.headers.value(HttpHeaders.retryAfterHeader), '1');
+      expect(
+        refused.headers.value(HttpHeaders.retryAfterHeader),
+        anyOf('1', '2', '3'),
+      );
       expect(refused.headers.contentType?.mimeType, 'application/json');
       expect(refused.headers.value(HttpHeaders.cacheControlHeader), 'no-store');
       final body = jsonDecode(await utf8.decodeStream(refused));
@@ -166,6 +169,26 @@ void main() {
       expect(engine.shedRequests, 1);
     },
   );
+
+  test('spreads Retry-After over 1 to 3 seconds, so that the refused clients '
+      'do not return in the same second', () async {
+    final held = [get('/block'), get('/block')];
+    await waitFor(() => engine.inFlight == 2);
+
+    final counts = <String?, int>{};
+    for (var i = 0; i < 9; i++) {
+      final refused = await get('/fast');
+      final after = refused.headers.value(HttpHeaders.retryAfterHeader);
+      counts[after] = (counts[after] ?? 0) + 1;
+      await refused.drain<void>();
+    }
+    expect(counts, {'1': 3, '2': 3, '3': 3});
+
+    gate.complete();
+    for (final response in await Future.wait(held)) {
+      await response.drain<void>();
+    }
+  });
 
   test('never refuses the health probes', () async {
     final held = [get('/block'), get('/block')];
@@ -287,7 +310,7 @@ void main() {
         reason: text,
       );
       if (length.isEmpty) {
-        expect(text, contains('retry-after: 1'), reason: text);
+        expect(text, matches(RegExp(r'retry-after: [123]\r\n')), reason: text);
         expect(text, contains('content-type: application/json'), reason: text);
         expect(text, contains('cache-control: no-store'), reason: text);
       }
@@ -1360,7 +1383,7 @@ void main() {
                 .trim(),
         };
         expect(head.first, startsWith('HTTP/1.1 503 '), reason: text);
-        expect(headers['retry-after'], '1');
+        expect(headers['retry-after'], anyOf('1', '2', '3'));
         expect(headers['content-type'], startsWith('application/json'));
         expect(headers['transfer-encoding'], 'chunked');
         // One chunk: its size in hex, then the bytes, then the last chunk.

@@ -49,7 +49,10 @@ void main() {
     await app.run(() async {
       final held = App.make<CacheManager>()
           .store('locks')
-          .lock('overlap:exclusive:a', ttl: const Duration(minutes: 1));
+          .lock(
+            'laravel-queue-overlap:Exclusive:a',
+            ttl: const Duration(minutes: 1),
+          );
       expect(await held.acquire(), isTrue);
       var ran = false;
       final ctx = context();
@@ -66,7 +69,10 @@ void main() {
     await app.run(() async {
       final held = App.make<CacheManager>()
           .store('locks')
-          .lock('overlap:report', ttl: const Duration(minutes: 1));
+          .lock(
+            'laravel-queue-overlap:report',
+            ttl: const Duration(minutes: 1),
+          );
       expect(await held.acquire(), isTrue);
       var ran = false;
       await const WithoutOverlapping('report', shared: true).handle(
@@ -86,7 +92,10 @@ void main() {
       var ran = false;
       final held = App.make<CacheManager>()
           .store('locks')
-          .lock('overlap:exclusive:b', ttl: const Duration(minutes: 1));
+          .lock(
+            'laravel-queue-overlap:Exclusive:b',
+            ttl: const Duration(minutes: 1),
+          );
       expect(await held.acquire(), isTrue);
       await const WithoutOverlapping('b', store: 'process').handle(
         context(),

@@ -98,11 +98,21 @@ Daravel (`dartisan cache:clear`) rather than from Laravel.
 | `REDIS_SENTINEL_USERNAME`, `REDIS_SENTINEL_PASSWORD` | none | The Sentinels' own credentials |
 | `REDIS_SERIALIZER` | `json` | `php` writes cached values as Laravel's `serialize()`; both are always read |
 | `REDIS_TIERED_MAX_KEYS`, `REDIS_TIERED_TTL` | `10000`, `60s` | The `tiered` store's entries per isolate and their longest life |
+| `REDIS_HEALTH_CRITICAL` | by use | `true` fails `/up/ready` while Redis is down, `false` never does once it was reached; unset, it goes by what is in Redis (below) |
 | `QUEUE_REDIS_ENGINE` | `list` | `stream` keeps jobs in a stream with a consumer group |
 | `QUEUE_REDIS_NAMESPACE` | `daravel` | The queues' key space, apart from Laravel's `queues:` |
 
-`/up/ready` gains a `redis` check (`PING`). Passwords never appear in logs or
-errors.
+`/up/ready` gains a `redis` check (`PING`), whose failure takes an instance
+out of rotation only when no request could be authenticated without Redis:
+sessions in it (`SESSION_DRIVER=redis`, or `cache` on a `redis` or `tiered`
+store), or a JWT guard with `CACHE_STORE=redis` or `tiered`, whose denylist
+is there. Otherwise all instances would leave the load balancer at once for
+a cache they can do without: the answer stays `200` with
+`"status": "degraded"`. A server that has not reached Redis since it started
+is not ready either way, so a wrong `REDIS_URL` does not pass a deployment.
+A queue in Redis does not count: only the requests that push a job fail.
+`REDIS_HEALTH_CRITICAL=true` or `false` decides instead of this rule.
+Passwords never appear in logs or errors.
 
 ## Sentinel and Cluster
 
@@ -120,6 +130,11 @@ reconnect to the new one; a write refused by a demoted master (`READONLY`)
 did not run and is sent again to the new master. Writes accepted by the old
 master in the moment before Sentinel demotes it can be lost: that window
 belongs to Redis's asynchronous replication.
+
+Without Sentinel, an address that moves to the new master (a managed
+service's primary endpoint, a proxy) works the same way: on a `READONLY` or
+`MASTERDOWN` reply the client connects to the address again and sends the
+command once more, at most one new connection a second.
 
 In a cluster, each command goes to the master of its key's hash slot, from
 a slot map read with `CLUSTER SLOTS` and corrected by `MOVED` and `ASK`
@@ -148,7 +163,8 @@ broadcast; locks and rate limits go to the `redis` store as usual. Until
 tracking is running, and on servers without it, every read goes to Redis.
 An entry lives at most `REDIS_TIERED_TTL` and follows the key's own time to
 live; at most `REDIS_TIERED_MAX_KEYS` stay, the least recently read leaving
-first.
+first. A read from L1 gives the object kept there, the same one to every
+caller in the isolate: copy a list or a map before you change it.
 
 ## Cache tags
 
@@ -304,7 +320,25 @@ CLI.
 ## Guarantees
 
 - **Cache reads fail open:** with Redis down, a read is a miss and the
-  application answers from the source. Writes throw.
+  application answers from the source. `Cache.remember`, `rememberForever`
+  and `flexible` compute without the lock and store nothing: once at a time
+  per isolate for a key, so the source gets more load than usual. Writes of
+  your own (`Cache.put`), like locks and pushed jobs, throw. A request that
+  does not catch the error is answered with `503`, `Retry-After` and
+  `{"message": "Service Unavailable"}` (with `APP_DEBUG=true`, the error page
+  that names the cause), and the log gets one line a second at most. `exceptions.unavailable<SearchDown>()` in `withExceptions` does
+  the same for an error of your own. Where a miss decides
+  something (is this token revoked?), read with
+  `Cache.store().getStrict(key)` or `manyStrict(keys)`, which throw
+  instead; the JWT denylist does, and its guard then answers `503`
+  ([Authentication](auth.md#jwt)). A store of your own that wraps another
+  implements `StrictReadCacheStore` to pass them on.
+- **A Redis that answers but cannot serve is down too.** While it loads its
+  data set after a restart (`LOADING`), is a replica and stays one
+  (`READONLY` for writes and locks, `MASTERDOWN`), or its cluster is down
+  (`CLUSTERDOWN`), commands throw `RedisUnavailableException`, and all of
+  the above holds as for a lost connection. Any other error reply
+  (`WRONGTYPE`, `NOAUTH`, `OOM`) stays an error, for a read as well.
 - **Locks fail closed** and belong to their owner, as Laravel's
   `RedisLock`. They are single-instance locks, not Redlock: a failover with
   asynchronous replication can lose one. For work that must never run twice

@@ -4,6 +4,7 @@ import 'package:meta/meta.dart';
 
 import '../http/middleware.dart';
 import '../http/request.dart';
+import '../support/idempotent_middleware.dart';
 import '../validation/form_request.dart';
 import '../validation/validated_data.dart';
 import 'domain_pattern.dart';
@@ -171,6 +172,7 @@ final class RouteEntry {
   FormRequest? _formRequest;
   Map<String, Object>? _rules;
   RouteResponse? _response;
+  IdempotentMiddleware? _idempotency;
   String? _action;
 
   /// The form request validating this route ([validates]).
@@ -178,6 +180,9 @@ final class RouteEntry {
 
   /// Inline validation rules of this route ([rules]).
   Map<String, Object>? get declaredRules => _rules;
+
+  /// The option [idempotent] set, or `null`.
+  IdempotentMiddleware? get idempotency => _idempotency;
 
   /// The declared response ([returns]).
   RouteResponse? get declaredResponse => _response;
@@ -507,6 +512,67 @@ final class RouteEntry {
     return this;
   }
 
+  /// Makes a repeated request safe: one that comes again with the same
+  /// `Idempotency-Key` header is answered what the first one was (with
+  /// `Idempotency-Replayed: true`) and does not run again, so a phone that
+  /// lost the answer to `POST /orders` can send it again without a second
+  /// order. The client of `dartisan client:flutter` does so by itself.
+  ///
+  /// - The key is optional; with [required], a request without one is a
+  ///   400, as is a malformed key.
+  /// - An answer below 400 is kept for [ttl], for one user, route, method
+  ///   and host. A guest is its client address. An application that finds
+  ///   its tenant in another way, such as a header, must return it from
+  ///   [scope], or users of two tenants with one id share their answers.
+  /// - The same key with another path, query or body is a 422, and one
+  ///   whose first request still runs a 409 with `Retry-After`.
+  /// - When the cache [store] (`CACHE_STORE` by default) cannot be reached,
+  ///   the answer is a 503 and the handler does not run. A store of your
+  ///   own that takes an error for a miss must implement
+  ///   `StrictReadCacheStore`, or the handler runs again.
+  ///
+  /// It runs after every other middleware of the route, wherever it is
+  /// named: a stored answer is only for who may still ask for it, and the
+  /// headers and cookies those middleware add are made anew. It runs before
+  /// [validates]: the first request may have made the repeat invalid (a
+  /// `unique` rule), which must get the answer and not a 422.
+  ///
+  /// It is not exactly-once: the answer is stored after the handler, not in
+  /// its database transaction. When the process dies in between, a repeat
+  /// after [lockFor] (two seconds or more) runs the handler again.
+  RouteEntry idempotent({
+    bool required = false,
+    Duration ttl = const Duration(hours: 24),
+    Duration lockFor = const Duration(seconds: 30),
+    String? store,
+    FutureOr<String?> Function(Request request)? scope,
+  }) {
+    _ensureNotDeciding();
+    if (methods.every(const {'GET', 'HEAD', 'OPTIONS'}.contains)) {
+      throw ArgumentError(
+        'Route [${methods.join('|')} $path] only reads: repeating it is safe '
+        'without idempotent().',
+      );
+    }
+    // A store may count in whole seconds (`database`): a lock of one second
+    // can end right after it was taken, before it is extended.
+    if (ttl < const Duration(seconds: 1) ||
+        lockFor < const Duration(seconds: 2)) {
+      throw ArgumentError(
+        'idempotent() of route [$path] needs a ttl of at least one second and '
+        'a lockFor of at least two.',
+      );
+    }
+    _idempotency = IdempotentMiddleware(
+      required: required,
+      ttl: ttl,
+      lockFor: lockFor,
+      store: store,
+      scope: scope,
+    );
+    return this;
+  }
+
   /// Documents the response: [schema] is the JSON Schema of one item (for
   /// example one resource's `toArray`), [shape] says how it is returned
   /// (`{"data": item}`, a collection or one of Laravel's paginators) and
@@ -660,11 +726,26 @@ final class RouteEntry {
     }
     final priority = _priorityAtTurn;
     _priorityAtTurn = null;
-    _resolved = List.unmodifiable(
-      priority == null
-          ? registry.applyPriority(running)
-          : registry.applyPriorityOrder(priority, running),
-    );
+    final ordered = priority == null
+        ? registry.applyPriority(running)
+        : registry.applyPriorityOrder(priority, running);
+    final last = _idempotency;
+    if (last != null) {
+      entries.add(last);
+      leaves.add(last);
+      sources.add(
+        RouteMiddlewareSource(
+          entry: last,
+          middleware: last,
+          declared: last,
+          fromGroup: false,
+          group: null,
+          status: MiddlewareStatus.runs,
+        ),
+      );
+    }
+    // After the priority: authentication always comes before it.
+    _resolved = List.unmodifiable([...ordered, ?last]);
     _active = List.unmodifiable(entries);
     _running = List.unmodifiable(leaves);
     _sources = List.unmodifiable(sources);

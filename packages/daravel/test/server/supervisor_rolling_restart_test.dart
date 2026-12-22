@@ -113,7 +113,10 @@ void main() {
         .cast<String, Object?>();
   }
 
-  Future<Supervisor> supervised(int isolates) async {
+  Future<Supervisor> supervised(
+    int isolates, {
+    Duration readyTimeout = const Duration(seconds: 60),
+  }) async {
     final supervisor = Supervisor(
       rollingApp,
       ServeOptions(
@@ -122,7 +125,7 @@ void main() {
         isolates: isolates,
         handleSignals: false,
         shutdownTimeout: const Duration(seconds: 5),
-        readyTimeout: const Duration(seconds: 60),
+        readyTimeout: readyTimeout,
       ),
       logger: Logger(minimumLevel: .critical),
     );
@@ -216,6 +219,35 @@ void main() {
     timeout: const Timeout(Duration(minutes: 2)),
   );
 
+  test("a round waits for a replacement as long as the server's ready "
+      'timeout, unless told otherwise', () async {
+    // Longer than the 30 seconds a round waited before. The waits are read
+    // from the timers the round starts, not waited for.
+    final supervisor = await supervised(
+      2,
+      readyTimeout: const Duration(seconds: 95),
+    );
+    final waits = <Duration>{};
+    Future<RollingRestart> round({Duration? readyTimeout}) => runZoned(
+      () => supervisor.rollingRestart(readyTimeout: readyTimeout),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          waits.add(duration);
+          return parent.createTimer(zone, duration, callback);
+        },
+      ),
+    );
+    expect((await round()).completed, isTrue);
+    expect(waits, contains(const Duration(seconds: 95)));
+    expect(waits, isNot(contains(const Duration(seconds: 30))));
+
+    waits.clear();
+    const own = Duration(seconds: 70);
+    expect((await round(readyTimeout: own)).completed, isTrue);
+    expect(waits, contains(own));
+    expect(waits, isNot(contains(const Duration(seconds: 95))));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('calls during a round make one more round, not one each', () async {
     final supervisor = await supervised(2);
     final rounds = <RollingRestart>[];
@@ -227,6 +259,29 @@ void main() {
     expect(rounds, hasLength(2));
     expect(identical(await second, await third), isTrue);
     expect(rounds.every((r) => r.completed), isTrue);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('the round after it has a ready timeout of its own, the longest asked '
+      'for', () async {
+    final supervisor = await supervised(1);
+    final waits = <int>[];
+    await runZoned(
+      () => Future.wait([
+        supervisor.rollingRestart(readyTimeout: const Duration(seconds: 71)),
+        supervisor.rollingRestart(readyTimeout: const Duration(seconds: 72)),
+        supervisor.rollingRestart(readyTimeout: const Duration(seconds: 74)),
+        supervisor.rollingRestart(readyTimeout: const Duration(seconds: 73)),
+      ]),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          if (duration.inSeconds > 70 && duration.inSeconds < 75) {
+            waits.add(duration.inSeconds);
+          }
+          return parent.createTimer(zone, duration, callback);
+        },
+      ),
+    );
+    expect(waits, [71, 74]);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('an unexpected error ends the round with a result, never as a '

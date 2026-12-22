@@ -15,6 +15,7 @@ import 'bcrypt.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/processors.dart';
+import '../foundation/retry_after.dart';
 import '../http/http_exceptions.dart';
 import '../http/server_engine.dart';
 
@@ -866,15 +867,14 @@ final class HashException extends DaravelException {
 
 /// Every hashing isolate is busy and the wait queue is full, or a hash
 /// waited longer than `HASH_QUEUE_TIMEOUT` ([HashConfig]): answered as
-/// `503 Service Unavailable` with `Retry-After: 1`.
+/// `503 Service Unavailable` with a `Retry-After` of 1 to 3 seconds.
 final class HashingSaturatedException extends HttpException {
   /// Hashing refused a password; [reason] says why (logged, not sent).
   const HashingSaturatedException(this.reason)
-    : super(
-        503,
-        'Service Unavailable',
-        headers: const <String, String>{'Retry-After': '1'},
-      );
+    : super(503, 'Service Unavailable');
+
+  @override
+  Map<String, String> get headers => RetryAfterSpread.headersFor(this);
 
   /// Why the hash was refused.
   final String reason;

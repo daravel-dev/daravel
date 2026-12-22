@@ -86,7 +86,8 @@ abstract final class Clock {
 final class DatabaseDateTime extends DateTime {
   /// [value] as the driver returned it, with the [text] PDO would give.
   DatabaseDateTime(DateTime value, this.text)
-    : super.utc(
+    : _value = value.isUtc && value.runtimeType == DateTime ? value : null,
+      super.utc(
         value.year,
         value.month,
         value.day,
@@ -100,8 +101,13 @@ final class DatabaseDateTime extends DateTime {
   /// The date as PDO writes it (`2024-01-01 10:00:00`).
   final String text;
 
+  /// The driver's own [DateTime] when it is a plain one in UTC, whose
+  /// calendar fields were worked out for [text] and need not be again.
+  final DateTime? _value;
+
   /// This date without its text, for a cast or timestamp attribute.
   DateTime get plain =>
+      _value ??
       DateTime.fromMicrosecondsSinceEpoch(microsecondsSinceEpoch, isUtc: true);
 }
 

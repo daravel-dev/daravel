@@ -164,14 +164,82 @@ Future<String?> firebaseUid(String idToken) async {
 }
 // #endregion auth-jwks
 
+// #region auth-jwt-controller
+// lib/app/http/controllers/auth_controller.dart
+final class AuthController {
+  Future<Object?> register(Request request) async {
+    final data = await request.validate({
+      'name': Rules.required().string().max(255),
+      'email': Rules.required().email().unique('users'),
+      'password': Rules.required().string().min(8).confirmed(),
+    });
+    final user = await User.create({
+      'name': data.string('name'),
+      'email': data.string('email'),
+      'password': await Hash.make(data.string('password')),
+    });
+    return Response.created(await _token(user));
+  }
+
+  Future<Object?> login(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    final user = await Auth.retrieveByCredentials<User>({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (user == null) {
+      throw ValidationException.withMessages({
+        'email': ['These credentials do not match our records.'],
+      });
+    }
+    return _token(user);
+  }
+
+  Future<Object?> logout(Request request) async {
+    await Auth.jwtGuard().invalidate(); // the token of this request
+    return Response.noContent();
+  }
+
+  Future<Map<String, Object?>> _token(User user) async => {
+    'token': await Auth.issueJwt(user),
+    'token_type': 'Bearer',
+  };
+}
+// #endregion auth-jwt-controller
+
+// #region auth-jwt-routes
+// routes/api.dart
+void apiRoutes(Router router) {
+  final auth = AuthController();
+
+  router.post('/auth/register', auth.register).middleware([
+    Mw.throttle('register'),
+  ]);
+  router.post('/auth/login', auth.login).middleware([Mw.throttle('login')]);
+  router.post('/auth/logout', auth.logout).middleware([Mw.auth()]);
+}
+// #endregion auth-jwt-routes
+
 // #region auth-policy
 // lib/app/policies/post_policy.dart
 final class PostPolicy extends Policy<Post> {
   const PostPolicy();
 
   @override
+  bool create(Authenticatable? user) => user is User && user.isEditor;
+
+  @override
   bool update(Authenticatable? user, Post post) =>
       user is User && user.id == post.userId;
+
+  @override
+  AuthResponse delete(Authenticatable? user, Post post) =>
+      user is User && user.isEditor
+      ? const AuthResponse.allow()
+      : const AuthResponse.deny('Only an editor deletes a post.');
 }
 // #endregion auth-policy
 
@@ -235,6 +303,29 @@ Future<Object?> createCharge(String apiKey) async {
   return response.json('id'); // dot paths: response.json('data.0.id')
 }
 // #endregion http-client-request
+
+// #region http-client-breaker
+/// Every call to the gateway starts here, so that all share the settings.
+PendingRequest gateway() => Http.baseUrl('https://api.example.com')
+    .timeout(5.seconds)
+    .breaker(
+      service: 'payments',
+      failures: 5,
+      within: 1.minutes,
+      coolDown: 30.seconds,
+      maxConcurrent: 20,
+    );
+
+Future<Object?> chargeStatus(String id) async {
+  try {
+    final response = await gateway().get('/v1/charges/$id');
+    return response.throwIfFailed().json('status');
+  } on HttpBreakerException catch (error) {
+    // Nothing was sent. Without this catch the client gets a 503.
+    return {'status': 'unknown', 'retry_after': error.retryAfter.inSeconds};
+  }
+}
+// #endregion http-client-breaker
 
 Future<void> fakeCharges() async {
   // #region http-client-fake
@@ -369,6 +460,40 @@ Application createApp() =>
         .withRouting(web: webRoutes)
         .create();
 
+/// A project whose only guard is the JWT one (auth.md, "Register, login and
+/// logout with JWT").
+Application createJwtApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'APP_KEY': Encrypter.generateKey(),
+          'DB_DATABASE': ':memory:',
+        })
+        .withLogLevel(LogLevel.critical)
+        .withMigrations(const [CreateTables()])
+        // #region auth-jwt-guard
+        .withAuth((auth) {
+          auth
+            ..jwt<User>('jwt', ModelUserProvider(User.definition))
+            ..shouldUse('jwt'); // the guard of Mw.auth() and Auth.user()
+        })
+        // #endregion auth-jwt-guard
+        .withRateLimits((limiter) {
+          for (final name in ['login', 'register']) {
+            limiter.define(name, (request) => Limit.perMinute(5));
+          }
+        })
+        .withRouting(
+          api: (router) {
+            apiRoutes(router);
+            router
+                .get('/me', (request) async => {'id': await Auth.id()})
+                .middleware([Mw.auth()]);
+          },
+          apiPrefix: '/api',
+        )
+        .create();
+
 void main() {
   late Application app;
   late TestClient client;
@@ -419,6 +544,45 @@ void main() {
     )).assertUnprocessable().assertJsonValidationErrors(['email', 'password']);
   });
 
+  test('register, login and logout with JWT', () async {
+    final jwt = createJwtApp();
+    addTearDown(jwt.shutdown);
+    await jwt.boot();
+    await jwt.run(() => App.make<Migrator>().run());
+    final client = TestClient(jwt);
+
+    final registered =
+        (await client.post(
+              '/api/auth/register',
+              json: {
+                'name': 'Ana',
+                'email': 'ana@example.com',
+                'password': 'secret-123',
+                'password_confirmation': 'secret-123',
+              },
+            )).assertCreated().jsonMap['token']!
+            as String;
+    expect(registered.split('.'), hasLength(3), reason: 'a JWT');
+    (await client.withToken(registered).get('/api/me')).assertOk();
+
+    (await client.post(
+      '/api/auth/login',
+      json: {'email': 'ana@example.com', 'password': 'wrong'},
+    )).assertUnprocessable().assertJsonValidationErrors(['email']);
+    final token =
+        (await client.post(
+              '/api/auth/login',
+              json: {'email': 'ana@example.com', 'password': 'secret-123'},
+            )).assertOk().jsonMap['token']!
+            as String;
+
+    (await client.withToken(token).post('/api/auth/logout')).assertNoContent();
+    (await client.withToken(token).get('/api/me')).assertUnauthorized();
+    // Only the token that logged out: the one from registering still works.
+    (await client.withToken(registered).get('/api/me')).assertOk();
+    (await client.get('/api/me')).assertUnauthorized();
+  });
+
   test('the guards and the gates are registered', () async {
     final ana = await user('ana@example.com', editor: true);
     final bob = await user('bob@example.com');
@@ -433,7 +597,27 @@ void main() {
       Auth.setUser(bob);
       expect(await Gate.allows('publish'), isFalse);
       expect(await Gate.allows('update', [post]), isFalse);
-      expect(await Gate.allows('delete', [post]), isFalse); // the default
+      expect(await Gate.allows('restore', [post]), isFalse); // the default
+
+      // What each call of the gate returns, and what `create` is asked with.
+      Auth.setUser(ana);
+      // #region auth-gate-calls
+      final bool may = await Gate.allows('create', [Post]);
+      final AuthResponse answer = await Gate.inspect('delete', [post]);
+      await Gate.authorize('create', [Post]); // or a 403
+      // #endregion auth-gate-calls
+      expect(may, isTrue);
+      expect(answer.allowed, isTrue);
+      Auth.setUser(bob);
+      expect(
+        (await Gate.inspect('delete', [post])).message,
+        'Only an editor deletes a post.',
+      );
+      expect(await Gate.allows('create', [Post]), isFalse);
+      await expectLater(
+        Gate.authorize('create', [Post]),
+        throwsA(isA<AuthorizationException>()),
+      );
     });
   });
 
@@ -464,6 +648,26 @@ void main() {
     await app.run(defineFeatures);
     (await client.actingAs(ana).get('/api/v2/scores')).assertOk();
     (await client.actingAs(bob).get('/api/v2/scores')).assertStatus(400);
+  });
+
+  test('http client: breaker', () async {
+    await app.run(() async {
+      var status = 503;
+      final http = Http.fake({
+        '*': (ClientRequest request) =>
+            Http.response({'status': 'paid'}, status),
+      });
+      Clock.freeze();
+      addTearDown(Clock.restore);
+      for (var i = 0; i < 5; i++) {
+        await expectLater(chargeStatus('1'), throwsA(isA<RequestException>()));
+      }
+      expect(await chargeStatus('1'), {'status': 'unknown', 'retry_after': 30});
+      http.assertSentCount(5);
+      travel(30.seconds);
+      status = 200;
+      expect(await chargeStatus('1'), 'paid');
+    });
   });
 
   test('the HTTP client example sends and the fake records', () async {

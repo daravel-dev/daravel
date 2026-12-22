@@ -64,7 +64,9 @@ final class DatabaseTestHarness {
   ) => command.dartisan(app, commands, args);
 
   Future<void> _setUpAll() async {
-    final app = _create();
+    // Known before anything can fail: tearDownAll, which runs also when this
+    // fails, closes it. A boot that fails closes it on its own.
+    final app = _app = _create();
     await app.boot();
     await app.run(() async {
       await App.make<Migrator>().run();
@@ -72,7 +74,6 @@ final class DatabaseTestHarness {
         await App.make<SeederRegistry>().run();
       }
     });
-    _app = app;
   }
 
   Future<void> _tearDownAll() async {

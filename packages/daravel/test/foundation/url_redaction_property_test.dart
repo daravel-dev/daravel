@@ -155,6 +155,181 @@ void main() {
     expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
   });
 
+  test('P1 and P2 for a URL nested in a query (#1000): 20 000 of every '
+      'credential before every pair', () {
+    final failures = <String>[];
+    var whole = 0;
+    for (var seed = 0; seed < 20000; seed++) {
+      final r = Random(seed);
+      T one<T>(List<T> of) => of[r.nextInt(of.length)];
+      final web = r.nextBool();
+      final scheme = web ? one(['https', 'http']) : one(['redis', 'amqp']);
+      final s = secret();
+      // What stands between the user info and the rest of the token.
+      final host = one(['b', 'cache:6379', 'b.example.com', '[::1]:443']);
+      final path = one(['', '/', '/x/y', '/file=v1', '/logo@2x.png']);
+      // A lone user that holds `name=value` reads as a pair after a web URL
+      // without a port or a path.
+      final ambiguous = web && !host.contains(':') && path.isEmpty;
+      final lone = one([
+        s,
+        'pa;$s',
+        'pa&$s',
+        '$s==',
+        if (!ambiguous) ...['pa&x=$s', 'pa;x%3D$s', 'pa&x=$s=='],
+      ]);
+      final password = one([
+        's:$s',
+        ':$s',
+        'u:pa&$s',
+        'u:pa;x=$s',
+        'u:pa&x%3D$s',
+        'u:443&x=$s',
+        'u:pa&password=$s',
+      ]);
+      final kind = r.nextInt(3);
+      final user = ['', '$lone@', '$password@'][kind];
+      final t = secret();
+      final name = one(['password', 'token', 'api_key', 'user[key]', 'sig']);
+      final pairs = [
+        for (var i = r.nextInt(3); i > 0; i--)
+          one(['page=2', 'email=a@b.com', 'at=12:30', 'x']),
+        if (r.nextBool())
+          '$name${one(['=', '%3D'])}${one(['', 'u@', 'u:p@'])}$t'
+              '${one(['', '=='])}',
+      ]..shuffle(r);
+      final text =
+          'https://a/${one(['?', '#', '?page=1&', 'cb?x#'])}'
+          'next=$scheme://$user$host$path'
+          '${[
+            for (final pair in pairs) '${one(['&', ';'])}$pair',
+          ].join()}';
+      final inText = redactUrlInText(text);
+      final inUrl = redactUrl(text);
+      for (final (function, out, hidden) in [
+        ('redactUrlInText', inText, [s, t]),
+        // [redactUrl] keeps a lone user, as its contract says.
+        ('redactUrl', inUrl, [if (kind != 1) s, t]),
+      ]) {
+        if (hidden.any(out.contains)) {
+          failures.add('P1 $function seed $seed: $text -> $out');
+        }
+        final plain = kind == 0 && !text.contains(t);
+        // A port without a path, then an `@`: a port or a password.
+        final port =
+            RegExp(r':\d+(/logo)?[^/]*@').hasMatch(text.substring(18)) ||
+            (!web && text.contains('@'));
+        if (plain && !port) {
+          whole++;
+          if (out != text) {
+            failures.add('P2 $function seed $seed: $text -> $out');
+          }
+        }
+      }
+    }
+    expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
+    expect(whole, greaterThan(1000), reason: 'tokens that must stay whole');
+  });
+
+  test('P1 and P2 for a percent-encoded nested URL (#1035): 10 000 in a '
+      'query or a path, encoded once or twice', () {
+    final failures = <String>[];
+    for (var seed = 0; seed < 10000; seed++) {
+      final r = Random(seed);
+      final plain = r.nextBool();
+      final (nested, hidden, _) = token(r, 1 + r.nextInt(2), benignOnly: plain);
+      var value = Uri.encodeQueryComponent(nested);
+      if (r.nextBool()) {
+        value = Uri.encodeQueryComponent(value);
+      }
+      final text = r.nextBool()
+          ? 'https://a.example.com/login?page=2&next=$value&email=a@b.com'
+          : 'https://a.example.com/r/$value/x?email=a@b.com';
+      for (final (name, out) in [
+        ('redactUrlInText', redactUrlInText(text)),
+        ('redactUrl', redactUrl(text)),
+      ]) {
+        final expected = hidden.isEmpty
+            ? text
+            : text.replaceFirst(value, '***');
+        if (out != expected) {
+          failures.add('$name seed $seed: $nested: $text -> $out');
+        }
+      }
+    }
+    expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
+  });
+
+  test('P1 for a password with spaces in text (#1035): 5 000 between benign '
+      'URLs', () {
+    final failures = <String>[];
+    for (var seed = 0; seed < 5000; seed++) {
+      final r = Random(seed);
+      final (s, t) = (secret(), secret());
+      final scheme = ['pgsql', 'redis', 'amqp', 'mysql'][r.nextInt(4)];
+      final password = ['one $s', '$s two', '$s/x two'][r.nextInt(3)];
+      final first = benign(r);
+      final last = benign(r);
+      final text =
+          '$first failed: $scheme://app:$password@db/shop?token=$t, $last';
+      final out = redactUrlInText(text);
+      if (out != '$first failed: $scheme://app:***@db/shop?token=*** $last') {
+        failures.add('seed $seed: $text -> $out');
+      }
+    }
+    expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
+  });
+
+  test('P2 for log lines that name a server and an address (#1035): 20 000 '
+      'stay whole', () {
+    final failures = <String>[];
+    for (var seed = 0; seed < 20000; seed++) {
+      final r = Random(seed);
+      T one<T>(List<T> of) => of[r.nextInt(of.length)];
+      final server = one([
+        'redis://cache:6379',
+        'mysql://db:3306',
+        'pgsql://db.internal:5432/shop',
+        'amqp://[::1]:5672',
+        'mongodb://a:27017,b:27017/db',
+        'pgsql://db.internal/shop',
+        'redis://cache',
+        'redis://host:port',
+        'sqlite://:memory:',
+        'file://C:/a.txt',
+      ]);
+      final quoted = one([
+        server,
+        "'$server'",
+        '`$server`',
+        '($server)',
+        '[$server]',
+        '"$server"',
+        '*$server*',
+      ]);
+      final words = one(['refused', 'is down', 'timed out after 5 s', 'gone']);
+      // `redis://host:port gone for deploy@box:22` reads as a password.
+      final port = !server.endsWith(':port');
+      final address = one([
+        if (port) ...['deploy@box:22', 'deploy@box/srv', 'root@localhost'],
+        'ops@example.com',
+        'ops@example.com.',
+        '<ops@example.com>',
+        "'app'@'10.0.0.5'",
+        "'app'@'%'",
+      ]);
+      final text =
+          'Error: $quoted${one(['', ',', ':', '.', ';', ' -', ' …'])} '
+          '$words${one([',', '.', ':', ';', '', ' -', '!'])} '
+          '${one(['ask', 'mail', 'for user', 'see'])} $address';
+      final out = redactUrlInText(text);
+      if (out != text) {
+        failures.add('seed $seed: $text -> $out');
+      }
+    }
+    expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
+  });
+
   test('P4: 20 000 arbitrary strings never throw', () {
     // Non-ASCII (one and two code units), lone and broken `%`, brackets,
     // `'`, `(` and `)` (which do not cut a token), and every character the
@@ -231,6 +406,27 @@ void main() {
       'many URLs side by side': (n) => 'x://u:p@h;' * (n ~/ 10),
       'many schemes at one authority': (n) => '${'a://' * (n ~/ 4)}u:p@h',
       'colons in a path': (n) => 'x://h/${':' * n}@',
+      'separators in a nested user': (n) =>
+          'x://h?a=https://${'b&' * (n ~/ 2)}c=d@e',
+      'nested URLs with user info': (n) =>
+          'x://h?${'a=https://b&c=d@e&' * (n ~/ 18)}',
+      'pairs with a password each': (n) =>
+          'x://h?${'token=x://u:p&w@h&' * (n ~/ 18)}',
+      '@ and separators in turn': (n) => 'x://h?a=https://${'b@&' * (n ~/ 3)}c',
+      'encoded URLs in pairs': (n) =>
+          'x://h?${'a=x%3A%2F%2Fu%3Ap%40h&' * (n ~/ 24)}',
+      'encoded URLs without a secret, split by `;`': (n) =>
+          'x://h?${'a=x%3A%2F%2Fh;' * (n ~/ 16)}',
+      'encoded URLs in a path': (n) => 'x://h/${'x%3A%2F%2Fh/' * (n ~/ 14)}',
+      'one value encoded twice': (n) =>
+          'x://h?a=x%253A%252F%252Fh${'%253Fa%253Dx%25253A' * (n ~/ 19)}',
+      'broken escapes': (n) => 'x://h?a=%3A%2F%2F${'%%4' * (n ~/ 3)}',
+      'passwords with a space': (n) => 'x://u:p q@h ' * (n ~/ 13),
+      'passwords without an @': (n) => 'x://u:p q ' * (n ~/ 11),
+      'one password, a long line': (n) => 'x://u:p ${'q ' * (n ~/ 2)}',
+      'webhooks': (n) => 'https://discord.com/api/v9/webhooks/x;' * (n ~/ 38),
+      'slashes in a webhook path': (n) =>
+          'https://discord.com/api/${'/' * n}webhooks/x',
     };
     for (final MapEntry(key: name, value: build) in shapes.entries) {
       final small = build(256 * kib);

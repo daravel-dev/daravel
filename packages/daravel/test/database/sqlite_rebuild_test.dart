@@ -767,6 +767,49 @@ void main() {
       ]),
     );
 
+    test('a cancel after any of its statements leaves the old table or the '
+        'new one, whole', () async {
+      Future<Object?> state() async => [
+        await db.select('SELECT type, name, sql FROM sqlite_master'),
+        await db.select('SELECT * FROM t'),
+      ];
+      final before = await state();
+      for (var after = 1; ; after++) {
+        final token = CancellationToken();
+        var ran = 0;
+        final stop = db.listen((event) {
+          if (++ran == after) {
+            token.cancel('timeout');
+          }
+        });
+        Object? error;
+        try {
+          await token.run(
+            () async =>
+                SchemaBuilder(await db.executor())
+                    .table('t', (t) => t.string('a').nullable().change()),
+          );
+        } on Object catch (e) {
+          error = e;
+        }
+        stop();
+        // No savepoint is left open: a transaction can begin.
+        await db.transaction(() async {});
+        expect(await db.select('PRAGMA foreign_keys'), [
+          {'foreign_keys': 1},
+        ]);
+        if (error == null) {
+          expect(after, greaterThan(20));
+          break;
+        }
+        expect(error, isA<OperationCancelledException>());
+        expect(await state(), before, reason: 'cancelled after $after');
+      }
+      expect(await sqlOf('t'), contains('"a" VARCHAR(255)'));
+      expect(await db.table('t').count(), 3);
+      expect((await objects()).keys, ['trigger t_ins', 'index t_live']);
+    });
+
     for (final keys in ['ON', 'OFF']) {
       test('leaves the old table whole, foreign keys $keys', () async {
         await run(['PRAGMA foreign_keys = $keys']);
