@@ -121,9 +121,10 @@ final class QueueWorkCommand extends DaravelCommand {
         scheduler == null &&
         !CommandRun.endsProcess) {
       app.logger.warning(
-        'queue:work released a job whose handler still runs in this process, '
-        'which goes on: the retry may run beside it. Run queue:work in a '
-        'process of its own when its jobs can time out.',
+        'A job of queue:work timed out and can run again, but its handler '
+        'still runs in this process, which goes on: the retry may run beside '
+        'it. Run queue:work in a process of its own when its jobs can time '
+        'out.',
       );
     }
     stdout.writeln('Processed ${worker.processed} job(s).');

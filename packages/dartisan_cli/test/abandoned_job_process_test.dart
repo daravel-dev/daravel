@@ -188,6 +188,21 @@ void main() {
     );
   }
 
+  test(
+    'queue:work ends with 1 when such a job cannot be released: it would take '
+    'the job again itself, beside the handler',
+    timeout: const Timeout(Duration(minutes: 4)),
+    () async {
+      final (exit, output) = await run('unreleased', ['queue:work']);
+      final log = output.join('\n');
+      expect(exit, 1, reason: log);
+      expect(output.where((line) => line == 'handling'), hasLength(1));
+      expect(output, contains('closed'), reason: log);
+      expect(log, contains('no store'));
+      expect(log, contains('the worker stops for a restart'));
+    },
+  );
+
   for (final command in ['schedule:run', 'schedule:work']) {
     test(
       '$command ends at once with 1 when such a job cannot be released: its '

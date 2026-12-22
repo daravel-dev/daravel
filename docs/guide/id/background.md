@@ -285,7 +285,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:86fb04782c20 -->
+<!-- sha256:8632987df57d -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -368,7 +368,12 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   `Http`-nya ditutup. `token.remaining` adalah sisa waktunya, untuk klien
   yang punya timeout sendiri. `WithoutOverlapping` menahan lock-nya sampai
   `expiresAfter`. Worker yang job-nya timeout lalu di-release berhenti dengan
-  exit code 1, sehingga process manager menjalankan worker baru. Worker yang
+  exit code 1, sehingga process manager menjalankan worker baru. Begitu juga
+  bila store antreannya sedang mati sehingga job itu tidak bisa di-release
+  maupun dicatat sebagai gagal: job-nya tetap direservasi sampai
+  `retry_after`, lalu dijalankan lagi bila masih punya sisa percobaan. Jeda
+  antara dua start juga diatur process manager (lihat unit-unitnya di
+  [Deployment](deployment.md)). Worker yang
   berakhir karena alasan lain (`--max-time`, sinyal stop) juga tidak menunggu
   handler seperti itu: setelah aplikasinya ditutup, prosesnya berakhir,
   beserta apa pun yang masih dikerjakan handler itu. Hal yang sama berlaku

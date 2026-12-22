@@ -1641,6 +1641,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/dartisan queue:work --max-time=3600
 Restart=always
+RestartSec=2
 TimeoutStopSec=90
 
 # /etc/systemd/system/api-schedule.service
@@ -1649,11 +1650,23 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/dartisan schedule:work
 Restart=always
+RestartSec=2
 ```
 
 `--max-time` restarts the queue worker every hour, and `dartisan
 queue:restart` asks running workers to exit after their current job (for
 example at the end of a deploy). Set `TimeoutStopSec` above the longest job.
+
+A worker also ends, with exit code 1, when a job ran past its `timeout` and
+can run again. It does not wait before it ends: the wait between two starts
+is the process manager's. Keep `RestartSec=2`: with systemd's default of
+100 ms, a worker that ends five times within 10 seconds (jobs with a timeout
+of a second, say) is not started again at all (`StartLimitBurst`). In a
+container use `restart: unless-stopped` (Docker waits longer after each quick
+end) or Kubernetes' `restartPolicy: Always`; `on-failure` does not start a
+worker again that ended for `--max-time`, which is exit code 0. A worker
+started while the queue's store is down does not end: it asks again, with a
+growing wait.
 
 Caddy terminates TLS (certificates are automatic) and compresses responses.
 `/etc/caddy/Caddyfile`:

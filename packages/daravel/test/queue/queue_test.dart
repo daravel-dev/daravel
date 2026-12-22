@@ -190,6 +190,43 @@ final class Lingering extends Job {
       Future<void>.delayed(const Duration(milliseconds: 150));
 }
 
+/// Outlives its timeout and a `retry_after` of a second, and counts how many
+/// of it run at once.
+final class Outlasting extends Job {
+  const Outlasting({this.failOnTimeout = false, this.maxExceptions});
+
+  factory Outlasting.fromJson(Map<String, Object?> json) => Outlasting(
+    failOnTimeout: json['fail']! as bool,
+    maxExceptions: json['exceptions'] as int?,
+  );
+
+  static int running = 0;
+  static int most = 0;
+
+  @override
+  String get jobName => 'outlasting';
+  @override
+  int get tries => 3;
+  @override
+  Duration get timeout => const Duration(milliseconds: 20);
+  @override
+  final bool failOnTimeout;
+  @override
+  final int? maxExceptions;
+  @override
+  Map<String, Object?> toJson() => {
+    'fail': failOnTimeout,
+    'exceptions': maxExceptions,
+  };
+  @override
+  Future<void> handle(JobContext ctx) async {
+    running++;
+    most = running > most ? running : most;
+    await Future<void>.delayed(const Duration(seconds: 4));
+    running--;
+  }
+}
+
 /// A queue that [releases] a job as the test says, and does nothing else.
 final class _ReleaseQueue implements QueueDriver {
   _ReleaseQueue(this.releases);
@@ -209,6 +246,7 @@ final class _ReleaseQueue implements QueueDriver {
 final List<JobDefinition> definitions = [
   JobDefinition('greet', Greet.fromJson),
   JobDefinition('lingering', (_) => const Lingering()),
+  JobDefinition('outlasting', Outlasting.fromJson),
   JobDefinition('saved', (j) => Saved(j['value']! as int)),
   JobDefinition('saved-failing', (_) => const SavedFailing()),
   JobDefinition('stale', (j) => Stale(drop: j['drop']! as bool)),
@@ -220,7 +258,10 @@ final List<JobDefinition> definitions = [
 void main() {
   Application? app;
 
-  Future<void> boot(String connection) async {
+  Future<void> boot(
+    String connection, {
+    Map<String, String> env = const {},
+  }) async {
     log.clear();
     app =
         Application.configure(
@@ -233,6 +274,7 @@ void main() {
               'APP_ENV': 'testing',
               'DB_DATABASE': ':memory:',
               'QUEUE_CONNECTION': connection,
+              ...env,
             })
             .withMigrations(const [CreateJobsTable(), CreateCacheTable()])
             .withJobs(definitions)
@@ -951,6 +993,79 @@ void main() {
       });
     },
   );
+
+  // Attempt 1 still runs, and the job stays reserved: this worker must not
+  // take it again once retry_after is over.
+  for (final (what, job, trigger) in [
+    (
+      'released',
+      const Outlasting(),
+      'before update on jobs when new.reserved_at is null',
+    ),
+    (
+      'failed (failOnTimeout)',
+      const Outlasting(failOnTimeout: true),
+      'before insert on failed_jobs',
+    ),
+    (
+      'failed (maxExceptions)',
+      const Outlasting(maxExceptions: 1),
+      'before insert on failed_jobs',
+    ),
+  ]) {
+    test('a job past its timeout that cannot be $what stops the worker for a '
+        'restart too', () async {
+      await boot('database', env: {'QUEUE_RETRY_AFTER': '1s'});
+      await app!.run(() async {
+        Outlasting.running = Outlasting.most = 0;
+        // The rest of the store works: only this one write fails.
+        await DB.statement(
+          "create trigger no_store $trigger "
+          "begin select raise(abort, 'no store'); end",
+        );
+        await Queue.push(job);
+        var told = 0;
+        Queue.manager.processor.onStillReserved = () => told++;
+        final code = await QueueWorker(Queue.manager).run(
+          const WorkerOptions(
+            sleep: Duration(milliseconds: 100),
+            maxTime: Duration(seconds: 3),
+          ),
+        );
+        expect(Outlasting.most, 1, reason: 'no try beside the first');
+        expect(code, 1, reason: 'a restart, as after a release');
+        expect(told, 1, reason: 'a scheduler has to end as well');
+        final row = (await DB.table('jobs').get()).single;
+        expect(row['reserved_at'], isNotNull, reason: 'for another worker');
+      });
+    });
+  }
+
+  test('a job on its last try that cannot be failed does not stop the worker: '
+      'it never runs again', () async {
+    await boot('database', env: {'QUEUE_RETRY_AFTER': '1s'});
+    await app!.run(() async {
+      Outlasting.running = Outlasting.most = 0;
+      await DB.statement(
+        'create trigger no_store before insert on failed_jobs '
+        "begin select raise(abort, 'no store'); end",
+      );
+      await Queue.push(const Outlasting());
+      var told = 0;
+      Queue.manager.processor.onStillReserved = () => told++;
+      final code = await QueueWorker(Queue.manager).run(
+        const WorkerOptions(
+          tries: 1,
+          sleep: Duration(milliseconds: 100),
+          maxTime: Duration(seconds: 3),
+        ),
+      );
+      expect(Outlasting.most, 1);
+      expect(code, 0);
+      expect(told, 0);
+      expect(await DB.table('jobs').count(), 1);
+    });
+  });
 
   test('a job released with its handler still running waits for as long as its '
       'process may go on; another failure waits as it did', () async {
