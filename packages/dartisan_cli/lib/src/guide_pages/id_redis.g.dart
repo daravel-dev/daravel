@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/redis.md`.
-const String pageIdRedis = r'''<!-- source: redis.md sha256:37ffbbdb8349 -->
+const String pageIdRedis = r'''<!-- source: redis.md sha256:fb719b19e32c -->
 # Redis
 
 Di satu server, Daravel tidak membutuhkan Redis: coordinator, di main
