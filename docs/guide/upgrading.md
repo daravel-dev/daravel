@@ -575,7 +575,8 @@ hide the package's name in that file, or rename yours.
   copy each, where the store keeps JSON (`redis`, `file`, `database`,
   `tiered`). They shared one object, and a change to it.
 - With `APP_DEBUG=true` a `404` or `405` that no route answers has a
-  `solutions` key in its JSON, and a browser gets the error page.
+  `solutions` key in its JSON, and a browser gets the error page; not with
+  `APP_ENV=testing`, so your tests see the bodies they saw.
 - `HASH_QUEUE_TIMEOUT` covers the start of a hashing isolate too. A value of
   a few milliseconds can refuse the first logins of a process.
 - `SIGTERM` while a server still boots lets the provider that is booting

@@ -622,7 +622,8 @@ ganti nama milik Anda.
   `file`, `database`, `tiered`). Dulu mereka berbagi satu objek, termasuk
   perubahan padanya.
 - Dengan `APP_DEBUG=true`, `404` atau `405` yang tidak dijawab route mana pun
-  punya key `solutions` di JSON-nya, dan browser mendapat halaman error.
+  punya key `solutions` di JSON-nya, dan browser mendapat halaman error;
+  tidak dengan `APP_ENV=testing`, jadi test Anda melihat body yang sama.
 - `HASH_QUEUE_TIMEOUT` juga mencakup waktu start sebuah isolate hashing. Nilai
   beberapa milidetik bisa menolak login-login pertama sebuah proses.
 - `SIGTERM` selagi server masih boot membiarkan provider yang sedang boot

@@ -1624,23 +1624,28 @@ final class Application {
     // Read again by the middleware, for each large body: a value that is
     // no duration stops the boot instead.
     CompressResponseMiddleware.offloadWaitFromEnv(env);
-    kernel = HttpKernel(
-      router: served,
-      middleware: middleware,
-      exceptions: exceptions,
-      logger: logger,
-      multipartLimits: MultipartLimits.fromEnv(env),
-      maxInputVars: Request.maxInputVarsFromEnv(env),
-      jsonMaxDepth: Request.jsonMaxDepthFromEnv(env),
-      jsonBodyLimit: BodyLimits.jsonFromEnv(env),
-      formBodyLimit: BodyLimits.formFromEnv(env),
-      requestIdTrustHeader: RequestId.trustHeaderFromEnv(env),
-      cancelOnTimeout: CancelOnTimeout.fromEnv(env),
-      onTimeout: (mode, waitingOn) =>
-          container.make<AppMetrics>().recordTimeout(mode, waitingOn),
-      onOverrun: (mode, overrun) =>
-          container.make<AppMetrics>().recordOverrun(mode, overrun),
-    )..namesRoutes = appConfig.debug && !appConfig.isProduction;
+    kernel =
+        HttpKernel(
+            router: served,
+            middleware: middleware,
+            exceptions: exceptions,
+            logger: logger,
+            multipartLimits: MultipartLimits.fromEnv(env),
+            maxInputVars: Request.maxInputVarsFromEnv(env),
+            jsonMaxDepth: Request.jsonMaxDepthFromEnv(env),
+            jsonBodyLimit: BodyLimits.jsonFromEnv(env),
+            formBodyLimit: BodyLimits.formFromEnv(env),
+            requestIdTrustHeader: RequestId.trustHeaderFromEnv(env),
+            cancelOnTimeout: CancelOnTimeout.fromEnv(env),
+            onTimeout: (mode, waitingOn) =>
+                container.make<AppMetrics>().recordTimeout(mode, waitingOn),
+            onOverrun: (mode, overrun) =>
+                container.make<AppMetrics>().recordOverrun(mode, overrun),
+          )
+          ..namesRoutes =
+              appConfig.debug &&
+              !appConfig.isProduction &&
+              !appConfig.isTesting;
     container.instance<HttpKernel>(kernel);
     final upstream = _builder._upstream;
     if (upstream != null && only == null) {

@@ -16,7 +16,8 @@ void main() {
   }) async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
-          'APP_ENV': 'testing',
+          // Not 'testing', where no route is named.
+          'APP_ENV': 'local',
           'APP_DEBUG': '$debug',
           'DB_DATABASE': ':memory:',
           'LOG_LEVEL': 'emergency',
@@ -308,6 +309,25 @@ void main() {
       }
     });
 
+    test('nor in a test, whose environment has the APP_DEBUG=true of .env: '
+        'the tests of a new project compare the whole body', () async {
+      final running = await app(env: {'APP_ENV': 'testing'});
+      for (final html in [false, true]) {
+        final missed = await ask(running, '/usres', html: html);
+        expect(jsonDecode(missed.body), {
+          'message': 'The route usres could not be found.',
+        });
+        final refused = await ask(
+          running,
+          '/users',
+          method: 'DELETE',
+          html: html,
+        );
+        expect(refused.status, 405);
+        expect((jsonDecode(refused.body) as Map).keys, ['message']);
+      }
+    });
+
     test('nor in production where APP_ALLOW_DEBUG_IN_PRODUCTION lets '
         'APP_DEBUG=true boot', () async {
       final running = await app(
@@ -367,10 +387,17 @@ void main() {
       '/${List.filled(5, 'z' * 40).join('/')}',
     ]) {
       final watch = Stopwatch()..start();
-      final response = await ask(running, path);
+      // Not over a socket, where the limit of the headers comes first.
+      final response = await running.handle(
+        Request.fake(path: path, headers: {'accept': 'application/json'}),
+      );
+      final body = jsonDecode(await response.bodyText()) as Map;
       watch.stop();
       expect(response.status, 404);
-      expect(solution(response)['title'], 'No route is near this path');
+      expect(
+        ((body['solutions'] as List).single as Map)['title'],
+        'No route is near this path',
+      );
       expect(watch.elapsedMilliseconds, lessThan(1000));
     }
   });

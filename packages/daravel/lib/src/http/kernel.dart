@@ -117,7 +117,8 @@ final class HttpKernel {
 
   /// Whether a 404 or 405 may name routes to the client: the
   /// application's `APP_DEBUG`, but never in production, also not where
-  /// `APP_ALLOW_DEBUG_IN_PRODUCTION` lets it boot. Kept apart from
+  /// `APP_ALLOW_DEBUG_IN_PRODUCTION` lets it boot, nor with
+  /// `APP_ENV=testing`, where a test compares the body. Kept apart from
   /// `ExceptionHandler.debug`, which an application can turn on by hand
   /// anywhere.
   @internal

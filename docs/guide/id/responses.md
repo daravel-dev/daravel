@@ -863,7 +863,7 @@ Renderer boleh `async`: renderer bisa menulis baris audit atau membaca
 terjemahan sebelum menjawab.
 
 ### Halaman error debug
-<!-- sha256:a2f34840592a -->
+<!-- sha256:aa6fa032fa26 -->
 
 Dengan `APP_DEBUG=true` (tidak pernah di production: boot menolaknya
 dengan `APP_ENV=production`), exception yang bukan exception HTTP
@@ -934,7 +934,8 @@ Renderer yang Anda daftarkan untuk exception itu tetap didahulukan, dan 404
 yang dilempar handler (`abort(404)`, `findOrFail`) tetap memakai body-nya.
 Tanpa `APP_DEBUG` tidak ada route yang dicari atau disebut, dan dengan
 `APP_ENV=production` tidak pernah, juga dengan
-`APP_ALLOW_DEBUG_IN_PRODUCTION=true`.
+`APP_ALLOW_DEBUG_IN_PRODUCTION=true`. Dengan `APP_ENV=testing` juga tidak:
+sebuah test mendapat body yang dikirim production.
 
 Solusi adalah perbaikan yang ditampilkan di halaman: exception bisa
 menyebut solusinya sendiri (`implements ProvidesSolution`), provider yang
