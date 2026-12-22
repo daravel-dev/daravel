@@ -815,9 +815,33 @@ final class Application {
   /// them too.
   List<ConfigCheck> get configChecks => List.unmodifiable([
     DatabaseConfig.check,
-    QueueConfig.check,
+    _checkQueueConfig,
     ..._builder._configChecks,
   ]);
+
+  /// [QueueConfig.check], which knows the stores by their names. For a store
+  /// of [ApplicationBuilder.withCacheStore] with the name of a built-in one
+  /// it holds unless every server shares that store. Before the cache is
+  /// there to ask, [boot] says nothing yet and asks again at its end.
+  Iterable<ConfigIssue> _checkQueueConfig(Env env, ConfigRepository config) {
+    final issues = QueueConfig.check(env, config);
+    final locks = config.section<QueueConfig>().uniqueLockStore;
+    if (issues.isNotEmpty && _isOwnStore(locks)) {
+      if (!container.bound<CacheManager>() ||
+          _bootedStoreScope(locks, locks: true) == StateScope.cluster) {
+        return const [];
+      }
+    }
+    return issues;
+  }
+
+  /// Whether [name] names a store of [ApplicationBuilder.withCacheStore].
+  /// `array` is the `memory` store unless a store has that name.
+  bool _isOwnStore(String name) {
+    final stores = _builder._cacheStores;
+    return stores.containsKey(name) ||
+        name == CacheManager.arrayStore && stores.containsKey('memory');
+  }
 
   /// Stops serving to be started again (`reverb:restart`): the server
   /// drains as at shutdown and [serve] returns. A worker isolate of the
@@ -1793,6 +1817,11 @@ final class Application {
     );
 
     _checkMaintenanceStore(appConfig);
+    if (_isOwnStore(config.section<QueueConfig>().uniqueLockStore)) {
+      for (final issue in _checkQueueConfig(env, config)) {
+        logger.warning('Config: ${issue.message}');
+      }
+    }
     _checkNotStopped();
     config.freeze();
     Container.pushRoot(container);
@@ -2748,7 +2777,10 @@ final class Application {
     Request request, {
     FutureOr<void> Function()? prepare,
   }) async {
-    await boot();
+    // Not awaited again by every request: a boot happens once.
+    if (!_booted) {
+      await boot();
+    }
     Future<void>? streaming;
     return container.runScoped<Response>('request', (scope) async {
       scope.put<Request>(request);
@@ -3093,6 +3125,7 @@ final class Application {
       };
       probe
         .._ensureProcessesShareState(processCount)
+        .._warnOfOwnFileStore(processCount)
         // Replicas of this supervisor, too: the file store, which its
         // processes share, is not shared with them.
         .._ensureClusterSharesState()
@@ -3754,7 +3787,7 @@ final class Application {
     if (env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE')) {
       return;
     }
-    final unshared = _unsharedStores(const {'memory', 'process'});
+    final unshared = storesNotShared(instances: false);
     if (unshared.isNotEmpty) {
       throw ConfigException(
         'APP_PROCESSES=$processes runs $processes separate processes, so '
@@ -3765,6 +3798,39 @@ final class Application {
         'caches, rate limits and locks.',
       );
     }
+  }
+
+  /// Warns of a store of [ApplicationBuilder.withCacheStore] called `file`
+  /// that each isolate keeps for itself: [_ensureProcessesShareState] goes by
+  /// that name, which stands for a directory the processes share. A warning,
+  /// since such a server has always started. A store that says
+  /// [StateScope.process] is left alone: [FileStore] says so too, and so does
+  /// one of your own that writes to the disk.
+  void _warnOfOwnFileStore(int processes) {
+    if (ownFileStoreAdvice(processes) case final advice?) {
+      logger.warning(advice);
+    }
+  }
+
+  /// What [_warnOfOwnFileStore] logs, or null. For a server that
+  /// [_ensureProcessesShareState] lets start. For `dartisan doctor`.
+  @internal
+  String? ownFileStoreAdvice(int processes) {
+    if (env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE') ||
+        !_isOwnStore('file') ||
+        !_bootedStoreIsIsolateLocal('file', locks: true)) {
+      return null;
+    }
+    final unshared = _unsharedStores(const {'file'});
+    return unshared.isEmpty
+        ? null
+        : 'APP_PROCESSES=$processes runs $processes separate processes, and '
+              'the application has a cache store of its own called file that '
+              'each isolate keeps for itself: ${unshared.join(', ')}. Point '
+              'them at database or redis (CACHE_STORE, CACHE_LIMITER, '
+              'QUEUE_UNIQUE_LOCK_STORE), or set '
+              'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept per-process '
+              'caches, rate limits and locks.';
   }
 
   /// What a server with [isolates] HTTP isolates is told of a cache store
@@ -3900,19 +3966,32 @@ final class Application {
     }
   }
 
+  /// The stores `serveWith` refuses with `APP_PROCESSES` above 1, or with
+  /// [instances] under `APP_CLUSTERED=true`, as `NAME=store`. The scopes of
+  /// the built-in ones: `memory` (`array`) is the isolate's, `process` the
+  /// process's, and `file` the machine's, which its processes share and
+  /// other instances do not. `dartisan doctor` asks this too.
+  @internal
+  List<String> storesNotShared({required bool instances}) =>
+      _unsharedStores({'memory', 'process', if (instances) 'file'});
+
+  /// Whether [name] names a store of [ApplicationBuilder.withCacheStore]
+  /// that every server shares, whatever the built-in store of that name
+  /// does. `dartisan doctor` asks this too.
+  @internal
+  bool isOwnSharedStore(String name) =>
+      _isOwnStore(name) &&
+      _bootedStoreScope(name, locks: true) == StateScope.cluster;
+
   /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
-  /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [local], as
+  /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [stores], as
   /// `NAME=store`. An unset `CACHE_LIMITER` is the `process` store. With
   /// them the stores routes name in `idempotent(store:)`. `array` is the
   /// `memory` store. One of [ApplicationBuilder.withCacheStore] that took a
   /// name of [stores] is left out when every server shares it.
   List<String> _unsharedStores(Set<String> stores) {
     final local = {...stores, CacheManager.arrayStore}
-      ..removeWhere(
-        (name) =>
-            _builder._cacheStores.containsKey(name) &&
-            _bootedStoreScope(name, locks: true) == StateScope.cluster,
-      );
+      ..removeWhere(isOwnSharedStore);
     final cache = config.section<CacheConfig>();
     final queue = config.section<QueueConfig>();
     return <String>[
@@ -3949,9 +4028,7 @@ final class Application {
         (clustered == null && !config.section<AppConfig>().isProduction)) {
       return;
     }
-    // The scopes of the built-in stores: memory (array) is the isolate's,
-    // process the process's, file the machine's (StateScope.process).
-    final unshared = _unsharedStores(const {'memory', 'process', 'file'});
+    final unshared = storesNotShared(instances: true);
     if (unshared.isEmpty || _allowsUnsharedState(strict: clustered == true)) {
       return;
     }
@@ -4083,6 +4160,27 @@ final class Application {
   /// The names [ApplicationBuilder.withEmbeddedWorker] registered.
   Iterable<String> get embeddedWorkerNames => _builder._embeddedWorkers.keys;
 
+  /// Why `serveWith` would refuse the embedded workers of [options], or
+  /// null. For `dartisan doctor`.
+  @internal
+  String? embeddedWorkersRefusal(ServeOptions options) =>
+      _refusal(() => _ensureEmbeddedWorkers(options.embedWorkers));
+
+  /// Why `serveWith` would refuse to share an in-memory SQLite database
+  /// with the isolates of [options], or null. For `dartisan doctor`.
+  @internal
+  String? inMemoryDatabaseRefusal(ServeOptions options) =>
+      _refusal(() => _ensureDatabaseServeable(options));
+
+  static String? _refusal(void Function() ensure) {
+    try {
+      ensure();
+      return null;
+    } on ConfigException catch (refused) {
+      return refused.message;
+    }
+  }
+
   /// Refuses an embedded worker name nothing registered.
   void _ensureEmbeddedWorkers(List<String> names) {
     final unknown = [
@@ -4123,6 +4221,10 @@ final class Application {
     // unknown DARAVEL_ENGINE only after its boot.
     selectHttpEngine(resolved.engine);
     _ensureQueueServeable(resolved);
+    _ensureDatabaseServeable(resolved);
+  }
+
+  void _ensureDatabaseServeable(ServeOptions resolved) {
     final db = config.section<DatabaseConfig>();
     final connection = db.connections[db.defaultConnection];
     if (connection?.driver != 'sqlite' || connection?.database != ':memory:') {

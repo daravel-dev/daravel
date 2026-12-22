@@ -314,6 +314,39 @@ void main() {
       });
     });
 
+    test('a transaction that rolls back leaves the uploaded file for '
+        'another try', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final s3 = Storage.fake('s3');
+        final post = await gallery();
+        final upload = await MediaLibrary.presignUpload(
+          fileName: 'a.txt',
+          size: 5,
+          disk: 's3',
+        );
+        await s3.put(upload.path, 'hello');
+        Future<Media> claim() async =>
+            (await post.addMediaFromPresignedUpload(upload.token))
+                .toMediaCollection('files');
+        late Media lost;
+        await expectLater(
+          DB.transaction(() async {
+            lost = await claim();
+            throw StateError('no');
+          }),
+          throwsStateError,
+        );
+        s3
+          ..assertMissing(lost.path())
+          ..assertExists(upload.path);
+
+        final media = await DB.transaction(claim);
+        expect(await s3.get(media.path()), 'hello');
+        s3.assertMissing(upload.path);
+      });
+    });
+
     test('claims of one token at once add one media, the others are '
         'refused', () async {
       final app = await migrated();

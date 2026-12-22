@@ -1781,12 +1781,13 @@ Nothing is bound in `DB.unprepared`, so never put input in its SQL;
 
 A transaction that a script or a procedure (`CALL`) starts must end in the
 same call; `DB.transaction` is the way to spread one over several. Outside
-`DB.transaction`, PostgreSQL rolls back one left open, and the call fails.
-MySQL and MariaDB roll it back only when a `DB.unprepared` script fails. A
-script that ends without its `COMMIT`, or a procedure that returns or fails
-before its own, leaves the transaction open on the pooled connection, for
-whichever query gets that connection next. On
-SQLite, which has one connection, it stays open for the queries that follow.
+`DB.transaction`, on PostgreSQL, MySQL and MariaDB, the call that leaves one
+open fails, and the transaction is rolled back: its connection is closed
+instead of going back to the pool. On MySQL and MariaDB a query that only
+turns autocommit off succeeds, but its connection is closed too, and the log
+says so once. The exception is a connection that opens with autocommit off,
+as `init_commands` can ask. SQLite has one connection, where the transaction
+stays open for the queries that follow.
 
 The placeholders of raw SQL with bindings (`?`, `:name`) are found by a
 scan that knows quotes but not MySQL's backslash escape (`'it\'s'`) or
@@ -2208,7 +2209,7 @@ The total is the number of rows the query returns over all pages. For
 `distinct` or a union the rows that are left: these are counted as
 `SELECT COUNT(*) FROM (<the query>)`. MySQL and MariaDB refuse such a
 subquery when it selects two columns of one name (`posts.id` and
-`users.id`, or `*` over a join): select the columns, with an alias for one
+`users.id`, or, with `distinct()` or a union, `*` over a join): select the columns, with an alias for one
 of the two. Raw SQL that changes the number of rows is
 not seen, so write `distinct()`, not `selectRaw('DISTINCT kind')`. With
 `lockForUpdate()` or `sharedLock()` PostgreSQL locks the rows of the page
@@ -2216,7 +2217,9 @@ only; MySQL and MariaDB lock every row they count, as in Laravel.
 
 `count()` and the other aggregates read a union, or a query with `having`,
 the same way: `sum('total')` adds up the `total` column of its rows, and
-its `limit` holds. `distinct().count()` is the number of distinct rows.
+its `limit` holds. Raw SQL (`sum(DB.raw('n * 2'))`) reads those rows too, and
+over a join without a `select()` they hold the columns of the query's own
+table alone: write `sum('item_id')`, or select what is summed. `distinct().count()` is the number of distinct rows.
 Laravel ignores the `distinct()` there and in the total of `paginate()`.
 After `groupBy()` alone, `count()` is the count of the first group, as in
 Laravel; the number of groups is `(await query.get()).length`, or the total

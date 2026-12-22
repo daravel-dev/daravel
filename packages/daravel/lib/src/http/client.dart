@@ -395,21 +395,23 @@ final class HttpClientFactory {
     // One deadline for the whole request: each phase gets what is left, or
     // what the work this request belongs to has left.
     final elapsed = Stopwatch()..start();
+    var limitedByWork = false;
     Duration left() {
+      limitedByWork = false;
       token?.throwIfCancelled();
       final remaining = timeout - elapsed.elapsed;
       if (remaining <= Duration.zero) {
         throw TimeoutException('The request ran out of time.', timeout);
       }
       final work = token?.remaining;
-      return work != null && work < remaining ? work : remaining;
+      limitedByWork = work != null && work < remaining;
+      return limitedByWork ? work! : remaining;
     }
 
-    io.HttpClientRequest? outgoing;
-    try {
-      final opening = client.openUrl(request.method, diverted ?? request.url);
+    Future<io.HttpClientRequest> open(String method, Uri url) async {
+      final opening = client.openUrl(method, url);
       try {
-        outgoing = await _unlessCancelled<io.HttpClientRequest>(
+        return await _unlessCancelled<io.HttpClientRequest>(
           opening.timeout(left()),
           token,
         );
@@ -422,9 +424,19 @@ final class HttpClientFactory {
         }
         rethrow;
       }
-      if (!followRedirects) {
-        outgoing.followRedirects = false;
-      }
+    }
+
+    Future<io.HttpClientResponse> answerTo(io.HttpClientRequest sent) {
+      final time = left(); // First: past it, nothing is sent.
+      return _unlessCancelled(sent.close().timeout(time), token);
+    }
+
+    io.HttpClientRequest? outgoing;
+    try {
+      outgoing = await open(request.method, diverted ?? request.url)
+        // Followed below: dart:io keeps the request it follows one with to
+        // itself, and nothing could stop that one.
+        ..followRedirects = false;
       for (final MapEntry(:key, :value) in request.headers.entries) {
         for (final item in value) {
           outgoing.headers.add(key, item);
@@ -434,28 +446,51 @@ final class HttpClientFactory {
         // Streamed part by part: addStream waits for the socket, so a file
         // is never held in memory. Without every length, chunked.
         outgoing.contentLength = bodyLength ?? -1;
+        final time = left();
         await _unlessCancelled(
-          outgoing.addStream(multipart.body()).timeout(left()),
+          outgoing.addStream(multipart.body()).timeout(time),
           token,
         );
       } else if (request.body.isNotEmpty) {
+        left(); // As in [answerTo]: a large body goes out at once.
         final bytes = utf8.encode(request.body);
         outgoing
           ..contentLength = bytes.length
           ..add(bytes);
       }
-      final incoming = await _unlessCancelled(
-        outgoing.close().timeout(left()),
-        token,
-      );
-      final Duration rest;
-      try {
-        rest = left();
-      } on Object {
-        // Aborting the request no longer closes it once the answer came.
-        _closeUnread(incoming);
-        rethrow;
+      var incoming = await answerTo(outgoing);
+      Duration restFor(io.HttpClientResponse response) {
+        try {
+          return left();
+        } on Object {
+          // Aborting the request no longer closes it once the answer came.
+          _closeUnread(response);
+          rethrow;
+        }
       }
+
+      var last = outgoing; // Of those sent, the one whose answer this is.
+      final followed = <Uri>[];
+      while (followRedirects && incoming.isRedirect) {
+        // To its end, so that the connection can be used again.
+        await _readBody(
+          incoming,
+          restFor(incoming),
+          null,
+          request.url,
+          last,
+          token,
+          keep: false,
+        );
+        final target = _redirectTarget(incoming, followed, last);
+        final method = last.method == 'POST' ? 'GET' : last.method; // A 303.
+        final next = outgoing = await open(method, target)
+          ..followRedirects = false;
+        _copyHeaders(last, next);
+        last = next;
+        incoming = await answerTo(next);
+      }
+      final rest = restFor(incoming);
       final headers = Headers();
       incoming.headers.forEach((name, values) {
         for (final value in values) {
@@ -468,7 +503,7 @@ final class HttpClientFactory {
           rest,
           maxBytes,
           request.url,
-          outgoing,
+          last,
           sink,
           token,
           // What the disk still does is no call of the service.
@@ -486,7 +521,7 @@ final class HttpClientFactory {
         rest,
         maxBytes,
         request.url,
-        outgoing,
+        last,
         token,
       );
       return ClientResponse(
@@ -516,6 +551,12 @@ final class HttpClientFactory {
       // more of the body is read into memory.
       outgoing?.abort();
       token?.throwIfCancelled(); // The time was that of the work.
+      if (limitedByWork) {
+        // Work that has ended meanwhile, and left this call running.
+        throw OperationCancelledException(
+          const PastDeadline('the time of the work that sent it was up'),
+        );
+      }
       throw ConnectionException(
         'Request to ${_shown(request.url)} timed out after '
         '${_duration(timeout)}.',
@@ -584,18 +625,84 @@ final class HttpClientFactory {
     return result.future;
   }
 
+  // Redirects, by the rules of dart:io as read from the Dart SDK 3.14.2
+  // (`lib/_http/http_impl.dart`: `_HttpClientRequest._handleIncoming`,
+  // `_HttpClientResponse.redirect`, `_HttpClient._openUrlFromRequest`,
+  // `shouldCopyHeaderOnRedirect` and `_isSameOrigin`). Compare them again
+  // with a new SDK, the list of [_originHeaders] above all. Which answers are
+  // a redirect (`isRedirect`) and how many are followed (`maxRedirects`)
+  // still comes from dart:io.
+
+  /// Where the redirect [incoming], the answer to [sent], leads after the
+  /// addresses [followed] so far, with the errors of dart:io.
+  static Uri _redirectTarget(
+    io.HttpClientResponse incoming,
+    List<Uri> followed,
+    io.HttpClientRequest sent,
+  ) {
+    if (followed.length >= sent.maxRedirects) {
+      throw const io.RedirectException('Redirect limit exceeded', []);
+    }
+    final location = incoming.headers.value(io.HttpHeaders.locationHeader);
+    if (location == null) {
+      throw const io.RedirectException(
+        'Server response has no Location header for redirect',
+        [],
+      );
+    }
+    final url = Uri.parse(location);
+    if (followed.contains(url)) {
+      throw const io.RedirectException('Redirect loop detected', []);
+    }
+    followed.add(url);
+    return sent.uri.resolveUri(url);
+  }
+
+  /// The headers that say who asks: they stay on their origin (RFC 6454).
+  static const Set<String> _originHeaders = {
+    'authorization',
+    'www-authenticate',
+    'proxy-authorization',
+    'proxy-authenticate',
+    'cookie',
+    'cookie2',
+  };
+
+  /// Gives [next], which follows a redirect of [sent], the headers of
+  /// [sent] it has not set itself, those of [_originHeaders] only on the same
+  /// origin, as dart:io 3.14.2 does; it has no body.
+  static void _copyHeaders(
+    io.HttpClientRequest sent,
+    io.HttpClientRequest next,
+  ) {
+    final sameOrigin =
+        sent.uri.scheme == next.uri.scheme &&
+        sent.uri.host == next.uri.host &&
+        sent.uri.port == next.uri.port;
+    sent.headers.forEach((name, values) {
+      if (next.headers[name] == null &&
+          (sameOrigin || !_originHeaders.contains(name.toLowerCase()))) {
+        next.headers.set(name, values);
+      }
+    });
+    next
+      ..headers.chunkedTransferEncoding = false
+      ..contentLength = 0;
+  }
+
   /// Reads [incoming] within [timeout], refusing more than [maxBytes]. On
   /// either, or when [token] is cancelled, the subscription is cancelled
   /// and the request aborted, so the connection closes instead of streaming
-  /// on into this isolate.
+  /// on into this isolate. Unless [keep], the body is read and dropped.
   static Future<Uint8List> _readBody(
     io.HttpClientResponse incoming,
     Duration timeout,
     int? maxBytes,
     Uri url,
     io.HttpClientRequest outgoing,
-    CancellationToken? token,
-  ) {
+    CancellationToken? token, {
+    bool keep = true,
+  }) {
     _refuseDeclared(incoming, maxBytes, url);
     final done = Completer<Uint8List>();
     final body = BytesBuilder(copy: false);
@@ -624,7 +731,9 @@ final class HttpClientFactory {
     );
     subscription = incoming.listen(
       (chunk) {
-        body.add(chunk);
+        if (keep) {
+          body.add(chunk);
+        }
         if (maxBytes != null && body.length > maxBytes) {
           fail(ResponseTooLargeException(url, maxBytes));
         }

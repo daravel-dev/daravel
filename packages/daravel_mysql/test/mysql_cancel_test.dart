@@ -197,6 +197,12 @@ void main() {
 
     setUp(() async {
       other = await start(pool: 2);
+      // Not a tearDown: that runs after the shutdown, which refuses it.
+      addTearDown(
+        () => other.run(
+          () async => (await Schema.builder()).dropIfExists('cancel_notes'),
+        ),
+      );
       await other.run(() async {
         final schema = await Schema.builder();
         await schema.dropIfExists('cancel_notes');
@@ -206,11 +212,6 @@ void main() {
         });
       });
     });
-    tearDown(
-      () => other.run(
-        () async => (await Schema.builder()).dropIfExists('cancel_notes'),
-      ),
-    );
 
     Future<List<Object?>> notes() => other.run(
       () async => [

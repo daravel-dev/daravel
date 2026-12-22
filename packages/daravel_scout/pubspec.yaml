@@ -20,7 +20,7 @@ resolution: workspace
 
 dependencies:
   daravel: ^1.30.0
-  postgres: ^3.7.2
+  postgres: ^3.8.0
 
 dev_dependencies:
   daravel_mysql: ^1.30.0

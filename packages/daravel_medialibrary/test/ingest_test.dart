@@ -352,6 +352,55 @@ void main() {
     });
   });
 
+  group('a transaction that rolls back', () {
+    test('takes the files added in it away', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final album = await Album.definition.query().create({'title': 'A'});
+        for (final nested in [false, true]) {
+          await DB
+              .transaction(() async {
+                Future<void> body() async {
+                  await album
+                      .addMediaFromBytes(jpeg(64, 48), fileName: 'a.jpg')
+                      .toMediaCollection('photos');
+                  expect(filesUnder('${dir.path}/tracked'), hasLength(2));
+                  throw StateError('no');
+                }
+
+                await (nested ? DB.transaction(body) : body());
+              })
+              .then((_) {}, onError: (Object _) {});
+          expect(await Media.query().builder.count(), 0);
+          expect(filesUnder('${dir.path}/tracked'), isEmpty);
+        }
+      });
+    });
+
+    test('leaves the files of a media that got its number since', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final album = await Album.definition.query().create({'title': 'A'});
+        Future<Media> add(String name) => album
+            .addMediaFromBytes(utf8.encode(name), fileName: name)
+            .toMediaCollection('photos');
+        late Media rolledBack;
+        late Media since;
+        await expectLater(
+          DB.transaction(() async {
+            // Runs first: SQLite gives the number of the lost row again.
+            DB.afterRollback(() async => since = await add('b.txt'));
+            rolledBack = await add('a.txt');
+            throw StateError('no');
+          }),
+          throwsStateError,
+        );
+        expect(since.id, rolledBack.id);
+        expect(await tracked.get(since.path()), 'b.txt');
+      });
+    });
+  });
+
   group('streaming', () {
     test('an upload is streamed to the disk, its type read from its '
         'content', () async {

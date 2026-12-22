@@ -145,6 +145,23 @@ void main() {
       },
     );
 
+    test('at its end, without a COMMIT: the call fails', () async {
+      final db = driver();
+      await db.connect();
+      addTearDown(db.close);
+      await expectLater(
+        db.unprepared(start),
+        throwsA(
+          isA<Exception>().having(
+            (e) => '$e',
+            'message',
+            contains('left a transaction open'),
+          ),
+        ),
+      );
+      await expectClean(db);
+    });
+
     test('one that succeeds keeps its connection', () async {
       final db = driver();
       await db.connect();

@@ -124,6 +124,12 @@ application lists them.
   again and repeats the request. A clear body from such a client is
   refused before the handler runs, and a session id the store does not
   know (expired, another server) is `409` even with the legacy key.
+- A request that may change something (any method but `GET`, `HEAD` and
+  `OPTIONS`) and sends a session id the store does not know gets that `409`
+  before its handler on a route whose answers are encrypted, with or without a
+  body: the client repeats it after the handshake, and the work is done once.
+  See [writes with an expired session](#writes-with-an-expired-session) for
+  what this cannot tell.
 - While that store cannot be reached (Redis is down) a request with a
   session, and a handshake, is `503`. The session is still good: the client
   keeps its keys and tries again later. No handler ran. Seal the body anew
@@ -213,6 +219,38 @@ each worker isolate; it names the type of the exception, not its message,
 which could quote the payload. The encoder belongs to the application it was
 given to: another one, a test's included, keeps its own.
 
+### Writes with an expired session
+
+A `DELETE`, or a `POST` without a body ("send the mail again"), with an
+`X-Session-Id` that has expired is refused before the handler by what is known
+then: the route has the `teobiefy` middleware, and `encryptResponse`, where
+there is one, says that its answer is encrypted. What the handler would have
+answered is not known, so:
+
+- A route whose answer has nothing to encrypt (`204 No Content`, a text, JSON
+  without `data`) is refused too, though its answer would have passed. A client
+  that sends a session id shakes hands on the `409` and notices nothing. To
+  serve it at once, let `encryptResponse` return false for the route, or take
+  the middleware off it with `withoutMiddleware`. The same goes for a handshake
+  that takes no body and sets `Teobiefy.handshakeAttribute` in its handler or
+  in a middleware after `teobiefy`, if the client sends its old id there.
+- As global middleware, `teobiefy` runs before the route is known. There a
+  write without a body still runs, and its `409` comes after it. Put the
+  middleware on the routes.
+- An `encryptResponse` that reads what only the handler sets does not have it
+  yet. If it throws or returns false then, the write runs, and the `409` still
+  comes after it when the function returns true the second time. If it returns
+  true, the write is refused, also where it would have returned false after the
+  handler. Decide on the route instead.
+
+A client that sends no `X-Session-Id` may not know the handshake at all, so its
+write without a body runs. An answer without `data` reaches it; one with `data`
+becomes the `409` after the work is done, unless the legacy key encrypts it. A
+client that then shakes hands and repeats the request has the work done twice:
+shake hands before the first write, or put
+[`.idempotent()`](routing.md#safe-retries) on the route and send an
+`Idempotency-Key`.
+
 ### Answers in clear
 
 The Laravel application encrypts the answers of the routes it lists by
@@ -262,10 +300,11 @@ answers in clear; a denylist keeps them encrypted.
 Where the middleware is built by hand,
 `TeobiefyMiddleware(encryptResponse: ...)` takes the same function, also as
 global middleware (`middleware.use([...])`): the route is known once the
-handler has answered. Two instances with the same function, or both
-without one, are one middleware on a route, and
-`withoutMiddleware(const [TeobiefyMiddleware()])` leaves out the
-`teobiefy` alias registered without a function.
+handler has answered, though not before it
+([writes with an expired session](#writes-with-an-expired-session)). Two
+instances with the same function, or both without one, are one middleware on a
+route, and `withoutMiddleware(const [TeobiefyMiddleware()])` leaves out
+the `teobiefy` alias registered without a function.
 
 - Requests are decrypted on every route behind `teobiefy`, whatever the
   function says: an encrypted body is opened with the session's `rx` key
@@ -277,7 +316,7 @@ without one, are one middleware on a route, and
   the session store cannot be reached. A client that wants such a page
   regardless leaves the header out.
 - An answer left in clear goes as the handler wrote it, `data` included,
-  also to a client without a session (a `GET` without a body); the answers
+  also to a client without a session (a request without a body); the answers
   that stay encrypted still need a session (`409`).
 - Without `encryptResponse`, every JSON answer with `data` is encrypted, as
   before.
@@ -285,7 +324,8 @@ without one, are one middleware on a route, and
   handshake: `Teobiefy.handshakeAttribute` keeps its meaning, "the client
   has no key yet", and the handshake's answer stays in clear whatever the
   function says. Do not set that attribute to leave other answers in
-  clear.
+  clear. For a write with a session id the store does not know it is asked
+  before the handler as well, and true is the `409` at once.
 - If the function throws, the exception handler answers, as for an
   exception from the handler: an error, not the data in clear.
 

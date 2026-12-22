@@ -1876,7 +1876,7 @@ berjalan di test, tetapi query jarak melempar error di sana. Di MySQL, `vector` 
 menambah kolom: index dan query jarak tidak didukung.
 
 ## Satu statement per panggilan, dan skrip
-<!-- sha256:e955219dbebe -->
+<!-- sha256:3fda2ded8238 -->
 
 `DB.select`, `DB.statement`, dan `DB.insertGetId` menjalankan tepat satu
 statement, dengan atau tanpa binding, di setiap driver. SQL yang memuat
@@ -1902,13 +1902,13 @@ tempat lain.
 
 Transaksi yang dimulai skrip atau procedure (`CALL`) harus berakhir di
 panggilan yang sama; untuk transaksi yang mencakup beberapa panggilan, pakai
-`DB.transaction`. Di luar `DB.transaction`, PostgreSQL me-rollback transaksi
-yang dibiarkan terbuka, dan panggilannya gagal. MySQL dan MariaDB
-me-rollback-nya hanya bila skrip `DB.unprepared` gagal. Skrip yang selesai
-tanpa `COMMIT`, atau procedure yang selesai atau gagal sebelum `COMMIT`-nya,
-membiarkan transaksinya terbuka di koneksi pool, untuk query mana pun yang
-mendapat koneksi itu berikutnya. Di SQLite, yang
-punya satu koneksi, transaksinya tetap terbuka untuk query berikutnya.
+`DB.transaction`. Di luar `DB.transaction`, di PostgreSQL, MySQL, dan
+MariaDB, panggilan yang membiarkan transaksi terbuka gagal, dan transaksinya
+di-rollback: koneksinya ditutup dan tidak kembali ke pool. Di MySQL dan
+MariaDB, query yang hanya mematikan autocommit berhasil, tetapi koneksinya
+juga ditutup, dan log menyebutnya satu kali. Kecualinya koneksi yang sejak
+dibuka autocommit-nya mati, misalnya lewat `init_commands`. SQLite punya satu
+koneksi, dan di sana transaksinya tetap terbuka untuk query berikutnya.
 
 Placeholder di SQL mentah yang memakai binding (`?`, `:name`) dicari dengan
 pemindaian yang mengenal tanda kutip, tetapi tidak mengenal escape backslash
@@ -2337,7 +2337,7 @@ time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
 `time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
-<!-- sha256:27da33e1f03f -->
+<!-- sha256:d69c48ae1b38 -->
 
 `paginate()`, `simplePaginate()`, dan `cursorPaginate()` membaca halaman
 (atau cursor) dan path absolut dari request saat ini, seperti Laravel, dan
@@ -2364,7 +2364,7 @@ Totalnya adalah jumlah baris yang dihasilkan query di semua halaman. Untuk
 untuk `distinct` atau union baris yang tersisa: semuanya dihitung sebagai
 `SELECT COUNT(*) FROM (<query-nya>)`. MySQL dan MariaDB menolak subquery
 seperti itu bila memilih dua kolom dengan nama yang sama (`posts.id` dan
-`users.id`, atau `*` pada join): pilih kolomnya satu per satu, dengan alias
+`users.id`, atau, dengan `distinct()` atau union, `*` pada join): pilih kolomnya satu per satu, dengan alias
 untuk salah satunya. SQL mentah yang mengubah jumlah
 baris tidak terdeteksi, jadi tulis `distinct()`, bukan
 `selectRaw('DISTINCT kind')`. Dengan `lockForUpdate()` atau `sharedLock()`,
@@ -2373,7 +2373,10 @@ setiap baris yang dihitung, seperti di Laravel.
 
 `count()` dan agregat lainnya membaca union, atau query dengan `having`,
 dengan cara yang sama: `sum('total')` menjumlahkan kolom `total` dari
-baris-barisnya, dan `limit`-nya berlaku. `distinct().count()` adalah jumlah
+baris-barisnya, dan `limit`-nya berlaku. SQL mentah (`sum(DB.raw('n * 2'))`)
+juga membaca baris-baris itu, dan pada join tanpa `select()` isinya hanya
+kolom dari tabel query itu sendiri: tulis `sum('item_id')`, atau pilih apa
+yang dijumlahkan. `distinct().count()` adalah jumlah
 baris yang berbeda. Laravel mengabaikan `distinct()` di sana dan di total
 `paginate()`. Setelah `groupBy()` saja, `count()` adalah hitungan grup
 pertama, seperti di Laravel; jumlah grupnya adalah

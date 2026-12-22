@@ -597,6 +597,80 @@ void main() {
         isTrue,
       );
     });
+
+    /// The lines in the log files of [directory].
+    String logged(String directory) => [
+      if (Directory(directory).existsSync())
+        for (final file in Directory(directory).listSync().whereType<File>())
+          file.readAsStringSync(),
+    ].join();
+
+    test('takes the log files of the server along', () async {
+      final one = release('one');
+      final two = release('two');
+      String logs(String name) => p.join(root.path, name, 'storage', 'logs');
+      final daily = DailyFileHandler(logs('one'));
+      final manager = await startedIn(
+        p.join(root.path, 'one'),
+        executable: one,
+        nextExecutable: () => two,
+        logger: Logger(handlers: [daily]),
+      );
+      addTearDown(daily.close);
+      manager.logger.info('before');
+      await daily.flush();
+      expect(logged(logs('one')), contains('before'));
+      expect(await manager.swap(), isA<Swapped>());
+      Directory(p.join(root.path, 'one')).deleteSync(recursive: true);
+      manager.logger.info('after');
+      await daily.flush();
+      expect(logged(logs('two')), contains('after'));
+      expect(Directory(p.join(root.path, 'one')).existsSync(), isFalse);
+    });
+
+    test('takes the log files of the application along, also right after a '
+        'line', () async {
+      final one = release('one');
+      final two = release('two');
+      String logs(String name) => p.join(root.path, name, 'storage', 'logs');
+      final logger = Logger.fromConfig(
+        const LoggingConfig(channel: 'daily', path: 'storage/logs'),
+        basePath: p.join(root.path, 'one'),
+      );
+      final daily = logger.handlers.whereType<DailyFileHandler>().single;
+      final manager = await startedIn(
+        p.join(root.path, 'one'),
+        executable: one,
+        nextExecutable: () => two,
+        logger: logger,
+      );
+      addTearDown(daily.close);
+      manager.logger.info('before');
+      await daily.flush();
+      expect(logged(logs('one')), contains('before'));
+      expect(await manager.swap(), isA<Swapped>());
+      Directory(p.join(root.path, 'one')).deleteSync(recursive: true);
+      manager.logger.info('after');
+      await daily.flush();
+      expect(logged(logs('two')), contains('after'));
+      expect(Directory(p.join(root.path, 'one')).existsSync(), isFalse);
+    });
+
+    test('leaves log files outside the release where they are', () async {
+      final one = release('one');
+      final two = release('two');
+      final logs = p.join(root.path, 'logs');
+      final daily = DailyFileHandler(logs);
+      final manager = await startedIn(
+        p.join(root.path, 'one'),
+        executable: one,
+        nextExecutable: () => two,
+        logger: Logger(handlers: [daily]),
+      );
+      addTearDown(daily.close);
+      expect(await manager.swap(), isA<Swapped>());
+      expect(daily.directory, logs);
+    });
   });
 
   test('the processes a swap replaces are not crashes', () async {

@@ -479,6 +479,20 @@ class MySQLConnection {
     }
   }
 
+  /// The server's status flags in the answer that ended the last command
+  /// which did not fail: an ERR packet carries none.
+  int _statusFlags = mysqlServerFlagAutocommit;
+
+  /// Whether the server said a transaction is open ([_statusFlags]).
+  bool get transactionOpen => _statusFlags & mysqlServerFlagInTransaction != 0;
+
+  /// Whether the server said the session is in autocommit ([_statusFlags]).
+  bool get autocommit => _statusFlags & mysqlServerFlagAutocommit != 0;
+
+  /// Whether the session was in autocommit once its pool had opened it. When
+  /// not, every statement opens a transaction, as the application asked.
+  bool openedInAutocommit = false;
+
   void _markConnectionEstablished() {
     _abortCommand = null;
     _resumeSocketForResultSet();
@@ -1218,6 +1232,7 @@ class MySQLConnection {
                 // Another result follows (`INSERT ...; SELECT ...`, CALL).
                 return;
               }
+              _statusFlags = ok.statusFlags;
               _markConnectionEstablished();
               if (iterable) {
                 closeStream();
@@ -1318,6 +1333,7 @@ class MySQLConnection {
                 }
                 state = 4;
 
+                _statusFlags = eofPayload.statusFlags;
                 _markConnectionEstablished();
                 closeStream();
                 return;
@@ -1376,6 +1392,7 @@ class MySQLConnection {
                 } else {
                   // there is no more results, just return
                   state = 4;
+                  _statusFlags = eofPayload.statusFlags;
                   _markConnectionEstablished();
                   completer.complete(firstResultSet);
                   return;
@@ -2239,6 +2256,7 @@ class MySQLConnection {
         return;
       }
       state = 4;
+      _statusFlags = statusFlags;
       _markConnectionEstablished();
       if (iterable) {
         closeStream();
