@@ -401,6 +401,34 @@ void main() {
     },
   );
 
+  test('what tells tenants apart is a text or a number, not an object whose '
+      'text is the same for all, and scope: may name it too', () async {
+    await boot(
+      (r) => r
+          .post('/orders', create)
+          .idempotent(
+            scope: (request) {
+              final id = request.header('x-tenant');
+              IdempotentMiddleware.tellApart(request, 'tenant', id);
+              return null;
+            },
+          ),
+    );
+    expect(
+      () => IdempotentMiddleware.tellApart(
+        Request.fake(path: '/'),
+        'tenant',
+        const _User(1),
+      ),
+      throwsArgumentError,
+    );
+    Future<Object?> order(String tenant) async =>
+        json(await send('/orders', headers: {'x-tenant': tenant}));
+    expect(await order('1'), {'order': 1});
+    expect(await order('2'), {'order': 2});
+    expect(await order('1'), {'order': 1});
+  });
+
   group('a form request that no longer allows it', () {
     late bool allowed;
 

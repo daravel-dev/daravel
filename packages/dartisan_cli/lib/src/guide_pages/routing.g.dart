@@ -428,7 +428,7 @@ one of the guard that `auth` let in (without `auth`, of the default guard),
 and user 7 of two guards is two users: a repeat that signs in through another
 guard runs again. A handler that asks a guard itself
 (`request.user(guard: 'admins')`) must put `auth:admins` on the route, or the
-answer belongs to a guest. A guest is told
+answer belongs to the user of the default guard, or to a guest. A guest is told
 apart by the client address, as `throttle` does; behind a proxy that is not
 in `TRUSTED_PROXIES` all guests have one address. A phone that moves from
 Wi-Fi to the mobile network has another address, and its repeat runs again:
@@ -452,7 +452,8 @@ IdempotentMiddleware.tellApart(request, 'tenant', tenant.id);
 ```
 
 The current team of [permissions](permissions.md#teams) is told apart
-without either, when it is set before the handler.
+without either, when a middleware sets it: the form request and the handler
+are too late.
 
 **Where it runs.** After every other middleware of the route, wherever you
 write `.idempotent()`: a user who may no longer do this gets the `401` or

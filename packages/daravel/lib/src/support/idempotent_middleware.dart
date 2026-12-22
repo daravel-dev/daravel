@@ -97,11 +97,21 @@ final class IdempotentMiddleware implements Middleware {
   /// Keeps the answers of [request] apart from those to requests with
   /// another [value] under [name], on every idempotent route it reaches; a
   /// null [value] takes the name out. For the middleware that finds the
-  /// tenant: user 7 of two tenants is one user to the framework. Call it
-  /// before the handler, with a value whose text says which one it is (an
-  /// id). `setPermissionsTeamId` of `daravel_permission` does so for the
-  /// team.
+  /// tenant: user 7 of two tenants is one user to the framework. The
+  /// form request and the handler are too late, they run after the answer
+  /// was looked for. `setPermissionsTeamId` of `daravel_permission` calls it
+  /// for the team.
+  ///
+  /// A [value] is a [String] or a [num], such as an id. Anything else throws
+  /// an [ArgumentError]: the text of an object may be the same for all.
   static void tellApart(Request request, String name, Object? value) {
+    if (value is! String? && value is! num) {
+      throw ArgumentError.value(
+        value,
+        'value',
+        'What tells answers apart is a text or a number, such as an id',
+      );
+    }
     final apart =
         (request.attributes[_apartAttribute] ??= <String, String>{})
             as Map<String, String>;
@@ -263,6 +273,8 @@ final class IdempotentMiddleware implements Middleware {
     Container container,
   ) async {
     final route = request.route;
+    final scoped = await scope?.call(request);
+    // After [scope], which may call [tellApart] itself.
     final apart =
         request.attributes[_apartAttribute] as Map<String, String>? ?? const {};
     return _hash(
@@ -274,7 +286,7 @@ final class IdempotentMiddleware implements Middleware {
           [
             for (final name in apart.keys.toList()..sort()) [name, apart[name]],
           ],
-          await scope?.call(request),
+          scoped,
           ...await _who(request, container.tryMake<AuthManager>()),
           key,
         ]),

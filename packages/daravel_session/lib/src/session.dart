@@ -307,7 +307,10 @@ final class Session implements SessionStore {
   /// session destroys nothing.
   Future<void> migrate({bool destroy = false}) async {
     _writing('a new id');
-    warnOfIdempotentRoute();
+    // Not when a handler ends the session of someone else.
+    if (identical(current, this)) {
+      warnOfIdempotentRoute();
+    }
     if (destroy && !_readOnly) {
       await handler.destroy(_id);
     }

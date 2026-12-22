@@ -1533,7 +1533,7 @@ Future<void> main() async {
 
     final open = (await notices(const [])).single;
     expect(open.status, CheckStatus.notice);
-    expect(open.title, 'Idempotent route a guest may call without a limit');
+    expect(open.title, 'Idempotent route without throttle or auth');
     expect(open.detail, contains('POST /api/orders'));
     expect(await notices(const ['throttle:60,1']), isEmpty);
     expect(await notices(const ['limited']), isEmpty);

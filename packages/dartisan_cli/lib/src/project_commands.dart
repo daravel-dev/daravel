@@ -1739,10 +1739,11 @@ final class DoctorCommand extends DaravelCommand {
       checks.add(
         DoctorCheck(
           CheckStatus.notice,
-          'Idempotent route a guest may call without a limit',
+          'Idempotent route without throttle or auth',
           '${open.join(', ')}: each new Idempotency-Key keeps one answer in '
-              'the cache store, and nothing limits how many a client sends. '
-              'Add the throttle middleware, which runs first.',
+              'the cache store, and nothing the framework knows limits how '
+              'many a guest sends. Add the throttle middleware, which runs '
+              'first.',
         ),
       );
     }

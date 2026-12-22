@@ -421,7 +421,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:312510440934 -->
+<!-- sha256:6423e2d545e6 -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -461,7 +461,8 @@ menampilkannya. User-nya adalah user dari guard yang diloloskan `auth` (tanpa
 `auth`, dari guard default), dan user 7 di dua guard adalah dua user:
 pengulangan yang masuk lewat guard lain dijalankan lagi. Handler yang
 bertanya sendiri ke sebuah guard (`request.user(guard: 'admins')`) harus
-memasang `auth:admins` di route-nya. Tanpa itu, jawabannya menjadi milik tamu.
+memasang `auth:admins` di route-nya. Tanpa itu, jawabannya menjadi milik user dari
+guard default, atau milik tamu.
 Tamu dibedakan dengan alamat kliennya, seperti pada
 `throttle`; di belakang proxy yang tidak ada di `TRUSTED_PROXIES`, semua tamu
 beralamat sama. Ponsel yang pindah dari Wi-Fi ke jaringan seluler berganti
@@ -488,7 +489,8 @@ IdempotentMiddleware.tellApart(request, 'tenant', tenant.id);
 ```
 
 Team aktif dari [permission](permissions.md#teams) sudah dibedakan tanpa
-keduanya, asalkan ditetapkan sebelum handler.
+keduanya, asalkan ditetapkan di middleware: di form request dan handler sudah
+terlambat.
 
 **Di mana ia berjalan.** Setelah semua middleware lain di route itu, di mana
 pun Anda menulis `.idempotent()`: user yang sudah tidak berhak mendapat `401`

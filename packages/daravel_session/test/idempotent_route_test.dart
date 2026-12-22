@@ -84,6 +84,15 @@ void main() {
     return response;
   }
 
+  /// The CSRF token of the session in the jar.
+  Future<String?> csrfToken() => app.run(() async {
+    final manager = App.make<SessionManager>();
+    final id = await _sessionId(jar[manager.config.cookie]!);
+    final session = manager.session(id);
+    await session.start();
+    return session.token;
+  });
+
   Future<Object?> json(Response response) async =>
       jsonDecode(await response.bodyText());
 
@@ -136,6 +145,12 @@ void main() {
               request.session.put('last_order', 1);
               return {'order': 1};
             }).idempotent();
+            router.post('/log-out-another', (request) async {
+              final other = App.make<SessionManager>().session(null);
+              await other.start();
+              await other.invalidate();
+              return {'ok': true};
+            }).idempotent();
             router.post('/form', (request) {
               return Response.json({'token': request.session.token})
                   .withCookie('of_first', '1');
@@ -176,13 +191,7 @@ void main() {
   test('a repeat passes the CSRF check first, and has the cookies of its own '
       'session, not those of the stored answer', () async {
     await post('/login', key: null);
-    final token = await app.run(() async {
-      final manager = App.make<SessionManager>();
-      final id = await _sessionId(jar[manager.config.cookie]!);
-      final session = manager.session(id);
-      await session.start();
-      return session.token;
-    });
+    final token = await csrfToken();
     final first = await post('/form', token: token);
     expect(await json(first), {'token': token});
     expect(_cookieNames(first), contains('of_first'));
@@ -194,10 +203,11 @@ void main() {
   });
 
   test('nothing is said without a key, without idempotent(), or when the '
-      'handler only writes to the session', () async {
+      'handler only writes to the session or ends another one', () async {
     await post('/login', key: null);
     await post('/plain-login');
     await post('/orders');
+    await post('/log-out-another', token: await csrfToken());
     expect(warnings(), isEmpty);
   });
 }
