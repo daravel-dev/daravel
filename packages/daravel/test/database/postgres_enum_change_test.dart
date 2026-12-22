@@ -236,6 +236,58 @@ void main() {
   Future<void> putBack(String line) async =>
       (await db.executor()).execute(line.split('has run: ').last);
 
+  test('a second list on an enumeration goes with the first, and is '
+      'told', () async {
+    await posts();
+    await (await db.executor()).execute(
+      "ALTER TABLE enum_posts ADD CHECK (status IN ('draft', 'x'))",
+    );
+    expect((await checks()).keys, [
+      'enum_posts_status_check',
+      'enum_posts_status_check1',
+    ]);
+    final lines = await told((t) {
+      t.enumeration('status', ['draft', 'archived', 'x']).change();
+    });
+    expect((await checks()).keys, ['enum_posts_status_check']);
+    await insert('archived');
+    await db.table('enum_posts').delete();
+    expect(lines, [
+      allOf(
+        contains('dropped the constraint "enum_posts_status_check1"'),
+        contains("'draft', 'x'"),
+      ),
+    ]);
+
+    await putBack(lines.single);
+    await expectLater(insert('archived'), refused);
+    await insert('x');
+    // It has a name of its own now, and stays.
+    await db.table('enum_posts').delete();
+    expect(
+      await told((t) => t.enumeration('status', ['draft', 'y']).change()),
+      isEmpty,
+    );
+    expect((await checks()).keys, [
+      'enum_posts_status_check',
+      'enum_posts_status_values',
+    ]);
+  });
+
+  test('a second list that says the same as the new one is not told', () async {
+    await posts();
+    await (await db.executor()).execute(
+      "ALTER TABLE enum_posts ADD CHECK (status IN ('draft', 'x'))",
+    );
+    expect(
+      await told((t) => t.enumeration('status', ['x', 'draft']).change()),
+      isEmpty,
+    );
+    expect((await checks()).values, hasLength(1));
+    await insert('x');
+    await expectLater(insert('published'), refused);
+  });
+
   test('two lists dropped from one column can both be put back', () async {
     await posts();
     await (await db.executor()).execute(

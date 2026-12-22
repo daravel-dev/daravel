@@ -20,7 +20,8 @@ import 'blueprint.dart';
 ///
 /// A list the application added to such a column with a raw `ADD CHECK` and
 /// no name is the same to the last byte of the catalog, and goes as well:
-/// a list that goes without another in its place is told ([notices]).
+/// a list that goes without another in its place, or as a second one beside
+/// that of the column, is told ([notices]).
 final class PostgresValueChecks {
   /// The checks of the tables [grammar] writes for, over [_executor].
   PostgresValueChecks(this._executor, this.grammar);
@@ -32,7 +33,8 @@ final class PostgresValueChecks {
 
   /// What to tell the person who runs the migration once the statements of
   /// [plan] have run: a line for each list that was dropped with none in its
-  /// place, with the statement that puts it back.
+  /// place, or beside the one that was replaced, with the statement that puts
+  /// it back.
   final List<String> notices = [];
 
   /// The `ALTER TABLE` statements to run right after the columns of [plan]
@@ -89,8 +91,13 @@ final class PostgresValueChecks {
       if (actions.isNotEmpty) {
         statements.add('ALTER TABLE $table ${actions.join(', ')}');
       }
-      if (wanted == null) {
-        for (final MapEntry(key: name, value: values) in old.entries) {
+      // The first is the one an `enumeration` came with, which the new list
+      // replaces; a further one was added by hand.
+      final gone = wanted == null
+          ? old.entries
+          : old.entries.skip(1).where((list) => !_same(list.value, wanted));
+      if (gone.isNotEmpty) {
+        for (final MapEntry(key: name, value: values) in gone) {
           final check = _check(column.name, values);
           final own = ownNames(
             blueprint.table,
