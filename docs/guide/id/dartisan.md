@@ -96,7 +96,7 @@ di proyek yang CLI-nya lebih tua dari command ini. Baca
 sebelum pindah ke versi minor baru.
 
 ## Serve, test, dan build
-<!-- sha256:a2d6a942abbb -->
+<!-- sha256:ec07719e925a -->
 
 | Command | Fungsinya |
 | :-- | :-- |
@@ -104,6 +104,7 @@ sebelum pindah ke versi minor baru.
 | `test [--conformance] [--security] [--coverage]` | Menjalankan test |
 | `build [--with-cli] [--include <path>] [--docker [--distroless]] [--no-sqlite] [--target-os] [--target-arch]` | Bundle native di `build/server/bundle`; `--include` menyalin file run-time (`public`, SQL, ...) ke dalamnya, lihat [Deployment](deployment.md#2-kompilasi-native-bundle); opsional `Dockerfile` (`--distroless`: tanpa shell, non-root, lihat [Deployment](deployment.md#docker)); `--no-sqlite` tidak menyertakan library SQLite (aplikasi PostgreSQL/MySQL); `--target-os=linux` (dan `--target-arch=x64` atau `arm64`) mem-build untuk mesin lain, lihat [Deployment](deployment.md#build-di-satu-os-jalankan-di-os-lain) |
 | `route:list` | Tabel route |
+| `route:explain <METHOD> <path> [--host] [--json]` | Mengapa sebuah request cocok dengan sebuah route, meleset (`404`, `405`) atau menjalankan middleware yang dijalankannya, tanpa server ([Routing](routing.md#menjelaskan-sebuah-request)) |
 | `openapi:generate [--output]` | OpenAPI 3.1 dari route dan metadata yang dideklarasikan |
 | `client:flutter [--output] [--package-name] [--prefix] [--state] [--watch]` | Paket client Dart/Flutter bertipe dari route, dengan rule validasi milik server ([Client Flutter](flutter-client.md)) |
 
@@ -175,7 +176,7 @@ meng-import model dengan `import '{{ modelImport }}';`; stub dengan
 milik sebuah modul.
 
 ## Agen AI coding (MCP)
-<!-- sha256:ce19f77746fb -->
+<!-- sha256:0cab5ccda9d4 -->
 
 `dartisan mcp:serve` adalah server [Model Context
 Protocol](https://modelcontextprotocol.io) lewat stdio, padanan Laravel
@@ -199,11 +200,11 @@ dengan itu, `run_command` hanya menawarkan daftar tetap, dibaca dengan cara
 dartisan sendiri membaca baris perintah (termasuk flag global, `--` dan
 alias):
 
-- selalu: `about`, `doctor`, `list`, `help`, `route:list`, `route:diff`,
-  `model:show`, `db:show`, `db:table`, `migrate:status`, `schedule:list`,
-  `queue:failed`, `security:audit`, semua `make:*`, `model:sync`,
-  `request:sync`, `names:sync`, `openapi:generate`, `stub:publish`, `lint`,
-  dan `migrate` (tanpa `--seed` bila `APP_ENV=production`);
+- selalu: `about`, `doctor`, `list`, `help`, `route:list`,
+  `route:explain`, `route:diff`, `model:show`, `db:show`, `db:table`,
+  `migrate:status`, `schedule:list`, `queue:failed`, `security:audit`,
+  semua `make:*`, `model:sync`, `request:sync`, `names:sync`,
+  `openapi:generate`, `stub:publish`, `lint`, dan `migrate` (tanpa `--seed` bila `APP_ENV=production`);
 - di luar production: `test` (test memakai database yang dipilih setup-nya),
   `migrate:fresh`, `migrate:reset`, `migrate:rollback`, `db:seed`,
   `cache:clear`, `storage:link`, `queue:retry`, `queue:forget`.

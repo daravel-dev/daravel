@@ -354,6 +354,13 @@ final class ListeningQueryExecutor implements ColumnSelect, UnpreparedExecutor {
       _timed(sql, const <Object?>[], () => UnpreparedExecutor.run(inner, sql));
 }
 
+/// A transaction error that wraps a database failure. The transaction
+/// retry policy classifies [cause] as if it had been thrown directly.
+abstract interface class TransactionFailure implements Exception {
+  /// The original [QueryException] or driver error.
+  Object get cause;
+}
+
 /// A driver that recognises its own transient errors (deadlocks, lock
 /// timeouts), so `DB.transaction(attempts: n)` retries them.
 abstract interface class RetryableErrors {

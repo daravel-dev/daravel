@@ -300,7 +300,7 @@ dart run bin/dartisan.dart db:install pgsql     # atau sqlite, mysql, mariadb
 | :-- | :-- |
 | `pubspec.yaml` | `daravel_postgres: ^<version>` (lalu `dart pub get`; `--no-get` melewatinya) |
 | `bootstrap/app.dart` | import dan `.withPostgres()` (`.withSqlite()`, atau baris `withDatabaseDriver` untuk MySQL) setelah `Application.configure(...)` |
-| `.env.example` | blok berkomentar dengan key `DB_*` dari driver; untuk PostgreSQL juga catatan bahwa `DB_POOL_SIZE` yang kosong berarti 10 per isolate, atau disesuaikan untuk `APP_ISOLATES=auto` ([Operasional](operations.md#koneksi-database)) |
+| `.env.example` | blok berkomentar dengan key `DB_*` dari driver; untuk PostgreSQL juga catatan bahwa `DB_POOL_SIZE` yang kosong disesuaikan untuk isolate bila `APP_ISOLATES` bernilai `auto` atau tidak diisi, dan 10 per isolate dengan angka ([Operasional](operations.md#koneksi-database)) |
 
 Menjalankannya lagi tidak mengubah apa pun.
 
@@ -1211,7 +1211,12 @@ yang tidak bisa dilakukan PHP, jadi dua aturan menjaganya tetap aman:
 
 - Transaksi bersarang yang dimulai bersamaan (`Future.wait([DB.transaction(...),
   DB.transaction(...)])`) berjalan satu per satu, karena savepoint di sebuah
-  koneksi membentuk stack. Yang gagal hanya me-rollback pekerjaannya sendiri.
+  koneksi membentuk stack. Biasanya, jika callback gagal, hanya pekerjaannya
+  sendiri yang di-rollback. Jika rollback ke savepoint gagal atau PostgreSQL
+  menolak pembuatan savepoint, level yang membungkusnya juga gagal.
+  Sekalipun Anda menangkap error lalu kembali secara normal, level itu
+  mencoba melakukan rollback, menjalankan callback rollback, melewati
+  `afterCommit`, dan melempar `StateError`.
 - Query yang berjalan setelah transaksinya selesai (`await` yang
   terlupakan) melempar `StateError` alih-alih berjalan di luar transaksi.
   `await` setiap query di dalam `DB.transaction`; `dartisan lint`
@@ -1477,10 +1482,14 @@ sini.
 Kolom biner menyimpan byte dan dibaca sebagai `Uint8List`, sama seperti PDO di
 Laravel mengembalikannya: `binary()` (`BLOB`, `BYTEA`), dan di MySQL serta MariaDB
 juga `BINARY(n)` dan `VARBINARY(n)`, misalnya UUID yang disimpan dalam 16 byte.
-Bind byte sebagai `Uint8List`:
+Bind byte sebagai `Uint8List`: ia menjadi `BLOB` atau `BYTEA` di semua driver.
+Di PostgreSQL itu berlaku di mana pun dalam query, juga di tempat yang tidak
+punya kolom untuk memberi tahu server tipenya, seperti `length(?)`.
 
 ```dart
-final row = await DB.table('devices').where('uuid', uuidBytes).first();
+final id = Uint8List.fromList(uuidBytes);
+await DB.table('devices').insert({'uuid': id});
+final row = await DB.table('devices').where('uuid', id).first();
 final bytes = row!['uuid']! as Uint8List;
 ```
 
@@ -1489,8 +1498,10 @@ Ekspresi dalam character set biner MySQL juga dibaca sebagai byte
 dengan `BIN_TO_UUID(uuid)`, `HEX(uuid)` atau `CAST(col AS CHAR)`.
 
 Hanya `Uint8List` yang berupa byte. `List<int>` biasa adalah list: di MySQL dan
-MariaDB ia dikirim sebagai teks JSON, sama seperti list lain. Salin dulu byte
-dari list dengan `Uint8List.fromList`.
+MariaDB ia dikirim sebagai teks JSON, sama seperti list lain. Di PostgreSQL ia
+menjadi array, sesuai kebutuhan kolom `int[]` atau `= ANY(?)`; jika di-bind ke
+kolom `bytea`, yang tersimpan adalah teks `{1,2,200}`. Salin dulu byte dari list
+dengan `Uint8List.fromList`.
 
 ## Tabel tanpa sequence
 
@@ -1673,7 +1684,9 @@ await DB.transaction(() async {
 ```
 
 Deadlock dan kegagalan serialisasi (juga error busy dan locked di SQLite)
-menjalankan seluruh callback lagi. Di antara
+menjalankan seluruh callback lagi. Jika exception mengimplementasikan
+`TransactionFailure`, Daravel memeriksa apakah `cause`-nya termasuk salah
+satu error tersebut. Di antara
 percobaan ada jeda acak 2 sampai 250 ms tanpa memegang koneksi, sehingga isolate
 yang bertabrakan tidak bertabrakan lagi. Clock test yang dibekukan langsung
 mengulang.

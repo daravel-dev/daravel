@@ -64,6 +64,7 @@ void main() {
       ]..sort();
       expect(of(McpArgumentUse.writesPath), [
         'openapi:generate output',
+        'route:explain output',
         'security:audit output',
       ]);
       expect(of(McpArgumentUse.readsPath), [

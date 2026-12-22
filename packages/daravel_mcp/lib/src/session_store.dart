@@ -16,18 +16,22 @@ import 'server.dart';
 /// [replay] kept for `Last-Event-ID`), the owner of that stream, and the
 /// cancellations of requests running in another isolate.
 final class McpSessionStore {
-  /// The sessions of [server] in [cache], idle for at most [ttl].
+  /// The sessions of [server] in [cache], idle for at most [ttl]. They are
+  /// read past the near copy a store keeps in each isolate
+  /// ([CacheRepository.withoutNearCache], the `process` store with
+  /// `CACHE_PROCESS_L1_TTL`): a session ended in another isolate is gone at
+  /// once.
   McpSessionStore(
     this.server, {
-    required this.cache,
+    required CacheRepository cache,
     required this.ttl,
     this.replay = 100,
-  });
+  }) : cache = cache.withoutNearCache();
 
   /// The server whose sessions these are.
   final McpServerDefinition server;
 
-  /// The cache they are kept in.
+  /// The cache they are kept in, without its near copy.
   final CacheRepository cache;
 
   /// How long an idle session lives.

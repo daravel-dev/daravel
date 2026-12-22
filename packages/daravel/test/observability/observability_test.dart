@@ -272,6 +272,104 @@ void main() {
     });
   });
 
+  group('HealthChecker', () {
+    test('a run that never ends holds its check back for abandonAfter '
+        'only: a probe then starts it again, so readiness can recover '
+        '(#165)', () async {
+      var calls = 0;
+      final never = Completer<HealthResult>();
+      final checker = HealthChecker(
+        [
+          CallbackHealthCheck('never', () {
+            calls++;
+            return never.future;
+          }),
+        ],
+        timeout: const Duration(milliseconds: 20),
+        abandonAfter: const Duration(milliseconds: 300),
+      );
+      Future<String> error() async {
+        final (:healthy, :body) = await checker.run();
+        return ((body['checks']! as Map)['never'] as Map)['error'] as String;
+      }
+
+      expect(await error(), contains('Timed out after'));
+      expect(await error(), contains('still running'));
+      expect(calls, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(await error(), contains('Timed out after'));
+      expect(calls, 2, reason: 'abandonAfter passed: started again');
+      expect(await error(), contains('still running'));
+      expect(calls, 2, reason: 'the new run holds it back in turn');
+    });
+
+    test('abandonAfter is 30 timeouts, at least a minute', () {
+      expect(HealthChecker(const []).abandonAfter, const Duration(minutes: 1));
+      expect(
+        HealthChecker(
+          const [],
+          timeout: const Duration(seconds: 1),
+        ).abandonAfter,
+        const Duration(minutes: 1),
+        reason: 'the floor',
+      );
+      expect(
+        HealthChecker(
+          const [],
+          timeout: const Duration(seconds: 3),
+        ).abandonAfter,
+        const Duration(seconds: 90),
+      );
+    });
+
+    test('a check that timed out is not started again while it still runs: '
+        'an abandoned SELECT 1 holds its pool connection until the '
+        "database's own timeout (#165)", () async {
+      var calls = 0;
+      var gate = Completer<void>();
+      final checker = HealthChecker([
+        CallbackHealthCheck('hung', () async {
+          calls++;
+          await gate.future;
+          return const HealthResult.ok();
+        }),
+        CallbackHealthCheck('fine', () => const HealthResult.ok()),
+      ], timeout: const Duration(milliseconds: 50));
+
+      Future<Map<String, Object?>> check(String name) async {
+        final (:healthy, :body) = await checker.run();
+        return (body['checks']! as Map)[name] as Map<String, Object?>;
+      }
+
+      expect((await check('hung'))['error'], contains('Timed out'));
+      final again = await check('hung');
+      expect(calls, 1, reason: 'the first run of it still holds the gate');
+      expect(again['ok'], isFalse);
+      expect(again['error'], contains('still running'));
+      expect((await check('fine'))['ok'], isTrue);
+
+      gate.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect((await check('hung'))['ok'], isTrue);
+      expect(calls, 2);
+
+      // One that fails after its timeout is let go of the same way.
+      gate = Completer<void>();
+      final failing = HealthChecker([
+        CallbackHealthCheck('late', () async {
+          calls++;
+          await gate.future;
+          throw StateError('down');
+        }),
+      ], timeout: const Duration(milliseconds: 50));
+      await failing.run();
+      gate.complete();
+      await Future<void>.delayed(Duration.zero);
+      await failing.run();
+      expect(calls, 4);
+    });
+  });
+
   group('HTTP endpoints', () {
     late Application app;
 
@@ -404,6 +502,39 @@ void main() {
       expect((await app.handle(Request.fake(path: '/up/ready'))).status, 200);
       expect(runs, 1, reason: 'within Application.readinessCacheTtl');
     });
+
+    test('/up/ready does not start a check again while its run that timed '
+        'out still holds what it took (#165)', () async {
+      var runs = 0;
+      final gate = Completer<void>();
+      addTearDown(() {
+        if (!gate.isCompleted) {
+          gate.complete();
+        }
+      });
+      await boot(
+        {},
+        checks: [
+          CallbackHealthCheck('hung', () async {
+            runs++;
+            await gate.future;
+            return const HealthResult.ok();
+          }),
+        ],
+      );
+      expect((await app.handle(Request.fake(path: '/up/ready'))).status, 503);
+      await Future<void>.delayed(
+        Application.readinessCacheTtl + const Duration(milliseconds: 100),
+      );
+      expect((await app.handle(Request.fake(path: '/up/ready'))).status, 503);
+      expect(runs, 1);
+      gate.complete();
+      await Future<void>.delayed(
+        Application.readinessCacheTtl + const Duration(milliseconds: 100),
+      );
+      expect((await app.handle(Request.fake(path: '/up/ready'))).status, 200);
+      expect(runs, 2);
+    }, timeout: const Timeout(Duration(seconds: 30)));
 
     test('/up/ready reports each check and fails with 503', () async {
       await boot(

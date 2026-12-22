@@ -1,7 +1,11 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:meta/meta.dart';
 
+import '../../concurrency/concurrency.dart';
+import '../../foundation/cancellation.dart';
 import '../file_response.dart';
 import '../headers.dart';
 import '../middleware.dart';
@@ -212,17 +216,36 @@ final class CacheHeadersMiddleware implements Middleware {
 /// events, downloads) are left alone. A strong `ETag` becomes weak, as the
 /// bytes change with the encoding.
 ///
+/// A body of [offloadAbove] bytes or more (1 MiB) is compressed on a worker
+/// isolate (`Concurrency`), so the requests the isolate serves meanwhile do
+/// not wait for it (6 ms per MB at level 6); a smaller one here, where
+/// handing it over would cost more than it saves. When the pool refuses the
+/// task (`Concurrency.maxQueue`), it is compressed here.
+///
 /// Behind a proxy that compresses (Caddy, nginx), leave this out.
 final class CompressResponseMiddleware implements Middleware {
   /// Compresses responses of at least [minLength] bytes with gzip at
   /// [level], when the client accepts it.
-  const CompressResponseMiddleware({this.minLength = 1024, this.level = 6});
+  const CompressResponseMiddleware({
+    this.minLength = 1024,
+    this.level = 6,
+    this.offloadAbove = 1 << 20,
+  });
 
   /// The smallest body compressed, in bytes.
   final int minLength;
 
   /// gzip level, 1 (fastest) to 9 (smallest).
   final int level;
+
+  /// Replaces the hand-over to the worker pool in tests (a pool that
+  /// fails); null uses `Concurrency.runBytes`.
+  @visibleForTesting
+  static Future<Uint8List> Function(Uint8List Function() task)? debugOffload;
+
+  /// The smallest body compressed on a worker isolate, in bytes; null
+  /// compresses every body on this isolate's event loop.
+  final int? offloadAbove;
 
   @override
   Future<Response> handle(Request request, Next next) async {
@@ -258,9 +281,38 @@ final class CompressResponseMiddleware implements Middleware {
     return Response(
       status: response.status,
       headers: headers,
-      body: BytesBody(GZipCodec(level: level).encode(bytes)),
+      body: BytesBody(await _gzip(bytes)),
     );
   }
+
+  Future<List<int>> _gzip(List<int> bytes) async {
+    final above = offloadAbove;
+    if (above == null || bytes.length < above) {
+      return GZipCodec(level: level).encode(bytes);
+    }
+    try {
+      final task = _gzipTask(bytes, level);
+      return await (debugOffload?.call(task) ??
+          Concurrency.runBytes([task]).then((results) => results.single));
+    } on OperationCancelledException {
+      // The request was given up: compressing here would do the work the
+      // cancellation stopped, on the event loop every other request waits
+      // for.
+      rethrow;
+    } on Object {
+      // The pool refused it (saturated), was shut down, or lost the
+      // worker: the task is pure, so it is done here instead of failing
+      // the response.
+      return GZipCodec(level: level).encode(bytes);
+    }
+  }
+
+  /// The task, built here so that it captures [bytes] and [level] only:
+  /// a closure of [handle] would carry the request to the worker.
+  static Uint8List Function() _gzipTask(List<int> bytes, int level) => () {
+    final gzipped = GZipCodec(level: level).encode(bytes);
+    return gzipped is Uint8List ? gzipped : Uint8List.fromList(gzipped);
+  };
 
   /// Whether [contentType] is worth compressing.
   static bool compressible(String? contentType) {

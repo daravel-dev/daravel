@@ -180,17 +180,44 @@ tetapi datang terlambat tidak mengubah apa pun, apa pun yang dilakukan jam,
 dan datanya ikut di tulisan berikutnya. Server yang mati membawa apa yang
 dicatatnya sejak tulisan terakhirnya, paling lama beberapa detik. Tulisan
 tidak pernah menjadi bagian dari transaksi aplikasi: tulisan yang diminta
-request dashboard di dalam transaksi berjalan di koneksinya sendiri, dan
-bacaan dashboard (dari storage, storage apa pun yang di-bind aplikasi,
-serta ukuran antrean dan job yang gagal) menjadi savepoint transaksi itu,
-sehingga bacaan yang gagal (tabelnya belum dibuat) tidak mengakhirinya di PostgreSQL. Bacaan
-itu tidak diputus setelah lima detik: ia menunggu seperti query aplikasi
-sendiri, sehingga savepoint-nya sudah selesai sebelum dashboard
-menjawab. Bacaan yang error-nya tetap mengakhiri transaksi itu (MySQL
-me-rollback seluruh transaksi saat deadlock, dan saat lock wait timeout
-dengan `innodb_rollback_on_timeout`) dilempar ke aplikasi, bukan
-ditampilkan sebagai fallback dashboard, walaupun pembungkus storage
-menelannya, sehingga commit-nya tidak tampak berhasil. Apa yang
+request dashboard di dalam transaksi berjalan di koneksinya sendiri.
+Bila dipanggil langsung di dalam transaksi seperti itu, atau di dalam
+transaksi di koneksi lain yang sendirinya berjalan di dalam transaksi di
+koneksi storage, `store` milik storage database tidak menulis apa pun dan
+menjawab `false` alih-alih menunggu transaksi itu (di SQLite, selamanya);
+tulisan berikutnya membawa datanya. Bacaan dashboard yang memakai koneksi
+transaksi itu (storage database, storage apa pun yang di-bind aplikasi,
+ukuran antrean database dan job yang gagal) menjadi savepoint transaksi
+itu, sehingga bacaan yang gagal (tabelnya belum dibuat) tidak
+mengakhirinya di PostgreSQL. Bacaan itu tidak diputus setelah lima detik:
+ia menunggu seperti query aplikasi sendiri, sehingga savepoint-nya sudah
+selesai sebelum dashboard menjawab. Di MySQL dan MariaDB, batas waktu
+klien driver juga mati di dalam transaksi, sehingga bacaan seperti itu
+tidak punya batas waktu selain lock wait timeout server. Bacaan yang
+tidak memakai koneksi seperti itu (antrean Redis, memory, atau sync, job
+gagal yang disimpan di memory, storage database di koneksi lain) tetap
+mendapat lima detik. Driver antrean milik aplikasi (`QueueManager.extend`)
+dibaca sebagai driver yang mungkin memakai koneksi transaksi itu, kecuali
+ia mengimplementasikan `NonDatabaseQueueDriver`. Pulse me-resolve driver
+sekali setiap kali membaca ukuran antrean. Jika factory melempar exception,
+ukuran antrean tidak diketahui. Untuk storage database, antrean database,
+dan job gagal yang tersimpan di database, Pulse memeriksa transaksi pada
+`DatabaseManager` dan koneksi milik masing-masing implementasi.
+
+Jika bacaan mengakhiri transaksi (deadlock di MySQL atau lock wait timeout
+dengan `innodb_rollback_on_timeout`), Pulse melempar
+`PulseTransactionEndedException` sekalipun pembungkus storage menelan
+error tersebut. Hal yang sama berlaku saat PostgreSQL menolak savepoint
+karena statement sebelumnya sudah membatalkan transaksi. Pulse memeriksa
+`transactionUsableOn` tanpa menjalankan query yang terlihat oleh listener.
+Exception ini menyebutkan koneksi yang terdampak dalam `connections` dan
+menyimpan error bacaan atau savepoint dalam `cause`. Biarkan exception
+mencapai `DB.transaction(attempts: n)` agar transaksi dapat diulang saat
+terjadi deadlock. Jika Anda menangkapnya lalu kembali secara normal,
+level yang terdampak tetap gagal dan callback `afterCommit`-nya tidak
+pernah berjalan.
+
+Apa yang
 ditinggalkan atau gagal disimpan sebuah tulisan dicoba lagi oleh timer-nya
 beberapa detik kemudian, walau tidak ada catatan baru. Di MySQL, tulisan
 pertama banyak server sekaligus menyisipkan tanpa mengunci gap, dan
@@ -202,8 +229,8 @@ dipendekkan teksnya. Grup dikunci dengan digest SHA-256 dari kesamaannya
 (misalnya SQL utuh), sehingga teks yang ditampilkan bisa dipotong (SQL
 pada 1.000 karakter) tanpa menggabungkan dua grup atau memecah satu grup.
 Dashboard menunggu tulisan isolate-nya paling lama dua detik, lalu membaca
-apa yang tersimpan (paling lama lima detik, bila tidak ia menampilkan
-server-nya sendiri), paling banyak 5.000 entri per kartu, yaitu entri
+apa yang tersimpan (paling lama lima detik di luar transaksi di koneksi
+storage, seperti di atas, bila tidak ia menampilkan server-nya sendiri), paling banyak 5.000 entri per kartu, yaitu entri
 bucket terbaru: lebih dari itu, kartu meninggalkan yang paling lama. Baris
 yang lebih tua dari sehari dihapus di luar tulisan, beberapa ratus
 sekaligus, oleh satu isolate di cluster dalam satu waktu, yang berhenti

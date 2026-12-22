@@ -558,6 +558,8 @@ void main() {
           'SERVED_DB_CONNECTION': 'pgsql',
           'SERVED_HASH_CONCURRENCY': '0',
           'APP_ISOLATES': 'auto:2',
+          // Shared by the isolates: auto is not held to 1 for it.
+          'CACHE_STORE': 'process',
         },
       );
     });
@@ -590,6 +592,186 @@ void main() {
     });
   });
 
+  group('APP_ISOLATES unset:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['env'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_HASH_CONCURRENCY': '0',
+          'CACHE_STORE': 'process',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('the server runs the isolates of auto, and says it is the '
+        'default', () async {
+      final plan = planServerSizing(
+        isolates: null,
+        pool: null,
+        server: true,
+        processors: usableProcessors,
+        memory: usableMemory,
+        budget: 16,
+      );
+      final isolates = plan.isolates!;
+      final said = <String>{};
+      final deadline = DateTime.now().add(ceiling);
+      while (said.length < isolates && DateTime.now().isBefore(deadline)) {
+        final answer = await exchange(server.port, 'GET /sizing');
+        expect(answer.status, 200, reason: '$answer');
+        said.add(utf8.decode(answer.body));
+      }
+      expect(said, {
+        for (var i = 0; i < isolates; i++)
+          '$isolates ${plan.pool} '
+              '${isolates == 1 ? 'main' : 'daravel-worker-$i'}',
+      });
+      final line = plan.describe()!;
+      expect(line, startsWith('APP_ISOLATES=auto (the default): '));
+      await logged(server, (record) => record['message'] == line);
+    });
+  });
+
+  group(
+    'APP_ISOLATES unset with a store of one isolate that only the booted '
+    'application shows:',
+    () {
+      ServerProcess? process;
+      late ServerProcess server;
+
+      setUpAll(() async {
+        server = process = await ServerProcess.start(
+          script: script,
+          givenPort: true,
+          arguments: ['env'],
+          environment: {
+            'SERVED_DB_CONNECTION': 'pgsql',
+            'SERVED_HASH_CONCURRENCY': '0',
+            'CACHE_STORE': 'local',
+          },
+        );
+      });
+
+      tearDownAll(() async => process?.dispose());
+
+      test('the server holds itself to one isolate after its one boot, and '
+          'says why', () async {
+        final plan = planServerSizing(
+          isolates: null,
+          pool: null,
+          server: true,
+          processors: usableProcessors,
+          memory: usableMemory,
+          budget: 16,
+        );
+        await logged(
+          server,
+          (record) =>
+              record['message'] ==
+              'APP_ISOLATES=auto (the default): 1 HTTP isolate '
+                  '(CACHE_STORE=local keeps its state in each isolate; '
+                  'seen once booted, so the database pool and hashing '
+                  'were sized for ${plan.isolates}). Database pool: '
+                  '${plan.pool} each, ${plan.pool} connections at most.',
+        );
+        // Its providers booted once.
+        expect(
+          records(
+            server,
+          ).where((record) => record['message'] == 'provider booted in main'),
+          hasLength(1),
+        );
+        expect(
+          utf8.decode((await exchange(server.port, 'GET /sizing')).body),
+          // The environment of the main isolate keeps the number it
+          // booted with, as the line says.
+          '${plan.isolates} ${plan.pool} main',
+        );
+        // Neither the advice for several isolates nor that for one: the
+        // line says why.
+        expect(
+          records(server).where(
+            (record) =>
+                '${record['message']}'.contains('CACHE_STORE=local is kept') ||
+                '${record['message']}'.startsWith('APP_ISOLATES=1 on'),
+          ),
+          isEmpty,
+        );
+      });
+    },
+    skip:
+        planServerSizing(
+              isolates: null,
+              pool: null,
+              server: true,
+              processors: usableProcessors,
+              memory: usableMemory,
+              budget: 16,
+            ).isolates ==
+            1
+        ? 'auto is one isolate here anyway'
+        : null,
+  );
+
+  group(
+    'APP_ISOLATES unset with a default connection of SQLite in memory that '
+    'only the booted application shows:',
+    () {
+      ServerProcess? process;
+      late ServerProcess server;
+
+      setUpAll(() async {
+        server = process = await ServerProcess.start(
+          script: script,
+          givenPort: true,
+          arguments: ['env'],
+          environment: {
+            'SERVED_DB_CONNECTION': 'tenant',
+            'SERVED_HASH_CONCURRENCY': '0',
+            'CACHE_STORE': 'process',
+          },
+        );
+      });
+
+      tearDownAll(() async => process?.dispose());
+
+      test('the server starts, held to one isolate after its one boot, and '
+          'says why', () async {
+        final answer = await exchange(server.port, 'GET /ok');
+        expect(answer.status, 200, reason: '$answer');
+        expect(utf8.decode(answer.body), 'ok main');
+        await logged(
+          server,
+          (record) => '${record['message']}'.startsWith(
+            'APP_ISOLATES=auto (the default): 1 HTTP isolate (SQLite: one '
+            'isolate writes; seen once booted, so the database pool and '
+            'hashing were sized for ',
+          ),
+        );
+      });
+    },
+    skip:
+        planServerSizing(
+              isolates: null,
+              pool: null,
+              server: true,
+              processors: usableProcessors,
+              memory: usableMemory,
+              budget: 16,
+            ).isolates ==
+            1
+        ? 'auto is one isolate here anyway'
+        : null,
+  );
+
   group('APP_ISOLATES=auto with two processes given by serveWith:', () {
     ServerProcess? process;
     late ServerProcess server;
@@ -611,8 +793,9 @@ void main() {
           'SERVED_EMBED_SCHEDULER': 'true',
           'SERVED_CHILD_CONFLICT': 'true',
           'APP_ISOLATES': 'auto',
-          // The memory cache of each process is its own; nothing here
+          // The process cache of each process is its own; nothing here
           // shares state.
+          'CACHE_STORE': 'process',
           'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
         },
       );
@@ -751,6 +934,8 @@ void main() {
           'SERVED_WORKER_CONFLICT': 'true',
           'SERVED_EMBED_PROBE': 'true',
           'APP_ISOLATES': '2',
+          // Kept in each isolate: the server warns.
+          'CACHE_STORE': 'memory',
           // As .env may write it: handed as 6.
           'DB_POOL_SIZE': '06',
         },
@@ -765,7 +950,7 @@ void main() {
         server,
         (record) => record['message'] == 'embedded sizing 2 6',
       );
-      // The cache of the harness is the memory store.
+      // CACHE_STORE=memory, set above.
       await logged(
         server,
         (record) =>

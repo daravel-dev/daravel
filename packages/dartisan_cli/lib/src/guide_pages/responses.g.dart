@@ -335,8 +335,17 @@ with `*`; `If-Modified-Since` is used only without it.
 `CompressResponseMiddleware` gzips bodies of at least 1 KB with a text, JSON,
 XML, SVG or JavaScript type for clients that send `Accept-Encoding: gzip`
 (JSON usually shrinks by 70–90%), sets `Vary: Accept-Encoding` and turns a
-strong `ETag` into a weak one. Streams are left alone. Behind a proxy that
-already compresses (Caddy's `encode`, nginx's `gzip`), leave it out.
+strong `ETag` into a weak one. Streams are left alone. A body of 1 MiB or
+more (`offloadAbove`) is compressed on a worker isolate of `Concurrency`,
+so the other requests of the isolate do not wait for it (about 6 ms per MB
+at the default level); `offloadAbove: null` keeps every body on the event
+loop. When the pool cannot run it (shut down, a worker lost, or refused
+under a bounded `Concurrency.maxQueue`) the body is compressed on the
+event loop instead. With the default, unbounded queue, large bodies wait
+for a free worker. Each isolate's pool spawns up to
+`Concurrency.maxWorkers` workers, so `serve --isolates=N` can run N times
+that many. Behind a proxy that already compresses (Caddy's `encode`, nginx's
+`gzip`), leave it out.
 
 ```dart
 .withMiddleware((middleware) {

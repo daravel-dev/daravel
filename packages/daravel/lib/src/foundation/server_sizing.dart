@@ -30,6 +30,11 @@ enum SizingLimit {
 
   /// SQLite: one isolate.
   sqlite,
+
+  /// A store or queue that keeps its state in each isolate
+  /// ([ServerSizing.isolateState]): one isolate, as several would split
+  /// its entries, locks, rate limits or jobs.
+  isolateState,
 }
 
 /// The numbers `APP_ISOLATES=auto` and `DB_POOL_SIZE=auto` stand for, as
@@ -50,10 +55,13 @@ final class ServerSizing {
     this.serving = 1,
     this.embedded = 0,
     this.poolSized = false,
+    this.isolateState = const [],
+    this.sizedFor,
   });
 
-  /// The HTTP isolates of each process `APP_ISOLATES=auto` chose; null
-  /// when `APP_ISOLATES` is a number or unset.
+  /// The HTTP isolates of each process `APP_ISOLATES=auto` chose (an
+  /// unset one too, for a server); null when `APP_ISOLATES` is a number,
+  /// or unset outside a server.
   final int? isolates;
 
   /// The connections of each pool that `DB_POOL_SIZE` stands for: sized
@@ -65,7 +73,7 @@ final class ServerSizing {
   /// Whether this is the plan of a server.
   final bool server;
 
-  /// `APP_ISOLATES` as it was given.
+  /// `APP_ISOLATES` as it was given; empty when it is unset.
   final String value;
 
   /// The processes (`APP_PROCESSES`).
@@ -96,6 +104,47 @@ final class ServerSizing {
   /// Whether [pool] was sized for the isolates, rather than standing for
   /// `auto` in a command, or next to a pool in `DB_URL`, which wins.
   final bool poolSized;
+
+  /// The settings whose store or queue keeps its state in each isolate
+  /// (`CACHE_STORE=memory`), which hold [isolates] to 1.
+  final List<String> isolateState;
+
+  /// The HTTP isolates `auto` chose at boot, for which the pool and
+  /// hashing were sized, when the number was held to 1 after boot
+  /// ([heldAfterBoot]); null otherwise.
+  final int? sizedFor;
+
+  /// This plan held to one HTTP isolate after boot, for what only the
+  /// booted application showed: [settings] whose store, queue or state is
+  /// kept in each isolate, or with [sqlite] a default connection of
+  /// SQLite (named in [settings] as `DB_CONNECTION=name`, and what holds
+  /// it, [SizingLimit.sqlite]). [isolates] is 1 and [sizedFor] the number
+  /// chosen, for which [pool] stays sized.
+  ServerSizing heldAfterBoot(List<String> settings, {bool sqlite = false}) =>
+      ServerSizing(
+        isolates: 1,
+        pool: pool,
+        server: server,
+        value: value,
+        processes: processes,
+        processors: processors,
+        memory: memory,
+        heldBy: sqlite ? SizingLimit.sqlite : SizingLimit.isolateState,
+        sqlite: sqlite || this.sqlite,
+        owners: processes * (1 + embedded),
+        serving: 1,
+        embedded: embedded,
+        poolSized: poolSized,
+        isolateState: List.unmodifiable([
+          for (final setting in settings)
+            if (!sqlite || !setting.startsWith('DB_CONNECTION=')) setting,
+        ]),
+        sizedFor: isolates,
+      );
+
+  /// Whether [isolates] stands for an unset (or empty) `APP_ISOLATES`,
+  /// which a server reads as `auto`.
+  bool get isolatesByDefault => isolates != null && value.trim().isEmpty;
 
   /// The connections the pools of `DB_POOL_SIZE` can open together, when
   /// [pool] was sized: about 40, more from 9 isolates that hold a pool (at
@@ -148,8 +197,16 @@ final class ServerSizing {
     final noun = isolates == 1 ? 'isolate' : 'isolates';
     final usable =
         '$processors usable ${processors == 1 ? 'processor' : 'processors'}';
+    final afterBoot = sizedFor == null
+        ? ''
+        : '; seen once booted, so the database pool and hashing were sized '
+              'for $sizedFor';
     final why = switch (heldBy) {
-      SizingLimit.sqlite => 'SQLite: one isolate writes',
+      SizingLimit.sqlite => 'SQLite: one isolate writes$afterBoot',
+      SizingLimit.isolateState =>
+        '${_listed(isolateState)} '
+            '${isolateState.length == 1 ? 'keeps its' : 'keep their'} state '
+            'in each isolate$afterBoot',
       null || SizingLimit.processors => usable,
       SizingLimit.memory =>
         '$usable; held to $isolates by the ${_size(memory!)} memory limit',
@@ -161,9 +218,16 @@ final class ServerSizing {
     final pools = !poolSized
         ? (pool == null ? '' : ' $kept')
         : ' Database pool: $pool each, $total connections at most$past.';
-    return 'APP_ISOLATES=${value.trim().toLowerCase()}: $isolates HTTP '
+    final given = isolatesByDefault
+        ? 'auto (the default)'
+        : value.trim().toLowerCase();
+    return 'APP_ISOLATES=$given: $isolates HTTP '
         '$noun$each ($why).$pools$own';
   }
+
+  static String _listed(List<String> items) => items.length < 2
+      ? items.join()
+      : '${items.sublist(0, items.length - 1).join(', ')} and ${items.last}';
 
   static String _size(int bytes) {
     const gib = 1024 * 1024 * 1024;
@@ -183,10 +247,14 @@ final class ServerSizing {
 /// ([autoIsolateMemory] each), to the isolates the VM runs at a time
 /// ([budget], less the main isolate and the [embedded] ones, shared with
 /// [hashing] isolates each), to [autoIsolateCeiling] and to `MAX`, and to 1
-/// with [sqlite]; at least 1.
+/// with [sqlite] or with settings whose store or queue keeps its state in
+/// each isolate ([isolateState], such as `CACHE_STORE=memory`); at least
+/// 1. For a [server], an unset or empty `APP_ISOLATES` is `auto`; a number,
+/// 1 among them, is left as it is.
 ///
 /// A [server] sizes `DB_POOL_SIZE` when it is `auto`, or unset with
-/// `APP_ISOLATES=auto` and a default connection other than [sqlite]: about
+/// `APP_ISOLATES=auto` (or unset) and a default connection other than
+/// [sqlite]: about
 /// 40 connections shared by the isolates that hold a pool (the HTTP and
 /// [embedded] isolates of every process), 5 to 10 each. A command reads
 /// `DB_POOL_SIZE=auto` as 10, and so does a server whose `DB_URL` has a
@@ -206,8 +274,11 @@ ServerSizing planServerSizing({
   required int budget,
   bool sqlite = false,
   bool urlPool = false,
+  List<String> isolateState = const [],
 }) {
-  final auto = _auto(isolates);
+  final auto =
+      _auto(isolates) ??
+      (server && (isolates?.trim().isEmpty ?? true) ? (max: null) : null);
   final perProcess = math.max(1, processes);
   final poolValue = pool?.trim().toLowerCase() ?? '';
   final poolAuto = poolValue == 'auto';
@@ -218,6 +289,7 @@ ServerSizing planServerSizing({
     // On a tie the first named holds it: SQLite whatever the others are.
     final limits = <SizingLimit, int>{
       if (sqlite) SizingLimit.sqlite: 1,
+      if (isolateState.isNotEmpty) SizingLimit.isolateState: 1,
       SizingLimit.processors: share,
       if (memory != null)
         SizingLimit.memory: memory ~/ (perProcess * autoIsolateMemory),
@@ -257,6 +329,7 @@ ServerSizing planServerSizing({
     serving: math.max(1, serving),
     embedded: math.max(0, embedded),
     poolSized: sizes,
+    isolateState: auto == null ? const [] : List.unmodifiable(isolateState),
   );
 }
 

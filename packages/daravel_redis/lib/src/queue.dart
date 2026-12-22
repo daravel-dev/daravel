@@ -49,7 +49,8 @@ final class RedisQueue
         ExtendingQueueDriver,
         BrowsableQueueDriver,
         AttemptReclaimableQueueDriver,
-        OwnershipQueueDriver {
+        OwnershipQueueDriver,
+        NonDatabaseQueueDriver {
   /// A queue in Redis, as Laravel's `redis` queue driver.
   RedisQueue(
     this.client, {

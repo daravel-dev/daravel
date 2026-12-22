@@ -1,5 +1,7 @@
 import 'package:daravel/daravel.dart';
 
+import 'http_transport.dart';
+
 /// The `MCP_*` settings of `withMcp()`, the defaults of every `router.mcp`
 /// endpoint (each may override them).
 final class McpConfig implements ConfigSection {
@@ -97,8 +99,65 @@ final class McpConfig implements ConfigSection {
     'stream_poll_ms': streamPollInterval.inMilliseconds,
   };
 
-  /// The checks of `withMcp()`: impossible limits are errors, a session
-  /// store that is not shared between isolates a warning.
+  /// The session stores of the stateful endpoints when one names a cache
+  /// store of each isolate (`memory`: a session started in one isolate is
+  /// unknown to the others) or of each process (`process` with several
+  /// processes): `MCP_SESSION_STORE`, and the `sessionStore` an endpoint
+  /// of `router.mcp` names, once the routes are registered. Before boot,
+  /// and in an application without `router.mcp` endpoints,
+  /// `MCP_SESSION_STORE`. `withMcp()` registers it with
+  /// `withIsolateState`, so an unset `APP_ISOLATES` is held to one isolate
+  /// for one of each isolate, and a server of several isolates or
+  /// processes warns of it when it starts (`dartisan doctor` notes it).
+  static Iterable<IsolateScopedSetting> isolateState(
+    IsolateStateQuery query,
+  ) sync* {
+    final app = query.app;
+    final global =
+        app?.config.section<McpConfig>().sessionStore ??
+        McpConfig.fromEnv(query.env).sessionStore;
+    final endpoints = app == null
+        ? const <McpEndpointSessions>[]
+        : McpRouter.endpointsOf(app.container.make<Router>());
+    // Each store once, with the setting that names it.
+    final stores = <String, String>{
+      if (endpoints.isEmpty) global: 'MCP_SESSION_STORE=$global',
+      for (final endpoint in endpoints)
+        if (!endpoint.stateless)
+          endpoint.sessionStore ?? global: endpoint.sessionStore == null
+              ? 'MCP_SESSION_STORE=$global'
+              : "router.mcp('${endpoint.path}', sessionStore: "
+                    "'${endpoint.sessionStore}')",
+    };
+    const lost =
+        'a session started in one is unknown to the others (404 Not Found).';
+    for (final MapEntry(key: store, value: setting) in stores.entries) {
+      switch (query.cacheStoreScope(store)) {
+        case StateScope.isolate:
+          yield (
+            setting: setting,
+            advice:
+                '$setting keeps MCP sessions in each isolate: $lost Use '
+                'process (the default), database or redis.',
+            scope: StateScope.isolate,
+          );
+        case StateScope.process:
+          yield (
+            setting: setting,
+            advice:
+                '$setting keeps MCP sessions in each process: $lost Use '
+                'database or redis.',
+            scope: StateScope.process,
+          );
+        case StateScope.cluster || null:
+          break;
+      }
+    }
+  }
+
+  /// The checks of `withMcp()`: impossible limits are errors, origins
+  /// open to any page in production a warning. A session store kept in
+  /// each isolate is [isolateState]'s.
   static Iterable<ConfigIssue> check(Env env, ConfigRepository config) sync* {
     final mcp = config.section<McpConfig>();
     if (mcp.maxBodyBytes < 1024) {
@@ -130,14 +189,6 @@ final class McpConfig implements ConfigSection {
       yield const ConfigIssue(
         ConfigIssueLevel.error,
         'MCP_SESSION_TTL and MCP_STREAM_POLL must be positive durations.',
-      );
-    }
-    if (mcp.sessionStore == 'memory' && env.integer('APP_ISOLATES', 1) > 1) {
-      yield const ConfigIssue(
-        ConfigIssueLevel.warning,
-        'MCP_SESSION_STORE=memory is per isolate: with APP_ISOLATES > 1 a '
-        'session started in one isolate is unknown to the others (404). '
-        'Use process (the default), database or redis.',
       );
     }
     if (mcp.allowedOrigins.contains('*') &&

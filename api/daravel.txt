@@ -202,6 +202,9 @@ ctor BroadcastConfig.new(maxBufferedBytes:) optional int = defaultMaxBufferedByt
 ctor BroadcastConfig.new(maxChannelsPerConnection:) optional int = 100
 ctor BroadcastConfig.new(maxConnections:) optional int = 0
 ctor BroadcastConfig.new(maxMessageSize:) optional int = 10000
+ctor BroadcastConfig.new(maxPresenceMembers:) optional int = 0
+ctor BroadcastConfig.new(maxPresenceUserIdLength:) optional int = 0
+ctor BroadcastConfig.new(maxPresenceUserInfoBytes:) optional int = 0
 ctor BroadcastConfig.new(port:) optional int?
 ctor BroadcastConfig.new(pulseIngestInterval:) optional Duration = const Duration(seconds: 15)
 ctor BroadcastConfig.new(rateLimitDecay:) optional Duration = const Duration(seconds: 60)
@@ -418,6 +421,7 @@ ctor CompiledQuery.new(1) required List<Object?>
 ctor CompressResponseMiddleware.new const generative
 ctor CompressResponseMiddleware.new(level:) optional int = 6
 ctor CompressResponseMiddleware.new(minLength:) optional int = 1024
+ctor CompressResponseMiddleware.new(offloadAbove:) optional int? = 1 << 20
 ctor Concurrency.new generative
 ctor ConditionalRule.new const generative
 ctor ConditionalRule.new(0) required String
@@ -926,6 +930,7 @@ ctor Headers.new(0) optional Map<String, Object>?
 ctor HealthCheck.new generative
 ctor HealthChecker.new generative
 ctor HealthChecker.new(0) required List<HealthCheck>
+ctor HealthChecker.new(abandonAfter:) optional Duration?
 ctor HealthChecker.new(timeout:) optional Duration = const Duration(seconds: 2)
 ctor HealthResult.failed const generative
 ctor HealthResult.failed(0) required String?
@@ -1407,6 +1412,12 @@ ctor MetricsService.new generative
 ctor MetricsService.new(coordinatorStats:) optional Map<String, Object?> Function()?
 ctor MetricsService.new(maxSnapshotBytes:) optional int = defaultMaxSnapshotBytes
 ctor Middleware.new generative
+ctor MiddlewareExplanation.new const generative
+ctor MiddlewareExplanation.new(group:) optional String?
+ctor MiddlewareExplanation.new(label:) required String
+ctor MiddlewareExplanation.new(middleware:) required Middleware
+ctor MiddlewareExplanation.new(origin:) required MiddlewareOrigin
+ctor MiddlewareExplanation.new(status:) required MiddlewareStatus
 ctor MiddlewareRegistry.new generative
 ctor MiddlewareToken.new const generative
 ctor MiddlewareToken.new(0) required String
@@ -1560,6 +1571,7 @@ ctor NewAccessToken.new(0) required PersonalAccessToken
 ctor NewAccessToken.new(1) required String
 ctor NoStatementException.new const generative
 ctor NoStatementException.new(0) required String
+ctor NonDatabaseQueueDriver.new generative
 ctor NotFoundHttpException.new const generative
 ctor NotFoundHttpException.new(0) optional String = ''
 ctor Notification.new const generative
@@ -2083,6 +2095,23 @@ ctor ReverbStats.new(worker:) optional String?
 ctor RollingRestart.new const generative
 ctor RollingRestart.new(0) required List<WorkerRestartOutcome>
 ctor RollingRestart.new(1) required Duration
+ctor RouteBindingExplanation.new const generative
+ctor RouteBindingExplanation.new(column:) optional String?
+ctor RouteBindingExplanation.new(missingHandler:) optional bool = false
+ctor RouteBindingExplanation.new(model:) optional ModelDefinition<Model>?
+ctor RouteBindingExplanation.new(orFail:) optional bool = true
+ctor RouteBindingExplanation.new(parameter:) required String
+ctor RouteBindingExplanation.new(refused:) optional bool = false
+ctor RouteBindingExplanation.new(scoped:) optional bool? = false
+ctor RouteBindingExplanation.new(value:) required String
+ctor RouteBindingExplanation.new(withTrashed:) optional bool = false
+ctor RouteCandidate.new const generative
+ctor RouteCandidate.new(parameter:) optional String?
+ctor RouteCandidate.new(parameters:) required Map<String, String>
+ctor RouteCandidate.new(pattern:) optional String?
+ctor RouteCandidate.new(rejection:) required RouteRejection
+ctor RouteCandidate.new(route:) required RouteEntry
+ctor RouteCandidate.new(value:) optional String?
 ctor RouteEntry.new generative
 ctor RouteEntry.new(domain:) optional String?
 ctor RouteEntry.new(handler:) required FutureOr<Object?> Function(Request)
@@ -2092,9 +2121,35 @@ ctor RouteEntry.new(namePrefix:) optional String = ''
 ctor RouteEntry.new(path:) required String
 ctor RouteEntry.new(scopeBindings:) optional bool?
 ctor RouteEntry.new(wheres:) optional Map<String, RegExp> = const <String, RegExp>{}
+ctor RouteExplanation.new const generative
+ctor RouteExplanation.new(allowedMethods:) required List<String>
+ctor RouteExplanation.new(bindings:) required List<RouteBindingExplanation>
+ctor RouteExplanation.new(candidates:) required List<RouteCandidate>
+ctor RouteExplanation.new(fallbackRegistered:) required bool
+ctor RouteExplanation.new(host:) required String?
+ctor RouteExplanation.new(method:) required String
+ctor RouteExplanation.new(middleware:) required List<MiddlewareExplanation>
+ctor RouteExplanation.new(outcome:) required RouteOutcome
+ctor RouteExplanation.new(parameterDetails:) required List<RouteParameterExplanation>
+ctor RouteExplanation.new(parameters:) required Map<String, String>
+ctor RouteExplanation.new(path:) required String
+ctor RouteExplanation.new(route:) required RouteEntry?
 ctor RouteMatch.new const generative
 ctor RouteMatch.new(0) required T
 ctor RouteMatch.new(1) required Map<String, String>
+ctor RouteMiddlewareSource.new const generative
+ctor RouteMiddlewareSource.new(declared:) required Object
+ctor RouteMiddlewareSource.new(entry:) required Object
+ctor RouteMiddlewareSource.new(fromGroup:) required bool
+ctor RouteMiddlewareSource.new(group:) required String?
+ctor RouteMiddlewareSource.new(middleware:) required Middleware
+ctor RouteMiddlewareSource.new(status:) required MiddlewareStatus
+ctor RouteParameterExplanation.new const generative
+ctor RouteParameterExplanation.new(constraint:) optional String?
+ctor RouteParameterExplanation.new(constraintFromPattern:) optional bool = false
+ctor RouteParameterExplanation.new(name:) required String
+ctor RouteParameterExplanation.new(source:) required RouteParameterSource
+ctor RouteParameterExplanation.new(value:) required String
 ctor RoutePatterns.new generative
 ctor RouteResponse.new const generative
 ctor RouteResponse.new(0) required Map<String, Object?>
@@ -2464,6 +2519,7 @@ ctor TransactionCommitted.new(elapsed:) optional Duration = Duration.zero
 ctor TransactionEvent.new const generative
 ctor TransactionEvent.new(0) required String
 ctor TransactionEvent.new(1) required int
+ctor TransactionFailure.new generative
 ctor TransactionRolledBack.new const generative
 ctor TransactionRolledBack.new(0) required String
 ctor TransactionRolledBack.new(depth:) optional int = 1
@@ -3188,9 +3244,12 @@ lib daravel.dart MetricsMiddleware
 lib daravel.dart MetricsRegistry
 lib daravel.dart MetricsService
 lib daravel.dart Middleware
+lib daravel.dart MiddlewareExplanation
 lib daravel.dart MiddlewareFactory
+lib daravel.dart MiddlewareOrigin
 lib daravel.dart MiddlewarePipeline
 lib daravel.dart MiddlewareRegistry
+lib daravel.dart MiddlewareStatus
 lib daravel.dart MiddlewareToken
 lib daravel.dart Migration
 lib daravel.dart MigrationStatus
@@ -3232,6 +3291,7 @@ lib daravel.dart NestedWhere
 lib daravel.dart NewAccessToken
 lib daravel.dart Next
 lib daravel.dart NoStatementException
+lib daravel.dart NonDatabaseQueueDriver
 lib daravel.dart NotFoundHttpException
 lib daravel.dart NotifiableModel
 lib daravel.dart Notification
@@ -3372,9 +3432,17 @@ lib daravel.dart RetryableErrors
 lib daravel.dart ReverbStats
 lib daravel.dart RollingRestart
 lib daravel.dart RouteBinder
+lib daravel.dart RouteBindingExplanation
+lib daravel.dart RouteCandidate
 lib daravel.dart RouteEntry
+lib daravel.dart RouteExplanation
 lib daravel.dart RouteMatch
+lib daravel.dart RouteMiddlewareSource
+lib daravel.dart RouteOutcome
+lib daravel.dart RouteParameterExplanation
+lib daravel.dart RouteParameterSource
 lib daravel.dart RoutePatterns
+lib daravel.dart RouteRejection
 lib daravel.dart RouteResponse
 lib daravel.dart Router
 lib daravel.dart RoutesNotifications
@@ -3490,6 +3558,7 @@ lib daravel.dart TraceContext
 lib daravel.dart TransactionBeginning
 lib daravel.dart TransactionCommitted
 lib daravel.dart TransactionEvent
+lib daravel.dart TransactionFailure
 lib daravel.dart TransactionRolledBack
 lib daravel.dart TransactionTimeoutException
 lib daravel.dart TranslationLines
@@ -3827,6 +3896,7 @@ lib database.dart StringCast
 lib database.dart SubSelect
 lib database.dart TextColumnConditions
 lib database.dart TransactionEvent
+lib database.dart TransactionFailure
 lib database.dart TransactionTimeoutException
 lib database.dart UnionClause
 lib database.dart UniqueConstraintViolationException
@@ -4057,9 +4127,12 @@ lib http.dart MergeValue
 lib http.dart MethodNotAllowedHttpException
 lib http.dart MethodOverrideMiddleware
 lib http.dart Middleware
+lib http.dart MiddlewareExplanation
 lib http.dart MiddlewareFactory
+lib http.dart MiddlewareOrigin
 lib http.dart MiddlewarePipeline
 lib http.dart MiddlewareRegistry
+lib http.dart MiddlewareStatus
 lib http.dart MiddlewareToken
 lib http.dart MissingValue
 lib http.dart MultipartLimits
@@ -4092,9 +4165,17 @@ lib http.dart ResponseSequence
 lib http.dart ResponseShape
 lib http.dart ResponseTooLargeException
 lib http.dart RouteBinder
+lib http.dart RouteBindingExplanation
+lib http.dart RouteCandidate
 lib http.dart RouteEntry
+lib http.dart RouteExplanation
 lib http.dart RouteMatch
+lib http.dart RouteMiddlewareSource
+lib http.dart RouteOutcome
+lib http.dart RouteParameterExplanation
+lib http.dart RouteParameterSource
 lib http.dart RoutePatterns
+lib http.dart RouteRejection
 lib http.dart RouteResponse
 lib http.dart Router
 lib http.dart RunsBeforeBindings
@@ -5251,6 +5332,9 @@ member BroadcastConfig.maxBufferedBytes field final int
 member BroadcastConfig.maxChannelsPerConnection field final int
 member BroadcastConfig.maxConnections field final int
 member BroadcastConfig.maxMessageSize field final int
+member BroadcastConfig.maxPresenceMembers field final int
+member BroadcastConfig.maxPresenceUserIdLength field final int
+member BroadcastConfig.maxPresenceUserInfoBytes field final int
 member BroadcastConfig.port field final int?
 member BroadcastConfig.pulseIngestInterval field final Duration
 member BroadcastConfig.rateLimitDecay field final Duration
@@ -5930,6 +6014,7 @@ member CompressResponseMiddleware.handle(0) required Request
 member CompressResponseMiddleware.handle(1) required Future<Response> Function(Request)
 member CompressResponseMiddleware.level field final int
 member CompressResponseMiddleware.minLength field final int
+member CompressResponseMiddleware.offloadAbove field final int?
 member Concurrency.defer static method -> Future<void>
 member Concurrency.defer(0) required List<FutureOr<void> Function()>
 member Concurrency.fake static method <R> -> Future<R>
@@ -6750,6 +6835,8 @@ member DatabaseManager.forgetListeners method -> void
 member DatabaseManager.grammarFor method -> QueryGrammar
 member DatabaseManager.grammarFor(0) optional String?
 member DatabaseManager.hasOpenConnections getter -> bool
+member DatabaseManager.holdsTransactionOn method -> bool
+member DatabaseManager.holdsTransactionOn(0) optional String?
 member DatabaseManager.inTransaction getter -> bool
 member DatabaseManager.inTransactionOn method -> bool
 member DatabaseManager.inTransactionOn(0) optional String?
@@ -6820,6 +6907,8 @@ member DatabaseManager.transaction(connection:) optional String?
 member DatabaseManager.transaction(timeout:) optional Duration?
 member DatabaseManager.transactionDepth getter -> int
 member DatabaseManager.transactionKey field static const Symbol
+member DatabaseManager.transactionUsableOn method -> bool
+member DatabaseManager.transactionUsableOn(0) optional String?
 member DatabaseManager.unprepared method -> Future<void>
 member DatabaseManager.unprepared(0) required String
 member DatabaseManager.unprepared(1) optional String?
@@ -7958,7 +8047,10 @@ member Headers.toSingleValueMap method -> Map<String, String>
 member Headers.toString method -> String
 member HealthCheck.check abstract method -> Future<HealthResult>
 member HealthCheck.name abstract getter -> String
+member HealthChecker.abandonAfter field final Duration
 member HealthChecker.checks field final List<HealthCheck>
+member HealthChecker.defaultAbandonAfter static method -> Duration
+member HealthChecker.defaultAbandonAfter(0) required Duration
 member HealthChecker.run method -> Future<({Map<String, Object?> body, bool healthy})>
 member HealthChecker.timeout field final Duration
 member HealthResult.error field final String?
@@ -8109,6 +8201,10 @@ member HttpFake.sent method -> Iterable<ClientRequest>
 member HttpFake.sent(0) optional bool Function(ClientRequest)?
 member HttpKernel.defaultTimeout field var Duration?
 member HttpKernel.exceptions field final ExceptionHandler
+member HttpKernel.explain method -> RouteExplanation
+member HttpKernel.explain(0) required String
+member HttpKernel.explain(1) required String
+member HttpKernel.explain(host:) optional String?
 member HttpKernel.formBodyLimit field final int?
 member HttpKernel.handle method -> Future<Response>
 member HttpKernel.handle(0) required Request
@@ -9442,6 +9538,16 @@ member MetricsService.stats method -> Map<String, Object?>
 member Middleware.handle abstract method -> Future<Response>
 member Middleware.handle(0) required Request
 member Middleware.handle(1) required Future<Response> Function(Request)
+member MiddlewareExplanation.group field final String?
+member MiddlewareExplanation.label field final String
+member MiddlewareExplanation.middleware field final Middleware
+member MiddlewareExplanation.origin field final MiddlewareOrigin
+member MiddlewareExplanation.status field final MiddlewareStatus
+member MiddlewareExplanation.toJson method -> Map<String, Object?>
+member MiddlewareOrigin.bindings value
+member MiddlewareOrigin.global value
+member MiddlewareOrigin.group value
+member MiddlewareOrigin.route value
 member MiddlewarePipeline.run static method -> Future<Response>
 member MiddlewarePipeline.run(0) required List<Middleware>
 member MiddlewarePipeline.run(1) required Request
@@ -9490,6 +9596,10 @@ member MiddlewareRegistry.trustedHeaders getter -> Set<ForwardedHeader>?
 member MiddlewareRegistry.trustedProxies getter -> List<String>?
 member MiddlewareRegistry.use method -> void
 member MiddlewareRegistry.use(0) required List<Middleware>
+member MiddlewareStatus.duplicate value
+member MiddlewareStatus.excluded value
+member MiddlewareStatus.runs value
+member MiddlewareStatus.unreachable value
 member MiddlewareToken.value field final String
 member Migration.down abstract method -> Future<void>
 member Migration.down(0) required SchemaBuilder
@@ -12850,6 +12960,23 @@ member RollingRestart.completed getter -> bool
 member RollingRestart.elapsed field final Duration
 member RollingRestart.summary getter -> String
 member RollingRestart.workers field final List<WorkerRestartOutcome>
+member RouteBindingExplanation.column field final String?
+member RouteBindingExplanation.missingHandler field final bool
+member RouteBindingExplanation.model field final ModelDefinition<Model>?
+member RouteBindingExplanation.orFail field final bool
+member RouteBindingExplanation.parameter field final String
+member RouteBindingExplanation.refused field final bool
+member RouteBindingExplanation.scoped field final bool?
+member RouteBindingExplanation.toJson method -> Map<String, Object?>
+member RouteBindingExplanation.value field final String
+member RouteBindingExplanation.withTrashed field final bool
+member RouteCandidate.parameter field final String?
+member RouteCandidate.parameters field final Map<String, String>
+member RouteCandidate.pattern field final String?
+member RouteCandidate.rejection field final RouteRejection
+member RouteCandidate.route field final RouteEntry
+member RouteCandidate.toJson method -> Map<String, Object?>
+member RouteCandidate.value field final String?
 member RouteEntry.action method -> RouteEntry
 member RouteEntry.action(0) required String
 member RouteEntry.actionName getter -> String?
@@ -12883,6 +13010,7 @@ member RouteEntry.methods field final List<String>
 member RouteEntry.middleware method -> RouteEntry
 member RouteEntry.middleware(0) required List<Object>
 member RouteEntry.middlewareEntries getter -> List<Object>
+member RouteEntry.middlewareSources getter -> List<RouteMiddlewareSource>
 member RouteEntry.middlewareWithBindings method -> List<Middleware>
 member RouteEntry.middlewareWithBindings(0) required Middleware
 member RouteEntry.missing method -> RouteEntry
@@ -12942,13 +13070,54 @@ member RouteEntry.withTrashed method -> RouteEntry
 member RouteEntry.withoutMiddleware method <T extends Middleware> -> RouteEntry
 member RouteEntry.withoutMiddleware(0) optional List<Object> = const <Object>[]
 member RouteEntry.withoutScopedBindings method -> RouteEntry
+member RouteExplanation.actionOf static method -> String
+member RouteExplanation.actionOf(0) required RouteEntry
+member RouteExplanation.allowedMethods field final List<String>
+member RouteExplanation.bindings field final List<RouteBindingExplanation>
+member RouteExplanation.candidates field final List<RouteCandidate>
+member RouteExplanation.fallbackRegistered field final bool
+member RouteExplanation.host field final String?
+member RouteExplanation.isMatch getter -> bool
+member RouteExplanation.method field final String
+member RouteExplanation.middleware field final List<MiddlewareExplanation>
+member RouteExplanation.outcome field final RouteOutcome
+member RouteExplanation.parameterDetails field final List<RouteParameterExplanation>
+member RouteExplanation.parameters field final Map<String, String>
+member RouteExplanation.path field final String
+member RouteExplanation.route field final RouteEntry?
+member RouteExplanation.status getter -> int?
+member RouteExplanation.toJson method -> Map<String, Object?>
 member RouteMatch.params field final Map<String, String>
 member RouteMatch.value field final T
+member RouteMiddlewareSource.declared field final Object
+member RouteMiddlewareSource.entry field final Object
+member RouteMiddlewareSource.fromGroup field final bool
+member RouteMiddlewareSource.group field final String?
+member RouteMiddlewareSource.middleware field final Middleware
+member RouteMiddlewareSource.status field final MiddlewareStatus
+member RouteOutcome.automaticOptions value
+member RouteOutcome.fallback value
+member RouteOutcome.matched value
+member RouteOutcome.methodNotAllowed value
+member RouteOutcome.notFound value
+member RouteOutcome.upstream value
+member RouteParameterExplanation.constraint field final String?
+member RouteParameterExplanation.constraintFromPattern field final bool
+member RouteParameterExplanation.name field final String
+member RouteParameterExplanation.source field final RouteParameterSource
+member RouteParameterExplanation.toJson method -> Map<String, Object?>
+member RouteParameterExplanation.value field final String
+member RouteParameterSource.defaultValue value
+member RouteParameterSource.host value
+member RouteParameterSource.path value
 member RoutePatterns.alpha field static final RegExp
 member RoutePatterns.alphaNumeric field static final RegExp
 member RoutePatterns.number field static final RegExp
 member RoutePatterns.ulid field static final RegExp
 member RoutePatterns.uuid field static final RegExp
+member RouteRejection.constraint value
+member RouteRejection.domain value
+member RouteRejection.method value
 member RouteResponse.binarySchema field static const Map<String, Object?>
 member RouteResponse.contentType field final String?
 member RouteResponse.isFile getter -> bool
@@ -12977,6 +13146,10 @@ member Router.bind(orFail:) optional bool = true
 member Router.bindModel method <T extends Model> -> void
 member Router.bindModel(0) required String
 member Router.bindModel(1) required ModelDefinition<T>
+member Router.candidates method -> List<RouteCandidate>
+member Router.candidates(0) required String
+member Router.candidates(1) required String
+member Router.candidates(host:) optional String?
 member Router.compile method -> void
 member Router.compile(0) required MiddlewareRegistry
 member Router.delete method -> RouteEntry
@@ -12988,6 +13161,9 @@ member Router.deleteValidated(1) required FormRequest<D>
 member Router.deleteValidated(2) required FutureOr<Object?> Function(Request, D)
 member Router.expandOptional static method -> List<String>
 member Router.expandOptional(0) required String
+member Router.explainBindings method -> List<RouteBindingExplanation>
+member Router.explainBindings(0) required RouteEntry
+member Router.explainBindings(1) required Map<String, String>
 member Router.fallback method -> RouteEntry
 member Router.fallback(0) required FutureOr<Object?> Function(Request)
 member Router.fallbackRoute getter -> RouteEntry?
@@ -15163,6 +15339,7 @@ member TransactionCommitted.depth field final int
 member TransactionCommitted.elapsed field final Duration
 member TransactionEvent.connectionName field final String
 member TransactionEvent.depth field final int
+member TransactionFailure.cause abstract getter -> Object
 member TransactionRolledBack.connection field final String
 member TransactionRolledBack.depth field final int
 member TransactionRolledBack.elapsed field final Duration
@@ -16642,7 +16819,7 @@ type MemoryDisk final class implements TemporaryUploadDisk, TemporaryUrlDisk
 type MemoryFailedJobProvider final class implements FailedJobPages, FailedJobProvider
 type MemoryHandler final class implements LogHandler
 type MemoryJwtDenylist final class implements JwtDenylist
-type MemoryQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, WakeableQueueDriver
+type MemoryQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, NonDatabaseQueueDriver, WakeableQueueDriver
 type MemoryRateLimitStore final class implements RateLimitStore
 type MemoryStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, TaggableCacheStore, TouchableCacheStore
 type MergeValue final class
@@ -16654,9 +16831,12 @@ type MetricsMiddleware final class implements Middleware
 type MetricsRegistry final class
 type MetricsService final class with PrioritizedService implements CoordinatorService, WorkerAwareService
 type Middleware abstract interface class
+type MiddlewareExplanation final class
 type MiddlewareFactory typedef Middleware Function(List<String>)
+type MiddlewareOrigin enum
 type MiddlewarePipeline final class
 type MiddlewareRegistry final class
+type MiddlewareStatus enum
 type MiddlewareToken extension type (String) implements String
 type Migration abstract class
 type MigrationStatus final class
@@ -16698,6 +16878,7 @@ type NestedWhere final class extends WhereClause
 type NewAccessToken final class
 type Next typedef Future<Response> Function(Request)
 type NoStatementException final class extends SqlTextException
+type NonDatabaseQueueDriver abstract interface class implements QueueDriver
 type NotFoundHttpException final class extends HttpException
 type NotifiableModel extension on Model
 type Notification abstract class
@@ -16846,9 +17027,17 @@ type RetryableErrors abstract interface class
 type ReverbStats final class extends PusherObserver
 type RollingRestart final class
 type RouteBinder typedef FutureOr<Object?> Function(String, Request)
+type RouteBindingExplanation final class
+type RouteCandidate final class
 type RouteEntry final class
+type RouteExplanation final class
 type RouteMatch <T extends Object> final class
+type RouteMiddlewareSource final class
+type RouteOutcome enum
+type RouteParameterExplanation final class
+type RouteParameterSource enum
 type RoutePatterns abstract final class
+type RouteRejection enum
 type RouteResponse final class
 type Router final class
 type RoutesNotifications abstract interface class
@@ -16941,7 +17130,7 @@ type StringSchema final class extends SchemaType
 type SubSelect final class
 type Supervisor final class
 type SupervisorHook typedef FutureOr<void Function()?> Function(Application, Supervisor)
-type SyncQueue final class implements QueueDriver
+type SyncQueue final class implements NonDatabaseQueueDriver
 type SystemDnsResolver final class implements DnsResolver
 type TagSetCacheStore final class implements LockRefreshingCacheStore, TaggedCacheStore
 type TaggableCacheStore abstract interface class implements CacheStore
@@ -16965,6 +17154,7 @@ type TraceContext final class
 type TransactionBeginning final class
 type TransactionCommitted final class
 type TransactionEvent sealed class
+type TransactionFailure abstract interface class implements Exception
 type TransactionRolledBack final class
 type TransactionTimeoutException final class extends TimeoutException
 type TranslationLines abstract interface class

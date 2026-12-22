@@ -51,6 +51,7 @@ void main() {
     ),
     (const CacheIncrement('k', -2), 'increment', {'key': 'k', 'by': -2}),
     (const CacheForget('k'), 'forget', {'key': 'k'}),
+    (const CacheTouch('k', ttlMs: 60), 'touch', {'key': 'k', 'ttl': 60}),
     (const CacheFlush(), 'flush', <String, Object?>{}),
     (const CacheFlushLocks(), 'flushLocks', <String, Object?>{}),
     (const CachePruneExpired(), 'pruneExpired', <String, Object?>{}),
@@ -202,6 +203,7 @@ void main() {
         ForceReleaseLock() => 14,
         LockOwner() => 15,
         RefreshLock() => 16,
+        CacheTouch() => 17,
       };
       int channelsArm(ChannelsOp op) => switch (op) {
         JoinChannel() => 0,
@@ -226,7 +228,7 @@ void main() {
         ForgetReport() => 2,
       };
       Set<int> upTo(int n) => {for (var i = 0; i < n; i++) i};
-      expect({for (final (op, _, _) in cache) cacheArm(op)}, upTo(17));
+      expect({for (final (op, _, _) in cache) cacheArm(op)}, upTo(18));
       expect({for (final (op, _, _) in channels) channelsArm(op)}, upTo(10));
       expect({for (final (op, _, _) in broadcast) broadcastArm(op)}, upTo(3));
       expect({for (final (op, _, _) in reports) reportsArm(op)}, upTo(3));
