@@ -259,7 +259,10 @@ jobs:
         env:
           DARAVEL_ENGINE: relic
           DARAVEL_TEST_TRANSPORT: socket
-        run: dart test test/daravel_http_suite_test.dart --reporter=expanded
+        # One file, so its tests are dealt to the shards, not the files.
+        run: |
+          dart test test/daravel_http_suite_test.dart --reporter=expanded \
+            --total-shards="$DARAVEL_CI_SHARDS" --shard-index="$((DARAVEL_CI_SHARD - 1))"
 
       # daravel_reverb_client names the web as a platform: its crypto and the
       # library compiled to JavaScript, where integers are JavaScript numbers.
