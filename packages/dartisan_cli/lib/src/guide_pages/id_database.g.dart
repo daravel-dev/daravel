@@ -1449,11 +1449,12 @@ yang tidak bisa dilakukan PHP, jadi tiga aturan menjaganya tetap aman:
 - Callback milik transaksi bersarang (`DB.afterRollback`, dan `afterCommit`
   dalam test dengan `refreshDatabase`) berjalan sebelum transaksi bersarang
   berikutnya di level yang sama dimulai. Transaksi berikutnya itu menunggu
-  paling lama sepuluh detik, lalu berjalan berdampingan dengannya; query di
-  level itu tidak menunggu callback. `await` transaksi yang dimulai di dalam
-  callback, dan jangan menunggu pekerjaan transaksi di sekitarnya dari dalam
-  transaksi itu: bila sepuluh detik tidak menjalankan query sementara
-  pekerjaan lain menunggunya, transaksi itu di-rollback dengan `StateError`.
+  paling lama sepuluh detik, lalu berjalan berdampingan dengannya. Query di
+  level itu tidak menunggu callback, hanya transaksi bersarang yang dipanggil
+  sebelumnya. `await` transaksi yang dimulai di dalam callback, dan jangan
+  menunggu pekerjaan transaksi di sekitarnya dari dalam transaksi itu: bila
+  sepuluh detik tidak menjalankan query sementara pekerjaan di luar callback
+  menunggunya, transaksi itu di-rollback dengan `StateError`.
 
 Transaksi menahan koneksinya sampai selesai, sehingga body yang menunggu
 panggilan eksternal yang lambat bisa menghabiskan pool.

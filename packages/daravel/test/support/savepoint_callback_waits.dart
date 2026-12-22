@@ -364,6 +364,35 @@ void savepointCallbackWaits(
         );
       });
 
+      test('nor one that is waited for in turns, by each for less than the '
+          'limit', () async {
+        limit(400);
+        await limited(
+          () => outer(() async {
+            final short = Completer<void>();
+            final long = Completer<void>();
+            final a = first(() async {
+              await db.transaction(() async {
+                short.complete();
+                await pause(50);
+              });
+              await db.transaction(() async {
+                long.complete();
+                await pause(500);
+                await add('slow');
+              });
+            });
+            await short.future;
+            await add('first');
+            await long.future;
+            await pause(250);
+            await add('second');
+            await a;
+            expect(await items(), {'first', 'slow', 'second'});
+          }),
+        );
+      });
+
       test('nor one that nothing waits for', () async {
         limit(100);
         await limited(

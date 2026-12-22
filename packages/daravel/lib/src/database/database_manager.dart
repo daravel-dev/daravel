@@ -1179,11 +1179,12 @@ final class DatabaseManager {
   /// [rollbackAfter] it does nothing. Callback errors are logged and the
   /// remaining callbacks still run. The original rollback error is preserved.
   ///
-  /// Queries of the level around a savepoint do not wait for its callbacks,
-  /// and its next savepoint waits ten seconds at most, then starts beside
-  /// them. A transaction that a callback started, and that is still open but
-  /// has run no query for ten seconds while other work waits for it, rolls
-  /// back with a [StateError]: it may be waiting for that work.
+  /// The next savepoint of the level waits ten seconds at most for the
+  /// callbacks, then starts beside them. A query of the level does not wait
+  /// for them, but it does wait for a savepoint called before it. A
+  /// transaction that a callback started, and that is still open but has run
+  /// no query for ten seconds while work outside the callback waits for it,
+  /// rolls back with a [StateError]: it may be waiting for that work.
   void afterRollback(FutureOr<void> Function() callback) {
     final scope = _activeScope(null)?.callbackScope;
     if (scope == null || scope.isBaseline) {
@@ -1824,7 +1825,7 @@ final class _TransactionScope {
       ..last = done.future
       ..free = free
       ..queued.add(free)
-      ..callbacks?.waitedFor();
+      ..callbacks?.savepointWaits();
     _running++;
     if (!held) {
       _pending++;
@@ -1893,11 +1894,12 @@ final class _TransactionScope {
     ensureOpen(sql);
     final queue = _queue;
     if (queue.untilFree case final free?) {
+      final waiting = Stopwatch()..start();
       queue
-        ..queries += 1
+        ..queries.add(waiting)
         ..callbacks?.waitedFor();
       await _orClosed(free, Completer<void>.sync());
-      queue.queries--;
+      queue.queries.remove(waiting);
       ensureOpen(sql);
     }
     traffic.begin();
@@ -1950,8 +1952,9 @@ final class _SavepointQueue {
   /// The callbacks that run now, of a savepoint in this queue.
   _CallbackTurn? callbacks;
 
-  /// How many queries wait for a savepoint.
-  int queries = 0;
+  /// How long each query that waits for a savepoint has waited, the first
+  /// one first.
+  final Set<Stopwatch> queries = {};
 
   /// What a query has to wait for, so that it lands in no savepoint of this
   /// queue or of the callbacks that run; null when none is open or queued.
@@ -1975,30 +1978,34 @@ final class _SavepointQueue {
 /// They, or a transaction they started, may themselves wait for that
 /// savepoint, or for a query behind it: then none of them would ever end.
 /// Dart does not tell what a future waits for, so a time limit decides
-/// ([DatabaseManager.callbackWaitLimit]), from the moment something waits.
+/// ([DatabaseManager.callbackWaitLimit]), for what has waited longest.
 final class _CallbackTurn {
-  _CallbackTurn(this._level, this._around, this._turn, this._endTurn)
+  /// [turn] is that of the savepoint, which [_endTurn] completes.
+  _CallbackTurn(this._level, this._around, Future<void> turn, this._endTurn)
     : queue = _SavepointQueue(_around) {
     _around.callbacks = this;
-    if (_savepointWaits) {
-      waitedFor();
+    if (!identical(_around.last, turn)) {
+      savepointWaits();
     }
   }
 
   final _TransactionScope _level;
   final _SavepointQueue _around;
-
-  /// The turn of the savepoint, which [_endTurn] completes.
-  final Future<void> _turn;
   final void Function() _endTurn;
 
   /// The savepoints of the callbacks.
   final _SavepointQueue queue;
   Timer? _limit;
 
-  bool get _savepointWaits => !identical(_around.last, _turn);
+  /// How long the next savepoint has waited for the callbacks.
+  Stopwatch? _savepoint;
 
-  /// Something was queued behind the savepoint.
+  void savepointWaits() {
+    _savepoint ??= Stopwatch()..start();
+    waitedFor();
+  }
+
+  /// Something waits: the next savepoint, or a query of the level.
   void waitedFor() =>
       _limit ??= Timer(DatabaseManager.callbackWaitLimit, _check);
 
@@ -2010,7 +2017,17 @@ final class _CallbackTurn {
 
   void _check() {
     _limit = null;
-    if (_level.isClosed || (!_savepointWaits && _around.queries == 0)) {
+    final limit = DatabaseManager.callbackWaitLimit;
+    final waited = [
+      ?_savepoint?.elapsed,
+      ?_around.queries.firstOrNull?.elapsed,
+    ].fold(Duration.zero, (a, b) => a > b ? a : b);
+    if (_level.isClosed || waited == Duration.zero) {
+      return;
+    }
+    if (waited < limit) {
+      // What waited when the time began to run has gone on.
+      _limit = Timer(limit - waited, _check);
       return;
     }
     final queues = <_SavepointQueue>[];
@@ -2034,7 +2051,6 @@ final class _CallbackTurn {
       _endTurn();
       return;
     }
-    final limit = DatabaseManager.callbackWaitLimit;
     final idle = open.traffic.idle;
     if (idle >= limit) {
       open.giveUp?.call(
