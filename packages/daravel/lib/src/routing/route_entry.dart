@@ -539,6 +539,9 @@ final class RouteEntry {
   /// `authorize` of that form request is asked again before a repeat gets
   /// the stored answer; a check inside the handler is not.
   ///
+  /// Not for a route whose result is the session (login, logout,
+  /// two-factor): a stored answer does not hold the new session.
+  ///
   /// It is not exactly-once: the answer is stored after the handler, not in
   /// its database transaction. When the process dies in between, a repeat
   /// after [lockFor] (two seconds or more) runs the handler again.

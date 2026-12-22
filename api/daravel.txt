@@ -8339,6 +8339,7 @@ member IdempotentMiddleware.lockFor field final Duration
 member IdempotentMiddleware.maxStoredBytes field static const int
 member IdempotentMiddleware.replayedHeader field static const String
 member IdempotentMiddleware.required field final bool
+member IdempotentMiddleware.runningAttribute field static const String
 member IdempotentMiddleware.scope field final FutureOr<String?> Function(Request)?
 member IdempotentMiddleware.store field final String?
 member IdempotentMiddleware.ttl field final Duration

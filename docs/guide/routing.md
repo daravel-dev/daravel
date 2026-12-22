@@ -414,7 +414,8 @@ Laravel has no such option in its core. The header follows the IETF draft
 | the same key while the first request still runs | `409` with `Retry-After` |
 | the same key with another path, query or body | `422` |
 | the same key after an answer below 400 | that answer |
-| the same key after a 4xx or 5xx | runs again |
+| the same key after the handler answered a 4xx or 5xx | runs again |
+| the same key after the handler answered below 400 and something after it failed (a middleware, the save of the session, the timeout of the route) | the answer of the handler |
 | the cache store cannot be reached, or was too slow to keep the key locked | `503` with `Retry-After`; the handler does not run |
 
 **Who asks.** An answer belongs to one route, method, host and user, so a key
@@ -455,6 +456,16 @@ the handler deletes the model that the route binds, as in
 stored answer. The handler does not run twice, so a client can take that
 `404` as done. To answer the repeat as the first request, look the model up in
 the handler instead of binding it.
+
+**Not for a login.** A stored answer cannot hold a session: a repeat of
+`POST /login` would say "logged in" without the cookie that makes it true,
+and for 24 hours that key could not log in. Leave `.idempotent()` off a
+route whose result is the session: login, logout, a two-factor step.
+Repeating those is safe without it. The session package logs a warning the
+first time the handler of such a route logs in or out, or gives the session
+a new id, under a key; it still keeps the answer, because a checkout that
+also logs in must not run twice. Other values that a handler put into the
+session or flashed are not put there again by a repeat either.
 
 **What is not kept.** A 4xx or 5xx is not kept, so that a corrected or later
 request can succeed. Whatever the handler wrote before such an answer is

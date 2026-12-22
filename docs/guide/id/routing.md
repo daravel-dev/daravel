@@ -421,7 +421,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:3c15246effd7 -->
+<!-- sha256:fad7dd28f8cb -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -451,7 +451,8 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | key yang sama saat request pertama masih berjalan | `409` dengan `Retry-After` |
 | key yang sama dengan path, query, atau body lain | `422` |
 | key yang sama setelah jawaban di bawah 400 | jawaban itu |
-| key yang sama setelah 4xx atau 5xx | dijalankan lagi |
+| key yang sama setelah handler menjawab 4xx atau 5xx | dijalankan lagi |
+| key yang sama setelah handler menjawab di bawah 400, lalu sesuatu sesudahnya gagal (middleware, penyimpanan session, timeout route) | jawaban dari handler |
 | cache store tidak bisa dihubungi, atau terlalu lambat untuk menjaga key tetap terkunci | `503` dengan `Retry-After`; handler tidak dijalankan |
 
 **Siapa yang meminta.** Sebuah jawaban milik satu route, method, host, dan user,
@@ -496,6 +497,17 @@ pengulangannya mendapat `404` dari binding, bukan jawaban yang tersimpan.
 Handler tidak berjalan dua kali, jadi client boleh menganggap `404` itu
 sebagai sudah selesai. Bila pengulangan harus mendapat jawaban yang sama
 dengan request pertama, cari modelnya di dalam handler, jangan lewat binding.
+
+**Bukan untuk login.** Jawaban tersimpan tidak bisa memuat session:
+pengulangan `POST /login` akan berkata "berhasil masuk" tanpa cookie yang
+membuatnya benar, dan selama 24 jam key itu tidak bisa dipakai untuk login.
+Jangan pasang `.idempotent()` di route yang hasilnya adalah session: login,
+logout, langkah two-factor. Mengulang ketiganya sudah aman tanpa opsi ini.
+Package session mencatat peringatan saat pertama kali handler route seperti
+itu melakukan login atau logout, atau memberi session id baru, di bawah sebuah
+key. Jawabannya tetap disimpan, karena checkout yang sekaligus login tidak
+boleh berjalan dua kali. Nilai lain yang ditaruh handler di session, termasuk
+flash, juga tidak ditaruh lagi oleh pengulangan.
 
 **Yang tidak disimpan.** 4xx dan 5xx tidak disimpan, agar request yang sudah
 diperbaiki atau dikirim belakangan bisa berhasil. Apa pun yang sudah ditulis

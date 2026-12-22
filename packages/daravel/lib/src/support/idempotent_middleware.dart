@@ -64,6 +64,11 @@ final class IdempotentMiddleware implements Middleware {
   /// The header of an answer that is the stored one.
   static const String replayedHeader = 'Idempotency-Replayed';
 
+  /// `true` in [Request.attributes] while the handler runs and its answer is
+  /// about to be kept: a package whose work a stored answer cannot repeat
+  /// (a login) can say so.
+  static const String runningAttribute = 'daravel.idempotent.running';
+
   /// 1 to 255 visible ASCII characters without a quote, a backslash (the
   /// draft's string would escape them) or a comma (two headers in one),
   /// with or without the quotes of the draft.
@@ -183,7 +188,9 @@ final class IdempotentMiddleware implements Middleware {
         );
       }
       running = true;
+      request.attributes[runningAttribute] = true;
       final response = await next(request);
+      request.attributes.remove(runningAttribute);
       if (_isFinal(response)) {
         // From here a second run would be a second order: until the record
         // is written, the lock stays and only time ends it.
