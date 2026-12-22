@@ -273,6 +273,56 @@ void main() {
       });
     }
 
+    test('a background refresh longer than its lock is not started a second '
+        'time', () async {
+      Clock.freeze();
+      final (one, two) = twoIsolates();
+      await one.flexible<int>('k', window, () => 1);
+      Clock.travel(const Duration(minutes: 2));
+      final timers = <(Duration, void Function())>[];
+      final gate = Completer<int>();
+      var computed = 0;
+      Future<int> refresh() {
+        computed++;
+        return gate.future;
+      }
+
+      await runZoned(
+        () async {
+          expect(await one.flexible<int>('k', window, refresh), 1);
+          await ms(20);
+          expect(computed, 1);
+          // 40 seconds go by, and the timers that would have fired do.
+          for (var second = 1; second <= 40; second++) {
+            Clock.travel(const Duration(seconds: 1));
+            for (final (every, fire) in [...timers]) {
+              if (second % every.inSeconds == 0) {
+                fire();
+                await ms(1);
+              }
+            }
+          }
+          expect(await two.flexible<int>('k', window, refresh), 1);
+          await ms(20);
+          expect(computed, 1);
+          gate.complete(2);
+          await ms(20);
+        },
+        zoneSpecification: ZoneSpecification(
+          createPeriodicTimer: (self, parent, zone, every, callback) {
+            final timer = parent.createPeriodicTimer(
+              zone,
+              const Duration(days: 1),
+              callback,
+            );
+            timers.add((every, () => timer.isActive ? callback(timer) : null));
+            return timer;
+          },
+        ),
+      );
+      expect(await two.flexible<int>('k', window, () => 3), 2);
+    });
+
     test('a lock another owner took meanwhile is not extended', () async {
       final (one, two) = twoIsolates();
       final gate = Completer<int>();

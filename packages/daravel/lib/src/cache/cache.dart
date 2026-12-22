@@ -1103,6 +1103,7 @@ final class CacheRepository {
       _reportRefreshError(key, error, stack);
       return;
     }
+    final extending = _extend(guard);
     var failed = false;
     try {
       final value = await compute();
@@ -1115,6 +1116,7 @@ final class CacheRepository {
       failed = true;
       _reportRefreshError(key, error, stack);
     } finally {
+      extending?.cancel();
       try {
         if (failed && refreshBackoff > Duration.zero) {
           // Taken again by its owner: the guard now ends after the backoff.

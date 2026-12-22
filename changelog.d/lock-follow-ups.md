@@ -5,6 +5,7 @@
 ### Changed
 
 - `Cache.flexible` asked for a type its store does not give back (`List<Map<String, Object?>>`, what `DB.table(...).get()` returns, on a store that keeps JSON: `redis`, `file`, `database`) logs a warning, once per type and isolate, that says so and what to ask for. It computed on every call without a word; it still does, and such callers do not wait for each other (#1043).
+- The background refresh of `Cache.flexible` extends its lock while the callback runs, for up to 15 minutes. One that took longer than 30 seconds was started a second time by a stale hit in another isolate or process (#1043).
 
 ### Upgrade notes
 
