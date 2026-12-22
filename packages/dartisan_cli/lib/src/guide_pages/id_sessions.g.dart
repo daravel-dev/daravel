@@ -169,6 +169,30 @@ driver `cache` di penyimpanan `process`, yang disimpan tiap proses
 handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 
+#### Saat penyimpanannya mati
+
+Selama penyimpanan driver `redis` atau `cache` tidak bisa dibaca, isi sebuah
+session tidak diketahui, dan session itu tidak dianggap kosong. Request yang
+membaca atau mengubah session-nya (`Auth.check()`, middleware `auth`, token
+CSRF di sebuah form, setiap `POST` di belakang `csrf`) dijawab
+`503 Service Unavailable`. Halaman di grup `web` yang tidak pernah
+menyentuhnya tetap disajikan, dan sebuah peringatan dicatat di log. Keduanya
+tidak menulis ke penyimpanan dan tidak mengirim cookie, jadi semua orang
+masih login setelah penyimpanan itu kembali. Dengan
+`request.session.isUnavailable`, sebuah halaman bisa berjalan tanpanya:
+
+```dart
+router.get('/', (request) async => {
+  'name': request.session.isUnavailable
+      ? null
+      : request.session.get<String>('name'),
+});
+```
+
+Penyimpanan yang hilang di antara pembacaan dan penyimpanan session di akhir
+request tetap menggagalkan request itu dengan `500`, setelah route-nya
+berjalan.
+
 ## Session
 
 ```dart

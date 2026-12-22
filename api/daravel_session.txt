@@ -198,6 +198,7 @@ member Session.intendedUrl= setter String?
 member Session.invalidate method -> Future<void>
 member Session.isReadOnly getter -> bool
 member Session.isStarted getter -> bool
+member Session.isUnavailable getter -> bool
 member Session.isValidId static method -> bool
 member Session.isValidId(0) required String
 member Session.keep method -> void
