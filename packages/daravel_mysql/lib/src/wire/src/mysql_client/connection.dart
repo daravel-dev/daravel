@@ -874,9 +874,8 @@ class MySQLConnection {
       // Refused meanwhile, or connect() timed out.
       return;
     }
-    if (_pendingPacketBytes != null ||
-        _largePacket != null ||
-        plain.takeUnreadData()) {
+    // Bytes not read yet go to the TLS handshake, which they fail.
+    if (_pendingPacketBytes != null || _largePacket != null) {
       throw _dataBeforeTls;
     }
     final detached = plain.detachForUpgrade();
