@@ -113,10 +113,15 @@ rule ukurannya dihitung dalam kilobyte. Test generator menjalankan keduanya
 pada input yang sama dan mengharapkan pesan yang sama.
 
 Rule yang butuh server, seperti `unique`, `exists`, tanggal, tipe file,
-closure, dan rule wildcard (`tags.*`), tidak disertakan. Kelas input
-mencantumkannya ("Checked by the server only"), begitu pula output
+closure, dan rule wildcard (`tags.*`), tidak disertakan. Begitu juga semua
+rule milik field yang bisa diabaikan oleh rule `exclude`, beserta field di
+bawahnya. Kelas input mencantumkannya ("Checked by the server only"), begitu pula output
 command-nya. Server tetap menjadi penentu: client yang lolos tetap bisa
 mendapat 422 bila, misalnya, email-nya sudah dipakai.
+
+Field yang null tidak dikirim, kecuali yang memakai `present|nullable`: server
+menolak request tanpa key-nya. Di query dan di samping file, yang tidak
+mengenal null, field itu dikirim sebagai teks kosong.
 
 `confirmed` membandingkan dua field, jadi validator satu field melewatinya
 kecuali Anda memberikan nilai lainnya: `validatePassword(value,
@@ -357,12 +362,15 @@ aman:
   `BREAKING`, diubah: `UNKNOWN`), format dari `email`, `url`, `uuid`, `date`,
   dan password, apakah sebuah field berupa file, serta `min`, `max`,
   `between`, dan `size` pada string, angka, list, atau file (untuk file:
-  `UNKNOWN`). Rule lain yang ditambahkan
-  atau diperketat tidak menjadi temuan: rule bersyarat (`required_if`,
-  `required_with`, `exclude_if`, `Rules.when`), `prohibited`, perbandingan
-  (`after`, `gt`, `same`), `starts_with`, `not_in`, tipe yang
-  diizinkan `mimes`, `exists`, `unique`, closure, dan rule buatan Anda sendiri yang tidak punya
-  `schemaHint`.
+  `UNKNOWN`). Rule lain yang ditambahkan atau diperketat tidak menjadi
+  temuan: `prohibited`, perbandingan (`after`, `gt`, `same`), `starts_with`,
+  `not_in`, tipe yang diizinkan `mimes`, `exists`, `unique`, closure, dan
+  rule buatan Anda sendiri yang tidak punya `schemaHint`.
+- **Syarat.** Field yang hanya dibutuhkan sebagian request (`required_if`,
+  `required_with`, `exclude_unless:kind,company|required`, `Rules.when`)
+  bersifat opsional di dokumen. Description-nya menyebutkan syaratnya, tetapi
+  description tidak dibandingkan: field baru seperti itu tidak menjadi temuan,
+  meskipun server menolak client lama yang memenuhi syaratnya.
 - **Route WebSocket.** Route ini tidak ada di dokumen, jadi yang dihapus atau
   berubah tidak menjadi temuan.
 - **Validasi di dalam handler.** `request.validate(...)` tidak ada di
@@ -376,8 +384,9 @@ aman:
 Dokumen dari Daravel yang lebih lama, baik yang di-commit maupun yang
 dibangkitkan dari ref lama, juga bisa berbeda karena `openapi:generate`
 sendiri kini mencatat lebih banyak hal. Sebelum 1.31, `address` disebut
-opsional padahal `address.city` wajib, dan `present`, `accepted`, `declined`,
-serta `digits` belum dikenal. Bila dibandingkan dengan versi seperti itu,
-semuanya muncul sebagai `BREAKING`, meskipun server memang selalu menolak
-request tersebut. Terima temuan itu dengan alasan ini.
+opsional padahal `address.city` wajib, `required|nullable` disebut membolehkan
+null, dan `present`, `accepted`, `declined`, serta `digits` belum dikenal.
+Bila dibandingkan dengan versi seperti itu, semuanya muncul sebagai
+`BREAKING`, meskipun server memang selalu menolak request tersebut. Terima
+temuan itu dengan alasan ini.
 ''';

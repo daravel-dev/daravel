@@ -164,7 +164,14 @@ dotted keys nest, `*` becomes array items, `nullable` adds `null`, and
 `min`/`max`/`between`/`size` map to the bound that fits the type. When
 `address.city` is required, `address` is too: without it, the server answers
 422. Below `*` only the elements that were sent are checked, so
-`items.*.id` does not make `items` required.
+`items.*.id` does not make `items` required. `required|nullable` does not
+allow null, because the server refuses it.
+
+A field that only some requests need is optional in the schema, and its
+`description` names the condition: `required_if:kind,company` gives
+"Required when `kind` is `company`.", and
+`exclude_unless:kind,company|required` gives "Ignored unless `kind` is
+`company`. Required otherwise."
 
 ## Reading input
 

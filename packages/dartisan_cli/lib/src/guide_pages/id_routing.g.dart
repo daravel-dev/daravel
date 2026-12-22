@@ -178,6 +178,13 @@ menambahkan `null`, dan `min`/`max`/`between`/`size` dipetakan ke batas
 yang sesuai dengan tipenya. Bila `address.city` wajib, `address` juga wajib:
 tanpanya, server menjawab 422. Di bawah `*` hanya elemen yang dikirim yang
 diperiksa, jadi `items.*.id` tidak membuat `items` wajib.
+`required|nullable` tidak membolehkan null, karena server menolaknya.
+
+Field yang hanya dibutuhkan sebagian request bersifat opsional di schema, dan
+`description`-nya menyebutkan syaratnya: `required_if:kind,company`
+menghasilkan "Required when `kind` is `company`.", sedangkan
+`exclude_unless:kind,company|required` menghasilkan "Ignored unless `kind` is
+`company`. Required otherwise."
 
 ## Membaca input
 

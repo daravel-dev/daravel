@@ -111,10 +111,15 @@ rules count kilobytes. The generator's test runs both on the same inputs and
 expects the same messages.
 
 Rules that need the server, such as `unique`, `exists`, dates, file types,
-closures and wildcard (`tags.*`) rules, are left out. The input class lists
-them ("Checked by the server only"), and so does the command's output. The
+closures and wildcard (`tags.*`) rules, are left out. So is every rule of a
+field that an `exclude` rule can drop, and of what is below it. The input class
+lists them ("Checked by the server only"), and so does the command's output. The
 server stays the authority: a client that passes still gets a 422 when, for
 example, the email is taken.
+
+A field that is null is not sent, except one with `present|nullable`: the
+server refuses the request without its key. In a query and next to a file,
+where there is no null, it is sent as an empty text.
 
 `confirmed` compares two fields, so a single-field validator skips it unless
 you pass the other values: `validatePassword(value, {'password_confirmation':
@@ -346,10 +351,15 @@ do not hold. No finding is no proof for these:
   `UNKNOWN`), the formats of `email`, `url`, `uuid`, `date` and passwords,
   that a field is a file, and `min`, `max`, `between` and `size` of a
   string, a number, a list or a file (there `UNKNOWN`). Any other rule that
-  is added or made stricter is no finding: the conditional ones (`required_if`,
-  `required_with`, `exclude_if`, `Rules.when`), `prohibited`, comparisons
-  (`after`, `gt`, `same`), `starts_with`, `not_in`, the types that
-  `mimes` allows, `exists`, `unique`, closures and rules of your own without a `schemaHint`.
+  is added or made stricter is no finding: `prohibited`, comparisons
+  (`after`, `gt`, `same`), `starts_with`, `not_in`, the types that `mimes`
+  allows, `exists`, `unique`, closures and rules of your own without a
+  `schemaHint`.
+- **Conditions.** A field that only some requests need (`required_if`,
+  `required_with`, `exclude_unless:kind,company|required`, `Rules.when`) is
+  optional in the document. Its description names the condition, and a
+  description is not compared: such a field that is new is no finding, although
+  the server refuses old clients that meet the condition.
 - **WebSocket routes.** They are not in the document, so one that is removed
   or changed is no finding.
 - **Validation in the handler.** `request.validate(...)` is not in the
@@ -361,7 +371,8 @@ do not hold. No finding is no proof for these:
 A document written by an older Daravel, committed or generated from the old
 ref, can also differ because `openapi:generate` itself has learned to say
 more since. Before 1.31 it called `address` optional when `address.city` is
-required, and did not know `present`, `accepted`, `declined` and `digits`:
-compared with such a version these are `BREAKING`, although the server
-always refused the request. Accept those findings with that reason.
+required, allowed null for `required|nullable`, and did not know `present`,
+`accepted`, `declined` and `digits`: compared with such a version these are
+`BREAKING`, although the server always refused the request. Accept those
+findings with that reason.
 ''';
