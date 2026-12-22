@@ -110,7 +110,7 @@ diketahui:
   yang Anda tambahkan mungkin menanyakannya.
 
 ## Saat Redis mati
-<!-- sha256:f6ddcea5d4eb -->
+<!-- sha256:c6e1b8af13f4 -->
 
 Yang terdampak: aplikasi dengan `daravel_redis`, dan setiap alert, dashboard,
 atau klien yang menghitung jawaban `500`. Selama Redis tidak bisa dihubungi,
@@ -167,6 +167,10 @@ Yang perlu dikerjakan:
   hanya bila melempar apa yang diharapkan framework:
   `ServiceUnavailableHttpException` dari `read` dan `write` milik handler,
   `CacheUnreachableException` dari store.
+- **Kode yang menangkap error dari cache** di sekitar `session.invalidate()`,
+  `session.regenerate(destroy: true)`, `CacheSessionHandler`, atau
+  `TeobiefySessions` kini mendapat `ServiceUnavailableHttpException`, dengan
+  error itu sebagai `cause`-nya.
 
 Jalan kembalinya, di tempat Anda membutuhkannya:
 
@@ -393,7 +397,7 @@ Selama ini `dartisan install session` menulis persis baris itu di `.env`, dan
 baris itu masih berlaku. Di produksi dengan `https`, hapus baris tersebut.
 
 ### 7. Cara server start dan berhenti
-<!-- sha256:92e53256b216 -->
+<!-- sha256:9f984cee14c3 -->
 
 **Jumlah isolate.** Yang terdampak: server Linux tanpa `APP_ISOLATES`, atau
 dengan `auto`, yang memorinya kurang dari sekitar 2 GiB, atau yang berjalan di
@@ -407,10 +411,10 @@ server mencatat baris yang sama di log. Jalan kembalinya adalah sebuah angka:
 Server berhenti dengan exit code 1 pada proses kelima yang keluar tak terduga
 dalam satu menit, dihitung dari semua prosesnya; sebelumnya pada yang keenam.
 Dengan lima proses atau lebih, satu kegagalan yang mengakhiri semuanya sudah
-cukup. Selama masih ada proses lain yang melayani, server kini tetap
-berjalan, mencatat error di log, dan menjalankan lagi proses yang mati.
-`ProcessSupervisor(maxCrashesPerMinute: N)` buatan Anda berhenti pada
-crash ke-N, bukan N + 1. Jalankan server di bawah sesuatu yang menyalakannya
+cukup. Selama masih ada proses lain yang melayani, server tetap
+berjalan seperti di 1.30, mencatat error di log, dan menjalankan lagi proses
+yang mati. `ProcessSupervisor(maxCrashesPerMinute: N)` buatan Anda menghitung
+sampai N, bukan N + 1. Jalankan server di bawah sesuatu yang menyalakannya
 lagi: systemd, atau container dengan restart policy.
 
 **Apa yang berjalan saat berhenti.** Yang terdampak: kode dengan hook
@@ -697,7 +701,7 @@ bertanda bintang.
   memerlukan satu lagi, untuk `rs256` dan `RsaJwtKey`.
 
 ### 15. Nama publik baru bisa bentrok dengan nama Anda
-<!-- sha256:69b7c56b6a11 -->
+<!-- sha256:7d7570ce79dd -->
 
 File yang memakai salah satu nama di bawah, dan mengimpor paketnya sekaligus
 library lain yang mendeklarasikannya, tidak lagi bisa di-compile
@@ -709,7 +713,9 @@ ganti nama milik Anda.
   `DamagedCacheEntryException`, `DatabaseObstacle`, `HttpBreakerException`,
   `IdempotentMiddleware`, `JsonWebKeySet`, `JwksVerifier`,
   `JwtKeysUnavailableException`, `LeveledHealthCheck`, `MemoryThresholds`,
-  `MigrationLockException`, `RsaJwtKey`, `ShutdownPhase`, dan
+  `MigrationLockException`, `RsaJwtKey`, `ServerTransport`,
+  `ServerTransportExchange`, `ServerTransportInfo`, `ServerTransportListener`,
+  `ServerTransportResponse`, `ServerTransportUnavailable`, `ShutdownPhase`, dan
   `secretUrlPaths`
 - `package:daravel_redis`: `RedisUnavailableException`
 - `package:daravel_test`: `RedisOutage`, `Storm`, dan `TestRedis`
@@ -767,7 +773,7 @@ ganti nama milik Anda.
   `await`, dan di-rollback bila store lock-nya tidak menjawab dalam 10 detik.
 
 ## Yang baru
-<!-- sha256:1275f7df8089 -->
+<!-- sha256:10a6b9709a30 -->
 
 - `router.post('/orders', orders.store).idempotent()`: request yang dikirim
   lagi dengan `Idempotency-Key` yang sama mendapat jawaban pertama, dan
@@ -796,6 +802,10 @@ ganti nama milik Anda.
   batas memori container mematikannya, seperti `queue:work --memory` untuk
   worker.
 - `ServiceProvider.shutdown()` menghentikan apa yang dimulai `boot()`.
+- `dartisan install native` menambahkan `daravel_native`, engine HTTP kedua
+  yang masih eksperimental: `dart:io` tetap melayani sampai Anda mengatur
+  `DARAVEL_ENGINE=native`. Baca dulu
+  [batasannya](deployment.md#engine-http-native-eksperimental).
 
 ## Upgrade ke 1.30
 <!-- sha256:ba6175cb1b2f -->
