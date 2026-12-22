@@ -115,4 +115,137 @@ void transactionConcurrencyTests(DatabaseOpener open) {
     );
     expect(await names(), ['kept']);
   });
+
+  const limit = Duration(seconds: 5);
+  final namesTheChild = isA<StateError>().having(
+    (e) => e.message,
+    'message',
+    allOf(contains('daravel_sp_2'), contains('still open')),
+  );
+
+  // Issue #1023: the parent used to commit the writes of the open child and
+  // drop its jobs.
+  for (final timing in ['idle', 'in a query', 'not started']) {
+    test('a body that returns over an open nested transaction ($timing) rolls '
+        'everything back', () async {
+      final events = <String>[];
+      final ready = Completer<void>();
+      final resume = Completer<void>();
+      late Future<void> child;
+      await expectLater(
+        db
+            .transaction(() async {
+              await insert('parent');
+              await db.afterCommit(() => events.add('parent committed'));
+              db.afterRollback(() => events.add('parent undone'));
+              child = db.transaction(() async {
+                await insert('child');
+                await db.afterCommit(() => events.add('child committed'));
+                db.afterRollback(() => events.add('child undone'));
+                if (timing == 'in a query') {
+                  final query = insert('child again');
+                  await Future<void>.delayed(Duration.zero);
+                  ready.complete();
+                  await query;
+                } else {
+                  ready.complete();
+                }
+                await resume.future;
+              });
+              // A handler now: it fails as soon as the parent has ended.
+              child.ignore();
+              if (timing != 'not started') {
+                await ready.future;
+              }
+            })
+            .timeout(limit),
+        throwsA(namesTheChild),
+      );
+      expect(events, [
+        if (timing != 'not started') 'child undone',
+        'parent undone',
+      ]);
+      expect(await names(), isEmpty);
+      resume.complete();
+      await expectLater(child.timeout(limit), throwsA(namesTheChild));
+      expect(await names(), isEmpty);
+
+      // The connection is usable, and an awaited child still commits.
+      await db.transaction(() async {
+        await db.transaction(() => insert('next'));
+        await db.afterCommit(() => events.add('next committed'));
+      });
+      expect(await names(), ['next']);
+      expect(events.last, 'next committed');
+    });
+  }
+
+  test('a savepoint that returns over an open one rolls back alone', () async {
+    final events = <String>[];
+    final ready = Completer<void>();
+    final resume = Completer<void>();
+    late Future<void> inner;
+    await db.transaction(() async {
+      await insert('kept');
+      await db.afterCommit(() => events.add('outer committed'));
+      await expectLater(
+        db
+            .transaction(() async {
+              await insert('middle');
+              inner = db.transaction(() async {
+                await insert('inner');
+                await db.afterCommit(() => events.add('inner committed'));
+                db.afterRollback(() => events.add('inner undone'));
+                ready.complete();
+                await resume.future;
+              });
+              inner.ignore();
+              await ready.future;
+            })
+            .timeout(limit),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('daravel_sp_3'),
+          ),
+        ),
+      );
+      expect(events, ['inner undone']);
+      await insert('kept too');
+    });
+    resume.complete();
+    await expectLater(inner.timeout(limit), throwsStateError);
+    expect(events, ['inner undone', 'outer committed']);
+    expect(await names(), ['kept', 'kept too']);
+  });
+
+  test('a caught error of Future.wait does not commit over the sibling '
+      'still open', () async {
+    final resume = Completer<void>();
+    late Future<void> second;
+    await expectLater(
+      db
+          .transaction(() async {
+            final failed = db.transaction<void>(() async {
+              await insert('failed');
+              throw ArgumentError('first');
+            });
+            second = db.transaction(() async {
+              await insert('open');
+              await resume.future;
+            });
+            try {
+              await Future.wait([failed, second], eagerError: true);
+            } on ArgumentError {
+              // The body goes on, and returns, without the second one.
+            }
+          })
+          .timeout(limit),
+      throwsA(namesTheChild),
+    );
+    resume.complete();
+    await expectLater(second, throwsStateError);
+    expect(await names(), isEmpty);
+  });
 }

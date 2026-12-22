@@ -1272,7 +1272,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:63a142084cec -->
+<!-- sha256:c61808fbbe54 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -1330,6 +1330,11 @@ yang tidak bisa dilakukan PHP, jadi dua aturan menjaganya tetap aman:
   `await` setiap query di dalam `DB.transaction`; `dartisan lint`
   (`unawaited_in_db_transaction`) menunjukkan yang tidak, termasuk
   `unawaited(...)` dan `.ignore()`.
+  `DB.transaction` bersarang yang masih terbuka saat body di sekitarnya
+  selesai ikut membatalkan body itu: `DB.transaction` melempar `StateError`
+  yang menyebut savepoint yang masih terbuka, menjalankan callback rollback,
+  dan tidak mengirim job apa pun, karena pekerjaan bersarangnya belum punya
+  hasil akhir.
 
 Transaksi menahan koneksinya sampai selesai, sehingga body yang menunggu
 panggilan eksternal yang lambat bisa menghabiskan pool.

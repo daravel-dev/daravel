@@ -699,14 +699,12 @@ void main() {
             await child;
           }
         }, timeout: timeout ? const Duration(milliseconds: 150) : null);
-        if (timeout) {
-          await expectLater(
-            parent,
-            throwsA(isA<TransactionTimeoutException>()),
-          );
-        } else {
-          await parent;
-        }
+        await expectLater(
+          parent,
+          timeout
+              ? throwsA(isA<TransactionTimeoutException>())
+              : throwsStateError,
+        );
         try {
           expect(ready.isCompleted, isTrue);
           expect(await Queue.size(), 0);
@@ -749,7 +747,7 @@ void main() {
   }, timeout: const Timeout(Duration(seconds: 6)));
 
   test(
-    'a released parent frees the database lock of an abandoned child',
+    'a savepoint that rolls back frees the database lock of a child left open',
     () async {
       await boot('database');
       await app!.run(() async {
@@ -758,7 +756,7 @@ void main() {
         final resume = Completer<void>();
         late Future<void> child;
         await DB.transaction(() async {
-          await DB
+          final middle = DB
               .transaction(() async {
                 child = DB.transaction(() async {
                   await Queue.manager.push(job, afterCommit: true);
@@ -769,6 +767,7 @@ void main() {
                 await ready.future;
               })
               .timeout(const Duration(seconds: 2));
+          await expectLater(middle, throwsStateError);
           expect(await DB.table('cache_locks').count(), 0);
           resume.complete();
           await expectLater(child, throwsStateError);
