@@ -151,6 +151,33 @@ void main() {
       );
       expect(fetches, 3);
     });
+
+    test('called over and over, it holds up no verification', () async {
+      final v = verifier();
+      final gates = <Completer<ClientResponse>>[];
+      answer = () {
+        gates.add(Completer<ClientResponse>());
+        return gates.last.future;
+      };
+      Object? error;
+      unawaited(
+        v
+            .verify(tokenOf())
+            .then<void>((_) {}, onError: (Object e) => error = e),
+      );
+      // Each fetch ends after a flush made while it ran.
+      for (var round = 1; round <= 10 && error == null; round++) {
+        await pumpEventQueue();
+        v.flush();
+        gates.last.complete(ClientResponse.fake({'keys': served}));
+        await pumpEventQueue();
+      }
+      expect(error, isA<JwtKeysUnavailableException>());
+      expect(fetches, 3);
+      // Left alone, the next one succeeds.
+      answer = null;
+      expect((await v.verify(tokenOf())).subject, 'user-1');
+    });
   });
 
   group('lifetime', () {

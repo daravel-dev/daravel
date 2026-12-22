@@ -424,6 +424,9 @@ final class JwksVerifier {
   /// Those of code that runs outside any application.
   _HeldKeys _outside = _HeldKeys();
 
+  /// How many fetches a verification waits for when [flush] is called
+  /// during each.
+  static const int _maxRounds = 3;
   static const int _maxSetBytes = 512 * 1024;
   static const Duration _coldRetry = Duration(seconds: 5);
   static const Duration _maxCacheFor = Duration(days: 1);
@@ -490,6 +493,12 @@ final class JwksVerifier {
   /// verification fetches them, and nothing of a fetch that is under way
   /// now is used, not even by the verifications waiting for it. The other
   /// isolates of a server keep theirs.
+  ///
+  /// For a key known to be withdrawn, from a command or an admin's action,
+  /// and never on the path of a request: each call lets the next
+  /// verification ask the provider at once, whatever [refetchInterval]
+  /// says, and a verification during which it is called three times throws
+  /// [JwtKeysUnavailableException].
   void flush() {
     _byContainer = Expando<_HeldKeys>();
     _outside = _HeldKeys();
@@ -505,7 +514,7 @@ final class JwksVerifier {
 
   /// The keys named [kid], or all of them for null.
   Future<List<JwtKey>> _keysFor(String? kid) async {
-    while (true) {
+    for (var round = 0; round < _maxRounds; round++) {
       final held = _held;
       await _prepare(held, kid);
       if (!identical(held, _held)) {
@@ -515,12 +524,13 @@ final class JwksVerifier {
       // Without the key, and without knowing whether it was published since
       // the set was read, nothing is known about the token.
       if (_current(held) == null || (keys.isEmpty && held.failing)) {
-        throw JwtKeysUnavailableException(
-          'The signing keys of ${uri.origin} could not be loaded.',
-        );
+        break;
       }
       return keys;
     }
+    throw JwtKeysUnavailableException(
+      'The signing keys of ${uri.origin} could not be loaded.',
+    );
   }
 
   /// Fetches the set when none is held, its time is up or it has no key
