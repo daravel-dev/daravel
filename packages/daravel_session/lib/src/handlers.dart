@@ -256,7 +256,7 @@ final class DatabaseSessionHandler implements SessionHandler {
     final values = <String, Object?>{
       'payload': base64.encode(utf8.encode(payload)),
       'last_activity': _now,
-      'user_id': await _userId(),
+      ...await _user(),
       if (request != null) ...{
         'ip_address': request.ip,
         'user_agent': _cut(request.header('user-agent'), 500),
@@ -297,17 +297,16 @@ final class DatabaseSessionHandler implements SessionHandler {
         .delete();
   }
 
-  /// The authenticated user's id (Laravel's `Guard::id()`), `null` without
-  /// a guard or a user.
-  Future<Object?> _userId() async {
-    final auth = Container.current.tryMake<AuthManager>();
-    if (auth == null) {
-      return null;
-    }
+  /// `user_id`, the authenticated user's id (Laravel's `Guard::id()`), null
+  /// for a guest. Nothing without a guard, or when the guard cannot read the
+  /// user: the response is made by now, so that is no reason to fail it,
+  /// and the row keeps the user it has.
+  Future<Map<String, Object?>> _user() async {
     try {
-      return await auth.id();
+      final auth = Container.current.tryMake<AuthManager>();
+      return {if (auth != null) 'user_id': await auth.id()};
     } on Object {
-      return null;
+      return const {};
     }
   }
 

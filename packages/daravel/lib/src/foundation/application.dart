@@ -904,7 +904,7 @@ final class Application {
             : cache.store('process').store;
       }, prefix: '${config.section<CacheConfig>().prefix}jwt_denylist:'),
     );
-    final gate = AuthorizationGate(userResolver: () => _currentUser(auth));
+    final gate = AuthorizationGate(userResolver: auth.optionalUser);
     final channel =
         coordinator ??
         LocalCoordinatorChannel(
@@ -1693,19 +1693,13 @@ final class Application {
     onResult: onResult,
   );
 
-  static Future<Authenticatable?> _currentUser(AuthManager auth) async {
-    try {
-      return await auth.user<Authenticatable>();
-    } on StateError {
-      return null;
-    }
-  }
-
+  /// The id a rate limit counts by, null for a guest.
   static Future<Object?> _currentUserId(AuthManager auth) async {
+    final user = await auth.optionalUser();
     try {
-      return await auth.id();
+      return user?.authIdentifier;
     } on StateError {
-      return null;
+      return null; // A model not saved yet, as a test may act as.
     }
   }
 
