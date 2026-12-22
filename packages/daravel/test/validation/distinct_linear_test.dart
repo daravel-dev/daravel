@@ -137,7 +137,7 @@ void main() {
   ]) {
     test(
       'linear in the list length: $name',
-      () => expectLinear(1000, (n) {
+      () => expectLinear(250, (n) {
         final input = data(n);
         return () => Validator(input, rules).run();
       }),

@@ -40,12 +40,22 @@ Future<void> expectLinear(int n, Work Function(int n) prepare) async {
 /// longer span is at least about a millisecond, so no ratio near the limit
 /// is timer noise.
 ///
-/// The spans take turns and the fastest of each size counts: interruptions
-/// only ever add time. While the ratio is over the limit after five turns,
-/// it pauses and goes on, up to 25 turns; quadratic work stays over it, and
-/// after about ten seconds three turns are enough. Never fewer: the one
-/// small span of a single turn, interrupted, hid quadratic work once.
-Future<Growth> measureGrowth(int n, Work Function(int n) prepare) async {
+/// The spans take turns, each size first in every other one, and the
+/// fastest of each counts: interruptions only ever add time. After five
+/// turns the measure ends as soon as the ratio is under the limit. While it
+/// is over, it goes on for [patience], with a pause before each turn: a
+/// machine can stay busy for seconds, and only quadratic work stays over
+/// the limit all that time. Never fewer than three turns, however long they
+/// take: the one small span of a single turn, interrupted, hid quadratic
+/// work once.
+///
+/// Choose [n] so that the spans stay short, some 20 ms at most: a longer
+/// one is interrupted on every turn.
+Future<Growth> measureGrowth(
+  int n,
+  Work Function(int n) prepare, {
+  Duration patience = const Duration(seconds: 10),
+}) async {
   final small = prepare(n);
   final large = prepare(growthFactor * n);
 
@@ -71,17 +81,22 @@ Future<Growth> measureGrowth(int n, Work Function(int n) prepare) async {
   var fewest = 1 << 62;
   var most = 1 << 62;
   double ratio() => growthFactor * most / fewest;
-  for (var turn = 0; turn < 25; turn++) {
-    if (turn > 0 && turn % 5 == 0) {
+  for (var turn = 0; ; turn++) {
+    if (turn >= 3 && total.elapsed > patience) {
+      break;
+    }
+    if (turn >= 5) {
       if (ratio() < growthLimit) {
         break;
       }
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    if (turn.isOdd) {
+      most = min(most, await micros(large, times));
     }
     fewest = min(fewest, await micros(small, growthFactor * times));
-    most = min(most, await micros(large, times));
-    if (turn >= 2 && total.elapsed > const Duration(seconds: 10)) {
-      break;
+    if (turn.isEven) {
+      most = min(most, await micros(large, times));
     }
   }
   return (

@@ -300,6 +300,7 @@ void main() {
       final (:ratio, :spans) = await _timeGrowth(
         RuleCase(_Quadratic(), long: (length) => 'a' * length),
         environment,
+        patience: const Duration(seconds: 2),
       );
       expect(ratio, greaterThan(growthLimit), reason: spans);
     });
@@ -484,17 +485,20 @@ Map<String, Object?> _longInput(RuleCase entry, int length) => {
 
 /// How many times longer validating a string of [growthFactor] times the
 /// characters takes: the rule fails when that is over [growthLimit].
-Future<Growth> _timeGrowth(RuleCase entry, RuleEnvironment environment) =>
-    measureGrowth(_characters, (length) {
-      final data = _longInput(entry, length);
-      return () async {
-        final validator = Validator(data, {
-          ruleKey: entry.rules,
-        }, container: environment.container);
-        await validator.run();
-        return validator.validated();
-      };
-    });
+Future<Growth> _timeGrowth(
+  RuleCase entry,
+  RuleEnvironment environment, {
+  Duration patience = const Duration(seconds: 10),
+}) => measureGrowth(_characters, patience: patience, (length) {
+  final data = _longInput(entry, length);
+  return () async {
+    final validator = Validator(data, {
+      ruleKey: entry.rules,
+    }, container: environment.container);
+    await validator.run();
+    return validator.validated();
+  };
+});
 
 /// A rule that reads its whole value once for every 100 characters of it.
 final class _Quadratic extends Rule {

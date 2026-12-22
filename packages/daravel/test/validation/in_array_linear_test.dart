@@ -102,7 +102,7 @@ void main() {
   ]) {
     test(
       'linear in the input size: $name',
-      () => expectLinear(500, (n) {
+      () => expectLinear(250, (n) {
         final input = data(n);
         return () => Validator(input, rules).run();
       }),
