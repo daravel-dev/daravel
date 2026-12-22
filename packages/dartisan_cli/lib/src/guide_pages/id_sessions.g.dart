@@ -170,18 +170,19 @@ handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 
 Selama store `redis`, `tiered`, atau `file` tidak bisa dibaca, pengunjung yang
-mengirim cookie session tidak dianggap sebagai tamu. Request yang menanyakan user ke guard
-session (`auth`, `Auth.user()`, feature flag, request MCP), yang logout, atau
-yang mengubah session-nya dijawab `503 Service Unavailable`. Halaman lain
-tetap disajikan tanpa user, tidak menulis apa pun, dan tidak mengubah cookie
-di browser, sehingga pengunjungnya masih login setelah penyimpanan itu
-kembali. `POST` di balik pemeriksaan CSRF ditolak dengan `419`, karena
-token-nya tidak bisa dibandingkan. Login membuat session baru, seperti
-biasa: cookie-nya menggantikan cookie milik session yang tidak bisa dibaca,
-juga bila store sudah kembali sebelum response dikirim, atau bila request itu
-kemudian berakhir dengan error. Dengan `SESSION_DRIVER=database`, dan dengan
-`cache` di store `database`, setiap request yang memulai session gagal dengan
-`500` selama database tidak bisa dibaca.
+mengirim cookie session tidak dianggap sebagai tamu. Request yang menanyakan
+user ke guard session (`auth`, `Auth.user()`, feature flag, request MCP,
+`throttle` tanpa key sendiri), yang logout, atau yang mengubah session-nya
+dijawab `503 Service Unavailable`. Halaman lain tetap disajikan tanpa user,
+tidak menulis apa pun, dan tidak mengubah cookie di browser, sehingga
+pengunjungnya masih login setelah penyimpanan itu kembali. `POST` di balik
+pemeriksaan CSRF ditolak dengan `419`, karena token-nya tidak bisa
+dibandingkan. Login membuat session baru, seperti biasa: cookie-nya
+menggantikan cookie milik session yang tidak bisa dibaca, juga bila store
+sudah kembali sebelum response dikirim, atau bila request itu kemudian
+berakhir dengan error. Dengan `SESSION_DRIVER=database`, dan dengan `cache` di
+store `database`, setiap request yang memulai session gagal dengan `500`
+selama database tidak bisa dibaca.
 
 ## Session
 
