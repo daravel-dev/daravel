@@ -27,7 +27,7 @@ These are the changes since `1.30.0-rc.1`. The notes of 1.30.0 are these togethe
 
 1.30 sizes a server by itself: without `APP_ISOLATES` it starts one HTTP isolate for each processor it may use (at most 8, and one with SQLite or with a store it knows to live in one isolate; state in your own static fields it cannot see), and those isolates share the default cache. A server of several processes (`APP_PROCESSES`) can swap to a new release on `SIGHUP`. A guest who opens a page behind `auth` is sent to the login page, as in Laravel; `APP_DEBUG=true` shows an error page with the source, when it is there to read; and a limit in an eager load applies to each parent. New: ES256 for JWTs, `dartisan route:explain`, `dartisan schema:diff` and `dartisan doctor --live`, roles per team in `daravel_permission`, `.xls` workbooks and cell styles in `daravel_excel`, Pulse data of every server in one database, file uploads and streamed downloads in the HTTP client, `TRUSTED_PROXIES`, and schedules that run every few seconds.
 
-Since the release candidate: the answer to a JWT is `503` while the store of its denylist cannot be read; an error of the guard reaches the caller where feature flags, MCP and the activity log went on without a user; every server sees a change of roles and permissions after the cache was cleared; `SIGHUP` swaps a server that systemd or `docker run` started; nothing more of a MySQL or MariaDB transaction is written once the server has undone it at a deadlock; and the conventions that `dartisan mcp:serve` and `AGENTS.md` give coding agents hold only code that compiles.
+Since the release candidate: the answer to a JWT is `503` while the store of its denylist cannot be read; an error of the guard reaches the caller where feature flags, MCP and the activity log went on without a user; every server sees a change of roles and permissions after the cache was cleared; a session that ended while a request ran stays ended; `SIGHUP` swaps a server that systemd or `docker run` started; nothing more of a MySQL or MariaDB transaction is written once the server has undone it at a deadlock; and the conventions that `dartisan mcp:serve` and `AGENTS.md` give coding agents hold only code that compiles.
 
 Before upgrading an application, read [Upgrading to 1.30](docs/guide/upgrading.md#upgrading-to-130). Its first part, "Before you deploy", lists what reaches a production server without a change to the code: the number of isolates and the shared cache (`APP_ISOLATES=1` with `CACHE_STORE=memory` keeps those two as in 1.29), the redirect of guests, `request.ip` behind a proxy, settings that now stop the boot, and a connection that ends the database sessions of a killed worker (behind ProxySQL, MaxScale, or PgBouncer in transaction or statement mode, set `DB_TERMINATE_ORPHANED_SESSIONS=false`). A MySQL login without TLS needs a setting of yours: see Security under `1.30.0-rc.1`.
 
@@ -35,8 +35,18 @@ Before upgrading an application, read [Upgrading to 1.30](docs/guide/upgrading.m
 
 - `StrictReadCacheStore` (`getStrict`, `manyStrict`), implemented by the Redis, `tiered` and `file` stores and by tagged ones, and `CacheRepository.getStrict` and `manyStrict`: reads that throw when the store cannot be read, where `get` and `many` take that for a miss. A store that does not implement it is read with `get`, so stores of other packages keep working. `ServiceUnavailableHttpException` takes the `cause`, which the log names and the response does not.
 - `AuthManager.optionalUser({guard})`: the user, for code that also runs where there is nobody to ask. It is null for a guest, without a guard of that name and outside a request; an error of the guard (its store is down) goes on to the caller.
+- `CacheRepository.replace(key, value, ttl:)` (`Cache.store().replace`): stores a value only where the key holds one, the opposite of `add`; in one step in the `redis` (`SET ... XX`), `tiered`, `database`, `memory` and `process` stores.
 
 ### Changed
+
+- `Response.back` follows its `previous:` URL (after a failed validation, the session's previous URL) only when it is a path of this site or a URL of its origin, as it does the `Referer`, and goes to `fallback` otherwise.
+- The `login` limiter of a new project (`dartisan new`) ends with `.failsClosed()`: while the store of the limits is down, a login is answered with 429 and `Retry-After: 1`.
+- A request with more than one `Host` line is answered with 400 and its connection closed, as RFC 9112 §3.2 asks and nginx does; the last line was taken before.
+- A session that ends while another request runs (a logout, a login that gives it a new id, a row deleted from the store) stays ended: the slower request's session is not saved and its response sets no session or `XSRF-TOKEN` cookie. `request.session.isGone` tells so after the save.
+- `guard.logout()` gives the session a new id and deletes the old one; what else it holds is kept, as before.
+- A session that changes its id while a user is logged in leaves an entry at the place of the old id that names the new one, so that two such requests at once (a form sent twice) both keep the user. It is no session to a visitor, and stays until the lifetime of a session is over; in the `sessions` table it is a row without a `user_id`. A logout that finds its session moved ends it under the new id.
+- `guard.logout()` replaces the remember token before it ends the session, not after it.
+- A session id in the cookie that the store does not know is not used for the new session; the visitor gets a new id.
 
 **Upgrading can change what an application sees:**
 
@@ -47,7 +57,15 @@ Before upgrading an application, read [Upgrading to 1.30](docs/guide/upgrading.m
 - The observer of daravel_activitylog looks the causer up before a model that logs its changes is written (in `creating`, `updating`, `deleting` and `restoring`), and that causer is the one logged: a user logged in or out by a later observer of the same write does not change it. While the user cannot be read the write fails and nothing is written.
 - A `StateError` from inside a guard (a closed connection, a bug in a guard of your own) goes on, a 500, also where the gate, a `throttle` limit without a key of its own, the activity log and the audit of query filters ask for the user. No guard, and no request, still mean no user there.
 - Breaking: on MySQL and MariaDB, a `DB.transaction` whose body catches a deadlock (1213, or 1020 on MariaDB 11.6 and newer) and goes on now fails with that error, and with `attempts:` runs again. It returned normally before, although the server had already undone everything written before it. Catch the error around `DB.transaction`, not inside it.
-- New public names: `AuthManager.optionalUser`, `StrictReadCacheStore`.
+- `Response.back(request, previous: 'https://another-site.example/')` goes to `fallback` now: use `Response.redirect` for a URL of another site. So does a relative URL without a leading `/` (`previous: 'dashboard'`): write `/dashboard`.
+- In an existing project, end the limiters of your login, OTP and password-reset routes with `.failsClosed()` in `bootstrap/app.dart`: `Limit.perMinute(5).by('$email|${request.ip}').failsClosed()`.
+- Two equal `Host` lines are refused too: a proxy or client that sends the line twice must send it once.
+- A `SessionHandler` or a `CacheStore` of your own works as it is, with one more read before a save; implement `ReplacingSessionHandler` or `ReplacingCacheStore` to do it in one step.
+- `guard.logout()` changes `session.id`, as `session.invalidate()` always did: what you keep under that id elsewhere (a guest's cart, say) must move with it.
+- `Session(id: x)` takes another id at `start()` when the store holds no session `x`; read `session.id` after it.
+- A session whose lifetime runs out in Redis or the cache while its last request runs is over; that request brought it back before.
+- `DatabaseSessionHandler.write` is one `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`) statement, so `sessions.id` must be the primary key or unique, as in Laravel's migration and in `CreateSessionsTable`.
+- New public names: `AuthManager.optionalUser`, `CacheRepository.replace`, `ReplacingCacheStore`, `ReplacingSessionHandler`, `Session.isGone`, `StrictReadCacheStore`.
 
 ### Fixed
 
@@ -65,6 +83,7 @@ Before upgrading an application, read [Upgrading to 1.30](docs/guide/upgrading.m
 - MySQL and MariaDB: after a deadlock (1213) inside `DB.transaction`, statements the body still sent, or had waiting behind the failed one, ran outside the transaction and stayed in the table, whether the transaction then succeeded or failed. They are no longer sent: they fail with the error that ended the transaction, which then rolls back, drops its `afterCommit` callbacks and runs its `afterRollback` ones. The same goes for MariaDB's error 1020, "Record has changed since last read".
 - MariaDB 11.6 and newer (`innodb_snapshot_isolation` is on by default there): error 1020 is retried by `DB.transaction(..., attempts:)`, as a deadlock is.
 - A deadlock in a nested transaction, caught by the outer one, is retried by the `attempts:` of the outermost; it failed with a `StateError`.
+- `RateLimiter.tooManyAttempts`, `attempts`, `remaining` and `availableIn` with `CACHE_LIMITER=redis` or `tiered` throw a `RedisConnectionException` while Redis is down, as the rest of the cache does; it was a `ParallelWaitError` around two of them, which no `on RedisConnectionException` caught.
 
 ## 1.30.0-rc.1
 

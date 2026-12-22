@@ -360,8 +360,9 @@ those of `package:daravel` are `Solution`, `SourceLocator`, `LiveDoctor`,
 `RecentErrors`, `CacheEvent`, `CacheHit`, `CacheMissed`, `CacheStats`,
 `PoolUsage`, `MetricSeries`, `RouteOutcome`, `RouteCandidate`,
 `TransactionFailure`, `ServerSizing`, `Swapped`, `WorkerSessions`,
-`StrictReadCacheStore` and `redactUrl`; in `package:daravel_excel` `CellStyle`, `BorderStyle`,
-`HorizontalAlignment`, `VerticalAlignment` and `XlsReader`; and in
+`StrictReadCacheStore`, `ReplacingCacheStore` and `redactUrl`; in
+`package:daravel_session` `ReplacingSessionHandler`; in
+`package:daravel_excel` `CellStyle`, `BorderStyle`, `HorizontalAlignment`, `VerticalAlignment` and `XlsReader`; and in
 `package:daravel_test` `dartisan` and `CommandResult`. A file that uses one
 of these names, and imports both the package and another library that
 declares it, no longer compiles there (`ambiguous_import`): hide the
@@ -377,6 +378,14 @@ name under "Upgrading can change what an application sees"
   `redis`, `tiered` or `file` store must implement `StrictReadCacheStore`
   and pass `getStrict` and `manyStrict` on
   ([Authentication](auth.md#jwt)).
+- `daravel_session` with `SESSION_DRIVER=database` writes a session with one
+  `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`): `sessions.id` must be the
+  primary key or unique, as in Laravel's migration.
+- `guard.logout()` changes `session.id`: what you keep under that id
+  elsewhere must move with it.
+- `Response.back(previous:)` follows only a path of this site, with its
+  leading `/`, or a URL of its origin.
+- A request with more than one `Host` line, equal ones too, gets `400`.
 - On MySQL and MariaDB, a `DB.transaction` whose body catches a deadlock and
   goes on now fails with that error, or runs again with `attempts:`. It
   returned normally, although the server had undone what was written before

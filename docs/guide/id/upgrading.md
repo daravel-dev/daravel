@@ -404,15 +404,16 @@ Yang berikut tetap bisa di-compile tetapi perilakunya berbeda:
   kliennya.
 
 ### 17. Nama publik baru bisa bentrok dengan nama Anda
-<!-- sha256:875d26b3f5f4 -->
+<!-- sha256:e2a64c9ec6b1 -->
 
 1.30 menambah nama publik ke `package:daravel` dan paket-paket lain. Di
 antara nama di `package:daravel` ada `Solution`, `SourceLocator`,
 `LiveDoctor`, `RecentErrors`, `CacheEvent`, `CacheHit`, `CacheMissed`,
 `CacheStats`, `PoolUsage`, `MetricSeries`, `RouteOutcome`,
 `RouteCandidate`, `TransactionFailure`, `ServerSizing`, `Swapped`,
-`WorkerSessions`, `StrictReadCacheStore`, dan `redactUrl`; di `package:daravel_excel` ada
-`CellStyle`, `BorderStyle`, `HorizontalAlignment`, `VerticalAlignment`, dan
+`WorkerSessions`, `StrictReadCacheStore`, `ReplacingCacheStore`, dan
+`redactUrl`; di `package:daravel_session` ada `ReplacingSessionHandler`; di
+`package:daravel_excel` ada `CellStyle`, `BorderStyle`, `HorizontalAlignment`, `VerticalAlignment`, dan
 `XlsReader`; dan di `package:daravel_test` ada `dartisan` dan
 `CommandResult`. File yang memakai salah satu nama ini, dan mengimpor paket
 itu sekaligus library lain yang mendeklarasikannya, tidak lagi bisa
@@ -422,7 +423,7 @@ nama baru di bawah "Upgrading can change what an application sees"
 ([Versioning](releases.md#versioning)).
 
 ## Yang juga perlu diketahui
-<!-- sha256:e633fbf8f26b -->
+<!-- sha256:0c25e99175cb -->
 
 - Selama cache store yang menyimpan denylist JWT tidak bisa dibaca, request
   yang membawa JWT yang sah dijawab `503 Service Unavailable` di tempat
@@ -430,6 +431,15 @@ nama baru di bawah "Upgrading can change what an application sees"
   membungkus store `redis`, `tiered`, atau `file` harus mengimplementasikan
   `StrictReadCacheStore` dan meneruskan `getStrict` dan `manyStrict`
   ([Autentikasi](auth.md#jwt)).
+- `daravel_session` dengan `SESSION_DRIVER=database` menulis sesi dengan satu
+  `INSERT ... ON CONFLICT` (`ON DUPLICATE KEY`): `sessions.id` harus primary
+  key atau unik, seperti di migration Laravel.
+- `guard.logout()` mengganti `session.id`: apa pun yang Anda simpan di tempat
+  lain dengan id itu harus ikut dipindahkan.
+- `Response.back(previous:)` hanya mengikuti path di situs ini, dengan `/` di
+  depannya, atau URL dari origin yang sama.
+- Request dengan lebih dari satu baris `Host`, meski isinya sama, dijawab
+  `400`.
 - Di MySQL dan MariaDB, `DB.transaction` yang callback-nya menangkap deadlock
   lalu melanjutkan kini gagal dengan error itu, atau dijalankan ulang dengan
   `attempts:`. Dulu ia selesai seperti biasa, padahal server sudah membatalkan
