@@ -550,7 +550,8 @@ final class JwtCodec {
   }
 
   /// Verifies signature and time claims; throws [JwtException] otherwise,
-  /// and nothing else for any token. A token with a `crit` header, whatever
+  /// and nothing else for any token. The segments must be base64url without
+  /// padding (RFC 7515 §2). A token with a `crit` header, whatever
   /// it holds, or with a `b64` other than true is refused, since the codec
   /// knows no critical extension (RFC 7515 §4.1.11, RFC 7797 §7);
   /// [decodeUnverified] still reads it. [checkTimes] false skips `exp`,
@@ -567,7 +568,7 @@ final class JwtCodec {
     try {
       header = _json(parts[0]);
       payload = _json(parts[1]);
-      signature = _decode(parts[2]);
+      signature = _segment(parts[2]);
     } on FormatException {
       throw const JwtException('Malformed token.');
     }
@@ -657,7 +658,8 @@ final class JwtCodec {
     return JwtClaims(payload, header: header);
   }
 
-  /// Decodes header and payload without verifying anything.
+  /// Decodes header and payload without verifying anything. They must be
+  /// base64url without padding, as for [verify].
   static ({Map<String, Object?> header, Map<String, Object?> payload})
   decodeUnverified(String token) {
     final parts = token.split('.');
@@ -742,7 +744,7 @@ final class JwtCodec {
   }
 
   static Map<String, Object?> _json(String segment) {
-    final decoded = jsonDecode(utf8.decode(_decode(segment)));
+    final decoded = jsonDecode(utf8.decode(_segment(segment)));
     if (decoded is! Map<String, Object?>) {
       throw const FormatException('JWT segment is not a JSON object.');
     }
@@ -752,6 +754,19 @@ final class JwtCodec {
   static String _encode(List<int> bytes) =>
       base64Url.encode(bytes).replaceAll('=', '');
 
+  /// The bytes of a segment of a token: base64url without padding (RFC 7515
+  /// §2), so that a token has one spelling. The decoder of `dart:convert`
+  /// alone reads the standard alphabet and padding too.
+  static List<int> _segment(String segment) {
+    if (!_base64Url.hasMatch(segment)) {
+      throw const FormatException('Not unpadded base64url.');
+    }
+    return _decode(segment);
+  }
+
+  static final RegExp _base64Url = RegExp(r'^[A-Za-z0-9_-]*$');
+
+  /// The bytes of a member of a JSON Web Key, padded or not.
   static List<int> _decode(String segment) =>
       base64Url.decode(segment.padRight((segment.length + 3) ~/ 4 * 4, '='));
 
