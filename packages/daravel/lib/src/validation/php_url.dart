@@ -1,6 +1,8 @@
 /// PHP's `parse_url`, as far as Laravel's rules read it.
 library;
 
+import 'pattern_match.dart';
+
 /// The host PHP's `parse_url($url, PHP_URL_HOST)` returns (8.x
 /// `php_url_parse_ex2`), or null when it returns none or fails:
 /// - a scheme is letters, digits, `+`, `-` or `.` (`1http://x` has one);
@@ -50,7 +52,11 @@ String? phpUrlHost(String url) {
 
   if (colon > 0) {
     final scheme = url.substring(0, colon);
-    if (!_scheme.hasMatch(scheme)) {
+    final named = matchesInput(_scheme, scheme);
+    if (named == null) {
+      return null;
+    }
+    if (!named) {
       final query = url.indexOf(RegExp('[?#]'));
       if (colon + 1 < url.length && (query < 0 || colon < query)) {
         if (port() != true) {

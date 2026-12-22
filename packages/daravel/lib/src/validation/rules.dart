@@ -18,6 +18,7 @@ import 'image_size.dart';
 import 'input_path.dart';
 import 'key_pattern.dart';
 import 'object_rules.dart';
+import 'pattern_match.dart';
 import 'php_compare.dart';
 import 'php_date_format.dart';
 import 'php_email_filter.dart';
@@ -449,10 +450,13 @@ abstract final class Rules {
   /// `uppercase`: no lower case letters.
   static Rule uppercase() => const UppercaseRule();
 
-  /// `regex`: matches [pattern].
+  /// `regex`: matches [pattern]. A value too long for the regular
+  /// expression engine (millions of characters, or under one million when
+  /// [pattern] captures several groups in a repeat) fails.
   static Rule regex(RegExp pattern) => RegexRule(pattern);
 
-  /// `not_regex`: does not match [pattern].
+  /// `not_regex`: does not match [pattern]. A value too long for the
+  /// regular expression engine fails, as for [regex].
   static Rule notRegex(RegExp pattern) => RegexRule(pattern, negate: true);
 
   /// `min`: at least [value]: the number, the string's length, the list's
@@ -1241,7 +1245,9 @@ abstract class _PatternRule extends Rule {
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
-    return value is String && pattern.hasMatch(value) ? null : name;
+    return value is String && (matchesInput(pattern, value) ?? false)
+        ? null
+        : name;
   }
 }
 
@@ -1373,7 +1379,9 @@ final class ActiveUrlRule extends Rule {
       return name;
     }
     final host = phpUrlHost(value);
-    if (host == null || !_dnsName.hasMatch(host) || isIpLiteral(host)) {
+    if (host == null ||
+        !(matchesInput(_dnsName, host) ?? false) ||
+        isIpLiteral(host)) {
       return name;
     }
     final ascii = toAsciiHost(host);
@@ -1599,8 +1607,10 @@ final class RegexRule extends Rule {
     if (value is! String) {
       return name;
     }
-    final matches = pattern.hasMatch(value);
-    return matches != negate ? null : name;
+    // A value the engine gives up on fails `not_regex` too: whether it
+    // holds what the pattern refuses is not known.
+    final matches = matchesInput(pattern, value);
+    return matches != null && matches != negate ? null : name;
   }
 }
 
@@ -2441,9 +2451,19 @@ bool? _hasAffix(Object? value, List<String> affixes, {required bool start}) {
 /// Parses ISO-8601 dates/datetimes and `yyyy-MM-dd`.
 DateTime? parseDate(Object? value) => switch (value) {
   DateTime() => value,
-  String() => DateTime.tryParse(value.trim()),
+  String() => _tryParseDate(value.trim()),
   _ => null,
 };
+
+/// [DateTime.tryParse] reads with a regular expression, whose engine gives
+/// up on millions of digits after the second (see [matchesInput]): no date.
+DateTime? _tryParseDate(String text) {
+  try {
+    return DateTime.tryParse(text);
+  } on StackOverflowError {
+    return null;
+  }
+}
 
 /// `date`: see [Rules.date].
 final class DateRule extends Rule {

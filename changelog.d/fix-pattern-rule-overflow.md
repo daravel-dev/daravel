@@ -1,0 +1,3 @@
+### Fixed
+
+- A value too long for the regular expression engine fails the rule (422) instead of ending the request with a 500 (`Stack Overflow`): `regex`, `not_regex`, `alpha`, `alpha_num`, `alpha_dash`, `date` and the rules that compare dates, and `active_url`. The engine gives up at about 4,200,000 characters, which only an application with a raised body limit receives. A `regex` with several capturing groups inside a repeat, such as `^(?:([a-z])(-)?(_)?)+$`, reaches that point before 1,000,000 characters, so within the default limit of 1 MiB. `not_regex` fails as well: whether the value holds what it refuses is not known.
