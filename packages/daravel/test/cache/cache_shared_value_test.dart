@@ -220,31 +220,29 @@ void main() {
     });
   }
 
-  test('a caller that comes while the copies are made gets one of its own, '
-      'untouched', () async {
-    final cache = file();
-    final rows = [
-      for (var i = 0; i < 20000; i++) <String, Object?>{'id': i},
-    ];
-    final got = <List<Object?>>[];
-    Future<void> call() async {
-      final list = await cache.remember<List<Object?>>(
-        'k',
-        minute,
-        () async => <Object?>[...rows],
-      );
-      expect(list, hasLength(rows.length));
-      list.clear();
-      got.add(list);
+  test('a caller that comes while the first copy is made gets one of its '
+      'own, untouched, and computes nothing', () async {
+    // A store that is gone: a late caller finds nothing there and joins.
+    final cache = CacheRepository(_GoneStore());
+    final late = Completer<List<Object?>>();
+    var computed = 0;
+    Future<List<Object?>> call() async {
+      final list = await cache.remember<List<Object?>>('k', minute, () async {
+        computed++;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        // Runs after this value is there and before its copy has arrived.
+        Timer.run(() => late.complete(call()));
+        return <Object?>['home'];
+      });
+      return list..add('changed');
     }
 
-    final calls = <Future<void>>[call(), call()];
-    for (var i = 0; i < 40; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 1));
-      calls.add(call());
-    }
-    await Future.wait(calls);
-    expect(Set<Object>.identity()..addAll(got), hasLength(42));
+    final got = [
+      ...await Future.wait([call(), call()]),
+      await late.future,
+    ];
+    expect(got, everyElement(['home', 'changed']));
+    expect(computed, 1);
   });
 
   test('two requests that miss together: what one adds for its user is not '

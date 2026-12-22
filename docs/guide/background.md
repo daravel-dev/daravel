@@ -92,8 +92,10 @@ you waited for another caller that did; `memory`, `tiered`, and `process` for
 any other value may give every caller the one object they keep, so copy it
 before you change it.
 Who waited gets a copy with the types the callback gave it, objects of your
-own included, made as a message to another isolate is; a value that cannot be
-sent to one (it holds a socket) stays one object for all who waited.
+own included, made as a message to another isolate is: a model in it uses the
+database of the application, also when it was loaded through another
+`DatabaseManager`. A value that cannot be sent to another isolate (it holds a
+socket) stays one object for all who waited.
 
 `Cache.flexible` serves the stale value while one background refresh per
 key runs. When that refresh fails, the error is logged (the caller already

@@ -569,7 +569,7 @@ final class CacheRepository {
   /// Per isolate and store: the [remember] computations in flight, so N
   /// concurrent misses of a key in one isolate share one.
   ///
-  /// Each is a [SharedResult]: concurrent misses come from different
+  /// Each holds a [SharedResult]: concurrent misses come from different
   /// requests, and a failing loader must reach all of them (as a future
   /// failing in one request's zone, it would hang the others).
   static final Expando<Map<String, _Miss>> _remembering =

@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:861b2248dc06 -->
+<!-- sha256:0fb67338fa24 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -104,8 +104,10 @@ dan `process` untuk nilai lain bisa memberi semua pemanggil satu objek yang
 disimpannya, jadi salin dulu sebelum mengubahnya.
 Pemanggil yang menunggu mendapat salinan dengan tipe yang sama seperti hasil
 callback, termasuk objek dari kelas Anda sendiri, dibuat seperti pesan ke
-isolate lain; nilai yang tidak bisa dikirim ke isolate lain (misalnya karena
-memegang socket) tetap menjadi satu objek bagi semua yang menunggu.
+isolate lain: model di dalamnya memakai database aplikasi, juga bila dimuat
+lewat `DatabaseManager` lain. Nilai yang tidak bisa dikirim ke isolate lain
+(misalnya karena memegang socket) tetap menjadi satu objek bagi semua yang
+menunggu.
 
 `Cache.flexible` menyajikan nilai stale sementara satu refresh di latar
 belakang per key berjalan. Jika refresh itu gagal, error-nya dicatat di log
