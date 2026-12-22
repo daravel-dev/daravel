@@ -285,7 +285,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:1f62eee814a3 -->
+<!-- sha256:7906761a9ecb -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -507,10 +507,11 @@ berhenti:
   PostgreSQL, `LISTEN` yang tidak bisa dibuka, atau yang terputus, dibuka
   lagi 30 detik kemudian (`DatabaseQueue(listenRetry:)`); sementara itu
   worker melakukan polling.
-- Push yang gagal melepas unique lock yang diambilnya dan mengembalikan
-  pemilik debounce yang digantikannya, sehingga dispatch berikutnya dari
-  unique job tidak dilewati dan dispatch debounced yang sudah ada di queue
-  tetap berjalan. Bila penyimpanan lock saat itu juga mati (queue dan lock
+- Push yang gagal melepas unique lock yang diambilnya, sehingga dispatch
+  berikutnya dari unique job tidak dilewati. Dispatch debounced baru
+  menggantikan dispatch sebelumnya setelah ia sendiri masuk queue: bila
+  push-nya gagal, yang sebelumnya tetap berjalan; bila store gagal tepat
+  setelah push, hal itu dicatat di log dan keduanya bisa berjalan. Bila penyimpanan lock saat itu juga mati (queue dan lock
   berada di satu database yang hilang tepat setelah commit), order-nya
   tersimpan, job-nya tidak masuk queue, dan unique lock-nya tetap ada sampai
   `uniqueFor` lewat: dispatch berikutnya untuk order itu dilewati sampai saat

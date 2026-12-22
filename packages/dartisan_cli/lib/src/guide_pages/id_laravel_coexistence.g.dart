@@ -152,7 +152,11 @@ atau yang lebih lama diselesaikan, termasuk yang ditunda, sebelum naik ke
 1.31; atau queue dikosongkan sebelum deploy. Bila tidak, instance lama dan
 baru tidak melihat lock satu sama lain: job unik bisa masuk queue dua kali,
 dan job yang di-debounce bisa berjalan dua kali atau tidak sama sekali. Dari
-1.28 sampai 1.30, upgrade dulu yang men-dispatch job, baru worker-nya.
+1.28 sampai 1.30, upgrade dulu yang men-dispatch job, baru worker-nya. Worker
+1.31.0 atau yang lebih lama menjalankan setiap dispatch dari satu burst
+debounced yang dibuat rilis setelahnya, bukan hanya yang terbaru, sampai
+worker itu ikut di-upgrade, dan burst yang di-dispatch oleh keduanya bisa
+berjalan satu kali untuk masing-masing.
 
 **Queue.** Kedua framework bisa memakai satu tabel `jobs`, tetapi
 masing-masing hanya menjalankan job miliknya sendiri: payload Laravel
