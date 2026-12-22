@@ -95,5 +95,61 @@ void main() {
         expect(found.single.message, contains('queue:work'));
       }
     });
+
+    test('in a store of the application with the name of a built-in one, warn '
+        'unless every server shares it', () async {
+      for (final (setting, name) in [
+        ('array', 'array'),
+        ('array', 'memory'),
+        ('file', 'file'),
+      ]) {
+        for (final shared in [true, false]) {
+          final logs = dir.createTempSync('logs');
+          final app = Application.configure(basePath: dir.path)
+              .withEnv({
+                'APP_ENV': 'testing',
+                'LOG_CHANNEL': 'daily',
+                'LOG_PATH': logs.path,
+                'DB_CONNECTION': 'sqlite',
+                'DB_DATABASE': ':memory:',
+                'QUEUE_CONNECTION': 'database',
+                'QUEUE_UNIQUE_LOCK_STORE': setting,
+              })
+              .withCacheStore(
+                name,
+                (c) => shared
+                    ? DatabaseStore(c.make<DatabaseManager>())
+                    : MemoryStore(),
+              )
+              .create();
+          apps.add(app);
+          await app.boot();
+          List<Object?> found(Iterable<String> messages) => [
+            for (final message in messages)
+              if (message.contains('QUEUE_UNIQUE_LOCK_STORE=')) message,
+          ];
+          // As `dartisan doctor` asks, of the booted application.
+          expect(
+            found([
+              for (final check in app.configChecks)
+                for (final issue in check(app.env, app.config)) issue.message,
+            ]),
+            hasLength(shared ? 0 : 1),
+            reason: '$setting $name shared: $shared',
+          );
+          // Written by now.
+          await app.shutdown();
+          apps.remove(app);
+          expect(
+            found([
+              for (final file in logs.listSync().whereType<File>())
+                ...file.readAsLinesSync(),
+            ]),
+            hasLength(shared ? 0 : 1),
+            reason: '$setting $name shared: $shared',
+          );
+        }
+      }
+    });
   });
 }

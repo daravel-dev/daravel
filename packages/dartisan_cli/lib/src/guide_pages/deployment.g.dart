@@ -401,7 +401,10 @@ more such exit. Each process keeps its
 own `process` cache store, rate limits and locks, so the server refuses to
 start until `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE`
 point at `database` or Redis (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`
-accepts per-process state). Combine with `APP_ISOLATES` for I/O-bound
+accepts per-process state). A store of your own (`withCacheStore`) called
+`memory`, `array` or `process` counts by its scope: it is accepted when it is
+`StateScope.cluster`. One called `file` is accepted as the built-in store is,
+with a warning in the log when its scope is the isolate. Combine with `APP_ISOLATES` for I/O-bound
 endpoints: four processes of two isolates on an eight-core machine.
 Container platforms do the same with replicas; use one process per
 replica there ([Several replicas](#several-replicas)).
@@ -525,8 +528,9 @@ machine: replicas seldom share its directory, so `APP_CLUSTERED=true`
 refuses it too (the `APP_PROCESSES` check alone accepts it, since processes
 of one machine share it). Replicas whose `file` store is on shared storage
 need `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, which also turns off the
-check of the other two settings. A store added with `CacheManager.extend`
-under another name is not checked. Maintenance mode is another piece of
+check of the other two settings. A store of your own (`withCacheStore`) that
+has one of these names is refused unless its scope is `StateScope.cluster`.
+One under another name, or added with `CacheManager.extend`, is not checked. Maintenance mode is another piece of
 state each replica would keep for itself: keep it in a shared store with
 `APP_MAINTENANCE_DRIVER=cache` ([Several servers](#several-servers)).
 

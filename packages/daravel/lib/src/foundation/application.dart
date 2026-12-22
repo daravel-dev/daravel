@@ -815,9 +815,33 @@ final class Application {
   /// them too.
   List<ConfigCheck> get configChecks => List.unmodifiable([
     DatabaseConfig.check,
-    QueueConfig.check,
+    _checkQueueConfig,
     ..._builder._configChecks,
   ]);
+
+  /// [QueueConfig.check], which knows the stores by their names. For a store
+  /// of [ApplicationBuilder.withCacheStore] with the name of a built-in one
+  /// it holds unless every server shares that store. Before the cache is
+  /// there to ask, [boot] says nothing yet and asks again at its end.
+  Iterable<ConfigIssue> _checkQueueConfig(Env env, ConfigRepository config) {
+    final issues = QueueConfig.check(env, config);
+    final locks = config.section<QueueConfig>().uniqueLockStore;
+    if (issues.isNotEmpty && _isOwnStore(locks)) {
+      final scope = _bootedStoreScope(locks, locks: true);
+      if (scope == null || scope == StateScope.cluster) {
+        return const [];
+      }
+    }
+    return issues;
+  }
+
+  /// Whether [name] names a store of [ApplicationBuilder.withCacheStore].
+  /// `array` is the `memory` store unless a store has that name.
+  bool _isOwnStore(String name) {
+    final stores = _builder._cacheStores;
+    return stores.containsKey(name) ||
+        name == CacheManager.arrayStore && stores.containsKey('memory');
+  }
 
   /// Stops serving to be started again (`reverb:restart`): the server
   /// drains as at shutdown and [serve] returns. A worker isolate of the
@@ -1793,6 +1817,11 @@ final class Application {
     );
 
     _checkMaintenanceStore(appConfig);
+    if (_isOwnStore(config.section<QueueConfig>().uniqueLockStore)) {
+      for (final issue in _checkQueueConfig(env, config)) {
+        logger.warning('Config: ${issue.message}');
+      }
+    }
     _checkNotStopped();
     config.freeze();
     Container.pushRoot(container);
@@ -3093,6 +3122,7 @@ final class Application {
       };
       probe
         .._ensureProcessesShareState(processCount)
+        .._warnOfOwnFileStore(processCount)
         // Replicas of this supervisor, too: the file store, which its
         // processes share, is not shared with them.
         .._ensureClusterSharesState()
@@ -3764,6 +3794,32 @@ final class Application {
     }
   }
 
+  /// Warns of a store of [ApplicationBuilder.withCacheStore] called `file`
+  /// that each isolate keeps for itself: [_ensureProcessesShareState] goes by
+  /// that name, which stands for a directory the processes share. A warning,
+  /// since such a server has always started. A store that says
+  /// [StateScope.process] is left alone: [FileStore] says so too, and so does
+  /// one of your own that writes to the disk.
+  void _warnOfOwnFileStore(int processes) {
+    if (env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE') ||
+        !_isOwnStore('file') ||
+        !_bootedStoreIsIsolateLocal('file', locks: true)) {
+      return;
+    }
+    final unshared = _unsharedStores(const {'file'});
+    if (unshared.isNotEmpty) {
+      logger.warning(
+        'APP_PROCESSES=$processes runs $processes separate processes, and '
+        'the application has a cache store of its own called file that each '
+        'isolate keeps for itself: ${unshared.join(', ')}. Point them at '
+        'database or redis (CACHE_STORE, CACHE_LIMITER, '
+        'QUEUE_UNIQUE_LOCK_STORE), or set '
+        'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept per-process '
+        'caches, rate limits and locks.',
+      );
+    }
+  }
+
   /// What a server with [isolates] HTTP isolates is told of a cache store
   /// it counts on that keeps its state in each isolate, as the store's
   /// [StateScope] says (the `memory` and `array` stores, or one of
@@ -3907,7 +3963,7 @@ final class Application {
     final local = {...stores, CacheManager.arrayStore}
       ..removeWhere(
         (name) =>
-            _builder._cacheStores.containsKey(name) &&
+            _isOwnStore(name) &&
             _bootedStoreScope(name, locks: true) == StateScope.cluster,
       );
     final cache = config.section<CacheConfig>();
