@@ -182,7 +182,9 @@ final class FileSessionHandler
     if (error is PathNotFoundException) {
       return true;
     }
-    if (error is! PathAccessException) {
+    // Elsewhere it is a directory this user cannot enter, where every file
+    // seems to be missing.
+    if (error is! PathAccessException || !Platform.isWindows) {
       return false;
     }
     for (var i = 0; i < 20; i++) {
