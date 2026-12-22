@@ -13,8 +13,22 @@ enum RedisOutage {
   dropped,
 
   /// Connections stay open and nothing is answered, as by a server that
-  /// hangs: every command runs into `REDIS_COMMAND_TIMEOUT`.
+  /// hangs: every command runs into `REDIS_COMMAND_TIMEOUT`. What was sent
+  /// meanwhile runs once the server is back, as it does there, also for a
+  /// client that gave up.
   silent,
+}
+
+typedef _Database = Map<String, (String, DateTime?)>;
+
+/// A client: the text it has sent and nobody has read, and its `SELECT`.
+final class _Connection {
+  _Connection(this.socket);
+
+  final Socket socket;
+  String received = '';
+  int database = 0;
+  bool open = true;
 }
 
 /// A small Redis in the test's process, for tests of an application with
@@ -45,8 +59,11 @@ final class TestRedis {
   int _port = 0;
   RedisOutage? _outage;
   int _refusals = 0;
-  final Set<Socket> _sockets = {};
-  final Map<String, (String, DateTime?)> _data = {};
+  final List<_Connection> _connections = [];
+  final Map<int, _Database> _databases = {};
+
+  /// The database of the command that runs.
+  _Database _data = {};
 
   /// The commands answered, their names in upper case.
   final List<String> commands = [];
@@ -57,20 +74,33 @@ final class TestRedis {
   /// What `REDIS_URL` takes: `redis://127.0.0.1:<port>`.
   String get url => 'redis://127.0.0.1:$_port';
 
-  /// The keys held now.
-  List<String> get keys => _data.keys.toList().where(_has).toList();
+  /// The keys held now, of every database.
+  List<String> get keys => [
+    for (final data in _databases.values)
+      ...data.keys.toList().where((key) => _live(data, key) != null),
+  ];
 
-  /// The text at [key], or null.
+  /// The text at [key], in the first database that has it, or null.
   String? operator [](String key) {
-    final (value, until) = _data[key] ?? (null, null);
+    for (final data in _databases.values) {
+      if (_live(data, key) case final value?) {
+        return value;
+      }
+    }
+    return null;
+  }
+
+  static String? _live(_Database data, String key) {
+    final (value, until) = data[key] ?? (null, null);
     if (until != null && !until.isAfter(DateTime.now())) {
-      _data.remove(key);
+      data.remove(key);
       return null;
     }
     return value;
   }
 
-  bool _has(String key) => this[key] != null;
+  String? _get(String key) => _live(_data, key);
+  bool _has(String key) => _get(key) != null;
 
   /// The connections and commands that met the current outage. Nobody
   /// counts them at a port that refuses.
@@ -89,8 +119,10 @@ final class TestRedis {
       await _close();
     } else if (before == RedisOutage.refused) {
       await _listen();
-    } else if (outage != RedisOutage.silent) {
+    } else if (outage == RedisOutage.dropped) {
       _dropAll();
+    } else if (outage == null) {
+      _connections.toList().forEach(_answer);
     }
   }
 
@@ -108,10 +140,10 @@ final class TestRedis {
   }
 
   void _dropAll() {
-    for (final socket in _sockets.toList()) {
-      socket.destroy();
+    for (final connection in _connections.toList()) {
+      connection.socket.destroy();
     }
-    _sockets.clear();
+    _connections.clear();
   }
 
   void _accept(Socket socket) {
@@ -120,34 +152,61 @@ final class TestRedis {
       socket.destroy();
       return;
     }
-    _sockets.add(socket);
+    final connection = _Connection(socket);
+    _connections.add(connection);
     // A write to a client that went away: its own socket reports it.
     socket.done.ignore();
-    var buffer = '';
-    void gone([Object? _]) => _sockets.remove(socket);
+    void gone([Object? _]) {
+      connection.open = false;
+      socket.destroy();
+      if (_outage != RedisOutage.silent) {
+        _connections.remove(connection);
+      }
+    }
+
     socket.listen(
       (data) {
-        if (_outage != null) {
-          _refusals++;
-          return;
-        }
         // One character per byte, so that lengths are lengths in bytes.
-        buffer += latin1.decode(data);
-        for (;;) {
-          final parsed = _parse(buffer);
-          if (parsed == null) {
-            return;
-          }
-          final (args, end) = parsed;
-          buffer = buffer.substring(end);
-          final name = args.first.toUpperCase();
-          commands.add(name);
-          socket.add(latin1.encode(_run(name, args.sublist(1))));
+        connection.received += latin1.decode(data);
+        if (_outage == null) {
+          _answer(connection);
+        } else {
+          _refusals++;
         }
       },
       onDone: gone,
       onError: gone,
     );
+  }
+
+  /// Runs the commands [connection] has sent.
+  void _answer(_Connection connection) {
+    for (;;) {
+      final parsed = _parse(connection.received);
+      if (parsed == null) {
+        break;
+      }
+      final (args, end) = parsed;
+      connection.received = connection.received.substring(end);
+      final name = args.first.toUpperCase();
+      commands.add(name);
+      if (name == 'SELECT') {
+        connection.database = int.parse(args[1]);
+      }
+      _data = _databases[connection.database] ??= {};
+      String reply;
+      try {
+        reply = _run(name, args.sublist(1));
+      } on FormatException {
+        reply = '-ERR value is not an integer or out of range\r\n';
+      }
+      if (connection.open) {
+        connection.socket.add(latin1.encode(reply));
+      }
+    }
+    if (!connection.open) {
+      _connections.remove(connection);
+    }
   }
 
   /// One command (`*2\r\n$3\r\nGET\r\n...`) and where it ends, or null
@@ -188,9 +247,9 @@ final class TestRedis {
       case ('SELECT' || 'AUTH', _):
         return _ok;
       case ('GET', [final key]):
-        return _text(this[key]);
+        return _text(_get(key));
       case ('MGET', _):
-        return _list(args.map((key) => _text(this[key])));
+        return _list(args.map((key) => _text(_get(key))));
       case ('EXISTS', _):
         return _int(args.where(_has).length);
       case ('SET', [final key, final value, ...final options]):
@@ -230,13 +289,13 @@ final class TestRedis {
   }
 
   String _add(String key, int by) {
-    final next = int.parse(this[key] ?? '0') + by;
+    final next = int.parse(_get(key) ?? '0') + by;
     _data[key] = ('$next', _data[key]?.$2);
     return _int(next);
   }
 
   String _expire(String key, int ms) {
-    final value = this[key];
+    final value = _get(key);
     if (value == null) {
       return _int(0);
     }
@@ -254,7 +313,7 @@ final class TestRedis {
       '^${pattern.replaceAllMapped(RegExp(r'\\(.)|(\*)|([^\\*]+)', dotAll: true), (m) => m[2] != null ? '.*' : RegExp.escape(m[1] ?? m[3]!))}\$',
       dotAll: true,
     );
-    return keys.where(regExp.hasMatch);
+    return _data.keys.toList().where(_has).where(regExp.hasMatch);
   }
 
   /// The three scripts of `RedisStore`, told apart by the commands in them:
@@ -263,7 +322,7 @@ final class TestRedis {
   String _script(String script, String key, List<String> args) {
     bool calls(String command) => script.contains("'$command'");
     if (calls('INCR') && calls('PTTL') && !calls('TIME')) {
-      final hits = int.parse(this[key] ?? '0');
+      final hits = int.parse(_get(key) ?? '0');
       if (hits >= int.parse(args[0])) {
         return _list([_int(0), _int(hits), _int(_left(key))]);
       }
@@ -274,7 +333,7 @@ final class TestRedis {
       return _list([_int(1), _int(hits + 1), _int(_left(key))]);
     }
     if (script.contains("redis.call('GET', KEYS[1]) == ARGV[1]")) {
-      if (this[key] != args[0]) {
+      if (_get(key) != args[0]) {
         return _int(0);
       }
       if (calls('PEXPIRE')) {

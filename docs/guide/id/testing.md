@@ -359,7 +359,7 @@ milik test. Menjalankan suite dengan kedua cara di CI menangkap apa yang
 tidak terlihat oleh test di dalam proses.
 
 ## Saat ada yang gagal
-<!-- sha256:386d35fb6ff4 -->
+<!-- sha256:60cd8a1a7bc5 -->
 
 Apa jawaban aplikasi saat Redis, database, atau penyedia pembayarannya mati,
 dan apakah aplikasi pulih tanpa di-restart? `Storm` membuat semuanya gagal di
@@ -390,7 +390,8 @@ lock-nya, session, denylist JWT, dan `throttle`. Perintah lain (queue di
 Redis, `Cache.tags`) dijawab dengan error yang menyebut nama perintahnya:
 uji fitur itu di server sungguhan. `Storm.redisDown(redis, outage:
 RedisOutage.silent)` menerima koneksi tetapi tidak pernah menjawab, seperti
-server yang macet, dan `RedisOutage.dropped` langsung memutus koneksi. Pakai
+server yang macet; perintah yang sudah dikirim baru dijalankan saat server
+kembali. `RedisOutage.dropped` langsung memutus koneksi. Pakai
 `REDIS_COMMAND_TIMEOUT` yang pendek untuk Redis yang diam.
 
 <!-- include: packages/daravel_redis/test/storm/guide_examples_test.dart#storm-others -->

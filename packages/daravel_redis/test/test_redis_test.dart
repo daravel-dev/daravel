@@ -94,6 +94,43 @@ void main() {
     tags: 'integration',
   );
 
+  test('what a silent one was sent runs when it is back, on the database it '
+      'was sent to', () async {
+    final redis = await TestRedis.start();
+    final client = RedisClient(
+      RedisConnectionConfig(
+        port: redis.port,
+        database: 1,
+        commandTimeout: const Duration(milliseconds: 150),
+      ),
+    );
+    addTearDown(client.close);
+    await client.command(['PING']);
+    final storm = await Storm.redisDown(redis, outage: RedisOutage.silent);
+    await expectLater(
+      client.set('late', 'written'),
+      throwsA(isA<RedisConnectionException>()),
+    );
+    expect(redis['late'], isNull);
+    await storm.end();
+    expect(redis['late'], 'written');
+    expect(await (await connect(redis.url)).get('late'), isNull);
+  });
+
+  test('a value that is no number is an error, and the next answer is the '
+      'next command\'s', () async {
+    final client = await connect((await TestRedis.start()).url);
+    await client.set('text', 'abc');
+    final (failed, text) = await (
+      client
+          .command(['INCRBY', 'text', 1])
+          .then<Object?>((_) => null, onError: (Object error) => error),
+      client.get('text'),
+    ).wait;
+    expect(failed, isA<RedisCommandException>());
+    expect(text, 'abc');
+  });
+
   test('names what it cannot do', () async {
     final redis = await TestRedis.start();
     final client = await connect(redis.url);

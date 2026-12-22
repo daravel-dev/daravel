@@ -34,6 +34,8 @@ void main() {
     required Object ready,
     String? denylist,
     Duration? elsewhere,
+    Duration? cartTakes,
+    bool usesRedis = false,
   }) async {
     final app = await bootStormApp(redis, env, denylist: denylist);
     app.container.make<HttpClientFactory>().fake({
@@ -54,7 +56,7 @@ void main() {
     var slowest = Duration.zero;
     var fastest = <String, Duration>{};
     var count = 0;
-    Future<int> ask(String page, [TestClient? as]) async {
+    Future<TestResponse> ask(String page, [TestClient? as]) async {
       final [method, path] = page.split(' ');
       final watch = Stopwatch()..start();
       final response = await (as ?? client).send(method, path);
@@ -68,10 +70,10 @@ void main() {
       count++;
       final seen = answers[page] ??= {};
       seen[response.status] = (seen[response.status] ?? 0) + 1;
-      return response.status;
+      return response;
     }
 
-    Future<List<int>> round() => Future.wait([
+    Future<void> round() => Future.wait([
       for (final page in during.keys)
         if (page == 'GET /api/me')
           ask(page, client.withToken(good))
@@ -79,11 +81,17 @@ void main() {
           ask(page),
       for (final visitor in visitors) visitor.work(ask),
     ]);
+    Set<int> statuses() => {for (final seen in answers.values) ...seen.keys};
     Future<int> revokedAnswer() async =>
         (await client.withToken(revoked).get('/api/me')).status;
 
     // All is well before, or the storm would prove nothing.
-    expect(await round(), everyElement(200), reason: 'before: $answers');
+    var commands = redis.commands.length;
+    await round();
+    expect(statuses(), {200}, reason: 'before: $answers');
+    if (usesRedis) {
+      expect(redis.commands.length, greaterThan(commands));
+    }
     expect((await client.get('/up/ready')).status, 200);
     expect(await revokedAnswer(), 401);
     answers.clear();
@@ -92,6 +100,7 @@ void main() {
     count = 0;
 
     final storm = await begin(app);
+    commands = redis.commands.length;
     final raging = Stopwatch()..start();
     final readiness = <int>{};
     final admitted = <int>{};
@@ -108,13 +117,27 @@ void main() {
     answers = {};
     final hits = storm.hits;
 
+    if (usesRedis) {
+      expect(redis.commands, hasLength(commands), reason: 'it was gone');
+    }
+
     await storm.end();
     final back = Stopwatch()..start();
-    while ((await round()).any((status) => status != 200) ||
-        (await client.get('/up/ready')).status != 200) {
-      if (back.elapsed > recovery) {
+    // A silent Redis runs what it was sent; what comes after that is from
+    // an application that found it again.
+    commands = redis.commands.length;
+    final afterwards = <int>{};
+    while (true) {
+      answers = {};
+      await round();
+      afterwards.addAll(statuses());
+      final ready = (await client.get('/up/ready')).status == 200;
+      if (ready &&
+          statuses().difference({200}).isEmpty &&
+          (!usesRedis || redis.commands.length > commands)) {
         break;
       }
+      expect(back.elapsed, lessThan(recovery), reason: '$answers');
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     final recovered = back.elapsed;
@@ -136,7 +159,11 @@ void main() {
     expect(seen.values.expand((e) => e.keys), isNot(contains(500)));
     expect(admitted, everyElement(anyOf(401, 503)));
     expect(readiness, everyElement(ready));
-    expect(recovered, lessThan(recovery));
+    expect(afterwards, isNot(contains(500)));
+    expect(hits, anyOf(isNull, isPositive), reason: 'met the storm');
+    if (cartTakes != null) {
+      expect(best['GET /cart'], greaterThanOrEqualTo(cartTakes));
+    }
     expect(await revokedAnswer(), 401);
     for (final visitor in visitors) {
       await visitor.checkCart();
@@ -169,6 +196,7 @@ void main() {
         during: during,
         ready: ready,
         denylist: denylist,
+        usesRedis: true,
       );
 
       test('a cache and limits only, nobody notices', () async {
@@ -218,7 +246,10 @@ void main() {
       // ignore: avoid_print
       print('storm | Redis ${outage.name} during a request | $seen');
       for (final visitor in visitors) {
-        await visitor.checkCart();
+        await visitor.checkCart(
+          // A server that hung saves what it was sent, after the answer.
+          orOneMore: outage == RedisOutage.silent,
+        );
       }
       expect(seen, everyElement(503));
     }, skip: _unreachableIs500);
@@ -236,6 +267,7 @@ void main() {
           Storm.slowDatabase(app, const Duration(milliseconds: 100)),
       during: everything,
       ready: 200,
+      cartTakes: const Duration(milliseconds: 100),
     );
   });
 
@@ -285,7 +317,7 @@ void main() {
 const _unreachableIs500 =
     'ExceptionHandler answers a CacheUnreachableException (Cache.put, '
     'Cache.lock, the save of a session) with 500, not with the 503 of an '
-    'exhausted pool. Nothing is lost, only the status is wrong.';
+    'exhausted pool. The stored sessions are unharmed.';
 
 String _table(Map<String, Map<int, int>> answers) => [
   for (final MapEntry(key: page, value: seen) in answers.entries)
@@ -307,15 +339,16 @@ final class _Visitor {
 
   /// Puts an item in the cart and looks at it. An item is in it when the
   /// answer said so, and only then.
-  Future<int> work(
-    Future<int> Function(String page, [TestClient? as]) ask,
+  Future<void> work(
+    Future<TestResponse> Function(String page, [TestClient? as]) ask,
   ) async {
-    final added = await ask('POST /cart', _browser);
-    if (added == 200) {
+    if ((await ask('POST /cart', _browser)).status == 200) {
       _items++;
     }
     final looked = await ask('GET /cart', _browser);
-    return added == 200 ? looked : added;
+    if (looked.status == 200) {
+      expect(jsonDecode(looked.body), {'user': id, 'items': _items});
+    }
   }
 
   /// As [work], in a request that takes 150 ms.
@@ -327,7 +360,7 @@ final class _Visitor {
     return status;
   }
 
-  Future<void> checkCart() async {
+  Future<void> checkCart({bool orOneMore = false}) async {
     var response = await _browser.get('/cart');
     final waited = Stopwatch()..start();
     while (response.status == 503 &&
@@ -336,6 +369,12 @@ final class _Visitor {
       response = await _browser.get('/cart');
     }
     response.assertOk();
-    expect(jsonDecode(response.body), {'user': id, 'items': _items});
+    expect(
+      jsonDecode(response.body),
+      anyOf(
+        {'user': id, 'items': _items},
+        {'user': id, 'items': orOneMore ? _items + 1 : _items},
+      ),
+    );
   }
 }

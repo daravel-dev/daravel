@@ -366,9 +366,9 @@ test('the shop goes on without its cache', () async {
 locks, sessions, the JWT denylist and `throttle`. It answers any other
 command (a queue in Redis, `Cache.tags`) with an error that names it: test
 those on a real server. `Storm.redisDown(redis, outage: RedisOutage.silent)`
-accepts connections and never answers, as a server that hangs does, and
-`RedisOutage.dropped` drops them. Set a short `REDIS_COMMAND_TIMEOUT` for a
-silent one.
+accepts connections and never answers, as a server that hangs does; what it
+was sent runs once it is back. `RedisOutage.dropped` drops them. Set a short
+`REDIS_COMMAND_TIMEOUT` for a silent one.
 
 <!-- include: packages/daravel_redis/test/storm/guide_examples_test.dart#storm-others -->
 ```dart
