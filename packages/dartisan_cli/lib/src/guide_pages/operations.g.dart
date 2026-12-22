@@ -410,7 +410,13 @@ more connection then. Behind a load balancer that second connection may reach
 another server: the `KILL` is sent only on the server that runs the query. When
 it cannot be sent, or the server does not answer within 5 s, the query's own
 connection is closed, the pool opens another, and the server may run the
-statement to its end.
+statement to its end. The query an MCP tool is in is not stopped: its
+transaction rolls back when that query ends.
+
+A handler that answers in time may leave work running that it does not wait
+for. What that work starts after the answer has no limit of the request, but a
+query it was already in keeps the time the request had. Start such work in
+`request.defer`, a queued job, or `CancellationToken.uncancellable`.
 
 The second warning then comes only for work that ran on for a second or more.
 The exception that ends a cancelled handler is not reported as an error, and

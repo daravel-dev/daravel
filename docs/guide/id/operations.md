@@ -387,7 +387,7 @@ Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
 ## Request yang melewati timeout
-<!-- sha256:b4f61cfe3f43 -->
+<!-- sha256:5eab15b53961 -->
 
 Request yang handler-nya belum menjawab dalam `HTTP_REQUEST_TIMEOUT` (30 detik,
 atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
@@ -442,7 +442,15 @@ ruang untuk satu koneksi tambahan saat itu. Di belakang load balancer, koneksi
 kedua itu bisa sampai ke server lain: `KILL` hanya dikirim di server yang
 menjalankan query-nya. Bila tidak bisa dikirim, atau server tidak menjawab
 dalam 5 detik, koneksi query itu sendiri ditutup, pool membuka yang baru, dan
-server mungkin menjalankan statement-nya sampai selesai.
+server mungkin menjalankan statement-nya sampai selesai. Query yang sedang
+dijalankan sebuah tool MCP tidak dihentikan: transaksinya di-rollback setelah
+query itu selesai.
+
+Handler yang menjawab tepat waktu bisa meninggalkan pekerjaan yang tidak
+ditunggunya. Yang dimulai pekerjaan itu setelah jawaban tidak lagi dibatasi
+waktu request, tetapi query yang sudah berjalan tetap memakai sisa waktu
+request-nya. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
+`CancellationToken.uncancellable`.
 
 Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu
 detik atau lebih. Exception yang mengakhiri handler yang dibatalkan tidak

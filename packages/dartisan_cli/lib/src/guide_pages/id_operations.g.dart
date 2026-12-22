@@ -438,7 +438,15 @@ ruang untuk satu koneksi tambahan saat itu. Di belakang load balancer, koneksi
 kedua itu bisa sampai ke server lain: `KILL` hanya dikirim di server yang
 menjalankan query-nya. Bila tidak bisa dikirim, atau server tidak menjawab
 dalam 5 detik, koneksi query itu sendiri ditutup, pool membuka yang baru, dan
-server mungkin menjalankan statement-nya sampai selesai.
+server mungkin menjalankan statement-nya sampai selesai. Query yang sedang
+dijalankan sebuah tool MCP tidak dihentikan: transaksinya di-rollback setelah
+query itu selesai.
+
+Handler yang menjawab tepat waktu bisa meninggalkan pekerjaan yang tidak
+ditunggunya. Yang dimulai pekerjaan itu setelah jawaban tidak lagi dibatasi
+waktu request, tetapi query yang sudah berjalan tetap memakai sisa waktu
+request-nya. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
+`CancellationToken.uncancellable`.
 
 Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu
 detik atau lebih. Exception yang mengakhiri handler yang dibatalkan tidak
