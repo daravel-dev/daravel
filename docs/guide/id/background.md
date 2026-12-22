@@ -826,7 +826,7 @@ melempar exception saat boot, dan `dartisan lint` melaporkannya
 (`invalid_timezone`).
 
 ### Task sub-menit
-<!-- sha256:0aefe41d1a89 -->
+<!-- sha256:a6c0b13bb4b3 -->
 
 Seperti di Laravel 10.x ke atas, sebuah task bisa berjalan lebih dari sekali
 per menit: `everySecond()`, `everyTwoSeconds()`, `everyFiveSeconds()`,
@@ -963,7 +963,10 @@ berjalan di samping yang pertama:
   dijalankan lagi oleh server, yang tetap melayani.
 - Job itu menunggu dua menit sebelum percobaan berikutnya, atau selama
   backoff-nya bila itu lebih lama. Saat itu handler pertama sudah berakhir,
-  jadi worker di proses lain pun tidak berjalan di sampingnya.
+  jadi worker di proses lain pun tidak berjalan di sampingnya. Waktu tunggu itu
+  ikut dihitung dalam `retryUntil`: job yang `retryUntil`-nya lewat selama
+  menunggu gagal dengan `MaxAttemptsExceededException` tanpa percobaan lagi.
+  Sisakan lebih dari dua menit setelah timeout di sana, atau pakai `tries`.
 
 Satu peringatan di log menjelaskan hal ini. Task yang berjalan lebih lama dari
 30 detik itu dipotong, seperti pada `SIGTERM`. Bila queue tidak menerima job itu

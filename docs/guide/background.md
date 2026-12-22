@@ -873,7 +873,10 @@ run beside the first:
   which serves on.
 - The job waits two minutes for its next try, or its backoff when that is
   longer. By then the first handler has ended, so a worker in another process
-  does not run beside it either.
+  does not run beside it either. The wait counts towards `retryUntil`: a job
+  whose `retryUntil` passes meanwhile fails with `MaxAttemptsExceededException`
+  without another try. Leave more than two minutes after the timeout there, or
+  use `tries`.
 
 One warning in the log says so. A task that runs longer than those 30 seconds is
 cut off, as on `SIGTERM`. When the queue does not take the job back (its store is
