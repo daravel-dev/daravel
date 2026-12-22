@@ -186,6 +186,75 @@ void main() {
       expect([second['b'], second['c']], ['hello', 5]);
     });
 
+    test('a rebuild refuses a generated column whose expression it cannot '
+        'read, before it writes anything (#904)', () async {
+      await db.statement(
+        'CREATE TABLE gen_unread (id INTEGER PRIMARY KEY, a TEXT, '
+        'b TEXT GENERATED ALWAYS AS (lower(a)) VIRTUAL)',
+      );
+      await db.table('gen_unread').insert({'a': 'ABC'});
+      // The CREATE TABLE text loses the expression, while table_xinfo still
+      // reads the schema SQLite parsed before: b is generated, and its
+      // expression is nowhere to be read.
+      await db.statement('PRAGMA writable_schema = ON');
+      await db.statement(
+        "UPDATE sqlite_master SET sql = replace(sql, "
+        "' GENERATED ALWAYS AS (lower(a)) VIRTUAL', '') "
+        "WHERE name = 'gen_unread'",
+      );
+      await db.statement('PRAGMA writable_schema = OFF');
+      expect(
+        (await schema.getColumns('gen_unread')).last.generation?.type,
+        ColumnGenerationType.virtual,
+      );
+      await expectLater(
+        schema.table('gen_unread', (t) => t.text('a').nullable().change()),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('[b]'), contains('[gen_unread]')),
+          ),
+        ),
+      );
+      final tables = await db.select(
+        "SELECT name FROM sqlite_master WHERE type = 'table' "
+        "AND name LIKE '%gen_unread%'",
+      );
+      expect(tables.map((r) => r['name']), [
+        'gen_unread',
+      ], reason: 'no new table was made, nothing was dropped');
+      expect(await db.table('gen_unread').sole(), {
+        'id': 1,
+        'a': 'ABC',
+        'b': 'abc',
+      });
+    });
+
+    test('a rebuild that drops a generated column whose expression it '
+        'cannot read drops it (#904)', () async {
+      await db.statement(
+        'CREATE TABLE gen_unread_drop (id INTEGER PRIMARY KEY, a TEXT, '
+        'b TEXT GENERATED ALWAYS AS (lower(a)) VIRTUAL)',
+      );
+      await db.table('gen_unread_drop').insert({'a': 'ABC'});
+      await db.statement('PRAGMA writable_schema = ON');
+      await db.statement(
+        "UPDATE sqlite_master SET sql = replace(sql, "
+        "' GENERATED ALWAYS AS (lower(a)) VIRTUAL', '') "
+        "WHERE name = 'gen_unread_drop'",
+      );
+      await db.statement('PRAGMA writable_schema = OFF');
+      await schema.table('gen_unread_drop', (t) {
+        t.dropColumn('b');
+        t.text('a').nullable().change();
+      });
+      final after = await schema.getColumns('gen_unread_drop');
+      expect(after.map((c) => c.name), ['id', 'a']);
+      expect(after[1].nullable, isTrue, reason: 'the change was applied');
+      expect(await db.table('gen_unread_drop').sole(), {'id': 1, 'a': 'ABC'});
+    });
+
     test('a rebuild that drops or renames a generated column', () async {
       await db.statement(
         'CREATE TABLE gen_edit (id INTEGER PRIMARY KEY, a TEXT, '
@@ -477,6 +546,27 @@ void main() {
       );
     });
 
+    test('an auto-increment column cannot be generated: id() (#904)', () {
+      for (final grammar in [sqlite, postgres, mysql, mariadb]) {
+        for (final blueprint in [
+          Blueprint('t')..id().storedAs('1'),
+          Blueprint('t')..id().virtualAs('1'),
+        ]) {
+          expect(
+            () => grammar.compileCreate(blueprint),
+            throwsA(
+              isA<ArgumentError>().having(
+                (e) => e.message,
+                'message',
+                contains('[id]'),
+              ),
+            ),
+            reason: '${grammar.dialect}',
+          );
+        }
+      }
+    });
+
     test('a generated column takes no default', () {
       for (final grammar in [sqlite, postgres, mysql, mariadb]) {
         expect(
@@ -575,6 +665,24 @@ void main() {
       );
       expect((await db.table('t').orderBy('id').pluck('n')), [1, 2]);
     });
+
+    test(
+      'a rebuild refuses a generated auto-increment column (#904)',
+      () async {
+        await db.statement('CREATE TABLE gen_inc (a TEXT)');
+        await expectLater(
+          schema.table('gen_inc', (t) => t.id().storedAs('1')),
+          throwsA(
+            isA<ArgumentError>().having(
+              (e) => e.message,
+              'message',
+              contains('[id]'),
+            ),
+          ),
+        );
+        expect((await schema.getColumns('gen_inc')).map((c) => c.name), ['a']);
+      },
+    );
 
     test('a rebuild refuses a default on a generated column', () async {
       await schema.create('t', (t) {

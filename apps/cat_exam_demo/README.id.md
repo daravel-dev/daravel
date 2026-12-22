@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:d357ac052b03 -->
+<!-- source: README.md -->
+<!-- sha256:86939685aeee -->
 # CAT Exam Demo
 
 [English](README.md) · Bahasa Indonesia
@@ -21,6 +22,7 @@ Inggris dan Indonesia.
 | Bahasa Inggris dan Indonesia | `lib/lang/`, `question_bank_en.dart` | `withTranslations`, `trans()`, `SetLocaleMiddleware` |
 
 ## Kebutuhan
+<!-- sha256:389acc0346cd -->
 
 - Dart SDK 3.14 atau lebih baru: `dart --version`. Repositori mengunci
   versinya di `.fvmrc`; dengan [fvm](https://fvm.app), tambahkan `fvm` di
@@ -29,6 +31,7 @@ Inggris dan Indonesia.
   membawanya.
 
 ## Menyiapkan
+<!-- sha256:19f438c58471 -->
 
 ```bash
 git clone https://github.com/daravel-dev/daravel.git
@@ -45,6 +48,7 @@ dart run bin/dartisan.dart migrate --seed # database/database.sqlite, 5 peserta,
 workspace repositori: satu resolusi untuk semua paket.
 
 ## Menjalankan
+<!-- sha256:3f8d6294b7e8 -->
 
 ```bash
 dart run bin/dartisan.dart serve          # http://127.0.0.1:8000, Ctrl+C untuk berhenti
@@ -54,6 +58,7 @@ Ujian berlangsung selama `EXAM_DURATION_MINUTES` (30) dengan masa
 toleransi `EXAM_GRACE_PERIOD_SECONDS` (15), keduanya di `.env`.
 
 ## Mencoba
+<!-- sha256:0da59dba0dbc -->
 
 Buka <http://127.0.0.1:8000> lalu pilih peserta demo:
 
@@ -80,6 +85,7 @@ curl -s http://127.0.0.1:8000/api/exam/questions -H 'Authorization: Bearer cat_.
 ```
 
 ## API
+<!-- sha256:8ce6304e60da -->
 
 | Route | Fungsinya |
 | :-- | :-- |
@@ -94,6 +100,7 @@ curl -s http://127.0.0.1:8000/api/exam/questions -H 'Authorization: Bearer cat_.
 | `POST /api/exam/proctor/reset-lock` | Melepas kunci perangkat seorang peserta |
 
 ## Menjalankan test
+<!-- sha256:8172a4e67e37 -->
 
 ```bash
 dart test                                 # di apps/cat_exam_demo
@@ -104,6 +111,7 @@ penyimpanan jawaban paralel, penilaian dan pemecahan nilai seri, kasus
 tepi, serta kedua bahasa.
 
 ## Membangun bundle native
+<!-- sha256:5d0e0e75d20b -->
 
 ```bash
 dart build cli -t bin/server.dart -o build/cat_server
@@ -111,6 +119,7 @@ build/cat_server/bundle/bin/server        # .exe di Windows; butuh .env di sebel
 ```
 
 ## Kalau ada masalah
+<!-- sha256:aca6e82fe343 -->
 
 | Gejala | Penyebab dan solusi |
 | :-- | :-- |
@@ -122,12 +131,14 @@ build/cat_server/bundle/bin/server        # .exe di Windows; butuh .env di sebel
 | Windows: `Cannot delete file ... sqlite3.dll` saat test | Server yang sedang jalan memegang library SQLite: hentikan dulu, lalu jalankan test |
 
 ## Memakainya di luar repositori ini
+<!-- sha256:8ac6101f74a8 -->
 
 Salin foldernya, hapus baris `resolution: workspace` dari `pubspec.yaml`,
 ganti setiap constraint `any` pada paket Daravel dengan rilis terkini
 (misalnya `^1.24.0`), lalu jalankan `dart pub get` di folder tersebut.
 
 ## Bagaimana aplikasi ini menghadapi awal ujian
+<!-- sha256:2c0d7f9c1624 -->
 
 Semua peserta dalam satu sesi masuk dalam beberapa menit yang sama, lalu
 menyimpan jawaban setiap beberapa detik. Angka di bawah adalah hitungan
@@ -153,6 +164,7 @@ Untuk mengukur sebuah deployment, pakai benchmark harness di
 [`bench/`](../../bench).
 
 ## Letak file
+<!-- sha256:ed86ebbbcc71 -->
 
 | Path | Isinya |
 | :-- | :-- |

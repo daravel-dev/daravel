@@ -10,7 +10,7 @@ export 'src/database/connection_waits.dart';
 export 'src/database/database_config.dart';
 export 'src/database/database_manager.dart';
 export 'src/database/legacy_key.dart';
-export 'src/database/query_executor.dart';
+export 'src/database/query_executor.dart' hide PoolWaitMetrics;
 export 'src/database/schema/blueprint.dart';
 export 'src/database/schema/migration.dart';
 export 'src/database/schema/schema_builder.dart';
@@ -45,6 +45,13 @@ export 'src/foundation/php_serialize.dart';
 export 'src/foundation/version.dart';
 export 'src/foundation/xxh128.dart';
 export 'src/http/client.dart';
+export 'src/http/error_report.dart'
+    show
+        PackageSourceLocator,
+        ProvidesSolution,
+        Solution,
+        SolutionProvider,
+        SourceLocator;
 export 'src/http/exception_handler.dart';
 export 'src/http/handler_concurrency.dart';
 export 'src/http/headers.dart';
@@ -82,6 +89,7 @@ export 'src/translation/set_locale_middleware.dart';
 export 'src/translation/translator.dart';
 export 'src/routing/domain_pattern.dart';
 export 'src/routing/route_entry.dart';
+export 'src/routing/route_explanation.dart';
 export 'src/routing/router.dart';
 export 'src/support/notification_facade.dart';
 export 'src/support/broadcast_facade.dart';
@@ -134,7 +142,7 @@ export 'src/database/query/query_builder.dart';
 export 'src/database/query/query_grammar.dart';
 export 'src/database/schema/schema_grammars.dart';
 export 'src/database/sql_bindings.dart';
-export 'src/database/orm/casts.dart';
+export 'src/database/orm/casts.dart' hide setWithDateFormat;
 export 'src/database/orm/keys.dart';
 export 'src/database/orm/model.dart';
 export 'src/database/orm/model_collection.dart';
@@ -160,7 +168,7 @@ export 'src/auth/tokens.dart';
 export 'src/http/rate_limiter.dart';
 export 'src/support/assets_facade.dart';
 export 'src/support/auth_facades.dart';
-export 'src/cache/cache.dart';
+export 'src/cache/cache.dart' hide CacheEventSink;
 export 'src/cache/tags.dart';
 export 'src/cache/stores.dart';
 export 'src/broadcasting/app_provider.dart';
@@ -179,7 +187,7 @@ export 'src/replication/wal.dart';
 export 'src/server/process_supervisor.dart';
 export 'src/server/supervisor.dart';
 export 'src/server/worker_reports.dart';
-export 'src/support/cache_facade.dart';
+export 'src/support/cache_facade.dart' hide EventDispatcherCacheSink;
 export 'src/events/events.dart';
 export 'src/queue/drivers.dart';
 export 'src/queue/job.dart';
@@ -191,6 +199,7 @@ export 'src/http/json_api/json_api_request.dart';
 export 'src/http/json_api/json_api_resource.dart';
 export 'src/http/resources.dart';
 export 'src/observability/health.dart';
+export 'src/observability/live_doctor.dart';
 export 'src/observability/metrics.dart';
 export 'src/storage/read_through_disk.dart';
 export 'src/storage/storage.dart';

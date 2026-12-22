@@ -1,4 +1,5 @@
-<!-- source: responses.md sha256:f4926ef4da53 -->
+<!-- source: responses.md -->
+<!-- sha256:685a3c632b99 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -15,6 +16,7 @@ dan map kosong menjadi `[]` (array PHP kosong). Objek yang harus tetap
 atau menandatangani body yang dulu dikirim endpoint Laravel.
 
 ## Cookie
+<!-- sha256:1ad4a64d69ce -->
 
 ```dart
 final theme = request.cookie('theme', 'light');
@@ -33,6 +35,7 @@ sehingga cookie yang dienkripsi Laravel terbaca sebagai payload
 terenkripsinya.
 
 ## API resource
+<!-- sha256:545843ba1346 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#resource -->
 ```dart
@@ -68,6 +71,7 @@ final class PostResource extends JsonResource<Post> {
   `withMeta(request)` (`with()` dari Laravel) tersedia.
 
 ### JSON:API
+<!-- sha256:7d9503d815fc -->
 
 `JsonApiResource` menulis bentuk JSON:API v1.1 yang sama dengan Laravel 13, dengan
 content type `application/vnd.api+json`.
@@ -115,6 +119,7 @@ dan `JsonApiResource.configure(version: '1.1')` menambahkan `jsonapi`.
 `maxRelationshipDepth` membatasi kedalaman `include`, default 5.
 
 ### JSON Schema
+<!-- sha256:03cd401a265c -->
 
 `JsonSchema` membangun dokumen schema, seperti `Illuminate\JsonSchema` di Laravel.
 
@@ -132,6 +137,7 @@ schema.toArray();
 `enumValues`.
 
 ## HTML
+<!-- sha256:96354170e966 -->
 
 `package:daravel/html.dart` membangun halaman dari fungsi Dart, bukan dari
 template Blade. Teks dan nilai atribut selalu di-escape; markup yang harus
@@ -182,6 +188,7 @@ di-escape, yang dibaca halaman dengan
 `JSON.parse(document.getElementById('props').textContent)`.
 
 ### Layout dan komponen
+<!-- sha256:b64dc6f8e672 -->
 
 `@extends`/`@yield` dan komponen `<x-card>` dengan slot dari Blade cukup
 ditulis sebagai fungsi biasa: layout menerima satu parameter untuk setiap
@@ -238,6 +245,7 @@ Sebuah halaman lalu cukup ditulis
 `document(bodyAttributes: {...})` mengatur atribut `<body>`.
 
 ### htmx
+<!-- sha256:1eb85eecadaf -->
 
 Request htmx mengirim `HX-Request: true`, dan `package:daravel/html.dart`
 membacanya sebagai `request.isHtmx` (beserta `isHtmxBoosted`, `htmxTarget`,
@@ -316,6 +324,7 @@ void webRoutes(Router router) {
   `<body hx-headers='{"X-CSRF-TOKEN": "..."}'>`.
 
 ## Caching dan kompresi
+<!-- sha256:ced5344579e1 -->
 
 Middleware `cache.headers` dari Laravel memasang `Cache-Control`, `ETag`,
 dan `Last-Modified` pada respons `GET`/`HEAD` yang sukses, dan menjawab
@@ -343,7 +352,16 @@ hanya dipakai tanpa header itu.
 `CompressResponseMiddleware` meng-gzip body minimal 1 KB bertipe teks, JSON,
 XML, SVG, atau JavaScript untuk client yang mengirim `Accept-Encoding: gzip`
 (JSON biasanya menyusut 70–90%), memasang `Vary: Accept-Encoding`, dan
-mengubah `ETag` kuat menjadi lemah. Stream dibiarkan. Di belakang proxy yang
+mengubah `ETag` kuat menjadi lemah. Stream dibiarkan. Body 1 MiB atau
+lebih (`offloadAbove`) dikompresi di isolate worker `Concurrency`, sehingga
+request lain di isolate itu tidak menunggunya (sekitar 6 ms per MB pada
+level default); `offloadAbove: null` membuat setiap body tetap di event
+loop. Saat pool tidak bisa menjalankannya (dimatikan, kehilangan worker,
+atau menolak karena `Concurrency.maxQueue` dibatasi), body dikompresi di
+event loop. Dengan antrean default yang tidak dibatasi, body besar
+menunggu worker yang kosong. Pool setiap isolate menjalankan sampai
+`Concurrency.maxWorkers` worker, sehingga `serve --isolates=N` bisa
+menjalankan N kali sebanyak itu. Di belakang proxy yang
 sudah mengompresi (`encode` di Caddy, `gzip` di nginx), jangan pakai
 middleware ini.
 
@@ -354,6 +372,7 @@ middleware ini.
 ```
 
 ## Streaming array JSON besar
+<!-- sha256:4652f5e915bb -->
 
 `Response.streamJson` adalah `response()->streamJson()` dari Laravel: item
 sebuah stream dikirim sebagai satu array JSON, di-encode begitu tiba,
@@ -391,6 +410,7 @@ terlalu besar untuk ditahan, atau yang perlu mulai dibaca klien sebelum
 query halaman terakhir berjalan; gunakan paginasi bila memungkinkan.
 
 ## Server-sent events dan WebSocket
+<!-- sha256:143b9e453f2a -->
 
 `Response.sse` adalah `response()->eventStream()` dari Laravel: setiap item
 stream dikirim begitu dihasilkan. Nilai biasa menjadi event `update` (JSON,
@@ -526,8 +546,12 @@ ditahan untuknya, dan koneksinya dihancurkan paling lambat satu detik
 sesudahnya. Sejak server mulai menutup (`close()`, client lambat, server
 berhenti), client dibaca paling banyak 4 MiB lagi, kira-kira yang bisa
 sedang di jalan. Sesudah itu server berhenti membacanya: yang menunggu
-dikirim dan frame close tetap keluar, dan koneksinya berakhir paling lambat
-11 detik sesudah close.
+dikirim dan frame close tetap keluar. Yang menunggu itu dibuang begitu
+client tidak mengambil satu frame pun darinya selama 5 detik, dan paling
+lambat 30 detik sesudah close, jadi client yang membaca terlambat tetapi
+terus-menerus tetap menerimanya. Koneksinya berakhir paling lambat 11 detik
+sesudah close atau sesudah frame terakhir yang diambil client, dan paling
+lambat 36 detik sesudah close.
 
 Apa yang menunggu dikirim di WebSocket dihitung. Client yang membaca lebih
 lambat daripada server menulis membuat `dart:io` mengantrekan setiap frame
@@ -542,6 +566,7 @@ utuh, jadi uji `Response.sse` yang berhingga dengannya, dan uji WebSocket
 dengan `ServerEngine` di port 0 dan `WebSocket.connect`.
 
 ### Broadcast ke semua isolate
+<!-- sha256:04bde71c1db0 -->
 
 Dengan beberapa isolate, socket seorang user dipegang salah satunya,
 sementara request yang membawa kabar untuk user itu bisa berjalan di isolate
@@ -583,7 +608,110 @@ Untuk client Laravel Echo, event dikirim melalui protokol Pusher
 ([Broadcasting](broadcasting.md)), yang berjalan di atas channel-channel
 ini.
 
+### State channel
+<!-- sha256:a9dcc69500a6 -->
+
+Tampilan live (leaderboard, dashboard, sesi permainan) punya state yang
+berubah sebagian demi sebagian. Menerbitkan seluruhnya ke setiap stream
+yang terbuka di setiap tick mengirim ulang event yang tidak berubah ke
+setiap client, dan client yang tersambung di tengah sesi tidak melihat apa
+pun sampai perubahan berikutnya. `SseStateChannel` berada di antara state
+dan stream-streamnya:
+
+<!-- include: packages/daravel/test/http/sse_state_channel_test.dart#sse-state-channel -->
+```dart
+final session = SseStateChannel(
+  throttle: {'leaderboard': const Duration(seconds: 10)},
+);
+
+// The game loop, every tick: the whole state.
+void tick(String leaderboardHtml, String phase) => session.publish([
+  SseEvent(leaderboardHtml, event: 'leaderboard'),
+  SseEvent({'phase': phase}, event: 'state'),
+]);
+
+void sessionRoutes(Router router) {
+  router.get(
+    '/sessions/42/events',
+    (request) => Response.sse(session.subscribe(), endStreamWith: null),
+  );
+}
+```
+<!-- /include -->
+
+- Subscriber menerima frame terakhir dari setiap nama event lebih dulu,
+  sesuai urutan nama itu pertama kali muncul, lalu hanya event yang
+  frame-nya berubah.
+- `publish` menerima seluruh state sesering state itu dihitung. Event yang
+  sama dengan event terakhir yang dikirim dengan namanya tidak dikirim ke
+  mana pun. Berikan `changeKey:` untuk membandingkan hal lain, misalnya data
+  tanpa field yang selalu berubah: `changeKey: (event) => (event.event,
+  phaseOf(event))`. Kunci itu dibandingkan dengan `==`, jadi kembalikan
+  string atau record, bukan map. Nama yang diberikan dua kali dalam satu
+  `publish` memakai yang terakhir. Seluruh daftar diperiksa dan di-encode
+  sebelum ada yang berubah, jadi `publish` yang melempar error (event tanpa
+  nama, data yang tidak bisa di-encode) membiarkan state seperti semula.
+  Data yang diubah setelah `publish` tidak mengubah apa yang dikirim.
+- Yang diterima subscriber dan `snapshot` adalah data seperti saat
+  diterbitkan: string atau angka apa adanya, selain itu sebagai JSON-nya,
+  di-decode dan tidak bisa diubah (objek dengan `toJson()` datang sebagai
+  map-nya).
+- `publish` dari dalam listener sebuah subscriber dikirim setelah
+  `publish` yang sedang berjalan sampai ke setiap subscriber, jadi semuanya
+  melihat urutan yang sama. `publish` itu tetap diperiksa dan di-encode
+  saat itu juga, dan error-nya dilempar ke listener yang memanggilnya.
+  Setelah 1.000 `publish` berturut-turut (listener yang selalu menerbitkan
+  lagi), sisanya dikirim di giliran event loop berikutnya, supaya pekerjaan
+  lain bisa berjalan. `publish` untuk nama yang sudah menunggu
+  menggabungkan semua yang menunggu sejak itu menjadi satu batch, berisi
+  perubahan terakhir dari setiap nama. Subscriber bisa melewatkan state di
+  antaranya, tetapi tidak pernah melihat state yang tidak pernah ada, dan
+  paling banyak satu batch per nama yang menunggu, selama apa pun listener
+  terus menerbitkan. Listener juga boleh memanggil `close()` pada channel:
+  `publish` yang sedang berjalan tetap sampai ke semua subscriber.
+- `close()` tidak menghilangkan `publish` yang sudah kembali: yang masih
+  menunggu dikirim lebih dulu, berurutan, sebagai perubahan terakhir dari
+  setiap nama, dan setiap `publish` dari luar sesudah `close()` melempar
+  error (yang dari listener dibuang). Perubahan yang menunggu periode
+  throttle-nya dibuang. Satu batch menjadi state seluruhnya atau tidak
+  sama sekali: bila salah satu event-nya melempar error, tidak ada yang
+  dicatat atau dikirim.
+- Event yang namanya ada di `throttle:` dikirim paling banyak sekali per
+  periodenya selama ada subscriber. Perubahan di dalam periode itu menunggu,
+  dan hanya yang terakhir dikirim di akhir periode. Event lain langsung
+  dikirim. Saat subscriber terakhir pergi, yang menunggu menjadi state dan
+  throttle dimulai dari awal. Throttle membaca `Clock.now()`, jadi test bisa
+  memakai `Clock.travel()`.
+- Setiap frame di-encode sekali, dan byte yang sama ditulis ke setiap
+  stream. Dengan 1.800 stream dan state empat event yang diterbitkan setiap
+  detik, satu tick memakan sekitar 0,55 ms, bukan 24 ms, di satu core, dan
+  0,39 MB frame, bukan 2,5 MB (`dart run bin/sse_fanout.dart` di `bench/`).
+
+Client yang berhenti membaca hanya memakan satu frame per nama event.
+Dengan `maxBufferedBytes` bawaan `Response.sse`, client itu diputus
+setelah 1 MiB dan keluar dari channel. Dengan `maxBufferedBytes: null`,
+channel menyimpan frame terakhir setiap nama untuknya, dan client itu
+menerima state terkini saat membaca lagi, bukan setiap perubahan yang
+terlewat. Tidak ada heartbeat yang ditambahkan di belakangnya selama ia
+di-pause; heartbeat yang jatuh tempo saat itu dikirim ketika ia membaca
+lagi, jadi idle timeout proxy tidak memutusnya. `close()` menyerahkan yang disimpan sebelum stream berakhir. Byte setiap frame dipakai bersama oleh semua stream dan tidak
+bisa diubah.
+
+Sebuah channel hidup di satu isolate, dan dengan beberapa isolate setiap
+isolate memegang client-nya sendiri. Beri setiap isolate channel-nya dan
+state yang sama: hitung state itu di setiap isolate, atau terbitkan lewat
+`Broadcast` (di atas) dan isi channel setiap isolate dari satu
+subscription. Channel hanya menerima apa yang diterbitkan setelah
+subscription itu, jadi terbitkan seluruh state di setiap tick, bukan hanya
+yang berubah: channel tetap hanya mengirim perubahannya.
+
+Jangan kompres event stream di proxy (`encode` milik Caddy, `gzip` milik
+nginx). Kompresor menyimpan state untuk setiap koneksi yang terbuka, yang
+dalam satu uji beban memakan sekitar 550 KB memori per stream di proxy.
+Yang menekan jumlah byte adalah hanya mengirim yang berubah.
+
 ## File
+<!-- sha256:dee2556b5006 -->
 
 ```dart
 return Response.download('storage/report.xlsx', name: 'Report.xlsx');
@@ -610,6 +738,7 @@ bagian sebelumnya. Jangan menyusun path `Response.file` dari input pengguna; dis
 memeriksa path-nya sendiri.
 
 ### Konten yang dibuat untuk request
+<!-- sha256:ed45b058c031 -->
 
 File yang tidak pernah ada di disk, dibuat untuk request ini, diunduh tanpa
 ditulis lebih dulu:
@@ -631,7 +760,14 @@ untuk respons yang disusun sendiri). `downloadBytes` menyimpan byte-nya.
 membatalkannya, sehingga produsen `async*` berhenti di `yield` berikutnya, dan
 request `HEAD` mendapat header tanpa memulainya.
 
+`Response.pdf(bytes, filename: 'minutes.pdf')` menyajikan PDF yang dibuat
+untuk request sebagai `application/pdf`, yang ditampilkan browser
+(`inline: false` mengunduhnya). Daravel tidak membuat PDF-nya sendiri:
+[PDF](pdf.md) menunjukkan cara-caranya, dan cara menyimpan dokumen yang
+hash-nya dicatat.
+
 ## File statis
+<!-- sha256:f2a40f791ab7 -->
 
 Laravel menyerahkan `public/` ke web server. Aplikasi Daravel adalah web server
 itu sendiri, jadi aplikasi menyajikan direktori tersebut sendiri:
@@ -680,6 +816,7 @@ menurut hash-nya, sehingga selalu disajikan sebagai immutable. Entry yang tidak
 ada di manifest melempar exception, seperti di Laravel.
 
 ## Error
+<!-- sha256:ec9f000cb31b -->
 
 Exception dirender exception handler dengan body dari Laravel. Dengan
 `APP_DEBUG=false`, tidak ada detail internal yang bocor:
@@ -710,7 +847,76 @@ e.render<MyError>((error, request) => Response.json({...}, status: 409)))`.
 Renderer boleh `async`: renderer bisa menulis baris audit atau membaca
 terjemahan sebelum menjawab.
 
+### Halaman error debug
+<!-- sha256:20d8f5b074f0 -->
+
+Dengan `APP_DEBUG=true` (tidak pernah di production: boot menolaknya
+dengan `APP_ENV=production`), exception yang bukan exception HTTP
+mendapat halaman error, seperti Ignition di Laravel. Browser (`Accept:
+text/html`, bukan request JSON) melihat:
+
+- exception dan pesannya, serta frame stack trace, frame aplikasi
+  dipisahkan dari frame framework, masing-masing dengan 15 baris source di
+  sekitar barisnya (frame aplikasi pertama terbuka);
+- request: method, URL, header, dan route (nama, path, action,
+  parameter); `authorization`, `cookie`, `x-api-key`, dan setiap nama
+  sensitif lain ditampilkan sebagai `***`, begitu pula nilai sensitif di
+  query string dan parameter route yang namanya seperti rahasia
+  (`{token}`): di path dan URL, segmen atau nilai query yang sama dengan
+  rahasia itu disamarkan seluruhnya, dan sebagian segmen hanya bila
+  rahasianya 6 karakter atau lebih, agar rahasia pendek tidak menutupi
+  id, port, atau `api`;
+- query yang dijalankan request (100 pertama), beserta tipe dan ukuran
+  setiap binding (`string(12)`, `int`), tidak pernah nilainya, karena
+  password atau token bisa menjadi salah satunya; serta waktu dan
+  koneksinya;
+- aplikasi: `APP_NAME`, `APP_ENV`, versi Daravel, Dart, dan sistem (tanpa
+  setelan lain dan tanpa nilai environment);
+- solusi (lihat di bawah);
+- **Copy as Markdown**: laporan yang sama dalam Markdown, untuk issue atau
+  asisten.
+
+Client JSON tetap mendapat key yang sudah ada (`message` tetap `Server
+Error`, dengan `exception`, `error`, dan `trace`) dan juga mendapat `file`
+dan `line` (dari frame aplikasi pertama) serta `frames`, masing-masing
+berupa lokasi (`file`, `line`, `column`, `member`, `application`) tanpa
+source-nya. Source, request, query, dan solusi hanya ada di halaman,
+seperti di Laravel, karena body JSON sering berakhir di log klien API;
+tidak ada yang dibaca untuknya. Error HTTP (404,
+403, 422, ...) tetap memakai response-nya sendiri. Halaman paling besar
+256 KiB: laporan yang lebih besar dipangkas. Halaman dikirim dengan
+`cache-control: no-store` dan Content-Security-Policy yang hanya
+menjalankan script miliknya sendiri (disebut lewat hash-nya) serta tidak
+mengizinkan `<base>`, pengiriman form, atau framing; tautan `docs` sebuah
+solusi hanya menjadi tautan bila `http:` atau `https:`. Executable hasil kompilasi
+(`dart compile exe`) biasanya tidak punya source untuk dibaca, jadi
+frame-nya tampil tanpa excerpt.
+
+Solusi adalah perbaikan yang ditampilkan di halaman: exception bisa
+menyebut solusinya sendiri (`implements ProvidesSolution`), provider yang
+didaftarkan untuk suatu tipe menambah solusi lain, dan dua solusi sudah
+bawaan, untuk binding container yang tidak ada (tempat mendaftarkannya)
+dan tabel yang tidak ada (`dartisan migrate`):
+
+```dart
+.withExceptions((e) => e.solution<PaymentDeclined>(
+  (error, request) => [
+    Solution(
+      'Use a test card',
+      description: 'The sandbox declines real card numbers.',
+      docs: Uri.parse('https://example.com/testing-cards'),
+    ),
+  ],
+))
+```
+
+`e.sourceLocator` membaca source (`PackageSourceLocator`, file dan package
+dari program yang berjalan). Tanpa `APP_DEBUG` semua ini tidak dibuat:
+body-nya `{"message": "Server Error"}`, tidak ada source yang dibaca, dan
+tidak ada query yang disimpan.
+
 ## Padanan Laravel
+<!-- sha256:6e14ad417c97 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

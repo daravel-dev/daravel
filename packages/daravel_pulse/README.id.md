@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:195c1c17ab7a -->
+<!-- source: README.md -->
+<!-- sha256:8c5804c2efa0 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_pulse
@@ -31,7 +32,9 @@ Application createApp() => Application.configure(basePath: '.')
 - Ukuran queue, `failed_jobs` dalam periode itu, job lambat dan gagal.
 - Setiap isolate mencatat dengan memori terbatas; di bawah supervisor,
   worker mengirim laporannya ke coordinator, sehingga halaman menampilkan
-  seluruh proses.
+  seluruh proses. Dengan `PULSE_STORAGE_DRIVER=database` setiap server
+  menulis ke tabel `daravel_pulse_*` (`CreatePulseTables`): satu dashboard
+  untuk seluruh cluster, tetap tersimpan lintas restart.
 - Key threshold Laravel Pulse (`PULSE_SLOW_QUERIES_THRESHOLD`, ...);
   halaman dengan Content-Security-Policy berbasis nonce tanpa aset
   eksternal.
@@ -44,6 +47,7 @@ Application createApp() => Application.configure(basePath: '.')
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/pulse.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:cd62a2e9463b -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC. Daravel adalah proyek independen, tidak

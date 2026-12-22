@@ -15,9 +15,9 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 
 ## Cache
 
-Stores: `memory` (per isolate, LRU), `process` (shared by every isolate of
-the server through the coordinator), `file` and `database` (Laravel's
-`cache` table). `Cache.remember`, `flexible` (stale-while-revalidate),
+Stores: `process` (the default: shared by every isolate of the server
+through the coordinator), `memory` (per isolate, LRU), `file` and
+`database` (Laravel's `cache` table). `Cache.remember`, `flexible` (stale-while-revalidate),
 `increment`, `pull`, `lock` (atomic locks, fail closed) mirror Laravel.
 A lock on the `file` store holds across the processes sharing its
 directory (a lock file) and across the isolates of each process (the
@@ -35,10 +35,53 @@ give each its own `CACHE_PREFIX` on a shared table.
 On the `process` store, a lock the coordinator granted after its answer
 timed out is released at once rather than held until its TTL, and
 `lock.block` counts such a try as not acquired and tries again.
+Under a cancelled `CancellationToken` (a queued job past its `timeout`, for
+one), `lock.block` stops waiting within about 10 ms with
+`OperationCancelledException` instead of at its own timeout, and does not
+take the lock: one acquired as the token was cancelled is released again.
+A callback the lock already runs is left to finish.
 `Cache.tags(['people', 'artists']).put(...)` tags entries and
 `Cache.tags(['people']).flush()` forgets them, on the `memory` and
 `process` stores and with [Redis](redis.md#cache-tags), where the keys are
 Laravel's; `file` and `database` cannot tag, as in Laravel.
+
+Every application has a coordinator, so `process` works everywhere: in a
+server of several isolates it is the supervisor's, which they share; in a
+server of one isolate, a console command, a test, a `queue:work` process
+it is the application's own, and lives as long as that process; Horizon's
+workers share the one of their process. Against `memory`, what changes:
+
+- A JSON-shaped value crosses to the coordinator as JSON, so every read
+  gets a fresh object, never the one stored: changing a list you read does
+  not change the cached one. JSON-shaped is an allowlist: strings,
+  booleans, null, integers, finite doubles, and maps and lists of exactly
+  the classes `jsonDecode` and the literals `<String, dynamic>{}`,
+  `<String, Object?>{}`, `<dynamic>[]` and `<Object?>[]` build
+  (`ProcessStore.isJsonShaped`). A fixed-length or unmodifiable
+  `List<dynamic>` is one too (the VM reports it as that type), and is read
+  back growable.
+- Any other value keeps its type and meaning: a typed collection
+  (`Map<String, int>`, `List<String>`, what a map literal of ints gives), a
+  constant map, a map that compares keys by identity or in its own way, a
+  cast or `Delegating*` wrapper, NaN, a `DateTime`, an object of your own
+  crosses as the object, copied between isolates, so
+  `Cache.get<Map<String, int>>` and `Cache.remember` find it again. Where
+  the coordinator is the application's own (one isolate, a command, a
+  test), or from the near copy of `CACHE_PROCESS_L1_TTL`, a read gives the
+  object stored, as with `memory`: do not change it after caching it. With
+  several isolates every read is a copy, also in the isolate that stored
+  it. A value that cannot be sent between isolates (a closure, a socket)
+  fails with several isolates, at once, with the error of the send.
+- The store keeps `CACHE_PROCESS_MAX_ENTRIES` (10 000) values for the
+  whole server, the least recently used going first.
+
+Locks, tags, `increment`, `remember`, `flexible`, the JWT denylist and
+sessions of the `cache` driver work on it as on `memory`; sessions read
+past the near copy of `CACHE_PROCESS_L1_TTL`, so a logout in one isolate
+is seen at once in the others.
+`CACHE_STORE=memory` keeps each isolate's values in that isolate, as the
+default did before 1.30; `APP_ISOLATES=auto` then holds the server to one
+isolate ([Operations](operations.md#app_isolatesauto)).
 
 `Cache.flexible` serves the stale value while one background refresh per
 key runs. When that refresh fails, the error is logged (the caller already
@@ -49,6 +92,17 @@ over, the value is computed inline and its error reaches the caller.
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
 stored or the lock timeout passes.
+
+Every store counts its reads that found a value or none, the keys written
+and the keys forgotten (`cache_operations_total{store,result}` on
+[`/metrics`](operations.md#what-to-watch), `hit`, `miss`, `write` and
+`forget`); a hit costs an increment and allocates nothing more. A read
+also dispatches Laravel's `CacheHit` (with its value) or `CacheMissed`,
+with the store's name, the key as you gave it and the tags, while one of
+them, or `CacheEvent`, is listened to (`Event.listen<CacheHit>(...)`, a
+stream or `Event.fake()`); a read nobody listens to dispatches nothing.
+Laravel's `KeyWritten` and `KeyForgotten` are not dispatched. The re-reads
+of `Cache.remember` under its lock are not counted.
 
 `lock.refresh()` lets the owner of a lock make it last its `ttl` again
 from now (`refresh(ttl)` for another time), so work with no firm upper
@@ -177,6 +231,13 @@ keep the isolate busy with microtasks, so a timer around that loop (a
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
+- Code that waits can give up as soon as the token is cancelled rather
+  than at its own timeout. `token.whenCancelled` is a future that
+  completes on `cancel()`, or at once for a token that is already
+  cancelled. `token.onCancel(callback)` calls back once, in the zone it
+  was added in, and returns a listener to `remove()` when the wait ends
+  first. Prefer it for a wait repeated over the token's life, since the
+  token holds what waits on `whenCancelled` until it is cancelled.
 - A handler doing long synchronous work (rendering a PDF, encoding a large
   JSON) blocks its isolate: its own timeout cannot fire until it returns.
   Under `daravel_horizon` the master judges a worker that runs a job by that
@@ -395,6 +456,10 @@ The timeout starts when a task is handed to the pool, so it also bounds the
 wait for a worker that other callers keep busy. `Concurrency.maxQueue` (no
 limit by default) caps the tasks waiting for a worker; past it a task fails at
 once with a `StateError` instead of queueing.
+Under a cancelled `CancellationToken` (a queued job past its `timeout`, for
+one), a task not yet taken by a worker fails with
+`OperationCancelledException` and never starts; one already running is
+left to finish, and the run reports the first failure as above.
 
 A task runs in another isolate, and this is where it differs from Laravel, whose
 tasks boot the application:
@@ -454,6 +519,15 @@ the `…Hidden` counterparts complete it. Each request starts empty. Values
 must be JSON-encodable, like job data, and hidden values are stored in the
 job payload (the `jobs` table), so keep real secrets out of it.
 
+Requests, queued jobs, scheduled tasks and commands each have a context of
+their own. Code outside them (at boot, a task of `runDetached`, a timer
+started at boot) shares one context for the isolate: it is never emptied,
+its visible entries go into every log record made outside them, and it
+travels with every job dispatched from there. Add to it only what
+describes the whole process, and `forget` a key you added for one piece of
+work: a loop that adds a new key each time grows it for the life of the
+isolate.
+
 ## Scheduling
 
 `routes/console.dart` declares the schedule:
@@ -480,16 +554,18 @@ tasks run. The task keeps the string as written, as its name in
 `schedule:list` and `onOneServer` locks, and a scheduler given a command
 runner of its own receives the string as written.
 
-On `SIGTERM`, `schedule:work` (and the embedded scheduler) starts nothing
-new and waits for the tasks under way, background ones included, for up to
-30 seconds (`Scheduler.stop(drain:)`; the embedded scheduler takes three
-quarters of the shutdown timeout). A task still running then has its
+On `SIGTERM`, `schedule:work`, `schedule:run` and the embedded scheduler
+start nothing new and wait for the tasks under way, background ones
+included, for up to 30 seconds from the signal (`Scheduler.stop(drain:)`;
+the embedded scheduler takes three quarters of the shutdown timeout left).
+A task still running then has its
 `withoutOverlapping` lock released and ends with the process, instead of
 keeping the next runs away until the lock expires;
 `dartisan schedule:clear-cache` releases the overlap locks that a killed
-scheduler left behind. A task whose filter (`when`, `skip`), lock or event
-listener throws is logged and skipped (`ScheduledTaskSkipped` with reason
-`error`), and the other tasks of the minute still run. As in Laravel,
+scheduler left behind. A task whose filter (`when`, `skip`) or lock throws
+is logged and skipped (`ScheduledTaskSkipped` with reason `error`), and the
+other tasks of the minute still run; an event listener that throws is
+logged, and the task runs all the same. As in Laravel,
 `onOneServer` locks name the task's expression and name and the minute the
 run started, so a slow task before it cannot carry it into the next minute
 on one server; unnamed jobs of one class are told apart by their data, and
@@ -518,6 +594,129 @@ the binary (about 0.5 MB, with the alias names PHP accepts: `UTC`, `GMT`,
 `US/Eastern`, ...); an unknown zone name throws at boot, and `dartisan lint`
 reports it (`invalid_timezone`).
 
+### Sub-minute tasks
+
+As in Laravel 10.x and later, a task can run more than once a minute:
+`everySecond()`, `everyTwoSeconds()`, `everyFiveSeconds()`,
+`everyTenSeconds()`, `everyFifteenSeconds()`, `everyTwentySeconds()` and
+`everyThirtySeconds()`, or `everySeconds(n)` for another `n` that is a
+positive divisor of 60 below 60 (an `ArgumentError` otherwise).
+
+```dart
+schedule.job(const CollectResults()).everyTenSeconds().withoutOverlapping();
+schedule.call(drain).everySeconds(12).named('drain');
+```
+
+The task is due every minute (a constraint set after it, such as
+`weekdays()`, narrows the minutes), and the minute's run repeats it on the
+seconds that are multiples of its interval (0, 10, 20, ... for
+`everyTenSeconds()`) up to its last tick of the minute: `schedule:run`
+started by cron stays until that tick ends (an `everyThirtySeconds()` run
+started at :00 ends after its :30 tick, an `everySecond()` one with the
+minute), and `schedule:work` and `serve --embed-scheduler` do the same every
+minute. Ticks follow the scheduler's clock: a run takes one only while the
+clock is in the run's minute, so a run held up past its minute leaves the
+next minute to the next run, and a tick whose filters or locks answer only
+after its minute ended does not start (`ScheduledTaskSkipped` with reason
+`late`). A run that starts late takes the current tick at once. Filters are
+checked at every tick. Minute tasks run as before, and an application
+without sub-minute tasks still wakes once a minute. `schedule:list` shows
+the interval after the expression (`* * * * * 10s`) and the next tick, and
+`schedule:run` prints each result as it comes, with its time (a background
+task as `RUNNING IN BACKGROUND` when it is dispatched).
+
+A tick that finds the task's previous run still going in the same scheduler
+is skipped (`ScheduledTaskSkipped` with reason `overlap`), never queued: a
+25-second run of an `everyTenSeconds()` task skips the ticks at 10 and 20
+and runs again at 30. When the clock passes several ticks at once (a long
+pause), each of the earlier ones is skipped once (`overlap`, or `missed`
+when the task was not running) and only the latest can run; when it passes
+the end of the minute, the ticks left in it are skipped the same way.
+
+Between processes and servers, two settings matter. `withoutOverlapping()`
+and `onOneServer()` take their locks in the `QUEUE_UNIQUE_LOCK_STORE` store,
+which must be one they share (`database` or `redis`): with the sync queue it
+is `process` by default, a copy in each process, so two `schedule:run`
+processes started by cron do not see each other's locks. And
+`withoutOverlapping()` keeps runs of a task apart, taking its lock for each
+tick, only for as long as the lock lasts (`expiresAfter`, 24 hours by
+default): a run longer than that can meet the next one. It does not make a
+tick run once across servers (each server runs it when the lock is free);
+`onOneServer()` does that: the server that takes the minute's lock runs all
+of that minute's ticks and the others stop trying until the next minute, as
+in Laravel (one lock a minute, not one a tick). With both, the minute is
+settled first, so a server without it never contests the overlap lock.
+
+`SIGTERM` ends the repeats at once, without waiting for the next tick, under
+`schedule:work`, `serve` and now `schedule:run` too. From the signal, the
+ticks under way, background tasks and whatever the run itself still waits
+on (a foreground task, a filter, a lock, the cache) get the drain: 30
+seconds under `schedule:run` and `schedule:work`, three quarters of the
+shutdown timeout left under the embedded scheduler. A stopped scheduler
+takes no lock: a tick whose filter answers after the signal does not claim
+the `onOneServer` minute, and a minute claimed while the signal arrived is
+given back for another server to run. When the drain gives up,
+`schedule:run` and `schedule:work` release the overlap locks of the tasks
+still running (5 seconds at most), give the application's shutdown 10
+seconds, and end the process (`Scheduler.stop()`, `Scheduler.finish()`,
+`Scheduler.abandonedTasks`). Without a signal, `schedule:run` waits for its
+background tasks before it shuts the application down; its exit code tells
+how the foreground tasks ended and whether the background ones started, not
+how a background task ended.
+
+`dartisan schedule:interrupt` (Laravel's, for a deploy) makes the runs under
+way start no further tick. It counts the interrupt in the default cache
+store (`CACHE_STORE`) with the store's atomic increment: two at once both
+count, a write that lands late never hides a newer one, and no clock is
+compared, so servers need not agree on the time. A run reads the count
+beside its first tick and stops at its next tick once the count grew; an
+interrupt counted before that first read does not stop it, so a scheduler
+started during the deploy runs on. On a store with no count yet, the run
+writes a count of zero, so the first interrupt grows it. Delivery is best
+effort: a run that cannot read the store goes on (the error is logged). The
+Redis store reads a lost connection as a miss and fails the write of zero,
+so a run whose first read failed takes the next count it reads as the one
+it started from, rather than taking an earlier interrupt for a new one; an
+interrupt counted while it could not read is missed. Clearing the store
+while runs are under way loses the interrupts they would have seen. The store must be one the
+scheduler reads from another process: a cluster store (`database`, `redis`)
+or `file` on one machine; the command refuses a store in process memory,
+whatever its name. A deploy restarts `schedule:work` and `serve` as usual;
+`schedule:interrupt` is for `schedule:run` from cron, which would otherwise
+repeat the old code until the minute ends.
+
+Where Daravel differs from Laravel: each sub-minute task keeps its own
+cadence beside the other tasks (Laravel runs a minute's events one after the
+other, so a slow one delays the rest); ticks fall on fixed seconds of the
+minute, while Laravel counts the interval from the previous check, so it
+reruns a slow task as soon as the run ends; a tick that finds the task still
+running in the same scheduler is skipped even without
+`withoutOverlapping()`; Laravel's `schedule:run` clears the interrupt as it
+starts, Daravel's compares a count with the one it read; and
+`everySeconds(n)` is public (Laravel's `repeatEvery()` is protected).
+
+Scheduled commands (`schedule.command(...)`) run beside each other when
+their ticks or minutes overlap. Each run has its own command objects and
+application, and an application that shuts down leaves the compute workers
+(`Concurrency.run`) of the others running: they stop with the last
+application of the isolate. They share the process's output, though: two
+runs at once interleave their lines (the heading of one between the rows of
+the other), and a spinner can overwrite another run's line. A command added
+to the runner after it was built (`addCommand`) cannot be built again: its
+runs take turns on that runner. Give it as a factory
+(`DartisanRunner(createApp, commands: [ReportsCommand.new])`) for its runs
+to overlap.
+
+In a test, freeze the clock: with `Clock.fake(...)` and no `clock:` given to
+the `Scheduler`, `run()` travels the frozen time from tick to tick instead of
+sleeping, so a whole minute runs at once. A foreground tick takes no frozen
+time (the run waits for it), and a task that travels the clock itself
+(`Clock.travel(25.seconds)`) plays a slow run; a background tick runs beside
+the frozen clock and skips the ticks that come while it is still running.
+A foreground task must not wait for a later tick of another task: frozen
+time moves on only once the foreground ticks end, so that wait never ends.
+Make the waiting task `runInBackground()`.
+
 ## Laravel equivalents
 
 More of Laravel that this works with, and the API to look up on pub.dev.
@@ -529,3 +728,5 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 | `public $deleteWhenMissingModels = true` | `bool get deleteWhenMissingModels => true` | `Job.deleteWhenMissingModels` |  |
 | `#[DebounceFor(60)]` | `Duration? get debounceFor => ...` | `Job.debounceFor` |  |
 | `(new WithoutOverlapping($key))->shared()` | `WithoutOverlapping(key, shared: true)` | `WithoutOverlapping.shared` |  |
+| `->everyTenSeconds() / everySecond()` | `.everyTenSeconds() / .everySecond()` | `ScheduledTask.everySeconds` | Ticks on fixed seconds of the minute; a tick still running is skipped. |
+| `php artisan schedule:interrupt` | `dartisan schedule:interrupt` | `Scheduler.interrupt` | Needs a `CACHE_STORE` the scheduler shares. |

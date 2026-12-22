@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:daf9e1766bb0 -->
+<!-- source: README.md -->
+<!-- sha256:0f74f34f832b -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -44,6 +45,7 @@
 ---
 
 ## Tentang Daravel
+<!-- sha256:d4d9e20f7d7c -->
 
 Route ekspresif, form request bertipe, ORM bergaya Eloquent, token Sanctum, queue, WebSocket, dan
 server MCP, ditulis dalam Dart biasa dan dikompilasi AOT menjadi bundle native yang mandiri. Daravel
@@ -91,7 +93,7 @@ dipasang.
 | **Berdampingan dengan Laravel** | Asli | **Paritas wire dan database yang terkunci (Sanctum, `$2y$`, `Crypt`, tabel queue)** | Ditulis ulang sendiri |
 
 > **Status.** Daravel stabil sejak `1.0.0`; rilis saat ini adalah
-> `<!-- release -->1.29.1<!-- /release -->`, dipublikasikan di
+> `<!-- release -->1.30.0-rc.1<!-- /release -->`, dipublikasikan di
 > [pub.dev](https://pub.dev/packages/daravel) oleh publisher terverifikasi
 > `framework.daravel.dev`. Daravel tetap di `1.x`: rilis patch tidak pernah merusak kode,
 > dan perubahan yang merusak API Dart hanya datang di rilis minor, dengan catatan upgrade dan
@@ -99,6 +101,7 @@ dipasang.
 > suite konformansi.
 
 ## Mengapa Daravel?
+<!-- sha256:874fa5e3ba94 -->
 
 <p align="center"><img src="docs/brand/svg/daravel-runtime.svg" alt="Graf node runtime Daravel. Client mencapai reverse proxy lewat HTTPS; proxy meneruskan HTTP ke port 8000, yang di-bind oleh setiap worker isolate dengan shared: true, sehingga sistem operasi memberikan setiap koneksi ke satu worker. Setiap worker menjalankan router, middleware, dan handler, memberi setiap request scope Zone untuk facade Auth, DB, Cache, dan Log serta DB.transaction, dan membuka koneksi database sendiri. Di main isolate, supervisor menjalankan, menjalankan ulang, menuntaskan, dan me-restart worker, dan coordinator menjaga rate limit fixed-window, nilai dan lock cache store process, denylist JWT, metrik gabungan, fan-out broadcast, dan anggota presence untuk semua worker. Redis atau database bersifat opsional, untuk beberapa server atau --processes." width="100%"></p>
 
@@ -151,6 +154,7 @@ mencapai 55% throughput `dart:io` polos dengan satu isolate dan 78% dengan empat
 berbagi mesin yang sama).
 
 ## Fitur
+<!-- sha256:8a9098ac6595 -->
 
 | Area | Yang tersedia saat ini |
 | :-- | :-- |
@@ -174,6 +178,7 @@ berbagi mesin yang sama).
 | **Keamanan & performa** | Suite regresi keamanan (injection, spoofing, JWT, traversal, ReDoS, fuzzing, timing) dan harness benchmark dengan gerbang regresi setiap malam |
 
 ## Laravel ↔ Daravel sekilas
+<!-- sha256:9a37183e558a -->
 
 Daravel mempertahankan nama dan semantik Laravel dan hanya menyesuaikan sintaksnya dengan Dart.
 Setiap sel Dart di bawah ini dikompilasi dan dijalankan oleh test suite, yang gagal bila sebuah sel
@@ -500,6 +505,7 @@ final class SearchProducts extends McpServerTool {
 </table>
 
 ## Mulai cepat
+<!-- sha256:06bce1c7b78a -->
 
 Membutuhkan [Dart SDK](https://dart.dev/get-dart) `^3.14` (Flutter 3.50+). SQLite sistem tidak
 diperlukan: `package:sqlite3` mengunduh build SQLite yang hash-nya diverifikasi lewat build hook
@@ -569,6 +575,7 @@ dart run bin/dartisan.dart build --docker          # Dockerfile multi-stage, tan
 ```
 
 ## Struktur proyek
+<!-- sha256:e6957dac3147 -->
 
 Aplikasi starter mengikuti tata letak Laravel 12, jadi developer Laravel tidak akan tersesat:
 
@@ -680,6 +687,7 @@ macOS, dan Windows; `daravel_reverb_client` satu-satunya paket yang juga ditujuk
 Flutter.
 
 ## CLI dartisan
+<!-- sha256:d386176286d2 -->
 
 Di terminal, `dartisan` dibuka dengan banner singkat dan command yang
 dikelompokkan seperti `php artisan list` (teks usage polos saat di-pipe atau
@@ -723,6 +731,7 @@ created lib/app/http/resources/post_resource.dart
 ```
 
 ## Arsitektur singkat
+<!-- sha256:db37b615d7a5 -->
 
 - **Container + scope Zone.** `Container.runScoped('request', …)` menyimpan scope di `Zone`
   anak; facade me-resolve container milik zone lebih dulu dan jatuh ke root per isolate, sehingga
@@ -743,17 +752,19 @@ created lib/app/http/resources/post_resource.dart
   memperhitungkan trusted proxy.
 
 ## Roadmap
+<!-- sha256:7051dc62a614 -->
 
 | Tahap | Cakupan | Status |
 | :-- | :-- | :-- |
 | **0 & 1** | Fondasi inti, pengerasan HTTP, router radix, validasi, query builder & ORM SQLite/PostgreSQL/MySQL, migrasi/factory, auth Sanctum/JWT/Gate, supervisor multi-isolate & coordinator, event/queue/scheduler, OpenAPI 3.1, generator CLI, suite konformansi & keamanan → **1.0.0** | ✅ selesai |
-| **1.x** | Lokalisasi, feature flag, SSE & WebSocket, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (full-text search), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.29.1<!-- /release -->** | ✅ selesai |
+| **1.x** | Lokalisasi, feature flag, SSE & WebSocket, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (full-text search), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.30.0-rc.1<!-- /release -->** | ✅ selesai |
 | **1.28** | Dirilis di `1.28.0`: kolom, relasi, dan request bertipe (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` dan `request:sync`, `Mw.*`, `Routes.*` dan `names:sync`), vector rerank SIMD di Scout, `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor queue berbasis isolate & dashboard), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & client Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung) | ✅ selesai |
 | **1.29** | Dirilis di `1.29.0`: load shedding aktif secara default di produksi dan `HTTP_MAX_CONCURRENCY`, graceful shutdown yang menunggu request yang sedang berjalan, group middleware `api` yang terdaftar di setiap route API dan group `web` di setiap route web kecuali ada route web yang sudah menjalankan salah satu middleware-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 dan temporary URL di media library, client MySQL dan MariaDB disertakan di dalam `daravel_mysql`, Zstandard di `daravel_teobiefy`, EdDSA lewat `libcrypto` sistem di Linux, dan JSON yang ditulis langsung sebagai byte UTF-8 (`paginateJson`, `streamJson`) | ✅ selesai |
 | **DX & Tooling** | Codegen `part` bebas boilerplate (`*.daravel.dart`) agar file model/request tetap bersih, *primary constructors* di stub, migrasi otomatis `fix_data.yaml`, serta `dartisan` & launcher MCP ber-cache yang menyala di bawah satu detik | direncanakan |
 | **Runtime & Ekosistem** | Client `Http` keluar v2 berbasis stream (stream, multipart & rantai `CancellationToken` ujung-ke-ujung untuk proxy AI/LLM), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, dan pemisahan driver micro-kernel murni (rilis minor `1.x` mendatang) | direncanakan |
 
 ## Dokumentasi
+<!-- sha256:85fd2875ff4d -->
 
 Panduan ada di [`docs/guide/id`](docs/guide/id/index.md) dalam Bahasa Indonesia, dan di
 [`docs/guide`](docs/guide/index.md) dalam bahasa Inggris: memulai, routing, validasi, database,
@@ -764,6 +775,7 @@ otomatis. `dart run tool/docs/generate.dart` mem-build situs HTML ke `build/site
 ada di [CHANGELOG.md](CHANGELOG.md).
 
 ## Proses desain
+<!-- sha256:d12ff28f0e78 -->
 
 Desain didokumentasikan sebelum dibangun. Arsitektur, spesifikasi modul, dan rencana per
 slice ada di blueprint maintainer, dengan keputusan
@@ -774,6 +786,7 @@ koeksistensi dengan Laravel, perbedaan yang disengaja dari Laravel) ada di
 [panduan](docs/guide/id/index.md).
 
 ## Brand
+<!-- sha256:015158a61887 -->
 
 <img src="docs/brand/svg/daravel-icon.svg" alt="Daravel icon" width="72" align="right">
 
@@ -786,6 +799,7 @@ warna, lockup terang dan gelap, social preview, dan `favicon.ico` ada di
 `docs/brand/source`, yang menjadi sumber kebenaran.
 
 ## Gerbang kualitas
+<!-- sha256:95546e579001 -->
 
 Setiap commit dijalankan di Linux, Windows, dan macOS: `dart format --set-exit-if-changed`,
 `dart analyze --fatal-infos` dengan strict casts, inference, dan raw types, `dart test` untuk
@@ -807,23 +821,27 @@ dart run tool/docs/generate.dart --check
 ```
 
 ## Mendukung & Mensponsori Daravel
+<!-- sha256:e594b1eb75ff -->
 
 Dukung pengembangan berkelanjutan Daravel melalui GitHub Sponsors:
 
 - [💖 Sponsor @daravel-dev](https://github.com/sponsors/daravel-dev)
 
 ## Berkontribusi
+<!-- sha256:4500388a04ba -->
 
 Daravel terbuka untuk diskusi desain sama halnya dengan kode. Buka issue untuk mengusulkan
 perubahan desain, atau pull request yang menjaga semua gerbang kualitas tetap hijau. Commit
 memakai sign-off DCO. Lihat [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Kerentanan keamanan
+<!-- sha256:e7f58b0cf8ca -->
 
 Bila Anda menemukan kerentanan keamanan, laporkan secara privat seperti dijelaskan di
 [SECURITY.md](SECURITY.md), bukan dengan membuka issue publik.
 
 ## Lisensi & merek dagang
+<!-- sha256:958b742130a0 -->
 
 Daravel adalah perangkat lunak open-source berlisensi [MIT](LICENSE). Kode yang dihasilkan
 `dartisan` (`new`, `make:*`, `model:sync`, `request:sync`, `names:sync`, `client:flutter`) di

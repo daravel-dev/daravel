@@ -1,5 +1,7 @@
 import 'package:daravel/daravel.dart';
 
+import 'migration.dart';
+
 /// `config/permission.php` (spatie/laravel-permission).
 final class PermissionConfig implements ConfigSection {
   /// Permission settings; usually from `.env` (`PERMISSION_*`).
@@ -11,6 +13,8 @@ final class PermissionConfig implements ConfigSection {
     this.displayRoleInException = false,
     this.displayPermissionInException = false,
     this.guardCheck = true,
+    this.teams = false,
+    this.teamForeignKey = 'team_id',
   });
 
   /// The settings in `PERMISSION_*`; an empty `PERMISSION_GUARD` is
@@ -18,6 +22,7 @@ final class PermissionConfig implements ConfigSection {
   factory PermissionConfig.fromEnv(Env env) {
     final superAdmin = env.maybeString('PERMISSION_SUPER_ADMIN_ROLE');
     final guard = env.maybeString('PERMISSION_GUARD');
+    final teamKey = env.maybeString('PERMISSION_TEAM_FOREIGN_KEY')?.trim();
     return PermissionConfig(
       guard: guard == null || guard.isEmpty ? 'web' : guard,
       cacheTtl: env.duration(
@@ -40,6 +45,8 @@ final class PermissionConfig implements ConfigSection {
         'PERMISSION_GUARD_CHECK',
         env.string('APP_ENV', 'production') != 'testing',
       ),
+      teams: env.boolean('PERMISSION_TEAMS', false),
+      teamForeignKey: teamKey == null || teamKey.isEmpty ? 'team_id' : teamKey,
     );
   }
 
@@ -81,6 +88,19 @@ final class PermissionConfig implements ConfigSection {
   /// `testing` and to `true` otherwise.
   final bool guardCheck;
 
+  /// Whether roles and their assignments belong to teams
+  /// (`PERMISSION_TEAMS`, Spatie's `permission.teams`), off by default: a
+  /// role holds only in the team it was given in, the current one
+  /// (`setPermissionsTeamId`). The tables need the team column
+  /// ([CreatePermissionTables] adds it while this is on,
+  /// [AddPermissionTeamFields] to tables made without it).
+  final bool teams;
+
+  /// The team column of `roles`, `model_has_roles` and
+  /// `model_has_permissions` (`PERMISSION_TEAM_FOREIGN_KEY`, Spatie's
+  /// `permission.column_names.team_foreign_key`): `team_id`.
+  final String teamForeignKey;
+
   @override
   String get key => 'permission';
 
@@ -93,5 +113,7 @@ final class PermissionConfig implements ConfigSection {
     'display_role_in_exception': displayRoleInException,
     'display_permission_in_exception': displayPermissionInException,
     'guard_check': guardCheck,
+    'teams': teams,
+    'column_names': {'team_foreign_key': teamForeignKey},
   };
 }

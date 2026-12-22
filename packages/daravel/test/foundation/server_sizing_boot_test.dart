@@ -27,6 +27,8 @@ int reportingCalls = 0;
 Future<Application> booted(
   Map<String, String> env, {
   bool server = false,
+  bool sharedCache = true,
+  bool sharedFeatures = true,
   ApplicationBuilder Function(ApplicationBuilder builder)? configure,
 }) async {
   final builder = Application.configure(basePath: Directory.systemTemp.path)
@@ -34,6 +36,11 @@ Future<Application> booted(
         'APP_ENV': 'testing',
         'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
         'DB_CONNECTION': 'pgsql',
+        // Shared by the isolates: auto is not held to 1 for it.
+        if (sharedCache) 'CACHE_STORE': 'process',
+        // APP_ENV=testing defaults to the array store, kept in each
+        // isolate.
+        if (sharedFeatures) 'PENNANT_STORE': 'database',
         ...env,
       });
   final app = (configure?.call(builder) ?? builder).create();
@@ -184,8 +191,8 @@ void main() {
       );
     });
 
-    test('a default connection of SQLite that only the configuration shows '
-        'is not seen: the isolates are those of the environment', () async {
+    test('a default connection of SQLite that only the configuration shows: '
+        'held to one isolate after boot, not refused', () async {
       final app = await booted(
         {'APP_ISOLATES': 'auto', 'DB_CONNECTION': 'local'},
         server: true,
@@ -194,18 +201,69 @@ void main() {
           (env) => const ConnectionConfig(driver: 'sqlite', database: 'x.db'),
         ),
       );
+      final planned = _envIsolates()!;
+      expect(app.env.integer('APP_ISOLATES'), planned);
+      expect(app.holdForIsolateState(), ['DB_CONNECTION=local']);
+      final held = app.serverSizing!;
+      expect(held.isolates, 1);
+      expect(held.heldBy, SizingLimit.sqlite);
+      expect(held.sizedFor, planned);
       expect(
-        app.env.integer('APP_ISOLATES'),
-        planServerSizing(
-          isolates: 'auto',
-          pool: null,
-          server: true,
-          processors: usableProcessors,
-          memory: usableMemory,
-          budget: isolateRunBudget(),
-        ).isolates,
+        app.describeServerSizing(),
+        startsWith(
+          'APP_ISOLATES=auto: 1 HTTP isolate (SQLite: one isolate writes; '
+          'seen once booted, so the database pool and hashing were sized '
+          'for $planned).',
+        ),
       );
-    });
+    }, skip: _envIsolates() == 1 ? 'auto is one isolate here anyway' : null);
+
+    test('so is one of withConfig, in memory: the server serves one '
+        'isolate', () async {
+      final app = await booted(
+        {'APP_ISOLATES': 'auto', 'DB_CONNECTION': 'pgsql'},
+        server: true,
+        configure: (builder) => builder.withConfig<DatabaseConfig>(
+          (env) => const DatabaseConfig(
+            defaultConnection: 'tenant',
+            connections: {
+              'tenant': ConnectionConfig(
+                driver: 'sqlite',
+                database: ':memory:',
+              ),
+            },
+          ),
+        ),
+      );
+      expect(app.holdForIsolateState(), ['DB_CONNECTION=tenant']);
+      expect(app.serverSizing!.isolates, 1);
+    }, skip: _envIsolates() == 1 ? 'auto is one isolate here anyway' : null);
+
+    test(
+      'a number of isolates with SQLite in memory is still refused',
+      () async {
+        final app = await booted(
+          {'APP_ISOLATES': '3', 'DB_CONNECTION': 'tenant'},
+          server: true,
+          configure: (builder) => builder.withDatabaseConnection(
+            'tenant',
+            (env) =>
+                const ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+          ),
+        );
+        expect(app.holdForIsolateState(), isEmpty);
+        await expectLater(
+          app.serve(options: const ServeOptions(port: 0, isolates: 3)),
+          throwsA(
+            isA<ConfigException>().having(
+              (error) => error.message,
+              'message',
+              contains('in-memory SQLite'),
+            ),
+          ),
+        );
+      },
+    );
 
     group('a child of the processes:', () {
       /// The environment of the process, as its parent starts it.
@@ -245,6 +303,20 @@ void main() {
         final app = await booted(const {});
         expect(app.env.integer('APP_ISOLATES'), 0);
         expect(app.env.maybeString('SERVER_EMBED_WORKERS'), 'horizon,ticker');
+      });
+
+      test('the queue workers a parent runs are handed (#493)', () async {
+        startedWith({
+          'DARAVEL_PROCESS_INDEX': '1',
+          'DARAVEL_PROCESS_OVERRIDES':
+              '{"SERVER_EMBED_QUEUE":"true",'
+              '"SERVER_EMBED_QUEUE_WORKERS":"webhooks,messages;media*2"}',
+        });
+        final app = await booted(const {});
+        expect(
+          ServeOptions.fromEnv(app.env).embedQueueWorkers.join(';'),
+          'webhooks,messages;media*2',
+        );
       });
 
       test('large concurrency bounds a parent can write are read', () async {
@@ -307,6 +379,7 @@ void main() {
         '{"SERVER_EMBED_WORKERS":"Secret Worker"}',
         '{"HTTP_MAX_CONCURRENCY":"auto:0-10"}',
         '{"SERVER_EMBED_QUEUE":"secret"}',
+        '{"SERVER_EMBED_QUEUE_WORKERS":"media\\nsecret"}',
       ]) {
         test('$json is refused, without its values', () async {
           startedWith({
@@ -508,6 +581,511 @@ void main() {
       expect(app.serverSizing, isNull);
       expect(poolOf(app), 10);
     });
+
+    group('APP_ISOLATES unset is auto:', () {
+      for (final value in [null, '']) {
+        test('"$value"', () async {
+          final app = await booted({'APP_ISOLATES': ?value}, server: true);
+          final plan = expected(isolates: value);
+          expect(app.env.integer('APP_ISOLATES'), plan.isolates);
+          expect(app.env.integer('APP_ISOLATES'), _envIsolates());
+          expect(poolOf(app), plan.pool);
+          expect(app.serverSizing?.isolatesByDefault, isTrue);
+          expect(
+            app.describeServerSizing(),
+            startsWith('APP_ISOLATES=auto (the default): '),
+          );
+        });
+      }
+
+      test('APP_ISOLATES=1 is the opt-out', () async {
+        final app = await booted({'APP_ISOLATES': '1'}, server: true);
+        expect(app.env.integer('APP_ISOLATES'), 1);
+        expect(app.serverSizing, isNull);
+        expect(poolOf(app), 10);
+      });
+
+      test('a command leaves it unset', () async {
+        final app = await booted(const {});
+        expect(app.env.maybeString('APP_ISOLATES'), isNull);
+        expect(app.serverSizing, isNull);
+        expect(app.config.section<HashConfig>().serverIsolates, 1);
+      });
+    });
+
+    group('held to 1 by state kept in each isolate, written or by '
+        'default:', () {
+      for (final (env, setting) in [
+        (const {'CACHE_STORE': 'memory'}, 'CACHE_STORE=memory'),
+        (const {'CACHE_STORE': 'array'}, 'CACHE_STORE=memory'),
+        (const {'CACHE_LIMITER': 'memory'}, 'CACHE_LIMITER=memory'),
+        (const {'CACHE_LIMITER': 'array'}, 'CACHE_LIMITER=array'),
+        (const {'QUEUE_CONNECTION': 'memory'}, 'QUEUE_CONNECTION=memory'),
+        (
+          const {'QUEUE_UNIQUE_LOCK_STORE': 'memory'},
+          'QUEUE_UNIQUE_LOCK_STORE=memory',
+        ),
+      ]) {
+        for (final isolates in [null, 'auto']) {
+          test('$setting, APP_ISOLATES=${isolates ?? 'unset'}', () async {
+            final app = await booted({
+              ...env,
+              'APP_ISOLATES': ?isolates,
+            }, server: true);
+            expect(app.env.integer('APP_ISOLATES'), 1);
+            expect(app.serverSizing!.heldBy, SizingLimit.isolateState);
+            expect(app.serverSizing!.isolateState, [setting]);
+            expect(
+              app.describeServerSizing(),
+              contains(
+                '1 HTTP isolate ($setting keeps its state in each '
+                'isolate)',
+              ),
+            );
+          });
+        }
+      }
+
+      test('CACHE_STORE unset is the process store: not held', () async {
+        final app = await booted(const {}, server: true, sharedCache: false);
+        expect(app.config.section<CacheConfig>().defaultStore, 'process');
+        expect(app.env.integer('APP_ISOLATES'), _envIsolates());
+        expect(app.serverSizing!.isolateState, isEmpty);
+      });
+
+      test('not for a number: the server warns or refuses as before', () async {
+        final app = await booted({
+          'APP_ISOLATES': '3',
+          'CACHE_STORE': 'memory',
+        }, server: true);
+        expect(app.env.integer('APP_ISOLATES'), 3);
+      });
+
+      test('not for stores shared by the isolates', () async {
+        final app = await booted({
+          'CACHE_STORE': 'file',
+          'CACHE_LIMITER': 'process',
+          'QUEUE_CONNECTION': 'sync',
+          'QUEUE_UNIQUE_LOCK_STORE': 'process',
+        }, server: true);
+        expect(app.env.integer('APP_ISOLATES'), _envIsolates());
+      });
+
+      test('a store of withCacheStore named memory is not the memory '
+          'store', () async {
+        final app = await booted(
+          {'CACHE_STORE': 'memory'},
+          server: true,
+          configure: (builder) => builder.withCacheStore(
+            'memory',
+            (c) => FileStore(Directory.systemTemp.path),
+          ),
+        );
+        expect(app.env.integer('APP_ISOLATES'), _envIsolates());
+        expect(app.isolateScopedSettings(), isEmpty);
+      });
+
+      test('a store of one isolate that only the booted application shows: '
+          'held after boot, without booting again, and the line says what '
+          'was sized for more', () async {
+        var registered = 0;
+        final app = await booted(
+          {'CACHE_STORE': 'local'},
+          server: true,
+          configure: (builder) => builder
+              .withCacheStore('local', (c) => MemoryStore())
+              .withProviders([_Counting(() => registered++)]),
+        );
+        final planned = _envIsolates()!;
+        expect(app.env.integer('APP_ISOLATES'), planned);
+        expect(app.holdForIsolateState(), ['CACHE_STORE=local']);
+        expect(registered, 1);
+        final held = app.serverSizing!;
+        expect(held.isolates, 1);
+        expect(held.heldBy, SizingLimit.isolateState);
+        expect(held.sizedFor, planned);
+        expect(held.environment['APP_ISOLATES'], '1');
+        expect(
+          app.describeServerSizing(),
+          'APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=local '
+          'keeps its state in each isolate; seen once booted, so the '
+          'database pool and hashing were sized for $planned). Database '
+          'pool: ${expected(isolates: null).pool} each, '
+          '${expected(isolates: null).pool} connections at most.',
+        );
+        // Once.
+        expect(app.holdForIsolateState(), isEmpty);
+      }, skip: _envIsolates() == 1 ? 'auto is one isolate here anyway' : null);
+
+      test('nothing to hold after boot: the plan stays', () async {
+        final app = await booted(const {}, server: true);
+        final plan = app.serverSizing;
+        expect(app.holdForIsolateState(), isEmpty);
+        expect(app.serverSizing, same(plan));
+        final number = await booted(
+          {'APP_ISOLATES': '3', 'CACHE_STORE': 'local'},
+          server: true,
+          configure: (builder) =>
+              builder.withCacheStore('local', (c) => MemoryStore()),
+        );
+        expect(number.holdForIsolateState(), isEmpty);
+        expect(number.serverSizing, isNull);
+      });
+
+      test('a queue connection of one isolate that only the booted '
+          'application shows is named', () async {
+        final app = await booted(
+          {'QUEUE_CONNECTION': 'local', 'QUEUE_UNIQUE_LOCK_STORE': 'near'},
+          server: true,
+          configure: (builder) => builder
+              .withQueueDriver('local', (c) => MemoryQueue())
+              .withCacheStore('near', (c) => MemoryStore()),
+        );
+        expect(app.isolateScopedSettings(), [
+          'QUEUE_CONNECTION=local',
+          'QUEUE_UNIQUE_LOCK_STORE=near',
+        ]);
+      });
+
+      test('a cache store whose locks only are kept in each isolate, for the '
+          'unique-job and scheduler locks: named, and a number is '
+          'refused', () async {
+        ApplicationBuilder sharedValuesLocalLocks(ApplicationBuilder builder) =>
+            builder.withBindings(
+              (c) => c.make<CacheManager>().extend(
+                'shared',
+                () => FileStore(Directory.systemTemp.path),
+                lockStore: MemoryStore(),
+              ),
+            );
+        final app = await booted(
+          {'QUEUE_UNIQUE_LOCK_STORE': 'shared'},
+          server: true,
+          configure: sharedValuesLocalLocks,
+        );
+        expect(app.isolateScopedSettings(), ['QUEUE_UNIQUE_LOCK_STORE=shared']);
+        final number = await booted(
+          {'QUEUE_UNIQUE_LOCK_STORE': 'shared', 'APP_ISOLATES': '3'},
+          server: true,
+          configure: sharedValuesLocalLocks,
+        );
+        await expectLater(
+          number.serve(options: const ServeOptions(port: 0, isolates: 3)),
+          throwsA(
+            isA<ConfigException>().having(
+              (error) => error.message,
+              'message',
+              contains('QUEUE_UNIQUE_LOCK_STORE=shared'),
+            ),
+          ),
+        );
+      });
+
+      group('PENNANT_STORE=array:', () {
+        for (final (name, env) in [
+          ('set', const {'PENNANT_STORE': 'array'}),
+          ('the default with APP_ENV=testing', const <String, String>{}),
+        ]) {
+          test(name, () async {
+            final app = await booted(env, server: true, sharedFeatures: false);
+            expect(app.env.integer('APP_ISOLATES'), 1);
+            expect(app.serverSizing!.isolateState, ['PENNANT_STORE=array']);
+          });
+        }
+
+        test('the database store is shared', () async {
+          final app = await booted(
+            const {'PENNANT_STORE': 'database'},
+            server: true,
+            sharedFeatures: false,
+          );
+          expect(app.env.integer('APP_ISOLATES'), _envIsolates());
+        });
+
+        test('a number of isolates: the advice', () async {
+          final app = await booted(
+            const {'APP_ISOLATES': '3', 'PENNANT_STORE': 'array'},
+            server: true,
+            sharedFeatures: false,
+          );
+          final advice = app.isolateLocalState(3).single;
+          expect(advice.setting, 'PENNANT_STORE=array');
+          expect(advice.advice, startsWith('With 3 HTTP isolates, '));
+        });
+      });
+
+      group('state a package keeps in each isolate (withIsolateState):', () {
+        IsolateStateCheck check({required bool beforeBoot}) =>
+            (query) => [
+              if (beforeBoot || query.app != null)
+                if (query.env.maybeString('WIDGET_STORE') == 'local' ||
+                    query.cacheStoreScope(
+                          query.env.maybeString('WIDGET_CACHE'),
+                        ) ==
+                        StateScope.isolate)
+                  (
+                    setting: 'WIDGET_STORE=local',
+                    advice: 'WIDGET_STORE=local keeps widgets in each isolate.',
+                    scope: StateScope.isolate,
+                  ),
+            ];
+
+        test('seen in the environment: held before boot', () async {
+          final app = await booted(
+            const {'WIDGET_STORE': 'local'},
+            server: true,
+            configure: (builder) =>
+                builder.withIsolateState(check(beforeBoot: true)),
+          );
+          expect(app.env.integer('APP_ISOLATES'), 1);
+          expect(app.serverSizing!.isolateState, ['WIDGET_STORE=local']);
+        });
+
+        test('a built-in store of one isolate it names, before boot', () async {
+          final app = await booted(
+            const {'WIDGET_CACHE': 'array'},
+            server: true,
+            configure: (builder) =>
+                builder.withIsolateState(check(beforeBoot: true)),
+          );
+          expect(app.env.integer('APP_ISOLATES'), 1);
+        });
+
+        test('seen once booted: held after boot', () async {
+          final app = await booted(
+            const {'WIDGET_STORE': 'local'},
+            server: true,
+            configure: (builder) =>
+                builder.withIsolateState(check(beforeBoot: false)),
+          );
+          expect(app.env.integer('APP_ISOLATES'), _envIsolates());
+          expect(app.holdForIsolateState(), ['WIDGET_STORE=local']);
+          expect(app.serverSizing!.isolates, 1);
+        }, skip: _envIsolates() == 1 ? 'one isolate here anyway' : null);
+
+        test('a store of withCacheStore it names, once booted', () async {
+          final app = await booted(
+            const {'WIDGET_CACHE': 'near'},
+            server: true,
+            configure: (builder) => builder
+                .withCacheStore('near', (c) => MemoryStore())
+                .withIsolateState(check(beforeBoot: true)),
+          );
+          expect(app.env.integer('APP_ISOLATES'), _envIsolates());
+          expect(app.isolateScopedSettings(), ['WIDGET_STORE=local']);
+        });
+
+        test('a number of isolates: the same advice as the cache', () async {
+          final app = await booted(
+            const {'APP_ISOLATES': '3', 'WIDGET_STORE': 'local'},
+            server: true,
+            configure: (builder) =>
+                builder.withIsolateState(check(beforeBoot: true)),
+          );
+          expect(app.serverSizing, isNull);
+          expect(app.isolateLocalState(3), [
+            (
+              setting: 'WIDGET_STORE=local',
+              advice:
+                  'With 3 HTTP isolates, WIDGET_STORE=local keeps widgets in '
+                  'each isolate.',
+              scope: StateScope.isolate,
+            ),
+          ]);
+          expect(app.isolateLocalState(1), isEmpty);
+        });
+
+        test('a check that throws holds the server and names itself, with '
+            'what it threw', () async {
+          final app = await booted(
+            const {},
+            server: true,
+            configure: (builder) => builder.withIsolateState(
+              (query) => [
+                (
+                  setting: 'WIDGET_STORE=local',
+                  advice: 'kept',
+                  scope: StateScope.isolate,
+                ),
+                throw StateError('no'),
+              ],
+              settings: const ['WIDGET_STORE'],
+            ),
+          );
+          expect(app.env.integer('APP_ISOLATES'), 1);
+          const named =
+              'withIsolateState check for WIDGET_STORE (threw Bad '
+              'state: no)';
+          expect(app.serverSizing!.isolateState, [named]);
+          final number = await booted(
+            const {'APP_ISOLATES': '3'},
+            configure: (builder) =>
+                builder.withIsolateState((query) => throw StateError('no')),
+          );
+          expect(
+            number.isolateLocalState(3).single.advice,
+            contains('withIsolateState check #1 threw Bad state: no'),
+          );
+        });
+
+        test('before boot, the scope of the built-in stores', () async {
+          Map<String?, StateScope?>? seen;
+          IsolateStateCheck record(List<String?> stores) => (query) {
+            if (query.app == null) {
+              seen = {
+                for (final store in stores) store: query.cacheStoreScope(store),
+              };
+            }
+            return const [];
+          };
+          const stores = ['memory', 'array', 'process', 'database', null];
+          await booted(
+            const {'CACHE_STORE': 'database'},
+            server: true,
+            configure: (builder) => builder.withIsolateState(record(stores)),
+          );
+          expect(seen, {
+            'memory': StateScope.isolate,
+            'array': StateScope.isolate,
+            'process': StateScope.process,
+            'database': null,
+            null: null,
+          });
+          await booted(
+            const {},
+            server: true,
+            configure: (builder) => builder
+                .withCacheStore('process', (c) => MemoryStore())
+                .withIsolateState(record(const ['process'])),
+          );
+          expect(seen, {'process': null}, reason: 'a store of withCacheStore');
+        });
+
+        test('a number of isolates with DB_POOL_SIZE=auto: not asked before '
+            'boot', () async {
+          var asked = 0;
+          final app = await booted(
+            const {'APP_ISOLATES': '3', 'DB_POOL_SIZE': 'auto'},
+            server: true,
+            configure: (builder) => builder.withIsolateState((query) {
+              asked++;
+              return const [];
+            }),
+          );
+          expect(app.serverSizing, isNotNull, reason: 'the pool is sized');
+          expect(asked, 0);
+        });
+
+        test(
+          'state of each process: not held, told to several processes',
+          () async {
+            final app = await booted(
+              const {'WIDGET_STORE': 'shared-memory'},
+              server: true,
+              configure: (builder) => builder.withIsolateState(
+                (query) => [
+                  (
+                    setting: 'WIDGET_STORE=shared-memory',
+                    advice:
+                        'WIDGET_STORE=shared-memory keeps widgets in each '
+                        'process.',
+                    scope: StateScope.process,
+                  ),
+                ],
+              ),
+            );
+            expect(app.env.integer('APP_ISOLATES'), _envIsolates());
+            expect(app.isolateScopedSettings(), isEmpty);
+            expect(app.isolateLocalState(3), isEmpty);
+            expect(app.processLocalState(1), isEmpty);
+            expect(app.processLocalState(2), [
+              (
+                setting: 'WIDGET_STORE=shared-memory',
+                advice:
+                    'With 2 processes, WIDGET_STORE=shared-memory keeps '
+                    'widgets in each process.',
+                scope: StateScope.process,
+              ),
+            ]);
+          },
+        );
+      });
+
+      group('sessions and MCP sessions of a package that registers no '
+          'check (older than this core):', () {
+        for (final (env, setting) in [
+          (const {'SESSION_DRIVER': 'array'}, 'SESSION_DRIVER=array'),
+          (
+            const {'SESSION_DRIVER': 'cache', 'SESSION_STORE': 'memory'},
+            'SESSION_STORE=memory',
+          ),
+          (const {'MCP_SESSION_STORE': 'array'}, 'MCP_SESSION_STORE=array'),
+        ]) {
+          test('$setting: held before boot', () async {
+            final app = await booted(env, server: true);
+            expect(app.env.integer('APP_ISOLATES'), 1);
+            expect(app.serverSizing!.isolateState, [setting]);
+          });
+        }
+
+        test('SESSION_DRIVER=cache on CACHE_STORE=memory', () async {
+          final app = await booted(const {
+            'SESSION_DRIVER': 'cache',
+            'CACHE_STORE': 'memory',
+          }, server: true);
+          expect(app.serverSizing!.isolateState, [
+            'CACHE_STORE=memory',
+            'SESSION_DRIVER=cache',
+          ]);
+        });
+
+        test('shared stores and unset settings: not held', () async {
+          for (final env in [
+            const <String, String>{},
+            const {'SESSION_DRIVER': 'cache'},
+            const {'SESSION_DRIVER': 'database'},
+            const {'MCP_SESSION_STORE': 'process'},
+          ]) {
+            final app = await booted(env, server: true);
+            expect(
+              app.env.integer('APP_ISOLATES'),
+              _envIsolates(),
+              reason: '$env',
+            );
+          }
+        });
+
+        test('the process store: told to several processes', () async {
+          final app = await booted(const {
+            'SESSION_DRIVER': 'cache',
+            'SESSION_STORE': 'process',
+          }, server: true);
+          expect(
+            [for (final kept in app.processLocalState(2)) kept.setting],
+            ['SESSION_STORE=process'],
+          );
+        });
+
+        test('a check that answers for the setting wins', () async {
+          final app = await booted(
+            const {'SESSION_DRIVER': 'array'},
+            server: true,
+            configure: (builder) => builder.withIsolateState(
+              (query) => const [],
+              settings: const ['SESSION_DRIVER', 'SESSION_STORE'],
+            ),
+          );
+          expect(app.env.integer('APP_ISOLATES'), _envIsolates());
+          expect(app.isolateScopedSettings(), isEmpty);
+        });
+      });
+
+      test('holdForIsolateState before boot is a StateError', () {
+        final app = Application.configure(basePath: Directory.systemTemp.path)
+            .create();
+        expect(app.holdForIsolateState, throwsStateError);
+      });
+    });
   });
 
   group('a command:', () {
@@ -681,3 +1259,13 @@ int? _envIsolates() => planServerSizing(
   memory: usableMemory,
   budget: isolateRunBudget(),
 ).isolates;
+
+/// Counts its registrations: a boot runs it once.
+final class _Counting extends ServiceProvider {
+  const _Counting(this.onRegister);
+
+  final void Function() onRegister;
+
+  @override
+  void register(Container container) => onRegister();
+}

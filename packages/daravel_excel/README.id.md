@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:d2416b0ad8d6 -->
+<!-- source: README.md -->
+<!-- sha256:4c592aecb7a8 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_excel
@@ -42,8 +43,8 @@ void webRoutes(Router router) {
     final data = await request.validate({
       'spreadsheet': Rules.required()
           .file()
-          .mimes(['xlsx', 'csv', 'txt'])
-          .extensions(['xlsx', 'csv', 'tsv', 'txt']),
+          .mimes(['xlsx', 'xls', 'csv', 'txt'])
+          .extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt']),
     });
     await Excel.import(StudentsImport(1), data.file('spreadsheet'));
     return Response.noContent();
@@ -70,6 +71,7 @@ ekspor ke disk.
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/excel.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:45e952f2f2c9 -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC; "Excel" adalah merek dagang Microsoft

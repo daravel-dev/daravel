@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/localization.md`.
-const String pageIdLocalization =
-    r'''<!-- source: localization.md sha256:95650970f184 -->
-# Lokalisasi
+const String pageIdLocalization = r'''# Lokalisasi
 
 Terjemahan bekerja seperti di Laravel: baris ber-key dengan locale fallback,
 baris JSON yang key-nya adalah teks itu sendiri, placeholder `:name`, dan

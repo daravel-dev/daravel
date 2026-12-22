@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/feature-flags.md`.
-const String pageIdFeatureFlags =
-    r'''<!-- source: feature-flags.md sha256:299d01db7e60 -->
-# Feature flag
+const String pageIdFeatureFlags = r'''# Feature flag
 
 `Feature` adalah Laravel Pennant: sebuah fitur di-resolve sekali per scope
 (secara default user yang sedang login), nilainya disimpan, dan pengecekan
@@ -87,5 +85,8 @@ router.get('/api/v2/scores', scores.index).middleware([
 `PENNANT_STORE` (variabel dari Laravel) memilih `database` (default;
 tambahkan `CreateFeaturesTable()` ke `bootstrap/migrations.dart`, yang sudah
 disertakan di proyek baru) atau `array` (memori, per isolate; default saat
-`APP_ENV=testing`).
+`APP_ENV=testing`). Dengan `array`, `APP_ISOLATES` yang tidak diisi menahan
+server pada satu isolate, dan server dengan beberapa isolate memberi
+warning: fitur yang diaktifkan di satu isolate bisa tidak aktif di isolate
+lain.
 ''';

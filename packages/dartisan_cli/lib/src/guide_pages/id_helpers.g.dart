@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/helpers.md`.
-const String pageIdHelpers = r'''<!-- source: helpers.md sha256:dac481302fec -->
-# String, helper, dan koleksi
+const String pageIdHelpers = r'''# String, helper, dan koleksi
 
 Utilitas sehari-hari Laravel, dengan nama dan semantik yang sama sejauh
 Dart memungkinkan:

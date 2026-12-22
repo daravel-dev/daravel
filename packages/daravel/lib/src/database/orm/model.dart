@@ -14,8 +14,10 @@ import '../database_manager.dart';
 import '../query/query_ast.dart';
 import '../query_executor.dart';
 import 'casts.dart';
+import 'generated_columns.dart';
 import 'keys.dart';
 import 'model_collection.dart';
+import 'column_names.dart';
 import 'model_definition.dart';
 import 'model_query.dart';
 import 'observer.dart';
@@ -55,6 +57,31 @@ final class ModelNotFoundException extends HttpException {
 
   /// The ids that were looked up (empty for `firstOrFail()`/`sole()`).
   final List<Object?> ids;
+}
+
+/// Stands for a [DatabaseManager] in the models loaded through it.
+///
+/// A model crosses isolates (the `process` cache store of a server with
+/// several isolates copies it to the coordinator), and a manager cannot: it
+/// reaches sockets, timers and native handles. So a model holds this object
+/// and the manager hangs off an [Expando], which stays behind: a copy in
+/// another isolate knows no manager, and uses its container's.
+final class _ManagerRef {
+  static final Expando<_ManagerRef> _refs = Expando<_ManagerRef>();
+  static final Expando<DatabaseManager> _managers = Expando<DatabaseManager>();
+
+  /// The one that stands for [manager].
+  static _ManagerRef of(DatabaseManager manager) {
+    final known = _refs[manager];
+    if (known != null) {
+      return known;
+    }
+    final ref = _refs[manager] = _ManagerRef();
+    _managers[ref] = manager;
+    return ref;
+  }
+
+  DatabaseManager? get manager => _managers[this];
 }
 
 /// Models from one query, which load their relations together. It hangs off
@@ -233,8 +260,18 @@ abstract base class Model implements JsonSerializable, Responsable {
   final Set<String> _hiddenExtra = <String>{};
   final Set<String> _visibleExtra = <String>{};
   final Set<String> _appendsExtra = <String>{};
-  DatabaseManager? _db;
-  bool _eventsEnabled = true;
+  _ManagerRef? _managerRef;
+
+  /// The manager the model was loaded through, if this isolate has it.
+  DatabaseManager? get _db => _managerRef?.manager;
+  set _db(DatabaseManager? db) =>
+      _managerRef = db == null ? null : _ManagerRef.of(db);
+
+  // An [Expando], as [_ManagerRef]'s: a copy that another isolate reads was
+  // not made for the [withoutEvents] it was sent from.
+  static final Expando<bool> _eventsOff = Expando<bool>();
+  bool get _eventsEnabled => _eventsOff[this] != true;
+  set _eventsEnabled(bool enabled) => _eventsOff[this] = enabled ? null : true;
 
   /// Whether the model is persisted.
   bool exists = false;
@@ -355,6 +392,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     final mutator = modelDefinition.mutators[key];
     final mutated = mutator == null ? value : mutator(this, value);
     final cast = modelDefinition.casts[key];
+    final dateFormat = modelDefinition.dateFormat;
     // The value first: a cast that reads [attributes] gets a map this
     // write then leaves alone.
     final stored = switch (cast) {
@@ -363,6 +401,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         mutated,
         database.dialectOf(modelDefinition.connection),
       ),
+      _ when dateFormat != null => setWithDateFormat(cast, mutated, dateFormat),
       _ => cast.set(mutated),
     };
     _writableAttributes[key] = stored;
@@ -377,9 +416,14 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// Whether [key] has a value in the attribute bag.
   bool hasAttribute(String key) => _attributes.containsKey(key);
 
-  /// Mass assigns [attributes] honouring `fillable`/`guarded`.
+  /// Mass assigns [attributes] honouring `fillable`/`guarded`. The
+  /// generated columns of `ModelDefinition.generated` are ignored, never
+  /// refused, so the attributes of another model can be given whole.
   Model fill(Map<String, Object?> attributes) {
     for (final entry in attributes.entries) {
+      if (modelDefinition.isGenerated(entry.key)) {
+        continue;
+      }
       if (modelDefinition.isFillable(entry.key)) {
         setAttr(entry.key, entry.value);
       } else if (preventSilentlyDiscardingAttributes ||
@@ -397,11 +441,15 @@ abstract base class Model implements JsonSerializable, Responsable {
   }
 
   /// Whether [key] (or any attribute) differs from the database, compared
-  /// as Laravel's `originalIsEquivalent` compares (see [getDirty]).
+  /// as Laravel's `originalIsEquivalent` compares (see [getDirty]). A
+  /// generated column ([ModelDefinition.generated]) is never dirty: a save
+  /// does not write it.
   bool isDirty([String? key]) {
     if (key != null) {
       // Laravel's array_key_exists($key, getDirty()).
-      return _attributes.containsKey(key) && !_originalIsEquivalent(key);
+      return _attributes.containsKey(key) &&
+          !modelDefinition.isGenerated(key) &&
+          !_originalIsEquivalent(key);
     }
     return getDirty().isNotEmpty;
   }
@@ -415,7 +463,8 @@ abstract base class Model implements JsonSerializable, Responsable {
   ///
   /// - a date (a date cast, the timestamps, `deleted_at` with soft
   ///   deletes) as the column stores it, so `2026-01-02T03:04:05Z` read
-  ///   and the same instant set are equal, within the second;
+  ///   and the same instant set are equal, within the second (within what
+  ///   [ModelDefinition.dateFormat] writes when the model has one);
   /// - a [Cast.json] value decoded, as PHP arrays: keys in the same order,
   ///   numbers of the same kind (`1.0` is not `1`);
   /// - a [Cast.decimal] value within 4 `PHP_FLOAT_EPSILON` of the other;
@@ -423,10 +472,19 @@ abstract base class Model implements JsonSerializable, Responsable {
   ///   boolean, `1.5` and `"1.50"` at a [Cast.decimalString]'s scale);
   /// - other values as they are, or numbers by their PHP text (`5` and
   ///   `"5"` are equal, `"05"` is not).
-  Map<String, Object?> getDirty() => {
-    for (final entry in _attributes.entries)
-      if (!_originalIsEquivalent(entry.key)) entry.key: entry.value,
-  };
+  ///
+  /// The generated columns ([ModelDefinition.generated]), which a save does
+  /// not write, are left out.
+  Map<String, Object?> getDirty() {
+    final definition = modelDefinition;
+    final generated = definition.generated.isNotEmpty;
+    return {
+      for (final entry in _attributes.entries)
+        if (!(generated && definition.isGenerated(entry.key)) &&
+            !_originalIsEquivalent(entry.key))
+          entry.key: entry.value,
+    };
+  }
 
   /// Laravel's `originalIsEquivalent($key)` (12.x), for an attribute the
   /// model holds.
@@ -453,8 +511,11 @@ abstract base class Model implements JsonSerializable, Responsable {
                   (definition.softDeletes && key == definition.deletedAt)))) {
         // fromDateTime(): both as the column stores them.
         final storage = cast ?? Cast.dateTime;
-        return storage.set(storage.get(attribute)) ==
-            storage.set(storage.get(original));
+        final format = definition.dateFormat;
+        Object? stored(Object? value) => format == null
+            ? storage.set(storage.get(value))
+            : setWithDateFormat(storage, storage.get(value), format);
+        return stored(attribute) == stored(original);
       }
       switch (cast) {
         case JsonCast():
@@ -619,6 +680,13 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   /// Inserts or updates the model. Returns `false` when an observer cancels.
   ///
+  /// The generated columns of `ModelDefinition.generated` are left out of
+  /// the insert and the update: the database computes them. A model whose
+  /// only changes are to them writes nothing. A value the model holds for
+  /// one that was not read from the database is dropped by the save (one
+  /// that was read stays, as read, and may be out of date): [refresh]
+  /// reads what the database computed.
+  ///
   /// A model that [exists] updates the row it was read or last saved as,
   /// as Laravel does: a key changed on the model is written to that row,
   /// not used to pick another one.
@@ -629,7 +697,9 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (exists) {
       // Nothing dirty: nothing written, and the changes stay those of the
       // last write, as Laravel's save() keeps them.
-      if (getDirty().isNotEmpty) {
+      if (getDirty().isEmpty) {
+        _dropUnwrittenGenerated();
+      } else {
         if (!await _fire(ModelEvent.updating)) {
           return false;
         }
@@ -637,8 +707,12 @@ abstract base class Model implements JsonSerializable, Responsable {
           setAttr(modelDefinition.updatedAt, _now());
         }
         final changes = getDirty();
-        await _query().whereKey(keyForSaveQuery).builder.update(changes);
+        await _query()
+            .whereKey(keyForSaveQuery)
+            .builder
+            .update(_forWrite(changes));
         _changes = changes;
+        _dropUnwrittenGenerated();
         await _fire(ModelEvent.updated);
       }
     } else {
@@ -674,23 +748,24 @@ abstract base class Model implements JsonSerializable, Responsable {
             break;
         }
       }
-      final values = Map<String, Object?>.of(_attributes);
+      final values = _withoutGenerated(_attributes);
       if (modelDefinition.keyType == .autoInt) {
         final id = await _query().builder.insertGetId(
-          values,
+          _forWrite(values),
           idColumn: modelDefinition.primaryKey,
         );
         if (id != null) {
           _writableAttributes[modelDefinition.primaryKey] = id;
         }
       } else {
-        await _query().builder.insert(values);
+        await _query().builder.insert(_forWrite(values));
       }
       exists = true;
       wasRecentlyCreated = true;
       // The changes stay as they were, as Laravel's insert leaves them
       // (none for a new model): getChanges() reports updates;
       // wasRecentlyCreated tells an insert.
+      _dropUnwrittenGenerated();
       await _fire(ModelEvent.created);
     }
     return _finishSave();
@@ -706,8 +781,55 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (isDirty()) {
       await _touchOwners();
     }
+    // Again, for a value an observer set.
+    _dropUnwrittenGenerated();
     syncOriginal();
     return saved;
+  }
+
+  /// [attributes] without the generated columns, which the database
+  /// refuses a value for.
+  Map<String, Object?> _withoutGenerated(Map<String, Object?> attributes) {
+    final definition = modelDefinition;
+    if (definition.generated.isEmpty) {
+      return Map<String, Object?>.of(attributes);
+    }
+    return {
+      for (final entry in attributes.entries)
+        if (!definition.isGenerated(entry.key)) entry.key: entry.value,
+    };
+  }
+
+  /// Puts back, before a save marks the attributes saved, the generated
+  /// columns the save did not write: the value read from the database, or
+  /// none when the model did not read one. So a value set on the model is
+  /// not taken for the database's.
+  void _dropUnwrittenGenerated() {
+    final definition = modelDefinition;
+    if (definition.generated.isEmpty) {
+      return;
+    }
+    final unwritten = [
+      for (final entry in _attributes.entries)
+        if (definition.isGenerated(entry.key) &&
+            (!_original.containsKey(entry.key) ||
+                !const DeepCollectionEquality().equals(
+                  entry.value,
+                  _original[entry.key],
+                )))
+          entry.key,
+    ];
+    if (unwritten.isEmpty) {
+      return;
+    }
+    final attributes = _writableAttributes;
+    for (final key in unwritten) {
+      if (_original.containsKey(key)) {
+        attributes[key] = _original[key];
+      } else {
+        attributes.remove(key);
+      }
+    }
   }
 
   /// Saves without firing events.
@@ -753,7 +875,7 @@ abstract base class Model implements JsonSerializable, Responsable {
           .withTrashed()
           .whereKey(keyForSaveQuery)
           .builder
-          .update(written);
+          .update(_forWrite(written));
       _original = {..._original, ...written};
     } else {
       await _query().whereKey(keyForSaveQuery).builder.delete();
@@ -798,7 +920,9 @@ abstract base class Model implements JsonSerializable, Responsable {
       _attributes[modelDefinition.deletedAt] != null;
 
   /// Reloads attributes (and drops loaded relations) from the database:
-  /// the row the model was read or last saved as.
+  /// the row the model was read or last saved as. The generated columns
+  /// ([ModelDefinition.generated]) come back as the database computed
+  /// them.
   Future<Model> refresh() async {
     final key = keyForSaveQuery;
     final fresh = await _query().withTrashed().whereKey(key).first();
@@ -862,11 +986,17 @@ abstract base class Model implements JsonSerializable, Responsable {
   ///
   /// On a model that does not exist, [column] and [extra] are written by
   /// its current key and the model takes them, without events.
+  ///
+  /// A generated column ([ModelDefinition.generated]) as [column] or in
+  /// [extra] is an [ArgumentError], before the model or the database is
+  /// changed.
   Future<int> increment(
     String column, [
     num amount = 1,
     Map<String, Object?> extra = const {},
   ]) async {
+    refuseGeneratedColumns(modelDefinition, [column], 'increment()', 'column');
+    refuseGeneratedColumns(modelDefinition, extra.keys, 'increment()', 'extra');
     if (!exists) {
       if (this.key == null) {
         // No row to write: Laravel's query would raise every row of the
@@ -897,12 +1027,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         ? a == b
         : a.toLowerCase() == b.toLowerCase();
     bool namesKey(String name) {
-      var target = name.trim();
-      final arrow = target.indexOf('->');
-      if (arrow >= 0) {
-        target = target.substring(0, arrow).trim();
-      }
-      final parts = [for (final part in target.split('.')) part.trim()];
+      final parts = columnNameParts(name);
       final table = [
         for (final part in definition.table.split('.')) part.trim(),
       ];
@@ -993,11 +1118,17 @@ abstract base class Model implements JsonSerializable, Responsable {
         }
         stamped = true;
       }
-      affected = await _query().whereKey(key).builder.increment(
-        column,
-        amount,
-        {...extraValues, if (stamped) definition.updatedAt: stamp},
-      );
+      affected = await _query()
+          .whereKey(key)
+          .builder
+          .increment(
+            column,
+            amount,
+            _forWrite({
+              ...extraValues,
+              if (stamped) definition.updatedAt: stamp,
+            }),
+          );
     } on Object {
       _attributes = before;
       _attributesShared = false;
@@ -1168,12 +1299,20 @@ abstract base class Model implements JsonSerializable, Responsable {
       {
         ...given,
         if (modelDefinition.timestamps)
-          modelDefinition.updatedAt:
-              switch (modelDefinition.casts[modelDefinition.updatedAt]) {
-                // As setAttr writes it when the model is saved.
-                final ZonedDateTimeCast cast => cast.set(_now()),
-                _ => _now(),
-              },
+          modelDefinition.updatedAt: switch ((
+            modelDefinition.casts[modelDefinition.updatedAt],
+            modelDefinition.dateFormat,
+          )) {
+            // As setAttr writes it when the model is saved.
+            (final ZonedDateTimeCast cast, null) => cast.set(_now()),
+            (final ZonedDateTimeCast cast, final format?) => setWithDateFormat(
+              cast,
+              _now(),
+              format,
+            ),
+            (_, final format?) => formatPhpDate(_now(), format),
+            _ => _now(),
+          },
       },
     );
     _writableAttributes[column] = next;
@@ -1190,8 +1329,9 @@ abstract base class Model implements JsonSerializable, Responsable {
   ]) => increment(column, -amount, extra);
 
   /// A copy that does not exist yet (Laravel's `replicate`): the
-  /// attributes without the key, the timestamps, the through key alias of
-  /// a has-many-through read and [except], and the loaded relations.
+  /// attributes without the key, the timestamps, the generated columns
+  /// ([ModelDefinition.generated]), the through key alias of a
+  /// has-many-through read and [except], and the loaded relations.
   ///
   /// `deleted_at` is left out only on a model with soft deletes, so the
   /// copy is not born trashed (Laravel copies it there too); on another
@@ -1209,7 +1349,8 @@ abstract base class Model implements JsonSerializable, Responsable {
       ...except,
     };
     for (final entry in _attributes.entries) {
-      if (!skip.contains(entry.key)) {
+      if (!skip.contains(entry.key) &&
+          !modelDefinition.isGenerated(entry.key)) {
         copy._writableAttributes[entry.key] = entry.value;
       }
     }
@@ -1649,6 +1790,26 @@ abstract base class Model implements JsonSerializable, Responsable {
   String toString() => '$runtimeType(${modelDefinition.primaryKey}: $key)';
 
   static DateTime _now() => Clock.now().toUtc();
+
+  /// [values] as written to the row: under the model's `dateFormat`, an
+  /// uncast timestamp ([ModelDefinition.createdAt], `updatedAt`,
+  /// `deletedAt`) holding a [DateTime] is written in that format, while the
+  /// model keeps the [DateTime], as a fresh read gives it.
+  Map<String, Object?> _forWrite(Map<String, Object?> values) {
+    final format = modelDefinition.dateFormat;
+    if (format == null) {
+      return values;
+    }
+    return {
+      for (final MapEntry(:key, :value) in values.entries)
+        key:
+            value is DateTime &&
+                modelDefinition.casts[key] == null &&
+                _isTimestamp(key)
+            ? formatPhpDate(value, format)
+            : value,
+    };
+  }
 }
 
 /// Base for "not found" model errors (kept separate from HTTP so it can be

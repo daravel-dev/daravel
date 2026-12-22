@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:9d69c58d6999 -->
+<!-- source: README.md -->
+<!-- sha256:6b7e56a77fef -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_s3
@@ -46,6 +47,7 @@ final upload = Storage.disk('s3').temporaryUploadUrl(
 Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/s3.md>.
 
 ## Lisensi dan merek dagang
+<!-- sha256:5941cf0ccd16 -->
 
 MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC; Amazon S3 dan AWS adalah merek dagang Amazon.com,

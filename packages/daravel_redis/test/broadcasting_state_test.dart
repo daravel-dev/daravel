@@ -9,17 +9,27 @@ import 'package:test/test.dart';
 
 /// `RedisChannelState` per worker isolate (#153): a re-subscribe is not a
 /// new member, and a respawned worker forgets what its previous life left.
+/// On one server (`DARAVEL_TEST_REDIS`) and a cluster
+/// (`DARAVEL_TEST_REDIS_CLUSTER`).
 void main() {
-  final url = Platform.environment['DARAVEL_TEST_REDIS'];
-  if (url == null || url.isEmpty) {
-    test(
-      'Redis channel state (skipped: DARAVEL_TEST_REDIS not set)',
-      () {},
-      skip: true,
-    );
-    return;
+  for (final (name, variable) in [
+    ('server', 'DARAVEL_TEST_REDIS'),
+    ('cluster', 'DARAVEL_TEST_REDIS_CLUSTER'),
+  ]) {
+    final url = Platform.environment[variable];
+    if (url == null || url.isEmpty) {
+      test(
+        'Redis channel state on a $name (skipped: $variable not set)',
+        () {},
+        skip: true,
+      );
+      continue;
+    }
+    group('on a $name', () => _suite(url));
   }
+}
 
+void _suite(String url) {
   late String prefix;
   late RedisClient client;
 
@@ -88,4 +98,88 @@ void main() {
     expect((await info(respawned))['subscription_count'], 1);
     expect(respawned.instance, 'host:1/daravel-worker-1');
   });
+
+  test('a presence channel holds at most max_members users (#152)', () async {
+    final worker = state('daravel-worker-1');
+    await worker.beat();
+    Future<Map<Object?, Object?>> joined(
+      String socket,
+      String user, {
+      int max = 2,
+    }) async =>
+        (await worker.call('join', {
+              'channel': 'presence-room',
+              'socket': socket,
+              'user_id': user,
+              'user_info': {'name': 'u$user'},
+              'max_members': max,
+            }))!
+            as Map;
+    expect((await joined('s1', '1'))['added'], isTrue);
+    expect((await joined('s2', '2'))['added'], isTrue);
+    final refused = await joined('s3', '3');
+    expect(refused['full'], isTrue);
+    expect((await info(worker))['user_count'], 2);
+    expect((await joined('s4', '1'))['full'], isNot(isTrue));
+    expect((await joined('s5', '5', max: 0))['added'], isTrue);
+    await worker.call('leave', {'channel': 'presence-room', 'socket': 's5'});
+    await worker.call('leave', {'channel': 'presence-room', 'socket': 's2'});
+    expect((await joined('s3', '3'))['added'], isTrue);
+    // A member is never refused, wherever its entry is in the hash.
+    for (final socket in ['s6', 's7']) {
+      expect((await joined(socket, '1'))['full'], isNot(isTrue));
+      expect((await joined(socket, '3'))['full'], isNot(isTrue));
+    }
+    // The members of a worker that stopped beating do not count.
+    final stopped = state('daravel-worker-9');
+    await stopped.call('join', {
+      'channel': 'presence-other',
+      'socket': 'x1',
+      'user_id': '99',
+      'user_info': null,
+    });
+    final alone =
+        (await worker.call('join', {
+              'channel': 'presence-other',
+              'socket': 'x2',
+              'user_id': '100',
+              'user_info': null,
+              'max_members': 1,
+            }))!
+            as Map;
+    expect(alone['full'], isNot(isTrue));
+  });
+
+  test(
+    'joins at once from two workers never pass max_members (#152)',
+    () async {
+      final other = RedisClient(RedisConnectionConfig.fromUrl(url));
+      addTearDown(other.close);
+      final first = state('daravel-worker-1');
+      final second = RedisChannelState(
+        other,
+        server: 'host:1',
+        worker: 'daravel-worker-2',
+        prefix: prefix,
+      );
+      await first.beat();
+      await second.beat();
+      final results = await Future.wait([
+        for (var i = 0; i < 16; i++)
+          (i.isEven ? first : second).call('join', {
+            'channel': 'presence-room',
+            'socket': 's$i',
+            'user_id': '$i',
+            'user_info': {'name': 'u$i'},
+            'max_members': 5,
+          }),
+      ]);
+      expect(results.where((r) => (r! as Map)['full'] == true), hasLength(11));
+      expect((await first.call('channels', {'prefix': 'presence-'}))! as Map, {
+        'presence-room': 5,
+      }, reason: 'a capped join lists its channel');
+      expect((await info(first))['user_count'], 5);
+      expect((await info(first))['subscription_count'], 5);
+    },
+  );
 }

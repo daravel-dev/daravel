@@ -181,6 +181,15 @@ void main() {
     );
   });
 
+  test('about reports the resolved default cache store and queue', () async {
+    final about = (await tool(server(), 'about'))! as Map<String, Object?>;
+    // CACHE_STORE is unset: the default store is process.
+    expect(app.env.maybeString('CACHE_STORE'), isNull);
+    expect(about['cache'], app.config.section<CacheConfig>().defaultStore);
+    expect(about['cache'], 'process');
+    expect(about['queue'], app.config.section<QueueConfig>().defaultConnection);
+  });
+
   test('routes carry rules, request schema, response and action', () async {
     final routes =
         (await tool(server(), 'routes', {'method': 'post'}))! as List;
@@ -378,7 +387,12 @@ void main() {
     );
     expect(await pages('makeHidden'), contains('orm.md'));
     expect((await pages('hidden toJson')).first, 'orm.md');
-    expect(await pages('generated column'), contains('parity.md'));
+    // The schema guide and the models' generated: list (#904); parity.md
+    // is found by virtualAs below.
+    expect(
+      await pages('generated column'),
+      containsAll(['database.md', 'orm.md']),
+    );
     expect(await pages('virtualAs'), contains('parity.md'));
     expect(await pages('makeVisible', 'id'), contains('id/orm.md'));
   });

@@ -335,8 +335,17 @@ with `*`; `If-Modified-Since` is used only without it.
 `CompressResponseMiddleware` gzips bodies of at least 1 KB with a text, JSON,
 XML, SVG or JavaScript type for clients that send `Accept-Encoding: gzip`
 (JSON usually shrinks by 70–90%), sets `Vary: Accept-Encoding` and turns a
-strong `ETag` into a weak one. Streams are left alone. Behind a proxy that
-already compresses (Caddy's `encode`, nginx's `gzip`), leave it out.
+strong `ETag` into a weak one. Streams are left alone. A body of 1 MiB or
+more (`offloadAbove`) is compressed on a worker isolate of `Concurrency`,
+so the other requests of the isolate do not wait for it (about 6 ms per MB
+at the default level); `offloadAbove: null` keeps every body on the event
+loop. When the pool cannot run it (shut down, a worker lost, or refused
+under a bounded `Concurrency.maxQueue`) the body is compressed on the
+event loop instead. With the default, unbounded queue, large bodies wait
+for a free worker. Each isolate's pool spawns up to
+`Concurrency.maxWorkers` workers, so `serve --isolates=N` can run N times
+that many. Behind a proxy that already compresses (Caddy's `encode`, nginx's
+`gzip`), leave it out.
 
 ```dart
 .withMiddleware((middleware) {
@@ -513,7 +522,11 @@ connection is destroyed at the latest one second after. From the moment the
 server starts closing (`close()`, a slow client, a shutdown) a client is
 read for at most 4 MiB more, about what can be in flight. Past that the
 server stops reading it: what waits to be sent and the close frame still
-go out, and the connection ends at most 11 seconds after the close.
+go out. What waits is dropped once the client took no frame of it for 5
+seconds, and 30 seconds after the close at most, so a client that reads
+late but steadily still gets it. The connection ends at most 11 seconds
+after the close or after the last frame the client took, and 36 seconds
+after the close at most.
 
 What waits to be sent on a WebSocket is counted. A client that reads more
 slowly than the server writes made `dart:io` queue every frame in memory;
@@ -565,6 +578,99 @@ something they share, such as a database table or a queue.
 For Laravel Echo clients, events go through the Pusher protocol instead
 ([Broadcasting](broadcasting.md)), which runs on top of these channels.
 
+### State channels
+
+A live view (a leaderboard, a dashboard, a game session) has a state that
+changes in parts. Publishing all of it to every open stream on each tick
+sends unchanged events again to every client, and a client that connects
+mid-session sees nothing until the next change. `SseStateChannel` sits
+between the state and its streams:
+
+<!-- include: packages/daravel/test/http/sse_state_channel_test.dart#sse-state-channel -->
+```dart
+final session = SseStateChannel(
+  throttle: {'leaderboard': const Duration(seconds: 10)},
+);
+
+// The game loop, every tick: the whole state.
+void tick(String leaderboardHtml, String phase) => session.publish([
+  SseEvent(leaderboardHtml, event: 'leaderboard'),
+  SseEvent({'phase': phase}, event: 'state'),
+]);
+
+void sessionRoutes(Router router) {
+  router.get(
+    '/sessions/42/events',
+    (request) => Response.sse(session.subscribe(), endStreamWith: null),
+  );
+}
+```
+<!-- /include -->
+
+- A subscriber gets the last frame of each event name first, in the order
+  the names first came, then only the events whose frame changed.
+- `publish` takes the whole state as often as it is computed. An event that
+  is the same as the last one sent under its name goes nowhere. Pass
+  `changeKey:` to compare something else, such as the data without a
+  volatile field: `changeKey: (event) => (event.event, phaseOf(event))`.
+  The key is compared with `==`, so return a string or a record, not a map.
+  A name given twice in one `publish` keeps the last. The whole list is
+  checked and encoded before anything changes, so a `publish` that throws
+  (an event without a name, data that cannot be encoded) leaves the state
+  as it was. Data changed after `publish` does not change what is sent.
+- What subscribers and `snapshot` get is the data as it was published: a
+  string or a number as it is, anything else as its JSON, decoded and
+  unmodifiable (an object with `toJson()` comes as its map).
+- A `publish` from inside a subscriber's listener goes out after the
+  current one has reached every subscriber, so all of them see the same
+  order. It is still checked and encoded at once, and throws to the
+  listener that called it. After 1,000 publishes in a row (a listener that
+  always publishes again), the rest go out in a later event-loop turn, so
+  other work can run. A publish of a name that already waits joins what
+  waits from there on into one batch, the latest change of each name.
+  Subscribers may skip states in between, but never see one that was not,
+  and at most a batch per name waits, however long a listener goes on. A
+  listener may also `close()` the channel: the publish under way still
+  reaches every subscriber.
+- `close()` loses no `publish` that has returned: what still waits goes
+  out first, in order, as the latest of each name, and any `publish` from
+  outside after `close()` throws (one from a listener is dropped). A
+  change waiting for its throttle period is dropped. A batch is the
+  state whole or not at all: when one of its events throws, none of them
+  is recorded or sent.
+- An event named in `throttle:` goes out at most once per its period while
+  anyone subscribes. A change within the period waits, and only the latest
+  one is sent at its end. Other events go out at once. When the last
+  subscriber leaves, what waited becomes the state and the throttle starts
+  afresh. The throttle reads `Clock.now()`, so tests can `Clock.travel()`.
+- Each frame is encoded once and the same bytes are written to every
+  stream. With 1,800 streams and a four-event state published every
+  second, a tick costs about 0.55 ms instead of 24 ms on one core, and
+  0.39 MB of frames instead of 2.5 MB (`dart run bin/sse_fanout.dart` in
+  `bench/`).
+
+A client that stops reading costs one frame per event name. With
+`Response.sse`'s default `maxBufferedBytes`, it is cut off past 1 MiB and
+leaves the channel. With `maxBufferedBytes: null`, the channel holds the
+latest frame of each name for it, and it gets the current state when it
+reads on, not every change it missed. No heartbeat is added behind it
+while it is paused; one that fell due then goes out when it reads on, so
+a proxy's idle timeout does not cut it. `close()` hands what is held on
+before the stream ends. Each frame's bytes are shared by
+every stream and cannot be modified.
+
+A channel lives in one isolate, and with several isolates each holds its
+own clients. Give each isolate its channel and the same state: compute the
+state in every isolate, or publish it through `Broadcast` (above) and feed
+each isolate's channel from one subscription. A channel receives only what
+is published after that subscription, so publish the whole state on every
+tick, not only what changed: the channel sends only the changes anyway.
+
+Do not compress an event stream at the proxy (Caddy's `encode`, nginx's
+`gzip`). A compressor keeps its state for each open connection, which cost
+about 550 KB of memory per stream in the proxy in one load test. Sending
+only what changed is what keeps the bytes down.
+
 ## Files
 
 ```dart
@@ -611,6 +717,11 @@ a response built by hand). `downloadBytes` holds the bytes. `streamDownload`
 writes the stream as it is produced: a client that goes away cancels it, so an
 `async*` producer stops at its next `yield`, and a `HEAD` request gets the
 headers without starting it.
+
+`Response.pdf(bytes, filename: 'minutes.pdf')` serves a PDF made for the
+request as `application/pdf`, shown by the browser (`inline: false`
+downloads it). Daravel does not make the PDF itself: [PDF](pdf.md) shows
+the ways to, and how to keep a document whose hash is recorded.
 
 ## Static files
 
@@ -685,6 +796,68 @@ and 422 bodies are compact, so clients that compare bytes see the same body.
 Register custom renderers with `withExceptions((e) => e.render<MyError>((error,
 request) => Response.json({...}, status: 409)))`. A renderer may be
 `async`: it can write an audit row or read a translation before it answers.
+
+### The debug error page
+
+With `APP_DEBUG=true` (never in production: the boot refuses it with
+`APP_ENV=production`), an exception that is not an HTTP one gets an error
+page, as Laravel's Ignition. A browser (`Accept: text/html`, not a JSON
+request) sees:
+
+- the exception and its message, and the frames of the stack trace, the
+  application's apart from the framework's, each with the 15 lines of
+  source around its line (the first application frame opened);
+- the request: method, URL, headers and route (name, path, action,
+  parameters); `authorization`, `cookie`, `x-api-key` and every other
+  sensitive name are shown as `***`, and so are sensitive values in the
+  query string and route parameters named like a secret (`{token}`): in
+  the path and URL, a segment or query value that is one is masked
+  whole, and a part of one only when the secret has 6 characters or
+  more, so a short one does not hide an id, the port or `api`;
+- the queries the request ran (the first 100), with the type and size of
+  each binding (`string(12)`, `int`), never its value, since a password
+  or a token could be one; their time and connection;
+- the application: `APP_NAME`, `APP_ENV`, the Daravel, Dart and system
+  versions (no other setting, and no environment value);
+- the solutions (below);
+- **Copy as Markdown**: the same report as Markdown, for an issue or an
+  assistant.
+
+A JSON client keeps the keys it had (`message` is still `Server Error`,
+with `exception`, `error` and `trace`) and gets `file` and `line` (of the
+first application frame) and `frames`, each a place (`file`, `line`,
+`column`, `member`, `application`) without its source. The source, the
+request, the queries and the solutions are the page's only, as with
+Laravel, since a JSON body often ends up in an API client's logs; nothing
+is read for it. HTTP errors (404, 403, 422, ...) keep
+their own responses. The page is at most 256 KiB: a larger report is cut
+down. It is sent with `cache-control: no-store` and a Content-Security-Policy
+that runs only its own script (named by its hash) and allows no `<base>`,
+form posts or framing; a solution's `docs` link is a link only when it is
+`http:` or `https:`. A compiled executable (`dart compile exe`) usually has no sources to
+read, so its frames come without excerpts.
+
+Solutions are fixes shown on the page: an exception can name its own
+(`implements ProvidesSolution`), a provider registered for a type adds
+more, and two are built in, for a missing container binding (where to bind
+it) and a missing table (`dartisan migrate`):
+
+```dart
+.withExceptions((e) => e.solution<PaymentDeclined>(
+  (error, request) => [
+    Solution(
+      'Use a test card',
+      description: 'The sandbox declines real card numbers.',
+      docs: Uri.parse('https://example.com/testing-cards'),
+    ),
+  ],
+))
+```
+
+`e.sourceLocator` reads the sources (`PackageSourceLocator`, the files and
+the packages of the running program). Without `APP_DEBUG` none of this is
+built: the body is `{"message": "Server Error"}`, no source is read and
+no query is kept.
 
 ## Laravel equivalents
 

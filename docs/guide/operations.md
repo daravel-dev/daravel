@@ -10,10 +10,13 @@ numbers. Measure on your own hardware before settling on any of them
 
 `APP_ISOLATES=N` runs a supervisor and N worker isolates on one port. Each
 worker has its own event loop, so a worker uses at most one core; one
-isolate leaves the other cores idle.
+isolate leaves the other cores idle. Unset, `APP_ISOLATES` is
+[`auto`](#app_isolatesauto): one isolate per usable processor, held to 1
+where the configuration only works in one isolate.
 
 - Start with one isolate per core (or vCPU) the server may use, and measure.
-  `dartisan doctor` notes `APP_ISOLATES=1: you are using 1 of N cores`.
+  `dartisan doctor` notes `APP_ISOLATES=1: you are using 1 of N cores`
+  when you set 1 yourself.
 - On a container platform the number of cores is the container's CPU
   limit, not the host's: two vCPUs means `APP_ISOLATES=2`. On Linux the
   defaults that depend on the processors (`HASH_CONCURRENCY`,
@@ -61,9 +64,25 @@ isolate leaves the other cores idle.
   sender. Measured round trip to another isolate and back (Dart 3.13 AOT,
   `bench/bin/isolate_payload.dart`): a 888 KB document as a `Map` takes
   9 ms, as a JSON `String` 6 µs, as a `Uint8List` 0.9 ms and as a
-  `TransferableTypedData` 0.25 ms. The `process` store therefore sends
-  values as JSON strings and keeps them so in the coordinator; numbers
-  cross as numbers, so `increment` works. Application code that sends
+  `TransferableTypedData` 0.25 ms. The `process` store therefore sends a
+  JSON-shaped value (maps and lists exactly as `jsonDecode` builds them,
+  `Map<String, dynamic>` and `List<dynamic>`) as a JSON string and keeps
+  it so in the coordinator; numbers cross as numbers, so `increment`
+  works. A typed collection (`Map<String, int>`, `List<String>`) crosses
+  as the object, copied, and is copied again on every read from another
+  isolate: JSON would give it back as `Map<String, dynamic>`, and
+  `Cache.get<Map<String, int>>` and `remember` would miss it. A
+  fixed-length or unmodifiable `List<dynamic>` cannot be told from a
+  growable one by its type and comes back growable. A tree that reaches
+  one collection twice crosses as the object too (JSON would make two
+  copies; so the two places stay one object), and so does one of more than
+  1 048 576 values (`ProcessStore.jsonShapedValues`). Telling them apart is
+  one walk that visits each value once, checks the runtime type of every
+  map and list against an allowlist and stops at the first other one: for
+  a 1 MB document about 7 ms against 13 ms to encode it (Dart 3.14 AOT),
+  which a JSON-shaped value pays on every write. For a large
+  value read often, build it as `Map<String, dynamic>` (or `toJson()` it)
+  to keep the shared string. Application code that sends
   its own messages between isolates (a custom coordinator service, a
   compute task) should do the same: a string for anything JSON can
   express, `TransferableTypedData` for large binary data, a map only for
@@ -71,11 +90,22 @@ isolate leaves the other cores idle.
 
 ### `APP_ISOLATES=auto`
 
-`APP_ISOLATES=auto` lets the server choose the number when it starts: one
-HTTP isolate for each usable processor, shared by the processes of
-`APP_PROCESSES`, and held to
+`APP_ISOLATES=auto`, and an unset (or empty) `APP_ISOLATES`, lets the
+server choose the number when it starts: one HTTP isolate for each usable
+processor, shared by the processes of `APP_PROCESSES`, and held to
 
 - 1 with SQLite (one isolate writes),
+- 1 with state that several isolates would split: `QUEUE_CONNECTION=memory`
+  (jobs), a `QUEUE_UNIQUE_LOCK_STORE` whose values or locks are kept in
+  each isolate (unique-job and scheduler locks, the queue's signals), a
+  `CACHE_STORE` or `CACHE_LIMITER` whose store keeps its state in each
+  isolate (`memory`, `array`, or a store of `withCacheStore` whose scope is
+  the isolate), `PENNANT_STORE=array` (features; the default with
+  `APP_ENV=testing`), and what packages name with `withIsolateState`:
+  `SESSION_DRIVER=array` and the `cache` driver on such a store
+  (daravel_session: a login in one isolate would be unknown to the
+  others), `MCP_SESSION_STORE=memory` and a stateful `router.mcp`
+  endpoint whose `sessionStore` is such a store (daravel_mcp),
 - the memory limit of the container, counting 256 MiB for each isolate (a
   rule of thumb, not a promise that they fit),
 - the isolates the Dart VM runs at a time (the flags of `DART_VM_OPTIONS`,
@@ -85,13 +115,92 @@ HTTP isolate for each usable processor, shared by the processes of
 Each process still gets at least one HTTP isolate, even with more
 processes than processors or a small memory limit. Otherwise `auto` never
 starts more than that (`auto:MAX` only lowers it): write a number to get
-more. The default stays `1`. The server logs what it chose
-and why; `dartisan doctor` shows the same line for its environment and
+more. The server logs what it chose
+and why, and says `(the default)` when `APP_ISOLATES` is unset;
+`dartisan doctor` shows the same line for its environment and
 `DART_VM_OPTIONS`, without the options given to `serve`:
 
 ```text
 APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
+APP_ISOLATES=auto (the default): 1 HTTP isolate (CACHE_STORE=memory keeps its state in each isolate). Database pool: 10 each, 10 connections at most.
 ```
+
+The default `CACHE_STORE` is `process`, which `dartisan new` writes too:
+the isolates of a server share it, so `auto` is not held for it (see
+[Cache](background.md#cache) for what changes against `memory`). A number
+is the opt-out: `APP_ISOLATES=1` keeps one isolate, and any number runs
+that many, with the warning or refusal the stores above give it.
+`CACHE_STORE=memory` with `APP_ISOLATES=1` is the behaviour of 1.29.
+`serve --isolates=N` wins over both, and `serve --watch` runs one isolate.
+A console command reads an unset `APP_ISOLATES` as 1.
+
+A store that only the booted application shows (one a provider registers,
+or one of `withCacheStore` named like a built-in) is seen after boot. The
+server, and `dartisan doctor`, then hold the number to 1 without booting
+the application again, so its providers run once; what the boot sized for
+the number chosen stays (the database pool, the hashing isolates, the
+`APP_ISOLATES` that `env()` reads), and the line says so:
+`(CACHE_STORE=local keeps its state in each isolate; seen once booted, so
+the database pool and hashing were sized for 7)`. So is a default
+connection that is SQLite only in the configuration (`withDatabaseConnection`
+or `withConfig`): `(SQLite: one isolate writes; seen once booted, …)`,
+where a number of isolates with SQLite in memory is still refused.
+
+A package whose state is kept in each isolate, or in each process, says
+so with `withIsolateState`, rather than the framework naming its
+settings:
+
+```dart
+builder.withIsolateState(
+  (query) {
+    final store = query.env.maybeString('WIDGET_STORE');
+    return [
+      if (query.cacheStoreScope(store) case final scope?
+          when scope != StateScope.cluster)
+        (
+          setting: 'WIDGET_STORE=$store',
+          advice: 'WIDGET_STORE=$store keeps widgets in each ${scope.name}. '
+              'Use database or redis.',
+          scope: scope,
+        ),
+    ];
+  },
+  settings: const ['WIDGET_STORE'],
+);
+```
+
+What it names with `scope: StateScope.isolate` holds `auto` to 1, and a
+number of isolates logs its advice when the server starts; with
+`APP_PROCESSES` above 1 the process that starts the others logs, once, the
+advice of both scopes, as the processes then differ (`dartisan doctor`
+notes the first and warns of the second). A check is a pure query: it may
+be asked before boot from the environment (`query.app` is null), once
+booted, several times or not at all, as the settings and the command
+require, so it must not start or set up anything. One that throws holds
+the server to one isolate, as if it named a setting of each isolate, and
+the start line names it with what it threw:
+`(withIsolateState check for WIDGET_STORE (threw …) keeps its state in each
+isolate)`. `settings` are the variables the check answers for: the core
+reads `SESSION_DRIVER`, `SESSION_STORE` and `MCP_SESSION_STORE` from the
+environment itself while no check answers for them, so an older
+daravel_session or daravel_mcp, which registers none, is held too (from
+the environment only: upgrade them together with daravel).
+
+Before an application relies on `auto` (any `APP_ISOLATES` above 1), check:
+
+- The `ApplicationFactory` given to `serveWith` must be sendable to a
+  worker isolate: a top-level or static function that captures nothing
+  (no socket, `ReceivePort` or open file), or the workers fail to start.
+- What `main` registers outside `createApp` (a dashboard's authorization
+  callback, a static set before `serveWith`) exists in the main isolate
+  only: register it inside `createApp`, which every isolate runs.
+- A provider runs in every isolate: a timer or periodic task it starts runs
+  once per isolate, and a singleton or static holds a value per isolate.
+  Use the scheduler, an embedded worker or a coordinator service for what
+  must run once.
+- Limits are per isolate: `HTTP_MAX_IN_FLIGHT=40` admits 40 requests in each,
+  280 with seven isolates; `DB_POOL_SIZE` is per isolate too (unset, `auto`
+  shares about 40).
 
 `auto` reads the environment only, after `.env` is expanded: `DB_*`,
 `HASH_CONCURRENCY`, `SERVER_EMBED_*` and the options of `serve`,
@@ -131,12 +240,13 @@ isolates instead of 7, but
   either way; with the flag above, 10 ms).
 - Memory grows with the isolates, which is why the memory limit of the
   container holds the number.
-- State kept in each isolate is split between them. With the `memory`
-  cache store (the default) or a `CACHE_LIMITER` in memory, a server with
-  several isolates warns when it starts and `dartisan doctor` notes it: a
-  value cached in one isolate is not seen by another, two of them can hold
-  the same `Cache.lock()`, and a rate limit counted in each lets a client
-  make up to N times its limit. In one process, use `CACHE_STORE=process` and leave
+- State kept in each isolate is split between them. That is why `auto`
+  holds to 1 with the `memory` cache store, a `CACHE_LIMITER` in
+  memory, `PENNANT_STORE=array` or sessions in memory. With a number above
+  1, a server warns when it
+  starts and `dartisan doctor` notes it: a value cached in one isolate is
+  not seen by another, two of them can hold the same `Cache.lock()`, and a
+  rate limit counted in each lets a client make up to N times its limit. In one process, use `CACHE_STORE=process` and leave
   `CACHE_LIMITER` unset (the coordinator counts for every isolate); with
   several processes or machines, use the `database` or Redis store for
   both.
@@ -198,7 +308,7 @@ MariaDB). `dartisan doctor` computes one instance's product for
 PostgreSQL, MySQL and MariaDB, compares it with the server's
 `max_connections` and warns above 80%.
 
-With `APP_ISOLATES=auto`, an unset `DB_POOL_SIZE` is sized for those
+With `APP_ISOLATES=auto` (or unset), an unset `DB_POOL_SIZE` is sized for those
 isolates (unless the default connection is SQLite): about 40 connections
 shared by every isolate that holds a pool, 5 to 10 each, so more than 40
 from 9 such isolates, which the start line and `dartisan doctor` say.
@@ -374,6 +484,9 @@ of every worker are merged.
 | `http_handler_limit{worker}` | the limit each worker applies. With `HTTP_MAX_CONCURRENCY=auto` it is 65536 (or the upper bound you gave) while nothing is held back, and lower while handlers queue for the connections of a busy pool: near the size of that pool, plus the handlers that wait for something else. One that stays down means the database is at its limit, or the pool is too small |
 | `http_requests_total{status}` | the share of `5xx` |
 | `process_resident_memory_bytes` | steady growth over hours or days |
+| `db_pool_waiting{connection,worker}`, `db_pool_wait_seconds{connection}` | a number that stays above zero, or a p99 wait that climbs: queries wait for one of the worker's `DB_POOL_SIZE` connections. Next to `db_pool_connections{state="in_use"}` near the pool's size, the pool is too small for the load or the database too slow; see [Database connections](#database-connections) before raising it |
+| `db_pool_connections{connection,state,worker}` | `in_use` against `DB_POOL_SIZE`; `idle` (MySQL and MariaDB only: PostgreSQL's pool does not say how many it holds open) that stays high on every worker: a pool larger than it needs to be |
+| `cache_operations_total{store,result}` | the share of misses (`rate(...{result="miss"}[5m]) / rate(...{result=~"hit\|miss"}[5m])`) climbing: keys expire too soon or are flushed, and the work behind them runs again |
 | `db_statement_cache_misses_total{connection}` | on MySQL and MariaDB, a steady rate: a hot path uses more statements than a connection keeps (`DB_STATEMENT_CACHE_SIZE`); see [Database](database.md#prepared-statements-on-mysql-and-mariadb) before raising it |
 | `log_lines_dropped_total` | any increase: stdout, stderr or the log file fell behind or failed (an undrained pipe, a full disk), so log lines were dropped rather than blocking a worker or filling its memory |
 | `shadow_replays_dropped_total`, `shadow_replays_failed_total` | with `withUpstream` shadow replays: a steady rate of skipped replays (raise `UPSTREAM_SHADOW_MAX_CONCURRENCY` or lower the sample rate) or of replays Laravel did not answer |
@@ -384,6 +497,8 @@ of every worker are merged.
 | `metrics_series_dropped_total{metric}` | anything above zero: a label of that metric takes unbounded values |
 | `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | above about 25 ms: messages wait that long in the coordinator's event loop (synchronous services such as rate limits and locks included, which `coordinator_in_flight` does not count), and rate limits, which wait 50 ms, start to fail open |
 | `coordinator_expired_total` | any steady rate: the coordinator dropped rate-limit attempts and lock acquisitions whose callers had already timed out, instead of counting or granting them for nobody |
+| `coordinator_health{state}` | `lagging` or `saturated` for more than a moment: see [How much the coordinator carries](#how-much-the-coordinator-carries) |
+| `coordinator_deferred`, `coordinator_shed_total{service}` | calls the coordinator holds back now (cache and presence calls while it is saturated, broadcasts, metrics publishes and worker reports while it lags), and calls refused while it is saturated |
 
 Every metric keeps at most `METRICS_MAX_SERIES` label sets per worker
 (10 000 by default, `0` for no limit). Updates for a new label set beyond
@@ -403,8 +518,149 @@ with the cache store (`CACHE_LIMITER=database`), keep hot process cache
 keys in each worker for a moment (`CACHE_PROCESS_L1_TTL=1s`), or move
 that state to Redis (`withRedis()`).
 
-Database connections are best watched on the database side
+The pool series cover each worker's own pools: `db_pool_connections` and
+`db_pool_waiting` carry the worker (`sum without (worker) (...)` is the
+process, and what it holds of the server's `max_connections`), while
+`db_pool_wait_seconds` and `cache_operations_total` are summed over the
+workers. On PostgreSQL they count while `/metrics` is enabled, when every
+query asks the pool for its connection itself to see the wait (a request
+handler already does under `HTTP_MAX_CONCURRENCY=auto`). A statement
+behaves the same either way: one that leaves a transaction open, such as
+`DB.unprepared('BEGIN')`, fails with the pool's error and its connection
+is closed, rolling the transaction back; use `DB.transaction`. MySQL and
+MariaDB count them always. A pool not opened yet, and SQLite, which has
+none, show no series. The connections every instance and every
+other client opens are still best watched on the database side
 (`pg_stat_activity` on PostgreSQL), against the formula above.
+
+### How much the coordinator carries
+
+One process has one coordinator, on the supervisor's event loop, and it
+answers every isolate of the process one message at a time: the rate
+limits it counts (`CACHE_LIMITER` unset), every read, write and lock of
+the `process` cache store, the revoked token ids of `auth.jwt` kept there,
+presence channels and broadcasts between isolates, and each worker's
+metrics and reports. What it can answer is fixed by that one event loop,
+not by the number of isolates: `APP_ISOLATES` multiplies the messages
+that reach it, not its capacity, and `APP_ISOLATES=auto` starts more
+isolates on a larger machine. With `CACHE_STORE=process` every cache call
+of every isolate is one more message; moving the cache from `memory` to
+`process` sends more through the coordinator.
+Leases take most of the load of larger rate limits off it (a worker counts
+a batch of attempts itself), and `CACHE_PROCESS_L1_TTL` the reads of hot
+cache keys; small limits and writes still go to it one by one.
+
+When it falls behind, it says so and serves the urgent calls first. It
+measures its own event-loop lag every 100 ms
+(`coordinator_queue_lag_seconds`): from `COORDINATOR_LAG_WARN_MS` (5 ms)
+three times in a row it is `lagging`, and from `COORDINATOR_LAG_SHED_MS`
+(50 ms), or with 10 000 calls held back, it is `saturated`
+(`coordinator_health{state}`); the two settings apply to a server of
+more than one isolate. Locks, rate limits, the revoked token ids and the
+scrape of `/metrics` are answered at once in every state. Reads and
+writes of the `process` cache and presence channels are held back while
+it is saturated, and broadcasts, metrics publishes and worker reports
+while it lags; `coordinator_deferred` counts the calls held back now, of
+both kinds, and the 10 000 are their sum. While it is saturated those
+broadcasts, publishes and reports are refused
+(`coordinator_shed_total{service}`), and the workers, told of the state,
+fail them at once instead of sending them
+(`coordinator_short_circuit_total{service}`), so a long saturation shows
+there more than in `coordinator_shed_total`. A rate-limit attempt or lock
+acquisition that reaches it after its caller gave up is dropped
+(`coordinator_expired_total`). A rate-limit call the coordinator does not
+answer within 50 ms is not counted: the attempt goes through, with a
+warning (`Rate limiter could not count an attempt`, at most one a
+second), unless its limit fails closed. `dartisan coordinator:stats`
+shows the queue lag, the expired and rejected calls and the round trips
+of each service for a running server, with advice; read
+`coordinator_health`, `coordinator_deferred` and `coordinator_shed_total`
+on `/metrics`.
+
+So when the coordinator lags or is saturated for more than a moment, or
+`coordinator_expired_total` and `coordinator_shed_total` grow steadily,
+move the state off it rather than adding isolates: `CACHE_LIMITER` and
+`CACHE_STORE` on Redis (or `database`), which every isolate and process
+reaches on its own. Several processes (`APP_PROCESSES`) each have a
+coordinator, but they need those stores anyway, as do
+[several replicas](deployment.md#several-replicas).
+
+### Asking a running server: `doctor --live`
+
+`dartisan doctor --live` asks the server running on this machine to
+diagnose itself and prints what it finds with what to do, one check per
+line, as `doctor` does. It exits with 1 when a check fails. Each answer covers:
+
+- memory: the process's RSS, against its memory limit (cgroup v2);
+- readiness: each check of `/up/ready`, its error included. For each error
+  in the answer, the server takes the first line, redacts URLs and DSNs,
+  then limits the result to 300 characters including the ellipsis;
+- the default database connection: a `SELECT 1`, the time it waited for a
+  pooled connection and the pool size;
+- queues: the jobs waiting on the default queue of the default connection,
+  and on the queues of `--queues=emails,reports` (20 at most);
+- isolates: each worker's event loop lag (the longest it was held in the
+  last minute or two), when it last reported, and its last errors (time,
+  message and error type, one line each). URLs and DSNs in them are
+  redacted, but other text is not: an error message that quotes a secret
+  (a key, a token in a header it printed) shows it here. An answer that
+  misses isolates, because the coordinator did not answer or because fewer
+  isolates reported than the process runs, says so in a warning, and the
+  command then ends with "the answer is incomplete" instead of "All checks
+  passed";
+- `/metrics`, read whether or not `METRICS_ENABLED` serves it: the
+  coordinator advice of `coordinator:stats`, requests shed, log lines and
+  label sets dropped, and a worker with three times the median of
+  requests in flight. Only `METRICS_ENABLED=true` counts the HTTP
+  requests. With `METRICS_ENABLED=false` and several isolates, the numbers
+  are those of the isolate that answered only, as a warning says: the
+  others publish theirs only when metrics are on.
+
+Most rows of the table above map to one of these checks.
+
+The endpoint is off unless `DOCTOR_LIVE_TOKEN` is set in the server's
+environment. The token must be at least 32 characters (`openssl rand -hex
+32`); a shorter one stops the boot. With it set, every isolate measures its
+event loop lag and keeps its last 20 errors. `GET /_daravel/doctor` answers
+only a request that comes straight from this machine:
+
+- the socket's own address is a loopback address. The client address a
+  trusted proxy reports is not read;
+- its `Host` is a loopback name (`localhost`, `127.0.0.1`, `[::1]`). A
+  request without a `Host`, or with an empty one, is not answered;
+- it went through no proxy: no `Forwarded`, `X-Forwarded-*`, `X-Real-IP`,
+  `CF-Connecting-IP` or similar header;
+- `Authorization: Bearer <DOCTOR_LIVE_TOKEN>`, compared in constant time.
+
+A request that fails one of the first three gets what a request for a path
+nothing serves gets, token or not: the same 404, with any method, and no
+`405` or `Allow`. A direct request from this machine with a wrong token
+gets a 401. The endpoint is not a route: it answers ahead of routing and
+of the other middleware, and does not show in `route:list`. A proxy on
+the same machine also connects from a loopback address, so the token is
+what keeps out a request the proxy forwards. The other checks make sure
+that a leaked token alone is not enough from outside. Block the path at
+that proxy all the same: `respond /_daravel/* 404` in a Caddyfile,
+`location /_daravel/ { return 404; }` in nginx. Load shedding never
+refuses, and `HTTP_MAX_CONCURRENCY` never holds back, a request that comes
+straight from this machine as above, as with `/up`. Any other request for
+the path is refused or held back as the others are, so an overloaded
+server does not tell from outside whether the endpoint is on.
+
+The command reads `DOCTOR_LIVE_TOKEN` and `APP_PORT` from the same `.env`
+as the server. It asks every process of `APP_PROCESSES`, on its own port.
+`--url=http://127.0.0.1:8001` and `--token=...` override them, and `--json`
+prints the answers as they are, with the same exit code: 1 when a check
+fails. A token with a line break, another control character or a
+non-ASCII character is refused before anything is sent, and never
+printed. Prefer `DOCTOR_LIVE_TOKEN` in the
+environment to `--token`, which other users of the machine can see in the
+process list. The command refuses a `--url` that is not on this machine,
+and `localhost` unless every address it resolves to is a loopback one.
+It then connects to those addresses, over https too, without looking the
+name up again. It follows no redirect, so the token is never sent
+elsewhere, and prints a URL without its user info or query. In a container, run it
+inside: `docker compose exec app bin/dartisan doctor --live`.
 
 ## Graceful shutdown
 
@@ -418,7 +674,9 @@ after that is killed.
 The HTTP server stops when the last request in flight has been answered,
 and the process ends once the embedded workers (below) have stopped too.
 That can take all of `SHUTDOWN_TIMEOUT`, whatever `HTTP_REQUEST_TIMEOUT` says:
-one client that does not read its response is enough. Give the
+one client that does not read its response is enough. A client that has
+gone (its connection reset mid-request) does not hold it: about a second
+into the write, its response fails and the request no longer counts. Give the
 orchestrator's grace period more than `SHUTDOWN_TIMEOUT`, and under a
 supervisor two seconds on top:
 
@@ -429,6 +687,21 @@ supervisor two seconds on top:
 - Cloud Run kills a container 10 s after `SIGTERM`, so use
   `SHUTDOWN_TIMEOUT=8s` there.
 - With systemd, keep `TimeoutStopSec` above it.
+
+A proxy or load balancer that checks `/up/ready` notices the `503` only
+at its next check, and meanwhile still opens connections; one that waits
+in the port's backlog when the port closes is reset, which nginx and Caddy
+retry for a `GET` but not for a `POST`. `SHUTDOWN_DRAIN_DELAY` (none by
+default) keeps the port accepting that long first, readiness failing and
+each response with `Connection: close`: set it to the check interval (the
+swap of [Several processes](deployment.md#swapping-to-a-new-release), a
+Kubernetes readiness probe). It comes out of the time the requests in
+flight have within `SHUTDOWN_TIMEOUT`, so it takes at most half of it (a
+longer one is cut, with a warning at the start). Embedded workers are
+already stopped during it. It is meant for a stop and a swap: a worker
+isolate the supervisor restarts on its own drains with it too, and while
+it does, `/up/ready` answers `503` from that isolate and `200` from its
+siblings on the same port, so a probe sees readiness flap.
 
 Embedded workers (`serve --embed-queue`, `--embed-scheduler`,
 `--embed-worker`) are asked to stop when the server starts draining (on

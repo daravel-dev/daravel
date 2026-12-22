@@ -2,8 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/google.md`.
-const String pageIdGoogle = r'''<!-- source: google.md sha256:e4f0f5a0db70 -->
-# Google
+const String pageIdGoogle = r'''# Google
 
 `daravel_google` menghubungkan aplikasi dengan Google: user masuk ke akun
 Google-nya dan mengizinkan aplikasi memakai kalendernya (OAuth 2.0), atau

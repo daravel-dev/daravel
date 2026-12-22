@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:a4c17ba801ee -->
+<!-- source: README.md -->
+<!-- sha256:a4c17ba801ee -->
 # Demo MCP
 
 [English](README.md) · Bahasa Indonesia

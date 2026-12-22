@@ -117,7 +117,10 @@ unchanged.
 | `PULSE_PARITY_DRIFT_THRESHOLD` | `5` | Drifts of one route in the period from which the Shadow parity drift card marks it; Daravel's own |
 | `PULSE_SLOW_JOBS_THRESHOLD` | `1000` | Milliseconds from which a job is listed |
 | `PULSE_QUEUES` | `default` | Queues of the default connection whose size is shown |
-| `PULSE_PUBLISH_SECONDS` | `5` | How often a worker sends its report, under a supervisor |
+| `PULSE_PUBLISH_SECONDS` | `5` | How often a worker sends its report, under a supervisor, or writes to the database storage |
+| `PULSE_STORAGE_DRIVER` | `process` | `database`: every server writes to the tables of `CreatePulseTables` (below) |
+| `PULSE_DB_CONNECTION` | the default | The connection of the `database` storage, and of `CreatePulseTables` |
+| `PULSE_STORAGE_ALLOW_SQLITE` | `false` | `true` lets the `database` storage use SQLite (one server, tests) |
 
 The threshold keys are Laravel Pulse's, so one `.env` serves both.
 
@@ -131,12 +134,116 @@ bounded however busy the server is.
 With `APP_ISOLATES` above 1, an isolate that recorded something sends its
 report to the coordinator a few seconds later (`PULSE_PUBLISH_SECONDS`), and
 the isolate answering the dashboard merges every worker's latest report
-with its own. A worker that crashes takes its report with it. Data lives in
-the process: a restart starts from zero, and two servers behind a load
-balancer each show their own. For history across restarts and servers,
-export `/metrics` to Prometheus ([Operations](operations.md)).
+with its own. A worker that crashes takes its report with it. By default
+data lives in the process: a restart starts from zero, and two servers
+behind a load balancer each show their own.
 
-Laravel Pulse stores its data in `pulse_*` tables; Daravel's is not
-compatible with them, so a Laravel application sharing the database keeps
-its own dashboard.
+### Every server, across restarts
+
+With `PULSE_STORAGE_DRIVER=database` the data goes to the database, so that
+the dashboard of any server shows every server and a restart keeps the
+day's history. List the tables' migration:
+
+```dart
+.withPulse()
+.withMigrations([...migrations, const CreatePulseTables()])
+```
+
+```dotenv
+PULSE_STORAGE_DRIVER=database
+# PULSE_DB_CONNECTION=pulse   (another connection; the default otherwise)
+```
+
+The store is a database server: PostgreSQL, MySQL or MariaDB. SQLite is
+refused at boot, since a write waiting for its lock blocks the isolate
+and its requests; `PULSE_STORAGE_ALLOW_SQLITE=true` allows it for one
+server or tests. `CreatePulseTables` makes the tables on
+`PULSE_DB_CONNECTION` (or on `CreatePulseTables(connection: ...)`), only
+those not there yet: with Pulse on a connection of its own,
+`migrate:fresh` empties the default connection and runs it again without
+error. The `instance` columns hold 160 characters, so their indexes fit
+InnoDB's 768-byte keys with 4 KB pages.
+
+Each isolate of each server writes what it recorded a few seconds after
+recording something (`PULSE_PUBLISH_SECONDS`, one transaction, none while
+idle), before its dashboard reads, and once more when the application
+stops (waiting five seconds at most, then logging what was lost). An
+isolate runs one write at a time. It writes its own rows only (its minutes
+and ten-minute buckets, each whole), so servers never wait on each other;
+each write is numbered, so one taken earlier that arrives late changes
+nothing, whatever the clock does, and its data goes out with the next
+write. A server dies with what it recorded since its last write, a few
+seconds at most. A write is never part of a transaction of the
+application: one asked for by a dashboard request inside a transaction
+runs on a connection of its own. Called directly inside such a
+transaction, or inside a transaction on another connection that itself
+runs inside one on the storage's connection, the database storage's
+`store` writes nothing and answers `false` rather than wait for that
+transaction (on SQLite, for ever); the next write has the data. The
+dashboard's reads that use the transaction's connection (the database
+storage, any storage the application binds, the database queue's sizes
+and failed jobs) are a savepoint of that transaction, so one that fails
+(the tables not made yet) does not end it on PostgreSQL. Those reads are
+not cut off after five seconds: they wait as the application's own
+queries do, so the savepoint is over before the dashboard answers. On
+MySQL and MariaDB the driver's client deadline is off inside a
+transaction too, so such a read has no deadline but the server's lock
+wait timeout. A read that uses no such connection (a Redis, memory or
+sync queue, failed jobs kept in memory, a database storage on another
+connection) keeps the five seconds. A queue driver of the application
+(`QueueManager.extend`) is read as one that may use the transaction's
+connection, unless it implements `NonDatabaseQueueDriver`. Pulse resolves
+the driver once per size read. If the factory throws, the size is unknown.
+For database storage, queues and failed jobs, Pulse checks the transaction
+on the implementation's own `DatabaseManager` and connection.
+
+If the read ends the transaction (a MySQL deadlock, or a lock wait timeout
+with `innodb_rollback_on_timeout`), Pulse throws
+`PulseTransactionEndedException` even if a storage wrapper swallowed the
+error. The same applies when PostgreSQL refuses the savepoint because an
+earlier statement already aborted the transaction. Pulse checks
+`transactionUsableOn` without issuing a query that listeners would see.
+The exception identifies the affected `connections` and carries the read
+or savepoint error as its `cause`. Let it reach `DB.transaction(attempts: n)`
+to retry a deadlock. If you catch it and return normally, the affected
+level still fails and its `afterCommit` callbacks never run.
+
+What a write left out or failed to store is tried again by its timer a few seconds later, with nothing new
+recorded. On MySQL the first writes of many servers at once insert
+without locking gaps, and a write that still meets a deadlock is tried
+again (five attempts). Nothing is written once the application has
+stopped: a write still waiting behind a slow one when the five seconds of
+the stop run out never starts. A group too long for a `TEXT` column
+(65,535 bytes) has its texts shortened. Groups are keyed by a SHA-256
+digest of what they have in common (the whole SQL, say), so the texts
+shown can be cut (SQL at 1,000 characters) without merging two groups
+or splitting one. The dashboard waits two seconds at most for its
+isolate's write, then reads what is stored (five seconds at most outside
+a transaction on the storage's connection, as above, else it shows its
+own server), at most 5,000 entries of a card, those of the
+newest buckets: past them, the card leaves the oldest out. Rows older than
+a day are removed outside the writes, a few hundred at a time, by one
+isolate of the cluster at a time, which stops when another took its lease
+over or the lease ran out. Each delete checks again, in the statement,
+that its rows are still old and the lease still held: a server that wrote
+meanwhile keeps its row, and an isolate that stalled past its lease
+deletes nothing. Each
+isolate is named after its server: the host name, then the isolate
+(`web-1/daravel-worker-2`, a very long name shortened with a hash); the
+Workers card and the memory are those of the ones that wrote in the last
+two minutes, and what the others recorded still counts. The dashboard allows a minute of clock
+difference between servers. Pulse's own queries and transactions are not
+listed as the application's. Without the tables, the log says to run
+`CreatePulseTables`, and the dashboard shows the server it runs on. A
+`PulseStorage` of your own, bound with `withBindings`, replaces the
+database one.
+
+The tables are `daravel_pulse_workers`, `daravel_pulse_minutes`,
+`daravel_pulse_entries` and `daravel_pulse_leases` (who prunes). Laravel Pulse stores its data in `pulse_*` tables
+of another shape; the names keep apart, so a Laravel application sharing
+the database keeps its own dashboard. Laravel's `PULSE_INGEST_DRIVER=redis`
+and `pulse:work` are not needed here: each isolate already gathers its
+requests in memory and writes them in one batch every few seconds, where
+Laravel writes on every request. For metrics beyond a day, export
+`/metrics` to Prometheus ([Operations](operations.md)).
 ''';

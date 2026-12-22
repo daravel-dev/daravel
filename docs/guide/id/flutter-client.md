@@ -1,4 +1,5 @@
-<!-- source: flutter-client.md sha256:8e9761d850af -->
+<!-- source: flutter-client.md -->
+<!-- sha256:fa59c5dbfcf6 -->
 # Client Flutter
 
 `dartisan client:flutter` menghasilkan paket client Dart bertipe dari route
@@ -29,6 +30,7 @@ berubah. File yang dihasilkan akan ditimpa. `pubspec.yaml` dan
 isinya.
 
 ## Apa berasal dari mana
+<!-- sha256:30d22ae799f2 -->
 
 Command ini mem-boot aplikasi seperti `openapi:generate` dan membaca
 metadata setiap route
@@ -68,6 +70,7 @@ print('${page.items.length} of ${page.total}');
 ```
 
 ## Error
+<!-- sha256:4d9c5edf8813 -->
 
 Body error dari Laravel menjadi exception:
 
@@ -87,6 +90,7 @@ try {
 ```
 
 ## Validasi di perangkat
+<!-- sha256:9aaccb272f0a -->
 
 Setiap kelas input menyimpan rule server sebagai `static const rules`,
 method `validate()` yang mengembalikan pesan per field, dan satu fungsi
@@ -121,6 +125,7 @@ kecuali Anda memberikan nilai lainnya: `validatePassword(value,
 seluruh input menyertakannya.
 
 ## Token
+<!-- sha256:670e4d74cef3 -->
 
 Request mengirim `Authorization: Bearer <token>` bila `TokenStore` milik
 client menyimpan token. `MemoryTokenStore` default melupakan token saat
@@ -146,6 +151,7 @@ final me = await api.auth.me(); // dikirim dengan token
 ```
 
 ## Server-sent events dan WebSocket
+<!-- sha256:ba085dd72aae -->
 
 `events(path)` membaca stream `Response.sse` sebagai `SseMessage` (`event`,
 `data`, `id`, `json`). Stream berakhir pada event `</stream>` dari server:
@@ -171,6 +177,7 @@ Di Flutter web, browser tidak bisa memasang header WebSocket dan
 mobile dan desktop.
 
 ## Manajemen state
+<!-- sha256:9179a4748a70 -->
 
 `--state` menambahkan adapter di atas client. Adapter memakai paket
 `riverpod` dan `bloc` yang Dart murni, yang menjadi dasar `flutter_riverpod`
@@ -247,6 +254,7 @@ di setiap build tidak akan pernah dianggap sama. Route yang mendeklarasikan
 input-nya mendapat semua field.
 
 ## Mode watch
+<!-- sha256:37266a7571f6 -->
 
 `--watch` membangkitkan ulang paket setiap kali file di bawah `lib`,
 `routes`, `bootstrap`, atau `config` berubah, atau `.env` berubah. Tabel

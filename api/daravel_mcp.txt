@@ -198,6 +198,7 @@ lib daravel_mcp.dart McpConfig
 lib daravel_mcp.dart McpContent
 lib daravel_mcp.dart McpContext
 lib daravel_mcp.dart McpEmbeddedResource
+lib daravel_mcp.dart McpEndpointSessions
 lib daravel_mcp.dart McpError
 lib daravel_mcp.dart McpErrorCode
 lib daravel_mcp.dart McpExchange
@@ -274,6 +275,8 @@ member McpConfig.check(0) required Env
 member McpConfig.check(1) required ConfigRepository
 member McpConfig.current static getter -> McpConfig
 member McpConfig.defaults field static const McpConfig
+member McpConfig.isolateState static method -> Iterable<({String advice, StateScope scope, String setting})>
+member McpConfig.isolateState(0) required IsolateStateQuery
 member McpConfig.key getter -> String
 member McpConfig.maxBatchSize field final int
 member McpConfig.maxBodyBytes field final int
@@ -374,6 +377,8 @@ member McpResourceLink.toJson(0) required String
 member McpResourceLink.uri field final String
 member McpRole.assistant value
 member McpRole.user value
+member McpRouter.endpointsOf static method -> List<({String path, String? sessionStore, bool stateless})>
+member McpRouter.endpointsOf(0) required Router
 member McpRouter.mcp method -> RouteEntry
 member McpRouter.mcp(0) required String
 member McpRouter.mcp(allowedOrigins:) optional List<String>?
@@ -629,6 +634,7 @@ type McpConfig final class implements ConfigSection
 type McpContent sealed class
 type McpContext final class
 type McpEmbeddedResource final class extends McpContent
+type McpEndpointSessions typedef ({String path, String? sessionStore, bool stateless})
 type McpError final class extends DaravelException
 type McpErrorCode abstract final class
 type McpExchange final class

@@ -31,6 +31,20 @@ final class Stamped extends Model {
   ModelDefinition<Stamped> get modelDefinition => definition;
 }
 
+/// Keeps milliseconds.
+final class Precise extends Model {
+  static final ModelDefinition<Precise> definition = ModelDefinition<Precise>(
+    table: 'stamped',
+    factory: Precise.new,
+    guarded: [],
+    casts: {'seen_at': Cast.dateTime},
+    dateFormat: 'Y-m-d H:i:s.v',
+  );
+
+  @override
+  ModelDefinition<Precise> get modelDefinition => definition;
+}
+
 final class SoftProbe extends Model {
   static final ModelDefinition<SoftProbe> definition =
       ModelDefinition<SoftProbe>(
@@ -673,6 +687,47 @@ void main() {
       }
       // Text that is no date is a change, not an error.
       expectDirty('seen_at', 'soon', DateTime.utc(2026), true);
+    });
+
+    test("a date compares in the model's dateFormat", () {
+      bool dirty(String key, Object? read, Object? set) =>
+          (Precise.definition.hydrate({
+            'id': 1,
+            key: read,
+          })..setAttr(key, set)).isDirty(key);
+      // The date cast, and a timestamp without a cast.
+      for (final key in ['seen_at', 'updated_at']) {
+        final instant = DateTime.utc(2026, 1, 2, 3, 4, 5, 123);
+        expect(dirty(key, '2026-01-02 03:04:05.123', instant), isFalse);
+        expect(dirty(key, '2026-01-02 03:04:05.123000', instant), isFalse);
+        expect(dirty(key, '2026-01-02 03:04:05.124', instant), isTrue);
+        expect(dirty(key, '2026-01-02 03:04:05', instant), isTrue);
+        // Below the millisecond the format writes.
+        expect(
+          dirty(
+            key,
+            '2026-01-02 03:04:05.123',
+            instant.add(const Duration(microseconds: 456)),
+          ),
+          isFalse,
+        );
+      }
+    });
+
+    test('a save within the second stamps updated_at when dateFormat keeps '
+        'the fraction', () async {
+      final start = DateTime.utc(2026, 1, 2, 3, 4, 5, 100);
+      addTearDown(Clock.restore);
+      Clock.fake(start);
+      final model = await Precise.definition.query(db: db).create({
+        'name': 'a',
+      });
+      Clock.fake(start.add(const Duration(milliseconds: 50)));
+      await model.update({'name': 'b'});
+      expect(model.getChanges().keys, unorderedEquals(['name', 'updated_at']));
+      final row = await db.table('stamped').first();
+      expect(row!['created_at'], '2026-01-02 03:04:05.100');
+      expect(row['updated_at'], '2026-01-02 03:04:05.150');
     });
 
     test('an attribute the original does not hold is dirty', () {

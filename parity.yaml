@@ -59,6 +59,8 @@ sections:
       - { php: "$request->bearerToken()", dart: "request.bearerToken()", symbol: Request.bearerToken }
       - { php: "$request->ip()", dart: "request.ip", symbol: Request.ip }
       - { php: "$request->url()", dart: "request.url", symbol: Request.url }
+      - { php: "$request->fullUrl() / fullUrlWithQuery([...]) / fullUrlWithoutQuery([...])", dart: "request.fullUrl / fullUrlWithQuery({...}) / fullUrlWithoutQuery([...])", symbol: Request.fullUrl, note: "fullUrl keeps the query string in the order the client sent it (escapes of characters that need none decoded, as Dart's Uri reads it), where Laravel sorts it by key and encodes it again; the other two encode it as http_build_query." }
+      - { php: "$middleware->trustProxies(at: '*', headers: Request::HEADER_X_FORWARDED_AWS_ELB)", dart: "middleware.trustProxies(at: '*', headers: TrustProxiesMiddleware.awsElbHeaders)", symbol: MiddlewareRegistry.trustProxies, note: "Or TRUSTED_PROXIES / TRUSTED_HEADERS; X-Forwarded-Prefix and the Forwarded header are not read. X-Forwarded-For hops are read as Symfony 7.4 reads them; request.ips lists every hop that is an address in forwarding order, trusted proxies and the peer included, where Symfony's getClientIps() leaves out the trusted ones and starts from the nearest. An IPv4-mapped address meets ranges as its IPv4 host, where Symfony's IpUtils also matches it against IPv6 ranges and never matches an IPv4 peer against a mapped range." }
       - { php: "$request->route('id')", dart: "request.param<int>('id')", symbol: Request.param }
       - { php: "(none)", dart: "request.param<PostId>('post', parse: PostId.parse); .withIds((ids) => ids.register<PostId>('post', PostId.parse))", symbol: IdParsers.register, note: "Daravel-only, opt-in: typed id parsers by route parameter name (bootstrap/ids.dart); a parser that throws answers 404." }
       - { php: "$request->expectsJson()", dart: "request.expectsJson", symbol: Request.expectsJson }
@@ -76,6 +78,8 @@ sections:
       - { php: "new StreamedEvent(event: 'tick', data: $data)", dart: "SseEvent(data, event: 'tick')", symbol: SseEvent }
       - { php: "A custom WebSocket endpoint (outside Reverb channels)", dart: "router.ws('/ws/x', (socket, request) {...})", symbol: Router.ws, note: "A plain WebSocket after the route's middleware; Reverb and Pusher channels are under Broadcasting." }
       - { php: "abort(404, $message)", dart: "abort(404, message)", symbol: abort, note: "Without a message the JSON message is empty, as in Laravel." }
+      - { php: "APP_DEBUG=true error page (Ignition)", dart: "APP_DEBUG=true error page", symbol: ExceptionHandler.sourceLocator, note: "For a browser: the exception, the frames with the source around each line, the request (sensitive headers and query values masked), the route, the request's queries, the application, the solutions, and Copy as Markdown. Other clients get more JSON keys (file, line, frames, request, queries, solutions, app). Nothing of it without APP_DEBUG." }
+      - { php: "Spatie\\Ignition ProvidesSolution / solution providers", dart: "ProvidesSolution / exceptions.solution<T>((error, request) => [Solution(...)])", symbol: ExceptionHandler.solution, note: "Built in: a missing container binding, a missing table (dartisan migrate)." }
       - { php: "class StoreUserRequest extends FormRequest", dart: "final class StoreUserRequest extends FormRequest", symbol: FormRequest }
 
   - name: Mail and notifications
@@ -174,12 +178,16 @@ sections:
       - { php: "Route::middleware('role:admin|editor')", dart: ".middleware(['role:admin|editor'])", symbol: RoleMiddleware, note: "Also permission: and role_or_permission:, with Spatie's 403 messages." }
       - { php: "php artisan permission:show", dart: "dartisan permission:show", symbol: PermissionShowCommand }
       - { php: "app(PermissionRegistrar::class)->forgetCachedPermissions()", dart: "await PermissionRegistrar.current.forgetCachedPermissions()", symbol: PermissionRegistrar.forgetCachedPermissions, async: true }
+      - { php: "setPermissionsTeamId($team->id)", dart: "setPermissionsTeamId(team.id)", symbol: setPermissionsTeamId, note: "With PERMISSION_TEAMS=true (permission.teams); it belongs to the current request, job or command." }
+      - { php: "getPermissionsTeamId()", dart: "getPermissionsTeamId()", symbol: getPermissionsTeamId }
   - name: Excel and CSV (daravel_excel)
     symbols:
       - { php: "class UsersExport implements FromQuery, WithHeadings, WithMapping", dart: "final class UsersExport implements FromQuery, WithHeadings, WithMapping", symbol: FromQuery, note: "Laravel Excel 3.1's concerns; a query is read a chunk at a time and the file streamed." }
+      - { php: "public function styles(Worksheet $sheet) { return [1 => ['font' => ['bold' => true]]]; } (WithStyles)", dart: "Map<Object, CellStyle> styles() => {1: const CellStyle(bold: true)}", symbol: WithStyles, note: "A typed CellStyle in place of PhpSpreadsheet's style array: font, solid fill, a border on all sides, alignment, wrap, number format. The file is streamed, so only the rows the export writes are styled." }
+      - { php: "$sheet->mergeCells('A1:C1')", dart: "List<String> mergeCells() => ['A1:C1'] (WithMergeCells)", symbol: WithMergeCells, note: "A concern, since a streamed sheet has no Worksheet object; overlapping ranges are refused." }
       - { php: "return Excel::download(new UsersExport, 'users.xlsx')", dart: "return Excel.download(UsersExport(), 'users.xlsx')", symbol: Excel.download }
       - { php: "Excel::store(new UsersExport, 'users.xlsx', 's3')", dart: "await Excel.store(UsersExport(), 'users.xlsx', disk: 's3')", symbol: Excel.store, async: true }
-      - { php: "Excel::import(new UsersImport, $request->file('file'))", dart: "await Excel.import(UsersImport(), (await request.file('file'))!)", symbol: Excel.import, async: true, note: "In one transaction; failures carry the sheet row. Reads .xlsx, .csv and .tsv: a .xls (BIFF8), which Laravel Excel reads, throws UnsupportedSpreadsheetFormatException." }
+      - { php: "Excel::import(new UsersImport, $request->file('file'))", dart: "await Excel.import(UsersImport(), (await request.file('file'))!)", symbol: Excel.import, async: true, note: "In one transaction; failures carry the sheet row. Reads .xlsx, .xls (Excel 97-2003, BIFF8, read by its content), .csv and .tsv; a .xls of Excel 5.0/95 (BIFF5), which Laravel Excel reads, throws UnsupportedSpreadsheetFormatException." }
       - { php: "class UsersImport implements ToModel, WithHeadingRow, WithValidation", dart: "final class UsersImport with WithHeadingRow implements ToModel, WithValidation", symbol: ToModel }
       - { php: "$e->failures() (Maatwebsite\\Excel\\Validators\\ValidationException)", dart: "e.failures (ExcelValidationException)", symbol: ExcelValidationException }
       - { php: "Excel::toArray(new UsersImport, 'users.xlsx')", dart: "await Excel.toArray('users.xlsx', headingRow: true)", symbol: Excel.toArray, async: true }
@@ -191,7 +199,7 @@ sections:
       - { php: "LogViewer::auth(fn ($request) => ...) / Gate::define('viewLogViewer', ...)", dart: "LogViewer.auth((request) => ...) / Gate.define('viewLogViewer', ...)", symbol: LogViewer.auth, note: "Unlike opcodesio/log-viewer, an environment other than local with neither is closed (staging too)." }
   - name: Pulse (daravel_pulse)
     symbols:
-      - { php: "composer require laravel/pulse (/pulse)", dart: ".withPulse()", symbol: PulseApplicationBuilder.withPulse, note: "Kept in memory by each isolate and merged through the coordinator, not in pulse_* tables; open in APP_ENV=local only, as laravel/pulse." }
+      - { php: "composer require laravel/pulse (/pulse)", dart: ".withPulse()", symbol: PulseApplicationBuilder.withPulse, note: "Kept in memory by each isolate and merged through the coordinator; PULSE_STORAGE_DRIVER=database writes every server to daravel_pulse_* tables (CreatePulseTables), not Laravel's pulse_*; open in APP_ENV=local only, as laravel/pulse." }
       - { php: "Gate::define('viewPulse', fn ($user) => ...)", dart: "Gate.define('viewPulse', (user, _) => ...)", symbol: Pulse.auth, note: "Decides outside APP_ENV=local, as laravel/pulse's Authorize middleware. Pulse.auth((request) => ...) is a Daravel addition (Laravel Pulse has only the gate), for applications without sessions." }
       - { php: "PULSE_SLOW_QUERIES_THRESHOLD, PULSE_SLOW_REQUESTS_THRESHOLD, PULSE_SLOW_JOBS_THRESHOLD", dart: "the same .env keys", symbol: PulseConfig.fromEnv }
       - { php: "DB::transaction($fn, attempts: 5)", dart: "DB.transaction(fn, attempts: 5), with jitter between retries", symbol: DatabaseManager.retryDelay }
@@ -319,9 +327,11 @@ sections:
       - { php: "class User extends Model", dart: "final class User extends Model", symbol: Model }
       - { php: "protected $table / $fillable / $hidden / $casts", dart: "ModelDefinition<User>(table:, fillable:, hidden:, casts:)", symbol: ModelDefinition }
       - { php: "protected $attributes = ['status' => 'draft']", dart: "ModelDefinition<Exam>(attributes: {'status': 'draft'})", symbol: ModelDefinition.attributes, note: "Stored values, before casts; a new model starts with them." }
+      - { php: "protected $dateFormat = 'Y-m-d H:i:s.v'", dart: "ModelDefinition<Job>(dateFormat: 'Y-m-d H:i:s.v')", symbol: ModelDefinition.dateFormat, note: "Applies to the date casts and the timestamps the model and its queries write; pivot timestamps stay in seconds." }
       - { php: "(none)", dart: "dartisan model:sync --typed-ids; ModelDefinition<Post>(idType: IdType.integer(PostId.new))", symbol: ModelDefinition.idType, note: "Daravel-only, opt-in: an extension type per primary key (TypedId<T> for generic code), so a wrong-typed id is caught at compile time; erased to the plain key at runtime." }
       - { php: "$table->vector('embedding', dimensions: 1536)", dart: "table.vector('embedding', dimensions: 1536)", symbol: Blueprint.vector }
       - { php: "$table->vectorIndex('embedding')", dart: "table.vectorIndex('embedding')", symbol: Blueprint.vectorIndex }
+      - { php: "$table->timestamp('next_run_at', precision: 3) / timestamps(precision: 3) / softDeletes('deleted_at', 3)", dart: "table.timestamp('next_run_at', precision: 3) / timestamps(precision: 3) / softDeletes('deleted_at', 3)", symbol: Blueprint.timestamp, note: "Also dateTime and time. softDeletes takes the precision as its second positional argument; SQLite ignores it." }
       - { php: "->whereVectorSimilarTo('embedding', $vector, 0.7)", dart: ".whereVectorSimilarTo('embedding', vector, minSimilarity: 0.7)", symbol: QueryBuilder.whereVectorSimilarTo }
       - { php: "'embedding' => AsVector::class (casts)", dart: "casts: {'embedding': Cast.vector}", symbol: Cast.vector }
       - { php: "'published_at' => 'datetime:Y-m-d H:i' (casts)", dart: "casts: {'published_at': Cast.dateTimeFormat('Y-m-d H:i')}", symbol: Cast.dateTimeFormat, note: "PHP date() tokens, formatted in UTC as Laravel 8 to 13 do; formatPhpDate() for other values." }
@@ -338,6 +348,7 @@ sections:
       - { php: "->with(['posts'])", dart: ".with_(['posts'])", symbol: ModelQuery.with_, note: "`with` is a reserved word in Dart." }
       - { php: "->with('posts.comments.author')", dart: ".with_([User.rels.posts.comments.author])", symbol: relationTokenMembers, note: "Daravel-only, opt-in: dartisan model:sync writes a relation path getter per relation (<Model>RelationPath), checked at each step; the path is the string at run time, which stays accepted." }
       - { php: "->with('user:id,name')", dart: ".with_('user:id,name')", symbol: ModelQuery.parseWith, note: "Keys the relation matches on are added when the selection leaves them out." }
+      - { php: "->with(['comments' => fn ($q) => $q->latest()->limit(5)])", dart: ".with_({'comments': (q) => q.latest().limit(5)})", symbol: ModelQuery.with_, note: "The limit and offset apply per parent, as in Laravel 11 (ROW_NUMBER() OVER (PARTITION BY ...)), also on BelongsTo and MorphTo, where Laravel applies them to the whole batch; needs window functions: PostgreSQL, MySQL 8.0.2, MariaDB 10.2, SQLite 3.25." }
       - { php: "->withCount('posts')", dart: ".withCount('posts')", symbol: ModelQuery.withCount }
       - { php: "->withSum('orders', 'total') / withAvg / withMin / withMax / withExists", dart: ".withSum('orders', 'total') / withAvg / withMin / withMax / withExists", symbol: ModelQuery.withExists }
       - { php: "->whereHas('posts', fn)", dart: ".whereHas('posts', (q) {...})", symbol: ModelQuery.whereHas }
@@ -373,6 +384,7 @@ sections:
       - { php: "DB::statement($sql)", dart: "await DB.statement(sql)", symbol: DB.statement, async: true }
       - { php: "DB::unprepared($sql)", dart: "await DB.unprepared(sql)", symbol: DB.unprepared, async: true, note: "The only call that runs several statements; select, statement and insertGetId refuse a second one on every driver. Laravel on SQLite runs the first statement of a stack and drops the rest; Daravel refuses it." }
       - { php: "DB::transaction(fn)", dart: "await DB.transaction(() async {...})", symbol: DB.transaction, async: true }
+      - { php: "DB::transactionLevel()", dart: "DB.transactionLevel() / DB.applicationTransactionLevel()", symbol: DB.transactionLevel, note: "Counts refreshDatabase's transaction, as Laravel's counts RefreshDatabase's. applicationTransactionLevel() and DB.inApplicationTransaction leave it out (a Daravel addition), for a guard that must hold in tests too." }
       - { php: "DB::afterRollBack(fn)", dart: "DB.afterRollback(fn)", symbol: DB.afterRollback, note: "Runs when the active level rolls back and before a transaction(attempts:) retry; a released savepoint passes its callbacks to the level around it (Laravel drops them)." }
       - { php: "DB_CONNECTION=mysql / mariadb", dart: "withDatabaseDriver('mysql', MySqlDriver.fromConfig)", symbol: ApplicationBuilder.withDatabaseDriver, note: "package:daravel_mysql; registered by new projects." }
       - { php: "DB::connection('legacy')->table('orders')", dart: "DB.table('orders', connection: 'legacy')", symbol: DB.table }
@@ -424,6 +436,7 @@ sections:
       - { php: "Auth::viaRemember()", dart: "guard.viaRemember", symbol: SessionGuard.viaRemember }
       - { php: "$user->createToken($name, $abilities)", dart: "await Auth.issueToken(user, name, abilities: [...])", symbol: Auth.issueToken, async: true }
       - { php: "$user->currentAccessToken()->delete()", dart: "await Auth.tokenGuard().revokeCurrent()", symbol: TokenGuard.revokeCurrent, async: true }
+      - { php: "JWT_ALGO=ES256 with JWT_PUBLIC_KEY / JWT_PRIVATE_KEY (tymon/jwt-auth, firebase/php-jwt)", dart: "JWT_ALGO=ES256 / Es256JwtKey.fromPem(privateKey: ..., publicKey: ...)", symbol: Es256JwtKey, note: "PEM text or file:// paths, unencrypted (no JWT_PASSPHRASE). Signatures are not deterministic on either side; every one verifies on both." }
       - { php: "config('jwt.required_claims') (tymon/jwt-auth)", dart: "JWT_REQUIRED_CLAIMS=exp,... / JwtCodec(requiredClaims: [...])", symbol: JwtCodec.requiredClaims, note: "The JWT guard requires exp by default (jwt-auth requires iss, iat, exp, nbf, sub and jti); empty requires nothing. A token without a required claim is refused like any invalid one, and an exp, nbf or iat outside the finite NumericDate range DateTime can hold always is." }
       - { php: "$user->tokenCan('posts:read')", dart: "await Auth.tokenGuard().tokenCan('posts:read')", symbol: TokenGuard.tokenCan, async: true }
       - { php: "Hash::make / check / needsRehash", dart: "await Hash.make / check, Hash.needsRehash", symbol: Hash.needsRehash }
@@ -440,6 +453,7 @@ sections:
       - { php: "Cache::get / put / forget / has", dart: "await Cache.get / put / forget / has", symbol: Cache.put, async: true }
       - { php: "Cache::remember($key, $ttl, fn)", dart: "await Cache.remember(key, ttl, () async {...})", symbol: Cache.remember, async: true }
       - { php: "Cache::flexible($key, [$fresh, $stale], fn)", dart: "await Cache.flexible(...)", symbol: Cache.flexible, async: true }
+      - { php: "Event::listen(CacheHit::class / CacheMissed::class, fn)", dart: "Event.listen<CacheHit>(fn) / Event.listen<CacheMissed>(fn)", symbol: CacheHit, note: "Dispatched by every read (get, has, many, remember, flexible) while one of them, or CacheEvent, is listened to; a read nobody listens to dispatches nothing. KeyWritten and KeyForgotten are not dispatched: cache_operations_total on /metrics counts writes and forgets by store." }
       - { php: "Cache::tags(['people'])->put($key, $value, $ttl)", dart: "await Cache.tags(['people']).put(key, value, ttl: ttl)", symbol: Cache.tags, async: true, note: "memory, process and redis stores (Laravel's layout on Redis); file and database cannot tag, as in Laravel." }
       - { php: "Cache::lock('name', 10)->get(fn)", dart: "await Cache.lock('name', ...)", symbol: Cache.lock, note: "On the file store the lock holds across processes sharing the directory (a lock file) and across each process's isolates (the coordinator), both taken and released together." }
       - { php: "(none)", dart: "await Cache.lock('import', ttl: 15.seconds).refresh()", symbol: Lock.refresh, async: true, note: "Daravel-only: the owner extends its lock, checked and extended in one step in every store; false when it expired or another owner holds it." }
@@ -477,9 +491,11 @@ sections:
       - { php: "Schedule::command('reports:send')->daily()", dart: "schedule.command('reports:send').daily()", symbol: Schedule.command }
       - { php: "->everyFiveMinutes() / dailyAt('13:00')", dart: ".everyFiveMinutes() / .dailyAt('13:00')", symbol: ScheduledTask.dailyAt }
       - { php: "->withoutOverlapping() / onOneServer()", dart: ".withoutOverlapping() / .onOneServer()", symbol: ScheduledTask.withoutOverlapping }
+      - { php: "->everyTenSeconds() / everySecond()", dart: ".everyTenSeconds() / .everySecond()", symbol: ScheduledTask.everySeconds, note: "Ticks on fixed seconds of the minute; a tick still running is skipped." }
       - { php: "->timezone('America/New_York')", dart: ".timezone('America/New_York')", symbol: ScheduledTask.timezone }
       - { php: "config('app.schedule_timezone')", dart: "SCHEDULE_TIMEZONE", symbol: Schedule.timezone, note: "No fallback to APP_TIMEZONE in 1.x (doctor warns)." }
       - { php: "php artisan schedule:clear-cache", dart: "dartisan schedule:clear-cache", symbol: Scheduler.clearCache }
+      - { php: "php artisan schedule:interrupt", dart: "dartisan schedule:interrupt", symbol: Scheduler.interrupt, note: "Needs a CACHE_STORE the scheduler shares." }
 
   - name: Resources, storage, logging, config
     symbols:
@@ -515,6 +531,9 @@ sections:
       - { php: "Http::retry(3, 100, fn ($exception, $request) => ...)", dart: "Http.retry(3, when: (response, error) => ...)", symbol: PendingRequest.retry, note: "Every failed response is retried by default, as in Laravel; when: Http.retryOnConnectionOr5xx leaves other 4xx alone." }
       - { php: "(none)", dart: "Http.retry(5, backoff: Http.exponentialBackoff(), jitter: 0.2, honorRetryAfter: true)", symbol: Http.exponentialBackoff, note: "Daravel-only: exponential waits, jitter and Retry-After on 429/503." }
       - { php: "Http::fake([...]) / Http::assertSent(...)", dart: "Http.fake({...}).assertSent(...)", symbol: Http.fake }
+      - { php: "Http::attach('file', fopen($path, 'r'), 'photo.jpg')->post($url, $data)", dart: "await Http.attach('file', File(path), filename: 'photo.jpg').post(url, form: data)", symbol: PendingRequest.attach, async: true, note: "Streamed: a File or Stream is read as the connection sends it; exact Content-Length when every length is known, else chunked. A request with a Stream part is not retried." }
+      - { php: "Http::assertSent(fn ($request) => $request->hasFile('file', $contents, $name))", dart: "http.assertSent((request) => request.hasFile('file', contents: contents, filename: name))", symbol: ClientRequest.hasFile, note: "The fake reads every part into request.parts (ClientPart)." }
+      - { php: "Http::sink(storage_path('app/a.pdf'))->get($url)", dart: "await Http.sinkToFile(File(path)).get(url) / Http.sink(Storage.disk('s3'), path).get(url)", symbol: PendingRequest.sink, async: true, note: "Streamed through Disk.putStream or a temporary file, never held whole; only a 2xx body is written (Guzzle writes any), and the timeout and maxResponseSize (32 MiB by default) cover the download. response.bytesWritten gives the size." }
       - { php: "php artisan down --secret / up", dart: "dartisan down --secret / up", symbol: PreventRequestsDuringMaintenance, note: "Same storage/framework/down file; bypass cookie daravel_maintenance." }
       - { php: "APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis", dart: "APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis", symbol: CacheBasedMaintenanceMode, note: "Laravel's payload under illuminate:foundation:down, after CACHE_PREFIX, with no expiry; servers read it at most once a second, in the background after the first read, keep the last state when the store cannot be read, and answer as down before their first read." }
       - { php: "app()->maintenanceMode()->active()", dart: "await app.maintenanceMode.active()", symbol: Application.maintenanceMode, note: "**async**; FileBasedMaintenanceMode or CacheBasedMaintenanceMode." }

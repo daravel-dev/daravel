@@ -1,4 +1,5 @@
-<!-- source: orm.md sha256:bac865ce6ed4 -->
+<!-- source: orm.md -->
+<!-- sha256:2258e83b4400 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -7,6 +8,7 @@ relasinya; [Database](database.md) menunjukkan model lengkap dan query
 builder-nya.
 
 ## Definisi
+<!-- sha256:b7672f485792 -->
 
 ```dart
 final class User extends Model {
@@ -49,7 +51,46 @@ default). Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
 kecuali model sudah men-set-nya, seperti Laravel: yang di-set ke `null`
 tetap `null`.
 
+### Kolom generated
+<!-- sha256:82db49d89d2f -->
+
+`generated:` menyebut kolom yang dihitung database (`virtualAs` dan
+`storedAs` di migration, lihat
+[Kolom generated](database.md#kolom-generated)). Database menolak nilai
+untuk kolom itu, jadi save tidak menyertakannya di insert dan update, dan
+`fill` (bersama `create` dan `update`) mengabaikannya, apa pun kata
+`fillable` dan `guarded`, tanpa `MassAssignmentException`. Model tetap
+membacanya dari barisnya, dan map dari model lain bisa diberikan utuh:
+
+```dart
+static final ModelDefinition<Person> definition = ModelDefinition<Person>(
+  table: 'people',
+  factory: Person.new,
+  fillable: ['first', 'last'],
+  generated: Person.generatedColumns,
+);
+
+final copy = await Person.create(ada.toMap()..remove('id'));
+```
+
+`dartisan model:sync` menulis `static const List<String> generatedColumns`
+ke model dari tabelnya, dan memberi peringatan bila definisinya memberi
+daftar lain atau tidak memberi sama sekali. Nama dibandingkan tanpa
+membedakan huruf besar dan kecil.
+
+Kolom generated tidak pernah dirty: `isDirty`, `getDirty`, `getChanges` dan
+`wasChanged` tidak menyebutnya, dan `replicate()` tidak menyalinnya. Nilai
+yang di-set pada model untuknya (`setAttr`, `forceFill`) tidak ditulis, dan
+save membuangnya: model menyimpan nilai yang dibacanya dari baris, atau
+tidak ada nilai setelah insert. `refresh()` membaca nilai yang dihitung
+database. `increment` dan `decrement` milik model (sebagai kolom atau di
+`extra`) serta `update`, `increment` dan `decrement` massal dari query model
+melempar `ArgumentError` yang menyebut kolom generated itu sebelum apa pun
+ditulis, juga bila ditulis dengan tabelnya (`people.full_name`) atau path
+JSON (`meta->x`). Query builder (`DB.table`) tidak mengenal daftar ini.
+
 ## Atribut
+<!-- sha256:298b0b966fa6 -->
 
 Cast: `Cast.integer`, `decimal`, `boolean`, `string`, `dateTime`, `date`,
 `json`, `Cast.enumeration(MyEnum.values)`, dan `Cast.custom(...)`.
@@ -112,6 +153,7 @@ model berbagi map-nya dengan map tersebut dan baru menyalinnya saat penulisan
 berikutnya.
 
 ### Status dirty
+<!-- sha256:f11a2531306e -->
 
 `isDirty()`, `getDirty()`, dan `isClean()` membandingkan atribut dengan
 nilai yang dibaca seperti `originalIsEquivalent` milik Laravel, sehingga
@@ -120,7 +162,8 @@ nilai yang dibaca dalam bentuk lain bukan perubahan:
 - Tanggal (cast tanggal, `created_at`, `updated_at`, dan `deleted_at`
   dengan soft delete) dibandingkan seperti kolom menyimpannya:
   `2026-01-02T03:04:05Z` yang dibaca dan instan yang sama yang di-set
-  sama, dalam detik yang sama.
+  sama, dalam detik yang sama, atau dalam pecahan detik yang ditulis
+  `dateFormat` milik model.
 - `Cast.json` dibandingkan setelah di-decode, seperti array PHP:
   `{"a": 1}` yang dibaca dan `{'a': 1}` yang di-set sama, tetapi key dalam
   urutan lain atau `1.0` untuk `1` adalah perubahan, seperti di Laravel.
@@ -149,6 +192,7 @@ timestamp (dan `deleted_at` dengan soft delete), serta relasi yang sudah
 dimuat: model terkait yang sama, dalam map milik salinan sendiri.
 
 ### Serialisasi
+<!-- sha256:77b0c8fe51e9 -->
 
 `hidden:` dan `visible:` menentukan apa yang ditulis `toJson`, seperti
 `$hidden` dan `$visible`, dan `appends:` menambahkan accessor ke dalamnya.
@@ -179,6 +223,7 @@ masuk ke JSON sebagai teks PDO (`2024-01-02 10:20:30`); `created_at`,
 `updated_at`, `deleted_at`, dan kolom yang di-cast memakai ISO-8601.
 
 ## Registry model
+<!-- sha256:4da0d9781962 -->
 
 `bootstrap/models.dart` mencantumkan model aplikasi, seperti registry lain
 mencantumkan migrasi dan job (Daravel tidak menemukan apa pun lewat
@@ -206,6 +251,7 @@ Proyek yang dibuat sebelum 1.3 bisa menambahkan file ini secara manual
 `.withModels(models)`; sampai saat itu, semua hal lain tetap berjalan.
 
 ## Relasi
+<!-- sha256:8632d6f550df -->
 
 `HasOne`, `HasMany`, `BelongsTo`, `BelongsToMany` (dengan `withPivot` dan
 `withTimestamps`), `HasManyThrough`, `HasOneThrough`, serta relasi
@@ -277,6 +323,7 @@ for (final post in posts) {
 menjalankan query, jadi `preventLazyLoading` berlaku seperti sebelumnya.
 
 ### Eager loading kolom tertentu
+<!-- sha256:08eaa4e1a379 -->
 
 Seperti di Laravel, `relation:column,column` hanya membaca kolom-kolom itu
 dari sebuah relasi, di kedalaman berapa pun, dan juga sebagai key map di
@@ -299,7 +346,74 @@ Daravel menambahkannya: owner key dari `BelongsTo`, foreign key dari
 perantara dari `HasManyThrough` tetap dipilih, dan kolom-kolomnya diberi
 nama tabel, sehingga `id` tidak pernah ambigu.
 
+### Limit per parent
+<!-- sha256:496688191650 -->
+
+`limit` atau `offset` di dalam constraint eager load berlaku untuk setiap
+parent, seperti limit di Laravel 11: contoh di atas memuat lima komentar
+terbaru dari setiap post, bukan lima komentar secara total. (Laravel
+menerapkan `offset` tanpa limit ke seluruh batch; Daravel juga
+menerapkannya ke setiap parent.) Baris relasi setiap
+parent diberi nomor dengan `ROW_NUMBER() OVER (PARTITION BY ...)` setelah
+global scope model relasinya diterapkan, menurut urutan constraint, dan
+setiap parent menyimpan baris setelah offset-nya sampai limit-nya. Baris
+yang seri diurutkan menurut primary key model relasinya dengan arah urutan
+terakhir, naik bila tidak ada urutan atau urutan terakhirnya raw
+(`orderByRaw`); constraint yang dikelompokkan (`groupBy`) tidak punya
+pengurut tambahan. Nomor itu tidak pernah sampai ke model: tidak ke
+atributnya, `toJson()`, atau status dirty-nya.
+
+```dart
+// The second and third latest comments of every post.
+await Post.query().with_({
+  'comments': (q) => q.latest().offset(1).limit(2),
+}).get();
+```
+
+Ini berlaku untuk setiap relasi yang memuat banyak parent sekaligus:
+`HasMany`, `HasOne` (juga dengan `ofMany`), `BelongsToMany` beserta
+pivot-nya, `HasManyThrough`, `HasOneThrough`, `MorphMany`, `MorphOne`,
+`MorphToMany`, dan `MorphedByMany`. Daravel juga menerapkannya pada
+`BelongsTo` dan `MorphTo`, yang di Laravel limit-nya berlaku untuk seluruh
+batch: setiap parent-nya punya paling banyak satu model, jadi `offset(1)`
+membuatnya kosong. Query yang bukan eager load, seperti
+`post.relatedQuery('comments').limit(5)`, tetap memakai `LIMIT` biasa.
+
+Baris diberi nomor di atas apa yang dipilih constraint, jadi urutan menurut
+alias dari kolom yang dipilih (`selectRaw('points * 10 AS weight')`, atau
+`points * 10 weight` tanpa `AS`, atau kolom `withCount`) mengurutkan nilai
+yang diterima model, yang dihitung sekali. Nama kolom tanpa tabel dibaca
+dari tabel relasinya: urutkan menurut kolom pivot atau tabel perantara
+dengan nama lengkapnya (`role_user.created_at`). Urutan yang tidak ada di
+kolom yang dipilih (kolom yang tidak dipilih, `orderByRaw`) ikut dipilih
+dengan nama berawalan `__daravel_`, lalu dibuang dari baris. Urutan raw
+boleh menyebut alias secara tunggal (`orderByRaw('score DESC')`), seperti
+yang diizinkan PostgreSQL; urutan raw yang memakai alias di dalam ekspresi
+(`score * 2`) ditolak, karena alias itu tidak bisa dibaca di tempat
+ekspresinya dipilih. Daravel mencadangkan awalan itu: constraint dengan
+limit yang memilih nama seperti itu ditolak.
+
+Constraint `DISTINCT` dibuat distinct lebih dulu, jadi hanya bisa diurutkan
+menurut apa yang dipilihnya, menurut kolom atau alias (`role_user.created_at`
+membaca `pivot_created_at` yang dipilihnya); urutan lain, seperti ekspresi
+raw, ditolak. Baris yang seri hanya diurutkan menurut primary key bila
+constraint itu memilih key tersebut, dengan alias apa pun: tanpa key itu,
+baris seri dari satu parent tidak punya urutan tetap. Kolom yang dipakai
+relasi untuk mencocokkan barisnya (key parent, key pivot, dan key tabel
+perantara) dipilih lagi setelah global scope model relasinya dijalankan,
+walaupun scope itu mengganti kolom yang dipilih. Union atau row lock di
+constraint yang punya limit ditolak dengan `UnsupportedError`.
+
+Fitur ini butuh window function: PostgreSQL, MySQL 8.0.2, MariaDB 10.2,
+atau SQLite 3.25 ke atas. Di server yang lebih lama, eager load melempar
+`UnsupportedError` sebelum query dijalankan, alih-alih mengembalikan
+sebagian baris saja. Versi server dibaca sekali per driver database,
+jadi failover ke server yang lebih lama di belakang driver yang sama tidak
+diperiksa ulang; eager load di dalam transaksi membacanya lewat koneksi
+transaksi itu.
+
 ### Query keberadaan bersarang
+<!-- sha256:c56804b21d36 -->
 
 `whereHas`, `orWhereHas`, `has`, `whereDoesntHave`, `orWhereDoesntHave`,
 `doesntHave`, dan `withWhereHas` menerima relasi bersarang, sedalam apa pun.
@@ -347,6 +461,7 @@ yang mengikuti user) juga bisa: tabel di dalamnya mendapat alias, seperti
 membandingkan child dengan parent di luarnya, bukan dengan dirinya sendiri.
 
 ### Jalur relasi bertipe
+<!-- sha256:14a31c1779e9 -->
 
 `dartisan model:sync` menulis record `rels` ke setiap model
 (`User.rels.posts`, sebuah `RelationToken<User, Post>`) dan, sesudah kelasnya,
@@ -395,6 +510,7 @@ jalur yang disusun saat runtime.
   tipe nilainya: `where(User.cols.age, 'abc')` tetap lolos kompilasi.
 
 ### Agregat relasi
+<!-- sha256:e17df274f0f2 -->
 
 `withCount`, `withSum`, `withAvg`, `withMin`, `withMax`, dan `withExists`
 menambahkan satu kolom per relasi, dengan nama seperti di Laravel
@@ -420,6 +536,7 @@ adanya dari driver: angka di SQLite, string untuk hasil `DECIMAL`/`numeric`
 di MySQL dan PostgreSQL, sama seperti PDO di Laravel.
 
 ### Tambahan untuk relasi
+<!-- sha256:b78000a5390d -->
 
 ```dart
 BelongsTo<User>(() => User.definition, foreignKey: 'user_id').withDefault();
@@ -455,6 +572,7 @@ primary key.
 baris yang tidak satu pun kolomnya cocok.
 
 ## Relasi polimorfik
+<!-- sha256:3b9678ec66c2 -->
 
 Relasi polimorfik memungkinkan satu tabel dimiliki beberapa model: komentar
 pada post dan video, gambar dari user dan produk, tag yang dipakai bersama
@@ -532,6 +650,7 @@ harus dicantumkan di `types:` atau di morph map. Karena alasan yang sama,
 Laravel membaca tipe yang berbeda-beda dari tabelnya.
 
 ## Scope, soft delete, dan event
+<!-- sha256:abd810de5e42 -->
 
 - Local scope (`scopes:`) dipanggil dengan `query.scope('published')`;
   `globalScopes:` dan `namedGlobalScopes:` berlaku untuk setiap query.
@@ -641,8 +760,47 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   melempar `ArgumentError` sebelum apa pun ditulis: heksadesimal, `NaN`,
   `1_000`, spasi no-break di sekitar digit, dan teks yang hanya diawali
   angka (`"5abc"`, yang di PHP ditambah dengan peringatan).
+- Global scope membatasi baris mana yang disentuh penulisan massal dari
+  query model (`update`, `increment`, `decrement`, `delete`,
+  `forceDelete`, `restore`), bukan apa yang ditulisnya, dan penulisan
+  massal tidak memicu event model, sama seperti Laravel:
+  `Post.query().where('id', id).update({'tenant_id': other})` akan
+  memindahkan baris yang terlihat oleh tenant ke tenant lain.
+  `bulkWriteGuards:` pada definisi melihat setiap penulisan massal lebih
+  dulu (`write.kind`, `write.values` yang hanya-baca beserta `updated_at`
+  yang ditambahkan model, `write.query`) dan menolaknya dengan melempar
+  error, sehingga tidak ada yang ditulis:
+
+  ```dart
+  bulkWriteGuards: [
+    (write) {
+      if (write.writes('tenant_id')) {
+        throw StateError('tenant_id cannot be changed in bulk');
+      }
+    },
+  ],
+  ```
+
+  `write.kind` bernilai `delete` untuk soft delete (nilainya adalah
+  timestamp) maupun hard delete (tanpa nilai). `write.query` adalah query
+  sebagaimana dipanggil: `forceDelete` juga mencapai baris yang di-soft
+  delete dan `restore` hanya baris itu, apa pun filter trash-nya.
+  `write.writes(column)` membaca key seperti database membacanya:
+  dipangkas spasinya, dengan atau tanpa nama tabel, tanpa membedakan huruf
+  besar-kecil (di PostgreSQL juga, tempat `Tenant_ID` yang dikutip adalah
+  kolom lain, sehingga guard menolaknya alih-alih melewatkannya), dan path
+  JSON menunjuk kolom tempat ia berada (`meta->a.tenant_id` menulis
+  `meta`). Guard berjalan di dalam transaksi pemanggil, dan guard yang
+  melempar error di sana ikut membatalkannya. `withoutGlobalScopes()`
+  tidak mematikan guard, dan query relasi
+  (`user.relatedQuery<Post>('posts')`) juga menjalankannya. Penulisan
+  instance model (`save`, `update`, `model.increment`) adalah urusan
+  observer, sedangkan `DB.table(...)` dan query builder di bawah query
+  model (`query.builder.update(...)`) bukan query model: semuanya tidak
+  menjalankan guard. Laravel tidak punya padanannya.
 
 ## Perbedaan dari Laravel
+<!-- sha256:2f3c0abc288d -->
 
 Status model mengikuti Eloquent, dicek terhadap Laravel 12 oleh test
 konformansi. Perbedaan berikut disengaja:
@@ -674,6 +832,7 @@ konformansi. Perbedaan berikut disengaja:
   Laravel menyalinnya.
 
 ## Padanan Laravel
+<!-- sha256:80a6eabff9ff -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

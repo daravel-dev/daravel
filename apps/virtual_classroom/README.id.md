@@ -1,4 +1,5 @@
-<!-- source: README.md sha256:9aaf32566248 -->
+<!-- source: README.md -->
+<!-- sha256:1801659574ab -->
 # Kelas virtual (contoh)
 
 [English](README.md) · Bahasa Indonesia
@@ -21,6 +22,7 @@ Halaman dan pesan API tersedia dalam bahasa Inggris dan Indonesia: **EN | ID**
 di header, atau lewat `Accept-Language`.
 
 ## Kebutuhan
+<!-- sha256:728984a4de63 -->
 
 - Dart SDK 3.14 atau lebih baru: `dart --version`. Repositori mengunci
   versinya di `.fvmrc`; dengan [fvm](https://fvm.app), tambahkan `fvm` di
@@ -33,6 +35,7 @@ di header, atau lewat `Accept-Language`.
   [Google Calendar](#google-calendar).
 
 ## Menyiapkan
+<!-- sha256:c9c756400e2e -->
 
 ```bash
 git clone https://github.com/daravel-dev/daravel.git
@@ -49,6 +52,7 @@ Semua user hasil seed login dengan `password`: `teacher@example.com`, dan
 `student1@example.com` sampai `student3@example.com`.
 
 ## LiveKit
+<!-- sha256:3d398b238a48 -->
 
 LiveKit adalah server video yang dihubungi browser. Pasang dan jalankan di
 luar repositori ini dengan salah satu cara berikut, dan jangan pernah
@@ -74,6 +78,7 @@ tambahkan `--node-ip 127.0.0.1` agar browser bisa menjangkau port media
 lewat port forwarding WSL.
 
 ## Google Calendar
+<!-- sha256:5046324d4414 -->
 
 Opsional. Biarkan `GOOGLE_APPLICATION_CREDENTIALS` kosong dan pelajaran
 dijadwalkan tanpa undangan; tampilan kalender di halaman lalu menunjukkan
@@ -89,6 +94,7 @@ GOOGLE_CALENDAR_ID=school@example.org
 ```
 
 ## Menjalankan
+<!-- sha256:67bf91042eba -->
 
 ```bash
 dart run bin/dartisan.dart serve          # http://127.0.0.1:8000, Ctrl+C untuk berhenti
@@ -96,6 +102,7 @@ dart run bin/dartisan.dart queue:work     # di terminal lain: undangan kalender
 ```
 
 ## Mencoba
+<!-- sha256:108b9d4f974b -->
 
 1. Buka <http://127.0.0.1:8000>. Halaman otomatis masuk sebagai guru.
 2. **Masuk LiveKit Room** pada pelajaran hasil seed. Browser meminta izin
@@ -113,6 +120,7 @@ selesai (409 di luar rentang itu). Tanpa server LiveKit, room menampilkan
 pemberitahuan beserta token bertanda tangan yang tetap bisa Anda periksa.
 
 ## API
+<!-- sha256:6c09ff210deb -->
 
 | Route | Siapa | Fungsinya |
 | :-- | :-- | :-- |
@@ -138,6 +146,7 @@ menuruti perintah mute dari peserta yang token bertanda tangannya menyatakan
 `teacher`.
 
 ## Dirancang untuk menit pertama kelas
+<!-- sha256:da07cfab93e0 -->
 
 Semua siswa sebuah sekolah bergabung di menit yang sama. Endpoint join
 ditulis untuk itu:
@@ -154,6 +163,7 @@ ditulis untuk itu:
   lambat atau gagal tidak pernah menunda atau menggagalkan request.
 
 ## Menjalankan test
+<!-- sha256:8f6b2886ef27 -->
 
 ```bash
 dart test                                 # di apps/virtual_classroom
@@ -163,6 +173,7 @@ Test tidak membutuhkan LiveKit maupun Google: panggilan HTTP-nya dipalsukan
 dan diperiksa.
 
 ## Kalau ada masalah
+<!-- sha256:94632fc70214 -->
 
 | Gejala | Penyebab dan solusi |
 | :-- | :-- |
@@ -175,12 +186,14 @@ dan diperiksa.
 | Anda ingin database bersih | Hapus `database/database.sqlite`, lalu jalankan `migrate --seed` lagi |
 
 ## Memakainya di luar repositori ini
+<!-- sha256:8ac6101f74a8 -->
 
 Salin foldernya, hapus baris `resolution: workspace` dari `pubspec.yaml`,
 ganti setiap constraint `any` pada paket Daravel dengan rilis terkini
 (misalnya `^1.24.0`), lalu jalankan `dart pub get` di folder tersebut.
 
 ## Membawanya ke aplikasi Laravel yang sudah ada
+<!-- sha256:9399ba9c1c8b -->
 
 Tabelnya adalah tabel Laravel biasa. Aplikasi yang sudah punya data
 pelajaran di Laravel bisa mengarahkan kode ini ke tabel `meetings` miliknya

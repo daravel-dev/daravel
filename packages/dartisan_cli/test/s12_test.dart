@@ -53,6 +53,7 @@ void main() {
         'name': 'n',
         'model': 'Thing',
         'modelFile': 'thing',
+        'modelImport': 'package:demo/app/models/thing.dart',
         // request.test (make:request --test)
         'file': 'thing_request',
         'function': 'thingFactory',
@@ -810,6 +811,25 @@ final class Score extends Model {
         expect(env, contains('# HTTP_MAX_QUEUE_DELAY=500ms'));
       }
       expect(block(starter), block(files['.env.example']!));
+    });
+
+    test('the template and the starter leave APP_ISOLATES unset: auto, '
+        'with the opt-out said', () {
+      final files = newProjectFiles(
+        package: 'blog',
+        appName: 'Blog',
+        source: const PathSource('/repo'),
+      );
+      final starter = File(
+        p.join(repoRoot, 'apps', 'daravel_starter', '.env.example'),
+      ).readAsStringSync().replaceAll('\r\n', '\n');
+      for (final env in [files['.env']!, files['.env.example']!, starter]) {
+        expect(parseEnvKeys(env), isNot(contains('APP_ISOLATES')));
+        expect(env, contains('\n# APP_ISOLATES=auto\n'));
+        expect(env, contains('APP_ISOLATES=1'));
+        // Shared by the isolates: auto runs several.
+        expect(parseEnvKeys(env)['CACHE_STORE'], 'process');
+      }
     });
   });
 

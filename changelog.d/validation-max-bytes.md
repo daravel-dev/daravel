@@ -1,3 +1,0 @@
-### Added
-
-- Validation: `max_bytes:N` (`Rules.maxBytes(N)`, `Rules.string().maxBytes(N)`) limits a string to N bytes once UTF-8 encoded, for columns limited in bytes: a MySQL/MariaDB `TEXT` holds 65,535 bytes, and under `utf8mb4` a character takes 1 to 4, so no character limit (`max`) fits it and a value that passed `max:65535` could still fail the write with *Data too long* (a `500`). It counts bytes as `utf8.encode` writes them without encoding the value, stops counting past the limit, and lets other types through to their own rules. The message (`max_bytes`, English and Indonesian) names the limit as `:max`; `invalid_validation_rule` accepts the rule with an integer argument, and the rule-string fix writes `maxBytes(N)`. Not a Laravel rule. (#722)

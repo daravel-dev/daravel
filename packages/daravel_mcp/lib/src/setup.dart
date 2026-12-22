@@ -21,6 +21,10 @@ extension McpApplicationBuilder on ApplicationBuilder {
     final registry = McpServers(servers);
     return withConfig<McpConfig>(McpConfig.fromEnv)
         .withConfigCheck(McpConfig.check)
+        .withIsolateState(
+          McpConfig.isolateState,
+          settings: const ['MCP_SESSION_STORE'],
+        )
         .withBindings((container) => container.instance<McpServers>(registry));
   }
 }

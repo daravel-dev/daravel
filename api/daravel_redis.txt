@@ -375,6 +375,7 @@ member RedisConnection.isClosed getter -> bool
 member RedisConnection.onMessage field final void Function(List<Object?>)?
 member RedisConnection.open static method -> Future<RedisConnection>
 member RedisConnection.open(0) required RedisConnectionConfig
+member RedisConnection.open(cancel:) optional Future<void>?
 member RedisConnection.open(connected:) optional void Function(RedisConnection)?
 member RedisConnection.open(onMessage:) optional void Function(List<Object?>)?
 member RedisConnection.send method -> Future<Object?>
@@ -665,6 +666,10 @@ member RedisStore.put(ttl:) optional Duration?
 member RedisStore.putMany method -> Future<void>
 member RedisStore.putMany(0) required Map<String, Object?>
 member RedisStore.putMany(ttl:) optional Duration?
+member RedisStore.refreshLock method -> Future<bool>
+member RedisStore.refreshLock(0) required String
+member RedisStore.refreshLock(1) required String
+member RedisStore.refreshLock(2) required Duration
 member RedisStore.releaseLock method -> Future<bool>
 member RedisStore.releaseLock(0) required String
 member RedisStore.releaseLock(1) required String
@@ -724,6 +729,10 @@ member RedisTaggedCacheStore.put(ttl:) optional Duration?
 member RedisTaggedCacheStore.putMany method -> Future<void>
 member RedisTaggedCacheStore.putMany(0) required Map<String, Object?>
 member RedisTaggedCacheStore.putMany(ttl:) optional Duration?
+member RedisTaggedCacheStore.refreshLock method -> Future<bool>
+member RedisTaggedCacheStore.refreshLock(0) required String
+member RedisTaggedCacheStore.refreshLock(1) required String
+member RedisTaggedCacheStore.refreshLock(2) required Duration
 member RedisTaggedCacheStore.releaseLock method -> Future<bool>
 member RedisTaggedCacheStore.releaseLock(0) required String
 member RedisTaggedCacheStore.releaseLock(1) required String
@@ -802,6 +811,10 @@ member TieredStore.put(ttl:) optional Duration?
 member TieredStore.putMany method -> Future<void>
 member TieredStore.putMany(0) required Map<String, Object?>
 member TieredStore.putMany(ttl:) optional Duration?
+member TieredStore.refreshLock method -> Future<bool>
+member TieredStore.refreshLock(0) required String
+member TieredStore.refreshLock(1) required String
+member TieredStore.refreshLock(2) required Duration
 member TieredStore.releaseLock method -> Future<bool>
 member TieredStore.releaseLock(0) required String
 member TieredStore.releaseLock(1) required String
@@ -874,17 +887,17 @@ type RedisNode typedef ({String host, int port})
 type RedisNodeClient final class extends RedisClient
 type RedisOverloadedException final class extends RedisConnectionException
 type RedisPingCommand final class extends DaravelCommand
-type RedisQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
+type RedisQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, NonDatabaseQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
 type RedisQueueEngine enum
 type RedisScript final class
 type RedisSerializer enum
 type RedisStatsCommand final class extends DaravelCommand
-type RedisStore final class implements CachePrefixShaping, RateCounterStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
+type RedisStore final class implements CachePrefixShaping, LockRefreshingCacheStore, RateCounterStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
 type RedisSubscription final class
-type RedisTaggedCacheStore final class implements TaggedCacheStore
+type RedisTaggedCacheStore final class implements LockRefreshingCacheStore, TaggedCacheStore
 type RedisThrottleBuilder final class
 type RedisUndo typedef List<Object?> Function(Duration)
 type RespDecoder final class
 type RespError final class
 type RespPush final class
-type TieredStore final class implements RateCounterStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
+type TieredStore final class implements LockRefreshingCacheStore, RateCounterStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore

@@ -77,6 +77,16 @@ Application createApp() {
           'DARAVEL_PROCESS_OVERRIDES': '',
         },
       })
+      // A store of one isolate that only the booted application shows
+      // (CACHE_STORE=local in the environment).
+      .withCacheStore('local', (c) => MemoryStore())
+      // A default connection of SQLite in memory that only the booted
+      // application shows (DB_CONNECTION=tenant in the environment).
+      .withDatabaseConnection(
+        'tenant',
+        (env) => const ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+      )
+      .withProviders(const [_BootLine()])
       // Logs APP_ISOLATES and the pool of the default connection of its
       // application.
       .withEmbeddedWorker('probe', (app, control) async {
@@ -164,6 +174,19 @@ Application createApp() {
       .create();
   _served = app;
   return app;
+}
+
+/// Says on the output, as a log record, each boot of the main isolate's
+/// application: a server boots it once.
+final class _BootLine extends ServiceProvider {
+  const _BootLine();
+
+  @override
+  void boot(Container container) {
+    if (_isolate == 'main') {
+      stdout.writeln('{"message":"provider booted in main"}');
+    }
+  }
 }
 
 /// A child of APP_PROCESSES with SERVED_CHILD_CONFLICT.

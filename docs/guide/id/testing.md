@@ -1,4 +1,5 @@
-<!-- source: testing.md sha256:40d4cd2d3eea -->
+<!-- source: testing.md -->
+<!-- sha256:e29b9a8a19a6 -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -30,7 +31,10 @@
   (`assertAuthenticated`, `assertGuest`).
 - `refreshDatabase(() => createApp(...))` menjalankan setiap test di dalam
   transaksi yang di-rollback (`RefreshDatabase` dari Laravel); `assertDatabaseHas` /
-  `assertDatabaseMissing` / `assertDatabaseCount`.
+  `assertDatabaseMissing` / `assertDatabaseCount`. `DB.inTransaction` dan
+  `DB.transactionLevel()` menghitung transaksi itu, seperti di Laravel;
+  `DB.inApplicationTransaction` dan `DB.applicationTransactionLevel()`
+  tidak ([Database](database.md#query)).
 - Fake: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, dengan
   `assertDispatched`, `assertPushed`, ...
 - Waktu: `freezeTime()`, `travel(duration)`, `travelTo(time)`; waktu domain
@@ -50,6 +54,7 @@ Jalankan suite-nya dengan `dartisan test` (`--coverage` menulis
 `coverage/`).
 
 ### Aplikasi untuk test
+<!-- sha256:83582e0ed7da -->
 
 `bootTestApp(createApp)` membuat aplikasi dengan environment test lalu
 mem-boot-nya. `createApp` adalah fungsi di `bootstrap/app.dart`, bertipe
@@ -121,6 +126,7 @@ Nilai `DB_*` lain yang dibaca koneksi server (`DB_PORT`, `DB_USERNAME`,
 kecuali `env` memberikannya.
 
 ## Path JSON
+<!-- sha256:863a0a4a5434 -->
 
 `assertJsonPath`, `assertJsonPathExists`, `assertJsonMissingPath`,
 `assertJsonCount`, dan `assertJsonStructure` menerima path dengan notasi
@@ -150,6 +156,7 @@ length 2)`, `[first] is not a list index at [items] (list length 2)`, atau
 list`. Paling banyak 20 key yang disebut.
 
 ## Route web: cookie, session, dan CSRF
+<!-- sha256:80a9cf3c5a5e -->
 
 Test di Laravel menyimpan session di memori antar-request dan melewati
 CSRF. Daravel membaca session dari cookie-nya di setiap request dan tetap
@@ -213,6 +220,7 @@ route tersebut; `daravel_test` membaca session lewat interface core
 bekerja lewat transport socket.
 
 ## Command dartisan
+<!-- sha256:3b7981a89e94 -->
 
 `dartisan(app, commands, args)` menjalankan sebuah command `dartisan` di
 aplikasi milik test, di isolate ini (padanan `$this->artisan()` di
@@ -322,6 +330,7 @@ ditawarkan sebagai baris tersendiri; `expectsConfirmation` menjawab `yes`
 atau `no` (default `answer: false`).
 
 ## Di dalam proses atau lewat socket
+<!-- sha256:fdf8b8922184 -->
 
 `TestClient` memanggil `Application.handle` secara langsung: cepat, dan
 cukup untuk sebagian besar test. Apa yang dilakukan `dart:io` sendiri
@@ -348,6 +357,7 @@ milik test. Menjalankan suite dengan kedua cara di CI menangkap apa yang
 tidak terlihat oleh test di dalam proses.
 
 ## Di browser (Playwright)
+<!-- sha256:cf4a6745de13 -->
 
 `TestClient` menguji aplikasi dari dalam. Suite end-to-end mengujinya dari
 luar, seperti yang dilihat browser dan HTTP client: halaman tampil tanpa
@@ -381,6 +391,7 @@ menit per IP di project baru). Suite di starter berjalan di CI pada
 setiap commit.
 
 ## Test konformansi
+<!-- sha256:e0922216b728 -->
 
 `package:daravel_test/conformance.dart` menyediakan kontrak wire Laravel 12
 sebagai matcher, sehingga aplikasi bisa membuktikan bahwa aplikasinya masih
@@ -416,6 +427,7 @@ Proyek baru menyertakan `test/conformance/` dan `dart_test.yaml`; jalankan
 dengan `dartisan test --conformance`.
 
 ## Padanan Laravel
+<!-- sha256:045a5b08d741 -->
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
 

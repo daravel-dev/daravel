@@ -1,7 +1,9 @@
-<!-- source: deployment.md sha256:f666e8d15da2 -->
+<!-- source: deployment.md -->
+<!-- sha256:419063ae4ba9 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
+<!-- sha256:bc5c8c5f4f6d -->
 
 Daravel dirancang dari fondasinya untuk memutus ketergantungan pada runtime interpreter yang berat seperti PHP-FPM atau Node.js. Melalui kompilasi **Ahead-of-Time (AOT)**, seluruh kode aplikasi, router, middleware, ORM Eloquent, dan dependensi dikompilasi menjadi kode mesin dan dikirim sebagai **satu bundle mandiri (sebuah folder), tanpa Dart SDK atau runtime di server**. Salin folder itu utuh, lalu jalankan `bin/server`:
 
@@ -48,6 +50,7 @@ menjalankannya. `libcrypt.so.1` (libxcrypt) opsional: bila terpasang,
 bcrypt berjalan di library itu, dan bila tidak, di Dart.
 
 ### Mengapa AOT Bundle Menjadi Terobosan?
+<!-- sha256:4d3afc6750c9 -->
 
 1. **Tanpa SDK atau Runtime di Server:**
    Server produksi tidak perlu menginstal Dart SDK, tidak perlu interpreter runtime, dan tidak membawa folder dependensi raksasa seperti `vendor/` atau `node_modules/`. Bundle langsung berjalan apa adanya di host Linux yang memiliki glibc 2.34 atau lebih baru.
@@ -61,6 +64,7 @@ bcrypt berjalan di library itu, dan bila tidak, di Dart.
 ---
 
 ## Panduan Lengkap: Dari Build Sampai Deploy
+<!-- sha256:67e6d6e36ad0 -->
 
 Berikut adalah panduan langkah demi langkah mempersiapkan, mem-build, dan mendeploy aplikasi Daravel ke lingkungan produksi:
 
@@ -75,6 +79,7 @@ Berikut adalah panduan langkah demi langkah mempersiapkan, mem-build, dan mendep
 ---
 
 ## 1. Persiapan & Audit Pra-Build
+<!-- sha256:2086ae5bf6ea -->
 
 Sebelum mem-build bundle, lakukan verifikasi integritas konfigurasi:
 
@@ -91,6 +96,7 @@ dart run bin/dartisan.dart env:encrypt --env=production
 ---
 
 ## 2. Kompilasi Native Bundle
+<!-- sha256:eb0f267009a7 -->
 
 Daravel menyediakan perkakas build terintegrasi melalui CLI `dartisan build`:
 
@@ -165,6 +171,7 @@ yang punya `libsqlite3`); server yang kemudian membuka SQLite tanpa library
 itu mendapat error yang menjelaskannya.
 
 ### Waktu build dan memori
+<!-- sha256:cdafa7b08be6 -->
 
 `dartisan build` mengompilasi seluruh aplikasi secara ahead-of-time; di
 laptop prosesnya satu sampai tiga menit. Di WSL2 dengan proyek pada bind
@@ -181,6 +188,7 @@ dan tetap di ratusan megabyte rendah di bawah beban dengan beberapa isolate
 sama).
 
 ### Build di satu OS, jalankan di OS lain
+<!-- sha256:ef82e0b87342 -->
 
 `--target-os` dan `--target-arch` mem-build bundle untuk mesin lain,
 misalnya server Linux dari laptop Windows:
@@ -222,6 +230,7 @@ build` menjelaskan hal ini; jalankan ulang, atau build dengan `--no-sqlite
 --force` bila aplikasi memakai PostgreSQL atau MySQL.
 
 ## Docker
+<!-- sha256:664e3da3fa33 -->
 
 `dartisan build --docker` menulis `Dockerfile` multi-stage (builder Dart SDK,
 runtime `debian:bookworm-slim`, user non-root, tanpa perlu SQLite sistem)
@@ -251,6 +260,7 @@ services:
 ```
 
 ## Port dan platform container
+<!-- sha256:9237161a5757 -->
 
 Server mendengarkan di `APP_HOST:APP_PORT` (`127.0.0.1:8000` secara default).
 Di Cloud Run, Railway, Render, Fly.io, dan platform serupa yang menyuntikkan
@@ -260,10 +270,13 @@ dihasilkan men-set `PORT=8080` sebagai default yang bisa ditimpa platform.
 `SIGTERM` menuntaskan request yang sedang berjalan dalam `SHUTDOWN_TIMEOUT`.
 
 ## Konkurensi
+<!-- sha256:b0e5cabaeccf -->
 
 `APP_ISOLATES=N` (atau `serve --isolates=N`) menjalankan supervisor dan N
 worker isolate yang berbagi satu port. State per proses (rate limit,
-penyimpanan cache `process`, lock, metrik) melewati coordinator. Mulailah
+penyimpanan cache `process`, lock, metrik) melewati coordinator, satu per
+proses, berapa pun jumlah isolate-nya
+([seberapa banyak yang dipikulnya](operations.md#seberapa-banyak-yang-dipikul-coordinator)). Mulailah
 dengan satu isolate per vCPU, dalam batas
 [yang dijalankan VM pada saat yang sama](#isolate-yang-berjalan-pada-saat-yang-sama),
 lalu ukur (lihat [Performa](performance.md)).
@@ -283,6 +296,7 @@ yang kelima dalam satu menit adalah crash loop: server berhenti, dan
 `bin/server.dart` hasil generate sebagai exit code proses.
 
 ### Isolate yang berjalan pada saat yang sama
+<!-- sha256:8f2c6b69b8f3 -->
 
 Semua isolate dalam satu proses adalah satu grup bagi Dart VM: isolate
 utama, isolate HTTP, isolate hashing, worker `Concurrency.run`, queue
@@ -392,6 +406,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
+<!-- sha256:67f579bf7be2 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -411,7 +426,91 @@ proses berisi dua isolate di mesin delapan core. Platform container
 melakukan hal yang sama dengan replika; pakai satu proses per replika di
 sana ([Beberapa replika](#beberapa-replika)).
 
+### Berganti ke rilis baru
+<!-- sha256:0f3f829e1081 -->
+
+Dengan `APP_PROCESSES` di atas 1, `SIGHUP` ke supervisor mengganti
+prosesnya dengan proses baru tanpa satu request pun ditolak:
+
+1. Supervisor menjalankan generasi baru dari apa yang sekarang ada di
+   path tempat ia dijalankan (arahkan symlink `current` ke rilis baru
+   lebih dulu), di bank port yang lain: `APP_PORT + N` sampai
+   `APP_PORT + 2N - 1`, lalu kembali ke bank pertama pada swap
+   berikutnya. Blok `upstream` yang dicetak mencantumkan kedua bank.
+2. Supervisor menunggu sampai setiap proses baru menjawab `/up/ready`
+   dengan `200` (health path dari `withRouting`, ditambah `/ready`; port
+   yang menerima koneksi bila tidak ada), dalam
+   `ServeOptions.readyTimeout` (30 detik).
+3. Lalu generasi lama dihentikan seperti oleh `SIGTERM`: `/up/ready`
+   menjawab `503`, proses berhenti menerima koneksi, dan request yang
+   sedang berjalan selesai dalam `SHUTDOWN_TIMEOUT`. Sejak itu proses
+   yang mati dijalankan ulang dari rilis baru, dan hitungan crash mulai
+   dari nol.
+
+Bila proses baru mati, atau tidak siap tepat waktu, generasi baru
+dimatikan dan generasi lama tetap melayani: log mencatat
+`Swap rolled back: <alasan>`, beserta jawaban terakhir dari readiness-nya.
+Port bank lain yang sudah dipakai (aplikasi lain di `APP_PORT + N`)
+menolak swap sebelum apa pun dijalankan, dan proses baru baru dianggap
+siap bila menjawab dengan token generasinya, sehingga server lain di
+port-nya tidak pernah dikira proses itu. `SIGHUP` selama swap berjalan
+ditolak dengan peringatan, tidak diantrekan. Dijalankan di terminal,
+`SIGHUP` adalah hangup terminal (sesi ssh ditutup) dan menghentikan
+server seperti `SIGTERM`; swap ditujukan untuk server yang berjalan tanpa
+terminal (systemd, container, `nohup`). Container yang diberi terminal
+(`docker run -t`, Compose `tty: true`) juga memilikinya: di sana `SIGHUP`
+menghentikannya, bukan melakukan swap.
+
+`/up/ready` harus menjawab supervisor tanpa autentikasi dari `127.0.0.1`
+(`APP_HOST`): di balik middleware autentikasi, `401`, `403`, `404`, atau
+redirect membuat setiap swap di-rollback setelah timeout. Supervisor
+mengirim token-nya di `x-daravel-process-token`, dan route yang ditambahkan
+`withRouting` menjawab dengannya; route `/up/ready` buatan sendiri juga
+harus memantulkannya. Dengan `APP_HOST` yang bukan alamat loopback, token
+itu melintasi jaringan tanpa enkripsi: token hanya membedakan proses anak
+dari server lain, dan tidak memberi hak apa pun.
+
+Selama drain kedua generasi berjalan: apa yang dijalankan
+`SERVER_EMBED_SCHEDULER` dan `SERVER_EMBED_QUEUE` (scheduler, worker
+queue) berjalan di proses lama dan baru sampai `SHUTDOWN_TIMEOUT`. Beri
+task terjadwal yang harus berjalan sekali `onOneServer()` atau
+`withoutOverlapping()`, di cache store bersama.
+
+Proxy harus mengirim request hanya ke proses yang sudah siap: Caddy dengan
+`health_uri /up/ready` (dan `lb_try_duration`), HAProxy dengan
+`option httpchk GET /up/ready`. nginx tanpa health check aktif mengirim
+request ke proses baru begitu proses itu listen, sebelum siap, jadi di
+sana kesiapannya hanya menentukan apakah swap dilanjutkan. Blok yang
+dicetak memberi setiap server `max_fails=0`: tanpa itu koneksi yang
+ditolak ke bank yang menganggur menandainya mati selama `fail_timeout`
+(10 detik), dan nginx tidak akan mengirim request ke generasi baru selama
+itu.
+
+```
+reverse_proxy 127.0.0.1:8000 127.0.0.1:8001 127.0.0.1:8002 127.0.0.1:8003 {
+    health_uri /up/ready
+    health_interval 1s
+    lb_try_duration 5s
+}
+```
+
+Isi `SHUTDOWN_DRAIN_DELAY` dengan interval pemeriksaan proxy (`1s` di
+sini): proses lama lalu tetap membuka port-nya selama itu, dengan
+`/up/ready` menjawab `503`, sebelum menutupnya. Tanpanya, request yang
+dikirim proxy tepat saat port ditutup akan di-reset: nginx dan Caddy
+mencoba ulang `GET`, bukan `POST`. Delay itu diambil dari waktu yang
+dimiliki request yang sedang berjalan dalam `SHUTDOWN_TIMEOUT`, jadi
+paling lama setengahnya (yang lebih panjang dipotong, dengan peringatan
+saat start).
+
+Swap menjalankan executable yang sama dengan argumen yang sama, jadi
+cocok untuk binary AOT di balik symlink (`/srv/app/current/server`): build
+rilis baru di samping yang lama, pindahkan symlink, kirim `SIGHUP`
+(`systemctl reload` dengan `ExecReload=/bin/kill -HUP $MAINPID`). Tidak
+tersedia di Windows.
+
 ### Beberapa replika
+<!-- sha256:bd2e3097311d -->
 
 Replika dari satu server di belakang load balancer (Kubernetes, ECS, Cloud
 Run, beberapa VM) sering masing-masing berjalan dengan `APP_PROCESSES=1`,
@@ -499,6 +598,7 @@ bukan `LocalDisk` dianggap dibagi. `APP_CLUSTERED=false` dan
 `APP_PROCESSES_ALLOW_UNSHARED_STATE=true` membungkam peringatannya.
 
 ## Konkurensi handler
+<!-- sha256:937fd1e3e412 -->
 
 Tanpa batas, worker memulai handler setiap request begitu `dart:io`
 menyerahkannya.
@@ -588,6 +688,7 @@ tidak ada yang ditahan); worker
 tanpa batas tidak memiliki kedua series itu.
 
 ### Membiarkan worker memilih: `auto`
+<!-- sha256:7d505a01a8c8 -->
 
 `HTTP_MAX_CONCURRENCY=auto` (`serve --max-concurrency=auto`), default-nya,
 membuat tiap worker menentukan N sendiri. Worker mulai tanpa batas yang berlaku, dan
@@ -738,6 +839,7 @@ Yang perlu diketahui tentangnya:
   bisa berbeda.
 
 ## Load shedding
+<!-- sha256:2c5aa8b510da -->
 
 Tanpa batas, worker yang kelebihan beban menerima setiap koneksi yang
 diberikan `dart:io` dan menjawabnya makin lama makin lambat, sampai semua
@@ -864,6 +966,7 @@ server butuh lebih banyak isolate atau instance, bukan batas yang lebih
 tinggi.
 
 ## Shutdown yang rapi dan deploy bergilir
+<!-- sha256:03a4698b9433 -->
 
 Saat menerima `SIGTERM` (atau `Application.restart`, `reverb:restart`),
 server menguras koneksinya dengan urutan berikut:
@@ -896,15 +999,127 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ## Topologi
+<!-- sha256:02a001d3d5af -->
 
 Jalankan Daravel di belakang reverse proxy (Caddy, nginx) yang mengakhiri TLS
-dan mengompresi respons, lalu percayai proxy itu secara eksplisit:
+dan mengompresi respons, lalu percayai proxy itu secara eksplisit, untuk
+header yang diisinya (nginx dengan baris `proxy_set_header` yang biasa:
+`for,proto`; lihat [Di belakang load balancer](#di-belakang-load-balancer)
+untuk yang lain):
 
-```dart
-TrustProxiesMiddleware(proxies: ['10.0.0.0/8'])
+```bash
+TRUSTED_PROXIES=10.0.0.0/8
+TRUSTED_HEADERS=for,proto
 ```
 
 Tanpa itu, header `X-Forwarded-*` diabaikan.
+
+### Di belakang load balancer
+<!-- sha256:c4b83c47c08e -->
+
+Load balancer atau proxy terhubung ke aplikasi atas namanya sendiri, jadi
+alamat, skema, dan host request adalah miliknya, kecuali aplikasi
+memercayai header yang ditambahkannya. `TRUSTED_PROXIES` menyebut peer yang
+dipercaya: daftar alamat dan rentang CIDR yang dipisah koma
+(`10.0.0.0/16,192.168.1.10`), atau `*` untuk semua peer. Lalu Daravel
+memasang `TrustProxiesMiddleware` paling awal, setelah metrics dan sebelum
+mode maintenance serta middleware Anda sendiri, seperti middleware
+`trustProxies` di Laravel. Bila tidak diisi atau kosong, tidak ada peer
+yang dipercaya. Nilai yang bukan alamat atau rentang menghentikan boot
+dengan `ConfigException`.
+
+`TRUSTED_HEADERS` membatasi header yang diambil dari peer tepercaya:
+`for`, `proto`, `host`, dan `port` (`X-Forwarded-For`, `-Proto`, `-Host`,
+`-Port`), atau `aws-elb` untuk `for,proto,port`. Bila tidak diisi, keempatnya
+diambil. Di kode, `withMiddleware` melakukan hal yang sama, seperti
+`$middleware->trustProxies(at:, headers:)` di Laravel; yang diaturnya
+mengalahkan environment (`at: []` tidak memercayai siapa pun), dan
+`TrustProxiesMiddleware` yang Anda pasang sendiri di stack global dipakai
+sebagai gantinya, termasuk yang dipasang service provider saat boot.
+Request id dari peer tepercaya
+(`REQUEST_ID_TRUST_HEADER`) diambil apa pun isi `TRUSTED_HEADERS`:
+
+```dart
+.withMiddleware((middleware) {
+  middleware.trustProxies(
+    at: ['10.0.0.0/16'],
+    headers: TrustProxiesMiddleware.awsElbHeaders,
+  );
+})
+```
+
+Percayai hanya header yang diisi atau ditimpa proxy Anda di setiap
+request. Header yang diteruskannya tanpa diubah adalah milik klien,
+sehingga klien bisa memilih `request.host`, `request.port`, dan `fullUrl`:
+
+- **AWS ALB** menambahkan ke `X-Forwarded-For` serta mengisi
+  `X-Forwarded-Proto` dan `-Port`, dan mempertahankan `Host` dari klien;
+  `X-Forwarded-Host` dari klien diteruskannya. Percayai subnet VPC tempat
+  load balancer berjalan (`TRUSTED_PROXIES=10.0.0.0/16`) dengan
+  `TRUSTED_HEADERS=aws-elb` (`for,proto,port`). Pertahankan mode
+  pemrosesan X-Forwarded-For-nya `append`
+  (`routing.http.xff_header_processing.mode`, default): `preserve`
+  meneruskan header milik klien tanpa diubah, sehingga klien yang memilih
+  `request.ip`, dan `remove` menyisakan alamat ALB sendiri. Client port
+  preservation (`routing.http.xff_client_port.enabled`) boleh menyala:
+  hop-nya lalu berbentuk `alamat:port`, dan portnya dibuang (lihat di
+  bawah).
+- **CloudFront di depan ALB** sampai ke aplikasi lewat ALB, yang
+  menambahkan alamat CloudFront ke `X-Forwarded-For` serta mengisi
+  `-Proto` dan `-Port` untuk koneksi dari CloudFront: pakai juga
+  `TRUSTED_HEADERS=aws-elb` di sini. Skemanya adalah skema dari CloudFront
+  ke ALB: dengan origin protocol policy HTTPS saja selalu `https`, jadi
+  buat juga viewer protocol policy mengalihkan HTTP ke HTTPS (atau HTTPS
+  saja); "Match viewer" memberi skema penonton. Percayai subnet ALB
+  seperti di atas.
+  Percayai juga rentang CloudFront yang dipublikasikan hanya bila
+  `request.ip` harus alamat penonton, bukan alamat CloudFront. Teruskan
+  header `Host` ke origin, atau `request.host` menjadi nama ALB.
+- **nginx** hanya mengisi header yang diperintahkan dan meneruskan yang
+  lain, jadi dengan baris yang biasa
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` dan
+  `proxy_set_header X-Forwarded-Proto $scheme;` pakai
+  `TRUSTED_HEADERS=for,proto` (dengan `proxy_set_header Host $host;` untuk
+  host). Untuk memercayai keempatnya, timpa juga dua yang lain:
+  `proxy_set_header X-Forwarded-Host $host;` dan
+  `proxy_set_header X-Forwarded-Port $server_port;`.
+- **Caddy** (`reverse_proxy`) mengisi `X-Forwarded-For`, `-Proto`, dan
+  `-Host`, mengabaikan milik klien, dan meneruskan `X-Forwarded-Port`:
+  pakai `TRUSTED_HEADERS=for,proto,host`.
+- **Satu nginx atau Caddy di mesin yang sama**: `TRUSTED_PROXIES=127.0.0.1`,
+  dengan header di atas.
+- `*` memercayai peer mana pun yang terhubung, seperti Laravel: hanya
+  peer itu yang dihitung sebagai proxy di `X-Forwarded-For`, jadi klien
+  adalah alamat paling kanan di sana, alamat yang dilihat peer itu.
+  Pakai hanya bila tidak ada yang bisa menjangkau aplikasi selain proxy,
+  karena peer mana pun bisa mengisi skema dan host.
+- Setiap hop `X-Forwarded-For` dibaca seperti Symfony membacanya:
+  `203.0.113.7:50001` adalah `203.0.113.7` (gateway seperti Azure
+  Application Gateway menambahkan port klien, yang tanpa ini memberi
+  setiap koneksi `request.ip` dan batas laju sendiri),
+  `[2001:db8::7]:443` adalah `2001:db8::7`, dan hop yang bukan alamat
+  dibuang. Hop seperti itu (`unknown`, `_hidden`) menyembunyikan hop di
+  kirinya: klien adalah alamat tak tepercaya paling kanan di sebelah
+  kanannya (`unknown, 198.51.100.7` menghasilkan `198.51.100.7`), dan
+  hanya bila tidak ada, hop tepercaya pertama sesudahnya, atau peer.
+  `request.ips` berisi hop yang terbaca, tanpa portnya.
+- Peer IPv4 di socket dual-stack (`::ffff:10.0.0.1`) cocok dengan rentang
+  IPv4, dan rentang yang ditulis `::ffff:10.0.0.0/104` (IPv4-mapped, /96
+  atau lebih panjang) adalah rentang IPv4. Rentang IPv6 lain (`::/0`,
+  `::ffff:0:0/95`) tidak memuat alamat IPv4, mapped atau tidak. IpUtils
+  Symfony juga mencocokkan alamat mapped dengan rentang IPv6 dan tidak
+  pernah mencocokkan peer IPv4 dengan rentang mapped; Daravel membaca
+  alamat mapped sebagai host IPv4-nya, agar `::/0` tidak memercayai setiap
+  klien IPv4 di socket dual-stack.
+
+Dengan proxy dipercaya, `request.url` dan `request.fullUrl` adalah URL yang
+diminta klien: skema, host, dan port dari proxy, dan `fullUrl` dengan
+query string dalam urutan yang dikirim (Laravel mengurutkannya menurut key;
+Daravel mempertahankan urutannya). Escape karakter yang tidak memerlukannya
+di-decode, seperti `Uri` Dart membaca request (`%7e` menjadi `~`).
+`request.fullUrlWithQuery({'page': 2})` dan `fullUrlWithoutQuery('page')`
+mengubah query, di-encode seperti
+`http_build_query` di PHP.
 
 Biarkan proxy itu menyangga respons (nginx `proxy_buffering on`, nilai
 bawaannya): proxy membaca respons besar sekaligus, sehingga klien yang
@@ -915,6 +1130,7 @@ respons seperti itu;
 punya batasnya sendiri.
 
 ## Secret: file environment terenkripsi
+<!-- sha256:eb8776242d64 -->
 
 `dartisan env:encrypt` menulis `.env.encrypted` (atau
 `.env.production.encrypted` dengan `--env=production`) dalam format
@@ -946,6 +1162,7 @@ aplikasi terkompilasi yang sama, jadi tidak menggantikan `env:encrypt` untuk
 secret sungguhan.
 
 ## Satu proses: queue dan scheduler tertanam
+<!-- sha256:4b71e2d9910d -->
 
 Deployment kecil (satu VPS, satu container) bisa menjalankan HTTP, sebuah
 queue worker, dan scheduler dalam satu proses:
@@ -978,7 +1195,7 @@ menolaknya, seperti dengan `APP_ISOLATES` di atas 1). Untuk beberapa instance,
 pertahankan satu scheduler tertanam (atau jalankan `schedule:work`
 terpisah) dan skalakan queue worker secara terpisah.
 
-Queue worker tertanam adalah satu worker: ia menjalankan satu job pada satu
+Secara default queue worker tertanam adalah satu worker: ia menjalankan satu job pada satu
 waktu, dari queue yang disebut `SERVER_EMBED_QUEUES`
 (`high,default,emails`), queue pertama lebih dulu, atau hanya dari
 `QUEUE_DEFAULT` bila variabel itu tidak disetel. Pada queue yang menyimpan
@@ -991,14 +1208,49 @@ dari lima menit dan menyebut kemungkinan penyebabnya
 di-pause, job milik runtime lain, atau worker yang tertinggal); dengan
 `redis` tidak ada catatan. Catatan tidak pernah menggagalkan `doctor
 --production`: deploy atau restart yang dijaganya justru yang menghabiskan
-antrean itu. Untuk menjalankan beberapa job sekaligus, atau satu worker per
-queue, tanamkan Horizon (`serve --embed-worker=horizon`) dengan plan
-supervisor yang menyebut queue-queue itu dan mengizinkan lebih dari satu
-worker secara keseluruhan (`maxProcesses` menentukan jumlah maksimum worker
-per plan dan default-nya 1, lihat [Horizon](horizon.md)), atau jalankan
-proses worker sendiri (`queue:work --queue=reports`).
+antrean itu.
+
+Satu worker berarti satu job yang lama (sebuah video, ekspor besar)
+menahan setiap queue di belakangnya. `SERVER_EMBED_QUEUE_WORKERS`
+menjalankan beberapa worker sebagai gantinya, seperti program Supervisor
+berisi `queue:work --queue=...`: grup dipisahkan `;`, masing-masing berisi
+queue milik worker-nya menurut urutan pengerjaan, dan `*N` untuk N worker
+pada queue itu.
+
+```bash
+SERVER_EMBED_QUEUE=true
+SERVER_EMBED_QUEUE_WORKERS="webhooks,messages;media*2"
+```
+
+Ini menjalankan tiga isolate queue, `queue:1` pada `webhooks` lalu
+`messages`, serta `queue:2` dan `queue:3` pada `media`: job `media` yang
+lama tidak lagi menunda webhook, dan dua job `media` berjalan sekaligus
+(driver queue memberikan setiap job kepada satu worker). Variabel ini
+menggantikan `SERVER_EMBED_QUEUES`, yang diabaikan selama ada grup yang
+disebut, dan hanya berjalan dengan `SERVER_EMBED_QUEUE=true` (jika tidak,
+server mencatat peringatan). Setiap worker adalah isolate tersendiri,
+dijalankan ulang sendiri seperti satu worker tadi, dan semuanya berhenti
+dalam `SHUTDOWN_TIMEOUT` yang sama saat server melakukan drain.
+Worker-worker itu ikut dihitung dalam anggaran isolate yang dipakai server
+untuk menentukan ukurannya: masing-masing mengambil bagian core yang
+disisakan `APP_ISOLATES=auto` dan konkurensi hashing default untuk HTTP.
+Masing-masing juga membuka pool database sendiri: N worker memakai N ×
+`DB_POOL_SIZE` dari `max_connections` database, dan `dartisan doctor`
+menghitungnya di baris pool koneksinya.
+Grup tanpa queue, atau jumlah di luar 1 sampai 64, membuat `serve` tidak
+mau berjalan dengan menyebut variabelnya. `dartisan doctor` juga membaca
+grup-grup itu, dan menyarankan satu grup tambahan untuk queue yang job-nya
+tidak diambil siapa pun.
+
+Untuk jumlah worker yang mengikuti antrean, atau penyeimbangan per queue,
+tanamkan Horizon (`serve --embed-worker=horizon`) dengan plan supervisor
+yang menyebut queue-queue itu dan mengizinkan lebih dari satu worker secara
+keseluruhan (`maxProcesses` menentukan jumlah maksimum worker per plan dan
+default-nya 1, lihat [Horizon](horizon.md)), atau jalankan proses worker
+sendiri (`queue:work --queue=reports`).
 
 ## Google Cloud Run
+<!-- sha256:0bc89eaee3e1 -->
 
 `Dockerfile` yang dihasilkan berjalan di Cloud Run tanpa perubahan: ia
 mendengarkan `PORT` yang disuntikkan, menulis log JSON ke stdout (diurai oleh
@@ -1062,6 +1314,7 @@ setiap beberapa menit. Untuk queue yang terus sibuk, jalankan `queue:work`
 di VM (bagian berikut).
 
 ## VPS dengan systemd dan Caddy
+<!-- sha256:85a9c3e3b0e9 -->
 
 Build bundle di mesin dengan OS dan arsitektur CPU yang sama dengan server
 (atau di CI), dengan `bin/dartisan` disertakan:
@@ -1183,11 +1436,13 @@ api.example.com {
 ```
 
 Pertahankan `APP_HOST=127.0.0.1` (default) agar server hanya bisa dijangkau
-melalui Caddy, dan percayai Caddy dengan `TrustProxiesMiddleware(proxies:
-['127.0.0.1/32'])`. Untuk memindahkan aplikasi Laravel endpoint demi endpoint
-di belakang Caddy yang sama, lihat [Migrasi dari Laravel](migrating-from-laravel.md).
+melalui Caddy, dan percayai Caddy untuk header yang diisinya dengan
+`TRUSTED_PROXIES=127.0.0.1` dan `TRUSTED_HEADERS=for,proto,host`. Untuk
+memindahkan aplikasi Laravel endpoint demi endpoint di belakang Caddy yang
+sama, lihat [Migrasi dari Laravel](migrating-from-laravel.md).
 
 ## Backup
+<!-- sha256:019e50286f95 -->
 
 `dartisan db:backup` menyalin database SQLite sementara server tetap
 berjalan. Command ini memakai `VACUUM INTO` dari SQLite, yang menulis salinan yang
@@ -1213,6 +1468,7 @@ Di PostgreSQL dan MySQL, command ini justru menjelaskan tool native-nya
 server itu secara konsisten tanpa menghentikannya.
 
 ## Mode maintenance
+<!-- sha256:e7cdd37740df -->
 
 ```bash
 dart run bin/dartisan.dart down --retry=60 --with-secret   # mencetak path untuk bypass
@@ -1238,6 +1494,7 @@ bila deploy yang rusak menggagalkan boot, hapus `storage/framework/down`
 secara manual (driver file).
 
 ### Beberapa server
+<!-- sha256:d57f0de71d46 -->
 
 File itu ada di disk satu mesin. Dengan beberapa server (container,
 instance yang di-autoscale), simpan mode maintenance di cache store yang
@@ -1287,6 +1544,7 @@ Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang berbeda
 untuk masing-masing pada tabel bersama.
 
 ## Daftar periksa produksi
+<!-- sha256:03c30a38ecdf -->
 
 - `APP_ENV=production`, `APP_DEBUG=false` (boot gagal bila tidak, kecuali
   diizinkan secara eksplisit), dan `APP_KEY` 32 byte dari secret manager
@@ -1301,8 +1559,15 @@ untuk masing-masing pada tabel bersama.
   worker menjalankan pengecekan readiness paling banyak satu kali pada saat
   yang sama dan menjawab probe
   dalam satu detik berikutnya dari hasil itu, sehingga probe yang sering
-  hanya memakan satu kali pengecekan per detik, bukan satu per probe. Tanpa
-  `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
+  hanya memakan satu kali pengecekan per detik, bukan satu per probe.
+  Pengecekan yang melewati timeout 2 detiknya gagal, tetapi tetap berjalan
+  (`SELECT 1` memegang koneksi pool-nya sampai timeout database itu
+  sendiri), dan tidak dimulai lagi sampai selesai, atau paling lama 30 kali
+  timeout dan sedikitnya satu menit (`HealthChecker.abandonAfter`):
+  database yang berhenti menjawab memegang satu koneksi di setiap worker,
+  bukan satu lagi per probe, dan pengecekan yang tidak pernah selesai
+  dimulai lagi setelah itu alih-alih membuat readiness gagal sampai server
+  di-restart. Tanpa `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
   yang gagal (host, connection string): itu masuk ke log.
 - Jalankan `queue:work` dan `schedule:work` sebagai proses terpisah.
 - Beberapa replika: `APP_CLUSTERED=true`, dengan `CACHE_STORE`,

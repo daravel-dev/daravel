@@ -2,6 +2,24 @@ import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('public predicates cannot change another candidate or the match', () {
+    final tree = RadixTree<String>()
+      ..insert('/a/{x}', 'first')
+      ..insert('/a/{y}', 'second');
+    final seen = <Map<String, String>>[];
+    final match = tree.lookup(
+      '/a/1',
+      accept: (value, params) {
+        seen.add(params);
+        params['extra'] = value;
+        return value == 'second';
+      },
+    )!;
+    expect(match.params, {'y': '1'});
+    expect(seen.first, {'x': '1', 'extra': 'first'});
+    expect(seen.last, {'y': '1', 'extra': 'second'});
+  });
+
   test('static beats param beats wildcard', () {
     final tree = RadixTree<String>()
       ..insert('/users/new', 'static')

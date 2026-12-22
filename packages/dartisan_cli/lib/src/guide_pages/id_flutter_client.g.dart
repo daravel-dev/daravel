@@ -2,9 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/flutter-client.md`.
-const String pageIdFlutterClient =
-    r'''<!-- source: flutter-client.md sha256:8e9761d850af -->
-# Client Flutter
+const String pageIdFlutterClient = r'''# Client Flutter
 
 `dartisan client:flutter` menghasilkan paket client Dart bertipe dari route
 Anda. Paketnya Dart biasa di atas `package:http`, jadi bisa dipakai di
