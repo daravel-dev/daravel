@@ -502,7 +502,7 @@ Future<void> main() async {
     );
 
     // --check in a repository whose api/ file is stale, on GitHub Actions:
-    // a warning annotation and the diff in the step summary.
+    // an error annotation and the diff in the step summary.
     final repo = '${temp.path}/repo';
     _writeFixture('$repo/packages');
     final log = StringBuffer();
@@ -539,9 +539,9 @@ Future<void> main() async {
       1,
     );
     check(
-      'a warning annotation',
+      'an error annotation',
       '$out'.startsWith(
-        '::warning file=api/fixture.txt,title=API surface::'
+        '::error file=api/fixture.txt,title=API surface::'
         'api/fixture.txt differs (1 line(s))',
       ),
       true,
@@ -637,7 +637,7 @@ Future<void> main() async {
     );
     check(
       'an error of the generator is an annotation',
-      '$brokenOut'.startsWith('::warning title=API surface::'),
+      '$brokenOut'.startsWith('::error title=API surface::'),
       true,
     );
     check(

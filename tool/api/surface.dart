@@ -25,9 +25,9 @@ import 'model.dart';
 /// and 64 for any other argument, or none.
 ///
 /// On GitHub Actions (`GITHUB_ACTIONS=true`), a stale file or a surface
-/// that cannot be listed is also a `::warning` annotation, and the lines
+/// that cannot be listed is also an `::error` annotation, and the lines
 /// that differ go to the step summary (`GITHUB_STEP_SUMMARY`), so that the
-/// report shows on the pull request while the step does not fail the job.
+/// pull request shows what failed the job.
 Future<void> main(List<String> args) async {
   exitCode = await surfaceCommand(args);
 }
@@ -87,7 +87,7 @@ Future<int> surfaceCommand(
     );
     if (actions) {
       output.writeln(
-        '::warning title=API surface::$package: the API surface cannot be '
+        '::error title=API surface::$package: the API surface cannot be '
         'listed (${problems.length} problem(s)); see the log',
       );
     }
@@ -144,7 +144,7 @@ Future<int> surfaceCommand(
       _report(errors, path, what, diff);
       if (actions) {
         output.writeln(
-          '::warning file=$path,title=API surface::${_headline(path, what, diff)}; '
+          '::error file=$path,title=API surface::${_headline(path, what, diff)}; '
           'if the change is intended, run dart run '
           'tool/api/surface.dart --write and commit $apiDirectory/',
         );

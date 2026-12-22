@@ -170,10 +170,9 @@ out of the history comes second.
   a package's public API changes that file: run
   `dart run tool/api/surface.dart --write` and commit it with the change,
   so reviewers see what the API gains or loses in the diff. CI runs
-  `--check`, which prints the lines that differ, as a warning and in the
-  step summary (report only until 1.30.0 is released, then it fails the
-  build); the generator's self-test (`tool/api/surface_selftest.dart`)
-  already fails it.
+  `--check`, which prints the lines that differ, as an error annotation
+  and in the step summary, and fails the build, as the generator's
+  self-test (`tool/api/surface_selftest.dart`) does.
 
   Two known limits: a public type that no top-level library exports gets
   no lines of its own, even when an exported signature names it, so a

@@ -146,21 +146,19 @@ jobs:
           esac
 
       # The generator of api/<package>.txt (tool/api/model.dart) gives the
-      # lines its self-test expects. Blocking: a broken generator fails the
-      # build even while the check below only reports.
+      # lines its self-test expects.
       - name: API surface self-test
         if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
         run: dart run tool/api/surface_selftest.dart
 
       # api/<package>.txt lists each package's public API, so that a pull
-      # request shows what it changes there (tool/api/surface.dart). Report
-      # only for now: a stale file is a warning annotation and its diff is
-      # in the step summary; this step becomes blocking (no
-      # continue-on-error) after 1.30.0 final. Once, on Linux with the
-      # stable SDK, the SDK the files are written with.
-      - name: API surface (report only)
+      # request shows what it changes there (tool/api/surface.dart). A
+      # stale file fails the job (its diff is in the step summary): run
+      # `dart run tool/api/surface.dart --write` and commit what it
+      # changes. Once, on Linux with the stable SDK, the SDK the files are
+      # written with.
+      - name: API surface
         if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && env.DARAVEL_CI_SHARD == '3'
-        continue-on-error: true
         run: dart run tool/api/surface.dart --check
 
       # The example applications are what users copy, so they pass the same
