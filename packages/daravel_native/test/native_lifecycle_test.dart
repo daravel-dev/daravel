@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:io' as io show HttpException;
 import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
@@ -244,7 +245,7 @@ void main() {
           return (await send(port, '/up')).$1 == 200;
         } on SocketException {
           return false;
-        } on HttpException {
+        } on io.HttpException {
           // The library listens a moment before an isolate takes its
           // connections, and closes one that comes in between ("The start"
           // in the guide's list of differences).
