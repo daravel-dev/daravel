@@ -355,13 +355,28 @@ final class HorizonMaster {
   }
 
   Future<void> _poll() async {
-    final signal = await _readSignal();
-    if (signal == null || signal.$2 <= _signalAt || _stopping) {
+    final List<(String, int)> commands;
+    try {
+      commands = await HorizonSignals.readSince(signals, name, _signalAt);
+    } on Object catch (e) {
+      logger.warning('Could not read the Horizon signal: $e');
       return;
     }
-    _signalAt = signal.$2;
-    logger.info('Horizon command: ${signal.$1}.');
-    switch (signal.$1) {
+    for (final (command, at) in commands) {
+      // Another reading, begun while this one waited for the store, may
+      // have taken it.
+      if (at > _signalAt && !_stopping) {
+        _signalAt = at;
+        _obey(command);
+      }
+    }
+  }
+
+  /// Does what [command] says. Nothing here waits, so commands read
+  /// together are done in the order they were sent.
+  void _obey(String command) {
+    logger.info('Horizon command: $command.');
+    switch (command) {
       case 'pause':
         pause();
       case 'continue':
@@ -371,11 +386,12 @@ final class HorizonMaster {
       case final String command when command.startsWith('continue-supervisor:'):
         resumeSupervisor(command.substring('continue-supervisor:'.length));
       case 'terminate':
-        await stop(timeout: shutdownTimeout);
-        onTerminate?.call();
+        unawaited(
+          stop(timeout: shutdownTimeout).then((_) => onTerminate?.call()),
+        );
       case 'snapshot':
         // horizon:snapshot: the store lives in this process's coordinator.
-        await snapshot();
+        unawaited(snapshot());
     }
   }
 
