@@ -749,6 +749,10 @@ member RedisTaggedCacheStore.refreshLock(2) required Duration
 member RedisTaggedCacheStore.releaseLock method -> Future<bool>
 member RedisTaggedCacheStore.releaseLock(0) required String
 member RedisTaggedCacheStore.releaseLock(1) required String
+member RedisTaggedCacheStore.replace method -> Future<bool>
+member RedisTaggedCacheStore.replace(0) required String
+member RedisTaggedCacheStore.replace(1) required Object?
+member RedisTaggedCacheStore.replace(ttl:) optional Duration?
 member RedisTaggedCacheStore.scope getter -> StateScope
 member RedisTaggedCacheStore.store field final RedisStore
 member RedisThrottleBuilder.allow method -> RedisThrottleBuilder
@@ -915,7 +919,7 @@ type RedisSerializer enum
 type RedisStatsCommand final class extends DaravelCommand
 type RedisStore final class implements CachePrefixShaping, LockRefreshingCacheStore, RateCounterStore, ReplacingCacheStore, StrictReadCacheStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
 type RedisSubscription final class
-type RedisTaggedCacheStore final class implements LockRefreshingCacheStore, StrictReadCacheStore, TaggedCacheStore
+type RedisTaggedCacheStore final class implements LockRefreshingCacheStore, ReplacingCacheStore, StrictReadCacheStore, TaggedCacheStore
 type RedisThrottleBuilder final class
 type RedisUndo typedef List<Object?> Function(Duration)
 type RespDecoder final class

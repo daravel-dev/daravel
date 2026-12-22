@@ -15387,6 +15387,10 @@ member TagSetCacheStore.refreshLock(2) required Duration
 member TagSetCacheStore.releaseLock method -> Future<bool>
 member TagSetCacheStore.releaseLock(0) required String
 member TagSetCacheStore.releaseLock(1) required String
+member TagSetCacheStore.replace method -> Future<bool>
+member TagSetCacheStore.replace(0) required String
+member TagSetCacheStore.replace(1) required Object?
+member TagSetCacheStore.replace(ttl:) optional Duration?
 member TagSetCacheStore.scope getter -> StateScope
 member TagSetCacheStore.store field final CacheStore
 member TaggableCacheStore.tags abstract method -> TaggedCacheStore
@@ -17315,7 +17319,7 @@ type SwapRolledBack final class extends SwapOutcome
 type Swapped final class extends SwapOutcome
 type SyncQueue final class implements NonDatabaseQueueDriver
 type SystemDnsResolver final class implements DnsResolver
-type TagSetCacheStore final class implements LockRefreshingCacheStore, StrictReadCacheStore, TaggedCacheStore
+type TagSetCacheStore final class implements LockRefreshingCacheStore, ReplacingCacheStore, StrictReadCacheStore, TaggedCacheStore
 type TaggableCacheStore abstract interface class implements CacheStore
 type TaggedCacheStore abstract interface class implements CacheStore
 type TaskRunResult final class

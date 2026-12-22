@@ -40,6 +40,35 @@ void main() {
     });
   }
 
+  test('a stored null counts as a value, through tags too', () async {
+    for (final cache in [
+      CacheRepository(MemoryStore()),
+      CacheRepository(MemoryStore()).tags(['posts']),
+    ]) {
+      expect(await cache.replace('k', 1), isFalse);
+      await cache.put('k', null);
+      expect(await cache.add('k', 1), isFalse);
+      expect(await cache.replace('k', 1), isTrue);
+      expect(await cache.get<int>('k'), 1);
+      await cache.flush();
+      expect(await cache.replace('k', 2), isFalse);
+    }
+  });
+
+  test('the file store leaves nothing behind for a replaced key', () async {
+    final base = Directory.systemTemp.createTempSync('daravel_replace');
+    addTearDown(() => base.deleteSync(recursive: true));
+    final cache = CacheRepository(FileStore(base.path));
+    int files() => base.listSync(recursive: true).whereType<File>().length;
+    for (var i = 0; i < 20; i++) {
+      await cache.put('session-$i', 'a');
+      expect(await cache.replace('session-$i', 'b'), isTrue);
+      expect(await cache.get<String>('session-$i'), 'b');
+      await cache.forget('session-$i');
+    }
+    expect(files(), 0);
+  });
+
   test('the ttl is the new one, and an expired value is not there', () async {
     Clock.fake(DateTime.utc(2026, 11, 1, 8));
     addTearDown(Clock.restore);

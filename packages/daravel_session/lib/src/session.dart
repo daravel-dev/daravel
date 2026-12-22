@@ -150,7 +150,7 @@ final class Session implements SessionStore {
     final payload = await handler.read(_id);
     final text = payload == null ? null : await _decrypt(payload);
     final data = text == null ? null : _parse(text);
-    if (text == null || data != null && data.containsKey(_movedTo)) {
+    if (text == null || _movedId(data) != null) {
       _id = generateId();
     } else {
       _before = _stored = _id;
@@ -214,29 +214,55 @@ final class Session implements SessionStore {
     return encrypter == null ? text : await encrypter!.encrypt(text);
   }
 
-  /// The key of the entry that says under which new id a session goes on.
-  static const String _movedTo = '_moved_to';
+  /// The key of the entry that says under which new id a session goes on. It
+  /// is in the store of servers of other versions too: it cannot change.
+  static const String _movedTo = '__daravel_moved_to';
+
+  /// The new id, when [data] is such an entry: that key alone, with an id. A
+  /// session always holds more (its token), whatever names it uses.
+  static String? _movedId(Map<String, Object?>? data) =>
+      switch (data?[_movedTo]) {
+        final String id when data!.length == 1 && isValidId(id) => id,
+        _ => null,
+      };
 
   /// Where that entry is, for the session [id] was before: an id as any
   /// other to the store, and none a visitor can use ([start]).
   static String _forwarding(String id) =>
       '${sha1.convert(utf8.encode('moved:$id'))}';
 
+  /// Where a logout says that the session [id] has ended, when it was not
+  /// there to be deleted.
+  static String _ending(String id) =>
+      '${sha1.convert(utf8.encode('ended:$id'))}';
+
   /// What the session [id] is now: its present id, another one
   /// when it moved ([migrate]), and what it holds. Null when it ended.
   Future<(String, Map<String, Object?>)?> _follow(String id) async {
+    final passed = <String>[];
     // As often as a session changes its id while one request runs.
     for (var hops = 0; hops < 20; hops++) {
-      if (await handler.read(id) case final payload?) {
+      if (await handler.read(id) case var payload?) {
+        if (passed.isNotEmpty) {
+          for (final old in passed) {
+            if (await handler.read(_ending(old)) != null) {
+              return null;
+            }
+          }
+          // It may have ended while the places were read.
+          final now = await handler.read(id);
+          if (now == null) {
+            continue;
+          }
+          payload = now;
+        }
         return (id, _parse(await _decrypt(payload)) ?? const {});
       }
-      final forward = await handler.read(_forwarding(id));
-      final next = forward == null
-          ? null
-          : _parse(await _decrypt(forward))?[_movedTo];
-      if (next is! String) {
+      final next = await _movedFrom(id);
+      if (next == null) {
         break;
       }
+      passed.add(id);
       id = next;
     }
     return null;
@@ -249,6 +275,21 @@ final class Session implements SessionStore {
       if (_attributes.containsKey(key) && !_loggedIn.contains(key)) key,
   ];
 
+  /// Takes out the users whom another request has logged out meanwhile: they
+  /// must not live on under a new id. A login of this request stands. Whether
+  /// there was one.
+  Future<bool> _dropEnded() async {
+    final users = _usersKept;
+    final before = _before;
+    if (before == null || users.isEmpty) {
+      return false;
+    }
+    final now = (await _follow(before))?.$2 ?? const {};
+    users.removeWhere((key) => now[key] == _attributes[key]);
+    users.forEach(_attributes.remove);
+    return users.isNotEmpty;
+  }
+
   /// Ages the flash data and writes the attributes back. A read-only
   /// session ([isReadOnly]) is not saved, and neither is one that ended while
   /// this request ran ([isGone]): it would log in again whom a logout has
@@ -258,25 +299,25 @@ final class Session implements SessionStore {
       return;
     }
     if (_stored != _id) {
-      // A user whom another request has logged out meanwhile must not live on
-      // under the new id. A login of this request stands.
-      final users = _usersKept;
-      if (_before case final before? when users.isNotEmpty) {
-        final now = (await _follow(before))?.$2 ?? const {};
-        users.removeWhere((key) => now[key] == _attributes[key]);
-      }
-      if (users.isNotEmpty) {
-        if (_loggedIn.isEmpty) {
-          _gone = true;
-          return;
-        }
-        users.forEach(_attributes.remove);
+      if (await _dropEnded() && _loggedIn.isEmpty) {
+        _gone = true;
+        return;
       }
     }
     ageFlashData();
-    final payload = await _encrypted(_attributes);
+    var payload = await _encrypted(_attributes);
     if (_stored != _id) {
       await handler.write(_id, payload, request: request);
+      // A logout may have come between the look and the write.
+      if (await _dropEnded()) {
+        if (_loggedIn.isEmpty) {
+          await _destroy(_id);
+          _gone = true;
+          return;
+        }
+        payload = await _encrypted(_attributes);
+        await handler.write(_id, payload, request: request);
+      }
       _stored = _id;
     } else if (!await _replace(payload, request)) {
       _gone = true;
@@ -298,17 +339,36 @@ final class Session implements SessionStore {
     return true;
   }
 
-  /// Stores this session at once and says at the place of [old] where it is,
-  /// so that another request that holds [old], and changes its id too, finds
-  /// out whether the user is still logged in ([_follow]).
-  Future<void> _forward(String old) async {
+  /// Ends the session under [old] and keeps it under [id], and says so at the
+  /// place of [old] ([_follow]). False when another request has ended or moved
+  /// it, or ends it meanwhile.
+  ///
+  /// [old] goes first: of several requests one alone deletes it, so one alone
+  /// writes its place, and a table with one row per user takes the new row. A
+  /// logout that comes before the new one is there leaves its mark
+  /// ([_endMoved]), which is looked for last: either that logout finds the
+  /// new session, or this finds the mark.
+  Future<bool> _move(String old) async {
+    if (!await _destroy(old)) {
+      return false;
+    }
+    await handler.write(_forwarding(old), await _encrypted({_movedTo: _id}));
     await handler.write(
       _id,
       await _encrypted(_attributes),
       request: AuthScope.request(),
     );
-    await handler.write(_forwarding(old), await _encrypted({_movedTo: _id}));
-    _before = _stored = _early = _id;
+    if (await handler.read(_ending(old)) == null) {
+      return true;
+    }
+    await _destroy(_id);
+    return false;
+  }
+
+  /// The new id of the session that was [old], as the place of [old] has it.
+  Future<String?> _movedFrom(String old) async {
+    final entry = await handler.read(_forwarding(old));
+    return entry == null ? null : _movedId(_parse(await _decrypt(entry)));
   }
 
   /// Ends the session that was [old] and has moved, when this request logs
@@ -317,16 +377,29 @@ final class Session implements SessionStore {
     if (_users.isEmpty || _attributes.keys.any(_isLogin)) {
       return;
     }
-    if (await _follow(old) case (final id, final now)?
-        when _logins(now).entries.every((e) => _users[e.key] == e.value)) {
-      await _destroy(id);
+    // It may be on its way to the new id, or move once more.
+    for (var hops = 0; hops < 20; hops++) {
+      // In the form of a moved one, which no visitor can use ([start]).
+      await handler.write(_ending(old), await _encrypted({_movedTo: _id}));
+      final next = await _movedFrom(old);
+      if (next == null) {
+        return;
+      }
+      if (await handler.read(next) case final payload?) {
+        final now = _parse(await _decrypt(payload)) ?? const {};
+        if (!_logins(now).entries.every((e) => _users[e.key] == e.value) ||
+            await _destroy(next)) {
+          return;
+        }
+      }
+      old = next;
     }
   }
 
   Future<bool> _destroy(String id) async {
     final handler = this.handler;
     if (handler is ReplacingSessionHandler) {
-      return handler.destroy(id);
+      return handler.remove(id);
     }
     final held = await handler.read(id) != null;
     await handler.destroy(id);
@@ -476,12 +549,14 @@ final class Session implements SessionStore {
     _id = generateId();
     // One this request stored itself has nobody else who knows its id.
     if ((destroy || _early == old) && !_readOnly && _stored == old) {
-      final ended = !await _destroy(old);
+      _before = old;
       _stored = _early = null;
-      if (ended) {
+      if (_usersKept.isNotEmpty) {
+        if (await _move(old)) {
+          _before = _stored = _early = _id;
+        }
+      } else if (!await _destroy(old)) {
         await _endMoved(old);
-      } else if (_usersKept.isNotEmpty) {
-        await _forward(old);
       }
     }
   }
