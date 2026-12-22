@@ -260,20 +260,54 @@ void main() {
       expect(missing.single.$3, contains('dartisan install native'));
     });
 
-    test('a setting the engine refuses is an error when it is selected, a '
-        'note when dart:io serves', () async {
-      for (final (selected, status) in [
-        ('native', CheckStatus.error),
-        ('io', CheckStatus.notice),
-        ('', CheckStatus.notice),
+    test('what the engine refuses is an error when it is selected, a note '
+        'when dart:io serves', () async {
+      for (final refusal in <Object>[
+        const EnvException('HTTP_NATIVE_INLINE_BODY is -1.'),
+        const ConfigException('HTTP_NATIVE_INLINE_BODY is refused.'),
       ]) {
-        final checks = await native(
-          {'DARAVEL_ENGINE': selected},
-          engine: (env) => throw EnvException('HTTP_NATIVE_INLINE_BODY is -1.'),
-        );
-        expect(checks.single.$1, status, reason: selected);
-        expect(checks.single.$3, contains('HTTP_NATIVE_INLINE_BODY'));
+        for (final (selected, status) in [
+          ('native', CheckStatus.error),
+          ('io', CheckStatus.notice),
+          ('', CheckStatus.notice),
+        ]) {
+          final checks = await native({
+            'DARAVEL_ENGINE': selected,
+          }, engine: (env) => throw refusal);
+          final reason = '$selected, ${refusal.runtimeType}';
+          expect(checks.single.$1, status, reason: reason);
+          expect(
+            checks.single.$3,
+            contains('HTTP_NATIVE_INLINE_BODY'),
+            reason: reason,
+          );
+        }
       }
+    });
+
+    test('an error names the engine that was asked for', () async {
+      final checks = await inProject(
+        () => DoctorCommand(
+          () => Application.configure(basePath: root.path)
+              .withEnv({
+                'APP_ENV': 'local',
+                'DARAVEL_ENGINE': 'other',
+                'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+              })
+              .withHttpEngine(
+                'other',
+                (_) => throw const ConfigException('No key.'),
+              )
+              .create(),
+        ).diagnose(),
+      );
+      final check = checks.singleWhere((c) => c.title.startsWith('Native:'));
+      expect(check.status, CheckStatus.error);
+      expect(
+        check.title,
+        'Native: the server does not start with DARAVEL_ENGINE=other',
+      );
+      expect(check.detail, 'No key.');
     });
 
     test('the versions are those pub resolved for the project', () async {

@@ -56,6 +56,8 @@ import '../../daravel/test/http/header_limits_socket_test.dart'
     as http_header_limits_socket;
 import '../../daravel/test/http/idle_timeout_socket_test.dart'
     as http_idle_timeout_socket;
+import '../../daravel/test/http/host_and_length_socket_test.dart'
+    as http_host_and_length_socket;
 import '../../daravel/test/http/input_vars_limit_test.dart'
     as http_input_vars_limit;
 import '../../daravel/test/http/isolate_sizing_test.dart'
@@ -244,6 +246,10 @@ void main() {
   );
   group('http/header_limits_socket_test.dart', http_header_limits_socket.main);
   group('http/idle_timeout_socket_test.dart', http_idle_timeout_socket.main);
+  group(
+    'http/host_and_length_socket_test.dart',
+    http_host_and_length_socket.main,
+  );
   group('http/input_vars_limit_test.dart', http_input_vars_limit.main);
   group('http/isolate_sizing_test.dart', http_isolate_sizing.main);
   group('http/json_api_test.dart', http_json_api.main);

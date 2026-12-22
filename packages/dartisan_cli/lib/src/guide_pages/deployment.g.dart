@@ -1071,12 +1071,12 @@ below). These are the differences on the wire, as the tests of `packages/daravel
 and probes of both engines found them:
 
 - **Request framing.** A request whose transfer coding does not end in
-  `chunked`, names `chunked` twice, or comes with a `Content-Length`, and a
-  `Content-Length` that is not plain digits, is 2^53 or more, or holds two
-  different values, is refused with `400` and its connection closed. `dart:io`
-  refuses them all too, most by closing the connection without an answer. A
-  chunked body is refused with `411` unless `HTTP_NATIVE_CHUNKED_BODIES` is
-  on.
+  `chunked`, names `chunked` twice, or comes with a `Content-Length` or on
+  HTTP/1.0, and a `Content-Length` that is not plain digits, is 2^53 or more,
+  or is there more than once, is refused with `400` and its connection
+  closed. `dart:io` refuses them all too, most by closing the connection
+  without an answer. A chunked body is refused with `411` unless
+  `HTTP_NATIVE_CHUNKED_BODIES` is on.
 - **Header limits.** The native library refuses a request head (the request
   line and the header fields) over 16 KiB, or with more than 128 fields,
   itself: `431` with no body, the connection closed, no log line, not counted.
@@ -1100,8 +1100,14 @@ and probes of both engines found them:
     connection closes;
   - a head that does not parse (a NUL byte in a field, two
     `Content-Type` fields): an empty `400`, and the connection closes;
-  - two `Host` fields (`dart:io` takes the last): the same;
-  - a `Host` with an empty port (`app.example:`), a target with a
+  - more than one `Host` field, also when they are equal: the same;
+  - no `Host` field on HTTP/1.1, also with an absolute target: the same.
+    `dart:io` serves it under the address it listens on, so a health check
+    that speaks HTTP/1.1 has to send `Host` here (on HTTP/1.0 it may leave it
+    out);
+  - lines that end with LF alone: the same;
+  - a `Host` that is empty, has an empty port (`app.example:`) or is no
+    `host[:port]`, a target with a user name (`http://user@host/`) or a
     `#fragment`, `OPTIONS *`, a target in authority form (`CONNECT
     host:443`), a path or query whose `%` escapes are not UTF-8
     (`?q=%FF`), and a `Content-Type` that does not parse on a request with

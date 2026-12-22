@@ -259,15 +259,41 @@ void main() {
       );
     });
 
-    test('a machine without the IPv4 loopback address: the library '
-        'loads', () async {
+    test('a machine without the IPv4 loopback address: the library loads '
+        'and binds the IPv6 one', () async {
+      final asked = <InternetAddress>[];
       expect(
         await NativeTransport(
+          unavailable: () => null,
+          bindAdapter: (address, port, group, options) {
+            asked.add(address);
+            if (address == InternetAddress.loopbackIPv4) {
+              throw const SocketException('relic_native could not bind');
+            }
+            return rn.NativeAdapter.bind(
+              InternetAddress.loopbackIPv4,
+              port: port,
+              group: group,
+              options: options,
+            );
+          },
+        ).unavailableReason(),
+        isNull,
+      );
+      expect(asked, [
+        InternetAddress.loopbackIPv4,
+        InternetAddress.loopbackIPv6,
+      ]);
+    });
+
+    test('a library that binds no address is not said to work', () async {
+      await expectLater(
+        NativeTransport(
           unavailable: () => null,
           bindAdapter: (_, _, _, _) async =>
               throw const SocketException('relic_native could not bind'),
         ).unavailableReason(),
-        isNull,
+        throwsA(isA<SocketException>()),
       );
     });
   });

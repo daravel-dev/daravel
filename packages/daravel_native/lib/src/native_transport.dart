@@ -178,21 +178,20 @@ final class NativeTransport implements daravel.ServerTransport {
     try {
       // The library is loaded by the first call into it: a port of the
       // loopback address, given back at once.
-      final adapter = await _loading(
-        () => _bindAdapter(
-          InternetAddress.loopbackIPv4,
-          0,
-          null,
-          const rn.NativeOptions(),
-        ),
+      Future<relic.Adapter> bindTo(InternetAddress address) => _loading(
+        () => _bindAdapter(address, 0, null, const rn.NativeOptions()),
       );
+      relic.Adapter adapter;
+      try {
+        adapter = await bindTo(InternetAddress.loopbackIPv4);
+      } on SocketException {
+        // A machine with IPv6 alone. That neither binds is no question of
+        // the library, and the start would fail the same way.
+        adapter = await bindTo(InternetAddress.loopbackIPv6);
+      }
       // Only the forced close ends the adapter's port, which would keep
       // the process running.
       await adapter.close(force: true);
-      return null;
-    } on SocketException {
-      // The library is loaded: it is the loopback address this machine
-      // does not have.
       return null;
     } on daravel.ServerTransportUnavailable catch (unavailable) {
       return unavailable.reason;
@@ -278,6 +277,11 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
   late final daravel.Headers headers = () {
     final headers = daravel.Headers();
     _wire.headers.forEach((name, value) => headers.add(name.lower, value));
+    if (protocolVersion == '1.0' && headers.has('transfer-encoding')) {
+      // HTTP/1.0 has no transfer coding: what is in front may have read
+      // the body otherwise (RFC 9112 6.1). dart:io refuses it too.
+      throw const daravel.BadRequestHttpException('Malformed request framing.');
+    }
     if (!_chunkedBodies && _chunkedOnce(headers.all('transfer-encoding'))) {
       // A chunked body: refused unless HTTP_NATIVE_CHUNKED_BODIES says a
       // proxy in front frames it again, since relic_native's framing of

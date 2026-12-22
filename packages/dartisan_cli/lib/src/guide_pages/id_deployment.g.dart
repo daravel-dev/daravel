@@ -1139,11 +1139,11 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
 
 - **Framing request.** Request yang transfer coding-nya tidak diakhiri
   `chunked`, menyebut `chunked` dua kali, atau datang bersama
-  `Content-Length`, serta `Content-Length` yang bukan angka biasa, bernilai
-  2^53 atau lebih, atau memuat dua nilai berbeda, ditolak dengan `400` dan
-  koneksinya ditutup. `dart:io` juga menolak semuanya, sebagian besar dengan
-  menutup koneksi tanpa jawaban. Body chunked ditolak dengan `411` kecuali
-  `HTTP_NATIVE_CHUNKED_BODIES` dinyalakan.
+  `Content-Length` atau di HTTP/1.0, serta `Content-Length` yang bukan angka
+  biasa, bernilai 2^53 atau lebih, atau muncul lebih dari sekali, ditolak
+  dengan `400` dan koneksinya ditutup. `dart:io` juga menolak semuanya,
+  sebagian besar dengan menutup koneksi tanpa jawaban. Body chunked ditolak
+  dengan `411` kecuali `HTTP_NATIVE_CHUNKED_BODIES` dinyalakan.
 - **Batas header.** Library native itu sendiri menolak head request (baris
   request dan field header) yang lebih dari 16 KiB, atau yang punya lebih dari
   128 field: `431` tanpa body, koneksi ditutup, tanpa baris log, dan tidak
@@ -1169,9 +1169,14 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
     kosong, dan koneksi ditutup;
   - head yang tidak bisa di-parse (byte NUL di sebuah field, dua field
     `Content-Type`): `400` kosong, dan koneksi ditutup;
-  - dua field `Host` (`dart:io` memakai yang terakhir): sama;
-  - `Host` dengan port kosong (`app.example:`), target dengan
-    `#fragment`, `OPTIONS *`, target dalam bentuk authority (`CONNECT
+  - lebih dari satu field `Host`, juga jika isinya sama: sama;
+  - HTTP/1.1 tanpa field `Host`, juga dengan target absolut: sama. `dart:io`
+    melayaninya dengan alamat tempat ia listen, jadi health check yang memakai
+    HTTP/1.1 harus mengirim `Host` di sini (di HTTP/1.0 boleh tidak);
+  - baris yang diakhiri LF saja: sama;
+  - `Host` yang kosong, yang port-nya kosong (`app.example:`), atau yang
+    bukan `host[:port]`, target dengan nama pengguna (`http://user@host/`)
+    atau `#fragment`, `OPTIONS *`, target dalam bentuk authority (`CONNECT
     host:443`), path atau query yang escape `%`-nya bukan UTF-8
     (`?q=%FF`), dan `Content-Type` yang tidak bisa di-parse pada request
     ber-body: `400 Bad Request` berupa teks biasa. `400` ini membiarkan

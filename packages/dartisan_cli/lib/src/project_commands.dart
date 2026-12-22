@@ -174,10 +174,12 @@ Future<List<DoctorCheck>> _nativeChecks(
   const native = 'native';
   final String name;
   final ServerTransport? engine;
-  var asked = true;
+  final wanted = (serve.engine ?? Platform.environment['DARAVEL_ENGINE'])
+      ?.trim();
+  final asked =
+      wanted != null && wanted.isNotEmpty && wanted != ServeOptions.ioEngine;
   try {
     final selected = app.selectHttpEngine(serve.engine);
-    asked = selected != null;
     name = selected?.$1 ?? native;
     engine = selected?.$2 ?? app.httpEngine(native);
     if (engine == null) {
@@ -229,29 +231,23 @@ Future<List<DoctorCheck>> _nativeChecks(
               'reason above.',
         ),
     ];
-  } on ConfigException catch (error) {
-    return [
-      DoctorCheck(
-        CheckStatus.error,
-        'Native: the server does not start with this DARAVEL_ENGINE',
-        error.message,
-      ),
-    ];
   } on Object catch (error) {
-    // A setting of the engine it refuses (HTTP_NATIVE_INLINE_BODY=-1).
+    // A name nothing is registered under, or what the engine's factory or
+    // its trial start refuses (HTTP_NATIVE_INLINE_BODY=-1).
+    final why = error is ConfigException ? error.message : '$error';
     return [
       if (asked)
         DoctorCheck(
           CheckStatus.error,
-          'Native: the server does not start with the native engine',
-          '$error',
+          'Native: the server does not start with DARAVEL_ENGINE=$wanted',
+          why,
         )
       else
         DoctorCheck(
           CheckStatus.notice,
           'Native: HTTP is served by dart:io, and the native engine would '
-              'not start',
-          '$error',
+          'not start',
+          why,
         ),
     ];
   }
