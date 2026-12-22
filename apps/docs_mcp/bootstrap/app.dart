@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mcp/daravel_mcp.dart';
+import 'package:docs_mcp/build_info.dart';
 import 'package:docs_mcp/mcp/docs_server.dart';
 
 import '../routes/web.dart';
@@ -39,7 +40,9 @@ Future<Map<String, String>> missingDefaults({String? basePath}) async {
     decrypt: (contents, key) => EnvironmentEncrypter(key).decrypt(contents),
   );
   final dbSet = env.has('DB_CONNECTION') || env.has('DB_URL');
+  // The server definition (including its schemas) precedes app boot.
   return {
+    'DOCS_MCP_VERSIONS_DIR': ?env.maybeString('DOCS_MCP_VERSIONS_DIR'),
     for (final MapEntry(:key, :value) in docsMcpDefaults.entries)
       if (!env.has(key) &&
           !(key == 'APP_PORT' && env.has('PORT')) &&
@@ -74,8 +77,16 @@ String clientKey(String ip) {
 
 /// Builds the unbooted application: `bin/server.dart`, `bin/dartisan.dart`
 /// and every worker isolate of `APP_ISOLATES=N` call it.
-Application createApp({String? basePath, Map<String, String>? env}) {
-  final docs = docsServer();
+Application createApp({
+  String? basePath,
+  Map<String, String>? env,
+  BuildInfo build = buildInfo,
+}) {
+  const key = 'DOCS_MCP_VERSIONS_DIR';
+  final docs = docsServer(
+    versionsDir: env?[key] ?? Platform.environment[key],
+    build: build,
+  );
   return Application.configure(basePath: basePath ?? resolveBasePath())
       .withEnv(env ?? const <String, String>{})
       .withConfig<DocsMcpConfig>(DocsMcpConfig.fromEnv)
@@ -97,7 +108,10 @@ Application createApp({String? basePath, Map<String, String>? env}) {
           const SecurityHeadersMiddleware(),
         ]);
       })
-      .withRouting(web: (router) => registerRoutes(router, docs), health: '/up')
+      .withRouting(
+        web: (router) => registerRoutes(router, docs, build),
+        health: '/up',
+      )
       .create();
 }
 
