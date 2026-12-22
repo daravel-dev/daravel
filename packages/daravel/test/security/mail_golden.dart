@@ -108,7 +108,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     ')<x-mail::button<x-mail::panel>(><x-mail::panel>',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">)<a href="x-mail::button%3Cx-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;x-mail::panel</a>(&gt;<a href="x-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::panel</a></p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">)&lt;x-mail::button<a href="x-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::panel</a>(&gt;<a href="x-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::panel</a></p>\n',
     ')(>',
     'throws ArgumentError',
   ),
@@ -156,7 +156,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     '<x-mail::buttonbuttonx<br>&lt;<@<]] ',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;"><a href="x-mail::buttonbuttonx%3Cbr" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::buttonbuttonx&lt;br</a>&lt;&lt;@&lt;]]</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">&lt;x-mail::buttonbuttonx<br>&lt;&lt;@&lt;]]</p>\n',
     '<x-mail::buttonbuttonx\n<<@<]]',
     'throws ArgumentError',
   ),
@@ -168,7 +168,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     'url="<x-mail::button<br><x-mail::button url="https://e.test/a" color="success"><x-mail::button</x-mail::panel>@<x-mail::button',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">url=&quot;<a href="x-mail::button%3Cbr" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;br</a>&lt;x-mail::button url=&quot;https://e.test/a&quot; color=&quot;success&quot;&gt;<a href="x-mail::button%3C/x-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;/x-mail::panel</a>@&lt;x-mail::button</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">url=&quot;&lt;x-mail::button<br>&lt;x-mail::button url=&quot;https://e.test/a&quot; color=&quot;success&quot;&gt;&lt;x-mail::button&lt;/x-mail::panel&gt;@&lt;x-mail::button</p>\n',
     'url="@<x-mail::button',
     'throws ArgumentError',
   ),
@@ -204,13 +204,13 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     '])buttonx\t>xxx<a &amp;<x-mail::button</x-mail::button>',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">])buttonx\t&gt;xxx&lt;a &amp;<a href="x-mail::button%3C/x-mail::button" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;/x-mail::button</a></p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">])buttonx\t&gt;xxx&lt;a &amp;&lt;x-mail::button&lt;/x-mail::button&gt;</p>\n',
     '])buttonx\t>xxx',
     'throws ArgumentError',
   ),
   (
     '" buttonxx<x-mail::button<x-mail::panel> _]',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">&quot; buttonxx<a href="x-mail::button%3Cx-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;x-mail::panel</a> _]</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">&quot; buttonxx&lt;x-mail::button<a href="x-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::panel</a> _]</p>\n',
     '" buttonxx _]',
     'throws ArgumentError',
   ),
@@ -410,7 +410,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     '<x-mail::buttonxurl="</x-mail::button>xAb</x-mail::panel>x<x-mail::panel>**',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;"><a href="x-mail::buttonxurl=%22%3C/x-mail::button" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::buttonxurl=&quot;&lt;/x-mail::button</a>xAb&lt;/x-mail::panel&gt;x<a href="x-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::panel</a>**</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">&lt;x-mail::buttonxurl=&quot;&lt;/x-mail::button&gt;xAb&lt;/x-mail::panel&gt;x<a href="x-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::panel</a>**</p>\n',
     'xAbx**',
     'throws ArgumentError',
   ),
@@ -428,7 +428,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     '](<\t<x-mail::button</x-mail::button>_[((<x-mail::button url="https://e.test/a" color="success">\n',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">](&lt;\t<a href="x-mail::button%3C/x-mail::button" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;/x-mail::button</a>_[((&lt;x-mail::button url=&quot;https://e.test/a&quot; color=&quot;success&quot;&gt;</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">](&lt;\t&lt;x-mail::button&lt;/x-mail::button&gt;_[((&lt;x-mail::button url=&quot;https://e.test/a&quot; color=&quot;success&quot;&gt;</p>\n',
     '](_[((',
     'throws ArgumentError',
   ),
@@ -489,7 +489,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     '<x-mail::button<x-mail::panel>]x@[**Ab&lt;',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;"><a href="x-mail::button%3Cx-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;x-mail::panel</a>]x@[**Ab&lt;</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">&lt;x-mail::button<a href="x-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::panel</a>]x@[**Ab&lt;</p>\n',
     ']x@[**Ab<',
     'throws ArgumentError',
   ),
@@ -537,7 +537,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     ']]</x-mail::button>url="_Ab&amp;_<a <br><x-mail::button</x-mail::button>',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">]]&lt;/x-mail::button&gt;url=&quot;<em>Ab&amp;</em>&lt;a <br><a href="x-mail::button%3C/x-mail::button" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;/x-mail::button</a></p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">]]&lt;/x-mail::button&gt;url=&quot;<em>Ab&amp;</em>&lt;a <br>&lt;x-mail::button&lt;/x-mail::button&gt;</p>\n',
     ']]url="_Ab&_',
     'throws ArgumentError',
   ),
@@ -684,7 +684,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     '**<x-mail::button</x-mail::button>',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">**<a href="x-mail::button%3C/x-mail::button" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;/x-mail::button</a></p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">**&lt;x-mail::button&lt;/x-mail::button&gt;</p>\n',
     '**',
     'throws ArgumentError',
   ),
@@ -708,7 +708,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     '&amp;&lt;</x-mail::panel><x-mail::buttonx<x-mail::panel><x-mail::button&amp;)**',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">&amp;&lt;&lt;/x-mail::panel&gt;<a href="x-mail::buttonx%3Cx-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::buttonx&lt;x-mail::panel</a>&lt;x-mail::button&amp;)**</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">&amp;&lt;&lt;/x-mail::panel&gt;&lt;x-mail::buttonx<a href="x-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::panel</a>&lt;x-mail::button&amp;)**</p>\n',
     '&<<x-mail::button&)**',
     'throws ArgumentError',
   ),
@@ -933,7 +933,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     '[</x-mail::panel>a@b.test<x-mail::button<br><br />x**]<a buttonx',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">[&lt;/x-mail::panel&gt;<a href="mailto:a@b.test" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">a@b.test</a><a href="x-mail::button%3Cbr" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;br</a><br />x**]&lt;a buttonx</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">[&lt;/x-mail::panel&gt;<a href="mailto:a@b.test" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">a@b.test</a>&lt;x-mail::button<br><br />x**]&lt;a buttonx</p>\n',
     '[a@b.test<x-mail::button\n\nx**]<a buttonx',
     'throws ArgumentError',
   ),
@@ -1133,7 +1133,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     '<x-mail::button@Abx&lt;buttonx"</x-mail::button>"',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;"><a href="x-mail::button@Abx%3Cbuttonx%22%3C/x-mail::button" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button@Abx&amp;lt;buttonx&quot;&lt;/x-mail::button</a>&quot;</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">&lt;x-mail::button@Abx&lt;buttonx&quot;&lt;/x-mail::button&gt;&quot;</p>\n',
     '"',
     'throws ArgumentError',
   ),
@@ -1152,7 +1152,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     'x<br /><x-mail::button</x-mail::button><br>(**Aba@b.testhref="',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">x<br /><a href="x-mail::button%3C/x-mail::button" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;/x-mail::button</a><br>(**<a href="mailto:Aba@b.testhref" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">Aba@b.testhref</a>=&quot;</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">x<br />&lt;x-mail::button&lt;/x-mail::button&gt;<br>(**<a href="mailto:Aba@b.testhref" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">Aba@b.testhref</a>=&quot;</p>\n',
     'x\n\n(**Aba@b.testhref="',
     'throws ArgumentError',
   ),
@@ -1165,7 +1165,7 @@ const mailGolden = <(String, String, String, String)>[
   ('', '\n', '', 'throws ArgumentError'),
   (
     '<a _<br><a <x-mail::button<Aba@b.test"a@b.test>x',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">&lt;a _<br>&lt;a <a href="x-mail::button%3CAba@b.test%22a@b.test" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;Aba@b.test&quot;a@b.test</a>x</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">&lt;a _<br>&lt;a &lt;x-mail::button&lt;<a href="mailto:Aba@b.test" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">Aba@b.test</a>&quot;<a href="mailto:a@b.test" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">a@b.test</a>&gt;x</p>\n',
     'x',
     'throws ArgumentError',
   ),
@@ -1263,7 +1263,7 @@ const mailGolden = <(String, String, String, String)>[
   ('', '\n', '', 'throws ArgumentError'),
   (
     'buttonx[&lt;Ab" buttonx\t<x-mail::button<br>[<br>',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">buttonx[&lt;Ab&quot; buttonx\t<a href="x-mail::button%3Cbr" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;br</a>[<br></p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">buttonx[&lt;Ab&quot; buttonx\t&lt;x-mail::button<br>[<br></p>\n',
     'buttonx[<Ab" buttonx\t<x-mail::button\n[',
     'throws ArgumentError',
   ),
@@ -1355,7 +1355,7 @@ const mailGolden = <(String, String, String, String)>[
   ('', '\n', '', 'throws ArgumentError'),
   (
     '</x-mail::panel><x-mail::button)url="<br>a@b.test</x-mail::panel>',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">&lt;/x-mail::panel&gt;<a href="x-mail::button)url=%22%3Cbr" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button)url=&quot;&lt;br</a><a href="mailto:a@b.test" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">a@b.test</a>&lt;/x-mail::panel&gt;</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">&lt;/x-mail::panel&gt;&lt;x-mail::button)url=&quot;<br><a href="mailto:a@b.test" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">a@b.test</a>&lt;/x-mail::panel&gt;</p>\n',
     '',
     'throws ArgumentError',
   ),
@@ -1508,7 +1508,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     '_href="@@<x-mail::button</x-mail::button>buttonx',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">_href=&quot;@@<a href="x-mail::button%3C/x-mail::button" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::button&lt;/x-mail::button</a>buttonx</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;">_href=&quot;@@&lt;x-mail::button&lt;/x-mail::button&gt;buttonx</p>\n',
     '_href="@@buttonx',
     'throws ArgumentError',
   ),
@@ -1570,7 +1570,7 @@ const mailGolden = <(String, String, String, String)>[
   ),
   (
     '<br>x_<x-mail::buttonx</x-mail::button><x-mail::panel>\nAb',
-    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;"><br>x_<a href="x-mail::buttonx%3C/x-mail::button" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::buttonx&lt;/x-mail::button</a><a href="x-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::panel</a>\nAb</p>\n',
+    '<p style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; font-size: 16px; line-height: 1.5em; margin-top: 0; text-align: left; color: #52525b;"><br>x_&lt;x-mail::buttonx&lt;/x-mail::button&gt;<a href="x-mail::panel" style="box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif, \'Apple Color Emoji\', \'Segoe UI Emoji\', \'Segoe UI Symbol\'; color: #18181b; word-break: break-all;">x-mail::panel</a>\nAb</p>\n',
     'x_\nAb',
     'throws ArgumentError',
   ),
