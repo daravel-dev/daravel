@@ -550,6 +550,10 @@ APP_PORT=8000
 # the connections of a busy database, and none otherwise. A number fixes it;
 # 0 or off for no limit
 # HTTP_MAX_CONCURRENCY=auto
+# The work of a request answered 503 at its timeout: enforce cancels it, so
+# its transaction rolls back and its connection is free; observe, the default
+# when unset, lets it run on and logs what it waited on
+HTTP_CANCEL_ON_TIMEOUT=enforce
 # Request body limit in bytes (50 MiB; 0 for none), and the lower limits of
 # JSON and form bodies (1 MiB each; 0 for none of their own).
 # BodyLimitsMiddleware replaces the JSON and form limits with its own, never

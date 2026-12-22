@@ -813,6 +813,21 @@ final class Score extends Model {
       expect(block(starter), block(files['.env.example']!));
     });
 
+    test('the template and the starter cancel the work of a request past its '
+        'timeout', () {
+      final files = newProjectFiles(
+        package: 'blog',
+        appName: 'Blog',
+        source: const PathSource('/repo'),
+      );
+      final starter = File(
+        p.join(repoRoot, 'apps', 'daravel_starter', '.env.example'),
+      ).readAsStringSync();
+      for (final env in [files['.env']!, files['.env.example']!, starter]) {
+        expect(parseEnvKeys(env)['HTTP_CANCEL_ON_TIMEOUT'], 'enforce');
+      }
+    });
+
     test('the template and the starter leave APP_ISOLATES unset: auto, '
         'with the opt-out said', () {
       final files = newProjectFiles(
