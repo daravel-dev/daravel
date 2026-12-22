@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -228,67 +229,10 @@ void savepointCallbackWaits(
         );
       });
 
-      test('the next savepoint starts when a callback waits for it', () async {
-        limit(300);
-        await limited(
-          () => outer(() async {
-            late Future<void> b;
-            final a = first(() async {
-              await add('before');
-              await b;
-              await db.transaction(() => add('after'));
-              await add('last');
-            });
-            b = undone(() => add('undone'));
-            await Future.wait([a, b, db.transaction(() => add('third'))]);
-            expect(await items(), {'before', 'after', 'last', 'third'});
-          }),
-        );
-      });
-
-      test('the same in a callback of a callback, with a transaction behind '
-          'it', () async {
-        limit(300);
-        await limited(
-          () => outer(() async {
-            final behind = Completer<void>();
-            late Future<void> b;
-            final a = first(() async {
-              await Future.wait([
-                first(() async {
-                  await b;
-                  await add('inner');
-                }),
-                db.transaction(() async {
-                  await add('behind');
-                  behind.complete();
-                  await pause();
-                }),
-                add('query behind'),
-              ]);
-            });
-            b = undone(() async {
-              await add('undone');
-              await pause();
-            });
-            await behind.future;
-            await Future.wait([
-              a,
-              b,
-              undone(() async {
-                await add('undone too');
-                await pause();
-              }),
-            ]);
-            expect(await items(), {'inner', 'behind', 'query behind'});
-          }),
-        );
-      });
-
       // The callback's second transaction waits behind the slow callbacks of
-      // its first one, and leaves their queue when the limit has passed.
-      test('a query that waits for a transaction that has to line up again '
-          'is no part of one its callbacks open', () async {
+      // its first one, for longer than the limit.
+      test('a query that waits for a transaction that waits for slow '
+          'callbacks is no part of one its own callbacks open', () async {
         limit(200);
         await limited(
           () => outer(() async {
@@ -343,80 +287,93 @@ void savepointCallbackWaits(
         );
       });
 
-      // The callback has lost its turn when it needs the connection, and the
-      // next savepoint waits for the end of the callback.
-      for (final (what, late, written) in [
+      // The next savepoint waits for a slow callback without a limit, so it may
+      // wait for what the callback does.
+      for (final (what, late) in [
         (
           'a query',
           () async {
-            await pause(500);
+            await pause(400);
             await add('callback');
           },
-          {'callback'},
         ),
         (
           'a transaction',
           () async {
-            await pause(500);
+            await pause(400);
             await db.transaction(() => add('callback'));
           },
-          {'callback'},
         ),
         (
-          'a transaction that has to line up again',
-          () async {
-            await Future.wait([
-              first(() => pause(500)),
-              db.transaction(() => add('callback')),
-            ]);
-          },
-          {'callback'},
+          'a transaction behind slow callbacks',
+          () => Future.wait([
+            first(() => pause(400)),
+            db.transaction(() => add('callback')),
+          ]),
         ),
       ]) {
-        test('the next savepoint is rolled back with an error when it waits '
-            'for a callback that waits for it with $what', () async {
-          limit(200);
+        test('the next savepoint can wait for a callback slower than the '
+            'limit that runs $what', () async {
+          limit(100);
           await limited(
             () => outer(() async {
               final a = first(late);
-              final b = expectLater(
+              await Future.wait([
+                a,
                 db.transaction(() async {
-                  await add('next');
+                  while (!(await items()).contains('callback')) {
+                    await pause();
+                  }
                   await a;
+                  await add('next');
                 }),
-                throwsA(
-                  isA<StateError>().having(
-                    (e) => e.message,
-                    'message',
-                    contains('a callback of an earlier one waited'),
-                  ),
-                ),
-              );
-              await Future.wait([a, b]);
-              expect(await items(), written);
+              ]);
+              expect(await items(), {'callback', 'next'});
             }),
           );
         });
       }
 
-      test('it is not when it still runs queries', () async {
-        limit(200);
+      test('a callback can wait for a listener that the body started, which '
+          'uses the database', () async {
         await limited(
           () => outer(() async {
-            final a = first(() async {
-              await pause(300);
-              await add('callback');
+            final bus = StreamController<String>();
+            final done = Completer<void>();
+            bus.stream.listen((name) async {
+              await add(name);
+              done.complete();
             });
-            await Future.wait([
-              a,
-              db.transaction(() async {
-                for (var i = 0; i < 8; i++) {
-                  await add('import $i');
-                  await pause(100);
-                }
-              }),
-            ]);
-            expect(await items(), hasLength(9));
+            await first(() async {
+              bus.add('listener');
+              await done.future;
+            });
+            await bus.close();
+            expect(await items(), {'listener'});
+          }),
+        );
+      });
+
+      test('a callback can call a server that the body started, which uses '
+          'the database', () async {
+        await limited(
+          () => outer(() async {
+            final server = await HttpServer.bind(
+              InternetAddress.loopbackIPv4,
+              0,
+            );
+            server.listen((request) async {
+              await add('server');
+              await request.response.close();
+            });
+            await first(() async {
+              final client = HttpClient();
+              final request = await client.get('127.0.0.1', server.port, '/');
+              await (await request.close()).drain<void>();
+              client.close();
+            });
+            await server.close(force: true);
+            expect(await items(), {'server'});
           }),
         );
       });

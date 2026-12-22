@@ -1405,7 +1405,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:0d1d35ea637f -->
+<!-- sha256:f20d36d3306e -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
@@ -1470,14 +1470,15 @@ yang tidak bisa dilakukan PHP, jadi tiga aturan menjaganya tetap aman:
   hasil akhir.
 - Callback milik transaksi bersarang (`DB.afterRollback`, dan `afterCommit`
   dalam test dengan `refreshDatabase`) berjalan sebelum transaksi bersarang
-  berikutnya di level yang sama dimulai. Setelah sepuluh detik, transaksi
-  berikutnya itu berjalan berdampingan dengannya, kecuali bila transaksi yang
-  dimulai callback itu masih terbuka. Query di level itu tidak menunggu
+  berikutnya di level yang sama dimulai. Karena itu, jangan menunggu
+  transaksi berikutnya itu di dalam callback: keduanya akan saling menunggu,
+  sampai `timeout:` transaksi di sekitarnya atau selamanya. Kerjakan hal
+  seperti itu setelah keduanya selesai. Query di level itu tidak menunggu
   callback, hanya transaksi bersarang yang dipanggil sebelumnya. `await`
-  transaksi yang dimulai di dalam callback, dan jangan sampai transaksi itu
-  dan transaksi di sekitar callback saling menunggu: yang selama sepuluh
-  detik tidak menjalankan query, sementara yang lain membutuhkan koneksinya,
-  di-rollback dengan `StateError`.
+  transaksi yang dimulai di dalam callback, dan jangan menunggu pekerjaan
+  transaksi di sekitarnya dari dalam transaksi itu: bila sepuluh detik tidak
+  menjalankan query sementara pekerjaan di luar callback menunggunya,
+  transaksi itu di-rollback dengan `StateError`.
 
 Transaksi menahan koneksinya sampai selesai, sehingga body yang menunggu
 panggilan eksternal yang lambat bisa menghabiskan pool.
